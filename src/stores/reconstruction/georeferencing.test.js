@@ -39,6 +39,7 @@ function poseFit() {
   const controls = ref([])
   const georef = ref(null)
   const log = vi.fn()
+  const images = ref(['a', 'b', 'c'].map((id) => ({ id, uuid: id })))
   const R0 = R
   const api = scope.run(() =>
     createGeoreferencing({
@@ -49,7 +50,7 @@ function poseFit() {
           ['c', { R: R0, t: [0, -1, 0] }],
         ]),
       ),
-      images: ref(['a', 'b', 'c'].map((id) => ({ id, uuid: id }))),
+      images,
       georef,
       healthDirty: ref(0),
       poses: () => [
@@ -64,7 +65,7 @@ function poseFit() {
       log,
     }),
   )
-  return { scope, controls, georef, log, api }
+  return { scope, images, controls, georef, log, api }
 }
 
 it('keeps a fitted georeference while the GCPs it could use stay the same', async () => {
@@ -86,6 +87,20 @@ it('keeps a fitted georeference while the GCPs it could use stay the same', asyn
   controls.value[0].observations.push({ imageId: 'b', px: 2, py: 2 })
   expect(georef.value).toBeNull()
   scope.stop()
+})
+
+it('warns of a dropped georeference when a photo goes, not when the project is cleared', async () => {
+  for (const [left, warned] of [
+    [2, true],
+    [0, false],
+  ]) {
+    const { scope, images, georef, log, api } = poseFit()
+    await api.georeference()
+    images.value = images.value.slice(0, left)
+    expect(georef.value).toBeNull()
+    expect(log.mock.calls.some(([m]) => m.startsWith('Georeference dropped,'))).toBe(warned)
+    scope.stop()
+  }
 })
 
 it.each(['pose', 'control', 'model', 'camera', 'stale fit'])(

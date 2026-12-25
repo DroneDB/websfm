@@ -167,7 +167,9 @@ export function createGeoreferencing({
     [() => (georef.value ? evidenceKey.value : null), () => georef.value, () => restoring.value],
     () => {
       if (!restoring.value && georef.value && !validGeoref.value) {
-        reportDroppedGeoref(georef.value.evidenceKey, evidenceKey.value)
+        // With no photos the project is being cleared (closed, or opened from a new place),
+        // which leaves its saved georeference as it is: nothing to tell the user.
+        if (images.value.length) reportDroppedGeoref(georef.value.evidenceKey, evidenceKey.value)
         georef.value = null
       }
     },

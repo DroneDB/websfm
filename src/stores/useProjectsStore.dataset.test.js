@@ -8,6 +8,7 @@ import { useImagesStore } from './useImagesStore.js'
 import { useGcpsStore } from './useGcpsStore.js'
 import { useProjectMerge } from '../composables/useProjectMerge.js'
 import { useProjectsStore } from './useProjectsStore.js'
+import { lastDialogSettings } from '../composables/useDialogSettings.js'
 import { flushPersistence, persistenceFailures } from '../utils/persistence.js'
 import { readProjectFileInfo } from '../utils/projectFile.js'
 import { readZipIndex, zipEntryBlob, zipParts } from '../utils/zip.js'
@@ -48,7 +49,7 @@ async function open({ projects, images }, id) {
 // What the content of a project is, but for its photos' records.
 const DOCUMENTS = {
   'data/gcps.json': JSON.stringify({ crs: 'EPSG:32632', gcps: [{ id: 'g1', x: 1, y: 2, z: 3, obs: [['a', 4, 5]] }] }),
-  'internal/dialogs.json': JSON.stringify({ densify: { quality: 'high' } }),
+  'internal/dialogs.json': JSON.stringify({ 'match-features': { ratioThreshold: 0.7, minMatches: 20 } }),
   'matches/matches.json': JSON.stringify({ binaryFiles: { pairs: { name: 'matches.json.g1.pairs.bin', bytes: 4 } } }),
   'matches/matches.json.g1.pairs.bin': 'pair',
   'reconstruction/reconstruction.json': JSON.stringify({
@@ -262,6 +263,11 @@ describe('a project saved to a dataset', () => {
     const tree = await projectTree(there.root, res.id)
     for (const [path, text] of Object.entries(DOCUMENTS)) expect(tree[path], path).toBe(text)
     expect(tree['data/dronedb.json']).toBeUndefined()
+    // The next Match starts with the settings of the last one.
+    expect(await lastDialogSettings('match-features', { ratioThreshold: 0.8, minMatches: 15 })).toEqual({
+      ratioThreshold: 0.7,
+      minMatches: 20,
+    })
 
     // Opening and saving again changes no content.
     await there.images.save()

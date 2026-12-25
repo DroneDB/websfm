@@ -38,6 +38,12 @@ export default {
         'This browser does not let the site keep data (a private window, or blocked or full storage). ' +
         'Allow it and reload this page.',
     },
+    elsewhere: {
+      title: 'Open in another tab',
+      message:
+        'Another tab of this browser opened this start from DroneDB first. Continue there, or close that tab and ' +
+        'try again.',
+    },
     createFailed: {
       title: 'No project yet',
       message: 'The project could not be created. The photos are still in the dataset.',
@@ -52,8 +58,21 @@ export default {
     message:
       'The photos are {size}, and the results take several times that. The browser may clear its own ' +
       'storage; a folder on your disk is safer.',
+    projectMessage:
+      'The project with its photos is {size}. The browser may clear its own storage; a folder on your disk is safer.',
+    noRoom:
+      'The project with its photos is {size}, and the browser has {free} free. Keep it in a folder on your disk ' +
+      'to open it.',
     choose: 'Choose folder…',
     browser: 'Keep in browser',
+    keeps: '“{name}” keeps its files in the folder “{folder}” on this computer.',
+    failed: 'That did not work: {reason}.',
+  },
+  interrupted: {
+    title: 'Open the project again?',
+    message: '“{name}” did not finish opening the last time: the page was reloaded or closed, or it stopped.',
+    open: 'Open again',
+    list: 'Show my projects',
   },
   download: {
     title: 'Photos from the dataset',

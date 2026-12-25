@@ -37,6 +37,12 @@ export default {
         'Dieser Browser lässt die Website keine Daten speichern (privates Fenster, gesperrter oder voller ' +
         'Speicher). Erlauben und die Seite neu laden.',
     },
+    elsewhere: {
+      title: 'In einem anderen Tab geöffnet',
+      message:
+        'Ein anderer Tab dieses Browsers hat diesen Start aus DroneDB schon geöffnet. Dort weiterarbeiten, oder ' +
+        'jenen Tab schließen und es erneut versuchen.',
+    },
     createFailed: {
       title: 'Noch kein Projekt',
       message: 'Das Projekt konnte nicht angelegt werden. Die Fotos sind weiterhin im Dataset.',
@@ -51,8 +57,24 @@ export default {
     message:
       'Die Fotos sind {size} groß, die Ergebnisse ein Mehrfaches davon. Der Browser kann seinen eigenen ' +
       'Speicher löschen; ein Ordner auf der Festplatte ist sicherer.',
+    projectMessage:
+      'Das Projekt ist mit seinen Fotos {size} groß. Der Browser kann seinen eigenen Speicher löschen; ein ' +
+      'Ordner auf der Festplatte ist sicherer.',
+    noRoom:
+      'Das Projekt ist mit seinen Fotos {size} groß, im Browser sind {free} frei. In einem Ordner auf der ' +
+      'Festplatte lässt es sich öffnen.',
     choose: 'Ordner wählen…',
     browser: 'Im Browser behalten',
+    keeps: '„{name}“ speichert seine Dateien im Ordner „{folder}“ auf diesem Computer.',
+    failed: 'Das hat nicht funktioniert: {reason}.',
+  },
+  interrupted: {
+    title: 'Projekt erneut öffnen?',
+    message:
+      '„{name}“ wurde beim letzten Mal nicht fertig geöffnet: Die Seite wurde neu geladen oder geschlossen, ' +
+      'oder sie blieb stehen.',
+    open: 'Erneut öffnen',
+    list: 'Meine Projekte zeigen',
   },
   download: {
     title: 'Fotos aus dem Dataset',

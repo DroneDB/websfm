@@ -8,7 +8,9 @@ import { t } from '../../composables/useI18n.js'
 <template>
   <ModalShell :title="t('dronedbSave.open.title')" :dismissible="false">
     <p class="name">{{ openState.name }}</p>
-    <p>{{ t(`dronedbSave.open.phase.${openState.phase}`) }}</p>
+    <p role="status">
+      {{ t(openState.waiting ? 'dronedbSave.open.waiting' : `dronedbSave.open.phase.${openState.phase}`) }}
+    </p>
     <progress
       class="bar"
       :max="openState.total || null"

@@ -38,6 +38,15 @@ describe('startupChoice', () => {
       id: 'b',
     })
   })
+
+  it.each([
+    ['opens it, whatever the setting and the last project', { openLast: false }, { action: 'open', id: 'b' }],
+    ['asks when its own opening did not finish', { interruptedId: 'b' }, { action: 'ask', id: 'b' }],
+    ['opens it when another one did not finish', { interruptedId: 'a' }, { action: 'open', id: 'b' }],
+    ['shows the list when it is not here', { requestedId: 'gone' }, { action: 'picker' }],
+  ])('for the project of the address: %s', (_, given, expected) => {
+    expect(startupChoice({ openLast: true, lastId: 'a', projectIds, requestedId: 'b', ...given })).toEqual(expected)
+  })
 })
 
 describe('tab memory', () => {

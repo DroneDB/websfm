@@ -335,6 +335,19 @@ describe('choosing the folder of a project again', () => {
   })
 })
 
+describe('a project in a folder that this tab has not connected', () => {
+  it('has no revision, and keeps the one it had', async () => {
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    const { projects, id } = await seed({ folder })
+    const revision = await projects.refreshRevision(id)
+    opfs.clearProjectRoot(id)
+    await expect(projects.refreshRevision(id)).rejects.toThrow('connect to the folder first')
+    expect(projects.projects.find((p) => p.id === id).revision).toBe(revision)
+    await projects.openPlan(id)
+    expect(await projects.refreshRevision(id)).toBe(revision)
+  })
+})
+
 describe('replacing the local copy', () => {
   // The project saved as `blob`, then changed locally; a second project stays open.
   async function changedCopy() {

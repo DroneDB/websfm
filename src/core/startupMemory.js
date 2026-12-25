@@ -10,10 +10,16 @@
  *   interruptedId a project whose opening never finished (the tab crashed or was closed
  *                 while it loaded), or null: it is not opened again unasked, so a project
  *                 that crashes the tab cannot lock the user out
- * → { action: 'new' } | { action: 'picker', reason? , id? } | { action: 'open', id }
+ *   requestedId   the project the address names, or null: opened in place of the last
+ *                 one, whatever `openLast` says. Interrupted, it is asked about
+ * → { action: 'new' } | { action: 'picker', reason? , id? } | { action: 'open'|'ask', id }
  */
-export function startupChoice({ openLast, lastId, projectIds, interruptedId = null }) {
+export function startupChoice({ openLast, lastId, projectIds, interruptedId = null, requestedId = null }) {
   if (!projectIds.length) return { action: 'new' }
+  if (requestedId) {
+    if (!projectIds.includes(requestedId)) return { action: 'picker' }
+    return { action: interruptedId === requestedId ? 'ask' : 'open', id: requestedId }
+  }
   if (!openLast) return { action: 'picker' }
   if (interruptedId && projectIds.includes(interruptedId))
     return { action: 'picker', reason: 'interrupted', id: interruptedId }

@@ -2,9 +2,6 @@
 // Hub, or a project), bind the projects to the signed-in user, get the photos of a
 // dataset, and guard work that is not in the dataset.
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { FOLDER_OFFER_TUNING } from '../../core/tuning.js'
-import { bigImportOffer, folderStorageSupported } from '../../core/io/folderProject.js'
-import { formatBytes } from '../../core/formatBytes.js'
 import { launchStorageKey, readLaunchRecord } from '../../core/dronedb/launchRecord.js'
 import { baseName } from '../../core/dronedb/paths.js'
 import { useGcpsStore } from '../../stores/useGcpsStore.js'
@@ -16,12 +13,12 @@ import { flushPersistence } from '../../utils/persistence.js'
 import { prefGet, prefRemove, prefSet } from '../../utils/localPrefs.js'
 import { freeProjectName, hasUnsavedChanges } from '../../utils/dronedb/launchRules.js'
 import { pendingPhotos } from '../../utils/dronedb/pendingPhotos.js'
-import { confirmDialog } from '../useConfirmations.js'
 import { fmtBytes, t } from '../useI18n.js'
 import { useLog } from '../useLog.js'
 import { useUiSettings } from '../useUiSettings.js'
 import { createPhotoImport, pendingList } from './photoImport.js'
 import { useDroneDb } from './useDroneDb.js'
+import { chooseFolder } from './useHubStart.folder.js'
 import { openDatasetProject } from './useOpenDatasetProject.js'
 import { useRevisionTracking } from './useRevisionTracking.js'
 
@@ -32,6 +29,23 @@ function storageWorks() {
   const works = prefSet(STORAGE_PROBE, '1') && prefGet(STORAGE_PROBE) === '1'
   prefRemove(STORAGE_PROBE)
   return works
+}
+
+/**
+ * Take a launch for this tab: a duplicate of the tab would make a second project from it.
+ * → the call that gives it back, or null when another tab has it. A closed tab gives it back.
+ */
+function claimLaunch(launchId) {
+  const locks = globalThis.navigator?.locks
+  if (!locks?.request) return () => {}
+  return new Promise((resolve, reject) => {
+    locks
+      .request(`websfm:launch:${launchId}`, { ifAvailable: true }, (lock) => {
+        if (!lock) return resolve(null)
+        return new Promise((release) => resolve(release))
+      })
+      .catch(reject)
+  })
 }
 
 function setAddress(params) {
@@ -58,7 +72,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
   const screen = ref(null)
   const leaving = ref(false)
   const durableRefused = ref(false)
-  let launch = null // { key, id, record } while its project is not made
+  let launch = null // { key, id, record, release } while its project is not made
 
   const show = (kind, detail = '') => {
     screen.value = { kind, detail }
@@ -140,40 +154,9 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
   }
 
   // ── A project from the launch's photos ──────────────────────────────────────
-  // → a folder the user picked for a large project, or null for the browser's storage.
-  async function chooseFolder(bytes) {
-    const offer = bigImportOffer({
-      entry: {},
-      folderSupported: folderStorageSupported(),
-      batchBytes: bytes,
-      minBytes: FOLDER_OFFER_TUNING.photosGiB * 1024 ** 3,
-    })
-    if (!offer.offer) {
-      if (offer.reason === 'no-folder-access')
-        log(`${formatBytes(bytes)} of photos go to the browser's storage, which it may clear`, 'warn', 'Project')
-      return null
-    }
-    for (;;) {
-      const choose = await confirmDialog({
-        title: t('dronedb.folder.title'),
-        message: t('dronedb.folder.message', { size: fmtBytes(bytes) }),
-        confirmLabel: t('dronedb.folder.choose'),
-        cancelLabel: t('dronedb.folder.browser'),
-        danger: false,
-      })
-      if (!choose) return null
-      // The click that answered is the gesture the picker needs.
-      try {
-        return await globalThis.showDirectoryPicker({ mode: 'readwrite' })
-      } catch (error) {
-        if (error?.name !== 'AbortError')
-          log(`Choosing a folder failed: ${error?.message ?? error}`, 'error', 'Project')
-      }
-    }
-  }
-
   function finishLaunch(projectId) {
     prefRemove(launch.key)
+    launch.release()
     launch = null
     screen.value = null
     setAddress({ project: projectId })
@@ -183,7 +166,10 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     const { record, id: launchId } = launch
     screen.value = null
     const list = pendingList(record)
-    const dirHandle = await chooseFolder(list.totalBytes)
+    const dirHandle = await chooseFolder({
+      bytes: list.totalBytes,
+      message: t('dronedb.folder.message', { size: fmtBytes(list.totalBytes) }),
+    })
     const name = freeProjectName(
       baseName(record.folder) || record.ds,
       projects.visibleProjects.map((p) => p.name),
@@ -217,6 +203,17 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
   const startLaunch = () => (launch.record.project ? openProjectFile() : createFromPhotos())
 
   async function fromLaunch(launchId) {
+    const release = await claimLaunch(launchId)
+    if (!release) return show('elsewhere')
+    try {
+      return await followLaunch(launchId, release)
+    } finally {
+      // Kept while the project is not made: the user can try again.
+      if (!launch) release()
+    }
+  }
+
+  async function followLaunch(launchId, release) {
     // A reload between making the project and removing the record must not make two.
     const made = projects.visibleProjects.find((p) => p.dataset?.launchId === launchId)
     if (made) {
@@ -228,7 +225,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     const read = readLaunchRecord(launchId, { getItem: prefGet })
     if (!read.ok) return show(read.reason)
     if (read.record.userId !== droneDb.userId.value) return show('otherUser')
-    launch = { key: launchStorageKey(launchId), id: launchId, record: read.record }
+    launch = { key: launchStorageKey(launchId), id: launchId, record: read.record, release }
     return startLaunch()
   }
 
@@ -242,7 +239,8 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     })
     return routing
   }
-  const route = () => oneRoute(followAddress)
+  // The record of a launch is kept in memory, so trying again does not depend on its age.
+  const route = () => oneRoute(launch ? async () => startLaunch() : followAddress)
 
   async function followAddress() {
     const params = new URLSearchParams(location.search)
@@ -313,8 +311,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     throttled: droneDb.throttled,
     start,
     blocked: show,
-    // The record is kept in memory, so trying again does not depend on its age.
-    retryLaunch: () => oneRoute(launch ? async () => startLaunch() : followAddress),
+    retryLaunch: route,
     continueSession: () => droneDb.session.continue(),
     /** A project was opened: its photos still to come are fetched. */
     onProjectOpened(id) {

@@ -58,6 +58,7 @@ export default {
   open: {
     title: 'Opening project',
     phase: { reading: 'Reading the project file…', unpacking: 'Downloading the project…' },
+    waiting: 'No answer from the server. The download goes on when it is back…',
     cancelled: 'Opening was cancelled.',
     occupied:
       'The folder of the project holds your file "{file}", which has the name of a file the project needs. Nothing was changed. Move or rename it, then try again.',

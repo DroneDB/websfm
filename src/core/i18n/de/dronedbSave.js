@@ -63,6 +63,7 @@ export default {
   open: {
     title: 'Projekt wird geöffnet',
     phase: { reading: 'Die Projektdatei wird gelesen…', unpacking: 'Das Projekt wird heruntergeladen…' },
+    waiting: 'Keine Antwort vom Server. Der Download geht weiter, sobald er wieder da ist…',
     cancelled: 'Das Öffnen wurde abgebrochen.',
     occupied:
       'Im Ordner des Projekts liegt Ihre Datei „{file}“, die so heißt wie eine Datei, die das Projekt braucht. Nichts wurde geändert. Verschieben Sie sie oder benennen Sie sie um, und versuchen Sie es dann erneut.',

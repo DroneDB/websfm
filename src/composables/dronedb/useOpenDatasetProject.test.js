@@ -1,14 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HUB_BUILD_NUMBER } from '../../core/dronedb/hubBuild.js'
+import { ProjectFileError } from '../../core/io/projectArchive.js'
+import { FOLDER_OFFER_TUNING } from '../../core/tuning.js'
+import { memoryDirectory, treeOf } from '../../stores/testOpfs.js'
+import { useWorkflowsStore } from '../../stores/useWorkflowsStore.js'
 import { datasetRoute, fileRoute, noAnswer } from '../../utils/dronedb/fakeRegistry.testutil.js'
 import * as opfs from '../../utils/opfs.js'
+import { writeProjectSource } from '../../utils/opfs/projects.js'
 import { flushPersistence } from '../../utils/persistence.js'
-import { useWorkflowsStore } from '../../stores/useWorkflowsStore.js'
 import { crc32, readZipIndex, zipEntryBlob, zipParts } from '../../utils/zip.js'
 import { cancelOpen, createDatasetOriginals, openDatasetProject, openState } from './useOpenDatasetProject.js'
 import { AT, SAVE_PATH, browser, datasetProject, openLocal, saveNow, saver } from './datasetBrowser.testutil.js'
 
 vi.mock('../../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
+
+// The folders of folder projects: IndexedDB is a browser API.
+const handles = new Map()
+vi.mock('../../utils/handleStore.js', () => ({
+  saveProjectHandle: async (id, handle) => void handles.set(id, handle),
+  loadProjectHandle: async (id) => handles.get(id) ?? null,
+  deleteProjectHandle: async (id) => void handles.delete(id),
+}))
 
 const LIMITS = { memBudgetGb: 16, maxPhotos: 100, maxGigapixels: 2, detail: null, meshQuality: 'low' }
 const RECORD = { ...AT, project: SAVE_PATH, photos: [], limits: LIMITS }
@@ -172,6 +184,14 @@ describe('opening a project of a dataset', () => {
     if (answer) expect(original.projects.stateOf(originalId)).toBe(answer === 'alt' ? 'saved' : 'changed')
   })
 
+  it('takes the dataset copy without a question when the browser cleared the files of the local one', async () => {
+    await opfs.deleteProject(originalId)
+    const choose = vi.fn()
+    expect(await open(original, { choose })).toEqual({ ok: true, id: originalId })
+    expect(choose).not.toHaveBeenCalled()
+    expect(original.projects.stateOf(originalId)).toBe('saved')
+  })
+
   it('takes the place of the file from the launch, not from the file', async () => {
     const moved = 'elsewhere/copy.websfm'
     server.put(moved, server.files.get(SAVE_PATH))
@@ -225,5 +245,120 @@ describe('opening a project of a dataset', () => {
     const result = await open(env, { record: { ...RECORD, limits: { ...LIMITS, maxPhotos: 1 } }, confirm })
     expect(confirm).toHaveBeenCalledOnce()
     expect(result.ok).toBe(true)
+  })
+})
+
+// A folder on the disk, as the browser hands it out: `permission` until the user allows it.
+function diskFolder(name, permission = 'granted') {
+  const folder = Object.assign(memoryDirectory(name), {
+    permission,
+    queryPermission: async () => folder.permission,
+    requestPermission: async () => (folder.permission = 'granted'),
+  })
+  return folder
+}
+
+describe('opening a project of a dataset whose local copy is in a folder', () => {
+  let folder
+  let tab // a new tab of the browser of `original`, which has connected no folder
+  let choose
+
+  beforeEach(async () => {
+    folder = diskFolder('survey')
+    expect(await original.projects.moveProjectToFolder(originalId, folder)).toMatchObject({ ok: true })
+    opfs.clearProjectRoot(originalId)
+    tab = browser({ server, root: original.root })
+    await tab.projects.loadIndex()
+    vi.spyOn(tab.projects, 'importDatasetProject')
+    choose = vi.fn(async () => 'confirm')
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    opfs.clearProjectRoot(originalId)
+  })
+  const entry = () => tab.projects.projects.find((p) => p.id === originalId)
+
+  it.each([
+    ['granted', 0],
+    ['prompt', 1],
+  ])('opens it unchanged, without a download, when the permission is %s', async (permission, questions) => {
+    folder.permission = permission
+    expect(await open(tab, { choose })).toEqual({ ok: true, id: originalId })
+    expect(choose).toHaveBeenCalledTimes(questions)
+    expect(tab.projects.importDatasetProject).not.toHaveBeenCalled()
+    expect(tab.projects.stateOf(originalId)).toBe('saved')
+  })
+
+  it('keeps what it knows of the copy when the user does not connect the folder', async () => {
+    folder.permission = 'prompt'
+    const before = JSON.parse(JSON.stringify(entry()))
+    choose.mockResolvedValue(null)
+    expect(await open(tab, { choose })).toMatchObject({ ok: false, reason: expect.stringMatching(/cancelled/) })
+    expect(entry()).toEqual(before)
+  })
+
+  it('asks for the folder again when it moved', async () => {
+    const moved = diskFolder('moved')
+    await opfs.copyTree(folder, moved)
+    folder.children.clear()
+    vi.stubGlobal('showDirectoryPicker', async () => moved)
+    expect(await open(tab, { choose })).toEqual({ ok: true, id: originalId })
+    expect(choose.mock.calls[0][0].message).toContain('moved, renamed or removed')
+    expect(entry().folderName).toBe('moved')
+  })
+
+  it('does not need the storage of the browser to replace it', async () => {
+    await open(tab, { choose })
+    server.put(SAVE_PATH, server.files.get(SAVE_PATH))
+    await tab.projects.renameProject(originalId, 'Quarry local')
+    choose.mockResolvedValue('alt')
+    const result = await open(tab, { choose, storage: async () => ({ free: 10, capped: false }) })
+    expect(result).toEqual({ ok: true, id: originalId })
+    expect(entry().name).toBe('Quarry')
+  })
+})
+
+describe('where a project of a dataset is kept', () => {
+  const { photosGiB } = FOLDER_OFFER_TUNING
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    opfs.clearProjectRoot(originalId)
+    FOLDER_OFFER_TUNING.photosGiB = photosGiB
+  })
+  const FULL = { storage: async () => ({ free: 10, capped: false }) }
+
+  it.each([
+    ['a large project', {}, 0, true, true],
+    ['a large project the user keeps in the browser', {}, 0, false, true],
+    ['a project the browser has no room for', FULL, photosGiB, true, true],
+    ['one the browser has no room for and no folder', FULL, photosGiB, false, false],
+  ])('is asked before the download: %s', async (_, context, offerFrom, answer, ok) => {
+    FOLDER_OFFER_TUNING.photosGiB = offerFrom
+    const folder = diskFolder('survey')
+    vi.stubGlobal('showDirectoryPicker', async () => folder)
+    const env = browser({ server })
+    const downloads = vi.spyOn(env.projects, 'importDatasetProject')
+    const confirm = vi.fn(async () => {
+      expect(downloads).not.toHaveBeenCalled()
+      return answer
+    })
+    expect((await open(env, { ...context, confirm })).ok).toBe(ok)
+    expect(confirm).toHaveBeenCalledOnce()
+    const [project] = env.projects.projects
+    expect(project?.folderName).toBe(ok && answer ? 'survey' : undefined)
+    expect('project.json' in (await treeOf(folder))).toBe(answer)
+  })
+
+  it('asks before it unpacks among other files, and takes another folder', async () => {
+    FOLDER_OFFER_TUNING.photosGiB = 0
+    const [used, empty] = [diskFolder('used'), diskFolder('empty')]
+    await opfs.writeFileAt(used, 'notes.txt', 'mine')
+    const picks = [used, empty]
+    vi.stubGlobal('showDirectoryPicker', async () => picks.shift())
+    const env = browser({ server })
+    const answers = [true, false, true]
+    expect((await open(env, { confirm: async () => answers.shift() })).ok).toBe(true)
+    expect(await treeOf(used)).toEqual({ 'notes.txt': 'mine' })
+    expect(env.projects.projects[0].folderName).toBe('empty')
   })
 })

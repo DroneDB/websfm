@@ -7,13 +7,13 @@ import { t } from '../../composables/useI18n.js'
 
 const props = defineProps({
   // missing | expired | invalid | version | otherUser | signedOut | storage | createFailed
-  // | projectFailed
+  // | projectFailed | elsewhere
   kind: { type: String, required: true },
   detail: { type: String, default: '' },
 })
 const emit = defineEmits(['retry'])
 
-const retryable = computed(() => props.kind === 'createFailed' || props.kind === 'projectFailed')
+const retryable = computed(() => ['createFailed', 'projectFailed', 'elsewhere'].includes(props.kind))
 // This page without its launch: the user's own projects.
 const plain = globalThis.location?.pathname ?? '/'
 </script>

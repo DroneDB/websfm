@@ -1,0 +1,120 @@
+// What every request to the Registry shares: reading an answer, and the two refusals that
+// only mean "not now" (too many requests, a task holds the dataset).
+
+import { BUSY_LIMIT_MS, BUSY_WAIT_MS, DEFAULT_RETRY_AFTER_MS } from '../../core/dronedb/protocol.js'
+import { DroneDbError, abortError, isAbort } from './errors.js'
+
+/** setTimeout as a promise that an abort signal ends. */
+export function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError())
+    const done = () => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    const stop = () => {
+      clearTimeout(timer)
+      reject(abortError())
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
+}
+
+/** The body of a refusal and the text it gives (ProblemDetails or plain text). Reads a clone. */
+export async function readProblem(response) {
+  let text = ''
+  try {
+    text = await response.clone().text()
+  } catch {
+    // A body cut off says nothing; the status still does.
+  }
+  let body = null
+  try {
+    body = JSON.parse(text)
+  } catch {
+    // Not JSON: a proxy's page, or plain text.
+  }
+  const plain = response.headers.get('Content-Type')?.includes('text/plain') ? text : ''
+  const message = [body?.detail, body?.error, body?.message, body?.title, plain].find(
+    (v) => typeof v === 'string' && v.trim(),
+  )
+  return { body, message: message?.trim() || `The server answered ${response.status}` }
+}
+
+/** `Retry-After` in milliseconds (seconds or an HTTP date), or null. */
+export function retryAfterMs(response, now = Date.now) {
+  const value = response.headers.get('Retry-After')?.trim()
+  if (!value) return null
+  if (/^\d+$/.test(value)) return Number(value) * 1000
+  const date = Date.parse(value)
+  return Number.isNaN(date) ? null : Math.max(0, date - now())
+}
+
+/** What names this version of a file for a range request: a strong ETag, else Last-Modified. */
+export function validatorOf(response) {
+  const tag = response.headers.get('ETag')
+  return tag && !tag.startsWith('W/') ? tag : response.headers.get('Last-Modified')
+}
+
+/** The `Content-Range` of an answer: its bytes (none in the answer to an unsatisfiable range) and the size. */
+export function contentRange(response) {
+  const match = /^bytes (?:(\d+)-(\d+)|\*)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '')
+  if (!match) return null
+  const [, start, end, total] = match
+  return { start: start === undefined ? null : Number(start), end: Number(end ?? -1), total: Number(total) }
+}
+
+const KINDS = { 401: 'unauthorized', 403: 'forbidden', 404: 'notFound' }
+
+export async function errorFromResponse(response) {
+  const { message } = await readProblem(response)
+  return new DroneDbError(KINDS[response.status] ?? 'http', message, { status: response.status })
+}
+
+/** The JSON of a successful answer; a refusal or a cut body throws a DroneDbError. */
+export async function jsonOf(response) {
+  if (!response.ok) throw await errorFromResponse(response)
+  try {
+    return await response.json()
+  } catch (cause) {
+    throw new DroneDbError('network', 'The answer of the server was cut off', { cause, retryable: true })
+  }
+}
+
+/**
+ * `api(url, init, options)`: `fetch` (the session's authorizedFetch) that waits out a 429
+ * and a busy dataset, and names a request that got no answer. `options.signal` ends the
+ * waits when `init` has no signal (a request that must not be cut); `options.wait: false`
+ * sends once and returns what came.
+ */
+export function createApi({ fetch, sleep: pause = sleep, now = Date.now }) {
+  return async function api(url, init = {}, { wait = true, signal = init.signal } = {}) {
+    let busySince = null
+    for (;;) {
+      let response
+      try {
+        response = await fetch(url, init, { wait, signal })
+      } catch (cause) {
+        if (isAbort(cause) || cause instanceof DroneDbError) throw cause
+        throw new DroneDbError('network', 'No answer from the server', { cause, retryable: true })
+      }
+      if (!wait) return response
+      if (response.status === 429) {
+        await pause(retryAfterMs(response, now) ?? DEFAULT_RETRY_AFTER_MS, signal)
+        continue
+      }
+      if (response.status === 409) {
+        const { body, message } = await readProblem(response)
+        if (body?.datasetBusy) {
+          busySince ??= now()
+          if (now() - busySince >= BUSY_LIMIT_MS)
+            throw new DroneDbError('busy', message, { status: 409, retryable: true })
+          await pause(BUSY_WAIT_MS, signal)
+          continue
+        }
+      }
+      return response
+    }
+  }
+}

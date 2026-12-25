@@ -4,7 +4,14 @@ import { launchStorageKey, readLaunchRecord } from './launchRecord.js'
 const ID = '6f1c2a9e-3b4d-4c5e-8f60-112233445566'
 const NOW = Date.parse('2026-12-24T20:05:00Z')
 const photo = { path: 'flight-1/DJI_0001.JPG', hash: 'abc', size: 8123456, width: 5472, height: 3648 }
-const limits = { memBudgetGb: 2, maxPhotos: 77, maxGigapixels: 0.087, detail: 'medium', meshQuality: 'low' }
+const limits = {
+  memBudgetGb: 2,
+  maxPhotos: 77,
+  maxGigapixels: 0.087,
+  detail: 'medium',
+  meshQuality: 'low',
+  maxDetail: 'medium',
+}
 const record = {
   version: 1,
   createdAt: '2026-12-24T20:00:00Z',
@@ -62,6 +69,7 @@ describe('launch record', () => {
     ['without limits', { limits: null }, 'invalid', 'limits'],
     ['with no memory budget', { limits: { ...limits, memBudgetGb: 0 } }, 'invalid', 'limits'],
     ['with an unknown detail', { limits: { ...limits, detail: 'best' } }, 'invalid', 'limits'],
+    ['with an unknown highest detail', { limits: { ...limits, maxDetail: 'best' } }, 'invalid', 'limits'],
     ['with an unknown mesh quality', { limits: { ...limits, meshQuality: 1 } }, 'invalid', 'limits'],
   ])('refuses one %s', (_name, change, reason, field) => {
     expect(readChanged(change)).toEqual({ ok: false, reason, ...(field && { field }) })

@@ -55,22 +55,26 @@ export function askedDepthScale({ quality = 'medium', maxDim = null } = {}, phot
   return total ? working / total : null
 }
 
-/** The highest detail below `scale` whose depth maps stay within the limit, or null. */
-export function fittingDetail(pixels, maxGigapixels, scale) {
-  return (
-    DETAILS.findLast((d) => DETAIL_SCALE[d] < scale && gigapixels(pixels, DETAIL_SCALE[d]) <= maxGigapixels) ?? null
-  )
+// Whether depth maps at `scale` are finer than the limits permit, whatever their number.
+const isTooFine = (scale, { maxDetail }) => !!maxDetail && scale > DETAIL_SCALE[maxDetail] * (1 + SNAP)
+
+/** The highest detail below `scale` whose depth maps stay within the limits, or null. */
+export function fittingDetail(pixels, limits, scale) {
+  const fits = (s) => s < scale && !isTooFine(s, limits) && gigapixels(pixels, s) <= limits.maxGigapixels
+  return DETAILS.findLast((d) => fits(DETAIL_SCALE[d])) ?? null
 }
 
 /**
  * @param {object} p
  * @param {string} p.step detect, match, sparse, depth, dense, dem, ortho, mesh or texture
- * @param {object | null} p.limits { maxPhotos, maxGigapixels, … }
+ * @param {object | null} p.limits { maxPhotos, maxGigapixels, maxDetail?, … }
  * @param {{ width?: number, height?: number }[]} p.photos the photos the project processes
  * @param {number | null} [p.scale] the depth maps' scale: the asked one for 'depth', that of
  *   the maps there are for the later steps; null when there is none to speak of
  * @returns null when the step fits, else { reason: 'photos', photos, maxPhotos } or
- *   { reason: 'gigapixels', gigapixels, maxGigapixels, detail, suggestedDetail }
+ *   { reason: 'gigapixels', gigapixels, maxGigapixels, detail, suggestedDetail } or
+ *   { reason: 'detail', detail, maxDetail, suggestedDetail }: finer than was ever tried on
+ *   such a computer, so refused also when the gigapixels fit
  */
 export function capacityCheck({ step, limits, photos, scale = null }) {
   if (!limits) return null
@@ -78,14 +82,12 @@ export function capacityCheck({ step, limits, photos, scale = null }) {
   if (count > limits.maxPhotos) return { reason: 'photos', photos: count, maxPhotos: limits.maxPhotos }
   if (ALIGNMENT_STEPS.has(step) || scale == null || !pixels) return null
   const w = gigapixels(pixels, scale)
-  if (w <= limits.maxGigapixels) return null
-  return {
-    reason: 'gigapixels',
-    gigapixels: w,
-    maxGigapixels: limits.maxGigapixels,
-    detail: nearestDetail(scale),
-    suggestedDetail: fittingDetail(pixels, limits.maxGigapixels, scale),
+  const detail = nearestDetail(scale)
+  const suggestedDetail = fittingDetail(pixels, limits, scale)
+  if (w > limits.maxGigapixels) {
+    return { reason: 'gigapixels', gigapixels: w, maxGigapixels: limits.maxGigapixels, detail, suggestedDetail }
   }
+  return isTooFine(scale, limits) ? { reason: 'detail', detail, maxDetail: limits.maxDetail, suggestedDetail } : null
 }
 
 /**

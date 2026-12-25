@@ -37,8 +37,9 @@ function limitsOf(l, isProject) {
   // A project carries its own detail, so the record of one has none.
   if (isProject ? l.detail !== null : !DETAILS.includes(l.detail)) return null
   if (!MESH_QUALITIES.includes(l.meshQuality)) return null
-  const { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality } = l
-  return { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality }
+  if (!isAbsent(l.maxDetail) && !DETAILS.includes(l.maxDetail)) return null
+  const { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality, maxDetail = null } = l
+  return { memBudgetGb, maxPhotos, maxGigapixels, detail, meshQuality, maxDetail }
 }
 
 /**

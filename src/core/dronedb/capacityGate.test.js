@@ -3,9 +3,9 @@ import { askedDepthScale, capacityCheck, DETAIL_SCALE, depthMapScale } from './c
 import { createRunEstimate } from './capacityGateEstimate.js'
 
 const photos = (n, mp) => Array.from({ length: n }, (_, i) => ({ uuid: `p${i}`, width: mp * 1000, height: 1000 }))
-const PC8 = { maxPhotos: 77, maxGigapixels: 0.087 }
-const PC16 = { maxPhotos: 363, maxGigapixels: 0.273 }
-const PC32 = { maxPhotos: 1859, maxGigapixels: 2.58 }
+const PC8 = { maxPhotos: 77, maxGigapixels: 0.087, maxDetail: 'medium' }
+const PC16 = { maxPhotos: 363, maxGigapixels: 0.273, maxDetail: 'medium' }
+const PC32 = { maxPhotos: 1859, maxGigapixels: 2.58, maxDetail: 'high' }
 
 describe('whether a step fits the computer', () => {
   // [limits, photos, MP, step, detail, result, the detail offered]
@@ -16,6 +16,10 @@ describe('whether a step fits the computer', () => {
     [PC8, 78, 20, 'depth', 'medium', 'photos'],
     [PC16, 218, 20, 'depth', 'medium', null],
     [PC16, 219, 20, 'depth', 'medium', 'gigapixels', 'low'],
+    // Fits by its gigapixels, but the computer takes no such detail; the offer respects it too.
+    [PC16, 54, 20, 'depth', 'high', 'detail', 'medium'],
+    [PC32, 10, 20, 'depth', 'ultra', 'detail', 'high'],
+    [PC16, 5, 20, 'depth', 'ultra', 'detail', 'medium'],
     [PC16, 55, 20, 'depth', 'high', 'gigapixels', 'medium'],
     [PC16, 364, 12, 'depth', 'medium', 'photos'],
     [PC32, 516, 20, 'depth', 'high', null],
@@ -34,7 +38,7 @@ describe('whether a step fits the computer', () => {
   ])('%o: %i photos of %i MP, %s at %s', (limits, n, mp, step, detail, reason, suggested) => {
     const verdict = capacityCheck({ step, limits, photos: photos(n, mp), scale: DETAIL_SCALE[detail] })
     expect(verdict?.reason ?? null).toBe(reason)
-    if (reason === 'gigapixels') expect(verdict).toMatchObject({ detail, suggestedDetail: suggested })
+    if (suggested !== undefined) expect(verdict).toMatchObject({ detail, suggestedDetail: suggested })
   })
 
   it('counts a photo without a size as the largest known one', () => {

@@ -59,13 +59,15 @@ function reasonOf(step, v) {
   const why =
     v.reason === 'memory'
       ? msg('capacity.reason.memory')
-      : msg(`capacity.reason.${step === 'depth' ? 'depth' : 'maps'}`, {
-          detail: detailName(v.detail),
-          w: v.gigapixels,
-          max: v.maxGigapixels,
-        })
+      : v.reason === 'detail'
+        ? msg('capacity.reason.detail', { detail: detailName(v.detail), max: detailName(v.maxDetail) })
+        : msg(`capacity.reason.${step === 'depth' ? 'depth' : 'maps'}`, {
+            detail: detailName(v.detail),
+            w: v.gigapixels,
+            max: v.maxGigapixels,
+          })
   if (v.suggestedDetail) return msg('capacity.reason.offer', { reason: why, detail: detailName(v.suggestedDetail) })
-  return v.reason === 'gigapixels' ? msg('capacity.reason.noDetail', { reason: why }) : why
+  return v.reason !== 'memory' ? msg('capacity.reason.noDetail', { reason: why }) : why
 }
 
 /**
@@ -177,7 +179,7 @@ function createRunGuards({ interactive }) {
       if (!limits) return null
       const scale = mapScale()
       const { pixels } = photoPixels(enabledPhotos())
-      const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits.maxGigapixels, scale) : null
+      const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits, scale) : null
       return stop(step, { reason: 'memory', suggestedDetail })
     },
     offerMesh({ suggestedQuality, suggestedSettings }, rerun) {

@@ -28,7 +28,12 @@ test.afterAll(async () => {
 const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 const token = `${part({ alg: 'HS256' })}.${part({ unique_name: 'user-1', exp: Math.floor(Date.now() / 1000) + 86_400 })}.sig`
 
+// The development server gives each export worker its modules one by one: seconds when the
+// machine is idle, far more when other suites run beside this one.
+const MAKING = { timeout: 60_000 }
+
 test('asks before it replaces a file, retries only what failed and links the folder', async ({ page }) => {
+  test.setTimeout(180_000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await page.addInitScript(
@@ -114,13 +119,13 @@ test('asks before it replaces a file, retries only what failed and links the fol
   await go.click()
 
   const rows = dialog.locator('li[data-state]')
-  await expect(rows.filter({ hasText: 'point_cloud.laz' })).toHaveAttribute('data-state', 'failed')
+  await expect(rows.filter({ hasText: 'point_cloud.laz' })).toHaveAttribute('data-state', 'failed', MAKING)
   await expect(rows.filter({ hasText: 'point_cloud.laz' })).toContainText('The disk is read-only')
   await expect(rows.filter({ hasText: 'dsm.tif' })).toHaveAttribute('data-state', 'done')
 
   failing = false
   await dialog.getByRole('button', { name: 'Retry failed' }).click()
-  await expect(dialog).toContainText('Everything is in the dataset.')
+  await expect(dialog).toContainText('Everything is in the dataset.', MAKING)
   expect(await page.evaluate(() => window.uploads)).toEqual([
     [`${folder}/dsm.tif`, 'true'],
     [`${folder}/point_cloud.laz`, 'false'],

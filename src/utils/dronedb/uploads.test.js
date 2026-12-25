@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createUploader } from './uploads.js'
-import { bytes, fakeApi, json, noAnswer, uploadRoute } from './fakeRegistry.testutil.js'
+import { bytes, fakeApi, json, noAnswer, sha256, uploadRoute } from './fakeRegistry.testutil.js'
 
 function setup(intercept) {
   const server = uploadRoute(intercept)
@@ -166,6 +166,43 @@ describe('upload', () => {
     expect(server.log).toEqual(['commit'])
   })
 
+  it('waits for a commit the server still works on, without sending the chunks again', async () => {
+    let pending = 2
+    const { server, uploader, clock } = setup(async (call, handle) => {
+      if (call.name !== 'commit' || !pending) return undefined
+      if (pending-- === 2) await handle()
+      return json(503, { noRetry: false }, { 'Retry-After': '5' })
+    })
+
+    const result = await uploader.upload({ ...target, source: blob(), overwrite: true, expectedHash: 'abc' }).run()
+
+    expect(result).toEqual({ ok: true, entry: { path: target.path, size: 35 } })
+    expect(clock.waits).toEqual([5000, 5000])
+    expect(server.log).toEqual(['chunk 0', 'chunk 1', 'chunk 2', 'chunk 3', 'commit', 'commit', 'commit'])
+  })
+
+  it.each([
+    ['is its own file', data, true, { ok: true }],
+    ['cannot be told from its own', null, true, { ok: false, reason: 'changed', outcomeUnknown: true }],
+    ['is the file of another writer', bytes(35, 9), false, { ok: false, reason: 'changed', outcomeUnknown: false }],
+  ])('tells a conflict from a commit it lost: the version there %s', async (_name, there, lost, ending) => {
+    const currentHash = there && (await sha256(there))
+    let commits = 0
+    const { server, uploader } = setup((call) => {
+      if (call.name !== 'commit') return undefined
+      // The server took the file, then forgot the upload: it asks for the chunks again.
+      if (lost && ++commits === 1) return noAnswer()
+      if (lost && commits === 2) return server.sessions.clear()
+      return json(409, { hashMismatch: true, currentHash })
+    })
+
+    const result = await uploader.upload({ ...target, source: blob(), overwrite: true, expectedHash: 'abc' }).run()
+
+    expect(result).toMatchObject(ending)
+    if (result.ok) expect(result.entry).toEqual({ path: target.path, hash: currentHash, size: 35 })
+    expect(server.sessions.size).toBe(0)
+  })
+
   it('removes its chunks when it is canceled, and when it is given up', async () => {
     const cancel = new AbortController()
     const canceled = setup((call) => (call.name === 'chunk' ? cancel.abort() : undefined))
@@ -181,6 +218,82 @@ describe('upload', () => {
     await upload.run()
     await upload.discard()
     expect(givenUp.server.sessions.size).toBe(0)
+  })
+})
+
+describe('a source that changes during the upload', () => {
+  // A File whose file was written again: every read fails, and fetch says it as a lost network.
+  const stale = () => Object.assign(new Error('The requested file could not be read'), { name: 'NotReadableError' })
+  class Snapshot extends Blob {
+    state = { readable: true }
+    slice(...range) {
+      return Object.assign(new Snapshot([super.slice(...range)]), { state: this.state })
+    }
+    arrayBuffer() {
+      return this.state.readable ? super.arrayBuffer() : Promise.reject(stale())
+    }
+  }
+  const rewritten = new Error('images.json was rewritten')
+  const changedAfter = (calls) => {
+    let left = calls
+    return async () => {
+      if (left-- <= 0) throw rewritten
+    }
+  }
+
+  it.each([
+    ['chunk', 35, { verify: async () => {} }, { reason: 'sourceUnreadable', cause: { name: 'NotReadableError' } }],
+    ['chunk', 35, { verify: changedAfter(0) }, { reason: 'sourceChanged', cause: rewritten }],
+    ['single', 20, {}, { reason: 'sourceUnreadable', cause: { name: 'NotReadableError' } }],
+    ['single', 20, { verify: changedAfter(1) }, { reason: 'sourceChanged', cause: rewritten }],
+  ])('names a %s of %i bytes it cannot read, without waiting for a network', async (name, size, options, ending) => {
+    const source = new Snapshot([bytes(size)])
+    const { server, uploader, clock } = setup((call) => {
+      if (call.name !== name) return undefined
+      source.state.readable = false
+      return noAnswer()
+    })
+
+    const result = await uploader.upload({ ...target, source, ...options }).run()
+
+    expect(result).toMatchObject({ ok: false, retryable: false, ...ending })
+    expect(clock.waits).toEqual([])
+    expect(server.sessions.size).toBe(0)
+  })
+
+  const write = {
+    upload: (uploader, options) => uploader.upload({ ...target, ...options, source: blob() }).run(),
+    async sink(uploader, options) {
+      const sink = uploader.sink({ ...target, ...options, size: 35 })
+      try {
+        await sink.write(data)
+        return { ok: true, entry: await sink.close() }
+      } catch (error) {
+        return { ok: false, reason: error.kind, ...error, cause: error.cause }
+      }
+    },
+  }
+  it.each([
+    ['upload', 'before the commit', undefined, ['chunk 0', 'chunk 1', 'chunk 2', 'chunk 3', 'delete']],
+    ['sink', 'before the commit', undefined, ['chunk 0', 'chunk 1', 'chunk 2', 'chunk 3', 'delete']],
+    ['upload', 'after a lost chunk', answering('chunk', noAnswer), ['chunk 0', 'delete']],
+    ['sink', 'after a lost chunk', answering('chunk', noAnswer), ['chunk 0', 'delete']],
+  ])('ends an %s whose verify fails %s', async (kind, _when, intercept, log) => {
+    const { server, uploader, clock } = setup(intercept)
+
+    const result = await write[kind](uploader, { verify: changedAfter(0) })
+
+    expect(result).toMatchObject({ ok: false, reason: 'sourceChanged', retryable: false, cause: rewritten })
+    expect(result.outcomeUnknown).toBe(false)
+    expect(server.log).toEqual(log)
+    expect(clock.waits).toEqual([])
+    expect(server.files.size).toBe(0)
+  })
+
+  it('no longer matters once the commit is asked', async () => {
+    const { uploader } = setup(answering('commit', noAnswer, 1))
+
+    expect(await write.upload(uploader, { verify: changedAfter(1) })).toMatchObject({ ok: true })
   })
 })
 

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createDownloadQueue } from './downloads.js'
 import { downloadUrl } from '../../core/dronedb/urls.js'
 import { bytes, fakeApi, fileRoute, json, memorySink, noAnswer, sha256 } from './fakeRegistry.testutil.js'
@@ -87,6 +87,7 @@ describe('download queue', () => {
   const whole = bytes(100)
   const held = [
     ['a whole file is not asked for again', whole, {}, [], 'done'],
+    ['a whole file of two versions is fetched again', [...whole.slice(0, 30), ...bytes(70, 9)], {}, [null], 'done'],
     ['a part goes on where it stopped', whole.slice(0, 30), {}, ['bytes=30-'], 'done'],
     ['a part longer than the file starts over', bytes(120), {}, [null], 'done'],
     ['a part of another version fails the hash', bytes(30, 9), {}, ['bytes=30-'], 'hashMismatch'],
@@ -104,6 +105,30 @@ describe('download queue', () => {
     expect(fetch.calls.map((c) => c.headers.get('Range'))).toEqual(ranges)
     expect(summary.failed[0]?.error.kind ?? 'done').toBe(outcome)
     expect(sink.data).toEqual(outcome === 'done' ? whole : new Uint8Array())
+  })
+
+  it.each([
+    ['one answer is not read again', { 'a.jpg': 100 }, 1, 0],
+    ['two answers is checked', { 'a.jpg': 40 }, 2, 1],
+  ])('a file complete from %s when its connection was lost at the end', async (_name, cut, answers, reads) => {
+    const sink = memorySink()
+    const read = vi.spyOn(sink, 'read')
+    const file = { id: 'a', url: url('a.jpg'), size: 100, hash: await sha256(whole), sink }
+    const serve = fileRoute({ 'a.jpg': whole }, { cut })
+    const { queue, fetch } = run(
+      (call) => {
+        // The second answer also ends in an error, after its last byte.
+        if (call.headers.get('Range')) cut['a.jpg'] = 60
+        return serve(call)
+      },
+      [file],
+    )
+
+    for (let i = 0; i < answers; i++) expect((await queue.start()).failed[0].error.kind).toBe('network')
+    expect((await queue.retry()).done).toEqual(['a'])
+
+    expect(fetch.calls).toHaveLength(answers)
+    expect(read).toHaveBeenCalledTimes(reads)
   })
 
   it.each([

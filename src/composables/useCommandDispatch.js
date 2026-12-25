@@ -104,6 +104,7 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
   } = imports
   const {
     saveProjectOpen,
+    publishDroneDbOpen,
     workflowBuilderOpen,
     imageTableOpen,
     poseTableOpen,
@@ -198,6 +199,7 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
   // trivial ones only, so it never hides behaviour.
   const MODAL_COMMANDS = {
     'save-project-file': saveProjectOpen,
+    'publish-dronedb': publishDroneDbOpen,
     'workflow-builder': workflowBuilderOpen,
     'open-image-table': imageTableOpen,
     'open-pose-table': poseTableOpen,

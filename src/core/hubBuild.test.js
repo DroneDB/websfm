@@ -28,7 +28,7 @@ const root = new URL('../../', import.meta.url)
 /** The help documents as the Hub build bundles them: { file, text }. */
 async function hubDocs() {
   const docs = []
-  for (const folder of ['src/guide', 'src/glossary']) {
+  for (const folder of ['src/guide', 'src/guideHub', 'src/glossary']) {
     for (const name of await readdir(new URL(folder, root), { recursive: true })) {
       const file = `${folder}/${name}`
       if (!name.endsWith('.md') || REMOVED_DOCS.includes(file)) continue
@@ -44,7 +44,7 @@ describe('the Hub build', () => {
     // What a reader sees of each document: not the schema notes in its header comment.
     const ids = { guide: new Set(), help: new Set() }
     const shown = docs.map(({ file, text }) => {
-      if (file.startsWith('src/guide/')) {
+      if (/^src\/guide(Hub)?\//.test(file)) {
         const doc = guide.parseGuideDoc(text, file)
         ids.guide.add(doc.id)
         return { file, body: [doc.intro, ...[...doc.params.values()].map((p) => p.body), doc.experts?.body].join('\n') }
@@ -74,6 +74,7 @@ describe('the Hub build', () => {
 
   it('offers no command, stage or setting that needs weights or another service', () => {
     const ids = ribbon.ribbonEntries().map((e) => e.cmd.id)
+    expect(ids).toContain('publish-dronedb')
     for (const removed of ['read-text', 'toggle-assistant', 'open-whats-new']) expect(ids).not.toContain(removed)
     const keys = (type) => {
       const block = workflow.WORKFLOW_BLOCKS.find((b) => b.id === type)

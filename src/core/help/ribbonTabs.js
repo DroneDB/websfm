@@ -65,6 +65,16 @@ const EDIT_GCPS = {
 }
 const EDIT_GCPS_TAB = { ...EDIT_GCPS, label: 'Edit\nGCPs', labelId: 'edit-gcps-tab' }
 
+// Only the Hub build has a dataset to publish into (components/dronedb/PublishModal.vue).
+const PUBLISH_DRONEDB = {
+  id: 'publish-dronedb',
+  guide: 'publish-dronedb',
+  tip: 'Upload the orthophoto, elevation models, point cloud, mesh and GCP list to the dataset of the project',
+  label: 'Publish to\nDroneDB',
+  icon: 'link',
+  needs: ['project'],
+}
+
 // Shared between Reconstruct/Export and the raster tab's object actions.
 const GEN_DEM = {
   id: 'gen-dem',
@@ -1259,6 +1269,7 @@ const ALL_TABS = [
           },
         ],
       },
+      ...(HUB_BUILD ? [{ label: 'DroneDB', commands: [PUBLISH_DRONEDB] }] : []),
     ],
   },
   {

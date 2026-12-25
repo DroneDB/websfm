@@ -216,10 +216,27 @@ describe('produceProduct', () => {
     expect(files.at(-1).path).toBe('websfm_model/model.obj')
   })
 
-  it('publishes a mesh without a CRS with no sidecar, and no raster', async () => {
+  it.each([
+    ['textured', (mesh) => mesh, ['model.mtl', 'model_atlas0.jpg', 'model.obj']],
+    ['plain', ({ uv: _uv, texture: _texture, ...mesh }) => mesh, ['model.obj']],
+  ])('publishes a %s mesh without a CRS where the point cloud is, with no sidecar', async (_, change, names) => {
     const recon = project({ crs: null })
+    recon.clouds[1] = change(recon.clouds[1])
     const files = await produce(recon, 'mesh')
-    expect(vertices(await textOf(files, 'model.obj'))[0].map(Number)).toEqual([-4.75, -9.875, -1.5])
+    expect(files.map((f) => f.path)).toEqual(names.map((n) => `websfm_model/${n}`))
+    // Model and cloud share a frame: the mesh keeps its coordinates, as the cloud does.
+    expect(vertices(await textOf(files, 'model.obj')).map((v) => v.map(Number))).toEqual([
+      [0.25, 0.125, 0.5],
+      [10.25, 0.125, 1.5],
+      [0.25, 20.125, 3.5],
+    ])
+    const [{ blob }] = await produce(recon, 'cloud')
+    const cloud = parseLaz(new Uint8Array(await blob.arrayBuffer()), { decompress: codec.decompress })
+    expect(cloud.pos[3] + (cloud.origin?.[0] ?? 0)).toBeCloseTo(10, 3)
+  })
+
+  it('publishes no raster without a CRS', async () => {
+    const recon = project({ crs: null })
     const rasters = (await listPublishable({ recon })).filter((i) => i.kind === 'dsm' || i.kind === 'ortho')
     expect(rasters.map((i) => [i.available, i.reason])).toEqual([
       [false, 'no-crs'],

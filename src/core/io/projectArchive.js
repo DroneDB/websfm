@@ -13,7 +13,17 @@
 // newer app, and (c) name the project without first parsing `project.json`.
 
 import { formatBytes } from '../formatBytes.js'
-import { isLogPath } from '../projectLayout.js'
+import { DATASET_DOCUMENT_PATH } from '../dronedb/projectSummary.js'
+import {
+  DATA_DIR,
+  DATA_DOCUMENTS,
+  INTERNAL_DIR,
+  LOG_NAME,
+  MOVED_DOCUMENTS,
+  RECONSTRUCTION_DIR,
+  RUNS_DIR,
+  isLogPath,
+} from '../projectLayout.js'
 
 export const PROJECT_ARCHIVE_FORMAT = 'websfm-project'
 export const PROJECT_ARCHIVE_VERSION = 1
@@ -44,6 +54,55 @@ export const ARCHIVE_EXCLUDE = ['internal/log.ndjson', 'log.ndjson', 'log.json']
 // browser only: the archived documents are already in the new format.
 const MIGRATION_LEFTOVER = /(^|\/)format-migration\.json$|\.v\d+\.bak$|^internal\/backups\//
 
+// ── What is the project's own in its folder ──────────────────────────────────
+// A project may live in a folder on the user's disk that holds other files too, at its
+// top or inside a folder WebSfM uses. What leaves this computer without the user looking
+// at it (a project file in a dataset) holds only what is listed here
+// (docs/project-format.md): a new kind of project file needs its line.
+
+// The folders: `files` are the names of their documents and binary parts; `photos` says
+// that a file is named after the photo it belongs to (`<uuid>`, `<uuid>.base.png`).
+const documents = (names) =>
+  new RegExp(`^(${names.map((n) => n.replace(/\.json$/, '')).join('|')})(\\.unreadable)?\\.json$`)
+const PROJECT_FOLDERS = new Map([
+  [DATA_DIR, { files: documents(DATA_DOCUMENTS) }],
+  [RECONSTRUCTION_DIR, { files: /^reconstruction\.json(\..+\.bin)?$/ }],
+  [INTERNAL_DIR, { files: documents(['dialogs.json']) }],
+  ['images', { photos: true, files: /^index\.csv$/ }],
+  ['images-derived', { photos: true }],
+  ['masks', { photos: true }],
+  ['keypoints', { photos: true }],
+  ['keypoint_colors', { photos: true }],
+  ['descriptors', { photos: true }],
+  ['depthmaps', { photos: true, files: /^index\.json$/ }],
+  ['matches', { files: /^matches\.json(\..+\.bin)?$/ }],
+  ['products', { files: /^(dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?$/ }],
+  ['lod', { files: /^[\w-]+\.(lod|hier|copc\.laz)$/ }],
+  ['external', { files: /^(index\.json|[\w-]+\.(bin|cog|src))$/ }],
+  [RUNS_DIR, {}],
+])
+// The files at the top; format versions before 3 kept their documents and the
+// reconstruction's binary files there.
+const TOP_FILES = new Set(['project.json', 'preview.jpg', LOG_NAME, 'log.json', ...Object.keys(MOVED_DOCUMENTS)])
+const OLD_BINARY_FILE = /^(reconstruction\.json|recon)\.[^/]+\.bin$/
+
+const isTopFile = (name) => TOP_FILES.has(name) || OLD_BINARY_FILE.test(name)
+
+/** Whether `name`, at the top of a project's folder, is the project's. */
+export const isProjectEntry = (name) => PROJECT_FOLDERS.has(name) || isTopFile(name)
+
+/**
+ * Whether the file at `relPath` is project data. `photoIds` (a Set of uuids): the photos
+ * the project lists; without it, a photo's file is judged by its folder alone.
+ */
+export function isProjectFile(relPath, photoIds = null) {
+  const [folder, name, more] = String(relPath).split('/')
+  if (name === undefined) return isTopFile(folder)
+  const rule = PROJECT_FOLDERS.get(folder)
+  if (!rule || more !== undefined) return false
+  return !!rule.files?.test(name) || (!!rule.photos && (!photoIds || photoIds.has(name.split('.')[0])))
+}
+
 // Recomputable but expensive — the "exclude cached/derived data" option drops
 // these three and nothing else. Safe to drop because every one of them heals:
 // derived image blobs re-transcode on a cache miss, depth maps are simply absent
@@ -57,6 +116,9 @@ export function shouldArchivePath(relPath, { includeDerived = true } = {}) {
   const top = path.split('/')[0]
   if (ARCHIVE_EXCLUDE.includes(path) || isLogPath(path)) return false
   if (MIGRATION_LEFTOVER.test(path)) return false
+  // It says which project and dataset a project file belongs to: each save into a
+  // dataset writes its own, and a copy is another project.
+  if (path === DATASET_DOCUMENT_PATH) return false
   // A run journal (core/runJournal.js) belongs to the tab that ran it.
   if (top === 'runs' || path.startsWith('internal/runs/')) return false
   if (top === INCOMING_DIR) return false
@@ -68,10 +130,10 @@ export function shouldArchivePath(relPath, { includeDerived = true } = {}) {
 }
 
 // Should this path go into a project file kept in a dataset? As for any project file,
-// but what is made again from the photos is left out, depth maps unless asked for, and
+// but only what is known to be the project's (isProjectFile), what is made again from the photos is left out, depth maps unless asked for, and
 // the photos in `referenced` (paths), which the dataset already holds.
 export function shouldSaveToDataset(relPath, { includeDepthmaps = false, referenced = new Set() } = {}) {
-  if (!shouldArchivePath(relPath)) return false
+  if (!shouldArchivePath(relPath) || !isProjectFile(relPath)) return false
   const top = String(relPath).split('/')[0]
   if (top === 'images-derived' || (top === 'depthmaps' && !includeDepthmaps)) return false
   return !referenced.has(relPath)

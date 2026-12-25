@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { describe, it, expect } from 'vitest'
+import { readZipIndex } from '../../utils/zip.js'
 import {
   PROJECT_ARCHIVE_VERSION,
   ARCHIVE_DERIVED_DIRS,
@@ -16,6 +18,8 @@ import {
   isSafeArchiveEntry,
   formatBytes,
   summarizeSections,
+  isProjectFile,
+  MANIFEST_NAME,
 } from './projectArchive.js'
 
 describe('shouldArchivePath', () => {
@@ -28,6 +32,11 @@ describe('shouldArchivePath', () => {
   it('always drops the session log', () => {
     expect(shouldArchivePath('log.ndjson')).toBe(false)
     expect(shouldArchivePath('log.json')).toBe(false)
+  })
+
+  it('drops the document that says which project of a dataset a file is', () => {
+    expect(shouldArchivePath('data/dronedb.json')).toBe(false)
+    expect(shouldArchivePath('data/gcps.json')).toBe(true)
   })
 
   it('drops only the derived trees when derived data is excluded', () => {
@@ -54,8 +63,39 @@ describe('shouldSaveToDataset', () => {
     ['images-derived/a.thumb', { includeDepthmaps: true }, false],
     ['internal/log.ndjson', {}, false],
     ['.websfm-incoming/ready.json', {}, false],
+    // Other files of a folder on the user's disk.
+    ['offer.pdf', {}, false],
+    ['contracts/offer.pdf', {}, false],
+    ['recon.pdf', {}, false],
+    ['data/customers.json', {}, false],
+    ['images/private/a', {}, false],
+    ['products/prices.json', {}, false],
+    ['lod/flight.mp4', {}, false],
+    ['external/offer.pdf', {}, false],
   ])('%s %o → %s', (path, options, kept) => {
     expect(shouldSaveToDataset(path, { referenced, ...options })).toBe(kept)
+  })
+})
+
+describe('isProjectFile', () => {
+  it.each(['v1', 'v2', 'v3', 'v4', 'v5'])('knows every file of a project saved in format %s', async (version) => {
+    const url = new URL(`../../../tests/fixtures/projects/${version}/aukerman-5.websfm`, import.meta.url)
+    const names = (await readZipIndex(new Blob([await readFile(url)]))).map((e) => e.name)
+    const photos = new Set(names.map((n) => /^images\/([^.]+)$/.exec(n)?.[1]).filter(Boolean))
+    expect(photos.size).toBe(5)
+    expect(names.filter((n) => n !== MANIFEST_NAME && !isProjectFile(n, photos))).toEqual([])
+  })
+
+  it.each([
+    ['images/p1', true],
+    ['images/index.csv', true],
+    ['masks/p1.base.png', true],
+    ['depthmaps/p1.g.depth.bin', true],
+    ['images/IMG_0001.JPG', false],
+    ['masks/passport.png', false],
+    ['depthmaps/index.pdf', false],
+  ])('judges %s by the photos of the project', (path, own) => {
+    expect(isProjectFile(path, new Set(['p1']))).toBe(own)
   })
 })
 

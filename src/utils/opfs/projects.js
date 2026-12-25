@@ -12,8 +12,7 @@ import {
   writeJson,
 } from './base.js'
 import { PROJECT_FORMAT_VERSION } from '../../core/projectFormat.js'
-import { INCOMING_DIR } from '../../core/io/projectArchive.js'
-import { LOG_NAME, MOVED_DOCUMENTS } from '../../core/projectLayout.js'
+import { INCOMING_DIR, isProjectEntry } from '../../core/io/projectArchive.js'
 
 // ── Availability ─────────────────────────────────────────────────────────────
 
@@ -497,33 +496,6 @@ async function subDirectory(dirHandle, parts, create = false) {
 const MARKER = 'ready.json'
 const STAGED_FILES = 'files'
 
-// The top level of a project folder. A folder on the user's disk may hold other
-// files, which are never touched.
-const PROJECT_ENTRIES = new Set([
-  'project.json',
-  'data',
-  'reconstruction',
-  'internal',
-  'images',
-  'images-derived',
-  'masks',
-  'keypoints',
-  'keypoint_colors',
-  'descriptors',
-  'matches',
-  'depthmaps',
-  'products',
-  'lod',
-  'external',
-  'runs',
-  'preview.jpg',
-  LOG_NAME,
-  'log.json',
-  // Where older format versions kept their documents and binary files.
-  ...Object.keys(MOVED_DOCUMENTS),
-])
-const OLD_BINARY_FILE = /^(reconstruction\.json\..+\.bin|recon\..+)$/
-
 const incomingLock = (projectId) => `incoming:${projectId}`
 
 const optionalDirectory = async (dirHandle, name) => {
@@ -564,13 +536,14 @@ export async function stageProject(projectId) {
   }
 }
 
-// Remove the project's own entries, but for the files of `keep`.
+// Remove the project's own entries, but for the files of `keep`. Other files at the top
+// of a folder on the user's disk are never touched.
 async function clearProjectEntries(dir, keep, userFolder) {
   const names = []
   for await (const name of dir.keys()) names.push(name)
   for (const name of names) {
     if (name === INCOMING_DIR) continue
-    if (userFolder && !PROJECT_ENTRIES.has(name) && !OLD_BINARY_FILE.test(name)) continue
+    if (userFolder && !isProjectEntry(name)) continue
     const kept = [...keep].filter((path) => path.startsWith(`${name}/`))
     if (!kept.length) {
       await dir.removeEntry(name, { recursive: true }).catch(ignoreMissing)

@@ -7,10 +7,9 @@ import { mergeProjectIndex } from '../utils/projectIndex.ts'
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import * as opfs from '../utils/opfs.js'
-import { exportProjectArchive, importProjectArchive, peekArchiveManifest } from '../utils/projectFile.js'
+import { exportProjectArchive, importProjectArchive, readProjectFileInfo } from '../utils/projectFile.js'
 import {
   buildManifest,
-  validateManifest,
   archiveFileName,
   importedProjectName,
   duplicateProjectName,
@@ -31,6 +30,7 @@ import { useLog } from '../composables/useLog.js'
 import { createDatasetProjects } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { projectRevision } from '../utils/projectFile.js'
+import { DATASET_DOCUMENT_PATH } from '../core/dronedb/projectSummary.js'
 import { INTERNAL_DIR, isLogPath } from '../core/projectLayout.js'
 import { editCommand } from '../core/help/consoleEdits.js'
 
@@ -509,12 +509,17 @@ export const useProjectsStore = defineStore('projects', () => {
   }
 
   // Re-point an existing folder project at a freshly picked directory (folder
-  // moved / renamed / handle lost).
+  // moved / renamed / handle lost). Not at the folder of another project in the list,
+  // whoever's: its files would then be opened, and saved, as this one. A folder whose ID
+  // no project here has is accepted (a copy that got its own).
   async function relinkProjectFolder(id, dirHandle) {
     assertOwned(id)
     const data = await opfs.readJsonAt(dirHandle, 'project.json')
     const verdict = adoptFolderVerdict({ hasProjectJson: !!data, isEmpty: await opfs.dirIsEmpty(dirHandle) })
     if (!verdict.ok) return verdict
+    const other = data.id !== id && projectEntry(data.id)
+    if (other)
+      return { ok: false, error: isOwned(other) ? msg('error.folder.hasProject') : new ProjectAccessError().message }
     opfs.setProjectRoot(id, dirHandle)
     await saveProjectHandle(id, dirHandle)
     const entry = projectEntry(id)
@@ -893,11 +898,10 @@ export const useProjectsStore = defineStore('projects', () => {
     if (!persistenceAvailable.value) throw new Error('browser storage is unavailable — cannot import a project')
     const owner = ownerFields()
 
-    // Validate before writing a single byte: the manifest is the archive's first
-    // entry, so this costs a few kB rather than a multi-GB unpack-then-reject.
-    const peeked = await peekArchiveManifest(file)
-    const verdict = validateManifest(peeked)
-    if (!verdict.ok) throw new Error(verdict.error)
+    // Validate before writing a single byte: only the small documents of the archive are
+    // read, rather than a multi-GB unpack-then-reject. A file of a dataset written by a
+    // newer build is refused here as it is when opened from there.
+    await readProjectFileInfo(file)
 
     const id = crypto.randomUUID()
     // A folder that held nothing is WebSfM's to empty again if the unpack fails; one
@@ -912,7 +916,14 @@ export const useProjectsStore = defineStore('projects', () => {
     }
     let manifest
     try {
-      ;({ manifest } = await importProjectArchive({ file, projectId: id, onProgress, onLog }))
+      ;({ manifest } = await importProjectArchive({
+        file,
+        projectId: id,
+        onProgress,
+        onLog,
+        // It names the project the file was saved from; this one is new.
+        skipEntry: (relPath) => relPath === DATASET_DOCUMENT_PATH,
+      }))
     } catch (err) {
       await discard()
       throw err

@@ -33,8 +33,13 @@
 //
 // Lengths are in frame units (the caller converts from metres); `hag` is per point,
 // NaN where the ground filter did not classify the point.
+//
+// A large cloud has more voxels than a JS Map or Set holds (2^24), so the voxels are
+// indexed by cellIndex.js and everything kept per voxel is a typed array.
 
 import { eigenSym3 } from './cloudNormals.js'
+import { createCellIndex } from './cellIndex.js'
+import { localArray, localArrays } from '../bigArray.js'
 import { CLASSIFY_DEFAULTS } from '../defaults.user.js'
 import { CLASSIFY_TUNING } from '../tuning.js'
 
@@ -84,6 +89,7 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
   if (!(voxel > 0) || !(radius >= voxel)) throw new Error('need voxel > 0 and radius ≥ voxel')
 
   // ── 1. Voxels of the candidates ─────────────────────────────────────────────
+  const isCandidate = (i) => classes[i] === CLASS_UNCLASSIFIED && Number.isFinite(hag[i])
   let minX = Infinity,
     minY = Infinity,
     minZ = Infinity,
@@ -91,7 +97,7 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
     maxY = -Infinity
   let n = 0
   for (let i = 0; i < count; i++) {
-    if (classes[i] !== CLASS_UNCLASSIFIED || !Number.isFinite(hag[i])) continue
+    if (!isCandidate(i)) continue
     const x = pos[3 * i],
       y = pos[3 * i + 1],
       z = pos[3 * i + 2]
@@ -108,55 +114,40 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
   // size, until an occupied voxel holds two points, and the radius follows. At
   // 2.5 voxels it falls between the lattice's distances: at exactly 2 a tilted roof's
   // neighbours two voxels away count along one axis and not the other.
-  const voxelUsed = fitVoxel(pos, count, classes, hag, voxel, minX, minY, minZ)
+  const of = localArray(Int32Array, count).fill(-1) // point → voxel id
+  const box = { minX, minY, minZ, maxX, maxY }
+  const grid = fitVoxel(pos, count, isCandidate, n, voxel, box, of)
+  const { index, size: nv, nx, ny } = grid
+  const voxelUsed = grid.voxel
   voxel = voxelUsed
   radius = Math.max(radius, 2.5 * voxel)
-  const nx = Math.floor((maxX - minX) / voxel) + 1
-  const ny = Math.floor((maxY - minY) / voxel) + 1
   const keyOf = (ix, iy, iz) => ix + nx * (iy + ny * iz)
-  const index = new Map() // voxel key → voxel id
-  const of = new Int32Array(count).fill(-1) // point → voxel id
-  let sum = new Float64Array(3 * 1024),
-    rgb = new Float64Array(3 * 1024),
-    top = new Float32Array(1024),
-    cnt = new Uint32Array(1024),
-    cell = new Int32Array(3 * 1024)
-  const grow = () => {
-    const g = (a, C) => {
-      const b = new C(a.length * 2)
-      b.set(a)
-      return b
-    }
-    sum = g(sum, Float64Array)
-    rgb = g(rgb, Float64Array)
-    top = g(top, Float32Array)
-    cnt = g(cnt, Uint32Array)
-    cell = g(cell, Int32Array)
-  }
-  let nv = 0
+  // Centroid (sums until divided), mean colour, highest height and point count.
+  const [cx, cy, cz, rgb, top, cnt, cell, exg] = localArrays([
+    [Float64Array, nv],
+    [Float64Array, nv],
+    [Float64Array, nv],
+    [Uint32Array, col ? 3 * nv : 0],
+    [Float32Array, nv],
+    [Uint32Array, nv],
+    [Int32Array, 3 * nv],
+    [Float32Array, nv],
+  ])
+  top.fill(-Infinity)
   for (let i = 0; i < count; i++) {
-    if (classes[i] !== CLASS_UNCLASSIFIED || !Number.isFinite(hag[i])) continue
+    const v = of[i]
+    if (v < 0) continue
     const x = pos[3 * i],
       y = pos[3 * i + 1],
       z = pos[3 * i + 2]
-    const ix = Math.floor((x - minX) / voxel),
-      iy = Math.floor((y - minY) / voxel),
-      iz = Math.floor((z - minZ) / voxel)
-    const key = keyOf(ix, iy, iz)
-    let v = index.get(key)
-    if (v === undefined) {
-      if (nv === cnt.length) grow()
-      v = nv++
-      index.set(key, v)
-      cell[3 * v] = ix
-      cell[3 * v + 1] = iy
-      cell[3 * v + 2] = iz
-      top[v] = -Infinity
+    if (!cnt[v]) {
+      cell[3 * v] = Math.floor((x - minX) / voxel)
+      cell[3 * v + 1] = Math.floor((y - minY) / voxel)
+      cell[3 * v + 2] = Math.floor((z - minZ) / voxel)
     }
-    of[i] = v
-    sum[3 * v] += x - minX
-    sum[3 * v + 1] += y - minY
-    sum[3 * v + 2] += z - minZ
+    cx[v] += x - minX
+    cy[v] += y - minY
+    cz[v] += z - minZ
     if (col) {
       rgb[3 * v] += col[3 * i]
       rgb[3 * v + 1] += col[3 * i + 1]
@@ -165,14 +156,10 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
     if (hag[i] > top[v]) top[v] = hag[i]
     cnt[v]++
   }
-  const cx = new Float64Array(nv),
-    cy = new Float64Array(nv),
-    cz = new Float64Array(nv),
-    exg = new Float32Array(nv)
   for (let v = 0; v < nv; v++) {
-    cx[v] = sum[3 * v] / cnt[v]
-    cy[v] = sum[3 * v + 1] / cnt[v]
-    cz[v] = sum[3 * v + 2] / cnt[v]
+    cx[v] /= cnt[v]
+    cy[v] /= cnt[v]
+    cz[v] /= cnt[v]
     if (col) exg[v] = excessGreen(rgb[3 * v], rgb[3 * v + 1], rgb[3 * v + 2])
   }
   onProgress?.(0.2)
@@ -181,19 +168,42 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
   // A search grid of `radius` cells: a voxel's neighbours are in its cell and the 26
   // around it.
   const k = Math.max(1, Math.round(radius / voxel)) // voxels per search cell
-  const sIndex = new Map() // search-cell key → [voxel ids]
   const sx = Math.floor(nx / k) + 1,
     sy = Math.floor(Math.floor((maxY - minY) / voxel) / k) + 1
   const sKey = (a, b, c) => a + sx * (b + sy * c)
+  // Each search cell's voxels: members[start[s] … start[s + 1]], in voxel order.
+  const sIndex = createCellIndex() // search-cell key → search cell
+  const cellOf = localArray(Int32Array, nv)
+  let cells = 0
   for (let v = 0; v < nv; v++) {
     const key = sKey(Math.floor(cell[3 * v] / k), Math.floor(cell[3 * v + 1] / k), Math.floor(cell[3 * v + 2] / k))
-    const list = sIndex.get(key)
-    if (list) list.push(v)
-    else sIndex.set(key, [v])
+    let s = sIndex.get(key)
+    if (s === undefined) {
+      s = cells++
+      sIndex.set(key, s)
+    }
+    cellOf[v] = s
   }
-  const planar = new Uint8Array(nv)
-  const scatter = new Float32Array(nv)
-  const nrm = new Float32Array(3 * nv)
+  const [start, filled, members] = localArrays([
+    [Int32Array, cells + 1],
+    [Int32Array, cells],
+    [Int32Array, nv],
+  ])
+  for (let v = 0; v < nv; v++) start[cellOf[v] + 1]++
+  for (let s = 0; s < cells; s++) start[s + 1] += start[s]
+  for (let v = 0; v < nv; v++) {
+    const s = cellOf[v]
+    members[start[s] + filled[s]++] = v
+  }
+  // `queue` and `queue2` are the work lists of the walks over the voxel grid below.
+  const [planar, scatter, nrm, label, queue, queue2] = localArrays([
+    [Uint8Array, nv],
+    [Float32Array, nv],
+    [Float32Array, 3 * nv],
+    [Uint8Array, nv], // 0 none, else the LAS class
+    [Int32Array, nv],
+    [Int32Array, nv],
+  ])
   const eig = new Float64Array(12)
   const r2 = radius * radius
   for (let v = 0; v < nv; v++) {
@@ -213,9 +223,10 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
     for (let dc = -1; dc <= 1; dc++)
       for (let db = -1; db <= 1; db++)
         for (let da = -1; da <= 1; da++) {
-          const list = sIndex.get(sKey(a + da, b + db, c + dc))
-          if (!list) continue
-          for (const w of list) {
+          const s = sIndex.get(sKey(a + da, b + db, c + dc))
+          if (s === undefined) continue
+          for (let j = start[s]; j < start[s + 1]; j++) {
+            const w = members[j]
             const dx = cx[w] - cx[v],
               dy = cy[w] - cy[v],
               dz = cz[w] - cz[v]
@@ -260,20 +271,22 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
   onProgress?.(0.7)
 
   // ── 3. Buildings: planar segments, tall and large enough ────────────────────
-  const label = new Uint8Array(nv) // 0 none, else the LAS class
   // The voxels at most `steps` voxel steps (face, edge or corner) from a voxel marked in
   // `seed`, moving only through voxels `allow` admits.
   const within = (seed, steps, allow) => {
     const out = new Uint8Array(nv)
-    let front = []
+    let front = queue,
+      next = queue2,
+      size = 0
     for (let v = 0; v < nv; v++)
       if (seed[v]) {
         out[v] = 1
-        front.push(v)
+        front[size++] = v
       }
-    for (let step = 0; step < steps && front.length; step++) {
-      const next = []
-      for (const v of front) {
+    for (let step = 0; step < steps && size; step++) {
+      let found = 0
+      for (let f = 0; f < size; f++) {
+        const v = front[f]
         const ix = cell[3 * v],
           iy = cell[3 * v + 1],
           iz = cell[3 * v + 2]
@@ -286,33 +299,37 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
               const w = index.get(keyOf(jx, jy, iz + dz))
               if (w === undefined || out[w] || !allow(w)) continue
               out[w] = 1
-              next.push(w)
+              next[found++] = w
             }
       }
-      front = next
+      ;[front, next] = [next, front]
+      size = found
     }
     return out
   }
   let segments = 0,
     buildingSegments = 0
   if (buildings) {
-    const seg = new Int32Array(nv).fill(-1)
+    const seg = localArray(Int32Array, nv).fill(-1)
     const cosMax = Math.cos((normalAngleDeg * Math.PI) / 180)
-    const stack = []
-    const members = []
-    const walls = [] // qualifying segments that are mostly vertical: [voxel ids]
+    const stack = queue
+    const segment = queue2 // the current segment's voxels
+    // Qualifying segments that are mostly vertical, one after another; where each ends.
+    let walls = null
+    const wallEnds = []
     for (let s0 = 0; s0 < nv; s0++) {
       if (!planar[s0] || seg[s0] >= 0) continue
       const id = segments++
       seg[s0] = id
-      stack.push(s0)
-      members.length = 0
+      stack[0] = s0
+      let pending = 1,
+        length = 0
       let highest = -Infinity,
         green = 0,
         upright = 0
-      while (stack.length) {
-        const v = stack.pop()
-        members.push(v)
+      while (pending) {
+        const v = stack[--pending]
+        segment[length++] = v
         if (top[v] > highest) highest = top[v]
         green += exg[v]
         upright += Math.abs(nrm[3 * v + 2])
@@ -331,25 +348,32 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
               const dot = nrm[3 * v] * nrm[3 * w] + nrm[3 * v + 1] * nrm[3 * w + 1] + nrm[3 * v + 2] * nrm[3 * w + 2]
               if (Math.abs(dot) < cosMax) continue
               seg[w] = id
-              stack.push(w)
+              stack[pending++] = w
             }
       }
-      const area = members.length * voxel * voxel
-      const isGreen = colour && green / members.length > greenExg
+      const area = length * voxel * voxel
+      const isGreen = colour && green / length > greenExg
       if (highest >= minBuildingHeight && area >= minBuildingArea && !isGreen) {
         // A wall alone (a retaining wall, a noise barrier) is no building: a mostly
         // vertical segment waits to see whether it meets a roof.
-        if (upright / members.length < wallNormalZ) walls.push([...members])
-        else {
+        if (upright / length < wallNormalZ) {
+          walls ??= localArray(Int32Array, nv)
+          const at = wallEnds.at(-1) ?? 0
+          walls.set(segment.subarray(0, length), at)
+          wallEnds.push(at + length)
+        } else {
           buildingSegments++
-          for (const v of members) label[v] = CLASS_BUILDING
+          for (let j = 0; j < length; j++) label[segment[j]] = CLASS_BUILDING
         }
       }
     }
     // Walls within `radius` of a roof belong to its building.
-    if (walls.length) {
+    if (wallEnds.length) {
       const nearRoof = within(label, k + 1, () => true)
-      for (const wall of walls) {
+      let from = 0
+      for (const to of wallEnds) {
+        const wall = walls.subarray(from, to)
+        from = to
         if (!wall.some((v) => nearRoof[v])) continue
         buildingSegments++
         for (const v of wall) label[v] = CLASS_BUILDING
@@ -398,22 +422,37 @@ export function classifyAboveGround(pos, count, classes, hag, col, opts = {}) {
   return { counts, voxels: nv, voxel: voxelUsed, segments, buildingSegments, colour }
 }
 
-// The voxel for this cloud: `voxel`, doubled while an occupied voxel holds fewer than
-// two candidate points on average (a surface's voxels then touch), at most twice.
-function fitVoxel(pos, count, classes, hag, voxel, minX, minY, minZ) {
-  for (let step = 0; step < 2; step++) {
-    const seen = new Set()
-    let n = 0
-    for (let i = 0; i < count; i++) {
-      if (classes[i] !== CLASS_UNCLASSIFIED || !Number.isFinite(hag[i])) continue
-      n++
-      const ix = Math.floor((pos[3 * i] - minX) / voxel),
-        iy = Math.floor((pos[3 * i + 1] - minY) / voxel),
-        iz = Math.floor((pos[3 * i + 2] - minZ) / voxel)
-      seen.add(ix + 1048576 * (iy + 1048576 * iz))
+// The occupied voxels of the candidate points at side `voxel`: `index` maps a voxel's
+// key (ix + nx·(iy + ny·iz)) to its id, `of` takes each candidate's id, `size` counts
+// them.
+function voxelise(pos, count, isCandidate, voxel, { minX, minY, minZ, maxX, maxY }, of) {
+  const nx = Math.floor((maxX - minX) / voxel) + 1
+  const ny = Math.floor((maxY - minY) / voxel) + 1
+  const index = createCellIndex()
+  let size = 0
+  for (let i = 0; i < count; i++) {
+    if (!isCandidate(i)) continue
+    const ix = Math.floor((pos[3 * i] - minX) / voxel),
+      iy = Math.floor((pos[3 * i + 1] - minY) / voxel),
+      iz = Math.floor((pos[3 * i + 2] - minZ) / voxel)
+    const key = ix + nx * (iy + ny * iz)
+    let v = index.get(key)
+    if (v === undefined) {
+      v = size++
+      index.set(key, v)
     }
-    if (n >= 2 * seen.size) break
+    of[i] = v
+  }
+  return { index, size, nx, ny }
+}
+
+// The voxels for this cloud: side `voxel`, doubled while an occupied voxel holds fewer
+// than two of the `n` candidate points on average (a surface's voxels then touch), at
+// most twice.
+function fitVoxel(pos, count, isCandidate, n, voxel, box, of) {
+  for (let step = 0; ; step++) {
+    const grid = voxelise(pos, count, isCandidate, voxel, box, of)
+    if (step === 2 || n >= 2 * grid.size) return { ...grid, voxel }
     voxel *= 2
   }
-  return voxel
 }

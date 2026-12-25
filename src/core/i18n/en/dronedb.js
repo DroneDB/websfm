@@ -7,7 +7,7 @@ export default {
     hub: 'Open DroneDB',
     withoutIt: 'Open WebSfM without it',
     retry: 'Try again',
-    projectUnavailable: 'This version cannot open project files yet.',
+    projectKept: 'The open project is kept, and what is running goes on.',
     missing: {
       title: 'Start again from the Hub',
       message: 'There is nothing to open at this address. Select the photos in DroneDB and start again.',
@@ -74,7 +74,6 @@ export default {
   },
   banner: {
     expired: 'Your DroneDB session has ended. Requests wait until you sign in again.',
-    signedOut: 'You are signed out of DroneDB. Requests wait until you sign in again.',
     continue: 'Continue',
     paused: '{n, plural, one {# photo is} other {# photos are}} still in the dataset.',
     resume: 'Continue download',
@@ -88,8 +87,8 @@ export default {
   picker: {
     saved: 'Saved to the dataset {date}',
     notSaved: 'Not saved to the dataset',
-    changed: 'Changes not saved to the dataset',
-    conflict: 'The file in the dataset changed',
+    changed: 'Changes not saved to the dataset{date, select, none {} other {, last saved {date}}}',
+    conflict: 'The file in the dataset changed{date, select, none {} other {, last saved {date}}}',
     deleteTitle: 'Delete local copy',
     deleteUnsaved: '"{name}" has work that is not in the dataset {dataset}. Deleting the local copy loses it for good.',
     deleteCopy: 'Delete the local copy of "{name}"? What is in the dataset {dataset} stays.',

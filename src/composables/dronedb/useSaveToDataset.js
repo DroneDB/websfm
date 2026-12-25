@@ -43,6 +43,9 @@ const newItem = (kind, path) => ({
   expectedHash: null,
   upload: null,
   plan: null,
+  // The answer of the commit: from then on the file is in the dataset, and only what
+  // follows from it is left to do.
+  committed: null,
   bytes: 0,
   sent: 0,
   state: 'waiting',
@@ -258,9 +261,9 @@ export function createSaveToDataset({ droneDb, projects, images, gcps, flush = f
   }
 
   // The project file is in the dataset: what follows is remembered even if the rest fails.
-  async function projectSaved(item, entry) {
+  async function projectSaved(item) {
     const { id, org, ds, folder } = job
-    const hash = entry?.hash ?? (await client().entry(item.path))?.hash
+    const hash = item.committed.hash ?? (await client().entry(item.path))?.hash
     await projects.markSaved(id, { hash, revision: item.plan.revision, org, ds, path: item.path, size: item.bytes })
     state.saved = { path: item.path, link: hubFolderLink(org, ds, folder) }
     log(
@@ -321,20 +324,23 @@ export function createSaveToDataset({ droneDb, projects, images, gcps, flush = f
     showRows()
     for (const item of job.items) {
       if (item.done) continue
-      let result
-      try {
-        // Everything is made before the first byte of the first file goes.
-        for (const other of job.items) if (!other.done && !other.upload) await prepare(other)
-        update(item, { state: 'sending', reason: '' })
-        result = await item.upload.run({ signal: controller.signal })
-      } catch (error) {
-        if (error?.code === 'changed') result = { ok: false, reason: 'sourceChanged', message: error.message }
-        else throw error
+      if (!item.committed) {
+        let result
+        try {
+          // Everything is made before the first byte of the first file goes.
+          for (const other of job.items) if (!other.done && !other.upload) await prepare(other)
+          update(item, { state: 'sending', reason: '' })
+          result = await item.upload.run({ signal: controller.signal })
+        } catch (error) {
+          if (error?.code === 'changed') result = { ok: false, reason: 'sourceChanged', message: error.message }
+          else throw error
+        }
+        if (!result.ok && result.reason === 'sourceChanged' && startAgain(item)) return send()
+        if (!result.ok) return refused(item, result)
+        update(item, { committed: result.entry ?? {}, upload: null, sent: item.bytes })
       }
-      if (!result.ok && result.reason === 'sourceChanged' && startAgain(item)) return send()
-      if (!result.ok) return refused(item, result)
-      update(item, { done: true, state: 'done', sent: item.bytes })
-      if (item.kind === PROJECT) await projectSaved(item, result.entry)
+      if (item.kind === PROJECT) await projectSaved(item)
+      update(item, { done: true, state: 'done', reason: '' })
     }
     state.phase = 'done'
   }
@@ -446,11 +452,12 @@ export function createSaveToDataset({ droneDb, projects, images, gcps, flush = f
       state.phase = 'form'
     })
 
-  /** Send what did not arrive: an upload that can continue does, else it starts over. */
+  /** Send what did not arrive: an upload that can continue does, else it starts over. A
+   *  file that did arrive is not sent again when what follows it failed. */
   function retryFailed() {
     const item = job?.items.find((i) => !i.done)
     if (!item) return state.saved ? undefined : save()
-    if (item.upload) return run(send)
+    if (item.upload || item.committed) return run(send)
     if (item.kind === PROJECT) return save()
     return run(async () => {
       item.decided = false

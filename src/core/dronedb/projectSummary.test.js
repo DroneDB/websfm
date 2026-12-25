@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildDatasetDocument, photoSummary, readDatasetDocument, referencePhotos } from './projectSummary.js'
+import {
+  buildDatasetDocument,
+  photoSummary,
+  projectDetail,
+  readDatasetDocument,
+  referencePhotos,
+} from './projectSummary.js'
 
 const DOCUMENT = buildDatasetDocument({
   projectId: 'p-1',
@@ -54,6 +60,16 @@ it('references the photos the dataset still holds', () => {
       hasOriginal: (uuid) => uuid !== 'changed-without-original',
     }),
   ).toEqual(['same', 'changed-without-original'])
+})
+
+it.each([
+  ['its depth maps', { maps: [{ uuid: 'a', width: 2000, height: 1500 }], settings: { quality: 'low' } }, 'high'],
+  ['the last run without them', { maps: null, settings: { quality: 'high' } }, 'high'],
+  ['the default a run used', { maps: [], settings: {} }, 'medium'],
+  ['the working size a run was given', { settings: { quality: 'low', maxDim: 4000 } }, 'ultra'],
+  ['nothing', { maps: null, settings: null }, null],
+])('takes the detail of a project from %s', (_, made, detail) => {
+  expect(projectDetail([{ uuid: 'a', meta: { width: 4000, height: 3000 } }], made)).toBe(detail)
 })
 
 it('sums the photos, taking the size from the record id', () => {

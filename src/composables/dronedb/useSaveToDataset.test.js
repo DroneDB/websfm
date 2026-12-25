@@ -1,7 +1,12 @@
+import { effectScope } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { datasetRoute, json } from '../../utils/dronedb/fakeRegistry.testutil.js'
+import { hasUnsavedChanges } from '../../utils/dronedb/launchRules.js'
+import { flushPersistence } from '../../utils/persistence.js'
+import * as opfs from '../../utils/opfs.js'
 import { readZipIndex } from '../../utils/zip.js'
-import { SAVE_PATH, browser, datasetProject, saveNow, saver } from './datasetBrowser.testutil.js'
+import { SAVE_PATH, browser, datasetProject, openLocal, saveNow, saver } from './datasetBrowser.testutil.js'
+import { useRevisionTracking } from './useRevisionTracking.js'
 
 vi.mock('../../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
 
@@ -238,5 +243,65 @@ describe('saving to the dataset', () => {
     await save.open()
     expect(save.state.quota).toEqual(quota)
     expect(save.state.sizes.withDepthmaps).toBeGreaterThanOrEqual(save.state.sizes.withoutDepthmaps)
+  })
+})
+
+describe('a sign-out with the project open', () => {
+  const signIn = (projects, user) => projects.setCurrentUser(user, { restrict: true })
+
+  beforeEach(async () => {
+    env = browser({ server: env.server })
+    signIn(env.projects, 'u1')
+    id = await datasetProject(env)
+    await saveNow(saver(env))
+    await rename('Quarry north')
+    commits = []
+  })
+
+  it('during the commit does not make the next save a conflict with the own file', async () => {
+    env.answer = (call) => {
+      if (call.name === 'commit') signIn(env.projects, null)
+    }
+    const save = saver(env)
+    expect((await saveNow(save)).phase).toBe('done')
+    env.answer = null
+
+    // The page is closed before anyone signs in again.
+    await flushPersistence()
+    env = Object.assign(browser({ server: env.server, root: env.root }), { answer: null })
+    signIn(env.projects, 'u1')
+    await env.projects.loadIndex()
+    await openLocal(env, id)
+    expect(state()).toBe('saved')
+    await rename('Quarry south')
+    expect((await saveNow(saver(env))).phase).toBe('done')
+    expect(commits).toHaveLength(2)
+  })
+
+  it('does not send the file again when only noting the save failed', async () => {
+    const save = saver(env)
+    const markSaved = vi.spyOn(env.projects, 'markSaved').mockRejectedValueOnce(new Error('the disk is full'))
+    expect((await saveNow(save)).phase).toBe('failed')
+    await save.retryFailed()
+    expect(save.state.phase).toBe('done')
+    expect(markSaved).toHaveBeenCalledTimes(2)
+    expect(commits).toHaveLength(1)
+    expect(state()).toBe('saved')
+  })
+
+  it('counts what a run changes until the user is back', async () => {
+    await saveNow(saver(env))
+    const scope = effectScope()
+    scope.run(() => useRevisionTracking({ busy: () => false }))
+    signIn(env.projects, null)
+    env.images.setImageNote(env.images.images[0].id, 'written by a run')
+    await flushPersistence()
+    await vi.waitFor(() => expect(hasUnsavedChanges(env.projects.currentProject)).toBe(true))
+    signIn(env.projects, 'u1')
+    await vi.waitFor(async () => {
+      const { projects } = await opfs.readIndex()
+      expect(hasUnsavedChanges(projects.find((p) => p.id === id))).toBe(true)
+    })
+    scope.stop()
   })
 })

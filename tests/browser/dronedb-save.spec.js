@@ -145,6 +145,13 @@ test('a project is saved, not over the work of someone else, and opened in anoth
   server.put(SAVE_PATH, 'the work of someone else')
   await rename(page, 'Quarry north')
   await expect(badge).toHaveText('Changed')
+  await page.evaluate(async () => {
+    const { useModalsStore } = await import('/src/stores/useModalsStore.js')
+    useModalsStore().projectPickerOpen = true
+  })
+  await expect(page.locator('.project-dataset')).toContainText(/Changes not saved to the dataset, last saved .*\d/)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.project-picker')).toHaveCount(0)
   dialog = await openSaveDialog(page)
   server.log.length = 0
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()

@@ -205,7 +205,7 @@ const datasetState = (project) => projectState(project.dataset, project.revision
 const unsavedState = (project) => [PROJECT_STATES.CHANGED, PROJECT_STATES.CONFLICT].includes(datasetState(project))
 function datasetStateText(project) {
   const state = datasetState(project)
-  return t(`dronedb.picker.${state}`, { date: formatDate(project.dataset.savedAt) })
+  return t(`dronedb.picker.${state}`, { date: formatDate(project.dataset.savedAt) || 'none' })
 }
 
 // A short, glanceable summary line for each project, the same columns on every row:

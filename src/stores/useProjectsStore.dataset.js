@@ -11,8 +11,9 @@ import { ProjectFileError, importedProjectName } from '../core/io/projectArchive
 import { STORAGE_FOLDER, isFolderProject } from '../core/io/folderProject.js'
 import { basename } from '../core/io/nameMatch.js'
 import { imageFileSize } from '../core/io/imageDuplicates.js'
-import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId } from '../core/dronedb/projectSummary.js'
+import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId, projectDetail } from '../core/dronedb/projectSummary.js'
 import { projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
+import { DIALOGS_PATH } from '../core/projectLayout.js'
 import { msg, userError } from '../core/i18n/msg.js'
 import { version as appVersion } from '../../package.json'
 
@@ -53,6 +54,10 @@ export function createDatasetProjects({
   /** Set where the project belongs (org, ds, path of its file) and its launch limits. */
   async function setDatasetLink(id, patch) {
     assertOwned(id)
+    return writeLink(id, patch)
+  }
+
+  async function writeLink(id, patch) {
     const entry = projectEntry(id)
     if (!entry) return false
     entry.dataset = { ...entry.dataset, ...defined(patch) }
@@ -63,6 +68,10 @@ export function createDatasetProjects({
   /** Work out the revision marker again, after writes have landed. → the marker */
   async function refreshRevision(id) {
     assertOwned(id)
+    return noteRevision(id)
+  }
+
+  async function noteRevision(id) {
     const revision = await projectRevision(id)
     const entry = projectEntry(id)
     if (entry && entry.revision !== revision) {
@@ -75,24 +84,19 @@ export function createDatasetProjects({
   /**
    * The project file was written. `hash` is the hash of its dataset entry, `revision`
    * that of the plan it was written from: a change made during the upload then shows.
+   *
+   * It is kept whoever is signed in when the server answers: the owner started the save
+   * (planDatasetSave), and a project that forgets what it wrote takes its own file for
+   * the work of someone else at the next save.
    */
   async function markSaved(id, { hash, revision, org, ds, path, size, savedAt = new Date().toISOString() }) {
-    assertOwned(id)
     if (!hash || !revision) throw new Error('markSaved needs the entry hash and the revision of the saved plan')
-    const now = await projectRevision(id)
-    const entry = projectEntry(id)
-    if (!entry) return false
-    entry.revision = now
-    return setDatasetLink(id, {
-      org,
-      ds,
-      path,
-      size,
-      savedAt,
-      savedHash: hash,
-      savedRevision: revision,
-      conflict: false,
-    })
+    // First, because reading the files of a large project takes a while, and the page may
+    // be closed in it.
+    const saved = { org, ds, path, size, savedAt, savedHash: hash, savedRevision: revision, conflict: false }
+    if (!(await writeLink(id, saved))) return false
+    await noteRevision(id)
+    return true
   }
 
   /** The commit was refused: the file in the dataset is not the one this copy knows. */
@@ -101,6 +105,20 @@ export function createDatasetProjects({
   // ── Save ────────────────────────────────────────────────────────────────────
   // Pending writes of the other stores must have landed first (the caller's part, as
   // for an export). See planProjectArchive for what comes back.
+
+  // The detail to state for the project, from its files as they are now.
+  async function detailOf(id) {
+    const [data, index, dialogs] = await Promise.all([
+      opfs.readProject(id),
+      opfs.loadDepthIndex(id),
+      opfs
+        .getProjectFile(id, DIALOGS_PATH)
+        .then(async (file) => file && JSON.parse(await file.text()))
+        .catch(() => null),
+    ])
+    return projectDetail(data?.images, { maps: index?.maps, settings: dialogs?.['depth-maps'] })
+  }
+
   async function planDatasetSave(id, { location, detail, datasetHashes, onLog } = {}) {
     assertOwned(id)
     await finishPendingImport(id)
@@ -112,7 +130,7 @@ export function createDatasetProjects({
       project,
       appVersion,
       location: location ?? project.dataset,
-      detail: detail ?? project.dataset?.limits?.detail,
+      detail: detail ?? (await detailOf(id)) ?? project.dataset?.limits?.detail,
       datasetHashes,
       onLog,
     })

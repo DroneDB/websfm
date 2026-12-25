@@ -1,27 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import {
-  cleanFolder,
-  defaultPublishFolder,
-  isPublishFolder,
-  probedFiles,
-  replacingLeavesSidecar,
-  variantFile,
-} from './publishRules.js'
+import { cleanFolder, isPublishFolder, probedFiles, replacingLeavesSidecar, variantFile } from './publishRules.js'
 
 const MESH = ['websfm_model/model.geo.json', 'websfm_model/model.obj']
 const LOCAL_MESH = ['websfm_model/model.obj']
 
 describe('publish folder', () => {
-  it.each([
-    ['Block A', 'local_processing/Block A'],
-    ['north/south\\part', 'local_processing/north_south_part'],
-    ['..', 'local_processing/project'],
-    ['', 'local_processing/project'],
-  ])('of the project "%s" is %s', (name, folder) => {
-    expect(defaultPublishFolder(name)).toBe(folder)
-    expect(isPublishFolder(folder)).toBe(true)
-  })
-
   it.each([
     ['/results/july/', 'results/july', true],
     ['results/../secret', 'results/../secret', false],

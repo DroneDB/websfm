@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { ref } from 'vue'
+import { defaultSaveTarget } from '../../core/dronedb/saveTarget.js'
 
 vi.mock('../exports/publishSet.js', () => ({ listPublishable: null, produceProduct: null }))
 vi.mock('../../workers/computeClient.js', () => ({
@@ -28,6 +29,7 @@ function setup({
   chunkBytes,
   hold,
   gcp = null,
+  projectName = 'Block',
 } = {}) {
   const server = uploadRoute()
   for (const path of existing) server.files.set(path, new Uint8Array([1]))
@@ -61,7 +63,7 @@ function setup({
   const produced = []
   const publish = usePublish({
     droneDb,
-    projects: { currentProjectName: 'Block' },
+    projects: { currentProjectName: projectName },
     list: async () =>
       kinds.map((kind) => ({
         kind,
@@ -86,6 +88,13 @@ const until = (test) => vi.waitFor(() => expect(test()).toBe(true))
 const states = (publish) => Object.fromEntries(publish.rows.value.map((r) => [r.id.split(':')[1], r.state]))
 
 describe('publishing to a dataset', () => {
+  it.each(['Quarry/July', 'a: b', '..', ''])('offers for "%s" the folder it is saved in', async (projectName) => {
+    const { publish } = setup({ projectName })
+    await publish.load()
+    expect(publish.folderText.value).toBe(defaultSaveTarget(projectName, null).folder)
+    expect(publish.folderValid.value).toBe(true)
+  })
+
   it('sends the products one at a time, the sidecar before the mesh, then the GCP list, and links the folder', async () => {
     const { publish, paths, sent, server } = setup({ gcp: { text: 'EPSG:32633\n', points: 1, marks: 1 } })
     await publish.load()

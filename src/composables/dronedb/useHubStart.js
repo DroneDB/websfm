@@ -54,8 +54,18 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
   // Before anything can list them: no project shows until the user is known.
   projects.setCurrentUser(null, { restrict: true })
 
+  const started = ref(false)
   /** A message in place of the application: { kind, detail? } or null. */
   const screen = ref(null)
+  // After a sign-out the page is covered until the same user is back (another one gets it
+  // loaded again); what runs goes on below. Worked out, not set, so that no step of a
+  // launch that is going on takes the cover away.
+  const signedOut = computed(() => started.value && ['signedOut', 'otherUser'].includes(droneDb.sessionState.value))
+  const shown = computed(() =>
+    signedOut.value
+      ? { kind: 'signedOut', detail: projects.currentProjectId ? t('dronedb.screen.projectKept') : '' }
+      : screen.value,
+  )
   const leaving = ref(false)
   const durableRefused = ref(false)
   let launch = null // { key, id, record } while its project is not made
@@ -271,13 +281,11 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     location.reload()
   }
 
-  let started = false
-
   async function start() {
     if (!storageWorks()) return show('storage')
     droneDb.start()
     bindUser()
-    started = true
+    started.value = true
     watch(droneDb.sessionState, (state) => {
       if (state === 'otherUser') return leave()
       bindUser()
@@ -294,7 +302,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     (id) => {
       if (photoImport.state.projectId && photoImport.state.projectId !== id) photoImport.reset()
       const params = new URLSearchParams(location.search)
-      if (started && id && params.has('project')) setAddress({ project: id })
+      if (started.value && id && params.has('project')) setAddress({ project: id })
     },
   )
 
@@ -304,7 +312,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
   })
 
   return reactive({
-    screen,
+    screen: shown,
     leaving,
     durableRefused,
     importing: photoImport.state,

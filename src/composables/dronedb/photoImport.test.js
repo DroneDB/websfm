@@ -46,8 +46,16 @@ function setup({ list = pendingList(record()), fail = {}, unsaved = [], gcpText 
     }),
   }
   const importGcps = vi.fn(async () => {})
-  const photoImport = createPhotoImport({ api, storage, library, importGcps, group: { photos: 2, bytes: 1e9 } })
-  return { photoImport, storage, library, requests, records, stored, added, importGcps }
+  const chooseCrs = vi.fn(async () => ({ code: 'EPSG:32632', photos: records.size }))
+  const photoImport = createPhotoImport({
+    api,
+    storage,
+    library,
+    chooseCrs,
+    importGcps,
+    group: { photos: 2, bytes: 1e9 },
+  })
+  return { photoImport, storage, library, requests, records, stored, added, chooseCrs, importGcps }
 }
 
 describe('the photos of a dataset', () => {
@@ -141,6 +149,27 @@ describe('the photos of a dataset', () => {
     hold = () => new Response('EPSG:4326')
     expect(await photoImport.run(PROJECT)).toBe('done')
     expect(importGcps).toHaveBeenCalledOnce()
+  })
+
+  it('has its coordinate system chosen once: with all photos in, before the GCPs, and not after a reload', async () => {
+    const { photoImport, library, storage, chooseCrs, importGcps } = setup({
+      list: pendingList(record('f/gcp_list.txt')),
+      gcpText: 'EPSG:32632',
+    })
+    // The page is loaded again while the user is in the GCP import.
+    let opened
+    const asked = new Promise((resolve) => (opened = resolve))
+    importGcps.mockImplementationOnce(() => new Promise(opened))
+    photoImport.run(PROJECT)
+    await asked
+    expect(chooseCrs.mock.calls).toEqual([['EPSG:32632']])
+    expect(photoImport.state.crs).toEqual({ code: 'EPSG:32632', photos: 3 })
+
+    const { api } = fakeApi(() => new Response('EPSG:32632'))
+    const reloaded = createPhotoImport({ api, storage, library, chooseCrs, importGcps })
+    expect(await reloaded.run(PROJECT)).toBe('done')
+    expect(chooseCrs).toHaveBeenCalledOnce()
+    expect(importGcps).toHaveBeenCalledTimes(2)
   })
 
   it('has nothing to do for a project that waits for no photo', async () => {

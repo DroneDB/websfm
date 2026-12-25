@@ -44,8 +44,41 @@ const tokenFor = (userId) => {
   return `${part({ alg: 'HS256' })}.${part({ unique_name: userId, exp: Math.floor(Date.now() / 1000) + 86_400 })}.sig`
 }
 
-/** Small real JPEGs, one per path, drawn by the browser. */
-async function makePhotos(page) {
+/** `jpeg` with a GPS position in its EXIF, 300 m high. */
+function withGps(jpeg, [lat, lon]) {
+  const tiff = Buffer.alloc(148)
+  const entry = (at, tag, type, count, value) => {
+    tiff.writeUInt16LE(tag, at)
+    tiff.writeUInt16LE(type, at + 2)
+    tiff.writeUInt32LE(count, at + 4)
+    if (typeof value === 'string') tiff.write(value, at + 8, 'latin1')
+    else tiff.writeUInt32LE(value, at + 8)
+  }
+  // The degrees as one fraction, minutes and seconds 0.
+  const degrees = (at, value) =>
+    [Math.round(Math.abs(value) * 1e6), 1e6, 0, 1, 0, 1].forEach((n, i) => tiff.writeUInt32LE(n, at + i * 4))
+  tiff.write('II*\0', 0, 'latin1')
+  tiff.writeUInt32LE(8, 4)
+  tiff.writeUInt16LE(1, 8)
+  entry(10, 0x8825, 4, 1, 26)
+  tiff.writeUInt16LE(5, 26)
+  entry(28, 1, 2, 2, lat < 0 ? 'S' : 'N')
+  entry(40, 2, 5, 3, 92)
+  entry(52, 3, 2, 2, lon < 0 ? 'W' : 'E')
+  entry(64, 4, 5, 3, 116)
+  entry(76, 6, 5, 1, 140)
+  degrees(92, lat)
+  degrees(116, lon)
+  tiff.writeUInt32LE(300, 140)
+  tiff.writeUInt32LE(1, 144)
+  const exif = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff])
+  const head = Buffer.from([0xff, 0xe1, 0, 0])
+  head.writeUInt16BE(exif.length + 2, 2)
+  return Buffer.concat([jpeg.subarray(0, 2), head, exif, jpeg.subarray(2)])
+}
+
+/** Small real JPEGs, one per path, drawn by the browser; `gps(i)` → [lat, lon] of one. */
+async function makePhotos(page, gps) {
   const urls = await page.evaluate((n) => {
     return Array.from({ length: n }, (_, i) => {
       const canvas = document.createElement('canvas')
@@ -57,19 +90,24 @@ async function makePhotos(page) {
       return canvas.toDataURL('image/jpeg')
     })
   }, PHOTOS.length)
-  return new Map(PHOTOS.map((path, i) => [path, Buffer.from(urls[i].split(',')[1], 'base64')]))
+  return new Map(
+    PHOTOS.map((path, i) => {
+      const jpeg = Buffer.from(urls[i].split(',')[1], 'base64')
+      return [path, gps ? withGps(jpeg, gps(i)) : jpeg]
+    }),
+  )
 }
 
 /**
  * A signed-in browser with a launch record and a Registry that serves its photos.
  * `answer(path, nth, route)` may take a download over; it returns true when it did.
- * `size`: what the record says of every photo.
+ * `size`: what the record says of every photo. `gps(i)`: the position in the EXIF of one.
  */
 async function launch(
   page,
-  { answer, gcpFile = null, createdAt = new Date().toISOString(), record = true, size = null } = {},
+  { answer, gcpFile = null, createdAt = new Date().toISOString(), record = true, size = null, gps = null } = {},
 ) {
-  const files = await makePhotos(page)
+  const files = await makePhotos(page, gps)
   if (gcpFile) files.set(gcpFile, Buffer.from('EPSG:32632\n500000 5000000 10 10 12 x.jpg P1\n'))
   const requests = []
   await page.context().route(
@@ -193,6 +231,94 @@ test('a launch makes a project with the photos, which a reload opens again', asy
   await page.locator('.menu-item.danger').click()
   await expect(page.locator('.confirm-overlay')).toContainText('work that is not in the dataset')
   expect(errors).toEqual([])
+})
+
+const OHIO = (i) => [41.3 + i * 1e-4, -81.75]
+
+const crsOf = (page) =>
+  page.evaluate(async () => {
+    const { useProjectsStore } = await import('/websfm/src/stores/useProjectsStore.js')
+    return useProjectsStore().currentCrs
+  })
+
+test('a launched project is in the UTM zone of its photos, and can be georeferenced by them', async ({ page }) => {
+  await launch(page, { gps: OHIO })
+  await waitForPhotos(page)
+
+  await expect.poll(() => crsOf(page)).toBe('EPSG:32617')
+  const notice = page.locator('.hub-banner', { hasText: 'WGS 84 / UTM zone 17N, from the GPS of the photos' })
+  await expect(notice).toBeVisible()
+  // Part of the launch, not work of the user.
+  await expect.poll(() => asksBeforeClosing(page)).toBe(false)
+
+  // A model of the photos stands in for a run; the dialog is the real one.
+  await page.evaluate(async () => {
+    const { useReconstructionStore } = await import('/websfm/src/stores/useReconstructionStore.js')
+    const { useImagesStore } = await import('/websfm/src/stores/useImagesStore.js')
+    const { useModalsStore } = await import('/websfm/src/stores/useModalsStore.js')
+    const R = [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ]
+    const cameras = new Map(useImagesStore().images.map(({ uuid }, i) => [uuid, { R, t: [i, i * i, 0] }]))
+    const reconstruction = useReconstructionStore()
+    reconstruction.clouds = [{ id: 'm', kind: 'sparse', name: 'Model', createdAt: 1, cameras, points: [] }]
+    reconstruction.mainSparseId = 'm'
+    useModalsStore().georeferenceOpen = true
+  })
+  const method = page.getByRole('dialog', { name: 'Georeference' }).getByRole('radio', { name: /Transform only/ })
+  await expect(method).toBeEnabled()
+  await page.keyboard.press('Escape')
+
+  // What the user takes instead stays, and the notice of the first choice goes.
+  await page.evaluate(async () => {
+    const { useProjectsStore } = await import('/websfm/src/stores/useProjectsStore.js')
+    const projects = useProjectsStore()
+    await projects.setProjectCrs(projects.currentProjectId, 'EPSG:4326')
+  })
+  await expect(notice).toHaveCount(0)
+  await page.reload()
+  await waitForPhotos(page)
+  expect(await crsOf(page)).toBe('EPSG:4326')
+})
+
+test('the notices cover no control of the application', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.storage.persisted = async () => false
+    navigator.storage.persist = async () => false
+  })
+  await launch(page, { gps: OHIO })
+  await waitForPhotos(page)
+  const notices = page.locator('.hub-banner')
+  await expect(notices).toHaveCount(2)
+
+  for (const theme of ['dark', 'light']) {
+    await page.evaluate((name) => (document.documentElement.dataset.theme = name), theme)
+    for (const width of [1280, 1600]) {
+      await page.setViewportSize({ width, height: 800 })
+      // A click fails when something else lies at the middle of the tab.
+      for (const tab of await page.locator('.ribbon [role="tab"]').all()) {
+        await tab.click()
+        await expect(tab).toHaveAttribute('aria-selected', 'true')
+      }
+      const box = await page.locator('.app').boundingBox()
+      expect(Math.round(box.y + box.height)).toBe(800)
+      const last = await notices.last().boundingBox()
+      expect(box.y).toBeGreaterThanOrEqual(last.y + last.height)
+    }
+  }
+
+  // The keyboard meets them first, one after the other.
+  await page.evaluate(() => document.activeElement.blur())
+  const dismiss = notices.getByRole('button', { name: 'Dismiss' })
+  await dismiss.first().focus()
+  await page.keyboard.press('Tab')
+  await expect(dismiss.last()).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(notices).toHaveCount(1)
+  await page.keyboard.press('Tab')
+  expect(await page.evaluate(() => !!document.activeElement.closest('.ribbon'))).toBe(true)
 })
 
 test('a reload continues the download with the photos that are missing', async ({ page }) => {

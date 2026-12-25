@@ -48,6 +48,7 @@ export function isLogPath(relPath) {
   return dir === INTERNAL_DIR && more === undefined && (name === LOG_NAME || logSegmentNumber(name) != null)
 }
 export const RUNS_DIR = 'runs' // inside internal/
+export const DATASET_PHOTOS_DIR = 'dataset-photos' // inside internal/runs/: photos still to import (utils/dronedb/pendingPhotos.js)
 export const BACKUPS_DIR = 'backups' // inside internal/
 export const HISTORY_DIR = 'history' // inside internal/: earlier versions of the data/ documents (core/documentHistory.js)
 export const MIGRATION_STATE = 'format-migration.json' // inside internal/

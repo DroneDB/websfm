@@ -66,6 +66,10 @@ export default {
     choose: 'Ordner wählen…',
     browser: 'Im Browser behalten',
     keeps: '„{name}“ speichert seine Dateien im Ordner „{folder}“ auf diesem Computer.',
+    deleted:
+      'Wenn Sie den Ordner gelöscht haben, nehmen Sie die Kopie im Datensatz. Dieses Projekt verschwindet dann ' +
+      'aus Ihrer Liste; was noch im Ordner liegt, bleibt dort.',
+    useDataset: 'Kopie im Datensatz verwenden',
     failed: 'Das hat nicht funktioniert: {reason}.',
   },
   interrupted: {

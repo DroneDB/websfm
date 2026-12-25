@@ -57,6 +57,8 @@ describe('shouldSaveToDataset', () => {
     ['images/in-the-dataset', {}, false],
     ['lod/c1.lod', {}, true],
     ['products/dem.json', {}, true],
+    ['products/dem_data.bin', {}, true],
+    ['products/dem_mask.bin', {}, true],
     ['internal/dialogs.json', {}, true],
     ['depthmaps/a.png', {}, false],
     ['depthmaps/a.png', { includeDepthmaps: true }, true],
@@ -70,6 +72,7 @@ describe('shouldSaveToDataset', () => {
     ['data/customers.json', {}, false],
     ['images/private/a', {}, false],
     ['products/prices.json', {}, false],
+    ['products/survey_data.bin', {}, false],
     ['lod/flight.mp4', {}, false],
     ['external/offer.pdf', {}, false],
   ])('%s %o → %s', (path, options, kept) => {

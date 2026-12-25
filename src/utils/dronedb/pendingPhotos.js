@@ -2,11 +2,12 @@
 // arrived but are not imported yet. Both live in the project's own folder (in browser
 // storage or on disk), under the run journals, which no project file, copy or revision
 // marker counts.
-import { INTERNAL_DIR, RUNS_DIR } from '../../core/projectLayout.js'
+import { DATASET_PHOTOS_DIR, INTERNAL_DIR, RUNS_DIR } from '../../core/projectLayout.js'
 import { ignoreMissing } from '../persistence.js'
 import { getProjectDir, readJson, writeJson } from '../opfs/base.js'
 
-const FOLDER = 'dataset-photos'
+// A new kind of file in this folder needs its name in isOwnFile (core/io/projectArchive.js).
+const FOLDER = DATASET_PHOTOS_DIR
 const LIST = 'pending.json'
 
 async function runsDir(projectId, create) {

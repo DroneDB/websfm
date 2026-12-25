@@ -47,6 +47,8 @@ export function useProjectMerge() {
     if (plan.action === 'reconnect') {
       const r = await projects.reconnectProjectFolder(sourceId)
       if (!r.ok) throw new Error(r.error)
+      // Finishes a replacement that was interrupted, before anything is read.
+      await projects.openPlan(sourceId)
     } else if (plan.action === 'repick') throw new Error(plan.reason ?? 'its folder is no longer there')
     let data = await opfs.readProject(sourceId)
     if (!data) throw new Error('it could not be read')

@@ -15,6 +15,7 @@
 import { formatBytes } from '../formatBytes.js'
 import { parseVersionName } from '../documentHistory.js'
 import {
+  DATASET_PHOTOS_DIR,
   DATA_DIR,
   DATA_DOCUMENTS,
   INTERNAL_DIR,
@@ -80,7 +81,9 @@ const PROJECT_FOLDERS = new Map([
   ['descriptors', { photos: true, computed: true }],
   ['depthmaps', { photos: true, computed: true, files: /^index\.json$/ }],
   ['matches', { files: /^matches\.json(\..+\.bin)?$/ }],
-  ['products', { files: /^(dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?$/ }],
+  // dem_data.bin and dem_mask.bin: the pixels of a DEM saved before documents named their
+  // binary files, which are still read (utils/opfs/products.js).
+  ['products', { files: /^((dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?|dem_(data|mask)\.bin)$/ }],
   ['lod', { files: /^[\w-]+\.(lod|hier|copc\.laz)$/ }],
   ['external', { files: /^(index\.json|[\w-]+\.(bin|cog|src))$/ }],
   [RUNS_DIR, {}],
@@ -113,10 +116,16 @@ export function isProjectFile(relPath, photoIds = null) {
  */
 export const isComputedFile = (relPath) => !!PROJECT_FOLDERS.get(String(relPath).split('/')[0])?.computed
 
+// The list of photos a project still has to get from its dataset, and those that arrived:
+// named by their place in the list, or by the ID of the photo.
+const PENDING_PHOTO = new RegExp(
+  `^${INTERNAL_DIR}/${RUNS_DIR}/${DATASET_PHOTOS_DIR}/(pending\\.json|\\d+(\\.\\w+)?|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$`,
+)
+
 /**
  * Whether the file at `relPath` was written by WebSfM for the project whose photos are
  * `photoIds`: its data, and what it keeps for this browser only (the console log, run
- * journals, earlier versions, migration copies). What replaces a project in a folder on
+ * journals, photos still to import, earlier versions, migration copies). What replaces a project in a folder on
  * the user's disk removes and overwrites these files and no other.
  */
 export function isOwnFile(relPath, photoIds) {
@@ -124,6 +133,7 @@ export function isOwnFile(relPath, photoIds) {
   const local = /^(?:internal\/)?(?:runs\/[a-z][a-z0-9-]*\.json|format-migration\.json)$/
   if (isProjectFile(path, photoIds) || isLogPath(path) || path === DATASET_DOCUMENT_PATH || local.test(path))
     return true
+  if (PENDING_PHOTO.test(path)) return true
   if (path.startsWith('internal/history/')) return !!parseVersionName(path.slice('internal/history/'.length))
   const copied = /^(?:internal\/backups\/)?(.+)\.v\d+\.bak$/.exec(path)
   return !!copied && isProjectFile(copied[1], photoIds)

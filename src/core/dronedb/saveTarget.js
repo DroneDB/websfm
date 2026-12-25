@@ -4,7 +4,7 @@ import { uniqueImageLabel } from '../io/imageDuplicates.js'
 import { archiveFileName, PROJECT_ARCHIVE_EXT } from '../io/projectArchive.js'
 import { baseName, isSafeFolder, isSafeSegment, parentFolder } from './paths.js'
 
-/** The folder of the dataset that holds what comes from processing on this computer. */
+/** The folder of the dataset that holds what comes from local processing. */
 const DEFAULT_PARENT_FOLDER = 'local_processing'
 export const GCP_LIST_NAME = 'gcp_list.txt'
 

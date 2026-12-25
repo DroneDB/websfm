@@ -58,7 +58,7 @@ export default {
   badge: {
     beta: 'Beta',
     betaTitle: HUB_BUILD
-      ? 'Processing on this computer is in beta. Keep your source images.'
+      ? 'Local processing is in beta. Keep your source images.'
       : 'WebSfM is in beta: features and the project format still change between versions. Keep your source images.',
     pinned: 'Pinned',
     pinnedTitle: 'WebSfM {version}, pinned: it stays as it is when WebSfM is updated. About shows the other versions.',

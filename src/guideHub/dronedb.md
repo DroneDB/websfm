@@ -5,7 +5,7 @@ summary: Process the photos of a DroneDB dataset on this computer - the start fr
 category: Start here
 order: 1
 ---
-Select photos or a folder in DroneDB and choose **Process on this computer**. WebSfM
+Select photos or a folder in DroneDB and choose **Process locally**. WebSfM
 opens in a new tab, makes a project, and copies the photos from the dataset into it. The
 photos, the work and the results stay on this computer until you save or publish them.
 

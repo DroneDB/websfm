@@ -161,9 +161,12 @@ export async function openDatasetProject(
     const closed = () => closedElsewhere(local.id, { name: local.name, confirm: asking(confirm) })
     if (local && !(await closed())) return cancelled()
     // Its files first: a revision without them would say that the local copy changed.
-    if (local && !(await reachProject(local.id, { choose: asking(choose) }))) return cancelled()
+    const reached = local && (await reachProject(local.id, { choose: asking(choose) }))
+    if (local && !reached) return cancelled()
+    // The user goes on without the local copy, whose folder is gone.
+    const abandoned = reached === 'dataset' ? local.id : null
     // Reaching it can finish an earlier replacement, which changes what the copy is of.
-    const existing = local && projects.findDatasetProject(info.projectId)
+    const existing = local && !abandoned ? projects.findDatasetProject(info.projectId) : null
     if (existing) {
       // A copy whose files the browser cleared has nothing to keep.
       let action = 'replace'
@@ -218,6 +221,8 @@ export async function openDatasetProject(
 
     log(`Downloading the project file "${path}" (${formatBytes(file.size)})`, 'info', 'Project')
     show('unpacking')
+    // Off the list only now, so giving up before this keeps it. Nothing on the disk goes.
+    if (abandoned) await projects.deleteProjectById(abandoned)
     const opened = await projects.importDatasetProject(file, {
       link: {
         org,

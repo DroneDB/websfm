@@ -66,6 +66,10 @@ export default {
     choose: 'Choose folder…',
     browser: 'Keep in browser',
     keeps: '“{name}” keeps its files in the folder “{folder}” on this computer.',
+    deleted:
+      'If you deleted the folder, use the copy in the dataset. This project then leaves your list; what is ' +
+      'still in the folder stays there.',
+    useDataset: 'Use dataset copy',
     failed: 'That did not work: {reason}.',
   },
   interrupted: {

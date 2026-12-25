@@ -364,6 +364,53 @@ describe('opening a project of a dataset whose local copy is in a folder', () =>
     expect(entry().folderName).toBe('moved')
   })
 
+  it('takes the dataset copy when the user deleted the folder', async () => {
+    folder.children.clear()
+    choose.mockResolvedValue(null).mockResolvedValueOnce('alt')
+    expect(await open(tab, { choose })).toEqual({ ok: true, id: originalId })
+    expect(choose).toHaveBeenCalledOnce()
+    expect(tab.projects.projects.filter((p) => p.id === originalId)).toHaveLength(1)
+    expect(entry().folderName).toBeUndefined()
+    expect(tab.projects.stateOf(originalId)).toBe('saved')
+    expect(folder.children.size).toBe(0)
+  })
+
+  it('keeps the entry of a deleted folder when the user gives up later', async () => {
+    folder.children.clear()
+    choose.mockResolvedValue(null).mockResolvedValueOnce('alt')
+    const full = async () => ({ free: 10, capped: false })
+    expect(await open(tab, { choose, storage: full, confirm: async () => false })).toMatchObject({ ok: false })
+    expect(entry().folderName).toBe('survey')
+  })
+
+  it.each([
+    ['connected', (projects) => projects.reconnectProjectFolder(originalId)],
+    ['chosen', (projects) => projects.relinkProjectFolder(originalId, folder)],
+  ])('is reached when its replacement stopped before the end and it is %s again', async (_, reach) => {
+    await open(tab, { choose })
+    const { removeEntry } = folder
+    folder.removeEntry = async (name, options) => {
+      await removeEntry.call(folder, name, options)
+      if (name === 'project.json') throw new Error('the tab closed')
+    }
+    const file = new Blob([server.files.get(SAVE_PATH)])
+    const link = { ...AT, path: SAVE_PATH, hash: 'h2' }
+    await expect(tab.projects.importDatasetProject(file, { link, replace: true })).rejects.toThrow('the tab closed')
+    folder.removeEntry = removeEntry
+    expect(folder.children.has('project.json')).toBe(false)
+
+    opfs.clearProjectRoot(originalId)
+    folder.permission = 'prompt'
+    const later = browser({ server, root: original.root })
+    await later.projects.loadIndex()
+    expect((await later.projects.openPlan(originalId)).action).toBe('reconnect')
+    expect(await reach(later.projects)).toEqual({ ok: true })
+    folder.permission = 'granted'
+    expect((await later.projects.openPlan(originalId)).action).toBe('open')
+    expect(await opfs.readProject(originalId)).toMatchObject({ id: originalId, name: 'Quarry' })
+    expect(Object.keys(await treeOf(folder)).some((p) => p.startsWith('.websfm-incoming'))).toBe(false)
+  })
+
   it('does not need the storage of the browser to replace it', async () => {
     await open(tab, { choose })
     server.put(SAVE_PATH, server.files.get(SAVE_PATH))

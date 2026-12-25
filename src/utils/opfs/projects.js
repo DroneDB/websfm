@@ -513,6 +513,18 @@ const optionalDirectory = async (dirHandle, name) => {
   }
 }
 
+/**
+ * The project.json of a replacement that was committed in the folder `dirHandle` and not
+ * finished, or null. The swap takes project.json away first and brings the new one last,
+ * so in between the folder has none and still is the project's.
+ */
+export async function interruptedReplacement(dirHandle) {
+  const incoming = await optionalDirectory(dirHandle, INCOMING_DIR)
+  if (!incoming || !(await readJson(incoming, MARKER))) return null
+  const files = await optionalDirectory(incoming, STAGED_FILES)
+  return files && readJson(files, 'project.json')
+}
+
 /** Start unpacking into project `projectId`; what an earlier, unfinished unpack left is removed. */
 export async function stageProject(projectId) {
   const dir = await getProjectDir(projectId, true)

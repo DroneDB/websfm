@@ -498,11 +498,13 @@ export const useProjectsStore = defineStore('projects', () => {
     }
     if (permission !== 'granted') return { ok: false, error: msg('error.folder.noPermission') }
     // A granted handle can still point at a folder that has since moved or been
-    // deleted; probing it now turns that into an honest "pick it again".
+    // deleted; probing it now turns that into an honest "pick it again". A replacement
+    // that was interrupted is finished by the openPlan that follows.
     try {
       await handle.getFileHandle('project.json')
     } catch {
-      return { ok: false, error: msg('error.folder.gone') }
+      if (!(await opfs.interruptedReplacement(handle).catch(() => null)))
+        return { ok: false, error: msg('error.folder.gone') }
     }
     opfs.setProjectRoot(id, handle)
     return { ok: true }
@@ -514,7 +516,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // no project here has is accepted (a copy that got its own).
   async function relinkProjectFolder(id, dirHandle) {
     assertOwned(id)
-    const data = await opfs.readJsonAt(dirHandle, 'project.json')
+    const data = (await opfs.readJsonAt(dirHandle, 'project.json')) ?? (await opfs.interruptedReplacement(dirHandle))
     const verdict = adoptFolderVerdict({ hasProjectJson: !!data, isEmpty: await opfs.dirIsEmpty(dirHandle) })
     if (!verdict.ok) return verdict
     const other = data.id !== id && projectEntry(data.id)

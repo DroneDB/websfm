@@ -139,7 +139,6 @@ and the result beside each line.
 | [ ] | NodeODX run with a `gcp_list.txt` that WebSfM exported: the file is accepted and the check points are reported as check points | Developer |
 | [ ] | Surveyed set with check points: gradual selection, then two adjustments. With no point removed between them, the check point errors differ by less than 1 mm | Developer |
 | [ ] | Complete run with a GPU against a real Registry: start from the Hub, all products, save, open, publish. The browser asks only Registry, the map and terrain servers and epsg.io | Developer |
-| [ ] | Name of the action in the Hub (now **Process on this computer**) | Owner |
 | [ ] | Switch the feature on at one server first (`AppSettings:LocalProcessing:Enabled`, off by default), then at the others | Owner |
 
 The release tag and address in the checklist are those of the first release. Put the new

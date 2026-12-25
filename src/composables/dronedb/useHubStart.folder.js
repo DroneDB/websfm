@@ -54,8 +54,9 @@ export async function chooseFolder({ bytes, message, fits = true, accept = () =>
 /**
  * Bring the files of project `id` within reach of this tab. Those of a folder are read
  * through a handle that each tab connects, which the browser may allow only after a click;
- * a folder that moved is chosen again.
- * @returns {Promise<boolean>} false when the user gave up
+ * a folder that moved is chosen again. One that was deleted cannot be: the user can then
+ * go on with the copy in the dataset.
+ * @returns {Promise<'reached'|'dataset'|null>} null when the user gave up
  */
 export async function reachProject(id, { choose = chooseDialog } = {}) {
   const projects = useProjectsStore()
@@ -63,22 +64,24 @@ export async function reachProject(id, { choose = chooseDialog } = {}) {
   for (;;) {
     const plan = await projects.openPlan(id)
     const entry = projects.projects.find((p) => p.id === id)
-    if (!isFolderProject(entry)) return true
+    if (!isFolderProject(entry)) return 'reached'
     // The browser also allows a folder that is no longer there.
-    if (plan.action === 'open' && (await projects.hasProjectFiles(id))) return true
+    if (plan.action === 'open' && (await projects.hasProjectFiles(id))) return 'reached'
     const connectable = plan.action === 'reconnect'
     const answer = await choose({
       title: t(connectable ? 'dialog.folderReconnect.titleReconnect' : 'dialog.folderReconnect.titleFind'),
       message: [
         t('dronedb.folder.keeps', { name: entry.name, folder: entry.folderName }),
         t(connectable ? 'dialog.folderReconnect.permission' : 'dialog.folderReconnect.gone'),
+        ...(connectable ? [] : [t('dronedb.folder.deleted')]),
         ...(error ? [t('dronedb.folder.failed', { reason: tx(error) })] : []),
       ].join(' '),
       confirmLabel: t(connectable ? 'dialog.folderReconnect.connect' : 'dialog.folderReconnect.choose'),
-      altLabel: connectable ? t('dialog.folderReconnect.choose') : '',
+      altLabel: t(connectable ? 'dialog.folderReconnect.choose' : 'dronedb.folder.useDataset'),
       danger: false,
     })
-    if (!answer) return false
+    if (!answer) return null
+    if (!connectable && answer === 'alt') return 'dataset'
     let result
     if (connectable && answer === 'confirm') result = await projects.reconnectProjectFolder(id)
     else {

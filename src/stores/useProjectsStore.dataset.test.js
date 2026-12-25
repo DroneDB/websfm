@@ -474,11 +474,15 @@ describe('a project in a folder that holds other files', () => {
     'data/customers.json': '{}',
     'products/prices.json': '{}',
     'internal/runs/marathon.pdf': 'marathon',
+    'internal/runs/dataset-photos/holiday.jpg': 'holiday',
     'internal/history/family.json': '{}',
   }
   const OWN = {
     'data/measurements.json': '{}',
     'internal/runs/detect.json': '{}',
+    'internal/runs/dataset-photos/pending.json': '{}',
+    'internal/runs/dataset-photos/12.jpg': 'half a photo',
+    'internal/runs/dataset-photos/0b5e7c1a-3f7d-4c55-9a51-6f0c2f1f9d11': 'half a photo',
     'internal/history/gcps.1700000000000.json': '{}',
     'internal/backups/data/gcps.json.v3.bak': '{}',
   }

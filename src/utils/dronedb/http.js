@@ -1,5 +1,6 @@
-// What every request to the Registry shares: reading an answer, and the two refusals that
-// only mean "not now" (too many requests, a task holds the dataset).
+// What every request to the Registry shares: reading an answer, comparing a file with the
+// hash of its entry, and the two refusals that only mean "not now" (too many requests, a
+// task holds the dataset).
 
 import { BUSY_LIMIT_MS, BUSY_WAIT_MS, DEFAULT_RETRY_AFTER_MS } from '../../core/dronedb/protocol.js'
 import { DroneDbError, abortError, isAbort } from './errors.js'
@@ -63,6 +64,20 @@ export function contentRange(response) {
   if (!match) return null
   const [, start, end, total] = match
   return { start: start === undefined ? null : Number(start), end: Number(end ?? -1), total: Number(total) }
+}
+
+// WebCrypto has no streaming digest: a file is read whole to be hashed.
+const HASH_CHECK_LIMIT = 256 * 1024 * 1024
+const SHA256_HEX = /^[0-9a-f]{64}$/i
+
+/** Whether an entry with this hash can be compared with a file of `size` bytes. */
+export const canCheckHash = (hash, size) => SHA256_HEX.test(hash ?? '') && size <= HASH_CHECK_LIMIT
+
+/** Whether the bytes of a blob are those of the dataset entry with this hash. */
+export async function hasHash(blob, hash) {
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return hex === hash.toLowerCase()
 }
 
 const KINDS = { 401: 'unauthorized', 403: 'forbidden', 404: 'notFound' }

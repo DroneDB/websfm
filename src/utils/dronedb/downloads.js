@@ -9,23 +9,16 @@
 //   read()        → Promise<Blob>, optional: the whole file, to check its hash
 //
 // The size of every file is checked. The SHA-256 of the dataset entry is checked only for
-// a file put together from more than one answer, the one case where bytes of two versions
-// could meet. WebCrypto has no streaming digest, so checking every file would mean reading
-// each one back into memory; a file received in one answer has TLS and the size for it.
+// a file that did not come in one answer of this queue: one put together from parts, or
+// one found complete at the start, which an earlier page may have put together. Only there
+// can bytes of two versions meet. WebCrypto has no streaming digest, so checking every file
+// would mean reading each one back into memory; one answer has TLS and the size for it.
 
 import { MAX_PARALLEL_DOWNLOADS } from '../../core/dronedb/protocol.js'
 import { mapConcurrent } from '../concurrency.js'
 import { createEmitter } from './emitter.js'
 import { DroneDbError, cancelledError, isAbort } from './errors.js'
-import { contentRange, errorFromResponse, validatorOf } from './http.js'
-
-const HASH_CHECK_LIMIT = 256 * 1024 * 1024
-const SHA256_HEX = /^[0-9a-f]{64}$/i
-
-async function sha256Hex(blob) {
-  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-}
+import { canCheckHash, contentRange, errorFromResponse, hasHash, validatorOf } from './http.js'
 
 const sizeMismatch = (file, got) =>
   new DroneDbError('sizeMismatch', `The server sent ${got} bytes of a file of ${file.size}`, { retryable: true })
@@ -55,7 +48,15 @@ const empty = (sink) => inStorage(async () => (await sink.open(0)).close())
  */
 export function createDownloadQueue({ api, files, concurrency = MAX_PARALLEL_DOWNLOADS }) {
   const events = createEmitter()
-  const records = files.map((file) => ({ file, done: false, error: null, loaded: 0, validator: null }))
+  // `oneAnswer`: what the sink holds came in one answer of this queue.
+  const records = files.map((file) => ({
+    file,
+    done: false,
+    error: null,
+    loaded: 0,
+    validator: null,
+    oneAnswer: false,
+  }))
   const totalBytes = files.reduce((n, f) => n + f.size, 0)
   let controller = null
   let running = null
@@ -100,6 +101,7 @@ export function createDownloadQueue({ api, files, concurrency = MAX_PARALLEL_DOW
       await discard(response)
       throw error
     })
+    record.oneAnswer = offset === 0
     const reader = response.body.getReader()
     let received = offset
     setLoaded(record, received)
@@ -133,21 +135,24 @@ export function createDownloadQueue({ api, files, concurrency = MAX_PARALLEL_DOW
     await inStorage(() => writer.close())
   }
 
-  async function checkHash(record) {
+  // Whether the complete file in the sink is the one of its entry; empties the sink when not.
+  async function isIntact(record) {
     const { sink, hash, size } = record.file
-    if (!sink.read || !SHA256_HEX.test(hash ?? '') || size > HASH_CHECK_LIMIT) return
-    const actual = await inStorage(async () => sha256Hex(await sink.read()))
-    if (actual === hash.toLowerCase()) return
+    if (record.oneAnswer || !sink.read || !canCheckHash(hash, size)) return true
+    if (await inStorage(async () => hasHash(await sink.read(), hash))) return true
     await empty(sink)
     setLoaded(record, 0)
-    throw new DroneDbError('hashMismatch', 'The file is not the one of the dataset entry', { retryable: true })
+    return false
   }
 
   async function fetchFile(record, signal) {
     const { file } = record
     let have = await inStorage(() => file.sink.size())
     // An empty file is still asked for, so that the sink makes it.
-    if (have === file.size && have > 0) return setLoaded(record, have)
+    if (have === file.size && have > 0) {
+      if (await isIntact(record)) return setLoaded(record, have)
+      have = 0
+    }
     if (have > file.size) have = 0
     let response = await request(record, have, signal)
     // The server has fewer bytes than the part: it is another file now.
@@ -160,7 +165,8 @@ export function createDownloadQueue({ api, files, concurrency = MAX_PARALLEL_DOW
     const offset = await offsetOf(record, response, have)
     record.validator = validatorOf(response)
     await receive(record, response, offset, signal)
-    if (offset > 0) await checkHash(record)
+    if (!(await isIntact(record)))
+      throw new DroneDbError('hashMismatch', 'The file is not the one of the dataset entry', { retryable: true })
   }
 
   async function runOne(record, signal) {

@@ -4,12 +4,12 @@
 // requests to other services. The `typeof` keeps plain Node scripts, which have no Vite
 // define, importing this as the upstream build.
 
+import { HUB_BUILD_NUMBER } from './dronedb/hubBuild.js'
+
 /* global __HUB_BUILD__ */
 export const HUB_BUILD = typeof __HUB_BUILD__ !== 'undefined' && __HUB_BUILD__
 
-// Counts the DroneDB builds of one WebSfM version. The application version stays the
-// upstream one, so upstream opens the projects saved here.
-export const HUB_BUILD_NUMBER = 1
+export { HUB_BUILD_NUMBER }
 
 export const HUB_SOURCE_URL = 'https://github.com/DroneDB/websfm'
 

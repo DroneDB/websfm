@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { basename, makeNameResolver, stem, relinkImageRecord } from './nameMatch.js'
+import { basename, makeCandidateFinder, makeNameResolver, stem, relinkImageRecord } from './nameMatch.js'
 
 describe('basename / stem', () => {
   it('handles both separators and missing extensions', () => {
@@ -70,6 +70,29 @@ describe('makeNameResolver', () => {
 
   it('tolerates a missing entry list', () => {
     expect(makeNameResolver(undefined)('x.jpg')).toBe(null)
+  })
+})
+
+describe('makeCandidateFinder', () => {
+  const find = makeCandidateFinder(
+    [
+      { id: 'a', name: 'DSC_0001.JPG' },
+      { id: 'b', name: 'b', originalName: 'DSC_0001.JPG', datasetPath: 'south/DSC_0001.JPG' },
+      { id: 'c', name: 'dsc_0002.tif' },
+      { id: 'd', name: 'DSC_0002.jpg' },
+    ],
+    { names: (e) => [e.name, e.originalName, e.datasetPath] },
+  )
+
+  it.each([
+    ['DSC_0001.JPG', ['a', 'b']],
+    ['south/DSC_0001.JPG', ['b']],
+    ['DSC_0002.jpg', ['d']],
+    ['DSC_0002', ['c', 'd']],
+    ['nope.jpg', []],
+    ['', []],
+  ])('names every image of the strictest tier for %j', (name, ids) => {
+    expect(find(name)).toEqual(ids)
   })
 })
 

@@ -1,7 +1,7 @@
 // The photos of a dataset into a project, against a fake Registry, a memory folder and a
 // stand-in for the project's photo list.
 import { describe, it, expect, vi } from 'vitest'
-import { bytes, fakeApi, json, memorySink, noAnswer } from '../../utils/dronedb/fakeRegistry.testutil.js'
+import { bytes, fakeApi, json, memoryPhotoFolder, noAnswer } from '../../utils/dronedb/fakeRegistry.testutil.js'
 import { createPhotoImport, pendingList } from './photoImport.js'
 
 const PROJECT = 'p1'
@@ -13,37 +13,8 @@ const record = (gcpFile = null) => ({
   photos: Object.entries(content).map(([path, data]) => ({ path, hash: `h-${path}`, size: data.length })),
 })
 
-// The list and the downloaded files, as utils/dronedb/pendingPhotos.js keeps them.
-function memoryFolder(list) {
-  const files = new Map()
-  const sinks = new Map()
-  let saved = list && structuredClone(list)
-  const sinkOf = (name) => {
-    if (!sinks.has(name)) sinks.set(name, memorySink())
-    return sinks.get(name)
-  }
-  return {
-    files,
-    sinks,
-    get list() {
-      return saved
-    },
-    read: async () => saved && structuredClone(saved),
-    write: async (_, next) => {
-      saved = structuredClone(next)
-    },
-    sink: (_, name) => sinkOf(name),
-    file: async (_, name) => new File([sinkOf(name).data], name),
-    remove: async (_, name) => void sinks.delete(name),
-    clear: async () => {
-      saved = null
-      sinks.clear()
-    },
-  }
-}
-
 function setup({ list = pendingList(record()), fail = {}, unsaved = [], gcpText = 'EPSG:4326' } = {}) {
-  const storage = memoryFolder(list)
+  const storage = memoryPhotoFolder(list)
   const requests = []
   const { api } = fakeApi((call) => {
     const path = decodeURIComponent(call.url.split('/download/')[1])

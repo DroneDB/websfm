@@ -97,7 +97,8 @@ describe('download queue', () => {
   ]
   it.each(held)('%s', async (_name, initial, change, ranges, outcome) => {
     const sink = memorySink(initial)
-    const file = { id: 'a', url: url('a.jpg'), size: 100, hash: await sha256(whole), sink, ...change }
+    const deliver = vi.fn(async () => {})
+    const file = { id: 'a', url: url('a.jpg'), size: 100, hash: await sha256(whole), sink, deliver, ...change }
     const { queue, fetch } = run(fileRoute({ 'a.jpg': whole }), [file])
 
     const summary = await queue.start()
@@ -105,6 +106,7 @@ describe('download queue', () => {
     expect(fetch.calls.map((c) => c.headers.get('Range'))).toEqual(ranges)
     expect(summary.failed[0]?.error.kind ?? 'done').toBe(outcome)
     expect(sink.data).toEqual(outcome === 'done' ? whole : new Uint8Array())
+    expect(deliver).toHaveBeenCalledTimes(outcome === 'done' ? 1 : 0)
   })
 
   it.each([

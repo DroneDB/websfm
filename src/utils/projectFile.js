@@ -55,8 +55,10 @@ import {
   isSafeId,
 } from '../core/dronedb/projectSummary.js'
 import { REVISION_SKIP_DIRS, revisionOf, withoutLocalFields } from '../core/dronedb/projectState.js'
+import { createWorkflow, normalizeWorkflow } from '../core/workflow.js'
 import { projectFormatOf, projectFormatProblem, PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { pluralize } from '../core/textFormat.js'
+import { MOVED_DOCUMENTS } from '../core/projectLayout.js'
 import { PROJECT_FILE_TUNING } from '../core/tuning.js'
 
 // ── Save target ───────────────────────────────────────────────────────────────
@@ -676,6 +678,23 @@ function ofListedPhotos(files, project) {
   return files.filter((f) => isProjectFile(f.relPath, ids))
 }
 
+// Opening a project that has no workflow gives it an empty one, which is saved. A document
+// that holds no more says the same as no document.
+const workflowContent = ({ id: _id, createdAt: _created, updatedAt: _updated, ...content }) => JSON.stringify(content)
+function holdsNoWorkflow(document) {
+  const { workflows, runs } = document ?? {}
+  if (!Array.isArray(workflows) || workflows.length > 1 || runs?.length) return false
+  const untouched = workflowContent(normalizeWorkflow(createWorkflow()))
+  return workflows.every((workflow) => workflowContent(workflow) === untouched)
+}
+
+const WORKFLOWS_PATH = MOVED_DOCUMENTS['workflows.json']
+
+// The revision marker of files with their `text`, as a save plans them or as they are in
+// storage.
+const markerOf = (files) =>
+  revisionOf(files.filter((f) => f.relPath !== WORKFLOWS_PATH || !holdsNoWorkflow(parsedOrNull(f.text))))
+
 // The files of a project for a dataset save: [{ relPath, size, bytes }] for a JSON
 // document, [{ relPath, size, lastModified, current() }] for any other.
 async function collectDatasetFiles(projectId, log) {
@@ -773,7 +792,7 @@ export async function planProjectArchive({
     log(`${pluralize(lost.length, 'photo')} without an original: the project file cannot hold them`, 'warn')
 
   const summary = photoSummary(records, detail)
-  const revision = await revisionOf(
+  const revision = await markerOf(
     files
       // As projectRevision: a binary document names its generation files.
       .filter((f) => !opfs.binaryDocumentOf(f.relPath))
@@ -833,5 +852,5 @@ export async function projectRevision(projectId) {
     files.push({ relPath, size: file.size, lastModified: file.lastModified, text })
     if (relPath === 'project.json') project = parsedOrNull(text)
   }
-  return revisionOf(ofListedPhotos(files, project))
+  return markerOf(ofListedPhotos(files, project))
 }

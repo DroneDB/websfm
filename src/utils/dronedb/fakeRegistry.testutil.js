@@ -66,6 +66,35 @@ export function memorySink(initial = []) {
   return sink
 }
 
+/** The list and the downloaded files, as utils/dronedb/pendingPhotos.js keeps them. */
+export function memoryPhotoFolder(list = null) {
+  const files = new Map()
+  const sinks = new Map()
+  let saved = list && structuredClone(list)
+  const sinkOf = (name) => {
+    if (!sinks.has(name)) sinks.set(name, memorySink())
+    return sinks.get(name)
+  }
+  return {
+    files,
+    sinks,
+    get list() {
+      return saved
+    },
+    read: async () => saved && structuredClone(saved),
+    write: async (_, next) => {
+      saved = structuredClone(next)
+    },
+    sink: (_, name) => sinkOf(name),
+    file: async (_, name) => new File([sinkOf(name).data], name),
+    remove: async (_, name) => void sinks.delete(name),
+    clear: async () => {
+      saved = null
+      sinks.clear()
+    },
+  }
+}
+
 /**
  * The download endpoint over `files` (path → bytes), with ranges. `cut[path]` ends the
  * next answer for that file after so many bytes, as a lost connection does.

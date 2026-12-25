@@ -7,7 +7,7 @@ import { useGcpsStore } from '../../stores/useGcpsStore.js'
 import { useImagesStore } from '../../stores/useImagesStore.js'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import { createDatasetClient } from '../../utils/dronedb/dataset.js'
-import { datasetRoute, fakeApi } from '../../utils/dronedb/fakeRegistry.testutil.js'
+import { datasetRoute, fakeApi, memoryPhotoFolder } from '../../utils/dronedb/fakeRegistry.testutil.js'
 import { createUploader } from '../../utils/dronedb/uploads.js'
 import { flushPersistence } from '../../utils/persistence.js'
 import { createSaveToDataset } from './useSaveToDataset.js'
@@ -37,7 +37,8 @@ export function browser({ server = datasetRoute(), root = memoryDirectory() } = 
   const projects = useProjectsStore()
   const images = useImagesStore()
   const gcps = useGcpsStore()
-  return { server, root, projects, images, gcps, droneDb: connect(server), log: vi.fn() }
+  const storage = memoryPhotoFolder()
+  return { server, root, projects, images, gcps, storage, droneDb: connect(server), log: vi.fn() }
 }
 
 export async function openLocal({ projects, images }, id) {

@@ -7,6 +7,8 @@
 //   open(offset)  → Promise<{ write(bytes), close(), abort() }>: keeps the first `offset`
 //                   bytes and appends; close() keeps what was written, abort() drops it
 //   read()        → Promise<Blob>, optional: the whole file, to check its hash
+// A file may have deliver() → Promise: it takes the file from its sink once it is whole
+// and checked, before the file counts as done.
 //
 // The size of every file is checked. The SHA-256 of the dataset entry is checked only for
 // a file that did not come in one answer of this queue: one put together from parts, or
@@ -41,7 +43,8 @@ const empty = (sink) => inStorage(async () => (await sink.open(0)).close())
 /**
  * @param {object} options
  * @param {Function} options.api from createApi()
- * @param {{ id: string, url: string, size: number, hash?: string, sink: object }[]} options.files
+ * @param {{ id: string, url: string, size: number, hash?: string, sink: object,
+ *   deliver?: () => Promise<void> }[]} options.files
  *
  * Events: `file` ({ id, status: 'loading' | 'done' | 'failed', error? }) and `progress`
  * ({ loadedBytes, totalBytes, doneFiles, failedFiles, totalFiles }).
@@ -175,6 +178,7 @@ export function createDownloadQueue({ api, files, concurrency = MAX_PARALLEL_DOW
     events.emit('file', { id, status: 'loading' })
     try {
       await fetchFile(record, signal)
+      if (record.file.deliver) await inStorage(record.file.deliver)
       record.done = true
       events.emit('file', { id, status: 'done' })
     } catch (error) {

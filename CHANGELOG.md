@@ -5,6 +5,25 @@ Notable changes to WebSfM. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Process the photos of a DroneDB dataset.** In DroneDB, **Process on this computer** (Beta) opens the selected photos as a new project, and the photos and results stay on your computer until you save or publish them. A download that stops continues where it was, the sign-in is renewed while the tab is open, a large set can go in a folder on your disk, and each user of a browser sees only their own local projects.
+- **Keep a project in its dataset.** **Export ▸ Save to DroneDB** writes the project as one `.websfm` file in the dataset, and **Open project** in DroneDB brings it back on any computer. Photos that the dataset has are not copied into the file, depth maps are left out unless you include them, and a file that someone else changed in the meantime is never written over.
+- **Publish results to DroneDB.** **Export ▸ Publish to DroneDB** uploads the main orthophoto, DSM, DTM, point cloud and mesh to the dataset of the project. It asks before it replaces a file, and **Retry failed** sends only what is missing.
+- **The limits of your computer in a project from DroneDB.** The project starts with a memory budget, detail and mesh quality for this computer, and a step that does not fit is not started but offers a lower detail. Before the first adjustment WebSfM also asks how accurate ground control points without an accuracy are, and during the long steps it estimates the time left to the orthophoto.
+- **Ground control lists of ODM.** Import reads a `gcp_list.txt` with its coordinate system, photo marks and check points (names that start with `CHK-`). Save to DroneDB and Publish to DroneDB can write one from the marks of the project.
+
+### Changed
+- **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
+
+### Fixed
+- **Classify Points works on very large clouds.** A cloud too large for one worker is classified in tiles on several workers, with the same result as in one piece. Vegetation and buildings no longer stop at about 17 million voxels, and the classes of a large cloud are right after the project is opened again.
+- **An adjustment after an edit keeps the weights of its run.** Gradual selection and Optimize cameras weigh the tie points and hold the camera rig as Sparse Model did, so the model no longer moves for that reason alone.
+- **A large mesh completes or offers a lower quality.** A surface too large for the first solver goes to the 64-bit one, and where the browser has none, WebSfM offers to build the mesh again at a lower quality.
+- **A DEM right after a dense cloud.** DEM waits until the index of a large point cloud is built, and cancelling it leaves that work running.
+
+### Removed
+- **Not in the DroneDB build.** The build that DroneDB hosts has no assistant, no functions that need learned models, no example projects, no place search, no satellite or Copernicus catalogues, no tile servers of your own, no What's New and no offline install. Report a problem saves a text file for you to send, and About shows the DroneDB build number and links the source of the build.
+
 ## [1.2.0] — 2026-12-22
 
 ### Added

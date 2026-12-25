@@ -83,12 +83,46 @@ cannot be recomputed at all.
 | `data/measurements.json` | `useMeasurementsStore` | saved measurements | user data |
 | `data/footprints.json` | `useFootprintsStore` | vector sets: image footprints, contours, imported polygons and lines, boxes marked on a map | a run, or user data (imports) |
 | `data/workflows.json` | `useWorkflowsStore` | Workflow Builder graphs and their run records | user data |
-| `data/dronedb.json` | a save into a dataset ([`projectSummary.js`](../src/core/dronedb/projectSummary.js)) | only in a `.websfm` file kept in a DroneDB dataset, never in a project folder: the project ID, the dataset and the path of the file, the build that wrote it, a summary, and the photos that are not in the file because the dataset has them (`uuid`, `path`, `hash`). It is not copied when the file is opened, and each save writes a new one | — |
+| `data/dronedb.json` | a save into a dataset ([`projectSummary.js`](../src/core/dronedb/projectSummary.js)) | only in a `.websfm` file kept in a DroneDB dataset, never in a project folder: the project ID, the dataset and the path of the file, the build that wrote it, a summary, and the photos that are not in the file because the dataset has them. See [below](#the-document-of-a-file-in-a-dataset). It is not copied when the file is opened, and each save writes a new one | — |
 | `internal/runs/<stage>.json` | the stage's run (detect, match, depth) | a run journal while the run is under way ([`runJournal.js`](../src/core/runJournal.js)); left behind by a tab that died, it lets the run continue; never archived | — |
 | `internal/log.ndjson`, `internal/log-<nnnn>.ndjson` | `useLogStore` | the console, one line per entry: `log.ndjson` is appended to, and past 4 MiB it moves aside as the next numbered segment, the oldest beyond 15 removed ([`log.js`](../src/utils/opfs/log.js)); a version that knows only `log.ndjson` reads the newest segment; never archived, copied with a move between storages | — |
 | `internal/history/<stem>.<time>.json` | the `data/` documents' saves ([`documents.js`](../src/utils/opfs/documents.js)) | earlier versions of the `data/` documents, the one on disk copied before a save writes over it when the newest copy is old enough, the last 20 of each, and before a purge or a restore whatever its age; `<time>` is when that version was saved, in ms ([`documentHistory.js`](../src/core/documentHistory.js)); Project Settings ▸ Automatic backups puts one back; never archived | — |
 | `internal/backups/<path>.v<n>.bak`, `internal/format-migration.json` | format migration | the copies a migration kept, and its progress while it runs; never archived | — |
 | `data/<name>.unreadable.json`, `<path>.unreadable.json` | opening or migrating a project | a document that was there but could not be read or parsed, set aside before the project went on without it ([`base.js`](../src/utils/opfs/base.js) `readJsonDocument`); one whose bytes could not even be copied is not written over in that session, and a migration stops before it | user data |
+
+### Two clouds can name the same file
+
+`reconstruction/reconstruction.json` maps each array of each cloud (`<cloud id>.<array>`)
+to a binary file, in `binaryFiles`. Two entries can name the same file. Classify Points of
+a large cloud adds classes to the points it was given, without a copy of them, so the new
+cloud can name the positions, colours and normals files of its source and writes only its
+own arrays. A save removes a file only when no cloud names it any more, a project file
+holds it once, and after a load the clouds share one copy in memory. A tool that reads or
+rewrites a project must not take a file to belong to one cloud only. The layout of the
+document is unchanged, so this needs no migration.
+
+### The document of a file in a dataset
+
+`data/dronedb.json` holds:
+
+| Field | Contents |
+| --- | --- |
+| `schema` | version of this document, now 1 |
+| `hubBuild` | the DroneDB build that wrote the file ([DRONEDB.md](../DRONEDB.md#build-number)) |
+| `projectId` | the ID the project keeps in each copy opened from the file |
+| `org`, `ds`, `path` | organization, dataset and path the file was saved to |
+| `summary` | `photos`, `megapixels`, `detail` (or null) and `photoBytes`, to judge the project before the download |
+| `references` | `uuid`, `path` and `hash` of each photo that stayed in the dataset |
+
+It is read before the download. A file with a higher `hubBuild` or `schema` than the
+running build knows is refused as written by a newer version. A document with a missing or
+unsafe value is refused too. Opening from DroneDB links the local copy to the dataset and
+path where the user opened the file, whatever the document says there.
+
+A referenced photo is not in the file. A `.websfm` file downloaded from a dataset and
+opened from disk therefore lacks the pixels of those photos. The fork does not copy the
+document into that project. Upstream WebSfM does not know it: it unpacks it like any other
+file and does not fetch the referenced photos.
 
 ### Files that belong to the project
 

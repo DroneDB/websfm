@@ -51,18 +51,18 @@ export function createDatasetClient({ api, org, ds }) {
   }
 
   /**
-   * The free storage that counts for an upload is that of the organization's owner, and the
-   * server only tells a user their own. → `{ known: false }` for another owner, else
-   * `{ known: true, free }` with `free` null when there is no limit.
+   * The storage user `userId` has left for an upload, in bytes; null when there is no limit
+   * or it is not theirs that counts. An upload counts for the owner of the organization, and
+   * the server only tells a user their own storage.
    */
-  async function freeQuota(userId, { signal } = {}) {
+  async function freeStorage(userId, { signal } = {}) {
     const answer = await get(organizationUrl(org), { signal })
     // The address of an organization named "public" answers the public list.
     const organization = Array.isArray(answer) ? answer.find((o) => o.slug === org) : answer
-    if (!userId || organization?.owner !== userId) return { known: false }
+    if (!userId || organization?.owner !== userId) return null
     const { total, used } = await get(userStorageUrl(), { signal })
-    return { known: true, free: total === null || total === undefined ? null : Math.max(0, total - used) }
+    return total === null || total === undefined ? null : Math.max(0, total - used)
   }
 
-  return { search, list, entry, entries, freeQuota }
+  return { search, list, entry, entries, freeStorage }
 }

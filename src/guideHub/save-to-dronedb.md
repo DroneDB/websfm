@@ -18,8 +18,8 @@ the dataset.
 ## Saving
 The default folder is `local_processing/` and the project's name. The depth maps are the
 largest part of a project and are left out unless you include them: WebSfM calculates them
-again when a step needs them. The dialog shows the size of the file both ways, and the free
-storage when it can be known. With GCP marks it can also write `gcp_list.txt` beside the
+again when a step needs them. The dialog shows the size of the file both ways, and warns
+you when it does not fit in your storage. With GCP marks it can also write `gcp_list.txt` beside the
 file.
 
 A file that is there already is only replaced when you choose **Replace**. A project that

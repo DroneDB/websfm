@@ -71,8 +71,8 @@ export function createSaveToDataset({ droneDb, projects, images, gcps, flush = f
     writeGcp: false,
     /** { withDepthmaps, withoutDepthmaps } bytes */
     sizes: null,
-    /** createDatasetClient().freeQuota */
-    quota: null,
+    /** createDatasetClient().freeStorage */
+    freeStorage: null,
     /** null without marks, { points, marks, unassigned } or { refused, photos } */
     gcp: null,
     /** A message key about the form, e.g. 'nameTaken'. */
@@ -148,10 +148,10 @@ export function createSaveToDataset({ droneDb, projects, images, gcps, flush = f
       await flush()
       state.sizes = (await plan(savePath(state.folder, state.name).path)).sizes
       state.gcp = gcpOffer()
-      // Unknown when it cannot be asked: the server still says when there is no room.
-      state.quota = await client()
-        .freeQuota(droneDb.userId.value)
-        .catch(() => ({ known: false }))
+      // Only for a warning: the server still says when there is no room.
+      state.freeStorage = await client()
+        .freeStorage(droneDb.userId.value)
+        .catch(() => null)
       state.phase = 'form'
     } catch (error) {
       fail(error)

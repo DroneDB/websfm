@@ -160,7 +160,8 @@ test('a project is saved, not over the work of someone else, and opened in anoth
 }) => {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  const server = datasetRoute({ storage: { total: 5e9, used: 0 } })
+  const storage = { total: 5e9, used: 5e9 - 10 }
+  const server = datasetRoute({ storage })
   await serve(context, server)
   await start(page)
 
@@ -209,7 +210,8 @@ test('a project is saved, not over the work of someone else, and opened in anoth
   await expect(dialog.getByRole('textbox', { name: 'File name' })).toHaveValue('Quarry.websfm')
   await expect(dialog.getByRole('checkbox', { name: 'Include the depth maps' })).not.toBeChecked()
   await expect(dialog.locator('[data-test="sizes"]')).toContainText('File with depth maps:')
-  await expect(dialog.getByText(/^Free storage:/)).toBeVisible()
+  await expect(dialog.getByText('You have 10 B of storage left and this file is')).toBeVisible()
+  storage.used = 0
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(dialog.getByRole('status')).toHaveText('The project is saved in the dataset.')
   await expect(dialog.getByRole('link', { name: 'Open the folder in DroneDB' })).toHaveAttribute(
@@ -242,6 +244,7 @@ test('a project is saved, not over the work of someone else, and opened in anoth
   expect(server.text(SAVE_PATH)).toBe('the work of someone else')
   await dialog.getByRole('button', { name: 'New name' }).click()
   await expect(dialog.getByRole('textbox', { name: 'File name' })).toHaveValue('Quarry (2).websfm')
+  await expect(dialog.getByText(/storage/i)).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await expect(dialog.getByRole('status')).toBeVisible()
   await expect(badge).toHaveText('Saved')

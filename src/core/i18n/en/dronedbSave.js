@@ -9,12 +9,7 @@ export default {
   depthmapsHint: 'The largest part of a project. Without them WebSfM calculates them again when a step needs them.',
   sizeWithout: 'File without depth maps: {size}',
   sizeWith: 'File with depth maps: {size}',
-  quota: {
-    short: 'The organization has {free} free and the file is {size}: the upload can be refused.',
-    free: 'Free storage: {free}',
-    unlimited: 'The storage of the organization has no limit.',
-    unknown: 'The free storage of the organization is not known.',
-  },
+  storageShort: 'You have {free} of storage left and this file is {size}. DroneDB can refuse the upload.',
   gcp: {
     write:
       'Also write gcp_list.txt ({points, plural, one {# point} other {# points}}, {marks, plural, one {# mark} other {# marks}})',

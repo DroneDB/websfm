@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultSaveTarget, freeName, quotaVerdict, savePath } from './saveTarget.js'
+import { defaultSaveTarget, exceedsStorage, freeName, savePath } from './saveTarget.js'
 
 describe('where a project is saved', () => {
   it.each([
@@ -28,12 +28,11 @@ describe('where a project is saved', () => {
   })
 
   it.each([
-    [{ known: false }, 'unknown'],
-    [null, 'unknown'],
-    [{ known: true, free: null }, 'unlimited'],
-    [{ known: true, free: 100 }, 'enough'],
-    [{ known: true, free: 99 }, 'short'],
-  ])('judges the storage %o for 100 bytes', (quota, verdict) => {
-    expect(quotaVerdict(quota, 100)).toBe(verdict)
+    [60, 61, true],
+    [60, 60, false],
+    [0, 1, true],
+    [null, 1e12, false],
+  ])('with %s bytes left, a file of %s does not fit: %s', (free, bytes, short) => {
+    expect(exceedsStorage(free, bytes)).toBe(short)
   })
 })

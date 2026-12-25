@@ -8,7 +8,7 @@ import WarnBox from '../modals/ui/WarnBox.vue'
 import TransferList from './TransferList.vue'
 import { useDroneDb } from '../../composables/dronedb/useDroneDb.js'
 import { useSaveToDataset } from '../../composables/dronedb/useSaveToDataset.js'
-import { quotaVerdict, savePath } from '../../core/dronedb/saveTarget.js'
+import { exceedsStorage, savePath } from '../../core/dronedb/saveTarget.js'
 import { fmtBytes, t } from '../../composables/useI18n.js'
 
 const emit = defineEmits(['close'])
@@ -17,7 +17,6 @@ const save = useSaveToDataset()
 const { state } = save
 
 const size = computed(() => state.sizes?.[state.includeDepthmaps ? 'withDepthmaps' : 'withoutDepthmaps'] ?? 0)
-const quota = computed(() => quotaVerdict(state.quota, size.value))
 const validPath = computed(() => !!savePath(state.folder, state.name))
 const sessionEnded = computed(() => droneDb.sessionState.value === 'expired')
 
@@ -67,13 +66,9 @@ onBeforeUnmount(() => {
         {{ t('dronedbSave.sizeWithout', { size: fmtBytes(state.sizes.withoutDepthmaps) }) }}<br />
         {{ t('dronedbSave.sizeWith', { size: fmtBytes(state.sizes.withDepthmaps) }) }}
       </p>
-      <WarnBox v-if="quota === 'short'">
-        {{ t('dronedbSave.quota.short', { free: fmtBytes(state.quota.free), size: fmtBytes(size) }) }}
+      <WarnBox v-if="exceedsStorage(state.freeStorage, size)">
+        {{ t('dronedbSave.storageShort', { free: fmtBytes(state.freeStorage), size: fmtBytes(size) }) }}
       </WarnBox>
-      <p v-else-if="quota === 'enough'" class="line dim">
-        {{ t('dronedbSave.quota.free', { free: fmtBytes(state.quota.free) }) }}
-      </p>
-      <p v-else class="line dim">{{ t(`dronedbSave.quota.${quota}`) }}</p>
 
       <template v-if="state.gcp">
         <WarnBox v-if="state.gcp.refused === 'sameOriginalName'">

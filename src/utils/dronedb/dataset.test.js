@@ -29,16 +29,16 @@ describe('dataset client', () => {
   })
 
   it.each([
-    ['the owner', 'u1', 'u1', { total: 100, used: 30 }, { known: true, free: 70 }],
-    ['an owner over the limit', 'u1', 'u1', { total: 100, used: 130 }, { known: true, free: 0 }],
-    ['an owner without a limit', 'u1', 'u1', { total: null, used: 30 }, { known: true, free: null }],
-    ['another user', 'u2', 'u1', null, { known: false }],
+    ['the owner', 'u1', 'u1', { total: 100, used: 30 }, 70],
+    ['an owner over the limit', 'u1', 'u1', { total: 100, used: 130 }, 0],
+    ['an owner without a limit', 'u1', 'u1', { total: null, used: 30 }, null],
+    ['another user', 'u2', 'u1', null, null],
   ])('tells the free storage to %s', async (_name, userId, owner, storage, expected) => {
     const { dataset, fetch } = client(({ url }) =>
       json(200, url === '/users/storage' ? storage : { slug: 'acme', owner }),
     )
 
-    expect(await dataset.freeQuota(userId)).toEqual(expected)
+    expect(await dataset.freeStorage(userId)).toBe(expected)
     expect(fetch.calls).toHaveLength(storage ? 2 : 1)
   })
 })

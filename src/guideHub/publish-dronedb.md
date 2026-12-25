@@ -28,4 +28,4 @@ in in another tab and press **Continue**.
 
 ## Size limits
 The files are made in this browser, so a product has to fit its memory, and a cloud that
-is only streamed from disk is not offered. The storage quota of the organization applies.
+is only streamed from disk is not offered. The files count toward the storage of the owner of the organization.

@@ -231,17 +231,14 @@ describe('saving to the dataset', () => {
   })
 
   it.each([
-    [
-      { owner: 'u1', storage: { total: 100, used: 40 } },
-      { known: true, free: 60 },
-    ],
-    [{ owner: 'someone else' }, { known: false }],
-  ])('shows the free storage only of an organization the user owns (%#)', async (account, quota) => {
+    [{ owner: 'u1', storage: { total: 100, used: 40 } }, 60],
+    [{ owner: 'someone else' }, null],
+  ])('knows the free storage only of an organization the user owns (%#)', async (account, free) => {
     env = browser({ server: datasetRoute(account) })
     id = await datasetProject(env)
     const save = saver(env)
     await save.open()
-    expect(save.state.quota).toEqual(quota)
+    expect(save.state.freeStorage).toBe(free)
     expect(save.state.sizes.withDepthmaps).toBeGreaterThanOrEqual(save.state.sizes.withoutDepthmaps)
   })
 })

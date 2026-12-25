@@ -48,15 +48,10 @@ export function freeName(name, taken) {
 }
 
 /**
- * What to say about the storage before an upload of `bytes`.
- * @param {{ known: boolean, free?: number|null }|null} quota createDatasetClient().freeQuota
- * @returns {'unknown'|'unlimited'|'enough'|'short'}
+ * Whether an upload of `bytes` does not fit in the storage the user has left (`free`,
+ * createDatasetClient().freeStorage; null when there is nothing to compare with).
  */
-export function quotaVerdict(quota, bytes) {
-  if (!quota?.known) return 'unknown'
-  if (quota.free === null || quota.free === undefined) return 'unlimited'
-  return quota.free < bytes ? 'short' : 'enough'
-}
+export const exceedsStorage = (free, bytes) => free !== null && bytes > free
 
 /** Whether a project has GCP marks that a `gcp_list.txt` could hold. */
 export const hasGcpMarks = (gcps) =>

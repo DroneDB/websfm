@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { gcpReadiness, controlReadiness } from './gcpReadiness.js'
+import { gcpReadiness, controlReadiness, gcpAccuracyPrompt } from './gcpReadiness.js'
 import { isGroundControl } from './io/gcp.js'
 import { precisionFromGcp } from './gcpAccuracy.js'
 
@@ -101,4 +101,23 @@ it('a control point marked in one photo holds that photo, but is not in the fit'
   expect(gcpReadiness({ ...one, role: 'marker' }).oneMark).toBe(false)
   // A mark on a photo outside the model does not count.
   expect(gcpReadiness(one, { aligned: () => false }).oneMark).toBe(false)
+})
+
+it('asks for the accuracy of placed points before the first adjustment only', () => {
+  const blind = { ...full, id: 1, name: 'B', accuracyZ: null, observations: [] }
+  const gcps = [
+    { ...full, id: 0 },
+    blind,
+    { ...blind, id: 2, name: 'C', role: 'check' },
+    { ...blind, id: 3, role: 'marker' },
+    { ...blind, id: 4, enabled: false },
+    { ...blind, id: 5, x: null, y: null },
+  ]
+  const points = [
+    { id: 1, name: 'B' },
+    { id: 2, name: 'C' },
+  ]
+  expect(gcpAccuracyPrompt(gcps)).toEqual({ ask: true, points })
+  expect(gcpAccuracyPrompt(gcps, { adjustedBefore: true })).toEqual({ ask: false, points })
+  expect(gcpAccuracyPrompt([full])).toEqual({ ask: false, points: [] })
 })

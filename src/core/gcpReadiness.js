@@ -71,3 +71,22 @@ export function controlReadiness(gcps, opts = {}) {
  */
 export const gcpsAwaitGeoreference = ({ usable = false, georefMethod = null } = {}) =>
   !!usable && georefMethod !== 'gcps'
+
+/**
+ * Whether an adjustment must first ask for the GCP accuracy: before the first one, when a
+ * point that has a position has no accuracy. Such a point has no effect on the solution,
+ * and nothing in the result says so.
+ * @param {object[]} gcps  useGcpsStore records
+ * @param {{ adjustedBefore?: boolean }} [opts]  whether the project's model was adjusted already
+ * @returns {{ ask: boolean, points: { id: *, name: string }[] }} `points` the enabled
+ *   control and check points without accuracy
+ */
+export function gcpAccuracyPrompt(gcps, { adjustedBefore = false } = {}) {
+  const points = (gcps ?? [])
+    .filter((g) => {
+      const { role, enabled, needs } = gcpReadiness(g)
+      return enabled && role !== 'marker' && !needs.includes('xy') && needs.includes('accuracy')
+    })
+    .map(({ id, name }) => ({ id, name }))
+  return { ask: !adjustedBefore && points.length > 0, points }
+}

@@ -1,6 +1,6 @@
 <script setup>
 import { gcpsAwaitGeoreference } from '../../core/gcpReadiness.js'
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../../stores/useReconstructionStore.js'
@@ -29,6 +29,7 @@ import PanoramicModal from './images/PanoramicModal.vue'
 import FootprintFromPosesModal from './model/FootprintFromPosesModal.vue'
 import FootprintImportModal from './import/FootprintImportModal.vue'
 import GcpImportModal from './import/GcpImportModal.vue'
+import GcpPendingMarksModal from './import/GcpPendingMarksModal.vue'
 import GcpTableModal from './inspect/GcpTableModal.vue'
 import ImageInfoModal from './inspect/ImageInfoModal.vue'
 import ImageTableModal from './inspect/ImageTableModal.vue'
@@ -65,7 +66,7 @@ const gcpsStore = useGcpsStore()
 const modals = useModalsStore()
 const { images, selectedId } = storeToRefs(imagesStore)
 const { selectImage } = imagesStore
-const { importDefaults: gcpImportDefaults, gcps } = storeToRefs(useGcpsStore())
+const { importDefaults: gcpImportDefaults, gcps, pendingMarks } = storeToRefs(useGcpsStore())
 const {
   addPoint,
   setGcpAccuracy,
@@ -129,6 +130,7 @@ const {
   gcpImportName,
   gcpImportOpen,
   gcpImportText,
+  gcpMarksOpen,
   gcpTableOpen,
   georeferenceOpen,
   imageTableOpen,
@@ -157,6 +159,15 @@ const {
   reseauOpen,
   panoramicOpen,
 } = storeToRefs(useModalsStore())
+
+// A mark that newly waits for its photo asks for the choice: after an import, when photos
+// arrive, and when a project that holds such marks is opened.
+watch(
+  () => pendingMarks.value.length,
+  (now, before) => {
+    if (now > before) gcpMarksOpen.value = true
+  },
+)
 
 // Masks ▸ Object: whether the sparse model's cameras look at one point, worked out only
 // while the dialog is open (core/objectMask.js).
@@ -301,6 +312,7 @@ const infoImage = computed(() => (infoImageId.value ? imagesStore.imageById(info
       :detected-crs="gcpImportCrs"
       :accuracy-defaults="gcpImportDefaults"
       :existing-gcps="gcps"
+      :pending-count="pendingMarks.length"
       :kind-declared="importKindDeclared"
       @close="
         () => {
@@ -312,6 +324,22 @@ const infoImage = computed(() => (infoImageId.value ? imagesStore.imageById(info
       "
       @import="onGcpImport"
       @switch-kind="onImportSwitchKind"
+      @pick-marks="
+        () => {
+          gcpImportOpen = false
+          gcpMarksOpen = true
+        }
+      "
+    />
+  </Teleport>
+
+  <Teleport to="body">
+    <GcpPendingMarksModal
+      v-if="gcpMarksOpen"
+      :marks="pendingMarks"
+      @close="gcpMarksOpen = false"
+      @assign="({ gcpId, markId, imageId }) => gcpsStore.resolvePendingMark(gcpId, markId, imageId)"
+      @discard="({ gcpId, markId }) => gcpsStore.removePendingMark(gcpId, markId)"
     />
   </Teleport>
 

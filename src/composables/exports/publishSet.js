@@ -8,7 +8,6 @@ import { cloudFileBlob, meshExportInput } from './clouds.js'
 import { useReconstructionStore } from '../../stores/useReconstructionStore.js'
 import { useLog } from '../useLog.js'
 import { exportMeshFile, releaseIdleWorkers } from '../../workers/computeClient.js'
-import { readZipIndex, zipEntryBlob } from '../../utils/zip.js'
 import { similarityForExport } from '../../core/products/exportFrame.js'
 import {
   MESH_BASE,
@@ -71,18 +70,6 @@ async function cloudFiles(record, frame, { log }) {
   return [{ path: publishPath('cloud'), blob }]
 }
 
-// The mesh as separate files, the .obj first, and the offset its coordinates are relative
-// to. Without a CRS there is no sidecar to say an offset, so there is none: the mesh is
-// written as a download is, in the coordinates of the point cloud published with it.
-async function writeMesh(input, frame, options) {
-  if (frame.crs) return exportMeshFile({ ...input, model: { unitScale: frame.metresPerUnit } }, options)
-  const { blob, ext } = await exportMeshFile(input, options)
-  if (ext !== 'zip') return { files: [{ name: `${MESH_BASE}.obj`, blob }], offset: [0, 0, 0] }
-  const files = []
-  for (const entry of await readZipIndex(blob)) files.push({ name: entry.name, blob: await zipEntryBlob(blob, entry) })
-  return { files, offset: [0, 0, 0] }
-}
-
 // The sidecar first: the server's build of the model reads it, so it must be there when the
 // .obj arrives. The .obj last, after the materials it names.
 async function meshFiles(record, frame, { log, signal }) {
@@ -91,9 +78,19 @@ async function meshFiles(record, frame, { log, signal }) {
   const {
     files: [obj, ...materials],
     offset,
-  } = await writeMesh({ mesh, texture, format: 'obj', sim: frame.placement.sim, name: MESH_BASE }, frame, {
-    onLog: (m, l, c) => log(m, l, c ?? 'Export'),
-  })
+  } = await exportMeshFile(
+    {
+      mesh,
+      texture,
+      format: 'obj',
+      sim: frame.placement.sim,
+      name: MESH_BASE,
+      // Without a CRS there is no sidecar to say an offset: the mesh keeps the unit and the
+      // coordinates of the point cloud published with it.
+      model: frame.crs ? { unitScale: frame.metresPerUnit } : { offset: [0, 0, 0] },
+    },
+    { onLog: (m, l, c) => log(m, l, c ?? 'Export') },
+  )
   const files = [...materials, obj].map((f) => ({ path: `${MESH_FOLDER}/${f.name}`, blob: f.blob }))
   if (!frame.crs) return files
   const sidecar = JSON.stringify({ crs: meshSidecarCrs(frame), offset })

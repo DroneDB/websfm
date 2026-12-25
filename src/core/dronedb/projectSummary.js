@@ -4,12 +4,11 @@
 // whether this computer can hold and process the project. Pure; the file I/O is in
 // utils/projectFile.js.
 import { imageFileSize } from '../io/imageDuplicates.js'
-import { isSafeArchiveEntry } from '../io/projectArchive.js'
-import { DATA_DIR } from '../projectLayout.js'
+import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
 import { DEPTHMAP_QUALITY_META } from '../defaults.user.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
-export const DATASET_DOCUMENT_PATH = `${DATA_DIR}/dronedb.json`
+export { DATASET_DOCUMENT_PATH }
 export const DATASET_SCHEMA = 1
 const DETAIL_LEVELS = DEPTHMAP_QUALITY_META.map((q) => q.id)
 

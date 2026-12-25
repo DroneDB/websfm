@@ -86,6 +86,8 @@ export default {
     empty: 'dieser Ordner ist leer — stattdessen darin ein neues Projekt anlegen',
     foreign: 'dieser Ordner enthält kein WebSfM-Projekt (keine project.json)',
     hasProject: 'dieser Ordner enthält bereits ein WebSfM-Projekt — es öffnen, statt ein neues anzulegen',
+    otherProject:
+      'dieser Ordner enthält ein anderes Projekt aus der Projektliste — dieses Projekt öffnen oder einen anderen Ordner wählen',
     notEmpty: 'dieser Ordner ist nicht leer',
   },
 }

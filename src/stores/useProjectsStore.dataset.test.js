@@ -68,11 +68,14 @@ const NOT_SAVED = {
   'runs/detect.json': '{}',
 }
 
-// A project made from two dataset photos (same file name) and one of this computer.
-async function seed() {
+// A project made from two dataset photos (same file name) and one of this computer, in
+// browser storage or in `folder`.
+async function seed({ folder = null } = {}) {
   const here = browser()
   const { projects, images } = here
-  const id = await projects.createProject('Quarry', 'aerial', 'EPSG:32632')
+  const id = folder
+    ? (await projects.createFolderProject('Quarry', 'aerial', 'EPSG:32632', folder, { confirmed: true })).id
+    : await projects.createProject('Quarry', 'aerial', 'EPSG:32632')
   projects.endSwitch()
   const a = photo('DJI_0001.JPG', 'first photo')
   const b = photo('DJI_0001.JPG', 'second photo!')
@@ -427,6 +430,114 @@ describe('replacing the local copy', () => {
     expect(tree['data/gcps.json']).toBe(DOCUMENTS['data/gcps.json'])
     expect(await opfs.readProject(id)).toMatchObject({ id, name: 'Quarry' })
   })
+})
+
+describe('a project in a folder that holds other files', () => {
+  const FOREIGN = {
+    'offer.pdf': 'offer',
+    'contracts/offer.pdf': 'offer',
+    'images/holiday.jpg': 'holiday',
+    'images/private/holiday.jpg': 'holiday',
+    'masks/passport.png': 'passport',
+    'data/customers.json': '{}',
+    'products/prices.json': '{}',
+    'internal/runs/marathon.pdf': 'marathon',
+    'internal/history/family.json': '{}',
+  }
+  const OWN = {
+    'data/measurements.json': '{}',
+    'internal/runs/detect.json': '{}',
+    'internal/history/gcps.1700000000000.json': '{}',
+    'internal/backups/data/gcps.json.v3.bak': '{}',
+  }
+
+  // Saved as `blob`, then changed: files of its own, and a photo the saved one lacks.
+  async function changedFolder() {
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    for (const [path, text] of Object.entries(FOREIGN)) await opfs.writeFileAt(folder, path, text)
+    const source = await seed({ folder })
+    const { projects, images, id } = source
+    const uuids = images.images.map((image) => image.uuid)
+    const { blob } = await saveToDataset(source)
+    for (const [path, text] of Object.entries(OWN)) await writeProjectSource(id, path, text)
+    await images.addImages([photo('late.jpg', 'a later photo')])
+    const late = images.images.at(-1).uuid
+    await images.save()
+    await flushPersistence()
+    await projects.createProject('Other', 'aerial')
+    projects.endSwitch()
+    images.clearAll()
+    return { folder, blob, projects, id, uuids, late }
+  }
+
+  async function expectReplaced({ folder, late }) {
+    const tree = await treeOf(folder)
+    expect(tree).toMatchObject(FOREIGN)
+    expect(tree['data/gcps.json']).toBe(DOCUMENTS['data/gcps.json'])
+    for (const path of [...Object.keys(OWN), `images/${late}`]) expect(tree[path], path).toBeUndefined()
+    expect(Object.keys(tree).some((path) => path.startsWith('.websfm-incoming'))).toBe(false)
+  }
+
+  it('keeps them when the dataset copy replaces it', async () => {
+    const project = await changedFolder()
+    await project.projects.importDatasetProject(project.blob, { link: LINK, replace: true })
+    await expectReplaced(project)
+    expect(project.projects.stateOf(project.id)).toBe('saved')
+  })
+
+  it('keeps them when an interrupted replacement is finished at the next open', async () => {
+    const project = await changedFolder()
+    const images = await project.folder.getDirectoryHandle('images')
+    const { removeEntry } = images
+    images.removeEntry = async () => {
+      images.removeEntry = removeEntry
+      throw new Error('the tab closed')
+    }
+    await expect(project.projects.importDatasetProject(project.blob, { link: LINK, replace: true })).rejects.toThrow(
+      'the tab closed',
+    )
+    await project.projects.openPlan(project.id)
+    await expectReplaced(project)
+  })
+
+  it.each([
+    ['in the project file', 2],
+    ['downloaded after it', 0],
+  ])('is not replaced when one of them has the name of a photo %s', async (_, index) => {
+    const { folder, blob, projects, id, uuids } = await changedFolder()
+    const uuid = uuids[index]
+    await opfs.updateProject(id, (data) => ({ ...data, images: data.images.filter((r) => r.uuid !== uuid) }))
+    const before = await treeOf(folder)
+    await expect(projects.importDatasetProject(blob, { link: LINK, replace: true })).rejects.toMatchObject({
+      code: 'occupied',
+      message: expect.stringContaining(`images/${uuid}`),
+    })
+    expect(await treeOf(folder)).toEqual(before)
+  })
+
+  it('is replaced over the features that a removed photo left behind', async () => {
+    const { folder, blob, projects, id, uuids } = await changedFolder()
+    const [uuid] = uuids
+    await opfs.updateProject(id, (data) => ({ ...data, images: data.images.filter((r) => r.uuid !== uuid) }))
+    await opfs.deleteImage(id, uuid)
+    await opfs.deleteMask(id, uuid)
+    await writeProjectSource(id, `keypoints/${uuid}.bin`, 'left behind')
+    const res = await projects.importDatasetProject(blob, { link: LINK, replace: true })
+    expect(res.references.map((r) => r.uuid)).toEqual([uuid])
+    expect((await treeOf(folder))[`keypoints/${uuid}.bin`]).toBe('keypoints')
+  })
+
+  it.each(['connected', 'not connected'])(
+    'is left whole when the project is removed from the list (%s)',
+    async (how) => {
+      const { folder, projects, id } = await changedFolder()
+      const before = await treeOf(folder)
+      if (how === 'not connected') opfs.clearProjectRoot(id)
+      await projects.deleteProjectById(id)
+      expect(projects.projects.some((p) => p.id === id)).toBe(false)
+      expect(await treeOf(folder)).toEqual(before)
+    },
+  )
 })
 
 describe('a project file that cannot be opened', () => {

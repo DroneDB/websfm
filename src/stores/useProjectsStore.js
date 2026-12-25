@@ -519,7 +519,7 @@ export const useProjectsStore = defineStore('projects', () => {
     if (!verdict.ok) return verdict
     const other = data.id !== id && projectEntry(data.id)
     if (other)
-      return { ok: false, error: isOwned(other) ? msg('error.folder.hasProject') : new ProjectAccessError().message }
+      return { ok: false, error: isOwned(other) ? msg('error.folder.otherProject') : new ProjectAccessError().message }
     opfs.setProjectRoot(id, dirHandle)
     await saveProjectHandle(id, dirHandle)
     const entry = projectEntry(id)

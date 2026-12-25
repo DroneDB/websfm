@@ -83,6 +83,7 @@ export default {
     empty: 'that folder is empty — create a new project in it instead',
     foreign: 'that folder does not contain a WebSfM project (no project.json)',
     hasProject: 'that folder already holds a WebSfM project — open it instead of creating a new one',
+    otherProject: 'that folder holds another project of your list — open that project instead, or pick another folder',
     notEmpty: 'that folder is not empty',
   },
 }

@@ -13,7 +13,7 @@
 // newer app, and (c) name the project without first parsing `project.json`.
 
 import { formatBytes } from '../formatBytes.js'
-import { DATASET_DOCUMENT_PATH } from '../dronedb/projectSummary.js'
+import { parseVersionName } from '../documentHistory.js'
 import {
   DATA_DIR,
   DATA_DOCUMENTS,
@@ -29,13 +29,16 @@ export const PROJECT_ARCHIVE_FORMAT = 'websfm-project'
 export const PROJECT_ARCHIVE_VERSION = 1
 export const PROJECT_ARCHIVE_EXT = '.websfm'
 export const MANIFEST_NAME = 'manifest.json'
+// The document a project file kept in a dataset adds (core/dronedb/projectSummary.js).
+export const DATASET_DOCUMENT_PATH = `${DATA_DIR}/dronedb.json`
 // Where a project file is unpacked inside the project's folder before it takes the
 // place of what is there (utils/opfs/projects.js); never part of a project.
 export const INCOMING_DIR = '.websfm-incoming'
 
 // Why a project file cannot be written or opened. `code` is what a caller shows its
 // own words for: 'changed' (a file changed while it was saved), 'newer-format',
-// 'newer-build', 'not-project', 'invalid', 'exists' (a local copy is there already).
+// 'newer-build', 'not-project', 'invalid', 'exists' (a local copy is there already),
+// 'occupied' (a file that is not the project's has the name of one of its files).
 export class ProjectFileError extends Error {
   constructor(code, message, options) {
     super(message, options)
@@ -61,7 +64,8 @@ const MIGRATION_LEFTOVER = /(^|\/)format-migration\.json$|\.v\d+\.bak$|^internal
 // (docs/project-format.md): a new kind of project file needs its line.
 
 // The folders: `files` are the names of their documents and binary parts; `photos` says
-// that a file is named after the photo it belongs to (`<uuid>`, `<uuid>.base.png`).
+// that a file is named after the photo it belongs to (`<uuid>`, `<uuid>.base.png`), and
+// `computed` that WebSfM worked these files out.
 const documents = (names) =>
   new RegExp(`^(${names.map((n) => n.replace(/\.json$/, '')).join('|')})(\\.unreadable)?\\.json$`)
 const PROJECT_FOLDERS = new Map([
@@ -69,12 +73,12 @@ const PROJECT_FOLDERS = new Map([
   [RECONSTRUCTION_DIR, { files: /^reconstruction\.json(\..+\.bin)?$/ }],
   [INTERNAL_DIR, { files: documents(['dialogs.json']) }],
   ['images', { photos: true, files: /^index\.csv$/ }],
-  ['images-derived', { photos: true }],
+  ['images-derived', { photos: true, computed: true }],
   ['masks', { photos: true }],
-  ['keypoints', { photos: true }],
-  ['keypoint_colors', { photos: true }],
-  ['descriptors', { photos: true }],
-  ['depthmaps', { photos: true, files: /^index\.json$/ }],
+  ['keypoints', { photos: true, computed: true }],
+  ['keypoint_colors', { photos: true, computed: true }],
+  ['descriptors', { photos: true, computed: true }],
+  ['depthmaps', { photos: true, computed: true, files: /^index\.json$/ }],
   ['matches', { files: /^matches\.json(\..+\.bin)?$/ }],
   ['products', { files: /^(dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?$/ }],
   ['lod', { files: /^[\w-]+\.(lod|hier|copc\.laz)$/ }],
@@ -101,6 +105,28 @@ export function isProjectFile(relPath, photoIds = null) {
   const rule = PROJECT_FOLDERS.get(folder)
   if (!rule || more !== undefined) return false
   return !!rule.files?.test(name) || (!!rule.photos && (!photoIds || photoIds.has(name.split('.')[0])))
+}
+
+/**
+ * Whether `relPath`, a file of a project about to be written, is one computed for a photo.
+ * A file that has its name already is a leftover: removing a photo can leave some behind.
+ */
+export const isComputedFile = (relPath) => !!PROJECT_FOLDERS.get(String(relPath).split('/')[0])?.computed
+
+/**
+ * Whether the file at `relPath` was written by WebSfM for the project whose photos are
+ * `photoIds`: its data, and what it keeps for this browser only (the console log, run
+ * journals, earlier versions, migration copies). What replaces a project in a folder on
+ * the user's disk removes and overwrites these files and no other.
+ */
+export function isOwnFile(relPath, photoIds) {
+  const path = String(relPath)
+  const local = /^(?:internal\/)?(?:runs\/[a-z][a-z0-9-]*\.json|format-migration\.json)$/
+  if (isProjectFile(path, photoIds) || isLogPath(path) || path === DATASET_DOCUMENT_PATH || local.test(path))
+    return true
+  if (path.startsWith('internal/history/')) return !!parseVersionName(path.slice('internal/history/'.length))
+  const copied = /^(?:internal\/backups\/)?(.+)\.v\d+\.bak$/.exec(path)
+  return !!copied && isProjectFile(copied[1], photoIds)
 }
 
 // Recomputable but expensive — the "exclude cached/derived data" option drops

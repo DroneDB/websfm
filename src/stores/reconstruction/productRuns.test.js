@@ -222,3 +222,42 @@ describe('the DEM closing line', () => {
     )
   })
 })
+
+describe('a DEM of a cloud too large to stage, before its octree is built', () => {
+  // Past one buffer of Float64 positions; nothing reads `pos` on this path.
+  const cloud = { kind: 'dense', count: 100_000_000, pos: new Float64Array(3) }
+  const run = async (extract, overrides = {}) => {
+    const putRasterProduct = vi.fn((r) => ({ ...r, name: 'DEM' }))
+    const { runs, log } = setup({
+      source: { cloud, kind: 'dense', count: cloud.count },
+      extract,
+      overrides: {
+        effectiveFrameSpec: vi.fn(async () => local),
+        isPersisting: () => true,
+        putRasterProduct,
+        ...overrides,
+      },
+    })
+    await runs.generateDem({})
+    return { log, putRasterProduct }
+  }
+
+  it('reads the octree, which waits for the build, instead of failing', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    const { putRasterProduct } = await run(extract)
+    expect(extract).toHaveBeenCalledWith(cloud, expect.objectContaining({ fields: 'xyz' }), expect.any(Function))
+    expect(putRasterProduct).toHaveBeenCalled()
+  })
+
+  it('keeps the DEM there was when the wait is cancelled', async () => {
+    const reconStatus = { value: 'idle' }
+    const extract = vi.fn(async () => {
+      throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+    })
+    const { log, putRasterProduct } = await run(extract, { reconStatus })
+    expect(log).toHaveBeenCalledWith('DEM cancelled', 'info', 'Products')
+    expect(putRasterProduct).not.toHaveBeenCalled()
+    expect(reconStatus.value).toBe('idle')
+  })
+})

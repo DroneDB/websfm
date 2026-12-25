@@ -1,5 +1,5 @@
 import { msg } from '../../core/i18n/msg.js'
-import { markRaw, watch } from 'vue'
+import { markRaw, shallowRef, watch } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import {
   buildLod as workerBuildLod,
@@ -14,6 +14,7 @@ import {
   POOL_SIZE,
   exportPointTiles as workerExportPointTiles,
   importCopc as workerImportCopc,
+  throwIfCancelled,
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
@@ -53,6 +54,10 @@ const CHUNK_BYTES_PER_POINT = 150
 // then of building the chunks; joining them takes the rest. A guess: the read decodes
 // or transforms every point, a chunk only sorts its own, the join copies.
 const OCTREE_SHARES = [0.5, 0.4]
+
+// The cloud whose octree a run is waiting for ({ cloudId, name, points }), or null: what
+// the UI says while the run stands still.
+export const lodWait = shallowRef(null)
 
 export function createCloudLod({
   clouds,
@@ -425,16 +430,34 @@ export function createCloudLod({
     },
   )
 
+  // The octree a step reads: the cloud's, else the one of the build running in the
+  // background (or one started now), waited for. Null when none can be built. A Cancel
+  // during the wait throws.
+  async function octreeFor(cloud, onProgress) {
+    if (cloud?.lod || !cloud?.id || !projectId()) return cloud?.lod ?? null
+    lodWait.value = { cloudId: cloud.id, name: cloud.name, points: cloud.count }
+    log(`Level of detail: waiting for the octree of "${cloud.name}"`, 'info', 'Products')
+    onProgress?.(0, 1, msg('progress.label.buildingOctree'), 0)
+    try {
+      await buildCloudLod(cloud.id)
+    } finally {
+      lodWait.value = null
+    }
+    throwIfCancelled()
+    return cloud.lod ?? null
+  }
+
   // Points of a cloud's octree into memory (core/lod/extract.js), for a tool that
   // needs resident points: a box, a point budget (met by stopping at a level, so the
   // cloud is thinned evenly), a spacing that is fine enough, LAS classes.
   // → { cloud: { count, pos, col?, attributes }, plan: { level, deepest, spacing, complete } }
   async function extractCloudPoints(cloud, opts = {}, onProgress) {
     const pid = projectId()
-    if (!cloud?.lod || !pid) throw new Error('the cloud has no octree')
-    const { data, hierarchy } = await lodFiles(pid, cloud.lod)
+    const octree = await octreeFor(cloud, onProgress)
+    if (!octree || !pid) throw new Error('the cloud has no octree')
+    const { data, hierarchy } = await lodFiles(pid, octree)
     return workerExtractLod(
-      { lod: JSON.parse(JSON.stringify(cloud.lod)), data, hierarchy, ...opts },
+      { lod: JSON.parse(JSON.stringify(octree)), data, hierarchy, ...opts },
       { onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, f) },
     )
   }

@@ -19,6 +19,7 @@ export default {
     orthophoto: 'Orthofoto',
   },
   group: {
+    ...(HUB_BUILD ? { dronedb: 'DroneDB' } : {}),
     inspect: 'Überblick',
     images: 'Bilder',
     cameras: 'Kameras',
@@ -150,6 +151,14 @@ export default {
     },
   },
   cmd: {
+    ...(HUB_BUILD
+      ? {
+          'publish-dronedb': {
+            label: 'In DroneDB\nveröffentlichen',
+            tip: 'Orthofoto, Höhenmodelle, Punktwolke, Mesh und GCP-Liste in den Datensatz des Projekts hochladen',
+          },
+        }
+      : {}),
     'open-image-table': { label: 'Bilder', tip: 'EXIF, Kamera und Pose jedes Fotos, wie gelesen und wie geschätzt' },
     'open-mask-manager': {
       label: 'Masken',

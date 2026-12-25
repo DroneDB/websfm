@@ -33,6 +33,7 @@ const WhatsNewModal = defineAsyncComponent(() => import('./app/WhatsNewModal.vue
 const WorkflowBuilderModal = defineAsyncComponent(() => import('./pipeline/WorkflowBuilderModal.vue'))
 const FieldCheckModal = defineAsyncComponent(() => import('./pipeline/FieldCheckModal.vue'))
 const RebuildModal = defineAsyncComponent(() => import('./pipeline/RebuildModal.vue'))
+const PublishModal = defineAsyncComponent(() => import('../dronedb/PublishModal.vue'))
 
 // The project-level dialogs, lifted out of App.vue: the project picker and its
 // load overlay, the workflow builder, settings, the shared confirm dialogs and the
@@ -66,6 +67,7 @@ const {
   projectPickerOpen,
   projectSettingsOpen,
   saveProjectOpen,
+  publishDroneDbOpen,
   settingsOpen,
   shortcutsOpen,
   systemInfoOpen,
@@ -447,6 +449,10 @@ const shownProgressTitle = computed(() =>
       @close="saveProjectOpen = false"
       @run="onSaveProject"
     />
+  </Teleport>
+
+  <Teleport to="body">
+    <PublishModal v-if="publishDroneDbOpen && currentProjectId" @close="publishDroneDbOpen = false" />
   </Teleport>
 
   <Teleport to="body">

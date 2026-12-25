@@ -538,7 +538,7 @@ export async function stageProject(projectId) {
      * `patch`: what finishStagedProject hands to `apply` for the project list.
      *
      * In a folder on the user's disk, a file that is not the project's but has the name
-     * of one that would be written stops it here (ProjectFileError 'occupied'), before
+     * of one that would be written stops it here (ProjectFileError 'occupied', `path`), before
      * anything is changed: such a file is never overwritten, moved or renamed.
      */
     commit: async ({ replace = false, keep = [], later = [], patch = null } = {}) => {
@@ -548,10 +548,13 @@ export async function stageProject(projectId) {
         const own = replace ? await ownFileRule(dir) : () => false
         for (const path of paths)
           if (!own(path) && !isComputedFile(path) && (await isTaken(dir, path)))
-            throw new ProjectFileError(
-              'occupied',
-              `the project's folder holds a file "${path}" that is not part of the project, and the project needs ` +
-                'this name. Nothing was changed. Move or rename that file, then open the project file again.',
+            throw Object.assign(
+              new ProjectFileError(
+                'occupied',
+                `the project's folder holds a file "${path}" that is not part of the project, and the project needs ` +
+                  'this name. Nothing was changed. Move or rename that file, then open the project file again.',
+              ),
+              { path },
             )
       }
       await writeJson(incoming, MARKER, { replace, keep, patch, cleared: false })

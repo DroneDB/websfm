@@ -1,15 +1,22 @@
 import { describe, it, expect } from 'vitest'
 import { openRangeBlob } from './rangeBlob.js'
-import { readZipIndex, zipEntryBlob, zipParts } from '../zip.js'
-import { bytes, fakeApi, fileRoute, json } from './fakeRegistry.testutil.js'
+import { crc32, readZipIndex, zipEntryBlob, zipParts } from '../zip.js'
+import { bytes, fakeApi, fileRoute, json, noAnswer } from './fakeRegistry.testutil.js'
 
 const URL_OF_FILE = '/orgs/acme/ds/quarry/download/a.websfm'
 
-async function open(data, { route, modified = {} } = {}) {
-  const serve = fileRoute({ 'a.websfm': data }, { modified })
+async function open(data, { route, modified = {}, cut = {}, ...options } = {}) {
+  const serve = fileRoute({ 'a.websfm': data }, { modified, cut })
   const fake = fakeApi(route ? (call) => route(call, serve) : serve)
-  return { ...fake, modified, blob: await openRangeBlob(fake.api, URL_OF_FILE) }
+  return { ...fake, modified, cut, blob: await openRangeBlob(fake.api, URL_OF_FILE, options) }
 }
+
+const rangesOf = (fetch) => fetch.calls.map((c) => c.headers.get('Range'))
+const askedBytes = (fetch) =>
+  rangesOf(fetch).map((range) => {
+    const [first, last] = /^bytes=(\d+)-(\d+)$/.exec(range).slice(1).map(Number)
+    return last - first + 1
+  })
 
 async function archive() {
   const parts = await zipParts([
@@ -73,6 +80,78 @@ describe('range blob', () => {
     size = 101
 
     await expect(blob.slice(0, 10).text()).rejects.toMatchObject({ kind: 'changed' })
+  })
+
+  it('reads thousands of small entries in order with a few long requests', async () => {
+    const entries = Array.from({ length: 5000 }, (_, i) => ({
+      name: `keypoints/${i}.bin`,
+      data: bytes(1000 + (i % 7) * 300, i),
+    }))
+    const data = new Uint8Array(await new Blob(await zipParts(entries)).arrayBuffer())
+    const blockBytes = 2 ** 20
+    const { blob, fetch } = await open(data, { blockBytes })
+
+    // What is read before a download must stay small.
+    const index = await readZipIndex(blob)
+    await (await zipEntryBlob(blob, index[0])).arrayBuffer()
+    expect(askedBytes(fetch).reduce((a, b) => a + b)).toBeLessThan(data.length / 10)
+
+    for (const entry of index) {
+      const content = new Uint8Array(await (await zipEntryBlob(blob, entry)).arrayBuffer())
+      expect(crc32(content)).toBe(entry.crc)
+    }
+    expect(Math.max(...askedBytes(fetch))).toBeLessThanOrEqual(blockBytes)
+    expect(fetch.calls.length).toBeLessThanOrEqual(Math.ceil(data.length / blockBytes) + 10)
+  })
+
+  it('gives an entry larger than a block piece by piece', async () => {
+    const data = bytes(10_000)
+    const { blob, fetch } = await open(data, { blockBytes: 1000 })
+    const reader = blob.slice(500).stream().getReader()
+    const { value } = await reader.read()
+    expect(value).toEqual(data.slice(500, 500 + value.length))
+    // The size, and no more than the pieces taken and the next one.
+    expect(fetch.calls.length).toBeLessThanOrEqual(3)
+
+    let at = 500 + value.length
+    for (let next; !(next = await reader.read()).done; at += next.value.length)
+      expect(next.value).toEqual(data.slice(at, at + next.value.length))
+    expect(at).toBe(data.length)
+    expect(Math.max(...askedBytes(fetch))).toBe(1000)
+  })
+
+  it('goes on from the last byte when an answer stops, and waits out a refusal', async () => {
+    let refusals = 1
+    const { blob, fetch, cut, clock } = await open(bytes(100), {
+      route: (call, serve) =>
+        call.headers.get('Range') === 'bytes=40-99' && refusals-- > 0
+          ? json(429, {}, { 'Retry-After': '7' })
+          : serve(call),
+    })
+    cut['a.websfm'] = 40
+
+    expect(new Uint8Array(await blob.slice(0, 100).arrayBuffer())).toEqual(bytes(100))
+    expect(rangesOf(fetch)).toEqual(['bytes=0-0', 'bytes=0-99', 'bytes=40-99', 'bytes=40-99'])
+    expect(clock.waits).toEqual([7000])
+  })
+
+  it.each([
+    ['the server does not answer again', 'network', () => noAnswer()],
+    ['the rest brings no byte', 'network', (call, serve, state) => ((state.cut['a.websfm'] = 0), serve(call))],
+    [
+      'the rest is of another version',
+      'changed',
+      (call, serve, state) => ((state.modified['a.websfm'] = 'later'), serve(call)),
+    ],
+  ])('fails after an answer that stops when %s', async (_name, kind, rest) => {
+    const state = { cut: {}, modified: {} }
+    const { blob } = await open(bytes(100), {
+      ...state,
+      route: (call, serve) => (call.headers.get('Range') === 'bytes=40-99' ? rest(call, serve, state) : serve(call)),
+    })
+    state.cut['a.websfm'] = 40
+
+    await expect(blob.slice(0, 100).arrayBuffer()).rejects.toMatchObject({ kind })
   })
 
   it('refuses a server without ranges from the start', async () => {

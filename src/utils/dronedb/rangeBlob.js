@@ -2,28 +2,46 @@
 // arrayBuffer, stream and text. It reads the directory and single entries of a project
 // file of many gigabytes without downloading it. It is not a Blob: what writes to OPFS
 // takes its stream().
+//
+// A project file has several small entries for each photo, one after the other, and the
+// server may limit the downloads of a user. So the last bytes read are kept in memory
+// with what follows them: reads that go on from there ask for more each time, up to a
+// block, and a read elsewhere starts small again (the directory, one entry).
 
-import { DroneDbError } from './errors.js'
+import { DroneDbError, cancelledError, isAbort } from './errors.js'
 import { contentRange, errorFromResponse, validatorOf } from './http.js'
 
+const FIRST_READ_BYTES = 64 * 1024
+const BLOCK_BYTES = 16 * 1024 * 1024
+// The most a reader gets in one piece, so that a slow one does not queue whole blocks.
+const PIECE_BYTES = 1024 * 1024
+
 const changed = () => new DroneDbError('changed', 'The file changed on the server while it was read')
+const broken = (message, cause) => new DroneDbError('network', message, { cause, retryable: true })
 
 const discard = (response) => response.body?.cancel().catch(() => {})
 
-// The bytes of one answer, as they come, checked to be exactly as many as asked for.
-function exactly(length) {
-  let seen = 0
-  const wrong = () => new DroneDbError('network', 'The server sent only part of a range', { retryable: true })
-  return new TransformStream({
-    transform(chunk, controller) {
-      seen += chunk.byteLength
-      if (seen > length) throw wrong()
-      controller.enqueue(chunk)
-    },
-    flush() {
-      if (seen !== length) throw wrong()
-    },
-  })
+// Reads the body of an answer into `target`. → the bytes that came before it ended or
+// the connection was lost, and the error of the latter.
+async function fill(target, response) {
+  const reader = response.body.getReader()
+  let filled = 0
+  for (;;) {
+    let next
+    try {
+      next = await reader.read()
+    } catch (error) {
+      if (isAbort(error)) throw cancelledError(error)
+      return { filled, error }
+    }
+    if (next.done) return { filled }
+    if (filled + next.value.byteLength > target.length) {
+      await reader.cancel().catch(() => {})
+      throw broken('The server sent more than the range asked for')
+    }
+    target.set(next.value, filled)
+    filled += next.value.byteLength
+  }
 }
 
 function sliceIndex(value, size) {
@@ -34,17 +52,14 @@ function sliceIndex(value, size) {
 function view(file, start, end) {
   const size = end - start
   const stream = () => {
-    let body = null
-    let reader = null
+    let at = start
     return new ReadableStream({
       async pull(controller) {
-        body ??= size ? await file.read(start, end) : null
-        reader ??= body?.getReader()
-        const next = reader ? await reader.read() : { done: true }
-        if (next.done) controller.close()
-        else controller.enqueue(next.value)
+        if (at === end) return controller.close()
+        const piece = await file.read(at, end)
+        at += piece.length
+        controller.enqueue(piece)
       },
-      cancel: (reason) => reader?.cancel(reason),
     })
   }
   return {
@@ -62,9 +77,10 @@ function view(file, start, end) {
 /**
  * @param {Function} api from createApi()
  * @param {string} url the download address of the file
- * @param {{ signal?: AbortSignal }} [options]
+ * @param {{ signal?: AbortSignal, blockBytes?: number }} [options] `blockBytes`: the
+ *   longest range asked for; up to two blocks are in memory at once
  */
-export async function openRangeBlob(api, url, { signal } = {}) {
+export async function openRangeBlob(api, url, { signal, blockBytes = BLOCK_BYTES } = {}) {
   const request = (start, last) => api(url, { headers: { Range: `bytes=${start}-${last}` }, cache: 'no-store', signal })
 
   async function refused(response) {
@@ -82,8 +98,8 @@ export async function openRangeBlob(api, url, { signal } = {}) {
   const { total } = range
   const validator = validatorOf(first)
 
-  async function read(start, end) {
-    const response = await request(start, end - 1)
+  async function answer(start, last) {
+    const response = await request(start, last)
     if (response.status === 416) {
       await discard(response)
       throw changed()
@@ -94,7 +110,37 @@ export async function openRangeBlob(api, url, { signal } = {}) {
       await discard(response)
       throw changed()
     }
-    return response.body.pipeThrough(exactly(end - start))
+    return response
+  }
+
+  // An answer that stops is gone on with from its last byte, as long as bytes come.
+  async function fetchRange(start, length) {
+    const bytes = new Uint8Array(length)
+    let have = 0
+    while (have < length) {
+      const { filled, error } = await fill(bytes.subarray(have), await answer(start + have, start + length - 1))
+      if (!filled) throw broken('The download stopped', error)
+      have += filled
+    }
+    return bytes
+  }
+
+  // The bytes in memory, from `start`, and how many the next read that goes on asks for.
+  let held = { start: 0, bytes: new Uint8Array(0) }
+  let ahead = 0
+
+  // → a copy of the bytes from `start`: at least one, not past `end` (start < end).
+  async function read(start, end) {
+    let { start: from, bytes } = held
+    if (start < from || start >= from + bytes.length) {
+      const goesOn = ahead > 0 && start >= from && start <= from + bytes.length + ahead
+      ahead = Math.min(blockBytes, goesOn ? ahead * 2 : FIRST_READ_BYTES)
+      const length = Math.min(total - start, Math.max(ahead, Math.min(end - start, blockBytes)))
+      from = start
+      bytes = await fetchRange(start, length)
+      held = { start, bytes }
+    }
+    return bytes.slice(start - from, Math.min(end - from, start - from + PIECE_BYTES))
   }
 
   return view({ read }, 0, total)

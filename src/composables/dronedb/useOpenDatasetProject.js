@@ -11,8 +11,8 @@ import * as opfs from '../../utils/opfs.js'
 import { readProjectFileInfo } from '../../utils/projectFile.js'
 import { createDatasetClient } from '../../utils/dronedb/dataset.js'
 import { createDownloadQueue } from '../../utils/dronedb/downloads.js'
-import { deliverSink } from '../../utils/dronedb/deliverSink.js'
 import { isAbort } from '../../utils/dronedb/errors.js'
+import { pendingPhotos } from '../../utils/dronedb/pendingPhotos.js'
 import { openRangeBlob } from '../../utils/dronedb/rangeBlob.js'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import { useImagesStore } from '../../stores/useImagesStore.js'
@@ -61,9 +61,8 @@ function capacityMessage(over) {
 }
 
 function reasonOf(error) {
-  // A file of the user's folder has a name the project needs; the message quotes it.
-  if (error?.code === 'occupied')
-    return t('dronedbSave.open.occupied', { file: error.path ?? /"(.*)"/.exec(error.message)?.[1] ?? '' })
+  // A file of the user's folder has a name the project needs.
+  if (error?.code === 'occupied') return t('dronedbSave.open.occupied', { file: error.path })
   if (error?.code === 'newer-format' || error?.code === 'newer-build') return t('dronedbSave.open.newer')
   if (error?.code === 'not-project' || error?.code === 'invalid')
     return t('dronedbSave.open.invalid', { detail: error.message })
@@ -189,8 +188,8 @@ export async function openDatasetProject(
       onLog: log,
     })
     const result = await showProject(opened.id)
-    // The first opening adds documents the file did not have (an empty workflow): they
-    // are no change of the user's, so the project is saved as it stands now.
+    // What the first opening fills in is no change of the user's: the project is saved as
+    // it stands now.
     if (result.ok) {
       await flushProjectWork()
       await projects.setDatasetLink(result.id, { savedRevision: await projects.refreshRevision(result.id) })
@@ -209,9 +208,10 @@ export async function openDatasetProject(
 
 /**
  * Fetches the originals that the open project only refers to. What is missing is read
- * from the project itself, so a download that stopped continues at the next open.
+ * from the project itself, and a photo cut short stays in `storage`, beside the project,
+ * so a download that stopped continues at the next open.
  */
-export function createDatasetOriginals({ droneDb, projects, images, log }) {
+export function createDatasetOriginals({ droneDb, projects, images, log, storage = pendingPhotos }) {
   const state = reactive({
     projectId: null,
     running: false,
@@ -228,9 +228,11 @@ export function createDatasetOriginals({ droneDb, projects, images, log }) {
   let queue = null
   let controller = null
 
-  async function deliver(projectId, uuid, blob) {
+  async function deliver(projectId, uuid) {
+    const blob = await storage.file(projectId, uuid)
     if (projects.currentProjectId === projectId) await images.supplyOriginal(uuid, blob)
     else await projects.storeOriginal(projectId, uuid, blob)
+    await storage.remove(projectId, uuid)
   }
 
   async function fetchMissing(projectId, { org, ds }, wanted, signal) {
@@ -252,7 +254,8 @@ export function createDatasetOriginals({ droneDb, projects, images, log }) {
         url: downloadUrl(org, ds, path),
         size: entry.size,
         hash: entry.hash,
-        sink: deliverSink(entry.size, (blob) => deliver(projectId, image.uuid, blob)),
+        sink: storage.sink(projectId, image.uuid),
+        deliver: () => deliver(projectId, image.uuid),
       })
     }
     signal.throwIfAborted()

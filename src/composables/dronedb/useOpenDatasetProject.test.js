@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HUB_BUILD_NUMBER } from '../../core/dronedb/hubBuild.js'
-import { ProjectFileError } from '../../core/io/projectArchive.js'
-import { datasetRoute } from '../../utils/dronedb/fakeRegistry.testutil.js'
-import { writeProjectSource } from '../../utils/opfs/projects.js'
+import { datasetRoute, fileRoute } from '../../utils/dronedb/fakeRegistry.testutil.js'
+import * as opfs from '../../utils/opfs.js'
+import { flushPersistence } from '../../utils/persistence.js'
+import { useWorkflowsStore } from '../../stores/useWorkflowsStore.js'
 import { crc32, readZipIndex, zipEntryBlob, zipParts } from '../../utils/zip.js'
 import { createDatasetOriginals, openDatasetProject } from './useOpenDatasetProject.js'
 import { AT, SAVE_PATH, browser, datasetProject, openLocal, saveNow, saver } from './datasetBrowser.testutil.js'
@@ -55,7 +56,7 @@ describe('opening a project of a dataset', () => {
     const result = await open(env, {
       openProject: async (id) => {
         await openLocal(env, id)
-        await writeProjectSource(id, 'data/workflows.json', '{"workflows":[]}')
+        await useWorkflowsStore().restore({ projectId: id })
         return true
       },
     })
@@ -90,6 +91,46 @@ describe('opening a project of a dataset', () => {
     await openLocal(env, originalId)
     await originals.run(originalId)
     expect(env.images.images.map((i) => i.sourceMissing)).toEqual([true, false])
+  })
+
+  it('goes on with a photo cut short at the next open', async () => {
+    const env = browser({ server })
+    await open(env)
+    const { route } = server
+    const cut = { 'f1/a.jpg': 4 }
+    const ranges = []
+    server.route = (call) => {
+      if (!call.url.includes('/download/f1/a.jpg')) return route(call)
+      ranges.push(call.headers.get('Range'))
+      return fileRoute(Object.fromEntries(server.files), { cut })(call)
+    }
+    const first = createDatasetOriginals(env)
+    await first.run(originalId)
+    expect(first.state.problems.map((p) => [p.path, p.reason])).toEqual([['f1/a.jpg', 'failed']])
+
+    await openLocal(env, originalId)
+    await createDatasetOriginals(env).run(originalId)
+    expect(ranges).toEqual([null, 'bytes=4-'])
+    const { uuid } = env.images.images[0]
+    expect(await (await opfs.getProjectFile(originalId, `images/${uuid}`)).text()).toBe('photo a.jpg')
+    // The downloaded copies are gone.
+    expect(env.storage.sinks.size).toBe(0)
+  })
+
+  it('counts the empty workflow of a project opened from the list as no change', async () => {
+    const workflows = useWorkflowsStore()
+    const state = async () => {
+      await flushPersistence()
+      await original.projects.refreshRevision(originalId)
+      return original.projects.stateOf(originalId)
+    }
+    expect(await opfs.loadWorkflows(originalId)).toBeNull()
+    await workflows.restore({ projectId: originalId })
+    expect(await state()).toBe('saved')
+    expect((await opfs.loadWorkflows(originalId)).workflows).toHaveLength(1)
+
+    workflows.updateWorkflow(workflows.activeId, { name: 'Mine' })
+    expect(await state()).toBe('changed')
   })
 
   it('opens an unchanged local copy without a download', async () => {
@@ -146,13 +187,20 @@ describe('opening a project of a dataset', () => {
     expect(env.projects.projects).toEqual([])
   })
 
-  it('names the file of the user that stops the replacement of a folder project', async () => {
-    const env = browser({ server })
-    vi.spyOn(env.projects, 'importDatasetProject').mockRejectedValue(
-      new ProjectFileError('occupied', 'the folder holds a file "images/own notes.txt" that is not part of it'),
-    )
-    const result = await open(env)
-    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('"images/own notes.txt"') })
+  describe('of a project in a folder', () => {
+    afterEach(() => opfs.clearProjectRoot(originalId))
+
+    it('names the file of the user that stops the replacement', async () => {
+      const [{ uuid }] = original.images.images
+      let folder = original.root
+      for (const name of ['websfm', 'projects', originalId]) folder = await folder.getDirectoryHandle(name)
+      opfs.setProjectRoot(originalId, folder)
+      // The folder keeps a file with the name of a photo that the project has no more.
+      await opfs.updateProject(originalId, (data) => ({ ...data, images: data.images.filter((r) => r.uuid !== uuid) }))
+
+      const result = await open(original, { choose: async () => 'alt' })
+      expect(result).toMatchObject({ ok: false, reason: expect.stringContaining(`"images/${uuid}"`) })
+    })
   })
 
   it('warns about a project over the limits, and opens it when the user says so', async () => {

@@ -1,9 +1,9 @@
 // What every request to the Registry shares: reading an answer, comparing a file with the
-// hash of its entry, and the two refusals that only mean "not now" (too many requests, a
-// task holds the dataset).
+// hash of its entry, the two refusals that only mean "not now" (too many requests, a task
+// holds the dataset), and waiting out a connection or a server that is away.
 
 import { BUSY_LIMIT_MS, BUSY_WAIT_MS, DEFAULT_RETRY_AFTER_MS } from '../../core/dronedb/protocol.js'
-import { DroneDbError, abortError, isAbort } from './errors.js'
+import { DroneDbError, abortError, cancelledError, isAbort } from './errors.js'
 
 /** setTimeout as a promise that an abort signal ends. */
 export function sleep(ms, signal) {
@@ -85,6 +85,57 @@ const KINDS = { 401: 'unauthorized', 403: 'forbidden', 404: 'notFound' }
 export async function errorFromResponse(response) {
   const { message } = await readProblem(response)
   return new DroneDbError(KINDS[response.status] ?? 'http', message, { status: response.status })
+}
+
+const RETRY_WINDOW_MS = 10 * 60 * 1000
+const FIRST_RETRY_MS = 2000
+const LONGEST_RETRY_MS = 60 * 1000
+const PASSING_STATUSES = new Set([408, 500, 502, 503, 504])
+// The failures that sending again can change.
+const PASSING_KINDS = new Set(['network', 'unavailable', 'inProgress'])
+// A 500 that comes back the same is a fault of the server, not a moment to wait out.
+const MOST_SERVER_ERRORS = 3
+
+/** The error of an answer that says the server is away for now, or null for any other. */
+export async function unavailableError(response, now = Date.now) {
+  if (!PASSING_STATUSES.has(response.status)) return null
+  const { body, message } = await readProblem(response)
+  if (body?.noRetry === true) return null
+  const retryAfter = retryAfterMs(response, now)
+  return new DroneDbError('unavailable', message, { status: response.status, retryable: true, retryAfter })
+}
+
+/**
+ * Runs `attempt` until it succeeds. A lost connection and a server that is away are
+ * waited out for some minutes, with growing waits; any other failure is thrown at once,
+ * and a cancel ends a wait.
+ * @param {() => Promise<any>} attempt throws a DroneDbError
+ * @param {object} [options]
+ * @param {AbortSignal} [options.signal]
+ * @param {(error: any) => unknown} [options.onFailure] awaited after each failure; what
+ *   it throws ends the attempts
+ * @param {() => void} [options.onWait] a wait starts
+ */
+export async function waitOut(attempt, { signal, sleep: pause = sleep, now = Date.now, onFailure, onWait } = {}) {
+  const deadline = now() + RETRY_WINDOW_MS
+  let serverErrors = 0
+  for (let retry = 0; ; retry++) {
+    let failure
+    try {
+      return await attempt()
+    } catch (error) {
+      failure = error
+    }
+    await onFailure?.(failure)
+    if (failure.status === 500) serverErrors++
+    if (!PASSING_KINDS.has(failure.kind) || serverErrors >= MOST_SERVER_ERRORS || now() >= deadline) throw failure
+    onWait?.()
+    try {
+      await pause(failure.retryAfter ?? Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** retry), signal)
+    } catch (cause) {
+      throw cancelledError(cause)
+    }
+  }
 }
 
 /** The JSON of a successful answer; a refusal or a cut body throws a DroneDbError. */

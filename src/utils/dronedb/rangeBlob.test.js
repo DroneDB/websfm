@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { openRangeBlob } from './rangeBlob.js'
 import { crc32, readZipIndex, zipEntryBlob, zipParts } from '../zip.js'
 import { bytes, fakeApi, fileRoute, json, noAnswer } from './fakeRegistry.testutil.js'
@@ -8,7 +8,8 @@ const URL_OF_FILE = '/orgs/acme/ds/quarry/download/a.websfm'
 async function open(data, { route, modified = {}, cut = {}, ...options } = {}) {
   const serve = fileRoute({ 'a.websfm': data }, { modified, cut })
   const fake = fakeApi(route ? (call) => route(call, serve) : serve)
-  return { ...fake, modified, cut, blob: await openRangeBlob(fake.api, URL_OF_FILE, options) }
+  const { sleep, now } = fake
+  return { ...fake, modified, cut, blob: await openRangeBlob(fake.api, URL_OF_FILE, { sleep, now, ...options }) }
 }
 
 const rangesOf = (fetch) => fetch.calls.map((c) => c.headers.get('Range'))
@@ -135,23 +136,52 @@ describe('range blob', () => {
     expect(clock.waits).toEqual([7000])
   })
 
-  it.each([
-    ['the server does not answer again', 'network', () => noAnswer()],
-    ['the rest brings no byte', 'network', (call, serve, state) => ((state.cut['a.websfm'] = 0), serve(call))],
-    [
-      'the rest is of another version',
-      'changed',
-      (call, serve, state) => ((state.modified['a.websfm'] = 'later'), serve(call)),
-    ],
-  ])('fails after an answer that stops when %s', async (_name, kind, rest) => {
+  // An answer that stops after 40 of 100 bytes; `rest` answers the request for the others.
+  async function stopped(rest, options) {
     const state = { cut: {}, modified: {} }
-    const { blob } = await open(bytes(100), {
+    const opened = await open(bytes(100), {
       ...state,
+      ...options,
       route: (call, serve) => (call.headers.get('Range') === 'bytes=40-99' ? rest(call, serve, state) : serve(call)),
     })
     state.cut['a.websfm'] = 40
+    return opened
+  }
+
+  it.each([
+    ['the connection', () => noAnswer()],
+    ['the server', () => json(503, {})],
+  ])('waits while %s is away in the middle of an entry, then goes on from the last byte', async (_name, away) => {
+    let failures = 3
+    const onWaiting = vi.fn()
+    const { blob, fetch, clock } = await stopped((call, serve) => (failures-- > 0 ? away() : serve(call)), {
+      onWaiting,
+    })
+
+    expect(new Uint8Array(await blob.slice(0, 100).arrayBuffer())).toEqual(bytes(100))
+    expect(clock.waits).toEqual([2000, 4000, 8000])
+    expect(rangesOf(fetch).slice(1)).toEqual(['bytes=0-99', ...Array(4).fill('bytes=40-99')])
+    expect(onWaiting.mock.calls.flat()).toEqual([false, true, true, true, false])
+  })
+
+  const window = 600_000
+  it.each([
+    ['the connection stays away', 'network', window, () => noAnswer()],
+    ['the rest brings no byte', 'network', window, (call, serve, state) => ((state.cut['a.websfm'] = 0), serve(call))],
+    ['the server stays away', 'unavailable', window, () => json(502, null)],
+    ['access is refused', 'forbidden', 0, () => json(403, {})],
+    [
+      'the rest is of another version',
+      'changed',
+      0,
+      (call, serve, state) => ((state.modified['a.websfm'] = 'later'), serve(call)),
+    ],
+  ])('fails after an answer that stops when %s', async (_name, kind, waited, rest) => {
+    const { blob, clock } = await stopped(rest)
 
     await expect(blob.slice(0, 100).arrayBuffer()).rejects.toMatchObject({ kind })
+    expect(clock.time).toBeGreaterThanOrEqual(waited)
+    expect(clock.time).toBeLessThan(waited + 61_000)
   })
 
   it('refuses a server without ranges from the start', async () => {

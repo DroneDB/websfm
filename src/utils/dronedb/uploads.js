@@ -17,16 +17,7 @@ import { CHUNK_BYTES, SINGLE_REQUEST_LIMIT } from '../../core/dronedb/protocol.j
 import { baseName } from '../../core/dronedb/paths.js'
 import { chunkSessionUrl, chunkUrl, commitUrl, uploadUrl } from '../../core/dronedb/urls.js'
 import { DroneDbError, cancelledError, isAbort } from './errors.js'
-import { canCheckHash, hasHash, jsonOf, readProblem, retryAfterMs, sleep } from './http.js'
-
-const RETRY_WINDOW_MS = 10 * 60 * 1000
-const FIRST_RETRY_MS = 2000
-const LONGEST_RETRY_MS = 60 * 1000
-const PASSING_STATUSES = new Set([408, 500, 502, 503, 504])
-// The refusals that sending again can change.
-const PASSING_KINDS = new Set(['network', 'unavailable', 'inProgress'])
-// A 500 that comes back the same is a fault of the server, not a moment to wait out.
-const MOST_SERVER_ERRORS = 3
+import { canCheckHash, hasHash, jsonOf, readProblem, sleep, unavailableError, waitOut } from './http.js'
 
 // Refusals about the file at the path or the upload itself. After a commit without an answer
 // they can be the trace of that commit, which did its work.
@@ -79,9 +70,7 @@ async function refusalOf(response, now) {
   if (status === 401) return refusal('unauthorized', { retryable: true })
   if (status === 403) return refusal('forbidden')
   if (status === 404) return refusal('notFound')
-  if (PASSING_STATUSES.has(status) && body?.noRetry !== true)
-    return refusal('unavailable', { retryable: true, retryAfter: retryAfterMs(response, now) })
-  return refusal('refused')
+  return (await unavailableError(response, now)) ?? refusal('refused')
 }
 
 /** The outcome an upload's `run()` resolves with when it failed. */
@@ -114,33 +103,22 @@ export function createUploader({
   // `outcome.unanswered`, which the requests of one upload share. `stillSame` is asked
   // after a request without an answer, before the wait.
   async function deliver(send, signal, { outcome, publishes = false, stillSame }) {
-    const deadline = now() + RETRY_WINDOW_MS
-    let serverErrors = 0
-    for (let attempt = 0; ; attempt++) {
-      let failure
-      try {
-        const response = await send()
-        if (response.ok) return response
-        failure = await refusalOf(response, now)
-      } catch (error) {
-        if (error.kind !== 'network') {
-          if (outcome.unanswered) error.outcomeUnknown = true
-          throw error
-        }
-        failure = error
-      }
-      if (publishes && (failure.status === undefined || failure.status >= 500)) outcome.unanswered = true
-      if (failure.kind === 'network') await onSource(outcome, stillSame)
-      if (failure.status === 500) serverErrors++
-      if (!PASSING_KINDS.has(failure.kind) || serverErrors >= MOST_SERVER_ERRORS || now() >= deadline) {
-        if (outcome.unanswered && (failure.retryable || PERHAPS_OURS.has(failure.kind))) failure.outcomeUnknown = true
-        throw failure
-      }
-      try {
-        await pause(failure.retryAfter ?? Math.min(LONGEST_RETRY_MS, FIRST_RETRY_MS * 2 ** attempt), signal)
-      } catch (cause) {
-        throw Object.assign(cancelledError(cause), { outcomeUnknown: outcome.unanswered })
-      }
+    let refusal = null
+    const attempt = async () => {
+      const response = await send()
+      if (response.ok) return response
+      throw (refusal = await refusalOf(response, now))
+    }
+    const onFailure = async ({ kind, status }) => {
+      if (publishes && (kind === 'network' || status >= 500)) outcome.unanswered = true
+      if (kind === 'network') await onSource(outcome, stillSame)
+    }
+    try {
+      return await waitOut(attempt, { signal, sleep: pause, now, onFailure })
+    } catch (error) {
+      const perhapsOurs = error !== refusal || error.retryable || PERHAPS_OURS.has(error.kind)
+      if (outcome.unanswered && perhapsOurs) error.outcomeUnknown = true
+      throw error
     }
   }
 

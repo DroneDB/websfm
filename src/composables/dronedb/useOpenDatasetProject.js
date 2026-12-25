@@ -24,8 +24,9 @@ import { flushProjectWork } from './flushProjectWork.js'
 
 // ── Opening ───────────────────────────────────────────────────────────────────
 
-/** The open that is running: `phase` null, 'reading' or 'unpacking'. */
-export const openState = reactive({ phase: null, name: '', done: 0, total: 0 })
+/** The open that is running: `phase` null, 'reading' or 'unpacking'; `waiting` while the
+ *  server or the connection is away, after which it goes on. */
+export const openState = reactive({ phase: null, waiting: false, name: '', done: 0, total: 0 })
 let opening = null
 
 export const cancelOpen = () => opening?.abort()
@@ -93,7 +94,14 @@ export async function openDatasetProject(
   const controller = new AbortController()
   const { signal } = controller
   opening = controller
-  const show = (phase) => Object.assign(openState, { phase, name: baseName(path), done: 0, total: 0 })
+  const show = (phase) => Object.assign(openState, { phase, waiting: false, name: baseName(path), done: 0, total: 0 })
+
+  function onWaiting(waiting) {
+    if (openState.waiting === waiting) return
+    openState.waiting = waiting
+    if (waiting)
+      log(`No answer from the server: the download of "${path}" waits and goes on by itself`, 'warn', 'Project')
+  }
 
   const refused = (reason) => {
     log(`Opening "${path}" from DroneDB stopped: ${reason}`, 'warn', 'Project')
@@ -119,7 +127,7 @@ export async function openDatasetProject(
     const client = createDatasetClient({ api, org, ds })
     const entry = await client.entry(path, { signal })
     if (!entry) return refused(t('dronedbSave.open.missingFile'))
-    const file = await openRangeBlob(api, downloadUrl(org, ds, path), { signal })
+    const file = await openRangeBlob(api, downloadUrl(org, ds, path), { signal, onWaiting })
     // Refuses a file of a newer version here, before the download.
     const info = await readProjectFileInfo(file)
     const summary = info.dataset?.summary ?? null
@@ -199,7 +207,7 @@ export async function openDatasetProject(
     if (isAbort(error) || error?.kind === 'cancelled') return cancelled()
     return refused(reasonOf(error))
   } finally {
-    openState.phase = null
+    Object.assign(openState, { phase: null, waiting: false })
     opening = null
   }
 }

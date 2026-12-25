@@ -7,6 +7,7 @@ import {
   meshToStlParts,
   meshToGlbParts,
   meshExportShift,
+  meshToLocalFrame,
   objMaterialLibrary,
 } from '../../core/products/exporters.js'
 import { zipParts } from '../../utils/zip.js'
@@ -55,6 +56,24 @@ export const objSafeName = (name) =>
   String(name ?? '')
     .replace(/[^\w.-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'mesh'
+
+// The files of a textured or plain OBJ, the .obj first: with a texture also its .mtl and
+// one image per atlas page, under the names the .obj and the .mtl refer to. OBJ and MTL
+// split their lines on whitespace (`mtllib My Project.mtl` names two files), so the
+// caller's `base` must be file-safe (objSafeName).
+function objFiles(mesh, { base, pages, groups, color, decimals }) {
+  const text = (parts) => partsToBlob(parts, 'text/plain;charset=utf-8')
+  if (!pages.length) return [{ name: `${base}.obj`, data: text(meshToObjParts(mesh, { color, decimals })) }]
+  const names = pages.map((p, k) => `${base}_atlas${k}.${p.type === 'image/png' ? 'png' : 'jpg'}`)
+  return [
+    { name: `${base}.obj`, data: text(meshToObjParts(mesh, { texture: { mtl: `${base}.mtl`, groups }, decimals })) },
+    { name: `${base}.mtl`, data: text([objMaterialLibrary(names)]) },
+    ...pages.map((p, k) => ({ name: names[k], data: new Blob([p.bytes], { type: p.type ?? 'image/jpeg' }) })),
+  ]
+}
+
+// Coordinates of a mesh written for a georeferenced offset: a tenth of a millimetre.
+const MODEL_DECIMALS = 4
 
 // Cloud / mesh file exports off the main thread. The writers yield bounded parts
 // (core/io/parts.js) and partsToBlob folds them into a Blob a batch at a time, so
@@ -166,11 +185,18 @@ export function makeExportOps({ lazCodec = null } = {}) {
   }
 
   // args: [{ mesh: { nVerts, count, pos, idx, col?, uv? }, format, color, sim,
-  //   texture?: { data, pages, groups }, name }] → { blob, count, ext }
+  //   texture?: { data, pages, groups }, name, model?: { unitScale } }]
+  //   → { blob, count, ext }
   // A textured mesh: GLB embeds the atlas pages; OBJ becomes a zip of the .obj, its
   // .mtl and one JPEG per page (OBJ refers to images by file name). Other formats
   // write the geometry only.
-  async function exportMesh([{ mesh, format, color = true, sim = null, texture = null, name = 'mesh' }], { emit }) {
+  // With `model` (an OBJ to publish, format and name as for a download) the files stay
+  // separate and the coordinates are in metres relative to a whole-metre offset
+  // (meshToLocalFrame): → { files: [{ name, blob }], offset, count }, the .obj first.
+  async function exportMesh(
+    [{ mesh, format, color = true, sim = null, texture = null, name = 'mesh', model = null }],
+    { emit },
+  ) {
     const t0 = performance.now()
     const onLog = (m, l = 'info', c = 'Export') => emit('log', [m, l, c])
     const src = prepareMeshForExport(mesh, { sim })
@@ -178,6 +204,13 @@ export function makeExportOps({ lazCodec = null } = {}) {
     const pages = textured
       ? texture.pages.map((p) => ({ ...p, bytes: texture.data.subarray(p.offset, p.offset + p.length) }))
       : []
+    const obj = (positions, options) =>
+      objFiles(positions, { base: objSafeName(name), pages, groups: texture?.groups, color, ...options })
+    if (model) {
+      const local = meshToLocalFrame(src, model)
+      const files = obj(local.mesh, { decimals: MODEL_DECIMALS }).map((f) => ({ name: f.name, blob: f.data }))
+      return { result: { files, offset: local.offset, count: src.count ?? src.idx.length / 3 } }
+    }
     let blob,
       ext = format === 'glb' || format === 'obj' || format === 'stl' ? format : 'ply'
     // GLB and STL hold Float32 only: CRS-sized positions go relative to a shift (GLB
@@ -201,22 +234,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
         'model/gltf-binary',
       )
     } else if (format === 'obj' && textured) {
-      // OBJ and MTL split their lines on whitespace: `mtllib My Project.mtl` names two
-      // files. The names inside the zip (and so in the .obj and .mtl) are file-safe.
-      const base = objSafeName(name)
-      const files = pages.map((_, k) => `${base}_atlas${k}.jpg`)
-      const obj = partsToBlob(
-        meshToObjParts(src, { texture: { mtl: `${base}.mtl`, groups: texture.groups } }),
-        'text/plain;charset=utf-8',
-      )
-      blob = new Blob(
-        await zipParts([
-          { name: `${base}.obj`, data: obj },
-          { name: `${base}.mtl`, data: objMaterialLibrary(files) },
-          ...pages.map((p, k) => ({ name: files[k], data: p.bytes })),
-        ]),
-        { type: 'application/zip' },
-      )
+      blob = new Blob(await zipParts(obj(src)), { type: 'application/zip' })
       ext = 'zip'
     } else if (format === 'obj') blob = partsToBlob(meshToObjParts(src, { color }), 'text/plain;charset=utf-8')
     else if (format === 'stl') blob = partsToBlob(meshToStlParts(src, { shift }), 'model/stl')
@@ -432,7 +450,8 @@ export function makeExportOps({ lazCodec = null } = {}) {
   //   datum change, added to every height (a latticeAt lattice over the level-0 grid),
   //   from: { code, def }, to: { code, def, epsg, geographic } (both null = its own CRS),
   //   tags: { epsg, geographic } (the output's CRS when `to` is null), resampling,
-  //   vertical: a DEM's { datum, unit }, tagged as they are }]
+  //   vertical: a DEM's { datum, unit }, tagged as they are,
+  //   nodata: the number written in a DEM's holes and tagged as GDAL_NODATA (null: NaN) }]
   //   → { blob, width, height, gsd, originX, originY }
   const WARP_BLOCK = 2048,
     WARP_TILE = 512,
@@ -453,6 +472,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
         tags = null,
         resampling = 'bilinear',
         vertical = null,
+        nodata = null,
       },
     ],
     { emit },
@@ -556,7 +576,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
               ArrayType: Float32Array,
               samples: [{ bits: 32, format: 3 }],
               photometric: 1,
-              gdalNoData: 'nan',
+              gdalNoData: nodata ?? 'nan',
               gdalMetadata: (stats) => demGdalMetadata({ stats, unit: vertical?.unit }),
             }),
         pixelScale: [out.gsd, out.gsd, 0],
@@ -643,6 +663,9 @@ export function makeExportOps({ lazCodec = null } = {}) {
                 data.set(part.subarray(r * pw * k, (r + 1) * pw * k), ((pr + r) * w + pc) * k)
             }
           }
+        if (!ortho && nodata != null) {
+          for (let i = 0; i < data.length; i++) if (Number.isNaN(data[i])) data[i] = nodata
+        }
         await builder.addBlock({ col0, row0, width: w, height: h, data })
         emit('progress', [++done, nb, label])
       }

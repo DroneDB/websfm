@@ -14,6 +14,7 @@ import { useAppContext } from '../../appContext.js'
 import { altPendingConfirm } from '../../composables/useConfirmations.js'
 import { operationCaller } from '../../composables/useOperations.js'
 import { msg } from '../../core/i18n/msg.js'
+import { HUB_BUILD } from '../../core/buildFlags.js'
 import AboutModal from './app/AboutModal.vue'
 import ConfirmModal from './app/ConfirmModal.vue'
 import FolderReconnectModal from './project/FolderReconnectModal.vue'
@@ -33,6 +34,7 @@ const WhatsNewModal = defineAsyncComponent(() => import('./app/WhatsNewModal.vue
 const WorkflowBuilderModal = defineAsyncComponent(() => import('./pipeline/WorkflowBuilderModal.vue'))
 const FieldCheckModal = defineAsyncComponent(() => import('./pipeline/FieldCheckModal.vue'))
 const RebuildModal = defineAsyncComponent(() => import('./pipeline/RebuildModal.vue'))
+const DroneDbDialogs = HUB_BUILD ? defineAsyncComponent(() => import('../dronedb/DroneDbDialogs.vue')) : null
 
 // The project-level dialogs, lifted out of App.vue: the project picker and its
 // load overlay, the workflow builder, settings, the shared confirm dialogs and the
@@ -448,6 +450,8 @@ const shownProgressTitle = computed(() =>
       @run="onSaveProject"
     />
   </Teleport>
+
+  <component :is="DroneDbDialogs" v-if="DroneDbDialogs" />
 
   <Teleport to="body">
     <DebugSummaryModal v-if="debugSummaryOpen" @close="debugSummaryOpen = false" />

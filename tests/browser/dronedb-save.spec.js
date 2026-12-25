@@ -1,0 +1,204 @@
+import { datasetRoute } from '../../src/utils/dronedb/fakeRegistry.testutil.js'
+import { test, expect } from './fixtures.js'
+
+// Save to DroneDB and Open project against a stand-in Registry. It needs the Hub build:
+//   VITE_HUB_BUILD=1 PW_PORT=4192 npx playwright test dronedb-save
+test.skip(process.env.VITE_HUB_BUILD !== '1', 'needs the Hub build (VITE_HUB_BUILD=1)')
+
+const AT = { org: 'acme', ds: 'quarry' }
+const SAVE_PATH = 'local_processing/Quarry/Quarry.websfm'
+const LIMITS = { memBudgetGb: 16, maxPhotos: 100, maxGigapixels: 2, detail: null, meshQuality: 'low' }
+
+// The requests of the page, answered by the stand-in.
+async function serve(context, server) {
+  await context.route(
+    (url) => url.pathname.startsWith('/orgs/') || url.pathname.startsWith('/users/'),
+    async (route) => {
+      const request = route.request()
+      const headers = new Headers(request.headers())
+      const sent = request.postDataBuffer()
+      const type = headers.get('content-type')
+      const body = sent && type?.startsWith('multipart/') ? await new Response(sent, { headers }).formData() : null
+      const url = new URL(request.url()).pathname
+      const response = await server.route({ url, method: request.method(), headers, body })
+      await route.fulfill({
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        body: Buffer.from(await response.arrayBuffer()),
+      })
+    },
+  )
+  // The session the Hub would have left in this browser.
+  await context.addInitScript(() => {
+    const claims = { unique_name: 'u1', exp: Math.floor(Date.now() / 1000) + 3600 }
+    localStorage.setItem(`${location.origin}_jwt_token`, `x.${btoa(JSON.stringify(claims))}.x`)
+    localStorage.setItem(`${location.origin}_jwt_token_expires`, String(claims.exp))
+    localStorage.setItem(`${location.origin}_username`, 'anna')
+  })
+}
+
+async function start(page) {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Create project', exact: true }).click()
+  await expect(page.locator('.loading-overlay')).toHaveCount(0)
+  await page.evaluate(async () => {
+    const { useDroneDb } = await import('/src/composables/dronedb/useDroneDb.js')
+    useDroneDb().start()
+  })
+}
+
+async function openSaveDialog(page) {
+  await page.getByRole('tab', { name: 'Export', exact: true }).click()
+  await page.getByRole('button', { name: 'Save to DroneDB' }).click()
+  return page.getByRole('dialog', { name: 'Save to DroneDB' })
+}
+
+// As the Hub start-up does after writes, which this page does not run.
+const refreshState = (page) =>
+  page.evaluate(async () => {
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const { flushPersistence } = await import('/src/utils/persistence.js')
+    const projects = useProjectsStore()
+    await flushPersistence()
+    await projects.refreshRevision(projects.currentProjectId)
+  })
+
+// The revision the header compares is worked out by the Hub start-up, which this page
+// does not run.
+const rename = (page, name) =>
+  page.evaluate(async (name) => {
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const projects = useProjectsStore()
+    await projects.renameProject(projects.currentProjectId, name)
+    await projects.refreshRevision(projects.currentProjectId)
+  }, name)
+
+test('a project is saved, not over the work of someone else, and opened in another browser', async ({
+  page,
+  context,
+  browser,
+}) => {
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const server = datasetRoute({ storage: { total: 5e9, used: 0 } })
+  await serve(context, server)
+  await start(page)
+
+  // Two photos of the dataset, in a project that belongs to it.
+  const photos = await page.evaluate(async () => {
+    const out = []
+    for (const [name, color] of [
+      ['a.png', '#c33'],
+      ['b.png', '#36c'],
+    ]) {
+      const canvas = new OffscreenCanvas(64, 48)
+      const g = canvas.getContext('2d')
+      g.fillStyle = color
+      g.fillRect(0, 0, 64, 48)
+      const bytes = new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())
+      out.push({ name, bytes: [...bytes] })
+    }
+    return out
+  })
+  const records = []
+  for (const { name, bytes } of photos) {
+    server.put(`f1/${name}`, Uint8Array.from(bytes))
+    records.push({ name, bytes, path: `f1/${name}`, hash: (await server.entry(`f1/${name}`)).hash })
+  }
+  await page.evaluate(
+    async ({ records, at }) => {
+      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+      const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+      const projects = useProjectsStore()
+      const images = useImagesStore()
+      const datasetPhotos = new Map()
+      for (const { name, bytes, path, hash } of records)
+        datasetPhotos.set(new File([Uint8Array.from(bytes)], name, { type: 'image/png' }), { name, path, hash })
+      await images.addImages([...datasetPhotos.keys()], null, { datasetPhotos })
+      await images.flushPendingWork()
+      await projects.renameProject(projects.currentProjectId, 'Quarry')
+      await projects.setDatasetLink(projects.currentProjectId, at)
+    },
+    { records, at: AT },
+  )
+  const badge = page.locator('.project-state')
+  await expect(badge).toHaveText('Not saved')
+
+  let dialog = await openSaveDialog(page)
+  await expect(dialog.getByRole('textbox', { name: 'Folder in the dataset' })).toHaveValue('local_processing/Quarry')
+  await expect(dialog.getByRole('textbox', { name: 'File name' })).toHaveValue('Quarry.websfm')
+  await expect(dialog.getByRole('checkbox', { name: 'Include the depth maps' })).not.toBeChecked()
+  await expect(dialog.locator('[data-test="sizes"]')).toContainText('File with depth maps:')
+  await expect(dialog.getByText(/^Free storage:/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.getByRole('status')).toHaveText('The project is saved in the dataset.')
+  await expect(dialog.getByRole('link', { name: 'Open the folder in DroneDB' })).toHaveAttribute(
+    'href',
+    '/r/acme/quarry/files/local_processing/Quarry',
+  )
+  await dialog.getByRole('button', { name: 'Close' }).last().click()
+  await expect(badge).toHaveText('Saved')
+  expect(server.files.has(SAVE_PATH)).toBe(true)
+
+  // Someone else writes the file, and this project changes: nothing may be replaced.
+  const saved = server.files.get(SAVE_PATH)
+  server.put(SAVE_PATH, 'the work of someone else')
+  await rename(page, 'Quarry north')
+  await expect(badge).toHaveText('Changed')
+  dialog = await openSaveDialog(page)
+  server.log.length = 0
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('A different user or tab changed the project file')
+  await expect(dialog.getByRole('button', { name: 'Replace' })).toHaveCount(0)
+  await expect(badge).toHaveText('Conflict')
+  expect(server.log).toEqual([])
+  expect(server.text(SAVE_PATH)).toBe('the work of someone else')
+  await dialog.getByRole('button', { name: 'New name' }).click()
+  await expect(dialog.getByRole('textbox', { name: 'File name' })).toHaveValue('Quarry (2).websfm')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.getByRole('status')).toBeVisible()
+  await expect(badge).toHaveText('Saved')
+
+  // Another browser opens the first file; one photo has left the dataset since.
+  server.put(SAVE_PATH, saved)
+  server.files.delete('f1/b.png')
+  const other = await browser.newContext()
+  await serve(other, server)
+  const second = await other.newPage()
+  second.on('pageerror', (e) => errors.push(e.message))
+  await start(second)
+  const opened = await second.evaluate(
+    async (record) => {
+      const { openDatasetProject } = await import('/src/composables/dronedb/useOpenDatasetProject.js')
+      const { useDroneDb } = await import('/src/composables/dronedb/useDroneDb.js')
+      // The application's own way of opening a project.
+      const provides = document.querySelector('#app').__vue_app__._instance.provides
+      const app = Object.getOwnPropertySymbols(provides)
+        .map((key) => provides[key])
+        .find((value) => value?.handleSwitchProject)
+      return openDatasetProject(record, {
+        droneDb: useDroneDb(),
+        openProject: async (id) => {
+          await app.handleSwitchProject(id)
+          return true
+        },
+      })
+    },
+    { ...AT, project: SAVE_PATH, photos: [], limits: LIMITS },
+  )
+  expect(opened.ok, opened.reason).toBe(true)
+  const card = second.getByRole('region', { name: 'Photos from the dataset' })
+  await expect(card).toContainText('f1/b.png: no longer in the dataset.')
+  await expect(second.locator('.project-state')).toHaveText('Saved')
+  const pixels = () =>
+    second.evaluate(async () => {
+      const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+      return useImagesStore().images.map((i) => `${i.name} ${i.sourceMissing ? 'without' : 'with'}`)
+    })
+  await expect.poll(pixels).toEqual(['a.png with', 'b.png without'])
+  // Opening and fetching the photos are no changes of the project.
+  await refreshState(second)
+  await expect(second.locator('.project-state')).toHaveText('Saved')
+  await other.close()
+  expect(errors).toEqual([])
+})

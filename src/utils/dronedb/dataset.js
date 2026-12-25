@@ -30,6 +30,26 @@ export function createDatasetClient({ api, org, ds }) {
     return found.find((e) => e.path === path) ?? null
   }
 
+  /** What is directly in a folder; nothing for a folder that is not there. */
+  async function list(folder, { signal } = {}) {
+    try {
+      return await search({ folder, recursive: false, signal })
+    } catch (error) {
+      if (error.kind !== 'notFound') throw error
+      return []
+    }
+  }
+
+  /** The entries at `paths` → Map path → entry; a path with no entry is not in it. */
+  async function entries(paths, { signal } = {}) {
+    const wanted = new Set(paths)
+    const found = new Map()
+    for (const folder of new Set(paths.map(parentFolder))) {
+      for (const e of await list(folder, { signal })) if (wanted.has(e.path)) found.set(e.path, e)
+    }
+    return found
+  }
+
   /**
    * The free storage that counts for an upload is that of the organization's owner, and the
    * server only tells a user their own. → `{ known: false }` for another owner, else
@@ -44,5 +64,5 @@ export function createDatasetClient({ api, org, ds }) {
     return { known: true, free: total === null || total === undefined ? null : Math.max(0, total - used) }
   }
 
-  return { search, entry, freeQuota }
+  return { search, list, entry, entries, freeQuota }
 }

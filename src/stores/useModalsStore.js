@@ -24,6 +24,7 @@ export const useModalsStore = defineStore('modals', () => {
   const newProjectOpen = ref(false)
   const newProjectCanCancel = ref(true)
   const saveProjectOpen = ref(false) // Export project file (.websfm) options
+  const saveToDatasetOpen = ref(false) // Save to DroneDB (Hub build)
   const workflowBuilderOpen = ref(false)
   // Reconstruct ▸ Field Check (components/modals/pipeline/FieldCheckModal.vue).
   const fieldCheckOpen = ref(false)
@@ -177,6 +178,7 @@ export const useModalsStore = defineStore('modals', () => {
     newProjectOpen,
     newProjectCanCancel,
     saveProjectOpen,
+    saveToDatasetOpen,
     workflowBuilderOpen,
     fieldCheckOpen,
     rebuildOpen,

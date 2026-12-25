@@ -65,6 +65,16 @@ const EDIT_GCPS = {
 }
 const EDIT_GCPS_TAB = { ...EDIT_GCPS, label: 'Edit\nGCPs', labelId: 'edit-gcps-tab' }
 
+// Only the Hub build has a dataset to save into (components/dronedb/SaveToDatasetModal.vue).
+const SAVE_TO_DRONEDB = {
+  id: 'save-to-dronedb',
+  guide: 'save-to-dronedb',
+  tip: 'Save the project into its DroneDB dataset, to continue here or on another computer',
+  label: 'Save to\nDroneDB',
+  icon: 'cloud',
+  needs: ['project'],
+}
+
 // Shared between Reconstruct/Export and the raster tab's object actions.
 const GEN_DEM = {
   id: 'gen-dem',
@@ -1259,6 +1269,7 @@ const ALL_TABS = [
           },
         ],
       },
+      ...(HUB_BUILD ? [{ label: 'DroneDB', commands: [SAVE_TO_DRONEDB] }] : []),
     ],
   },
   {

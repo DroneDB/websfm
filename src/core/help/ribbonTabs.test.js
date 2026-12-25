@@ -154,6 +154,8 @@ describe('command dispatch', () => {
       'view-save',
       'view-go',
       'view-through',
+      // In the tables of the Hub build only (hubBuild.test.js).
+      'save-to-dronedb',
     ])
     expect([...ids].filter((id) => !reachable.has(id))).toEqual([])
   })

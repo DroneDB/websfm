@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HUB_BUILD_NUMBER } from '../../core/dronedb/hubBuild.js'
-import { datasetRoute, fileRoute } from '../../utils/dronedb/fakeRegistry.testutil.js'
+import { datasetRoute, fileRoute, noAnswer } from '../../utils/dronedb/fakeRegistry.testutil.js'
 import * as opfs from '../../utils/opfs.js'
 import { flushPersistence } from '../../utils/persistence.js'
 import { useWorkflowsStore } from '../../stores/useWorkflowsStore.js'
 import { crc32, readZipIndex, zipEntryBlob, zipParts } from '../../utils/zip.js'
-import { createDatasetOriginals, openDatasetProject } from './useOpenDatasetProject.js'
+import { cancelOpen, createDatasetOriginals, openDatasetProject, openState } from './useOpenDatasetProject.js'
 import { AT, SAVE_PATH, browser, datasetProject, openLocal, saveNow, saver } from './datasetBrowser.testutil.js'
 
 vi.mock('../../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
@@ -115,6 +115,22 @@ describe('opening a project of a dataset', () => {
     expect(await (await opfs.getProjectFile(originalId, `images/${uuid}`)).text()).toBe('photo a.jpg')
     // The downloaded copies are gone.
     expect(env.storage.sinks.size).toBe(0)
+  })
+
+  it('shows that it waits for a server that is away, and stops at once when cancelled', async () => {
+    const env = browser({ server })
+    const { route } = server
+    // The size is told, the content is not.
+    server.route = (call) => ([null, 'bytes=0-0'].includes(call.headers.get('Range')) ? route(call) : noAnswer())
+    const result = open(env)
+    await vi.waitFor(() => expect(openState.waiting).toBe(true))
+
+    cancelOpen()
+    // Sooner than the first wait is over.
+    await vi.waitFor(() => expect(openState.phase).toBeNull(), { timeout: 500 })
+    expect(await result).toMatchObject({ ok: false, reason: expect.stringMatching(/cancelled/) })
+    expect(openState.waiting).toBe(false)
+    expect(env.projects.projects).toEqual([])
   })
 
   it('counts the empty workflow of a project opened from the list as no change', async () => {

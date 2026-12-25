@@ -9,7 +9,7 @@
 // block, and a read elsewhere starts small again (the directory, one entry).
 
 import { DroneDbError, cancelledError, isAbort } from './errors.js'
-import { contentRange, errorFromResponse, validatorOf } from './http.js'
+import { contentRange, errorFromResponse, sleep, unavailableError, validatorOf, waitOut } from './http.js'
 
 const FIRST_READ_BYTES = 64 * 1024
 const BLOCK_BYTES = 16 * 1024 * 1024
@@ -17,7 +17,6 @@ const BLOCK_BYTES = 16 * 1024 * 1024
 const PIECE_BYTES = 1024 * 1024
 
 const changed = () => new DroneDbError('changed', 'The file changed on the server while it was read')
-const broken = (message, cause) => new DroneDbError('network', message, { cause, retryable: true })
 
 const discard = (response) => response.body?.cancel().catch(() => {})
 
@@ -37,7 +36,7 @@ async function fill(target, response) {
     if (next.done) return { filled }
     if (filled + next.value.byteLength > target.length) {
       await reader.cancel().catch(() => {})
-      throw broken('The server sent more than the range asked for')
+      throw new DroneDbError('rangeNotSupported', 'The server sent more than the range asked for')
     }
     target.set(next.value, filled)
     filled += next.value.byteLength
@@ -77,14 +76,20 @@ function view(file, start, end) {
 /**
  * @param {Function} api from createApi()
  * @param {string} url the download address of the file
- * @param {{ signal?: AbortSignal, blockBytes?: number }} [options] `blockBytes`: the
- *   longest range asked for; up to two blocks are in memory at once
+ * @param {{ signal?: AbortSignal, blockBytes?: number, onWaiting?: (waiting: boolean) => void,
+ *   sleep?: Function, now?: () => number }} [options] `blockBytes`: the longest range asked
+ *   for; up to two blocks are in memory at once. `onWaiting`: a read waits for a server
+ *   that is away, or goes on
  */
-export async function openRangeBlob(api, url, { signal, blockBytes = BLOCK_BYTES } = {}) {
+export async function openRangeBlob(
+  api,
+  url,
+  { signal, blockBytes = BLOCK_BYTES, onWaiting = () => {}, sleep: pause = sleep, now = Date.now } = {},
+) {
   const request = (start, last) => api(url, { headers: { Range: `bytes=${start}-${last}` }, cache: 'no-store', signal })
 
   async function refused(response) {
-    if (!response.ok) return errorFromResponse(response)
+    if (!response.ok) return (await unavailableError(response, now)) ?? errorFromResponse(response)
     await discard(response)
     return new DroneDbError('rangeNotSupported', 'The server did not answer with the range asked for')
   }
@@ -113,14 +118,20 @@ export async function openRangeBlob(api, url, { signal, blockBytes = BLOCK_BYTES
     return response
   }
 
-  // An answer that stops is gone on with from its last byte, as long as bytes come.
+  // An answer that stops is gone on with from its last byte. While no byte comes, the
+  // connection is waited for.
   async function fetchRange(start, length) {
     const bytes = new Uint8Array(length)
     let have = 0
     while (have < length) {
-      const { filled, error } = await fill(bytes.subarray(have), await answer(start + have, start + length - 1))
-      if (!filled) throw broken('The download stopped', error)
-      have += filled
+      const next = async () => {
+        const response = await answer(start + have, start + length - 1)
+        onWaiting(false)
+        const { filled, error } = await fill(bytes.subarray(have), response)
+        if (!filled) throw new DroneDbError('network', 'The download stopped', { cause: error, retryable: true })
+        return filled
+      }
+      have += await waitOut(next, { signal, sleep: pause, now, onWait: () => onWaiting(true) })
     }
     return bytes
   }

@@ -8,9 +8,7 @@ import { formatLatLon, suggestProjectedCrs } from '../../core/crsSuggest.js'
 import { exifLonLat } from '../../core/io/gpsTag.js'
 import { parseOdmGcp } from '../../core/io/odmGcp.js'
 import { pluralize } from '../../core/textFormat.js'
-import { useFootprintsStore } from '../../stores/useFootprintsStore.js'
-import { useGcpsStore } from '../../stores/useGcpsStore.js'
-import { usePosesStore } from '../../stores/usePosesStore.js'
+import { applyProjectCrs } from '../applyProjectCrs.js'
 
 /** The system a new project has until one is chosen. */
 export const NEW_PROJECT_CRS = 'EPSG:4326'
@@ -51,13 +49,9 @@ export async function launchCrs({ current, photos, gcpText = null }) {
 }
 
 /** Put the open project in `code`, with everything it stores in its system. */
-export async function setLaunchCrs(projects, code) {
+export async function setLaunchCrs(code) {
   await ensureProjection(code)
-  await projects.setProjectCrs(projects.currentProjectId, code, async (from, to) => {
-    await useGcpsStore().reprojectGcps(from, to)
-    await useFootprintsStore().reprojectFootprints(from, to)
-    await usePosesStore().reprojectPoses(from, to)
-  })
+  await applyProjectCrs(code)
 }
 
 /** The choice and what it was made from, for the log. */

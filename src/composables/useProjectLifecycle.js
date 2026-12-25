@@ -30,6 +30,7 @@ import { rememberNewProjectDraft } from './newProjectDraft.js'
 import { pluralize } from '../core/textFormat.js'
 import { EXAMPLES, downloadExample } from '../core/examples.js'
 import { useGuideStore } from '../stores/useGuideStore.js'
+import { applyProjectCrs } from './applyProjectCrs.js'
 import { guardAccess } from './dronedb/guardAccess.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
@@ -107,7 +108,6 @@ export function useProjectLifecycle({
     dropBrowserCopy,
     moveProjectToBrowser,
     duplicateProject,
-    setProjectCrs,
   } = projectsStore
   const gcpsStore = useGcpsStore()
   const footprintsStore = useFootprintsStore()
@@ -954,11 +954,7 @@ export function useProjectLifecycle({
     )
       return false
     const refused = await guardAccess(async () => {
-      await setProjectCrs(currentProjectId.value, crs, async (fromCrs, toCrs) => {
-        await gcpsStore.reprojectGcps(fromCrs, toCrs)
-        await footprintsStore.reprojectFootprints(fromCrs, toCrs)
-        await posesStore.reprojectPoses(fromCrs, toCrs)
-      })
+      await applyProjectCrs(crs)
       return true
     })
     if (!refused) return false

@@ -128,7 +128,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     await images.flushPendingWork() // the metadata of the photos
     const chosen = await launchCrs({ current: projects.currentCrs, photos: images.images, gcpText })
     if (!chosen || projects.currentProjectId !== id) return null
-    await asPartOfLaunch(() => setLaunchCrs(projects, chosen.code))
+    await asPartOfLaunch(() => setLaunchCrs(chosen.code))
     log(crsChoiceText(chosen), 'info', 'Project')
     return chosen
   }

@@ -44,7 +44,7 @@ it('setLaunchCrs moves the camera positions of the photos into the system', asyn
   await poses.syncExifPoses()
   expect(poses.poses[0].x).toBe(9)
 
-  await setLaunchCrs(projects, 'EPSG:32632')
+  await setLaunchCrs('EPSG:32632')
 
   expect(projects.currentCrs).toBe('EPSG:32632')
   expect(poses.poses).toHaveLength(1)

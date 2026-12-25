@@ -31,6 +31,7 @@ import { pluralize } from '../core/textFormat.js'
 import { EXAMPLES, downloadExample } from '../core/examples.js'
 import { useGuideStore } from '../stores/useGuideStore.js'
 import { applyProjectCrs } from './applyProjectCrs.js'
+import { closedElsewhere, isOpenElsewhere } from './projectElsewhere.js'
 import { guardAccess } from './dronedb/guardAccess.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
@@ -265,6 +266,7 @@ export function useProjectLifecycle({
   // One open at a time: a second click on a project (or a project file dropped while
   // one opens) would interleave two teardowns and restores. It is refused, not queued.
   let opening = false
+  const nameOf = (id) => visibleProjects.value.find((p) => p.id === id)?.name ?? id
   async function openProject(id) {
     if (opening) return false
     opening = true
@@ -276,6 +278,7 @@ export function useProjectLifecycle({
   }
   async function openProjectNow(id) {
     if (refuseWhileBusy('open')) return false
+    if (!(await closedElsewhere(id, { name: nameOf(id) }))) return false
     const loadStarted = performance.now()
     if (!(await flushBeforeLeaving('open'))) return false
     // A folder-backed project has to be reachable before anything reads it: the
@@ -1039,11 +1042,13 @@ export function useProjectLifecycle({
     })
     // A reload while it opened, or a project that crashes the tab: only the user's answer
     // opens it again, and until then a reload asks again.
+    let asked = !!projectId
     if (choice.action === 'ask') {
+      asked = true
       const { id } = choice
       const again = await confirmDialog({
         title: t('dronedb.interrupted.title'),
-        message: t('dronedb.interrupted.message', { name: visibleProjects.value.find((p) => p.id === id)?.name ?? id }),
+        message: t('dronedb.interrupted.message', { name: nameOf(id) }),
         confirmLabel: t('dronedb.interrupted.open'),
         cancelLabel: t('dronedb.interrupted.list'),
         danger: false,
@@ -1056,8 +1061,12 @@ export function useProjectLifecycle({
       newProjectOpen.value = true
       return
     }
-    if (choice.action === 'open') {
-      const name = visibleProjects.value.find((p) => p.id === choice.id)?.name ?? choice.id
+    // Before the note that it is opening, which a reload during the question would take for
+    // a project that stops the tab. Nobody asked for the last project: another tab that has
+    // it only leaves the list, which marks it.
+    const free = async (id) => (asked ? closedElsewhere(id, { name: nameOf(id) }) : !(await isOpenElsewhere(id)))
+    if (choice.action === 'open' && (await free(choice.id))) {
+      const name = nameOf(choice.id)
       log(
         projectId
           ? `Opening the project of the address, "${name}"`
@@ -1077,7 +1086,7 @@ export function useProjectLifecycle({
       if (opened || folderPrompt.value) return
     }
     if (choice.reason === 'interrupted') {
-      const name = visibleProjects.value.find((p) => p.id === choice.id)?.name ?? choice.id
+      const name = nameOf(choice.id)
       log(
         `"${name}" did not finish opening the last time, so it was not opened again. Open it from the project list.`,
         'warn',

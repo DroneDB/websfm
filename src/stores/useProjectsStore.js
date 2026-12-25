@@ -669,11 +669,11 @@ export const useProjectsStore = defineStore('projects', () => {
     const saved = projectEntry(id)?.dataset?.savedRevision
     if (!saved) return move()
     await openPlan(id) // a folder project's files are reached through its handle
-    const unchanged = (await projectRevision(id)) === saved
+    const unchanged = (await projectRevision(id)).revision === saved
     const res = await move()
     const entry = projectEntry(id)
     if (unchanged && res.ok && entry) {
-      const revision = await projectRevision(id)
+      const { revision } = await projectRevision(id)
       entry.revision = revision
       entry.dataset = { ...entry.dataset, savedRevision: revision }
       await saveIndex()

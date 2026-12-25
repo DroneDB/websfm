@@ -792,7 +792,7 @@ export async function planProjectArchive({
     log(`${pluralize(lost.length, 'photo')} without an original: the project file cannot hold them`, 'warn')
 
   const summary = photoSummary(records, detail)
-  const revision = await markerOf(
+  const { revision } = await markerOf(
     files
       // As projectRevision: a binary document names its generation files.
       .filter((f) => !opfs.binaryDocumentOf(f.relPath))
@@ -843,7 +843,10 @@ export async function planProjectArchive({
   return { fileName: archiveFileName(project.name), revision, references, summary, sizes, open }
 }
 
-/** The revision marker of project `projectId` as it is in storage (core/dronedb/projectState.js). */
+/**
+ * The revision marker of project `projectId` as it is in storage, and when its content was
+ * last written (core/dronedb/projectState.js revisionOf).
+ */
 export async function projectRevision(projectId) {
   const files = []
   let project = null

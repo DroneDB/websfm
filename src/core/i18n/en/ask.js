@@ -76,6 +76,12 @@ export default {
       '{why}. Go on and {action} anyway? The changes that failed to save are lost; Cancel keeps this project open, so you can export it first (Other ▸ Export Project).',
     confirm: 'Continue',
   },
+  openElsewhere: {
+    title: 'Project open in another tab',
+    message:
+      '“{name}” is open in another tab of this browser, and only one tab can work on a project. Close it there, then try again. Nothing was changed.',
+    confirm: 'Try again',
+  },
   folderNotEmpty: {
     title: 'Folder not empty',
     create: '“{name}” is not empty. Create the project in it anyway?',

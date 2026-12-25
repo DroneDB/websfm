@@ -182,6 +182,65 @@ describe('opening a project of a dataset', () => {
     if (answer) expect(original.projects.stateOf(originalId)).toBe(answer === 'alt' ? 'saved' : 'changed')
   })
 
+  it('tells when the local copy last changed, which is not when it was last opened', async () => {
+    const entry = () => original.projects.projects.find((p) => p.id === originalId)
+    await opfs.writeProjectFile(originalId, 'data/gcps.json', '{"gcps":[{"id":"mine"}]}')
+    const written = new Date((await opfs.getProjectFile(originalId, 'data/gcps.json')).lastModified)
+    entry().lastModified = new Date(0).toISOString()
+    const choose = vi.fn(async () => null)
+    await open(original, { choose })
+    expect(choose.mock.calls[0][0].message).toContain(`Local copy: ${written.toLocaleString()}.`)
+  })
+
+  describe('that another tab has open', () => {
+    // The locks of the browser: `others` are those of other tabs.
+    let others
+    beforeEach(async () => {
+      others = new Set([`websfm:project-session:${originalId}`])
+      navigator.locks = {
+        query: async () => ({ held: [...others].map((name) => ({ name })) }),
+        request: async (name, options, work) => (work ?? options)(others.has(name) ? null : { name }),
+      }
+      original.projects.projects.find((p) => p.id === originalId).name = 'Quarry local'
+      await opfs.writeProjectFile(originalId, 'data/gcps.json', '{"gcps":[{"id":"mine"}]}')
+      vi.spyOn(original.projects, 'importDatasetProject')
+    })
+
+    it('says so before any other question, and changes nothing when the user gives up', async () => {
+      const before = await treeOf(original.root)
+      const choose = vi.fn()
+      const confirm = vi.fn(async () => false)
+      const result = await open(original, { choose, confirm })
+      expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/cancelled/) })
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(confirm.mock.calls[0][0].message).toContain('“Quarry local” is open in another tab')
+      expect(choose).not.toHaveBeenCalled()
+      expect(await treeOf(original.root)).toEqual(before)
+    })
+
+    it('goes on once it is closed there, and asks again when it was opened meanwhile', async () => {
+      const lock = [...others][0]
+      const asked = []
+      const confirm = vi.fn(async () => {
+        asked.push('closed')
+        others.clear()
+        return true
+      })
+      const choose = vi.fn(async () => {
+        asked.push('choice')
+        others.add(lock)
+        return 'alt'
+      })
+      const imported = original.projects.importDatasetProject
+      imported.mockImplementation(async () => {
+        asked.push('import')
+        throw new Error('far enough')
+      })
+      await open(original, { choose, confirm })
+      expect(asked).toEqual(['closed', 'choice', 'closed', 'import'])
+    })
+  })
+
   it('takes the dataset copy without a question when the browser cleared the files of the local one', async () => {
     await opfs.deleteProject(originalId)
     const choose = vi.fn()

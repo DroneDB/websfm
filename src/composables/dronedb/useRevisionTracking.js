@@ -1,6 +1,7 @@
 // Keeps the open project's revision marker current, so that "changed since it was saved"
 // is known when the tab is closed. The marker is worked out after writes have landed.
 import { watch } from 'vue'
+import { noteRevision } from '../../core/dronedb/projectState.js'
 import { pendingPersistence } from '../../utils/persistence.js'
 import { projectRevision } from '../../utils/projectFile.js'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
@@ -25,11 +26,9 @@ export function useRevisionTracking({ busy, onError = () => {} }) {
       // Signed out, the project stays open and a run may go on in it, so what changes has
       // to count when the tab is closed. Only here: the list is written for its owner.
       if (!projects.visibleProjects.some((p) => p.id === id)) {
-        const revision = await projectRevision(id)
+        const now = await projectRevision(id)
         const entry = projects.currentProject
-        if (entry?.id !== id || entry.revision === revision) return
-        entry.revision = revision
-        unwritten = true
+        if (entry?.id === id && noteRevision(entry, now)) unwritten = true
         return
       }
       await projects.refreshRevision(id)

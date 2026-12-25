@@ -14,7 +14,8 @@ import {
   POOL_SIZE,
   exportPointTiles as workerExportPointTiles,
   importCopc as workerImportCopc,
-  throwIfCancelled,
+  isAbort,
+  runSignal,
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
@@ -58,6 +59,17 @@ const OCTREE_SHARES = [0.5, 0.4]
 // The cloud whose octree a run is waiting for ({ cloudId, name, points }), or null: what
 // the UI says while the run stands still.
 export const lodWait = shallowRef(null)
+
+// `promise`, or the running run's Cancel (an AbortError) if that comes first: for a run
+// that waits for work which is not its own, and so goes on after the Cancel.
+function untilCancelled(promise, signal = runSignal()) {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason)
+    if (signal.aborted) return cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
+}
 
 export function createCloudLod({
   clouds,
@@ -113,12 +125,13 @@ export function createCloudLod({
   // (buildLod or transformLod, with `pool` when the pool has more than one worker); when
   // it comes back with chunks, every worker builds the next one until none is left, and
   // one worker joins them into the data file. `report`: the log line's kind, as the op
-  // writes it (workers/ops/lod.js reportOctree). → the octree's metadata
+  // writes it (workers/ops/lod.js reportOctree). `background`: a Cancel of whatever run
+  // goes on beside it leaves it alone (computeClient.js). → the octree's metadata
   //
   // The three parts each count from 0 and the bar never goes back, so each fills its
   // share of `onProgress`: the read, the chunks, the join (OCTREE_SHARES, a guess from
   // the read being the longest). `first(pool, report)` reports through `report`.
-  async function buildOnPool(first, { dir, name, report }, onProgress) {
+  async function buildOnPool(first, { dir, name, report, background }, onProgress) {
     if (POOL_SIZE < 2) return first(null, onProgress)
     const startedAt = Date.now()
     const tmpDir = `build-${name}`
@@ -144,7 +157,10 @@ export function createCloudLod({
         try {
           while (!failed && next < n) {
             const index = next++
-            const part = await workerBuildLodChunk({ tmpDir, state, chunk: chunks[index], index }, { worker: w })
+            const part = await workerBuildLodChunk(
+              { tmpDir, state, chunk: chunks[index], index },
+              { worker: w, background },
+            )
             parts[index] = { index, ...part }
             built += chunks[index].count
             chunkBar(built, total, msg('progress.label.buildingOctree'), built / total)
@@ -157,21 +173,35 @@ export function createCloudLod({
     )
     return workerFinishLodPool(
       { tmpDir, state, parts, dir, name, extra: r.extra, report: { ...report, startedAt, workers } },
-      { onLog: (m, l, c) => log(m, l, c ?? 'Products'), onProgress: (d, t, lbl, f) => joinBar(d, t, lbl, f) },
+      {
+        onLog: (m, l, c) => log(m, l, c ?? 'Products'),
+        onProgress: (d, t, lbl, f) => joinBar(d, t, lbl, f),
+        background,
+      },
     )
   }
 
   // → the cloud's new `lod` metadata, or null (refused, failed). A second call while the
   // cloud's build runs (an export waiting for the background build) shares that build.
+  // It belongs to the cloud, not to the run that asked for it or waits for it, so it is
+  // background work: a Cancel ends the wait (untilCancelled), not the build. Only a build
+  // that shares a worker with a job of the cancelled run goes down with that worker; the
+  // cloud still needs its octree, so that one starts over.
   const inflight = new WeakMap()
   function buildCloudLod(cloudId, onProgress) {
     const cloud = clouds.value.find((c) => c.id === cloudId)
     if (!cloud) return Promise.resolve(null)
     if (inflight.has(cloud)) return inflight.get(cloud)
-    const run = buildCloudLodNow(cloudId, onProgress).finally(() => inflight.delete(cloud))
+    const run = (async () => {
+      for (;;) {
+        const built = await buildCloudLodNow(cloudId, onProgress)
+        if (built !== CANCELLED) return built
+      }
+    })().finally(() => inflight.delete(cloud))
     inflight.set(cloud, run)
     return run
   }
+  const CANCELLED = Symbol('build ended with its worker')
   async function buildCloudLodNow(cloudId, onProgress) {
     const cloud = clouds.value.find((c) => c.id === cloudId)
     const pid = projectId()
@@ -195,9 +225,10 @@ export function createCloudLod({
               onLog: (m, l, c) => log(m, l, c ?? 'Products'),
               onProgress: (d, t, lbl, f) => report?.(d, t, lbl, f),
               transfer,
+              background: true,
             },
           ),
-        { dir, name, report: { kind: 'build' } },
+        { dir, name, report: { kind: 'build' }, background: true },
         onProgress,
       )
       // The cloud may have been replaced or removed meanwhile, or its project closed:
@@ -213,6 +244,7 @@ export function createCloudLod({
       await save()
       return meta
     } catch (err) {
+      if (isAbort(err) && projectId() === pid && clouds.value.includes(cloud)) return CANCELLED
       log(`Level of detail failed: ${err?.message ?? err}`, 'error', 'Products')
       return null
     } finally {
@@ -432,18 +464,17 @@ export function createCloudLod({
 
   // The octree a step reads: the cloud's, else the one of the build running in the
   // background (or one started now), waited for. Null when none can be built. A Cancel
-  // during the wait throws.
+  // during the wait throws, and the build goes on.
   async function octreeFor(cloud, onProgress) {
     if (cloud?.lod || !cloud?.id || !projectId()) return cloud?.lod ?? null
     lodWait.value = { cloudId: cloud.id, name: cloud.name, points: cloud.count }
     log(`Level of detail: waiting for the octree of "${cloud.name}"`, 'info', 'Products')
     onProgress?.(0, 1, msg('progress.label.buildingOctree'), 0)
     try {
-      await buildCloudLod(cloud.id)
+      await untilCancelled(buildCloudLod(cloud.id))
     } finally {
       lodWait.value = null
     }
-    throwIfCancelled()
     return cloud.lod ?? null
   }
 
@@ -684,7 +715,7 @@ export function createCloudLod({
   }
 
   return {
-    buildCloudLod,
+    buildCloudLod: (cloudId, onProgress) => untilCancelled(buildCloudLod(cloudId, onProgress)),
     openCloudLod,
     importStreamedCloud,
     importCopcCloud,

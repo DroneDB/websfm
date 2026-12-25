@@ -226,7 +226,7 @@ describe('the DEM closing line', () => {
 describe('a DEM of a cloud too large to stage, before its octree is built', () => {
   // Past one buffer of Float64 positions; nothing reads `pos` on this path.
   const cloud = { kind: 'dense', count: 100_000_000, pos: new Float64Array(3) }
-  const run = async (extract, overrides = {}) => {
+  const run = async (extract, overrides = {}, settings = {}) => {
     const putRasterProduct = vi.fn((r) => ({ ...r, name: 'DEM' }))
     const { runs, log } = setup({
       source: { cloud, kind: 'dense', count: cloud.count },
@@ -238,7 +238,7 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
         ...overrides,
       },
     })
-    await runs.generateDem({})
+    await runs.generateDem(settings)
     return { log, putRasterProduct }
   }
 
@@ -248,6 +248,16 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
     const { putRasterProduct } = await run(extract)
     expect(extract).toHaveBeenCalledWith(cloud, expect.objectContaining({ fields: 'xyz' }), expect.any(Function))
     expect(putRasterProduct).toHaveBeenCalled()
+  })
+
+  it('takes the ground points of a cloud classified in memory from its octree as well', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const classified = { ...cloud, attributes: { classification: new Uint8Array(1) } }
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    const overrides = { groundSource: { value: { cloud: classified, kind: 'dense', count: cloud.count } } }
+    const { putRasterProduct } = await run(extract, overrides, { points: 'ground' })
+    expect(extract).toHaveBeenCalledWith(classified, expect.objectContaining({ classes: [2] }), expect.any(Function))
+    expect(putRasterProduct.mock.calls[0][0]).toMatchObject({ points: 'ground' })
   })
 
   it('keeps the DEM there was when the wait is cancelled', async () => {

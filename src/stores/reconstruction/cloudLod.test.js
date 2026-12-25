@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { ref } from 'vue'
 
-const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, cancelled: false, filesMissing: true }))
+const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true }))
 vi.mock('../../utils/opfs.js', () => ({
   loadLodFile: vi.fn(async () => {
     if (!worker.filesMissing) return {}
@@ -17,10 +17,10 @@ vi.mock('../../workers/computeClient.js', () => ({
   POOL_SIZE: 1,
   buildLod: (...args) => worker.buildLod(...args),
   extractLod: (...args) => worker.extractLod(...args),
-  throwIfCancelled: () => {
-    if (worker.cancelled) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
-  },
+  isAbort: (err) => err?.name === 'AbortError',
+  runSignal: () => worker.run.signal,
 }))
+const abort = () => Object.assign(new Error('cancelled'), { name: 'AbortError' })
 
 const { createCloudLod, lodWait } = await import('./cloudLod.js')
 
@@ -70,7 +70,7 @@ describe('a read of the octree of a cloud that has none yet', () => {
     worker.buildLod = vi.fn(() => new Promise((resolve) => (finish = resolve)))
     worker.extractLod = vi.fn(async () => ({ cloud: { count: 2 } }))
     worker.filesMissing = false
-    worker.cancelled = false
+    worker.run = new AbortController()
     return () => finish(lod)
   }
 
@@ -91,15 +91,35 @@ describe('a read of the octree of a cloud that has none yet', () => {
     expect(lodWait.value).toBe(null)
   })
 
-  it('stops at a Cancel given during the wait', async () => {
+  it('stops at a Cancel given during the wait, and the build goes on', async () => {
     const finish = pendingBuild()
-    const { clouds, store } = setup(big())
+    const { clouds, log, store } = setup(big())
     const read = store.extractCloudPoints(clouds.value[0])
     await vi.waitFor(() => expect(worker.buildLod).toHaveBeenCalled())
-    worker.cancelled = true
-    finish()
+    // The pool leaves this job alone when a run is cancelled (computeClient.js).
+    expect(worker.buildLod.mock.calls[0][1].background).toBe(true)
+    worker.run.abort(abort())
     await expect(read).rejects.toMatchObject({ name: 'AbortError' })
     expect(worker.extractLod).not.toHaveBeenCalled()
     expect(lodWait.value).toBe(null)
+    expect(clouds.value[0].lod).toBeUndefined()
+    finish()
+    await vi.waitFor(() => expect(clouds.value[0].lod?.points).toBe(2))
+    expect(log.mock.calls.filter(([, level]) => level === 'error')).toEqual([])
+    // The next read finds it.
+    worker.run = new AbortController()
+    expect(await store.extractCloudPoints(clouds.value[0])).toEqual({ cloud: { count: 2 } })
+    expect(worker.buildLod).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the build over when a Cancel took down the worker it shared with a run', async () => {
+    pendingBuild()
+    worker.buildLod = vi.fn(async () => lod)
+    worker.buildLod.mockRejectedValueOnce(abort())
+    const { clouds, log, store } = setup(big())
+    await store.buildCloudLod('c')
+    expect(worker.buildLod).toHaveBeenCalledTimes(2)
+    expect(clouds.value[0].lod?.points).toBe(2)
+    expect(log.mock.calls.filter(([, level]) => level === 'error')).toEqual([])
   })
 })

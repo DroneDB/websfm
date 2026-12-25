@@ -12,6 +12,8 @@
 // A user-defined satellite source (Settings) is not cached: its URL template,
 // and therefore where the zoom level sits in it, is unknown.
 
+import { HUB_BUILD } from './buildFlags.js'
+
 export const TILE_CACHE_MAX_ZOOM = 12
 
 // 0–12 as a path segment.
@@ -22,32 +24,36 @@ const DAY = 24 * 60 * 60
 // One cache per source, each with its own size cap (oldest entries go first).
 // The caps bound the worst case at roughly 50 MB: OSM and satellite tiles are
 // ~20–30 KB, terrain PNGs ~60–80 KB, the polar layers ~30 KB.
-export const TILE_CACHES = [
-  {
-    name: 'websfm-tiles-osm',
-    pattern: new RegExp(`^https://(?:[abc]\\.)?tile\\.openstreetmap\\.org/${Z}/\\d+/\\d+\\.png$`),
-    maxEntries: 500,
-  },
-  {
-    name: 'websfm-tiles-satellite',
-    pattern: new RegExp(
-      `^https://server\\.arcgisonline\\.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${Z}/\\d+/\\d+$`,
-    ),
-    maxEntries: 500,
-  },
-  {
-    name: 'websfm-tiles-terrain',
-    pattern: new RegExp(`^https://s3\\.amazonaws\\.com/elevation-tiles-prod/terrarium/${Z}/\\d+/\\d+\\.png$`),
-    maxEntries: 300,
-  },
-  {
-    // NASA GIBS polar mosaics have only a handful of levels, all coarse, so every
-    // level qualifies. KVP (…REQUEST=GetTile…) and REST (…/z/row/col.png) forms.
-    name: 'websfm-tiles-polar',
-    pattern: /^https:\/\/gibs\.earthdata\.nasa\.gov\/wmts\/.*(?:REQUEST=GetTile|\/\d+\/\d+\/\d+\.(?:png|jpe?g)$)/i,
-    maxEntries: 300,
-  },
-].map((cache) => ({ ...cache, maxAgeSeconds: 30 * DAY }))
+// None in the Hub build, which has no service worker.
+const SOURCES = HUB_BUILD
+  ? []
+  : [
+      {
+        name: 'websfm-tiles-osm',
+        pattern: new RegExp(`^https://(?:[abc]\\.)?tile\\.openstreetmap\\.org/${Z}/\\d+/\\d+\\.png$`),
+        maxEntries: 500,
+      },
+      {
+        name: 'websfm-tiles-satellite',
+        pattern: new RegExp(
+          `^https://server\\.arcgisonline\\.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${Z}/\\d+/\\d+$`,
+        ),
+        maxEntries: 500,
+      },
+      {
+        name: 'websfm-tiles-terrain',
+        pattern: new RegExp(`^https://s3\\.amazonaws\\.com/elevation-tiles-prod/terrarium/${Z}/\\d+/\\d+\\.png$`),
+        maxEntries: 300,
+      },
+      {
+        // NASA GIBS polar mosaics have only a handful of levels, all coarse, so every
+        // level qualifies. KVP (…REQUEST=GetTile…) and REST (…/z/row/col.png) forms.
+        name: 'websfm-tiles-polar',
+        pattern: /^https:\/\/gibs\.earthdata\.nasa\.gov\/wmts\/.*(?:REQUEST=GetTile|\/\d+\/\d+\/\d+\.(?:png|jpe?g)$)/i,
+        maxEntries: 300,
+      },
+    ]
+export const TILE_CACHES = SOURCES.map((cache) => ({ ...cache, maxAgeSeconds: 30 * DAY }))
 
 // The polar layer's WMTS capabilities: refreshed when online, served from cache
 // offline so the cached polar tiles can still be placed.

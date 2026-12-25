@@ -3,7 +3,7 @@
 This repository is DroneDB's fork of [WebSfM](https://github.com/fdahle/websfm) by Felix
 Dahle, under the [MIT License](LICENSE). DroneDB Registry serves a build of it below
 `/websfm/`, on the same origin as its web client (the Hub), so that a user can process the
-photos of a dataset in their own browser. The work is on the branch `dronedb`, which
+photos of a dataset in their own browser. The work is on the branch `master`, which
 starts at upstream v1.2.0.
 
 [README.md](README.md) is upstream's and describes websfm.app.
@@ -78,7 +78,7 @@ with the version in `package.json`, so it deploys nothing.
 ## Take a new upstream version
 
 1. Add upstream once: `git remote add upstream https://github.com/fdahle/websfm.git`.
-2. `git fetch upstream --tags`, then merge the release tag into `dronedb`. Merge, do not
+2. `git fetch upstream --tags`, then merge the release tag into `master`. Merge, do not
    rebase: the released commits must stay.
 3. Check the resolver plugin and the stubs
    ([vite-plugin.mjs](scripts/hub/vite-plugin.mjs), `src/stubs/`):

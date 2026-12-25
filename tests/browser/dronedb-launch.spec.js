@@ -282,7 +282,10 @@ test('an old launch record starts nothing and points back to the Hub', async ({ 
   expect(requests).toEqual([])
 })
 
-test('a sign-out holds the page, and another user sees only their own projects', async ({ page, context }) => {
+test('a sign-out covers the page until the user is back, and another user sees only their own projects', async ({
+  page,
+  context,
+}) => {
   await launch(page)
   await waitForPhotos(page)
   const address = page.url()
@@ -293,16 +296,38 @@ test('a sign-out holds the page, and another user sees only their own projects',
   await hubTab.goto(`${origin}/hub`)
   await hubTab.evaluate(() => localStorage.removeItem(`${location.origin}_jwt_token`))
 
-  await expect(page.locator('.hub-banner').filter({ hasText: 'You are signed out' })).toBeVisible()
-  // The project stays; the list is empty.
-  expect((await photosOf(page)).length).toBe(PHOTOS.length)
+  const cover = page.getByRole('dialog', { name: 'Sign in first' })
+  await expect(cover).toContainText('The open project is kept')
+  await expect(page.locator('#app')).toBeHidden()
+  // A question that lies higher than the cover, as a run may ask one meanwhile.
   await page.evaluate(async () => {
-    const { useModalsStore } = await import('/websfm/src/stores/useModalsStore.js')
-    useModalsStore().projectPickerOpen = true
+    const { confirmDialog } = await import('/websfm/src/composables/useConfirmations.js')
+    confirmDialog({ title: 'A question', message: 'of the application', confirmLabel: 'Yes' })
   })
-  await expect(page.locator('.project-picker .project-item')).toHaveCount(0)
+  await expect(page.locator('.confirm-overlay')).toBeHidden()
+  // No key reaches the application, wherever it is pressed.
+  await page.mouse.click(5, 5)
+  for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Escape', 'Control+k', 'Tab']) {
+    await page.keyboard.press(key)
+    expect(await page.evaluate(() => !!document.activeElement.closest('#app, .confirm-overlay')), key).toBe(false)
+  }
+  await expect(cover.getByRole('link', { name: 'Sign in to DroneDB' })).toBeFocused()
 
-  await hubTab.evaluate((token) => localStorage.setItem(`${location.origin}_jwt_token`, token), tokenFor('user-2'))
+  // The same user again: the page goes on as it was, without a reload.
+  await page.evaluate(() => (window.sameDocument = true))
+  const signIn = (user) =>
+    hubTab.evaluate((token) => localStorage.setItem(`${location.origin}_jwt_token`, token), tokenFor(user))
+  await signIn(USER)
+  await expect(cover).toHaveCount(0)
+  await expect(page.locator('#app')).toBeVisible()
+  await expect(page.locator('.confirm-overlay')).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(await page.evaluate(() => window.sameDocument)).toBe(true)
+  expect((await photosOf(page)).length).toBe(PHOTOS.length)
+
+  await hubTab.evaluate(() => localStorage.removeItem(`${location.origin}_jwt_token`))
+  await expect(cover).toBeVisible()
+  await signIn('user-2')
 
   // The page loads again for the new user, who has no project.
   await expect(page).not.toHaveURL(/project=/)

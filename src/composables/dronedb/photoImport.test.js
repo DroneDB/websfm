@@ -13,13 +13,14 @@ const record = (gcpFile = null) => ({
   photos: Object.entries(content).map(([path, data]) => ({ path, hash: `h-${path}`, size: data.length })),
 })
 
-function setup({ list = pendingList(record()), fail = {}, unsaved = [], gcpText = 'EPSG:4326' } = {}) {
+function setup({ list = pendingList(record()), fail = {}, unsaved = [], gcpText = 'EPSG:4326', hold = null } = {}) {
   const storage = memoryPhotoFolder(list)
   const requests = []
   const { api } = fakeApi((call) => {
     const path = decodeURIComponent(call.url.split('/download/')[1])
     requests.push(path)
     if (fail[path]-- > 0) return noAnswer()
+    if (path.endsWith('.txt') && hold) return hold(call)
     if (path.endsWith('.txt')) return new Response(gcpText)
     return content[path] ? new Response(content[path]) : json(404, { error: 'gone' })
   })
@@ -114,6 +115,32 @@ describe('the photos of a dataset', () => {
 
     expect(library.remove).toHaveBeenCalledWith('b')
     expect(added.flat()).toEqual(['b.jpg', 'g_a.jpg'])
+  })
+
+  it('stops while the GCP list is on its way, and asks for it again when it goes on', async () => {
+    let asked
+    const waiting = new Promise((resolve) => (asked = resolve))
+    // A request that the session holds: only its signal ends it.
+    let hold = ({ init }) =>
+      new Promise((_, reject) => {
+        init.signal?.addEventListener('abort', () => reject(init.signal.reason))
+        asked()
+      })
+    const { photoImport, storage, importGcps } = setup({
+      list: pendingList(record('f/gcp_list.txt')),
+      hold: (call) => hold(call),
+    })
+    const run = photoImport.run(PROJECT)
+    await waiting
+    photoImport.pause()
+    expect(await run).toBe('paused')
+    expect(photoImport.state.phase).toBe('paused')
+    expect(storage.list).toMatchObject({ gcpFile: 'f/gcp_list.txt', photos: [] })
+    expect(importGcps).not.toHaveBeenCalled()
+
+    hold = () => new Response('EPSG:4326')
+    expect(await photoImport.run(PROJECT)).toBe('done')
+    expect(importGcps).toHaveBeenCalledOnce()
   })
 
   it('has nothing to do for a project that waits for no photo', async () => {

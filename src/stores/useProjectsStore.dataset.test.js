@@ -187,6 +187,17 @@ describe('a project saved to a dataset', () => {
     expect(await entriesOf(full.blob)).toContain(`depthmaps/${a.uuid}.png`)
   })
 
+  it('states the detail of the depth maps it has, not the one it was started for', async () => {
+    const source = await seed()
+    const { uuid } = source.images.images[0]
+    const detail = async () => (await source.projects.planDatasetSave(source.id)).summary.detail
+    await writeProjectSource(source.id, 'internal/dialogs.json', JSON.stringify({ 'depth-maps': { quality: 'low' } }))
+    expect(await detail()).toBe('low')
+    const maps = [{ uuid, width: 2000, height: 1500 }]
+    await writeProjectSource(source.id, 'depthmaps/index.json', JSON.stringify({ version: 1, maps }))
+    expect(await detail()).toBe('high')
+  })
+
   it('keeps a photo whose dataset entry changed inside the file', async () => {
     const source = await seed()
     const [a, b] = source.images.images

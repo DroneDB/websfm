@@ -4,17 +4,7 @@
 import { MESH_FOLDER, MESH_SIDECAR } from '../products/publishPlan.js'
 import { isSafeDatasetPath } from './paths.js'
 
-export const PUBLISH_ROOT = 'local_processing'
 export const GCP_LIST_FILE = 'gcp_list.txt'
-
-/** The folder a project is published into unless the user names another. */
-export function defaultPublishFolder(projectName) {
-  const name = String(projectName ?? '')
-    .replace(/[\\/\p{Cc}]+/gu, '_')
-    .trim()
-    .replace(/^\.+$/, '')
-  return `${PUBLISH_ROOT}/${name || 'project'}`
-}
 
 /** What the user typed as a folder, without the slashes and blanks around it. */
 export const cleanFolder = (text) => text.trim().replace(/^\/+|\/+$/g, '')

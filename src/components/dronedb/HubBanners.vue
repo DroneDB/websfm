@@ -8,8 +8,8 @@ const props = defineProps({
   hub: { type: Object, required: true },
 })
 
-// With the start screen up, it says these itself.
-const signedOut = computed(() => !props.hub.screen && ['expired', 'signedOut'].includes(props.hub.sessionState))
+// With the start screen up, it says this itself, as it does after a sign-out.
+const expired = computed(() => !props.hub.screen && props.hub.sessionState === 'expired')
 const paused = computed(() => props.hub.importing.phase === 'paused')
 const durableDismissed = ref(false)
 const durable = computed(() => props.hub.durableRefused && !durableDismissed.value)
@@ -18,9 +18,9 @@ const durable = computed(() => props.hub.durableRefused && !durableDismissed.val
 <template>
   <!-- Exempt from the inert page behind a dialog: a paused request is resumed from here. -->
   <Teleport to="body">
-    <div v-if="signedOut || paused || durable" class="hub-banners" data-modal-exempt>
-      <div v-if="signedOut" class="hub-banner warn" role="alert">
-        <span>{{ t(`dronedb.banner.${hub.sessionState}`) }}</span>
+    <div v-if="expired || paused || durable" class="hub-banners" data-modal-exempt>
+      <div v-if="expired" class="hub-banner warn" role="alert">
+        <span>{{ t('dronedb.banner.expired') }}</span>
         <a href="/login" target="_blank" rel="noopener">{{ t('dronedb.signIn') }}</a>
         <button type="button" class="btn" @click="hub.continueSession">{{ t('dronedb.banner.continue') }}</button>
       </div>

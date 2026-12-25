@@ -1,12 +1,12 @@
-// Projekte aus einem DroneDB-Dataset. Wie en/dronedb.js.
+// Projekte aus einem DroneDB-Datensatz. Wie en/dronedb.js.
 export default {
   signIn: 'Bei DroneDB anmelden',
   notYours: 'Dieses Projekt gehört einem anderen Benutzer, oder niemand ist angemeldet',
   screen: {
     hub: 'DroneDB öffnen',
-    withoutIt: 'WebSfM ohne das öffnen',
+    withoutIt: 'Nur WebSfM öffnen',
     retry: 'Erneut versuchen',
-    projectUnavailable: 'Diese Version kann noch keine Projektdateien öffnen.',
+    projectKept: 'Das offene Projekt bleibt erhalten, und was läuft, läuft weiter.',
     missing: {
       title: 'Erneut aus dem Hub starten',
       message: 'Unter dieser Adresse gibt es nichts zu öffnen. Die Fotos in DroneDB auswählen und neu starten.',
@@ -45,11 +45,11 @@ export default {
     },
     createFailed: {
       title: 'Noch kein Projekt',
-      message: 'Das Projekt konnte nicht angelegt werden. Die Fotos sind weiterhin im Dataset.',
+      message: 'Das Projekt konnte nicht angelegt werden. Die Fotos sind weiterhin im Datensatz.',
     },
     projectFailed: {
       title: 'Das Projekt wurde nicht geöffnet',
-      message: 'Die Projektdatei im Dataset konnte nicht geöffnet werden.',
+      message: 'Die Projektdatei im Datensatz konnte nicht geöffnet werden.',
     },
   },
   folder: {
@@ -77,7 +77,7 @@ export default {
     list: 'Meine Projekte zeigen',
   },
   download: {
-    title: 'Fotos aus dem Dataset',
+    title: 'Fotos aus dem Datensatz',
     phase: {
       downloading: 'Wird heruntergeladen…',
       adding: 'Wird zum Projekt hinzugefügt…',
@@ -95,9 +95,8 @@ export default {
   },
   banner: {
     expired: 'Die DroneDB-Sitzung ist beendet. Anfragen warten bis zur neuen Anmeldung.',
-    signedOut: 'Von DroneDB abgemeldet. Anfragen warten bis zur neuen Anmeldung.',
     continue: 'Weiter',
-    paused: '{n, plural, one {# Foto ist} other {# Fotos sind}} noch im Dataset.',
+    paused: '{n, plural, one {# Foto ist} other {# Fotos sind}} noch im Datensatz.',
     resume: 'Download fortsetzen',
     durable: 'Der Browser kann dieses Projekt bei voller Festplatte löschen. In DroneDB speichern oder Ordner nutzen.',
     dismiss: 'Ausblenden',
@@ -107,14 +106,14 @@ export default {
     '(Rechtsklick in der Bildliste), um ohne sie zu rechnen.',
   pendingMarks: '{n, plural, one {# Markierung wartet} other {# Markierungen warten}} auf ein Foto…',
   picker: {
-    saved: 'Im Dataset gespeichert {date}',
-    notSaved: 'Nicht im Dataset gespeichert',
-    changed: 'Änderungen nicht im Dataset gespeichert',
-    conflict: 'Die Datei im Dataset wurde geändert',
+    saved: 'Im Datensatz gespeichert {date}',
+    notSaved: 'Nicht im Datensatz gespeichert',
+    changed: 'Änderungen nicht im Datensatz gespeichert{date, select, none {} other {, zuletzt gespeichert {date}}}',
+    conflict: 'Die Datei im Datensatz wurde geändert{date, select, none {} other {, zuletzt gespeichert {date}}}',
     deleteTitle: 'Lokale Kopie löschen',
     deleteUnsaved:
-      '„{name}“ enthält Arbeit, die nicht im Dataset {dataset} ist. Mit der lokalen Kopie geht sie verloren.',
-    deleteCopy: 'Lokale Kopie von „{name}“ löschen? Was im Dataset {dataset} ist, bleibt.',
+      '„{name}“ enthält Arbeit, die nicht im Datensatz {dataset} ist. Mit der lokalen Kopie geht sie verloren.',
+    deleteCopy: 'Lokale Kopie von „{name}“ löschen? Was im Datensatz {dataset} ist, bleibt.',
     delete: 'Löschen',
   },
 }

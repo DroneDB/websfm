@@ -63,7 +63,7 @@ export default {
     occupied:
       'The folder of the project holds your file "{file}", which has the name of a file the project needs. Nothing was changed. Move or rename it, then try again.',
     missingFile: 'The project file is no longer in the dataset.',
-    couldNotOpen: 'The project was downloaded but could not be opened.',
+    couldNotOpen: 'The project could not be opened.',
     newer: 'This project was saved by a newer version of WebSfM and cannot be opened by this one.',
     invalid: 'This is not a project file that WebSfM can read: {detail}',
     noStorage: 'Not enough browser storage: the project needs {needed} and {free} is free. Nothing was downloaded.',
@@ -73,7 +73,8 @@ export default {
     limit: {
       photos: '{value, number} photos (tested up to {max, number}).',
       pixels: '{value, number} working megapixels (tested up to {max, number}).',
-      detail: 'Detail {value} (tested up to {max}).',
+      detail:
+        'Detail {value, select, low {Low} medium {Medium} high {High} ultra {Ultra} other {{value}}} (tested up to {max, select, low {Low} medium {Medium} high {High} ultra {Ultra} other {{max}}}).',
     },
     openAnyway: 'Open anyway',
     localTitle: 'A local copy has changes',

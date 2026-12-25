@@ -20,8 +20,9 @@ import dialog asks how accurate the points are. A mark whose photo name fits sev
 photos waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ## Signing in
-The page uses your DroneDB sign-in and renews it while the tab is open. When it ends or
-you sign out, requests wait: sign in in another tab and press **Continue**. Each user of
+The page uses your DroneDB sign-in and renews it while the tab is open. When it ends,
+requests wait: sign in in another tab and press **Continue**. When you sign out, the
+project waits behind a sign-in screen and comes back when you sign in again. Each user of
 this browser sees only their own projects. The files are not encrypted, so on a shared
 computer delete the local copy when you are done.
 

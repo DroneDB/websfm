@@ -5,7 +5,8 @@
 // utils/projectFile.js.
 import { imageFileSize } from '../io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeArchiveEntry } from '../io/projectArchive.js'
-import { DEPTHMAP_QUALITY_META } from '../defaults.user.js'
+import { DEPTHMAP_DEFAULTS, DEPTHMAP_QUALITY_META } from '../defaults.user.js'
+import { askedDepthScale, depthMapScale, nearestDetail } from './capacityGate.js'
 import { HUB_BUILD_NUMBER } from './hubBuild.js'
 
 export { DATASET_DOCUMENT_PATH }
@@ -37,6 +38,24 @@ export function referencePhotos(records, { datasetHashes = null, hasOriginal = (
     .filter((r) => r.datasetPath && r.hash)
     .filter((r) => !datasetHashes || datasetHashes.get(r.datasetPath) === r.hash || !hasOriginal(r.uuid))
     .map((r) => ({ uuid: r.uuid, path: r.datasetPath, hash: r.hash }))
+}
+
+/**
+ * The detail a project is worked on at: that of its depth maps, else of its last Depth
+ * Maps run or, for a project that has neither, null.
+ *
+ * @param {object[]} records photo records of project.json
+ * @param {{ maps?: object[]|null, settings?: object|null }} made `maps` the entries of the
+ *   index of the depth maps; `settings` the last run's settings of the Depth Maps dialog,
+ *   which keeps only what differs from the defaults
+ * @returns {string|null} depth-map quality ('low' … 'ultra')
+ */
+export function projectDetail(records, { maps, settings }) {
+  const photos = (records ?? []).map((r) => ({ uuid: r.uuid, width: r.meta?.width, height: r.meta?.height }))
+  const scale =
+    depthMapScale(maps ?? [], photos) ??
+    (settings ? askedDepthScale({ ...DEPTHMAP_DEFAULTS, ...settings }, photos) : null)
+  return scale ? nearestDetail(scale) : null
 }
 
 /**

@@ -5,7 +5,7 @@ import { archiveFileName, PROJECT_ARCHIVE_EXT } from '../io/projectArchive.js'
 import { baseName, isSafeFolder, isSafeSegment, parentFolder } from './paths.js'
 
 /** The folder of the dataset that holds what comes from processing on this computer. */
-export const DEFAULT_PARENT_FOLDER = 'local_processing'
+const DEFAULT_PARENT_FOLDER = 'local_processing'
 export const GCP_LIST_NAME = 'gcp_list.txt'
 
 export const joinPath = (folder, name) => (folder ? `${folder}/${name}` : name)
@@ -17,11 +17,13 @@ function safeName(projectName) {
   return isSafeSegment(name) ? name : 'project'
 }
 
+/** The folder a project is saved and published into unless the user names another. */
+export const defaultFolder = (projectName) => joinPath(DEFAULT_PARENT_FOLDER, safeName(projectName))
+
 /** Where a project goes: where its file is, or a folder and a file named after it. */
 export function defaultSaveTarget(projectName, link) {
   if (link?.path) return { folder: parentFolder(link.path), name: baseName(link.path) }
-  const name = safeName(projectName)
-  return { folder: joinPath(DEFAULT_PARENT_FOLDER, name), name: `${name}${PROJECT_ARCHIVE_EXT}` }
+  return { folder: defaultFolder(projectName), name: `${safeName(projectName)}${PROJECT_ARCHIVE_EXT}` }
 }
 
 /**

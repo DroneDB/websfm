@@ -68,7 +68,7 @@ export default {
     occupied:
       'Im Ordner des Projekts liegt Ihre Datei „{file}“, die so heißt wie eine Datei, die das Projekt braucht. Nichts wurde geändert. Verschieben Sie sie oder benennen Sie sie um, und versuchen Sie es dann erneut.',
     missingFile: 'Die Projektdatei ist nicht mehr im Datensatz.',
-    couldNotOpen: 'Das Projekt wurde heruntergeladen, konnte aber nicht geöffnet werden.',
+    couldNotOpen: 'Das Projekt konnte nicht geöffnet werden.',
     newer:
       'Dieses Projekt wurde mit einer neueren Version von WebSfM gespeichert und kann mit dieser nicht geöffnet werden.',
     invalid: 'WebSfM kann diese Projektdatei nicht lesen: {detail}',
@@ -80,7 +80,8 @@ export default {
     limit: {
       photos: '{value, number} Fotos (getestet bis {max, number}).',
       pixels: '{value, number} Arbeits-Megapixel (getestet bis {max, number}).',
-      detail: 'Detailstufe {value} (getestet bis {max}).',
+      detail:
+        'Detailstufe {value, select, low {Niedrig} medium {Mittel} high {Hoch} ultra {Ultra} other {{value}}} (getestet bis {max, select, low {Niedrig} medium {Mittel} high {Hoch} ultra {Ultra} other {{max}}}).',
     },
     openAnyway: 'Trotzdem öffnen',
     localTitle: 'Eine lokale Kopie hat Änderungen',

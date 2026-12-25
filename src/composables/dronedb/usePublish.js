@@ -5,8 +5,9 @@
 // and after a failure the rest of the unit waits, so a mesh never arrives without its
 // sidecar.
 import { computed, markRaw, ref } from 'vue'
-import { datasetPath, cleanFolder, defaultPublishFolder, isPublishFolder } from '../../core/dronedb/publishRules.js'
+import { datasetPath, cleanFolder, isPublishFolder } from '../../core/dronedb/publishRules.js'
 import { GCP_LIST_FILE, probedFiles, replacingLeavesSidecar, variantFile } from '../../core/dronedb/publishRules.js'
+import { defaultFolder } from '../../core/dronedb/saveTarget.js'
 import { hubFolderLink } from '../../core/dronedb/urls.js'
 import { MESH_SIDECAR } from '../../core/products/publishPlan.js'
 import { writeGcpList } from '../../core/io/gcpListWriter.js'
@@ -139,7 +140,7 @@ export function usePublish({
     try {
       items.value = await list()
       selected.value = Object.fromEntries(items.value.map((i) => [i.kind, i.selected]))
-      folderText.value = defaultPublishFolder(projects.currentProjectName)
+      folderText.value = defaultFolder(projects.currentProjectName)
       gcp.value = await gcpList()
       withGcp.value = !!gcpWritten.value
     } catch (error) {

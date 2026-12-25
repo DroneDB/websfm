@@ -8,6 +8,7 @@ import { uniquePhotoNames } from '../../core/dronedb/photoNames.js'
 import { msg } from '../../core/i18n/msg.js'
 import { downloadUrl } from '../../core/dronedb/urls.js'
 import { createDownloadQueue } from '../../utils/dronedb/downloads.js'
+import { isAbort } from '../../utils/dronedb/errors.js'
 import { errorFromResponse } from '../../utils/dronedb/http.js'
 import { IMPORT_GROUP, importGroups } from '../../utils/dronedb/launchRules.js'
 
@@ -64,9 +65,9 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     /** [{ path, message }], `message` text or a catalogue message */
     failures: [],
   })
-  let queue = null
   let running = null
-  let stopping = false
+  // Of the run that goes on: every request and every step of it ends with this one.
+  let controller = null
 
   function count(list, arrived = 0, arrivedBytes = 0) {
     state.total = list.total
@@ -106,8 +107,8 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     return missing
   }
 
-  async function download(projectId, list, photos) {
-    queue = createDownloadQueue({
+  async function download(projectId, list, photos, signal) {
+    const queue = createDownloadQueue({
       api,
       files: photos.map((p) => ({
         id: p.path,
@@ -118,8 +119,13 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
       })),
     })
     queue.on('progress', (p) => count(list, p.doneFiles, p.loadedBytes))
+    signal.addEventListener('abort', queue.cancel, { once: true })
     state.phase = 'downloading'
-    return queue.start()
+    try {
+      return await queue.start()
+    } finally {
+      signal.removeEventListener('abort', queue.cancel)
+    }
   }
 
   async function add(projectId, list, photos) {
@@ -134,22 +140,22 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     return settle(projectId, list, list.importing)
   }
 
-  async function gcps(projectId, list) {
+  async function gcps(list, signal) {
     state.phase = 'downloading'
-    const response = await api(downloadUrl(list.org, list.ds, list.gcpFile), { cache: 'no-store' })
+    const response = await api(downloadUrl(list.org, list.ds, list.gcpFile), { cache: 'no-store', signal })
     if (!response.ok) throw await errorFromResponse(response)
     const text = await response.text()
     state.phase = 'gcps'
     await importGcps({ name: baseName(list.gcpFile), text })
   }
 
-  async function steps(projectId, list) {
+  async function steps(projectId, list, signal) {
     if (list.importing.length) await settle(projectId, list, list.importing, { needsMeta: true })
     for (const photos of importGroups(list.photos, group)) {
-      if (stopping || library.current() !== projectId) return 'paused'
+      if (signal.aborted || library.current() !== projectId) return 'paused'
       count(list)
-      const result = await download(projectId, list, photos)
-      if (result.cancelled || stopping) return 'paused'
+      const result = await download(projectId, list, photos, signal)
+      if (result.cancelled || signal.aborted) return 'paused'
       if (result.failed.length)
         return fail(result.failed.map(({ id, error }) => ({ path: id, message: error.message })))
       const missing = await add(projectId, list, photos)
@@ -159,11 +165,12 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     }
     if (library.current() !== projectId) return 'paused'
     // Stopped, but with nothing left to do, the list is simply finished.
-    if (stopping && (list.photos.length || list.gcpFile)) return 'paused'
+    if (signal.aborted && (list.photos.length || list.gcpFile)) return 'paused'
     if (list.gcpFile) {
       try {
-        await gcps(projectId, list)
+        await gcps(list, signal)
       } catch (error) {
+        if (isAbort(error)) return 'paused'
         return fail([{ path: list.gcpFile, message: error.message }])
       }
     }
@@ -172,16 +179,17 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
   }
 
   async function start(projectId) {
+    controller = new AbortController()
+    const { signal } = controller
     const list = await storage.read(projectId)
     if (!list) {
       if (state.projectId !== projectId) state.phase = 'idle'
       return 'none'
     }
-    stopping = false
     Object.assign(state, { projectId, failures: [], phase: 'downloading' })
     count(list)
     try {
-      const outcome = await steps(projectId, list)
+      const outcome = await steps(projectId, list, signal)
       if (outcome === 'paused') state.phase = 'paused'
       else if (outcome === 'done') state.phase = 'idle'
       return outcome
@@ -189,8 +197,6 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
       // Storage full, a file that cannot be read: what is there stays for a retry.
       onError(error.message)
       return fail([{ path: '', message: error.message }])
-    } finally {
-      queue = null
     }
   }
 
@@ -204,8 +210,7 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
 
   /** Stop after what is being imported now; what arrived stays. */
   function pause() {
-    stopping = true
-    queue?.cancel()
+    controller?.abort()
     // Nothing runs behind a list of failures: closing it is all there is to do.
     if (!running && state.phase === 'failed') state.phase = 'paused'
   }

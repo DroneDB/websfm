@@ -30,6 +30,7 @@ import { rememberNewProjectDraft } from './newProjectDraft.js'
 import { pluralize } from '../core/textFormat.js'
 import { EXAMPLES, downloadExample } from '../core/examples.js'
 import { useGuideStore } from '../stores/useGuideStore.js'
+import { guardAccess } from './dronedb/guardAccess.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
 import { startupChoice } from '../core/startupMemory.js'
@@ -61,7 +62,8 @@ export function useProjectLifecycle({
 }) {
   const { log } = useLog()
   const projectsStore = useProjectsStore()
-  const { projects, currentProjectId, currentProjectName } = storeToRefs(projectsStore)
+  // `visibleProjects`: those of the signed-in user (all of them in a build without users).
+  const { visibleProjects, currentProjectId, currentProjectName } = storeToRefs(projectsStore)
   const {
     createProject,
     switchProject,
@@ -395,10 +397,19 @@ export function useProjectLifecycle({
   }
 
   // ── New project ─────────────────────────────────────────────────────────────
-  async function handleCreateProject({ name, sceneType, crs, dirHandle = null }) {
-    if (refuseWhileBusy('create')) return
+  // → true when the project is created. `reopen`: a failure brings the New Project
+  // dialog back with what was typed.
+  async function handleCreateProject({ name, sceneType, crs, dirHandle = null, reopen = true }) {
+    if (refuseWhileBusy('create')) return false
     newProjectOpen.value = false
-    if (!(await flushBeforeLeaving('create'))) return
+    if (!(await flushBeforeLeaving('create'))) return false
+    const askAgain = () => {
+      if (!reopen) return
+      // The reopened dialog is a fresh mount: hand it what was typed (newProjectDraft.js).
+      rememberNewProjectDraft({ name, sceneType, crs, dirHandle })
+      newProjectCanCancel.value = !!currentProjectId.value
+      newProjectOpen.value = true
+    }
     return withLoadingOverlay(msg('loading.creating'), async () => {
       if (crs) await ensureProjection(crs).catch(() => {})
       if (!dirHandle) {
@@ -413,12 +424,10 @@ export function useProjectLifecycle({
           const detail = String(err?.message ?? err)
           log(`Could not create project: ${detail}`, 'error', 'Project')
           showToast(msg('toast.createFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
-          // The reopened dialog is a fresh mount: hand it what was typed (newProjectDraft.js).
-          rememberNewProjectDraft({ name, sceneType, crs, dirHandle })
-          newProjectCanCancel.value = !!currentProjectId.value
-          newProjectOpen.value = true
+          askAgain()
+          return false
         }
-        return
+        return true
       }
 
       // Folder-backed: the directory must be empty (websfm writes a whole tree into
@@ -451,13 +460,12 @@ export function useProjectLifecycle({
           endSwitch()
         }
         log(`Project "${name}" created in folder "${dirHandle.name}"`, 'info', 'Project')
-        return
+        return true
       }
       log(`Could not create project in folder: ${render(res.error)}`, 'error', 'Project')
       showToast(msg('toast.folderFailed'), { detail: res.error, kind: 'error', ms: 6000 })
-      rememberNewProjectDraft({ name, sceneType, crs, dirHandle })
-      newProjectCanCancel.value = !!currentProjectId.value
-      newProjectOpen.value = true
+      askAgain()
+      return false
     })
   }
 
@@ -490,7 +498,7 @@ export function useProjectLifecycle({
       showToast(msg('toast.exampleFailed'), { detail: txError(err), kind: 'error', ms: 8000 })
       // Back to where the user came from, never to an empty, project-less app.
       if (!currentProjectId.value) {
-        if (projects.value.length) projectPickerOpen.value = true
+        if (visibleProjects.value.length) projectPickerOpen.value = true
         else {
           newProjectCanCancel.value = false
           newProjectOpen.value = true
@@ -516,7 +524,7 @@ export function useProjectLifecycle({
   // open yet, so the user is never left in an empty, project-less state.
   function handleCancelNewProject() {
     newProjectOpen.value = false
-    if (!currentProjectId.value && projects.value.length > 0) {
+    if (!currentProjectId.value && visibleProjects.value.length > 0) {
       projectPickerOpen.value = true
     }
   }
@@ -528,7 +536,7 @@ export function useProjectLifecycle({
   const folderPrompt = ref(null)
 
   const folderPromptProject = computed(() =>
-    folderPrompt.value ? projects.value.find((p) => p.id === folderPrompt.value.id) || null : null,
+    folderPrompt.value ? visibleProjects.value.find((p) => p.id === folderPrompt.value.id) || null : null,
   )
 
   async function pickDirectory() {
@@ -575,7 +583,7 @@ export function useProjectLifecycle({
   function cancelFolderPrompt() {
     folderPrompt.value = null
     if (currentProjectId.value) return
-    if (projects.value.length) projectPickerOpen.value = true
+    if (visibleProjects.value.length) projectPickerOpen.value = true
     else {
       newProjectCanCancel.value = false
       newProjectOpen.value = true
@@ -588,7 +596,8 @@ export function useProjectLifecycle({
   async function openProjectFolder() {
     const dirHandle = await pickDirectory()
     if (!dirHandle) return
-    const res = await adoptFolderProject(dirHandle)
+    const res = await guardAccess(() => adoptFolderProject(dirHandle))
+    if (!res) return
     if (!res.ok) {
       log(`Opening the project folder failed: ${render(res.error)}`, 'error', 'Project')
       showToast(msg('toast.notProject'), { detail: res.error, kind: 'error', ms: 6000 })
@@ -664,7 +673,7 @@ export function useProjectLifecycle({
     await flushProjectWork().catch(() => {})
     const dirHandle = await pickDirectory()
     if (!dirHandle) return false
-    if (!(await moveToFolder(id, dirHandle))) return false
+    if (!(await guardAccess(() => moveToFolder(id, dirHandle)))) return false
     await reopenMoved(id)
     return true
   }
@@ -678,7 +687,7 @@ export function useProjectLifecycle({
   const bigImportAsked = new Set()
   async function offerFolderBeforeImport(files) {
     const id = currentProjectId.value
-    const entry = projects.value.find((p) => p.id === id)
+    const entry = visibleProjects.value.find((p) => p.id === id)
     const batchBytes = files.reduce((n, f) => n + (f.size || 0), 0)
     const projectBytes = useImagesStore().images.reduce((n, img) => n + (imageFileSize(img) ?? 0), 0)
     const verdict = bigImportOffer({
@@ -720,7 +729,7 @@ export function useProjectLifecycle({
   // into a folder the user picks (its data is on disk, often more than the browser
   // holds). The open project stays open; the copy is in the project list.
   async function duplicateProjectById(id) {
-    const entry = projects.value.find((p) => p.id === id)
+    const entry = visibleProjects.value.find((p) => p.id === id)
     if (!entry || refuseWhileBusy('duplicate')) return
     if (id === currentProjectId.value && !(await flushBeforeLeaving('duplicate'))) return
     const dirHandle = isFolderProject(entry) ? await pickDirectory() : null
@@ -764,7 +773,7 @@ export function useProjectLifecycle({
   // before that drops it at the next open (openProject).
   let movedDuringRun = null
   async function offerMoveOnStorageFull({ projectId = currentProjectId.value } = {}) {
-    const entry = projects.value.find((p) => p.id === projectId)
+    const entry = visibleProjects.value.find((p) => p.id === projectId)
     if (!entry || projectId !== currentProjectId.value || isFolderProject(entry)) return false
     if (typeof window.showDirectoryPicker !== 'function') return false
     const running = isBusy()
@@ -824,7 +833,8 @@ export function useProjectLifecycle({
       return
     let moved = false
     await withLoadingOverlay(msg('loading.toBrowser'), async () => {
-      const res = await moveProjectToBrowser(id, { onProgress: fileProgress })
+      const res = await guardAccess(() => moveProjectToBrowser(id, { onProgress: fileProgress }))
+      if (!res) return
       if (res.ok) {
         moved = true
         log(`Project moved into browser storage (${res.files} files)`, 'info', 'Project')
@@ -931,7 +941,7 @@ export function useProjectLifecycle({
   // searching must not silently move every GCP and camera. Resolves true once applied.
   async function handleSetCrs(crs) {
     if (!currentProjectId.value) return false
-    const prevCrs = projects.value.find((p) => p.id === currentProjectId.value)?.crs || 'EPSG:4326'
+    const prevCrs = projectsStore.currentCrs
     if (crs === prevCrs) return false
     await ensureProjection(crs).catch(() => {})
     if (
@@ -942,11 +952,15 @@ export function useProjectLifecycle({
       }))
     )
       return false
-    await setProjectCrs(currentProjectId.value, crs, async (fromCrs, toCrs) => {
-      await gcpsStore.reprojectGcps(fromCrs, toCrs)
-      await footprintsStore.reprojectFootprints(fromCrs, toCrs)
-      await posesStore.reprojectPoses(fromCrs, toCrs)
+    const refused = await guardAccess(async () => {
+      await setProjectCrs(currentProjectId.value, crs, async (fromCrs, toCrs) => {
+        await gcpsStore.reprojectGcps(fromCrs, toCrs)
+        await footprintsStore.reprojectFootprints(fromCrs, toCrs)
+        await posesStore.reprojectPoses(fromCrs, toCrs)
+      })
+      return true
     })
+    if (!refused) return false
     log(`Project CRS: ${prevCrs} → ${crs}`, 'info', 'Project')
     return true
   }
@@ -1012,13 +1026,19 @@ export function useProjectLifecycle({
 
   // What the app shows once the project index is loaded: the first project's dialog,
   // the last project, or the project list (core/startupMemory.js startupChoice).
-  async function openOnStart({ openLast }) {
+  // `projectId`: the address names the project to open instead of the last one.
+  async function openOnStart({ openLast, projectId = null }) {
     const interruptedId = readKey(OPENING_KEY)
     writeKey(OPENING_KEY, null)
+    const projectIds = visibleProjects.value.map((p) => p.id)
+    if (projectId && !projectIds.includes(projectId)) {
+      log('The project of the address is not one of yours in this browser', 'warn', 'Project')
+      showToast(msg('dronedb.notYours'), { kind: 'info', ms: 8000 })
+    }
     const choice = startupChoice({
-      openLast,
-      lastId: readKey(LAST_PROJECT_KEY),
-      projectIds: projects.value.map((p) => p.id),
+      openLast: openLast || !!projectId,
+      lastId: projectId ?? readKey(LAST_PROJECT_KEY),
+      projectIds,
       interruptedId,
     })
     if (choice.action === 'new') {
@@ -1027,8 +1047,14 @@ export function useProjectLifecycle({
       return
     }
     if (choice.action === 'open') {
-      const name = projects.value.find((p) => p.id === choice.id)?.name ?? choice.id
-      log(`Opening the last project, "${name}" (Settings ▸ General ▸ On start)`, 'info', 'Project')
+      const name = visibleProjects.value.find((p) => p.id === choice.id)?.name ?? choice.id
+      log(
+        projectId
+          ? `Opening the project of the address, "${name}"`
+          : `Opening the last project, "${name}" (Settings ▸ General ▸ On start)`,
+        'info',
+        'Project',
+      )
       writeKey(OPENING_KEY, choice.id)
       let opened
       try {
@@ -1041,7 +1067,7 @@ export function useProjectLifecycle({
       if (opened || folderPrompt.value) return
     }
     if (choice.reason === 'interrupted') {
-      const name = projects.value.find((p) => p.id === choice.id)?.name ?? choice.id
+      const name = visibleProjects.value.find((p) => p.id === choice.id)?.name ?? choice.id
       log(
         `"${name}" did not finish opening the last time, so it was not opened again. Open it from the project list.`,
         'warn',
@@ -1080,7 +1106,7 @@ export function useProjectLifecycle({
 
     // Deleting the last project leaves nothing to pick — close the picker and go
     // straight to project creation (non-cancellable), never an empty list.
-    if (projects.value.length === 0) {
+    if (visibleProjects.value.length === 0) {
       projectPickerOpen.value = false
       resetInMemoryProject()
       newProjectCanCancel.value = false
@@ -1099,6 +1125,7 @@ export function useProjectLifecycle({
 
   return {
     openOnStart,
+    openProject,
     projectLoading,
     projectLoadingProgress,
     projectLoadingLabel,

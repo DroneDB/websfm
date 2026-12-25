@@ -14,6 +14,7 @@ import { useAppContext } from '../../appContext.js'
 import { altPendingConfirm } from '../../composables/useConfirmations.js'
 import { operationCaller } from '../../composables/useOperations.js'
 import { msg } from '../../core/i18n/msg.js'
+import { guardAccess } from '../../composables/dronedb/guardAccess.js'
 import AboutModal from './app/AboutModal.vue'
 import ConfirmModal from './app/ConfirmModal.vue'
 import FolderReconnectModal from './project/FolderReconnectModal.vue'
@@ -39,7 +40,7 @@ const PublishModal = defineAsyncComponent(() => import('../dronedb/PublishModal.
 // load overlay, the workflow builder, settings, the shared confirm dialogs and the
 // pipeline progress bar. The workflow builder comes first in DOM order: an
 // interactive workflow block opens its own dialog above it, then returns here.
-const { currentProject, currentProjectId, currentProjectName, projects, openElsewhere } =
+const { currentProject, currentProjectId, currentProjectName, visibleProjects, openElsewhere } =
   storeToRefs(useProjectsStore())
 const { folderSupported, renameProject, setSceneType, refreshOpenElsewhere } = useProjectsStore()
 const {
@@ -193,13 +194,13 @@ const shownProgressTitle = computed(() =>
        move of a project that is not open, never leaves an empty workspace. -->
   <ProjectPicker
     v-if="projectPickerOpen"
-    :projects="projects"
+    :projects="visibleProjects"
     :current-project-id="currentProjectId"
     :dismissible="!!currentProjectId"
     :folder-supported="folderSupported"
     :open-elsewhere="openElsewhere"
     @switch="handleSwitchProject"
-    @rename="(id, name) => renameProject(id, name)"
+    @rename="(id, name) => guardAccess(() => renameProject(id, name))"
     @delete="handleDeleteProject"
     @new="
       () => {
@@ -375,9 +376,9 @@ const shownProgressTitle = computed(() =>
         }
       "
       @close="projectSettingsOpen = false"
-      @rename="(name) => renameProject(currentProjectId, name)"
+      @rename="(name) => guardAccess(() => renameProject(currentProjectId, name))"
       :busy="workInFlight"
-      @set-scene-type="(type) => setSceneType(currentProjectId, type)"
+      @set-scene-type="(type) => guardAccess(() => setSceneType(currentProjectId, type))"
       :crs-suggestion="crsSuggestion"
       @set-crs="handleSetCrs"
       @apply-crs-suggestion="applyCrsSuggestion"

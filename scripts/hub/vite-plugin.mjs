@@ -47,6 +47,12 @@ export const REMOVED_DOCS = [
   'src/guide/tutorial.md',
 ]
 
+// Help articles only the Hub build has: src/guideHub/ joins the Guide's folder, which the
+// upstream build reads alone.
+const GUIDE_LOADER = 'src/core/help/guide.js'
+const GUIDE_FILES = "'/src/guide/**/*.md'"
+const WITH_HUB_GUIDE = `[${GUIDE_FILES}, '/src/guideHub/*.md']`
+
 // Files `public/` or a developer's checkout puts in dist that the Hub build does not use.
 const UNUSED_OUTPUT = ['_headers', 'examples', 'icons', 'models']
 
@@ -80,6 +86,11 @@ export function hubBuild({ root }) {
       if (!found) return null
       const name = STUBS[fromRoot(found.id.split('?')[0])]
       return name ? stub(name) : found
+    },
+    transform(code, id) {
+      if (fromRoot(id.split('?')[0]) !== GUIDE_LOADER) return null
+      if (!code.includes(GUIDE_FILES)) this.error(`${GUIDE_LOADER} no longer reads ${GUIDE_FILES}`)
+      return { code: code.replace(GUIDE_FILES, WITH_HUB_GUIDE), map: null }
     },
     async load(id) {
       const [path, query] = id.split('?')

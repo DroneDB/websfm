@@ -5,6 +5,8 @@ import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
 import { writeProjectSource } from '../utils/opfs/projects.js'
 import * as opfs from '../utils/opfs.js'
 import { useImagesStore } from './useImagesStore.js'
+import { useGcpsStore } from './useGcpsStore.js'
+import { useProjectMerge } from '../composables/useProjectMerge.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { flushPersistence, persistenceFailures } from '../utils/persistence.js'
 import { readProjectFileInfo } from '../utils/projectFile.js'
@@ -649,5 +651,38 @@ describe('the users of one browser profile', () => {
     const plan = await b.projects.planDatasetSave(res.id)
     const info = await readProjectFileInfo((await plan.open()).blob)
     expect(info.dataset.projectId).toBe(source.id)
+  })
+})
+
+describe('importing a project of a dataset into another', () => {
+  it.each([
+    ['the same dataset', 'quarry', 'f1/DJI_0001.JPG'],
+    ['another dataset', 'pit', null],
+  ])('of %s keeps the file names, the waiting marks and the right entries', async (_, ds, datasetPath) => {
+    const source = await seed()
+    const gcps = {
+      crs: 'EPSG:32632',
+      gcps: [{ id: 'g1', name: 'P1', x: 1, y: 2, z: 3, observations: [], pendingMarks: [{ id: 'm1', px: 4, py: 5 }] }],
+    }
+    gcps.gcps[0].pendingMarks[0].imageName = gcps.gcps[0].pendingMarks[0].sourceName = 'DJI_0001.JPG'
+    await writeProjectSource(source.id, 'data/gcps.json', JSON.stringify(gcps))
+    // The stand-in match document of the seed is none the merge can read.
+    for (const file of ['matches/matches.json', 'matches/matches.json.g1.pairs.bin'])
+      await opfs.removeProjectFile(source.id, file)
+    const { projects, images } = source
+    const target = await projects.createProject('Other', 'aerial', 'EPSG:32632')
+    images.clearAll()
+    projects.endSwitch()
+    await projects.setDatasetLink(target, { org: 'acme', ds })
+
+    await useProjectMerge().importProjectInto(source.id)
+
+    const first = images.images.find((img) => img.name === 'f1_DJI_0001.JPG')
+    expect(first.originalName).toBe('DJI_0001.JPG')
+    expect(first.datasetPath ?? null).toBe(datasetPath)
+    expect(first.hash ?? null).toBe(datasetPath && 'ha')
+    expect(useGcpsStore().pendingMarks.map((m) => [m.gcpName, m.candidates.length])).toEqual([['P1', 2]])
+    await flushPersistence()
+    expect((await opfs.loadGcps(target)).gcps[0].pendingMarks).toHaveLength(1)
   })
 })

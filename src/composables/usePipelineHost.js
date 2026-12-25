@@ -15,6 +15,7 @@ import { useRibbonState } from './useRibbonState.js'
 import { useWorkflowWiring } from './useWorkflowWiring.js'
 import { useConsoleEnv } from './useConsoleEnv.js'
 import { dialogRunTitle } from './useDialogBusy.js'
+import { guardPixelRuns } from './dronedb/pixelRuns.js'
 import { useGcpsStore } from '../stores/useGcpsStore.js'
 import { useModalsStore } from '../stores/useModalsStore.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
@@ -234,20 +235,23 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
   // New workflow blocks start where the open project's limits say.
   watch(projectLimits, (limits) => setBlockStartSettings(blockStartSettings(limits)), { immediate: true })
 
-  const pipeline = usePipeline({
-    guards: createRunGuards({ interactive }),
-    images,
-    detectAll: imagesStore.detectAll,
-    matchAll: useMatchesStore().matchAll,
-    reconstruct: recon.reconstruct,
-    computeDepthMaps: recon.computeDepthMaps,
-    densify: recon.densify,
-    generateDem: recon.generateDem,
-    generateOrtho: recon.generateOrtho,
-    generateMesh: recon.generateMesh,
-    editClouds: recon.editClouds,
-    textureMesh: recon.textureMesh,
-  })
+  const pipeline = guardPixelRuns(
+    usePipeline({
+      guards: createRunGuards({ interactive }),
+      images,
+      detectAll: imagesStore.detectAll,
+      matchAll: useMatchesStore().matchAll,
+      reconstruct: recon.reconstruct,
+      computeDepthMaps: recon.computeDepthMaps,
+      densify: recon.densify,
+      generateDem: recon.generateDem,
+      generateOrtho: recon.generateOrtho,
+      generateMesh: recon.generateMesh,
+      editClouds: recon.editClouds,
+      textureMesh: recon.textureMesh,
+    }),
+    { images: () => images.value, cameras: () => recon.mainSparseCloud?.cameras },
+  )
 
   // Everything derived from store state alone (workspace readiness, match summaries,
   // counts the dialogs gate on): the ribbon, the console, workflows and dialogs read it.

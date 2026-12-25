@@ -22,6 +22,7 @@ import areaMap from './areaMap.js'
 import hubBuild from './hubBuild.js'
 import capacity from './capacity.js'
 import dronedbPublish from './dronedbPublish.js'
+import dronedb from './dronedb.js'
 import accuracy from './accuracy.js'
 import assistant from './assistant.js'
 import autoMask from './autoMask.js'
@@ -140,6 +141,7 @@ export default {
   hubBuild,
   capacity,
   dronedbPublish,
+  dronedb,
   accuracy,
   assistant,
   autoMask,

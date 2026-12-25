@@ -21,6 +21,7 @@
     "build": "vite build",
     "build:release": "npm run build && npm run check:release",
     "check:release": "node scripts/check-release.mjs",
+    "pack:hub": "node scripts/pack-hub.mjs",
     "release": "node scripts/release.mjs",
     "fetch:models": "node scripts/fetch-models.mjs",
     "fetch:examples": "node scripts/fetch-examples.mjs",

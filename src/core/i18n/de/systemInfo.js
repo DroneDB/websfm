@@ -1,5 +1,7 @@
 // Weiteres ▸ Systeminfo, und die Browserfunktionen aus core/browserSupport.js (auch der
 // Hinweis beim Start).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Systeminfo',
   detecting: 'Wird ermittelt…',
@@ -41,12 +43,15 @@ export default {
     webgl2: { label: 'WebGL 2', without: 'Die 3D-Ansicht und die Karte können nicht zeichnen.' },
     webgpu: {
       label: 'WebGPU',
-      without: 'Tiefenkarten, Matching und die gelernten Matcher laufen auf der CPU, was langsamer ist.',
+      without: HUB_BUILD
+        ? 'Tiefenkarten und Matching laufen auf der CPU, was langsamer ist.'
+        : 'Tiefenkarten, Matching und die gelernten Matcher laufen auf der CPU, was langsamer ist.',
     },
     threads: {
       label: 'Threads (Cross-Origin-Isolation, gemeinsamer Speicher, WASM SIMD)',
-      without:
-        'Bündelausgleichung und die gelernten Detektoren laufen auf einem Thread, und eine Punktwolke endet bei etwa 89 Millionen Punkten.',
+      without: HUB_BUILD
+        ? 'Die Bündelausgleichung läuft auf einem Thread, und eine Punktwolke endet bei etwa 89 Millionen Punkten.'
+        : 'Bündelausgleichung und die gelernten Detektoren laufen auf einem Thread, und eine Punktwolke endet bei etwa 89 Millionen Punkten.',
     },
     deviceMemory: {
       label: 'Gerätespeicher lesbar',

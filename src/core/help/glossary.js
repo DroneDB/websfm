@@ -198,6 +198,7 @@ function loadEntries() {
   const modules = import.meta.glob('/src/glossary/**/*.md', { eager: true, query: '?raw', import: 'default' })
   const entries = new Map()
   for (const [path, raw] of Object.entries(modules)) {
+    if (!raw) continue // left out of this build
     // One malformed file must not break every glossary term in the app: warn
     // and skip it (the term degrades to plain text) rather than throw.
     try {

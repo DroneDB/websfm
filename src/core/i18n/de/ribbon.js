@@ -3,6 +3,8 @@
 // man auch im Deutschen englisch sagt (Sparse, Dense, Fiducials …), bleiben englisch
 // (docs/conventions.md ▸ Text in the UI).
 // "\n" bricht ein Etikett auf zwei Zeilen.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   tab: {
     view: 'Ansicht',
@@ -276,7 +278,9 @@ export default {
     },
     'auto-mask': {
       label: 'Masken…',
-      blurb: 'Die Fotos nach Regeln (Ränder, Text, eine Farbe, Flächen ohne Struktur) oder aus Maskendateien maskieren',
+      blurb: HUB_BUILD
+        ? 'Die Fotos nach Regeln (Ränder, eine Farbe, Flächen ohne Struktur) oder aus Maskendateien maskieren'
+        : 'Die Fotos nach Regeln (Ränder, Text, eine Farbe, Flächen ohne Struktur) oder aus Maskendateien maskieren',
     },
     'read-text': {
       label: 'Text lesen…',
@@ -520,7 +524,9 @@ export default {
     },
     'open-report-problem': {
       label: 'Problem\nmelden…',
-      tip: 'Ein Problem beschreiben, prüfen, ob es schon gemeldet ist, und dort ergänzen oder ein neues eröffnen',
+      tip: HUB_BUILD
+        ? 'Einen Bericht über ein Problem als Textdatei speichern'
+        : 'Ein Problem beschreiben, prüfen, ob es schon gemeldet ist, und dort ergänzen oder ein neues eröffnen',
     },
     'open-about': { label: 'Über', tip: 'Version, Lizenz und Lizenzen von Drittanbietern' },
     'open-flags': {
@@ -573,7 +579,7 @@ export default {
     'map-basemap:streets': { label: 'Straßen', blurb: 'OpenStreetMap' },
     'map-basemap:satellite': {
       label: 'Satellit',
-      blurb: 'Esri World Imagery, oder eine eigene Quelle (Einstellungen)',
+      blurb: HUB_BUILD ? 'Esri World Imagery' : 'Esri World Imagery, oder eine eigene Quelle (Einstellungen)',
     },
     'map-basemap:terrain': { label: 'Gelände', blurb: 'Schummerung eines globalen Höhenmodells' },
     'map-basemap:none': { label: 'Keine', blurb: 'Nur Gitter' },

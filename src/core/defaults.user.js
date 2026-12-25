@@ -6,6 +6,7 @@
 // Pure data module: no Vue/Pinia/OPFS, so it bundles into the worker unchanged and
 // core code can import it directly. Card labels and blurbs are messages (core/i18n):
 // their words are in the catalogues.
+import { HUB_BUILD } from './buildFlags.js'
 import { msg } from './i18n/msg.js'
 
 // Tie-point (feature) detection — SIFT. Mirrored by DetectFeaturesModal.vue's
@@ -439,7 +440,8 @@ export const REFERENCE_ACCURACY_DEFAULTS = {
 
 // Reconstruct ▸ Find GCPs (composables/useFindGcps.js, FindGcpsModal.vue).
 export const FIND_GCPS_DEFAULTS = {
-  matcher: 'auto', // 'auto' (SuperPoint if installed, else DISK) | 'disk' | 'superpoint' | 'sift' | 'terrain'
+  // The Hub build has no weights, so only SIFT and the terrain fit (core/buildFlags.js).
+  matcher: HUB_BUILD ? 'sift' : 'auto', // 'auto' (SuperPoint if installed, else DISK) | 'disk' | 'superpoint' | 'sift' | 'terrain'
   // Candidates proposed, spread over the block (a √n × √n grid first). The georeference's
   // tilt is pinned by the candidates' heights, each a few metres off on steep rock: on
   // Rachel Glacier 30 left the DEM 2.8 m high after moving the control onto REMA, 90 0.7 m.

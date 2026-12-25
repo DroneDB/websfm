@@ -26,7 +26,13 @@ import {
 } from '../../../core/defaults.user.js'
 import { DETECT_TUNING } from '../../../core/tuning.js'
 import { PYRAMID_TUNING } from '../../../core/io/rasterPyramid.js'
-import { LEARNED_DETECTORS, learnedDetector, detectorLabel } from '../../../core/features/learnedDetectors.js'
+import {
+  DETECTOR_IDS,
+  LEARNED_DETECTORS,
+  OFFERED_LEARNED_DETECTORS,
+  learnedDetector,
+  detectorLabel,
+} from '../../../core/features/learnedDetectors.js'
 import { MODELS, isRedistributable } from '../../../core/models/registry.js'
 import { planDetection, planImageDetection } from '../../../core/features/detectPlan.js'
 import { detectBand, effectiveDimMode } from '../../../core/features/detectResolution.js'
@@ -81,7 +87,9 @@ const mostUsed = (list) => {
   for (const d of list) n.set(d, (n.get(d) ?? 0) + 1)
   return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null
 }
-const detector = ref(mostUsed(otherDetectors.value) ?? 'sift')
+// A detector this build does not offer (a project made elsewhere) starts on SIFT.
+const offeredDetector = (id) => (DETECTOR_IDS.includes(id) ? id : 'sift')
+const detector = ref(offeredDetector(mostUsed(otherDetectors.value)))
 // The other images' detector, when the selection would get another one.
 const selectionMix = computed(() => {
   const other = mostUsed(otherDetectors.value)
@@ -153,7 +161,7 @@ function fromFlat(flat) {
     Object.keys(LEARNED_DETECTORS).map((id) => [id, { ...DETECT_DEFAULTS_BY_DETECTOR[id], ...pick(flat, id) }]),
   )
   // A selection detected again keeps the detector the other images use.
-  detector.value = mostUsed(otherDetectors.value) ?? flat.detector ?? 'sift'
+  detector.value = offeredDetector(mostUsed(otherDetectors.value) ?? flat.detector)
 }
 fromFlat(dialog.settings.value)
 // Both ways, and only on a real change: the saved settings arriving (or a preset)
@@ -177,7 +185,7 @@ watch(
 
 const detectors = computed(() => [
   { id: 'sift', label: 'SIFT' },
-  ...Object.values(LEARNED_DETECTORS).map((d) => ({
+  ...OFFERED_LEARNED_DETECTORS.map((d) => ({
     id: d.id,
     // A detector whose weights WebSfM cannot ship says so where it is chosen.
     label: t(isRedistributable(d.modelId) ? 'detectFeatures.detector.learned' : 'detectFeatures.detector.learnedNc', {
@@ -452,7 +460,7 @@ provideStepLayout('detect-features')
     <template #actions>
       <SettingsPresetsMenu :dialog="dialog" />
     </template>
-    <SettingsField label-for="detector-sel" :hint="t('detectFeatures.detector.hint')">
+    <SettingsField v-if="detectors.length > 1" label-for="detector-sel" :hint="t('detectFeatures.detector.hint')">
       <template #label
         ><FieldHelp op="detect-features" param="detector">{{ t('detectFeatures.detector.label') }}</FieldHelp></template
       >

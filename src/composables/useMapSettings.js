@@ -1,6 +1,7 @@
 import { prefGet, prefSet } from '../utils/localPrefs.js'
 import { ref } from 'vue'
 import { BASEMAP_VALUES as VALUES, tileUrlError } from '../core/basemaps.js'
+import { HUB_BUILD } from '../core/buildFlags.js'
 
 // Machine-level map preference, set from Settings or View ▸ Map ▸ Basemap ▾
 // (catalogue: core/basemaps.js). "auto" keeps the CRS-aware default (OSM for
@@ -20,7 +21,9 @@ const readKey = (key) => {
     return ''
   }
 }
-const satelliteUrl = ref(tileUrlError(readKey(SAT_URL_KEY)) ? '' : readKey(SAT_URL_KEY))
+// The Hub build (core/buildFlags.js) takes no tile server of the user's: its host's
+// security policy would stop it.
+const satelliteUrl = ref(HUB_BUILD || tileUrlError(readKey(SAT_URL_KEY)) ? '' : readKey(SAT_URL_KEY))
 const satelliteAttribution = ref(readKey(SAT_ATTRIBUTION_KEY))
 
 export function useMapSettings() {
@@ -32,6 +35,7 @@ export function useMapSettings() {
 
   // Returns why `url` was refused, or '' once both values are saved.
   function setSatelliteSource(url, attribution) {
+    if (HUB_BUILD) return ''
     const error = tileUrlError(url)
     if (error) return error
     satelliteUrl.value = url.trim()

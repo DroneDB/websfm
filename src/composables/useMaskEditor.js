@@ -1,4 +1,5 @@
 import { ref, computed, watch } from 'vue'
+import { HUB_BUILD } from '../core/buildFlags.js'
 import { invertMaskPixels, anyExcluded, maskStorageSize } from '../core/mask.js'
 import { createRevision } from '../utils/revision.js'
 import { viewerMayHandleKey } from '../utils/keyRouting.js'
@@ -520,7 +521,7 @@ export function useMaskEditor({ image, maskEdit, viewport, drawOverlay, emit, is
     if (matches(e, 'mask.brush')) tool.value = 'brush'
     else if (matches(e, 'mask.erase')) tool.value = 'erase'
     else if (matches(e, 'mask.rect')) tool.value = 'rect'
-    else if (matches(e, 'mask.smart')) tool.value = 'smart'
+    else if (!HUB_BUILD && matches(e, 'mask.smart')) tool.value = 'smart'
     else if (matches(e, 'mask.invert')) invertMask()
     else if (matches(e, 'mask.smaller')) brushRadius.value = Math.max(4, brushRadius.value - 4)
     else if (matches(e, 'mask.larger')) brushRadius.value = Math.min(80, brushRadius.value + 4)

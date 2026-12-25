@@ -1,5 +1,7 @@
 // Reconstruct ▸ Georeference… (components/modals/georef/GeoreferenceModal.vue) and its
 // effects (core/stepEffects/georeference.js, core/stepEffects/demHold.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Georeference',
   source: {
@@ -63,7 +65,9 @@ export default {
   hold: {
     reference: 'Reference DEM',
     noneImported: 'None imported',
-    noReference: 'Import a reference DEM (Import ▸ Reference DEM / Ortho), or fetch the Copernicus DEM below',
+    noReference: HUB_BUILD
+      ? 'Import a reference DEM (Import ▸ Reference DEM / Ortho)'
+      : 'Import a reference DEM (Import ▸ Reference DEM / Ortho), or fetch the Copernicus DEM below',
     fetchHint: 'Or fetch the free global Copernicus DEM (from TanDEM-X) around the camera positions and GCPs.',
     fetching: 'Fetching…',
     fetchingCop: 'Fetching the Copernicus DEM…',
@@ -90,7 +94,9 @@ export default {
         '(ice, pits, new buildings) is better left out with a layer of stable ground.',
     },
     blocked: {
-      noReference: 'Import a reference DEM (Import ▸ Reference DEM / Ortho), or fetch the Copernicus DEM.',
+      noReference: HUB_BUILD
+        ? 'Import a reference DEM (Import ▸ Reference DEM / Ortho).'
+        : 'Import a reference DEM (Import ▸ Reference DEM / Ortho), or fetch the Copernicus DEM.',
       sigma: 'The height uncertainty must be above 0.',
     },
   },

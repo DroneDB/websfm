@@ -25,8 +25,10 @@ import {
   keywords,
   parseIssues,
   rankIssues,
+  redactSecrets,
   reportFileName,
 } from '../../../core/bugReport.js'
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 
 const emit = defineEmits(['close'])
 const { t } = useI18n()
@@ -58,7 +60,8 @@ const hasWords = computed(() => keywords(description.value).length > 0)
 
 // ── What goes in ──
 const withSystem = ref(true)
-const withLog = ref(false)
+// The Hub build's report is a file the user sends, so it starts with the log in it.
+const withLog = ref(HUB_BUILD)
 const withDetail = ref(false)
 const withSummary = ref(false)
 
@@ -69,7 +72,7 @@ const summaryLoading = ref(false)
 const summaryError = ref('')
 
 onMounted(async () => {
-  loadIssues()
+  if (!HUB_BUILD) loadIssues()
   try {
     systemLines.value = systemSummaryLines(await collectSystemInfo({ project: projects.currentProject }))
   } catch {
@@ -107,8 +110,13 @@ const parts = computed(() => ({
   log: withLog.value ? logLines.value : null,
   summary: withSummary.value ? summary.value : null,
 }))
+// The Hub build's logs can name addresses of the DroneDB server: no token goes with them.
+const assemble = (options) => {
+  const built = buildReport({ ...parts.value, ...options })
+  return HUB_BUILD ? { ...built, text: redactSecrets(built.text) } : built
+}
 // What goes to GitHub fits its limit (the log keeps its newest lines); a saved file keeps all.
-const report = computed(() => buildReport(parts.value))
+const report = computed(() => assemble(HUB_BUILD ? { max: Infinity } : {}))
 const empty = computed(() => !report.value.text)
 const cut = computed(() => report.value.logKept < report.value.logTotal)
 
@@ -124,12 +132,14 @@ async function copyAndOpen(url) {
   pasteNow.value = true
 }
 function save() {
-  downloadBlob(reportFileName(), buildReport({ ...parts.value, max: Infinity }).text, 'text/markdown')
+  const [extension, type] = HUB_BUILD ? ['txt', 'text/plain'] : ['md', 'text/markdown']
+  downloadBlob(reportFileName(new Date(), extension), assemble({ max: Infinity }).text, type)
 }
 </script>
 
 <template>
   <ModalShell :title="t('report.title')" :aria-label="t('report.title')" width="640px" @close="emit('close')">
+    <p v-if="HUB_BUILD" class="field-hint">{{ t('hubBuild.report.lede') }}</p>
     <div class="field">
       <label class="field-label" for="report-what">{{ t('report.describe.label') }}</label>
       <textarea
@@ -141,53 +151,55 @@ function save() {
       />
     </div>
 
-    <div class="section-sep" />
+    <template v-if="!HUB_BUILD">
+      <div class="section-sep" />
 
-    <div class="field">
-      <div class="field-label">{{ t('report.issues.heading') }}</div>
-      <div class="field-hint">{{ t('report.issues.lede') }}</div>
-      <div v-if="issues === null" class="field-hint">{{ t('report.issues.loading') }}</div>
-      <div v-else-if="issuesFailed" class="issues-failed">
-        <span class="field-hint">{{ t('report.issues.failed') }}</span>
-        <button class="link-btn" @click="loadIssues">{{ t('report.issues.retry') }}</button>
-        <a class="link-btn" :href="ISSUES_URL" target="_blank" rel="noopener noreferrer">{{
-          t('report.issues.openList')
-        }}</a>
-      </div>
-      <div v-else-if="!ranked.length" class="field-hint">{{ t('report.issues.none') }}</div>
-      <template v-else>
-        <div class="field-hint">
-          {{ t('report.issues.count', { n: ranked.length }) }}
-          <template v-if="hasWords"> · {{ t('report.issues.matching', { n: matching }) }}</template>
+      <div class="field">
+        <div class="field-label">{{ t('report.issues.heading') }}</div>
+        <div class="field-hint">{{ t('report.issues.lede') }}</div>
+        <div v-if="issues === null" class="field-hint">{{ t('report.issues.loading') }}</div>
+        <div v-else-if="issuesFailed" class="issues-failed">
+          <span class="field-hint">{{ t('report.issues.failed') }}</span>
+          <button class="link-btn" @click="loadIssues">{{ t('report.issues.retry') }}</button>
+          <a class="link-btn" :href="ISSUES_URL" target="_blank" rel="noopener noreferrer">{{
+            t('report.issues.openList')
+          }}</a>
         </div>
-        <ul class="issues">
-          <li v-for="i in ranked" :key="i.number" class="issue" :class="{ hit: i.score > 0 }">
-            <a
-              class="issue-title"
-              :href="i.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              :title="t('report.issues.openTitle', { n: i.number })"
-            >
-              <span class="issue-number">{{ t('report.issues.number', { n: i.number }) }}</span> {{ i.title }}
-            </a>
-            <span class="issue-meta">
-              <span v-for="l in i.labels" :key="l" class="issue-label">{{ l }}</span>
-              <span v-if="i.comments">{{ t('report.issues.comments', { n: i.comments }) }}</span>
-            </span>
-            <button
-              class="btn issue-add"
-              :disabled="empty"
-              :title="empty ? t('report.needsText') : t('report.issues.addTitle', { n: i.number })"
-              @click="copyAndOpen(i.url)"
-            >
-              {{ t('report.issues.add') }}
-            </button>
-          </li>
-        </ul>
-      </template>
-      <div class="field-hint">{{ t('report.issues.privacy') }}</div>
-    </div>
+        <div v-else-if="!ranked.length" class="field-hint">{{ t('report.issues.none') }}</div>
+        <template v-else>
+          <div class="field-hint">
+            {{ t('report.issues.count', { n: ranked.length }) }}
+            <template v-if="hasWords"> · {{ t('report.issues.matching', { n: matching }) }}</template>
+          </div>
+          <ul class="issues">
+            <li v-for="i in ranked" :key="i.number" class="issue" :class="{ hit: i.score > 0 }">
+              <a
+                class="issue-title"
+                :href="i.url"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="t('report.issues.openTitle', { n: i.number })"
+              >
+                <span class="issue-number">{{ t('report.issues.number', { n: i.number }) }}</span> {{ i.title }}
+              </a>
+              <span class="issue-meta">
+                <span v-for="l in i.labels" :key="l" class="issue-label">{{ l }}</span>
+                <span v-if="i.comments">{{ t('report.issues.comments', { n: i.comments }) }}</span>
+              </span>
+              <button
+                class="btn issue-add"
+                :disabled="empty"
+                :title="empty ? t('report.needsText') : t('report.issues.addTitle', { n: i.number })"
+                @click="copyAndOpen(i.url)"
+              >
+                {{ t('report.issues.add') }}
+              </button>
+            </li>
+          </ul>
+        </template>
+        <div class="field-hint">{{ t('report.issues.privacy') }}</div>
+      </div>
+    </template>
 
     <div class="section-sep" />
 
@@ -249,6 +261,7 @@ function save() {
       </button>
       <button
         class="btn"
+        :class="{ 'btn-primary': HUB_BUILD }"
         :disabled="empty"
         :title="empty ? t('report.needsText') : t('report.saveTitle')"
         @click="save"
@@ -256,6 +269,7 @@ function save() {
         {{ t('report.save') }}
       </button>
       <button
+        v-if="!HUB_BUILD"
         class="btn btn-primary"
         :disabled="empty"
         :title="empty ? t('report.needsText') : t('report.newIssueTitle')"

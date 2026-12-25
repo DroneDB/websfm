@@ -3,6 +3,7 @@
 // nothing about the project (no names, paths, coordinates or images), but the internal
 // tuning values changed in Debug ▸ Flags, without which a run cannot be reproduced. Pure:
 // the probe that fills `info` is utils/systemInfo.js.
+import { HUB_BUILD, HUB_BUILD_NUMBER } from './buildFlags.js'
 import { formatBytes } from './formatBytes.js'
 import { describeChanged } from './help/consoleSettings.js'
 
@@ -90,7 +91,7 @@ const yesNo = (v) => (v == null ? 'unknown' : v ? 'yes' : 'no')
 export function systemSummaryLines(info = {}) {
   const s = info.storage ?? {}
   const lines = [
-    `WebSfM ${info.appVersion ?? 'unknown version'}`,
+    `WebSfM ${info.appVersion ?? 'unknown version'}${HUB_BUILD ? `, DroneDB build ${HUB_BUILD_NUMBER}` : ''}`,
     `Browser: ${info.browser ?? 'unknown'} on ${info.os ?? 'unknown OS'}`,
     `GPU: ${info.gpu || 'unknown'}`,
     `CPU cores: ${info.cores || 'unknown'} · memory: ${info.deviceMemoryGB ? `${info.deviceMemoryGB} GB or more` : 'unknown'}`,

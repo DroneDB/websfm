@@ -225,6 +225,7 @@ export const INCLUDED = [
       // CC0 asks for nothing, but the people who flew and shared them are credited here,
       // in the project picker and in each download's CREDITS.txt.
       ...Object.values(EXAMPLES).map((e) => ({
+        example: true,
         name: `${e.title} photos`,
         license: e.licenseId,
         url: e.sourceUrl,

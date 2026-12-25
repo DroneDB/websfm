@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../core/buildFlags.js'
 import { isBetaVersion } from '../../core/help/changelog.js'
 import { useI18n } from '../../composables/useI18n.js'
 import { APP_VERSION, BUILD_ID, BUILD_SITE, PINNED } from '../../utils/appBuild.js'
@@ -10,7 +11,8 @@ import { APP_VERSION, BUILD_ID, BUILD_SITE, PINNED } from '../../utils/appBuild.
 // the commit the build was made from ("DEV 7eeb752"), to tell whether the newest deploy
 // is the one loaded.
 const { t } = useI18n()
-const beta = isBetaVersion(APP_VERSION)
+// The Hub build is the first of its kind: beta, whatever the version says.
+const beta = HUB_BUILD || isBetaVersion(APP_VERSION)
 </script>
 
 <template>

@@ -1,4 +1,6 @@
 // Werkzeuge ▸ Produkte ▾ ▸ DEM ko-registrieren.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'DEM ko-registrieren',
   noDem: 'Erstellen Sie zuerst ein DEM (<strong>Rekonstruktion ▸ DEM</strong>).',
@@ -7,7 +9,9 @@ export default {
     dem: 'DEM',
     reference: 'Referenz-DEM',
     noneImported: 'Keines importiert',
-    noReference: 'Kein Referenz-DEM importiert: importieren Sie eines oder laden Sie unten das Copernicus-DEM',
+    noReference: HUB_BUILD
+      ? 'Kein Referenz-DEM importiert: importieren Sie eines (Import ▸ Referenz-DEM / Ortho)'
+      : 'Kein Referenz-DEM importiert: importieren Sie eines oder laden Sie unten das Copernicus-DEM',
     fetchHint:
       'Oder laden Sie das freie globale Copernicus-DEM (aus TanDEM-X) über diesem DEM und nutzen es als Referenz.',
     noCrs: 'Das DEM hat kein Koordinatensystem, daher kann kein globales DEM dafür geladen werden.',

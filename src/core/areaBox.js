@@ -2,6 +2,7 @@
 // lon/lat box from typed coordinates, a place found by name, or a box drawn on the
 // map, and the polygon it becomes. Pure.
 
+import { HUB_BUILD } from './buildFlags.js'
 import { METRES_PER_DEGREE } from './constants.js'
 
 // One coordinate: decimal degrees, or degrees, minutes and seconds, with an optional
@@ -104,8 +105,10 @@ export function boxRing([w, s, e, n], perEdge = 8) {
 
 // Place search by name: OpenStreetMap's Nominatim, asked only when the user presses
 // Search (its usage policy: no search as you type, at most one request a second).
-export const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search'
-export const NOMINATIM_ATTRIBUTION = 'Search by Nominatim, data © OpenStreetMap contributors'
+// The Hub build (core/buildFlags.js) has no place search: its box is drawn, or set around
+// typed coordinates.
+export const NOMINATIM_URL = HUB_BUILD ? '' : 'https://nominatim.openstreetmap.org/search'
+export const NOMINATIM_ATTRIBUTION = HUB_BUILD ? '' : 'Search by Nominatim, data © OpenStreetMap contributors'
 
 export function placeSearchUrl(query, { limit = 6, language = 'en' } = {}) {
   const p = new URLSearchParams({ q: String(query).trim(), format: 'jsonv2', limit: String(limit) })

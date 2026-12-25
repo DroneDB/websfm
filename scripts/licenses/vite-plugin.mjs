@@ -63,20 +63,23 @@ function rustGroup(root) {
   }))
 }
 
-function includedGroups(root) {
+// The Hub build (src/core/buildFlags.js) ships no learned model and no example photos.
+function includedGroups(root, hub) {
   return INCLUDED.map((g) => ({
     group: g.group,
-    items: g.items.map(({ textFiles = [], models: _m, ...it }) => ({
-      ...it,
-      texts: textFiles.map((file) => ({ file, text: readFileSync(join(root, file), 'utf8') })),
-    })),
-  }))
+    items: g.items
+      .filter((it) => !(hub && (it.models || it.example)))
+      .map(({ textFiles = [], models: _m, example: _e, ...it }) => ({
+        ...it,
+        texts: textFiles.map((file) => ({ file, text: readFileSync(join(root, file), 'utf8') })),
+      })),
+  })).filter((g) => g.items.length)
 }
 
 /** The notices from a set of package directories. */
-export function makeNotices({ root, version, packageDirs, packagesNote }) {
+export function makeNotices({ root, version, packageDirs, packagesNote, hub = false }) {
   const own = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).name
-  const [code, ...rest] = includedGroups(root)
+  const [code, ...rest] = includedGroups(root, hub)
   return buildNotices(
     [
       {
@@ -93,7 +96,7 @@ export function makeNotices({ root, version, packageDirs, packagesNote }) {
 }
 
 /** [plugin for the app, plugin factory for `worker.plugins`]. */
-export function thirdPartyNotices({ root, version }) {
+export function thirdPartyNotices({ root, version, hub = false }) {
   const dirs = new Set()
   const missing = new Set()
   const record = (id) => {
@@ -122,9 +125,9 @@ export function thirdPartyNotices({ root, version }) {
     },
     generateBundle() {
       if (command !== 'build') return
-      for (const dir of withDependencies(SERVICE_WORKER_PACKAGES, root).keys()) dirs.add(dir)
+      if (!hub) for (const dir of withDependencies(SERVICE_WORKER_PACKAGES, root).keys()) dirs.add(dir)
       if (missing.size) this.warn(`No package directory for: ${[...missing].join(', ')}`)
-      const { doc, txt } = makeNotices({ root, version, packageDirs: [...dirs] })
+      const { doc, txt } = makeNotices({ root, version, packageDirs: [...dirs], hub })
       // The generated groups; licenses.test.js checks the hand-kept entries.
       const bare = doc.groups
         .slice(0, 2)
@@ -148,6 +151,7 @@ export function thirdPartyNotices({ root, version }) {
           root,
           version,
           packageDirs: [...withDependencies(Object.keys(pkg.dependencies ?? {}), root).keys()],
+          hub,
           packagesNote:
             'Development server: every run-time dependency in package.json. A build lists the packages it bundles.',
         })

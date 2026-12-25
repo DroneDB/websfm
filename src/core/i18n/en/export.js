@@ -1,6 +1,8 @@
 // Every Export ▸ … dialog (components/modals/products/ExportModal.vue): one per kind of
 // export, with its formats as cards (`label`, `blurb` under it, `hint` for the step's
 // line when the format needs more than its blurb), the kind's own settings and the file.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: {
     cloud: 'Export Point Cloud',
@@ -456,9 +458,10 @@ export default {
     api: 'IIIF Image API',
     version: 'Version {v}',
     example: '{name} → {uri}',
-    photos:
-      '{n, plural, one {# aligned photo} other {# aligned photos}}. Each photo’s size is read from its info.json on ' +
-      'the server: a smaller copy is fine, a cropped or turned one is left out.',
+    photos: HUB_BUILD
+      ? '{n, plural, one {# aligned photo} other {# aligned photos}}. Each photo is written at the size it was imported at: the image server is not asked.'
+      : '{n, plural, one {# aligned photo} other {# aligned photos}}. Each photo’s size is read from its info.json on ' +
+        'the server: a smaller copy is fine, a cropped or turned one is left out.',
     problem: {
       empty: 'Type the IIIF address of the photos first',
       notUrl: 'The IIIF address must start with https:// (or http://)',

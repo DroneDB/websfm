@@ -1,5 +1,7 @@
 // Über WebSfM (AboutModal.vue), sein Versionsblock (VersionsPanel.vue) und die Abzeichen
 // neben dem Namen der App (BetaBadge.vue).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Über WebSfM',
   tagline: 'Structure from Motion im Browser · v{version}',
@@ -9,10 +11,11 @@ export default {
     references: 'Quellen',
     licenses: 'Lizenzen',
   },
-  lede:
-    'Eine vollständige Photogrammetrie-Pipeline — Detektion, Matching, Sparse-Modell und dichte Punktwolke, Mesh ' +
-    'und Orthofotos —, die ganz in Ihrem Browser läuft. Kein Server, kein Upload: Ihre Bilder verlassen Ihren ' +
-    'Rechner nie.',
+  lede: HUB_BUILD
+    ? 'Eine vollständige Photogrammetrie-Pipeline — Detektion, Matching, Sparse-Modell und dichte Punktwolke, Mesh und Orthofotos —, die in Ihrem Browser läuft. Ihre Fotos kommen aus Ihrem DroneDB-Datensatz und werden auf diesem Rechner verarbeitet.'
+    : 'Eine vollständige Photogrammetrie-Pipeline — Detektion, Matching, Sparse-Modell und dichte Punktwolke, Mesh ' +
+      'und Orthofotos —, die ganz in Ihrem Browser läuft. Kein Server, kein Upload: Ihre Bilder verlassen Ihren ' +
+      'Rechner nie.',
   github: 'GitHub',
   reportBug: 'Problem melden',
   methods: 'Methoden',
@@ -55,8 +58,9 @@ export default {
   },
   badge: {
     beta: 'Beta',
-    betaTitle:
-      'WebSfM ist in der Beta: Funktionen und das Projektformat ändern sich noch zwischen Versionen. Bewahren Sie Ihre Ausgangsbilder auf.',
+    betaTitle: HUB_BUILD
+      ? 'Die Verarbeitung auf diesem Rechner ist in der Beta. Bewahren Sie Ihre Ausgangsbilder auf.'
+      : 'WebSfM ist in der Beta: Funktionen und das Projektformat ändern sich noch zwischen Versionen. Bewahren Sie Ihre Ausgangsbilder auf.',
     pinned: 'Fixiert',
     pinnedTitle:
       'WebSfM {version}, fixiert: Sie bleibt so, wenn WebSfM aktualisiert wird. „Über WebSfM“ zeigt die anderen Versionen.',

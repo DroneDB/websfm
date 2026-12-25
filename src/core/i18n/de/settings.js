@@ -1,4 +1,6 @@
 // Deutsch: Einstellungen (SettingsModal.vue); en/settings.js ist die Referenz.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Einstellungen',
   tab: {
@@ -167,7 +169,9 @@ export default {
 
   storage: {
     label: 'Browserspeicher',
-    desc: 'Projekte in diesem Browser, ihre abgeleiteten Dateien, heruntergeladene KI-Modelle und alles andere, was diese Seite speichert.',
+    desc: HUB_BUILD
+      ? 'Projekte in diesem Browser, ihre abgeleiteten Dateien und alles andere, was diese Seite speichert.'
+      : 'Projekte in diesem Browser, ihre abgeleiteten Dateien, heruntergeladene KI-Modelle und alles andere, was diese Seite speichert.',
     used: '{used} von {quota} belegt, die dieser Seite zur Verfügung stehen',
     unavailable: 'Dieser Browser meldet seine Speicherbelegung nicht.',
     readFailed: 'Das Lesen der Speicherbelegung ist fehlgeschlagen: {error}',

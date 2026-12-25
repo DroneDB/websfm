@@ -7,7 +7,7 @@ order: 4
 ---
 **Reconstruct ▸ Field Check** aligns the photos quickly and shows where they cover the
 area, so a gap in the flight or photos that will not align show while you can still take
-more. It runs [offline](guide:offline) once WebSfM has been opened with a connection.
+more.<!-- hub:omit --> It runs [offline](guide:offline) once WebSfM has been opened with a connection.<!-- /hub:omit -->
 **Run** goes through Image Quality, then detection, matching and the sparse model at
 their Low presets, and opens the Quality Report's coverage map when the model is built.
 Keypoints, matches or a model that are still valid are kept, so a second check after

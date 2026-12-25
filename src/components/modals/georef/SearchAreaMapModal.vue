@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import 'ol/ol.css'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import OlMap from 'ol/Map'
@@ -121,6 +122,10 @@ async function find() {
   const lonLat = parseLatLon(q)
   if (lonLat) {
     setBox(boxAround(lonLat, SEARCH_AREA_TUNING.pointBoxKm))
+    return
+  }
+  if (HUB_BUILD) {
+    findNote.value = t('hubBuild.areaMap.notCoordinates')
     return
   }
   finding.value = true

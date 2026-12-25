@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import { ref, computed, watch } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
 import SettingsPresetsMenu from '../ui/SettingsPresetsMenu.vue'
@@ -161,7 +162,10 @@ function run() {
             <option v-for="r in references" :key="r.id" :value="r.id">{{ r.name }}</option>
           </select>
         </SettingsField>
-        <SettingsField :hint="demInCrs ? t('coregister.field.fetchHint') : t('coregister.field.noCrs')">
+        <SettingsField
+          v-if="!HUB_BUILD"
+          :hint="demInCrs ? t('coregister.field.fetchHint') : t('coregister.field.noCrs')"
+        >
           <button
             class="btn"
             type="button"

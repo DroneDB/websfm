@@ -90,6 +90,7 @@ function loadDocs() {
   const modules = import.meta.glob('/src/guide/**/*.md', { eager: true, query: '?raw', import: 'default' })
   const docs = new Map()
   for (const [path, raw] of Object.entries(modules)) {
+    if (!raw) continue // left out of this build
     // One malformed file must not break the whole Guide: warn and skip it.
     try {
       const doc = parseGuideDoc(raw, path)

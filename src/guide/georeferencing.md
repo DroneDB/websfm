@@ -135,9 +135,9 @@ what it did.
 
 ## Reference DEM to hold
 <!-- param: holdReference  default: The first imported -->
-The DEM the tie points are held to: a lidar survey or a global DEM. **Copernicus DEM
+The DEM the tie points are held to: a lidar survey or a global DEM.<!-- hub:omit --> **Copernicus DEM
 (30 m)** fetches the free [Copernicus DEM](help:copernicus-dem) around the camera
-positions and GCPs. Declare its [vertical datum](help:vertical-datum) and your
+positions and GCPs.<!-- /hub:omit --> Declare its [vertical datum](help:vertical-datum) and your
 control's, so the heights are converted; otherwise the DEM only holds the shape, and
 your GCPs or camera positions alone set the height.
 
@@ -222,6 +222,7 @@ It can fail on heavily changed scenes, references with very different radiometry
 a small block in a large reference without positions; crop the reference then, or
 mark control by hand.
 
+<!-- hub:omit -->
 ## Sentinel-2 reference
 Without a reference raster of your own, **Sentinel-2…** fetches a free
 [Sentinel-2](help:sentinel-2) image (10 m, true colour) of the search area. **Search
@@ -236,21 +237,24 @@ area has scenes, only none under **Max cloud** or between the dates, or Sentinel
 none of it at all, which means the area is in the wrong place (Sentinel-2 images land
 and coastal waters, not the open sea). A GPS tag of 0, 0, which a camera writes without
 a fix, does not count as a position.
+<!-- /hub:omit -->
 
 ## Mark the search area on a map
 When the project doesn't know where the photos are, or knows it wrongly, **Mark on a
-map…** (under Search area, and in the Sentinel-2 dialog) lets you show it. Type a place
-and press **Find**, or type coordinates ("52.0116, 4.3571", latitude first, as map
-sites copy them), then click two opposite corners of the area on the satellite or street
-map. The box becomes a polygon layer in Reference Data, chosen as the search area. Only
-a place name leaves WebSfM: it is looked up on OpenStreetMap's Nominatim when you press
-Find.
+map…** (under Search area<!-- hub:omit -->, and in the Sentinel-2 dialog<!-- /hub:omit -->) lets you show it. Move the map there,
+or type coordinates ("52.0116, 4.3571", latitude first, as map sites copy them)<!-- hub:omit -->, or a
+place name and press **Find**<!-- /hub:omit -->, then click two opposite corners of the area on the satellite
+or street map. The box becomes a polygon layer in Reference Data, chosen as the search
+area.<!-- hub:omit --> Only a place name leaves WebSfM: it is looked up on OpenStreetMap's
+Nominatim when you press Find.<!-- /hub:omit -->
 
+<!-- hub:omit -->
 ## Max cloud
 <!-- param: sentinel2Cloud  default: 20 -->
 The most cloud a scene may have to be listed, in percent of its whole 110 km tile.
 Cloud elsewhere on the tile doesn't matter, so raise it when nothing is listed and use
 the preview to check the area. **From** and **To** limit the dates.
+<!-- /hub:omit -->
 
 ## Search area
 <!-- param: searchArea  default: Auto -->
@@ -263,9 +267,9 @@ polygons; **Mark on a map…** draws one.
 
 ## Coarse matcher
 <!-- param: coarseMatcher  default: Auto -->
-What aligns the whole orthophoto first. **DISK** or **SuperPoint + LightGlue**
+What aligns the whole orthophoto first.<!-- hub:omit --> **DISK** or **SuperPoint + LightGlue**
 (learned; Auto takes SuperPoint when its weights are installed) match across decades
-and sensors, such as film against a satellite image. **SIFT** is quickest, for similar
+and sensors, such as film against a satellite image.<!-- /hub:omit --> **SIFT** is quickest, for similar
 images such as a recent drone survey against a recent orthophoto. **Terrain** fits the
 sparse cloud to a reference DEM by [ICP](help:icp) where no image matches (snow,
 cloud), from a start within a few hundred metres; it is less precise than an image

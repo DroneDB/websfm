@@ -1,5 +1,7 @@
 // Find GCPs (components/modals/georef/FindGcpsModal.vue) and the effects of its steps
 // (core/stepEffects/findGcps.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Find GCPs',
   intro:
@@ -8,7 +10,9 @@ export default {
     ortho: 'Build an orthophoto first: Find GCPs matches it to the reference.',
     sparse: 'Find GCPs needs a sparse model.',
     stale: 'The orthophoto is out of date with the model: rebuild it.',
-    reference: 'Choose a reference orthophoto with a resolved CRS: import one, or fetch Sentinel-2.',
+    reference: HUB_BUILD
+      ? 'Choose a reference orthophoto with a resolved CRS: import one.'
+      : 'Choose a reference orthophoto with a resolved CRS: import one, or fetch Sentinel-2.',
   },
   wait: 'Wait for Find GCPs to finish',
   terrainNoImage: 'Terrain matching uses a reference DEM, not an image',
@@ -17,7 +21,9 @@ export default {
     choose: 'Choose a reference from the list',
     select: 'Select a reference',
     sentinel2: 'Sentinel-2…',
-    hint: 'A georeferenced raster of the same ground: an imported satellite image or older orthophoto, or a Sentinel-2 image of the search area fetched online.',
+    hint: HUB_BUILD
+      ? 'A georeferenced raster of the same ground: an imported satellite image or older orthophoto.'
+      : 'A georeferenced raster of the same ground: an imported satellite image or older orthophoto, or a Sentinel-2 image of the search area fetched online.',
   },
   searchArea: 'Search area',
   computeFootprints: 'Compute footprints…',

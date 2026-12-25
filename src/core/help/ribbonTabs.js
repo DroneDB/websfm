@@ -35,6 +35,20 @@
 // tab) is the SAME object below, so its prerequisites cannot drift.
 
 import { BASEMAPS } from '../basemaps.js'
+import { HUB_BUILD } from '../buildFlags.js'
+
+// The commands of functions the Hub build (core/buildFlags.js) does not have: reading the
+// text on photos needs weights, and it has no assistant and no What's New.
+const HUB_REMOVED = new Set(['read-text', 'toggle-assistant', 'open-whats-new'])
+const offeredRows = (commands) =>
+  commands
+    .filter((c) => !HUB_REMOVED.has(c.id))
+    .map((c) => (c.pair ? { ...c, pair: offeredRows(c.pair) } : c.menu ? { ...c, menu: offeredRows(c.menu) } : c))
+/** The tabs with only the commands this build has. */
+const offeredTabs = (tabs) =>
+  HUB_BUILD
+    ? tabs.map((t) => ({ ...t, groups: t.groups.map((g) => ({ ...g, commands: offeredRows(g.commands) })) }))
+    : tabs
 
 // One mode for the view in front: on an image a click marks a GCP (the floating
 // GcpToolbar), on the map or a reference raster it places/moves surveyed points. Its
@@ -201,7 +215,7 @@ export function measureMenu() {
   ]
 }
 
-export const TABS = [
+const ALL_TABS = [
   {
     id: 'view',
     label: 'View',
@@ -635,7 +649,9 @@ export const TABS = [
                 label: 'Masks…',
                 icon: 'mask-rules',
                 needs: ['images', 'imagesReady'],
-                blurb: 'Mask the photos by rules (the edges, the text, a colour, flat areas) or from mask files',
+                blurb: HUB_BUILD
+                  ? 'Mask the photos by rules (the edges, a colour, flat areas) or from mask files'
+                  : 'Mask the photos by rules (the edges, the text, a colour, flat areas) or from mask files',
               },
               {
                 id: 'read-text',
@@ -1326,7 +1342,9 @@ export const TABS = [
           // Also the bug button (Settings ▸ General can hide it) and About's link.
           {
             id: 'open-report-problem',
-            tip: 'Describe a problem, check whether it is already reported, and add to that issue or open one',
+            tip: HUB_BUILD
+              ? 'Save a report of a problem as a text file'
+              : 'Describe a problem, check whether it is already reported, and add to that issue or open one',
             label: 'Report a\nproblem…',
             icon: 'bug',
           },
@@ -1360,6 +1378,8 @@ export const TABS = [
     ],
   },
 ]
+
+export const TABS = offeredTabs(ALL_TABS)
 
 // ── View tab, contextual groups (the `dynamic` badge marks them) ─────────────────
 

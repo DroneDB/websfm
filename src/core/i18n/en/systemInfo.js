@@ -2,6 +2,8 @@
 // features as core/browserSupport.js lists them (also the start warning,
 // components/layout/BrowserWarning.vue). The bug-report text stays in English
 // (core/systemSummary.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'System info',
   detecting: 'Detecting…',
@@ -47,12 +49,15 @@ export default {
     },
     webgpu: {
       label: 'WebGPU',
-      without: 'Depth maps, matching and the learned matchers run on the CPU, which is slower.',
+      without: HUB_BUILD
+        ? 'Depth maps and matching run on the CPU, which is slower.'
+        : 'Depth maps, matching and the learned matchers run on the CPU, which is slower.',
     },
     threads: {
       label: 'Threads (cross-origin isolation, shared memory, WASM SIMD)',
-      without:
-        'Bundle adjustment and the learned detectors run on one thread, and a point cloud stops at about 89 million points.',
+      without: HUB_BUILD
+        ? 'Bundle adjustment runs on one thread, and a point cloud stops at about 89 million points.'
+        : 'Bundle adjustment and the learned detectors run on one thread, and a point cloud stops at about 89 million points.',
     },
     deviceMemory: {
       label: 'Device memory reading',

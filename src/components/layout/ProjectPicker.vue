@@ -373,7 +373,7 @@ onBeforeUnmount(() => {
 
         <!-- A ready-made set with a walkthrough (core/examples.js), for a first look
              at the whole pipeline without photos of one's own. -->
-        <div class="section-label">{{ t('projectPicker.tryExample') }}</div>
+        <div v-if="Object.keys(EXAMPLES).length" class="section-label">{{ t('projectPicker.tryExample') }}</div>
         <button v-for="(ex, id) in EXAMPLES" :key="id" class="open-btn" @click="emit('example', id)">
           <span class="open-icon"><Icon :name="ex.sceneType === 'aerial' ? 'map-pin' : 'cube'" /></span>
           <span class="open-text">

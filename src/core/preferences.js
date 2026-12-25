@@ -8,6 +8,8 @@
 //   state     what WebSfM remembers, not a setting (history, the last project, the
 //             tabs, workflow templates): neither reset nor exported as a preference
 //             (workflow templates travel in the export as their own part)
+import { HUB_BUILD } from './buildFlags.js'
+
 export const STORED_KEYS = {
   'theme': 'portable',
   'websfm.ui.motion': 'portable',
@@ -81,6 +83,9 @@ export const RESET_KEYS = keysOf('portable', 'machine', 'layout')
 /** The keys an export carries. */
 export const PORTABLE_KEYS = keysOf('portable')
 
+// The Hub build (core/buildFlags.js) takes no tile server of the user's, from a file either.
+const HUB_IGNORED = new Set(['mapSatelliteUrl', 'mapSatelliteAttribution'])
+
 // An export file: what it is, so an import can refuse anything else.
 export const SETTINGS_FILE = { app: 'WebSfM', kind: 'settings', version: 1 }
 
@@ -106,7 +111,8 @@ export function readSettingsFile(data) {
   if (!(data.version <= SETTINGS_FILE.version)) return { error: 'settings.transfer.newer' }
   const preferences = {}
   for (const [key, value] of Object.entries(data.preferences ?? {}))
-    if (STORED_KEYS[key] === 'portable' && typeof value === 'string') preferences[key] = value
+    if (STORED_KEYS[key] === 'portable' && typeof value === 'string' && !(HUB_BUILD && HUB_IGNORED.has(key)))
+      preferences[key] = value
   const presets = data.dialogPresets
   const dialogPresets = presets && typeof presets === 'object' && !Array.isArray(presets) ? presets : {}
   const workflowTemplates = Array.isArray(data.workflowTemplates) ? data.workflowTemplates : []

@@ -29,11 +29,11 @@ results that already exist, so rerun detection, or the dense stages, afterwards.
 
 ![A drone photo with the sky and a landing leg painted red, gold keypoint circles only on the unmasked ground; beside it the photo's depth map, near ground yellow to far ground blue, with the sky and the leg left empty.](assets/image-mask.svg)
 
-**Making masks.** In the image viewer, paint with a brush, erase, draw rectangles, or
+**Making masks.** In the image viewer, paint with a brush, erase, draw rectangles<!-- hub:omit -->, or
 use **Smart Select**: click an object and a segmentation model (SAM2) outlines it,
-then mask the outline or keep only it and mask the rest.
+then mask the outline or keep only it and mask the rest<!-- /hub:omit -->.
 **Masks…** makes masks for many images at once, by rule (a fixed border or the film
-frame found on each scan, the text printed on the photos, a colour such as a black or
+frame found on each scan,<!-- hub:omit --> the text printed on the photos,<!-- /hub:omit --> a colour such as a black or
 white background, the flat areas without texture such as sky, open water or plain snow)
 or from image files: one file for every image, for an obstruction fixed in the camera's
 view, or one per image paired by name. With transparency, a file's opaque or bright

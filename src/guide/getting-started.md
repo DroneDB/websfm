@@ -7,8 +7,8 @@ order: 1
 ---
 WebSfM runs the whole photogrammetry pipeline in your browser; your images are not
 uploaded. Start with the defaults, check the result after each major stage, and change
-a setting only when the result tells you why. The [Tutorial](guide:tutorial) walks
-through an example drone survey.
+a setting only when the result tells you why.<!-- hub:omit --> The [Tutorial](guide:tutorial) walks
+through an example drone survey.<!-- /hub:omit -->
 
 Every command is in the ribbon at the top. To find one without knowing its tab, type
 part of its name in **Search commands** at the right of the tabs: the list shows where
@@ -20,7 +20,7 @@ Choose **Aerial survey** for maps, real-world coordinates, DEMs and orthophotos,
 **Object capture** for an object or local scene (scale it later with a known distance).
 **Project Settings ▸ Capture type** changes it later; the defaults that depend on it follow.
 Projects live in browser storage, or on Chromium in a folder on your disk; see
-[Projects & storage](guide:projects-storage) and [Working Offline](guide:offline).
+[Projects & storage](guide:projects-storage)<!-- hub:omit --> and [Working Offline](guide:offline)<!-- /hub:omit -->.
 
 ## 2 · Import good images
 Use images with strong overlap, sharp focus and steady exposure, taken from viewpoints
@@ -102,15 +102,15 @@ Reference, Detect Targets, Detect Fiducials) open on the settings of their last 
 project. Remove outliers… and Subsample… start from the defaults. **Presets ▾**
 in a dialog's title bar saves the current settings under a name, for the next project of
 the same kind, brings a saved set back, or resets to the defaults. **Settings ▸ Storage ▸
-Dialog presets** lists every saved preset, to rename or delete it. With the
+Dialog presets** lists every saved preset, to rename or delete it.<!-- hub:omit --> With the
 [assistant](guide:assistant) on, **Suggest…** beside it asks which settings suit the
-project.
+project.<!-- /hub:omit -->
 
 ## Supported browsers
 **Chrome and Edge** support everything; WebGPU (depth maps and matching on the graphics
 card) depends on the driver. **Firefox** runs the whole pipeline: matching, depth maps
-and texturing use the graphics card where Firefox offers WebGPU, the learned detectors
-and matchers run on the CPU. It starts with a 2 GB memory limit (raise it in Settings ▸
+and texturing use the graphics card where Firefox offers WebGPU<!-- hub:omit -->, the learned detectors
+and matchers run on the CPU<!-- /hub:omit -->. It starts with a 2 GB memory limit (raise it in Settings ▸
 Compute), keeps projects in browser storage only, and downloads large exports rather
 than writing them where you choose. **Safari**
 passes the browser tests but hasn't been tried on real data. **Other ▸ System info ▸

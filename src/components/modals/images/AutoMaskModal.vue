@@ -1,7 +1,8 @@
 <script setup>
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import { checkNumberFields } from '../../../utils/numberFields.js'
 import { blockRanges, inputRange } from '../../../core/settingRanges.js'
-import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, watchEffect } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
 import SettingsField from '../ui/SettingsField.vue'
 import SourcePicker from '../ui/SourcePicker.vue'
@@ -76,6 +77,12 @@ const dialog = useDialogSettings('masks', D, {
   },
 })
 const settings = dialog.settings
+// A saved setting or preset may turn on a rule this build does not have.
+if (HUB_BUILD)
+  watchEffect(() => {
+    const s = settings.value
+    if (s.text || s.object !== 'off') settings.value = { ...s, text: false, object: 'off' }
+  })
 
 // ── Which photos ──────────────────────────────────────────────────────────────
 // The selection or the photo the dialog opened on, the photo in front, a camera when
@@ -142,6 +149,12 @@ const colourModes = computed(() => [
   { id: 'bright', label: t('autoMask.colour.bright') },
   { id: 'pick', label: t('autoMask.colour.pick') },
 ])
+// The steps this build has, numbered as they show: the Hub build (core/buildFlags.js)
+// has no weights for the text and object rules.
+const STEPS = ['edges', 'text', 'colour', 'flat', 'object', 'existing'].filter(
+  (id) => !(HUB_BUILD && (id === 'text' || id === 'object')),
+)
+const stepNo = (id) => String(STEPS.indexOf(id) + 1)
 const objectModes = computed(() => [
   { id: 'off', label: t('autoMask.edges.off') },
   { id: 'centre', label: t('autoMask.object.centre') },
@@ -377,7 +390,7 @@ provideStepLayout('auto-mask')
 
     <template v-if="source === 'rules'">
       <SettingsStep
-        step="1"
+        :step="stepNo('edges')"
         :title="t('autoMask.step.edges')"
         :effect="effects.edges"
         :inactive="settings.edges === 'off'"
@@ -442,7 +455,8 @@ provideStepLayout('auto-mask')
       </SettingsStep>
 
       <SettingsStep
-        step="2"
+        v-if="!HUB_BUILD"
+        :step="stepNo('text')"
         :title="t('autoMask.step.text')"
         :effect="effects.text"
         :inactive="!settings.text"
@@ -491,7 +505,7 @@ provideStepLayout('auto-mask')
       </SettingsStep>
 
       <SettingsStep
-        step="3"
+        :step="stepNo('colour')"
         :title="t('autoMask.step.colour')"
         :effect="effects.colour"
         :inactive="settings.colour === 'off'"
@@ -570,7 +584,7 @@ provideStepLayout('auto-mask')
       </SettingsStep>
 
       <SettingsStep
-        step="4"
+        :step="stepNo('flat')"
         :title="t('autoMask.step.flat')"
         :effect="effects.flat"
         :inactive="!settings.flat"
@@ -637,7 +651,8 @@ provideStepLayout('auto-mask')
       </SettingsStep>
 
       <SettingsStep
-        step="5"
+        v-if="!HUB_BUILD"
+        :step="stepNo('object')"
         :title="t('autoMask.step.object')"
         :effect="effects.object"
         :inactive="objectStepInactive(settings, { point: modelPoint })"
@@ -684,7 +699,7 @@ provideStepLayout('auto-mask')
     </SettingsStep>
 
     <SettingsStep
-      :step="source === 'rules' ? '6' : '2'"
+      :step="source === 'rules' ? stepNo('existing') : '2'"
       :title="t('autoMask.step.existing')"
       :effect="source === 'rules' ? effects.existing : fileEffects.existing"
       :inactive="!masked"

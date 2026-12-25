@@ -27,9 +27,11 @@
 //
 // `source` records the exact upstream asset, so a re-download is reproducible.
 import { msg } from '../i18n/msg.js'
+import { HUB_BUILD } from '../buildFlags.js'
 
 const FABIO_SIM_V1 = 'https://github.com/fabio-sim/LightGlue-ONNX/releases/download/v1.0.0'
-export const MODELS = {
+// The Hub build (core/buildFlags.js) has no weights and offers no function that needs one.
+const ALL_MODELS = {
   superpoint: {
     file: 'superpoint.onnx',
     label: 'SuperPoint feature detector',
@@ -166,6 +168,8 @@ export const MODELS = {
     source: 'scripts/models/export-ppocr.py: PaddleX en_PP-OCRv5_mobile_rec_infer.tar (paddle2onnx 2.1, opset 14)',
   },
 }
+
+export const MODELS = HUB_BUILD ? {} : ALL_MODELS
 
 // A model's name in the user's language (modelDownload.model.<id>), for the UI; the log
 // keeps `label`, in English.

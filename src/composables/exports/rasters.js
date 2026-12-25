@@ -8,6 +8,7 @@ import {
   demToAsciiGridParts,
   orthoToGeoTiff,
 } from '../../core/products/exporters.js'
+import { crsTagInfo } from '../../core/products/geotiff.js'
 import { downloadBlob } from '../../utils/download.js'
 import { showToast } from '../useToasts.js'
 import { defaultExportName, exportFileName } from '../../core/exportNames.js'
@@ -40,6 +41,42 @@ import { gridAligned } from '../../core/products/warp.js'
 import { heightShifter, datumLabel, shiftRange } from '../../core/verticalDatum.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { deflateBytes } from '../../utils/deflate.js'
+
+// The datum and unit of a DEM's heights, tagged in every GeoTIFF of it.
+const demVertical = (d, info) => ({
+  datum: d.verticalDatum ?? null,
+  unit: !info.crs ? null : isGeographic(info.crs) ? 'm' : linearCrsUnit(info.crs),
+})
+
+// A DEM as a Cloud-Optimized GeoTIFF, for a download or a publication, with `nodata` in
+// the holes. A DEM past one plane is its stored COG, which tags NaN as nodata: it is
+// handed out as it is, or with `nodata` given rewritten block by block in the worker.
+// Any other is written from its plane. → Blob
+export async function demCogBlob(d, { nodata, compression, onLog } = {}) {
+  const info = crsTagInfo(d)
+  if (d.cog) {
+    if (nodata == null) return d.cog
+    // Nearest on the grid as it is: every cell keeps its value.
+    const { blob } = await workerWarpRaster(
+      {
+        kind: 'dem',
+        file: d.cog,
+        geo: { width: d.fullWidth, height: d.fullHeight, gsd: d.fullGsd, originX: d.originX, originY: d.originY },
+        resampling: 'nearest',
+        tags: { epsg: info.code, geographic: info.geographic },
+        vertical: demVertical(d, info),
+        nodata,
+      },
+      { onLog },
+    )
+    return blob
+  }
+  // COG defaults to DEFLATE: an uncompressed tiled file is strictly larger than the
+  // baseline one for no benefit, and the whole point of the format is cheap partial reads.
+  const deflate = compression === 'none' ? null : deflateBytes
+  const tif = await demToCog(d, { crs: info, nodata, deflate, vertical: demVertical(d, info) })
+  return new Blob([tif], { type: 'image/tiff' })
+}
 
 // The raster exports, split out of useExports: DEM and orthophoto (GeoTIFF / COG,
 // ASCII grid, world files) and the Tools ▸ Products ▾ derivatives — contours,
@@ -305,10 +342,7 @@ export function createRasterExports({ addLineSet, crsInfo, dem, images, log, ort
       })
     const info = crsInfo(d)
     // The heights' datum and unit, tagged as the tiled and regridded exports tag them.
-    const vertical = {
-      datum: d.verticalDatum ?? null,
-      unit: !info.crs ? null : isGeographic(info.crs) ? 'm' : linearCrsUnit(info.crs),
-    }
+    const vertical = demVertical(d, info)
     const name = exportFileName(fileName, defaultExportName('dem', { format, base: projectBase() }))
     if (format === 'support') {
       // On the plane grid: a DEM past one plane records support on its overview.
@@ -355,13 +389,8 @@ export function createRasterExports({ addLineSet, crsInfo, dem, images, log, ort
       )
     }
     if (format === 'cog') {
-      // COG defaults to DEFLATE: an uncompressed tiled file is strictly larger
-      // than the baseline one for no benefit, and the whole point of the format
-      // is cheap partial reads.
-      const deflate = compression === 'none' ? null : deflateBytes
-      const tif = await demToCog(d, { crs: info, nodata, deflate, vertical })
-      downloadBlob(`${name}.tif`, tif, 'image/tiff')
-      log(`DEM export: Cloud-Optimized GeoTIFF${deflate ? ' (DEFLATE)' : ''}`, 'success', 'Export')
+      downloadBlob(`${name}.tif`, await demCogBlob(d, { nodata, compression }), 'image/tiff')
+      log(`DEM export: Cloud-Optimized GeoTIFF${compression === 'none' ? '' : ' (DEFLATE)'}`, 'success', 'Export')
       return
     }
     if (format === 'geotiff') {

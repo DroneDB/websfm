@@ -49,6 +49,256 @@ import { msg, userError } from '../../core/i18n/msg.js'
 // Above this, a dense cloud's export is written from its octree (doExportCloud).
 const OCTREE_EXPORT_MIN_BYTES = 1 << 30
 
+// A cloud as the flat shape the export worker takes, every array a COPY (the
+// worker call transfers them, and a detached store cloud would be far worse than
+// one extra buffer during an export the user asked for). Unlike toFlatCloud this
+// keeps everything a writer could emit — normals, attributes, the source array
+// types — so the file is byte-identical to writing the store cloud directly. A
+// sparse cloud gets a colour plane when it has colour (colourless points at the
+// writers' 200 grey); it has no normals.
+// Bytes a dense cloud's copy takes per point: positions, colours, normals, attributes.
+function denseBytesPerPoint(cloud) {
+  let b = cloud.pos?.BYTES_PER_ELEMENT * 3 || 12
+  if (cloud.col) b += cloud.col.BYTES_PER_ELEMENT * 3
+  if (cloud.nrm) b += cloud.nrm.BYTES_PER_ELEMENT * 3
+  for (const v of Object.values(cloud.attributes ?? {})) b += v.BYTES_PER_ELEMENT ?? 4
+  return b
+}
+
+function exportCloudCopy(cloud) {
+  if (cloud.kind === 'dense') {
+    const n = cloud.count
+    const attributes =
+      cloud.attributes && Object.keys(cloud.attributes).length
+        ? Object.fromEntries(Object.entries(cloud.attributes).map(([k, v]) => [k, v.slice(0, n)]))
+        : null
+    return {
+      count: n,
+      pos: cloud.pos.slice(0, n * 3),
+      ...(cloud.col ? { col: cloud.col.slice(0, n * 3) } : {}),
+      ...(cloud.nrm ? { nrm: cloud.nrm.slice(0, n * 3) } : {}),
+      ...(attributes ? { attributes } : {}),
+    }
+  }
+  return cloud.points.flatCopy()
+}
+
+function logExportFrame(log, what, frame) {
+  if (frame.source === 'georef') log(`${what} export: georeferenced to ${frame.crs}`, 'info', 'Export')
+  else if (frame.source === 'scalebars') {
+    log(
+      `${what} export: scaled to metres (×${frame.sim.scale.toPrecision(6)}) ` +
+        'from the scale bars — metric coordinates, no CRS',
+      'info',
+      'Export',
+    )
+  } else if (frame.source === 'orientation') {
+    log(`${what} export: in the oriented local frame (Orient model) — model units, no CRS`, 'info', 'Export')
+  }
+}
+
+// The file of a point cloud (`format`: ply, ply-ascii, las, las14, laz, copc, xyz, e57),
+// for a download or a publication. `region`: keep only the points inside it (null: all).
+// → Blob
+export async function cloudFileBlob(
+  cloud,
+  { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null },
+  { exportSimilarity, log },
+) {
+  const filtering = excludeClasses.length > 0 || !!region
+  // A streamed cloud (core/lod/streamed.js) is written from its octree, node by node,
+  // in its own coordinates (an imported LAS's own quantisation and projection).
+  // The Points filters apply node by node.
+  const filter = filtering ? { excludeClasses: [...excludeClasses], region } : null
+  if (isStreamed(cloud)) {
+    if (applyGeoref || downsampleCell > 0) {
+      log(
+        `"${cloud.name}" is streamed, so it is written in its own coordinates` +
+          `${downsampleCell > 0 ? ', without a downsample' : ''}`,
+        'info',
+        'Export',
+      )
+    }
+    const { blob } = await useReconstructionStore().exportCloudLod(cloud, { format, color: includeColor, filter })
+    return blob
+  }
+  // Attributes (a computed distance, imported intensity/classification) ride along:
+  // PLY and LAS write them, LAZ its standard LAS fields only (see core/io/laz.js).
+  const frame = applyGeoref ? await exportSimilarity() : { sim: null, unit: 'model', crs: null, source: null }
+  logExportFrame(log, 'Cloud', frame)
+  // NEVER attach a CRS merely because the coordinates are metric: only a real
+  // georeference names one.
+  const m = frame.source === 'georef' && frame.crs ? /EPSG:(\d+)/i.exec(frame.crs) : null
+  const crsCode = m ? Number(m[1]) : null
+  // The heights' datum, which LAS, LAZ, COPC and LAS 1.4 name beside the CRS.
+  const vertical = crsCode
+    ? { datum: frame.verticalDatum ?? null, unit: crsCode === 4326 ? 'm' : linearCrsUnit(frame.crs) }
+    : null
+  // The dialog refuses this already (Export ▸ E57 holds metres); a console or workflow run
+  // is refused here.
+  if (format === 'e57' && e57CrsProblem(crsCode)) throw userError(msg('export.cloud.e57Units'))
+  const cell = downsampleCell > 0 ? downsampleCell : 0
+  // The points the filters keep, found on the store's own arrays (a dense cloud) or on
+  // the sparse model's small copy; the export then copies only those.
+  const sparseCopy = cloud.kind === 'dense' ? null : exportCloudCopy(cloud)
+  // A dense cloud that goes through its octree even whole (below) is filtered there,
+  // node by node in the worker: no pass over every point here first.
+  const octreeCapable = cloud.kind === 'dense' && ['las', 'las14', 'laz', 'e57'].includes(format) && !cell
+  const octreeWhole = octreeCapable && cloud.count * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES
+  // The points the filters keep, checked and logged (null without filters).
+  const keepMask = () => {
+    const m = exportKeepMask(
+      sparseCopy ?? {
+        count: cloud.count,
+        pos: toRaw(cloud.pos),
+        attributes: cloud.attributes ? toRaw(cloud.attributes) : undefined,
+      },
+      { excludeClasses, region },
+    )
+    const parts = []
+    if (m.byClass) parts.push(`${m.byClass.toLocaleString('en')} by class (${excludeClasses.join(', ')})`)
+    if (m.byRegion) parts.push(`${m.byRegion.toLocaleString('en')} outside the Region`)
+    log(
+      `"${cloud.name}": writing ${m.kept.toLocaleString('en')} of ${m.keep.length.toLocaleString('en')} points` +
+        (parts.length ? `; left out ${parts.join(' and ')}` : ''),
+      'info',
+      'Export',
+    )
+    if (!m.kept) throw userError(msg('error.exportNoPoints'))
+    return m
+  }
+  let mask = filtering && !octreeWhole ? keepMask() : null
+  const written = mask ? mask.kept : cloud.count
+  // A dense cloud too large to copy into one buffer for the export worker (a browser
+  // refuses to post one over about 2 GB) is written from its octree, node by node, the
+  // georeference applied as it goes, and the Points filters node by node. LAS, LAZ and
+  // E57, without a downsample. Right after
+  // Dense Cloud the octree is still being built in the background: the export waits for
+  // that build (or starts it), since the copy below would fail.
+  const octreeExport = octreeWhole || (octreeCapable && written * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES)
+  if (octreeExport && !cloud.lod) {
+    log(`"${cloud.name}": waiting for its octree, to write the file from it`, 'info', 'Export')
+    await useReconstructionStore().buildCloudLod(cloud.id)
+  }
+  if (octreeExport && cloud.lod) {
+    log(
+      `"${cloud.name}": ${written.toLocaleString('en')} points are too many to copy at once, so they are ` +
+        "written from the cloud's octree",
+      'info',
+      'Export',
+    )
+    const { blob, count } = await useReconstructionStore().exportCloudLod(cloud, {
+      format,
+      color: includeColor,
+      sim: frame.sim,
+      crsCode,
+      geographic: crsCode === 4326,
+      vertical,
+      crsWkt: (format === 'e57' || format === 'las14') && crsCode ? await crsWkt(crsCode) : null,
+      filter,
+    })
+    if (filter) {
+      // Filtered in the octree: its count is what the filters kept.
+      log(
+        `"${cloud.name}": wrote ${count.toLocaleString('en')} of ${cloud.count.toLocaleString('en')} points ` +
+          'after the Points filters',
+        'info',
+        'Export',
+      )
+      if (!count) throw userError(msg('error.exportNoPoints'))
+    } else if (count !== written)
+      log(
+        `"${cloud.name}": the octree holds ${count.toLocaleString('en')} of the ` +
+          `${written.toLocaleString('en')} points to write; the file has the octree's`,
+        'warn',
+        'Export',
+      )
+    return blob
+  }
+  // Meant for the octree but it is not there: the filters are applied to the copy.
+  if (filtering && !mask) mask = keepMask()
+  const copy = mask
+    ? selectPoints(
+        sparseCopy ?? {
+          count: cloud.count,
+          pos: toRaw(cloud.pos),
+          ...(cloud.col ? { col: toRaw(cloud.col) } : {}),
+          ...(cloud.nrm ? { nrm: toRaw(cloud.nrm) } : {}),
+          ...(cloud.attributes && Object.keys(cloud.attributes).length ? { attributes: toRaw(cloud.attributes) } : {}),
+        },
+        mask.keep,
+        mask.kept,
+      )
+    : (sparseCopy ?? exportCloudCopy(cloud))
+  let color = includeColor
+  // A sparse cloud whose FIRST point has no colour: the writers decide "has colour"
+  // from that point in two places (XYZ, and the georeference / downsample pass)
+  // and per point everywhere else. Keep both rules.
+  if (cloud.kind !== 'dense' && copy.col && !cloud.points.hasColorAt(mask ? mask.keep.indexOf(1) : 0)) {
+    if (frame.sim || cell) delete copy.col
+    else if (format === 'xyz') color = false
+  }
+  const { blob } = await exportCloudFile(
+    {
+      cloud: copy,
+      format,
+      color,
+      sim: frame.sim,
+      cell,
+      crsCode,
+      vertical,
+      // COPC, E57 and LAS 1.4 name their CRS in WKT: the EPSG catalog's where no template exists.
+      crsWkt: ['copc', 'e57', 'las14'].includes(format) && crsCode ? await crsWkt(crsCode) : null,
+      name: cloud.name,
+      geographic: crsCode === 4326,
+    },
+    { onLog: (msg, l, c) => log(msg, l, c ?? 'Export') },
+  )
+  return blob
+}
+
+// The triangle count a mesh is reduced to for a file (core/products/meshDecimate.js);
+// 0 keeps it as it is.
+const meshReduction = (cloud, meshTriangles) =>
+  meshTriangles > 0 && meshTriangles < cloud.count ? Math.round(meshTriangles) : 0
+// A reduced mesh has its triangles merged, so a texture cannot follow.
+const meshTextured = (cloud, includeTexture, reduce) => !reduce && includeTexture && !!(cloud.uv && cloud.texture)
+
+// What the export worker takes of a mesh: copies, which the call transfers.
+// → { mesh, texture } (texture null for an untextured file)
+export async function meshExportInput(cloud, { includeTexture = true, meshTriangles = 0 } = {}) {
+  const reduce = meshReduction(cloud, meshTriangles)
+  const textured = meshTextured(cloud, includeTexture, reduce)
+  let mesh
+  if (reduce) {
+    const reduced = await useReconstructionStore().decimatedMesh(cloud, reduce)
+    if (!reduced) throw new Error(`reducing "${cloud.name}" to ${reduce.toLocaleString('en')} triangles left none`)
+    mesh = {
+      nVerts: reduced.nVerts,
+      count: reduced.count,
+      pos: reduced.pos,
+      idx: reduced.idx,
+      ...(reduced.col ? { col: reduced.col } : {}),
+    }
+  } else
+    mesh = {
+      nVerts: cloud.nVerts,
+      count: cloud.count,
+      pos: cloud.pos.slice(),
+      idx: cloud.idx.slice(),
+      ...(cloud.col ? { col: cloud.col.slice() } : {}),
+      ...(textured ? { uv: cloud.uv.slice() } : {}),
+    }
+  const texture = textured
+    ? {
+        data: cloud.texture.data.slice(),
+        pages: cloud.texture.pages.map((p) => ({ ...p })),
+        groups: cloud.texture.groups.map((g) => ({ ...g })),
+      }
+    : null
+  return { mesh, texture }
+}
+
 // Point cloud, mesh, model JSON and 3D Tiles exports, split out of useExports. A
 // cloud is written in the frame THE resolver gives it (exportSimilarity): the CRS
 // with a georeference, metric with scale bars only, raw SfM coordinates otherwise.
@@ -109,54 +359,6 @@ export function createCloudExports({
     return { ...flat, col: flat.col ?? new Uint8Array(flat.count * 3).fill(200) }
   }
 
-  // A cloud as the flat shape the export worker takes, every array a COPY (the
-  // worker call transfers them, and a detached store cloud would be far worse than
-  // one extra buffer during an export the user asked for). Unlike toFlatCloud this
-  // keeps everything a writer could emit — normals, attributes, the source array
-  // types — so the file is byte-identical to writing the store cloud directly. A
-  // sparse cloud gets a colour plane when it has colour (colourless points at the
-  // writers' 200 grey); it has no normals.
-  // Bytes a dense cloud's copy takes per point: positions, colours, normals, attributes.
-  function denseBytesPerPoint(cloud) {
-    let b = cloud.pos?.BYTES_PER_ELEMENT * 3 || 12
-    if (cloud.col) b += cloud.col.BYTES_PER_ELEMENT * 3
-    if (cloud.nrm) b += cloud.nrm.BYTES_PER_ELEMENT * 3
-    for (const v of Object.values(cloud.attributes ?? {})) b += v.BYTES_PER_ELEMENT ?? 4
-    return b
-  }
-
-  function exportCloudCopy(cloud) {
-    if (cloud.kind === 'dense') {
-      const n = cloud.count
-      const attributes =
-        cloud.attributes && Object.keys(cloud.attributes).length
-          ? Object.fromEntries(Object.entries(cloud.attributes).map(([k, v]) => [k, v.slice(0, n)]))
-          : null
-      return {
-        count: n,
-        pos: cloud.pos.slice(0, n * 3),
-        ...(cloud.col ? { col: cloud.col.slice(0, n * 3) } : {}),
-        ...(cloud.nrm ? { nrm: cloud.nrm.slice(0, n * 3) } : {}),
-        ...(attributes ? { attributes } : {}),
-      }
-    }
-    return cloud.points.flatCopy()
-  }
-
-  function logExportFrame(what, frame) {
-    if (frame.source === 'georef') log(`${what} export: georeferenced to ${frame.crs}`, 'info', 'Export')
-    else if (frame.source === 'scalebars') {
-      log(
-        `${what} export: scaled to metres (×${frame.sim.scale.toPrecision(6)}) ` +
-          'from the scale bars — metric coordinates, no CRS',
-        'info',
-        'Export',
-      )
-    } else if (frame.source === 'orientation') {
-      log(`${what} export: in the oriented local frame (Orient model) — model units, no CRS`, 'info', 'Export')
-    }
-  }
-
   // Serialization (and the georeference / downsample before it) runs in the export
   // worker, which streams the file into a Blob — see workers/ops/export.js.
   // The cloud a cloud export writes: the sidebar's target, else the selected cloud,
@@ -203,7 +405,6 @@ export function createCloudExports({
     // Points: the classes left out, and the Region (in the model frame, so not for an
     // imported cloud, which keeps its own coordinates).
     const region = insideRegion && !cloud.imported ? useReconstructionStore().activeRegion() : null
-    const filtering = excludeClasses.length > 0 || !!region
     const name = exportFileName(fileName, cloudFileBase(cloud, target))
     const ext =
       format === 'copc'
@@ -219,159 +420,13 @@ export function createCloudExports({
       format === 'xyz' || format === 'ply-ascii' ? 'text/plain' : 'application/octet-stream',
     )
     if (!out) return
-    // A streamed cloud (core/lod/streamed.js) is written from its octree, node by node,
-    // in its own coordinates (an imported LAS's own quantisation and projection).
-    // The Points filters apply node by node.
-    const filter = filtering ? { excludeClasses: [...excludeClasses], region } : null
-    if (isStreamed(cloud)) {
-      if (applyGeoref || downsampleCell > 0) {
-        log(
-          `"${cloud.name}" is streamed, so it is written in its own coordinates` +
-            `${downsampleCell > 0 ? ', without a downsample' : ''}`,
-          'info',
-          'Export',
-        )
-      }
-      const { blob } = await useReconstructionStore().exportCloudLod(cloud, { format, color: includeColor, filter })
-      await out.save(blob)
-      return
-    }
-    // Attributes (a computed distance, imported intensity/classification) ride along:
-    // PLY and LAS write them, LAZ its standard LAS fields only (see core/io/laz.js).
-    const frame = applyGeoref ? await exportSimilarity() : { sim: null, unit: 'model', crs: null, source: null }
-    logExportFrame('Cloud', frame)
-    // NEVER attach a CRS merely because the coordinates are metric: only a real
-    // georeference names one.
-    const m = frame.source === 'georef' && frame.crs ? /EPSG:(\d+)/i.exec(frame.crs) : null
-    const crsCode = m ? Number(m[1]) : null
-    // The heights' datum, which LAS, LAZ, COPC and LAS 1.4 name beside the CRS.
-    const vertical = crsCode
-      ? { datum: frame.verticalDatum ?? null, unit: crsCode === 4326 ? 'm' : linearCrsUnit(frame.crs) }
-      : null
-    // The dialog refuses this already (Export ▸ E57 holds metres); a console or workflow run
-    // is refused here.
-    if (format === 'e57' && e57CrsProblem(crsCode)) throw userError(msg('export.cloud.e57Units'))
-    const cell = downsampleCell > 0 ? downsampleCell : 0
-    // The points the filters keep, found on the store's own arrays (a dense cloud) or on
-    // the sparse model's small copy; the export then copies only those.
-    const sparseCopy = cloud.kind === 'dense' ? null : exportCloudCopy(cloud)
-    // A dense cloud that goes through its octree even whole (below) is filtered there,
-    // node by node in the worker: no pass over every point here first.
-    const octreeCapable = cloud.kind === 'dense' && ['las', 'las14', 'laz', 'e57'].includes(format) && !cell
-    const octreeWhole = octreeCapable && cloud.count * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES
-    // The points the filters keep, checked and logged (null without filters).
-    const keepMask = () => {
-      const m = exportKeepMask(
-        sparseCopy ?? {
-          count: cloud.count,
-          pos: toRaw(cloud.pos),
-          attributes: cloud.attributes ? toRaw(cloud.attributes) : undefined,
-        },
-        { excludeClasses, region },
-      )
-      const parts = []
-      if (m.byClass) parts.push(`${m.byClass.toLocaleString('en')} by class (${excludeClasses.join(', ')})`)
-      if (m.byRegion) parts.push(`${m.byRegion.toLocaleString('en')} outside the Region`)
-      log(
-        `"${cloud.name}": writing ${m.kept.toLocaleString('en')} of ${m.keep.length.toLocaleString('en')} points` +
-          (parts.length ? `; left out ${parts.join(' and ')}` : ''),
-        'info',
-        'Export',
-      )
-      if (!m.kept) throw userError(msg('error.exportNoPoints'))
-      return m
-    }
-    let mask = filtering && !octreeWhole ? keepMask() : null
-    const written = mask ? mask.kept : cloud.count
-    // A dense cloud too large to copy into one buffer for the export worker (a browser
-    // refuses to post one over about 2 GB) is written from its octree, node by node, the
-    // georeference applied as it goes, and the Points filters node by node. LAS, LAZ and
-    // E57, without a downsample. Right after
-    // Dense Cloud the octree is still being built in the background: the export waits for
-    // that build (or starts it), since the copy below would fail.
-    const octreeExport = octreeWhole || (octreeCapable && written * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES)
-    if (octreeExport && !cloud.lod) {
-      log(`"${cloud.name}": waiting for its octree, to write the file from it`, 'info', 'Export')
-      await useReconstructionStore().buildCloudLod(cloud.id)
-    }
-    if (octreeExport && cloud.lod) {
-      log(
-        `"${cloud.name}": ${written.toLocaleString('en')} points are too many to copy at once, so they are ` +
-          "written from the cloud's octree",
-        'info',
-        'Export',
-      )
-      const { blob, count } = await useReconstructionStore().exportCloudLod(cloud, {
-        format,
-        color: includeColor,
-        sim: frame.sim,
-        crsCode,
-        geographic: crsCode === 4326,
-        vertical,
-        crsWkt: (format === 'e57' || format === 'las14') && crsCode ? await crsWkt(crsCode) : null,
-        filter,
-      })
-      if (filter) {
-        // Filtered in the octree: its count is what the filters kept.
-        log(
-          `"${cloud.name}": wrote ${count.toLocaleString('en')} of ${cloud.count.toLocaleString('en')} points ` +
-            'after the Points filters',
-          'info',
-          'Export',
-        )
-        if (!count) throw userError(msg('error.exportNoPoints'))
-      } else if (count !== written)
-        log(
-          `"${cloud.name}": the octree holds ${count.toLocaleString('en')} of the ` +
-            `${written.toLocaleString('en')} points to write; the file has the octree's`,
-          'warn',
-          'Export',
-        )
-      await out.save(blob)
-      return
-    }
-    // Meant for the octree but it is not there: the filters are applied to the copy.
-    if (filtering && !mask) mask = keepMask()
-    const copy = mask
-      ? selectPoints(
-          sparseCopy ?? {
-            count: cloud.count,
-            pos: toRaw(cloud.pos),
-            ...(cloud.col ? { col: toRaw(cloud.col) } : {}),
-            ...(cloud.nrm ? { nrm: toRaw(cloud.nrm) } : {}),
-            ...(cloud.attributes && Object.keys(cloud.attributes).length
-              ? { attributes: toRaw(cloud.attributes) }
-              : {}),
-          },
-          mask.keep,
-          mask.kept,
-        )
-      : (sparseCopy ?? exportCloudCopy(cloud))
-    let color = includeColor
-    // A sparse cloud whose FIRST point has no colour: the writers decide "has colour"
-    // from that point in two places (XYZ, and the georeference / downsample pass)
-    // and per point everywhere else. Keep both rules.
-    if (cloud.kind !== 'dense' && copy.col && !cloud.points.hasColorAt(mask ? mask.keep.indexOf(1) : 0)) {
-      if (frame.sim || cell) delete copy.col
-      else if (format === 'xyz') color = false
-    }
-    const { blob } = await exportCloudFile(
-      {
-        cloud: copy,
-        format,
-        color,
-        sim: frame.sim,
-        cell,
-        crsCode,
-        vertical,
-        // COPC, E57 and LAS 1.4 name their CRS in WKT: the EPSG catalog's where no template exists.
-        crsWkt: ['copc', 'e57', 'las14'].includes(format) && crsCode ? await crsWkt(crsCode) : null,
-        name: cloud.name,
-        geographic: crsCode === 4326,
-      },
-      { onLog: (msg, l, c) => log(msg, l, c ?? 'Export') },
+    await out.save(
+      await cloudFileBlob(
+        cloud,
+        { format, includeColor, applyGeoref, downsampleCell, excludeClasses, region },
+        { exportSimilarity, log },
+      ),
     )
-    await out.save(blob)
   }
 
   // Mesh (screened Poisson) → PLY (faces) / GLB / OBJ / STL, in the export worker.
@@ -382,10 +437,9 @@ export function createCloudExports({
   ) {
     const cloud = exportMeshOf(target)
     if (!cloud) return
-    // Triangles: a mesh reduced for the file (core/products/meshDecimate.js), not in the
-    // project. Its triangles are merged, so a texture cannot follow.
-    const reduce = meshTriangles > 0 && meshTriangles < cloud.count ? Math.round(meshTriangles) : 0
-    const textured = !reduce && includeTexture && !!(cloud.uv && cloud.texture)
+    // Triangles: a mesh reduced for the file, not in the project.
+    const reduce = meshReduction(cloud, meshTriangles)
+    const textured = meshTextured(cloud, includeTexture, reduce)
     if (reduce && includeTexture && cloud.uv && cloud.texture)
       log(`"${cloud.name}": the reduced mesh is written without its texture, which cannot follow`, 'info', 'Export')
     // The worker's extension rule (workers/ops/export.js exportMesh): a textured OBJ is a
@@ -407,34 +461,8 @@ export function createCloudExports({
     )
     if (!out) return
     const frame = applyGeoref ? await exportSimilarity() : { sim: null, unit: 'model', crs: null, source: null }
-    logExportFrame('Mesh', frame)
-    let mesh
-    if (reduce) {
-      const reduced = await useReconstructionStore().decimatedMesh(cloud, reduce)
-      if (!reduced) throw new Error(`reducing "${cloud.name}" to ${reduce.toLocaleString('en')} triangles left none`)
-      mesh = {
-        nVerts: reduced.nVerts,
-        count: reduced.count,
-        pos: reduced.pos,
-        idx: reduced.idx,
-        ...(reduced.col ? { col: reduced.col } : {}),
-      }
-    } else
-      mesh = {
-        nVerts: cloud.nVerts,
-        count: cloud.count,
-        pos: cloud.pos.slice(),
-        idx: cloud.idx.slice(),
-        ...(cloud.col ? { col: cloud.col.slice() } : {}),
-        ...(textured ? { uv: cloud.uv.slice() } : {}),
-      }
-    const texture = textured
-      ? {
-          data: cloud.texture.data.slice(),
-          pages: cloud.texture.pages.map((p) => ({ ...p })),
-          groups: cloud.texture.groups.map((g) => ({ ...g })),
-        }
-      : null
+    logExportFrame(log, 'Mesh', frame)
+    const { mesh, texture } = await meshExportInput(cloud, { includeTexture, meshTriangles })
     const { blob } = await exportMeshFile(
       { mesh, format, color: includeColor, sim: frame.sim, texture, name: base },
       { onLog: (msg, l, c) => log(msg, l, c ?? 'Export') },

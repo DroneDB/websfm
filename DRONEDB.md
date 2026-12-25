@@ -110,6 +110,8 @@ Offer these as small pull requests without DroneDB code. A release does not wait
 - the reader and writer of `gcp_list.txt`, with check points;
 - marks that fit several photos wait for the user;
 - the tie point weight and the rig after an edit;
+- the accuracy of a pose after a change of the coordinate system, which dropped the georeference
+  at the next reload;
 - the mesh fallback: 64-bit solver, then a lower quality;
 - classification of large clouds in tiles, without the voxel limit, and the correct read of
   their classes after a reopen;

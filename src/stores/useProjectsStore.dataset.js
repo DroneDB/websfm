@@ -287,7 +287,7 @@ export function createDatasetProjects({
       // openPlan looks for a replacement to finish only on a project linked to a dataset.
       if (existing && !existing.dataset) await setDatasetLink(localId, { org: link.org, ds: link.ds, path: link.path })
       signal?.throwIfAborted()
-      await staged.commit({ replace: !!existing, keep, patch })
+      await staged.commit({ replace: !!existing, keep, later: references.map((r) => `images/${r.uuid}`), patch })
       committed = true
       await finishPendingImport(localId)
       return { id: localId, projectId, replaced: !!existing, references }

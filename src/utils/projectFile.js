@@ -35,6 +35,8 @@ import {
   archiveFileName,
   shouldSaveToDataset,
   shouldArchivePath,
+  isProjectEntry,
+  isProjectFile,
   archiveCompression,
   archiveSizeVerdict,
   isSafeArchiveEntry,
@@ -649,6 +651,31 @@ const changedError = (relPath, cause) =>
     { cause },
   )
 
+// The project's own files, without the generation files of its binary documents (the
+// documents name them) and without the folders `skipDirs`. A file of a photo passes by
+// its folder here, and by the photos the project lists in ofListedPhotos.
+function walkOwnFiles(projectId, skipDirs) {
+  return opfs.walkProjectFiles(projectId, {
+    skip: (relPath, kind) =>
+      kind === 'directory'
+        ? !isProjectEntry(relPath) || skipDirs.includes(relPath)
+        : !isProjectFile(relPath) || !shouldArchivePath(relPath) || !!opfs.binaryDocumentOf(relPath),
+  })
+}
+
+const parsedOrNull = (text) => {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function ofListedPhotos(files, project) {
+  const ids = new Set((project?.images ?? []).map((r) => r.uuid))
+  return files.filter((f) => isProjectFile(f.relPath, ids))
+}
+
 // The files of a project for a dataset save: [{ relPath, size, bytes }] for a JSON
 // document, [{ relPath, size, lastModified, current() }] for any other.
 async function collectDatasetFiles(projectId, log) {
@@ -657,11 +684,8 @@ async function collectDatasetFiles(projectId, log) {
     const bytes = /\.json$/i.test(relPath) ? new Uint8Array(await file.arrayBuffer()) : null
     entries.push({ relPath, size: bytes?.length ?? file.size, lastModified: file.lastModified, bytes, current })
   }
-  const skipDirs = ['images-derived', 'runs', INCOMING_DIR]
-  const skip = (relPath, kind) => kind === 'directory' && skipDirs.includes(relPath)
   const documents = []
-  for await (const { relPath, file, handle } of opfs.walkProjectFiles(projectId, { skip })) {
-    if (!shouldArchivePath(relPath) || opfs.binaryDocumentOf(relPath)) continue
+  for await (const { relPath, file, handle } of walkOwnFiles(projectId, ['images-derived', 'runs'])) {
     if (opfs.binaryDocumentLockKey(projectId, relPath)) {
       documents.push(relPath)
       continue
@@ -733,12 +757,13 @@ export async function planProjectArchive({
   if (!org || !ds || !isSafeDatasetPath(path))
     throw new ProjectFileError('invalid', 'the project file needs an organization, a dataset and a path in it')
   const id = project.projectId ?? projectId
-  const files = await collectDatasetFiles(projectId, log)
+  const collected = await collectDatasetFiles(projectId, log)
 
-  const document = files.find((f) => f.relPath === 'project.json')
+  const document = collected.find((f) => f.relPath === 'project.json')
   if (!document) throw new ProjectFileError('invalid', 'project has no saved data to export')
   const data = JSON.parse(new TextDecoder().decode(document.bytes))
   const records = data.images ?? []
+  const files = ofListedPhotos(collected, data)
 
   const originals = new Set(files.filter((f) => f.relPath.startsWith('images/')).map((f) => f.relPath))
   const references = referencePhotos(records, { datasetHashes, hasOriginal: (uuid) => originals.has(`images/${uuid}`) })
@@ -801,12 +826,12 @@ export async function planProjectArchive({
 
 /** The revision marker of project `projectId` as it is in storage (core/dronedb/projectState.js). */
 export async function projectRevision(projectId) {
-  const skip = (relPath, kind) => kind === 'directory' && [...REVISION_SKIP_DIRS, INCOMING_DIR].includes(relPath)
   const files = []
-  for await (const { relPath, file } of opfs.walkProjectFiles(projectId, { skip })) {
-    if (!shouldArchivePath(relPath) || opfs.binaryDocumentOf(relPath)) continue
+  let project = null
+  for await (const { relPath, file } of walkOwnFiles(projectId, REVISION_SKIP_DIRS)) {
     const text = /\.json$/i.test(relPath) ? await file.text() : null
     files.push({ relPath, size: file.size, lastModified: file.lastModified, text })
+    if (relPath === 'project.json') project = parsedOrNull(text)
   }
-  return revisionOf(files)
+  return revisionOf(ofListedPhotos(files, project))
 }

@@ -12,6 +12,14 @@ import { readZipIndex, zipEntryBlob, zipParts } from '../utils/zip.js'
 
 vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
 
+// The folders of folder projects: IndexedDB is a browser API.
+const handles = new Map()
+vi.mock('../utils/handleStore.js', () => ({
+  saveProjectHandle: async (id, handle) => void handles.set(id, handle),
+  loadProjectHandle: async (id) => handles.get(id) ?? null,
+  deleteProjectHandle: async (id) => void handles.delete(id),
+}))
+
 // One browser profile: its storage, and the stores of a fresh page over it.
 function browser(root = memoryDirectory()) {
   vi.stubGlobal('navigator', storageNavigator(root))
@@ -52,7 +60,6 @@ const DOCUMENTS = {
     binaryFiles: { data: { name: 'dem-1.json.g1.data.bin', bytes: 2 } },
   }),
   'products/dem-1.json.g1.data.bin': 'zz',
-  'descriptors/sift.bin': 'descriptors',
   'lod/c1.lod': 'octree',
 }
 const NOT_SAVED = {
@@ -61,11 +68,14 @@ const NOT_SAVED = {
   'runs/detect.json': '{}',
 }
 
-// A project made from two dataset photos (same file name) and one of this computer.
-async function seed() {
+// A project made from two dataset photos (same file name) and one of this computer, in
+// browser storage or in `folder`.
+async function seed({ folder = null } = {}) {
   const here = browser()
   const { projects, images } = here
-  const id = await projects.createProject('Quarry', 'aerial', 'EPSG:32632')
+  const id = folder
+    ? (await projects.createFolderProject('Quarry', 'aerial', 'EPSG:32632', folder, { confirmed: true })).id
+    : await projects.createProject('Quarry', 'aerial', 'EPSG:32632')
   projects.endSwitch()
   const a = photo('DJI_0001.JPG', 'first photo')
   const b = photo('DJI_0001.JPG', 'second photo!')
@@ -83,7 +93,12 @@ async function seed() {
   images.updateDepth(first.id, new Blob(['depth']))
   Object.assign(first, { kpStatus: 'done', kpCount: 2 })
   await images.save()
-  const files = { ...DOCUMENTS, ...NOT_SAVED, [`keypoints/${first.uuid}.bin`]: 'keypoints' }
+  const files = {
+    ...DOCUMENTS,
+    ...NOT_SAVED,
+    [`keypoints/${first.uuid}.bin`]: 'keypoints',
+    [`descriptors/${first.uuid}.u8`]: 'descriptors',
+  }
   for (const [path, text] of Object.entries(files)) await writeProjectSource(id, path, text)
   await flushPersistence()
   await projects.setDatasetLink(id, { ...LINK, hash: undefined, limits: { detail: 'medium' } })
@@ -181,6 +196,31 @@ describe('a project saved to a dataset', () => {
     expect(names).not.toContain(`images/${a.uuid}`)
   })
 
+  it('leaves out files that are not the project’s, which are no change of it either', async () => {
+    const source = await seed()
+    const before = await saveToDataset(source, { includeDepthmaps: true })
+    for (const path of [
+      'offer.pdf',
+      'contracts/offer.pdf',
+      'contracts/terms.json',
+      'data/customers.json',
+      'images/IMG_0001.JPG',
+      'images/private/IMG_0002.JPG',
+      'masks/passport.png',
+      'keypoints/notes.json',
+      'depthmaps/section.png',
+      'matches/fixtures.json',
+      'products/prices.json',
+      'lod/flight.mp4',
+      'internal/salaries.json',
+    ])
+      await writeProjectSource(source.id, path, 'private')
+    const after = await saveToDataset(source, { includeDepthmaps: true })
+    expect(await entriesOf(after.blob)).toEqual(await entriesOf(before.blob))
+    expect(after.plan.revision).toBe(before.plan.revision)
+    expect(await source.projects.refreshRevision(source.id)).toBe(before.plan.revision)
+  })
+
   it('stops when a file changes after the plan', async () => {
     const source = await seed()
     const plan = await source.projects.planDatasetSave(source.id)
@@ -244,6 +284,52 @@ describe('a project saved to a dataset', () => {
     await open(there, res.id)
     expect(there.images.images[0].sourceMissing).toBe(false)
     expect(photos(there.images)).toEqual(first)
+  })
+})
+
+describe('a project file of a dataset opened as a file of this computer', () => {
+  it('is a new project, which names itself when it is saved', async () => {
+    const source = await seed()
+    const { blob } = await saveToDataset(source)
+    const id = await source.projects.importProject(new File([blob], 'Quarry.websfm'))
+    expect((await projectTree(source.root, id))['data/dronedb.json']).toBeUndefined()
+
+    // Also from a copy that kept the document of the other project.
+    await writeProjectSource(id, 'data/dronedb.json', JSON.stringify({ projectId: source.id }))
+    const copy = await source.projects.duplicateProject(id)
+    expect((await projectTree(source.root, copy.id))['data/dronedb.json']).toBeUndefined()
+    const saved = await (await source.projects.planDatasetSave(id, { location: LINK })).open()
+    expect((await entriesOf(saved.blob)).filter((n) => n === 'data/dronedb.json')).toHaveLength(1)
+    expect((await readProjectFileInfo(saved.blob)).projectId).toBe(id)
+  })
+})
+
+describe('choosing the folder of a project again', () => {
+  const folderOf = async (id) => {
+    const folder = memoryDirectory('folder')
+    await opfs.writeFileAt(folder, 'project.json', JSON.stringify({ id, name: 'Found' }))
+    return folder
+  }
+
+  it('takes the folder of this project or of none here, not that of another one', async () => {
+    const { projects } = browser()
+    projects.setCurrentUser('user-a', { restrict: true })
+    const theirs = await projects.createProject('Theirs', 'aerial')
+    projects.setCurrentUser('user-b', { restrict: true })
+    const other = await projects.createProject('Other', 'aerial')
+    const lost = await projects.createProject('Lost', 'aerial')
+    projects.endSwitch()
+    for (const id of [theirs, other]) {
+      expect(await projects.relinkProjectFolder(lost, await folderOf(id))).toMatchObject({ ok: false })
+      expect(handles.has(lost)).toBe(false)
+      expect(projects.projects.find((p) => p.id === lost).storage).toBeUndefined()
+    }
+    for (const id of [lost, 'a-project-of-another-browser']) {
+      const folder = await folderOf(id)
+      expect(await projects.relinkProjectFolder(lost, folder)).toEqual({ ok: true })
+      expect(handles.get(lost)).toBe(folder)
+    }
+    opfs.clearProjectRoot(lost)
   })
 })
 
@@ -346,6 +432,114 @@ describe('replacing the local copy', () => {
   })
 })
 
+describe('a project in a folder that holds other files', () => {
+  const FOREIGN = {
+    'offer.pdf': 'offer',
+    'contracts/offer.pdf': 'offer',
+    'images/holiday.jpg': 'holiday',
+    'images/private/holiday.jpg': 'holiday',
+    'masks/passport.png': 'passport',
+    'data/customers.json': '{}',
+    'products/prices.json': '{}',
+    'internal/runs/marathon.pdf': 'marathon',
+    'internal/history/family.json': '{}',
+  }
+  const OWN = {
+    'data/measurements.json': '{}',
+    'internal/runs/detect.json': '{}',
+    'internal/history/gcps.1700000000000.json': '{}',
+    'internal/backups/data/gcps.json.v3.bak': '{}',
+  }
+
+  // Saved as `blob`, then changed: files of its own, and a photo the saved one lacks.
+  async function changedFolder() {
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    for (const [path, text] of Object.entries(FOREIGN)) await opfs.writeFileAt(folder, path, text)
+    const source = await seed({ folder })
+    const { projects, images, id } = source
+    const uuids = images.images.map((image) => image.uuid)
+    const { blob } = await saveToDataset(source)
+    for (const [path, text] of Object.entries(OWN)) await writeProjectSource(id, path, text)
+    await images.addImages([photo('late.jpg', 'a later photo')])
+    const late = images.images.at(-1).uuid
+    await images.save()
+    await flushPersistence()
+    await projects.createProject('Other', 'aerial')
+    projects.endSwitch()
+    images.clearAll()
+    return { folder, blob, projects, id, uuids, late }
+  }
+
+  async function expectReplaced({ folder, late }) {
+    const tree = await treeOf(folder)
+    expect(tree).toMatchObject(FOREIGN)
+    expect(tree['data/gcps.json']).toBe(DOCUMENTS['data/gcps.json'])
+    for (const path of [...Object.keys(OWN), `images/${late}`]) expect(tree[path], path).toBeUndefined()
+    expect(Object.keys(tree).some((path) => path.startsWith('.websfm-incoming'))).toBe(false)
+  }
+
+  it('keeps them when the dataset copy replaces it', async () => {
+    const project = await changedFolder()
+    await project.projects.importDatasetProject(project.blob, { link: LINK, replace: true })
+    await expectReplaced(project)
+    expect(project.projects.stateOf(project.id)).toBe('saved')
+  })
+
+  it('keeps them when an interrupted replacement is finished at the next open', async () => {
+    const project = await changedFolder()
+    const images = await project.folder.getDirectoryHandle('images')
+    const { removeEntry } = images
+    images.removeEntry = async () => {
+      images.removeEntry = removeEntry
+      throw new Error('the tab closed')
+    }
+    await expect(project.projects.importDatasetProject(project.blob, { link: LINK, replace: true })).rejects.toThrow(
+      'the tab closed',
+    )
+    await project.projects.openPlan(project.id)
+    await expectReplaced(project)
+  })
+
+  it.each([
+    ['in the project file', 2],
+    ['downloaded after it', 0],
+  ])('is not replaced when one of them has the name of a photo %s', async (_, index) => {
+    const { folder, blob, projects, id, uuids } = await changedFolder()
+    const uuid = uuids[index]
+    await opfs.updateProject(id, (data) => ({ ...data, images: data.images.filter((r) => r.uuid !== uuid) }))
+    const before = await treeOf(folder)
+    await expect(projects.importDatasetProject(blob, { link: LINK, replace: true })).rejects.toMatchObject({
+      code: 'occupied',
+      message: expect.stringContaining(`images/${uuid}`),
+    })
+    expect(await treeOf(folder)).toEqual(before)
+  })
+
+  it('is replaced over the features that a removed photo left behind', async () => {
+    const { folder, blob, projects, id, uuids } = await changedFolder()
+    const [uuid] = uuids
+    await opfs.updateProject(id, (data) => ({ ...data, images: data.images.filter((r) => r.uuid !== uuid) }))
+    await opfs.deleteImage(id, uuid)
+    await opfs.deleteMask(id, uuid)
+    await writeProjectSource(id, `keypoints/${uuid}.bin`, 'left behind')
+    const res = await projects.importDatasetProject(blob, { link: LINK, replace: true })
+    expect(res.references.map((r) => r.uuid)).toEqual([uuid])
+    expect((await treeOf(folder))[`keypoints/${uuid}.bin`]).toBe('keypoints')
+  })
+
+  it.each(['connected', 'not connected'])(
+    'is left whole when the project is removed from the list (%s)',
+    async (how) => {
+      const { folder, projects, id } = await changedFolder()
+      const before = await treeOf(folder)
+      if (how === 'not connected') opfs.clearProjectRoot(id)
+      await projects.deleteProjectById(id)
+      expect(projects.projects.some((p) => p.id === id)).toBe(false)
+      expect(await treeOf(folder)).toEqual(before)
+    },
+  )
+})
+
 describe('a project file that cannot be opened', () => {
   async function rewritten(blob, name, change) {
     const entries = []
@@ -368,6 +562,7 @@ describe('a project file that cannot be opened', () => {
     const file = ranged(await rewritten((await saveToDataset(source)).blob, name, change))
     const there = browser()
     await expect(there.projects.importDatasetProject(file, { link: LINK })).rejects.toMatchObject({ code })
+    await expect(there.projects.importProject(file)).rejects.toMatchObject({ code })
     expect(there.root.children.size).toBe(0)
   })
 

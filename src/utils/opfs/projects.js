@@ -12,8 +12,13 @@ import {
   writeJson,
 } from './base.js'
 import { PROJECT_FORMAT_VERSION } from '../../core/projectFormat.js'
-import { INCOMING_DIR } from '../../core/io/projectArchive.js'
-import { LOG_NAME, MOVED_DOCUMENTS } from '../../core/projectLayout.js'
+import {
+  INCOMING_DIR,
+  ProjectFileError,
+  isComputedFile,
+  isOwnFile,
+  isProjectEntry,
+} from '../../core/io/projectArchive.js'
 
 // ── Availability ─────────────────────────────────────────────────────────────
 
@@ -497,33 +502,6 @@ async function subDirectory(dirHandle, parts, create = false) {
 const MARKER = 'ready.json'
 const STAGED_FILES = 'files'
 
-// The top level of a project folder. A folder on the user's disk may hold other
-// files, which are never touched.
-const PROJECT_ENTRIES = new Set([
-  'project.json',
-  'data',
-  'reconstruction',
-  'internal',
-  'images',
-  'images-derived',
-  'masks',
-  'keypoints',
-  'keypoint_colors',
-  'descriptors',
-  'matches',
-  'depthmaps',
-  'products',
-  'lod',
-  'external',
-  'runs',
-  'preview.jpg',
-  LOG_NAME,
-  'log.json',
-  // Where older format versions kept their documents and binary files.
-  ...Object.keys(MOVED_DOCUMENTS),
-])
-const OLD_BINARY_FILE = /^(reconstruction\.json\..+\.bin|recon\..+)$/
-
 const incomingLock = (projectId) => `incoming:${projectId}`
 
 const optionalDirectory = async (dirHandle, name) => {
@@ -556,21 +534,58 @@ export async function stageProject(projectId) {
     read,
     /**
      * `replace`: clear the project first, but for the files of `keep` (relPaths).
+     * `later`: files written into the project after the unpack (relPaths).
      * `patch`: what finishStagedProject hands to `apply` for the project list.
+     *
+     * In a folder on the user's disk, a file that is not the project's but has the name
+     * of one that would be written stops it here (ProjectFileError 'occupied'), before
+     * anything is changed: such a file is never overwritten, moved or renamed.
      */
-    commit: ({ replace = false, keep = [], patch = null } = {}) =>
-      writeJson(incoming, MARKER, { replace, keep, patch, cleared: false }),
+    commit: async ({ replace = false, keep = [], later = [], patch = null } = {}) => {
+      if (projectRoots.has(projectId)) {
+        const paths = [...later]
+        for await (const { relPath } of walkDir(files, '', null)) paths.push(relPath)
+        const own = replace ? await ownFileRule(dir) : () => false
+        for (const path of paths)
+          if (!own(path) && !isComputedFile(path) && (await isTaken(dir, path)))
+            throw new ProjectFileError(
+              'occupied',
+              `the project's folder holds a file "${path}" that is not part of the project, and the project needs ` +
+                'this name. Nothing was changed. Move or rename that file, then open the project file again.',
+            )
+      }
+      await writeJson(incoming, MARKER, { replace, keep, patch, cleared: false })
+    },
     discard: () => dir.removeEntry(INCOMING_DIR, { recursive: true }).catch(ignoreMissing),
   }
 }
 
-// Remove the project's own entries, but for the files of `keep`.
-async function clearProjectEntries(dir, keep, userFolder) {
+// Which files of `dir` WebSfM wrote for the project that is there now (by its photos).
+async function ownFileRule(dir) {
+  const project = await readJson(dir, 'project.json')
+  const photoIds = new Set((project?.images ?? []).map((image) => image.uuid))
+  return (relPath) => isOwnFile(relPath, photoIds)
+}
+
+// Whether something, a file or a folder, stands where the file `relPath` would be written.
+async function isTaken(dir, relPath) {
+  const parts = safeParts(relPath)
+  try {
+    await (await subDirectory(dir, parts.slice(0, -1))).getFileHandle(parts[parts.length - 1])
+    return true
+  } catch (error) {
+    if (error?.name === 'TypeMismatchError') return true
+    ignoreMissing(error)
+    return false
+  }
+}
+
+// Remove everything of a project in browser storage, but for the files of `keep`.
+async function clearProjectEntries(dir, keep) {
   const names = []
   for await (const name of dir.keys()) names.push(name)
   for (const name of names) {
     if (name === INCOMING_DIR) continue
-    if (userFolder && !PROJECT_ENTRIES.has(name) && !OLD_BINARY_FILE.test(name)) continue
     const kept = [...keep].filter((path) => path.startsWith(`${name}/`))
     if (!kept.length) {
       await dir.removeEntry(name, { recursive: true }).catch(ignoreMissing)
@@ -582,6 +597,33 @@ async function clearProjectEntries(dir, keep, userFolder) {
     for (const child of inside) {
       if (!keep.has(`${name}/${child}`)) await sub.removeEntry(child, { recursive: true }).catch(ignoreMissing)
     }
+  }
+}
+
+// The same in a folder on the user's disk, which may hold other files at its top and in
+// the folders WebSfM uses: only the files it wrote go, and the folders this empties.
+async function clearOwnFiles(dir, keep) {
+  const own = await ownFileRule(dir)
+  // Only internal/ has folders in it.
+  const skip = (relPath, kind) =>
+    kind === 'directory' && (relPath.includes('/') ? !relPath.startsWith('internal/') : !isProjectEntry(relPath))
+  const paths = []
+  for await (const { relPath } of walkDir(dir, '', skip)) if (own(relPath) && !keep.has(relPath)) paths.push(relPath)
+  // project.json last: it says which photos are the project's, so a clearing that was
+  // interrupted still knows it when it runs again.
+  paths.sort((a, b) => (a === 'project.json') - (b === 'project.json'))
+  const folders = new Set()
+  for (const relPath of paths) {
+    const parts = safeParts(relPath)
+    const name = parts.pop()
+    await removeFileIn(await subDirectory(dir, parts), name)
+    for (let n = parts.length; n > 0; n--) folders.add(parts.slice(0, n).join('/'))
+  }
+  for (const path of [...folders].sort((a, b) => b.length - a.length)) {
+    const parts = path.split('/')
+    const name = parts.pop()
+    const parent = await subDirectory(dir, parts)
+    if (await dirIsEmpty(await parent.getDirectoryHandle(name))) await parent.removeEntry(name).catch(ignoreMissing)
   }
 }
 
@@ -602,7 +644,8 @@ export async function finishStagedProject(projectId, apply) {
     const marker = incoming && (await readJson(incoming, MARKER))
     if (!marker) return false
     if (marker.replace && !marker.cleared) {
-      await clearProjectEntries(dir, new Set(marker.keep), projectRoots.has(projectId))
+      const clear = projectRoots.has(projectId) ? clearOwnFiles : clearProjectEntries
+      await clear(dir, new Set(marker.keep))
       // Said before the first file moves in: clearing again would take the moved ones.
       await writeJson(incoming, MARKER, { ...marker, cleared: true })
     }

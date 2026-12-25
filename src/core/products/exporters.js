@@ -68,13 +68,14 @@ export function meshExportShift(mesh) {
 /**
  * A mesh whose file is placed by an offset stored beside it: every position scaled by
  * `unitScale` (the metres in one unit of the mesh's CRS) and made relative to `offset`,
- * the bounding-box centre in whole metres. The subtraction is in Float64, so a mesh at
+ * the bounding-box centre in whole metres unless given ([0, 0, 0] where nothing stores
+ * it: the mesh then keeps its coordinates). The subtraction is in Float64, so a mesh at
  * projected coordinates keeps its millimetres. → { mesh, offset: [x, y, z] }
  */
-export function meshToLocalFrame(mesh, { unitScale = 1 } = {}) {
+export function meshToLocalFrame(mesh, { unitScale = 1, offset: given = null } = {}) {
   const n = mesh.nVerts ?? mesh.pos.length / 3
-  const box = meshBounds(mesh)
-  const offset = box ? box.lo.map((v, k) => Math.round(((v + box.hi[k]) / 2) * unitScale)) : [0, 0, 0]
+  const box = given ? null : meshBounds(mesh)
+  const offset = given ?? (box ? box.lo.map((v, k) => Math.round(((v + box.hi[k]) / 2) * unitScale)) : [0, 0, 0])
   const pos = new Float64Array(n * 3)
   for (let i = 0; i < pos.length; i++) pos[i] = mesh.pos[i] * unitScale - offset[i % 3]
   return { mesh: { ...mesh, nVerts: n, pos }, offset }

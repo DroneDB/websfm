@@ -61,6 +61,7 @@ cannot be recomputed at all.
 | Path | Written by | Contents | Recompute |
 | --- | --- | --- | --- |
 | `project.json` | `useImagesStore`, `useProjectsStore` | name, scene type, CRS (and fetched CRS definitions), the image list with each image's metadata and status (with the fiducial marks Detect Fiducials left to review, `fiducialDrafts`; absent: none; and its `note`, absent: none), image groups, `formatVersion`, `newestAppVersion` | user data |
+| `project.json`, in an image record | `useImagesStore` (ingest), `useProjectsStore` | for a photo that came from a DroneDB dataset: `originalName` (its file name there), `datasetPath` (its path in the dataset) and `hash` (the hash of that dataset entry). All three are optional; absent: the photo was added from this computer | user data |
 | `data/sensors.json` | `useSensorsStore` | cameras: size, pixel size, focal length, principal point, distortion, fiducial or reseau calibration | user data |
 | `images/<uuid>` | `useImagesStore` (ingest) | the original photos, as imported | user data |
 | `images/index.csv` | `useImagesStore` (with `project.json`, and on open) | which file under `images/` is which photo: `file,name,original_name` ([`imageIndex.js`](../src/core/io/imageIndex.js)); for people browsing the folder, never read back | cheap |
@@ -82,11 +83,34 @@ cannot be recomputed at all.
 | `data/measurements.json` | `useMeasurementsStore` | saved measurements | user data |
 | `data/footprints.json` | `useFootprintsStore` | vector sets: image footprints, contours, imported polygons and lines, boxes marked on a map | a run, or user data (imports) |
 | `data/workflows.json` | `useWorkflowsStore` | Workflow Builder graphs and their run records | user data |
+| `data/dronedb.json` | a save into a dataset ([`projectSummary.js`](../src/core/dronedb/projectSummary.js)) | only in a `.websfm` file kept in a DroneDB dataset, never in a project folder: the project ID, the dataset and the path of the file, the build that wrote it, a summary, and the photos that are not in the file because the dataset has them (`uuid`, `path`, `hash`). It is not copied when the file is opened, and each save writes a new one | — |
 | `internal/runs/<stage>.json` | the stage's run (detect, match, depth) | a run journal while the run is under way ([`runJournal.js`](../src/core/runJournal.js)); left behind by a tab that died, it lets the run continue; never archived | — |
 | `internal/log.ndjson`, `internal/log-<nnnn>.ndjson` | `useLogStore` | the console, one line per entry: `log.ndjson` is appended to, and past 4 MiB it moves aside as the next numbered segment, the oldest beyond 15 removed ([`log.js`](../src/utils/opfs/log.js)); a version that knows only `log.ndjson` reads the newest segment; never archived, copied with a move between storages | — |
 | `internal/history/<stem>.<time>.json` | the `data/` documents' saves ([`documents.js`](../src/utils/opfs/documents.js)) | earlier versions of the `data/` documents, the one on disk copied before a save writes over it when the newest copy is old enough, the last 20 of each, and before a purge or a restore whatever its age; `<time>` is when that version was saved, in ms ([`documentHistory.js`](../src/core/documentHistory.js)); Project Settings ▸ Automatic backups puts one back; never archived | — |
 | `internal/backups/<path>.v<n>.bak`, `internal/format-migration.json` | format migration | the copies a migration kept, and its progress while it runs; never archived | — |
 | `data/<name>.unreadable.json`, `<path>.unreadable.json` | opening or migrating a project | a document that was there but could not be read or parsed, set aside before the project went on without it ([`base.js`](../src/utils/opfs/base.js) `readJsonDocument`); one whose bytes could not even be copied is not written over in that session, and a migration stops before it | user data |
+
+### Files that belong to the project
+
+A project folder on disk can also hold other files of the user. WebSfM knows its own files
+by their path and name: the list is `PROJECT_FOLDERS` and `TOP_FILES` in
+[`projectArchive.js`](../src/core/io/projectArchive.js). In a folder with files per photo
+(`images/`, `masks/`, `keypoints/` …), the name must start with the `uuid` of a photo in
+`project.json`.
+
+- A save into a dataset takes only the files in the list.
+- When a copy from a dataset replaces the project in a folder on disk, only the files in the
+  list, and the local files of WebSfM (`isOwnFile`: log, run journals, earlier versions,
+  migration copies), are removed or overwritten. If another file has the name of a file that
+  the project needs, the replacement stops before it changes anything, and names the file.
+  Only features, previews and depth maps that a removed photo left behind are overwritten.
+- A `.websfm` file saved to this computer, and a duplicate of a project, still take the other
+  files too.
+
+**A new kind of project file must be added to the list.** Without it, the file is missing
+from every save into a dataset, and WebSfM does not see a change to it. A unit test checks
+the list against the saved projects in `tests/fixtures/projects/`, so make the new fixture
+with a project that has the new file.
 
 Two things a project uses are kept outside its folder, in the browser: the datum grids the
 user loaded (`websfm/datum-grids/`, one set for every project; on another computer the

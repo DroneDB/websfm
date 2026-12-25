@@ -85,8 +85,9 @@ async function meshFiles(record, frame, { log, signal }) {
       format: 'obj',
       sim: frame.placement.sim,
       name: MESH_BASE,
-      // Without a CRS the local coordinates stay in their own unit.
-      model: { unitScale: frame.crs ? frame.metresPerUnit : 1 },
+      // Without a CRS there is no sidecar to say an offset: the mesh keeps the unit and the
+      // coordinates of the point cloud published with it.
+      model: frame.crs ? { unitScale: frame.metresPerUnit } : { offset: [0, 0, 0] },
     },
     { onLog: (m, l, c) => log(m, l, c ?? 'Export') },
   )

@@ -22,6 +22,9 @@ import ToastStack from './components/layout/ToastStack.vue'
 import ImportSummaryCard from './components/layout/ImportSummaryCard.vue'
 import UnsavedChangesCard from './components/layout/UnsavedChangesCard.vue'
 import UpdatePrompt from './components/layout/UpdatePrompt.vue'
+import HubOverlay from './components/dronedb/HubOverlay.vue'
+import { useHubStart } from './composables/dronedb/useHubStart.js'
+import { HUB_BUILD } from './core/buildFlags.js'
 
 import { useImagesStore } from './stores/useImagesStore.js'
 import { useMatchesStore } from './stores/useMatchesStore.js'
@@ -478,6 +481,7 @@ const {
 // 3D scene live here, so those two resets are injected.
 const {
   openOnStart,
+  openProject,
   projectLoading,
   projectLoadingProgress,
   projectLoadingLabel,
@@ -524,9 +528,21 @@ const {
   onProjectOpened: (id) => {
     restoreTabs(id)
     offerStoppedRuns(id)
+    hub?.onProjectOpened(id)
   },
   onExampleOpened: () => ribbonRef.value?.showTab('reconstruct'),
 })
+// The build DroneDB hosts: the start from the Hub, its session and its datasets.
+const hub = HUB_BUILD
+  ? useHubStart({
+      openOnStart,
+      openProject,
+      handleCreateProject,
+      projectLoading,
+      isBusy,
+      cancelRun: host.pipeline.cancelRun,
+    })
+  : null
 // The tabs each project had open come back with it: after a reload, an update, or a
 // switch to another project and back (composables/useTabMemory.js). Each kept tab
 // reopens through its own opener, and only while what it shows still exists.
@@ -626,11 +642,14 @@ onMounted(async () => {
   const available = await opfs.isAvailable()
   if (!available) {
     setPersistenceAvailable(false)
+    hub?.blocked('storage')
     return
   }
 
   await loadIndex()
   startProjectSync()
+  // The Hub build starts from the address and the signed-in user.
+  if (hub) return hub.start()
   // The first project's dialog, the last project (Settings ▸ General ▸ On start), or
   // the project list.
   await openOnStart({ openLast: openLastProject.value })
@@ -886,7 +905,8 @@ const workInFlight = computed(
     pendingPersistence.value > 0 ||
     persistenceFailures.value.length > 0,
 )
-useBeforeUnload(() => workInFlight.value)
+// Also while a project of a dataset holds work the dataset lacks.
+useBeforeUnload(() => !hub?.leaving && (workInFlight.value || !!hub?.unsaved))
 // Which of those holds the tab, as an id UpdatePrompt words ("… once the project is saved").
 const workInFlightReason = computed(() => {
   if (progressOpen.value || dialogRunTitle.value) return 'run'
@@ -1303,6 +1323,7 @@ provideSidebar(sidebarContext)
     <ToastStack />
     <ImportSummaryCard />
     <UpdatePrompt :busy="workInFlight" :busy-reason="workInFlightReason" />
+    <HubOverlay v-if="hub" :hub="hub" />
     <Ribbon
       ref="ribbonRef"
       :active-view="activeView"

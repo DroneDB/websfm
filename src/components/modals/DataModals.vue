@@ -54,9 +54,9 @@ const NoteModal = defineAsyncComponent(() => import('./inspect/NoteModal.vue'))
 
 // The data dialogs, lifted out of App.vue: imports, the image / sensor / GCP /
 // pose / match tables, fiducials, symbology and the Quality Report hub.
-const { currentCrs, currentSceneType, projects, currentProjectId } = storeToRefs(useProjectsStore())
+const { currentCrs, currentSceneType, visibleProjects, currentProjectId } = storeToRefs(useProjectsStore())
 // Import ▸ Project into this project chooses among the others.
-const otherProjects = computed(() => projects.value.filter((p) => p.id !== currentProjectId.value))
+const otherProjects = computed(() => visibleProjects.value.filter((p) => p.id !== currentProjectId.value))
 const reconstructionStore = useReconstructionStore()
 const { cameras, clouds, rasterProducts, sparseCameras, canGeoreferenceGcps, validGeoref } =
   storeToRefs(reconstructionStore)

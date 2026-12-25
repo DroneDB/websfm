@@ -18,6 +18,9 @@ import Icon from '../Icon.vue'
 import { useInlineRename } from '../../composables/useInlineRename.js'
 import { confirmDialog, confirmOpen } from '../../composables/useConfirmations.js'
 import { matches } from '../../core/help/shortcuts.js'
+import { PROJECT_STATES, projectState } from '../../core/dronedb/projectState.js'
+import { useProjectsStore } from '../../stores/useProjectsStore.js'
+import { hasUnsavedChanges } from '../../utils/dronedb/launchRules.js'
 import * as opfs from '../../utils/opfs.js'
 import { loadProjectHandle } from '../../utils/handleStore.js'
 
@@ -171,12 +174,38 @@ const {
 // forgets it — the wording has to say so, or "Delete" reads as a disk delete.
 async function confirmDelete(project) {
   const folder = isFolderProject(project)
-  const ok = await confirmDialog({
-    title: t('projectPicker.confirm.title', { folder: folder ? 'yes' : 'no' }),
-    message: t('projectPicker.confirm.message', { folder: folder ? 'yes' : 'no', name: project.name }),
-    confirmLabel: t('projectPicker.confirm.ok', { folder: folder ? 'yes' : 'no' }),
-  })
+  const ok = await confirmDialog(
+    project.dataset && !folder
+      ? await datasetDeletion(project)
+      : {
+          title: t('projectPicker.confirm.title', { folder: folder ? 'yes' : 'no' }),
+          message: t('projectPicker.confirm.message', { folder: folder ? 'yes' : 'no', name: project.name }),
+          confirmLabel: t('projectPicker.confirm.ok', { folder: folder ? 'yes' : 'no' }),
+        },
+  )
   if (ok) emit('delete', project.id)
+}
+
+// ── Projects of a dataset ──────────────────────────────────────────────────
+// Deleting one loses only what the dataset does not have, so the question says which
+// it is, from the project's files as they are now.
+async function datasetDeletion(project) {
+  const store = useProjectsStore()
+  await store.refreshRevision(project.id).catch(() => {})
+  const entry = store.visibleProjects.find((p) => p.id === project.id) ?? project
+  const params = { name: entry.name, dataset: datasetName(entry) }
+  return {
+    title: t('dronedb.picker.deleteTitle'),
+    message: t(hasUnsavedChanges(entry) ? 'dronedb.picker.deleteUnsaved' : 'dronedb.picker.deleteCopy', params),
+    confirmLabel: t('dronedb.picker.delete'),
+  }
+}
+const datasetName = (project) => `${project.dataset.org}/${project.dataset.ds}`
+const datasetState = (project) => projectState(project.dataset, project.revision)
+const unsavedState = (project) => [PROJECT_STATES.CHANGED, PROJECT_STATES.CONFLICT].includes(datasetState(project))
+function datasetStateText(project) {
+  const state = datasetState(project)
+  return t(`dronedb.picker.${state}`, { date: formatDate(project.dataset.savedAt) })
 }
 
 // A short, glanceable summary line for each project, the same columns on every row:
@@ -318,6 +347,12 @@ onBeforeUnmount(() => {
                   >
                 </div>
                 <span v-if="places.get(project.id)" class="project-place">{{ tx(places.get(project.id)) }}</span>
+                <span v-if="project.dataset" class="project-place project-dataset"
+                  >{{ datasetName(project) }} ·
+                  <span :class="{ 'dataset-unsaved': unsavedState(project) }">{{
+                    datasetStateText(project)
+                  }}</span></span
+                >
                 <span class="project-meta">
                   <span class="storage-icon" :title="storageTitle(project)"
                     ><Icon :name="isFolderProject(project) ? 'folder' : 'browser'"
@@ -639,6 +674,10 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.dataset-unsaved {
+  color: var(--tone-warn);
 }
 
 .scene-badge {

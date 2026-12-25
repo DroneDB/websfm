@@ -15,6 +15,7 @@ import { useRibbonState } from './useRibbonState.js'
 import { useWorkflowWiring } from './useWorkflowWiring.js'
 import { useConsoleEnv } from './useConsoleEnv.js'
 import { dialogRunTitle } from './useDialogBusy.js'
+import { guardPixelRuns } from './dronedb/pixelRuns.js'
 
 // The window's state, as a page without one has it: no tab, no map, no film tools.
 const headlessUi = () => ({
@@ -41,19 +42,22 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
       throw new Error(`"${id}" needs the app's window`)
     })
 
-  const pipeline = usePipeline({
-    images,
-    detectAll: imagesStore.detectAll,
-    matchAll: useMatchesStore().matchAll,
-    reconstruct: recon.reconstruct,
-    computeDepthMaps: recon.computeDepthMaps,
-    densify: recon.densify,
-    generateDem: recon.generateDem,
-    generateOrtho: recon.generateOrtho,
-    generateMesh: recon.generateMesh,
-    editClouds: recon.editClouds,
-    textureMesh: recon.textureMesh,
-  })
+  const pipeline = guardPixelRuns(
+    usePipeline({
+      images,
+      detectAll: imagesStore.detectAll,
+      matchAll: useMatchesStore().matchAll,
+      reconstruct: recon.reconstruct,
+      computeDepthMaps: recon.computeDepthMaps,
+      densify: recon.densify,
+      generateDem: recon.generateDem,
+      generateOrtho: recon.generateOrtho,
+      generateMesh: recon.generateMesh,
+      editClouds: recon.editClouds,
+      textureMesh: recon.textureMesh,
+    }),
+    { images: () => images.value, cameras: () => recon.mainSparseCloud?.cameras },
+  )
 
   // Everything derived from store state alone (workspace readiness, match summaries,
   // counts the dialogs gate on): the ribbon, the console, workflows and dialogs read it.

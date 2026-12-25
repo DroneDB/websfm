@@ -72,7 +72,19 @@ export function useProjectMerge() {
       log('Import project: choose another project than the open one', 'error', 'Import')
       return null
     }
-    const sourceName = projects.projects.find((p) => p.id === sourceId)?.name ?? 'project'
+    const sourceEntry = projects.visibleProjects.find((p) => p.id === sourceId)
+    const targetEntry = projects.visibleProjects.find((p) => p.id === targetId)
+    if (!sourceEntry || !targetEntry) {
+      log('Import project: the project belongs to another user, or nobody is signed in', 'error', 'Import')
+      return null
+    }
+    const sourceName = sourceEntry.name
+    // A photo's place in a dataset holds only for a project of that same dataset: in
+    // another one the photo is the project's own.
+    const sameDataset =
+      !!sourceEntry.dataset &&
+      sourceEntry.dataset.org === targetEntry.dataset?.org &&
+      sourceEntry.dataset.ds === targetEntry.dataset?.ds
     // This model's georeference as it is now: the photos and marks the import adds retire
     // it (its evidence changes), but it still places this model, which the import leaves
     // as it is.
@@ -146,6 +158,7 @@ export function useProjectMerge() {
         })
       }
       if (files.length) await imagesStore.addImages(files, null, { extras, allowDuplicates: true })
+      carryOrigin(batch, sameDataset)
       // Features: the keypoints, colours and descriptors as the other project detected them.
       const entries = []
       for (const { image } of batch) {
@@ -200,6 +213,7 @@ export function useProjectMerge() {
     let gcpCount = 0
     if (gcpsHere.length && crs)
       gcpCount = await gcps.addGcps(gcpsHere, crs, {}, { rememberDefaults: false, unit: 'project' })
+    carryPendingMarks(gcpDoc?.gcps ?? [])
     let poseCount = 0
     if (posesHere.length && (poseDoc?.crs ?? data.crs))
       poseCount = await poses.addPoses(posesHere, poseDoc?.crs ?? data.crs)
@@ -236,6 +250,38 @@ export function useProjectMerge() {
       result.model = await mergeSourceModel({ sourceId, sourceName, data, plan, sensorDoc, georefA, crsA, align })
     }
     return result
+  }
+
+  // Where the photos of a batch came from: the name they had in their folder, which
+  // ground control files use, and, within one dataset, their entry there.
+  function carryOrigin(batch, sameDataset) {
+    const byUuid = new Map(imagesStore.images.map((im) => [im.uuid, im]))
+    for (const { image } of batch) {
+      const here = byUuid.get(image.uuid)
+      if (!here) continue
+      if (image.originalName) here.originalName = image.originalName
+      if (sameDataset && image.datasetPath) {
+        here.datasetPath = image.datasetPath
+        here.hash = image.hash
+      }
+    }
+  }
+
+  // Marks that still wait for the choice of their photo stay waiting, on the point of
+  // the same name.
+  function carryPendingMarks(sourceGcps) {
+    for (const source of sourceGcps.filter((g) => g.pendingMarks?.length)) {
+      if (!gcps.gcps.some((g) => g.name === source.name)) gcps.addPoint({ role: source.role, name: source.name })
+      const point = gcps.gcps.find((g) => g.name === source.name)
+      if (!point) continue
+      const known = new Set((point.pendingMarks ?? []).map((m) => m.id))
+      point.pendingMarks = [
+        ...(point.pendingMarks ?? []),
+        ...source.pendingMarks.filter((m) => !known.has(m.id)).map((m) => ({ ...m })),
+      ]
+      // The store saves after its own edits only: setting the datum the point has is one.
+      gcps.setGcpVerticalDatum(point.id, point.verticalDatum)
+    }
   }
 
   // The other project's main model merged into this one (core/sfm/modelMerge.js), after

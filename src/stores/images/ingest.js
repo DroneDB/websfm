@@ -8,6 +8,7 @@ import { pyramidSource } from '../../utils/image.js'
 import { markRaw } from 'vue'
 import { pluralize } from '../../core/textFormat.js'
 import { uniqueImageLabel } from '../../core/io/imageDuplicates.js'
+import { basename } from '../../core/io/nameMatch.js'
 import { IMPORT_TUNING } from '../../core/tuning.js'
 import { announceImport } from '../../composables/useImportSummary.js'
 import { photosLocation } from '../../core/places.js'
@@ -118,6 +119,10 @@ export function createIngest({
   //     label ("a (2).JPG") instead of being skipped, so the rows stay apart.
   // In a project with storage every image is read back from its copy once written
   // (IS-1), so a moved, renamed or cloud-evicted original no longer matters.
+  //   datasetPhotos: Map<File, { path, hash, name? }> for photos that are entries of a
+  //     dataset: the record keeps the path, the entry hash and the file's name there.
+  //     `name` is the photo's name in the project when two share a file name
+  //     (core/dronedb/photoNames.js). A path already in the project is skipped.
   async function addImages(files, onProgress, options = {}) {
     const task = addImagesNow(files, onProgress, options)
     activeImports.add(task)
@@ -130,7 +135,11 @@ export function createIngest({
     }
   }
 
-  async function addImagesNow(files, onProgress, { extras = null, fromStorage = false, allowDuplicates = false } = {}) {
+  async function addImagesNow(
+    files,
+    onProgress,
+    { extras = null, fromStorage = false, allowDuplicates = false, datasetPhotos = null } = {},
+  ) {
     const projectId = projects.currentProjectId
     const persistImport = !!projectId && isPersisting()
     const stored = []
@@ -147,12 +156,24 @@ export function createIngest({
     // list was O(N²) on a multi-thousand-image drop.
     const knownIds = new Set(images.value.map((img) => img.id))
     const takenLabels = allowDuplicates ? new Set(images.value.map((img) => img.name)) : null
-    for (const file of files) {
+    const knownPaths = datasetPhotos ? new Set(images.value.map((img) => img.datasetPath)) : null
+    for (const picked of files) {
+      // `extras` and `datasetPhotos` are keyed by the file as passed in.
+      const given = extras?.get(picked) ?? null
+      const source = datasetPhotos?.get(picked) ?? null
+      if (source && knownPaths.has(source.path)) {
+        log(`${source.path} skipped: already in the project`, 'warn', 'Images')
+        continue
+      }
+      // A File over the same bytes, under the photo's name in the project.
+      const file =
+        source?.name && source.name !== picked.name
+          ? new File([picked], source.name, { type: picked.type, lastModified: picked.lastModified })
+          : picked
       const item = createImage(file)
       // Import ▸ Project into this project (stores/projectMerge.js): the photo keeps its
       // uuid, sensor and label from the other project, so its features, matches and
       // marks need no renumbering.
-      const given = extras?.get(file) ?? null
       if (given?.uuid) item.uuid = given.uuid
       // Keep the immutable source filename separate from the user-editable label.
       // TIFF decoding must not depend on whether a user keeps the .tif extension
@@ -171,6 +192,12 @@ export function createIngest({
         continue
       }
       knownIds.add(item.id)
+      if (source) {
+        item.originalName = basename(source.path)
+        item.datasetPath = source.path
+        item.hash = source.hash
+        knownPaths.add(source.path)
+      }
       images.value.push(item)
       added++
       addedUuids.push(item.uuid)
@@ -190,7 +217,6 @@ export function createIngest({
           ),
         )
       }
-      const extra = extras?.get(file) ?? null
 
       // Browsers (bar Safari) can't decode TIFF natively, so createImage's blob
       // URL renders blank until transcoded. Batch the transcode below — off the
@@ -212,10 +238,10 @@ export function createIngest({
             .catch(() => extractMetadataFor(item, file, projectId)),
         )
       } else {
-        metadataTasks.push(extractMetadataFor(item, file, projectId, extra?.dims ?? null, extra?.meta ?? null))
+        metadataTasks.push(extractMetadataFor(item, file, projectId, given?.dims ?? null, given?.meta ?? null))
         // The list thumbnail, from the File itself — background, behind any row in
         // view. Not awaited: a 5,000-image drop must not wait on 5,000 decodes.
-        thumbnails.requestThumbnail(item, { source: extra?.thumb ?? file })
+        thumbnails.requestThumbnail(item, { source: given?.thumb ?? file })
       }
     }
 

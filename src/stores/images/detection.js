@@ -49,7 +49,8 @@ export function createDetection({
   async function detectOne(id, settings = {}, onDetected, shouldCancel) {
     settings = withScene(settings)
     const img = images.value.find((i) => i.id === id)
-    if (!img || img.kpStatus === 'running') return
+    // Without its original there are no pixels to detect in; its saved features stay.
+    if (!img || img.kpStatus === 'running' || img.sourceMissing) return
     // A learned detector needs its weights — fetch them (with consent) first.
     const learned = learnedDetector(settings.detector)
     if (learned && !(await useModelsStore().ensureReady([learned.modelId]))) {
@@ -289,7 +290,7 @@ export function createDetection({
     )
     // `onlyIds` (the sidebar's Detect features… on a selection): those images, again.
     const only = settings.onlyIds?.length ? new Set(settings.onlyIds) : null
-    const pending = (
+    const wanted = (
       only
         ? images.value.filter((img) => only.has(img.id))
         : settings.overwrite
@@ -298,6 +299,14 @@ export function createDetection({
     )
       .filter((img) => img.kpStatus !== 'running')
       .filter((img) => !kept.has(img.uuid))
+    // Without its original there are no pixels to detect in.
+    const pending = wanted.filter((img) => !img.sourceMissing)
+    if (pending.length < wanted.length)
+      log(
+        `${pluralize(wanted.length - pending.length, 'photo')} left out: the original is missing`,
+        'warn',
+        'Detection',
+      )
     const total = pending.length
     let writer = null
     if (isPersisting()) {

@@ -19,6 +19,20 @@ export const PROJECT_ARCHIVE_FORMAT = 'websfm-project'
 export const PROJECT_ARCHIVE_VERSION = 1
 export const PROJECT_ARCHIVE_EXT = '.websfm'
 export const MANIFEST_NAME = 'manifest.json'
+// Where a project file is unpacked inside the project's folder before it takes the
+// place of what is there (utils/opfs/projects.js); never part of a project.
+export const INCOMING_DIR = '.websfm-incoming'
+
+// Why a project file cannot be written or opened. `code` is what a caller shows its
+// own words for: 'changed' (a file changed while it was saved), 'newer-format',
+// 'newer-build', 'not-project', 'invalid', 'exists' (a local copy is there already).
+export class ProjectFileError extends Error {
+  constructor(code, message, options) {
+    super(message, options)
+    this.name = 'ProjectFileError'
+    this.code = code
+  }
+}
 
 // Never archived. The dev-console stream is a record of a *session*, not project
 // data — it is often the largest text file in the tree and means nothing in
@@ -45,11 +59,22 @@ export function shouldArchivePath(relPath, { includeDerived = true } = {}) {
   if (MIGRATION_LEFTOVER.test(path)) return false
   // A run journal (core/runJournal.js) belongs to the tab that ran it.
   if (top === 'runs' || path.startsWith('internal/runs/')) return false
+  if (top === INCOMING_DIR) return false
   // Earlier versions of the documents (core/documentHistory.js) stay in this browser:
   // a project file or a copy carries the project as it is now.
   if (path.startsWith('internal/history/')) return false
   if (!includeDerived && ARCHIVE_DERIVED_DIRS.includes(top)) return false
   return true
+}
+
+// Should this path go into a project file kept in a dataset? As for any project file,
+// but what is made again from the photos is left out, depth maps unless asked for, and
+// the photos in `referenced` (paths), which the dataset already holds.
+export function shouldSaveToDataset(relPath, { includeDepthmaps = false, referenced = new Set() } = {}) {
+  if (!shouldArchivePath(relPath)) return false
+  const top = String(relPath).split('/')[0]
+  if (top === 'images-derived' || (top === 'depthmaps' && !includeDepthmaps)) return false
+  return !referenced.has(relPath)
 }
 
 // Compression method per entry: 8 = deflate, 0 = store.
@@ -80,21 +105,22 @@ export function buildManifest({ project, appVersion = null, includeDerived = tru
   }
 }
 
-// → { ok, manifest, error }. The error strings are user-facing.
+// → { ok, manifest } or { ok: false, code, error }. The error strings are user-facing.
 export function validateManifest(raw) {
   if (!raw || typeof raw !== 'object') {
-    return { ok: false, error: 'not a WebSfM project file (no manifest)' }
+    return { ok: false, code: 'not-project', error: 'not a WebSfM project file (no manifest)' }
   }
   if (raw.format !== PROJECT_ARCHIVE_FORMAT) {
-    return { ok: false, error: `not a WebSfM project file (format "${raw.format ?? '—'}")` }
+    return { ok: false, code: 'not-project', error: `not a WebSfM project file (format "${raw.format ?? '—'}")` }
   }
   const version = Number(raw.version)
   if (!Number.isFinite(version) || version < 1) {
-    return { ok: false, error: `project file has an invalid version (${raw.version})` }
+    return { ok: false, code: 'invalid', error: `project file has an invalid version (${raw.version})` }
   }
   if (version > PROJECT_ARCHIVE_VERSION) {
     return {
       ok: false,
+      code: 'newer-format',
       error:
         `project file was written by a newer version of WebSfM ` +
         `(format v${version}, this app reads up to v${PROJECT_ARCHIVE_VERSION})`,

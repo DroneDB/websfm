@@ -83,6 +83,20 @@ export async function zipParts(entries) {
   return out
 }
 
+// The exact size in bytes of the stored archive zipParts makes of entries with these
+// names and sizes, known before any of their data is read.
+export function zipStoredSize(entries) {
+  const enc = new TextEncoder()
+  let off = 0,
+    cdSize = 0
+  for (const { name, size } of entries) {
+    const nameBytes = enc.encode(name)
+    cdSize += zipCentralHeader(nameBytes, { crc: 0, size, offset: off }).length
+    off += zipLocalHeader(nameBytes, { crc: 0, size }).length + size
+  }
+  return off + cdSize + zipEndRecords(entries.length, off, cdSize).length
+}
+
 // A zip made one entry at a time, for an export whose entries are produced one by one
 // and must never all be held (a 3D Tiles tileset of thousands of tiles): `add` returns
 // the entry's parts (local header + data) for the caller to fold into a Blob as it
@@ -226,7 +240,8 @@ export function zipEndRecords(count, cdOffset, cdSize, { zip64 = false } = {}) {
 // of the archive for a stored entry, so a GB-sized entry is never read into memory).
 export async function readZipIndex(blob) {
   const tailLen = Math.min(blob.size, 22 + 0xffff + 20)
-  const tail = new Uint8Array(await blob.slice(blob.size - tailLen).arrayBuffer())
+  // Both ends of each slice are given: a source read in ranges over HTTP needs them.
+  const tail = new Uint8Array(await blob.slice(blob.size - tailLen, blob.size).arrayBuffer())
   const tv = new DataView(tail.buffer)
   let e = -1
   for (let i = tail.length - 22; i >= 0; i--)

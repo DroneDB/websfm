@@ -10,6 +10,7 @@ import {
   zipCentralHeader,
   zipEndRecords,
   zipStream,
+  zipStoredSize,
 } from './zip.js'
 
 // Parse zipStore's own output structurally: signatures at the recorded offsets, name
@@ -131,6 +132,28 @@ describe('zipParts — the streaming form', () => {
       { name: 'ü.txt', data: [] },
     ])
     expect(await bytesOf(again)).toEqual(reference)
+  })
+
+  it('knows the size of the archive from the names and sizes alone', () => {
+    const sizes = [5, big.length, 0].map((size, i) => ({ name: ['a.txt', 'dir/b.bin', 'ü.txt'][i], size }))
+    expect(zipStoredSize(sizes)).toBe(reference.length)
+    // Past 4 GiB, an entry and the offsets after it take the zip64 fields.
+    const huge = 5 * 2 ** 30
+    const names = enc.encode('a')
+    const expected =
+      zipLocalHeader(names, { crc: 0, size: huge }).length +
+      huge +
+      zipLocalHeader(names, { crc: 0, size: 1 }).length +
+      1 +
+      zipCentralHeader(names, { crc: 0, size: huge, offset: 0 }).length +
+      zipCentralHeader(names, { crc: 0, size: 1, offset: huge + 51 }).length +
+      zipEndRecords(2, huge + 82, 200).length
+    expect(
+      zipStoredSize([
+        { name: 'a', size: huge },
+        { name: 'a', size: 1 },
+      ]),
+    ).toBe(expected)
   })
 
   it('keeps a Blob entry as a Blob part (never read into one buffer)', async () => {

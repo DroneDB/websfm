@@ -1,8 +1,19 @@
 // Storage availability, the project index, app-level JSON, project records, the
 // whole-project walk, binary documents and directory-handle utilities.
 import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
-import { getProjectDir, getRoot, projectRoots, readJson, removeFileIn, writeFileIn, writeJson } from './base.js'
+import {
+  getProjectDir,
+  getRoot,
+  moveFile,
+  projectRoots,
+  readJson,
+  removeFileIn,
+  writeFileIn,
+  writeJson,
+} from './base.js'
 import { PROJECT_FORMAT_VERSION } from '../../core/projectFormat.js'
+import { INCOMING_DIR } from '../../core/io/projectArchive.js'
+import { LOG_NAME, MOVED_DOCUMENTS } from '../../core/projectLayout.js'
 
 // ── Availability ─────────────────────────────────────────────────────────────
 
@@ -430,4 +441,192 @@ export async function loadProjectPreview(dir) {
   } catch {
     return null
   }
+}
+
+// ── Large sources ────────────────────────────────────────────────────────────
+// A source is a Blob, or anything with `stream()` (a file read in ranges from a
+// server): the latter is written chunk by chunk, never gathered in memory.
+
+async function writeSourceAt(dirHandle, relPath, source, { signal = null } = {}) {
+  signal?.throwIfAborted()
+  if (source instanceof Blob || ArrayBuffer.isView(source) || typeof source === 'string')
+    return writeFileAt(dirHandle, relPath, source)
+  const parts = safeParts(relPath)
+  const dir = await subDirectory(dirHandle, parts.slice(0, -1), true)
+  const handle = await dir.getFileHandle(parts[parts.length - 1], { create: true })
+  const writable = await handle.createWritable()
+  try {
+    const reader = source.stream().getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) break
+      await writable.write(value)
+    }
+    await writable.close()
+  } catch (error) {
+    await writable.abort?.().catch(() => {})
+    throw error
+  }
+}
+
+/** writeProjectFile for a source that may be read in ranges (see above). */
+export async function writeProjectSource(projectId, relPath, source, options) {
+  return writeSourceAt(await getProjectDir(projectId, true), relPath, source, options)
+}
+
+function safeParts(relPath) {
+  const parts = String(relPath).split('/')
+  if (parts.some((p) => !p || p === '.' || p === '..')) throw new Error(`unsafe project path "${relPath}"`)
+  return parts
+}
+
+async function subDirectory(dirHandle, parts, create = false) {
+  let dir = dirHandle
+  for (const part of parts) dir = await dir.getDirectoryHandle(part, { create })
+  return dir
+}
+
+// ── Unpacking into a project ─────────────────────────────────────────────────
+// A project file is unpacked into `.websfm-incoming/` inside the project's folder and
+// takes the place of what is there only once all of it has arrived, so a failed or
+// cancelled unpack leaves the local copy as it was. `commit` writes the marker that
+// says so; from then on the swap is finished however often it is interrupted
+// (finishStagedProject, also called when the project is next opened).
+
+const MARKER = 'ready.json'
+const STAGED_FILES = 'files'
+
+// The top level of a project folder. A folder on the user's disk may hold other
+// files, which are never touched.
+const PROJECT_ENTRIES = new Set([
+  'project.json',
+  'data',
+  'reconstruction',
+  'internal',
+  'images',
+  'images-derived',
+  'masks',
+  'keypoints',
+  'keypoint_colors',
+  'descriptors',
+  'matches',
+  'depthmaps',
+  'products',
+  'lod',
+  'external',
+  'runs',
+  'preview.jpg',
+  LOG_NAME,
+  'log.json',
+  // Where older format versions kept their documents and binary files.
+  ...Object.keys(MOVED_DOCUMENTS),
+])
+const OLD_BINARY_FILE = /^(reconstruction\.json\..+\.bin|recon\..+)$/
+
+const incomingLock = (projectId) => `incoming:${projectId}`
+
+const optionalDirectory = async (dirHandle, name) => {
+  try {
+    return await dirHandle.getDirectoryHandle(name)
+  } catch (error) {
+    ignoreMissing(error)
+    return null
+  }
+}
+
+/** Start unpacking into project `projectId`; what an earlier, unfinished unpack left is removed. */
+export async function stageProject(projectId) {
+  const dir = await getProjectDir(projectId, true)
+  await dir.removeEntry(INCOMING_DIR, { recursive: true }).catch(ignoreMissing)
+  const incoming = await dir.getDirectoryHandle(INCOMING_DIR, { create: true })
+  const files = await incoming.getDirectoryHandle(STAGED_FILES, { create: true })
+  const read = async (relPath) => {
+    const parts = safeParts(relPath)
+    try {
+      const parent = await subDirectory(files, parts.slice(0, -1))
+      return await (await parent.getFileHandle(parts[parts.length - 1])).getFile()
+    } catch (error) {
+      ignoreMissing(error)
+      return null
+    }
+  }
+  return {
+    write: (relPath, source, options) => writeSourceAt(files, relPath, source, options),
+    read,
+    /**
+     * `replace`: clear the project first, but for the files of `keep` (relPaths).
+     * `patch`: what finishStagedProject hands to `apply` for the project list.
+     */
+    commit: ({ replace = false, keep = [], patch = null } = {}) =>
+      writeJson(incoming, MARKER, { replace, keep, patch, cleared: false }),
+    discard: () => dir.removeEntry(INCOMING_DIR, { recursive: true }).catch(ignoreMissing),
+  }
+}
+
+// Remove the project's own entries, but for the files of `keep`.
+async function clearProjectEntries(dir, keep, userFolder) {
+  const names = []
+  for await (const name of dir.keys()) names.push(name)
+  for (const name of names) {
+    if (name === INCOMING_DIR) continue
+    if (userFolder && !PROJECT_ENTRIES.has(name) && !OLD_BINARY_FILE.test(name)) continue
+    const kept = [...keep].filter((path) => path.startsWith(`${name}/`))
+    if (!kept.length) {
+      await dir.removeEntry(name, { recursive: true }).catch(ignoreMissing)
+      continue
+    }
+    const sub = await dir.getDirectoryHandle(name)
+    const inside = []
+    for await (const child of sub.keys()) inside.push(child)
+    for (const child of inside) {
+      if (!keep.has(`${name}/${child}`)) await sub.removeEntry(child, { recursive: true }).catch(ignoreMissing)
+    }
+  }
+}
+
+/**
+ * Finish a committed unpack: clear, move the files into place, then `apply(patch)`
+ * updates the project list, and the staging folder goes last. → true when there was one.
+ */
+export async function finishStagedProject(projectId, apply) {
+  return persistenceLock(incomingLock(projectId), async () => {
+    let dir
+    try {
+      dir = await getProjectDir(projectId)
+    } catch (error) {
+      ignoreMissing(error)
+      return false
+    }
+    const incoming = await optionalDirectory(dir, INCOMING_DIR)
+    const marker = incoming && (await readJson(incoming, MARKER))
+    if (!marker) return false
+    if (marker.replace && !marker.cleared) {
+      await clearProjectEntries(dir, new Set(marker.keep), projectRoots.has(projectId))
+      // Said before the first file moves in: clearing again would take the moved ones.
+      await writeJson(incoming, MARKER, { ...marker, cleared: true })
+    }
+    const files = await incoming.getDirectoryHandle(STAGED_FILES, { create: true })
+    const staged = []
+    for await (const { relPath } of walkDir(files, '', null)) staged.push(relPath)
+    // project.json last: until then the folder does not pass for a whole project.
+    staged.sort((a, b) => (a === 'project.json') - (b === 'project.json'))
+    for (const relPath of staged) {
+      const parts = safeParts(relPath)
+      const name = parts.pop()
+      const from = await subDirectory(files, parts)
+      const to = await subDirectory(dir, parts, true)
+      try {
+        await moveFile(from, name, to, name, { copy: false })
+      } catch (error) {
+        if (error?.name === 'NotFoundError') throw error
+        // No move on this storage: the copy is written from the file, not from memory.
+        await writeFileIn(to, name, await (await from.getFileHandle(name)).getFile())
+        await removeFileIn(from, name)
+      }
+    }
+    await apply?.(marker.patch)
+    await dir.removeEntry(INCOMING_DIR, { recursive: true }).catch(ignoreMissing)
+    return true
+  })
 }

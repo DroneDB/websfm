@@ -211,22 +211,26 @@ describe('importProjectArchive', () => {
     await expect(importProjectArchive({ file: new Blob([foreign]), projectId: 'dst' })).rejects.toThrow(/manifest/)
   })
 
-  it('refuses path-traversal entry names', async () => {
-    seedProject()
-    store.set('../escape.txt', new Blob(['nope']))
-    const { sink, blob } = memorySink()
-    await exportProjectArchive({ projectId: 'src', manifest: MANIFEST, fileName: 'p.websfm', openSink: sink })
-    const archive = blob()
-    store.clear()
-    const warnings = []
-    await importProjectArchive({
-      file: archive,
-      projectId: 'dst',
-      onLog: (m, level) => warnings.push([level, m]),
-    })
-    expect(store.has('../escape.txt')).toBe(false)
-    expect(warnings.some(([level, m]) => level === 'warn' && /unsafe paths/.test(m))).toBe(true)
-  })
+  it.each(['../x', 'a/../../x', '/etc/passwd', 'a\\b.txt', 'C:x.txt', 'c:/x.txt', '.websfm-incoming/ready.json'])(
+    'refuses the entry name %s',
+    async (name) => {
+      const enc = new TextEncoder()
+      const archive = new Blob([
+        zipStore([
+          { name: MANIFEST_NAME, data: enc.encode(JSON.stringify(MANIFEST)) },
+          { name, data: enc.encode('nope') },
+        ]),
+      ])
+      const warnings = []
+      await importProjectArchive({
+        file: archive,
+        projectId: 'dst',
+        onLog: (m, level) => warnings.push([level, m]),
+      })
+      expect([...store.keys()]).toEqual([])
+      expect(warnings.some(([level, m]) => level === 'warn' && /unsafe paths/.test(m))).toBe(true)
+    },
+  )
 
   it('rejects archives whose expanded content exceeds the import budget', async () => {
     seedProject()

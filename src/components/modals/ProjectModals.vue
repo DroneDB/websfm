@@ -15,6 +15,7 @@ import { altPendingConfirm } from '../../composables/useConfirmations.js'
 import { operationCaller } from '../../composables/useOperations.js'
 import { msg } from '../../core/i18n/msg.js'
 import { guardAccess } from '../../composables/dronedb/guardAccess.js'
+import { HUB_BUILD } from '../../core/buildFlags.js'
 import AboutModal from './app/AboutModal.vue'
 import ConfirmModal from './app/ConfirmModal.vue'
 import FolderReconnectModal from './project/FolderReconnectModal.vue'
@@ -35,6 +36,7 @@ const WorkflowBuilderModal = defineAsyncComponent(() => import('./pipeline/Workf
 const FieldCheckModal = defineAsyncComponent(() => import('./pipeline/FieldCheckModal.vue'))
 const RebuildModal = defineAsyncComponent(() => import('./pipeline/RebuildModal.vue'))
 const PublishModal = defineAsyncComponent(() => import('../dronedb/PublishModal.vue'))
+const DroneDbDialogs = HUB_BUILD ? defineAsyncComponent(() => import('../dronedb/DroneDbDialogs.vue')) : null
 
 // The project-level dialogs, lifted out of App.vue: the project picker and its
 // load overlay, the workflow builder, settings, the shared confirm dialogs and the
@@ -451,6 +453,8 @@ const shownProgressTitle = computed(() =>
       @run="onSaveProject"
     />
   </Teleport>
+
+  <component :is="DroneDbDialogs" v-if="DroneDbDialogs" />
 
   <Teleport to="body">
     <PublishModal v-if="publishDroneDbOpen && currentProjectId" @close="publishDroneDbOpen = false" />

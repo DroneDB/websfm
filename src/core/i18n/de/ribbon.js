@@ -157,6 +157,10 @@ export default {
             label: 'In DroneDB\nveröffentlichen',
             tip: 'Orthofoto, Höhenmodelle, Punktwolke, Mesh und GCP-Liste in den Datensatz des Projekts hochladen',
           },
+          'save-to-dronedb': {
+            label: 'In DroneDB\nspeichern',
+            tip: 'Das Projekt in seinem DroneDB-Datensatz speichern, um hier oder an einem anderen Computer weiterzuarbeiten',
+          },
         }
       : {}),
     'open-image-table': { label: 'Bilder', tip: 'EXIF, Kamera und Pose jedes Fotos, wie gelesen und wie geschätzt' },

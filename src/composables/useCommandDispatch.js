@@ -105,6 +105,7 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
   const {
     saveProjectOpen,
     publishDroneDbOpen,
+    saveToDatasetOpen,
     workflowBuilderOpen,
     imageTableOpen,
     poseTableOpen,
@@ -200,6 +201,7 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
   const MODAL_COMMANDS = {
     'save-project-file': saveProjectOpen,
     'publish-dronedb': publishDroneDbOpen,
+    'save-to-dronedb': saveToDatasetOpen,
     'workflow-builder': workflowBuilderOpen,
     'open-image-table': imageTableOpen,
     'open-pose-table': poseTableOpen,

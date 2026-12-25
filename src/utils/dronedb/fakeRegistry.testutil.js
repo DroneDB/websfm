@@ -155,3 +155,74 @@ export function uploadRoute(intercept = () => undefined) {
   }
   return server
 }
+
+const folderOf = (path) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+
+/**
+ * One dataset over `uploadRoute`: search by folder, downloads with ranges, and uploads
+ * that keep a file unless `overwrite` is sent and compare `expectedHash`. `owner` is the
+ * organization's, `storage` what that user has.
+ */
+export function datasetRoute({ owner = 'u1', storage = { total: null, used: 0 }, intercept = () => undefined } = {}) {
+  async function refusal(path, form) {
+    const current = server.files.get(path)
+    const expected = form?.get('expectedHash')
+    if (expected) {
+      const currentHash = current ? await sha256(current) : null
+      if (currentHash !== expected) return json(409, { detail: 'The file changed', hashMismatch: true, currentHash })
+    }
+    if (current && form?.get('overwrite') !== 'true')
+      return json(409, { detail: 'The file exists', conflictPath: path })
+    return null
+  }
+
+  // The write time of each file: a later write has a later one.
+  const written = new Map()
+  let writes = 0
+  const touch = (path) => written.set(path, new Date(Date.UTC(2026, 0, 1) + writes++ * 1000).toISOString())
+
+  const server = uploadRoute(async (call, handle) => {
+    const overridden = await intercept(call, handle)
+    if (overridden) return overridden
+    if (call.name !== 'single' && call.name !== 'commit') return undefined
+    const id = call.url.split('/').at(-2)
+    const path = call.name === 'single' ? call.body.get('path') : server.sessions.get(id)?.path
+    const refused = path === undefined ? null : await refusal(path, call.body)
+    if (refused) return refused
+    const response = await handle()
+    if (response.status !== 201) return response
+    const created = await response.json()
+    touch(created.path)
+    return json(201, { ...created, hash: await sha256(server.files.get(created.path)) })
+  })
+  const upload = server.route
+
+  const entryOf = async (path) => ({
+    path,
+    hash: await sha256(server.files.get(path)),
+    size: server.files.get(path).length,
+    mtime: written.get(path),
+  })
+
+  server.put = (path, data) => {
+    server.files.set(path, typeof data === 'string' ? new TextEncoder().encode(data) : data)
+    touch(path)
+  }
+  server.entry = entryOf
+  server.text = (path) => new TextDecoder().decode(server.files.get(path))
+  server.route = async (call) => {
+    const { url, body } = call
+    if (url.endsWith('/search')) {
+      const [folder, query] = [body.get('path'), body.get('query')]
+      const paths = [...server.files.keys()].filter(
+        (p) => folderOf(p) === folder && (query === '*' || p.slice(p.lastIndexOf('/') + 1) === query),
+      )
+      return json(200, await Promise.all(paths.map(entryOf)))
+    }
+    if (url.includes('/download/')) return fileRoute(Object.fromEntries(server.files))(call)
+    if (url === '/users/storage') return json(200, storage)
+    if (/^\/orgs\/[^/]+$/.test(url)) return json(200, { slug: url.split('/')[2], owner })
+    return upload(call)
+  }
+  return server
+}

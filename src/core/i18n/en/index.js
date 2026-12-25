@@ -23,6 +23,7 @@ import hubBuild from './hubBuild.js'
 import capacity from './capacity.js'
 import dronedbPublish from './dronedbPublish.js'
 import dronedb from './dronedb.js'
+import dronedbSave from './dronedbSave.js'
 import accuracy from './accuracy.js'
 import assistant from './assistant.js'
 import autoMask from './autoMask.js'
@@ -142,6 +143,7 @@ export default {
   capacity,
   dronedbPublish,
   dronedb,
+  dronedbSave,
   accuracy,
   assistant,
   autoMask,

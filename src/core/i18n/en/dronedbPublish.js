@@ -32,7 +32,7 @@ export default {
     invalid: 'Type a folder such as results/july, without "..", empty names or backslashes.',
   },
   publish: 'Publish',
-  cancel: 'Cancel publishing',
+  cancel: 'Cancel',
   retry: 'Retry failed',
   making: 'Making "{name}"…',
   success: 'Everything is in the dataset.',

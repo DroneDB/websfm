@@ -35,7 +35,7 @@ export default {
     invalid: 'Einen Ordner wie ergebnisse/juli eingeben, ohne "..", leere Namen oder Backslashes.',
   },
   publish: 'Veröffentlichen',
-  cancel: 'Veröffentlichen abbrechen',
+  cancel: 'Abbrechen',
   retry: 'Fehlgeschlagene wiederholen',
   making: '"{name}" wird erzeugt…',
   success: 'Alles ist im Datensatz.',

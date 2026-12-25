@@ -27,6 +27,9 @@ export function pendingList({ org, ds, photos, gcpFile }) {
     gcpFile,
     total: photos.length,
     totalBytes: sum(photos),
+    // Whether the coordinate system was looked at: once, so that a reload does not undo
+    // what the user chose after it.
+    crsChosen: false,
     // The paths of the group an import is running on: after a closed tab they are
     // checked, and added again when they did not arrive whole.
     importing: [],
@@ -48,12 +51,22 @@ export function pendingList({ org, ds, photos, gcpFile }) {
  *   `current()` the open project's id; `photos()` Map path → { id, uuid, hasMeta };
  *   `storedSize(projectId, uuid)`; `add(files, datasetPhotos)` import and wait until it is
  *   saved; `remove(id)`
+ * @param {(gcpText: string | null) => Promise<object | null>} [deps.chooseCrs] chooses the
+ *   system of the project once all photos are in it, before the GCPs are read into it
  * @param {(file: { name: string, text: string }) => Promise<void>} deps.importGcps resolves
  *   when the user is done with the GCP import
  * @param {(message: string) => void} [deps.onError] a step that failed, for the log
  * @param {{ photos?: number, bytes?: number }} [deps.group]
  */
-export function createPhotoImport({ api, storage, library, importGcps, onError = () => {}, group = IMPORT_GROUP }) {
+export function createPhotoImport({
+  api,
+  storage,
+  library,
+  importGcps,
+  chooseCrs = async () => null,
+  onError = () => {},
+  group = IMPORT_GROUP,
+}) {
   const state = reactive({
     projectId: null,
     /** 'idle' | 'downloading' | 'adding' | 'gcps' | 'failed' | 'paused' */
@@ -64,6 +77,8 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     totalBytes: 0,
     /** [{ path, message }], `message` text or a catalogue message */
     failures: [],
+    /** What `chooseCrs` chose for this project, or null. */
+    crs: null,
   })
   let running = null
   // Of the run that goes on: every request and every step of it ends with this one.
@@ -140,13 +155,11 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     return settle(projectId, list, list.importing)
   }
 
-  async function gcps(list, signal) {
+  async function readGcpList(list, signal) {
     state.phase = 'downloading'
     const response = await api(downloadUrl(list.org, list.ds, list.gcpFile), { cache: 'no-store', signal })
     if (!response.ok) throw await errorFromResponse(response)
-    const text = await response.text()
-    state.phase = 'gcps'
-    await importGcps({ name: baseName(list.gcpFile), text })
+    return response.text()
   }
 
   async function steps(projectId, list, signal) {
@@ -166,13 +179,27 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
     if (library.current() !== projectId) return 'paused'
     // Stopped, but with nothing left to do, the list is simply finished.
     if (signal.aborted && (list.photos.length || list.gcpFile)) return 'paused'
+    let gcpText = null
     if (list.gcpFile) {
       try {
-        await gcps(list, signal)
+        gcpText = await readGcpList(list, signal)
       } catch (error) {
         if (isAbort(error)) return 'paused'
         return fail([{ path: list.gcpFile, message: error.message }])
       }
+      if (library.current() !== projectId) return 'paused'
+    }
+    if (!list.crsChosen) {
+      state.phase = 'adding'
+      const crs = await chooseCrs(gcpText)
+      if (library.current() !== projectId) return 'paused'
+      state.crs = crs
+      list.crsChosen = true
+      await storage.write(projectId, list)
+    }
+    if (gcpText != null) {
+      state.phase = 'gcps'
+      await importGcps({ name: baseName(list.gcpFile), text: gcpText })
     }
     await storage.clear(projectId)
     return 'done'
@@ -234,7 +261,7 @@ export function createPhotoImport({ api, storage, library, importGcps, onError =
   /** Forget the project that was shown (another one is open). */
   function reset() {
     pause()
-    Object.assign(state, { projectId: null, phase: 'idle', failures: [] })
+    Object.assign(state, { projectId: null, phase: 'idle', failures: [], crs: null })
   }
 
   return { state, run, pause, skipFailed, reset }

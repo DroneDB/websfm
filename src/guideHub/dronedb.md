@@ -19,6 +19,14 @@ A ground control list (`gcp_list.txt`) in the selection is read after the photos
 import dialog asks how accurate the points are. A mark whose photo name fits several
 photos waits under **Control & Markers** in the sidebar until you choose the photo.
 
+## The coordinate system
+A georeferenced DEM or orthophoto needs a projected coordinate system. When all photos are
+there, WebSfM chooses one and names it above the ribbon: the system of the ground control
+list when that is a projected one, otherwise the UTM zone (near the poles, the polar
+system) of the middle of the photos. Without a list and without GPS in the photos nothing
+is chosen. Choose another one under **Other ▸ Project Settings** at any time; WebSfM does
+not choose again after that.
+
 ## Signing in
 The page uses your DroneDB sign-in and renews it while the tab is open. When it ends,
 requests wait: sign in in another tab and press **Continue**. When you sign out, the

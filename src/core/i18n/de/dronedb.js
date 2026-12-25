@@ -98,6 +98,9 @@ export default {
     continue: 'Weiter',
     paused: '{n, plural, one {# Foto ist} other {# Fotos sind}} noch im Datensatz.',
     resume: 'Download fortsetzen',
+    crs:
+      'Koordinatensystem: {name}, {source, select, gcps {aus der GCP-Liste} other {aus dem GPS der Fotos}}. ' +
+      'In den Projekteinstellungen lässt es sich ändern.',
     durable: 'Der Browser kann dieses Projekt bei voller Festplatte löschen. In DroneDB speichern oder Ordner nutzen.',
     dismiss: 'Ausblenden',
   },

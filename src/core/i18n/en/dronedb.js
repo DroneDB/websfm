@@ -96,6 +96,9 @@ export default {
     continue: 'Continue',
     paused: '{n, plural, one {# photo is} other {# photos are}} still in the dataset.',
     resume: 'Continue download',
+    crs:
+      'Coordinate system: {name}, {source, select, gcps {from the ground control list} ' +
+      'other {from the GPS of the photos}}. You can change it in Project Settings.',
     durable: 'The browser may delete this project when the disk is full. Save it to DroneDB, or use a folder.',
     dismiss: 'Dismiss',
   },

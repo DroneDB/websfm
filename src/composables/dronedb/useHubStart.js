@@ -7,6 +7,7 @@ import { baseName } from '../../core/dronedb/paths.js'
 import { useGcpsStore } from '../../stores/useGcpsStore.js'
 import { useImagesStore } from '../../stores/useImagesStore.js'
 import { useModalsStore } from '../../stores/useModalsStore.js'
+import { usePosesStore } from '../../stores/usePosesStore.js'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import * as opfs from '../../utils/opfs.js'
 import { flushPersistence } from '../../utils/persistence.js'
@@ -18,6 +19,7 @@ import { useLog } from '../useLog.js'
 import { useUiSettings } from '../useUiSettings.js'
 import { createPhotoImport, pendingList } from './photoImport.js'
 import { useDroneDb } from './useDroneDb.js'
+import { crsChoiceText, launchCrs, NEW_PROJECT_CRS, setLaunchCrs } from './useHubStart.crs.js'
 import { chooseFolder } from './useHubStart.folder.js'
 import { openDatasetProject } from './useOpenDatasetProject.js'
 import { useRevisionTracking } from './useRevisionTracking.js'
@@ -56,8 +58,8 @@ function setAddress(params) {
 /**
  * @param {object} lifecycle from useProjectLifecycle: openOnStart, openProject,
  *   handleCreateProject, projectLoading; from the pipeline host: isBusy, cancelRun
- * @returns a reactive object: `screen`, `importing`, `unsaved`, `leaving`, `durableRefused`,
- *   the session, and what the Hub's overlay and the application call
+ * @returns a reactive object: `screen`, `importing`, `chosenCrs`, `unsaved`, `leaving`,
+ *   `durableRefused`, the session, and what the Hub's overlay and the application call
  */
 export function useHubStart({ openOnStart, openProject, handleCreateProject, projectLoading, isBusy, cancelRun }) {
   const { log } = useLog()
@@ -96,22 +98,39 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
         .map((img) => [img.datasetPath, { id: img.id, uuid: img.uuid, hasMeta: !!img.meta }]),
     )
 
-  // The baseline of "unsaved" moves with the photos only while the project held no other
-  // work: what the user did meanwhile stays unsaved.
-  async function addPhotos(files, datasetPhotos) {
+  // The baseline of "unsaved" moves with what the launch does only while the project held
+  // no other work: what the user did meanwhile stays unsaved.
+  async function asPartOfLaunch(work) {
     const id = projects.currentProjectId
     await projects.refreshRevision(id)
     const clean = !hasUnsavedChanges(projects.currentProject)
-    await images.addImages(files, null, { datasetPhotos, fromStorage: true })
-    await images.flushPendingWork()
+    await work()
+    // The camera positions follow the photos after a while: now, so that they count too.
+    await usePosesStore().syncExifPoses()
     await nextTick() // store watchers that schedule saves
     await flushPersistence()
-    // The thumbnails are read from the downloaded files, which go next.
-    const paths = new Set([...datasetPhotos.values()].map((p) => p.path))
-    await Promise.all(
-      images.images.filter((img) => paths.has(img.datasetPath)).map((img) => images.requestThumbnail(img)),
-    )
     if (clean) await setBaseRevision(id)
+  }
+
+  const addPhotos = (files, datasetPhotos) =>
+    asPartOfLaunch(async () => {
+      await images.addImages(files, null, { datasetPhotos, fromStorage: true })
+      await images.flushPendingWork()
+      // The thumbnails are read from the downloaded files, which go next.
+      const paths = new Set([...datasetPhotos.values()].map((p) => p.path))
+      await Promise.all(
+        images.images.filter((img) => paths.has(img.datasetPath)).map((img) => images.requestThumbnail(img)),
+      )
+    })
+
+  async function chooseCrs(gcpText) {
+    const id = projects.currentProjectId
+    await images.flushPendingWork() // the metadata of the photos
+    const chosen = await launchCrs({ current: projects.currentCrs, photos: images.images, gcpText })
+    if (!chosen || projects.currentProjectId !== id) return null
+    await asPartOfLaunch(() => setLaunchCrs(chosen.code))
+    log(crsChoiceText(chosen), 'info', 'Project')
+    return chosen
   }
 
   async function setBaseRevision(id) {
@@ -150,6 +169,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
       add: addPhotos,
       remove: (id) => images.removeImage(id),
     },
+    chooseCrs,
     importGcps,
     onError: (message) => log(`Getting the photos from the dataset failed: ${message}`, 'error', 'Import'),
   })
@@ -187,7 +207,7 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     const created = await handleCreateProject({
       name,
       sceneType: 'aerial',
-      crs: 'EPSG:4326',
+      crs: NEW_PROJECT_CRS,
       dirHandle,
       reopen: false,
     })
@@ -314,6 +334,11 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     leaving,
     durableRefused,
     importing: photoImport.state,
+    /** The system chosen for the project, until the user takes another one. */
+    chosenCrs: computed(() => {
+      const { crs } = photoImport.state
+      return crs?.code === projects.currentCrs ? crs : null
+    }),
     unsaved: computed(() => !leaving.value && hasUnsavedChanges(projects.currentProject)),
     sessionState: droneDb.sessionState,
     throttled: droneDb.throttled,

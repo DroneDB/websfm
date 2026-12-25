@@ -7,6 +7,8 @@ import { normalizeSettings, changedSettings, presetName, withPreset, withoutPres
 import { dialogPresets, loadDialogPresets, writeDialogPresets } from './dialogPresets.js'
 import { registerOpenDialog } from './openDialogs.js'
 import { dialogChoices } from '../core/dialogChoices.js'
+import { dialogStartSettings } from '../core/dronedb/capacityGate.js'
+import { projectLimits } from './useComputeSettings.js'
 
 // A processing dialog's settings, kept between runs (plan-after-0.7 ▸ PRE):
 // - the last run's settings per project (`dialogs.json` in the project folder, so they
@@ -14,6 +16,10 @@ import { dialogChoices } from '../core/dialogChoices.js'
 // - named presets per browser (`dialog-presets.json` beside the project index), for a
 //   kind of project one comes back to ("Film scans", "Fast preview");
 // - Reset to the defaults.
+// A project with the limits of this computer starts some settings elsewhere than the
+// defaults (dialogStartSettings); what a run used of them is kept even when it is the
+// default, so the user's choice stays.
+//
 // Only what differs from the defaults is kept, and it comes back through
 // core/dialogSettings.js normalizeSettings, so a setting renamed since falls back to its
 // default instead of reaching the run. `op` names the dialog (its guide article's id).
@@ -22,6 +28,8 @@ import { dialogChoices } from '../core/dialogChoices.js'
 //   remember, savePreset, applyPreset, deletePreset, reset }
 //   initial   settings the dialog was opened with (a prefill, a Try again); they win
 //             over the last run's
+//   override  keys set over the last run's settings (a lower detail offered for this
+//             computer)
 //   exclude   keys whose default depends on the project's state at the time (Match
 //             only new pairs): never kept, never brought back
 //   extra     { key: ref } choices the dialog holds outside `settings` (Match's pairing
@@ -62,7 +70,14 @@ export function preloadDialogSettings(projectId) {
   if (projectId) readLast(projectId).catch(() => {})
 }
 
-export function useDialogSettings(op, defaults, { initial = null, exclude = [], extra = {}, extraValid = {} } = {}) {
+const startOf = (op) => dialogStartSettings(projectLimits())[op] ?? {}
+
+export function useDialogSettings(
+  op,
+  defaults,
+  { initial = null, override = null, exclude = [], extra = {}, extraValid = {} } = {},
+) {
+  const start = startOf(op)
   const kept = Object.fromEntries(Object.entries(defaults).filter(([k]) => !exclude.includes(k)))
   const extraStart = Object.fromEntries(Object.entries(extra).map(([k, r]) => [k, r.value]))
   const extraValues = () => Object.fromEntries(Object.entries(extra).map(([k, r]) => [k, r.value]))
@@ -77,7 +92,7 @@ export function useDialogSettings(op, defaults, { initial = null, exclude = [], 
   const { log } = useLog()
   // A saved value is brought back only while the dialog still offers it.
   const choices = dialogChoices(op)
-  const settings = ref({ ...defaults, ...(initial ?? {}) })
+  const settings = ref({ ...defaults, ...start, ...(initial ?? {}), ...(override ?? {}) })
   // This dialog's presets, from the shared list (dialogPresets.js).
   const presets = computed(() => dialogPresets.value?.[op] ?? [])
   const source = ref(null)
@@ -94,7 +109,7 @@ export function useDialogSettings(op, defaults, { initial = null, exclude = [], 
   const applyLast = (data) => {
     const last = data?.[op]
     if (!last || touched || projects.currentProjectId !== projectId) return
-    settings.value = { ...settings.value, ...normalizeSettings(last, kept, choices).settings }
+    settings.value = { ...settings.value, ...normalizeSettings(last, kept, choices).settings, ...(override ?? {}) }
     applyExtra(last)
     source.value = 'last'
   }
@@ -112,7 +127,8 @@ export function useDialogSettings(op, defaults, { initial = null, exclude = [], 
     if (!projectId) return
     try {
       const all = { ...(await readLast(projectId)) }
-      all[op] = { ...changedSettings(settings.value, kept), ...extraValues() }
+      const started = Object.fromEntries(Object.keys(start).map((k) => [k, settings.value[k]]))
+      all[op] = { ...changedSettings(settings.value, kept), ...started, ...extraValues() }
       lastCache = { projectId, data: all }
       await opfs.writeProjectFile(projectId, LAST, JSON.stringify(all))
     } catch (err) {
@@ -143,7 +159,7 @@ export function useDialogSettings(op, defaults, { initial = null, exclude = [], 
   }
 
   function reset() {
-    settings.value = { ...settings.value, ...kept }
+    settings.value = { ...settings.value, ...kept, ...start }
     for (const [k, r] of Object.entries(extra)) r.value = extraStart[k]
     source.value = null
   }
@@ -168,7 +184,11 @@ export async function lastDialogSettings(op, defaults) {
   const projectId = useProjectsStore().currentProjectId
   if (!projectId) return { ...defaults }
   const data = await readLast(projectId).catch(() => ({}))
-  return normalizeSettings(data?.[op] ?? {}, defaults, dialogChoices(op)).settings
+  const start = startOf(op)
+  // A workflow block names a preset from the start values; over a dialog's own last
+  // settings it would take back what they changed to the default.
+  const base = data?.[op] && 'preset' in defaults && Object.keys(start).length ? { preset: 'medium' } : {}
+  return normalizeSettings(data?.[op] ?? start, { ...defaults, ...base }, dialogChoices(op)).settings
 }
 
 // The open project's saved dialog settings, { op: { key: value } } (only what differed

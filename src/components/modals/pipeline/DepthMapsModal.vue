@@ -41,6 +41,8 @@ const props = defineProps({
   model: { type: Object, default: null },
   // The region a run would apply ({ min, max }, or null).
   region: { type: Object, default: null },
+  // Settings to open on over the last run's (a detail offered for this computer), or null.
+  prefill: { type: Object, default: null },
 })
 const emit = defineEmits(['close', 'run'])
 
@@ -60,7 +62,7 @@ const { recommendations } = useDatasetRecommendations()
 // Defaults are the single source of truth in core/defaults.user.js; run() below
 // transforms filterRelTol (%) and drops null overrides before dispatch.
 // The last run's settings in this project, and saved presets (useDialogSettings).
-const dialog = useDialogSettings('depth-maps', DEPTHMAP_DEFAULTS)
+const dialog = useDialogSettings('depth-maps', DEPTHMAP_DEFAULTS, { override: props.prefill })
 const settings = dialog.settings
 // Run stays disabled while a field is blank or out of range (rules = the inputs'
 // own min/max/step). The two overrides may be blank (= auto); fields hidden by

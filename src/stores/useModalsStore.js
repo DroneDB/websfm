@@ -142,6 +142,23 @@ export const useModalsStore = defineStore('modals', () => {
   watch(matchFeaturesOpen, (open) => {
     if (!open) matchOnlyIds.value = null
   })
+  // Depth Maps opened on these settings (a detail offered for this computer), or null.
+  const depthMapsPrefill = ref(null)
+  watch(depthMapsOpen, (open) => {
+    if (!open) depthMapsPrefill.value = null
+  })
+  // The question for the accuracy of GCPs that have none, before an adjustment:
+  // { points: [{ id, name }], answer({ preset? } | null) }, or null when none is asked.
+  const gcpAccuracyQuestion = ref(null)
+  function askGcpAccuracy(question) {
+    gcpAccuracyQuestion.value?.answer(null)
+    gcpAccuracyQuestion.value = question
+  }
+  function answerGcpAccuracy(choice) {
+    const question = gcpAccuracyQuestion.value
+    gcpAccuracyQuestion.value = null
+    question?.answer(choice)
+  }
   const infoImageId = ref(null)
   // Show information on a product: { cloudId } (sparse, dense, mesh) or { productId } (a DEM / ortho).
   const infoProduct = ref(null)
@@ -240,6 +257,10 @@ export const useModalsStore = defineStore('modals', () => {
     detectOnlyIds,
     matchOnlyIds,
     reconstructPrefill,
+    depthMapsPrefill,
+    gcpAccuracyQuestion,
+    askGcpAccuracy,
+    answerGcpAccuracy,
     infoImageId,
     infoProduct,
     fiducialDetectOpen,

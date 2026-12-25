@@ -16,6 +16,8 @@ import { useMatchesStore } from '../../stores/useMatchesStore.js'
 import { useSensorsStore } from '../../stores/useSensorsStore.js'
 import { useFootprintsStore } from '../../stores/useFootprintsStore.js'
 import { useAppContext } from '../../appContext.js'
+import { confirmGcpAccuracy } from '../../composables/usePipelineHost.js'
+import GcpAccuracyModal from './capacity/GcpAccuracyModal.vue'
 import { tilesSubject } from '../../core/products/tiles3d.js'
 import { classEntries } from '../../core/products/cloudStyle.js'
 import { regionClassCounts } from '../../core/products/exportFilter.js'
@@ -251,6 +253,8 @@ const {
   detectOnlyIds,
   matchOnlyIds,
   reconstructPrefill,
+  depthMapsPrefill,
+  gcpAccuracyQuestion,
   mergeCloudsOpen,
   meshOpen,
   orthoOpen,
@@ -259,6 +263,7 @@ const {
   toolModal,
   coregisterInitial,
 } = storeToRefs(useModalsStore())
+const { answerGcpAccuracy } = useModalsStore()
 const {
   applyCrsSuggestion,
   closeReconstructModal,
@@ -310,6 +315,10 @@ const {
   filmGuess,
   startMarkingPoint,
 } = useAppContext()
+// Georeference asks for the GCPs' accuracy first; given up, the dialog stays open.
+async function onGeoreference(request) {
+  if (await confirmGcpAccuracy()) await onGeoreferenceRun(request)
+}
 // Is the fitted scale still describing the current model + measurements? Read at
 // render time (not cached) because it depends on the marks, which the user edits
 // while the app is open. `scaleFitStatus` is the single owner of that rule.
@@ -511,7 +520,7 @@ const exportingFootprints = computed(
       :layers="polygonLayers"
       :places="georefPlaces"
       @close="georeferenceOpen = false"
-      @run="onGeoreferenceRun"
+      @run="onGeoreference"
     />
   </Teleport>
 
@@ -583,6 +592,7 @@ const exportingFootprints = computed(
       :region="reconstructionStore.activeRegion()"
       :model="reconstructionStore.mainSparseCloud"
       :scene-type="currentSceneType"
+      :prefill="depthMapsPrefill"
       @close="depthMapsOpen = false"
       @run="onDepthMapsRun"
     />
@@ -868,5 +878,10 @@ const exportingFootprints = computed(
       @close="mergeCloudsOpen = false"
       @run="onMergeCloudsRun"
     />
+  </Teleport>
+
+  <!-- Last, so that it opens over the dialog that asked. -->
+  <Teleport to="body">
+    <GcpAccuracyModal v-if="gcpAccuracyQuestion" :points="gcpAccuracyQuestion.points" @answer="answerGcpAccuracy" />
   </Teleport>
 </template>

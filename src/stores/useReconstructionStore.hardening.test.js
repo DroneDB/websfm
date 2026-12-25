@@ -34,6 +34,24 @@ it('stages DEM points as a disposable transferable buffer without detaching the 
   generate.mockRestore()
 })
 
+it.each([
+  ['fails', new Error('out of memory'), 'error'],
+  ['is cancelled', Object.assign(new Error('DEM cancelled'), { name: 'AbortError' }), 'idle'],
+])('keeps the DEM there was when a rebuild %s', async (_, error, status) => {
+  setActivePinia(createPinia())
+  useProjectsStore().persistenceAvailable = false
+  const store = useReconstructionStore()
+  store.importCloud({ count: 2, pos: new Float64Array([0, 0, 1, 1, 1, 2]) }, 'survey.las')
+  const dem = { id: 'd1', kind: 'dem', width: 1, height: 1, gsd: 1, data: new Float32Array(1), crs: 'local' }
+  store.rasterProducts = [dem]
+  const generate = vi.spyOn(workers, 'generateDem').mockRejectedValue(error)
+  await store.generateDem({ crs: 'local', replaceMain: true })
+  expect(generate).toHaveBeenCalledOnce()
+  expect(store.rasterProducts.map((p) => p.id)).toEqual(['d1'])
+  expect(store.reconStatus).toBe(status)
+  generate.mockRestore()
+})
+
 it('puts a computed product on the map unless it has no preview, whatever its frame', async () => {
   setActivePinia(createPinia())
   useProjectsStore().persistenceAvailable = false

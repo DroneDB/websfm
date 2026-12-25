@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 // The pool's cancel for a run's Cancel button (computeClient.js stopRun: ends the run's jobs,
 // or refuses its next one); `cancelRun` below is the button itself.
 import { stopRun as cancelWorkers, resetRun, runCommitted } from '../workers/computeClient.js'
@@ -12,6 +12,11 @@ import { isMsg, msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
 import { dialogRunTitle } from './useDialogBusy.js'
 import { runLocked, runLockTitle } from './useRunLock.js'
+import { dropRunTime } from './useRunTimes.js'
+import { lodWait } from '../stores/reconstruction/cloudLod.js'
+import { createRunEstimate } from '../core/dronedb/capacityGateEstimate.js'
+import { MESH_NEEDS_LOWER_QUALITY } from '../core/products/meshQuality.js'
+import { roughDuration } from '../core/runTimes.js'
 
 // A progress label is a string or a message; a message is a new object on every report,
 // so two are the same label when they say the same thing.
@@ -23,6 +28,8 @@ const sameLabel = (a, b) => a === b || (isMsg(a) && isMsg(b) && JSON.stringify(a
 // reconstruct:      function      — from useReconstructionStore
 // computeDepthMaps:  function      — from useReconstructionStore (dense Stage A)
 // densify:          function      — from useReconstructionStore (dense Stage B)
+// guards:           object        — what a run is checked against before it starts
+//                   (usePipelineHost createRunGuards); null ⇒ nothing is checked
 // How often the displayed counters may change. Worker progress events arrive far
 // faster than a user can read them (matchAll emits once per pair — thousands of
 // events on a big set), and each reactive write is a re-render. Same coalescing
@@ -45,6 +52,7 @@ export function usePipeline({
   generateMesh,
   editClouds,
   textureMesh,
+  guards = null,
 }) {
   const progressOpen = ref(false)
   // The run was started from a 3D tool's toolbox (Delete or Keep only of a selection):
@@ -81,6 +89,22 @@ export function usePipeline({
   // notification and the error toast once its modal has closed.
   const lastRun = ref(null)
   let runStartedAt = 0
+
+  // The time left to the orthophoto, in a project with limits (capacityGateEstimate.js).
+  const estimate = createRunEstimate()
+  let estimating = false
+  const progressEstimate = ref(null)
+  const estimateNow = (done, fraction) => estimate.report({ done, fraction, now: Date.now() })
+  // What the dialog shows: the run's label, or the wait for a point cloud's index, and
+  // the estimate where there is one.
+  const shownLabel = computed(() => {
+    const wait = lodWait.value
+    const label =
+      wait && !progressCancelling.value ? msg('capacity.waitForIndex', { name: wait.name }) : progressLabel.value
+    if (progressEstimate.value == null) return label
+    const left = msg('capacity.estimate', { time: roughDuration(progressEstimate.value) })
+    return label ? msg('capacity.labelled', { label, estimate: left }) : left
+  })
 
   // Cancellation. Loop-based ops (detect/match) poll `aborted` between items;
   // single-call ops (reconstruct) register a hard-cancel via `cancelImpl`.
@@ -123,6 +147,7 @@ export function usePipeline({
       progressPhase.value = pendingProgress.phase
       progressSeen.value = [...seenPhases]
     }
+    if (estimating) progressEstimate.value = pendingProgress.estimate ?? null
   }
 
   function scheduleFlush() {
@@ -161,6 +186,7 @@ export function usePipeline({
       label: label ?? '',
       fraction: maxFraction,
       phase: phase ?? pendingProgress.phase,
+      ...(estimating ? { estimate: estimateNow(done ?? 0, maxFraction) } : {}),
     }
     scheduleFlush()
   }
@@ -180,7 +206,7 @@ export function usePipeline({
     title,
     total = 0,
     onCancel = null,
-    { indeterminate = false, unit = '', steps = [], source = 'System', fromTool = false } = {},
+    { indeterminate = false, unit = '', steps = [], source = 'System', fromTool = false, timed = null } = {},
   ) {
     cancelScheduledFlush()
     resetRun()
@@ -204,6 +230,9 @@ export function usePipeline({
     maxFraction = 0
     lastFlush = 0
     pendingProgress = { current: 0, total, label: '', fraction: 0, phase: '' }
+    estimating = !!(timed && guards?.limits())
+    if (estimating) estimate.start(timed.step, { key: guards.projectId(), scale: timed.scale, now: Date.now() })
+    progressEstimate.value = estimating ? estimateNow(0, 0) : null
     aborted.value = false
     cancelImpl = onCancel
     errorsAtStart = useLog().errorCount()
@@ -232,6 +261,9 @@ export function usePipeline({
       startedAt: runStartedAt,
       endedAt: Date.now(),
     }
+    if (estimating) estimate.finish({ ok: ok && !aborted.value })
+    estimating = false
+    progressEstimate.value = null
     // A cancelled or failed run did not complete — don't reward it with a full bar.
     if (aborted.value || !ok) {
       progressOpen.value = false
@@ -263,6 +295,22 @@ export function usePipeline({
   }
 
   const refused = (reason, cancelled = false) => ({ ok: false, cancelled, reason })
+
+  // A step this computer cannot run is not started; the guard says why and, where the
+  // user is there to answer, offers `rerun`. → the run's refusal, or null to go on.
+  function blocked(step, settings, rerun) {
+    const verdict = guards?.check(step, settings)
+    if (!verdict) return null
+    dropRunTime()
+    return refused(guards.stop(step, verdict, rerun))
+  }
+  // An adjustment may first ask for what it needs (the accuracy of the GCPs); false: the
+  // user gave the run up.
+  async function mayAdjust() {
+    if (await guards.confirmAdjust()) return true
+    dropRunTime()
+    return false
+  }
 
   async function finishRun(ok = true, reason = '') {
     const cancelled = aborted.value
@@ -323,6 +371,8 @@ export function usePipeline({
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }
     }
+    const no = blocked('detect', settings)
+    if (no) return no
     // Model consent BEFORE openProgress — see ensureModels.
     const learned = learnedDetector(settings.detector)
     if (learned && !(await ensureModels([learned.modelId]))) {
@@ -351,6 +401,8 @@ export function usePipeline({
   async function runMatch(settings, opts = {}) {
     const ready = images.value.filter((img) => img.kpStatus === 'done' && (img.kpCount ?? 0) > 0)
     if (ready.length < 2) return refused('Matching requires at least two images with keypoints')
+    const no = blocked('match', settings)
+    if (no) return no
     // Model consent BEFORE openProgress — see ensureModels. Gated on the same
     // descriptor precondition useMatchesStore checks (LightGlue needs one
     // detector across all images): when it fails, matchAll must reach its own error first, so
@@ -385,6 +437,9 @@ export function usePipeline({
   async function runReconstruct(settings) {
     const ready = images.value.filter((img) => img.kpStatus === 'done' && (img.kpCount ?? 0) > 0)
     if (ready.length < 2) return refused('Sparse reconstruction requires at least two images with keypoints')
+    const no = blocked('sparse', settings)
+    if (no) return no
+    if (guards && !(await mayAdjust())) return refused('Cancelled', true)
     // Reconstruct is a single worker call — cancel by terminating the worker
     // (the store catches the resulting rejection and resets its status).
     return withProgress(
@@ -403,11 +458,13 @@ export function usePipeline({
   // by terminating the worker (the store catches the rejection and resets status).
   // `opts.resume`: continue a run a dead tab stopped (useStoppedRuns).
   async function runComputeDepthMaps(settings, opts = {}) {
+    const no = blocked('depth', settings, (quality) => runComputeDepthMaps({ ...settings, quality, maxDim: null }))
+    if (no) return no
     return withProgress(
       msg('progress.title.depth'),
       images.value.length,
       () => cancelWorkers('depth maps cancelled'),
-      { unit: 'images', source: 'Dense' },
+      { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
       async () => {
         await computeDepthMaps(settings, report, opts)
         return finishRun()
@@ -417,14 +474,19 @@ export function usePipeline({
 
   // Dense Stage B — fuse the depth maps into the dense cloud.
   async function runDensify(settings) {
+    const no = blocked('dense', settings)
+    if (no) return no
     return withProgress(
       msg('progress.title.dense'),
       1,
       () => cancelWorkers('densify cancelled'),
-      { indeterminate: true, unit: 'maps', steps: FUSION_STEPS, source: 'Dense' },
+      { indeterminate: true, unit: 'maps', steps: FUSION_STEPS, source: 'Dense', timed: { step: 'dense' } },
       async () => {
-        await densify(settings, report)
-        return finishRun()
+        const result = await densify(settings, report)
+        const done = await finishRun()
+        // Refused by the fusion's own memory plan: lower detail is what there is to offer.
+        const reason = result?.refused ? guards?.stopMemory('dense') : null
+        return reason ? refused(reason) : done
       },
     )
   }
@@ -432,11 +494,13 @@ export function usePipeline({
   // Products — DEM (rasterise a height grid). Single worker call; cancel by
   // terminating the worker (the store catches the rejection and resets status).
   async function runGenerateDem(settings) {
+    const no = blocked('dem', settings)
+    if (no) return no
     return withProgress(
       msg('progress.title.dem'),
       1,
       () => cancelWorkers('DEM cancelled'),
-      { indeterminate: true, source: 'Products' },
+      { indeterminate: true, source: 'Products', timed: { step: 'dem' } },
       async () => {
         await generateDem(settings, report)
         return finishRun()
@@ -446,11 +510,13 @@ export function usePipeline({
 
   // Products — orthophoto (reproject the DEM through the cached depth maps).
   async function runGenerateOrtho(settings) {
+    const no = blocked('ortho', settings)
+    if (no) return no
     return withProgress(
       msg('progress.title.ortho'),
       1,
       () => cancelWorkers('orthophoto cancelled'),
-      { indeterminate: true, source: 'Products' },
+      { indeterminate: true, source: 'Products', timed: { step: 'ortho' } },
       async () => {
         await generateOrtho(settings, report)
         return finishRun()
@@ -461,14 +527,19 @@ export function usePipeline({
   // Products — mesh (screened Poisson over the dense cloud). Single worker call;
   // cancel by terminating the worker (the store catches the rejection).
   async function runGenerateMesh(settings) {
+    const no = blocked('mesh', settings)
+    if (no) return no
     return withProgress(
       msg('progress.title.mesh'),
       1,
       () => cancelWorkers('mesh cancelled'),
       { indeterminate: true, source: 'Products' },
       async () => {
-        await generateMesh(settings, report)
-        return finishRun()
+        const result = await generateMesh(settings, report)
+        if (result?.error?.code !== MESH_NEEDS_LOWER_QUALITY) return finishRun()
+        const done = await finishRun(false, 'The mesh needs a lower quality')
+        guards?.offerMesh(result.error, (lower) => runGenerateMesh({ ...settings, ...lower }))
+        return done
       },
     )
   }
@@ -498,6 +569,12 @@ export function usePipeline({
       'mesh-crop',
       'mesh-sample',
     ])
+    // Gradual selection and Optimize cameras adjust the sparse model again.
+    if (guards && (request.mode === 'sparse' || request.mode === 'optimize')) {
+      const no = blocked('sparse', request.settings)
+      if (no) return no
+      if (!(await mayAdjust())) return refused('Cancelled', true)
+    }
     return withProgress(
       EDIT_MODES.has(request.mode) ? msg(`progress.title.edit.${request.mode}`) : msg('progress.title.editCloud'),
       1,
@@ -516,6 +593,8 @@ export function usePipeline({
   // Tools — mesh texture (reconstruction/meshTexture.js). One worker call with real
   // progress (visibility, selection, bake); cancel by terminating the worker.
   async function runTextureMesh(request) {
+    const no = blocked('texture', request.settings)
+    if (no) return no
     return withProgress(
       msg('progress.title.texture'),
       100,
@@ -534,7 +613,7 @@ export function usePipeline({
     progressTitle,
     progressCurrent,
     progressTotal,
-    progressLabel,
+    progressLabel: shownLabel,
     progressUnit,
     progressPhase,
     progressSteps,

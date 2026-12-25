@@ -51,7 +51,8 @@ export function createFusionRun({
   // Fusion over saved maps on `workers` pool slots. The plan's preflight already counted
   // every worker's input, accumulator and the join; a plan that cannot split (small
   // scene, tight budget) runs whole on one worker without repeating the pre-passes.
-  // Returns { cloud, summary } or null (refused, already logged).
+  // Returns { cloud, summary }, { refused: true } (by the memory plan, already logged) or
+  // null (superseded).
   async function densifyParallel(mapsInput, settings, budget, workers, onProgress, stillCurrent) {
     const t0 = performance.now()
     // Each worker's comparison cache (DENSE_TUNING.densifyCacheMaxMiB); the plan's
@@ -108,7 +109,8 @@ export function createFusionRun({
         onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, PLAN_SHARE * (f ?? 0), 'plan'),
       },
     )
-    if (refused || !plan || !stillCurrent()) return null
+    if (refused) return { refused: true }
+    if (!plan || !stillCurrent()) return null
     if (plan.workers <= 1) {
       const { cloud, summary } = await workerDensify(
         { maps: mapsInput, streamed: true, settings: { ...fuseSettings, plan } },
@@ -336,6 +338,10 @@ export function createFusionRun({
           if (!done) reconStatus.value = 'error'
           return
         }
+        if (done.refused) {
+          reconStatus.value = 'error'
+          return { refused: true }
+        }
         closing(upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain }), maps.length)
         // The wall clock of the whole run (the Quality Report's run strip).
         denseSummary.value = { ...done.summary, wallMs: performance.now() - tRun }
@@ -381,7 +387,7 @@ export function createFusionRun({
       // Refused by fusion's measured pre-flight (logged there with its numbers).
       if (refused) {
         reconStatus.value = 'error'
-        return
+        return { refused: true }
       }
       // The worker returns the cloud already split (Float32 pos, Uint8 col, Float32
       // world-space normals for the Poisson mesh), assembled from its fusion slabs.

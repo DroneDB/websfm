@@ -1,6 +1,5 @@
-import { computeSourceOf, pyramidSource } from '../utils/image.js'
+import { computeSourceOf } from '../utils/image.js'
 import { photosLocation } from '../core/places.js'
-import { needsPyramid } from '../core/io/rasterPyramid.js'
 import { ref, markRaw, computed } from 'vue'
 import { createIngest } from './images/ingest.js'
 import { createDetection } from './images/detection.js'
@@ -10,20 +9,16 @@ import { createMaskImport } from './images/maskImport.js'
 import { createPhotoText } from './images/photoText.js'
 import { createKeypointCache } from './images/keypointCache.js'
 import { defineStore } from 'pinia'
-import { isTiff, canDecodeTiffNatively, nativeTiffBitsOk, nativeTiffDecodeResult } from '../utils/tiff.js'
-import {
-  transcodeTiff,
-  buildPyramid,
-  POOL_SIZE,
-  imageQuality as imageQualityWorker,
-  maskCompose,
-  maskPaintLayer,
-} from '../workers/computeClient.js'
+import { isTiff, nativeTiffDecodeResult } from '../utils/tiff.js'
+import { POOL_SIZE, imageQuality as imageQualityWorker, maskCompose, maskPaintLayer } from '../workers/computeClient.js'
 import { encodeSignature, decodeSignature, nearDuplicates } from '../core/features/imageQuality.js'
 import { captureSeconds } from '../core/sfm/rollingShutter.js'
 import { dataUrlToBlob } from '../utils/maskCanvas.js'
 import { useLog } from '../composables/useLog.js'
 import * as opfs from '../utils/opfs.js'
+import { writeProjectSource } from '../utils/opfs/projects.js'
+import { createPixelLoader } from './images/pixels.js'
+import { withoutLocalFields } from '../core/dronedb/projectState.js'
 import { createDocumentSaver } from '../utils/documentSaver.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
@@ -98,6 +93,7 @@ export const useImagesStore = defineStore('images', () => {
 
   // Persist only when a project is open and OPFS is usable (see useProjectsStore).
   const isPersisting = () => projects.isPersisting
+  const loadPixels = createPixelLoader({ isPersisting, log })
 
   // Keypoints: on disk, resident in a byte-budgeted LRU (images/keypointCache.js).
   const {
@@ -238,7 +234,7 @@ export const useImagesStore = defineStore('images', () => {
     const proj = projects.projects.find((p) => p.id === pid)
     if (!proj) return null
     return {
-      ...proj,
+      ...withoutLocalFields(proj),
       // Written from memory, so in this version's format (core/projectFormat.js). This
       // version opened it, so it is the newest that did (switchProject stamped it).
       formatVersion: PROJECT_FORMAT_VERSION,
@@ -254,6 +250,9 @@ export const useImagesStore = defineStore('images', () => {
           uuid: img.uuid,
           name: img.name,
           sourceName: img.sourceName ?? img.name,
+          // A photo that is an entry of a dataset: its name and path there, and the
+          // entry's hash. Absent ⇒ not from a dataset.
+          ...(img.datasetPath ? { originalName: img.originalName, datasetPath: img.datasetPath, hash: img.hash } : {}),
           kpStatus: img.kpStatus,
           kpCount: img.kpCount,
           kpMs: img.kpMs,
@@ -782,6 +781,7 @@ export const useImagesStore = defineStore('images', () => {
     if (!img) return
     releasePreview(img.depth)
     img.depth = previewOf(source)
+    img.hasDepthRecord = !!img.depth
     if (!quiet) log(img.depth ? `Depth map saved: ${img.name}` : `Depth map cleared: ${img.name}`, 'debug', 'Images')
     if (isPersisting()) {
       const pid = projects.currentProjectId
@@ -887,6 +887,11 @@ export const useImagesStore = defineStore('images', () => {
       uuid: record.uuid,
       name: record.name,
       sourceName: record.sourceName ?? record.name,
+      originalName: record.originalName ?? null,
+      datasetPath: record.datasetPath ?? null,
+      hash: record.hash ?? null,
+      // The original of a dataset photo is not in this browser: found again at each open.
+      sourceMissing: false,
       url: null,
       computeUrl: null,
       file: null,
@@ -963,6 +968,7 @@ export const useImagesStore = defineStore('images', () => {
       ...(records.some((r) => r.hasDepth) ? ['depthmaps'] : []),
     ]
     const dirs = await opfs.projectSubDirs(projectId, dirNames).catch(() => null)
+    const missingSources = []
     await mapConcurrent(records, 12, async (record, index) => {
       // `images` is a deep ref: assigning `restored` above makes its entries
       // reactive proxies, but the entries retained in the local `restored` array
@@ -971,109 +977,29 @@ export const useImagesStore = defineStore('images', () => {
       // Always mutate the proxy owned by the store.
       const img = images.value[index]
       try {
-        // Load the original lazily — a TIFF cache hit needs neither the
-        // original nor a (re-)decode, so we skip the OPFS read entirely there.
-        let blob = null
-        const loadOriginal = async () => (blob ??= await opfs.loadImageBlob(projectId, record.uuid, dirs))
-        // OPFS keeps the original file, so TIFFs need the same transcode as on
-        // ingest (the Blob has no name, so classify by the record's name).
-        let url,
-          computeUrl,
-          computePyramid = null
-        const pyr =
-          isTiff(record.sourceName ?? record.name) &&
-          (record.pyramidIndex || (record.meta?.width && needsPyramid(record.meta.width, record.meta.height)))
-        if (pyr) {
-          // Past the canvas limit: the reduced display JPEG + the tile container, or a
-          // rebuild from the original when either is missing.
-          const [displayBlob, pyramidBlob] = await Promise.all([
-            opfs.loadImageDerivedBlob(projectId, record.uuid, 'display'),
-            opfs.loadImageDerivedBlob(projectId, record.uuid, 'pyramid'),
-          ])
-          let index = record.pyramidIndex
-          let display = displayBlob,
-            container = pyramidBlob
-          if (!(index && display && container && container.size === index.bytes)) {
-            log(`Building tiled pyramid (no cache): ${record.name}`, 'info', 'Images')
-            const t = await buildPyramid(await loadOriginal())
-            index = t.index
-            display = t.displayBlob
-            container = t.blob
-            if (isPersisting()) {
-              opfs
-                .saveImageDerived(projectId, record.uuid, 'display', display)
-                .catch((err) =>
-                  log(`Saving the display copy of ${record.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                )
-              opfs
-                .saveImageDerived(projectId, record.uuid, 'pyramid', container)
-                .catch((err) =>
-                  log(`Saving the image pyramid of ${record.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                )
-            }
-          } else {
-            log(`Restored tiled pyramid from cache: ${record.name}`, 'info', 'Images')
-          }
-          url = URL.createObjectURL(display)
-          computeUrl = null
-          computePyramid = markRaw(pyramidSource(record.uuid, index, container))
-          img.pyramidIndex = markRaw(index)
-        } else if (isTiff(record.sourceName ?? record.name)) {
-          // Native-decode probe is session-cached; only feed it the original on
-          // the first TIFF, when the result isn't known yet.
-          const known = nativeTiffDecodeResult()
-          const engine = known !== null ? known : await canDecodeTiffNatively(await loadOriginal())
-          if (engine && (await nativeTiffBitsOk(await loadOriginal()))) {
-            url = URL.createObjectURL(await loadOriginal())
-            computeUrl = url
-          } else {
-            // Prefer the OPFS transcode cache (both blobs required — a partial
-            // cache must not leave computeUrl pointing at nothing). Fall back to
-            // a fresh transcode and backfill so older projects heal on reopen.
-            const [displayBlob, computeBlob] = await Promise.all([
-              opfs.loadImageDerivedBlob(projectId, record.uuid, 'display'),
-              opfs.loadImageDerivedBlob(projectId, record.uuid, 'compute'),
-            ])
-            if (displayBlob && computeBlob) {
-              url = URL.createObjectURL(displayBlob)
-              computeUrl = URL.createObjectURL(computeBlob)
-              log(`Restored TIFF from cache: ${record.name}`, 'info', 'Images')
-            } else {
-              log(`Transcoding TIFF (no cache): ${record.name}`, 'info', 'Images')
-              const t = await transcodeTiff(await loadOriginal())
-              url = URL.createObjectURL(t.displayBlob)
-              computeUrl = URL.createObjectURL(t.computeBlob)
-              if (isPersisting()) {
-                opfs
-                  .saveImageDerived(projectId, record.uuid, 'display', t.displayBlob)
-                  .catch((err) =>
-                    log(`Saving the display copy of ${record.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                  )
-                opfs
-                  .saveImageDerived(projectId, record.uuid, 'compute', t.computeBlob)
-                  .catch((err) =>
-                    log(`Saving the working copy of ${record.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                  )
-              }
-            }
-          }
+        // A photo of a dataset whose original is not here keeps everything the project
+        // holds about it (features, mask, depth preview), only not its pixels.
+        if (record.datasetPath && (await originalMissing(projectId, record.uuid, dirs))) {
+          Object.assign(img, {
+            sourceMissing: true,
+            previewPending: false,
+            previewFailed: true,
+            previewFailReason: 'source-lost',
+          })
+          missingSources.push(record.datasetPath)
         } else {
-          url = URL.createObjectURL(await loadOriginal())
-          computeUrl = url
+          const pixels = await loadPixels(record, projectId, dirs)
+          if (
+            generation !== restoreGeneration ||
+            projectId !== projects.currentProjectId ||
+            !images.value.includes(img)
+          ) {
+            URL.revokeObjectURL(pixels.url)
+            if (pixels.computeUrl && pixels.computeUrl !== pixels.url) URL.revokeObjectURL(pixels.computeUrl)
+            return
+          }
+          Object.assign(img, pixels, { previewPending: false })
         }
-        if (
-          generation !== restoreGeneration ||
-          projectId !== projects.currentProjectId ||
-          !images.value.includes(img)
-        ) {
-          URL.revokeObjectURL(url)
-          if (computeUrl && computeUrl !== url) URL.revokeObjectURL(computeUrl)
-          return
-        }
-        img.url = url
-        img.computeUrl = computeUrl
-        img.computePyramid = computePyramid
-        img.previewPending = false
         // The OPFS Files themselves: nothing is read until a viewer or worker decodes.
         if (record.hasMask) img.mask = previewOf(await opfs.loadMaskFile(projectId, record.uuid, dirs))
         if (record.maskPaint) {
@@ -1103,6 +1029,10 @@ export const useImagesStore = defineStore('images', () => {
       }
     })
     if (generation === restoreGeneration && projectId === projects.currentProjectId) {
+      for (const path of missingSources.slice(0, 20))
+        log(`Original missing: ${path} — the photo is in the project without its pixels`, 'warn', 'Project')
+      if (missingSources.length > 20)
+        log(`Originals missing for ${pluralize(missingSources.length - 20, 'more photo')}`, 'warn', 'Project')
       // A project made before the index kept a location gets one when it opens.
       projects.setProjectLocation(photosLocation(images.value.map((img) => img.meta)))
       log(
@@ -1111,6 +1041,35 @@ export const useImagesStore = defineStore('images', () => {
         'Project',
       )
     }
+  }
+
+  // Whether storage holds no original of a photo (any other failure is not "missing").
+  async function originalMissing(projectId, uuid, dirs) {
+    try {
+      await opfs.loadImageBlob(projectId, uuid, dirs)
+      return false
+    } catch (error) {
+      if (error?.name === 'NotFoundError') return true
+      throw error
+    }
+  }
+
+  /**
+   * Put the downloaded original of a photo of the open project in place (`blob` a Blob,
+   * or anything with `stream()`) and show the photo again. → false when no photo of
+   * that uuid is waiting for one.
+   */
+  async function supplyOriginal(uuid, blob) {
+    const img = images.value.find((i) => i.uuid === uuid)
+    const projectId = projects.currentProjectId
+    if (!img?.sourceMissing || !isPersisting()) return false
+    await writeProjectSource(projectId, `images/${uuid}`, blob)
+    const pixels = await loadPixels(img, projectId)
+    if (projectId !== projects.currentProjectId || !images.value.includes(img)) return false
+    urlHeal.delete(uuid)
+    Object.assign(img, pixels, { sourceMissing: false, previewFailed: false, previewFailReason: null })
+    thumbnails.requestThumbnail(img)
+    return true
   }
 
   // Tools ▸ Images ▾ ▸ Image quality: score each image's sharpness and exposure
@@ -1211,6 +1170,7 @@ export const useImagesStore = defineStore('images', () => {
   return {
     onImageRemoved,
     readOriginal,
+    supplyOriginal,
     images,
     selectedId,
     imageGroups,

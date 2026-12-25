@@ -28,6 +28,9 @@ import {
 } from '../core/io/folderProject.js'
 import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
+import { createDatasetProjects } from './useProjectsStore.dataset.js'
+import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
+import { projectRevision } from '../utils/projectFile.js'
 import { INTERNAL_DIR, isLogPath } from '../core/projectLayout.js'
 import { editCommand } from '../core/help/consoleEdits.js'
 
@@ -146,7 +149,32 @@ export const useProjectsStore = defineStore('projects', () => {
     const index = await opfs.readIndex()
     if (index?.projects) projects.value = index.projects
     indexBaseline = snapshotOf(projects.value)
-    return index?.lastOpenedId || null
+    const last = index?.lastOpenedId || null
+    const other = projects.value.find((p) => p.id === last && !isOwned(p))
+    return other ? null : last
+  }
+
+  // ── Whose projects ──────────────────────────────────────────────────────────
+  // All users of a browser profile share its storage. `projects` stays the whole list
+  // (the index is written from it); `visibleProjects` is what the UI shows, and every
+  // action on a project checks its owner. Set by the build that has users; without
+  // `restrict` every project is everyone's.
+  const currentUserId = ref(null)
+  const restrictToUser = ref(false)
+  function setCurrentUser(userId, { restrict = false } = {}) {
+    currentUserId.value = userId ?? null
+    restrictToUser.value = restrict
+  }
+  const isOwned = (p) => isOwnedBy(p, currentUserId.value, restrictToUser.value)
+  const visibleProjects = computed(() => projects.value.filter(isOwned))
+  function assertOwned(id) {
+    const p = projects.value.find((p) => p.id === id)
+    if (p && !isOwned(p)) throw new ProjectAccessError()
+  }
+  // What a new project's entry says about its owner; refused when nobody is signed in.
+  function ownerFields() {
+    if (restrictToUser.value && currentUserId.value == null) throw new ProjectAccessError()
+    return currentUserId.value != null ? { userId: currentUserId.value } : {}
   }
 
   function saveIndex() {
@@ -182,7 +210,8 @@ export const useProjectsStore = defineStore('projects', () => {
   function syncIndex() {
     return persistenceLock('project-index', async () => {
       const latest = (await opfs.readIndex())?.projects ?? []
-      const changes = projectIndexChanges(indexBaseline, latest)
+      // No notice names another user's project.
+      const changes = projectIndexChanges(indexBaseline.filter(isOwned), latest.filter(isOwned))
       projects.value = mergeProjectIndex(latest, indexBaseline, snapshotOf(projects.value))
       indexBaseline = snapshotOf(latest)
       return changes
@@ -224,12 +253,21 @@ export const useProjectsStore = defineStore('projects', () => {
   async function createProject(name, sceneType, crs = 'EPSG:4326') {
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
-    const entry = { id, name, sceneType, crs, createdAt: now, lastModified: now, createdWithVersion: appVersion }
+    const entry = {
+      id,
+      name,
+      sceneType,
+      crs,
+      createdAt: now,
+      lastModified: now,
+      createdWithVersion: appVersion,
+      ...ownerFields(),
+    }
     // Persist the project before exposing it as current. If storage fails the
     // caller remains in the old project instead of selecting a half-created one.
     const newLease = await acquireProjectLease(id)
     try {
-      await opfs.writeProject(id, { ...entry, images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
     } catch (error) {
       newLease()
       discardPersistenceFailure(`writeProject:${id}`)
@@ -260,6 +298,7 @@ export const useProjectsStore = defineStore('projects', () => {
   }
 
   async function setProjectCrs(id, crs, onChanged) {
+    assertOwned(id)
     const p = projects.value.find((p) => p.id === id)
     if (!p || p.crs === crs) return
     const prevCrs = p.crs || 'EPSG:4326'
@@ -282,6 +321,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // folder project that ALSO means "not connected" — the caller distinguishes
   // the two via `openPlan(id)`, which it must consult first.
   async function switchProject(id) {
+    assertOwned(id)
     const p = projects.value.find((p) => p.id === id)
     if (!p) return null
     // Read first, commit second. Folder permission and corrupt/missing project
@@ -352,6 +392,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // the defaults that depend on it (detection resolution, depth-map consistent views,
   // the dense cloud's position, the aerial-only tools); results made before are kept.
   async function setSceneType(id, sceneType) {
+    assertOwned(id)
     const p = projects.value.find((p) => p.id === id)
     if (!p || !SCENE_TYPES.includes(sceneType) || p.sceneType === sceneType) return false
     p.sceneType = sceneType
@@ -366,6 +407,7 @@ export const useProjectsStore = defineStore('projects', () => {
   }
 
   async function renameProject(id, newName) {
+    assertOwned(id)
     const p = projects.value.find((p) => p.id === id)
     if (!p) return false
     p.name = newName
@@ -379,6 +421,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // user's own disk and removing them is not ours to do (opfs.deleteProject
   // enforces that; the picker's confirm text says so).
   async function deleteProjectById(id) {
+    assertOwned(id)
     const temporaryLease = leasedId === id ? null : await acquireProjectLease(id)
     try {
       // Off the list only once its storage is gone: a failed removal leaves it listed.
@@ -393,7 +436,7 @@ export const useProjectsStore = defineStore('projects', () => {
         releaseLease = null
         leasedId = null
       }
-      return projects.value[0]?.id || null
+      return visibleProjects.value[0]?.id || null
     } finally {
       temporaryLease?.()
     }
@@ -416,8 +459,13 @@ export const useProjectsStore = defineStore('projects', () => {
   // reading project.json from an unpermitted handle just fails, and the failure
   // is indistinguishable from a corrupt project.
   async function openPlan(id) {
+    assertOwned(id)
     const entry = projectEntry(id)
-    if (!isFolderProject(entry)) return folderOpenPlan({ entry })
+    if (!isFolderProject(entry)) {
+      // A replacement from a dataset that a closed tab left half done.
+      if (entry?.dataset) await dataset.finishPendingImport(id)
+      return folderOpenPlan({ entry })
+    }
     const handle = await loadProjectHandle(id)
     let permission = null
     if (handle) {
@@ -428,7 +476,10 @@ export const useProjectsStore = defineStore('projects', () => {
       }
     }
     const plan = folderOpenPlan({ entry, handle, permission })
-    if (plan.action === 'open') opfs.setProjectRoot(id, handle)
+    if (plan.action === 'open') {
+      opfs.setProjectRoot(id, handle)
+      if (entry.dataset) await dataset.finishPendingImport(id)
+    }
     return { ...plan, handle }
   }
 
@@ -436,6 +487,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // without one, which is exactly why this is a separate action behind a button
   // rather than a retry inside openPlan.
   async function reconnectProjectFolder(id) {
+    assertOwned(id)
     const handle = await loadProjectHandle(id)
     if (!handle) return { ok: false, error: msg('error.folder.linkLost') }
     let permission
@@ -459,6 +511,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // Re-point an existing folder project at a freshly picked directory (folder
   // moved / renamed / handle lost).
   async function relinkProjectFolder(id, dirHandle) {
+    assertOwned(id)
     const data = await opfs.readJsonAt(dirHandle, 'project.json')
     const verdict = adoptFolderVerdict({ hasProjectJson: !!data, isEmpty: await opfs.dirIsEmpty(dirHandle) })
     if (!verdict.ok) return verdict
@@ -491,6 +544,7 @@ export const useProjectsStore = defineStore('projects', () => {
       createdWithVersion: appVersion,
       storage: STORAGE_FOLDER,
       folderName: dirHandle.name,
+      ...ownerFields(),
     }
     // As createProject: this tab holds the new project's lease, and a failure leaves the
     // old project current (the files written in the user's folder are left there).
@@ -502,7 +556,7 @@ export const useProjectsStore = defineStore('projects', () => {
     try {
       opfs.setProjectRoot(id, dirHandle)
       await saveProjectHandle(id, dirHandle)
-      await opfs.writeProject(id, { ...entry, images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
     } catch (error) {
       await undoRoot()
       newLease()
@@ -541,8 +595,11 @@ export const useProjectsStore = defineStore('projects', () => {
     const verdict = adoptFolderVerdict({ hasProjectJson: !!data, isEmpty: await opfs.dirIsEmpty(dirHandle) })
     if (!verdict.ok) return verdict
 
-    // Re-adopting a folder already in the list re-links it instead of duplicating.
+    // Re-adopting a folder already in the list re-links it instead of duplicating. A
+    // folder of another user's project is not taken over.
     const existing = projects.value.find((p) => p.id === data.id)
+    if (existing && !isOwned(existing)) return { ok: false, error: new ProjectAccessError().message }
+    const owner = ownerFields()
     if (existing) {
       const res = await relinkProjectFolder(existing.id, dirHandle)
       return res.ok ? { ok: true, id: existing.id } : res
@@ -560,10 +617,11 @@ export const useProjectsStore = defineStore('projects', () => {
       createdWithVersion: data.createdWithVersion || null,
       storage: STORAGE_FOLDER,
       folderName: dirHandle.name,
+      ...owner,
     }
     opfs.setProjectRoot(id, dirHandle)
     await saveProjectHandle(id, dirHandle)
-    if (data.id !== id) await opfs.writeProject(id, { ...data, id })
+    if (data.id !== id) await opfs.writeProject(id, { ...withoutLocalFields(data), id })
     projects.value.push(entry)
     await saveIndex()
     return { ok: true, id }
@@ -599,10 +657,31 @@ export const useProjectsStore = defineStore('projects', () => {
     }
   }
 
+  // A move writes every file anew, so the write times in the revision marker change
+  // although no content does: a project that was saved stays saved.
+  async function keepingSavedState(id, move) {
+    assertOwned(id)
+    const saved = projectEntry(id)?.dataset?.savedRevision
+    if (!saved) return move()
+    await openPlan(id) // a folder project's files are reached through its handle
+    const unchanged = (await projectRevision(id)) === saved
+    const res = await move()
+    const entry = projectEntry(id)
+    if (unchanged && res.ok && entry) {
+      const revision = await projectRevision(id)
+      entry.revision = revision
+      entry.dataset = { ...entry.dataset, savedRevision: revision }
+      await saveIndex()
+    }
+    return res
+  }
+
   // `keepBrowserCopy`: a move during a run (browser storage full) leaves the OPFS tree
   // in place, because the run still reads files from it; dropBrowserCopy deletes it
   // once the run has ended, or at the next open if the tab closed first.
-  async function moveProjectToFolder(
+  const moveProjectToFolder = (id, dirHandle, options) =>
+    keepingSavedState(id, () => moveToFolderNow(id, dirHandle, options))
+  async function moveToFolderNow(
     id,
     dirHandle,
     { confirmed = false, onProgress = null, keepBrowserCopy = false } = {},
@@ -651,7 +730,8 @@ export const useProjectsStore = defineStore('projects', () => {
     await saveIndex()
   }
 
-  async function moveProjectToBrowser(id, { onProgress = null } = {}) {
+  const moveProjectToBrowser = (id, options) => keepingSavedState(id, () => moveToBrowserNow(id, options))
+  async function moveToBrowserNow(id, { onProgress = null } = {}) {
     let entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
     if (!isFolderProject(entry)) return { ok: false, error: msg('error.folder.alreadyInBrowser') }
@@ -695,6 +775,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // copy's source. Returns { ok, id, name, files, bytes } or { ok: false, error,
   // needsConfirm? } (a folder that is not empty, as for a move).
   async function duplicateProject(id, { dirHandle = null, confirmed = false, onProgress = null } = {}) {
+    assertOwned(id)
     const entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
     let source
@@ -703,6 +784,7 @@ export const useProjectsStore = defineStore('projects', () => {
       if (plan.action !== 'open') return { ok: false, error: msg('error.folder.connectFirst') }
       source = plan.handle
     } else {
+      await openPlan(id) // finishes a replacement from a dataset left half done
       source = await opfs.getOpfsProjectDir(id)
     }
     if (dirHandle) {
@@ -750,8 +832,13 @@ export const useProjectsStore = defineStore('projects', () => {
         lastModified: now,
         createdWithVersion: entry.createdWithVersion ?? null,
         ...(dirHandle ? { storage: STORAGE_FOLDER, folderName: dirHandle.name } : {}),
+        ...ownerFields(),
+        // A new project: it belongs to the same dataset, but is saved there as a new file.
+        ...(entry.dataset
+          ? { dataset: { org: entry.dataset.org, ds: entry.dataset.ds, limits: entry.dataset.limits } }
+          : {}),
       }
-      await opfs.updateProject(newId, (data) => ({ ...data, ...copy }))
+      await opfs.updateProject(newId, (data) => ({ ...data, ...withoutLocalFields(copy) }))
       projects.value.push(copy)
       await saveIndex()
       return { ok: true, id: newId, name, ...copied }
@@ -773,6 +860,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // → { cancelled } | { fileName, archiveBytes, … }. Throws with a user-facing
   // message (too large, no data, write failed) for the caller to surface.
   async function exportProject(id, { includeDerived = true, onProgress = null, onLog = null } = {}) {
+    assertOwned(id)
     await flushPersistence()
     const project = projects.value.find((p) => p.id === id)
     if (!project) throw new Error('project not found')
@@ -803,6 +891,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // normal restore path.
   async function importProject(file, { onProgress = null, onLog = null, dirHandle = null } = {}) {
     if (!persistenceAvailable.value) throw new Error('browser storage is unavailable — cannot import a project')
+    const owner = ownerFields()
 
     // Validate before writing a single byte: the manifest is the archive's first
     // entry, so this costs a few kB rather than a multi-GB unpack-then-reject.
@@ -850,9 +939,10 @@ export const useProjectsStore = defineStore('projects', () => {
       lastModified: now,
       createdWithVersion: data.createdWithVersion || null,
       ...(dirHandle ? { storage: STORAGE_FOLDER, folderName: dirHandle.name } : {}),
+      ...owner,
     }
     if (dirHandle) await saveProjectHandle(id, dirHandle)
-    await opfs.writeProject(id, { ...data, ...entry })
+    await opfs.writeProject(id, { ...withoutLocalFields(data), ...withoutLocalFields(entry) })
     projects.value.push(entry)
     await saveIndex()
     return id
@@ -883,9 +973,29 @@ export const useProjectsStore = defineStore('projects', () => {
     await saveIndex()
   }
 
+  const dataset = createDatasetProjects({
+    projects,
+    visibleProjects,
+    currentProjectId,
+    persistenceAvailable,
+    projectEntry,
+    assertOwned,
+    ownerFields,
+    syncIndex,
+    saveIndex,
+    openPlan,
+    holdSaves,
+    endSwitch,
+    leasedId: () => leasedId,
+  })
+
   return {
     persistenceAvailable,
     projects,
+    visibleProjects,
+    currentUserId,
+    setCurrentUser,
+    ...dataset,
     currentProjectId,
     currentProject,
     currentProjectName,

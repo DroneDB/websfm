@@ -100,5 +100,19 @@ describe('addImages with extras and fromStorage', () => {
     expect(store.images.map((img) => img.name)).toEqual(['photo.jpg', 'photo (2).jpg', 'photo (3).jpg'])
     expect(new Set(store.images.map((img) => img.id)).size).toBe(3)
     expect(store.images.every((img) => img.sourceName === 'photo.jpg')).toBe(true)
+
+    // A dataset entry is one photo, however often it is downloaded again.
+    const entry = { path: 'f1/photo.jpg', hash: 'h', name: 'f1_photo.jpg' }
+    for (const lastModified of [6, 7]) {
+      const download = new File([new Uint8Array(10)], 'photo.jpg', { type: 'image/jpeg', lastModified })
+      await store.addImages([download], null, { datasetPhotos: new Map([[download, entry]]) })
+    }
+    expect(store.images).toHaveLength(4)
+    expect(store.images[3]).toMatchObject({
+      name: 'f1_photo.jpg',
+      originalName: 'photo.jpg',
+      datasetPath: 'f1/photo.jpg',
+      hash: 'h',
+    })
   })
 })

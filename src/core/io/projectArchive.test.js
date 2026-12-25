@@ -3,6 +3,7 @@ import {
   PROJECT_ARCHIVE_VERSION,
   ARCHIVE_DERIVED_DIRS,
   shouldArchivePath,
+  shouldSaveToDataset,
   archiveCompression,
   buildManifest,
   validateManifest,
@@ -37,6 +38,24 @@ describe('shouldArchivePath', () => {
     // A same-named file at the root is not the directory.
     expect(shouldArchivePath('images/abc', { includeDerived: false })).toBe(true)
     expect(shouldArchivePath('gcps.json', { includeDerived: false })).toBe(true)
+  })
+})
+
+describe('shouldSaveToDataset', () => {
+  const referenced = new Set(['images/in-the-dataset'])
+  it.each([
+    ['images/of-this-computer', {}, true],
+    ['images/in-the-dataset', {}, false],
+    ['lod/c1.lod', {}, true],
+    ['products/dem.json', {}, true],
+    ['internal/dialogs.json', {}, true],
+    ['depthmaps/a.png', {}, false],
+    ['depthmaps/a.png', { includeDepthmaps: true }, true],
+    ['images-derived/a.thumb', { includeDepthmaps: true }, false],
+    ['internal/log.ndjson', {}, false],
+    ['.websfm-incoming/ready.json', {}, false],
+  ])('%s %o → %s', (path, options, kept) => {
+    expect(shouldSaveToDataset(path, { referenced, ...options })).toBe(kept)
   })
 })
 

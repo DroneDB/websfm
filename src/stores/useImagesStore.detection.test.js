@@ -44,6 +44,15 @@ it('runs four SIFT jobs at once and reports each completion once', async () => {
   expect(progress.mock.calls.map((c) => c[0])).toEqual([1, 2, 3, 4, 5, 6])
   expect(store.images.every((i) => i.kpStatus === 'done')).toBe(true)
 })
+it('leaves a photo whose original is missing as it was', async () => {
+  const store = setup(2)
+  Object.assign(store.images[0], { sourceMissing: true, kpStatus: 'done', kpCount: 7 })
+  detectKeypoints.mockImplementation(async () => result())
+  await store.detectAll({ overwrite: true, maxDim: 1200 })
+  await store.detectOne('i0', { maxDim: 1200 })
+  expect(detectKeypoints).toHaveBeenCalledTimes(1)
+  expect(store.images[0]).toMatchObject({ kpStatus: 'done', kpCount: 7 })
+})
 it('cancels all in-flight jobs without counting them or pulling more work', async () => {
   const store = setup(),
     progress = vi.fn()

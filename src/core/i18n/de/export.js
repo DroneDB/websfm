@@ -1,4 +1,6 @@
 // Deutsch: die Export-Dialoge (en/export.js ist die Referenz).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: {
     cloud: 'Punktwolke exportieren',
@@ -454,9 +456,10 @@ export default {
     api: 'IIIF Image API',
     version: 'Version {v}',
     example: '{name} → {uri}',
-    photos:
-      '{n, plural, one {# ausgerichtetes Foto} other {# ausgerichtete Fotos}}. Die Größe jedes Fotos wird aus seiner ' +
-      'info.json auf dem Server gelesen: eine kleinere Kopie geht, eine beschnittene oder gedrehte entfällt.',
+    photos: HUB_BUILD
+      ? '{n, plural, one {# ausgerichtetes Foto} other {# ausgerichtete Fotos}}. Jedes Foto wird in der importierten Größe geschrieben: Der Bildserver wird nicht gefragt.'
+      : '{n, plural, one {# ausgerichtetes Foto} other {# ausgerichtete Fotos}}. Die Größe jedes Fotos wird aus seiner ' +
+        'info.json auf dem Server gelesen: eine kleinere Kopie geht, eine beschnittene oder gedrehte entfällt.',
     problem: {
       empty: 'Zuerst die IIIF-Adresse der Fotos eingeben',
       notUrl: 'Die IIIF-Adresse muss mit https:// (oder http://) beginnen',

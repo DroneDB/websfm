@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import GlossaryTerm from '../../glossary/GlossaryTerm.vue'
 import I18nText from '../../I18nText.vue'
 import { computed, onMounted, ref } from 'vue'
@@ -126,13 +127,14 @@ const currentIsPartial = computed(() => partialLanguages.some((l) => l.id === lo
 const memorySource = { 'navigator.deviceMemory': 'device', 'performance.memory': 'heap' }[deviceBudgetInfo.source]
 
 // Each tab's advanced rows, counted for the note shown while they are hidden.
-const ADVANCED_COUNT = { general: 1, visualization: 2, compute: 1, storage: 0, assistant: 0 }
+// The Hub build (core/buildFlags.js) has no own tile source, so one advanced view row less.
+const ADVANCED_COUNT = { general: 1, visualization: HUB_BUILD ? 1 : 2, compute: 1, storage: 0, assistant: 0 }
 const tabs = [
   { id: 'general', label: 'settings.tab.general' },
   { id: 'visualization', label: 'settings.tab.view' },
   { id: 'compute', label: 'settings.tab.compute' },
   { id: 'storage', label: 'settings.tab.storage' },
-  { id: 'assistant', label: 'assistant.settings.tab' },
+  ...(HUB_BUILD ? [] : [{ id: 'assistant', label: 'assistant.settings.tab' }]),
 ]
 // A caller may open a given tab (the assistant's panel opens Assistant); taken once.
 const modals = useModalsStore()
@@ -625,7 +627,7 @@ function keepValid(e, set, stored, key) {
 
         <h3 class="group-head">{{ t('settings.group.advanced') }}</h3>
         <template v-if="showAdvanced">
-          <div class="setting-row setting-row-stacked">
+          <div v-if="!HUB_BUILD" class="setting-row setting-row-stacked">
             <div class="setting-info">
               <span class="setting-label">{{ t('settings.satellite.label') }}</span>
               <span class="setting-desc">
@@ -869,7 +871,7 @@ function keepValid(e, set, stored, key) {
           <span v-else class="readout">{{ t('settings.durable.unavailable') }}</span>
         </div>
 
-        <div class="setting-row">
+        <div v-if="!HUB_BUILD" class="setting-row">
           <div class="setting-info">
             <span class="setting-label">{{ t('settings.models.label') }}</span>
             <span class="setting-desc">{{

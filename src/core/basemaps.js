@@ -7,6 +7,7 @@
 // them out rather than drawing a ring with a hole at the pole. "Automatic" keeps
 // the CRS-aware default (OSM, or NASA GIBS for the polar presets).
 import { msg } from './i18n/msg.js'
+import { HUB_BUILD } from './buildFlags.js'
 
 export const BASEMAPS = [
   {
@@ -20,7 +21,7 @@ export const BASEMAPS = [
     value: 'satellite',
     label: 'Satellite',
     icon: 'ortho',
-    blurb: 'Esri World Imagery, or your own source (Settings)',
+    blurb: HUB_BUILD ? 'Esri World Imagery' : 'Esri World Imagery, or your own source (Settings)',
     mercator: true,
   },
   {

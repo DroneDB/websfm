@@ -1,5 +1,7 @@
 // Settings (components/modals/app/SettingsModal.vue): the preferences of this browser,
 // by tab and group. A row is { label, desc }; a select's options sit beside them.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Settings',
   tab: {
@@ -169,7 +171,9 @@ export default {
 
   storage: {
     label: 'Browser storage',
-    desc: 'Projects kept in this browser, their derived files, downloaded AI models and anything else this site stores.',
+    desc: HUB_BUILD
+      ? 'Projects kept in this browser, their derived files and anything else this site stores.'
+      : 'Projects kept in this browser, their derived files, downloaded AI models and anything else this site stores.',
     used: '{used} used of {quota} available to this site',
     unavailable: 'This browser does not report its storage use.',
     readFailed: 'Reading the storage use failed: {error}',

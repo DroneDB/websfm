@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../core/buildFlags.js'
 import { computed } from 'vue'
 import Icon from '../Icon.vue'
 import FloatingToolbox from './FloatingToolbox.vue'
@@ -52,7 +53,8 @@ const TOOLS = [
     title: () => t('mask.tool.rect', { key: keyLabel('mask.rect'), erase: keyLabel('mask.rectErase') }),
   },
   { id: 'smart', icon: 'sparkles', title: () => t('mask.tool.smart', { key: keyLabel('mask.smart') }) },
-]
+  // Smart Select runs a segmentation model, and the Hub build has no weights.
+].filter((tl) => !(HUB_BUILD && tl.id === 'smart'))
 
 // The brush size matters to Brush and Eraser only; the slider shows with them.
 const hasSize = computed(() => props.paintable && (props.tool === 'brush' || props.tool === 'erase'))

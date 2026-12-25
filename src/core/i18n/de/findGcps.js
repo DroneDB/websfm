@@ -1,5 +1,7 @@
 // GCPs finden (components/modals/georef/FindGcpsModal.vue) und die Wirkung seiner
 // Schritte (core/stepEffects/findGcps.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'GCPs finden',
   intro:
@@ -8,8 +10,9 @@ export default {
     ortho: 'Erstellen Sie zuerst ein Orthofoto: GCPs finden matcht es mit der Referenz.',
     sparse: 'GCPs finden braucht ein Sparse-Modell.',
     stale: 'Das Orthofoto ist nicht mehr aktuell zum Modell: Erstellen Sie es neu.',
-    reference:
-      'Wählen Sie ein Referenz-Orthofoto mit aufgelöstem CRS: Importieren Sie eines oder laden Sie Sentinel-2.',
+    reference: HUB_BUILD
+      ? 'Wählen Sie ein Referenz-Orthofoto mit geklärtem KBS: Importieren Sie eines.'
+      : 'Wählen Sie ein Referenz-Orthofoto mit aufgelöstem CRS: Importieren Sie eines oder laden Sie Sentinel-2.',
   },
   wait: 'Warten Sie, bis GCPs finden fertig ist',
   terrainNoImage: 'Gelände-Matching nutzt ein Referenz-DEM, kein Bild',
@@ -18,7 +21,9 @@ export default {
     choose: 'Eine Referenz aus der Liste wählen',
     select: 'Referenz wählen',
     sentinel2: 'Sentinel-2…',
-    hint: 'Ein georeferenziertes Raster desselben Geländes: ein importiertes Satellitenbild oder älteres Orthofoto oder ein online geladenes Sentinel-2-Bild des Suchgebiets.',
+    hint: HUB_BUILD
+      ? 'Ein georeferenziertes Raster desselben Geländes: ein importiertes Satellitenbild oder älteres Orthofoto.'
+      : 'Ein georeferenziertes Raster desselben Geländes: ein importiertes Satellitenbild oder älteres Orthofoto oder ein online geladenes Sentinel-2-Bild des Suchgebiets.',
   },
   searchArea: 'Suchgebiet',
   computeFootprints: 'Footprints berechnen…',

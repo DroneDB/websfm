@@ -6,7 +6,7 @@ category: Start here
 order: 2
 ---
 WebSfM saves projects on your computer as you work; there is no upload or account, so
-projects work offline (see [Working Offline](guide:offline)). Imported images are
+projects work offline<!-- hub:omit --> (see [Working Offline](guide:offline))<!-- /hub:omit -->. Imported images are
 copied into the project, so moving the originals later changes nothing. There is nothing to save by
 hand: [Ctrl+S](key:app.save) only waits for the last change to be written and says so.
 

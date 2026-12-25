@@ -1,4 +1,5 @@
 import { useImagesStore } from '../stores/useImagesStore.js'
+import { HUB_BUILD } from '../core/buildFlags.js'
 import { useModelsStore } from '../stores/useModelsStore.js'
 import { buildBorderMask } from '../utils/maskCanvas.js'
 import { maskGroups } from '../utils/maskGroups.js'
@@ -16,6 +17,10 @@ import { t, txError } from './useI18n.js'
 import { showToast } from './useToasts.js'
 
 const SIDES = ['top', 'right', 'bottom', 'left']
+
+// The Hub build (core/buildFlags.js) has no weights: a saved preset or workflow that turns
+// the text or object rule on runs the others.
+const offeredRules = (req) => (HUB_BUILD ? { ...req, text: false, object: 'off' } : req)
 
 // Masks ▸ Rules (AutoMaskModal.vue emits the request, useDialogRuns hands it here): the
 // edges first (a fixed strip, or the film frame found on each scan), then the text, then
@@ -152,7 +157,8 @@ export function useAutoMaskRun(progress) {
    *        existing: 'merge' | 'replace' }
    * → { ok, cancelled, reason?, detail? } (a workflow block's result; the dialog ignores it)
    */
-  async function runAutoMask(req) {
+  async function runAutoMask(request) {
+    const req = offeredRules(request)
     const ids = new Set(req.imageIds)
     const images = imagesStore.images.filter((img) => ids.has(img.id))
     const sized = images.filter((img) => img.meta?.width > 0 && img.meta?.height > 0)
@@ -259,7 +265,8 @@ export function useAutoMaskRun(progress) {
    * declined or superseded. Nothing is written, and the log has the preview's lines
    * only under Detail. Throws when a rule failed on the photo, with its reason.
    */
-  async function previewAutoMask(req, imageId) {
+  async function previewAutoMask(request, imageId) {
+    const req = offeredRules(request)
     await stopPreview()
     const token = ++previewToken
     const img = imagesStore.images.find((x) => x.id === imageId)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildReport, keywords, parseIssues, rankIssues, reportFileName } from './bugReport.js'
+import { buildReport, keywords, parseIssues, rankIssues, redactSecrets, reportFileName } from './bugReport.js'
 
 describe('buildReport', () => {
   it('holds only the sections the user chose', () => {
@@ -36,6 +36,18 @@ describe('buildReport', () => {
     expect(text).toContain(log[5000 - logKept])
     expect(text).not.toContain(log[5000 - logKept - 1])
     expect(text).toContain(`Log (the last ${logKept.toLocaleString('en')} of 5,000 lines)`)
+  })
+})
+
+describe('redactSecrets', () => {
+  it('takes out tokens and keys, and leaves the rest of a line', () => {
+    const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.c2lnbmF0dXJl'
+    expect(redactSecrets(`Download failed with ${token} (401)`)).toBe('Download failed with [token removed] (401)')
+    expect(redactSecrets('Authorization: Bearer abcdef0123456789')).toBe('Authorization: Bearer [token removed]')
+    expect(redactSecrets('GET /download/a.jpg?access_token=s3cr3t&x=1')).toBe(
+      'GET /download/a.jpg?access_token=[removed]&x=1',
+    )
+    expect(redactSecrets('EPSG:4326 · key=value in a sentence')).toBe('EPSG:4326 · key=value in a sentence')
   })
 })
 

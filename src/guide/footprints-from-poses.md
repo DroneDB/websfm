@@ -38,7 +38,7 @@ wrong [vertical datum](help:vertical-datum) or heights above take-off.
 ## Terrain model
 <!-- param: demSource  default: Global terrain -->
 **Global terrain** (about 30 m, the map's *Terrain* tiles) works anywhere but needs a
-connection or cached tiles ([Offline use](guide:offline)); the download shows in the
+connection<!-- hub:omit --> or cached tiles ([Offline use](guide:offline))<!-- /hub:omit -->; the download shows in the
 progress window, where Cancel stops it. An imported reference DEM is usually sharper and
 in your datum: prefer it when you have one.
 

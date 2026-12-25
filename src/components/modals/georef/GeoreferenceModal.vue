@@ -1,4 +1,5 @@
 <script setup>
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import { computed, ref, watch } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
 import WarnBox from '../ui/WarnBox.vue'
@@ -172,7 +173,7 @@ function run() {
             <option v-for="r in references" :key="r.id" :value="r.id">{{ r.name }}</option>
           </select>
         </SettingsField>
-        <SettingsField :hint="t('georeference.hold.fetchHint')">
+        <SettingsField v-if="!HUB_BUILD" :hint="t('georeference.hold.fetchHint')">
           <button
             class="btn"
             type="button"

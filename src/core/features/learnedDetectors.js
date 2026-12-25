@@ -11,6 +11,7 @@
 // SIFT has its own LightGlue too (SIFT_LIGHTGLUE), which also reads each
 // keypoint's scale and orientation.
 import { SUPERPOINT_TILE_ALIGN } from './tiling.js'
+import { HUB_BUILD } from '../buildFlags.js'
 
 export const LEARNED_DETECTORS = {
   superpoint: {
@@ -61,8 +62,16 @@ export function lightGlueModelIdFor(detector) {
   return learnedDetector(detector)?.matcherModelId ?? SIFT_LIGHTGLUE.modelId
 }
 
-/** Every detector id, built-in first. */
-export const DETECTOR_IDS = ['sift', ...Object.keys(LEARNED_DETECTORS)]
+// What a run can be asked for. The Hub build (core/buildFlags.js) has no model weights,
+// so it offers only what needs none; the specs above stay, to name the features of a
+// project made elsewhere.
+export const OFFERED_LEARNED_DETECTORS = HUB_BUILD ? [] : Object.values(LEARNED_DETECTORS)
+
+/** Every offered detector id, built-in first. */
+export const DETECTOR_IDS = ['sift', ...OFFERED_LEARNED_DETECTORS.map((d) => d.id)]
+
+/** Every offered matcher id, built-in first. */
+export const MATCHER_IDS = HUB_BUILD ? ['bruteforce'] : ['bruteforce', 'lightglue', 'flexglue']
 
 /** The learned-detector spec for `id`, or null for SIFT / unknown. */
 export function learnedDetector(id) {

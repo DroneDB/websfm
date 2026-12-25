@@ -1,11 +1,14 @@
 // Die für diesen Datensatz vorgeschlagenen Einstellungen (core/recommend.js) und ihre
 // Karte (core/recommendUi.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   card: 'Auf diesen Datensatz abgestimmt · {names}',
   detect: {
     maxDim: 'Die Hälfte der {native, number} px langen Originalseite, begrenzt auf [{lo, number}, {hi, number}].',
-    maxKeypoints:
-      '{n, plural, one {# Bild} other {# Bilder}} ({scale, select, small {kleiner} medium {mittlerer} other {großer}} Satz) — Budget für SIFT; die gelernten Detektoren behalten ihr eigenes Limit von ~2048.',
+    maxKeypoints: HUB_BUILD
+      ? '{n, plural, one {# Bild} other {# Bilder}} ({scale, select, small {kleiner} medium {mittlerer} other {großer}} Satz) — Budget für SIFT.'
+      : '{n, plural, one {# Bild} other {# Bilder}} ({scale, select, small {kleiner} medium {mittlerer} other {großer}} Satz) — Budget für SIFT; die gelernten Detektoren behalten ihr eigenes Limit von ~2048.',
     tiling:
       'Lange Originalseite {native, number} px > 6000 — die automatische Detektion in Kacheln erhält feine Keypoints, die ein einzelner verkleinerter Durchgang verpassen würde.',
     tileSize: 'Größere Kacheln als die standardmäßigen 1024 für einen hochaufgelösten Scan.',

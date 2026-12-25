@@ -22,8 +22,8 @@ so a touch-up by hand is never lost.
 
 ## Masking an object's background
 Red means *left out*. To keep an object and drop what is around it, mask the
-background, not the object: Smart Select's **Keep only this** does it in one click on
-one photo, and the **Object** rule of **Masks…** on every photo (below).
+background, not the object<!-- hub:omit -->: Smart Select's **Keep only this** does it in one click on
+one photo, and the **Object** rule of **Masks…** on every photo (below)<!-- /hub:omit -->.
 
 When to mask the background depends on what moved. If the object turned (a turntable,
 or the object moved between shots), mask it before **Detect Features**: the background
@@ -38,10 +38,10 @@ cloud holds the object alone.
 selected in the sidebar (right-click ▸ **Masks…**), the photo in front, one sensor such as
 a film roll, or all. **Make masks from** chooses how:
 
-- **Rules**, five steps run in this order: the **Edges** (a fixed strip, or the film frame
-  found on each scan), the **Text** on the photos, a **Colour** (a black or white
-  background, a backdrop), the **Flat areas** (sky, open water, plain snow) and all but
-  the **Object** a capture is about. Turn on any of them. **Preview** runs them on one photo and shows the mask over it, without
+- **Rules**, <!-- hub:omit -->five <!-- /hub:omit -->steps run in this order: the **Edges** (a fixed strip, or the film frame
+  found on each scan),<!-- hub:omit --> the **Text** on the photos,<!-- /hub:omit --> a **Colour** (a black or white
+  background, a backdrop), the **Flat areas** (sky, open water, plain snow)<!-- hub:omit --> and all but
+  the **Object** a capture is about<!-- /hub:omit -->. Turn on any of them. **Preview** runs them on one photo and shows the mask over it, without
   saving anything: try the settings there before a run on the whole block.
 - **Files**: one mask file for every photo chosen (a landing gear or rig fixed in every
   frame), or a folder of files, each paired with its photo by name (below).
@@ -52,7 +52,7 @@ with the **Mask** toggle on the photo, or in **View ▸ Masks**. For film whose 
 shifts between scans, **Generate background masks** in
 [Detect Fiducials](guide:film-fiducials) is another way. In a
 [workflow](guide:workflow-builder) the rules are the **Masks (rules)** block, typed as
-`run masks edges=frame text=true`: they run on every photo, with one strip width for all
+`run masks edges=frame<!-- hub:omit --> text=true<!-- /hub:omit -->`: they run on every photo, with one strip width for all
 four sides; files and painting stay in this dialog.
 
 ## Edges
@@ -60,7 +60,7 @@ four sides; files and painting stay in this dialog.
 **Fixed strip** masks the same band along the edges of every photo: quick, for a
 vignetted edge or scans that all sit alike in the scanner. **Film frame** finds where the
 photograph begins on each scan (below) and masks around it, so it follows a frame that
-shifts from scan to scan. **Off** leaves the edges alone, for a run that masks text only.
+shifts from scan to scan. **Off** leaves the edges alone<!-- hub:omit -->, for a run that masks text only<!-- /hub:omit -->.
 
 ## Mask border
 <!-- param: border  default: 40 px -->
@@ -87,6 +87,7 @@ How far inside the frame found the mask reaches, in % of the scan's long side. T
 fiducial notches and the rounded corners of the frame reach into the photograph: raise it
 when the mask leaves them, lower it to keep more of the picture.
 
+<!-- hub:omit -->
 ## Mask text
 <!-- param: text  default: off -->
 Finds and reads the text on each photo (frame numbers, the data strip, a data card,
@@ -110,6 +111,7 @@ where it was not read, such as under glare. Placed through the
 [fiducials](help:fiducial-marks) where every photo has them, else by its position on the
 photo. It needs text found on at least three photos of a sensor. Turn it off to mask only
 what was read on each photo.
+<!-- /hub:omit -->
 
 ## Colour key
 <!-- param: colour  default: off -->
@@ -168,6 +170,7 @@ flat area, such as the plain snow between rock outcrops.
 Pixels of the photo added around each flat area, so the mask covers the blurred border
 of a horizon or a shoreline. Raise it when keypoints still line the border.
 
+<!-- hub:omit -->
 ## Keep only the object
 <!-- param: object  default: Off -->
 Masks everything but the object the photos are about, found on each photo by Smart
@@ -182,15 +185,17 @@ no object, or the whole photo, is left as it was: check a few with the **Mask** 
 Pixels of the photo kept around the object found, so its outline and a little ground stay
 in. Raise it when the edges of the object are cut off; lower it when much background is
 left.
+<!-- /hub:omit -->
 
 ## Masks from earlier rules or files
 <!-- param: existing  default: Add to them -->
 **Add to them** adds the new masks to what earlier rules and files masked, for example a
 border mask and a sky mask from two runs. **Replace them** keeps only the new ones, for a
 run with other settings. Either way, what you painted by hand stays on top. With Replace
-and only Text, Colour or Flat areas on, a photo where nothing is found loses the masks
-of the earlier rules (Object leaves such a photo as it was).
+and only<!-- hub:omit --> Text,<!-- /hub:omit --> Colour or Flat areas on, a photo where nothing is found loses the masks
+of the earlier rules<!-- hub:omit --> (Object leaves such a photo as it was)<!-- /hub:omit -->.
 
+<!-- hub:omit -->
 ## Read text
 **Tools ▸ Images ▾ ▸ Read text…** lists the text read on each photo, the lines read
 clearly in bold, and what a camera's photos print: the calibrated focal length
@@ -201,11 +206,12 @@ camera's calibration certificate when you have one. Where a data card is cut off
 photograph's edge and only the last digits show ("3.46 mm"), the value is completed for
 a 6 in (152 mm) lens and marked so: check it before you use it. The Text rule of Masks reads
 the photos the same way, so one reading serves both.
+<!-- /hub:omit -->
 
 ## Paint a mask
 Open a photo and choose **Edit Mask** on its **Picture** tab. The toolbox's **Paint** row
-has **Brush** (B), **Eraser** (E), **Rectangle** (R, [Alt+drag](key:mask.rectErase) erases) and **Smart
-Select** (S); its **Whole mask** row has **Invert** (I), **Rules and files…** and
+has **Brush** (B), **Eraser** (E), **Rectangle** (R, [Alt+drag](key:mask.rectErase) erases)<!-- hub:omit --> and **Smart
+Select** (S)<!-- /hub:omit -->; its **Whole mask** row has **Invert** (I), **Rules and files…** and
 **Clear**; **Undo** and **Redo** sit in its title bar and go back ten steps on the photo
 shown. **Opacity** sets how strongly the mask covers the photo; **Size** shows with Brush
 and Eraser (`[` and `]` change it too). What you
@@ -215,6 +221,7 @@ the whole mask, rules, files and painting. Moving to the next photo (the arrow k
 **Picture ▸ Next**) saves the one you leave. Very large scans can't be painted yet, but
 Rules and files…, Invert and Clear work on them.
 
+<!-- hub:omit -->
 ## Smart Select
 Click an object to outline it with SAM2, a segmentation model that runs in the browser
 (a one-time download of about 155 MB, with your permission). [Alt+click](key:mask.smartCarve) carves away
@@ -222,6 +229,7 @@ parts. The outline changes nothing until you choose: **Mask this** (Enter) masks
 **Keep only this** (K) masks the rest of the photo. An outline left unchosen is dropped
 when you move to another photo. Check it first: it may stop at a shadow or spill into
 a similar background.
+<!-- /hub:omit -->
 
 ## Masks list
 **View ▸ Masks** shows every photo with its mask over it, and whether the mask comes
@@ -245,7 +253,7 @@ COLMAP; a 0/1 raster reads the same way. TIFF masks, 1-bit CCITT G4 included, wo
 ## For experts
 <!-- methods: 54-text-on-the-photos -->
 The rules are image measurements: the film frame from median edge profiles thresholded
-between frame and photo levels; text with PaddleOCR's PP-OCRv5 models (DB text detection,
-CTC recognition), optionally clustering lines that recur per camera; a colour key on luma
+between frame and photo levels<!-- hub:omit -->; text with PaddleOCR's PP-OCRv5 models (DB text detection,
+CTC recognition), optionally clustering lines that recur per camera<!-- /hub:omit -->; a colour key on luma
 or RGB distance; flat areas by mean gradient magnitude over a 29 × 29 window. Each mask is
 cleaned by morphological opening and closing.

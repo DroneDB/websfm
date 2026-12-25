@@ -15,8 +15,9 @@ defineProps({
 
 const emit = defineEmits(['create', 'cancel', 'example'])
 
-// The first example is offered as a way in for someone without photos of their own.
-const [exampleId, example] = Object.entries(EXAMPLES)[0]
+// The first example is offered as a way in for someone without photos of their own, in
+// a build that has examples.
+const [exampleId, example] = Object.entries(EXAMPLES)[0] ?? []
 
 // Defaults, or — when this mount is the reopen after a failed create — what the
 // user submitted then (composables/newProjectDraft.js), folder choice included.
@@ -143,6 +144,7 @@ function submit() {
 
     <template #footer>
       <button
+        v-if="example"
         type="button"
         class="example-link"
         :title="

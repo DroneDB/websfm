@@ -1,4 +1,6 @@
 // Rekonstruktion ▸ Georeferenzieren… (components/modals/georef/GeoreferenceModal.vue).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Georeferenzieren',
   source: {
@@ -58,7 +60,9 @@ export default {
   hold: {
     reference: 'Referenz-DEM',
     noneImported: 'Keines importiert',
-    noReference: 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho) oder unten das Copernicus-DEM laden',
+    noReference: HUB_BUILD
+      ? 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho)'
+      : 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho) oder unten das Copernicus-DEM laden',
     fetchHint: 'Oder das freie globale Copernicus-DEM (aus TanDEM-X) um die Kamerapositionen und GCPs laden.',
     fetching: 'Wird geladen…',
     fetchingCop: 'Copernicus-DEM wird geladen…',
@@ -86,7 +90,9 @@ export default {
         'seitdem verändert hat (Eis, Gruben, neue Gebäude), wird besser mit einem Layer stabilen Bodens ausgeschlossen.',
     },
     blocked: {
-      noReference: 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho) oder das Copernicus-DEM laden.',
+      noReference: HUB_BUILD
+        ? 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho).'
+        : 'Ein Referenz-DEM importieren (Import ▸ Referenz-DEM / Ortho) oder das Copernicus-DEM laden.',
       sigma: 'Die Höhenunsicherheit muss über 0 liegen.',
     },
   },

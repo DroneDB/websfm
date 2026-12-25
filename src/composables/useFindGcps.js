@@ -22,6 +22,7 @@ import { terrainInitial, terrainCandidates } from '../core/sfm/terrainControl.js
 import { fitSimilarity2d } from '../core/sfm/referenceLook.js'
 import { cameraCenter } from '../core/sfm/geometry.js'
 import { learnedDetector } from '../core/features/learnedDetectors.js'
+import { HUB_BUILD } from '../core/buildFlags.js'
 import { isModelCached } from '../utils/modelCache.js'
 import { modelUrl } from '../core/models/registry.js'
 import { useModelsStore } from '../stores/useModelsStore.js'
@@ -245,6 +246,8 @@ async function orthoPrior(ortho, cloud, refRaster) {
 // installed, else DISK, which websfm ships. Learned weights are fetched with consent.
 async function resolveMatcher(matcher) {
   if (matcher === 'terrain') return 'terrain'
+  // The Hub build has no learned matcher, whatever a saved setting names.
+  if (HUB_BUILD) return 'sift'
   let id = matcher
   if (id === 'auto') id = (await isModelCached(modelUrl('superpoint'))) ? 'superpoint' : 'disk'
   const spec = learnedDetector(id)

@@ -1,5 +1,7 @@
 // About (components/modals/app/AboutModal.vue), its Version block (VersionsPanel.vue),
 // and the badges beside the app's name (layout/BetaBadge.vue).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'About',
   tagline: 'Browser-based Structure from Motion · v{version}',
@@ -9,9 +11,10 @@ export default {
     references: 'References',
     licenses: 'Licenses',
   },
-  lede:
-    'A complete photogrammetry pipeline — detection, matching, sparse & dense reconstruction, meshing and ' +
-    'orthophotos — that runs entirely in your browser. No server, no upload: your images never leave your machine.',
+  lede: HUB_BUILD
+    ? 'A complete photogrammetry pipeline — detection, matching, sparse & dense reconstruction, meshing and orthophotos — that runs in your browser. Your photos come from your DroneDB dataset and are processed on this computer.'
+    : 'A complete photogrammetry pipeline — detection, matching, sparse & dense reconstruction, meshing and ' +
+      'orthophotos — that runs entirely in your browser. No server, no upload: your images never leave your machine.',
   github: 'GitHub',
   reportBug: 'Report a problem',
   // A link to the description of every method (docs/METHODS.md on GitHub).
@@ -54,8 +57,9 @@ export default {
   },
   badge: {
     beta: 'Beta',
-    betaTitle:
-      'WebSfM is in beta: features and the project format still change between versions. Keep your source images.',
+    betaTitle: HUB_BUILD
+      ? 'Processing on this computer is in beta. Keep your source images.'
+      : 'WebSfM is in beta: features and the project format still change between versions. Keep your source images.',
     pinned: 'Pinned',
     pinnedTitle: 'WebSfM {version}, pinned: it stays as it is when WebSfM is updated. About shows the other versions.',
     build: '{site, select, experimental {EXP} other {DEV}} {id}',

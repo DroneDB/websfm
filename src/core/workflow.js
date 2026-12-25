@@ -30,7 +30,8 @@ import {
   AUTO_MASK_DEFAULTS,
 } from './defaults.user.js'
 import { autoMaskDoesSomething } from './stepEffects/autoMask.js'
-import { DETECTOR_IDS } from './features/learnedDetectors.js'
+import { DETECTOR_IDS, MATCHER_IDS } from './features/learnedDetectors.js'
+import { HUB_BUILD } from './buildFlags.js'
 import {
   depthRunSettings,
   denseRunSettings,
@@ -106,6 +107,10 @@ function ranged(id, field) {
   const range = Object.entries({ min, max, integer, off }).filter(([, v]) => v != null)
   return { ...field, ...Object.fromEntries(range) }
 }
+// Settings of the rules and matchers that need model weights, which the Hub build
+// (core/buildFlags.js) does not have: not in a block's form, and not typed.
+const HUB_HIDDEN_SETTINGS = { 'mask-rules': /^(text|object)/, 'match-features': /^(lg|fg)/ }
+const offered = (id, fields) => fields.filter((f) => !(HUB_BUILD && HUB_HIDDEN_SETTINGS[id]?.test(f.key)))
 const automated = (id, label, category, needs, produces, settings = {}, fields = [], advanced = []) => ({
   id,
   label,
@@ -113,8 +118,8 @@ const automated = (id, label, category, needs, produces, settings = {}, fields =
   needs,
   produces,
   settings,
-  fields: fields.map((f) => ranged(id, f)),
-  advanced: advanced.map((f) => ranged(id, f)),
+  fields: offered(id, fields).map((f) => ranged(id, f)),
+  advanced: offered(id, advanced).map((f) => ranged(id, f)),
   automated: true,
 })
 const interactive = (id, label, category, needs = [], opts = {}) => ({
@@ -237,7 +242,7 @@ export const WORKFLOW_BLOCKS = [
         type: 'select',
         options: ['auto', 'exhaustive', 'sequential', 'retrieval', 'preselect'],
       },
-      { key: 'matcher', label: 'Matcher', type: 'select', options: ['bruteforce', 'lightglue', 'flexglue'] },
+      { key: 'matcher', label: 'Matcher', type: 'select', options: MATCHER_IDS },
       { key: 'preset', label: 'Preset', type: 'select', options: PRESETS },
       { key: 'sequentialOverlap', label: 'Sequential overlap', type: 'number' },
       { key: 'retrievalNeighbors', label: 'Similar images per image', type: 'number' },

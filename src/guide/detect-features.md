@@ -26,6 +26,7 @@ under the quality cards shows them for the largest image; click a step's header 
 its settings and what it does to your images (its rarely changed fields show with
 **Show advanced settings**).
 
+<!-- hub:omit -->
 ## Detector
 <!-- param: detector  default: SIFT -->
 **SIFT** is the dependable default and needs no download. **ALIKED**, **DISK** and
@@ -34,6 +35,7 @@ across large changes in viewpoint, season or sensor. ALIKED (BSD) and DISK (Apac
 download once with your permission; ALIKED is about four times faster. SuperPoint's
 weights are for non-commercial research only, so you supply `superpoint.onnx`
 yourself. Don't mix detectors in one project: use **Overwrite** when switching.
+<!-- /hub:omit -->
 
 ## Quality preset
 <!-- param: preset  default: Balanced -->
@@ -53,8 +55,8 @@ project and keeps one size in an aerial one, where more resolution did not help.
 <!-- param: maxDim  default: 2400 px (SIFT) · 1600 px (SuperPoint) · 1024 px (DISK, ALIKED) -->
 The long side, in pixels, each image is reduced to before detection. Higher finds finer
 texture on large scans, at more cost in detection and matching. Raise it for film scans
-and large aerial frames; lower it for a quick pass. DISK and ALIKED need far more memory
-per pixel, so they start lower. There is no upper limit; past about 64 MP per image SIFT
+and large aerial frames; lower it for a quick pass.<!-- hub:omit --> DISK and ALIKED need far more memory
+per pixel, so they start lower.<!-- /hub:omit --> There is no upper limit; past about 64 MP per image SIFT
 needs Tiling, and the dialog warns about a size no image can reach.
 
 ## Contrast threshold
@@ -75,22 +77,22 @@ it off to detect every image once.
 The keypoint limit per image. SIFT keeps the largest features first, as COLMAP does,
 since they survive viewpoint changes best. Raise it when many images log exactly the
 limit; there is no upper bound, and the field says what a large value costs in
-matching. The learned detectors keep their best-scoring points; their default stays
-lower because LightGlue's time grows with its square.
+matching.<!-- hub:omit --> The learned detectors keep their best-scoring points; their default stays
+lower because LightGlue's time grows with its square.<!-- /hub:omit -->
 
 ## Tiling
 <!-- param: tiling  default: Off -->
 Detects overlapping tiles of the **resized** image, so it saves memory but never adds
-resolution: raise the detection resolution for that. Use it when a learned detector's
-input is too large for one pass, or a high resolution makes one pass too large for
-memory. **Auto** picks the tile size (for learned detectors, what fits the GPU);
+resolution: raise the detection resolution for that. Use it when <!-- hub:omit -->a learned detector's
+input is too large for one pass, or <!-- /hub:omit -->a high resolution makes one pass too large for
+memory. **Auto** picks the tile size<!-- hub:omit --> (for learned detectors, what fits the GPU)<!-- /hub:omit -->;
 **Manual** uses Max tile size. With Off, an image too large for one SIFT pass is still
 detected in tiles, and the log says so.
 
 ## Max tile size
 <!-- param: tileSize  default: 1024 -->
-**Manual** tiling: the largest tile; WebSfM uses the fewest tiles that fit. Lower it
-only if a learned detector still runs out of GPU memory.
+**Manual** tiling: the largest tile; WebSfM uses the fewest tiles that fit.<!-- hub:omit --> Lower it
+only if a learned detector still runs out of GPU memory.<!-- /hub:omit -->
 
 ## Tile overlap
 <!-- param: overlap  default: 64 -->
@@ -113,5 +115,5 @@ stops new work and discards unfinished results.
 WebSfM's own SIFT (Lowe): a Difference-of-Gaussians scale space, sub-pixel and sub-scale
 extremum refinement, one dominant orientation per keypoint and 128-d gradient-histogram
 descriptors, matched as RootSIFT (the Hellinger kernel). The keypoint cap keeps the coarse
-scales first, as COLMAP does. SuperPoint, DISK and ALIKED are the learned alternatives,
-run as ONNX models and matched with LightGlue.
+scales first, as COLMAP does.<!-- hub:omit --> SuperPoint, DISK and ALIKED are the learned alternatives,
+run as ONNX models and matched with LightGlue.<!-- /hub:omit -->

@@ -1,5 +1,7 @@
 <script setup>
 import { blockRanges, inputRange, settingRange } from '../../../core/settingRanges.js'
+import { MATCHER_IDS } from '../../../core/features/learnedDetectors.js'
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import { ref, computed, watch } from 'vue'
 import FieldHelp from '../../guide/FieldHelp.vue'
 import ModalShell from '../ui/ModalShell.vue'
@@ -139,18 +141,19 @@ function selectStrategy(value) {
 // FlexGlue (learned; any detector) runs on ORT's WebGPU backend only, which WebSfM
 // uses in Chromium with a GPU (core/features/ort.js resolveBackend).
 const matcher = ref('bruteforce')
-const MATCHER_IDS = ['bruteforce', 'lightglue', 'flexglue']
 const webgpuMatcher = typeof navigator !== 'undefined' && !!navigator.gpu && /Chrome\//.test(navigator.userAgent || '')
-const matchers = computed(() => [
-  { id: 'bruteforce', label: t('matchFeatures.field.matcher.bruteforce') },
-  { id: 'lightglue', label: t('matchFeatures.field.matcher.lightglue') },
-  {
-    id: 'flexglue',
-    label: t('matchFeatures.field.matcher.flexglue'),
-    disabled: !webgpuMatcher,
-    reason: t('matchFeatures.field.matcher.noWebgpu'),
-  },
-])
+const matchers = computed(() =>
+  [
+    { id: 'bruteforce', label: t('matchFeatures.field.matcher.bruteforce') },
+    { id: 'lightglue', label: t('matchFeatures.field.matcher.lightglue') },
+    {
+      id: 'flexglue',
+      label: t('matchFeatures.field.matcher.flexglue'),
+      disabled: !webgpuMatcher,
+      reason: t('matchFeatures.field.matcher.noWebgpu'),
+    },
+  ].filter((m) => MATCHER_IDS.includes(m.id)),
+)
 const MATCHER_HINTS = {
   bruteforce: 'matchFeatures.field.matcher.hintBruteforce',
   lightglue: 'matchFeatures.field.matcher.hintLightglue',
@@ -630,7 +633,7 @@ provideStepLayout('match-features')
     </SettingsStep>
 
     <SettingsStep step="2" :title="t('matchFeatures.step.descriptors')" :effect="descriptorStep" :more="6">
-      <SettingsField :hint="t(MATCHER_HINTS[matcher] ?? MATCHER_HINTS.bruteforce)">
+      <SettingsField v-if="matchers.length > 1" :hint="t(MATCHER_HINTS[matcher] ?? MATCHER_HINTS.bruteforce)">
         <template #label
           ><FieldHelp op="match-features" param="matcher">{{
             t('matchFeatures.field.matcher.label')
@@ -1042,7 +1045,7 @@ provideStepLayout('match-features')
             ><input v-model="settings.gapRedetect" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
           >
         </SettingsField>
-        <SettingsField v-if="settings.repairSplits" :hint="t('matchFeatures.field.turnSearch.hint')">
+        <SettingsField v-if="!HUB_BUILD && settings.repairSplits" :hint="t('matchFeatures.field.turnSearch.hint')">
           <template #label
             ><FieldHelp
               op="match-features"

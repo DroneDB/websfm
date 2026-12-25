@@ -8,6 +8,7 @@ import { VitePWA } from 'vite-plugin-pwa'
 import { GIBS_CAPABILITIES, ORT_RUNTIME, TILE_CACHES, appPagePattern } from './src/core/offlineCache.js'
 import { MODELS, isRedistributable } from './src/core/models/registry.js'
 import { NOTICES_JSON, thirdPartyNotices } from './scripts/licenses/vite-plugin.mjs'
+import { hubBuild } from './scripts/hub/vite-plugin.mjs'
 import packageJson from './package.json' with { type: 'json' }
 
 // Vite copies public/ into the build wholesale, including a developer's local
@@ -114,8 +115,11 @@ function cacheRule({ name, pattern, maxEntries, maxAgeSeconds }, handler = 'Cach
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const base = env.VITE_BASE_PATH || '/'
+  // The build DroneDB Registry hosts (src/core/buildFlags.js).
+  const hub = env.VITE_HUB_BUILD === '1'
+  const hubPlugins = () => (hub ? [hubBuild({ root: process.cwd() })] : [])
   // The third-party notices: the app's plugin, and a collector for each worker build.
-  const [notices, noticesCollector] = thirdPartyNotices({ root: process.cwd(), version: packageJson.version })
+  const [notices, noticesCollector] = thirdPartyNotices({ root: process.cwd(), version: packageJson.version, hub })
 
   if (!base.startsWith('/') || !base.endsWith('/')) {
     throw new Error('VITE_BASE_PATH must start and end with "/" (for example, "/websfm/")')
@@ -123,11 +127,14 @@ export default defineConfig(({ mode }) => {
 
   return {
     base,
+    define: { __HUB_BUILD__: JSON.stringify(hub) },
     plugins: [
+      ...hubPlugins(),
       vue(),
       excludeRestrictedModels(),
       dropUnusedOrtWasm(),
-      writeVersionJson(),
+      // The Hub build never looks for a newer version of itself.
+      !hub && writeVersionJson(),
       pinnedNoticeScript(base),
       notices,
       // Serve ORT's wasm runtime at /ort/ (dev middleware + build copy). ORT
@@ -137,12 +144,17 @@ export default defineConfig(({ mode }) => {
       // /public files as importable ES modules (the dynamic .mjs import fails).
       viteStaticCopy({
         targets: [
-          {
-            src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded*.{wasm,mjs}',
-            dest: `ort/${ortVersion}`,
-            // Flatten: emit files at /ort/<name>, not /ort/node_modules/onnxruntime-web/dist/<name>.
-            rename: { stripBase: true },
-          },
+          // Only learned models run on ONNX Runtime, and the Hub build has none.
+          ...(hub
+            ? []
+            : [
+                {
+                  src: 'node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded*.{wasm,mjs}',
+                  dest: `ort/${ortVersion}`,
+                  // Flatten: emit files at /ort/<name>, not /ort/node_modules/onnxruntime-web/dist/<name>.
+                  rename: { stripBase: true },
+                },
+              ]),
           // Ship the application's own license with every static build. The About
           // dialog links here rather than assuming the GitHub repository is reachable.
           { src: 'LICENSE', dest: '.' },
@@ -153,60 +165,62 @@ export default defineConfig(({ mode }) => {
       // 'prompt', composables/useAppUpdate.js), because reloading mid-reconstruction
       // would lose the run. Models are not precached: Cache Storage already holds
       // them after the consent download (core/models/modelCache.js).
-      VitePWA({
-        registerType: 'prompt',
-        injectRegister: false,
-        // The glob below already precaches the icons (the plugin adds the manifest).
-        includeManifestIcons: false,
-        manifest: {
-          name: 'WebSfM — photogrammetry in your browser',
-          short_name: 'WebSfM',
-          description: 'Structure-from-Motion and photogrammetry, entirely in the browser.',
-          theme_color: '#171a21',
-          background_color: '#1e1e1e',
-          display: 'standalone',
-          icons: [
-            { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-            { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
-            { src: 'icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-          ],
-        },
-        workbox: {
-          // The app shell, workers, our own wasm, the EPSG catalog and KaTeX's woff2
-          // (browsers that read the PWA cache all take woff2). ORT's runtime is
-          // cached on first use instead (ORT_RUNTIME); models and example datasets
-          // never go through here.
-          // The geoid grids (core/verticalDatum.js: EGM96 1.6 MB, EGM2008 5.8 MB) convert
-          // heights offline.
-          // The town names (core/places.js, 0.7 MB) say where a project is, offline too.
-          // LICENSE, so About's license link opens offline too.
-          globPatterns: ['**/*.{html,js,css,wasm,json,svg,png,woff2}', 'geoid/*.z', 'places/*.z', 'LICENSE'],
-          // The third-party notices (~3 MB, mostly license texts) load when About ▸
-          // Licenses opens.
-          // version.json must always come from the site (writeVersionJson).
-          globIgnores: ['models/**', 'examples/**', 'ort/**', '**/ort-wasm-*', NOTICES_JSON, 'version.json'],
-          // The entry chunk (~2 MB) and the EPSG catalog (~8 MB) exceed the 2 MB default.
-          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
-          cleanupOutdatedCaches: true,
-          // Only the app's own page comes from the cache. A file a link opens in a new
-          // tab (LICENSE, the third-party notices) must reach the network, or the tab
-          // gets index.html and starts a second app that finds the project locked; the
-          // pinned versions under /v/ (docs/deployment.md) are other apps.
-          navigateFallbackAllowlist: [appPagePattern(base)],
-          runtimeCaching: [
-            cacheRule(ORT_RUNTIME),
-            ...TILE_CACHES.map((cache) => cacheRule(cache)),
-            cacheRule(GIBS_CAPABILITIES, 'StaleWhileRevalidate'),
-          ],
-        },
-      }),
+      // Not in the Hub build: the Registry serving it decides the version.
+      !hub &&
+        VitePWA({
+          registerType: 'prompt',
+          injectRegister: false,
+          // The glob below already precaches the icons (the plugin adds the manifest).
+          includeManifestIcons: false,
+          manifest: {
+            name: 'WebSfM — photogrammetry in your browser',
+            short_name: 'WebSfM',
+            description: 'Structure-from-Motion and photogrammetry, entirely in the browser.',
+            theme_color: '#171a21',
+            background_color: '#1e1e1e',
+            display: 'standalone',
+            icons: [
+              { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+              { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+              { src: 'icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+            ],
+          },
+          workbox: {
+            // The app shell, workers, our own wasm, the EPSG catalog and KaTeX's woff2
+            // (browsers that read the PWA cache all take woff2). ORT's runtime is
+            // cached on first use instead (ORT_RUNTIME); models and example datasets
+            // never go through here.
+            // The geoid grids (core/verticalDatum.js: EGM96 1.6 MB, EGM2008 5.8 MB) convert
+            // heights offline.
+            // The town names (core/places.js, 0.7 MB) say where a project is, offline too.
+            // LICENSE, so About's license link opens offline too.
+            globPatterns: ['**/*.{html,js,css,wasm,json,svg,png,woff2}', 'geoid/*.z', 'places/*.z', 'LICENSE'],
+            // The third-party notices (~3 MB, mostly license texts) load when About ▸
+            // Licenses opens.
+            // version.json must always come from the site (writeVersionJson).
+            globIgnores: ['models/**', 'examples/**', 'ort/**', '**/ort-wasm-*', NOTICES_JSON, 'version.json'],
+            // The entry chunk (~2 MB) and the EPSG catalog (~8 MB) exceed the 2 MB default.
+            maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
+            cleanupOutdatedCaches: true,
+            // Only the app's own page comes from the cache. A file a link opens in a new
+            // tab (LICENSE, the third-party notices) must reach the network, or the tab
+            // gets index.html and starts a second app that finds the project locked; the
+            // pinned versions under /v/ (docs/deployment.md) are other apps.
+            navigateFallbackAllowlist: [appPagePattern(base)],
+            runtimeCaching: [
+              cacheRule(ORT_RUNTIME),
+              ...TILE_CACHES.map((cache) => cacheRule(cache)),
+              cacheRule(GIBS_CAPABILITIES, 'StaleWhileRevalidate'),
+            ],
+          },
+        }),
     ],
     // The compute worker dynamic-imports onnxruntime-web (SuperPoint/LightGlue),
     // which code-splits — unsupported by the default `iife` worker format. The
     // worker is already instantiated as `{ type: 'module' }` (computeClient.js), so
     // emit ES-module worker chunks.
     // Workers are separate Rollup builds: the notices collector records their packages.
-    worker: { format: 'es', plugins: () => [noticesCollector()] },
+    worker: { format: 'es', plugins: () => [...hubPlugins(), noticesCollector()] },
     // This is an offline-capable compute application rather than a document-sized
     // site. Keep an explicit entry-chunk budget just above the measured shell after
     // the map, 3D viewer, help/report dialogs, help markdown renderer (marked +

@@ -15,6 +15,8 @@
 // Plain control behaviour (Enter / Esc in a rename field, arrow keys in a menu, Tab)
 // is not a shortcut and is not listed.
 
+import { HUB_BUILD } from '../buildFlags.js'
+
 export const SHORTCUT_GROUPS = [
   { id: 'app', title: 'Anywhere' },
   { id: 'images', title: 'Image list' },
@@ -242,7 +244,11 @@ export function parseCombo(text) {
   }
 }
 
-export const SHORTCUTS = TABLE.map((s) => ({ ...s, combos: s.keys.map(parseCombo) }))
+// The Hub build (core/buildFlags.js) has no Smart Select, so it lists none of its keys.
+export const SHORTCUTS = TABLE.filter((s) => !(HUB_BUILD && s.id.startsWith('mask.smart'))).map((s) => ({
+  ...s,
+  combos: s.keys.map(parseCombo),
+}))
 const BY_ID = new Map(SHORTCUTS.map((s) => [s.id, s]))
 
 export function shortcut(id) {

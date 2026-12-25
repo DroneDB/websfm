@@ -1,5 +1,7 @@
 // Tools ▸ Products ▾ ▸ Co-register DEM (components/modals/products/CoregisterDemModal.vue)
 // and its step effects (core/stepEffects/coregister.js).
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   title: 'Co-register DEM',
   noDem: 'Build a DEM first (<strong>Reconstruct ▸ DEM</strong>).',
@@ -8,7 +10,9 @@ export default {
     dem: 'DEM',
     reference: 'Reference DEM',
     noneImported: 'None imported',
-    noReference: 'No reference DEM imported: import one, or fetch the Copernicus DEM below',
+    noReference: HUB_BUILD
+      ? 'No reference DEM imported: import one (Import ▸ Reference DEM / Ortho)'
+      : 'No reference DEM imported: import one, or fetch the Copernicus DEM below',
     fetchHint: 'Or fetch the free global Copernicus DEM (from TanDEM-X) over this DEM and use it as the reference.',
     noCrs: 'The DEM has no coordinate system, so no global DEM can be fetched for it.',
     noCrsTitle: 'The DEM has no coordinate system, so no global DEM can be fetched for it',

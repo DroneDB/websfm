@@ -1,3 +1,5 @@
+import { HUB_BUILD } from './buildFlags.js'
+
 // Report a problem (Other ▸ App, the bug button): the report's text and the open issues
 // to check first. Pure. Nothing here sends anything: the dialog loads the list of open
 // issues (titles only, nothing of the user's goes with the request), ranks them here by
@@ -7,7 +9,10 @@
 export const REPO_URL = 'https://github.com/fdahle/websfm'
 export const ISSUES_URL = `${REPO_URL}/issues`
 /** The open issues, most recently updated first (GitHub's REST API, no sign-in). */
-export const OPEN_ISSUES_API = 'https://api.github.com/repos/fdahle/websfm/issues?state=open&sort=updated&per_page=100'
+// The Hub build (core/buildFlags.js) lists no issues: its user saves the report and sends it.
+export const OPEN_ISSUES_API = HUB_BUILD
+  ? ''
+  : 'https://api.github.com/repos/fdahle/websfm/issues?state=open&sort=updated&per_page=100'
 /** A new issue on the form made for a pasted report (.github/ISSUE_TEMPLATE/app-report.yml). */
 export const NEW_ISSUE_URL = `${ISSUES_URL}/new?template=app-report.yml`
 
@@ -15,6 +20,16 @@ export const NEW_ISSUE_URL = `${ISSUES_URL}/new?template=app-report.yml`
 export const GITHUB_BODY_MAX = 65536
 // Room left under GitHub's limit for what the user adds on the page.
 const BODY_MARGIN = 2000
+
+// A token (a signed-in session, an access key in an address) must not leave in a report.
+const SECRETS = [
+  [/\beyJ[\w-]{8,}\.[\w-]+\.[\w-]+/g, '[token removed]'],
+  [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, '$1 [token removed]'],
+  [/([?&#](?:access_token|refresh_token|token|api_?key|key|sig|signature|password)=)[^&#\s"')]+/gi, '$1[removed]'],
+]
+
+/** `text` with whatever reads as a token or a password taken out. */
+export const redactSecrets = (text) => SECRETS.reduce((out, [re, by]) => out.replace(re, by), text)
 
 /** A code fence longer than any run of backticks in the text, so a log cannot close it. */
 function fenced(text) {
@@ -65,9 +80,9 @@ export function buildReport({ description = '', system = null, log = null, summa
 }
 
 /** The saved report's file name, from the local time it is saved at. */
-export function reportFileName(now = new Date()) {
+export function reportFileName(now = new Date(), extension = 'md') {
   const pad = (n) => n.toString().padStart(2, '0')
-  return `websfm-report-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.md`
+  return `websfm-report-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.${extension}`
 }
 
 /** GitHub's issue list → the open issues, without pull requests (the API lists both). */

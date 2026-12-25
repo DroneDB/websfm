@@ -1,4 +1,5 @@
 import { ref, computed, watch } from 'vue'
+import { HUB_BUILD } from '../core/buildFlags.js'
 import { createRasterExports } from './exports/rasters.js'
 import { createSfmProjectExports } from './exports/sfmProject.js'
 import { createMetashapeExport } from './exports/metashape.js'
@@ -404,15 +405,19 @@ export function useExports({
         'Export',
       )
     }
-    const served = await resolveIiifImages(
-      placed.map((p) => ({ uri: p.uri, width: p.img.meta.width, height: p.img.meta.height })),
-      async (uri) => {
-        const res = await fetch(`${uri}/info.json`, { signal: AbortSignal.timeout(EXPORT_TUNING.iiifInfoTimeoutMs) })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return res.json()
-      },
-    )
-    reportIiifImages(placed, served, iiifVersion)
+    const photos = placed.map((p) => ({ uri: p.uri, width: p.img.meta.width, height: p.img.meta.height }))
+    // The Hub build (core/buildFlags.js) asks no image server: each photo is written at the
+    // size it was imported at.
+    const served = HUB_BUILD
+      ? photos.map((p) => ({ status: 'unasked', width: p.width, height: p.height, version: null }))
+      : await resolveIiifImages(photos, async (uri) => {
+          const res = await fetch(`${uri}/info.json`, { signal: AbortSignal.timeout(EXPORT_TUNING.iiifInfoTimeoutMs) })
+          if (!res.ok) throw new Error(`HTTP ${res.status}`)
+          return res.json()
+        })
+    if (HUB_BUILD)
+      log('Allmaps: the image server is not asked; control points are written for the imported sizes', 'info', 'Export')
+    else reportIiifImages(placed, served, iiifVersion)
     const annotations = []
     placed.forEach((p, i) => {
       const s = served[i]

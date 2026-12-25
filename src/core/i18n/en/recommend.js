@@ -1,11 +1,14 @@
 // The settings suggested for this dataset (core/recommend.js) and their card
 // (core/recommendUi.js): each reason says why the value suits the photos.
+import { HUB_BUILD } from '../../buildFlags.js'
+
 export default {
   card: 'Tuned to this dataset · {names}',
   detect: {
     maxDim: 'Half of the native {native, number} px long edge, clamped to [{lo, number}, {hi, number}].',
-    maxKeypoints:
-      '{n, plural, one {# image} other {# images}} ({scale, select, small {small} medium {medium} other {large}} set) — SIFT budget; the learned detectors keep their own ~2048 cap.',
+    maxKeypoints: HUB_BUILD
+      ? '{n, plural, one {# image} other {# images}} ({scale, select, small {small} medium {medium} other {large}} set) — SIFT budget.'
+      : '{n, plural, one {# image} other {# images}} ({scale, select, small {small} medium {medium} other {large}} set) — SIFT budget; the learned detectors keep their own ~2048 cap.',
     tiling:
       'Native long edge {native, number} px > 6000 — automatic tiled detection preserves fine keypoints a single downscaled pass would miss.',
     tileSize: 'Larger tiles than the 1024 default for a high-resolution scan.',

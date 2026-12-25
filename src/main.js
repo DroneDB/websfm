@@ -14,6 +14,7 @@ import { onWorkerLoadError } from './workers/computeClient.js'
 import { restoreKeptFlags } from './stores/tuningOverrides.js'
 import { useLog } from './composables/useLog.js'
 import { languageReady } from './composables/useI18n.js'
+import { HUB_BUILD } from './core/buildFlags.js'
 
 installBrowserCoreIo()
 const disposeModalFocus = installModalFocus()
@@ -38,5 +39,7 @@ languageReady.finally(() => {
   restoreKeptFlags()
 })
 
-registerServiceWorker().catch((err) => console.warn('Service worker registration failed:', err))
+// The Hub build has no service worker and no update check: the Registry serving it
+// decides the version. A part of an older version that no longer loads is still reported.
+if (!HUB_BUILD) registerServiceWorker().catch((err) => console.warn('Service worker registration failed:', err))
 watchForStaleCode({ onWorkerLoadError })

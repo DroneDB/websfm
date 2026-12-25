@@ -19,6 +19,7 @@ import rasterStyle from './rasterStyle.js'
 import recommend from './recommend.js'
 import reseau from './reseau.js'
 import areaMap from './areaMap.js'
+import hubBuild from './hubBuild.js'
 import accuracy from './accuracy.js'
 import assistant from './assistant.js'
 import autoMask from './autoMask.js'
@@ -134,6 +135,7 @@ export default {
   reseau,
   about,
   areaMap,
+  hubBuild,
   accuracy,
   assistant,
   autoMask,

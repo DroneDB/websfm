@@ -12,6 +12,7 @@ import StatTiles from '../ui/StatTiles.vue'
 import DataTable from '../ui/DataTable.vue'
 import Sentinel2Modal from './Sentinel2Modal.vue'
 import SearchAreaMapModal from './SearchAreaMapModal.vue'
+import { HUB_BUILD } from '../../../core/buildFlags.js'
 import { useFootprintsStore } from '../../../stores/useFootprintsStore.js'
 import { sentinel2Area } from '../../../composables/useSentinel2.js'
 import { t, tx, uiLocale, txError } from '../../../composables/useI18n.js'
@@ -476,6 +477,7 @@ const findReason = computed(() =>
             <option v-for="r in referenceOrthos" :key="r.id" :value="r.id">{{ r.name }}</option>
           </select>
           <button
+            v-if="!HUB_BUILD"
             class="btn"
             :disabled="busy || matcher === 'terrain'"
             :title="busy ? t('findGcps.wait') : matcher === 'terrain' ? t('findGcps.terrainNoImage') : null"
@@ -547,7 +549,12 @@ const findReason = computed(() =>
     <SettingsStep step="1" :title="t('findGcps.step.match')" :effect="effects.match">
       <SettingsField label-for="fg-matcher">
         <template #label
-          ><FieldHelp op="georeferencing" param="coarseMatcher">{{ t('findGcps.matcher.label') }}</FieldHelp></template
+          ><FieldHelp
+            op="georeferencing"
+            param="coarseMatcher"
+            :default-value="HUB_BUILD ? t('findGcps.matcher.sift') : undefined"
+            >{{ t('findGcps.matcher.label') }}</FieldHelp
+          ></template
         >
         <select
           id="fg-matcher"
@@ -556,9 +563,11 @@ const findReason = computed(() =>
           :disabled="busy"
           :title="busy ? t('findGcps.wait') : null"
         >
-          <option value="auto">{{ t('findGcps.matcher.auto') }}</option>
-          <option value="disk">{{ t('findGcps.matcher.disk') }}</option>
-          <option value="superpoint">{{ t('findGcps.matcher.superpoint') }}</option>
+          <template v-if="!HUB_BUILD">
+            <option value="auto">{{ t('findGcps.matcher.auto') }}</option>
+            <option value="disk">{{ t('findGcps.matcher.disk') }}</option>
+            <option value="superpoint">{{ t('findGcps.matcher.superpoint') }}</option>
+          </template>
           <option value="sift">{{ t('findGcps.matcher.sift') }}</option>
           <option value="terrain">{{ t('findGcps.matcher.terrain') }}</option>
         </select>

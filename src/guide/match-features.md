@@ -115,6 +115,7 @@ photos, only the new ones are matched with the rest. Turn it off to match every 
 again with these settings. Then run [Sparse Reconstruction](guide:sparse-reconstruction)
 with **Add to the model**.
 
+<!-- hub:omit -->
 ## Matcher
 <!-- param: matcher  default: Brute-force + RANSAC -->
 **Brute-force** compares [descriptor](help:descriptor)s with a
@@ -130,6 +131,7 @@ for blocks where the others leave photos out.
 How much of the [FlexGlue](help:flexglue) matcher runs. **Full** runs all nine layers;
 **Fast** runs five, about a third faster with a few percent fewer correct matches. Take
 Fast for a large block where the time matters more than the last matches.
+<!-- /hub:omit -->
 
 ## Ratio threshold
 <!-- param: ratioThreshold  default: 0.8 -->
@@ -137,6 +139,7 @@ Brute-force keeps a match only when the best descriptor is clearly closer than t
 second best. Lower is stricter. Raise it toward 0.9 for low-texture images (snow,
 uniform fields); lower it toward 0.7 for repetitive structure (façades, crop rows).
 
+<!-- hub:omit -->
 ## Matching density
 <!-- param: density  default: Fast -->
 LightGlue ([matching density](help:matching-density)). **Fast** matches each image's
@@ -154,6 +157,7 @@ it is only the fallback for a pair that cannot be aligned.
 <!-- param: lgTileBudget  default: 2048 -->
 **Full** density: about how many keypoints one aligned tile matches. Higher means fewer,
 larger tiles and more time per tile; lower it if the GPU runs out of memory.
+<!-- /hub:omit -->
 
 ## Cross-check (mutual NN)
 <!-- param: crossCheck  default: on -->
@@ -241,6 +245,7 @@ that a reduced detection resolution lost. Only for SIFT images detected under 0.
 their size and matched by brute force, not on a selection, and not when more than half
 the block is apart: detect everything at full size then.
 
+<!-- hub:omit -->
 ## Find turned photos
 <!-- param: turnSearch  default: on -->
 SuperPoint, DISK and ALIKED match only photos turned within about 15° of each other, so
@@ -249,6 +254,7 @@ when pieces are still apart a small SIFT look at their photos, matched against t
 block, measures how each is turned; photos turned a quarter turn or more are detected
 again turned and their pairs matched again. It adds the detection time of those photos.
 SIFT features need none of it.
+<!-- /hub:omit -->
 
 ## GPU acceleration
 With **Use GPU** on (Settings ▸ Compute), brute-force matching runs on the graphics
@@ -266,7 +272,7 @@ parallel.
 <!-- methods: 3-feature-matching--geometric-verification -->
 Pairs come from exhaustive matching, camera positions, a capture-order window or image
 retrieval (VLAD over a codebook learned from the project's own descriptors). Brute force
-matches mutual nearest neighbours under Lowe's ratio test; LightGlue and FlexGlue are
-learned alternatives. Each pair is verified by fundamental-matrix RANSAC (normalised
+matches mutual nearest neighbours under Lowe's ratio test<!-- hub:omit -->; LightGlue and FlexGlue are
+learned alternatives<!-- /hub:omit -->. Each pair is verified by fundamental-matrix RANSAC (normalised
 eight-point, with local optimisation; MAGSAC++ optional), then by inlier-ratio and
 positional-spread gates.

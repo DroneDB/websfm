@@ -16,9 +16,12 @@ import { getAllGlossaryEntries } from '../../../core/help/glossary.js'
 import { followLink, helpLinkFrom } from '../../../composables/useHelpStack.js'
 import { useI18n } from '../../../composables/useI18n.js'
 import { APP_VERSION } from '../../../utils/appBuild.js'
+import { HUB_BUILD, HUB_BUILD_NUMBER, HUB_SOURCE_URL, hubReleaseVersion } from '../../../core/buildFlags.js'
 import { methodsUrl } from '../../../utils/methodsLink.js'
 import { useModalsStore } from '../../../stores/useModalsStore.js'
 
+const sourceUrl = HUB_BUILD ? HUB_SOURCE_URL : 'https://github.com/fdahle/websfm'
+const release = hubReleaseVersion(APP_VERSION)
 const emit = defineEmits(['close'])
 const { t } = useI18n()
 const licenseUrl = `${import.meta.env.BASE_URL}LICENSE`
@@ -105,15 +108,19 @@ const tabs = ['about', 'credits', 'references', 'licenses']
       <div class="hero-text">
         <div class="hero-name">WebSfM <BetaBadge /></div>
         <div class="hero-tag">{{ t('about.tagline', { version: APP_VERSION }) }}</div>
+        <div v-if="HUB_BUILD" class="hero-tag">
+          {{ t('hubBuild.about.build', { build: HUB_BUILD_NUMBER, release }) }}
+        </div>
       </div>
     </div>
 
     <!-- Identity -->
     <div v-show="tab === 'about'" class="pane">
       <p class="lede">{{ t('about.lede') }}</p>
+      <p v-if="HUB_BUILD" class="lede">{{ t('hubBuild.about.mit') }}</p>
       <div class="chips">
-        <a class="chip" href="https://github.com/fdahle/websfm" target="_blank" rel="noopener noreferrer">
-          <Icon name="link" /> {{ t('about.github') }}
+        <a class="chip" :href="sourceUrl" target="_blank" rel="noopener noreferrer">
+          <Icon name="link" /> {{ HUB_BUILD ? t('hubBuild.about.source') : t('about.github') }}
         </a>
         <!-- Report a problem, as the bottom-right bug button (which Settings can hide). -->
         <button class="chip" @click="reportProblem"><Icon name="bug" /> {{ t('about.reportBug') }}</button>

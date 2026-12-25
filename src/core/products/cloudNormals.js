@@ -90,13 +90,10 @@ export function eigenSym3(a00, a01, a02, a11, a12, a22, out = new Float64Array(1
       if (apq === 0) continue
       const app = A[p * 3 + p],
         aqq = A[q * 3 + q]
-      const theta = (aqq - app) / (2 * apq)
-      // t = tan of the rotation angle, the smaller root (Numerical Recipes §11.1);
-      // the |θ| guard avoids θ² overflowing for a nearly-diagonal pair.
-      const t =
-        Math.abs(theta) > 1e150
-          ? 1 / (2 * theta)
-          : (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1))
+      // t = tan of the rotation angle that zeroes apq: the smaller root of
+      // apq·t² + (aqq − app)·t − apq = 0, written without a difference of close numbers.
+      const d = aqq - app
+      const t = (2 * apq * (d < 0 ? -1 : 1)) / (Math.abs(d) + Math.sqrt(d * d + 4 * apq * apq))
       const c = 1 / Math.sqrt(t * t + 1)
       const s = t * c
       A[p * 3 + p] = app - t * apq

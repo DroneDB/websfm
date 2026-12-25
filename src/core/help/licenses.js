@@ -95,6 +95,24 @@ export const INCLUDED = [
         use: 'The radiometric model for MicaSense multispectral cameras',
         textFiles: ['licenses/code/MicaSense.txt'],
       },
+      {
+        // core/products/groundFilter.js: written for WebSfM after the paper
+        name: 'CSF',
+        license: 'Apache-2.0',
+        url: 'https://github.com/jianboqi/CSF',
+        use: 'The simulation constants of the ground filter; the code is WebSfM’s own',
+        notice:
+          'Copyright 2017 State Key Laboratory of Remote Sensing Science, Institute of Remote Sensing Science and Engineering, Beijing Normal University',
+        textFiles: ['licenses/code/CSF.txt'],
+      },
+      {
+        // crates/matching/src/magsac.rs: written for WebSfM after the paper
+        name: 'MAGSAC++',
+        license: 'BSD-3-Clause',
+        url: 'https://github.com/danini/magsac',
+        use: 'The cut-off constant of the MAGSAC++ verifier; the code is WebSfM’s own',
+        textFiles: ['licenses/code/MAGSAC.txt'],
+      },
     ],
   },
   {

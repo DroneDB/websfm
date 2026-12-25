@@ -53,6 +53,10 @@ npx playwright test tests/browser/dronedb- --project=chromium
 `licenses/`. It prints the size and the sha512 of the file. No Rust toolchain is needed:
 the WebAssembly files are committed.
 
+After a change in `crates/`, build that module again with the versions upstream uses: Rust 1.99.0
+and wasm-pack 0.15.0 give upstream's `src/wasm/matching/` byte for byte (checked 2026-12-25, with
+the `rust:1.99.0-slim` container). Then run `node scripts/wasm-stamp.mjs --write`.
+
 The upstream build (`npm run build`) must keep working. Do not run `npm run release` in
 this fork: it raises the upstream version and tags it. Changes of the fork stay under
 `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
@@ -130,7 +134,8 @@ and the result beside each line.
 | Done | Check | Who |
 | --- | --- | --- |
 | [ ] | Review of the changes and of the dependencies (`package.json`, lockfile, `crates/`, `src/wasm/`) since the last release, before the version is raised in the Hub. The page shares the origin and the session of the Hub | Developer who did not write the changes |
-| [ ] | Origin and licence of `src/core/products/groundFilter.js` and `crates/matching/src/magsac.rs`. Both mention a reference implementation, and only code comments say where they come from. Ask the author of WebSfM | Owner |
+| [ ] | Code: the licence check of 2026-12-25 found two routines after *Numerical Recipes*, whose licences do not permit distribution of the source; both are replaced (`realEigenvalues` in `essential.js`, `erfc` in `magsac.rs`). Search each upstream merge for the name of the book before a release | Developer |
+| [ ] | Satellite map: permission of Esri for World Imagery in a commercial product, or a different source | Owner |
 | [ ] | Licences in the package: `LICENSE`, `licenses/`, `THIRD_PARTY_NOTICES.txt`. The `NOTICE.md` files of Registry and Hub agree with them | Developer |
 | [ ] | The file at `https://github.com/DroneDB/websfm/releases/download/v1.2.0-dronedb.1/websfm-hub-1.2.0-dronedb.1.tgz` is the exact file whose sha512 is in the Hub lockfile. Download it and compare. Do not rebuild it for the upload | Owner publishes, developer compares |
 | [ ] | Runs on real computers, see [below](#runs-on-real-computers) | Owner |

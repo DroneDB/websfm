@@ -96,7 +96,7 @@ onMounted(() => {
     target: mapEl.value,
     layers: [boxLayer],
     view: new View({ projection: 'EPSG:3857', center: [0, 0], zoom: 2 }),
-    controls: [new Zoom(), new Attribution({ collapsible: true })],
+    controls: [new Zoom(), new Attribution({ collapsible: false })],
   })
   showBasemap(basemap.value)
   // Click one corner, then the opposite one; dragging still pans.

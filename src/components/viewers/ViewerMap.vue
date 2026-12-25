@@ -506,7 +506,7 @@ async function build(keepView = null) {
       // such edge, and its projection extent is only the zoom-out bound.
       extent: model ? undefined : info.extent || undefined,
     }),
-    controls: [new Attribution({ collapsible: true })],
+    controls: [new Attribution({ collapsible: false })],
   })
   const builtMap = ctx.map
 

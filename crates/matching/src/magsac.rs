@@ -58,16 +58,20 @@ const HARD_ROUNDS: usize = 4;
 /// Loss / weight table resolution over q = r²/r_max² ∈ [0, 1].
 const LUT_N: usize = 4096;
 
-// erfc, Numerical Recipes' Chebyshev fit (fractional error < 1.2e-7 everywhere):
-// plenty for a score, and the same bits on every run.
+// erfc(x) = 1 − erf(x) for x ≥ 0, with erf from its series of positive terms (Abramowitz &
+// Stegun 7.1.6): erf(x) = 2/√π · e^{−x²} · Σ 2ⁿ·x^{2n+1} / (1·3·5···(2n+1)). The table
+// below needs it up to x = √(K_CHI²/2) ≈ 2.6, where erfc is 3e-4 and some 40 terms give
+// it to 1e-15; the same bits on every run.
 fn erfc(x: f64) -> f64 {
-    let z = x.abs();
-    let t = 1.0 / (1.0 + 0.5 * z);
-    let ans = t * (-z * z - 1.26551223
-        + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806
-        + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223
-        + t * 0.17087277))))))))).exp();
-    if x >= 0.0 { ans } else { 2.0 - ans }
+    let mut term = x;
+    let mut sum = x;
+    let mut odd = 1.0;
+    while term > f64::EPSILON * sum {
+        odd += 2.0;
+        term *= 2.0 * x * x / odd;
+        sum += term;
+    }
+    1.0 - 2.0 / SQRT_PI * (-x * x).exp() * sum
 }
 
 const SQRT_PI: f64 = 1.772_453_850_905_516;
@@ -359,6 +363,14 @@ mod tests {
             let lower = quad(&|t: f64| t * t.sqrt() * (-t).exp(), 0.0, x);
             assert!((upper_gamma_3_2(x) - upper).abs() < 1e-6, "Γ(3/2,{x}): {} vs {upper}", upper_gamma_3_2(x));
             assert!((lower_gamma_5_2(x) - lower).abs() < 1e-6, "γ(5/2,{x}): {} vs {lower}", lower_gamma_5_2(x));
+        }
+    }
+
+    // Reference values to 15 digits (Abramowitz & Stegun, table 7.1).
+    #[test]
+    fn erfc_matches_the_tables() {
+        for &(x, want) in &[(0.0, 1.0), (0.5, 0.479500122186953), (1.0, 0.157299207050285), (2.0, 0.004677734981047), (2.5, 0.000406952017445)] {
+            assert!((erfc(x) - want).abs() < 2e-15, "erfc({x}): {} vs {want}", erfc(x));
         }
     }
 

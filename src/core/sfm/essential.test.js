@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { fivePoint, ransacEssential, sampsonSq } from './essential.js'
+import { fivePoint, ransacEssential, realEigenvalues, sampsonSq } from './essential.js'
 
 let s = 7
 const rnd = () => {
@@ -37,6 +37,38 @@ function scene(R, t, n, relief) {
   return { x1, x2 }
 }
 const dist = (E, Et) => Math.min(Math.hypot(...E.map((v, i) => v - Et[i])), Math.hypot(...E.map((v, i) => v + Et[i])))
+
+describe('realEigenvalues', () => {
+  // The companion matrix of ∏(x − rᵢ)·∏(x² − 2aᵢx + aᵢ² + bᵢ²): eigenvalues rᵢ and aᵢ ± i·bᵢ.
+  const companion = (roots, pairs) => {
+    let p = [1]
+    const times = (q) => {
+      const out = new Array(p.length + q.length - 1).fill(0)
+      p.forEach((a, i) => q.forEach((b, j) => (out[i + j] += a * b)))
+      p = out
+    }
+    for (const r of roots) times([1, -r])
+    for (const [a, b] of pairs) times([1, -2 * a, a * a + b * b])
+    const n = p.length - 1
+    return Array.from({ length: n }, (_, i) =>
+      Array.from({ length: n }, (_, j) => (i === 0 ? -p[j + 1] : j === i - 1 ? 1 : 0)),
+    )
+  }
+
+  it.each([
+    ['one', [3], []],
+    ['ten real ones', [-5, -3.5, -2, -1, -0.25, 0.5, 1.5, 2.5, 4, 6], []],
+    ['real ones among complex pairs', [-2, 0.5, 3, 7], [[1, 2], [-1, 0.5], [0, 3]]], // prettier-ignore
+    ['none', [], [[1, 2], [3, 1]]], // prettier-ignore
+    ['a zero one', [0, 1, -1], [[2, 1]]],
+    ['a cyclic permutation, which plain shifts do not move', [1], [[-0.5, Math.sqrt(3) / 2]]],
+  ])('finds %s', (_, roots, pairs) => {
+    const found = realEigenvalues(companion(roots, pairs)).sort((a, b) => a - b)
+    expect(found).toHaveLength(roots.length)
+    const sorted = [...roots].sort((a, b) => a - b)
+    found.forEach((v, i) => expect(v).toBeCloseTo(sorted[i], 7))
+  })
+})
 
 describe('fivePoint', () => {
   it('recovers the true essential matrix from five generic correspondences', () => {

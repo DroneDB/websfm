@@ -2,6 +2,8 @@
 
 **Structure-from-Motion and photogrammetry, entirely in your browser.**
 
+> This is the DroneDB fork. It adds a build that a DroneDB Registry hosts for its Hub: see [DRONEDB.md](DRONEDB.md). The rest of this page describes the original program.
+
 [![Try it](https://img.shields.io/badge/try_it-websfm.app-2b7de9)](https://websfm.app)
 [![Verify](https://github.com/fdahle/websfm/actions/workflows/verify.yml/badge.svg)](https://github.com/fdahle/websfm/actions/workflows/verify.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

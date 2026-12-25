@@ -694,6 +694,13 @@ export function createCloudExports({
       )
     }
     const plain = (s) => (s ? JSON.parse(JSON.stringify(s)) : null)
+    // Too many points to copy to the worker: the tiles are read from the cloud's octree,
+    // which right after Dense Cloud is still being built.
+    const points = cloud.kind === 'dense' ? cloud.count : cloud.points.length
+    if (!cloud.lod && points > MAX_FLOAT64_XYZ_POINTS) {
+      log(`"${cloud.name}": waiting for its octree, to write the tiles from it`, 'info', 'Export')
+      await store.buildCloudLod(cloud.id)
+    }
     let input
     if (cloud.lod && (streamed || cloud.lod.points === cloud.count)) {
       input = { bounds: cloud.lod.bounds }
@@ -704,8 +711,8 @@ export function createCloudExports({
           : cloud.points.flatCopy()
       if ((raw.count ?? raw.pos.length / 3) > MAX_FLOAT64_XYZ_POINTS) {
         log(
-          `3D Tiles export: ${tooManyPointsMessage(`"${cloud.name}"`, raw.count)} Its level-of-detail octree is not built yet: ` +
-            'save the project and wait for it, then export again.',
+          `3D Tiles export: ${tooManyPointsMessage(`"${cloud.name}"`, raw.count)} Its level-of-detail octree could not be built: ` +
+            'see the log above.',
           'error',
           'Export',
         )

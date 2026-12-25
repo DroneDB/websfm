@@ -1,5 +1,7 @@
 import { prefGet, prefSet, prefRemove } from '../utils/localPrefs.js'
 import { computed, ref, watch } from 'vue'
+import { getActivePinia } from 'pinia'
+import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { DEFAULT_BUDGET_BYTES, MAX_BUDGET_BYTES, deviceBudget } from '../core/dense/memBudget.js'
 import { recommendSettings } from '../core/recommend.js'
 import { useLog } from './useLog.js'
@@ -7,6 +9,10 @@ import { configureWorkerPoolSize, MAX_POOL_SIZE } from '../workers/computeClient
 
 // Machine-level compute limits (not per-run tuning), so they live in Settings and
 // persist to localStorage — shared across every run rather than re-entered per modal.
+//
+// A project with the limits of this computer (its dataset link: core/dronedb/launchRecord.js)
+// starts on their budget, and a change made while it is open is its own, so the user's
+// setting for every other project stays.
 //
 // memBudgetGb: the dense pre-flight (Build Depth Maps, Step 5) refuses to start if
 // the projected peak memory exceeds this, to stop the browser killing the tab. It's
@@ -30,17 +36,22 @@ export const MAX_BUDGET_GB = Math.max(POOL_BUDGET_GB, deviceBudgetInfo.deviceMem
 
 const storedBudgetGb = Number(prefGet(BUDGET_KEY))
 const hasStoredBudget = Number.isFinite(storedBudgetGb) && storedBudgetGb > 0
-const memBudgetGb = ref(hasStoredBudget ? Math.min(MAX_BUDGET_GB, storedBudgetGb) : deviceBudgetInfo.budgetBytes / GiB)
-const memBudgetAuto = ref(!hasStoredBudget)
-const limitBytes = () => Math.max(0.25, Number(memBudgetGb.value) || DEFAULT_BUDGET_GB) * GiB
-// What every run held in ArrayBuffers gets: never past what a Chrome tab can hold
-// (memBudget.js MAX_BUDGET_BYTES), whatever was entered; a budget above it only moved
-// the failure to the end of a long run.
-const memBudgetBytes = computed(() => Math.min(MAX_BUDGET_BYTES, limitBytes()))
-// The whole limit, for the runs that keep their big arrays in wasm memory outside the
-// pool (fusion: core/bigArray.js, fusionPlan.js). They still keep their ArrayBuffers
-// within memBudgetBytes.
-const memBudgetRamBytes = computed(() => limitBytes())
+const ownBudgetGb = ref(hasStoredBudget ? Math.min(MAX_BUDGET_GB, storedBudgetGb) : deviceBudgetInfo.budgetBytes / GiB)
+const ownBudgetAuto = ref(!hasStoredBudget)
+
+const openProjectEntry = () => (getActivePinia() ? useProjectsStore().currentProject : null)
+/** The limits of the open project, or null: a project without them behaves as ever. */
+export const projectLimits = () => openProjectEntry()?.dataset?.limits ?? null
+// The budget of an open project with limits: its own change, else theirs.
+function projectBudgetGb() {
+  const link = openProjectEntry()?.dataset
+  if (!link?.limits) return null
+  return Math.min(MAX_BUDGET_GB, link.memBudgetGb ?? link.limits.memBudgetGb)
+}
+const setProjectBudgetGb = (memBudgetGb) =>
+  useProjectsStore()
+    .setDatasetLink(useProjectsStore().currentProjectId, { memBudgetGb })
+    .catch((err) => useLog().log(`Could not keep the memory budget (${err?.message ?? err})`, 'warn', 'System'))
 
 // U2/U3 consume the real device-memory reading, not the user's safety-limit
 // override: recommendation quality describes hardware, while memBudgetBytes is a
@@ -74,6 +85,19 @@ const storedWorkers = Number(prefGet(WORKERS_KEY))
 const workerCount = ref(storedWorkers > 0 ? Math.min(MAX_POOL_SIZE, Math.round(storedWorkers)) : 0)
 
 export function useComputeSettings() {
+  const memBudgetGb = computed(() => projectBudgetGb() ?? ownBudgetGb.value)
+  const memBudgetAuto = computed(() =>
+    projectLimits() ? openProjectEntry().dataset.memBudgetGb == null : ownBudgetAuto.value,
+  )
+  const limitBytes = () => Math.max(0.25, Number(memBudgetGb.value) || DEFAULT_BUDGET_GB) * GiB
+  // What every run held in ArrayBuffers gets: never past what a Chrome tab can hold
+  // (memBudget.js MAX_BUDGET_BYTES), whatever was entered; a budget above it only moved
+  // the failure to the end of a long run.
+  const memBudgetBytes = computed(() => Math.min(MAX_BUDGET_BYTES, limitBytes()))
+  // The whole limit, for the runs that keep their big arrays in wasm memory outside the
+  // pool (fusion: core/bigArray.js, fusionPlan.js). They still keep their ArrayBuffers
+  // within memBudgetBytes.
+  const memBudgetRamBytes = computed(() => limitBytes())
   if (!budgetLogged) {
     const { log } = useLog()
     const suffix = hasStoredBudget
@@ -93,16 +117,17 @@ export function useComputeSettings() {
 
   function setMemBudgetGb(v) {
     const n = Math.min(MAX_BUDGET_GB, Number(v))
-    if (n > 0) {
-      memBudgetGb.value = n
-      memBudgetAuto.value = false
-      prefSet(BUDGET_KEY, String(n))
-    }
+    if (!(n > 0)) return
+    if (projectLimits()) return void setProjectBudgetGb(n)
+    ownBudgetGb.value = n
+    ownBudgetAuto.value = false
+    prefSet(BUDGET_KEY, String(n))
   }
   function resetMemBudgetAuto() {
+    if (projectLimits()) return void setProjectBudgetGb(null)
     prefRemove(BUDGET_KEY)
-    memBudgetGb.value = deviceBudgetInfo.budgetBytes / GiB
-    memBudgetAuto.value = true
+    ownBudgetGb.value = deviceBudgetInfo.budgetBytes / GiB
+    ownBudgetAuto.value = true
   }
   // Canonical U2 bridge: callers provide the metadata-only profile; this
   // composable supplies the hardware signal C1 owns.

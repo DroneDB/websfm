@@ -30,6 +30,11 @@ export function disarmRunTime(step) {
   if (armed?.step === step) armed = null
 }
 
+// The run a dialog armed did not start: its time must not be taken for another's.
+export function dropRunTime() {
+  pending = null
+}
+
 // A dialog's Run handler: time the run that starts now, if its dialog armed it.
 export function startRunTime(step) {
   pending = armed?.step === step && armed.projectId ? { ...armed, at: Date.now() } : null

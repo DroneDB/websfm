@@ -4,7 +4,7 @@
 // through (useConsoleEnv). App.vue builds it with its tabs, map and dispatch; the bench
 // page (tests/bench/bench.js) builds the same with none of them, so a bench run goes
 // through the operation registry exactly as a script's or the assistant's does.
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useImagesStore } from '../stores/useImagesStore.js'
 import { useMatchesStore } from '../stores/useMatchesStore.js'
@@ -15,6 +15,188 @@ import { useRibbonState } from './useRibbonState.js'
 import { useWorkflowWiring } from './useWorkflowWiring.js'
 import { useConsoleEnv } from './useConsoleEnv.js'
 import { dialogRunTitle } from './useDialogBusy.js'
+import { useGcpsStore } from '../stores/useGcpsStore.js'
+import { useModalsStore } from '../stores/useModalsStore.js'
+import { useProjectsStore } from '../stores/useProjectsStore.js'
+import { projectLimits } from './useComputeSettings.js'
+import { confirmDialog } from './useConfirmations.js'
+import { showToast } from './useToasts.js'
+import { useLog } from './useLog.js'
+import { t, tx } from './useI18n.js'
+import { msg } from '../core/i18n/msg.js'
+import { render } from '../core/i18n/index.js'
+import { setBlockStartSettings } from '../core/workflow.js'
+import { isImageEnabled } from '../core/imageEnabled.js'
+import { gcpAccuracyPrompt, gcpReadiness } from '../core/gcpReadiness.js'
+import { pluralize } from '../core/textFormat.js'
+import {
+  DETAIL_SCALE,
+  askedDepthScale,
+  blockStartSettings,
+  capacityCheck,
+  depthMapScale,
+  fittingDetail,
+  photoPixels,
+} from '../core/dronedb/capacityGate.js'
+
+// The steps as the log names them, with the console source of each.
+const STEPS = {
+  detect: ['Detect Features', 'Detection'],
+  match: ['Match Features', 'Matching'],
+  sparse: ['Sparse Model', 'Sparse'],
+  depth: ['Depth Maps', 'Dense'],
+  dense: ['Dense Model', 'Dense'],
+  dem: ['DEM', 'Products'],
+  ortho: ['Orthophoto', 'Products'],
+  mesh: ['Build Mesh', 'Products'],
+  texture: ['Texture Mesh', 'Products'],
+}
+
+const detailName = (detail) => msg(`depthMaps.quality.${detail}.label`)
+
+function reasonOf(step, v) {
+  if (v.reason === 'photos') return msg('capacity.reason.photos', { n: v.photos, max: v.maxPhotos })
+  const why =
+    v.reason === 'memory'
+      ? msg('capacity.reason.memory')
+      : msg(`capacity.reason.${step === 'depth' ? 'depth' : 'maps'}`, {
+          detail: detailName(v.detail),
+          w: v.gigapixels,
+          max: v.maxGigapixels,
+        })
+  if (v.suggestedDetail) return msg('capacity.reason.offer', { reason: why, detail: detailName(v.suggestedDetail) })
+  return v.reason === 'gigapixels' ? msg('capacity.reason.noDetail', { reason: why }) : why
+}
+
+/**
+ * Before the first adjustment of a project with limits that uses GCPs without accuracy:
+ * such points have no effect, and nothing in the result says so. Asks in a dialog where
+ * the user is there to answer (`interactive`), else logs it and goes on.
+ * @returns true to go on, false when the user gave up (a promise while a dialog is open)
+ */
+export function confirmGcpAccuracy({ interactive = true } = {}) {
+  const projects = useProjectsStore()
+  const link = projects.currentProject?.dataset
+  if (!link?.limits || link.gcpAccuracyAsked) return true
+  const gcpsStore = useGcpsStore()
+  const marked = new Set(gcpsStore.gcps.filter((g) => gcpReadiness(g).marks > 0).map((g) => g.id))
+  const points = gcpAccuracyPrompt(gcpsStore.gcps).points.filter((p) => marked.has(p.id))
+  if (!points.length) return true
+  if (!interactive) {
+    useLog().log(
+      `${pluralize(points.length, 'GCP')} without accuracy (${points.map((p) => p.name).join(', ')}): ` +
+        'no effect on the adjustment. Set the accuracy in View ▸ Control & Markers',
+      'warn',
+      'Georeferencing',
+    )
+    return true
+  }
+  const projectId = projects.currentProjectId
+  return new Promise((resolve) => {
+    useModalsStore().askGcpAccuracy({
+      points,
+      answer(choice) {
+        if (!choice || projects.currentProjectId !== projectId) return resolve(false)
+        if (choice.preset) for (const p of points) gcpsStore.setGcpAccuracyPreset(p.id, choice.preset)
+        projects
+          .setDatasetLink(projectId, { gcpAccuracyAsked: true })
+          .catch((err) => useLog().log(`Could not keep the answer (${err?.message ?? err})`, 'warn', 'Project'))
+        resolve(true)
+      },
+    })
+  })
+}
+
+// What the runs of usePipeline are checked against: the limits of the open project
+// (core/dronedb/capacityGate.js), measured on its photos and depth maps as they are now,
+// and the accuracy of its GCPs. `interactive()`: whether the user started the run and
+// can answer a dialog; a workflow, a console line or a script is told in the log.
+function createRunGuards({ interactive }) {
+  const imagesStore = useImagesStore()
+  const recon = useReconstructionStore()
+  const projects = useProjectsStore()
+  const modals = useModalsStore()
+
+  const allPhotos = () =>
+    imagesStore.images.map((im) => ({
+      uuid: im.uuid,
+      width: im.meta?.width,
+      height: im.meta?.height,
+      enabled: isImageEnabled(im),
+    }))
+  const enabledPhotos = () => allPhotos().filter((p) => p.enabled)
+
+  // The detail the depth maps were made with: from the maps, else (a project opened
+  // without them) from the run's record.
+  function mapScale() {
+    const maps = recon.depthMapsMeta.length ? recon.depthMapsMeta : [...recon.depthMaps.values()]
+    return depthMapScale(maps, allPhotos()) ?? DETAIL_SCALE[recon.depthSummary?.settings?.quality] ?? null
+  }
+  const depthScale = (settings) => askedDepthScale(settings, enabledPhotos())
+
+  function stop(step, verdict, rerun) {
+    const reason = reasonOf(step, verdict)
+    const [name, source] = STEPS[step]
+    useLog().log(`${name} not started: ${render(reason)}`, 'warn', source)
+    if (interactive()) offer(step, verdict.suggestedDetail, reason, rerun)
+    return render(reason)
+  }
+
+  function offer(step, detail, reason, rerun) {
+    if (!detail) return showToast(msg('capacity.title'), { detail: reason, kind: 'error', ms: 8000 })
+    const projectId = projects.currentProjectId
+    const label = step === 'depth' ? 'capacity.useDetail' : 'capacity.remakeDepth'
+    confirmDialog({
+      title: t('capacity.title'),
+      message: tx(reason),
+      confirmLabel: t(label, { detail: tx(detailName(detail)) }),
+      danger: false,
+    }).then((ok) => {
+      if (!ok || projects.currentProjectId !== projectId) return
+      if (step === 'depth') return rerun(detail)
+      // The later steps take the detail of the depth maps: those are made again first.
+      modals.depthMapsPrefill = { quality: detail, maxDim: null }
+      modals.depthMapsOpen = true
+    })
+  }
+
+  return {
+    limits: projectLimits,
+    projectId: () => projects.currentProjectId,
+    depthScale,
+    check(step, settings) {
+      const limits = projectLimits()
+      if (!limits) return null
+      const scale = step === 'depth' ? depthScale(settings) : mapScale()
+      return capacityCheck({ step, limits, photos: enabledPhotos(), scale })
+    },
+    stop,
+    // A step that its own memory plan refused. → the reason, or null without limits.
+    stopMemory(step) {
+      const limits = projectLimits()
+      if (!limits) return null
+      const scale = mapScale()
+      const { pixels } = photoPixels(enabledPhotos())
+      const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits.maxGigapixels, scale) : null
+      return stop(step, { reason: 'memory', suggestedDetail })
+    },
+    offerMesh({ suggestedQuality, suggestedSettings }, rerun) {
+      if (!interactive()) return
+      const projectId = projects.currentProjectId
+      confirmDialog({
+        title: t('capacity.mesh.title'),
+        message: suggestedQuality
+          ? t('capacity.mesh.quality', { quality: tx(msg(`mesh.preset.${suggestedQuality}.label`)) })
+          : t('capacity.mesh.depth'),
+        confirmLabel: t('capacity.mesh.run'),
+        danger: false,
+      }).then((ok) => {
+        if (ok && projects.currentProjectId === projectId) rerun(suggestedSettings)
+      })
+    },
+    confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),
+  }
+}
 
 // The window's state, as a page without one has it: no tab, no map, no film tools.
 const headlessUi = () => ({
@@ -41,7 +223,17 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
       throw new Error(`"${id}" needs the app's window`)
     })
 
+  // The user is there to answer unless a workflow runs (a console line or a script runs
+  // as one); a paused interactive block waits for the user's own run.
+  let workflow = null
+  const interactive = () =>
+    !workflow?.workflowRunning.value || workflow.workflowRunner.pause.value?.kind === 'interactive'
+
+  // New workflow blocks start where the open project's limits say.
+  watch(projectLimits, (limits) => setBlockStartSettings(blockStartSettings(limits)), { immediate: true })
+
   const pipeline = usePipeline({
+    guards: createRunGuards({ interactive }),
     images,
     detectAll: imagesStore.detectAll,
     matchAll: useMatchesStore().matchAll,
@@ -86,7 +278,7 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
 
   // Workflows: the runner and the builder's handlers. Interactive blocks open their
   // command's dialog through the same dispatch as the ribbon.
-  const workflow = useWorkflowWiring({
+  workflow = useWorkflowWiring({
     ready: {
       kpImageCount: workspace.kpImageCount,
       sparseReady: workspace.sparseReady,

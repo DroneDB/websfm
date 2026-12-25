@@ -125,6 +125,14 @@ describe('fusion on one worker', () => {
     expect(reconStatus.value).toBe('idle')
   })
 
+  it('keeps the cloud there was, and says so, when its memory plan refuses', async () => {
+    workerDensify.mockResolvedValue({ refused: true, mapBuffers: [] })
+    const reconStatus = { value: 'idle' }
+    // Nothing that would take the new cloud is given: a refusal must not reach for it.
+    expect(await runs(vi.fn(), reconStatus, true).densify({ position: 'own' })).toEqual({ refused: true })
+    expect(reconStatus.value).toBe('error')
+  })
+
   it('still reports a real failure as one', async () => {
     workerDensify.mockRejectedValue(new Error('out of memory'))
     const log = vi.fn(),

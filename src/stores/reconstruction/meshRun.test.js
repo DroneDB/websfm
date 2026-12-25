@@ -54,6 +54,16 @@ describe('Build Mesh that does not fit the solver', () => {
     expect(deps.reconStatus.value).toBe('error')
   })
 
+  it('keeps the mesh there was when the run is cancelled', async () => {
+    failure.error = Object.assign(new Error('mesh cancelled'), { name: 'AbortError' })
+    const { deps } = setup()
+    deps.cancelled = () => true
+    const before = [...deps.clouds.value]
+    await createMeshRun(deps).generateMesh({})
+    expect(deps.upsertMeshCloud).not.toHaveBeenCalled()
+    expect(deps.clouds.value).toEqual(before)
+  })
+
   it('returns nothing for another failure', async () => {
     failure.error = new Error('index out of bounds')
     const { run } = setup()

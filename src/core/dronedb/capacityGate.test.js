@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import { askedDepthScale, capacityCheck, DETAIL_SCALE, depthMapScale } from './capacityGate.js'
+import { createRunEstimate } from './capacityGateEstimate.js'
+
+const photos = (n, mp) => Array.from({ length: n }, (_, i) => ({ uuid: `p${i}`, width: mp * 1000, height: 1000 }))
+const PC8 = { maxPhotos: 77, maxGigapixels: 0.087 }
+const PC16 = { maxPhotos: 363, maxGigapixels: 0.273 }
+const PC32 = { maxPhotos: 1859, maxGigapixels: 2.58 }
+
+describe('whether a step fits the computer', () => {
+  // [limits, photos, MP, step, detail, result, the detail offered]
+  it.each([
+    [PC8, 60, 20, 'depth', 'medium', null],
+    [PC8, 60, 20, 'depth', 'high', 'gigapixels', 'medium'],
+    [PC8, 75, 20, 'depth', 'medium', 'gigapixels', 'low'],
+    [PC8, 78, 20, 'depth', 'medium', 'photos'],
+    [PC16, 218, 20, 'depth', 'medium', null],
+    [PC16, 219, 20, 'depth', 'medium', 'gigapixels', 'low'],
+    [PC16, 55, 20, 'depth', 'high', 'gigapixels', 'medium'],
+    [PC16, 364, 12, 'depth', 'medium', 'photos'],
+    [PC32, 516, 20, 'depth', 'high', null],
+    [PC32, 517, 20, 'depth', 'high', 'gigapixels', 'medium'],
+    [PC32, 861, 48, 'depth', 'medium', 'gigapixels', 'low'],
+    [PC32, 1860, 12, 'dense', 'medium', 'photos'],
+    // A project opened although it is too large: the later steps take the maps' detail.
+    [PC8, 60, 20, 'ortho', 'high', 'gigapixels', 'medium'],
+    [PC8, 60, 20, 'mesh', 'medium', null],
+    // The alignment is limited by the number of photos alone.
+    [PC8, 77, 48, 'sparse', 'ultra', null],
+    [PC8, 78, 1, 'detect', 'low', 'photos'],
+    // No detail fits.
+    [PC8, 70, 100, 'dem', 'low', 'gigapixels', null],
+    [null, 5000, 100, 'depth', 'ultra', null],
+  ])('%o: %i photos of %i MP, %s at %s', (limits, n, mp, step, detail, reason, suggested) => {
+    const verdict = capacityCheck({ step, limits, photos: photos(n, mp), scale: DETAIL_SCALE[detail] })
+    expect(verdict?.reason ?? null).toBe(reason)
+    if (reason === 'gigapixels') expect(verdict).toMatchObject({ detail, suggestedDetail: suggested })
+  })
+
+  it('counts a photo without a size as the largest known one', () => {
+    const list = [...photos(10, 20), ...Array.from({ length: 60 }, () => ({}))]
+    const verdict = capacityCheck({ step: 'depth', limits: PC8, photos: list, scale: DETAIL_SCALE.medium })
+    expect(verdict.gigapixels).toBeCloseTo((70 * 20e6) / 16 / 1e9, 9)
+  })
+
+  it('reads the detail of the depth maps from their sizes, and of a run from its settings', () => {
+    const list = [{ uuid: 'a', width: 5471, height: 3647 }]
+    expect(depthMapScale([{ uuid: 'a', width: 2736, height: 1824 }], list)).toBe(DETAIL_SCALE.high)
+    // Maps the memory budget made smaller than a detail count as they are.
+    expect(depthMapScale([{ uuid: 'a', width: 2000, height: 1333 }], list)).toBeCloseTo(0.1336, 3)
+    expect(depthMapScale([], list)).toBeNull()
+    expect(askedDepthScale({ quality: 'high' }, list)).toBe(DETAIL_SCALE.high)
+    expect(askedDepthScale({ quality: 'low', maxDim: 5471 }, list)).toBe(1)
+  })
+})
+
+describe('the time left to the orthophoto', () => {
+  const at = (s) => s * 1000
+
+  it('says nothing before a depth map is done, then follows the measured speed', () => {
+    const estimate = createRunEstimate()
+    estimate.start('dem', { key: 'p', now: 0 })
+    expect(estimate.report({ done: 0, fraction: 0, now: 0 })).toBeNull()
+    estimate.start('depth', { key: 'p', scale: DETAIL_SCALE.medium, now: 0 })
+    // The first progress comes after the workers started; the speed counts from there.
+    expect(estimate.report({ done: 0.1, fraction: 0.001, now: at(20) })).toBeNull()
+    // A tenth of the run in 10 s more: 100 s of depth maps in all, 90 left.
+    const left = estimate.report({ done: 7, fraction: 0.101, now: at(30) })
+    expect(left).toBeCloseTo(0.899 * 100 + (0.22 + 0.04 + 0.9) * 100, 6)
+    estimate.finish({ ok: true })
+
+    estimate.start('dense', { key: 'p', now: at(200) })
+    expect(estimate.report({ done: 0, fraction: 0, now: at(202) })).toBeCloseTo(20 + 94, 6)
+    estimate.finish({ ok: true })
+    estimate.start('ortho', { key: 'other project', now: at(300) })
+    expect(estimate.report({ done: 0, fraction: 0, now: at(300) })).toBeNull()
+  })
+
+  it('keeps no speed of a depth run that stopped', () => {
+    const estimate = createRunEstimate()
+    estimate.start('depth', { key: 'p', scale: DETAIL_SCALE.medium, now: 0 })
+    estimate.report({ done: 0.1, fraction: 0.01, now: at(1) })
+    estimate.report({ done: 5, fraction: 0.5, now: at(10) })
+    estimate.finish({ ok: false })
+    estimate.start('dense', { key: 'p', now: at(20) })
+    expect(estimate.report({ done: 0, fraction: 0, now: at(20) })).toBeNull()
+  })
+})

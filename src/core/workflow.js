@@ -698,6 +698,13 @@ export function createWorkflow(name = 'Untitled workflow', blocks = []) {
   }
 }
 
+// Settings a new block starts on instead of its defaults, by block type: the open project's
+// (core/dronedb/capacityGate.js blockStartSettings), set by whoever runs the steps.
+let blockStart = {}
+export function setBlockStartSettings(settings) {
+  blockStart = settings ?? {}
+}
+
 export function createWorkflowBlock(type, name = '') {
   const spec = WORKFLOW_BLOCK_BY_ID.get(type)
   if (!spec) throw new Error(`Unknown workflow block: ${type}`)
@@ -706,7 +713,7 @@ export function createWorkflowBlock(type, name = '') {
     type,
     name,
     enabled: true,
-    settings: structuredCopy(spec.settings),
+    settings: { ...structuredCopy(spec.settings), ...blockStart[type] },
     reusePolicy: 'inherit',
     warningPolicy: 'inherit',
   }

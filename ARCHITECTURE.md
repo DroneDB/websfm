@@ -18,7 +18,9 @@ Projects are stored in the browser's Origin Private File System (OPFS) or, in
 Chromium, in a folder on disk that the user picks. The assistant is optional, off until
 the user turns it on, and nothing else depends on it; it is the one part that talks to a
 server: the browser sends the user's questions straight to the AI provider whose key the
-user gave, with no server of ours in between.
+user gave, with no server of ours in between. The build that DroneDB Registry hosts is the
+exception: it has no assistant, and it reads and writes the datasets of that Registry
+([The DroneDB build](#the-dronedb-build)).
 
 ```
 components/*.vue ──► stores/*.js ──► workers/computeClient.js ──► compute.worker.js
@@ -106,6 +108,30 @@ directory, and a folder-backed project is the same layout written to a folder th
 user picked. Anything that can be recomputed cheaply is recomputed on open rather
 than stored. [docs/project-format.md](docs/project-format.md) lists every file, and how
 a change to one keeps older projects opening (format migrations).
+
+## The DroneDB build
+
+This repository is a fork; [DRONEDB.md](DRONEDB.md) says why and how it is released. With
+`VITE_HUB_BUILD=1` the build is the one DroneDB Registry serves below `/websfm/`. Without
+it the app is upstream WebSfM, apart from the fixes and features that both builds have.
+
+| Where | What it holds |
+| --- | --- |
+| `src/core/buildFlags.js` | `HUB_BUILD`, a constant set at build time, and the release version |
+| `src/core/dronedb/` | the pure rules: the launch record, paths and addresses, project states, `data/dronedb.json`, publishing, the capacity gate and the time estimate |
+| `src/utils/dronedb/` | the client of the Registry: session, requests, downloads that resume, uploads in chunks, range reads of a file on the server |
+| `src/composables/dronedb/` | the flows: start from the Hub, photo download, save, open, publish |
+| `src/components/dronedb/` | their screens, dialogs and banners |
+| `src/stores/useProjectsStore.dataset.js` | the link of a local project to its dataset |
+| `src/guideHub/` | guide articles that only this build shows |
+| `src/stubs/` | stand-ins for the modules of removed functions |
+| `scripts/hub/` | the Vite plugin that swaps them in and cuts help text, and the check of `dist/` |
+| `scripts/pack-hub.mjs` | `npm run pack:hub`, the package that the Hub installs |
+
+A removed function must not be in `dist/`, not only hidden. A constant `if (HUB_BUILD)`
+in a script is folded away by the build. A flag in a Vue template is not, so a whole
+component or module is replaced by a stub (`STUBS` in `scripts/hub/vite-plugin.mjs`).
+Passages of the help between `<!-- hub:omit -->` and `<!-- /hub:omit -->` are cut.
 
 ## Following one operation through the code
 

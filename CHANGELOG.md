@@ -19,6 +19,7 @@ Notable changes to WebSfM. The format follows
 - **Classify Points works on very large clouds.** A cloud too large for one worker is classified in tiles on several workers, with the same result as in one piece. Vegetation and buildings no longer stop at about 17 million voxels, and the classes of a large cloud are right after the project is opened again.
 - **An adjustment after an edit keeps the weights of its run.** Gradual selection and Optimize cameras weigh the tie points and hold the camera rig as Sparse Model did, so the model no longer moves for that reason alone.
 - **A large mesh completes or offers a lower quality.** A surface too large for the first solver goes to the 64-bit one, and where the browser has none, WebSfM offers to build the mesh again at a lower quality.
+- **A georeference survives closing the project.** In a project whose coordinate system was changed after its photos came in, opening it again no longer drops the georeference and marks the DEM and the orthophoto as outdated.
 - **A DEM right after a dense cloud.** DEM waits until the index of a large point cloud is built, and cancelling it leaves that work running.
 
 ### Removed

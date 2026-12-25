@@ -516,7 +516,11 @@ export const useProjectsStore = defineStore('projects', () => {
   // no project here has is accepted (a copy that got its own).
   async function relinkProjectFolder(id, dirHandle) {
     assertOwned(id)
-    const data = (await opfs.readJsonAt(dirHandle, 'project.json')) ?? (await opfs.interruptedReplacement(dirHandle))
+    let data = await opfs.readJsonAt(dirHandle, 'project.json')
+    if (!data) {
+      const pending = await opfs.interruptedReplacement(dirHandle)
+      if (pending?.id === id) data = pending
+    }
     const verdict = adoptFolderVerdict({ hasProjectJson: !!data, isEmpty: await opfs.dirIsEmpty(dirHandle) })
     if (!verdict.ok) return verdict
     const other = data.id !== id && projectEntry(data.id)
@@ -594,6 +598,15 @@ export const useProjectsStore = defineStore('projects', () => {
     return { ok: true, id }
   }
 
+  // Whether the files of `entry` can be reached somewhere else than in `dirHandle`.
+  async function hasOtherFiles(entry, dirHandle) {
+    if (!isFolderProject(entry)) return true
+    const handle = await loadProjectHandle(entry.id)
+    if (!handle || handle === dirHandle || (await handle.isSameEntry?.(dirHandle))) return false
+    const permission = await handle.queryPermission({ mode: 'readwrite' }).catch(() => null)
+    return permission === 'granted' && !!(await opfs.readJsonAt(handle, 'project.json'))
+  }
+
   // "Open folder as project": adopt a directory that already holds a project.
   // Its internal ids are kept (they are project-scoped), only the index entry is
   // new — so the same folder opened on two machines stays the same project.
@@ -608,6 +621,9 @@ export const useProjectsStore = defineStore('projects', () => {
     if (existing && !isOwned(existing)) return { ok: false, error: new ProjectAccessError().message }
     const owner = ownerFields()
     if (existing) {
+      // Two copies of one project: taking this folder would leave the work of the other
+      // out of reach, and save this one over what the other saved in the dataset.
+      if (await hasOtherFiles(existing, dirHandle)) return { ok: false, error: msg('error.folder.otherCopy') }
       const res = await relinkProjectFolder(existing.id, dirHandle)
       return res.ok ? { ok: true, id: existing.id } : res
     }

@@ -84,6 +84,8 @@ export default {
     foreign: 'that folder does not contain a WebSfM project (no project.json)',
     hasProject: 'that folder already holds a WebSfM project — open it instead of creating a new one',
     otherProject: 'that folder holds another project of your list — open that project instead, or pick another folder',
+    otherCopy:
+      'your list already has a copy of this project with its files in another place — save or export that copy and delete it from the list, then open this folder',
     notEmpty: 'that folder is not empty',
   },
 }

@@ -88,6 +88,8 @@ export default {
     hasProject: 'dieser Ordner enthält bereits ein WebSfM-Projekt — es öffnen, statt ein neues anzulegen',
     otherProject:
       'dieser Ordner enthält ein anderes Projekt aus der Projektliste — dieses Projekt öffnen oder einen anderen Ordner wählen',
+    otherCopy:
+      'die Projektliste enthält schon eine Kopie dieses Projekts, deren Dateien an einem anderen Ort liegen — diese Kopie speichern oder exportieren und aus der Liste löschen, dann diesen Ordner öffnen',
     notEmpty: 'dieser Ordner ist nicht leer',
   },
 }

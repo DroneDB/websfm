@@ -375,6 +375,40 @@ describe('opening a project of a dataset whose local copy is in a folder', () =>
     expect(folder.children.size).toBe(0)
   })
 
+  it.each([
+    ['the browser', false],
+    ['another folder', true],
+  ])('leaves a folder that comes back alone while the copy in %s is in the list', async (_, inFolder) => {
+    const away = diskFolder('survey')
+    await opfs.copyTree(folder, away)
+    folder.children.clear()
+    choose.mockResolvedValue(null).mockResolvedValueOnce('alt')
+    const second = diskFolder('second')
+    vi.stubGlobal('showDirectoryPicker', async () => second)
+    const { photosGiB } = FOLDER_OFFER_TUNING
+    if (inFolder) FOLDER_OFFER_TUNING.photosGiB = 0
+    expect((await open(tab, { choose })).ok).toBe(true)
+    FOLDER_OFFER_TUNING.photosGiB = photosGiB
+    const before = JSON.parse(JSON.stringify(entry()))
+    expect(before.folderName).toBe(inFolder ? 'second' : undefined)
+    const files = await treeOf(away)
+    expect(await tab.projects.adoptFolderProject(away)).toMatchObject({ ok: false })
+    expect(entry()).toEqual(before)
+    expect(await treeOf(away)).toEqual(files)
+    // With the other copy off the list, the folder opens again.
+    await tab.projects.deleteProjectById(originalId)
+    expect(await tab.projects.adoptFolderProject(away)).toEqual({ ok: true, id: originalId })
+  })
+
+  it('takes the dataset copy on a second try when the first one failed', async () => {
+    folder.children.clear()
+    choose.mockResolvedValue(null).mockResolvedValueOnce('alt')
+    tab.projects.importDatasetProject.mockRejectedValueOnce(new Error('disk full'))
+    expect(await open(tab, { choose })).toMatchObject({ ok: false, reason: 'disk full' })
+    expect(await open(tab, { choose })).toEqual({ ok: true, id: originalId })
+    expect(choose).toHaveBeenCalledOnce()
+  })
+
   it('keeps the entry of a deleted folder when the user gives up later', async () => {
     folder.children.clear()
     choose.mockResolvedValue(null).mockResolvedValueOnce('alt')

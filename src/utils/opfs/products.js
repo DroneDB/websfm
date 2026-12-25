@@ -66,6 +66,9 @@ export async function saveProduct(projectId, kind, product) {
         res = await writeBinaryDocument(dir, `${stem}.json`, meta, { ...buffers, cog }, { writeJson, writeBin })
       }
       if (res.stale) throw new Error(`Saved ${kind === 'dem' ? 'DEM' : 'orthophoto'} file is missing`)
+      // The pixels in the older form (loadProduct), which the document no longer uses.
+      if (stem === 'dem')
+        for (const name of ['dem_data.bin', 'dem_mask.bin']) await removeFileIn(dir, name).catch(() => {})
       if (kind === 'dem' && !cogPart) return {}
       // The committed COG as a File: the store points the record at it, so the
       // worker's in-memory Blob can go and a later save can reuse the file.

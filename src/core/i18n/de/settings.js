@@ -85,7 +85,9 @@ export default {
 
   basemap: {
     label: 'Kartenhintergrund',
-    desc: 'Automatisch verwendet OpenStreetMap und für ein polares Koordinatensystem die passende NASA-Ebene. Satellit und Gelände gibt es für polare Systeme nicht.',
+    desc: HUB_BUILD
+      ? 'Automatisch verwendet OpenStreetMap. Satellit, von Google Maps, gibt es für ein polares Koordinatensystem nicht.'
+      : 'Automatisch verwendet OpenStreetMap und für ein polares Koordinatensystem die passende NASA-Ebene. Satellit und Gelände gibt es für polare Systeme nicht.',
   },
   satellite: {
     label: 'Quelle der Satellitenbilder',

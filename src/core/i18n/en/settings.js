@@ -88,7 +88,9 @@ export default {
 
   basemap: {
     label: 'Map base layer',
-    desc: 'Automatic uses OpenStreetMap, and the matching NASA layer for a polar coordinate system. Satellite and Terrain are not available for polar systems.',
+    desc: HUB_BUILD
+      ? 'Automatic uses OpenStreetMap. Satellite, from Google Maps, is not available for a polar coordinate system.'
+      : 'Automatic uses OpenStreetMap, and the matching NASA layer for a polar coordinate system. Satellite and Terrain are not available for polar systems.',
   },
   satellite: {
     label: 'Satellite imagery source',

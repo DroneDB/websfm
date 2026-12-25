@@ -9,6 +9,7 @@
 // understand each code; core itself does not import OpenLayers.
 
 import proj4 from 'proj4'
+import { HUB_BUILD } from './buildFlags.js'
 // crs.js is one of the documented cross-cutting stragglers, not a pure core
 // module (it already carries OpenLayers registration and an epsg.io fetch), so
 // it reaches the storage layer directly rather than duplicating file I/O.
@@ -69,12 +70,14 @@ export const CRS_CATALOG = [
     extent: [-4194304, -4194304, 4194304, 4194304],
     worldExtent: [-180, -90, 180, -50],
     basemap: 'gibs',
-    gibs: {
-      endpoint: 'https://gibs.earthdata.nasa.gov/wmts/epsg3031/best/wmts.cgi',
-      layer: 'SCAR_Land_Water_Map',
-      matrixSet: '250m',
-      format: 'image/png',
-    },
+    gibs: HUB_BUILD
+      ? null
+      : {
+          endpoint: 'https://gibs.earthdata.nasa.gov/wmts/epsg3031/best/wmts.cgi',
+          layer: 'SCAR_Land_Water_Map',
+          matrixSet: '250m',
+          format: 'image/png',
+        },
   },
   {
     code: 'EPSG:3413',
@@ -85,12 +88,14 @@ export const CRS_CATALOG = [
     extent: [-4194304, -4194304, 4194304, 4194304],
     worldExtent: [-180, 30, 180, 90],
     basemap: 'gibs',
-    gibs: {
-      endpoint: 'https://gibs.earthdata.nasa.gov/wmts/epsg3413/best/wmts.cgi',
-      layer: 'BlueMarble_ShadedRelief_Bathymetry',
-      matrixSet: '500m',
-      format: 'image/jpeg',
-    },
+    gibs: HUB_BUILD
+      ? null
+      : {
+          endpoint: 'https://gibs.earthdata.nasa.gov/wmts/epsg3413/best/wmts.cgi',
+          layer: 'BlueMarble_ShadedRelief_Bathymetry',
+          matrixSet: '500m',
+          format: 'image/jpeg',
+        },
   },
   {
     code: 'EPSG:32632',

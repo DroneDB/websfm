@@ -26,6 +26,9 @@ const FORBIDDEN_HOSTS = [
   /mistral\.ai/i,
   // The hosts allow the tile server's one name, not its a., b. and c. aliases.
   /\/\/(\{a-c\}|[abc])\.tile\.openstreetmap\.org/i,
+  // Its maps are those of OpenStreetMap and Google (src/core/basemaps.js).
+  /arcgisonline/i,
+  /gibs\.earthdata/i,
   // As a source of code; the name in running text is not a request.
   /https?:\/\/([a-z0-9-]+\.)*websfm\.app/i,
 ]

@@ -64,7 +64,7 @@ next to the app, and the app downloads each one when first used.
 | `public/places/` | GeoNames' populated places of 5,000 people or more (`cities5000`), their names, countries and positions, by `scripts/build-places.mjs` | [CC BY 4.0](licenses/data/CC-BY-4.0.txt) |
 | `scripts/figures/antarctica-110m.json` | The Antarctic part of Natural Earth's 1:110m coastline, drawn into the glossary figure `crs-polar.svg` | Public domain |
 | Example project (downloaded, not committed) | The Aukerman photos of OpenDroneMap (`odm_data_aukerman`), 42 of 77, downscaled | CC0-1.0 ([credits](scripts/examples/aukerman-CREDITS.txt)) |
-| Map backgrounds (loaded at run time, not shipped) | OpenStreetMap, Esri World Imagery, NASA GIBS | Each map shows its attribution |
+| Map backgrounds (loaded at run time, not shipped) | OpenStreetMap, Esri World Imagery, NASA GIBS; the build for DroneDB has OpenStreetMap and Google Maps only | Each map shows its attribution |
 
 ## Tests, benches and docs (not in the app)
 

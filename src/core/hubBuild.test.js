@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { REMOVED_DOCS, omitForHub } from '../../scripts/hub/vite-plugin.mjs'
 import { hubDistProblems } from '../../scripts/hub/check-dist.mjs'
 
-let ribbon, workflow, preferences, guide, glossary
+let ribbon, workflow, preferences, guide, glossary, basemaps, choice
 
 beforeAll(async () => {
   vi.stubGlobal('__HUB_BUILD__', true)
@@ -17,6 +17,8 @@ beforeAll(async () => {
   preferences = await import('./preferences.js')
   guide = await import('./help/guide.js')
   glossary = await import('./help/glossary.js')
+  basemaps = await import('./basemaps.js')
+  choice = await import('./basemapChoice.js')
 })
 afterAll(() => {
   vi.unstubAllGlobals()
@@ -84,6 +86,15 @@ describe('the Hub build', () => {
     expect(keys('match-features').get('matcher')).toEqual(['bruteforce'])
     expect([...keys('match-features').keys()].filter((k) => /^(lg|fg)/.test(k))).toEqual([])
     expect([...keys('mask-rules').keys()].filter((k) => /^(text|object)/.test(k))).toEqual([])
+  })
+
+  it('draws maps of OpenStreetMap and Google only', () => {
+    expect(basemaps.BASEMAP_VALUES).toEqual(['auto', 'streets', 'satellite', 'none'])
+    expect(basemaps.SATELLITE.url).toMatch(/^https:\/\/mt0\.google\.com\/vt\//)
+    expect(basemaps.SATELLITE.attributions).toContain('Google')
+    expect(choice.chooseBasemap('auto', { basemap: 'osm' }, false).kind).toBe('osm')
+    expect(choice.chooseBasemap('auto', { basemap: 'gibs' }, false)).toEqual({ kind: null, note: '' })
+    expect(choice.chooseBasemap('satellite', { basemap: 'gibs' }, false).kind).toBeNull()
   })
 
   it('takes no tile server from an imported settings file', () => {

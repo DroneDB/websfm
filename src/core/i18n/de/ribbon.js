@@ -588,11 +588,14 @@ export default {
     'map-toggle-footprints': { label: 'Footprints' },
     'map-toggle-photos': { label: 'Fotos' },
     'menu-basemap': { label: 'Grundkarte' },
-    'map-basemap:auto': { label: 'Automatisch', blurb: 'Straßenkarte, oder die passende NASA-Ebene für polare CRS' },
+    'map-basemap:auto': {
+      label: 'Automatisch',
+      blurb: HUB_BUILD ? 'Straßenkarte' : 'Straßenkarte, oder die passende NASA-Ebene für polare CRS',
+    },
     'map-basemap:streets': { label: 'Straßen', blurb: 'OpenStreetMap' },
     'map-basemap:satellite': {
       label: 'Satellit',
-      blurb: HUB_BUILD ? 'Esri World Imagery' : 'Esri World Imagery, oder eine eigene Quelle (Einstellungen)',
+      blurb: HUB_BUILD ? 'Google Maps' : 'Esri World Imagery, oder eine eigene Quelle (Einstellungen)',
     },
     'map-basemap:terrain': { label: 'Gelände', blurb: 'Schummerung eines globalen Höhenmodells' },
     'map-basemap:none': { label: 'Keine', blurb: 'Nur Gitter' },

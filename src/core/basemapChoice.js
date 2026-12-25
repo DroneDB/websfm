@@ -3,6 +3,7 @@
 // the returned kind; the catalogue itself is core/basemaps.js.
 
 import { basemapLabel, basemapReason } from './basemaps.js'
+import { HUB_BUILD } from './buildFlags.js'
 import { msg } from './i18n/msg.js'
 
 /**
@@ -13,7 +14,7 @@ import { msg } from './i18n/msg.js'
  *
  * "Automatic" preserves the CRS-aware polar layers; an explicit street layer uses
  * OSM everywhere. The model frame has no position on Earth, so it never gets a
- * basemap. A choice this CRS cannot show (greyed in the ribbon) falls back to
+ * basemap, and the Hub build has none for a polar CRS. A choice this CRS cannot show (greyed in the ribbon) falls back to
  * Automatic.
  */
 export function chooseBasemap(choice, info, isModel) {
@@ -30,7 +31,7 @@ export function chooseBasemap(choice, info, isModel) {
         ? 'terrain'
         : choice === 'streets' || (choice === 'auto' && info.basemap === 'osm')
           ? 'osm'
-          : choice === 'auto' && info.basemap === 'gibs'
+          : choice === 'auto' && info.basemap === 'gibs' && !HUB_BUILD
             ? 'gibs'
             : null
   return { kind, note }

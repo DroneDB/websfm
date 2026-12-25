@@ -6,6 +6,10 @@
 // CRS whose area lies inside the tiles (they stop at ±85°), so a polar CRS greys
 // them out rather than drawing a ring with a hole at the pole. "Automatic" keeps
 // the CRS-aware default (OSM, or NASA GIBS for the polar presets).
+//
+// The Hub build draws maps of two providers only, those of the Hub: OpenStreetMap and
+// Google. It has no Terrain layer and no polar one; the terrain's heights stay, which
+// profiles and footprints read.
 import { msg } from './i18n/msg.js'
 import { HUB_BUILD } from './buildFlags.js'
 
@@ -14,14 +18,14 @@ export const BASEMAPS = [
     value: 'auto',
     label: 'Automatic',
     icon: 'sparkles',
-    blurb: 'Street map, or the matching NASA layer for polar CRSs',
+    blurb: HUB_BUILD ? 'Street map' : 'Street map, or the matching NASA layer for polar CRSs',
   },
   { value: 'streets', label: 'Streets', icon: 'map-pin', blurb: 'OpenStreetMap' },
   {
     value: 'satellite',
     label: 'Satellite',
     icon: 'ortho',
-    blurb: HUB_BUILD ? 'Esri World Imagery' : 'Esri World Imagery, or your own source (Settings)',
+    blurb: HUB_BUILD ? 'Google Maps' : 'Esri World Imagery, or your own source (Settings)',
     mercator: true,
   },
   {
@@ -32,7 +36,7 @@ export const BASEMAPS = [
     mercator: true,
   },
   { value: 'none', label: 'None', icon: 'grid', blurb: 'Grid only' },
-]
+].filter((b) => !HUB_BUILD || b.value !== 'terrain')
 export const BASEMAP_VALUES = BASEMAPS.map((b) => b.value)
 // A base layer's name in the user's language: the ribbon's Basemap menu words it
 // (core/help/ribbonText.js), so it has one name wherever it is shown.
@@ -41,7 +45,12 @@ export function basemapLabel(value) {
   return msg(`ribbon.cmd.${cmd}.label`)
 }
 
-export const SATELLITE = {
+const GOOGLE_SATELLITE = {
+  url: 'https://mt0.google.com/vt/lyrs=s&hl=en&x={x}&y={y}&z={z}',
+  maxZoom: 21,
+  attributions: '© Google Maps',
+}
+const ESRI_WORLD_IMAGERY = {
   url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
   // Deeper levels exist only in places; past 19 the service returns "no data"
   // placeholder tiles, so OL upsamples level 19 instead.
@@ -53,6 +62,7 @@ export const SATELLITE = {
   // API key for (custom tile source below).
   terms: 'https://www.esri.com/en-us/legal/terms/full-master-agreement',
 }
+export const SATELLITE = HUB_BUILD ? GOOGLE_SATELLITE : ESRI_WORLD_IMAGERY
 
 // A user's own satellite source: an XYZ template in Web Mercator. Its zoom range
 // is unknown; past 20 most commercial imagery runs out, so OL upsamples from there.

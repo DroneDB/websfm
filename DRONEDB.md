@@ -135,7 +135,7 @@ and the result beside each line.
 | --- | --- | --- |
 | [ ] | Review of the changes and of the dependencies (`package.json`, lockfile, `crates/`, `src/wasm/`) since the last release, before the version is raised in the Hub. The page shares the origin and the session of the Hub | Developer who did not write the changes |
 | [ ] | Code: the licence check of 2026-12-25 found two routines after *Numerical Recipes*, whose licences do not permit distribution of the source; both are replaced (`realEigenvalues` in `essential.js`, `erfc` in `magsac.rs`). Search each upstream merge for the name of the book before a release | Developer |
-| [ ] | Satellite map: permission of Esri for World Imagery in a commercial product, or a different source | Owner |
+| [ ] | Satellite map: Google Maps, loaded as the Hub does. Google's terms for a commercial product | Owner |
 | [ ] | Licences in the package: `LICENSE`, `licenses/`, `THIRD_PARTY_NOTICES.txt`. The `NOTICE.md` files of Registry and Hub agree with them | Developer |
 | [ ] | The file at `https://github.com/DroneDB/websfm/releases/download/v1.2.0-dronedb.1/websfm-hub-1.2.0-dronedb.1.tgz` is the exact file whose sha512 is in the Hub lockfile. Download it and compare. Do not rebuild it for the upload | Owner publishes, developer compares |
 | [ ] | Runs on real computers, see [below](#runs-on-real-computers) | Owner |

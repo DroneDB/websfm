@@ -2,6 +2,7 @@
 // link of its index entry to the project file there, saving (planned here, uploaded by
 // the caller), opening such a file, and putting downloaded originals in place.
 import * as opfs from '../utils/opfs.js'
+import { projectRoots } from '../utils/opfs/base.js'
 import { finishStagedProject, stageProject, writeProjectSource } from '../utils/opfs/projects.js'
 import { planProjectArchive, projectRevision, readProjectFileInfo, importProjectArchive } from '../utils/projectFile.js'
 import { flushPersistence, discardPersistenceFailure } from '../utils/persistence.js'
@@ -60,9 +61,22 @@ export function createDatasetProjects({
     return true
   }
 
+  /**
+   * Whether the files of a project are within reach of this tab. The folder of a folder
+   * project is registered for each tab (openPlan), and may have gone from the disk since.
+   */
+  async function hasProjectFiles(id) {
+    if (isFolderProject(projectEntry(id)) && !projectRoots.has(id)) return false
+    return !!(await opfs.getProjectFile(id, 'project.json'))
+  }
+
   /** Work out the revision marker again, after writes have landed. → the marker */
   async function refreshRevision(id) {
     assertOwned(id)
+    // Without its files a project has the marker of an empty one: kept, that would say
+    // that the project changed.
+    if (!(await hasProjectFiles(id)))
+      throw userError(msg(isFolderProject(projectEntry(id)) ? 'error.folder.connectFirst' : 'toast.noProjectJson'))
     const revision = await projectRevision(id)
     const entry = projectEntry(id)
     if (entry && entry.revision !== revision) {
@@ -316,6 +330,7 @@ export function createDatasetProjects({
     findDatasetProject,
     stateOf,
     setDatasetLink,
+    hasProjectFiles,
     refreshRevision,
     markSaved,
     markConflict,

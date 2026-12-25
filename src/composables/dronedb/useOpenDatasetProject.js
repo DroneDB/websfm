@@ -7,6 +7,7 @@ import { datasetOpenAction } from '../../core/dronedb/projectState.js'
 import { baseName } from '../../core/dronedb/paths.js'
 import { downloadUrl } from '../../core/dronedb/urls.js'
 import { exceededLimits, storageTooSmall } from '../../core/dronedb/openChecks.js'
+import { isFolderProject } from '../../core/io/folderProject.js'
 import * as opfs from '../../utils/opfs.js'
 import { readProjectFileInfo } from '../../utils/projectFile.js'
 import { createDatasetClient } from '../../utils/dronedb/dataset.js'
@@ -19,8 +20,10 @@ import { useImagesStore } from '../../stores/useImagesStore.js'
 import { chooseDialog, confirmDialog } from '../useConfirmations.js'
 import { fmtBytes, t } from '../useI18n.js'
 import { useLog } from '../useLog.js'
+import { takesProjectFile } from '../useProjectLifecycle.js'
 import { useDroneDb } from './useDroneDb.js'
 import { flushProjectWork } from './flushProjectWork.js'
+import { chooseFolder, reachProject } from './useHubStart.folder.js'
 
 // ── Opening ───────────────────────────────────────────────────────────────────
 
@@ -96,6 +99,14 @@ export async function openDatasetProject(
   opening = controller
   const show = (phase) => Object.assign(openState, { phase, name: baseName(path), done: 0, total: 0 })
 
+  // The progress gives way to a question about folders, which the user then sees.
+  const asking = (question) => async (options) => {
+    openState.phase = null
+    const answer = await question(options)
+    show('reading')
+    return answer
+  }
+
   const refused = (reason) => {
     log(`Opening "${path}" from DroneDB stopped: ${reason}`, 'warn', 'Project')
     return { ok: false, reason }
@@ -138,9 +149,18 @@ export async function openDatasetProject(
       show('reading')
     }
 
-    const existing = info.projectId ? projects.findDatasetProject(info.projectId) : null
+    const local = info.projectId ? projects.findDatasetProject(info.projectId) : null
+    // Its files first: a revision without them would say that the local copy changed.
+    if (local && !(await reachProject(local.id, { choose: asking(choose) }))) return cancelled()
+    // Reaching it can finish an earlier replacement, which changes what the copy is of.
+    const existing = local && projects.findDatasetProject(info.projectId)
     if (existing) {
-      let action = datasetOpenAction(existing.dataset, await projects.refreshRevision(existing.id), entry.hash)
+      // A copy whose files the browser cleared has nothing to keep.
+      let action = 'replace'
+      if (await projects.hasProjectFiles(existing.id)) {
+        const revision = await projects.refreshRevision(existing.id)
+        action = datasetOpenAction(projects.findDatasetProject(info.projectId).dataset, revision, entry.hash)
+      }
       if (action === 'ask') {
         openState.phase = null
         const answer = await choose({
@@ -167,7 +187,18 @@ export async function openDatasetProject(
     const references = info.dataset?.references ?? []
     const needed = info.expandedBytes + (await photoBytes(client, references, existing?.id, signal))
     const room = await storage()
-    if (storageTooSmall(needed, room))
+    const fits = isFolderProject(existing) || !storageTooSmall(needed, room)
+    const sizes = { size: fmtBytes(needed), free: fmtBytes(room.free) }
+    const dirHandle = existing
+      ? null
+      : await chooseFolder({
+          bytes: needed,
+          message: t(fits ? 'dronedb.folder.projectMessage' : 'dronedb.folder.noRoom', sizes),
+          fits,
+          accept: (picked) => takesProjectFile(picked, { confirm: asking(confirm) }),
+          confirm: asking(confirm),
+        })
+    if (!fits && !dirHandle)
       return refused(t('dronedbSave.open.noStorage', { needed: fmtBytes(needed), free: fmtBytes(room.free) }))
 
     log(`Downloading the project file "${path}" (${formatBytes(file.size)})`, 'info', 'Project')
@@ -184,6 +215,7 @@ export async function openDatasetProject(
         limits: { ...limits, detail: summary?.detail ?? null },
       },
       replace: !!existing,
+      dirHandle,
       signal,
       onProgress: ({ done, total }) => Object.assign(openState, { done, total }),
       onLog: log,

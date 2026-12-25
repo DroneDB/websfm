@@ -37,6 +37,32 @@ import { startupChoice } from '../core/startupMemory.js'
 import { render } from '../core/i18n/index.js'
 import { t, tx, txError, fmtBytes } from './useI18n.js'
 
+/** Ask for a folder on the disk (needs a user gesture). → its handle, or null when none was chosen */
+export async function pickDirectory() {
+  try {
+    return await globalThis.showDirectoryPicker({ mode: 'readwrite' })
+  } catch (err) {
+    if (err?.name !== 'AbortError') useLog().log(`Choosing a folder failed: ${err?.message ?? err}`, 'error', 'Project')
+    return null
+  }
+}
+
+/** Whether a project file may be unpacked into the picked folder; one with files in it is asked about. */
+export async function takesProjectFile(dirHandle, { confirm = confirmDialog } = {}) {
+  const hasProjectJson = !!(await opfs.readJsonAt(dirHandle, 'project.json'))
+  const verdict = newFolderVerdict({ isEmpty: await opfs.dirIsEmpty(dirHandle), hasProjectJson })
+  if (verdict.ok) return true
+  if (verdict.needsConfirm)
+    return confirm({
+      title: t('ask.folderNotEmpty.title'),
+      message: t('ask.folderNotEmpty.unpack', { name: dirHandle.name }),
+      confirmLabel: t('ask.folderNotEmpty.confirmUnpack'),
+      danger: false,
+    })
+  showToast(msg('toast.pickAnother'), { detail: verdict.error, kind: 'error', ms: 6000 })
+  return false
+}
+
 // Everything that opens, creates, switches, moves, saves or deletes a project,
 // lifted out of App.vue. Owns the blocking load overlay (`projectLoading` +
 // friends) because it is driven by nothing else.
@@ -539,17 +565,6 @@ export function useProjectLifecycle({
     folderPrompt.value ? visibleProjects.value.find((p) => p.id === folderPrompt.value.id) || null : null,
   )
 
-  async function pickDirectory() {
-    try {
-      return await window.showDirectoryPicker({ mode: 'readwrite' })
-    } catch (err) {
-      if (err?.name !== 'AbortError') {
-        log(`Choosing a folder failed: ${err?.message ?? err}`, 'error', 'Project')
-      }
-      return null
-    }
-  }
-
   // "Connect" in the reconnect dialog — the user gesture requestPermission needs.
   async function onFolderConnect() {
     const prompt = folderPrompt.value
@@ -883,21 +898,7 @@ export function useProjectLifecycle({
       })
       if (where !== 'confirm') return where === 'alt' ? false : null
       const dirHandle = await pickDirectory()
-      if (!dirHandle) continue
-      const hasProjectJson = !!(await opfs.readJsonAt(dirHandle, 'project.json'))
-      const verdict = newFolderVerdict({ isEmpty: await opfs.dirIsEmpty(dirHandle), hasProjectJson })
-      if (verdict.ok) return dirHandle
-      if (
-        verdict.needsConfirm &&
-        (await confirmDialog({
-          title: t('ask.folderNotEmpty.title'),
-          message: t('ask.folderNotEmpty.unpack', { name: dirHandle.name }),
-          confirmLabel: t('ask.folderNotEmpty.confirmUnpack'),
-          danger: false,
-        }))
-      )
-        return dirHandle
-      if (!verdict.needsConfirm) showToast(msg('toast.pickAnother'), { detail: verdict.error, kind: 'error', ms: 6000 })
+      if (dirHandle && (await takesProjectFile(dirHandle))) return dirHandle
     }
   }
 
@@ -1028,19 +1029,32 @@ export function useProjectLifecycle({
   // the last project, or the project list (core/startupMemory.js startupChoice).
   // `projectId`: the address names the project to open instead of the last one.
   async function openOnStart({ openLast, projectId = null }) {
-    const interruptedId = readKey(OPENING_KEY)
-    writeKey(OPENING_KEY, null)
     const projectIds = visibleProjects.value.map((p) => p.id)
     if (projectId && !projectIds.includes(projectId)) {
       log('The project of the address is not one of yours in this browser', 'warn', 'Project')
       showToast(msg('dronedb.notYours'), { kind: 'info', ms: 8000 })
     }
-    const choice = startupChoice({
-      openLast: openLast || !!projectId,
-      lastId: projectId ?? readKey(LAST_PROJECT_KEY),
+    let choice = startupChoice({
+      openLast,
+      lastId: readKey(LAST_PROJECT_KEY),
       projectIds,
-      interruptedId,
+      interruptedId: readKey(OPENING_KEY),
+      requestedId: projectId,
     })
+    // A reload while it opened, or a project that crashes the tab: only the user's answer
+    // opens it again, and until then a reload asks again.
+    if (choice.action === 'ask') {
+      const { id } = choice
+      const again = await confirmDialog({
+        title: t('dronedb.interrupted.title'),
+        message: t('dronedb.interrupted.message', { name: visibleProjects.value.find((p) => p.id === id)?.name ?? id }),
+        confirmLabel: t('dronedb.interrupted.open'),
+        cancelLabel: t('dronedb.interrupted.list'),
+        danger: false,
+      })
+      choice = again ? { action: 'open', id } : { action: 'picker' }
+    }
+    writeKey(OPENING_KEY, null)
     if (choice.action === 'new') {
       newProjectCanCancel.value = false
       newProjectOpen.value = true

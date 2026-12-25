@@ -63,8 +63,12 @@ async function makePhotos(page) {
 /**
  * A signed-in browser with a launch record and a Registry that serves its photos.
  * `answer(path, nth, route)` may take a download over; it returns true when it did.
+ * `size`: what the record says of every photo.
  */
-async function launch(page, { answer, gcpFile = null, createdAt = new Date().toISOString(), record = true } = {}) {
+async function launch(
+  page,
+  { answer, gcpFile = null, createdAt = new Date().toISOString(), record = true, size = null } = {},
+) {
   const files = await makePhotos(page)
   if (gcpFile) files.set(gcpFile, Buffer.from('EPSG:32632\n500000 5000000 10 10 12 x.jpg P1\n'))
   const requests = []
@@ -86,7 +90,13 @@ async function launch(page, { answer, gcpFile = null, createdAt = new Date().toI
     org: 'acme',
     ds: 'quarry',
     folder: 'flight',
-    photos: PHOTOS.map((path, i) => ({ path, hash: `h${i}`, size: files.get(path).length, width: 64 + i, height: 48 })),
+    photos: PHOTOS.map((path, i) => ({
+      path,
+      hash: `h${i}`,
+      size: size ?? files.get(path).length,
+      width: 64 + i,
+      height: 48,
+    })),
     gcpFile,
     project: null,
     limits: { memBudgetGb: 2, maxPhotos: 77, maxGigapixels: 1, detail: 'medium', meshQuality: 'low' },
@@ -219,6 +229,47 @@ test('waits out a 429 and lists a failed file for Retry', async ({ page }) => {
   await waitForPhotos(page)
   expect(requests.filter((p) => p === PHOTOS[1])).toHaveLength(2)
   expect(requests.filter((p) => p === PHOTOS[0])).toHaveLength(1)
+})
+
+test('a launch is opened by one tab, also while it waits for an answer', async ({ page, context }) => {
+  await launch(page, { size: 2 ** 30 }) // 5 GiB: large enough to ask for a folder
+  const question = page.getByRole('dialog', { name: 'Keep the project in a folder?' })
+  await expect(question).toBeVisible()
+  await page.reload() // the page that goes gives the launch back to the one that comes
+  await expect(question).toBeVisible()
+
+  const duplicate = await context.newPage()
+  await duplicate.goto(page.url())
+  const screen = duplicate.getByRole('dialog', { name: 'Open in another tab' })
+  await expect(screen).toBeVisible()
+  await screen.getByRole('button', { name: 'Try again' }).click()
+  await expect(screen).toBeVisible()
+  expect(await launchStored(page)).not.toBeNull()
+
+  // The first tab goes: the launch is free again.
+  await page.close()
+  await screen.getByRole('button', { name: 'Try again' }).click()
+  const again = duplicate.getByRole('dialog', { name: 'Keep the project in a folder?' })
+  await again.getByRole('button', { name: 'Keep in browser' }).click()
+  await expect(duplicate).toHaveURL(/\?project=[0-9a-f-]+$/)
+  expect(await launchStored(duplicate)).toBeNull()
+})
+
+test('a project of the address that did not finish opening is opened again only on a click', async ({ page }) => {
+  await launch(page)
+  await waitForPhotos(page)
+  // What a tab leaves that is reloaded, or stops, while it opens the project.
+  await page.evaluate(() =>
+    localStorage.setItem('websfm.ui.openingProject', new URLSearchParams(location.search).get('project')),
+  )
+  const question = page.getByRole('dialog', { name: 'Open the project again?' })
+  for (let i = 0; i < 2; i++) {
+    await page.reload()
+    await expect(question).toBeVisible()
+    expect(await photosOf(page)).toEqual([])
+  }
+  await question.getByRole('button', { name: 'Open again' }).click()
+  await waitForPhotos(page)
 })
 
 test('an old launch record starts nothing and points back to the Hub', async ({ page }) => {

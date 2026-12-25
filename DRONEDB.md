@@ -112,6 +112,8 @@ Offer these as small pull requests without DroneDB code. A release does not wait
 - the tie point weight and the rig after an edit;
 - the accuracy of a pose after a change of the coordinate system, which dropped the georeference
   at the next reload;
+- the accuracy of GCPs in a project in degrees, which counted as none;
+- the question about a project that another tab has open, in place of an error;
 - the mesh fallback: 64-bit solver, then a lower quality;
 - classification of large clouds in tiles, without the voxel limit, and the correct read of
   their classes after a reopen;

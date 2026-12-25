@@ -50,7 +50,7 @@ export class ProjectAccessError extends Error {
 
 // What the project list keeps about a project for this browser only. It never goes
 // into project.json, so it never travels in a project file or a copied folder.
-const LOCAL_FIELDS = ['userId', 'projectId', 'dataset', 'revision']
+const LOCAL_FIELDS = ['userId', 'projectId', 'dataset', 'revision', 'changedAt']
 
 export function withoutLocalFields(record) {
   const out = { ...record }
@@ -120,11 +120,13 @@ function documentText(relPath, text) {
  *
  * @param {{ relPath: string, size: number, lastModified: number, text?: string|null }[]} files
  *   `text` the content of a .json file
- * @returns {Promise<string>} hex SHA-256
+ * @returns {Promise<{ revision: string, changedAt: string|null }>} `revision` hex SHA-256;
+ *   `changedAt` when the newest of these files was written: the time of the last change, for
+ *   a marker that is another one than before
  */
 export async function revisionOf(files) {
-  const lines = files
-    .filter((f) => isRevisionPath(f.relPath))
+  const counted = files.filter((f) => isRevisionPath(f.relPath))
+  const lines = counted
     .map((f) =>
       f.text != null
         ? `${f.relPath}\t${documentText(f.relPath, f.text)}`
@@ -132,5 +134,20 @@ export async function revisionOf(files) {
     )
     .sort()
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(lines.join('\n')))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  const newest = counted.reduce((latest, f) => Math.max(latest, f.lastModified ?? 0), 0)
+  return {
+    revision: [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join(''),
+    changedAt: newest ? new Date(newest).toISOString() : null,
+  }
+}
+
+/**
+ * Put the marker in a project's index entry, and with a new one the time of the change. The
+ * time stays while the marker does: a document saved again as it was is no change.
+ * @returns {boolean} whether the entry changed
+ */
+export function noteRevision(entry, { revision, changedAt }) {
+  if (entry.revision === revision && entry.changedAt) return false
+  Object.assign(entry, { revision, changedAt })
+  return true
 }

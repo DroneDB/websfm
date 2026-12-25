@@ -41,11 +41,14 @@ async function start(page) {
   await page.goto('/')
   await page.getByRole('button', { name: 'Create project', exact: true }).click()
   await expect(page.locator('.loading-overlay')).toHaveCount(0)
-  await page.evaluate(async () => {
+  await startSession(page)
+}
+
+const startSession = (page) =>
+  page.evaluate(async () => {
     const { useDroneDb } = await import('/src/composables/dronedb/useDroneDb.js')
     useDroneDb().start()
   })
-}
 
 async function openSaveDialog(page) {
   await page.getByRole('tab', { name: 'Export', exact: true }).click()
@@ -72,6 +75,83 @@ const rename = (page, name) =>
     await projects.renameProject(projects.currentProjectId, name)
     await projects.refreshRevision(projects.currentProjectId)
   }, name)
+
+// What the launch of "Open project" does, which this page does not run.
+const openFile = (page) =>
+  page.evaluate(
+    async (record) => {
+      const { openDatasetProject } = await import('/src/composables/dronedb/useOpenDatasetProject.js')
+      const { useDroneDb } = await import('/src/composables/dronedb/useDroneDb.js')
+      // The application's own way of opening a project.
+      const provides = document.querySelector('#app').__vue_app__._instance.provides
+      const app = Object.getOwnPropertySymbols(provides)
+        .map((key) => provides[key])
+        .find((value) => value?.handleSwitchProject)
+      return openDatasetProject(record, {
+        droneDb: useDroneDb(),
+        openProject: async (id) => {
+          await app.handleSwitchProject(id)
+          return true
+        },
+      })
+    },
+    { ...AT, project: SAVE_PATH, photos: [], limits: LIMITS },
+  )
+
+// The open project as the stores and the storage of this tab have it.
+const openProjectOf = (page) =>
+  page.evaluate(async () => {
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const opfs = await import('/src/utils/opfs.js')
+    const { currentProject } = useProjectsStore()
+    return { name: currentProject?.name, stored: (await opfs.readProject(currentProject.id))?.name }
+  })
+
+test('a project that another tab has is replaced only once it is closed there', async ({ page, context }) => {
+  const server = datasetRoute({ storage: { total: 5e9, used: 0 } })
+  await serve(context, server)
+  await start(page)
+  await rename(page, 'Quarry')
+  await page.evaluate(async (at) => {
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const projects = useProjectsStore()
+    await projects.setDatasetLink(projects.currentProjectId, at)
+  }, AT)
+  const dialog = await openSaveDialog(page)
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.getByRole('status')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).last().click()
+  await rename(page, 'Quarry local')
+
+  const second = await context.newPage()
+  await second.goto('/')
+  await expect(second.locator('.project-elsewhere')).toBeVisible()
+  await startSession(second)
+  const elsewhere = second.getByRole('dialog', { name: 'Project open in another tab' })
+  const choice = second.getByRole('dialog', { name: 'A local copy has changes' })
+  const cancelled = openFile(second)
+  await expect(elsewhere).toContainText('“Quarry local” is open in another tab')
+  await elsewhere.getByRole('button', { name: 'Cancel' }).click()
+  expect((await cancelled).ok).toBe(false)
+
+  // Still the project of the first tab, which goes on writing it.
+  const replaced = openFile(second)
+  await elsewhere.getByRole('button', { name: 'Try again' }).click()
+  await expect(elsewhere).toBeVisible()
+  await rename(page, 'Quarry local 2')
+  expect(await openProjectOf(page)).toEqual({ name: 'Quarry local 2', stored: 'Quarry local 2' })
+
+  await page.close()
+  // The browser frees what a closed tab held a moment later.
+  await expect
+    .poll(() => second.evaluate(async () => (await navigator.locks.query()).held.map((l) => l.name)))
+    .toEqual([])
+  await elsewhere.getByRole('button', { name: 'Try again' }).click()
+  await expect(choice).toContainText('"Quarry local 2"')
+  await choice.getByRole('button', { name: 'Replace with dataset copy' }).click()
+  expect((await replaced).ok).toBe(true)
+  expect(await openProjectOf(second)).toEqual({ name: 'Quarry', stored: 'Quarry' })
+})
 
 test('a project is saved, not over the work of someone else, and opened in another browser', async ({
   page,
@@ -174,25 +254,7 @@ test('a project is saved, not over the work of someone else, and opened in anoth
   const second = await other.newPage()
   second.on('pageerror', (e) => errors.push(e.message))
   await start(second)
-  const opened = await second.evaluate(
-    async (record) => {
-      const { openDatasetProject } = await import('/src/composables/dronedb/useOpenDatasetProject.js')
-      const { useDroneDb } = await import('/src/composables/dronedb/useDroneDb.js')
-      // The application's own way of opening a project.
-      const provides = document.querySelector('#app').__vue_app__._instance.provides
-      const app = Object.getOwnPropertySymbols(provides)
-        .map((key) => provides[key])
-        .find((value) => value?.handleSwitchProject)
-      return openDatasetProject(record, {
-        droneDb: useDroneDb(),
-        openProject: async (id) => {
-          await app.handleSwitchProject(id)
-          return true
-        },
-      })
-    },
-    { ...AT, project: SAVE_PATH, photos: [], limits: LIMITS },
-  )
+  const opened = await openFile(second)
   expect(opened.ok, opened.reason).toBe(true)
   const card = second.getByRole('region', { name: 'Photos from the dataset' })
   await expect(card).toContainText('f1/b.png: no longer in the dataset.')

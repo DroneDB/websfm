@@ -20,6 +20,8 @@ Notable changes to WebSfM. The format follows
 - **An adjustment after an edit keeps the weights of its run.** Gradual selection and Optimize cameras weigh the tie points and hold the camera rig as Sparse Model did, so the model no longer moves for that reason alone.
 - **A large mesh completes or offers a lower quality.** A surface too large for the first solver goes to the 64-bit one, and where the browser has none, WebSfM offers to build the mesh again at a lower quality.
 - **A georeference survives closing the project.** In a project whose coordinate system was changed after its photos came in, opening it again no longer drops the georeference and marks the DEM and the orthophoto as outdated.
+- **Ground control in degrees keeps its accuracy.** In a project whose coordinates are longitude and latitude, an accuracy of centimetres no longer counts as no accuracy.
+- **A project open in another tab says so.** Opening it in a second tab asks you to close it in the first one and try again, and changes nothing until then. On start, a last project that another tab has open leaves you at the project list.
 - **A DEM right after a dense cloud.** DEM waits until the index of a large point cloud is built, and cancelling it leaves that work running.
 
 ### Removed

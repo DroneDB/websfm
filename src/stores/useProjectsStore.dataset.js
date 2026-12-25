@@ -13,7 +13,7 @@ import { STORAGE_FOLDER, isFolderProject } from '../core/io/folderProject.js'
 import { basename } from '../core/io/nameMatch.js'
 import { imageFileSize } from '../core/io/imageDuplicates.js'
 import { DATASET_DOCUMENT_PATH, isSafeDatasetPath, isSafeId, projectDetail } from '../core/dronedb/projectSummary.js'
-import { projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
+import { noteRevision, projectState, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { DIALOGS_PATH } from '../core/projectLayout.js'
 import { msg, userError } from '../core/i18n/msg.js'
 import { version as appVersion } from '../../package.json'
@@ -39,7 +39,8 @@ export function createDatasetProjects({
   // ── The link ────────────────────────────────────────────────────────────────
   // entry.dataset = { org, ds, path, savedHash, savedRevision, savedAt, size, limits,
   // conflict }: where the project file is, and what was in it when it was last written
-  // or opened. entry.revision is the marker of the project as it is (refreshRevision).
+  // or opened. entry.revision is the marker of the project as it is, and entry.changedAt
+  // when that came to be (refreshRevision).
 
   /** The local copy of project `projectId` that the signed-in user owns, or null. */
   function findDatasetProject(projectId) {
@@ -78,21 +79,18 @@ export function createDatasetProjects({
   /** Work out the revision marker again, after writes have landed. → the marker */
   async function refreshRevision(id) {
     assertOwned(id)
-    return noteRevision(id)
+    return updateRevision(id)
   }
 
-  async function noteRevision(id) {
+  async function updateRevision(id) {
     // Without its files a project has the marker of an empty one: kept, that would say
     // that the project changed.
     if (!(await hasProjectFiles(id)))
       throw userError(msg(isFolderProject(projectEntry(id)) ? 'error.folder.connectFirst' : 'toast.noProjectJson'))
-    const revision = await projectRevision(id)
+    const now = await projectRevision(id)
     const entry = projectEntry(id)
-    if (entry && entry.revision !== revision) {
-      entry.revision = revision
-      await saveIndex()
-    }
-    return revision
+    if (entry && noteRevision(entry, now)) await saveIndex()
+    return now.revision
   }
 
   /**
@@ -109,7 +107,7 @@ export function createDatasetProjects({
     // be closed in it.
     const saved = { org, ds, path, size, savedAt, savedHash: hash, savedRevision: revision, conflict: false }
     if (!(await writeLink(id, saved))) return false
-    await noteRevision(id)
+    await updateRevision(id)
     return true
   }
 
@@ -158,10 +156,10 @@ export function createDatasetProjects({
       const known = projectEntry(patch.id)
       if (known) Object.assign(known, patch)
       else projects.value.push(patch)
-      const revision = await projectRevision(patch.id)
+      const now = await projectRevision(patch.id)
       const entry = projectEntry(patch.id)
-      entry.revision = revision
-      entry.dataset = { ...patch.dataset, savedRevision: revision }
+      noteRevision(entry, now)
+      entry.dataset = { ...patch.dataset, savedRevision: now.revision }
       await saveIndex()
     })
   }

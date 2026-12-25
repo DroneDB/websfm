@@ -17,6 +17,7 @@ import { pendingPhotos } from '../../utils/dronedb/pendingPhotos.js'
 import { openRangeBlob } from '../../utils/dronedb/rangeBlob.js'
 import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import { useImagesStore } from '../../stores/useImagesStore.js'
+import { closedElsewhere } from '../projectElsewhere.js'
 import { chooseDialog, confirmDialog } from '../useConfirmations.js'
 import { fmtBytes, t } from '../useI18n.js'
 import { useLog } from '../useLog.js'
@@ -157,6 +158,8 @@ export async function openDatasetProject(
     }
 
     const local = info.projectId ? projects.findDatasetProject(info.projectId) : null
+    const closed = () => closedElsewhere(local.id, { name: local.name, confirm: asking(confirm) })
+    if (local && !(await closed())) return cancelled()
     // Its files first: a revision without them would say that the local copy changed.
     if (local && !(await reachProject(local.id, { choose: asking(choose) }))) return cancelled()
     // Reaching it can finish an earlier replacement, which changes what the copy is of.
@@ -164,9 +167,12 @@ export async function openDatasetProject(
     if (existing) {
       // A copy whose files the browser cleared has nothing to keep.
       let action = 'replace'
+      let changedAt = null
       if (await projects.hasProjectFiles(existing.id)) {
         const revision = await projects.refreshRevision(existing.id)
-        action = datasetOpenAction(projects.findDatasetProject(info.projectId).dataset, revision, entry.hash)
+        const now = projects.findDatasetProject(info.projectId)
+        changedAt = now.changedAt
+        action = datasetOpenAction(now.dataset, revision, entry.hash)
       }
       if (action === 'ask') {
         openState.phase = null
@@ -174,7 +180,7 @@ export async function openDatasetProject(
           title: t('dronedbSave.open.localTitle'),
           message: t('dronedbSave.open.localMessage', {
             name: existing.name,
-            local: dateText(existing.lastModified),
+            local: dateText(changedAt),
             dataset: dateText(info.manifest.exportedAt),
           }),
           confirmLabel: t('dronedbSave.open.continueLocal'),
@@ -183,6 +189,8 @@ export async function openDatasetProject(
         })
         if (!answer) return cancelled()
         action = answer === 'alt' ? 'replace' : 'open'
+        // The question can stay for long, and another tab can open the project meanwhile.
+        if (!(await closed())) return cancelled()
       }
       if (action === 'open') {
         const detail = existing.dataset?.limits?.detail ?? summary?.detail ?? null

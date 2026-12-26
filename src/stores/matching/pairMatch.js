@@ -96,6 +96,36 @@ export function createPairMatcher({
     return makeVerifyMapper(resolveK(img.meta, sensor), dist)
   }
 
+  // The claim of a pair on the run's check of the GPU (gpuMatchRun.js). An entry with a GPU
+  // answer is not done while a check is in flight, and is withdrawn if the check does not
+  // bear it out: an unfinished entry is never saved (core/features/matchStorage.js) nor
+  // counted. `onDone` hears of every change. Made here and not in matchPairOnce: the claims
+  // live on until the checks have passed, and a closure made there keeps the pair's settings
+  // alive with it.
+  function claimPair(gpuRun, pid, entry, onDone, hold) {
+    const become = (status) => {
+      entry.status = status
+      markHeavy()
+      touchSoon()
+      onDone?.(pid, entry)
+    }
+    return gpuRun.claim({
+      hold,
+      finish: () => become('done'),
+      reopen: () => become('running'),
+      withdraw: () => {
+        // Matched again meanwhile: the pair's matches are the newer entry's.
+        if (matchStore.value.get(pid) === entry) matchCache.delete(pid)
+        entry.withdrawn = true
+        entry.nMatches = 0
+        entry.src = null
+        become('error')
+      },
+    })
+  }
+
+  // `onDone(pid, entry)`: the pair was worked through; with a GPU run also whenever its
+  // entry becomes done or stops being so.
   async function matchPairOnce(imgA, imgB, settings = {}, onDone, descCache = null, gpuRun = null) {
     // Resolve every knob from the single source of truth (defaults.user.js +
     // tuning.js), caller's `settings` winning, then the console's session overrides
@@ -136,36 +166,11 @@ export function createPairMatcher({
         entry.timing.roundTripMs += t.roundTripMs
       },
     })
-    // A GPU run may use an answer before the run's check of the GPU has passed. The entry
-    // is not done until it has, and is withdrawn if the check does not bear it out: an
-    // unfinished entry is never saved (core/features/matchStorage.js) nor counted.
-    const withdraw = () => {
-      markHeavy()
-      // Matched again meanwhile: the pair's matches are the newer entry's.
-      if (matchStore.value.get(pid) !== entry) return
-      matchCache.delete(pid)
-      entry.nMatches = 0
-      entry.src = null
-      entry.status = 'error'
-      touchSoon()
-    }
-    const claim = gpuRun?.claim(withdraw, { hold: !!settings._holdGpu })
+    const claim = gpuRun ? claimPair(gpuRun, pid, entry, onDone, !!settings._holdGpu) : null
     if (claim) entry.backends = claim.backends
     const finishEntry = () => {
-      if (!claim) {
-        entry.status = 'done'
-        return
-      }
-      let later = false
-      gpuRun.whenVerified(claim, () => {
-        entry.status = 'done'
-        // Verified after the pair was worked through: it is counted and saved now.
-        if (!later) return
-        markHeavy()
-        touchSoon()
-        onDone?.(pid, entry)
-      })
-      later = true
+      if (claim) gpuRun.settle(claim)
+      else entry.status = 'done'
     }
     // Brute-force NN: through the GPU router when this run has one (it validates,
     // caches descriptors by image id and falls back to WASM per pair), else WASM.

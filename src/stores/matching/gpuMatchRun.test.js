@@ -97,30 +97,100 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  // A run whose WASM calls wait until `finish(k)` answers the k-th.
+  async function heldRun(options = {}) {
+    const checks = []
+    const { client, calls } = fakeClient({ cpu: () => new Promise((resolve) => checks.push(resolve)) })
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, ...options })
+    const claim = (o) => {
+      const states = []
+      const add = (s) => () => states.push(s)
+      return { states, c: run.claim({ finish: add('done'), reopen: add('open'), withdraw: add('gone'), ...o }) }
+    }
+    const finish = (k, found = AGREE) => checks[k]({ matches: found, count: found.length })
+    return { run, client, calls, claim, finish }
+  }
+  const ticks = async () => {
+    for (let k = 0; k < 20; k++) await Promise.resolve()
+  }
+
   it('lets a claim use an answer before the verdict, unless it holds', async () => {
-    let finishCheck
-    const { client } = fakeClient({
-      cpu: () =>
-        new Promise((resolve) => {
-          finishCheck = () => resolve({ matches: AGREE, count: AGREE.length })
-        }),
-    })
-    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30 })
+    const { run, claim, finish } = await heldRun()
     const done = []
-    const commit = vi.fn()
-    const use = (idB, claim) => run.match(D, D, opts({ idB, claim })).then(() => done.push(idB))
-    const early = run.claim(vi.fn())
-    const pairs = [use('b', run.claim(vi.fn())), use('c', early), use('d', run.claim(vi.fn(), { hold: true }))]
-    for (let k = 0; k < 10; k++) await Promise.resolve()
+    const use = (idB, { c }) => run.match(D, D, opts({ idB, claim: c })).then(() => done.push(idB))
+    const early = claim()
+    const pairs = [use('b', claim()), use('c', early), use('d', claim({ hold: true }))]
+    await ticks()
     expect(done).toEqual(['c'])
-    run.whenVerified(early, commit)
-    expect(commit).not.toHaveBeenCalled()
-    expect(run.unverified()).toBe(true)
-    finishCheck()
+    run.settle(early.c)
+    expect(early.states).toEqual([])
+    finish(0)
     await Promise.all(pairs)
-    expect(commit).toHaveBeenCalledTimes(1)
-    expect(run.unverified()).toBe(false)
-    expect(run.withdrawals()).toBe(0)
+    expect(early.states).toEqual(['done'])
+  })
+
+  it.each([
+    ['passes', AGREE, false, ['done']],
+    ['ends without a verdict', many(1), false, ['done']],
+    ['is cut off by a cancel', AGREE, true, ['gone']],
+    ['fails', DISAGREE, false, ['gone']],
+  ])('a result of a passed kind waits for the check of the other, which %s', async (_how, found, cancel, end) => {
+    let cancelled = false
+    const { run, client, claim, finish } = await heldRun({ shouldCancel: () => cancelled })
+    const gated = claim()
+    const first = claim()
+    const gate = run.match(D, D, opts({ kind: 'gate', claim: gated.c }))
+    await ticks()
+    finish(0)
+    await gate
+    run.settle(gated.c)
+    expect(gated.states).toEqual(['done'])
+    if (found.length < 20) client.gpuMatch.mockResolvedValueOnce({ matches: [], count: 0 })
+    const full = run.match(D, D, opts({ claim: first.c })).catch(() => {})
+    await ticks()
+    const during = claim()
+    await run.match(D, D, opts({ kind: 'gate', claim: during.c }))
+    run.settle(during.c)
+    expect([gated.states, during.states]).toEqual([['done', 'open'], []])
+    cancelled = cancel
+    finish(1, found)
+    await full
+    expect([gated.states, during.states]).toEqual([['done', 'open', ...end], end])
+    if (!run.failed()) return
+    run.withdrawAll() // once more, or a save after the failure could pass for the last change
+    expect(during.states).toEqual(['gone', 'gone'])
+  })
+
+  it('answers from the CPU when the other kind fails its check meanwhile', async () => {
+    const { run, claim, finish } = await heldRun()
+    const [gate, full] = ['gate', 'full'].map((kind) => run.match(D, D, opts({ kind, claim: claim().c })))
+    await ticks()
+    finish(0, DISAGREE)
+    await gate
+    finish(1)
+    expect((await full).gpuMs).toBeUndefined()
+    expect((await run.finish()).gpuMatches).toEqual({ full: 0, gate: 0 })
+  })
+
+  it('another pass has a new cache and the verdicts of the first', async () => {
+    const { client, calls } = fakeClient()
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, kinds: ['full'] })
+    const withdraw = vi.fn()
+    const claim = run.claim({ finish: vi.fn(), withdraw })
+    expect(run.canFail()).toBe(true)
+    await run.match(D, D, opts({ claim }))
+    expect(run.canFail()).toBe(false)
+    run.withdrawAll() // no claim is kept once every kind has passed
+    expect(withdraw).not.toHaveBeenCalled()
+    await run.finish()
+    await run.open({ cacheBudgetBytes: 2 ** 20 })
+    await run.match(D, D, opts())
+    expect(client.cpuMatch).toHaveBeenCalledTimes(1)
+    expect(client.begin).toHaveBeenLastCalledWith({ runId: calls[1].runId, cacheBudgetBytes: 2 ** 20 })
+    expect(calls[1].runId).not.toBe(calls[0].runId)
+    expect(calls[1].descA).toBe(D)
+    expect((await run.finish()).gpuMatches).toEqual({ full: 1, gate: 0 })
+    expect(client.end).toHaveBeenCalledTimes(2)
   })
 
   it('resends with buffers when the worker reports a cache miss', async () => {

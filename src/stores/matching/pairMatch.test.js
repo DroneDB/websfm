@@ -3,6 +3,7 @@ import { keypointsFromObjects } from '../../core/features/keypoints.js'
 import { distortionOf } from '../../core/sfm/distortion.js'
 import { resolveK } from '../../core/sfm/reconstruction.js'
 import { makeVerifyMapper } from '../../core/features/verifyFrame.js'
+import { collectGarbage } from '../../core/products/liveBuffers.testutil.js'
 
 // The pair matcher works in MATCHING roles (name order), which differ from the order it
 // is called with and from storage order (uuid order). Each side's keypoints must go
@@ -10,7 +11,7 @@ import { makeVerifyMapper } from '../../core/features/verifyFrame.js'
 // are faked: FlexGlue (no descriptors to load) pairs keypoint i with keypoint i, and
 // verification records the points it is given.
 
-const fake = vi.hoisted(() => ({ kps: new Map(), sensors: [], verified: null }))
+const fake = vi.hoisted(() => ({ kps: new Map(), sensors: [], verified: null, settings: [] }))
 
 vi.mock('../../workers/computeClient.js', () => ({
   GPU_MATCH_WORKER: 0,
@@ -33,6 +34,12 @@ vi.mock('../useImagesStore.js', () => ({
   }),
 }))
 vi.mock('../useSensorsStore.js', () => ({ useSensorsStore: () => ({ sensors: fake.sensors }) }))
+vi.mock('../tuningOverrides.js', () => ({
+  applyTuningOverrides: (_step, settings) => {
+    fake.settings.push(new WeakRef(settings))
+    return settings
+  },
+}))
 vi.mock('../../utils/image.js', () => ({ computeSourceOf: () => 'source' }))
 vi.mock('../../utils/opfs.js', () => ({}))
 
@@ -97,4 +104,28 @@ describe('matchPairOnce: each side verified through its own lens', () => {
       }
     })
   }
+})
+
+describe('matchPairOnce on a run with a GPU check', () => {
+  it('keeps no settings of a pair alive with its claim', async () => {
+    fake.settings = []
+    fake.kps = new Map(['u1', 'u2'].map((u) => [u, keypointsFromObjects([{ x: 1, y: 1 }])]))
+    const claims = []
+    const gpuRun = {
+      claim: (c) => {
+        claims.push(c)
+        return { backends: {} }
+      },
+      settle: () => {},
+    }
+    const [a, b] = ['u1', 'u2'].map((uuid) => ({ uuid, name: uuid, meta }))
+    const onDone = vi.fn()
+    await matcher().matchPairOnce(a, b, { matcher: 'flexglue' }, onDone, null, gpuRun)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    vi.clearAllMocks() // the fakes keep what they were called with
+    collectGarbage()
+    expect(fake.settings.map((ref) => ref.deref())).toEqual([undefined])
+    claims[0].finish()
+    expect(onDone).toHaveBeenLastCalledWith('u1--u2', expect.objectContaining({ status: 'done' }))
+  })
 })

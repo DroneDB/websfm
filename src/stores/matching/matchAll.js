@@ -132,13 +132,13 @@ export function createMatchAll({
   }
 
   // Match again the pairs planBridgeRepair proposes, then log whether the pieces
-  // joined. Pairs never matched before join `pairs`, so the run's totals include them.
+  // joined. Pairs that were not among the run's join `pairs`, so its totals include them.
   // `grew`: fewer images outside the main block or hanging on it by a thread.
   async function repairSplits(
     ready,
     pairs,
     settings,
-    { round, tried, tally, untally, keepPrior, gpuRun, concurrency, isCancelled, onPair },
+    { round, tried, tally, untally, keepPrior, announce, matchOne, concurrency, isCancelled, onPair },
   ) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
@@ -212,13 +212,13 @@ export function createMatchAll({
     // replaces the entry before it starts, and a weak bridge (the graph's link to its
     // piece) retried at these gates can be rejected, fail, or be cancelled mid-pair.
     const before = new Map()
+    const inRun = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
+    await announce(work)
     for (const [a, b] of work) {
       const pid = pairId(a.uuid, b.uuid)
       const known = matchStore.value.get(pid)
-      if (!known) {
-        pairs.push([a, b])
-        continue
-      }
+      if (!inRun.has(pid)) pairs.push([a, b])
+      if (!known) continue
       await keepPrior(pid)
       untally(known)
       if (known.status === 'done' && known.inlierCount > 0) {
@@ -230,7 +230,7 @@ export function createMatchAll({
       const old = before.get(pid)
       const now = matchStore.value.get(pid)
       if (!old || !retryIsWorse(now, old.entry)) return
-      if (now?.status === 'done') untally(now)
+      if (now) untally(now)
       matchStore.value.set(pid, old.entry)
       holdMatches(pid, old.entry, old.matches)
       tally(pid, old.entry)
@@ -246,7 +246,7 @@ export function createMatchAll({
         if (isCancelled()) return
         const [a, b] = work[cursor++]
         try {
-          await matchPair(a, b, repairSettings, tally, cache, gpuRun)
+          await matchOne(a, b, repairSettings, cache)
         } finally {
           keepBetter(pairId(a.uuid, b.uuid))
         }
@@ -254,7 +254,8 @@ export function createMatchAll({
         cache.release(b.uuid)
         const e = matchStore.value.get(pairId(a.uuid, b.uuid))
         if (e?.status === 'done' && e.inlierCount > 0 && !e.weak) joined++
-        onPair(++finished, work.length)
+        if (e?.status === 'done') finished++
+        onPair(finished, work.length)
       }
     }
     await Promise.all(Array.from({ length: Math.min(concurrency, work.length) }, drain))
@@ -278,7 +279,7 @@ export function createMatchAll({
   // their partners in the main block (core/features/gapRedetect.js), and match their
   // pairs again: a run of matchAll on them. → the summary kept on the run record, or
   // null when nothing was apart. `span`: the part of the bar this step fills.
-  async function redetectGaps(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function redetectGaps(images, ready, settings, requested, { whole, stale, onProgress, shouldCancel, span }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -333,6 +334,7 @@ export function createMatchAll({
     const t0 = performance.now()
     // Detection is the long part (Starbuck: 18 of 24 minutes); the matching gets the rest.
     const mid = span[0] + 0.7 * (span[1] - span[0])
+    forgetPrior(whole, chosen)
     await useImagesStore().detectAll(
       detect,
       null,
@@ -347,7 +349,9 @@ export function createMatchAll({
       { ...requested, ...budgetWithin(settings), onlyIds: detect.onlyIds, gapRedetect: false, onlyNewPairs: false },
       (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
       shouldCancel,
+      { whole },
     )
+    if (stale()) return null
     const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
     matchRun.value = record
     if (shouldCancel?.()) return { cancelled: true }
@@ -380,7 +384,7 @@ export function createMatchAll({
   // photo turned a quarter turn or more is detected again turned, with the settings it
   // was detected with, and its pairs are matched again. Rounds repeat while photos
   // join. → the summary kept on the run record, or null when nothing was apart.
-  async function turnPieces(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function turnPieces(images, ready, settings, requested, { whole, stale, onProgress, shouldCancel, span }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -517,6 +521,10 @@ export function createMatchAll({
       const turnedIds = [...groups.values()].flatMap((g) => g.ids)
       const mid = span[0] + 0.7 * (span[1] - span[0])
       let detected = 0
+      forgetPrior(
+        whole,
+        [...decided.turns.keys()].map((u) => byUuid.get(u)),
+      )
       for (const g of groups.values()) {
         await useImagesStore().detectAll(
           {
@@ -552,7 +560,9 @@ export function createMatchAll({
         },
         (kk, n, label, f) => onProgress?.(kk, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
         shouldCancel,
+        { whole },
       )
+      if (stale()) return null
       const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
       matchRun.value = record
       if (shouldCancel?.()) return { cancelled: true }
@@ -578,18 +588,64 @@ export function createMatchAll({
     return { rounds, seconds: (performance.now() - t0) / 1000 }
   }
 
+  // What a whole run shares with the passes that match a selection again (Detect gaps again,
+  // turned photos): the GPU router with its verdicts, so no pass checks the GPU again, and
+  // what it takes to undo all of them when a check fails, whichever pass it fails in:
+  //   made   pair → whether it had an entry before the run first matched it
+  //   prior  pair → { entry, matches }: a result from before the run that a later pass
+  //          replaced, to put back
+  // Both are kept only as long as a check can fail.
+  const wholeRun = () => ({ gpuRun: null, made: new Map(), prior: new Map() })
+
+  // These photos are detected again: a result from before no longer fits them.
+  function forgetPrior(whole, images) {
+    const uuids = new Set(images.map((im) => im.uuid))
+    for (const [pid, { entry }] of whole.prior)
+      if (uuids.has(entry.idA) || uuids.has(entry.idB)) whole.prior.delete(pid)
+  }
+
+  // After a failed check: the store as it was before the run, but for the results the run
+  // set out to replace, which stay unfinished. Nothing waits in between, so no save sees half.
+  function undoRun({ gpuRun, made, prior }) {
+    gpuRun.withdrawAll()
+    for (const [pid, existed] of made) {
+      const entry = matchStore.value.get(pid)
+      if (!existed) matchStore.value.delete(pid)
+      else if (entry?.status === 'done' && !prior.has(pid)) {
+        // Matched on the GPU by the stopped run that this one continues.
+        holdMatches(pid, entry, new Uint32Array(0))
+        entry.status = 'error'
+      }
+    }
+    for (const [pid, { entry, matches }] of prior) {
+      matchStore.value.set(pid, entry)
+      holdMatches(pid, entry, matches)
+    }
+    made.clear()
+    prior.clear()
+  }
+
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The pairs it lists are kept as saved; only the rest are matched.
+  // `whole`: the run this one is a pass of (wholeRun).
   async function matchAll(images, settings = {}, onProgress, shouldCancel, options = {}) {
+    // A pass takes the run's GPU, which the settings the run was asked for leave out
+    // (core/runJournal.js RUN_ENV_KEYS).
+    if (options.whole?.gpuRun) settings = { ...settings, useGpu: true }
     // The GPU here is brute force and the learned matchers alike.
     return withMemoryStep('match', settings, { gpu: !!settings.useGpu, source: 'Matching' }, (step) =>
       runMatch(step, images, onProgress, shouldCancel, options),
     )
   }
 
-  async function runMatch(step, images, onProgress, shouldCancel, { resume = null }) {
+  // `again`: the run starts again after a failed GPU check in a later pass: { keep: the pairs
+  // whose result from before the run stays, barAt, tRun }.
+  async function runMatch(step, images, onProgress, shouldCancel, { resume = null, whole = null, again = null }) {
     let settings = step.settings
-    const tRun = performance.now()
+    const tRun = again?.tRun ?? performance.now()
+    const isPass = !!whole
+    whole ??= wholeRun()
+    const recordBefore = matchRun.value
     const requested = journalSettings(structuredClone(toRaw(settings)))
     bumpGeneration()
     // Same merge as matchPair so this function's own settings reads (and its
@@ -938,9 +994,8 @@ export function createMatchAll({
         )
       }
     }
-    let done = 0
     const pairSpan = [0, pairPassEnd({ rescue: canRescue, bridgeRounds, postShare: settings.progressPostShare })]
-    let barAt = 0
+    let barAt = again?.barAt ?? 0
     // The progress dialog's step list (core/runSteps.js matchSteps), sent with the pair
     // pass's first report: only the passes that can run here. A run on a selection inside
     // another (Detect gaps again, turned photos) reports through its caller, which keeps
@@ -968,9 +1023,8 @@ export function createMatchAll({
       stationary: 0,
     })
     const stats = noStats()
-    // `sign` -1 takes an outcome's counts back (untally).
-    const tally = (_pid, entry, sign = 1) => {
-      if (entry.status !== 'done') return
+    // `sign` -1 takes an outcome's counts back.
+    const count = (entry, sign) => {
       stats.stationary += sign * (entry.stationaryDropped ?? 0)
       stats.siblingMerged += sign * (entry.siblingMerged ?? 0)
       stats.siblingAmbiguous += sign * (entry.siblingAmbiguous ?? 0)
@@ -998,28 +1052,40 @@ export function createMatchAll({
       } else stats.rejected += sign
     }
 
-    // A pair matched again (bridge repair) leaves its first outcome's counts first.
+    // The run's pairs that are done now, each counted once: an entry that waits for the GPU
+    // check again, or that it withdraws, leaves the counts.
+    const counted = new Set()
     const untally = (entry) => {
-      if (entry) tally(null, entry, -1)
+      if (counted.delete(entry)) count(entry, -1)
+    }
+    const tally = (pid, entry) => {
+      if (entry.status !== 'done' || matchStore.value.get(pid) !== entry) return untally(entry)
+      if (counted.has(entry)) return
+      counted.add(entry)
+      count(entry, 1)
     }
 
-    // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
+    // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per whole run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
     const gpuRequested = !lightglue && !flexglue && !!settings.useGpu
-    const gpuRun = gpuRequested
-      ? await createGpuMatchRun({
-          client: {
-            begin: matchGpuBegin,
-            end: matchGpuEnd,
-            gpuMatch: matchDescriptorsGpu,
-            cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
-          },
-          log: (msg, level) => log(msg, level, 'Matching'),
-          cacheBudgetBytes: settings.gpuDescCacheMiB * 2 ** 20,
-          shouldCancel: () => !!shouldCancel?.(),
-        })
-      : null
+    const cacheBudgetBytes = settings.gpuDescCacheMiB * 2 ** 20
+    if (gpuRequested && !isPass)
+      whole.gpuRun = await createGpuMatchRun({
+        client: {
+          begin: matchGpuBegin,
+          end: matchGpuEnd,
+          gpuMatch: matchDescriptorsGpu,
+          cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
+        },
+        log: (msg, level) => log(msg, level, 'Matching'),
+        cacheBudgetBytes,
+        // A later pass has no more pairs to pre-test than this one.
+        kinds: gateApplies && !skipSubsetGate ? ['full', 'gate'] : ['full'],
+        shouldCancel: () => !!shouldCancel?.(),
+      })
+    else if (gpuRequested) await whole.gpuRun?.open({ cacheBudgetBytes })
+    const gpuRun = gpuRequested ? whole.gpuRun : null
     // The GPU matches pairs faster than the pool verifies them, and some browsers answer
     // each GPU read on a timer: keep more pairs in flight so it always has work queued.
     if (gpuRun) {
@@ -1087,10 +1153,20 @@ export function createMatchAll({
     // Pairs a continued run keeps: those its last save held, or all once the loop was done.
     // Only those with a stored result: a pair that errored or was cancelled in flight
     // has none, whatever an older journal listed, and is matched again.
-    const isDone = (i) => matchStore.value.get(pairId(pairs[i][0].uuid, pairs[i][1].uuid))?.status === 'done'
-    const kept = new Set(
-      (journal ? (journal.phase === 'pairs' ? journal.done : pairs.map((_, i) => i)) : []).filter(isDone),
-    )
+    const pidAt = (i) => pairId(pairs[i][0].uuid, pairs[i][1].uuid)
+    const entryAt = (i) => matchStore.value.get(pidAt(i))
+    const isDone = (i) => entryAt(i)?.status === 'done'
+    const listed = journal ? (journal.phase === 'pairs' ? journal.done : [...pairs.keys()]) : []
+    const kept = new Set((again ? [...pairs.keys()].filter((i) => again.keep.has(pidAt(i))) : listed).filter(isDone))
+    const continued = [...kept]
+    // The journal's `gpu`: the pairs among those a continued run keeps that were matched on
+    // the GPU (their number in the run, or the pair id of one bridge repair added). That run
+    // checks the GPU anew, and when the check fails it matches them again too. A journal
+    // without it is older: any of its pairs may be one.
+    const keptGpu = new Set(journal ? (journal.gpu ?? listed) : [])
+    if (journal) journal.gpu = [...keptGpu]
+    if (gpuRun?.canFail())
+      for (const i of keptGpu) whole.made.set(Number.isInteger(i) ? pidAt(i) : i, Number.isInteger(i))
     // Match only new pairs: a pair with a result keeps it (re-detecting an image removes
     // its pairs' results, so a kept one belongs to the current features).
     let keptAsMatched = 0
@@ -1109,7 +1185,10 @@ export function createMatchAll({
       )
     }
     if (projects.isPersisting) {
-      journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
+      journal ??= {
+        ...startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' }),
+        gpu: [],
+      }
       await saveJournal(journal).catch(journalFailed)
     }
     const tallyKept = () => {
@@ -1127,11 +1206,10 @@ export function createMatchAll({
           'Matching',
         )
       tallyKept()
-      done = kept.size
-      progress(done, pairs.length, pairSpan, undefined, 'pairs')
+      progress(counted.size, pairs.length, pairSpan, undefined, 'pairs')
     }
-    const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
-    const finished = new Set(kept)
+    const toMatch = () => [...pairs.keys()].filter((i) => !kept.has(i))
+    const byGpu = (i) => keptGpu.has(i) || Object.values(entryAt(i)?.backends ?? {}).includes('gpu')
     let lastSaveAt = performance.now(),
       saveMs = 0,
       checkpointing = null
@@ -1139,10 +1217,12 @@ export function createMatchAll({
     // Save what is matched and record it, at most once per interval (and never more
     // often than ten times the last save took); an interval of 0 saves after every pair.
     const checkpoint = () => {
-      // Not while an entry rests on a GPU answer the check has not judged.
-      if (!journal || checkpointing || gpuRun?.unverified()) return
+      if (!journal || checkpointing) return
       if (intervalMs > 0 && performance.now() - lastSaveAt < Math.max(intervalMs, 10 * saveMs)) return
-      const held = [...finished].filter(isDone)
+      // Nothing new, as while the pairs matched so far wait for the GPU check. A pair that
+      // errored or waits has no saved result, and Continue would skip it if it were listed.
+      if (counted.size <= journal.done.length) return
+      const held = [...pairs.keys()].filter((i) => counted.has(entryAt(i)))
       const t0 = performance.now()
       touch()
       checkpointing = save()
@@ -1155,85 +1235,105 @@ export function createMatchAll({
             'Matching',
           )
           journal.done = held
+          journal.gpu = held.filter(byGpu)
           return saveJournal({ ...journal, updatedAt: new Date().toISOString() })
         })
         .catch(journalFailed)
         .finally(() => (checkpointing = null))
     }
 
-    // Each image's descriptors load from OPFS once per pass over the pairs, and are released
-    // after its last pair or under a byte budget (core/features/descriptorCache.js).
-    let descCache
-    let cursor = 0
+    let descCache = null // the pair pass's, for the log
     let cancelled = false
-    // The GPU check can withdraw results this run already used (gpuMatchRun.js). The passes
-    // then stop, all the run matched is taken back, and they start over: on the CPU after a
-    // failed check, else with each GPU answer used only after its verdict.
-    let mark = 0
-    const stale = () => !!gpuRun && gpuRun.withdrawals() !== mark
     const planned = pairs.length
-    const toMatch = new Set(todo.map((i) => pairId(pairs[i][0].uuid, pairs[i][1].uuid)))
-    // Results from before this run that a later pass replaces, to put back when it starts over.
-    const prior = new Map()
+    // A GPU check that failed in this run or pass: all that the whole run matched is taken
+    // back, and it starts over on the CPU.
+    const failedBefore = !!gpuRun?.failed()
+    let startedOver = false
+    const stale = () => !failedBefore && !startedOver && !!gpuRun?.failed()
+    const stopped = () => {
+      if (shouldCancel?.()) cancelled = true
+      return cancelled || stale()
+    }
     const keepPrior = async (pid) => {
       const entry = matchStore.value.get(pid)
-      if (!gpuRun || !entry || toMatch.has(pid) || prior.has(pid)) return
+      if (!gpuRun?.canFail() || !entry || whole.made.has(pid) || whole.prior.has(pid)) return
       const matches = entry.nMatches ? (await readPairMatches(pid)).slice() : new Uint32Array(0)
-      prior.set(pid, { entry, matches })
+      whole.prior.set(pid, { entry, matches })
     }
-    const startOver = async () => {
+    // A pass after the pair pass is about to match `work`: a run continued from here must
+    // know that these may have been matched on the GPU.
+    const announce = async (work) => {
+      if (!journal || !gpuRun || gpuRun.failed()) return
+      const at = new Map(pairs.slice(0, planned).map((_, i) => [pidAt(i), i]))
+      const known = new Set(journal.gpu)
+      const added = work.map(([a, b]) => pairId(a.uuid, b.uuid)).map((pid) => at.get(pid) ?? pid)
+      const fresh = added.filter((i) => !known.has(i))
+      if (!fresh.length) return
+      journal.gpu = [...known, ...fresh]
+      await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+    }
+    const matchOne = (a, b, pairSettings, cache) => {
+      if (gpuRun?.canFail()) {
+        const pid = pairId(a.uuid, b.uuid)
+        if (!whole.made.has(pid)) whole.made.set(pid, matchStore.value.has(pid))
+      }
+      return matchPair(a, b, pairSettings, tally, cache, gpuRun)
+    }
+    // Match `work` ([a, b, settings]), `concurrency` pairs at once, then again those whose
+    // GPU answers were withdrawn by a check that ended without a verdict: the router then
+    // uses no such answer before a verdict, so this ends. The loops pull from a shared
+    // cursor, so up to POOL_SIZE pairs (gpuPairsInFlight with the GPU) are matched at once
+    // (each matchPair issues its own pool worker calls). Cancellation is cooperative: stop
+    // pulling. Each image's descriptors load from OPFS once per round, and are released
+    // after its last pair or under a byte budget (core/features/descriptorCache.js).
+    const matchWork = async (work, onPair) => {
+      do {
+        const list = work
+        const cache = createDescriptorCache({ pairs: list, budgetBytes: settings.descCacheMiB * 2 ** 20 })
+        descCache ??= cache
+        let cursor = 0
+        const drain = async () => {
+          while (!stopped() && cursor < list.length) {
+            const [a, b, pairSettings] = list[cursor++]
+            await matchOne(a, b, pairSettings, cache)
+            cache.release(a.uuid)
+            cache.release(b.uuid)
+            onPair()
+          }
+        }
+        await Promise.all(Array.from({ length: concurrency }, drain))
+        work = list.filter(([a, b]) => matchStore.value.get(pairId(a.uuid, b.uuid))?.withdrawn)
+      } while (work.length && !stopped())
+    }
+    // A later pass that was cut short: the pairs it did not reach keep their result.
+    const recount = () => {
+      for (const i of pairs.keys()) if (entryAt(i)) tally(pidAt(i), entryAt(i))
+    }
+    const logFailure = () =>
       log(
-        gpuRun.failed()
-          ? 'The GPU check failed: all this run matched is discarded and matched again on the CPU (WASM)'
-          : 'The GPU check gave no verdict: all this run matched is discarded and matched again',
+        'The GPU check failed: all this run matched is discarded' +
+          (shouldCancel?.() ? '' : ' and matched again on the CPU (WASM)'),
         'warn',
         'Matching',
       )
-      gpuRun.withdrawAll()
-      // The pairs bridge repair added had no result before.
-      for (const [a, b] of pairs.splice(planned)) matchStore.value.delete(pairId(a.uuid, b.uuid))
-      for (const [pid, { entry, matches }] of prior) {
-        matchStore.value.set(pid, entry)
-        holdMatches(pid, entry, matches)
-      }
-      prior.clear()
+    const startOver = async () => {
+      logFailure()
+      undoRun(whole)
+      startedOver = true
+      pairs.splice(planned)
+      for (const i of kept) if (!isDone(i)) kept.delete(i)
+      keptGpu.clear()
+      counted.clear()
       Object.assign(stats, noStats())
       tallyKept()
-      done = kept.size
-      finished.clear()
-      for (const i of kept) finished.add(i)
       await checkpointing
       touch()
       await save()
       if (journal) {
         journal.phase = 'pairs'
         journal.done = [...kept]
+        journal.gpu = []
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
-      }
-    }
-    // Concurrency-limited dispatch: `concurrency` drain loops pull from a shared
-    // cursor so up to POOL_SIZE pairs (gpuPairsInFlight with the GPU) are matched at
-    // once (each matchPair issues its own pool worker calls). Cancellation is cooperative — stop pulling.
-    const drain = async () => {
-      while (true) {
-        if (cancelled || shouldCancel?.()) {
-          cancelled = true
-          return
-        }
-        if (stale()) return
-        const k = cursor++
-        if (k >= todo.length) return
-        const i = todo[k]
-        const [a, b] = pairs[i]
-        await matchPair(a, b, settings, tally, descCache, gpuRun)
-        descCache.release(a.uuid)
-        descCache.release(b.uuid)
-        done++
-        // A pair that errored, that Cancel cut off or that waits for the GPU check has no
-        // saved result: checkpoint() lists only the done ones, or Continue would skip it.
-        finished.add(i)
-        progress(done, pairs.length, pairSpan, undefined, 'pairs')
-        checkpoint()
       }
     }
     const runStarted = performance.now()
@@ -1243,22 +1343,25 @@ export function createMatchAll({
     beginBatch()
     try {
       for (;;) {
-        mark = gpuRun?.withdrawals() ?? 0
-        descCache = createDescriptorCache({
-          pairs: todo.map((i) => pairs[i]),
-          budgetBytes: settings.descCacheMiB * 2 ** 20,
-        })
-        cursor = 0
-        await Promise.all(Array.from({ length: concurrency }, drain))
+        descCache = null
+        const todo = toMatch()
+        await matchWork(
+          todo.map((i) => [...pairs[i], settings]),
+          () => {
+            progress(counted.size, pairs.length, pairSpan, undefined, 'pairs')
+            checkpoint()
+          },
+        )
         // The pair loop is done: save it, so a run that stops in the passes below continues
         // from here (they work on the loop's result, which is now on disk).
-        // Every check has ended with its pair, so no used answer is without a verdict here.
-        if (journal && !cancelled && !shouldCancel?.() && !stale() && journal.phase === 'pairs') {
+        // Every check has ended with its pair, so no entry waits for one here.
+        if (journal && !stopped() && journal.phase === 'pairs') {
           await checkpointing
           touch()
           await save()
           journal.phase = 'post'
           journal.done = []
+          journal.gpu = [...pairs.keys(), ...[...keptGpu].filter((i) => !Number.isInteger(i))].filter(byGpu)
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }
         // Gate rescue. The subset gate's sample count scales with the pair's TRUE match
@@ -1270,7 +1373,7 @@ export function createMatchAll({
         // subsetGateRescueDegree accepted pairs re-test their gated pairs on a
         // subsetGateRescueScale× larger sample; those that pass get the full match.
         const rescueDegree = settings.subsetGateRescueDegree ?? 0
-        if (!cancelled && !shouldCancel?.() && !stale() && canRescue) {
+        if (!stopped() && canRescue) {
           const degree = new Map()
           const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
           for (const [a, b] of pairs) {
@@ -1300,7 +1403,9 @@ export function createMatchAll({
                 .map((im) => im.uuid),
             ).size
             const before = { matched: stats.matched, weak: stats.weak }
-            stats.gated -= rescue.length // re-tallied by the rescue run
+            // Counted again once re-tested.
+            for (const [a, b] of rescue) untally(matchStore.value.get(pairId(a.uuid, b.uuid)))
+            const others = counted.size
             log(
               `Gate rescue — ${pluralize(nLow, 'image')} under ${pluralize(rescueDegree, 'accepted pair')}; re-testing their ` +
                 `${pluralize(rescue.length - nNear, 'gated pair')} on a ${rescueScale}× larger sample` +
@@ -1318,37 +1423,23 @@ export function createMatchAll({
               _gateScale: nearScale,
               _gateThreshold: settings.subsetGateThreshold * nearScale,
             }
+            await announce(rescue)
             for (const [a, b] of rescue) await keepPrior(pairId(a.uuid, b.uuid))
-            const rescueCache = createDescriptorCache({
-              pairs: rescue,
-              budgetBytes: settings.descCacheMiB * 2 ** 20,
-            })
-            let rc = 0,
-              rescued = 0
             const span = laterPassSpan(barAt, bridgeRounds === 0, 0.8)
             const rescueProgress = () =>
-              progress(rescued, rescue.length, span, msg('progress.label.gateRescue'), 'rescue')
+              progress(
+                Math.max(0, counted.size - others),
+                rescue.length,
+                span,
+                msg('progress.label.gateRescue'),
+                'rescue',
+              )
             rescueProgress()
-            const drainRescue = async () => {
-              while (true) {
-                if (cancelled || shouldCancel?.()) {
-                  cancelled = true
-                  return
-                }
-                if (stale()) return
-                const i = rc++
-                if (i >= rescue.length) return
-                const [a, b] = rescue[i]
-                const weak = low(a.uuid) || low(b.uuid)
-                await matchPair(a, b, weak ? rescueSettings : nearSettings, tally, rescueCache, gpuRun)
-                rescueCache.release(a.uuid)
-                rescueCache.release(b.uuid)
-                done++
-                rescued++
-                rescueProgress()
-              }
-            }
-            await Promise.all(Array.from({ length: concurrency }, drainRescue))
+            await matchWork(
+              rescue.map(([a, b]) => [a, b, low(a.uuid) || low(b.uuid) ? rescueSettings : nearSettings]),
+              rescueProgress,
+            )
+            if (stopped()) recount()
             // Cut short when the run starts over: no result to report.
             if (!stale())
               log(
@@ -1365,7 +1456,7 @@ export function createMatchAll({
         // Rounds repeat while the main block grows; no pair is tried twice.
         const tried = new Set()
         for (let round = 1; round <= bridgeRounds; round++) {
-          if (cancelled || shouldCancel?.() || stale()) break
+          if (stopped()) break
           const span = laterPassSpan(barAt, round === bridgeRounds && !gapPossible && !turnPossible)
           const label = msg('progress.label.bridgeRepair', { round })
           const repaired = await repairSplits(ready, pairs, settings, {
@@ -1374,20 +1465,21 @@ export function createMatchAll({
             tally,
             untally,
             keepPrior,
-            gpuRun,
+            announce,
+            matchOne,
             concurrency,
-            isCancelled: () => cancelled || !!shouldCancel?.() || stale(),
-            onPair: (k, n) => {
-              if (k) done++
-              progress(k, n, span, label, `bridge-${round}`)
-            },
+            isCancelled: stopped,
+            onPair: (k, n) => progress(k, n, span, label, `bridge-${round}`),
           })
+          if (stopped()) recount()
           if (stale()) break
           if (repaired.cancelled) cancelled = true
           if (!repaired.grew) break
         }
-        if (cancelled || shouldCancel?.() || !stale()) break
+        // A pass of a whole run leaves it to that run to start over.
+        if (!stale() || isPass) break
         await startOver()
+        if (stopped()) break
       }
     } finally {
       endBatch()
@@ -1436,8 +1528,9 @@ export function createMatchAll({
       'info',
       'Matching',
     )
+    if (stale()) return
     if (cancelled || shouldCancel?.()) {
-      log(`Matching cancelled — ${done}/${pairs.length} done`, 'info', 'Matching')
+      log(`Matching cancelled — ${counted.size}/${pairs.length} done`, 'info', 'Matching')
       return
     }
     const meanRatio = stats.ratios.length ? stats.ratios.reduce((s, r) => s + r, 0) / stats.ratios.length : 0
@@ -1509,19 +1602,35 @@ export function createMatchAll({
     const gapSpan = [barAt, turnPossible ? barAt + (1 - barAt) / 2 : 1]
     if (gapPossible) {
       const gap = await redetectGaps(images, ready, settings, requested, {
+        whole,
+        stale,
         onProgress,
         shouldCancel,
         span: gapSpan,
       })
       if (gap) matchRun.value = { ...matchRun.value, gapRedetect: gap }
     }
-    if (turnPossible) {
+    if (turnPossible && !stale()) {
       const turned = await turnPieces(images, ready, settings, requested, {
+        whole,
+        stale,
         onProgress,
         shouldCancel,
         span: [gapPossible ? gapSpan[1] : barAt, 1],
       })
       if (turned) matchRun.value = { ...matchRun.value, turnSearch: turned }
+    }
+    // The check failed in one of them: photos have new features since, so the run starts
+    // again from the choice of its pairs.
+    if (stale()) {
+      logFailure()
+      const keep = new Set(continued.map(pidAt))
+      undoRun(whole)
+      matchRun.value = recordBefore
+      touch()
+      await save()
+      if (shouldCancel?.()) return
+      return runMatch(step, images, onProgress, shouldCancel, { whole, again: { keep, barAt, tRun } })
     }
   }
 

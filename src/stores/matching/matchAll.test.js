@@ -183,9 +183,6 @@ const logged = (pattern) =>
   useLog()
     .entries.value.map((l) => l.message)
     .filter((m) => pattern.test(m))
-const byPair = (result) => [...result.pairs].sort((p, q) => (p.pid < q.pid ? -1 : 1))
-const onGpu = () =>
-  [...useMatchesStore().matchStore.values()].filter((e) => Object.values(e.backends ?? {}).includes('gpu'))
 const backends = () => [...useMatchesStore().matchStore.values()].map((e) => e.backends)
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 
@@ -577,13 +574,13 @@ describe('matching on the GPU while its first pair is checked on the CPU', () =>
     expect(await chain(() => matches(40, 1), { resume, saved: disk })).toEqual(reference)
   })
 
-  it('counts a pair from outside the run that bridge repair matches again once', async () => {
-    const cpu = (_kind, pair) => matches(pair.endsWith('d') ? 8 : 40)
-    reset({ cpu })
+  it('leaves a pair from outside the run that bridge repair matches again out of the totals', async () => {
+    reset({ cpu: (_kind, pair) => matches(pair.endsWith('d') ? 8 : 40) })
     await run({ useGpu: false, subsetGate: false })
     await run({ useGpu: false, subsetGate: false, onlyIds: ['a'], bridgeRounds: 1, bridgeMinComponent: 1 })
-    // a's three pairs, then b–d and c–d.
-    expect((await outcome()).totals).toMatchObject({ nPairs: 5, accepted: 2, skipped: 3, rejected: 0 })
+    expect(logged(/^Bridge repair accepted/).at(-1)).toMatch('0/3 pairs')
+    // a's three pairs; b–d and c–d were matched again beside them.
+    expect((await outcome()).totals).toMatchObject({ nPairs: 3, accepted: 2, skipped: 1, rejected: 0 })
   })
 
   it.each([
@@ -637,7 +634,12 @@ describe('matching on the GPU while its first pair is checked on the CPU', () =>
     return { ...rest, totals: { ...others, gapRedetect, turnSearch } }
   }
 
-  it.each(['gap', 'turn'])('the %s pass uses the verdicts of the pair pass', async (pass) => {
+  it.each([
+    ['gap', 'passes'],
+    ['gap', 'fails'],
+    ['turn', 'passes'],
+    ['turn', 'fails'],
+  ])('the %s pass starts after the check, on the CPU, when the check %s', async (pass, verdict) => {
     const planted = {
       cpu: (kind, pair) => matches(kind === 'full' && pair.endsWith('d') && !world.detectedAgain ? 8 : 40),
     }
@@ -647,56 +649,23 @@ describe('matching on the GPU while its first pair is checked on the CPU', () =>
     expect(reference.totals[LATER[pass].record]).toBeTruthy()
     expect(reference.pairs.map((p) => p.inlierCount)).toEqual(Array(6).fill(40))
     later(pass, planted)
-    await run(LATER[pass].settings)
-    expect(world.detectedAgain).toBe(true)
-    expect(world.checks).toEqual(['gate', 'full'])
+    if (verdict === 'fails') world.gpu = () => matches(40, 1)
+    let callsBefore = null
+    const detect = useImagesStore().detectAll.getMockImplementation()
+    useImagesStore().detectAll.mockImplementation((...args) => {
+      callsBefore = workers.matchDescriptorsGpu.mock.calls.length
+      return detect(...args)
+    })
+    const release = holdCheck()
+    const running = run(LATER[pass].settings)
+    await settle()
+    expect(world.detectedAgain).toBeUndefined()
+    release()
+    await running
     expect(untimed(await outcome())).toEqual(reference)
-    expect(workers.matchGpuEnd).toHaveBeenCalledTimes(2) // photos have new descriptors: a new cache
-  })
-
-  it.each(['gap', 'turn'])('a check that fails in the %s pass starts the whole run over', async (pass) => {
-    // No verdict before that pass: 16 matches on the CPU, none on the GPU.
-    const planted = {
-      cpu: (kind, pair) => matches(kind === 'gate' ? 30 : !pair.endsWith('d') ? 16 : world.detectedAgain ? 40 : 8),
-    }
-    later(pass, planted)
-    await run({ ...LATER[pass].settings, useGpu: false })
-    const reference = await outcome()
-    later(pass, planted)
-    // The GPU gates b–c, which the gate's own check does not see.
-    world.gpu = (kind, pair) =>
-      kind === 'gate' ? matches(pair === 'bc' ? 2 : 30) : world.detectedAgain ? matches(40, 1) : []
-    await run(LATER[pass].settings)
-    expect(world.detectedAgain).toBe(true)
-    expect(byPair(await outcome())).toEqual(byPair(reference))
-    expect(onGpu()).toEqual([])
-    expect(useMatchesStore().matchRun).toMatchObject({ nPairs: 6, accepted: 6, backend: { backend: 'gpu→wasm' } })
-    expect((await reopened()).length).toBe(6)
-  })
-
-  it('results from before a photo was detected again do not come back when a check fails after it', async () => {
-    const cpu = (_kind, pair) => matches(!pair.endsWith('d') ? 16 : world.detectedAgain ? 40 : 8)
-    later('gap', { cpu })
-    const settings = { ...LATER.gap.settings, subsetGate: false }
-    await run({ ...settings, bridgeRounds: 0, useGpu: false })
-    world.gpu = () => (world.detectedAgain ? matches(40, 1) : [])
-    await run({ ...settings, onlyNewPairs: true })
-    expect(world.detectedAgain).toBe(true)
-    expect(useMatchesStore().matchRun).toMatchObject({ nPairs: 6, accepted: 6 })
-    expect(onGpu()).toEqual([])
-    // d's pairs are new ones in the redo: they join without bridge repair.
-    expect(logged(/^Bridge repair accepted/)).toHaveLength(1)
-  })
-
-  it('a cancel right after a failure in the gap pass leaves nothing of the GPU', async () => {
-    later('gap')
-    world.cpu = (kind, pair) => matches(kind === 'gate' ? 30 : !pair.endsWith('d') ? 16 : world.detectedAgain ? 40 : 8)
-    world.gpu = (kind) => (kind === 'gate' ? matches(30) : world.detectedAgain ? matches(40, 1) : [])
-    const failed = () => logged(/^GPU validate \(full.*FAIL; (?!.*inconclusive)/).length > 0
-    await run(LATER.gap.settings, { shouldCancel: failed })
-    expect(world.detectedAgain).toBe(true)
-    expect(useMatchesStore().matchRun).toBe(null)
-    expect(await reopened()).toEqual([])
+    expect(callsBefore).toBeGreaterThan(0)
+    expect(workers.matchDescriptorsGpu).toHaveBeenCalledTimes(callsBefore)
+    expect(workers.matchGpuBegin).toHaveBeenCalledTimes(1)
   })
 
   it('a continued run whose check fails also makes the kept pairs of the GPU again', async () => {

@@ -23,7 +23,6 @@ import { compareMatchSets } from '../../core/features/nnSelect.js'
 //       - A cancel during a check withdraws every claim that waits for it.
 //     A result finished before the first check of a kind began waits again until that
 //     check has ended (reopen). A call without a claim waits for the verdict.
-//     The verdicts hold for every pass of the run, also after finish() and open().
 //   • PER-PAIR FALLBACK. Any GPU error answers that pair on WASM; the first error is
 //     logged, later ones are counted into the end-of-run summary. A CANCELLED run is
 //     the exception: Cancel hard-terminates the pool, so every in-flight GPU call
@@ -74,36 +73,28 @@ export async function createGpuMatchRun({
   kinds = ['full', 'gate'],
   shouldCancel = () => false,
 }) {
-  // Starts the GPU worker's side of a pass. → its answer, `ok` false when there is no GPU.
-  const begin = async (budgetBytes) => {
-    let init
-    try {
-      init = await client.begin({ runId, cacheBudgetBytes: budgetBytes })
-    } catch (err) {
-      init = { ok: false, reason: err?.message ?? String(err) }
-    }
-    if (!init?.ok) {
-      log(
-        `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
-        'warn',
-      )
-      return { ok: false, reason: init?.reason }
-    }
-    const g = init.geometry
-    log(
-      `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
-        `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
-        `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
-        `(requested ${Math.round(budgetBytes / MiB)} MB); ratio test and mutual nearest neighbours in JS. ` +
-        'Verification stays on WASM.',
-      'info',
-    )
-    return init
+  let init
+  try {
+    init = await client.begin({ runId, cacheBudgetBytes })
+  } catch (err) {
+    init = { ok: false, reason: err?.message ?? String(err) }
   }
-  const init = await begin(cacheBudgetBytes)
-  if (!init.ok) return null
-  // Whether the GPU worker holds this run's cache: from begin() to finish().
-  let opened = true
+  if (!init?.ok) {
+    log(
+      `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
+      'warn',
+    )
+    return null
+  }
+  const g = init.geometry
+  log(
+    `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
+      `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
+      `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
+      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB); ratio test and mutual nearest neighbours in JS. ` +
+      'Verification stays on WASM.',
+    'info',
+  )
 
   const sent = new Set()
   const gates = { full: null, gate: null }
@@ -201,8 +192,6 @@ export async function createGpuMatchRun({
     users[kind].clear()
     if (failed) {
       for (const c of [...claims]) if (usesGpu(c)) revoke(c)
-      // Nothing of the GPU is left, of an earlier pass either (counts are a pass's own).
-      counts.full = counts.gate = 0
     } else if (!passed[kind]) {
       early[kind] = false
       if (shouldCancel()) {
@@ -377,26 +366,11 @@ export async function createGpuMatchRun({
     }
   }
 
-  // Starts another pass of the run after finish(), with the verdicts so far: its images may
-  // have other descriptors, so the GPU worker's cache begins empty. `runId` changes with it.
-  async function open({ cacheBudgetBytes: budgetBytes }) {
-    counts.full = counts.gate = 0
-    fallbacks = resends = 0
-    firstError = null
-    sent.clear()
-    if (disabledReason) return
-    runId = newRunId()
-    const again = await begin(budgetBytes)
-    opened = again.ok
-    if (!opened) disabledReason = `the GPU is not available any more (${again.reason ?? 'no reason given'})`
-  }
-
   // `cancelled`: the pool was hard-terminated, so the worker (and its cache) is
   // already gone — don't spawn a fresh pool just to release nothing.
   async function finish({ cancelled = false } = {}) {
     let cache = null
-    if (opened && !cancelled) cache = await client.end({ runId }).catch(() => null)
-    opened = false
+    if (!cancelled) cache = await client.end({ runId }).catch(() => null)
     const backend = fallbacks || disabledReason ? 'gpu→wasm' : 'gpu'
     const parts = [
       `${counts.full} full + ${counts.gate} subset-gate ${nounFor(counts.full + counts.gate, 'match', 'matches')} on GPU`,
@@ -429,7 +403,6 @@ export async function createGpuMatchRun({
 
   return {
     match,
-    open,
     finish,
     claim,
     settle,

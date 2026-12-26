@@ -172,25 +172,16 @@ describe('createGpuMatchRun', () => {
     expect((await run.finish()).gpuMatches).toEqual({ full: 0, gate: 0 })
   })
 
-  it('another pass has a new cache and the verdicts of the first', async () => {
-    const { client, calls } = fakeClient()
+  it('keeps no claim once the check of every kind the run uses has passed', async () => {
+    const { client } = fakeClient()
     const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, kinds: ['full'] })
     const withdraw = vi.fn()
     const claim = run.claim({ finish: vi.fn(), withdraw })
     expect(run.canFail()).toBe(true)
     await run.match(D, D, opts({ claim }))
     expect(run.canFail()).toBe(false)
-    run.withdrawAll() // no claim is kept once every kind has passed
+    run.withdrawAll()
     expect(withdraw).not.toHaveBeenCalled()
-    await run.finish()
-    await run.open({ cacheBudgetBytes: 2 ** 20 })
-    await run.match(D, D, opts())
-    expect(client.cpuMatch).toHaveBeenCalledTimes(1)
-    expect(client.begin).toHaveBeenLastCalledWith({ runId: calls[1].runId, cacheBudgetBytes: 2 ** 20 })
-    expect(calls[1].runId).not.toBe(calls[0].runId)
-    expect(calls[1].descA).toBe(D)
-    expect((await run.finish()).gpuMatches).toEqual({ full: 1, gate: 0 })
-    expect(client.end).toHaveBeenCalledTimes(2)
   })
 
   it('resends with buffers when the worker reports a cache miss', async () => {

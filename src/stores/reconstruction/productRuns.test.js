@@ -284,14 +284,16 @@ describe('the source of a DEM', () => {
     ['the most points one buffer holds', 89_391_104, 4 * GiB, true, { lod: {} }, false],
     ['one point more, whatever the budget', 89_391_105, 16 * GiB, true, {}, true],
     ['an unsaved project, which can build no octree', 1e6, 24e6 - 1, false, {}, false],
-  ])('%s', (_, count, memBudgetBytes, saved, extra, octree) => {
+  ])('%s', async (_, count, memBudgetBytes, saved, extra, octree) => {
     const cloud = { id: 'c', kind: 'dense', count, pos: new Float32Array(3), ...extra }
+    const withLodBuildsHeld = vi.fn()
     const { runs } = setup({
       source: { cloud, kind: 'dense', count },
       extract: vi.fn(),
-      overrides: { isPersisting: () => saved },
+      overrides: { effectiveFrameSpec: async () => local, isPersisting: () => saved, withLodBuildsHeld },
     })
-    expect(!!runs.demOctreeCloud({ memBudgetBytes })).toBe(octree)
+    await runs.generateDem({ memBudgetBytes })
+    expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })
   })
 
   it.each([

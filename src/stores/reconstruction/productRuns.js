@@ -85,6 +85,9 @@ export function createProductRuns({
   extractCloudPoints = null,
   validGeoref = null,
   clouds = null,
+  // Runs a step with no octree build beside it (cloudLod.js). It may wait first, so a step
+  // reads what it works on before it, and the user's clicks meanwhile change nothing.
+  withLodBuildsHeld = (step) => step(),
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
   // logged as one, the status back to idle — not an error.
@@ -127,13 +130,6 @@ export function createProductRuns({
     return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / perPoint) }
   }
 
-  // The cloud whose octree a DEM with these settings reads, or null.
-  function demOctreeCloud(settings = {}) {
-    const classes = demPointClasses(settings)
-    const src = (classes ? groundSource.value : demSource.value)?.cloud
-    return src && demStagePlan(src, settings, !!classes).fromOctree ? src : null
-  }
-
   // Build a DEM from the densest available cloud, in the requested frame
   // (settings.crs: 'local' | 'project'). A new DEM invalidates the old ortho.
   // settings.points 'ground' builds a DTM from the ground class (LAS 2) of a
@@ -159,7 +155,6 @@ export function createProductRuns({
     const sparse = mainSparseCloud.value
     const groundOnly = settings.points === 'ground'
     const classes = demPointClasses(settings)
-    const classSet = classes ? new Set(classes) : null
     // What the points are, for the log: "ground", "high vegetation", "building + …".
     const what = classes ? demClassesLabel(classes) : ''
     const label = groundOnly ? 'DTM' : 'DEM'
@@ -193,7 +188,6 @@ export function createProductRuns({
     // 'project' request fits/refits the georeference on demand; otherwise a valid
     // scale-bar fit still makes the local frame metric (with no CRS).
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
-    const frameSpec = resolved.frameSpec
     if (settings.crs && settings.crs !== 'local' && resolved.source !== 'georef') {
       log(
         'DEM: no georeference available — using the local frame' +
@@ -202,16 +196,32 @@ export function createProductRuns({
         'Products',
       )
     }
+    const stage = demStagePlan(src, settings, !!classes)
+    const region = src.imported ? null : activeRegion()
+    return withLodBuildsHeld(
+      () => buildDem({ settings, tRun, sparse, source, classes, what, label, resolved, stage, region }, onProgress),
+      { reads: stage.fromOctree ? src.id : null },
+    )
+  }
+
+  // generateDem's run, on the inputs it read when it was started.
+  async function buildDem(
+    { settings, tRun, sparse, source, classes, what, label, resolved, stage, region: r },
+    onProgress,
+  ) {
+    const src = source.cloud
+    const groundOnly = settings.points === 'ground'
+    const classSet = classes ? new Set(classes) : null
+    const frameSpec = resolved.frameSpec
     reconStatus.value = 'running'
     try {
       // Plain copy: cloud state is reactive (Vue proxies can't be cloned), and the
       // worker takes it by transfer. Only in-region points are copied, and the copy
       // is checked against the machine's memory budget (Settings ▸ Compute).
-      const { budgetBytes, fromOctree, maxPoints } = demStagePlan(src, settings, !!classes)
+      const { budgetBytes, fromOctree, maxPoints } = stage
       // A DEM in blocks may build them on several workers (runDem): the points are then
       // staged in shared memory, which every worker reads without a copy.
       const shared = POOL_SIZE > 2 && bigArrayCaps().shared
-      const r = src.imported ? null : activeRegion()
       const streamed = isStreamed(src)
       const cls = classes && !fromOctree ? src.attributes.classification : null
       const inRegion = r ? (x, y, z) => regionContains(r, x, y, z) : null
@@ -623,6 +633,23 @@ export function createProductRuns({
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
     const surface = await orthoSurfacePayload(settings, resolved)
     if (!surface) return
+    // The source photo per map, for full-resolution colour (the depth maps then only
+    // decide visibility): the same image + frame-model join dense used to build them.
+    const imgByUuid = new Map(images.value.map((im) => [im.uuid, im]))
+    const frameModel = frameModelFor.value
+    return withLodBuildsHeld(() =>
+      buildOrtho(
+        { settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
+        onProgress,
+      ),
+    )
+  }
+
+  // generateOrtho's run, on the inputs it read when it was started.
+  async function buildOrtho(
+    { settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
+    onProgress,
+  ) {
     reconStatus.value = 'running'
     try {
       const mapsPayload = streamed
@@ -638,10 +665,6 @@ export function createProductRuns({
             cost: m.cost,
             rgb: m.rgb,
           }))
-      // The source photo per map, for full-resolution colour (the depth maps then only
-      // decide visibility): the same image + frame-model join dense used to build them.
-      const imgByUuid = new Map(images.value.map((im) => [im.uuid, im]))
-      const frameModel = frameModelFor.value
       // A rolling-shutter photo moves onto its principal row's pose, as dense read it.
       const rsWarps = sparse ? rollingShutterWarps(sparse.cameras, sparse.points) : new Map()
       const photos = []
@@ -1088,7 +1111,6 @@ export function createProductRuns({
 
   return {
     generateDem,
-    demOctreeCloud,
     orthoSurfacePayload,
     generateOrtho,
     estimateRasterSize,

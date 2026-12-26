@@ -690,6 +690,8 @@ export const useReconstructionStore = registerProjectStore(
       textureForMesh,
       withRegion,
       activeRegion,
+      // Created just below; resolved when a mesh run starts.
+      withLodBuildsHeld: (...args) => withLodBuildsHeld(...args),
     })
 
     // Level-of-detail octrees of big clouds (reconstruction/cloudLod.js).
@@ -843,10 +845,11 @@ export const useReconstructionStore = registerProjectStore(
       mainSparseCloud,
       reconStatus,
       save,
+      withLodBuildsHeld,
     })
 
     // DEM and orthophoto generation (reconstruction/productRuns.js).
-    const { generateDem, demOctreeCloud, generateOrtho, estimateRasterSize } = createProductRuns({
+    const { generateDem, generateOrtho, estimateRasterSize } = createProductRuns({
       activeRegion,
       putRasterProduct,
       dem,
@@ -872,6 +875,7 @@ export const useReconstructionStore = registerProjectStore(
       extractCloudPoints,
       validGeoref,
       clouds,
+      withLodBuildsHeld,
     })
     // Products ▸ Reflectance map (reconstruction/reflectanceRun.js).
     const { generateReflectanceMap } = createReflectanceRun({
@@ -883,13 +887,6 @@ export const useReconstructionStore = registerProjectStore(
       projects,
       reconStatus,
     })
-
-    // A step no octree build runs beside (cloudLod.js). `reads` gives the cloud whose
-    // octree a call reads, if any.
-    const withoutLodBuilds =
-      (step, reads) =>
-      (...args) =>
-        withLodBuildsHeld(() => step(...args), { reads: reads?.(...args)?.id })
 
     // Anything built from the main model's cameras: what Add to the model ▸ Existing
     // cameras ▸ Auto keeps fixed (core/sfm/extendModel.js resolveExistingCameras).
@@ -1009,11 +1006,11 @@ export const useReconstructionStore = registerProjectStore(
       poseResidualReport,
       gcpGuides,
       gcpEstimate,
-      generateDem: withoutLodBuilds(generateDem, demOctreeCloud),
-      generateOrtho: withoutLodBuilds(generateOrtho),
+      generateDem,
+      generateOrtho,
       generateReflectanceMap,
       estimateRasterSize,
-      generateMesh: withoutLodBuilds(generateMesh),
+      generateMesh,
       meshDepthInputs,
       reconstruct,
       hasSparseProducts,
@@ -1030,7 +1027,7 @@ export const useReconstructionStore = registerProjectStore(
       cloudEditsRunning,
       undoCloudEdit,
       redoCloudEdit,
-      textureMesh: withoutLodBuilds(textureMesh),
+      textureMesh,
       buildCloudLod,
       openCloudLod,
       importStreamedCloud,

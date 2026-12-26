@@ -462,3 +462,110 @@ it('names a new product in the language the app shows when it is made', async ()
   expect(store.outputPlan('dense').newName).toBe('Dense cloud')
   expect(store.outputPlan('mesh').newName).toBe('Mesh')
 })
+
+// A step waits until the octree build beside it has stopped. What the user clicks
+// meanwhile (another cloud selected, another main model) is for the next step.
+describe('a step that waits for an octree build to stop', () => {
+  const classes = (n) => ({ classification: new Uint8Array(n).fill(2) })
+  const eye = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  const model = (id, fx) => ({
+    id,
+    name: id,
+    kind: 'sparse',
+    createdAt: 1,
+    cameras: new Map([['a', { R: eye, t: [0, 0, 0], K: { fx, fy: fx, cx: 500, cy: 500 } }]]),
+    points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: [['a', 0]] }]),
+  })
+  const flat = (id, extra = {}) => ({
+    id,
+    name: id,
+    kind: 'dense',
+    createdAt: 1,
+    count: 1,
+    pos: new Float32Array(3),
+    ...extra,
+  })
+  const nrm = new Float32Array(3)
+  const lod = { dataFile: 'x.lod', hierarchyFile: 'x.hier', points: 1 }
+  const settled = (worker) => worker.mock.calls[0][0]
+
+  it.each([
+    [
+      'a DEM of the ground points',
+      (s) => s.generateDem({ points: 'ground', crs: 'local', memBudgetBytes: 1 }),
+      'extractLod',
+      (input) => expect(input.lod).toMatchObject({ of: 'one' }),
+    ],
+    ['a mesh', (s) => s.generateMesh({}), 'meshPrepare', (input) => expect(input.dense.pos[0]).toBe(1)],
+    [
+      'a texture',
+      (s) => s.textureMesh({ sourceId: 'mesh' }),
+      'textureBegin',
+      (input) => expect(input.views[0].K.fx).toBe(1000),
+    ],
+    [
+      'an orthophoto',
+      (s) => s.generateOrtho({ surface: 'mesh', crs: 'local' }),
+      'generateOrtho',
+      (input) => expect(input.images[0].K.fx).toBe(1000),
+    ],
+  ])('%s works on what was there when it started', async (_, start, op, check) => {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'steps'
+    const images = useImagesStore()
+    images.images = [{ id: 'a', uuid: 'a', name: 'a.jpg', meta: { width: 1000, height: 1000 } }]
+    const store = useReconstructionStore()
+    let stopped = null
+    const spies = [
+      vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
+      vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} }),
+      vi.spyOn(opfs, 'lodDir').mockResolvedValue({ removeEntry: async () => {} }),
+      vi.spyOn(opfs, 'loadLodFile').mockResolvedValue({}),
+      vi.spyOn(opfs, 'pruneLodFiles').mockResolvedValue(0),
+      // The build has stopped once its files are gone.
+      vi.spyOn(opfs, 'removeLodBuildFiles').mockImplementation(() => new Promise((resolve) => (stopped = resolve))),
+      vi
+        .spyOn(workers, 'buildLod')
+        .mockImplementation(({ name }, { signal }) =>
+          name.startsWith('built-')
+            ? new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+            : Promise.resolve({ ...lod, of: name.split('-')[0] }),
+        ),
+    ]
+    const worker = vi.spyOn(workers, op).mockRejectedValue(Object.assign(new Error('enough'), { name: 'AbortError' }))
+    store.clouds = [
+      model('s1', 1000),
+      model('s2', 2000),
+      flat('one', { attributes: classes(1), nrm, pos: new Float32Array([1, 0, 0]) }),
+      flat('two', { attributes: classes(1), nrm, pos: new Float32Array([2, 0, 0]) }),
+      flat('built'),
+      { ...flat('mesh'), kind: 'mesh', nVerts: 1, idx: new Uint32Array(3) },
+    ]
+    store.mainSparseId = 's1'
+    store.setMainProduct('built')
+    store.depthMaps.set('a', { uuid: 'a', width: 1, height: 1, depth: new Float32Array(1) })
+    store.selectCloud('one')
+    store.buildCloudLod('built')
+    await vi.waitFor(() => expect(workers.buildLod).toHaveBeenCalled())
+
+    const running = start(store)
+    await vi.waitFor(() => expect(stopped).not.toBe(null))
+    expect(worker).not.toHaveBeenCalled()
+    store.selectCloud('two')
+    store.mainSparseId = 's2'
+    // The build starts over after the step: let it end.
+    workers.buildLod.mockImplementation(async ({ name }) => ({ ...lod, of: name.split('-')[0] }))
+    stopped(true)
+    await vi.waitFor(() => expect(worker).toHaveBeenCalled())
+    check(settled(worker))
+    await running
+    await vi.waitFor(() => expect(store.clouds.find((c) => c.id === 'built').lod).toBeTruthy())
+    for (const spy of [...spies, worker]) spy.mockRestore()
+  })
+})

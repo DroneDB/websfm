@@ -85,11 +85,12 @@ describe('fusion over the pool', () => {
     expect(endIdleWorkers).not.toHaveBeenCalled() // it took the third slab
     finish[1]()
     await settle()
-    expect(endIdleWorkers).toHaveBeenCalledTimes(1)
+    expect(endIdleWorkers.mock.calls).toEqual([[]]) // the idle ones only: the other still fuses
     finish[2]()
     // The join of these empty parts may fail; only the workers matter here.
     await run.catch(() => {})
-    expect(endIdleWorkers).toHaveBeenCalledTimes(2)
+    // All are done: also one that background work keeps busy goes, with that work.
+    expect(endIdleWorkers.mock.calls).toEqual([[], [], [{ busyToo: true }]])
   })
 
   it('runs every slab when none fails', async () => {

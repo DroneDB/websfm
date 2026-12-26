@@ -1,4 +1,4 @@
-// The outputs of an ODX task (odx.mjs): moved from the server's data folder into products/,
+// The outputs of an ODX task (odxRun.mjs): moved from the server's data folder into products/,
 // with what each one holds, and the cameras export made from the shots file.
 
 import { createReadStream, existsSync } from 'node:fs'
@@ -27,8 +27,13 @@ async function countFaces(file) {
   return faces
 }
 
-/** Move the outputs of the task out of the server's data folder, and say what they hold. */
-export async function collectProducts(out, { uuid, positionsInSolve }) {
+/**
+ * Move the outputs of the task out of the server's data folder, and say what they hold.
+ * @param {string} out the run's folder
+ * @param {{ uuid: string, positionsInSolve: string, products?: object | null }} facts `products`:
+ *   what an earlier call found, for the output that is counted and not kept
+ */
+export async function collectProducts(out, { uuid, positionsInSolve, products: earlier }) {
   const task = join(out, 'data', uuid)
   const productsDir = join(out, 'products')
   await mkdir(join(productsDir, 'textured'), { recursive: true })
@@ -58,11 +63,20 @@ export async function collectProducts(out, { uuid, positionsInSolve }) {
     }
   }
 
+  // The mesh the program makes for the orthophoto alone, textured too: only its size is of use.
+  const orthoMesh = join(task, 'odm_texturing_25d/odm_textured_model_geo.obj')
+  products.orthoMesh = existsSync(orthoMesh) ? { faces: await countFaces(orthoMesh) } : (earlier?.orthoMesh ?? null)
+
   let crs = null
   for (const key of ['orthophoto', 'dsm']) {
     if (!products[key]) continue
     const raster = await openGeoTiff(join(out, products[key].file))
-    Object.assign(products[key], { width: raster.width, height: raster.height, cellCm: raster.dx * 100 })
+    Object.assign(products[key], {
+      width: raster.width,
+      height: raster.height,
+      cellCm: raster.dx * 100,
+      cellHeightCm: raster.dy * 100,
+    })
     crs ??= raster.crs
     await raster.close()
   }

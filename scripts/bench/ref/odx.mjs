@@ -1,4 +1,4 @@
-// ODX reference run beside a WebSfM run: the program's Docker image is driven by its HTTP API
+// ODX reference runs beside a WebSfM run: the program's Docker image is driven by its HTTP API
 // (NodeODX) with the run's photos and the cell sizes of its DEM and orthophoto, a DSM and
 // otherwise its defaults. It is a black box: photos and public options in; its log, resource
 // samples (container_sampler.py) and output files out.
@@ -6,42 +6,51 @@
 //   node scripts/bench/ref/odx.mjs --run <websfm run.json>
 //        [--images <dir>]     the photos (default: the run's)
 //        [--limit <n>]        the first n photos by file name (default: the run's)
-//        [--out <dir>]        a new folder (default exp/<date>-scratch/odx-<name>-<time>)
+//        [--out <dir>]        a new folder, or one of this command to go on with
+//                             (default exp/<date>-scratch/odx-<name>-<time>)
 //        [--name <dataset>]   the dataset's name in the record (default: the photo folder's parent)
-//        [--threads <n>]      CPU threads of the container (default: the run's, else all)
-//        [--cpuset <list>]    which CPUs (default: whole cores, in order)
+//        [--repeat <n>]       until n runs have ended well (default 1)
+//        [--mode memory|time] time: at night on an idle, cool machine, the GPU clock locked, no
+//                             second container and no disk walk (default memory)
+//        [--run-minutes <n>]  how long a run takes, so that the first timed one ends before morning
+//        [--threads <n>]      the program's own limit (default: all the machine's)
+//        [--cpuset <list>]    the CPUs the container may use, e.g. 24-31 (default: all)
 //        [--memory <size>]    memory limit, swap included, e.g. 16g (default: none)
 //        [--no-gpu]           no GPU in the container
-//        [--mode memory|time] time: no second container and no disk walk (default memory)
 //        [--ortho-cm <x> --dem-cm <y>]  cell sizes instead of the run's (--run is then optional)
 //        [--image <ref>]      a local Docker image (default webodm/nodeodx:gpu; never pulled)
-//        [--keep]             keep the server's data folder
-//   node scripts/bench/ref/odx.mjs --rebuild <dir>     the record again, from a run's files
+//        [--keep]             keep the server's data folder, of a failed run too
+//   node scripts/bench/ref/odx.mjs --rebuild <dir>     the records again, from the runs' files
 //
-// <dir> gets records.jsonl (one line), odx-log.jsonl and odx.log, samples.jsonl, run-state.json
-// and products/ (orthophoto, DSM, point cloud, shots, odx.cameras.json, textured model).
+// It ends with 0 (done), 1 (failed) or 2 (not run: the night ended; start it again).
+//
+// <dir> gets records.jsonl (one line a run), summary.json (the medians) and runs/<n>/, each with
+// its record, odx-log.jsonl and odx.log, samples.jsonl, run-state.json and products/ (orthophoto,
+// DSM, point cloud, shots, odx.cameras.json, textured model).
 // The container is on an internal network of its own (no way out of this computer), reached at
 // its address there; it, the network and the second container are removed at the end, after an
-// error and after Ctrl+C too.
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { createWriteStream, existsSync, openAsBlob, readFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { availableParallelism, release } from 'node:os'
+// error, after Ctrl+C and, by the sampler, when this process is killed.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { availableParallelism, constants, release } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import exifr from 'exifr'
-import { parseLines, RECORDS } from '../campaign/records.mjs'
-import { readOnce, systemSensors } from '../campaign/run.mjs'
+import { driverHash } from '../campaign/driver.mjs'
+import { createClockLock, processIdentity, releaseAtEnd } from '../campaign/gpu-lock.mjs'
+import { changedKey, GPU_CLOCK_MHZ } from '../campaign/plan.mjs'
+import { readRecords, RECORDS } from '../campaign/records.mjs'
+import { systemSensors } from '../campaign/run.mjs'
+import { freeBytes, MIN_FREE_BYTES } from '../inputs/inputs.mjs'
 import { checkOut, scratchOut } from '../lib/paths.mjs'
 import { fileHash, gitState, machine, photoList } from '../lib/record.mjs'
-import { benchmarkSeconds } from './odmFiles.mjs'
-import { collectProducts } from './odxProducts.mjs'
-import { cellsOfRun, cpusetFor, parseBytes, PHOTO_PATTERN, recordOf, taskOptions } from './odxRecord.mjs'
+import { cellsOfRun, diskShortage, parseBytes, PHOTO_PATTERN, referenceOf, taskOptions } from './odxRecord.mjs'
+import { repeatRuns, summaryOf } from './odxRepeat.mjs'
+import { docker, finish, prepareRun, recover, SAMPLER, sleepUntil, writeJson } from './odxRun.mjs'
 
-const SAMPLER = join(dirname(fileURLToPath(import.meta.url)), 'container_sampler.py')
-const POLL_MS = 500
-const UPLOAD_BATCH = 8
+const STATE = 'odx.json'
+const EXIT = { 'done': 0, 'failed': 1, 'not run': 2 }
 
 const { values: args } = parseArgs({
   options: {
@@ -52,10 +61,12 @@ const { values: args } = parseArgs({
         'limit',
         'out',
         'name',
+        'repeat',
+        'mode',
+        'run-minutes',
         'threads',
         'cpuset',
         'memory',
-        'mode',
         'ortho-cm',
         'dem-cm',
         'image',
@@ -67,39 +78,65 @@ const { values: args } = parseArgs({
   },
 })
 
-const docker = (...argv) => execFileSync('docker', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-const readJson = async (file) => JSON.parse(await readFile(file, 'utf8'))
-const text = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+const runFolders = async (out) => {
+  const runs = join(out, 'runs')
+  return existsSync(runs) ? (await readdir(runs)).sort().map((name) => join(runs, name)) : []
+}
 
-const saveFacts = (dir, facts) => writeFile(join(dir, 'run-state.json'), JSON.stringify(facts, null, 2) + '\n')
+/** records.jsonl and summary.json of a command's folder, from the records of its runs. */
+async function gather(out) {
+  const records = (await runFolders(out)).flatMap((dir) => readRecords(dir))
+  writeFileSync(join(out, RECORDS), records.map((r) => JSON.stringify(r) + '\n').join(''))
+  const summary = summaryOf(records)
+  writeJson(join(out, 'summary.json'), summary)
+  return { records, summary }
+}
 
-/**
- * The products and records.jsonl from the files of a run's folder: at the end of a run, and
- * again with --rebuild (nothing is run a second time).
- */
-async function finish(dir) {
-  const facts = await readJson(join(dir, 'run-state.json'))
-  if (facts.completed) {
-    facts.products = await collectProducts(dir, facts)
-    await saveFacts(dir, facts)
+function print(summary) {
+  const gib = (bytes) => (bytes == null ? '-' : (bytes / 2 ** 30).toFixed(2))
+  const row = (cells) => console.log(cells.map((c, i) => (i ? c.padStart(i === 2 ? 17 : 8) : c.padEnd(20))).join(' '))
+  console.log(`medians of ${summary.runs} runs`)
+  row(['stage', 'wall s', 'lowest-highest', 'CPU s', 'GPU s', 'PSS GiB', 'VRAM GiB', 'disk GiB'])
+  for (const [stage, s] of [...Object.entries(summary.stages), ['total', summary.total]]) {
+    const wall = s.wallSeconds
+    row([
+      stage,
+      wall?.median.toFixed(1) ?? '-',
+      wall ? `${wall.min.toFixed(1)}-${wall.max.toFixed(1)}` : '-',
+      s.cpuSeconds?.median.toFixed(0) ?? '-',
+      s.gpuBusySeconds?.median.toFixed(0) ?? '-',
+      gib(s.peakPssBytes?.median),
+      gib(s.peakVramBytes?.median),
+      gib(s.peakDiskBytes?.median),
+    ])
   }
-  const record = recordOf({
-    facts,
-    log: parseLines(text(join(dir, 'odx-log.jsonl'))),
-    samples: parseLines(text(join(dir, 'samples.jsonl'))),
-    reported: benchmarkSeconds(text(join(dir, 'products/benchmark.txt'))),
-  })
-  await writeFile(join(dir, RECORDS), JSON.stringify(record) + '\n')
-  return record
+  const count = (key) => summary.counts[key]?.median.toLocaleString('en') ?? '-'
+  console.log(
+    `${count('faces')} faces, ${count('orthoMeshFaces')} in the orthophoto's own mesh, ` +
+      `${count('points')} dense points, ${count('registered')} photos registered`,
+  )
+  for (const reason of summary.notComparable) console.log(`NOT COMPARABLE: ${reason}`)
 }
 
 if (args.rebuild) {
-  console.log(JSON.stringify(await finish(resolve(args.rebuild)), null, 2))
+  const dir = resolve(args.rebuild)
+  const folders = await runFolders(dir)
+  if (!folders.length) console.log(JSON.stringify(await finish(dir), null, 2))
+  else {
+    for (const folder of folders) if (existsSync(join(folder, RECORDS))) await finish(folder)
+    print((await gather(dir)).summary)
+  }
   process.exit(0)
 }
 
 // ── what to run ──
-const run = args.run ? await readJson(args.run) : null
+const numberOf = (key, fallback, valid = (v) => v > 0) => {
+  const v = Number(args[key] ?? fallback)
+  if (!valid(v)) throw new Error(`--${key} ${args[key]}`)
+  return v
+}
+const count = (v) => Number.isInteger(v) && v > 0
+const run = args.run ? JSON.parse(await readFile(args.run, 'utf8')) : null
 const images = resolve(args.images ?? run?.config?.images ?? '.')
 if (!args.images && !run?.config?.images) throw new Error('give --images, or a --run that names them')
 const limit = Number(args.limit ?? run?.config?.maxImages ?? 0)
@@ -107,248 +144,150 @@ const include = new RegExp(PHOTO_PATTERN)
 let photos = (await readdir(images)).filter((f) => include.test(f)).sort()
 if (limit > 0) photos = photos.slice(0, limit)
 if (photos.length < 2) throw new Error(`no photos in ${images}`)
-const { sha256, files } = photoList(images, { include: PHOTO_PATTERN, limit })
+const { sha256, files, bytes: photoBytes } = photoList(images, { include: PHOTO_PATTERN, limit })
 
+const mode = args.mode ?? 'memory'
+if (!['memory', 'time'].includes(mode)) throw new Error('--mode memory|time')
+const timed = mode === 'time'
+const repeat = numberOf('repeat', 1, count)
+const runMs = numberOf('run-minutes', 0, (v) => v >= 0) * 60_000
+const threads = numberOf('threads', availableParallelism(), count)
 const ofRun = cellsOfRun(run)
 const orthoCm = Number(args['ortho-cm'] ?? ofRun.orthoCm)
 const demCm = Number(args['dem-cm'] ?? ofRun.demCm)
-const threads = Number(args.threads ?? run?.config?.threads ?? run?.config?.workers ?? availableParallelism())
 const gpu = !args['no-gpu']
-const mode = args.mode ?? 'memory'
-if (!['memory', 'time'].includes(mode)) throw new Error('--mode memory|time')
 const options = taskOptions({ orthoCm, demCm, threads, gpu })
-const siblings = Array.from({ length: availableParallelism() }, (_, i) =>
-  text(`/sys/devices/system/cpu/cpu${i}/topology/thread_siblings_list`).trim(),
-)
-const cpuset = args.cpuset ?? cpusetFor(siblings, threads)
-const ramLimitBytes = args.memory ? parseBytes(args.memory) : null
 const image = args.image ?? 'webodm/nodeodx:gpu'
 const imageId = docker('image', 'inspect', '--format', '{{.Id}}', image) // never pulls
 const name = args.name ?? basename(dirname(images))
 
+const codeHash = () => [driverHash(fileURLToPath(import.meta.url)), fileHash(SAMPLER)].join('-')
+const environment = {
+  computer: 'workstation',
+  limitedProfile: null,
+  threads,
+  cpuset: args.cpuset ?? null,
+  ramLimitBytes: args.memory ? parseBytes(args.memory) : null,
+  gpu,
+  gpuClockMHz: timed ? GPU_CLOCK_MHZ : null,
+  driver: machine().driver,
+  kernel: release(),
+  orthoCellCm: orthoCm,
+  demCellCm: demCm,
+  referenceRun: args.run ? { sha256: fileHash(args.run), ...referenceOf(run) } : null,
+}
+// What must not change between the runs of one folder.
+const fixed = { mode, code: codeHash(), imageId, dataset: sha256, options, environment }
+
 const out = checkOut(args.out ? resolve(args.out) : scratchOut(`odx-${name}`), '--out')
-if (existsSync(out) && (await readdir(out)).length) throw new Error(`${out} is not empty`)
-const data = join(out, 'data')
-await mkdir(data, { recursive: true })
+const stateFile = join(out, STATE)
+const earlier = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : null
+if (!earlier && existsSync(out) && (await readdir(out)).length)
+  throw new Error(`${out} is not empty, and not a folder of this command`)
+if (earlier?.runner && processIdentity(earlier.runner.pid) === earlier.runner.identity)
+  throw new Error(`process ${earlier.runner.pid} is running in ${out}`)
+const changed = earlier && changedKey(fixed, earlier.fixed)
+if (changed) throw new Error(`"${changed}" changed since the runs in ${out} began: start a new folder (--out)`)
+const refuseFullDisk = () => {
+  const shortage = diskShortage({ free: freeBytes(out), photoBytes, keepFree: MIN_FREE_BYTES })
+  if (shortage) throw new Error(shortage)
+}
+refuseFullDisk()
 
-const cname = `wsfm-odx-${process.pid}-${Date.now().toString(36)}`
-const network = `${cname}-net`
+await mkdir(join(out, 'runs'), { recursive: true })
+const state = { repeat, fixed, state: 'running', reason: null }
+const save = (patch) => writeJson(stateFile, Object.assign(state, patch, { updatedAt: new Date().toISOString() }))
+save({ runner: { pid: process.pid, identity: processIdentity(process.pid) } })
 
-// ── Ctrl+C: the first stops the run and cleans up, a second removes the container at once ──
+const log = (line) => console.log(`${new Date().toLocaleString()}  ${line}`)
+
+// ── a signal: the first stops the run and cleans up, a second leaves at once ──
 const abort = new AbortController()
-const removeContainers = () => {
-  for (const c of [`${cname}-mem`, cname]) spawnSync('docker', ['rm', '-f', c], { stdio: 'ignore' })
-  spawnSync('docker', ['network', 'rm', network], { stdio: 'ignore' })
-}
-for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
-  process.on(signal, () => {
-    if (abort.signal.aborted) {
-      removeContainers()
-      process.exit(130)
-    }
-    console.log(`\n== ${signal}: stopping and removing the container`)
-    abort.abort(new Error(`stopped by ${signal}`))
-  })
-
-const sleep = (ms) =>
-  new Promise((done, failed) => {
-    abort.signal.throwIfAborted()
-    const stop = () => {
-      clearTimeout(timer)
-      failed(abort.signal.reason)
-    }
-    const timer = setTimeout(() => {
-      abort.signal.removeEventListener('abort', stop)
-      done()
-    }, ms)
-    abort.signal.addEventListener('abort', stop, { once: true })
-  })
-
-let base = null
-async function api(path, init) {
-  const response = await fetch(base + path, { ...init, signal: abort.signal })
-  const body = await response.json()
-  if (!response.ok || body?.error) throw new Error(`${path.split('?')[0]}: ${body?.error ?? response.status}`)
-  return body
-}
-
-async function startServer() {
-  docker('network', 'create', '--internal', network)
-  docker(
-    'run',
-    '-d',
-    '--name',
-    cname,
-    '--network',
-    network,
-    ...(cpuset ? ['--cpuset-cpus', cpuset] : []),
-    ...(ramLimitBytes ? ['--memory', args.memory, '--memory-swap', args.memory] : []),
-    ...(gpu ? ['--gpus', 'all'] : []),
-    '-v',
-    `${data}:/var/www/data`,
-    image,
-  )
-  const address = docker('inspect', '--format', '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}', cname)
-  base = `http://${address}:3000`
-  for (let i = 0; ; i++) {
-    try {
-      return await api('/info')
-    } catch (e) {
-      if (i >= 120) throw e
-      await sleep(500)
-    }
+let current = null
+const lock = createClockLock({ log })
+releaseAtEnd(lock, (signal) => {
+  if (abort.signal.aborted) {
+    current?.end()
+    save({ state: 'interrupted', reason: signal, runner: null })
+    process.exit(128 + constants.signals[signal])
   }
-}
+  log(`${signal}: stopping and removing the container (once more: leave at once)`)
+  process.exitCode = 128 + constants.signals[signal]
+  abort.abort(new Error(`stopped by ${signal}`))
+})
+const clock = { now: () => Date.now(), sleep: sleepUntil(abort.signal) }
 
-async function startSampler() {
-  const pid = docker('inspect', '--format', '{{.State.Pid}}', cname)
-  const cgroup = /^0::(.*)$/m.exec(readFileSync(`/proc/${pid}/cgroup`, 'utf8'))[1]
-  const file = join(out, 'samples.jsonl')
-  const child = spawn(
-    'python3',
-    [
-      '-B',
-      SAMPLER,
-      ...['--container', cname, '--image', image, '--cgroup', `/sys/fs/cgroup${cgroup}`],
-      ...['--data', data, '--out', file],
-      ...(mode === 'time' ? ['--sensors-only'] : []),
-    ],
-    { stdio: ['ignore', 'inherit', 'inherit'], detached: true },
-  )
-  const ended = new Promise((done) => child.on('close', done))
-  for (let i = 0; i < 150 && !text(file).length; i++) await sleep(100)
-  if (!text(file).length) throw new Error('the sampler wrote no line')
-  return async () => {
-    child.kill('SIGTERM')
-    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000)
-    await ended
-    clearTimeout(timer)
-  }
-}
-
-/** Create the task, upload the photos and run it, with its log lines stamped as they are read. */
-async function runTask(facts) {
-  const t0 = Date.now()
-  const form = new FormData()
-  form.set('name', name)
-  form.set('options', JSON.stringify(options))
-  // The server's own extras (map and point tiles) are not part of the program's pipeline.
-  form.set('skipPostProcessing', 'true')
-  const { uuid } = await api('/task/new/init', { method: 'POST', body: form })
-  facts.uuid = uuid
-  for (let i = 0; i < photos.length; i += UPLOAD_BATCH) {
-    const batch = new FormData()
-    for (const photo of photos.slice(i, i + UPLOAD_BATCH))
-      batch.append('images', await openAsBlob(join(images, photo)), photo)
-    await api(`/task/new/upload/${uuid}`, { method: 'POST', body: batch })
-  }
-  const committed = Date.now()
-  await api(`/task/new/commit/${uuid}`, { method: 'POST' })
-  facts.server = { ...facts.server, uploadSeconds: (committed - t0) / 1000 }
-
-  const lines = createWriteStream(join(out, 'odx-log.jsonl'))
-  const plain = createWriteStream(join(out, 'odx.log'))
-  let read = 0
-  try {
-    for (;;) {
-      // The state first: a finished task has written all its lines before the next read.
-      const { status } = await api(`/task/${uuid}/info`)
-      const news = await api(`/task/${uuid}/output?line=${read}`)
-      const t = Date.now()
-      for (const line of news) {
-        lines.write(JSON.stringify({ t, line }) + '\n')
-        plain.write(line + '\n')
-        if (/\b(Running|Finished) \w+ stage\b/.test(line)) console.log(line)
-      }
-      read += news.length
-      // NodeODX: 30 failed, 40 completed, 50 canceled.
-      if ([30, 40, 50].includes(status.code) && !news.length) {
-        facts.server.taskSeconds = (t - committed) / 1000
-        if (status.code !== 40) throw new Error(status.errorMessage ?? `the task ended with status ${status.code}`)
-        return
-      }
-      await sleep(POLL_MS)
-    }
-  } finally {
-    await Promise.all([lines, plain].map((s) => new Promise((done) => s.end(done))))
-  }
-}
-
-// ── one run ──
-
-console.log(`== ODX ${image} on ${files} photos of ${name}: ${threads} threads, ${gpu ? 'GPU' : 'no GPU'} → ${out}`)
-await readOnce(images)
-const before = await systemSensors.read()
 const facts = {
   mode,
-  completed: false,
-  error: null,
   build: { commit: gitState()?.sha ?? null, image, imageId, engineVersion: null, serverVersion: null },
   dataset: { name, files, sha256, variant: null, role: null },
-  environment: {
-    computer: 'workstation',
-    limitedProfile: null,
-    threads,
-    cpuset,
-    ramLimitBytes,
-    gpu,
-    driver: machine().driver,
-    kernel: release(),
-    load1: before.load1,
-    psiCpuSome10: before.psiCpuSome10,
-    cpuTempC: before.cpuTempC,
-    gpuTempC: before.gpuTempC,
-    otherGpuUsers: before.gpuBusy?.length ?? null,
-    orthoCellCm: orthoCm,
-    demCellCm: demCm,
-    referenceRun: args.run ? { sha256: fileHash(args.run), commit: run.commit?.sha ?? null } : null,
-  },
   options,
   server: { skipPostProcessing: true },
   // The program takes the photos' GPS positions into its solve.
   positionsInSolve: (await exifr.gps(join(images, photos[0])).catch(() => null)) ? 'EXIF GPS' : 'none',
-  uuid: null,
-  products: null,
 }
 
-let stopSampler = null
-try {
-  abort.signal.throwIfAborted()
-  const info = await startServer()
-  facts.build.engineVersion = `${info.engine ?? ''} ${info.engineVersion ?? ''}`.trim() || null
-  facts.build.serverVersion = info.version ?? null
-  stopSampler = await startSampler()
-  await saveFacts(out, facts)
-  await runTask(facts)
-  facts.completed = true
-} catch (e) {
-  facts.error = e.message
-  console.error(`error: ${e.message}`)
-  process.exitCode = 1
-} finally {
-  await stopSampler?.()
-  const oom = spawnSync('docker', ['inspect', '--format', '{{.State.OOMKilled}}', cname], { encoding: 'utf8' })
-  if (oom.stdout?.trim() === 'true') facts.error = `out of memory: ${facts.error}`
-  removeContainers()
-  // The server runs as root: its files are given to this user by a container of the same image.
-  const owner = `${process.getuid()}:${process.getgid()}`
-  spawnSync(
-    'docker',
-    ['run', '--rm', '--network', 'none', '-v', `${data}:/data`, '--entrypoint', 'chown', image, '-R', owner, '/data'],
-    {
-      stdio: 'ignore',
+async function execute({ reading, nightEndMs }) {
+  refuseFullDisk()
+  if (codeHash() !== fixed.code) throw new Error('the code that measures changed: start a new folder (--out)')
+  const last = (await runFolders(out)).at(-1)
+  const folder = `runs/${String(Number(last ? basename(last) : 0) + 1).padStart(3, '0')}`
+  current = prepareRun({
+    dir: join(out, folder),
+    facts: {
+      ...facts,
+      folder,
+      nightEndMs,
+      environment: {
+        ...environment,
+        load1: reading.load1,
+        psiCpuSome10: reading.psiCpuSome10,
+        cpuTempC: reading.cpuTempC,
+        gpuTempC: reading.gpuTempC,
+        otherGpuUsers: reading.gpuBusy?.length ?? null,
+      },
     },
-  )
+    images,
+    photos,
+    memory: args.memory ?? null,
+    keep: !!args.keep,
+    signal: abort.signal,
+  })
+  const record = await current.start()
+  current = null
+  await gather(out)
+  return record
 }
-await saveFacts(out, facts)
-const record = await finish(out)
-if (facts.completed && !args.keep) await rm(data, { recursive: true, force: true })
-const gib = (bytes) => (bytes == null ? '-' : (bytes / 2 ** 30).toFixed(2))
-console.log('stage                 wall s   CPU s   GPU s  PSS GiB  VRAM GiB  disk GiB')
-for (const [stage, s] of [...Object.entries(record.stages), ['total', record.total]])
-  console.log(
-    `${stage.padEnd(20)} ${(s.wallSeconds?.toFixed(1) ?? '-').padStart(7)} ${(s.cpuSeconds?.toFixed(0) ?? '-').padStart(7)} ` +
-      `${(s.gpuBusySeconds?.toFixed(0) ?? '-').padStart(7)} ${gib(s.peakPssBytes).padStart(8)} ` +
-      `${gib(s.peakVramBytes).padStart(9)} ${gib(s.peakDiskBytes).padStart(9)}`,
+
+let end
+try {
+  lock.repair()
+  for (const dir of await runFolders(out))
+    if (!existsSync(join(dir, RECORDS)) && (await recover(dir, { keep: !!args.keep })))
+      log(`${dir}: its runner left before the end; what it left behind is removed`)
+  const { records } = await gather(out)
+  log(
+    `ODX ${image} on ${files} photos of ${name}: ${mode}, ${repeat} runs, ${threads} threads, ` +
+      `${gpu ? 'GPU' : 'no GPU'} → ${out}`,
   )
-console.log(`${record.result.state}: ${join(out, RECORDS)}`)
+  end = await repeatRuns({
+    repeat,
+    timed,
+    records,
+    runMs,
+    gpuClockMHz: GPU_CLOCK_MHZ,
+    clock,
+    sensors: systemSensors,
+    lock,
+    execute,
+    log,
+    aborted: () => abort.signal.aborted,
+  })
+} catch (e) {
+  end = { state: 'failed', reason: e.message }
+}
+save({ ...end, runner: null })
+const { summary } = await gather(out)
+if (summary.runs) print(summary)
+log(`${end.state}${end.reason ? `: ${end.reason}` : ''}: ${join(out, RECORDS)}`)
+process.exitCode ??= EXIT[end.state]

@@ -562,27 +562,61 @@ DSM, and otherwise the program's defaults. Its server is told to skip its own ma
 tiles, which are no part of the pipeline.
 
 ```bash
-node scripts/bench/ref/odx.mjs --run <websfm run.json> --out <new folder> \
-  [--limit 12] [--threads 8] [--memory 16g] [--no-gpu] [--mode time]
-node scripts/bench/ref/odx.mjs --rebuild <folder>   # record and products again; nothing runs
+node scripts/bench/ref/odx.mjs --run <websfm run.json> --out <folder> [--repeat 3] \
+  [--mode time --run-minutes 20] [--limit 12] [--threads 8] [--cpuset 24-31] [--memory 16g] [--no-gpu]
+node scripts/bench/ref/odx.mjs --rebuild <folder>   # records and products again; nothing runs
 ```
 
-`--threads` is the run's own, else all the machine's (a run's JSON has it only when its config
-set it): give it for a limited profile. The container gets that many CPUs, whole cores, and is
-on an internal Docker network of its own, so it cannot leave the computer and publishes no
-port. The runner needs a Docker daemon whose container addresses the host can reach (rootful).
-Do not run it beside a timed run.
+`--threads` is the limit the program is told (all the machine's threads by default, as the app
+takes); it does not pin it. `--cpuset` is what the container may run on, and `--memory` what it
+may hold: give all three for a limited profile. The container is on an internal Docker network
+of its own, so it cannot leave the computer and publishes no port. The runner needs a Docker
+daemon whose container addresses the host can reach (rootful), and refuses to start a run that
+would leave less than 200 GB of the disk free. Do not run `--mode memory` beside a timed run.
 
-The folder gets `records.jsonl`, one record in the shape of a
-[campaign's](campaign/README.md) (`proof: "baseline"`, `engine: "odx"`). Its stages are those
-the program's log names, timed from when each line was read (every 0.5 s, so a stage shorter
-than that has no resources); `reportedSeconds` is what the program says in `benchmark.txt`.
+`--repeat <n>` runs until n runs have ended well, and prints their medians with the lowest and
+the highest value. The same command with the same `--out` goes on with what is missing, and
+refuses when the settings, the photos, the image, the driver or the code changed meanwhile.
+`--mode time` holds to a [campaign's](campaign/README.md) conditions: each run waits for the
+night (22:00 to 07:00) and an idle, cool machine, the GPU clock is locked under its watchdog,
+and a run is rejected and repeated (three attempts) when the GPU slowed down for heat or left
+the locked clock, or when it ended after the morning limit. A run that could not end before
+morning does not start (exit code 2, start the command again): `--run-minutes` says how long
+one takes until a first one has shown it.
+
+The folder gets `records.jsonl` with one record a run in the shape of a campaign's (`proof:
+"baseline"`, `engine: "odx"`), `summary.json` with the medians, and `runs/<n>/` with the files
+of each run. Its stages are those the program's log names, timed from when each line was read
+(every 0.5 s); `reportedSeconds` is what the program says in `benchmark.txt`. A stage whose
+first and last line came in one reading has the program's own time, and null for what it used.
 `ref/container_sampler.py` gives the fields of the campaign's sampler: CPU time from the
 container's cgroup; PSS, anonymous memory, bytes written and the data folder's size (photos
 included) from a second container in the same PID namespace; video memory and GPU use from
 NVML. `--mode time` starts no second container: those four are null.
 
-`products/` holds what the scorers read:
+The data of a run is deleted at its end, a failed one's too (`--keep` keeps it). When the
+runner is killed, the sampler removes the container and its network, and the next start of the
+same command the data.
+
+The program does other work than the app, so a time says little without the numbers beside it
+(`counts`: `faces`, `orthoMeshFaces`, `points`, `registered`; those of the WebSfM run are in
+`environment.referenceRun`):
+
+| | ODX with its defaults | WebSfM |
+|---|---|---|
+| meshes | two: a 3D one, and a 2.5D one for the orthophoto alone (`--use-3dmesh` uses the first for both) | one; the orthophoto takes its surface from the DEM, or from this mesh |
+| textures | both meshes are textured, so `mvs_texturing` works twice | one, for the mesh |
+| faces | up to twice `--mesh-size` (200,000 vertices) in each mesh | set by its mesh quality |
+| report | a PDF with its maps and previews: `odm_report`, in the total | none in a run |
+| upload | the photos go to the server by HTTP first: `server.uploadSeconds`, in no stage and no total | none |
+| ingest | `dataset` reads the photos' metadata | `ingest` copies the photos into the project, with thumbnails |
+| octree | none (its server's viewer tiles are left out) | built in the background after the dense cloud: the `octree` stage |
+
+A record is `comparable: false`, with the reason in `notComparable`, when the cell of its
+orthophoto or DEM is more than 0.5 % off the one asked for: the program caps a resolution at
+its estimate of what the photos resolve.
+
+Each run's `products/` holds what the scorers read:
 
 | file | scorer |
 |---|---|

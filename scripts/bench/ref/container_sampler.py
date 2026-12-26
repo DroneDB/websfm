@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """What one container uses, with the field names of ../campaign/sampler.py (Linux, Docker).
 
-  container_sampler.py --container <name> --cgroup <dir> --data <dir> --out <file.jsonl> [--sensors-only]
-      one JSON line every 0.5 s until SIGTERM, or until the process that started it ends.
+  container_sampler.py --container <name> --cgroup <dir> --network <name> --data <dir>
+                       --out <file.jsonl> --parent <pid> [--sensors-only]
+      one JSON line every 0.5 s until SIGTERM, or until the process <pid>, which started it,
+      is gone. That one has then left the container and its network behind (a SIGKILL gives no
+      time to remove them): they are removed here, by these names.
       Read on the host: the CPU time and the OOM kills of the container's cgroup, the video
       memory and GPU use of its processes (NVML), and the sensors. A container runs as root,
       whose processes and folders the host's user cannot read in full, so a second container of
@@ -52,9 +55,8 @@ def stop_on_signals():
     return stop
 
 
-def every_interval(stop):
-    """True for each sample, and once more after the signal or the end of the parent."""
-    parent = os.getppid()
+def every_interval(stop, parent):
+    """Each time a sample is due, and once more after the signal or the end of the parent."""
     next_at = time.time()
     while True:
         final = stop.is_set() or os.getppid() != parent
@@ -67,7 +69,7 @@ def every_interval(stop):
 
 def inside():
     tree, gpu, disk = Tree(), sampler.Gpu(0), sampler.DiskUse('/data')
-    for _ in every_interval(stop_on_signals()):
+    for _ in every_interval(stop_on_signals(), os.getppid()):
         line = tree.sample(gpu, int(time.time() * 1e6))
         line['profileBytes'] = disk.bytes
         print(json.dumps({k: line[k] for k in INSIDE_FIELDS}), flush=True)
@@ -153,6 +155,11 @@ class Inside(threading.Thread):
             self.process.kill()
 
 
+def remove(container, network):
+    for command in (['rm', '-f', container], ['network', 'rm', network]):
+        subprocess.run(['docker', *command], capture_output=True, check=False)
+
+
 def on_host(args):
     gpu, cgroup = sampler.Gpu(args.gpu), Cgroup(args.cgroup)
     stop = stop_on_signals()
@@ -163,11 +170,11 @@ def on_host(args):
                 second = Inside(args.container, args.image, os.path.abspath(args.data), sys.stderr)
                 # The first line comes when the second container is up: the run waits for it.
                 for _ in range(100):
-                    if second.last or stop.is_set():
+                    if second.last or stop.is_set() or os.getppid() != args.parent:
                         break
                     time.sleep(0.1)
             last = time.time()
-            for _ in every_interval(stop):
+            for _ in every_interval(stop, args.parent):
                 now = time.time()
                 line = {'t': round(now * 1000), **dict.fromkeys(INSIDE_FIELDS)}
                 line.update(cgroup.sample(gpu, int(last * 1e6)))
@@ -187,23 +194,28 @@ def on_host(args):
         finally:
             if second:
                 second.close()
+            if os.getppid() != args.parent:
+                remove(args.container, args.network)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--inside', action='store_true')
     ap.add_argument('--container')
+    ap.add_argument('--network')
     ap.add_argument('--image')
     ap.add_argument('--cgroup')
     ap.add_argument('--data')
     ap.add_argument('--out')
+    ap.add_argument('--parent', type=int)
     ap.add_argument('--sensors-only', action='store_true')
     ap.add_argument('--gpu', type=int, default=0)
     args = ap.parse_args()
     if args.inside:
         return inside()
-    if not all((args.container, args.image, args.cgroup, args.data, args.out)):
-        ap.error('--container, --image, --cgroup, --data and --out are required')
+    needed = ('container', 'network', 'image', 'cgroup', 'data', 'out', 'parent')
+    if not all(getattr(args, name) for name in needed):
+        ap.error(f"required: {', '.join(f'--{name}' for name in needed)}")
     return on_host(args)
 
 

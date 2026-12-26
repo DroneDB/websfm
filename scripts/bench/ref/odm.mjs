@@ -221,7 +221,9 @@ const model = parseOpenSfm(recon)
 // Scored against the reference file, or the ORIGINAL photos' EXIF GPS (the copies have none).
 const { pc, positionSource } = await scoreCameraPositions(model, images, ref)
 const bench = await readFile(join(proj, 'benchmark.txt'), 'utf8').catch(() => '')
-const stageSeconds = benchmarkSeconds(bench)
+const stageSeconds = Object.fromEntries(
+  Object.entries(benchmarkSeconds(bench)).map(([stage, seconds]) => [stage, Math.round(seconds)]),
+)
 // The dense cloud's point count (full mode).
 const densePoints =
   mode === 'full' ? await lasPointCount(join(proj, 'odm_georeferencing/odm_georeferenced_model.laz')) : null

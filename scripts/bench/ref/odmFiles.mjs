@@ -4,9 +4,7 @@ import { open } from 'node:fs/promises'
 
 /** benchmark.txt has a line `<stage> runtime: <s> seconds` for each stage → { stage: seconds }. */
 export const benchmarkSeconds = (text) =>
-  Object.fromEntries(
-    [...text.matchAll(/^(\w+) runtime: ([\d.e+-]+) seconds$/gm)].map((m) => [m[1], Math.round(Number(m[2]))]),
-  )
+  Object.fromEntries([...text.matchAll(/^(\w+) runtime: ([\d.e+-]+) seconds$/gm)].map((m) => [m[1], Number(m[2])]))
 
 /** The point count of a LAS or LAZ file, from its header (no unpacking); null when unreadable. */
 export async function lasPointCount(path) {

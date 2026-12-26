@@ -9,6 +9,8 @@ import * as opfs from '../utils/opfs.js'
 import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
+import { planDepthRun } from '../core/dense/depthMap.js'
+import { toasts } from '../composables/useToasts.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -371,6 +373,60 @@ describe('the idle workers a run ends', () => {
     await store.computeDepthMaps({ useGpu: true })
     expect(order).toEqual(['idle workers ended', 'GPU prepared'])
     expect(store.reconStatus).toBe('idle')
+    for (const spy of spies) spy.mockRestore()
+  })
+
+  // A size set by hand, of two photos: `room` is the budget between what the maps take in
+  // tiles (0) and in one piece (1).
+  it.each([
+    ['in tiles that fit the budget says so', 0.5, true],
+    ['in one piece says nothing', 1.1, false],
+    ['that does not fit in tiles either says nothing', -0.1, false],
+  ])('a depth-map size set by hand %s', async (_, room, said) => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    const maxDim = 8000
+    const size = { width: maxDim, height: 6000 }
+    images.images = photos().map((im) => ({ ...im, meta: { ...im.meta, ...size } }))
+    store.clouds = [
+      {
+        id: 's1',
+        kind: 'sparse',
+        name: 'Sparse cloud',
+        createdAt: 1,
+        cameras: new Map(uuids.map((uuid, i) => [uuid, camera(i)])),
+        points: points(),
+      },
+    ]
+    store.mainSparseId = 's1'
+    const plan = (budget) =>
+      planDepthRun({ maxDim, budget, backend: 'gpu', sizes: uuids.map(() => size), streamMaps: false }).proj.total
+    const whole = plan(Infinity),
+      tiled = plan(1)
+    expect(tiled).toBeLessThan(whole)
+    const budget = tiled + room * (whole - tiled)
+    const run = vi.fn(async () => {
+      throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+    })
+    const spies = [
+      vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
+      vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, maxTextureDim: 16384 }),
+      vi.spyOn(workers, 'computeDepthMaps').mockImplementation(run),
+    ]
+    toasts.value = []
+    await store.computeDepthMaps({
+      maxDim,
+      method: 'fast',
+      useGpu: true,
+      memBudgetBytes: budget,
+      ramBudgetBytes: budget,
+    })
+    expect(run).toHaveBeenCalled()
+    expect(toasts.value.filter((t) => t.kind === 'info').map((t) => t.detail.params.change.key)).toEqual(
+      said ? ['memory.change.depthTiles'] : [],
+    )
     for (const spy of spies) spy.mockRestore()
   })
 })

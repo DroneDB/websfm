@@ -21,6 +21,9 @@ vi.mock('../../workers/computeClient.js', () => ({
   buildLodChunk: (...args) => worker.buildLodChunk(...args),
   finishLodPool: (...args) => worker.finishLodPool(...args),
   planLodEdit: (...args) => worker.planLodEdit(...args),
+  editLodTile: (...args) => worker.editLodTile(...args),
+  transformLod: (...args) => worker.transformLod(...args),
+  releaseLodSource: vi.fn(async () => true),
   buildLod: (...args) => worker.buildLod(...args),
   extractLod: (...args) => worker.extractLod(...args),
   isAbort: (err) => err?.name === 'AbortError',
@@ -30,6 +33,8 @@ const abort = () => Object.assign(new Error('cancelled'), { name: 'AbortError' }
 
 const { createCloudLod, holdLodBuilds, lodWait } = await import('./cloudLod.js')
 const memory = await import('../memory.js')
+const { toasts } = await import('../../composables/useToasts.js')
+const { planTiledEdit } = await import('../../core/lod/transform.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
 const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
@@ -426,24 +431,45 @@ describe('a hold on octree builds', () => {
 
 describe('an edit of a streamed cloud, tile by tile', () => {
   const GiB = 1024 ** 3
+  const fit = Math.floor(GiB / 2 / 160) // 3.4 M points
+  // The points of the cloud, the size of its tiles and whether a smaller size is said.
   it.each([
-    ['on two workers', 2, 12, 6e6],
-    ['on eight', 8, 12, 6e6],
-    ['on eight that a small budget does not hold a tile each for', 8, 2, 6e6],
-    ['where one tile does not fit', 8, 0.5, Math.floor(GiB / 2 / 160)],
-  ])('cuts the same tiles %s', async (_, pool, gb, points) => {
-    worker.pool = pool
+    ['in a large budget', 12, 20e6, 6e6, false],
+    ['in one that does not hold a tile for each worker', 2, 20e6, 6e6, false],
+    ['in one that does not hold a tile', 0.5, 20e6, fit, true],
+    ['in one that holds the whole cloud', 0.5, 3e6, fit, false],
+    ['in one that holds every tile the cloud is cut into anyway', 0.5, 6.4e6, fit, false],
+  ])('cuts the same tiles on any number of workers %s', async (_, gb, points, tilePoints, said) => {
     worker.filesMissing = false
-    // The plan is as far as this goes: the size of the tiles is in it.
-    worker.planLodEdit = vi.fn(async () => {
+    const cloudLod = {
+      ...lod,
+      points,
+      bounds: { min: [0, 0, 0], max: [10_000, 5_000, 50] },
+      layout: { attributes: [] },
+    }
+    const plan = (mode, settings, size) => planTiledEdit(cloudLod, null, mode, settings, { tilePoints: size })
+    worker.planLodEdit = vi.fn(async ({ mode, settings, tilePoints: size }) => plan(mode, settings, size))
+    // As far as this goes: what the first tile runs with.
+    let cut
+    const stop = (tiles) => {
+      cut ??= tiles
       throw new Error('planned')
-    })
-    const { clouds, store } = setup({ id: 'c', kind: 'dense', count: 2, pos: null, lod })
-    const settings = { memBudgetBytes: gb * GiB }
-    await expect(store.editStreamedCloud(clouds.value[0], { mode: 'classify-ground', settings })).rejects.toThrow(
-      'planned',
-    )
-    expect(worker.planLodEdit.mock.calls[0][0].tilePoints).toBe(points)
+    }
+    worker.editLodTile = vi.fn(async (input) => stop(input.plan.tiles))
+    worker.transformLod = vi.fn(async ({ mode, settings }) => stop(plan(mode, settings, settings.tilePoints).tiles))
+    const want = plan('classify-ground', {}, tilePoints).tiles
+    for (const pool of [1, 2, 8]) {
+      worker.pool = pool
+      cut = null
+      toasts.value = []
+      const { clouds, store } = setup({ id: 'c', kind: 'dense', count: points, pos: null, lod: cloudLod })
+      const step = memory.openStep('classify', { memBudgetBytes: gb * GiB, ramBudgetBytes: gb * GiB })
+      const edit = store.editStreamedCloud(clouds.value[0], { mode: 'classify-ground', settings: step.settings })
+      await expect(edit).rejects.toThrow('planned')
+      step.release()
+      expect(cut).toEqual(want)
+      expect(toasts.value.map((t) => t.detail.params.change.key)).toEqual(said ? ['memory.change.cloudTiles'] : [])
+    }
   })
 })
 

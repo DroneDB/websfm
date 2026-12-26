@@ -452,7 +452,11 @@ export function createDepthRun({
             : onGpu && backend.maxTextureDim > 0 && Math.min(resolved.maxDim, nativeLong) > backend.maxTextureDim
               ? `past the GPU's texture limit of ${backend.maxTextureDim.toLocaleString('en')} px`
               : `too large for one pass within the ${formatBytes(budget)} budget`
-          if (why.startsWith('too large') && !explicit)
+          // Each tile starts from its own random planes, so a map in tiles is not the map in one
+          // piece. Nothing is said where every map is within one tile, or where a set size
+          // does not fit in tiles either, which the worker's pre-flight refuses.
+          const fits = fit?.proj.total <= (fit?.wasmPlanes ? ramBudget : budget)
+          if (why.startsWith('too large') && fits && fit.proj.tiles > 0)
             step.reduced(msg('memory.change.depthTiles'), plan(resolved.quality, Infinity, 0).proj.total)
           log(
             why === 'set to'

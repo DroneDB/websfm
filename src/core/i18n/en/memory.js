@@ -34,6 +34,7 @@ export default {
     meshTiles: 'The mesh is solved in {n, number} tiles, which can leave short open edges where they meet',
     meshDepth: 'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}',
     texturePages: 'The texture uses {pages, plural, one {# page} other {# pages}} instead of {asked, number}',
+    cloudTiles: 'The point cloud is processed in smaller tiles, which can change the result slightly where they meet',
     sparseGuided: 'Guided track extension is left out',
   },
   remedy: {

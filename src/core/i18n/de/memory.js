@@ -33,6 +33,8 @@ export default {
     meshTiles: 'Das Mesh wird in {n, number} Kacheln berechnet, an deren Grenzen kurze offene Kanten bleiben können',
     meshDepth: 'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}',
     texturePages: 'Die Textur verwendet {pages, plural, one {# Seite} other {# Seiten}} statt {asked, number}',
+    cloudTiles:
+      'Die Punktwolke wird in kleineren Kacheln verarbeitet, was das Ergebnis an den Kachelgrenzen leicht verändern kann',
     sparseGuided: 'Die geführte Track-Verlängerung entfällt',
   },
   remedy: {

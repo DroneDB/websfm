@@ -28,16 +28,19 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
-import { freeMemory, holdMemory, releaseMemory, reserveFor } from '../memory.js'
+import { memoryNotice } from '../../core/memLedger.js'
+import { freeMemory, holdMemory, releaseMemory, reserveFor, showReduced } from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool, each worker holding one tile at
 // a time (EDIT_BYTES_PER_POINT). Where the tiles meet is in the result (each has a ground
-// cloth of its own), so their size does not follow the workers: a budget that does not hold
-// a tile on each runs fewer at once, and only one that does not hold a single tile makes
-// them smaller.
+// cloth of its own), so their size does not follow the workers, one worker included: a
+// budget that does not hold a tile on each runs fewer at once, and only one that does not
+// hold a single tile makes them smaller, which a notice says before the start.
 const MIN_TILE_POINTS = 1_000_000
 const MAX_TILE_POINTS = 6_000_000
+const TILED_EDITS = new Set(['filter', 'classify-ground'])
+const budgetOf = (settings) => (settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES)
 
 // Level-of-detail octrees of dense clouds (dev/planning/plan-lod.md). The octree is
 // built in the compute worker straight into the project's lod/ folder; the cloud keeps
@@ -704,23 +707,44 @@ export function createCloudLod({
     )
   }
 
+  // The points of one tile of a neighbourhood edit, on the pool and on one worker alike.
+  // Fewer than asked change the result only where a tile of the asked size holds more
+  // than fits: every other tile is cut the same.
+  async function fitTilePoints({ lod, data, hierarchy, mode, settings }) {
+    const budget = budgetOf(settings)
+    const asked = Math.max(MIN_TILE_POINTS, settings.tilePoints ?? MAX_TILE_POINTS)
+    const tilePoints = Math.max(MIN_TILE_POINTS, Math.min(asked, Math.floor(budget / EDIT_BYTES_PER_POINT)))
+    reserveFor({ step: 'classify', bytes: tilePoints * EDIT_BYTES_PER_POINT })
+    if (tilePoints >= asked || lod.points <= tilePoints) return tilePoints
+    let largest
+    try {
+      const plan = await workerPlanLodEdit({ lod, data, hierarchy, mode, settings, tilePoints: asked }, { worker: 0 })
+      largest = plan.tiles.reduce((m, t) => Math.max(m, t.estimate), 0)
+    } finally {
+      await workerReleaseLodSource(0).catch(() => {})
+    }
+    if (largest > tilePoints)
+      showReduced(
+        memoryNotice('classify', msg('memory.change.cloudTiles'), largest * EDIT_BYTES_PER_POINT, budget),
+        'Products',
+      )
+    return tilePoints
+  }
+
   // A neighbourhood edit's tiles on the pool (core/lod/transform.js planTiledEdit): each
   // worker takes the next tile until none is left, and writes its output to a temporary
   // file; the outlier filter's limit comes from every tile's statistics; one worker
   // builds the octree from the files. → the octree's metadata, or undefined where one
   // worker does it all (one tile, one worker, an outlier filter that is not last, or
-  // `settings.split === false`).
+  // `settings.split === false`). `settings.tilePoints`: fitTilePoints.
   async function editTilesOnPool(input, onProgress) {
     const { mode, settings } = input
     const methods = settings.methods ?? []
-    if (POOL_SIZE < 2 || settings.split === false || (mode !== 'filter' && mode !== 'classify-ground')) return undefined
+    if (POOL_SIZE < 2 || settings.split === false || !TILED_EDITS.has(mode)) return undefined
     if (mode === 'filter' && methods.includes('sor') && methods.at(-1) !== 'sor') return undefined
     const t0 = performance.now()
-    const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    const tilePoints = Math.max(
-      MIN_TILE_POINTS,
-      Math.min(settings.tilePoints ?? MAX_TILE_POINTS, Math.floor(budget / EDIT_BYTES_PER_POINT)),
-    )
+    const budget = budgetOf(settings)
+    const { tilePoints } = settings
     const files = { lod: input.lod, data: input.data, hierarchy: input.hierarchy }
     const plan = await workerPlanLodEdit({ ...files, mode, settings, tilePoints }, { worker: 0 })
     const n = plan.tiles.length
@@ -831,6 +855,7 @@ export function createCloudLod({
         mode,
         settings: JSON.parse(JSON.stringify(settings)),
       }
+      if (TILED_EDITS.has(mode)) input.settings.tilePoints = await fitTilePoints(input)
       const meta =
         (await editTilesOnPool(input, onProgress)) ??
         (await buildOnPool(

@@ -22,6 +22,11 @@ import { buildKnnIndex, knnQuery } from './knn.js'
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
+// A neighbourhood edit (Filter, Classify ground) peaks at about this many bytes a point it
+// holds: the read, the outlier filter's tree and neighbour means, the output (~100 B
+// measured, plus the read).
+export const EDIT_BYTES_PER_POINT = 160
+
 /** Point count of a flat cloud (tolerates a missing `count`). */
 export function cloudCount(cloud) {
   if (!cloud?.pos) return 0

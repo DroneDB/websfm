@@ -21,7 +21,7 @@ import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
 import { LOD_MIN_POINTS, CHUNK_MAX } from '../../core/lod/build.js'
 import { isSharedArray, postableCopy } from '../../core/bigArray.js'
-import { outlierLimit } from '../../core/products/cloudEdit.js'
+import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -33,9 +33,7 @@ import { freeMemory, holdMemory, releaseMemory, reserveFor } from '../memory.js'
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool. Each worker holds one tile at
 // a time and gets its share of the memory budget, so the tiles are smaller the more
-// workers there are: a tile's edit peaks at about this many bytes per point (read, the
-// outlier filter's tree and neighbour means, the output; ~100 B measured, plus the read).
-const TILE_BYTES_PER_POINT = 160
+// workers there are (EDIT_BYTES_PER_POINT).
 const MIN_TILE_POINTS = 1_000_000
 const MAX_TILE_POINTS = 6_000_000
 // An octree build sorts the points into chunks (one worker: one pass over the source),
@@ -727,15 +725,15 @@ export function createCloudLod({
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const tilePoints = Math.max(
       MIN_TILE_POINTS,
-      Math.min(settings.tilePoints ?? MAX_TILE_POINTS, Math.floor(budget / POOL_SIZE / TILE_BYTES_PER_POINT)),
+      Math.min(settings.tilePoints ?? MAX_TILE_POINTS, Math.floor(budget / POOL_SIZE / EDIT_BYTES_PER_POINT)),
     )
     const files = { lod: input.lod, data: input.data, hierarchy: input.hierarchy }
     const plan = await workerPlanLodEdit({ ...files, mode, settings, tilePoints }, { worker: 0 })
     const n = plan.tiles.length
     // The tiles' size is part of the result, and does not go below MIN_TILE_POINTS: on a
     // small budget fewer of them run at once.
-    const workers = Math.min(POOL_SIZE, n, Math.max(1, Math.floor(budget / (tilePoints * TILE_BYTES_PER_POINT))))
-    reserveFor({ step: 'classify', bytes: workers * tilePoints * TILE_BYTES_PER_POINT })
+    const workers = Math.min(POOL_SIZE, n, Math.max(1, Math.floor(budget / (tilePoints * EDIT_BYTES_PER_POINT))))
+    reserveFor({ step: 'classify', bytes: workers * tilePoints * EDIT_BYTES_PER_POINT })
     if (n < 2) {
       await workerReleaseLodSource(0)
       return undefined

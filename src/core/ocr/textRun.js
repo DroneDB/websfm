@@ -27,11 +27,12 @@ export const OCR_ENGINE = `ppocrv5-mobile-en@${OCR_TUNING.detMaxDim}`
 const OCR_SESSION_BYTES = 300 * 1024 ** 2
 const OCR_BYTES_PER_PX = 4 + 1 + 4 + 8
 
+/** What one worker that reads holds. */
+export const ocrJobBytes = (maxDim = OCR_TUNING.detMaxDim) => OCR_SESSION_BYTES + maxDim * maxDim * OCR_BYTES_PER_PX
+
 /** Workers that read at once within `budgetBytes` (at least 1, at most the pool). */
-export function ocrConcurrency(count, poolSize, budgetBytes, maxDim = OCR_TUNING.detMaxDim) {
-  const perJob = OCR_SESSION_BYTES + maxDim * maxDim * OCR_BYTES_PER_PX
-  return Math.max(1, Math.min(poolSize, count, Math.floor(budgetBytes / perJob)))
-}
+export const ocrConcurrency = (count, poolSize, budgetBytes, maxDim) =>
+  Math.max(1, Math.min(poolSize, count, Math.floor(budgetBytes / ocrJobBytes(maxDim))))
 
 const r1 = (v) => Math.round(v * 10) / 10
 const r2 = (v) => Math.round(v * 100) / 100

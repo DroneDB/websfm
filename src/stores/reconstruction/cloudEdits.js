@@ -24,13 +24,15 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { planCloudSlabs, gatherPoints } from '../../core/products/cloudSlabs.js'
 import { planMeshBlocks, blockMesh, joinBlocks, BLOCK_HEADROOM } from '../../core/products/meshBlocks.js'
-import { cloudBounds, estimateSpacing } from '../../core/products/cloudEdit.js'
+import { cloudBounds, EDIT_BYTES_PER_POINT, estimateSpacing } from '../../core/products/cloudEdit.js'
 import { CLOUD_EDIT_TUNING } from '../../core/tuning.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
 import { msg, render } from '../../core/i18n/index.js'
 import { t } from '../../composables/useI18n.js'
 import { progressShare } from '../../core/runSteps.js'
-import { withMemoryStep } from '../memory.js'
+import { registerHolder, reserveFor, withMemoryStep } from '../memory.js'
+import { heldArrays } from '../../core/memLedger.js'
+import { isSharedArray } from '../../core/bigArray.js'
 
 // Sizes that decide how an edit runs (core/tuning.js CLOUD_EDIT_TUNING says why).
 const {
@@ -162,6 +164,14 @@ export function createCloudEdits({
   // The octree files the held steps keep alive (cloudLod.js prune keeps them too).
   const heldLodFiles = () =>
     history.entries().flatMap((e) => (e.streamed && e.cloud?.lod ? lodFileNames(e.cloud.lod) : []))
+  // What the steps hold beside the clouds that are open: an edit that keeps an array (a
+  // classification keeps the positions) shares it with the cloud.
+  registerHolder('history', () => {
+    const arrays = (list) => list.filter(Boolean).flatMap((c) => [c, c.attributes])
+    const seen = new Set()
+    heldArrays(arrays(clouds.value), isSharedArray, seen)
+    return heldArrays(arrays(history.entries().map((e) => e.cloud)), isSharedArray, seen)
+  })
   // { undo, redo }: what the next step each way would undo or redo (a message), or null.
   const cloudHistory = ref({ undo: null, redo: null })
   // Cloud edits in flight. An undo or redo waits for them: an edit writes a result
@@ -1377,6 +1387,9 @@ export function createCloudEdits({
       log(`Cloud edit: no usable ${meshSource ? 'mesh' : 'dense cloud'} for this tool`, 'warn', 'Products')
       return null
     }
+    // A filter holds every point at about what a streamed cloud's tile does, whole or in slabs.
+    if (mode === 'filter')
+      reserveFor({ step: 'classify', bytes: sources.reduce((n, c) => n + c.count, 0) * EDIT_BYTES_PER_POINT })
     if (sources.length === 1 && SPLIT_EDIT_MODES.has(mode)) {
       reconStatus.value = 'running'
       try {

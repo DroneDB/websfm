@@ -269,6 +269,8 @@ export function makeDenseOps({ rasterize }) {
       const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
       throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
+    // One worker's run: a split one is reserved whole where it is split (depthRun.js).
+    emit('reserve', [{ step: 'depth', bytes: proj.total }])
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
     // OWN_SEED_MIN (a range from a handful of points is no range).

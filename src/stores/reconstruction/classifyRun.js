@@ -4,7 +4,8 @@ import {
   releaseIdleWorkers,
   throwIfCancelled,
 } from '../../workers/computeClient.js'
-import { classifyInTiles, tilePointsFor, CLASSIFY_BYTES_PER_POINT } from '../../core/products/classifyTiled.js'
+import { classifyInTiles, planClassifyTiles, CLASSIFY_BYTES_PER_POINT } from '../../core/products/classifyTiled.js'
+import { reserveFor } from '../memory.js'
 import { bigArrayCaps, isSharedArray, sharedArrays } from '../../core/bigArray.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
@@ -48,17 +49,25 @@ function sharedPoints({ count, pos, col }) {
  * points, colours and normals, not copies: a cloud's arrays are replaced, never written.
  */
 export async function classifyOnPool(source, settings, { log, onProgress }) {
-  if (settings.split === false || !splitsClassify(source.count, settings)) return undefined
+  // The run's copy of the points, where they are not shared already.
+  const copyBytes = [source.pos, source.col].filter((a) => a && !isSharedArray(a)).reduce((n, a) => n + a.byteLength, 0)
+  if (settings.split === false || !splitsClassify(source.count, settings)) {
+    reserveFor({ step: 'classify', bytes: copyBytes + source.count * CLASSIFY_BYTES_PER_POINT })
+    return undefined
+  }
   const t0 = performance.now()
   if (source.attributes?.classification)
     log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
   // Fresh workers: idle ones keep their last run's garbage charged to the tab's buffers.
   releaseIdleWorkers()
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
+  const plan = planClassifyTiles({ count: source.count, budgetBytes: budget, poolSize: POOL_SIZE, copyBytes })
+  const { workers, tilePoints } = plan
+  reserveFor({ step: 'classify', bytes: plan.bytes })
   // Plain settings: the frame and the cameras may be reactive, which a post refuses.
   const result = await classifyInTiles(sharedPoints(source), JSON.parse(JSON.stringify(settings)), {
-    workers: POOL_SIZE,
-    tilePoints: tilePointsFor(budget, POOL_SIZE),
+    workers,
+    tilePoints,
     onLog: (m, l = 'info') => log(m, l, 'Products'),
     onProgress,
     run: (step, input, { onProgress: progress, ...at }) => {

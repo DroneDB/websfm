@@ -8,7 +8,7 @@ import { MAX_FLOAT64_XYZ_POINTS } from '../bufferLimit.js'
 import {
   writeGeoTiff,
   writeCogDeflate,
-  applyPredictor,
+  predictInPlace,
   geoKeysForEpsg,
   demGdalMetadata,
   rasterStats,
@@ -1051,7 +1051,8 @@ export async function demToGeoTiff(dem, { crs = {}, nodata = -9999, deflate = nu
     predictor = 1
   if (deflate) {
     predictor = 3
-    strip = await deflate(applyPredictor(strip, { predictor, width, samples }))
+    // `strip` is `buf`, this function's own copy of the heights: predicted where it is.
+    strip = await deflate(predictInPlace(strip, { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({
@@ -1149,7 +1150,7 @@ export async function orthoToGeoTiff(ortho, geo, { crs = {}, deflate = null } = 
   if (deflate) {
     predictor = 2
     // A copy: these are the pixels of the caller's orthophoto.
-    strip = await deflate(applyPredictor(strip, { predictor, width, samples }))
+    strip = await deflate(predictInPlace(new Uint8Array(strip), { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({

@@ -2253,7 +2253,7 @@ inverse-distance weighting (Shepard 1968), and a hillshade is made for preview.
 cell of √(area / points), about one point per cell, up to `demAutoMaxSide` (8,192) cells a
 side; past one plane of 4,096 the grid is built in blocks into a Cloud-Optimized GeoTIFF.
 
-**In the file** (`geotiff.js applyPredictor`): a deflated GeoTIFF of heights or colours
+**In the file** (`geotiff.js predictInPlace`): a deflated GeoTIFF of heights or colours
 carries a TIFF predictor on every level, which loses nothing. Heights (the tiled DEM, the DEM,
 terrain and resampled exports, Float32) take predictor 3: a row's bytes grouped by
 significance, then differenced, smaller and faster to compress. Orthophotos (the stored one

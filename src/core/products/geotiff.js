@@ -24,7 +24,7 @@
 //                                  // the DOM/worker layer, not this pure path).
 //   predictor?: number            // TIFF Predictor tag (1 = none, 2 = horizontal, 3 = floating
 //                                  // point), only with compression 8. `data` must ALREADY be
-//                                  // predicted (applyPredictor) before it was deflated.
+//                                  // predicted (predictInPlace) before it was deflated.
 
 const TYPE = { SHORT: 3, LONG: 4, DOUBLE: 12, ASCII: 2 }
 
@@ -56,7 +56,7 @@ function doubleArrayBytes(vals) {
 // before. 3, for Float32, gathers a row's bytes by significance (most significant first) and
 // then takes byte differences, a pixel's samples apart. The writers of this file put the tag
 // from the `predictor` of a file's spec or plan, so whoever compresses bytes of such a file
-// hands them through applyPredictor first.
+// hands them through predictInPlace first.
 const PREDICTABLE = {
   2: ({ bits, format }) => (bits === 8 || bits === 16) && (format === 1 || format === 2),
   3: ({ bits, format }) => bits === 32 && format === 3,
@@ -70,16 +70,9 @@ function checkPredictor(predictor, samples, compression) {
 }
 
 /**
- * A predicted COPY of `bytes`: whole rows of `width` pixels of interleaved little-endian
- * `samples` (a tile, a strip). `bytes` is left as it is; predictor 1 returns it.
- */
-export function applyPredictor(bytes, spec) {
-  return (spec.predictor ?? 1) === 1 ? bytes : predictInPlace(new Uint8Array(bytes), spec)
-}
-
-/**
- * applyPredictor where the bytes are, without the copy: only for a block nobody else reads (a
- * tile just cut, a window just read from a file). → `bytes`.
+ * Applies `predictor` to `bytes` where they are: whole rows of `width` pixels of interleaved
+ * little-endian `samples` (a tile, a strip). Only for bytes nobody else reads (a tile just
+ * cut, a copy): hand it a copy of a caller's array. → `bytes`
  */
 export function predictInPlace(bytes, { predictor = 1, width, samples }) {
   if (predictor === 1) return bytes
@@ -249,7 +242,7 @@ export function writeGeoTiff(spec) {
 // first, then the strips in order, so the header can be written before any strip is
 // read back. `strips` = Uint8Array or { length, part } (a Blob part, as assembleCog
 // takes), ceil(height / rowsPerStrip) of them, each the rows' interleaved samples —
-// raw, or deflated when `compression` is 8 (each through applyPredictor first when the spec
+// raw, or deflated when `compression` is 8 (each through predictInPlace first when the spec
 // names a `predictor`). → Uint8Array, or the parts for a Blob.
 export function assembleStripTiff(spec, strips, { parts = false } = {}) {
   const {

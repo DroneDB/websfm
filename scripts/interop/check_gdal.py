@@ -66,8 +66,16 @@ for name, f in d["files"].items():
     for s in d["samples"]:
         v = float(a[s["row"], s["col"]])
         check(abs(v - s["z"]) < 1e-4, f"{name}: ({s['col']},{s['row']}) = {v}, expected {s['z']}")
-    h = float(a[d["hole"]["row"], d["hole"]["col"]])
-    check((math.isnan(h) if f["nodata"] == "nan" else h == f["nodata"]), f"{name}: hole cell = {h}, expected nodata")
+    for cell in (d["hole"], d["edgeHole"]):
+        h = float(a[cell["row"], cell["col"]])
+        check(
+            (math.isnan(h) if f["nodata"] == "nan" else h == f["nodata"]),
+            f"{name}: hole cell ({cell['col']},{cell['row']}) = {h}, expected nodata",
+        )
+    if f["cog"] and band.GetOverviewCount():
+        o = d["overview"]
+        v = float(band.GetOverview(0).ReadAsArray()[o["row"], o["col"]])
+        check(abs(v - o["z"]) < 1e-4, f"{name}: overview ({o['col']},{o['row']}) = {v}, expected {o['z']}")
     print(f"  {name}: read by GDAL {gdal.__version__}")
 
 # Ortho

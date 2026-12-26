@@ -20,6 +20,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   },
   buildLodChunk: (...args) => worker.buildLodChunk(...args),
   finishLodPool: (...args) => worker.finishLodPool(...args),
+  planLodEdit: (...args) => worker.planLodEdit(...args),
   buildLod: (...args) => worker.buildLod(...args),
   extractLod: (...args) => worker.extractLod(...args),
   isAbort: (err) => err?.name === 'AbortError',
@@ -423,6 +424,29 @@ describe('a hold on octree builds', () => {
   })
 })
 
+describe('an edit of a streamed cloud, tile by tile', () => {
+  const GiB = 1024 ** 3
+  it.each([
+    ['on two workers', 2, 12, 6e6],
+    ['on eight', 8, 12, 6e6],
+    ['on eight that a small budget does not hold a tile each for', 8, 2, 6e6],
+    ['where one tile does not fit', 8, 0.5, Math.floor(GiB / 2 / 160)],
+  ])('cuts the same tiles %s', async (_, pool, gb, points) => {
+    worker.pool = pool
+    worker.filesMissing = false
+    // The plan is as far as this goes: the size of the tiles is in it.
+    worker.planLodEdit = vi.fn(async () => {
+      throw new Error('planned')
+    })
+    const { clouds, store } = setup({ id: 'c', kind: 'dense', count: 2, pos: null, lod })
+    const settings = { memBudgetBytes: gb * GiB }
+    await expect(store.editStreamedCloud(clouds.value[0], { mode: 'classify-ground', settings })).rejects.toThrow(
+      'planned',
+    )
+    expect(worker.planLodEdit.mock.calls[0][0].tilePoints).toBe(points)
+  })
+})
+
 describe('the memory of an octree build', () => {
   const GiB = 1024 ** 3
   const budget = (gb) => ({ memBudgetBytes: gb * GiB, ramBudgetBytes: gb * GiB, memCapacityBytes: gb * GiB })
@@ -458,8 +482,6 @@ describe('the memory of an octree build', () => {
     const { open, done, build } = start(12, gb)
     await vi.waitFor(() => expect(open).toHaveLength(atOnce))
     expect(memory.ledger.used() - 24).toBeCloseTo(atOnce * chunkBytes, -3)
-    // The chunks decide which node a point goes to: their size is not the budget's.
-    expect(worker.buildLod.mock.calls[0][0].pool.chunkMax).toBe(1_789_569)
     while (done.length < 12) await end(open)
     expect(await build).toBe(lod)
     expect(worker.finishLodPool.mock.calls[0][0].parts.map((p) => p.index)).toEqual([...Array(12).keys()])

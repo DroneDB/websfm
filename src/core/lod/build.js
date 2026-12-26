@@ -22,7 +22,13 @@ import { rootCube, buildSubtree, liftLevels, keyString, GRID } from './octree.js
 import { encodeNode, decodeNode } from './nodeCodec.js'
 import { encodeHierarchy } from './hierarchy.js'
 
-export const CHUNK_MAX = 4_000_000 // points of one chunk built in memory
+// The most points of one chunk built in memory. The levels above the chunks are lifted from
+// the chunks' roots, and a chunk of few points stays one node, so another size puts points
+// in other nodes: it is one number, whatever builds the octree, never the memory budget's
+// or the pool's. A chunk on each of eight workers, at about CHUNK_BYTES_PER_POINT a point (its
+// columns, its subtree's index lists, the encoded nodes), takes 2 GiB.
+export const CHUNK_BYTES_PER_POINT = 150
+export const CHUNK_MAX = Math.floor(2 ** 31 / 8 / CHUNK_BYTES_PER_POINT)
 export const LOD_MIN_POINTS = 4_000_000 // dense clouds this big get an octree and are drawn through it
 const HEADER = 8 // block: Uint32 count, Uint32 payload bytes
 const MAX_CHUNK_LEVEL = 12

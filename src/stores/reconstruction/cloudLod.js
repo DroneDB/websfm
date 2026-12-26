@@ -19,7 +19,7 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
-import { LOD_MIN_POINTS, CHUNK_MAX } from '../../core/lod/build.js'
+import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
 import { isSharedArray, postableCopy } from '../../core/bigArray.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
@@ -31,21 +31,13 @@ import { holdLock } from '../../utils/heldLock.js'
 import { freeMemory, holdMemory, releaseMemory, reserveFor } from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
-// with more than one tile the tiles go to the whole pool. Each worker holds one tile at
-// a time and gets its share of the memory budget, so the tiles are smaller the more
-// workers there are (EDIT_BYTES_PER_POINT).
+// with more than one tile the tiles go to the whole pool, each worker holding one tile at
+// a time (EDIT_BYTES_PER_POINT). Where the tiles meet is in the result (each has a ground
+// cloth of its own), so their size does not follow the workers: a budget that does not hold
+// a tile on each runs fewer at once, and only one that does not hold a single tile makes
+// them smaller.
 const MIN_TILE_POINTS = 1_000_000
 const MAX_TILE_POINTS = 6_000_000
-// An octree build sorts the points into chunks (one worker: one pass over the source),
-// then builds each chunk's subtree on any worker, one chunk at a time each, at about this
-// many bytes per point (the chunk's columns, its subtree's index lists, the encoded nodes).
-const CHUNK_BYTES_PER_POINT = 150
-// The most points of a chunk: with one on every worker, the chunks take DEFAULT_BUDGET_BYTES
-// at most. Never the memory budget: the levels above the chunks are lifted from the chunks'
-// roots, and a chunk of few points stays one node, so another size puts points in other
-// nodes. What the budget decides is how many chunks are built at once (buildOnPool).
-const chunkMaxPoints = () =>
-  Math.max(1_000_000, Math.min(CHUNK_MAX, Math.floor(DEFAULT_BUDGET_BYTES / POOL_SIZE / CHUNK_BYTES_PER_POINT)))
 
 // Level-of-detail octrees of dense clouds (dev/planning/plan-lod.md). The octree is
 // built in the compute worker straight into the project's lod/ folder; the cloud keeps
@@ -205,7 +197,10 @@ export function createCloudLod({
     for (const f of lodFileNames(meta)) await dir.removeEntry(f).catch(() => {})
   }
 
-  // An octree build over the pool. `first(pool)` runs the op that reads the source
+  // An octree build over the pool: the points sorted into chunks (one worker: one pass over
+  // the source), then each chunk's subtree on any worker, one chunk at a time each. The
+  // chunks are the same on any pool and budget (core/lod/build.js CHUNK_MAX); the budget
+  // decides how many are built at once. `first(pool)` runs the op that reads the source
   // (buildLod or transformLod, with `pool` when the pool has more than one worker); when
   // it comes back with chunks, every worker builds the next one until none is left, and
   // one worker joins them into the data file. `report`: the log line's kind, as the op
@@ -234,7 +229,7 @@ export function createCloudLod({
       },
     }
     try {
-      memory.hold(POOL_SIZE < 2 ? CHUNK_MAX : chunkMaxPoints())
+      memory.hold(CHUNK_MAX)
       return await (POOL_SIZE < 2 ? first(null, onProgress) : buildChunksOnPool(first, opts, memory, onProgress))
     } finally {
       if (!inStep) releaseMemory(tag)
@@ -243,9 +238,8 @@ export function createCloudLod({
   async function buildChunksOnPool(first, { dir, name, report, background, signal }, memory, onProgress) {
     const startedAt = Date.now()
     const tmpDir = `build-${name}`
-    const chunkMax = chunkMaxPoints()
     const [readShare, chunkShare] = OCTREE_SHARES
-    const r = await first({ tmpDir, chunkMax }, progressShare(onProgress, 0, readShare))
+    const r = await first({ tmpDir }, progressShare(onProgress, 0, readShare))
     if (!r?.pooled) return r
     const chunkBar = progressShare(onProgress, readShare, chunkShare)
     const joinBar = progressShare(onProgress, readShare + chunkShare, 1 - readShare - chunkShare)
@@ -293,7 +287,7 @@ export function createCloudLod({
     for (startChunks(); jobs.size; startChunks()) await Promise.race(jobs)
     if (failure) throw failure.err
     signal?.throwIfAborted()
-    memory.hold(chunkMax)
+    memory.hold(CHUNK_MAX)
     return workerFinishLodPool(
       { tmpDir, state, parts, dir, name, extra: r.extra, report: { ...report, startedAt, workers } },
       {
@@ -725,13 +719,12 @@ export function createCloudLod({
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const tilePoints = Math.max(
       MIN_TILE_POINTS,
-      Math.min(settings.tilePoints ?? MAX_TILE_POINTS, Math.floor(budget / POOL_SIZE / EDIT_BYTES_PER_POINT)),
+      Math.min(settings.tilePoints ?? MAX_TILE_POINTS, Math.floor(budget / EDIT_BYTES_PER_POINT)),
     )
     const files = { lod: input.lod, data: input.data, hierarchy: input.hierarchy }
     const plan = await workerPlanLodEdit({ ...files, mode, settings, tilePoints }, { worker: 0 })
     const n = plan.tiles.length
-    // The tiles' size is part of the result, and does not go below MIN_TILE_POINTS: on a
-    // small budget fewer of them run at once.
+    // On a small budget fewer tiles run at once.
     const workers = Math.min(POOL_SIZE, n, Math.max(1, Math.floor(budget / (tilePoints * EDIT_BYTES_PER_POINT))))
     reserveFor({ step: 'classify', bytes: workers * tilePoints * EDIT_BYTES_PER_POINT })
     if (n < 2) {

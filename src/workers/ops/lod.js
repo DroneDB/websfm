@@ -179,7 +179,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
   const openSource = (lod, files) => openWorkerCloudSource(lod, files, lazCodec)
 
   // The octree of `source` into `dir`: `<name>.lod` and `<name>.hier`. With `pool`
-  // ({ tmpDir, chunkMax }) and more than one chunk, it stops once the points are sorted
+  // ({ tmpDir }) and more than one chunk, it stops once the points are sorted
   // into chunk files (kept in OPFS tmp/<tmpDir>) and returns { pooled: state }: the store
   // builds the chunks over the pool (buildLodChunk) and joins them (finishLodPool).
   // → { res } (core/lod/build.js finishLod's result) or { pooled }
@@ -187,7 +187,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const tmp = await tmpStore(pool?.tmpDir ?? `lod-${name}`)
     let keep = false
     try {
-      const state = await distributeLod(source, tmp, { layout, chunkMax: pool?.chunkMax, onProgress }).catch((err) => {
+      const state = await distributeLod(source, tmp, { layout, onProgress }).catch((err) => {
         throw new Error(`sorting points into chunks: ${err?.message ?? err}`)
       })
       if (pool && state.chunks.length > 1) {

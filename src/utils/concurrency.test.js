@@ -16,6 +16,19 @@ describe('mapConcurrent', () => {
     expect(peak).toBe(2)
   })
 
+  it('names the lane of each, which runs one at a time', async () => {
+    const busy = new Set()
+    const lanes = await mapConcurrent([3, 1, 2, 1, 1], 3, async (value, _index, lane) => {
+      expect(busy.has(lane)).toBe(false)
+      busy.add(lane)
+      await new Promise((resolve) => setTimeout(resolve, value))
+      busy.delete(lane)
+      return lane
+    })
+    expect(lanes.slice(0, 3)).toEqual([0, 1, 2])
+    expect(Math.max(...lanes)).toBe(2)
+  })
+
   it('rejects when a worker rejects', async () => {
     await expect(
       mapConcurrent([1, 2, 3], 2, async (value) => {

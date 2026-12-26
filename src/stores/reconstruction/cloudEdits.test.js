@@ -14,11 +14,12 @@ const solve = (packed, constraints) => {
   return { ...packed.result, removed: 0, costBefore: 1, costAfter: 1, constraints: {} }
 }
 vi.mock('../../workers/computeClient.js', () => ({
-  editCloud: async (input) => {
-    editCalls.push(input)
+  editCloud: async (input, on) => {
+    editCalls.push({ ...input, worker: on?.worker })
     const src = input.clouds[0]
     return {
-      cloud: { count: src.count, pos: src.pos },
+      // (a slab's "normals" are its positions, so a test sees where each one went)
+      cloud: { count: src.count, pos: src.pos, ...(input.mode === 'part-normals' && { nrm: src.pos }) },
       extra: {
         rms: 0,
         transform: {
@@ -76,6 +77,28 @@ describe('replaceDerivedCloud', () => {
     expect(next.createdAt).not.toBe(1)
     expect(next.col).toBe(null) // a colourless result (markRaw(null) would throw)
     expect(clouds.value[0]).toStrictEqual(next)
+  })
+})
+
+describe('Estimate normals of a large cloud', () => {
+  // Where two slabs meet is in the result, so the pool (three workers here) must not decide it.
+  it('takes as many slabs as the points ask for, on the workers there are', async () => {
+    const count = 1_700_000 // five slabs of 400,000 at most
+    const pos = Float32Array.from({ length: 3 * count }, (_, i) => (i % 3 ? 0 : (i * 7) % 1000) + i / 1e4)
+    const clouds = ref([markRaw({ id: 'd', name: 'Dense', kind: 'dense', count, pos })])
+    const { editClouds } = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      makeCloudId: () => 'new',
+      save: async () => {},
+    })
+    editCalls.length = 0
+    const cloud = await editClouds({ mode: 'normals', sourceIds: ['d'], settings: {} })
+    expect(editCalls.map((c) => c.mode)).toEqual(Array(5).fill('part-normals'))
+    expect(new Set(editCalls.map((c) => c.worker))).toEqual(new Set([0, 1, 2]))
+    expect(Buffer.compare(Buffer.from(cloud.nrm.buffer), Buffer.from(pos.buffer))).toBe(0)
   })
 })
 

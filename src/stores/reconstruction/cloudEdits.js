@@ -33,6 +33,7 @@ import { progressShare } from '../../core/runSteps.js'
 import { registerHolder, reserveFor, withMemoryStep } from '../memory.js'
 import { heldArrays } from '../../core/memLedger.js'
 import { isSharedArray } from '../../core/bigArray.js'
+import { mapConcurrent } from '../../utils/concurrency.js'
 
 // Sizes that decide how an edit runs (core/tuning.js CLOUD_EDIT_TUNING says why).
 const {
@@ -46,6 +47,11 @@ const {
   undoBytes: CLOUD_UNDO_BYTES,
   undoStreamedSteps: CLOUD_UNDO_STREAMED_STEPS,
 } = CLOUD_EDIT_TUNING
+// The most slabs or blocks an edit is split in. Not the number of workers: where the parts
+// meet is in the result (a normal's neighbours, the triangles left along a seam), so a
+// smaller pool runs the same parts, one after another.
+const SPLIT_PARTS = 8
+const splitParts = (n) => Math.max(2, Math.min(SPLIT_PARTS, n))
 // Edits a streamed cloud takes as it is (core/lod/transform.js); the rest need a crop.
 const STREAMED_EDIT_MODES = new Set(['crop', 'mask', 'classify', 'filter', 'classify-ground', 'transform'])
 // Edits that run over the worker pool on a large source; the rest take one worker.
@@ -811,35 +817,33 @@ export function createCloudEdits({
   // slab + margin in its own worker; `take(part, result)` keeps each slab's own points'
   // results. Progress is the slabs' mean.
   async function runOverSlabs(cloud, { mode, settings, halo, withNormals = false }, take, onProgress) {
-    const workers = Math.max(2, Math.min(POOL_SIZE, Math.ceil(cloud.count / SPLIT_POINTS_PER_WORKER)))
-    const { parts } = planCloudSlabs(cloud.pos, cloud.count, { slabs: workers, halo })
+    const slabs = splitParts(Math.ceil(cloud.count / SPLIT_POINTS_PER_WORKER))
+    const { parts } = planCloudSlabs(cloud.pos, cloud.count, { slabs, halo })
     const fractions = new Array(parts.length).fill(0)
-    await Promise.all(
-      parts.map(async (part, w) => {
-        const slab = gatherPoints(cloud, part.idx, { withNormals })
-        const transfer = [slab.pos.buffer, ...(slab.nrm ? [slab.nrm.buffer] : [])]
-        const { cloud: out, error } = await workerEditCloud(
-          { mode, clouds: [{ id: `part-${w}`, kind: 'dense', ...slab }], settings },
-          {
-            worker: w,
-            transfer,
-            onLog: (m, l, c) => log(m, l, c ?? 'Products'),
-            onProgress: (d, t, lbl, f) => {
-              fractions[w] = f ?? d / Math.max(1, t)
-              onProgress?.(
-                fractions.reduce((a, b) => a + b, 0),
-                parts.length,
-                lbl,
-                fractions.reduce((a, b) => a + b, 0) / parts.length,
-              )
-            },
+    await mapConcurrent(parts, POOL_SIZE, async (part, i, worker) => {
+      const slab = gatherPoints(cloud, part.idx, { withNormals })
+      const transfer = [slab.pos.buffer, ...(slab.nrm ? [slab.nrm.buffer] : [])]
+      const { cloud: out, error } = await workerEditCloud(
+        { mode, clouds: [{ id: `part-${i}`, kind: 'dense', ...slab }], settings },
+        {
+          worker,
+          transfer,
+          onLog: (m, l, c) => log(m, l, c ?? 'Products'),
+          onProgress: (d, t, lbl, f) => {
+            fractions[i] = f ?? d / Math.max(1, t)
+            onProgress?.(
+              fractions.reduce((a, b) => a + b, 0),
+              parts.length,
+              lbl,
+              fractions.reduce((a, b) => a + b, 0) / parts.length,
+            )
           },
-        )
-        if (error) throw new Error(error)
-        take(part, out)
-      }),
-    )
-    return parts.length
+        },
+      )
+      if (error) throw new Error(error)
+      take(part, out)
+    })
+    return Math.min(POOL_SIZE, parts.length)
   }
 
   // The dense cloud's buffers as the cloud-edit worker takes them (copies, transferred).
@@ -868,7 +872,7 @@ export function createCloudEdits({
     const sorLast = mode === 'filter' && methods[methods.length - 1] === 'sor'
     // `split: false` keeps one worker (the bench compares the two).
     if (settings.split === false) return undefined
-    if (!(sorLast || mode === 'normals') || POOL_SIZE < 2 || source.count < SPLIT_MIN_POINTS) return undefined
+    if (!(sorLast || mode === 'normals') || source.count < SPLIT_MIN_POINTS) return undefined
     const t0 = performance.now()
     let result
     if (mode === 'normals') {
@@ -995,54 +999,50 @@ export function createCloudEdits({
   // blocks decimated apart with their shared vertices locked, to BLOCK_HEADROOM above
   // the target, then one pass over the joined mesh to the target, across the seams.
   // → the decimated flat mesh (null when empty), or undefined where one worker does it
-  // (`settings.split === false`, a small or textured mesh, one worker).
+  // (`settings.split === false`, a small or textured mesh).
   async function decimateOnPool(source, settings, onProgress) {
-    if (settings.split === false || POOL_SIZE < 2 || source.uv || source.count < DECIMATE_SPLIT_MIN_TRIANGLES)
-      return undefined
+    if (settings.split === false || source.uv || source.count < DECIMATE_SPLIT_MIN_TRIANGLES) return undefined
     const t0 = performance.now()
     const target =
       settings.targetTriangles != null
         ? Math.max(0, Math.floor(settings.targetTriangles))
         : Math.round(source.count * Math.min(1, Math.max(0, Number(settings.targetRatio) || 0)))
     const { targetTriangles: _t, targetRatio: _r, split: _s, ...opts } = settings
-    const workers = Math.max(2, Math.min(POOL_SIZE, Math.floor(source.count / SPLIT_TRIANGLES_PER_WORKER)))
-    const { parts, shared } = planMeshBlocks(source, workers)
+    const { parts, shared } = planMeshBlocks(source, splitParts(Math.floor(source.count / SPLIT_TRIANGLES_PER_WORKER)))
     const ratio = Math.min(1, (target / Math.max(1, source.count)) * (1 + BLOCK_HEADROOM))
     const fractions = new Array(parts.length).fill(0)
-    const blocks = await Promise.all(
-      parts.map(async (part, w) => {
-        const b = blockMesh(source, part.tris, shared)
-        const transfer = [b.mesh.pos.buffer, b.mesh.idx.buffer, ...(b.mesh.col ? [b.mesh.col.buffer] : [])]
-        const {
-          cloud: out,
-          error,
-          extra,
-        } = await workerEditCloud(
-          {
-            mode: 'part-decimate',
-            clouds: [{ id: `block-${w}`, kind: 'mesh', ...b.mesh }],
-            settings: {
-              ...opts,
-              targetTriangles: Math.round(part.tris.length * ratio),
-              locked: b.locked,
-              vertex: b.vertex,
-            },
+    const blocks = await mapConcurrent(parts, POOL_SIZE, async (part, i, worker) => {
+      const b = blockMesh(source, part.tris, shared)
+      const transfer = [b.mesh.pos.buffer, b.mesh.idx.buffer, ...(b.mesh.col ? [b.mesh.col.buffer] : [])]
+      const {
+        cloud: out,
+        error,
+        extra,
+      } = await workerEditCloud(
+        {
+          mode: 'part-decimate',
+          clouds: [{ id: `block-${i}`, kind: 'mesh', ...b.mesh }],
+          settings: {
+            ...opts,
+            targetTriangles: Math.round(part.tris.length * ratio),
+            locked: b.locked,
+            vertex: b.vertex,
           },
-          {
-            worker: w,
-            transfer,
-            onLog: (m, l, c) => log(m, l, c ?? 'Products'),
-            onProgress: (d, t, lbl, f) => {
-              fractions[w] = f ?? d / Math.max(1, t)
-              const sum = fractions.reduce((a, c) => a + c, 0)
-              onProgress?.(sum, parts.length + 1, msg('progress.label.decimatingBlocks'), sum / (parts.length + 1))
-            },
+        },
+        {
+          worker,
+          transfer,
+          onLog: (m, l, c) => log(m, l, c ?? 'Products'),
+          onProgress: (d, t, lbl, f) => {
+            fractions[i] = f ?? d / Math.max(1, t)
+            const sum = fractions.reduce((a, c) => a + c, 0)
+            onProgress?.(sum, parts.length + 1, msg('progress.label.decimatingBlocks'), sum / (parts.length + 1))
           },
-        )
-        if (error) throw new Error(error)
-        return { mesh: out, vertex: extra.vertex }
-      }),
-    )
+        },
+      )
+      if (error) throw new Error(error)
+      return { mesh: out, vertex: extra.vertex }
+    })
     const joined = joinBlocks(blocks, shared)
     const transfer = [joined.pos.buffer, joined.idx.buffer, ...(joined.col ? [joined.col.buffer] : [])]
     const {
@@ -1071,7 +1071,7 @@ export function createCloudEdits({
     if (!out?.count) return null
     log(
       `Decimate: ${out.count.toLocaleString('en')} triangles from ${source.count.toLocaleString('en')}, ` +
-        `${pluralize(parts.length, 'block')} on ${pluralize(parts.length, 'worker')} ` +
+        `${pluralize(parts.length, 'block')} on ${pluralize(Math.min(POOL_SIZE, parts.length), 'worker')} ` +
         `(${joined.count.toLocaleString('en')} joined, then across the seams), largest error ` +
         `${(stats?.maxError ?? 0).toPrecision(3)}, in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
       'info',

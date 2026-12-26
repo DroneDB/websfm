@@ -167,9 +167,14 @@ async function playSftp(file, get) {
     const [from, to] = unquoted(line)
     const verb = line.split(' ')[0]
     if (get('fail', '').includes(`sftp ${verb}`)) return 1
-    if (get('hang', '').includes(`sftp ${verb}`)) {
+    // `sftp put`, or `sftp put tree`: only what goes to that folder.
+    const held = () => {
+      const [found, folder] = new RegExp(`sftp ${verb}(?: (\\w+))?`).exec(get('hang', '')) ?? []
+      return !!found && (!folder || to.includes(`/${folder}/`))
+    }
+    if (held()) {
       writeFileSync(file('sftp-waits'), '')
-      while (get('hang', '').includes(`sftp ${verb}`)) await new Promise((r) => setTimeout(r, 20))
+      while (held()) await new Promise((r) => setTimeout(r, 20))
     }
     if (verb === '-mkdir') mkdirSync(here(from), { recursive: true })
     else if (verb === 'put') copyFileSync(from, here(to))

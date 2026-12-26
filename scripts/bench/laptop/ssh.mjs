@@ -11,6 +11,9 @@ const OPTIONS = ['BatchMode=yes', 'ConnectTimeout=10', 'ServerAliveInterval=5', 
   (o) => ['-o', o],
 )
 
+// How often a connection that stays tells the laptop that this end is there.
+const BEAT_MS = 5000
+
 /** user@host from $WEBSFM_LAPTOP, or "laptop": { "host" } in scripts/bench/paths.local.json. */
 export function laptopHost() {
   const local = join(repo, 'scripts/bench/paths.local.json')
@@ -61,23 +64,17 @@ export async function ctl(host, command, argument, input) {
 }
 
 /**
- * `watch`: the run's console streams to `onText` while a line every `everyMs` tells the
- * laptop that this end is there. → { child, ended: the exit code }
+ * A command of agent/ctl.mjs that stays connected, told every few seconds that this end is
+ * there. → { child, ended: the exit code }
  */
-export function watch(host, id, onText, everyMs = 5000) {
-  const words = remoteCommand(ctlWords('watch', id))
-  const child = spawn('ssh', [...OPTIONS, host, words], { stdio: ['pipe', 'pipe', 'inherit'] })
+function connected(host, command, id, onText, options = {}) {
+  const words = remoteCommand(ctlWords(command, id))
+  const child = spawn('ssh', [...OPTIONS, host, words], { stdio: ['pipe', 'pipe', 'inherit'], ...options })
   child.stdin.on('error', () => {})
   child.stdin.write('\n')
-  const beat = setInterval(() => child.stdin.write('\n'), everyMs)
+  const beat = setInterval(() => child.stdin.write('\n'), BEAT_MS)
   child.stdout.setEncoding('utf8')
-  // By whole lines, without the line of the command's answer.
-  let rest = ''
-  child.stdout.on('data', (text) => {
-    const lines = (rest + text).split('\n')
-    rest = lines.pop()
-    for (const line of lines) if (!line.startsWith('@@ ')) onText(`${line}\n`)
-  })
+  child.stdout.on('data', onText)
   const ended = new Promise((done) => {
     child.on('error', () => done(255))
     child.on('close', (code) => {
@@ -86,6 +83,44 @@ export function watch(host, id, onText, everyMs = 5000) {
     })
   })
   return { child, ended }
+}
+
+/** `watch`: the run's console streams to `onText`. → { child, ended: the exit code } */
+export function watch(host, id, onText) {
+  // By whole lines, without the line of the command's answer.
+  let rest = ''
+  return connected(host, 'watch', id, (text) => {
+    const lines = (rest + text).split('\n')
+    rest = lines.pop()
+    for (const line of lines) if (!line.startsWith('@@ ')) onText(`${line}\n`)
+  })
+}
+
+/**
+ * `hold`: take the laptop's lock for run `id` and keep it, or throw when another run has it.
+ * The laptop frees it when this process ends, however it ends. → what frees it
+ */
+export async function hold(host, id) {
+  let text = ''
+  let answered
+  const answer = new Promise((done) => (answered = done))
+  // In a session of its own: Ctrl+C here must not cut it before the run is cancelled.
+  const { child, ended } = connected(
+    host,
+    'hold',
+    id,
+    (more) => {
+      text += more
+      if (/^@@ .*\n/m.test(text)) answered()
+    },
+    { detached: true },
+  )
+  const code = await Promise.race([answer, ended])
+  checked({ code: code ?? 0, stdout: text, stderr: '' }, 'the lock')
+  return async () => {
+    child.stdin.end()
+    if ((await ended) !== 0) throw new Error('the lock of the laptop was not given back: "state" shows it')
+  }
 }
 
 /**

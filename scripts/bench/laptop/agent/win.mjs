@@ -3,26 +3,38 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   BALANCED,
   TASK_PREFIX,
   encodePowerShell,
   isRunBrowser,
   markerBefore,
+  namesBelow,
   parseSchemeGuid,
+  parseTargetTemp,
   psQuote,
   restoreAction,
+  rootsOf,
 } from './shared.mjs'
 
 export const ROOT = join(dirname(import.meta.filename), '..')
 export const RUNS = join(ROOT, 'runs')
+export const TMP = join(ROOT, 'tmp')
+export const LOCK = join(ROOT, 'state', 'run.lock')
 const MARKER = join(ROOT, 'state', 'power.json')
+
+// Every program started from here inherits it: npm, PowerShell, the bench and its browser
+// put their temporary files in the bench's own folder.
+process.env.TEMP = process.env.TMP = TMP
 
 const run = (exe, args) =>
   execFileSync(exe, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
 
 export function powershell(script) {
+  mkdirSync(TMP, { recursive: true })
   const all = `$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; ${script}`
   return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShell(all)])
 }
@@ -38,9 +50,27 @@ export function writeAtomic(file, text) {
   renameSync(`${file}.new`, file)
 }
 
+/** Delete a file or folder; one that a program still closes is tried again for a while. */
+export const remove = (path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+
 export const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null)
 
 export const activeScheme = () => parseSchemeGuid(run('powercfg.exe', ['/getactivescheme']))
+
+/** Whether the laptop is on mains power. */
+export const acPower = () =>
+  powershell(
+    'Add-Type -AssemblyName System.Windows.Forms; [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus',
+  ).trim() === 'Online'
+
+/** The temperature the first NVIDIA GPU is held at (the one the sampler reads), or null. */
+export function gpuTargetTemp() {
+  try {
+    return parseTargetTemp(run('nvidia-smi', ['-q', '-i', '0', '-d', 'TEMPERATURE']))
+  } catch {
+    return null // unknown, and the record says so
+  }
+}
 
 export const readMarker = () => readJson(MARKER)
 
@@ -107,7 +137,7 @@ export function startDesktopTask(name, exe, argv, maxMinutes) {
 const processes = (names) =>
   objects(
     `Get-CimInstance Win32_Process -Filter ${psQuote(names.map((n) => `Name='${n}'`).join(' OR '))} | ` +
-      `ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; name = $_.Name; commandLine = $_.CommandLine } }`,
+      `ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; parent = $_.ParentProcessId; name = $_.Name; commandLine = $_.CommandLine } }`,
   )
 
 /** The browser processes of the runs' profiles; no other browser is among them. */
@@ -121,15 +151,38 @@ export function killTree(pid) {
   }
 }
 
-/** Kill the browsers of the runs' profiles. → how many there were */
-export function killRunBrowsers(under = RUNS) {
-  const found = runBrowsers(under)
-  for (const p of found) killTree(p.pid)
-  return found.length
+/**
+ * End every process that `list` gives: one that none of the others started, with its tree, and
+ * then the list anew, because Windows gives the number of an ended process to another one.
+ * → how many trees were ended
+ */
+async function endAll(list) {
+  const ended = new Set()
+  for (let round = 0; round < 40; round++) {
+    const left = list()
+    if (!left.length) return ended.size
+    const roots = rootsOf(left)
+    // One that does not end must not keep the others from their turn.
+    const next = (roots.find((p) => !ended.has(p.pid)) ?? roots[0] ?? left[0]).pid
+    // It was told to end already and is still there: it gets a moment.
+    if (ended.has(next)) await sleep(250)
+    ended.add(next)
+    killTree(next)
+  }
+  throw new Error(`${list().length} processes of a run do not end`)
 }
 
-/** The bench's other processes: those whose command line names the bench folder. */
+/** End the browsers of the runs' profiles. */
+export const endRunBrowsers = (under = RUNS) => endAll(() => runBrowsers(under))
+
+const programs = () => processes(['node.exe', 'python.exe', 'conhost.exe']).filter((p) => p.pid !== process.pid)
+
+/** End the agent, sampler and bench of the runs: the programs with a file below `under` on their command line. */
+export const endRunPrograms = (under = RUNS) =>
+  endAll(() => programs().filter((p) => p.name !== 'conhost.exe' && namesBelow(p.commandLine, under)))
+
+/** The bench's processes beside the browser: those whose command line names a file of its folder. */
 export const benchProcesses = () =>
-  processes(['node.exe', 'python.exe', 'conhost.exe'])
-    .filter((p) => p.pid !== process.pid && p.commandLine?.toLowerCase().includes(ROOT.toLowerCase()))
+  programs()
+    .filter((p) => namesBelow(p.commandLine, ROOT))
     .map(({ pid, name }) => ({ pid, name }))

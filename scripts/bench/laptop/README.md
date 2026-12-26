@@ -18,7 +18,8 @@ ends a run that takes longer (360). `--headed` shows the browser's window.
 
 The build is one made by `../campaign/cli.mjs freeze`. `--out` must be empty. The exit code is
 that of `run-bench.mjs`: 0 done, 3 wrong backend or adapter, 1 anything else, a cancelled run
-included.
+or one that was not cleaned up after included (its record is still collected). `repair` and
+`clean` end with 1 when they left something.
 
 ## The laptop needs
 
@@ -35,20 +36,28 @@ Nothing is installed on it. Everything is in `C:\websfm-bench`:
 | `tree\` | the files the runner imports, and `node_modules` (`npm ci`, no install scripts) | yes |
 | `builds\<hash>\`, `data\<set>\` | frozen builds and photos | yes |
 | `runs\<id>\` | one run: config, console, results, samples, browser profile | until collected |
+| `tmp\` | temporary files of npm, the bench and the browser (`TEMP` and `TMP`) | no |
 | `state\power.json` | the owner's power scheme while a run has set another | until restored |
+| `state\run.lock` | whose the laptop is: a run, a repair or a clean | until its end |
 
 A file is sent only when its size or SHA-256 differs, and a result is compared the same way
 after it came back.
 
 ## What a run does to the laptop
 
+One run at a time: a run takes the lock before it repairs or copies anything but the agent,
+and keeps it by a connection of its own; another run, `repair` or `clean` is refused
+meanwhile, and as long as a run goes on without its workstation. The lock of an owner that has
+ended, or was silent for 5 minutes, is taken over.
+
 It adds the task `websfm-bench-<id>`, sets the power scheme Balanced, asks Windows to stay
 awake for as long as the sampler runs, and starts headless Chrome with a new profile. When it
 ends, it restores the scheme, deletes the profile and the task. It changes no Windows setting
-beside the scheme, and closes only browsers whose profile is under `runs\`.
+beside the scheme, and closes only browsers whose `--user-data-dir` is under `runs\`.
 
 The workstation sends a sign of life every 5 s. Without one for 45 s, or after Ctrl+C here,
-the run ends and cleans up as above. When the laptop itself could not (switched off, the task
+the run ends and cleans up as above; so it does when the sampler ends before the bench, and
+such a run is not `ok`. When the laptop itself could not (switched off, the task
 killed), the next `run`, `repair` or `clean` does. A scheme that someone chose since, neither
 the noted one nor Balanced, is left as it is.
 
@@ -77,5 +86,25 @@ sampler (`agent/sampler.py`) writes the fields of `../campaign/sampler.py`; the 
 | `cpuMaxTempC` | `null` |
 | `gpuMaxTempC`, clock, throttling | NVIDIA only, by `nvidia-smi`; `null` in an AMD run |
 
-`gpuThrottled` reads the driver's thermal bit, which a laptop's power management can set while
-the GPU is cool: look at `gpuMaxTempC` before taking it for heat.
+`gpuUtil`, `gpuBusy` and the GPU memory are `null`, not 0, in a sample where Windows gave no
+value or no adapter could be named.
+
+`environment` has the power scheme and the mains power at the start and at the end
+(`powerModeAtEnd`, `acPowerAtEnd`); no time of a run with `powerChanged` counts.
+
+### Heat: a proposed rule, not confirmed yet
+
+`gpuThrottled` follows a rule that the owner of these measurements has not confirmed. A
+laptop's driver sets the software thermal reason (0x20) together with the power cap (0x04) also
+in a cool GPU (seen at 48 °C), so the campaign's rule would call every run throttled. Here it is
+`true` when a sample has
+
+- the hardware thermal reason (0x40), at any temperature;
+- 0x20 without 0x04, at any temperature;
+- 0x20 with 0x04, when the GPU is at or above its own target temperature (`nvidia-smi -q`), or
+  one of the two temperatures is unknown;
+
+`null` when a sample without its reasons leaves it open, and `false` otherwise. The first sample
+waits for the first answer of `nvidia-smi`. What the driver said stays in the record, to judge by
+another rule: `gpuClockReasons` (each value of the bits with its samples and their highest
+temperature), `gpuTargetTempC`, and `throttle` and `gpuTempC` in each line of `samples.jsonl`.

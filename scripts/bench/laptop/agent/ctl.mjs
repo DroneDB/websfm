@@ -1,24 +1,30 @@
 // What the workstation asks of the laptop over SSH (session 0):
 //   node ctl.mjs <command> [argument]
 // The answer of a command is one line `@@ <json>`. `watch` streams the run's console, and
-// takes each line on its standard input as the workstation's sign of life.
+// takes each line on its standard input as the workstation's sign of life; `hold` keeps the
+// laptop's lock for a run in the same way, for as long as its standard input is open.
 
 import { execFileSync, execSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
-import { TASK_PREFIX } from './shared.mjs'
+import { TOUCH_MS, lockState, takeLock } from './lock.mjs'
+import { TASK_PREFIX, stepper } from './shared.mjs'
 import {
+  LOCK,
   ROOT,
   RUNS,
+  TMP,
+  acPower,
   activeScheme,
   benchProcesses,
-  killRunBrowsers,
-  killTree,
+  endRunBrowsers,
+  endRunPrograms,
   powershell,
   readJson,
   readMarker,
+  remove,
   removeTask,
   restoreScheme,
   runBrowsers,
@@ -50,26 +56,75 @@ function folderBytes(dir) {
   return bytes
 }
 
-/** Undo what a run that did not end left: its task, browsers, profile and power scheme. */
-function repair() {
-  const running = runIds().filter(goingOn)
+function noOtherRun(id) {
+  const running = runIds().filter((other) => other !== id && goingOn(other))
   if (running.length) throw new Error(`a run is going on (${running.join(', ')}): cancel it first`)
-  const removedTasks = tasks().map((t) => t.name)
-  for (const name of removedTasks) removeTask(name)
-  const killed = killRunBrowsers()
-  for (const id of runIds()) rmSync(join(runDir(id), 'profile'), { recursive: true, force: true })
-  const restored = restoreScheme()
-  return { removedTasks, killed, restored }
 }
+
+/** Whether the workstation holds the lock for run `id` (`hold`). */
+function heldFor(id) {
+  const held = lockState(LOCK)
+  return id !== undefined && held?.id === id && !held.stale
+}
+
+/** Do `work` with the lock: the one held for run `id`, or one of its own until `work` is over. */
+async function withLock(id, work) {
+  if (heldFor(id)) return work()
+  const lock = takeLock(LOCK, id ?? 'a repair')
+  const touching = setInterval(lock.touch, TOUCH_MS)
+  try {
+    return await work()
+  } finally {
+    clearInterval(touching)
+    lock.release()
+  }
+}
+
+/**
+ * Undo what a run that did not end left: the power scheme first, which is the owner's, then its
+ * task, programs, browsers, profile and temporary files. A step that fails is in `errors`.
+ */
+async function undo() {
+  noOtherRun()
+  const errors = []
+  const step = stepper((text) => errors.push(text))
+  const restored = await step('restoring the power scheme', restoreScheme)
+  const removedTasks = []
+  for (const { name } of (await step('listing the tasks', tasks)) ?? [])
+    await step(`removing the task ${name}`, () => {
+      removeTask(name)
+      removedTasks.push(name)
+    })
+  const programs = (await step('ending the programs', () => endRunPrograms())) ?? 0
+  const browsers = (await step('closing the browser', () => endRunBrowsers())) ?? 0
+  for (const id of runIds())
+    await step(`removing the profile of ${id}`, async () => remove(join(runDir(id), 'profile')))
+  await step('removing the temporary files', () => remove(TMP))
+  return { removedTasks, killed: programs + browsers, restored, errors }
+}
+
+const repair = (id) => withLock(id, undo)
 
 const commands = {
   repair,
+
+  /** Keep the lock for a run until this connection's standard input ends. */
+  async hold(id) {
+    runDir(id)
+    const lock = takeLock(LOCK, id)
+    process.stdout.write(`@@ ${JSON.stringify({ held: id })}\n`)
+    process.stdin.on('data', lock.touch)
+    await new Promise((over) => process.stdin.on('end', over).on('error', over))
+    lock.release()
+    return { released: id }
+  },
 
   state() {
     const cpu = os.cpus()
     return {
       powerScheme: activeScheme(),
       pendingRestore: readMarker(),
+      lock: lockState(LOCK),
       tasks: tasks(),
       browsers: runBrowsers().length,
       processes: benchProcesses(),
@@ -89,10 +144,7 @@ const commands = {
           'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_VideoController | ForEach-Object { [pscustomobject]@{ name = $_.Name; driver = $_.DriverVersion } })',
         ),
       ),
-      acPower:
-        powershell(
-          'Add-Type -AssemblyName System.Windows.Forms; [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus',
-        ).trim() === 'Online',
+      acPower: acPower(),
     }
   },
 
@@ -122,6 +174,8 @@ const commands = {
 
   async start(id) {
     const dir = runDir(id)
+    noOtherRun(id)
+    if (!heldFor(id)) throw new Error('the lock is not held for this run: another one may have begun')
     const jobFile = join(dir, 'job.json')
     const job = readJson(jobFile)
     writeAtomic(join(dir, 'heartbeat'), '')
@@ -172,23 +226,35 @@ const commands = {
     return { done: readJson(join(dir, 'done.json')) }
   },
 
-  /** Ask the agent to end the run; when it does not answer, end everything of the run here. */
+  /**
+   * Ask the agent to end the run; when it does not answer, end everything of the run here. What
+   * the run wrote at its end is given even when the repair fails.
+   */
   async cancel(id) {
     const dir = runDir(id)
-    if (!existsSync(dir)) return { done: null }
-    writeAtomic(join(dir, 'cancel'), '')
-    for (let i = 0; i < 120 && goingOn(id); i++) await sleep(500)
-    // The agent removes its own task just after done.json.
-    await sleep(1000)
-    if (goingOn(id)) {
-      removeTask(`${TASK_PREFIX}${id}`)
-      for (const p of benchProcesses()) if (p.name === 'node.exe' || p.name === 'python.exe') killTree(p.pid)
+    const errors = []
+    const step = stepper((text) => errors.push(text))
+    if (existsSync(dir)) {
+      await step('asking the run to end', () => writeAtomic(join(dir, 'cancel'), ''))
+      for (let i = 0; i < 120 && goingOn(id); i++) await sleep(500)
+      // The agent removes its own task just after done.json.
+      await sleep(1000)
+      if (goingOn(id)) {
+        await step('removing the task', () => removeTask(`${TASK_PREFIX}${id}`))
+        await step('ending the programs', () => endRunPrograms(dir))
+        // Its last sign of life would still count as a run that goes on.
+        await step('forgetting the agent', () => remove(join(dir, 'agent.alive')))
+      }
     }
-    return { done: readJson(join(dir, 'done.json')), repair: repair() }
+    const repaired = await step('the repair', () => repair(id))
+    return {
+      done: readJson(join(dir, 'done.json')),
+      repair: { ...repaired, errors: [...errors, ...(repaired?.errors ?? [])] },
+    }
   },
 
-  remove(id) {
-    rmSync(runDir(id), { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+  async remove(id) {
+    await remove(runDir(id))
     return { removed: id }
   },
 
@@ -202,14 +268,21 @@ const commands = {
     return { removed: names.length }
   },
 
-  /** Remove the whole bench folder, after a repair. */
+  /** Remove the whole bench folder, after a repair that left nothing. → `left`: what is still there */
   clean() {
     // ROOT is where this file lies: never remove anything but the bench's own folder.
     if (!/\\websfm-bench$/i.test(ROOT)) throw new Error(`not the bench folder: ${ROOT}`)
-    const repaired = repair()
-    process.chdir(os.tmpdir())
-    execFileSync('cmd.exe', ['/d', '/c', 'rmdir', '/s', '/q', ROOT], { windowsHide: true })
-    return { ...repaired, left: existsSync(ROOT) }
+    return withLock(undefined, async () => {
+      const repaired = await undo()
+      // The noted power scheme is in the folder: it stays until the scheme is back.
+      if (!repaired.errors.length) {
+        process.chdir(dirname(ROOT))
+        await stepper((text) => repaired.errors.push(text))('removing the folder', () =>
+          execFileSync('cmd.exe', ['/d', '/c', 'rmdir', '/s', '/q', ROOT], { windowsHide: true }),
+        )
+      }
+      return { ...repaired, left: existsSync(ROOT) ? readdirSync(ROOT) : null }
+    })
   },
 }
 

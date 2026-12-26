@@ -28,6 +28,47 @@ function stagesWithWindows(result, samples) {
   return made
 }
 
+// NVML's clock event reasons: the power cap, and the slowdown for heat by software and hardware.
+const POWER_CAP = 0x04
+const SOFTWARE_THERMAL = 0x20
+const HARDWARE_THERMAL = 0x40
+
+/**
+ * Whether the GPU slowed down for heat; null when that cannot be said. A laptop's driver sets
+ * the software thermal reason together with the power cap in a cool GPU too: that pair is heat
+ * only at the temperature the GPU is held at, `targetC`, or when one of the two is unknown.
+ */
+export function throttledForHeat(samples, targetC) {
+  const hot = ({ throttle, gpuTempC }) =>
+    (throttle & HARDWARE_THERMAL) !== 0 ||
+    ((throttle & SOFTWARE_THERMAL) !== 0 &&
+      ((throttle & POWER_CAP) === 0 || targetC == null || gpuTempC == null || gpuTempC >= targetC))
+  if (samples.some(hot)) return true
+  return samples.length && samples.every((s) => s.throttle != null) ? false : null
+}
+
+/** The clock event reasons as the driver gave them: each value with its samples and their highest temperature. */
+function clockReasons(samples) {
+  const seen = new Map()
+  for (const { throttle: bits, gpuTempC } of samples) {
+    if (bits == null) continue
+    const before = seen.get(bits) ?? { bits, samples: 0, maxTempC: null }
+    const maxTempC = gpuTempC == null ? before.maxTempC : Math.max(before.maxTempC ?? gpuTempC, gpuTempC)
+    seen.set(bits, { bits, samples: before.samples + 1, maxTempC })
+  }
+  return seen.size ? [...seen.values()].sort((a, b) => a.bits - b.bits) : null
+}
+
+/** Whether the power scheme or the mains power is another one at the end; null when that was not read. */
+function powerChanged(done, state) {
+  const pairs = [
+    [done.power?.set, done.end?.powerScheme],
+    [state.acPower, done.end?.acPower],
+  ]
+  if (pairs.some(([start, end]) => start != null && end != null && start !== end)) return true
+  return pairs.some((pair) => pair.includes(null) || pair.includes(undefined)) ? null : false
+}
+
 const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i }
 
 /**
@@ -66,12 +107,25 @@ export function laptopRecord({ done, result, samples, config, build, dataset, st
       adapter: result?.adapter ?? null,
       powerMode: done.power?.set ?? null,
       formerPowerMode: done.power?.former ?? null,
+      powerModeAtEnd: done.end?.powerScheme ?? null,
       acPower: state.acPower,
+      acPowerAtEnd: done.end?.acPower ?? null,
+      powerChanged: powerChanged(done, state),
       memoryBudgetGb: config.memBudgetGb ?? null,
       ...machineReadings(samples),
+      gpuThrottled: throttledForHeat(samples, done.gpuTargetTempC),
+      gpuTargetTempC: done.gpuTargetTempC ?? null,
+      gpuClockReasons: clockReasons(samples),
     },
     ...(result ? stagesWithWindows(result, samples) : { stages: {}, total: null, gaps: null }),
     quality: result?.quality ?? null,
     result: outcomeOf({ exit: done.exit, signal: done.signal, result: ended, logTail }),
   }
 }
+
+/**
+ * The exit code of a run that gave a result: that of run-bench.mjs, and 1 where that is 0 but
+ * the run is not good, was interrupted, or was not cleaned up after (`errors`).
+ */
+export const runExit = ({ done, errors, interrupted }) =>
+  interrupted ? 1 : done.exit || (done.reason || !done.adapter?.ok || errors.length ? 1 : 0)

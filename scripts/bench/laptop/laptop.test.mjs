@@ -1,11 +1,22 @@
 // The parts of a run on the laptop that need no laptop: what is copied, what goes into a
 // command line, the power marker, and how the record is read from what a run left.
 import { describe, expect, it } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { adapterCheck, isRunBrowser, markerBefore, parseSchemeGuid, psQuote, restoreAction } from './agent/shared.mjs'
+import {
+  adapterCheck,
+  isRunBrowser,
+  markerBefore,
+  namesBelow,
+  parseSchemeGuid,
+  parseTargetTemp,
+  psQuote,
+  restoreAction,
+} from './agent/shared.mjs'
 import { copyPlan, datasetName, laptopConfig, putBatch, remoteCommand, sftpQuote } from './job.mjs'
-import { laptopRecord } from './record.mjs'
+import { laptopRecord, runExit, throttledForHeat } from './record.mjs'
 import { answerOf } from './ssh.mjs'
 
 const BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
@@ -100,8 +111,26 @@ describe('the run', () => {
     const runs = 'C:\\websfm-bench\\runs'
     expect(isRunBrowser('chrome.exe --user-data-dir="c:/websfm-bench/runs/1/profile"', runs)).toBe(true)
     expect(isRunBrowser('chrome.exe --user-data-dir="C:\\websfm-bench\\runs2\\profile"', runs)).toBe(false)
-    expect(isRunBrowser('chrome.exe --type=renderer', runs)).toBe(false)
-    expect(isRunBrowser(null, runs)).toBe(false)
+    expect(isRunBrowser('"C:\\a b\\chrome.exe" "--user-data-dir=C:\\websfm-bench\\runs\\a b\\profile" --x', runs)).toBe(
+      true,
+    )
+    for (const line of [
+      'chrome.exe --type=renderer',
+      'chrome.exe C:\\websfm-bench\\runs\\1\\profile\\a.html',
+      'chrome.exe --user-data-dir=D:\\me --disk-cache-dir=C:\\websfm-bench\\runs\\1\\profile',
+      'chrome.exe --user-data-dir=C:\\websfm-bench\\runs\\..\\..\\me',
+      'chrome.exe --user-data-dir=D:\\C:\\websfm-bench\\runs\\1',
+      'chrome.exe --single-argument --user-data-dir=C:\\websfm-bench\\runs\\1\\profile',
+      null,
+    ])
+      expect(isRunBrowser(line, runs), line).toBe(false)
+  })
+
+  it("counts only the programs of the bench's folder", () => {
+    const root = 'C:\\websfm-bench'
+    expect(namesBelow('node "c:/websfm-bench/agent/agent.mjs" 1', root)).toBe(true)
+    expect(namesBelow('node C:\\websfm-bench2\\agent.mjs', root)).toBe(false)
+    expect(namesBelow('node C:\\websfm-bench', root)).toBe(false)
   })
 
   it('reads the answer of a command among what else it printed', () => {
@@ -118,7 +147,7 @@ describe('the run', () => {
       },
       samples: [sample(500, 9), sample(1500, 5), sample(2500, 8)],
       config: {},
-      state: { drivers: [{ name: 'AMD Radeon', driver: '32' }] },
+      state: { drivers: [{ name: 'AMD Radeon', driver: '32' }], acPower: true },
       gpu: 'amd',
       logTail: '',
     }
@@ -139,6 +168,102 @@ describe('the run', () => {
     expect(laptopRecord({ ...run, result: null, done: { ...run.done, exit: 3, reason: 'x' } }).result.state).toBe(
       'wrong-backend',
     )
+  })
+})
+
+describe('the machine of a run', () => {
+  const at = (throttle, gpuTempC) => ({ t: 0, throttle, gpuTempC })
+  const environment = (samples, done = {}) =>
+    laptopRecord({
+      done: { startedAtMs: 0, finishedAtMs: 0, exit: 0, ...done },
+      result: null,
+      samples,
+      config: {},
+      state: { drivers: [], acPower: true },
+      gpu: 'nvidia',
+      logTail: '',
+    }).environment
+
+  it('takes the thermal reason that comes with the power cap for heat only at the target temperature', () => {
+    expect(throttledForHeat([at(1, 47), at(36, 48)], 87)).toBe(false)
+    expect(throttledForHeat([at(1, 47), at(36, 87)], 87)).toBe(true)
+    expect(throttledForHeat([at(1, 47), at(4, 60)], 87)).toBe(false)
+    // Without the power cap, or by the hardware, it is heat at any temperature.
+    expect(throttledForHeat([at(0x20, 48)], 87)).toBe(true)
+    expect(throttledForHeat([at(0x44, 48)], 87)).toBe(true)
+    // Unknown temperatures cannot clear it, and an unread sample leaves the run unknown.
+    expect(throttledForHeat([at(36, 48)], null)).toBe(true)
+    expect(throttledForHeat([at(36, null)], 87)).toBe(true)
+    expect(throttledForHeat([at(null, null), at(1, 47)], 87)).toBeNull()
+    expect(throttledForHeat([], 87)).toBeNull()
+    expect(parseTargetTemp('  GPU Slowdown Temp : 95 C\r\n  GPU Target Temperature Specification  : 87 C\r\n')).toBe(87)
+    expect(parseTargetTemp('  GPU Target Temperature : N/A\n')).toBeNull()
+  })
+
+  it("keeps the driver's own words beside the verdict", () => {
+    expect(environment([at(36, 48), at(1, 47), at(36, 49)], { gpuTargetTempC: 87 })).toMatchObject({
+      gpuThrottled: false,
+      gpuTargetTempC: 87,
+      gpuClockReasons: [
+        { bits: 1, samples: 1, maxTempC: 47 },
+        { bits: 36, samples: 2, maxTempC: 49 },
+      ],
+    })
+  })
+
+  it('says whether the power was another one at the end', () => {
+    const changed = (powerScheme, acPower) =>
+      environment([], { power: { set: BALANCED, former: QUIET }, end: { powerScheme, acPower } }).powerChanged
+    expect(changed(BALANCED, true)).toBe(false)
+    expect(changed(QUIET, true)).toBe(true)
+    expect(changed(BALANCED, false)).toBe(true)
+    expect(changed(BALANCED, null)).toBeNull()
+    expect(environment([]).powerChanged).toBeNull()
+  })
+
+  it('ends with 0 only for a good run that was cleaned up after', () => {
+    const good = { exit: 0, reason: null, adapter: { ok: true } }
+    expect(runExit({ done: good, errors: [] })).toBe(0)
+    expect(runExit({ done: good, errors: ['restoring the power scheme failed: x'] })).toBe(1)
+    expect(runExit({ done: { ...good, reason: 'the sampler ended' }, errors: [] })).toBe(1)
+    expect(runExit({ done: { ...good, adapter: null }, errors: [] })).toBe(1)
+    expect(runExit({ done: { ...good, exit: 3 }, errors: ['x'] })).toBe(3)
+    expect(runExit({ done: good, errors: [], interrupted: 'SIGINT' })).toBe(1)
+  })
+})
+
+// An ssh whose laptop has this agent folder already, and answers a command with $ANSWER.
+const FAKE_SSH = (agent) => `#!${process.execPath}
+const { execFileSync } = require('node:child_process')
+if (!process.argv.at(-1).includes('--input-type')) console.log('@@ ' + process.env.ANSWER)
+else {
+  const script = require('node:fs').readFileSync(0, 'utf8')
+  const input = script.replace(${JSON.stringify(JSON.stringify('C:\\websfm-bench\\agent'))}, ${JSON.stringify(JSON.stringify(agent))})
+  process.stdout.write(execFileSync(process.execPath, ['--input-type=module', '-'], { input }))
+}
+`
+
+describe.skipIf(process.platform === 'win32')('repair and clean', () => {
+  it('end with 1 when something is left', () => {
+    const bin = mkdtempSync(join(tmpdir(), 'websfm-ssh-'))
+    try {
+      writeFileSync(join(bin, 'ssh'), FAKE_SSH(join(import.meta.dirname, 'agent')), { mode: 0o755 })
+      const exit = (command, answer) =>
+        spawnSync(process.execPath, [join(import.meta.dirname, 'cli.mjs'), command], {
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            WEBSFM_LAPTOP: 'x@y',
+            ANSWER: JSON.stringify(answer),
+          },
+        }).status
+      expect(exit('clean', { errors: [], left: null })).toBe(0)
+      expect(exit('clean', { errors: [], left: ['runs'] })).toBe(1)
+      expect(exit('repair', { errors: [] })).toBe(0)
+      expect(exit('repair', { errors: ['closing the browser failed: x'] })).toBe(1)
+    } finally {
+      rmSync(bin, { recursive: true, force: true })
+    }
   })
 })
 

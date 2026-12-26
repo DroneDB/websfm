@@ -1,6 +1,8 @@
-// The rules both ends use, without effects: the power scheme and its marker, which browser
-// processes are a run's own, the adapter a run got, and PowerShell's command encoding.
+// The rules both ends use, without effects: the power scheme and its marker, which processes
+// are a run's own, the adapter a run got, and PowerShell's command encoding.
 // Plain Node; the whole folder is copied to the laptop, so it imports nothing outside it.
+
+import { win32 } from 'node:path'
 
 export const BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
 export const TASK_PREFIX = 'websfm-bench-'
@@ -26,10 +28,49 @@ export function restoreAction(marker, active) {
   return { setTo: active === marker.set || active === marker.former ? marker.former : null }
 }
 
-const plain = (path) => String(path).replaceAll('/', '\\').toLowerCase()
+const plain = (path) => win32.normalize(String(path)).toLowerCase()
 
-/** Whether a browser's command line names a profile under `runs`: then it is a run's own. */
-export const isRunBrowser = (commandLine, runs) => plain(commandLine ?? '').includes(`${plain(runs)}\\`)
+/** The value of a browser's --user-data-dir, the last one given as Chrome reads it; null without one. */
+function profileOf(commandLine) {
+  const words = (commandLine?.match(/(?:[^\s"]|"[^"]*"?)+/g) ?? []).map((w) => w.replaceAll('"', ''))
+  // What follows one of these is an address to open, whatever it looks like.
+  const end = words.findIndex((w) => w === '--' || w === '--single-argument')
+  const key = '--user-data-dir='
+  const word = words.slice(0, end < 0 ? words.length : end).findLast((w) => w.startsWith(key))
+  return word === undefined ? null : word.slice(key.length)
+}
+
+/** Whether a browser's own profile is below the folder `runs`: then it is a run's. */
+export const isRunBrowser = (commandLine, runs) => plain(profileOf(commandLine) ?? '').startsWith(`${plain(runs)}\\`)
+
+/** Whether a command line names something below `folder`, not just one whose name starts alike. */
+export const namesBelow = (commandLine, folder) =>
+  (commandLine ?? '')
+    .replaceAll('/', '\\')
+    .toLowerCase()
+    .includes(`${plain(folder)}\\`)
+
+/** The processes of a list that no other one of it started. */
+export const rootsOf = (list) => list.filter((p) => !list.some((q) => q.pid === p.parent && q.pid !== p.pid))
+
+/** The temperature an NVIDIA GPU is held at, in what `nvidia-smi -q -d TEMPERATURE` prints; null without one. */
+export function parseTargetTemp(text) {
+  const value = /^\s*GPU Target Temperature[^:\n]*:\s*([\d.]+) C\s*$/m.exec(text ?? '')?.[1]
+  return value === undefined ? null : Number(value)
+}
+
+/**
+ * What runs steps so that each counts on its own: one that fails is told to `failed` and gives
+ * null, and the next is still done.
+ */
+export const stepper = (failed) => async (what, work) => {
+  try {
+    return await work()
+  } catch (e) {
+    failed(`${what} failed: ${e.message}`)
+    return null
+  }
+}
 
 const ADAPTER_LINE = /^== gpu: (.*)$/m
 

@@ -7,6 +7,7 @@
 //   node scripts/bench/laptop/cli.mjs state | repair | clean
 //
 // `run` ends as run-bench.mjs does: 0 done, 3 wrong backend (or adapter), 1 anything else.
+// `repair` and `clean` end with 1 when they left something.
 
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -20,8 +21,8 @@ import { repo } from '../lib/paths.mjs'
 import { photoList } from '../lib/record.mjs'
 import { manifest } from './agent/manifest.mjs'
 import { copyPlan, datasetName, laptopConfig, onLaptop, putBatch, sftpPath, sftpQuote } from './job.mjs'
-import { laptopRecord } from './record.mjs'
-import { ctl, laptopHost, remoteManifests, sftp, watch } from './ssh.mjs'
+import { laptopRecord, runExit } from './record.mjs'
+import { ctl, hold, laptopHost, remoteManifests, sftp, watch } from './ssh.mjs'
 
 const AGENT = join(import.meta.dirname, 'agent')
 const HEARTBEAT_SECONDS = 45
@@ -112,11 +113,25 @@ async function run(host, options) {
     headed: options.headed,
     set,
   })
+  await copy(host, await agentFolder())
+  const free = await hold(host, id)
+  try {
+    return await runHeld(host, options, { id, dir, out, build, made, images, name, buildName, config })
+  } finally {
+    await free().catch((e) => say(e.message))
+  }
+}
+
+/** The run itself, once the laptop is this run's alone. */
+async function runHeld(
+  host,
+  { gpu, mode, ...options },
+  { id, dir, out, build, made, images, name, buildName, config },
+) {
   const tree = await treeManifest()
   const agent = await agentFolder()
-
-  await copy(host, agent)
-  const before = await ctl(host, 'repair')
+  const before = await ctl(host, 'repair', id)
+  if (before.errors.length) throw new Error(`what an earlier run left cannot be undone: ${before.errors.join('; ')}`)
   if (before.removedTasks.length || before.killed || before.restored)
     say(`repaired what an earlier run left: ${JSON.stringify(before)}`)
   const photos = await manifest(images)
@@ -151,7 +166,8 @@ async function run(host, options) {
   await rm(staging, { recursive: true })
 
   let started = false,
-    done = null
+    done = null,
+    errors = []
   try {
     if (!interrupted) {
       started = true
@@ -172,7 +188,9 @@ async function run(host, options) {
         )
       })
       done = answer.done
+      errors = answer.repair.errors
       if (answer.repair.restored || answer.repair.killed) say(`ended on the laptop: ${JSON.stringify(answer.repair)}`)
+      for (const e of errors) say(`NOT cleaned up on the laptop: ${e} ("repair" tries again)`)
     }
     for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.off(s, onSignal)
   }
@@ -206,29 +224,25 @@ async function run(host, options) {
     logTail: done.exit === 0 ? '' : text('console.log').trim().slice(-500),
   })
   appendRecord(out, record)
-  const exit = done.exit === 0 && !done.adapter?.ok ? 1 : done.exit
   say(`adapter: ${done.adapter?.text ?? 'none named'}; result: ${record.result.state}; record in ${out}`)
   if (record.result.reason) say(record.result.reason)
-  return interrupted ? 1 : exit
+  if (record.environment.powerChanged) say('the power changed during the run: no time of it counts')
+  return runExit({ done, errors, interrupted })
+}
+
+/** One command of the agent whose answer is printed. */
+const told = (command, failed) => async (host) => {
+  await copy(host, await agentFolder())
+  const answer = await ctl(host, command)
+  console.log(JSON.stringify(answer, null, 2))
+  return failed(answer) ? 1 : 0
 }
 
 const commands = {
   run,
-  async state(host) {
-    await copy(host, await agentFolder())
-    console.log(JSON.stringify(await ctl(host, 'state'), null, 2))
-    return 0
-  },
-  async repair(host) {
-    await copy(host, await agentFolder())
-    console.log(JSON.stringify(await ctl(host, 'repair'), null, 2))
-    return 0
-  },
-  async clean(host) {
-    await copy(host, await agentFolder())
-    console.log(JSON.stringify(await ctl(host, 'clean'), null, 2))
-    return 0
-  },
+  state: told('state', () => false),
+  repair: told('repair', (answer) => answer.errors.length > 0),
+  clean: told('clean', (answer) => answer.errors.length > 0 || answer.left !== null),
 }
 
 const { values, positionals } = parseArgs({

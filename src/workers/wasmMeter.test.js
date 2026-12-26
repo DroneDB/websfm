@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { expect, it } from 'vitest'
 import { meterWasmMemory } from './wasmMeter.js'
 
@@ -21,4 +23,24 @@ it('counts the memories of modules and of arrays, at their largest, once each', 
   expect(instance.exports.memory).toBeInstanceOf(W.Memory)
   expect(meter.takePeak()).toBe(9 * PAGE)
   expect(own.buffer.byteLength).toBe(4 * PAGE)
+})
+
+it('does not keep a dropped array from a collection in the job that makes the next one', async () => {
+  setFlagsFromString('--expose_gc')
+  const gc = runInNewContext('gc')
+  const nextJob = () => new Promise((resolve) => setTimeout(resolve))
+  const { Memory } = WebAssembly
+  const W = { Memory }
+  const meter = meterWasmMemory(W)
+  const array = (pages) => new Uint8Array(new W.Memory({ initial: pages, maximum: pages }).buffer)
+  const index = new WeakRef(array(5).buffer)
+  await nextJob() // a WeakRef holds its target through the job that made it
+  const slab = array(3)
+  gc()
+  expect(index.deref()).toBeUndefined()
+  await nextJob()
+  await nextJob()
+  expect(meter.takePeak()).toBe(8 * PAGE) // both were there when the second was made
+  expect(meter.takePeak()).toBe(3 * PAGE)
+  expect(slab).toHaveLength(3 * PAGE)
 })

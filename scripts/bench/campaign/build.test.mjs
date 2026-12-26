@@ -1,13 +1,13 @@
 // A frozen build says what it was made from, or it is no side of a campaign.
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { checkSamePage, describeBuild } from './build.mjs'
+import { tempDir } from './tempDir.testutil.mjs'
 
 describe('describeBuild', () => {
   it('refuses a build that does not name its commit', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'build-'))
+    const dir = tempDir('build-')
     expect(() => describeBuild(dir)).toThrow(/no build/)
     writeFileSync(join(dir, 'index.js'), 'x')
     expect(() => describeBuild(dir)).toThrow(/which commit/)

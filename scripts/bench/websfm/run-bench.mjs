@@ -50,6 +50,7 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  isCpuPass,
   keptMapsInLine,
   missedWork,
   stageExpectation,
@@ -567,7 +568,8 @@ try {
           (detectorBackends.get(detector.detector) ?? new Set()).add(detector.backend),
         )
       // The stage left the GPU it expects: stop now, not hours later.
-      const left = fallbackInLine(e.message, isSoftwareAdapter)
+      const planned = currentStage?.family === 'match' && isCpuPass(currentStage, e.message)
+      const left = !planned && fallbackInLine(e.message, isSoftwareAdapter)
       if (!backendFailure && left && currentStage?.family === left.family && currentStage.backend === 'webgpu') {
         const why = left.software ? `a software adapter (${left.software})` : `left the GPU: ${e.message}`
         backendFailure = new BackendError(currentStage.key, adapterText, why)

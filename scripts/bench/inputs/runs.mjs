@@ -2,9 +2,9 @@
 // started, and what of its result is compared.
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { outcomeOf } from '../campaign/records.mjs'
 import { DATA, EVAL, EXP, checkOut, expDir, repo } from '../lib/paths.mjs'
@@ -91,11 +91,13 @@ export function makingRuns(set, config) {
   ]
 }
 
-/** A new folder for one command's runs, in today's experiment of the set. */
+/** A new folder for one command's runs, in today's experiment of the set; its own also beside a command that starts in the same second. */
 export function runFolder(set, label) {
   const list = existsSync(EXP) ? readdirSync(EXP) : []
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(11, 19)
-  return checkOut(join(expDir(`inputs-${set}`, { list }), `${label}-${stamp}`), 'the run folder')
+  const dir = checkOut(join(expDir(`inputs-${set}`, { list }), `${label}-${stamp}-`), 'the run folder')
+  mkdirSync(dirname(dir), { recursive: true })
+  return mkdtempSync(dir)
 }
 
 /**

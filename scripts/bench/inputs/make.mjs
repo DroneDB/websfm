@@ -90,10 +90,13 @@ function manifestOf({ set, stage, reference, build, config, digests }) {
   }
 }
 
-/** The maps a keep set holds and the maps its depth stage must compute. */
+/**
+ * The maps a keep set holds and the maps its depth stage must compute: those of the other
+ * photos with a camera (a photo that found no place in the model gets no map).
+ */
 function keptOf(set, result) {
   const kept = result.stages.depth.depthMaps
-  return { keptMaps: kept, computedMaps: result.stages['enable:off'].changed }
+  return { keptMaps: kept, computedMaps: result.stages.recon.cameras - kept }
 }
 
 async function make(set, { build, version, extra, port, dry }) {
@@ -128,8 +131,12 @@ async function make(set, { build, version, extra, port, dry }) {
       throw new Error(`${set.id}: nothing is published, the exporting run differs:\n  ${differ.join('\n  ')}`)
   } else {
     const { keptMaps, computedMaps } = keptOf(set, exported)
-    if (keptMaps + computedMaps !== photos.files || !computedMaps)
-      throw new Error(`${set.id}: nothing is published, ${keptMaps} maps of ${photos.files} photos were saved`)
+    const { changed, enabled } = exported.stages['enable:off']
+    if (!(keptMaps > 0 && keptMaps <= enabled && computedMaps > 0 && computedMaps <= changed))
+      throw new Error(
+        `${set.id}: nothing is published, ${keptMaps} maps were saved and ${computedMaps} are left to compute, ` +
+          `with ${enabled} photos on and ${changed} off`,
+      )
   }
 
   const archiveOf = (stage) => exported.stages[`export:${stage}`].files[0].file
@@ -139,13 +146,10 @@ async function make(set, { build, version, extra, port, dry }) {
       console.log(`   no octree input: the dense cloud is below the size that gets one`)
       continue
     }
-    let archive = archiveOf(stage)
-    if (stage === 'octree') {
-      // The input of the DEM holds the finished octree; this one is that project without it.
-      archive = join(dir, 'octree.websfm')
-      const n = await withoutOctree(archiveOf('dem'), archive)
-      if (!n) throw new Error(`${set.id}: the project after the dense stage has no octree to leave out`)
-    }
+    // The octree's input is the DEM's, which holds the finished octree, without it.
+    const archive = stage === 'octree' ? join(dir, 'octree.websfm') : archiveOf(stage)
+    if (stage === 'octree' && !(await withoutOctree(archiveOf('dem'), archive)))
+      throw new Error(`${set.id}: the project after the dense stage has no octree to leave out`)
     inputs.push({ stage, archive, manifest: manifestOf({ set, stage, reference, build, config, digests }) })
   }
   // Every archive is checked before the first is moved: stripping reads the DEM's.

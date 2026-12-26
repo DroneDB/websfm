@@ -121,6 +121,19 @@ export function fallbackInLine(message, isSoftware) {
   return null
 }
 
+// The app matches again, on the processor also in a GPU run, the few photos that it detects
+// anew after bridge repair: at full size, or turned. These lines announce such a pass.
+const CPU_PASS = /again at full size \(|to detect again turned/
+
+/**
+ * Whether a line begins the matching of such a pass, given the stage's lines before it:
+ * `stage.cpuPass` notes the announcement. Any other sign that the GPU was left still counts.
+ */
+export function isCpuPass(stage, message) {
+  if (CPU_PASS.test(message)) stage.cpuPass = true
+  return !!stage.cpuPass && message.startsWith('Backend = WASM (CPU) —')
+}
+
 const one = (list) => (list.length === 0 ? null : list.every((b) => b === list[0]) ? list[0] : 'mixed')
 
 /**

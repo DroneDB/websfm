@@ -1,5 +1,6 @@
 import init, { detect_sift } from '../../wasm/detection/sift.js'
 import { SIFT_TUNING } from '../tuning.js'
+import { initAndWarmUp } from '../wasmWarmUp.js'
 
 // SIFT detector wasm wrapper — the classic counterpart of learnedDetect.js. Pure:
 // takes an RGBA raster (pixel decoding is the caller's job — OffscreenCanvas in
@@ -8,13 +9,30 @@ import { SIFT_TUNING } from '../tuning.js'
 // keypoint, then the two trailing sentinels rawFound/suppressed — see
 // crates/sift/src/lib.rs and the parse in workers/compute.worker.js runSift).
 
-let initPromise = null
-
-// Lazily initialize the SIFT WASM module exactly once.
-function ensureWasm() {
-  if (!initPromise) initPromise = init()
-  return initPromise
+// The warm-up's image: smooth noise, the same everywhere, with enough keypoints that every
+// part of the detector runs.
+function warmUpImage(size, cell = 6) {
+  const rgba = new Uint8Array(size * size * 4)
+  const hash = (x, y) => Math.imul((Math.imul(x, 374761393) + Math.imul(y, 668265263)) ^ x, 1274126177) >>> 24
+  const mix = (a, b, t) => a + (b - a) * t
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const x0 = Math.floor(x / cell),
+        y0 = Math.floor(y / cell),
+        tx = x / cell - x0
+      const top = mix(hash(x0, y0), hash(x0 + 1, y0), tx),
+        bottom = mix(hash(x0, y0 + 1), hash(x0 + 1, y0 + 1), tx)
+      const v = mix(top, bottom, y / cell - y0)
+      rgba.set([v, v, v, 255], (y * size + x) * 4)
+    }
+  return rgba
 }
+
+// Lazily initialize and warm up (core/wasmWarmUp.js) the SIFT WASM module exactly once.
+const ensureWasm = initAndWarmUp(init, () => {
+  const size = 128
+  detect_sift(warmUpImage(size), size, size, 0.01, 0, 1, SIFT_TUNING.siftSubpixel)
+})
 
 /**
  * Run SIFT detection on an RGBA raster.

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, it, expect } from 'vitest'
 
-import initMatching from '../../wasm/matching/matching.js'
+import initMatching, { match_descriptors } from '../../wasm/matching/matching.js'
 import { matchDescriptors } from './bruteforce.js'
 import { descriptorsAsFloat } from './siftDescriptors.js'
 
@@ -32,6 +32,15 @@ function pack(rows) {
 }
 
 describe('matchDescriptors (SIMD wasm)', () => {
+  // First in the file: the direct call runs before the module's warm-up has.
+  it('gives the matcher’s own output, warm-up or not', async () => {
+    const A = pack([oneHot(0), oneHot(40), oneHot(127)])
+    const B = pack([oneHot(0, 101), oneHot(40, 99), oneHot(127, 100)])
+    const bare = match_descriptors(A, B, DESC, 0.75, true)
+    const { matches } = await matchDescriptors(A, B, { ratioThreshold: 0.75, crossCheck: true })
+    expect(matches.flatMap((m) => [m.ia, m.ib, m.dist])).toEqual(Array.from(bare))
+  })
+
   it('matches each descriptor to its near-identical counterpart', async () => {
     // A[i] ≈ B[i] (tiny per-row offset); every other B row is far away.
     const A = pack([oneHot(0), oneHot(40), oneHot(127)])

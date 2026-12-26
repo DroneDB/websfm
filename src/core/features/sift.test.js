@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { initSync } from '../../wasm/detection/sift.js'
+import { initSync, detect_sift } from '../../wasm/detection/sift.js'
 import { detectSift } from './sift.js'
 
 beforeAll(() => {
@@ -31,6 +31,16 @@ function texture(w, h) {
 }
 
 describe('detectSift', () => {
+  // First in the file: the direct call runs before the module's warm-up has.
+  it('gives the detector’s own output, warm-up or not', async () => {
+    const w = 96,
+      h = 80,
+      img = texture(w, h)
+    const bare = detect_sift(new Uint8Array(img.buffer), w, h, 0.01, 200, 1, true)
+    const { flat } = await detectSift(img, w, h, { maxKeypoints: 200, subpixel: true })
+    expect(Array.from(flat)).toEqual(Array.from(bare))
+  })
+
   it('reads a view at its byteOffset, as a copy of it', async () => {
     const w = 96,
       h = 80,

@@ -1001,10 +1001,11 @@ export const warpRaster = streamingOp('warpRaster')
 // Input { dense:{ count, pos, col, nrm }, settings }; resolves to
 // { mesh:{ nVerts, count, pos, idx, col }, denseHome:{ pos, col, nrm } }.
 export const meshify = streamingOp('meshify')
-// Build Mesh in tiles over the pool (workers/ops/mesh.js): meshPrepare { dense, settings,
-// runId } on one worker → { mesh } when one solve fits, else { share, tiles }; meshTile
-// { share, index } anywhere → { part, stats }; meshFinish { runId, results } on the
-// preparing worker → { mesh }.
+// Build Mesh over the pool (workers/ops/mesh.js): meshPrepare { dense, settings, runId } on
+// one worker, which keeps the run → { depth, solveBytes, heldBytes } with `task` for one
+// solve or `share` for tiles ({ runId, maxSolveBytes } plans it again, in smaller solves);
+// meshTile { task, roomBytes, bits } on another → { solved or part, stats, solveMs };
+// meshFinish { runId, results } on the preparing worker → { mesh }.
 export const meshPrepare = streamingOp('meshPrepare')
 export const meshTile = streamingOp('meshTile')
 export const meshFinish = streamingOp('meshFinish')

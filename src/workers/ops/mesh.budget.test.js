@@ -26,13 +26,14 @@ const ground = (() => {
   return { count: SIDE * SIDE, pos, nrm }
 })()
 
-const prepare = async (settings) => {
+const prepare = async (settings, more = {}) => {
   const notices = []
   const emit = (ev, [a]) => ev === 'notice' && notices.push(a)
   const input = {
     dense: ground,
     settings: { depth: DEPTH, mergeCell: 1, inputBytes: 0.25 * GiB, ...settings },
     runId: 'r',
+    ...more,
   }
   const { result: plan, error } = await makeMeshOps()
     .meshPrepare([input], { emit })
@@ -56,6 +57,25 @@ describe('the memory plan of a mesh', () => {
     expect(n).toBeGreaterThan(1)
     expect(changes).toMatchObject([{ key: 'memory.change.meshTiles', params: { n } }])
     expect(render(changes[0])).toContain(`${n} tiles`)
+  })
+
+  it('is one solve without a limit of the step, as a budget of the old meaning gives none', async () => {
+    const { plan, changes } = await prepare({ stepBytes: Infinity })
+    expect(plan.task.whole).toBe(true)
+    expect(changes).toEqual([])
+  })
+
+  it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {
+    const { plan, changes } = await prepare({ stepBytes: Infinity }, { maxSolveBytes: 2 * GiB })
+    expect(plan.depth).toBe(DEPTH)
+    expect(plan.solveBytes).toBeLessThanOrEqual(2 * GiB)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])
+  })
+
+  it('is a lower depth rather than tiles that solve little but their overlaps', async () => {
+    const { plan, changes } = await prepare({ stepBytes: 0.5 * GiB })
+    expect(plan.depth).toBeLessThan(DEPTH)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshDepth' }])
   })
 
   it('is a lower depth where the tiles are off, said before the solve', async () => {

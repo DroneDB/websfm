@@ -21,9 +21,8 @@ import {
 import { formatBytes } from '../../core/formatBytes.js'
 import { pluralize } from '../../core/textFormat.js'
 import { msg } from '../../core/i18n/msg.js'
-import { lowerQualityNeed } from '../../core/products/meshQuality.js'
+import { solveMemoryNeed } from '../../core/products/meshQuality.js'
 import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
-import { MESH_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { isSharedArray, postableCopy, transferList } from '../../core/bigArray.js'
 import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memory.js'
@@ -91,11 +90,15 @@ export function createMeshRun({
   // authoritative arrays here costs one temporary copy, but makes cancellation
   // genuinely non-destructive: terminating a worker cannot strand detached
   // source buffers. Upserts a single kind:'mesh' cloud.
+  // `takesFree`: one solve, or a large tile, makes a better mesh than smaller ones, so each
+  // may take all that is free. What only makes it faster, tiles side by side, keeps to the
+  // step's working memory.
   // `heldWithin`: a budget that is one step's working memory has never been the tiles' alone.
   // The texture's it has been, so that keeps what a run of its own would get.
   const generateMesh = (settings = {}, onProgress) => {
     const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
-    return withMemoryStep('mesh', settings, { source: 'Products', heldWithin: true }, (step) =>
+    const options = { source: 'Products', heldWithin: true, takesFree: true }
+    return withMemoryStep('mesh', settings, options, (step) =>
       runMesh(step, { memBudgetBytes, ramBudgetBytes }, onProgress),
     )
   }
@@ -165,9 +168,9 @@ export function createMeshRun({
       // Debug ▸ Flags / `set mesh.…` (stores/tuningOverrides.js).
       settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell }, (m) => log(m, 'warn', 'Products')),
     }
-    // The solves get what the step has beside the input the worker is handed (a shared
-    // cloud goes as a view, so it takes nothing more).
-    input.settings.stepBytes = step.ramBytes
+    // A solve gets what is free beside the input the worker is handed (a shared cloud goes
+    // as a view, so it takes nothing more).
+    input.settings.stepBytes = step.freeBytes
     input.settings.inputBytes = [posCopy, colCopy, nrmCopy].reduce(
       (n, a) => n + (a && !isSharedArray(a) ? a.byteLength : 0),
       0,
@@ -242,7 +245,7 @@ export function createMeshRun({
       await save()
     } catch (err) {
       if (cancelled(err, 'Mesh')) return
-      const need = lowerQualityNeed(err)
+      const need = solveMemoryNeed(err)
       const why = need
         ? `the surface at octree depth ${need.depth} needs more memory than the solver gets. Lower the octree ` +
           'depth, or set a Region around part of the scene'
@@ -305,14 +308,13 @@ export function createMeshRun({
       try {
         results = await solveOnPool(step, prep, onProgress, { stage })
       } catch (err) {
-        // A solve that ran out of memory against its plan, with no larger solver: the mesh
-        // is built one octree depth lower, which takes about a quarter.
-        const need = lowerQualityNeed(err)
-        if (!need || need.depth <= MESH_TUNING.autoDepthRange[0]) throw err
-        const depth = need.depth - 1
-        const change = msg('memory.change.meshDepth', { depth, asked: need.depth })
-        step.reduced(change, need.needBytes, need.availableBytes)
-        prep = await prepare({ depth }, [])
+        // A solve that ran out of memory against its plan, and nothing larger is free: the
+        // mesh is made of solves of half that size, in tiles or else at a lower octree
+        // depth, which the plan says.
+        const need = solveMemoryNeed(err)
+        if (!need) throw err
+        onLog(`Mesh: a solve needs ${formatBytes(need.needBytes)}, more than it can get: planning smaller ones`, 'warn')
+        prep = await prepare({ maxSolveBytes: prep.solveBytes / 2 }, [])
       }
     }
     // The solver workers' heaps stay at their largest solve while they live: give them up
@@ -326,24 +328,23 @@ export function createMeshRun({
   // The bar's share of the join after the solves.
   const JOIN = 0.05
 
-  // The solves of a prepared mesh, on as many workers as the step's memory holds the
-  // largest of them (each a wasm heap that keeps its high-water mark), never on worker 0,
-  // which holds the run. → their results, in order.
+  // The solves of a prepared mesh, on as many workers as the step's working memory holds the
+  // largest of them (each a wasm heap that keeps its high-water mark), at least one, never on
+  // worker 0, which holds the run. A solve that turns out to need more than was reserved for
+  // it goes again once that is: fewer run beside it. → their results, in order.
   async function solveOnPool(step, prep, onProgress, { stage }) {
     const { share, task: whole, solveBytes, heldBytes } = prep
     const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
     const n = tiles.length
-    const room = step.ramBytes - heldBytes
-    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor(room / solveBytes)))
-    const peak = heldBytes + workers * solveBytes
-    if (!step.reserve(peak)) throw step.refusal(peak, 'mesh')
+    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((step.ramBytes - heldBytes) / solveBytes)))
+    const together = workers * solveBytes
+    if (!step.reserve(heldBytes + together)) throw step.refusal(heldBytes + together, 'mesh')
     if (share)
-      log(
-        `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, memory of the ` +
-          `step ${formatBytes(step.ramBytes)}, of which the input holds ${formatBytes(heldBytes)}` +
-          `)`,
+      onLog(
+        `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, ` +
+          `${workers > 1 ? `side by side in the ${formatBytes(step.ramBytes)} a step works with` : 'one at a time'}; ` +
+          `the input holds ${formatBytes(heldBytes)})`,
         'info',
-        'Products',
       )
     const done = new Float64Array(n)
     const report = (lbl) => {
@@ -351,43 +352,72 @@ export function createMeshRun({
       onProgress?.(Math.round(f * n), n, lbl, (1 - JOIN) * f, share ? 'tiles' : stage)
     }
     if (share) onProgress?.(0, n, msg('progress.label.meshingTiles', { n }), 0, 'tiles')
-    // Largest tiles first, so the pool does not end on one long straggler.
-    const queue = tiles.map((_, i) => i).sort((a, b) => tiles[b].samples - tiles[a].samples)
     const results = new Array(n)
-    const runner = async (w) => {
-      while (queue.length) {
-        const i = queue.shift()
-        // Only this tile's samples go, handed over (core/products/mesh.js tileTask).
-        const task = whole ?? tileTask(share, i)
-        // One tile that fails fails the mesh: no other is started.
-        results[i] = await workerMeshTile(
-          { task, roomBytes: Math.floor(room / workers) },
-          {
-            worker: 1 + w,
-            transfer: transferList(Object.values(task.input)),
-            onLog,
-            // The worker reports a tile's progress as its share of the whole bar.
-            onProgress: (d, t, lbl, f) => {
-              done[i] = Math.min(1, Math.max(0, (f ?? 0) * n - i))
-              report(lbl)
-            },
+    const solve = async ({ i, bytes, bits }, worker) => {
+      // Only this tile's samples go, handed over (core/products/mesh.js tileTask). Those of
+      // one solve are copied: it may have to go again.
+      const task = whole ?? tileTask(share, i)
+      results[i] = await workerMeshTile(
+        { task, roomBytes: bytes, bits },
+        {
+          worker,
+          transfer: whole ? [] : transferList(Object.values(task.input)),
+          onLog,
+          // The worker reports a tile's progress as its share of the whole bar.
+          onProgress: (d, t, lbl, f) => {
+            done[i] = Math.min(1, Math.max(0, (f ?? 0) * n - i))
+            report(lbl)
           },
-        ).catch((err) => {
-          queue.length = 0
-          throw err
-        })
-        done[i] = 1
-        if (share) report(msg('progress.label.tileDone', { i: i + 1, n }))
-        // A fresh worker for the next tile: a wasm heap reused tile after tile grew
-        // past the estimate (quarry at depth 11, 16 GB budget: the tab crept 13 → 19 GB
-        // over 48 tiles; recycled, it peaks at 15.1 GB, for 2 % more time).
-        if (queue.length) recycleWorker(1 + w)
-      }
+        },
+      )
+      done[i] = 1
+      if (share) report(msg('progress.label.tileDone', { i: i + 1, n }))
     }
-    // Every worker stops before a failure goes on: what follows may need their memory.
-    const ends = await Promise.allSettled(Array.from({ length: workers }, (_, w) => runner(w)))
-    const failed = ends.find((e) => e.status === 'rejected')
-    if (failed) throw failed.reason
+    // Largest tiles first, so the pool does not end on one long straggler.
+    const queue = tiles
+      .map((t, i) => ({ i, samples: t.samples, bytes: solveBytes, bits: 32 }))
+      .sort((a, b) => b.samples - a.samples)
+    const idle = Array.from({ length: workers }, (_, w) => 1 + w)
+    const running = new Set()
+    let used = 0,
+      failed = null
+    const start = (job) => {
+      const worker = idle.shift()
+      used += job.bytes
+      const run = solve(job, worker)
+        .catch((err) => {
+          const need = solveMemoryNeed(err)
+          // One solve that fails fails the mesh: no other is started.
+          if (!need?.bits || heldBytes + need.needBytes > step.freeBytes) return void (failed ??= err)
+          queue.unshift({ ...job, bytes: Math.max(job.bytes, need.needBytes), bits: need.bits })
+          onLog(
+            `Mesh: ${share ? `tile ${job.i + 1}/${n}` : 'the solve'} needs ${formatBytes(need.needBytes)} on the ` +
+              `${need.bits}-bit solver, more than its ${formatBytes(job.bytes)}: solving it again with that reserved`,
+            'warn',
+          )
+        })
+        .finally(() => {
+          running.delete(run)
+          // A fresh worker for the next solve, and nothing of this one beside it: a wasm heap
+          // reused tile after tile grew past the estimate (quarry at depth 11, 16 GB budget:
+          // the tab crept 13 → 19 GB over 48 tiles; recycled, it peaks at 15.1 GB, for 2 %
+          // more time).
+          if (queue.length || running.size) recycleWorker(worker)
+          idle.push(worker)
+          used -= job.bytes
+        })
+      running.add(run)
+    }
+    const fits = ({ bytes }) => !used || used + bytes <= together
+    while (running.size || (queue.length && !failed)) {
+      while (!failed && queue.length && idle.length && fits(queue[0])) {
+        step.reserve(heldBytes + used + queue[0].bytes)
+        start(queue.shift())
+      }
+      // Every worker stops before a failure goes on: what follows may need their memory.
+      await Promise.race(running)
+    }
+    if (failed) throw failed
     return results
   }
 

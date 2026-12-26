@@ -10,7 +10,7 @@ import {
 } from '../../core/products/mesh.js'
 import { HEAP32_BYTES, HEAP64_BYTES, octreeLoad, poissonHeapBytes, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
-import { markNeedsLowerQuality, solverOutOfMemory } from '../../core/products/meshQuality.js'
+import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryNotice, memoryRefusal, planWithReductions } from '../../core/memLedger.js'
@@ -97,6 +97,9 @@ function stagedPoisson(emit, wasm) {
   }
 }
 
+const STOPPED_32 = 'the 32-bit solver stopped, most likely out of its 4 GB heap: solving again on the 64-bit one'
+const outOfMemory = (err, wasm) => err instanceof WebAssembly.RuntimeError && solverOutOfMemory(wasm.last_panic())
+
 // Mesh op (screened Poisson). Owns the mesh wasm modules (lazy init, like
 // reconstruction.js gates its own wasm). Pure meshing lives in core/products/mesh.js;
 // the worker just marshals buffers and injects the wasm solver. No rasterise dep.
@@ -105,10 +108,10 @@ function stagedPoisson(emit, wasm) {
 // mesh, byte for byte. The 64-bit one is ~17 % slower (Poisson 100 k points 30.2 vs 25.6 s,
 // Chrome 156), so it runs only a solve the 32-bit heap is not sure to hold: the octree is
 // counted before the solve (core/products/meshMemory.js), so that none is lost to a heap
-// that runs out halfway. Should one run out all the same, the 64-bit build takes over where
-// the step's memory holds that too, else the error asks for a lower octree depth
-// (meshQuality.js), which the store builds. A trap leaves a wasm instance unusable, so after
-// one this worker keeps to the 64-bit build.
+// that runs out halfway. Should one run out all the same, the 64-bit build takes over once
+// the store has reserved what that takes, else the mesh is made of smaller solves
+// (stores/reconstruction/meshRun.js). A trap leaves a wasm instance unusable, so a worker
+// that goes on after one keeps to the 64-bit build.
 export function makeMeshOps() {
   let initPromise = null
   const ensureWasm = () => (initPromise ??= init())
@@ -125,70 +128,71 @@ export function makeMeshOps() {
     return bigArrayCaps().memory64 ? ensureWasm64().catch(() => null) : null
   }
 
-  // The solver for one generateMesh call: picks the build once the solve's size is known.
-  // `roomBytes`: what the solve may take of the step's memory.
-  function poissonFor(emit, wasm64, roomBytes = Infinity) {
+  // The solver of one solve or one tile: picks the build once the size is known.
+  // `roomBytes`: what the solve may take, which nothing here starts above. `bits`: 64 for the
+  // 64-bit build whatever the size. A solve whose 32-bit heap runs out goes back to the
+  // caller, marked with what the 64-bit build needs (meshQuality.js), so that the memory is
+  // reserved and the stopped heap gone before that starts. Only where this worker does the
+  // whole mesh (`reserveHere`) does it go on here, with the stopped heap counted beside.
+  function poissonFor(emit, wasm64, { roomBytes = Infinity, bits: asked = 32, reserveHere = null } = {}) {
     return (args) => {
       const grid = args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
       const load = octreeLoad(args.pos, grid)
-      const { bits, bytes: need } = solverFor(load, !!wasm64)
-      const need64 = poissonHeapBytes(load, 64)
-      const big = !!wasm64 && (broken32 || bits === 64)
+      const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true).bits === 64)
+      const need = poissonHeapBytes(load, big ? 64 : 32)
       emit('log', [
         `Mesh: ${args.tile ? `tile ${args.tile.index + 1}/${args.tile.count} ` : ''}Poisson heap ≤ ` +
-          `${((big ? need64 : need) / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
+          `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
           `${load.entries.toLocaleString('en')} matrix entries) → ${big ? '64-bit (Memory64)' : '32-bit'} solver` +
           (broken32 ? ' (the 32-bit one ran out of memory earlier in this worker)' : ''),
         'info',
         'Products',
       ])
-      const outOfMemory = (err, wasm) => err instanceof WebAssembly.RuntimeError && solverOutOfMemory(wasm.last_panic())
-      const run64 = () => {
+      const tooLarge = (err, more) => markSolveMemory(err, { depth: args.depth, ...more })
+      const run64 = (bytes) => {
+        const all = bytes + (broken32 ? HEAP32_BYTES : 0)
+        if (all > roomBytes) throw tooLarge(new Error('not started'), { bits: broken32 ? 0 : 64, needBytes: all })
+        if (broken32) reserveHere(all)
         try {
           return stagedPoisson(emit, wasm64)(args)
         } catch (err) {
           if (!outOfMemory(err, wasm64)) throw err
-          throw markNeedsLowerQuality(err, {
-            depth: args.depth,
-            needBytes: 16 * 2 ** 30, // the whole heap was not enough
-            availableBytes: Math.min(roomBytes, HEAP64_BYTES),
-          })
+          // The whole heap was not enough.
+          throw tooLarge(err, { needBytes: 16 * 2 ** 30 })
         }
       }
-      if (big) return run64()
+      if (big) return run64(need)
+      if (need > roomBytes) throw tooLarge(new Error('not started'), { bits: 32, needBytes: need })
       try {
         return stagedPoisson(emit, mesh32)(args)
       } catch (err) {
         // Any other panic is a bug that the other build would only repeat.
         if (!outOfMemory(err, mesh32)) throw err
-        // The heap of the stopped solve stays with this worker.
-        const needBytes = wasm64 ? HEAP32_BYTES + need64 : Math.max(need64, 4 * 2 ** 30)
-        if (!wasm64 || needBytes > roomBytes)
-          throw markNeedsLowerQuality(err, {
-            depth: args.depth,
-            needBytes,
-            availableBytes: wasm64 ? roomBytes : Math.min(roomBytes, HEAP32_BYTES),
-          })
+        const need64 = poissonHeapBytes(load, 64)
+        if (!wasm64) throw tooLarge(err, { needBytes: Math.max(need64, 4 * 2 ** 30) })
+        if (!reserveHere) throw tooLarge(err, { bits: 64, needBytes: need64 })
         broken32 = true
-        emit('log', [
-          `Mesh: the 32-bit solver stopped (${err.message}, most likely out of its 4 GB heap) — solving again ` +
-            'on the 64-bit one',
-          'warn',
-          'Products',
-        ])
-        return run64()
+        emit('log', [`Mesh: ${STOPPED_32} (${err.message})`, 'warn', 'Products'])
+        return run64(need64)
       }
     }
   }
 
-  // The mesh prepared so that the step's memory holds its solves: at the depth asked, in one
-  // solve or in tiles, else at the highest depth below it that fits. What changes the result
-  // is said before the solve.
-  function prepareWithin(dense, settings, memory64, emit) {
+  // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
+  // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
+  // that fits. What changes the result is said before the solve. `maxSolveBytes`: the most
+  // of any solve, where a larger one ran out of memory against its plan.
+  function prepareWithin(dense, settings, memory64, emit, maxSolveBytes = Infinity) {
     const log = (m, l, c) => emit('log', [m, l, c])
     const need = [] // of each depth tried
     const at = (depth) => () => {
-      const own = { ...settings, memory64, oneSolveBytes: HEAP64_BYTES, ...(depth ? { depth } : {}) }
+      const own = {
+        ...settings,
+        memory64,
+        oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
+        tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
+        ...(depth ? { depth } : {}),
+      }
       const ctx = prepareMesh(dense, own, log)
       need.push(ctx.heldBytes + ctx.wholeBytes)
       return { bytes: ctx.fits ? ctx.heldBytes + ctx.solveBytes : Infinity, ctx }
@@ -196,15 +200,20 @@ export function makeMeshOps() {
     const asked = at(0)()
     const lower = []
     for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at(d))
-    const found = planWithReductions(settings.stepBytes ?? Number.MAX_VALUE, { same: [asked], reduced: lower })
+    // Not Infinity, which a plan that no solver holds would fit.
+    const found = planWithReductions(Math.min(settings.stepBytes ?? Infinity, Number.MAX_VALUE), {
+      same: [asked],
+      reduced: lower,
+    })
     // The step's memory, or less: what one heap of this browser holds beside the input.
-    const heapBytes = memory64 ? HEAP64_BYTES : HEAP32_BYTES
+    const heapBytes = Math.min(memory64 ? HEAP64_BYTES : HEAP32_BYTES, maxSolveBytes)
     const available = Math.min(settings.stepBytes ?? Infinity, asked.ctx.heldBytes + heapBytes)
     if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(...need), available, 'mesh'))
     const { ctx } = found.plan
     let change = null
     if (ctx !== asked.ctx) change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: asked.ctx.depth })
-    else if (ctx.tiledForMemory) change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
+    else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
+      change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
     if (change) emit('notice', [memoryNotice('mesh', change, need[0], available)])
     emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + ctx.solveBytes }]) // one solve at a time
     return ctx
@@ -224,7 +233,9 @@ export function makeMeshOps() {
     emit('progress', [0, 1, msg('progress.label.poisson')])
     const t0 = performance.now()
     const ctx = prepareWithin(dense, settings, !!wasm64, emit)
-    const mesh = solveMesh(dense, ctx, poissonFor(emit, wasm64, ctx.roomBytes), (m, l, c) => emit('log', [m, l, c]))
+    const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
+    const solver = poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
+    const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
       `Mesh: built ${mesh.nVerts} vertices / ${mesh.count} triangles ` +
         `in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
@@ -252,14 +263,14 @@ export function makeMeshOps() {
   // tileTask), and their memory: { depth, solveBytes (the largest solve), heldBytes (beside
   // the solves) }. meshTile runs a task anywhere, meshFinish makes the mesh here. A solve is
   // never run here: its heap keeps its largest size for as long as its worker lives.
-  // `{ runId, depth }` alone prepares a held run again, at another depth.
+  // `{ runId, maxSolveBytes }` alone prepares a held run again, in smaller solves.
   const runs = new Map()
   async function meshPrepare([input], { emit }) {
     const wasm64 = await ensureSolvers()
-    const { runId, depth } = input
+    const { runId, maxSolveBytes } = input
     const { dense, settings = {}, t0 = performance.now() } = runs.get(runId) ?? input
     if (!dense?.pos || !(dense.count > 0)) throw new Error('meshPrepare: empty dense cloud')
-    const ctx = prepareWithin(dense, depth ? { ...settings, depth } : settings, !!wasm64, emit)
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit, maxSolveBytes)
     const share = ctx.tiling ? tileShare(ctx, (m, l, c) => emit('log', [m, l, c])) : null
     runs.clear() // one mesh run at a time; a cancelled one's context goes
     runs.set(runId, { dense, settings, ctx, share, t0 })
@@ -272,11 +283,11 @@ export function makeMeshOps() {
     return { result: { ...plan, task }, transfer: own.map((a) => a.buffer) }
   }
   // One task → { part or solved, stats, solveMs } (the buffers handed over). `roomBytes`:
-  // what the step has for this solve.
-  async function meshTile([{ task, roomBytes }], { emit }) {
+  // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it.
+  async function meshTile([{ task, roomBytes, bits }], { emit }) {
     const wasm64 = await ensureSolvers()
     const t = performance.now()
-    const r = solveTask(task, poissonFor(emit, wasm64, roomBytes))
+    const r = solveTask(task, poissonFor(emit, wasm64, { roomBytes, bits }))
     const { pos, idx } = r.part ?? r.solved
     return { result: { ...r, solveMs: performance.now() - t }, transfer: [pos.buffer, idx.buffer] }
   }

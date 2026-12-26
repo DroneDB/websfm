@@ -3,7 +3,7 @@ import { ref } from 'vue'
 
 const GiB = 2 ** 30
 // The pool, by the order of what the run asks of it, and what the solver worker answers.
-const pool = vi.hoisted(() => ({ calls: [], prepare: null, solve: null }))
+const pool = vi.hoisted(() => ({ calls: [], inputs: [], prepare: null, solve: null }))
 vi.mock('../../workers/computeClient.js', () => ({
   POOL_SIZE: 8,
   isAbort: (err) => err?.name === 'AbortError',
@@ -13,6 +13,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   meshify: vi.fn(),
   meshPrepare: async (input, { worker }) => {
     pool.calls.push(['prepare', worker])
+    pool.inputs.push(input)
     return pool.prepare(input)
   },
   meshTile: async (input, { worker }) => {
@@ -29,7 +30,7 @@ vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => noti
 
 const { createMeshRun } = await import('./meshRun.js')
 const { ledger, registerHolder } = await import('../memory.js')
-const { markNeedsLowerQuality } = await import('../../core/products/meshQuality.js')
+const { markSolveMemory } = await import('../../core/products/meshQuality.js')
 
 const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
 const share = (n) => {
@@ -59,7 +60,7 @@ function setup(extra = {}) {
 const budget = (gib, more) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib * GiB, ...more })
 
 beforeEach(() => {
-  pool.calls.length = notices.length = 0
+  pool.calls.length = pool.inputs.length = notices.length = 0
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
@@ -117,26 +118,72 @@ describe('Build Mesh over the pool', () => {
     expect(Math.max(...pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toBe(workers)
   })
 
-  it('builds one depth lower, and says so, when a solve runs out of memory all the same', async () => {
+  // A budget kept from before it was the tab's total never limited one solve.
+  it.each([
+    ['a project larger than the budget', 3, 2, Infinity],
+    ['a project inside it', 1.4, 2, Infinity],
+    ['a total of the tab: all that is free, not a step’s share', 1.4, 10, 7.6],
+  ])('gives one solve %s', async (_name, held, gib, free) => {
+    registerHolder('project', () => ({ bytes: held * GiB, pool: 0 }))
+    pool.prepare = () => ({ depth: 9, solveBytes: 6 * GiB, heldBytes: GiB, task })
+    const { deps, run } = setup()
+    await run.generateMesh({ ...budget(gib), ...(free < Infinity ? { memCapacityBytes: gib * GiB } : {}) })
+    expect(pool.inputs[0].settings.stepBytes / GiB).toBeCloseTo(free)
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+    expect(notices).toEqual([])
+  })
+
+  const outOf = (bits, needBytes) => markSolveMemory(new Error('unreachable'), { depth: 9, bits, needBytes })
+
+  it('solves again on the 64-bit solver once its memory is reserved and the stopped worker is gone', async () => {
     const asked = []
-    pool.prepare = ({ depth }) => {
-      asked.push(depth)
-      return { depth: depth ?? 9, solveBytes: GiB, heldBytes: GiB, task }
-    }
-    pool.solve = () => {
-      if (asked.length > 1) return { solved: {} }
-      const memory = { depth: 9, needBytes: 5 * GiB, availableBytes: 4 * GiB }
-      throw markNeedsLowerQuality(new Error('unreachable'), memory)
+    pool.solve = (input) => {
+      asked.push([
+        input.bits,
+        input.roomBytes / GiB,
+        ledger.used() / GiB,
+        pool.calls.filter(([c]) => c === 'fresh').length,
+      ])
+      if (input.bits === 32) throw outOf(64, 8 * GiB)
+      return { solved: {} }
     }
     const { deps, run } = setup()
-    expect(await run.generateMesh(budget(12))).toBeUndefined()
-    expect(asked).toEqual([undefined, 8])
-    expect(notices).toMatchObject([
-      {
-        key: 'memory.reduced',
-        params: { change: { key: 'memory.change.meshDepth', params: { depth: 8, asked: 9 } }, need: '5.0 GB' },
-      },
+    await run.generateMesh({ ...budget(24), memCapacityBytes: 24 * GiB })
+    // The solver, its room, what is reserved with the input's 1 GiB, the workers replaced.
+    expect(asked).toEqual([
+      [32, 5, 6, 0],
+      [64, 8, 9, 1],
     ])
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+
+  it('runs fewer tiles at once when one needs more than its share', async () => {
+    let now = 0
+    const beside = []
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(6) })
+    pool.solve = async ({ task, roomBytes, bits }) => {
+      now += roomBytes / GiB
+      beside.push([roomBytes / GiB, now])
+      await new Promise((ok) => setTimeout(ok))
+      now -= roomBytes / GiB
+      if (bits === 32 && task.index === 1) throw outOf(64, 7 * GiB)
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(10))
+    expect(beside.length).toBeGreaterThanOrEqual(7)
+    expect(Math.max(...beside.map(([, all]) => all))).toBeLessThanOrEqual(9)
+    // The large one had no other beside it.
+    for (const [own, all] of beside) if (own === 7) expect(all).toBe(7)
+  })
+
+  it('is planned again in smaller solves when one runs out of memory and nothing larger is free', async () => {
+    pool.solve = () => {
+      if (pool.inputs.length > 1) return { solved: {} }
+      throw outOf(64, 9 * GiB)
+    }
+    const { deps, run } = setup()
+    await run.generateMesh({ ...budget(10), memCapacityBytes: 10 * GiB })
+    expect(pool.inputs.map((i) => i.maxSolveBytes)).toEqual([undefined, 2.5 * GiB])
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })

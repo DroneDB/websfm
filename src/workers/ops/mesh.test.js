@@ -25,13 +25,17 @@ const solvers = vi.hoisted(() => {
 
 vi.mock('../../wasm/mesh/mesh.js', () => solvers.b32.api)
 vi.mock('../../wasm/mesh-64/mesh.js', () => solvers.b64.api)
-vi.mock('../../core/bigArray.js', () => ({ bigArrayCaps: () => ({ memory64: solvers.memory64 }) }))
+vi.mock('../../core/bigArray.js', async (real) => ({
+  ...(await real()),
+  bigArrayCaps: () => ({ memory64: solvers.memory64 }),
+}))
 // One heap of the octree each test counts: what matters here is which build it picks.
 const load = vi.hoisted(() => ({ nodes: 1e5, entries: 1e7 }))
 vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad: () => load }))
 
 const { makeMeshOps } = await import('./mesh.js')
-const { lowerQualityNeed } = await import('../../core/products/meshQuality.js')
+const { HEAP32_BYTES, poissonHeapBytes } = await import('../../core/products/meshMemory.js')
+const { solveMemoryNeed } = await import('../../core/products/meshQuality.js')
 
 const GiB = 2 ** 30
 const task = () => ({
@@ -39,8 +43,8 @@ const task = () => ({
   input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) },
   solveArgs: { depth: 10 },
 })
-const solve = async (roomBytes) => {
-  const { result } = await makeMeshOps().meshTile([{ task: task(), roomBytes }], { emit: () => {} })
+const solve = async (more) => {
+  const { result } = await makeMeshOps().meshTile([{ task: task(), ...more }], { emit: () => {} })
   return result.solved.nVerts
 }
 
@@ -63,13 +67,51 @@ describe('the solver of a mesh', () => {
   })
 })
 
+describe('a mesh solve above the memory reserved for it', () => {
+  it.each([
+    [32, { nodes: 390_638, entries: 40_165_508 }],
+    [64, { nodes: 1_607_646, entries: 162_822_862 }],
+  ])('is not started, and says what the %i-bit solver needs', async (bits, octree) => {
+    Object.assign(load, octree)
+    const needBytes = poissonHeapBytes(octree, bits)
+    const err = await solve({ roomBytes: needBytes - 1 }).catch((e) => e)
+    expect(solveMemoryNeed(err)).toEqual({ depth: 10, bits, needBytes })
+    expect(solvers.b32.state.calls + solvers.b64.state.calls).toBe(0)
+    expect(await solve({ roomBytes: needBytes })).toBe(bits)
+  })
+})
+
 describe('a 32-bit mesh solver that runs out of memory', () => {
   it.each([
     ['aborts without a message', ''],
     ['panics with capacity overflow', 'panicked at raw_vec.rs:28:5:\ncapacity overflow'],
-  ])('solves again on the 64-bit one when it %s', async (_name, panic) => {
+  ])('asks for the memory of the 64-bit one when it %s, and starts nothing before', async (_name, panic) => {
     solvers.b32.state.panic = panic
-    expect(await solve()).toBe(64)
+    const err = await solve({ roomBytes: 12 * GiB }).catch((e) => e)
+    // Still the trap, so the pool replaces the worker, and its heap goes.
+    expect(err).toBeInstanceOf(WebAssembly.RuntimeError)
+    const need = solveMemoryNeed(err)
+    expect(need).toEqual({ depth: 10, bits: 64, needBytes: poissonHeapBytes(load, 64) })
+    expect(solvers.b64.state.calls).toBe(0)
+    expect(await solve({ roomBytes: need.needBytes, bits: need.bits })).toBe(64)
+  })
+
+  // One worker for the whole mesh: the stopped heap stays with it.
+  it.each([
+    ['goes on', 12, 1],
+    ['stops', 4.5, 0],
+  ])('%s in the only worker, the stopped heap counted, where a step has %d GiB', async (_name, gib, solves) => {
+    solvers.b32.state.panic = ''
+    const n = 60
+    const pos = Float32Array.from({ length: 3 * n }, (_, i) => (i * 7919) % 13)
+    const dense = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+    const reserved = []
+    const emit = (ev, [a]) => ev === 'reserve' && reserved.push(a.bytes)
+    const run = makeMeshOps().meshify([{ dense, settings: { depth: 6, mergeCell: 1, stepBytes: gib * GiB } }], { emit })
+    const { result } = await run.catch((err) => ({ result: solveMemoryNeed(err) ?? err }))
+    expect(solvers.b64.state.calls).toBe(solves)
+    if (!solves) expect(result.bits).toBe(0)
+    else expect(reserved.at(-1)).toBeGreaterThan(HEAP32_BYTES + poissonHeapBytes(load, 64))
   })
 
   it('does not repeat another panic on the 64-bit one', async () => {
@@ -78,18 +120,9 @@ describe('a 32-bit mesh solver that runs out of memory', () => {
     expect(solvers.b64.state.calls).toBe(0)
   })
 
-  it.each([
-    ['without Memory64', false, undefined],
-    ['where the step has no memory for the 64-bit one', true, 2 * GiB],
-  ])('asks for a lower depth %s', async (_name, memory64, roomBytes) => {
-    solvers.memory64 = memory64
+  it('names no other solver without Memory64', async () => {
+    solvers.memory64 = false
     solvers.b32.state.panic = 'capacity overflow'
-    const err = await solve(roomBytes).catch((e) => e)
-    // Still the trap, so the pool replaces the worker.
-    expect(err).toBeInstanceOf(WebAssembly.RuntimeError)
-    const need = lowerQualityNeed(err)
-    expect(need.depth).toBe(10)
-    expect(need.needBytes).toBeGreaterThan(need.availableBytes)
-    expect(solvers.b64.state.calls).toBe(0)
+    expect(solveMemoryNeed(await solve().catch((e) => e))).toMatchObject({ depth: 10, bits: 0 })
   })
 })

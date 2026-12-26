@@ -943,7 +943,7 @@ export function createProductRuns({
       needs = null
     if (mosaic) {
       labels = await dealGroups(
-        'map visit of the labels',
+        'label visit',
         (d, t) =>
           onProgress?.(
             d,

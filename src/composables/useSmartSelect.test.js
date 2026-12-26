@@ -5,7 +5,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const pending = { encode: [], decode: [] }
 vi.mock('../workers/computeClient.js', () => ({
   segmentEncode: vi.fn(() => new Promise((resolve) => pending.encode.push(resolve))),
-  segmentDecode: vi.fn((uuid, pts) => new Promise((resolve) => pending.decode.push({ resolve, uuid, pts }))),
+  segmentDecode: vi.fn(
+    (uuid, pts) => new Promise((resolve, reject) => pending.decode.push({ resolve, reject, uuid, pts })),
+  ),
   segmentForget: vi.fn(),
 }))
 vi.mock('../stores/useModelsStore.js', () => ({
@@ -13,10 +15,12 @@ vi.mock('../stores/useModelsStore.js', () => ({
 }))
 vi.mock('../core/segment/sam2.js', () => ({
   logitsToBinaryMask: (logits, mw, mh, w, h) => new Uint8Array(w * h).fill(1),
+  NO_EMBEDDING: 'no-embedding',
 }))
 
 const { segmentDecode, segmentForget } = await import('../workers/computeClient.js')
 const { useSmartSelect } = await import('./useSmartSelect.js')
+const { makeSegmentOps } = await import('../workers/ops/segment.js')
 
 // Minimal OffscreenCanvas for buildMaskCanvas (node has none).
 class FakeCanvas {
@@ -125,6 +129,38 @@ describe('useSmartSelect', () => {
     pending.decode.shift().resolve(decodeResult)
     await click
     expect(s.smartHasPreview.value).toBe(true)
+  })
+
+  it('encodes the photo again, once a click, when the worker that held its embedding was ended', async () => {
+    const { s } = setup()
+    await encoded(s)
+    // What a fresh worker answers.
+    const missing = await makeSegmentOps({})
+      .segmentDecode(['u1', []])
+      .catch((err) => err)
+    const click = s.smartClick(2000, 1500, false)
+    pending.decode.shift().reject(missing)
+    await tick()
+    expect(s.smartStatus.value).toBe('encoding')
+    pending.encode.shift()({ width: 1024, height: 768 })
+    await tick()
+    const again = pending.decode.shift()
+    expect(again.pts).toEqual([{ x: 512, y: 384, positive: true }])
+    again.resolve(decodeResult)
+    await click
+    expect(s.smartStatus.value).toBe('preview')
+
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const next = s.smartClick(2000, 1500, false)
+    pending.decode.shift().reject(missing)
+    await tick()
+    pending.encode.shift()({ width: 1024, height: 768 })
+    await tick()
+    pending.decode.shift().reject(missing)
+    await next
+    expect(pending.encode).toHaveLength(0)
+    expect(s.smartStatus.value).toBe('segmentFailed')
+    failed.mockRestore()
   })
 
   it('an encode that resolves after resetSmart() is dropped and its embedding freed', async () => {

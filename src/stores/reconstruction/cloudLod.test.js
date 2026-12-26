@@ -144,6 +144,7 @@ describe('a hold on octree builds', () => {
         open.set(id, () => resolve(lod))
         signal.addEventListener('abort', () => {
           events.push(`stop ${id}`)
+          open.delete(id)
           reject(signal.reason)
         })
       })
@@ -216,7 +217,7 @@ describe('a hold on octree builds', () => {
     const release = heldFirst ? holdLodBuilds() : null
     await add(clouds, 'a', 'b')
     const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')), {
-      reads: heldFirst ? null : 'a',
+      reads: 'a',
     })
     await finish('a')
     expect(await read).toEqual({ cloud: { count: 2 } })
@@ -231,7 +232,9 @@ describe('a hold on octree builds', () => {
     const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
     const release = holdLodBuilds()
     await add(clouds, 'a')
-    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')))
+    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')), {
+      reads: 'a',
+    })
     await vi.waitFor(() => expect(events).toEqual(['build a']))
     worker.run.abort(abort())
     await expect(read).rejects.toMatchObject({ name: 'AbortError' })
@@ -241,6 +244,69 @@ describe('a hold on octree builds', () => {
     await add(clouds, 'b')
     await finish('b')
     expect(events).toEqual(['build a', 'build b'])
+  })
+
+  it('keeps an export waiting for its octree until the step has ended, though the step is cancelled', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    await add(clouds, 'a')
+    const octree = store.buildCloudLod('a')
+    const mesh = step(events, 'step')
+    const running = store.withLodBuildsHeld(mesh.run).catch(() => 'threw')
+    // One that asks during the step waits as well.
+    const later = store.buildCloudLod('a')
+    await vi.waitFor(() => expect(events).toContain('step'))
+    worker.run.abort(abort())
+    await nextTick()
+    expect(events).toEqual(['build a', 'stop a', 'step'])
+    mesh.fail()
+    await running
+    await finish('a')
+    expect((await octree)?.points).toBe(2)
+    expect((await later)?.points).toBe(2)
+    expect(events).toEqual(['build a', 'stop a', 'step', 'build a'])
+  })
+
+  it('passes the build of the cloud a step reads during that step alone', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const release = holdLodBuilds()
+    await add(clouds, 'a')
+    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')), {
+      reads: 'a',
+    })
+    await finish('a')
+    await read
+    // An edit leaves another cloud under the same id, with no octree.
+    clouds.value = clouds.value.map((c) => (c.id === 'a' ? cloudOf('a') : c))
+    await nextTick()
+    const mesh = step(events, 'step')
+    const running = store.withLodBuildsHeld(mesh.run)
+    await vi.waitFor(() => expect(events).toContain('step'))
+    mesh.done()
+    await running
+    await nextTick()
+    expect(events).toEqual(['build a', 'step'])
+    release()
+    await finish('a')
+    await built(clouds, 'a')
+  })
+
+  it('does not start a step cancelled while the build stops', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    await add(clouds, 'a')
+    let removed
+    removeLodBuildFiles.mockImplementationOnce(() => new Promise((resolve) => (removed = resolve)))
+    const running = store.withLodBuildsHeld(async () => events.push('step'))
+    running.catch(() => {})
+    await vi.waitFor(() => expect(removed).toBeDefined())
+    worker.run.abort(abort())
+    removed(true)
+    await expect(running).rejects.toMatchObject({ name: 'AbortError' })
+    await finish('a')
+    await built(clouds, 'a')
+    expect(events).toEqual(['build a', 'stop a', 'build a'])
   })
 
   it('waits for every hold: a second step started at once', async () => {
@@ -283,5 +349,35 @@ describe('a hold on octree builds', () => {
     await finish('a')
     await built(clouds, 'a')
     expect(events).toEqual(['gen-dem', 'gen-ortho', 'gen-mesh', 'build a'])
+  })
+
+  it('builds while a workflow waits for the user, and after its last product stage', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const runner = useWorkflowRunner({
+      state: ref({ images: true, matches: true, sparse: true, cloud: true, dense: true, dem: true }),
+      runAutomated: async (type) => {
+        if (type === 'reconstruct') await add(clouds, 'a')
+        if (type === 'gen-dem') await store.withLodBuildsHeld(async () => {})
+        events.push(type)
+        // The workflow is still running when the octree is there.
+        if (type === 'filter-cloud') {
+          await finish('a')
+          await built(clouds, 'a')
+        }
+      },
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+    })
+    const workflow = createWorkflow('Pause', ['reconstruct', 'georeference', 'gen-dem', 'filter-cloud'])
+    workflow.defaults.warningPolicy = 'continue'
+    workflow.defaults.reusePolicy = 'rerun'
+    const run = runner.start(workflow)
+    await vi.waitFor(() => expect(events).toEqual(['reconstruct', 'build a']))
+    expect(runner.pause.value?.kind).toBe('interactive')
+    runner.respond('continue')
+    expect(await run).toBe(true)
+    expect(events.slice(0, 4)).toEqual(['reconstruct', 'build a', 'stop a', 'gen-dem'])
+    expect(events.slice(4).sort()).toEqual(['build a', 'filter-cloud'])
   })
 })

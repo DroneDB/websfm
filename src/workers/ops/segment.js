@@ -1,4 +1,4 @@
-import { encode, decode } from '../../core/segment/sam2.js'
+import { encode, decode, NO_EMBEDDING } from '../../core/segment/sam2.js'
 
 // SAM2 smart-mask ops (F12). Two-phase, mirroring how the plan (TODO.md F12)
 // splits the model: `segmentEncode` runs the heavy image encoder ONCE per image
@@ -42,7 +42,10 @@ export function makeSegmentOps({ rasterize }) {
   // pre-thresholded low-res mask (see decode()).
   async function segmentDecode([uuid, points, options = {}], { emit } = {}) {
     const entry = cache.get(uuid)
-    if (!entry) throw new Error(`SAM2: no cached embedding for ${uuid} — run segmentEncode first`)
+    if (!entry)
+      throw Object.assign(new Error(`SAM2: no cached embedding for ${uuid} — run segmentEncode first`), {
+        code: NO_EMBEDDING,
+      })
     remember(uuid, entry) // touch LRU
     const onLog = emit ? (msg) => emit('log', [msg]) : undefined
     const { backend, sessionOpts, pick, maxShare } = options

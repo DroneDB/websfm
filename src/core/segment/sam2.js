@@ -31,6 +31,10 @@ import { modelUrl } from '../models/registry.js'
 import { modelBytes } from '../models/modelCache.js'
 import { pluralize } from '../textFormat.js'
 
+// The `code` of the error for a decode whose image is not encoded (any more): the worker
+// that held the embedding may have been ended to free its memory.
+export const NO_EMBEDDING = 'no-embedding'
+
 export const SAM2_INPUT_SIZE = 1024
 // ImageNet normalization — SAM2's SAM2Transforms resizes the image straight to
 // S×S (NO aspect-preserving letterbox/pad) then applies these; point coords are

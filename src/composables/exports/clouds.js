@@ -99,11 +99,11 @@ function logExportFrame(log, what, frame) {
 
 // The file of a point cloud (`format`: ply, ply-ascii, las, las14, laz, copc, xyz, e57),
 // for a download or a publication. `region`: keep only the points inside it (null: all).
-// → Blob
+// `signal`: ends a wait for the cloud's octree. → Blob
 export async function cloudFileBlob(
   cloud,
   { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null },
-  { exportSimilarity, log },
+  { exportSimilarity, log, signal = null },
 ) {
   const filtering = excludeClasses.length > 0 || !!region
   // A streamed cloud (core/lod/streamed.js) is written from its octree, node by node,
@@ -178,7 +178,7 @@ export async function cloudFileBlob(
   const octreeExport = octreeWhole || (octreeCapable && written * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES)
   if (octreeExport && !cloud.lod) {
     log(`"${cloud.name}": waiting for its octree, to write the file from it`, 'info', 'Export')
-    await useReconstructionStore().buildCloudLod(cloud.id)
+    await useReconstructionStore().buildCloudLod(cloud.id, undefined, { signal })
   }
   if (octreeExport && cloud.lod) {
     log(

@@ -155,6 +155,30 @@ describe('useWorkflowRunner and octree builds', () => {
     expect(holdBuilds).toHaveBeenCalledTimes(holds)
     expect(release).toHaveBeenCalledTimes(holds)
   })
+
+  it('lets them run during a question, and stops them when the stage runs after it', async () => {
+    const events = []
+    const runner = useWorkflowRunner({
+      state: ref({ ...state().value, sparse: true }),
+      runAutomated: async (type) => void events.push(type),
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+      holdBuilds: ({ stop }) => {
+        events.push(stop ? 'hold and stop' : 'hold')
+        return () => events.push('let go')
+      },
+    })
+    const workflow = createWorkflow('Run', ['gen-dem', 'reconstruct'])
+    workflow.defaults.warningPolicy = 'continue'
+    workflow.defaults.reusePolicy = 'rerun'
+    workflow.blocks[0].reusePolicy = 'ask'
+    const run = runner.start(workflow)
+    expect(runner.pause.value?.kind).toBe('reuse')
+    expect(events).toEqual(['hold', 'let go'])
+    runner.respond('rerun')
+    expect(await run).toBe(true)
+    expect(events).toEqual(['hold', 'let go', 'hold and stop', 'gen-dem', 'let go', 'reconstruct'])
+  })
 })
 
 describe('useWorkflowRunner quality gates', () => {

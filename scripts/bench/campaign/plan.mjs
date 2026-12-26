@@ -2,13 +2,15 @@
 //
 // The measured runs come in blocks of four, ABBA then BAAB in turn, so a drift of the
 // machine within a block or between two weighs on both builds alike. Two adjacent runs, one
-// of each build, are a pair. One AB pair before them warms the machine up and is not used.
+// of each build, are a pair. One AB pair at the start of
+// each session warms the machine up and is not used.
 
 import { isAbsolute, resolve } from 'node:path'
 import { MAX_PAIRS, MIN_PAIRS } from './stats.mjs'
 
 export const MODES = ['time', 'memory', 'quality']
-export const PROOFS = ['card', 'group', 'baseline', 'capacity', 'release']
+/** `self-test`: the runner tried on one block; it proves nothing about a build. */
+export const PROOFS = ['card', 'group', 'baseline', 'capacity', 'release', 'self-test']
 export const SIDES = ['A', 'B']
 
 export const blockSides = (block) => (block % 2 ? ['B', 'A', 'A', 'B'] : ['A', 'B', 'B', 'A'])
@@ -30,12 +32,16 @@ export const blockRuns = (block) => [0, 1, 2, 3].map((p) => slot(block, blockSid
 export const warmupRuns = () =>
   SIDES.map((side, position) => ({ warmup: true, block: null, position, pair: 0, side, order: 'AB', seq: position }))
 
-/** `pairs` as a campaign may fix it: even, from 6 to 20. */
-export function checkPairs(pairs) {
-  if (!Number.isInteger(pairs) || pairs % 2 || pairs < MIN_PAIRS || pairs > MAX_PAIRS)
-    throw new Error(`pairs must be an even number from ${MIN_PAIRS} to ${MAX_PAIRS}, not ${pairs}`)
+/** `pairs` as a campaign may fix it: even, from 6 (a self-test: 2) to 20. */
+export function checkPairs(pairs, proof) {
+  const least = proof === 'self-test' ? 2 : MIN_PAIRS
+  if (!Number.isInteger(pairs) || pairs % 2 || pairs < least || pairs > MAX_PAIRS)
+    throw new Error(`pairs must be an even number from ${least} to ${MAX_PAIRS}, not ${pairs}`)
   return pairs
 }
+
+/** The locked graphics clock, chosen for this card by a test (README ▸ GPU clock). */
+export const GPU_CLOCK_MHZ = 2700
 
 /**
  * The plan with its defaults and its paths made absolute. Relative paths are relative to
@@ -53,7 +59,7 @@ export function readPlan(raw, root) {
   if (raw.pairs === 'auto') {
     if (!raw.aa?.records || !(raw.aa.limit > 0) || !raw.aa.metric || !raw.aa.stage)
       fail('"pairs": "auto" needs "aa": { records, limit, stage, metric }')
-  } else checkPairs(raw.pairs)
+  } else checkPairs(raw.pairs, raw.proof)
   const side = (key) => {
     const s = raw[key]
     if (!s?.build) fail(`"${key}.build" (a frozen build) is missing`)
@@ -67,7 +73,9 @@ export function readPlan(raw, root) {
     b: side('b'),
     aa: raw.aa ? { ...raw.aa, records: at(raw.aa.records) } : null,
     computer: raw.computer ?? 'workstation',
-    gpuClockMHz: raw.gpuClockMHz ?? 2100,
+    gpuClockMHz: raw.gpuClockMHz ?? GPU_CLOCK_MHZ,
+    // A peak of memory is the app's only when the stages follow each other as in the app.
+    followApp: raw.followApp ?? (raw.mode === 'memory' || raw.proof === 'capacity'),
     night: raw.night ?? { start: '22:00', end: '07:00' },
   }
 }

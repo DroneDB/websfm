@@ -33,8 +33,9 @@ only the shape of the block counts; "off" counts cameras more than five times th
 error away. A reference tool's run is reused from an earlier run when the tool's version,
 its config, the photos and our runner are unchanged (each job's `record.json` says which).
 
-**Home ground.** WebSfM's defaults were developed on most of these sets: the regression gate
-holds ETH3D, South Building and Casa Grande, and quarry and PUTI were studied in depth. The
+**Home ground.** WebSfM's defaults were developed on most of these sets: ETH3D, South
+Building and Casa Grande are sets of the regression gate, and quarry and PUTI were studied
+in depth. The
 [held-out sets](#held-out-sets) were never used to tune it.
 
 ---

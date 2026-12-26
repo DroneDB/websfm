@@ -31,7 +31,8 @@
 // with `gpu: false` and for a learned detector that has no WebGPU path; SIFT is always
 // detected on the processor: a stage that uses another backend stops the run with exit
 // code 3, and no time is reported), measureGpu (GPU time per kind of pass, by timestamp
-// queries).
+// queries), followApp (each stage starts at once after the one before, as in the app, beside
+// a build of the octree; the bench's own work waits for the end).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
@@ -50,7 +51,8 @@ import {
   usedBackend,
   wrongBackend,
 } from './expectation.js'
-import { accountRun, mergeGpuTimes, stageTiming } from './accounting.js'
+import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
+import { checkFollowApp, followsApp } from './follow.js'
 import { spawn, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
 import { createWriteStream, createReadStream } from 'node:fs'
@@ -130,6 +132,7 @@ for (const k of [
   'exportOrthoCog',
   'holdBack',
   'measureGpu',
+  'followApp',
 ])
   if (args[k] !== undefined) cfg[k] = args[k]
 for (const k of ['detect', 'match', 'recon', 'videoImport'])
@@ -141,6 +144,8 @@ const name = cfg.name ?? 'bench'
 const stages = String(cfg.stages ?? 'detect,match,recon')
   .split(',')
   .map((s) => s.trim())
+const followApp = followsApp(cfg)
+if (followApp) checkFollowApp(stages, cfg)
 const port = Number(cfg.port ?? 4180)
 // Without `out`: today's scratch experiment (scripts/bench/lib/paths.mjs). Inside the eval root an
 // `out` must sit in exp/, results/ or ref/ (`npm run bench -- run` sets it).
@@ -390,6 +395,15 @@ let currentStage = null,
 const detectorBackends = new Map()
 // Octree builds run in the background, beside whatever stage is under way.
 const octreeBuilds = []
+// The clouds that should have an octree and have none after the last wait (their ids).
+let withoutOctree = []
+// What the app only logged as an error, or threw where nobody waits for it: the stage it
+// came in (null: between two) and the text.
+const loggedErrors = []
+const logError = (message) => {
+  loggedErrors.push({ stage: currentStage?.key ?? null, message })
+  result.loggedErrors = loggedErrors
+}
 let heap = null // worker heap sampler (lib/worker-heap.mjs), started with the page
 try {
   const page = browser.pages()[0] ?? (await browser.newPage())
@@ -406,6 +420,12 @@ try {
     )
   await stored('websfm.compute.workerCount', cfg.workers)
   await stored('websfm.dense.memBudgetGb', cfg.memBudgetGb)
+  // `memBudgetScope: "tab"`: the budget is the total of the tab (page, workers, WebAssembly),
+  // as the Hub sends it; without it the value is what one step may use.
+  await page.addInitScript(
+    ([k, v]) => (v ? localStorage.setItem(k, v) : localStorage.removeItem(k)),
+    ['websfm.dense.memBudgetScope', cfg.memBudgetScope ?? ''],
+  )
   // `gpu: false` is Settings ▸ Compute ▸ Use GPU off, which the app else turns on wherever
   // the browser has WebGPU.
   await page.addInitScript((off) => {
@@ -512,6 +532,7 @@ try {
       }
       logOut.write(fmt(e) + '\n')
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
+      if (e.level === 'error') logError(e.message)
       // What a learned matcher says it runs on (its sessions last the whole run).
       if (/^(LightGlue: .*backend webgpu|FlexGlue: .* on WebGPU)/.test(e.message)) learnedOnGpu = true
       const detector = detectorInLine(e.message)
@@ -535,6 +556,7 @@ try {
   page.on('pageerror', (err) => {
     logOut.write(`[page exception] ${err.message}\n`)
     console.error('[page exception]', err.message)
+    logError(`exception in the page: ${err.message}`)
   })
   if (cfg.dev)
     for (const [prefix, root] of [
@@ -549,6 +571,8 @@ try {
         })
   await page.goto(benchUrl)
   await page.waitForFunction(() => window.benchReady === true, null, { timeout: 120_000 })
+  if (!(await page.evaluate(() => typeof window.bench.stageNumbers === 'function')))
+    throw new Error('the bench page of this build is older than this runner: make the build again')
   // The adapter the run has. A stage of this run that expects WebGPU needs a hardware one.
   const adapter = await page.evaluate(() => window.bench.adapter())
   result.adapter = adapter
@@ -584,21 +608,41 @@ try {
       return { digest: null, digestError }
     }
   }
-  // The octrees being built in the background are waited for before the bench does work of
-  // its own (garbage collection, inventory, digests): the page hands out their chunks, so
-  // that work would lengthen them. The wait belongs to no stage's engine time.
-  const octreesDone = async () => {
+  // The numbers and the contents read from a product (tests/bench/bench.js ▸ STAGE_NUMBERS):
+  // plain numbers go in the stage itself, the rest that the gate compares in `content`.
+  const numbersOf = async (kind, name = null) => {
+    try {
+      return await page.evaluate(([k, n]) => window.bench.stageNumbers(k, n), [kind, name])
+    } catch (err) {
+      const numbersError = String(err?.message ?? err)
+      console.warn(`== numbers of ${kind} failed: ${numbersError}`)
+      return { numbersError }
+    }
+  }
+  const waitForOctrees = async () => {
     lastLogAt = Date.now()
     try {
-      await Promise.race([page.evaluate(() => window.bench.octreesIdle()), watchdog()])
+      withoutOctree = (await Promise.race([page.evaluate(() => window.bench.octreesIdle()), watchdog()])) ?? []
     } finally {
       for (const t of watchdog.timers.splice(0)) clearInterval(t)
     }
     await takeMeasured()
     for (const build of octreeBuilds.filter((b) => b.ok && b.digest === undefined)) {
-      Object.assign(build, await digestOf('octree', build.name))
+      Object.assign(build, { metrics: await numbersOf('octree', build.name) }, await digestOf('octree', build.name))
       if (build.digest) console.log(`== digest octree: ${build.digest}`)
     }
+  }
+  // The octrees being built in the background are waited for before the bench does work of
+  // its own (garbage collection, inventory, digests): the page hands out their chunks, so
+  // that work would lengthen them. The wait belongs to no stage's engine time.
+  // In a run that follows the app, the wait and that work come after the last stage.
+  const later = []
+  const octreesDone = async () => {
+    if (!followApp) await waitForOctrees()
+  }
+  const benchWork = async (work) => {
+    if (followApp) later.push(work)
+    else await work()
   }
 
   const t0 = Date.now()
@@ -728,7 +772,7 @@ try {
     console.log(`== memory ${label}: renderer heap ${gb(m.before)} → ${gb(m.after)} after GC`)
     ;(result.memory ??= {})[label] = m
   }
-  await memory('after ingest')
+  await benchWork(() => memory('after ingest'))
 
   const run = {
     detect: 'detect',
@@ -848,7 +892,9 @@ try {
         await page.waitForTimeout(3000)
       }
       const files = await Promise.all(saves)
-      result.stages[entry] = { ...r, files }
+      // The app writes a file or logs why not.
+      const lost = files.find((f) => f.error)?.error ?? (files.length || spec.expectFiles === 0 ? null : 'no file')
+      result.stages[entry] = { ...r, files, ok: !lost, ...(lost && { error: `export: ${lost}` }) }
       console.log(
         `== ${entry}: ${r.seconds.toFixed(1)} s, ${files.map((f) => `${f.file.split('/').pop()} (${f.error ?? `${(f.bytes / 1024 ** 2).toFixed(2)} MiB`})`).join(', ') || 'no file'}`,
       )
@@ -1230,6 +1276,16 @@ try {
       }
     }
     result.stages[key] = r
+    await benchWork(() => readProduct(stage, key, r))
+    await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+  }
+  // What the bench reads of a stage's product: its numbers, its content and its digest, after
+  // the stage's last span; what this leaves behind is collected before the next stage. The
+  // older FNV digest of a depth or mesh stage is `fnvDigest`.
+  const readProduct = async (stage, key, r) => {
+    const { heights, colours, patches, ...numbers } = await numbersOf(stage)
+    if (heights || colours || patches) r.content = { heights, colours, patches }
+    Object.assign(r, numbers)
     const {
       settings: _s,
       model: _m,
@@ -1239,51 +1295,88 @@ try {
       kpPerImage: _k,
       featureDigest: _f,
       engineSpans: _es,
-      ...numbers
+      content: _c,
+      ...told
     } = r
-    console.log(`== ${key}: ${JSON.stringify(numbers)}`)
+    console.log(`== ${key}: ${JSON.stringify(told)}`)
     if (stage !== 'recon') await memory(`after ${key}`)
     await inventory(`after ${key}`)
-    await digestStage(stage, r)
-    await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
-  }
-  // The stage's digest and its counts. The bench's time, after the stage's last span; what it
-  // read is collected before the next stage. The older FNV digest of a depth or mesh stage
-  // stays, as `fnvDigest`.
-  const digestStage = async (stage, r) => {
     const {
-      seconds: _s,
+      seconds: _sec,
       startEpochMs: _a,
       endEpochMs: _b,
       engineSeconds: _e,
-      engineSpans: _es,
       gpuIdleMs: _i,
       gpuPassesDropped: _d,
       ...rest
     } = r
     r.metrics = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === 'number'))
-    if (typeof r.digest === 'string') r.fnvDigest = r.digest
     Object.assign(r, await digestOf(stage))
     if (stage === 'mesh') {
-      const { digest: textured, ...failure } = await digestOf('texture')
+      const { digest: textured, ...failure } = await digestOf('texture', 'mesh')
       Object.assign(r, textured ? { textureDigest: textured } : failure)
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
     await page.evaluate(() => window.bench.collect())
   }
-  // The octree builds: stages of their own, run beside the others.
+  // The octree builds: stages of their own, run beside the others. A build that ended
+  // without a result failed only when its cloud has no octree at the end: the app builds
+  // again after a build that something else stopped.
   const addOctreeStages = async () => {
-    await octreesDone()
-    const keys = []
-    octreeBuilds
-      .sort((a, b) => a.startEpochMs - b.startEpochMs)
-      .forEach(({ startEpochMs, endEpochMs, name: _n, ...rest }, i) => {
-        const key = i ? `octree[${i + 1}]` : 'octree'
-        const build = { startEpochMs, endEpochMs }
-        result.stages[key] = { ...stageTiming([build], build), backend: null, digest: null, ...rest }
-        keys.push(key)
-      })
-    return keys
+    await waitForOctrees()
+    const stages = octreeStages(octreeBuilds, withoutOctree)
+    Object.assign(result.stages, stages)
+    return Object.keys(stages).filter((key) => stages[key].startEpochMs != null)
+  }
+  // The files the config asks for of a stage's product, and the scores that read them.
+  const writeFiles = async (stage, tag, entry) => {
+    if (stage === 'dense' && cfg.exportDense) await exportDense(tag)
+    if ((stage === 'recon' || stage === 'dense') && cfg.exportCloudsProject)
+      await exportCloudProject(stage === 'recon' ? 'sparse' : 'dense', tag)
+    if (stage === 'dense' && lidarCfg) await denseLidarCheck(entry)
+    if (stage === 'ortho') await exportOrtho(tag)
+    if (stage === 'automask' && cfg.exportMasks) await exportMasks(tag)
+    if ((stage === 'reseau' || stage === 'reseauhalves') && cfg.reseauTruth) {
+      // A synthetic block (synth_sat.py): each image's fit against the film truth.
+      const { reseauTruthCheck } = await import('../synth/reseau-truth.mjs')
+      const check = await reseauTruthCheck(cfg.reseauTruth, result.stages[entry]?.fits ?? [])
+      result.stages[entry].truth = check
+      delete result.stages[entry].fits
+      console.log(`== reseau vs truth: ${JSON.stringify(check)}`)
+      await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+    }
+    if (stage === 'texture') await exportTexturePages(tag)
+    if (stage === 'texturedump') {
+      const r = result.stages[entry]
+      const parts = []
+      for (let s = 0; s < r.size; s += 8 << 20) {
+        parts.push(
+          Buffer.from(await page.evaluate(([a, n]) => window.bench.textureDumpChunk(a, n), [s, 8 << 20]), 'base64'),
+        )
+      }
+      await writeFile(`${outPrefix}.texturedump.bin`, Buffer.concat(parts))
+      await writeFile(`${outPrefix}.texturedump.json`, JSON.stringify({ ...r.meta, images: cfg.images }, null, 1))
+      delete r.meta
+      console.log(`== texturedump: ${(r.size / 1024 ** 2).toFixed(1)} MiB → ${outPrefix}.texturedump.{json,bin}`)
+    }
+    if (stage === 'meshexport') {
+      const files = result.stages[entry]?.files ?? []
+      for (let i = 0; i < files.length; i++) {
+        const file = `${outPrefix}${tag ? `.${tag}` : ''}.export-${files[i].format}.${files[i].ext}`
+        const parts = []
+        for (let s = 0; s < files[i].size; s += 8 << 20) {
+          parts.push(
+            Buffer.from(
+              await page.evaluate(([k, a, n]) => window.bench.meshexportChunk(k, a, n), [i, s, 8 << 20]),
+              'base64',
+            ),
+          )
+        }
+        await writeFile(file, Buffer.concat(parts))
+        console.log(`== meshexport: ${files[i].format} ${(files[i].size / 1024 ** 2).toFixed(1)} MiB → ${file}`)
+      }
+    }
+    if (stage === 'dem' && (cfg.exportDem || cfg.hist?.refDem)) await exportDem(tag)
   }
   // A stage the loop runs without runStage (reopen, an export, an import) is timed here.
   let entryUnderWay = null
@@ -1517,57 +1610,12 @@ try {
       const [stage, tag] = entry.split(':')
       if (!run[stage]) throw new Error(`unknown stage ${stage}`)
       await runStage(stage, cfg[entry] ?? cfg[stage], entry)
-      if (stage === 'dense' && cfg.exportDense) await exportDense(tag)
-      if ((stage === 'recon' || stage === 'dense') && cfg.exportCloudsProject)
-        await exportCloudProject(stage === 'recon' ? 'sparse' : 'dense', tag)
-      if (stage === 'dense' && lidarCfg) await denseLidarCheck(entry)
-      if (stage === 'ortho') await exportOrtho(tag)
-      if (stage === 'automask' && cfg.exportMasks) await exportMasks(tag)
-      if ((stage === 'reseau' || stage === 'reseauhalves') && cfg.reseauTruth) {
-        // A synthetic block (synth_sat.py): each image's fit against the film truth.
-        const { reseauTruthCheck } = await import('../synth/reseau-truth.mjs')
-        const check = await reseauTruthCheck(cfg.reseauTruth, result.stages[entry]?.fits ?? [])
-        result.stages[entry].truth = check
-        delete result.stages[entry].fits
-        console.log(`== reseau vs truth: ${JSON.stringify(check)}`)
-        await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
-      }
-      if (stage === 'texture') await exportTexturePages(tag)
-      if (stage === 'texturedump') {
-        const r = result.stages[entry]
-        const parts = []
-        for (let s = 0; s < r.size; s += 8 << 20) {
-          parts.push(
-            Buffer.from(await page.evaluate(([a, n]) => window.bench.textureDumpChunk(a, n), [s, 8 << 20]), 'base64'),
-          )
-        }
-        await writeFile(`${outPrefix}.texturedump.bin`, Buffer.concat(parts))
-        await writeFile(`${outPrefix}.texturedump.json`, JSON.stringify({ ...r.meta, images: cfg.images }, null, 1))
-        delete r.meta
-        console.log(`== texturedump: ${(r.size / 1024 ** 2).toFixed(1)} MiB → ${outPrefix}.texturedump.{json,bin}`)
-      }
-      if (stage === 'meshexport') {
-        const files = result.stages[entry]?.files ?? []
-        for (let i = 0; i < files.length; i++) {
-          const file = `${outPrefix}${tag ? `.${tag}` : ''}.export-${files[i].format}.${files[i].ext}`
-          const parts = []
-          for (let s = 0; s < files[i].size; s += 8 << 20) {
-            parts.push(
-              Buffer.from(
-                await page.evaluate(([k, a, n]) => window.bench.meshexportChunk(k, a, n), [i, s, 8 << 20]),
-                'base64',
-              ),
-            )
-          }
-          await writeFile(file, Buffer.concat(parts))
-          console.log(`== meshexport: ${files[i].format} ${(files[i].size / 1024 ** 2).toFixed(1)} MiB → ${file}`)
-        }
-      }
-      if (stage === 'dem' && (cfg.exportDem || cfg.hist?.refDem)) await exportDem(tag)
+      await benchWork(() => writeFiles(stage, tag, entry))
     }
   }
   await closeEntry()
   const background = await addOctreeStages()
+  for (const work of later.splice(0)) await work()
   // Stages and gaps must add up to the run (accounting.js).
   const timed = Object.fromEntries(
     Object.entries(result.stages).filter(([, v]) => !Array.isArray(v) && v.startEpochMs != null),

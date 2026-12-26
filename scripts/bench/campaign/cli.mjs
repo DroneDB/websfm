@@ -3,9 +3,11 @@
 //   node scripts/bench/campaign/cli.mjs freeze <source tree> <build folder>
 //   node scripts/bench/campaign/cli.mjs run <plan.json> [--dir <campaign folder>]
 //   node scripts/bench/campaign/cli.mjs ratio <campaign folder | records.jsonl> [--limit 0.02] [--json]
+//   node scripts/bench/campaign/cli.mjs verdict <campaign folder>… --class exact [--stage depth] [--json]
 //   node scripts/bench/campaign/cli.mjs pairs <A/A campaign folder | records.jsonl> --limit 0.02
 //
-// `run` ends with 0 (done), 1 (failed) or 2 (not run: the night ended; start it again).
+// `run` ends with 0 (done), 1 (failed) or 2 (not run: the night ended; start it again);
+// `verdict` with 0 (accept), 1 (reject) or 2 (not proved).
 
 import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -14,16 +16,18 @@ import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { checkOut, EXP, expDir, repo } from '../lib/paths.mjs'
 import { fileHash, machine, photoList } from '../lib/record.mjs'
-import { describeBuild, freeze } from './build.mjs'
+import { checkSamePage, describeBuild, freeze } from './build.mjs'
 import { runCampaign } from './campaign.mjs'
+import { CLASSES, compare, judgeChange, METRICS, ratioOf } from './compare.mjs'
+import { driverHash } from './driver.mjs'
 import { createClockLock, releaseAtEnd } from './gpu-lock.mjs'
 import { readPlan } from './plan.mjs'
-import { appendRecord, compare, isInformation, METRICS, pairsOf, ratioOf, readRecords } from './records.mjs'
+import { appendRecord, pairsOf, readRecords } from './records.mjs'
 import { createExecutor, removeProfiles, systemClock, systemSensors } from './run.mjs'
 import { pairsNeeded } from './stats.mjs'
 
 const CAMPAIGN = 'campaign.json'
-const EXIT = { 'done': 0, 'failed': 1, 'not run': 2 }
+const EXIT = { 'done': 0, 'failed': 1, 'not run': 2, 'accept': 0, 'reject': 1, 'not proved': 2 }
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'))
 const writeJson = (file, value) => {
@@ -64,12 +68,16 @@ async function run(planFile, flags) {
   const earlier = existsSync(stateFile) ? readJson(stateFile) : null
 
   const builds = { A: describeBuild(plan.a.build), B: describeBuild(plan.b.build) }
+  checkSamePage(builds)
+  const driver = () => driverHash(plan.driver)
   const { sha256, files } = photoList(images, config) ?? {}
   if (!files) throw new Error(`no photos in ${images}`)
   // What must not change between the nights of one campaign.
   const fixed = {
     mode: plan.mode,
     proof: plan.proof,
+    driver: driver(),
+    followApp: plan.followApp,
     config: fileHash(plan.config),
     dataset: sha256,
     gpuClockMHz: plan.gpuClockMHz,
@@ -84,7 +92,7 @@ async function run(planFile, flags) {
   if (earlier)
     for (const [key, value] of Object.entries(fixed))
       if (JSON.stringify(value) !== JSON.stringify(key === 'pairs' ? earlier.pairs : earlier.fixed[key]))
-        throw new Error(`${key} changed since the campaign in ${dir} began: start a new one (--dir)`)
+        throw new Error(`"${key}" changed since the campaign in ${dir} began: start a new one (--dir)`)
   const pairs = earlier?.pairs ?? (plan.pairs === 'auto' ? pairsFromAA(plan.aa) : plan.pairs)
 
   const logFile = join(dir, 'campaign.log')
@@ -127,6 +135,8 @@ async function run(planFile, flags) {
   const execute = createExecutor({ plan, dir, images, children })
   const about = {
     campaign: plan.name,
+    driver: fixed.driver,
+    followApp: plan.followApp,
     config: { name: basename(plan.config), sha256: fixed.config },
     dataset: {
       name: plan.dataset?.name ?? basename(images),
@@ -136,7 +146,10 @@ async function run(planFile, flags) {
       role: plan.dataset?.role ?? null,
     },
     input: plan.input ?? null,
-    builds: { A: { ...builds.A, flags: plan.a.args }, B: { ...builds.B, flags: plan.b.args } },
+    builds: {
+      A: { ...builds.A, flags: plan.a.args, env: plan.a.env },
+      B: { ...builds.B, flags: plan.b.args, env: plan.b.env },
+    },
     environment: {
       computer: plan.computer,
       limitedProfile: plan.limitedProfile ?? null,
@@ -144,6 +157,7 @@ async function run(planFile, flags) {
       threads: availableParallelism(),
       ramLimitBytes: plan.ramLimitBytes ?? null,
       memoryBudgetGb: config.memBudgetGb ?? null,
+      memoryBudgetScope: config.memBudgetScope ?? null,
       detail: plan.detail ?? config.depth?.quality ?? null,
       meshQuality: plan.meshQuality ?? null,
       driver: machine().driver,
@@ -162,6 +176,7 @@ async function run(planFile, flags) {
       lock,
       execute: (r) => (running = execute(r)),
       log,
+      driver,
       aborted: () => interrupted,
     })
     save(end)
@@ -177,18 +192,38 @@ async function run(planFile, flags) {
 
 const fixed = (v) => (v == null ? '-' : v.toFixed(4))
 
+// The records of a campaign; an error when there are none.
+function recordsOf(path) {
+  const records = readRecords(path)
+  if (!records.length) throw new Error(`no run records (schema 2) in ${path}`)
+  return records
+}
+
 function ratio(path, flags) {
-  const report = compare(readRecords(path), { limit: flags.limit ? Number(flags.limit) : undefined })
-  if (!report.campaign) throw new Error(`no run records (schema 2) in ${path}`)
+  const report = compare(recordsOf(path), { limit: flags.limit ? Number(flags.limit) : undefined })
   if (flags.json) return console.log(JSON.stringify(report, null, 2))
   console.log(`${report.campaign} (${report.mode}): ${report.pairs} of ${report.planned} pairs, ratio B/A, 95 %`)
   for (const r of report.rows)
     console.log(
       `${r.stage.padEnd(14)} ${r.metric.padEnd(15)} ${fixed(r.ratio)}  [${fixed(r.low)}, ${fixed(r.high)}]  ` +
-        `n=${r.pairs}${r.information ? '  information' : r.verdict ? `  ${r.verdict}` : ''}`,
+        `n=${r.pairs}  ${r.information ? 'information' : r.verdict}`,
     )
+  const digests = Object.entries(report.digests)
+  if (digests.length) console.log(`digests: ${digests.map(([stage, state]) => `${stage} ${state}`).join(', ')}`)
   for (const f of report.failures)
     console.log(`run ${f.seq} (${f.side}${f.warmup ? ', warm-up' : ''}): ${f.state}: ${f.reason}`)
+}
+
+function verdict(paths, flags) {
+  if (!flags.class) throw new Error(`verdict needs --class: ${Object.keys(CLASSES).join(', ')}`)
+  const result = judgeChange(paths.map(recordsOf), { kind: flags.class, stage: flags.stage })
+  if (flags.json) console.log(JSON.stringify(result, null, 2))
+  else {
+    console.log(`${result.verdict.toUpperCase()} (class ${flags.class})`)
+    for (const text of result.reasons) console.log(`- ${text}`)
+    for (const text of result.notes) console.log(`  ${text}`)
+  }
+  process.exitCode = EXIT[result.verdict]
 }
 
 function pairsFor(path, flags) {
@@ -199,7 +234,7 @@ function pairsFor(path, flags) {
   if (pairs.length < 2) throw new Error(`no complete block in ${path}`)
   const stages = [...new Set(pairs.flatMap(({ a }) => Object.keys(a.stages))), 'total']
   for (const stage of stages)
-    for (const metric of METRICS[records[0].mode].filter((m) => !isInformation(m))) {
+    for (const metric of Object.keys(METRICS[records[0].mode])) {
       const r = ratioOf(pairs, stage, metric)
       if (r?.sd == null) continue
       const n = pairsNeeded(r.sd, limit)
@@ -209,17 +244,23 @@ function pairsFor(path, flags) {
 
 const { values: flags, positionals } = parseArgs({
   allowPositionals: true,
-  options: { dir: { type: 'string' }, limit: { type: 'string' }, json: { type: 'boolean' } },
+  options: {
+    ...Object.fromEntries(['dir', 'limit', 'class', 'stage'].map((k) => [k, { type: 'string' }])),
+    json: { type: 'boolean' },
+  },
 })
 const [verb, first, second] = positionals
 const verbs = {
   freeze: () => console.log(JSON.stringify(freeze(first, second), null, 2)),
   run: () => run(first, flags),
   ratio: () => ratio(first, flags),
+  verdict: () => verdict(positionals.slice(1), flags),
   pairs: () => pairsFor(first, flags),
 }
 if (!verbs[verb] || !first || (verb === 'freeze' && !second)) {
-  console.error('usage: freeze <tree> <build> | run <plan.json> [--dir d] | ratio <dir> [--limit x] | pairs <dir>')
+  console.error(
+    'usage: freeze <tree> <build> | run <plan.json> [--dir d] | ratio <dir> [--limit x] | verdict <dir>… --class c | pairs <dir>',
+  )
   process.exit(1)
 }
 try {

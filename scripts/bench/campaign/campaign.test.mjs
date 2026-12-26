@@ -2,25 +2,29 @@
 // runs, the waiting, the resume on the next night, and the clock released whatever happens.
 import { describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runCampaign } from './campaign.mjs'
-import { createClockLock, END_SIGNALS } from './gpu-lock.mjs'
+import { createClockLock, END_SIGNALS, processIdentity } from './gpu-lock.mjs'
 import { readPlan } from './plan.mjs'
 import { nightWindow, unmet } from './quiet.mjs'
-import { compare } from './records.mjs'
+import { compare } from './compare.mjs'
+import { driverHash, moduleFiles, pageHash } from './driver.mjs'
 
 const at = (day, h, m = 0) => new Date(2027, 0, day, h, m).getTime()
 const MINUTE = 60_000
+const AT_WORK = { gpuBusy: 95, gpuMHz: 2092 }
 const QUIET = { load1: 0.5, psiCpuSome10: 0, cpuTempC: 45, gpuTempC: 32, gpuBusy: [] }
 
 /** A computer that does what the test says. `runs(n, run)` may change the n-th run's outcome. */
 function world({ now = at(10, 23), mode = 'time', pairs = 6, runMin = 5, readings = [], runs, records = [] } = {}) {
-  const w = { now, log: [], records: [...records], sides: [], locked: false, locks: 0, reads: 0 }
+  const w = { now, log: [], records: [...records], sides: [], locked: false, locks: 0, reads: 0, driver: 'd1' }
   w.options = {
     plan: { mode, pairs, proof: 'card', gpuClockMHz: 2100, night: { start: '22:00', end: '07:00' } },
-    about: { campaign: 'c', builds: { A: {}, B: {} }, environment: { driver: '1', kernel: '2' } },
+    about: { campaign: 'c', driver: 'd1', builds: { A: {}, B: {} }, environment: { driver: '1', kernel: '2' } },
+    driver: () => w.driver,
     records: w.records.slice(),
     append: (r) => w.records.push(r),
     clock: { now: () => w.now, sleep: async (ms) => void (w.now += ms) },
@@ -34,7 +38,7 @@ function world({ now = at(10, 23), mode = 'time', pairs = 6, runMin = 5, reading
       const out = {
         exit: 0,
         result: { browserVersion: '150', adapter: 'x', stages: { match: { seconds: run.side === 'A' ? 10 : 9 } } },
-        samples: [{ t: startedAtMs, throttle: 0 }],
+        samples: [{ t: startedAtMs, throttle: 0, ...AT_WORK }],
         startedAtMs,
         finishedAtMs: w.now,
       }
@@ -62,7 +66,48 @@ describe('order', () => {
     const plan = { name: 'n', mode: 'time', proof: 'card', config: 'c.json', a: { build: 'a' }, b: { build: 'b' } }
     for (const pairs of [4, 7, 22, undefined]) expect(() => readPlan({ ...plan, pairs }, '/r')).toThrow(/pairs/)
     expect(readPlan({ ...plan, pairs: 20 }, '/r').a.build).toBe('/r/a')
+    expect(readPlan({ ...plan, pairs: 2, proof: 'self-test' }, '/r').pairs).toBe(2)
     expect(() => readPlan({ ...plan, pairs: 'auto' }, '/r')).toThrow(/aa/)
+  })
+})
+
+describe('the plan', () => {
+  it('lets the stages follow each other as in the app where memory is measured', () => {
+    const plan = { name: 'n', pairs: 6, config: 'c.json', a: { build: 'a' }, b: { build: 'b' } }
+    const follows = (more) => readPlan({ ...plan, ...more }, '/r').followApp
+    expect(follows({ mode: 'time', proof: 'card' })).toBe(false)
+    expect(follows({ mode: 'memory', proof: 'card' })).toBe(true)
+    expect(follows({ mode: 'time', proof: 'capacity' })).toBe(true)
+    expect(follows({ mode: 'memory', proof: 'card', followApp: false })).toBe(false)
+  })
+})
+
+describe('the code that measures', () => {
+  it('ends the campaign when it changes', async () => {
+    const w = world({ runs: (n) => void (n === 4 && (w.driver = 'd2')) })
+    await expect(w.run()).rejects.toThrow(/changed during the campaign/)
+    expect(w.sides).toHaveLength(4)
+    expect(w.records.every((r) => r.driver === 'd1')).toBe(true)
+    expect(w.locked).toBe(false)
+  })
+
+  it('is the runner with all it imports, the sampler, and the page of each build', () => {
+    const driver = fileURLToPath(new URL('../websfm/run-bench.mjs', import.meta.url))
+    const names = moduleFiles([driver]).map((f) => f.split('/').at(-1))
+    expect(names).toEqual(expect.arrayContaining(['run-bench.mjs', 'accounting.js', 'follow.js', 'worker-heap.mjs']))
+    expect(driverHash(driver)).toMatch(/^[0-9a-f]{64}$/)
+
+    const tree = mkdtempSync(join(tmpdir(), 'tree-'))
+    const page = join(tree, 'tests/bench')
+    mkdirSync(page, { recursive: true })
+    expect(pageHash(tree)).toBeNull()
+    writeFileSync(join(page, 'bench.js'), "import './probe.js'\nimport '/src/app.js'\nimport '../../src/x.js'\n")
+    writeFileSync(join(page, 'probe.js'), 'a')
+    const before = pageHash(tree)
+    writeFileSync(join(page, 'other.test.js'), 'b')
+    expect(pageHash(tree)).toBe(before)
+    writeFileSync(join(page, 'probe.js'), 'c')
+    expect(pageHash(tree)).not.toBe(before)
   })
 })
 
@@ -120,8 +165,18 @@ describe('the morning limit', () => {
 
     const second = world({ now: at(10, 22), records: first.records, runMin: 30 })
     expect(await second.run()).toMatchObject({ state: 'done' })
-    expect(second.records.filter((r) => r.warmup)).toHaveLength(2)
+    // Each night warms the machine up again, and only once.
+    expect(second.sides.join('')).toBe('AB' + 'BAAB' + 'ABBA')
+    expect(second.records.filter((r) => r.warmup).map((r) => r.attempt)).toEqual([1, 1, 2, 2])
     expect(compare(second.records).pairs).toBe(6)
+  })
+
+  it('does not warm up for a block that would not fit after it', async () => {
+    const first = world({ now: at(10, 3), runMin: 30 })
+    await first.run()
+    const late = world({ now: at(11, 3, 30), records: first.records, runMin: 30 })
+    expect(await late.run()).toMatchObject({ state: 'not run' })
+    expect(late.sides).toEqual([])
   })
 
   it('is "not run" when the machine stays busy until the morning', async () => {
@@ -134,7 +189,7 @@ describe('the morning limit', () => {
 
 describe('runs that fail', () => {
   it('repeats the whole block after a throttled run', async () => {
-    const w = world({ runs: (n) => (n === 4 ? { samples: [{ t: 0, throttle: 0x20 }] } : null) })
+    const w = world({ runs: (n) => (n === 4 ? { samples: [{ t: 0, throttle: 0x20, ...AT_WORK }] } : null) })
     expect(await w.run()).toMatchObject({ state: 'done' })
     expect(w.sides.join('')).toBe('AB' + 'AB' + 'ABBA' + 'BAAB' + 'ABBA')
     expect(w.records[3].result).toMatchObject({ state: 'rejected-noise', reason: 'thermal throttling of the GPU' })
@@ -161,6 +216,19 @@ describe('runs that fail', () => {
     expect(timed.sides).toHaveLength(2 + 2 + 12)
     // Heat changes no memory figure.
     const memory = world({ mode: 'memory', runs: unread })
+    await memory.run()
+    expect(memory.records[3].result.state).toBe('ok')
+  })
+
+  it('rejects a time from a GPU that did not work at the locked clock', async () => {
+    const slow = (n) => (n === 4 ? { samples: [{ t: 0, throttle: 0x04, gpuBusy: 99, gpuMHz: 1950 }] } : null)
+    const timed = world({ runs: slow })
+    expect(await timed.run()).toMatchObject({ state: 'done' })
+    expect(timed.records[3].result).toMatchObject({
+      state: 'rejected-noise',
+      reason: 'the GPU ran at another clock than 2100 MHz while it worked (1950 to 1950 MHz)',
+    })
+    const memory = world({ mode: 'memory', runs: slow })
     await memory.run()
     expect(memory.records[3].result.state).toBe('ok')
   })
@@ -197,19 +265,25 @@ describe('GPU clock lock', () => {
   const setup = ({ alive = {}, fail = () => false } = {}) => {
     const marker = join(mkdtempSync(join(tmpdir(), 'lock-')), 'sub', 'lock.json')
     const calls = []
+    const watched = []
     const lock = createClockLock({
       marker,
       nvidiaSmi: (args) => (calls.push(args.join(' ')), { ok: !fail(args[0]), output: 'no' }),
       identity: (pid) => (pid === process.pid ? 'me' : (alive[pid] ?? null)),
+      watch: (file) => {
+        if (fail('watch')) throw new Error('no watchdog')
+        watched.push(file)
+      },
       log: () => {},
     })
-    return { lock, marker, calls }
+    return { lock, marker, calls, watched }
   }
 
   it('locks, keeps a marker while it holds, and releases once', () => {
-    const { lock, marker, calls } = setup()
+    const { lock, marker, calls, watched } = setup()
     lock.lock(2100)
     lock.lock(2100)
+    expect(watched).toEqual([marker])
     expect(existsSync(marker)).toBe(true)
     lock.release()
     lock.close()
@@ -244,7 +318,7 @@ describe('GPU clock lock', () => {
         import { appendFileSync } from 'node:fs'
         import { createClockLock, releaseAtEnd } from ${JSON.stringify(new URL('./gpu-lock.mjs', import.meta.url).href)}
         const nvidiaSmi = (args) => (appendFileSync(${JSON.stringify(calls)}, args[0] + '\\n'), { ok: true, output: '' })
-        const lock = createClockLock({ marker: ${JSON.stringify(join(dir, 'lock.json'))}, nvidiaSmi })
+        const lock = createClockLock({ marker: ${JSON.stringify(join(dir, 'lock.json'))}, nvidiaSmi, watch: () => {} })
         releaseAtEnd(lock, () => process.exit(7))
         lock.lock(2100)
         setInterval(() => {}, 1000)`
@@ -256,11 +330,41 @@ describe('GPU clock lock', () => {
     },
   )
 
+  // A campaign that is killed outright: its watchdog, with a `sudo` that only writes down
+  // what it is asked.
+  it.skipIf(process.platform !== 'linux')('is released by the watchdog when the campaign is killed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lock-'))
+    const marker = join(dir, 'lock.json')
+    const calls = join(dir, 'calls')
+    writeFileSync(join(dir, 'sudo'), `#!/bin/sh\nprintf "%s\\n" "$*" >> ${calls}\n`)
+    chmodSync(join(dir, 'sudo'), 0o755)
+    const campaign = `
+        import { createClockLock, startWatchdog } from ${JSON.stringify(new URL('./gpu-lock.mjs', import.meta.url).href)}
+        const watch = (marker) => startWatchdog(marker, { service: false })
+        createClockLock({ marker: ${JSON.stringify(marker)}, watch }).lock(2100)
+        setInterval(() => {}, 1000)`
+    const env = { ...process.env, PATH: dir + delimiter + process.env.PATH }
+    const child = spawn(process.execPath, ['--input-type=module', '-e', campaign], { env })
+    await new Promise((r) => child.stdout.once('data', r))
+    await new Promise((r) => setTimeout(r, 1500))
+    expect(readFileSync(calls, 'utf8')).toBe('-n nvidia-smi -lgc 2100,2100\n')
+    expect(JSON.parse(readFileSync(marker, 'utf8')).identity).toBe(processIdentity(child.pid))
+    child.kill('SIGKILL')
+    for (let i = 0; i < 100 && existsSync(marker); i++) await new Promise((r) => setTimeout(r, 100))
+    expect(readFileSync(calls, 'utf8')).toBe('-n nvidia-smi -lgc 2100,2100\n-n nvidia-smi -rgc\n')
+    expect(existsSync(marker)).toBe(false)
+  })
+
   it('releases after a failed lock, and keeps the marker after a failed release', () => {
     const noLock = setup({ fail: (arg) => arg === '-lgc' })
     expect(() => noLock.lock.lock(2100)).toThrow(/cannot be locked/)
     expect(noLock.calls).toEqual(['-lgc 2100,2100', '-rgc'])
     expect(existsSync(noLock.marker)).toBe(false)
+
+    // No lock without a watchdog.
+    const alone = setup({ fail: (arg) => arg === 'watch' })
+    expect(() => alone.lock.lock(2100)).toThrow(/no watchdog/)
+    expect(alone.calls).toEqual(['-rgc'])
 
     const noRelease = setup({ fail: (arg) => arg === '-rgc' })
     noRelease.lock.lock(2100)

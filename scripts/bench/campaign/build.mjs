@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { pageHash } from './driver.mjs'
 
 const FROZEN = 'frozen.json'
 
@@ -39,7 +40,16 @@ export function describeBuild(dir) {
     dirty: made.dirty ?? null,
     wasmSha256: made.wasmSha256 ?? null,
     contentSha256: content,
+    pageSha256: made.pageSha256 ?? null,
   }
+}
+
+/** Throws when two builds measure themselves in different ways, or one does not say how. */
+export function checkSamePage({ A, B }) {
+  if (!A.pageSha256 || !B.pageSha256 || A.pageSha256 !== B.pageSha256)
+    throw new Error(
+      'the two builds do not have the same bench page (tests/bench): bring the measurement code of today to both trees and freeze them again',
+    )
 }
 
 /** Build the source tree `tree` into `out` with the bench's build config. */
@@ -68,6 +78,8 @@ export function freeze(tree, out) {
     commit,
     dirty: changes == null ? null : changes !== '',
     wasmSha256: treeHash(join(tree, 'src/wasm'), (f) => f.endsWith('.wasm')),
+    // The code that measures from inside the page.
+    pageSha256: pageHash(tree),
     builtAt: new Date().toISOString(),
   }
   writeFileSync(join(out, FROZEN), JSON.stringify(made, null, 2) + '\n')

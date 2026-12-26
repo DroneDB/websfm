@@ -1,10 +1,6 @@
-// The run record: samples attributed to stages by time, how a run ended, and the ratio of a
-// campaign from its lines alone.
+// The run record: samples attributed to stages by time, and how a run ended.
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { appendRecord, compare, machineReadings, outcomeOf, readRecords, stagesOf } from './records.mjs'
+import { machineReadings, outcomeOf, stagesOf } from './records.mjs'
 
 // A line every 500 ms from t = 1000; the browser appears at 1500 and is gone at 4500.
 const line = (t, v) => ({ t, throttle: 0, cpuMHz: 4000, gpuTempC: 40, cpuTempC: 50, ...v })
@@ -57,6 +53,8 @@ describe('stages', () => {
       peakVramBytes: 7,
       peakDiskBytes: 50,
       fallbacks: false,
+      ok: true,
+      error: null,
       units: null,
       digest: null,
     })
@@ -101,6 +99,11 @@ describe('stages', () => {
     expect(gpu({}).gpuPassesDropped).toBeNull()
   })
 
+  it('keeps that a stage failed', () => {
+    const stages = { octree: { ...timing([1750, 2750]), ok: false, error: 'full' } }
+    expect(stagesOf({ stages }, []).stages.octree).toMatchObject({ ok: false, error: 'full' })
+  })
+
   it('gives null, never 0, where no sample can say', () => {
     const { stages } = stagesOf(result, samples)
     expect(stages.late).toMatchObject({ cpuSeconds: null, peakPssBytes: null, gpuBusySeconds: null })
@@ -114,6 +117,20 @@ describe('stages', () => {
     expect(machineReadings([...samples, line(4000, { throttle: null })]).gpuThrottled).toBeNull()
     expect(machineReadings([]).gpuThrottled).toBeNull()
   })
+
+  it('says whether the GPU held the locked clock while it worked', () => {
+    const held = (...pairs) =>
+      machineReadings(
+        pairs.map(([gpuBusy, gpuMHz], t) => line(t, { gpuBusy, gpuMHz })),
+        2000,
+      ).gpuClockHeld
+    expect(held([95, 1995], [0, 300], [99, 2090])).toBe(true) // an idle GPU may go slower
+    expect(held([95, 1995], [99, 1890])).toBe(false)
+    expect(held([95, 1995], [99, 2110])).toBe(false)
+    // The use is of the time before: a single sample at the edge of the work is none.
+    expect(held([80, 300], ...Array(30).fill([99, 2000]))).toBe(true)
+    expect(held([null, 2000], [99, null])).toBeNull()
+  })
 })
 
 describe('how a run ended', () => {
@@ -121,70 +138,18 @@ describe('how a run ended', () => {
   it.each([
     [{ exit: 0, result: { stages: {} } }, 'ok'],
     [{ exit: 0, result: failed('boom') }, 'crash'],
+    // What a run that ends by itself only reports.
+    [{ exit: 0, result: { stages: { octree: { ok: false } } } }, 'crash'],
+    [
+      { exit: 0, result: { stages: {}, loggedErrors: [{ stage: 'dem', message: 'Array buffer allocation failed' }] } },
+      'oom',
+    ],
+    [{ exit: 0, result: { stages: { octree: { ok: true } }, loggedErrors: [] } }, 'ok'],
     [{ exit: 1, result: null }, 'crash'],
     [{ exit: 3, result: { error: 'stage match ran on wasm' } }, 'wrong-backend'],
     [{ exit: 1, result: failed('GPU run without the GPU (lost mid-run)') }, 'gpu-lost'],
     [{ exit: 1, result: failed('RangeError: Array buffer allocation failed') }, 'oom'],
   ])('%o is %s', (run, state) => {
     expect(outcomeOf(run).state).toBe(state)
-  })
-})
-
-describe('comparison', () => {
-  const record = (side, pair, wall, more = {}) => ({
-    schema: 2,
-    campaign: 'c',
-    mode: 'time',
-    pairs: 2,
-    warmup: false,
-    block: 0,
-    attempt: 1,
-    night: '2027-01-01',
-    pair,
-    side,
-    stages: { match: { wallSeconds: wall * 3, engineSeconds: wall } },
-    total: { wallSeconds: wall * 4, engineSeconds: wall * 2 },
-    result: { state: 'ok', reason: null },
-    ...more,
-  })
-  const block = [record('A', 1, 10), record('B', 1, 11), record('B', 2, 22), record('A', 2, 20)]
-
-  it('reads a cut file and schema 2 lines only, and recomputes the ratio', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'rec-'))
-    writeFileSync(join(dir, 'records.jsonl'), '{"schema":1,"tool":"websfm"}\n{"schema":2,"cut')
-    const warm = record('A', 0, 99, { warmup: true, block: null })
-    // A rejected earlier attempt of the block does not count, and is reported.
-    const rejected = record('A', 1, 50, { result: { state: 'rejected-noise', reason: 'hot' } })
-    for (const r of [warm, rejected, ...block.map((r) => ({ ...r, attempt: 2 }))]) appendRecord(dir, r)
-    expect(readRecords(dir)).toHaveLength(6)
-    const report = compare(readRecords(dir))
-    expect(report).toMatchObject({ campaign: 'c', pairs: 2, failures: [{ state: 'rejected-noise' }] })
-    expect(report.rows.map((r) => `${r.stage}.${r.metric}`)).toEqual([
-      'match.engineSeconds',
-      'match.wallSeconds',
-      'total.engineSeconds',
-      'total.wallSeconds',
-    ])
-    expect(report.rows[0].ratio).toBeCloseTo(1.1, 10)
-  })
-
-  it('leaves out a block that is incomplete or spans two nights', () => {
-    expect(compare(block.slice(0, 3)).pairs).toBe(0)
-    expect(compare([...block.slice(0, 3), { ...block[3], night: '2027-01-02' }]).pairs).toBe(0)
-  })
-
-  it('does not prove a change with fewer pairs than planned or a wide interval', () => {
-    expect(compare(block, { limit: 0.5 }).rows[0].verdict).toBeNull()
-    const noisy = [block[0], block[1], record('B', 2, 40), block[3]]
-    expect(compare(noisy, { limit: 0.02 }).rows[0].verdict).toBe('not proved')
-    const planned = block.map((r) => ({ ...r, pairs: 6 }))
-    expect(compare(planned, { limit: 0.5 }).rows[0].verdict).toBe('not proved')
-    // The wall time is information: it proves nothing, and refutes nothing.
-    expect(compare(planned, { limit: 0.5 }).rows[1]).toMatchObject({ information: true, verdict: null })
-  })
-
-  it('reports no time from a memory run', () => {
-    const memory = block.map((r) => ({ ...r, mode: 'memory' }))
-    expect(compare(memory).rows).toEqual([])
   })
 })

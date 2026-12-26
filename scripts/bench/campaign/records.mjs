@@ -1,11 +1,10 @@
 // The run record (schema 2: one JSON line per run), its values attributed to the stages from
-// the sampler's lines by time, and the comparison of A and B computed from the lines alone.
+// the sampler's lines by time, and the pairs of a campaign (compare.mjs judges them).
 // The bench's record.json (schema 1) is another file and stays as it is.
 
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { chainSpans, spansSeconds } from '../websfm/accounting.js'
-import { pairedRatio, narrowEnough } from './stats.mjs'
 
 export const SCHEMA = 2
 export const RECORDS = 'records.jsonl'
@@ -115,9 +114,29 @@ export function resources(samples, spans) {
 
 // NVML's clock event reasons for heat: the software and the hardware thermal slowdown.
 const THERMAL = 0x20 | 0x40
+// A sample in which the whole GPU works at least this share of the time (percent) shows the
+// clock it works at; an idle GPU may show another one.
+const BUSY = 50
+// How far that clock may be from the locked one, and in how many of those samples it may be
+// farther: NVML's use is that of the time before, so the edges of the work show in a few.
+const CLOCK_TOLERANCE = 0.05
+const CLOCK_EDGES = 0.05
 
-/** The machine while a run was sampled. `gpuThrottled` is null when it cannot be said. */
-export function machineReadings(samples) {
+// Whether the GPU, when it worked, did so at the clock it is locked at: null when no sample
+// can say.
+function clockHeld(samples, lockedMHz) {
+  const read = samples.filter((s) => s.gpuBusy != null && s.gpuMHz != null)
+  if (!lockedMHz || !read.length) return null
+  const busy = read.filter((s) => s.gpuBusy >= BUSY)
+  const off = busy.filter((s) => Math.abs(s.gpuMHz / lockedMHz - 1) > CLOCK_TOLERANCE)
+  return off.length <= CLOCK_EDGES * busy.length
+}
+
+/**
+ * The machine while a run was sampled. `gpuThrottled` is null when it cannot be said, and
+ * `gpuClockHeld` too (`lockedMHz`: the clock the GPU is locked at).
+ */
+export function machineReadings(samples, lockedMHz = null) {
   const throttle = values(samples, 'throttle')
   const hot = throttle.some((m) => m & THERMAL)
   const mhz = values(samples, 'cpuMHz')
@@ -127,6 +146,7 @@ export function machineReadings(samples) {
     cpuMaxTempC: max(values(samples, 'cpuTempC')),
     gpuMaxTempC: max(values(samples, 'gpuTempC')),
     gpuClockSeenMHz: clock.length ? { min: -max(clock.map((v) => -v)), max: max(clock) } : null,
+    gpuClockHeld: clockHeld(samples, lockedMHz),
     gpuThrottled: hot ? true : throttle.length && throttle.length === samples.length ? false : null,
   }
 }
@@ -135,10 +155,18 @@ export function machineReadings(samples) {
 
 const message = (e) => (e == null ? null : typeof e === 'string' ? e : (e.message ?? JSON.stringify(e)))
 
+// What a run that went on to its end only reports: a stage that says it failed (`error`, or
+// `ok: false`: the octree in the background, an import), or an error the app logged.
+function failureIn(result) {
+  for (const [key, s] of Object.entries(result?.stages ?? {}))
+    if (s?.error || s?.ok === false) return `${key}: ${message(s.error) ?? 'failed'}`
+  const logged = result?.loggedErrors?.[0]
+  return logged ? `${logged.stage ?? 'between two stages'}: logged the error "${logged.message}"` : null
+}
+
 /** How a run ended: ok, oom, crash, gpu-lost or wrong-backend (and the reason). */
 export function outcomeOf({ exit, signal, result, logTail }) {
-  const stageError = Object.entries(result?.stages ?? {}).find(([, s]) => s?.error)
-  const error = message(result?.error) ?? (stageError ? `${stageError[0]}: ${message(stageError[1].error)}` : null)
+  const error = message(result?.error) ?? failureIn(result)
   if (exit === 0 && !error && result) return { state: 'ok', reason: null, exit }
   const reason = error ?? (logTail || (signal ? `ended by ${signal}` : `exit ${exit}, no result`))
   let state = 'crash'
@@ -167,6 +195,8 @@ function stageRecord(s, samples) {
   const start = s.startEpochMs ?? null
   const end = s.endEpochMs ?? null
   return {
+    ok: s.ok !== false && !s.error,
+    error: message(s.error),
     backend: s.backend ?? null,
     units: s.units ?? null,
     wallSeconds: start != null && end != null ? seconds(end - start) : (s.seconds ?? null),
@@ -175,6 +205,7 @@ function stageRecord(s, samples) {
     ...resources(samples, s.engineSpans),
     ...gpuTimes(s),
     digest: s.digest ?? null,
+    textureDigest: s.textureDigest ?? null,
     metrics: s.metrics ?? null,
     fallbacks: s.fallbacks ?? s.fellBack ?? null,
   }
@@ -200,9 +231,9 @@ export function stagesOf(result, samples) {
   }
 }
 
-// ── comparison ──
+// ── the pairs of a campaign ──
 
-const ok = (r) => r.result.state === 'ok'
+export const ok = (r) => r.result.state === 'ok'
 
 /**
  * The blocks that count: of each block, the last attempt that has four good runs in one night.
@@ -235,67 +266,4 @@ export function pairsOf(records) {
         return { a: of('A'), b: of('B') }
       }),
     )
-}
-
-export const METRICS = {
-  time: ['engineSeconds', 'wallSeconds'],
-  memory: [
-    'peakPssBytes',
-    'peakAnonBytes',
-    'peakVramBytes',
-    'bytesWritten',
-    'peakDiskBytes',
-    'cpuSeconds',
-    'gpuBusySeconds',
-  ],
-  quality: [],
-}
-
-/** Whether a metric is only reported: the wall time holds the bench's own work. */
-export const isInformation = (metric) => metric === 'wallSeconds'
-
-const valueOf = (r, stage, metric) => (stage === 'total' ? r.total : r.stages[stage])?.[metric]
-
-/** The ratio B/A of one metric of one stage over pairs; pairs without both values are left out. */
-export function ratioOf(pairs, stage, metric) {
-  return pairedRatio(
-    pairs
-      .map(({ a, b }) => ({ a: valueOf(a, stage, metric), b: valueOf(b, stage, metric) }))
-      .filter(({ a, b }) => a > 0 && b > 0),
-  )
-}
-
-/**
- * A campaign's result from its records. Each mode reports only what it measures: a time from
- * a run that was not a time run is not evidence.
- * @param {object[]} records
- * @param {{ limit?: number }} [o] the change the campaign must show (0.02 = 2 %)
- */
-export function compare(records, { limit } = {}) {
-  const pairs = pairsOf(records)
-  const first = records[0]
-  const stages = [...new Set(pairs.flatMap(({ a, b }) => [...Object.keys(a.stages), ...Object.keys(b.stages)]))]
-  const rows = []
-  for (const stage of [...stages, 'total'])
-    for (const metric of METRICS[first?.mode] ?? []) {
-      const r = ratioOf(pairs, stage, metric)
-      if (!r) continue
-      if (isInformation(metric)) {
-        rows.push({ stage, metric, ...r, information: true, verdict: null })
-        continue
-      }
-      const short = r.pairs < (first.pairs ?? r.pairs)
-      const proved = !limit || (!short && narrowEnough(r.halfWidth, limit))
-      rows.push({ stage, metric, ...r, verdict: proved ? null : 'not proved' })
-    }
-  return {
-    campaign: first?.campaign ?? null,
-    mode: first?.mode ?? null,
-    pairs: pairs.length,
-    planned: first?.pairs ?? null,
-    rows,
-    failures: records
-      .filter((r) => !ok(r))
-      .map((r) => ({ seq: r.seq, side: r.side, warmup: r.warmup, state: r.result.state, reason: r.result.reason })),
-  }
 }

@@ -129,6 +129,7 @@ export function createExecutor({ plan, dir, images, children }) {
           plan.driver,
           ...['--config', plan.config, '--build', side.build],
           ...['--out', join(folder, 'run'), '--profile', profile],
+          ...['--followApp', String(plan.followApp)],
           ...side.args,
         ],
         { stdio: ['ignore', log, log], env: { ...process.env, ...side.env } },

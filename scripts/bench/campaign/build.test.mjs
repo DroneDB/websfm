@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describeBuild } from './build.mjs'
+import { checkSamePage, describeBuild } from './build.mjs'
 
 describe('describeBuild', () => {
   it('refuses a build that does not name its commit', () => {
@@ -16,5 +16,12 @@ describe('describeBuild', () => {
     expect(() => describeBuild(dir)).toThrow(/which commit/)
     frozen({ commit: 'abc', dirty: false })
     expect(describeBuild(dir)).toMatchObject({ commit: 'abc', dirty: false, wasmSha256: null })
+  })
+  it('compares two builds only when they measure themselves in the same way', () => {
+    const build = (pageSha256) => ({ pageSha256 })
+    expect(() => checkSamePage({ A: build('x'), B: build('x') })).not.toThrow()
+    for (const other of ['y', null])
+      expect(() => checkSamePage({ A: build('x'), B: build(other) })).toThrow(/bench page/)
+    expect(() => checkSamePage({ A: build(null), B: build(null) })).toThrow(/freeze them again/)
   })
 })

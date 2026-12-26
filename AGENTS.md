@@ -74,13 +74,18 @@ Rules that are easy to miss:
   to `FORMAT_MIGRATIONS` (`src/core/formatMigrations.js`) with a unit test, and commits
   a new fixture (`node scripts/fixtures/make-project-fixture.mjs <dir>`), all in one
   commit. `PROJECT_FORMAT_MIN` rises only at a release.
-- A change to detection, matching, verification or SfM (`crates/sift`, `crates/matching`,
-  `crates/reconstruction`, `src/core/features/`, `src/core/sfm/`, `src/stores/matching/`,
-  or their sections of `tuning.js` and `defaults.user.js`) runs the regression gate before
-  it is called done: `npm run gate:sfm` (CPU, ~10 min) for SfM alone, `npm run gate`
-  (GPU, ~15 min, one block of each kind: close range, indoor, drone, film) for anything
-  that changes what matching produces. Give the gate's table in the commit message. A
-  synthetic test or a run on one kind of block is not evidence that nothing else broke
+- A change to a processing step, from detection to texture (`crates/`, `src/core/features/`,
+  `src/core/sfm/`, `src/core/dense/`, `src/core/products/`, `src/stores/matching/`,
+  `src/stores/reconstruction/`, `src/workers/ops/`, `src/workers/gpu/`, or their sections of
+  `tuning.js` and `defaults.user.js`), runs the regression gate before it is called done:
+  `npm run gate` (GPU, ~5 min: a drone block from the photos to the textured mesh). On the
+  GPU, driver and Chrome of the baseline every output must be byte-identical; a change meant
+  to alter a step's output names it (`npm run gate -- --changed depth`), and that step and
+  the later ones are judged by their numbers. Give the gate's lines in the commit message.
+  For SfM alone, `npm run gate:sfm` replays saved inputs on the CPU.
+- A synthetic test or a run on one kind of block is not evidence that nothing else broke:
+  what can hit close range or film scans also runs the gate's extra sets
+  (`--sets scripts/bench/suites/gate-extra-sets.json`) where their photos are
   ([docs/conventions.md](docs/conventions.md) ▸ *An option or not*).
 - Bench runs (WebSfM, COLMAP, Metashape, ODM) start with `npm run bench`: it puts each
   run in `exp/<date>-<topic>/` or `results/` with a `record.json` of what it ran on

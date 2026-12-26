@@ -194,6 +194,10 @@ class Browser:
         self.io = None
         self.util = None  # (time, percent) of the last known GPU use
 
+    def is_root(self, pid):
+        """Whether this process starts a tree that is counted."""
+        return has_argument(read(f'/proc/{pid}/cmdline') or '', self.argument)
+
     def scan(self):
         """pid -> stat of every process of the browser that is there now."""
         stats = {}
@@ -203,7 +207,7 @@ class Browser:
                 if s:
                     stats[int(d)] = s
         roots = {p for p, k in self.known.items() if p in stats and stats[p]['start'] == k['start']}
-        roots |= {p for p in stats if p not in roots and has_argument(read(f'/proc/{p}/cmdline') or '', self.argument)}
+        roots |= {p for p in stats if p not in roots and self.is_root(p)}
         children = {}
         for p, s in stats.items():
             children.setdefault(s['ppid'], []).append(p)

@@ -718,16 +718,28 @@ describe('createCogBuilder (a COG from blocks)', () => {
       gdalNoData: 'nan',
       gdalMetadata: (stats) => demGdalMetadata({ stats, unit: 'm' }),
     }
-    const builder = createCogBuilder(demSpec, { blockSize: 16, previewMaxDim: 20 })
+    const blocks = []
     for (let row0 = 0; row0 < h; row0 += 16)
       for (let col0 = 0; col0 < w; col0 += 16) {
         const bw = Math.min(16, w - col0),
           bh = Math.min(16, h - row0),
           out = new Float32Array(bw * bh)
         for (let r = 0; r < bh; r++) out.set(data.subarray((row0 + r) * w + col0, (row0 + r) * w + col0 + bw), r * bw)
-        await builder.addBlock({ col0, row0, width: bw, height: bh, data: out })
+        blocks.push({ col0, row0, width: bw, height: bh, data: out })
       }
-    const { parts, preview } = await builder.finish()
+    const write = async (list, spec = demSpec) => {
+      const builder = createCogBuilder(spec, { blockSize: 16, previewMaxDim: 20 })
+      for (const b of list) await builder.addBlock(b)
+      return builder.finish()
+    }
+    const { parts, preview } = await write(blocks)
+    // The same figures, to the last bit, for blocks that workers finish in another order.
+    const figures = []
+    const recorded = { ...demSpec, gdalMetadata: (stats) => (figures.push(stats), '') }
+    const uneven = blocks.map((b) => ({ ...b, data: b.data.map((v, i) => v + Math.sin(i + b.col0) / 3) }))
+    await write(uneven, recorded)
+    await write([...uneven].reverse(), recorded)
+    expect(figures[1]).toEqual(figures[0])
     // The 20×12 overview: a cell over the hole is NaN, one beside it the mean of its heights
     // (x 10, 11 → 110.5) — never NaN-poisoned by a neighbouring hole cell.
     expect([preview.width, preview.height]).toEqual([20, 12])

@@ -852,7 +852,7 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
     )
       throw new Error(`createCogBuilder: block at ${col0},${row0} (${bw}×${bh}) is not on the ${blockSize} grid`)
     if (data.length !== bw * bh * spp) throw new Error('createCogBuilder: block data length mismatch')
-    stats?.add(data)
+    stats?.add(data, row0 * width + col0)
     let cur = { data, width: bw, height: bh }
     const last = accLevel >= 0 ? accLevel : levels.length - 1
     for (let k = 0; k <= last; k++) {
@@ -920,18 +920,23 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
 // and gdalinfo read them, so a DEM opens with its height range stretched and its unit
 // named instead of scanning the whole file first.
 
-/** Statistics of the first band, skipping nodata (and NaN): add blocks, then result(). */
+/**
+ * Statistics of the first band, skipping nodata (and NaN): add blocks, then result(). Each
+ * block is summed on its own and the sums are joined in the order of `at` (the block's place
+ * in the raster), so blocks that arrive in another order give the same figures.
+ */
 export function createRasterStats(spp = 1, gdalNoData = null) {
   const nd = gdalNoData == null || String(gdalNoData).toLowerCase() === 'nan' ? null : Number(gdalNoData)
-  let n = 0,
-    total = 0,
+  const blocks = []
+  let total = 0,
     min = Infinity,
-    max = -Infinity,
-    ref = null,
-    sum = 0,
-    sum2 = 0
+    max = -Infinity
   return {
-    add(data) {
+    add(data, at = blocks.length) {
+      let n = 0,
+        ref = null,
+        sum = 0,
+        sum2 = 0
       for (let i = 0; i < data.length; i += spp) {
         total++
         const v = data[i]
@@ -945,10 +950,22 @@ export function createRasterStats(spp = 1, gdalNoData = null) {
         if (v < min) min = v
         if (v > max) max = v
       }
+      if (n) blocks.push({ at, n, ref, sum, sum2 })
     },
     /** { min, max, mean, stddev, validPercent }, or null when no cell holds a value. */
     result() {
-      if (!n) return null
+      if (!blocks.length) return null
+      blocks.sort((a, b) => a.at - b.at)
+      const { ref } = blocks[0]
+      let n = 0,
+        sum = 0,
+        sum2 = 0
+      for (const b of blocks) {
+        const shift = b.ref - ref
+        n += b.n
+        sum += b.sum + b.n * shift
+        sum2 += b.sum2 + 2 * shift * b.sum + b.n * shift * shift
+      }
       const m = sum / n
       return {
         min,

@@ -55,6 +55,35 @@ function handleMessage(e) {
   if (ok) entry.resolve(result)
   else entry.reject(e.data.errorMsg ? userError(e.data.errorMsg) : new Error(error))
   if (fatal) retireWorker(entry.worker, error)
+  endStoppedWorkers()
+}
+
+// A call with a `signal` is work its caller can give up (an octree build that must make
+// room for a step). A job cannot be interrupted, only its worker ended, and that would
+// take the other jobs on it: so once the signal aborts, the worker is ended as soon as
+// it holds nothing but given-up jobs, which then reject with the signal's reason. Until
+// then it takes no new unpinned call (leastLoadedSlot), and a job that finishes first
+// resolves as usual.
+function endStoppedWorkers() {
+  if (!workers) return
+  for (let i = 0; i < workers.length; i++) {
+    const w = workers[i]
+    let stopped = 0,
+      others = 0
+    for (const entry of pending.values()) {
+      if (entry.worker !== w) continue
+      if (entry.signal?.aborted) stopped++
+      else others++
+    }
+    if (!stopped || others) continue
+    for (const [id, entry] of pending) {
+      if (entry.worker !== w) continue
+      pending.delete(id)
+      entry.reject(entry.signal.reason)
+    }
+    w.terminate()
+    workers[i] = spawn(i)
+  }
 }
 
 // A worker whose WebAssembly trapped: its other jobs fail with the same cause, and a
@@ -280,6 +309,23 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
   return true
 }
 
+// End every worker with no job in flight, however busy the others are: what it holds (a
+// run's WebAssembly heap, garbage no collection reaches, its GPU device and model
+// sessions) goes back, and its slot gets a new worker on its next call. → the number ended.
+export function endIdleWorkers() {
+  if (!workers) return 0
+  const busy = new Set()
+  for (const { worker } of pending.values()) busy.add(worker)
+  let ended = 0
+  workers.forEach((w, i) => {
+    if (!w || busy.has(w)) return
+    w.terminate()
+    workers[i] = null
+    ended++
+  })
+  return ended
+}
+
 // A fresh worker in one pool slot, when no job is pending on it (false otherwise). For a
 // run whose solves leave a wasm heap at its high-water mark: a heap reused for the next
 // solve grows past what that solve needs (Build Mesh's tiles), a fresh one does not.
@@ -317,7 +363,9 @@ export function configureWorkerPoolSize(value) {
 // so it would look the least loaded and take every call; it is skipped while any slot lives.
 function leastLoadedSlot(pool, avoid) {
   const inFlight = new Map(pool.map((w) => [w, 0]))
-  for (const { worker } of pending.values()) if (inFlight.has(worker)) inFlight.set(worker, inFlight.get(worker) + 1)
+  // A worker waiting to be ended (endStoppedWorkers) comes last.
+  for (const { worker, signal } of pending.values())
+    if (inFlight.has(worker)) inFlight.set(worker, inFlight.get(worker) + (signal?.aborted ? Infinity : 1))
   const skip = avoid != null && pool.length > 1 ? avoid % pool.length : -1
   const gaveUp = (slot) => !pool[slot] && (startFailures[slot] ?? 0) >= MAX_START_FAILURES
   const anyLive = pool.some((_, slot) => !gaveUp(slot))
@@ -334,8 +382,9 @@ function leastLoadedSlot(pool, avoid) {
 function call(
   op,
   args,
-  { transfer = [], onEvent, onTiming, worker: pinned, avoid, background = BACKGROUND_OPS.has(op) } = {},
+  { transfer = [], onEvent, onTiming, worker: pinned, avoid, background = BACKGROUND_OPS.has(op), signal } = {},
 ) {
+  if (signal?.aborted) return Promise.reject(signal.reason)
   if (pendingCancel !== null && !background) {
     const reason = pendingCancel
     pendingCancel = null
@@ -362,10 +411,13 @@ function call(
       onTiming,
       worker,
       background,
+      signal,
       started: performance.now(),
       postMessageMs: 0,
     }
     pending.set(id, entry)
+    // (one listener a signal, however many of its jobs: the same function is added once)
+    signal?.addEventListener('abort', endStoppedWorkers, { once: true })
     try {
       // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
       worker.postMessage({ id, op, args }, postableTransfer(transfer))
@@ -735,11 +787,12 @@ export function buildPyramid(blob, { onProgress } = {}) {
 // Any other event goes to `onEvent(ev, args)` (Stage A's per-map 'map' stream).
 // `worker` pins the call to one pool slot (a caller spreading one job over the pool).
 function streamingOp(op) {
-  return (input, { onLog, onProgress, onEvent, transfer = [], worker, background } = {}) =>
+  return (input, { onLog, onProgress, onEvent, transfer = [], worker, background, signal } = {}) =>
     call(op, [input], {
       transfer,
       worker,
       background,
+      signal,
       onEvent: (ev, args) => {
         if (ev === 'log') onLog?.(...args)
         else if (ev === 'progress') onProgress?.(...args)

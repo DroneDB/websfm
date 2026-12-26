@@ -16,6 +16,23 @@ node scripts/bench/campaign/cli.mjs pairs <A/A campaign folder> --limit 0.02
 memory-capped scope as any heavy job (`../CLAUDE.md`). It ends with 0 (done), 1 (failed) or
 2 (not run: the night ended).
 
+`freeze` writes `frozen.json` beside the build: the commit, whether the tree had changes, the
+hash of the WebAssembly modules. `run` refuses a build without it.
+
+The page that a run drives (`tests/bench/`) is part of the build, so an older version is
+frozen with the measurement code of today: the commits that made or changed the bench, its
+digests and the GPU timing, on top of the old commit, and nothing else.
+
+```sh
+git worktree add -b start-measured ../websfm-start <start commit>
+cd ../websfm-start && git cherry-pick <the measurement commits, oldest first> && npm ci
+git diff --stat <start commit> -- src crates   # only measurement code may show here
+cd - && node scripts/bench/campaign/cli.mjs freeze ../websfm-start <build A>
+```
+
+The record then names the commit of that branch: keep the branch. Freeze both builds again when
+the measurement code changes.
+
 ## Plan
 
 ```json

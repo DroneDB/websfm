@@ -27,9 +27,11 @@
 // with `detect:new` { overwrite: false }, `match:new` { onlyNewPairs: true } and
 // `recon:add` { addToModel: true }), browser ("chrome", default, or "firefox": the
 // same run in Playwright's Firefox, without Chrome's memory probes or WebGPU flags),
-// expect ({ match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm with
-// `gpu: false`: a stage that uses another backend stops the run with exit code 3, and no
-// time is reported), measureGpu (GPU time per kind of pass, by timestamp queries).
+// expect ({ detect, match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm
+// with `gpu: false` and for a learned detector that has no WebGPU path; SIFT is always
+// detected on the processor: a stage that uses another backend stops the run with exit
+// code 3, and no time is reported), measureGpu (GPU time per kind of pass, by timestamp
+// queries).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
@@ -37,12 +39,14 @@ import { startWorkerHeapSampler } from '../lib/worker-heap.mjs'
 import { checkOut, scratchOut } from '../lib/paths.mjs'
 import { loadReference } from '../lib/reference.mjs'
 import { isSoftwareAdapter } from '../../../src/workers/gpu/softwareAdapter.js'
+import { learnedDetector } from '../../../src/core/features/learnedDetectors.js'
 import {
   BackendError,
   WRONG_BACKEND_EXIT,
+  detectorInLine,
   expectedBackends,
   fallbackInLine,
-  stageFamily,
+  stageExpectation,
   usedBackend,
   wrongBackend,
 } from './expectation.js'
@@ -338,7 +342,7 @@ if (chromeGpu && !cfg.headed && !(cfg.chromeArgs ?? []).includes('--enable-unsaf
   console.warn(
     `== gpu: ${hasDisplay ? 'headless run' : 'no display'} without the WebGPU flags: a stage that expects WebGPU stops the run`,
   )
-const expected = expectedBackends(cfg)
+expectedBackends(cfg) // a mistake in `expect` stops here
 const measureGpu = !!cfg.measureGpu && cfg.measureGpu !== 'false'
 // Chrome rounds timestamp queries to 100 µs without its developer features.
 if (measureGpu && !isFirefox) cfg.chromeArgs = [...(cfg.chromeArgs ?? []), '--enable-webgpu-developer-features']
@@ -370,12 +374,20 @@ const result = {
   commit: gitCommit(),
   stages: {},
 }
-// The stage under way, the page's adapter as text, and a backend failure seen in a log
-// line, which closes the browser: the stage would only go on, much slower.
+// The stages that are the bench's own checks, waits and set-up: none of it the app's work.
+const BENCH_ONLY = new Set([
+  ...['lod', 'pool', 'sensor', 'stats', 'radial', 'region', 'regioncheck', 'georefkey'],
+  ...['gcpreport', 'togglepair', 'tietracks', 'texturedump'],
+])
+// The stage under way (with the family and backend it is held to), the page's adapter as
+// text, and a backend failure seen in a log line, which closes the browser: the stage would
+// only go on, much slower.
 let currentStage = null,
   adapterText = 'unknown',
   backendFailure = null,
   learnedOnGpu = false
+// The backends each learned detector said it runs on (its sessions last the whole run).
+const detectorBackends = new Map()
 // Octree builds run in the background, beside whatever stage is under way.
 const octreeBuilds = []
 let heap = null // worker heap sampler (lib/worker-heap.mjs), started with the page
@@ -502,10 +514,15 @@ try {
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
       // What a learned matcher says it runs on (its sessions last the whole run).
       if (/^(LightGlue: .*backend webgpu|FlexGlue: .* on WebGPU)/.test(e.message)) learnedOnGpu = true
+      const detector = detectorInLine(e.message)
+      if (detector)
+        detectorBackends.set(
+          detector.detector,
+          (detectorBackends.get(detector.detector) ?? new Set()).add(detector.backend),
+        )
       // The stage left the GPU it expects: stop now, not hours later.
       const left = fallbackInLine(e.message, isSoftwareAdapter)
-      const family = currentStage && stageFamily(currentStage.stage)
-      if (!backendFailure && left && left.family === family && expected[family] === 'webgpu') {
+      if (!backendFailure && left && currentStage?.family === left.family && currentStage.backend === 'webgpu') {
         const why = left.software ? `a software adapter (${left.software})` : `left the GPU: ${e.message}`
         backendFailure = new BackendError(currentStage.key, adapterText, why)
         browser.close().catch(() => {})
@@ -543,8 +560,8 @@ try {
   if (!adapter || adapter.software) {
     const names = cfg.variants?.length ? [...stages, 'match'] : stages
     const needs = names
-      .map((e) => e.split(':')[0])
-      .find((st) => st !== 'mesh' && expected[stageFamily(st)] === 'webgpu')
+      .map((e) => ({ stage: e.split(':')[0], settings: cfg[e] ?? cfg[e.split(':')[0]] }))
+      .find((s) => s.stage !== 'mesh' && stageExpectation(s.stage, s.settings, cfg)?.backend === 'webgpu')?.stage
     if (needs)
       throw new BackendError(needs, adapterText, adapter ? 'a software adapter, not a GPU' : 'no WebGPU adapter')
   }
@@ -555,6 +572,33 @@ try {
     const m = await page.evaluate(() => window.bench.takeMeasured())
     octreeBuilds.push(...m.octree)
     return m
+  }
+  // The digest of what a stage made (tests/bench/digest.js; `name`: which octree), or why
+  // there is none: a digest that fails does not fail the run. → { digest, digestError? }
+  const digestOf = async (kind, name = null) => {
+    try {
+      return { digest: await page.evaluate(([k, n]) => window.bench.stageDigest(k, n), [kind, name]) }
+    } catch (err) {
+      const digestError = String(err?.message ?? err)
+      console.warn(`== digest of ${kind} failed: ${digestError}`)
+      return { digest: null, digestError }
+    }
+  }
+  // The octrees being built in the background are waited for before the bench does work of
+  // its own (garbage collection, inventory, digests): the page hands out their chunks, so
+  // that work would lengthen them. The wait belongs to no stage's engine time.
+  const octreesDone = async () => {
+    lastLogAt = Date.now()
+    try {
+      await Promise.race([page.evaluate(() => window.bench.octreesIdle()), watchdog()])
+    } finally {
+      for (const t of watchdog.timers.splice(0)) clearInterval(t)
+    }
+    await takeMeasured()
+    for (const build of octreeBuilds.filter((b) => b.ok && b.digest === undefined)) {
+      Object.assign(build, await digestOf('octree', build.name))
+      if (build.digest) console.log(`== digest octree: ${build.digest}`)
+    }
   }
 
   const t0 = Date.now()
@@ -611,7 +655,7 @@ try {
     images: added,
     seconds: (ingestCall.endEpochMs - t0) / 1000,
     ...(video ? { video } : {}),
-    ...stageTiming((await takeMeasured()).spans, ingestCall, { waitOnly: reuse }),
+    ...stageTiming((await takeMeasured()).spans, ingestCall, { benchOnly: reuse }),
     backend: null,
   }
   // `hist` (scripts/bench/hist/README.md): a historical block's certificate focal +
@@ -1119,7 +1163,8 @@ try {
     heap.take()
     if (stage === 'recon' && cfg.dumpSfmInput) await page.evaluate(() => window.bench.armSfmCapture())
     await takeMeasured() // what came before is not this stage's
-    currentStage = { stage, key }
+    const expectation = stageExpectation(stage, s, cfg)
+    currentStage = { stage, key, ...expectation }
     const call = { startEpochMs: Date.now() }
     let r
     try {
@@ -1141,15 +1186,16 @@ try {
     if (backendFailure) throw backendFailure
     const measured = await takeMeasured()
     currentStage = null
-    // `lod` is the bench waiting for the background build, none of it the app's work.
-    Object.assign(r, stageTiming(measured.spans, call, { waitOnly: stage === 'lod' }), { backend: null })
+    Object.assign(r, stageTiming(measured.spans, call, { benchOnly: BENCH_ONLY.has(stage) }), { backend: null })
     Object.assign(r, mergeGpuTimes(measured.gpu))
-    const family = stageFamily(stage)
-    if (family) {
-      r.backend = usedBackend(family, { ...measured, learned: learnedOnGpu })
-      const why = wrongBackend(stage, expected[family], r.backend)
+    if (expectation) {
+      const detector = learnedDetector(s?.detector)?.label
+      const detect = [...(detectorBackends.get(detector) ?? [])]
+      r.backend = usedBackend(expectation.family, { ...measured, detect, learned: learnedOnGpu })
+      const why = wrongBackend(stage, expectation.backend, r.backend)
       if (why) throw new BackendError(key, adapterText, why)
     }
+    await octreesDone()
     if (stage === 'match' && measured.match?.gpuMatches)
       r.units = { gpu: measured.match.gpuMatches.full + measured.match.gpuMatches.gate, cpu: measured.match.fallbacks }
     if (stage === 'recon' && lidarCfg) {
@@ -1192,6 +1238,7 @@ try {
       rawPerPair: _rp,
       kpPerImage: _k,
       featureDigest: _f,
+      engineSpans: _es,
       ...numbers
     } = r
     console.log(`== ${key}: ${JSON.stringify(numbers)}`)
@@ -1200,8 +1247,8 @@ try {
     await digestStage(stage, r)
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
   }
-  // The digest of what the stage made (tests/bench/digest.js), and its counts. The bench's
-  // time, after the stage's last span. The older FNV digest of a depth or mesh stage
+  // The stage's digest and its counts. The bench's time, after the stage's last span; what it
+  // read is collected before the next stage. The older FNV digest of a depth or mesh stage
   // stays, as `fnvDigest`.
   const digestStage = async (stage, r) => {
     const {
@@ -1209,44 +1256,31 @@ try {
       startEpochMs: _a,
       endEpochMs: _b,
       engineSeconds: _e,
+      engineSpans: _es,
       gpuIdleMs: _i,
       gpuPassesDropped: _d,
       ...rest
     } = r
     r.metrics = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === 'number'))
-    const of = async (kind) => {
-      try {
-        return await page.evaluate((k) => window.bench.stageDigest(k), kind)
-      } catch (err) {
-        console.warn(`== digest of ${kind} failed: ${err?.message ?? err}`)
-        r.digestError = String(err?.message ?? err)
-        return null
-      }
-    }
     if (typeof r.digest === 'string') r.fnvDigest = r.digest
-    r.digest = await of(stage)
+    Object.assign(r, await digestOf(stage))
     if (stage === 'mesh') {
-      const textured = await of('texture')
-      if (textured) r.textureDigest = textured
+      const { digest: textured, ...failure } = await digestOf('texture')
+      Object.assign(r, textured ? { textureDigest: textured } : failure)
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
+    await page.evaluate(() => window.bench.collect())
   }
-  // The octree builds: stages of their own, run beside the others. Waits first for one
-  // still under way, which the browser's closing would cut short.
+  // The octree builds: stages of their own, run beside the others.
   const addOctreeStages = async () => {
-    const limit = Date.now() + 3600e3
-    for (let idle = 0; idle < 2 && Date.now() < limit;) {
-      await new Promise((r) => setTimeout(r, 1000))
-      idle = (await page.evaluate(() => window.bench.octreeBuilds())) ? 0 : idle + 1
-    }
-    await takeMeasured()
+    await octreesDone()
     const keys = []
     octreeBuilds
       .sort((a, b) => a.startEpochMs - b.startEpochMs)
-      .forEach(({ startEpochMs, endEpochMs, ok }, i) => {
+      .forEach(({ startEpochMs, endEpochMs, name: _n, ...rest }, i) => {
         const key = i ? `octree[${i + 1}]` : 'octree'
-        const engineSeconds = (endEpochMs - startEpochMs) / 1000
-        result.stages[key] = { startEpochMs, endEpochMs, engineSeconds, backend: null, ok }
+        const build = { startEpochMs, endEpochMs }
+        result.stages[key] = { ...stageTiming([build], build), backend: null, digest: null, ...rest }
         keys.push(key)
       })
     return keys
@@ -1260,7 +1294,9 @@ try {
     const r = result.stages[entry]
     if (!r || Array.isArray(r) || r.startEpochMs != null) return
     const call = { startEpochMs, endEpochMs: Date.now() }
-    Object.assign(r, stageTiming((await takeMeasured()).spans, call), { backend: null })
+    const benchOnly = BENCH_ONLY.has(entry.split(':')[0])
+    Object.assign(r, stageTiming((await takeMeasured()).spans, call, { benchOnly }), { backend: null })
+    await octreesDone()
   }
   if (cfg.variants?.length) {
     // Detect once, then per variant: re-match (from no pairs) only when its match settings
@@ -1539,6 +1575,7 @@ try {
   const account = accountRun({ startEpochMs: t0, endEpochMs: Date.now(), stages: timed, background })
   for (const [key, added] of Object.entries(account.stages)) Object.assign(result.stages[key], added)
   result.totalSeconds = account.totalSeconds
+  result.engineSeconds = account.engineSeconds
   result.gaps = account.gaps
   if (account.error) throw new Error(`time accounting: ${account.error}`)
   result.finishedAt = new Date().toISOString()

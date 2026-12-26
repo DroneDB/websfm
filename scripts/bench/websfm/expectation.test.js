@@ -1,11 +1,20 @@
 import { describe, it, expect } from 'vitest'
 import { isSoftwareAdapter } from '../../../src/workers/gpu/softwareAdapter.js'
-import { expectedBackends, fallbackInLine, stageFamily, usedBackend, wrongBackend } from './expectation.js'
+import {
+  detectorInLine,
+  expectedBackends,
+  fallbackInLine,
+  stageExpectation,
+  stageFamily,
+  usedBackend,
+  wrongBackend,
+} from './expectation.js'
 
 describe('expectedBackends', () => {
   it('is WebGPU unless the config turns the GPU off or names a stage', () => {
-    expect(expectedBackends({})).toEqual({ match: 'webgpu', depth: 'webgpu', texture: 'webgpu' })
+    expect(expectedBackends({})).toEqual({ detect: 'webgpu', match: 'webgpu', depth: 'webgpu', texture: 'webgpu' })
     expect(expectedBackends({ gpu: false, expect: { depth: 'webgpu' } })).toEqual({
+      detect: 'wasm',
       match: 'wasm',
       depth: 'webgpu',
       texture: 'wasm',
@@ -16,8 +25,27 @@ describe('expectedBackends', () => {
   })
 })
 
+describe('stageExpectation', () => {
+  const detect = (detector, cfg = {}) => stageExpectation('detect', { detector }, cfg)
+
+  it('holds a learned detector to WebGPU, one without it to the processor, and SIFT to nothing', () => {
+    expect(detect('superpoint')).toEqual({ family: 'detect', backend: 'webgpu' })
+    expect(detect('aliked', { gpu: false })).toEqual({ family: 'detect', backend: 'wasm' })
+    expect(detect('disk')).toEqual({ family: 'detect', backend: 'wasm' })
+    expect(detect('disk', { expect: { detect: 'webgpu' } }).backend).toBe('webgpu')
+    expect(detect('sift')).toBeNull()
+    expect(stageExpectation('detect', undefined, {})).toBeNull()
+    expect(stageExpectation('mesh', {}, { expect: { texture: 'wasm' } })).toEqual({
+      family: 'texture',
+      backend: 'wasm',
+    })
+  })
+})
+
 describe('fallbackInLine', () => {
   it.each([
+    ['detect', 'SuperPoint: first run — backend wasm (CPU; WebGPU via ORT is Chromium-only for now — use Chrome)'],
+    ['detect', 'ALIKED: WebGPU path failed at 4000×3000 (std::bad_alloc) — falling back to CPU WASM for inputs …'],
     ['depth', 'Depth maps: backend = WASM (CPU)'],
     ['depth', 'Depth maps: GPU requested but no adapter — using WASM (CPU)'],
     ['depth', 'Depth maps: GPU error on a.jpg (lost) — this map on the CPU (WASM); the next tries the GPU again'],
@@ -38,7 +66,15 @@ describe('fallbackInLine', () => {
     })
   })
 
+  it('reads the backend of a learned detector', () => {
+    const line = (backend) => `SuperPoint: first run — backend ${backend}; fetching model…`
+    expect(detectorInLine(line('webgpu'))).toEqual({ detector: 'SuperPoint', backend: 'webgpu' })
+    expect(detectorInLine(line('wasm'))).toEqual({ detector: 'SuperPoint', backend: 'wasm' })
+    expect(detectorInLine('SIFT start: a.jpg')).toBeNull()
+  })
+
   it.each([
+    'SuperPoint: first run — backend webgpu; fetching model…',
     'Depth maps: backend = WebGPU (nvidia blackwell) — multi-source PatchMatch (experimental)',
     'Depth maps: a map took 9.0 s on the GPU — the next is computed on the CPU to compare',
     'Depth maps: the CPU was on course to take 90 s for this map, the GPU 9.0 s — the rest stay on the GPU',
@@ -51,6 +87,9 @@ describe('fallbackInLine', () => {
 
 describe('the backend a stage used', () => {
   it.each([
+    ['detect', { detect: ['webgpu'] }, 'webgpu'],
+    ['detect', { detect: ['webgpu', 'wasm'] }, 'mixed'],
+    ['detect', { detect: [] }, null],
     ['match', { match: { backend: 'gpu' } }, 'webgpu'],
     ['match', { match: { backend: 'gpu→wasm' } }, 'mixed'],
     ['match', { learned: true }, 'webgpu'],

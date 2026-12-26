@@ -14,13 +14,13 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
     texture = [],
     builds = []
   const requests = new Map() // `worker:id` → { op, build }
-  const open = new Map() // build key → start
+  const open = new Map() // build key → { start, name of the octree }
 
   const close = (key, ok) => {
-    const start = open.get(key)
-    if (start == null) return
+    const build = open.get(key)
+    if (!build) return
     open.delete(key)
-    builds.push({ startEpochMs: start, endEpochMs: now(), ok })
+    builds.push({ name: build.name, startEpochMs: build.start, endEpochMs: now(), ok })
   }
 
   return {
@@ -43,7 +43,7 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
       let build = null
       if (OCTREE_FIRST.has(op)) {
         build = input?.pool?.tmpDir ?? `${worker}:${id}`
-        if (!open.has(build)) open.set(build, now())
+        if (!open.has(build)) open.set(build, { start: now(), name: input?.name ?? null })
       } else if (op === 'finishLodPool' || op === 'buildLodChunk') build = input?.tmpDir
       requests.set(`${worker}:${id}`, { op, build })
     },

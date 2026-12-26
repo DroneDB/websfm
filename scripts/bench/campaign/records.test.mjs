@@ -27,12 +27,20 @@ const samples = [
   line(3500, browser(5, 900, 0, 9000)),
 ]
 
+// A stage's timing as the bench writes it, from the spans in which the app worked.
+const timing = (...spans) => ({
+  startEpochMs: spans[0][0],
+  endEpochMs: spans.at(-1)[1],
+  engineSeconds: spans.reduce((a, [s, e]) => a + (e - s) / 1000, 0),
+  engineSpans: spans.map(([startEpochMs, endEpochMs]) => ({ startEpochMs, endEpochMs })),
+})
+
 describe('stages', () => {
   const result = {
     totalSeconds: 2,
     stages: {
-      match: { startEpochMs: 1750, endEpochMs: 2750, engineSeconds: 0.9, backend: 'webgpu', fellBack: false },
-      late: { startEpochMs: 9000, endEpochMs: 9500 },
+      match: { ...timing([1750, 2750]), backend: 'webgpu', fellBack: false },
+      late: timing([9000, 9500]),
     },
   }
 
@@ -41,7 +49,7 @@ describe('stages', () => {
     expect(stages.match).toMatchObject({
       backend: 'webgpu',
       wallSeconds: 1,
-      engineSeconds: 0.9,
+      engineSeconds: 1,
       cpuSeconds: 3, // 1.5 at 1750, 4.5 at 2750: between the readings around each
       bytesWritten: 2500,
       peakPssBytes: 500,
@@ -56,10 +64,41 @@ describe('stages', () => {
     expect(stages.match.gpuBusySeconds).toBeCloseTo(0.875, 10)
     // The browser closed before the line that follows the stage's end.
     const closed = [...samples.slice(0, 5), line(3500, none)]
-    expect(stagesOf({ stages: { last: { startEpochMs: 2000, endEpochMs: 3200 } } }, closed).stages.last).toMatchObject({
+    expect(stagesOf({ stages: { last: timing([2000, 3200]) } }, closed).stages.last).toMatchObject({
       gpuBusySeconds: 1,
     })
     expect(total.wallSeconds).toBe(2)
+  })
+
+  it('takes the chain from the time the app worked, whatever the bench did between', () => {
+    // The bench hashes from 2100 to 2900: the sample at 2500 is the largest until then.
+    const stages = { dense: timing([1500, 2100]), dem: timing([2900, 3100]), octree: timing([1900, 2000]) }
+    const { total } = stagesOf({ totalSeconds: 9, stages }, samples)
+    expect(total.wallSeconds).toBe(9)
+    expect(total.engineSeconds).toBeCloseTo(0.8, 10) // the octree ran beside the dense cloud
+    expect(total.peakPssBytes).toBe(400)
+    expect(total.cpuSeconds).toBeCloseTo(1.4 + 0.2, 10)
+    expect(total.bytesWritten).toBeCloseTo(1400 + 1200, 6)
+    // The same inside one stage, and nothing for a chain with a stage that does not tell.
+    const split = stagesOf({ stages: { ingest: timing([1500, 2100], [2900, 3100]) } }, samples).stages.ingest
+    expect(split).toMatchObject({ peakPssBytes: 400, wallSeconds: 1.6 })
+    const untold = { startEpochMs: 3200, endEpochMs: 3300, engineSeconds: null, engineSpans: null }
+    expect(stagesOf({ stages: { ...stages, untold } }, samples).total).toMatchObject({
+      engineSeconds: null,
+      peakPssBytes: null,
+    })
+  })
+
+  it('gives no GPU time when passes went untimed', () => {
+    const gpuPasses = { 'match.full': { count: 4, ms: 8 } }
+    const gpu = (more) => stagesOf({ stages: { match: { ...timing([1750, 2750]), ...more } } }, []).stages.match
+    expect(gpu({ gpuPasses, gpuIdleMs: 3 })).toMatchObject({ gpuPasses, gpuIdleMs: 3, gpuPassesDropped: 0 })
+    expect(gpu({ gpuPasses, gpuIdleMs: 3, gpuPassesDropped: 2 })).toMatchObject({
+      gpuPasses: { 'match.full': { count: 4, ms: null } },
+      gpuIdleMs: null,
+      gpuPassesDropped: 2,
+    })
+    expect(gpu({}).gpuPassesDropped).toBeNull()
   })
 
   it('gives null, never 0, where no sample can say', () => {
@@ -103,8 +142,8 @@ describe('comparison', () => {
     night: '2027-01-01',
     pair,
     side,
-    stages: { match: { wallSeconds: wall, engineSeconds: null } },
-    total: { wallSeconds: wall * 2 },
+    stages: { match: { wallSeconds: wall * 3, engineSeconds: wall } },
+    total: { wallSeconds: wall * 4, engineSeconds: wall * 2 },
     result: { state: 'ok', reason: null },
     ...more,
   })
@@ -120,7 +159,12 @@ describe('comparison', () => {
     expect(readRecords(dir)).toHaveLength(6)
     const report = compare(readRecords(dir))
     expect(report).toMatchObject({ campaign: 'c', pairs: 2, failures: [{ state: 'rejected-noise' }] })
-    expect(report.rows.map((r) => `${r.stage}.${r.metric}`)).toEqual(['match.wallSeconds', 'total.wallSeconds'])
+    expect(report.rows.map((r) => `${r.stage}.${r.metric}`)).toEqual([
+      'match.engineSeconds',
+      'match.wallSeconds',
+      'total.engineSeconds',
+      'total.wallSeconds',
+    ])
     expect(report.rows[0].ratio).toBeCloseTo(1.1, 10)
   })
 
@@ -135,6 +179,8 @@ describe('comparison', () => {
     expect(compare(noisy, { limit: 0.02 }).rows[0].verdict).toBe('not proved')
     const planned = block.map((r) => ({ ...r, pairs: 6 }))
     expect(compare(planned, { limit: 0.5 }).rows[0].verdict).toBe('not proved')
+    // The wall time is information: it proves nothing, and refutes nothing.
+    expect(compare(planned, { limit: 0.5 }).rows[1]).toMatchObject({ information: true, verdict: null })
   })
 
   it('reports no time from a memory run', () => {

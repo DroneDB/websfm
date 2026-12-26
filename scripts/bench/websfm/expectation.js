@@ -2,9 +2,11 @@
 // run that left the GPU, in whole or in part, is not a time of the GPU: such a run stops
 // (exit code 3) and reports no time. Plain Node.
 
+import { LEARNED_DETECTORS, learnedDetector } from '../../../src/core/features/learnedDetectors.js'
+
 export const WRONG_BACKEND_EXIT = 3
 
-const FAMILIES = ['match', 'depth', 'texture']
+const FAMILIES = ['detect', 'match', 'depth', 'texture']
 const BACKENDS = ['webgpu', 'wasm']
 
 export class BackendError extends Error {
@@ -26,10 +28,43 @@ export function expectedBackends(cfg) {
   return Object.fromEntries(FAMILIES.map((f) => [f, given[f] ?? usual]))
 }
 
-/** The expectation a stage falls under (a mesh is textured as it is built), or null. */
-export function stageFamily(stage) {
+/**
+ * The expectation a stage falls under (a mesh is textured as it is built), or null: SIFT is
+ * detected on the processor whatever the computer has.
+ */
+export function stageFamily(stage, settings = {}) {
   if (stage === 'mesh') return 'texture'
+  if (stage === 'detect' && !learnedDetector(settings?.detector)) return null
   return FAMILIES.includes(stage) ? stage : null
+}
+
+/**
+ * The backend a stage with these settings must use: { family, backend }, or null for a
+ * stage without one. A detector that cannot run on WebGPU (DISK) is expected on the
+ * processor, unless the config itself says otherwise.
+ */
+export function stageExpectation(stage, settings, cfg) {
+  const family = stageFamily(stage, settings)
+  if (!family) return null
+  const cpuOnly = family === 'detect' && learnedDetector(settings.detector).webgpu === false
+  const backend = cpuOnly && !cfg.expect?.detect ? 'wasm' : expectedBackends(cfg)[family]
+  return { family, backend }
+}
+
+// What a learned detector says as it makes a session (one per worker and backend, kept for
+// the whole run), and when an image left the GPU.
+const DETECTORS = Object.values(LEARNED_DETECTORS)
+  .map((d) => d.label)
+  .join('|')
+const DETECTOR_SESSION = new RegExp(`^(${DETECTORS}): first run — backend (webgpu|wasm)`)
+const DETECTOR_LEFT_GPU = new RegExp(`^(${DETECTORS}): WebGPU path failed`)
+
+/** The backend a log line says a learned detector runs on: { detector (its label), backend } or null. */
+export function detectorInLine(message) {
+  const session = DETECTOR_SESSION.exec(message)
+  if (session) return { detector: session[1], backend: session[2] }
+  const left = DETECTOR_LEFT_GPU.exec(message)
+  return left ? { detector: left[1], backend: 'wasm' } : null
 }
 
 // The app's own lines for a stage that runs on the processor instead, wholly or from
@@ -53,6 +88,7 @@ const ON_GPU = /backend = WebGPU \((.*?)\) —/
  * names a software renderer the line reports as the adapter (`isSoftware(info)` judges).
  */
 export function fallbackInLine(message, isSoftware) {
+  if (detectorInLine(message)?.backend === 'wasm') return { family: 'detect' }
   for (const [family, re] of LEFT_GPU) if (re.test(message)) return { family }
   const on = ON_GPU.exec(message)
   if (on) {
@@ -66,11 +102,12 @@ const one = (list) => (list.length === 0 ? null : list.every((b) => b === list[0
 
 /**
  * The backend a stage used: 'webgpu', 'wasm', 'mixed', or null when nothing shows it.
- * evidence: { match: the run's backend record (learned matchers leave none), learned:
+ * evidence: { detect: [the backends the stage's detector said it runs on], match: the run's backend record (learned matchers leave none), learned:
  * true once such a matcher said it runs on WebGPU, depth: [{ backend }], texture:
  * [state of each visibility share] }.
  */
 export function usedBackend(family, evidence) {
+  if (family === 'detect') return one(evidence.detect ?? [])
   if (family === 'match') {
     const record = evidence.match?.backend
     if (!record) return evidence.learned ? 'webgpu' : null

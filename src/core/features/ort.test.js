@@ -3,7 +3,7 @@ import { keypointsFromObjects } from './keypoints.js'
 
 // The backend of a learned detection or matching run in one worker, over the real choice
 // (ort.js, the adapter request) with ONNX Runtime faked: its sessions say what they ran on.
-const fake = vi.hoisted(() => ({ ran: [], hangsOnGpu: false }))
+const fake = vi.hoisted(() => ({ ran: [], hangsOnGpu: false, failsOnGpu: false }))
 vi.mock('onnxruntime-web/webgpu', () => ({
   env: { wasm: {}, versions: { web: '0' } },
   Tensor: class {},
@@ -14,6 +14,7 @@ vi.mock('onnxruntime-web/webgpu', () => ({
       outputNames: ['keypoints', 'scores', 'descriptors'],
       run() {
         fake.ran.push(backend)
+        if (fake.failsOnGpu && backend === 'webgpu') return Promise.reject(new Error('device lost'))
         if (fake.hangsOnGpu && backend === 'webgpu') return new Promise(() => {})
         return Promise.resolve({
           keypoints: { data: new Float32Array(2), dims: [1, 1, 2] },
@@ -31,7 +32,8 @@ const pair = { kpsA: photo.kps, descA: photo.desc, wA: 2, hA: 2, kpsB: photo.kps
 
 // One worker, freshly started, told that the page found no adapter: it asks once, and
 // again after 30 s. `gpu`: whether it finds one.
-const nvidia = { info: { vendor: 'nvidia' } }
+// Its binding limit gives tiles of 384 px.
+const nvidia = { info: { vendor: 'nvidia' }, limits: { maxStorageBufferBindingSize: 128 * 2 ** 20 } }
 async function startWorker({ gpu = false } = {}) {
   vi.resetModules()
   const browser = { adapter: gpu ? nvidia : null }
@@ -39,16 +41,21 @@ async function startWorker({ gpu = false } = {}) {
   vi.stubGlobal('navigator', { userAgent: 'Chrome/140', gpu: { requestAdapter: async () => browser.adapter } })
   const { makeKeypointOps } = await import('../../workers/ops/keypoints.js')
   const lightglue = await import('./lightglue.js')
+  const warnings = []
+  const onLog = (text, level) => level === 'warn' && warnings.push(text)
+  const emit = (_, args) => onLog(...args)
   const raster = (side) => ({ data: new Uint8ClampedArray(side * side * 4), width: side, height: side, scale: 1 })
   const detectOn = (side, options) => {
     const { detect } = makeKeypointOps({ rasterize: async () => ({ ...raster(side), natW: side, natH: side }) })
-    return (run) => detect(['photo', { detector: 'aliked', ...options, ...run }]).then((r) => r.result)
+    return (run) => detect(['photo', { detector: 'aliked', ...options, ...run }], { emit }).then((r) => r.result)
   }
   return {
+    warnings,
     detect: detectOn(64),
+    detectAutoTiled: detectOn(600, { tiling: 'auto' }),
     detectTiled: detectOn(256, { tiling: 'manual', tileSize: 256 - 64 }),
-    match: (run) => lightglue.matchLightGlue({ ...pair, useGpu: true, ...run }),
-    matchTiled: (run) => lightglue.matchLightGlueTiled({ ...pair, useGpu: true, ...run }),
+    match: (run) => lightglue.matchLightGlue({ ...pair, useGpu: true, onLog, ...run }),
+    matchTiled: (run) => lightglue.matchLightGlueTiled({ ...pair, useGpu: true, onLog, ...run }),
     async gpuAnswers() {
       browser.adapter = nvidia
       await vi.advanceTimersByTimeAsync(30_000)
@@ -58,7 +65,7 @@ async function startWorker({ gpu = false } = {}) {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  Object.assign(fake, { ran: [], hangsOnGpu: false })
+  Object.assign(fake, { ran: [], hangsOnGpu: false, failsOnGpu: false })
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -89,14 +96,23 @@ describe.each(['detect', 'detectTiled', 'match', 'matchTiled'])('the backend of 
     expect(ranOn()).toEqual(['webgpu'])
   })
 
-  it('is not left for the CPU by a worker that takes over and finds no GPU', async () => {
+  it('changes to the CPU, with one warning and nothing lost, when a worker takes over and finds no GPU', async () => {
     const first = await startWorker({ gpu: true })
     const { runBackend } = await first[op]({ runId: 1 })
-    const second = await startWorker()
-    await expect(second[op]({ runId: 1, runBackend })).rejects.toThrow(/run the step again/)
-    await second.gpuAnswers()
-    await second[op]({ runId: 1, runBackend })
     expect(ranOn()).toEqual(['webgpu'])
+    const second = await startWorker()
+    // Two calls sent before the first of them has answered.
+    const results = [await second[op]({ runId: 1, runBackend }), await second[op]({ runId: 1, runBackend })]
+    expect(results.map((r) => r.runBackend)).toEqual(['wasm', 'wasm'])
+    expect(ranOn()).toEqual(['wasm'])
+    expect(second.warnings).toHaveLength(1)
+  })
+
+  it('is reported as the CPU after its GPU failed', async () => {
+    const worker = await startWorker({ gpu: true })
+    fake.failsOnGpu = true
+    expect((await worker[op]({ runId: 1 })).runBackend).toBe('wasm')
+    expect(fake.ran.filter((b) => b === 'webgpu')).toHaveLength(1)
   })
 })
 
@@ -115,3 +131,11 @@ it.each(['match', 'matchTiled'])(
     expect(fake.ran).toEqual(['wasm', 'webgpu', 'wasm'])
   },
 )
+
+it('sizes automatic tiles by the backend of the run, not by an earlier miss', async () => {
+  const worker = await startWorker()
+  expect((await worker.detectAutoTiled({ runId: 1 })).diag.tiles).toBeUndefined() // in one pass
+  await worker.gpuAnswers()
+  expect((await worker.detectAutoTiled({ runId: 1 })).diag.tiles).toBeUndefined()
+  expect((await worker.detectAutoTiled({ runId: 2 })).diag).toMatchObject({ tiles: 4, tileSize: 384 })
+})

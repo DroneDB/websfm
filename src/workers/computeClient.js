@@ -312,10 +312,11 @@ let committed = false
 // next worker job. One per run: resetRun makes a fresh one.
 let runController = new AbortController()
 // The run as the learned models see it: ONNX Runtime's two backends do not give the same
-// numbers, so all calls of one run use one. The first answer decides it: the worker that
+// numbers, so the calls of one run use one. The first answer decides it: the worker that
 // ran the first call says what it ran on, and every later call takes that along, to
-// whichever worker holds the slot by then (core/features/ort.js resolveBackend). A run
-// whose GPU failed goes on on the CPU, and stays there.
+// whichever worker holds the slot by then (core/features/ort.js resolveBackend). It changes
+// once at most: a run whose GPU fails, or is not there for a worker that takes over, goes
+// on on the CPU and stays there.
 let learnedRun = { runId: 0, runBackend: undefined }
 const callForRun = async (op, args, options) => {
   const run = learnedRun

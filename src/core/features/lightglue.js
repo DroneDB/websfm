@@ -92,9 +92,9 @@ function resolveModel(args) {
 // Resolve which backend to *try* for this run. WASM if the GPU path was already
 // disproven for this model, or if the caller didn't opt in, or if the machine has
 // no usable WebGPU adapter (resolveBackend gates that to Chromium + adapter).
-async function chooseBackend(modelKey, preferGpu, runId, runBackend) {
+async function chooseBackend(modelKey, preferGpu, runId, runBackend, onLog) {
   if (pinnedWasm.has(modelKey)) return 'wasm'
-  if (preferGpu && (await resolveBackend(runId, runBackend)) === 'webgpu') return 'webgpu'
+  if (preferGpu && (await resolveBackend(runId, runBackend, onLog)) === 'webgpu') return 'webgpu'
   return 'wasm'
 }
 
@@ -257,7 +257,7 @@ async function runPair(session, backend, feedsSpec, { minConf = 0, first = false
 // session once here lets a multi-tile run (matchLightGlueTiled) reuse it across
 // coarse pass + every tile instead of re-choosing per call.
 async function openRun(modelKey, model, { useGpu, runId, runBackend, minConf, onLog }) {
-  let backend = await chooseBackend(modelKey, useGpu, runId, runBackend)
+  let backend = await chooseBackend(modelKey, useGpu, runId, runBackend, onLog)
   let session = await getSession(model, modelKey, backend, onLog)
   const run = async (feedsSpec, { first = false } = {}) => {
     try {
@@ -321,7 +321,7 @@ function prefixFeeds(kpsA, descA, wA, hA, kpsB, descB, wB, hB, maxKeypoints, tur
  *        detection, so taking the prefix keeps the strongest.
  * @param {boolean} [args.useGpu=false]  opt into the experimental WebGPU backend
  *        (Chromium + adapter only; self-heals to CPU WASM on failure)
- * @param {string|number} [args.runId=0]  the run this pair belongs to: its pairs share a backend
+ * @param {unknown} [args.runId=0]  the run this pair belongs to: its pairs share a backend
  *        (ort.js resolveBackend). Calls that name none count as one run.
  * @param {'webgpu'|'wasm'} [args.runBackend]  the backend the run is on, if known
  * @param {boolean} [args.scaleOri=false]  feed each keypoint's scale and orientation

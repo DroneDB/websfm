@@ -63,7 +63,7 @@ const unsupportedOp = (err) => /not (yet )?supported|not implemented/i.test(err?
 // machine has no usable WebGPU adapter (resolveBackend gates that to Chromium +
 // adapter); else WebGPU. Returns { backend, reason } so the caller can log an
 // honest explanation instead of the generic "Chromium-only" line.
-async function chooseBackend(spec, modelKey, npix, { runId, runBackend }) {
+async function chooseBackend(spec, modelKey, npix, { runId, runBackend, onLog }) {
   if (spec.webgpu === false)
     return { backend: 'wasm', reason: `ONNX Runtime's WebGPU path lacks an operator ${spec.label} needs` }
   const failedAt = gpuFailedAtPx.get(modelKey)
@@ -75,10 +75,9 @@ async function chooseBackend(spec, modelKey, npix, { runId, runBackend }) {
         : 'its WebGPU path lacks an operator — every input stays on CPU',
     }
   }
-  const backend = await resolveBackend(runId, runBackend)
+  const backend = await resolveBackend(runId, runBackend, onLog)
   return {
     backend,
-    runBackend: backend,
     reason: backend === 'webgpu' ? '' : 'WebGPU via ORT is Chromium-only for now — use Chrome/Edge for GPU speed',
   }
 }
@@ -142,16 +141,16 @@ export function classifyOutputs(results, outputNames, dim) {
  * @param {number} [opts.maxKeypoints=5000]  keep top-K by score (0 = all)
  * @param {ArrayBuffer|Uint8Array|string} [opts.model]  onnx source (default: the registry URL)
  * @param {string} [opts.modelKey=spec.modelId]  session-cache key
- * @param {string|number} [opts.runId=0]  the run this image belongs to: its images share a backend
+ * @param {unknown} [opts.runId=0]  the run this image belongs to: its images share a backend
  *        (ort.js resolveBackend). Calls that name none count as one run.
  * @param {'webgpu'|'wasm'} [opts.runBackend]  the backend the run is on, if known
  * @returns {Promise<{keypoints:{x:number,y:number,score:number}[], descriptors:Float32Array, dim:number,
- *   runBackend?:string}>}  runBackend: what the run is on, where this image had the choice
+ *   runBackend?:string}>}  runBackend: what this image ran on, for the rest of the run
  */
 export async function detectLearned(spec, pixels, w, h, opts = {}) {
   const { label, channels } = spec
   const { maxKeypoints = 5000, model = modelUrl(spec.modelId), modelKey = spec.modelId, runId = 0, onLog } = opts
-  const choice = await chooseBackend(spec, modelKey, w * h, { runId, runBackend: opts.runBackend })
+  const choice = await chooseBackend(spec, modelKey, w * h, { runId, runBackend: opts.runBackend, onLog })
   let { backend } = choice
   let session = await getSession(label, model, modelKey, backend, onLog, choice.reason)
 
@@ -179,10 +178,10 @@ export async function detectLearned(spec, pixels, w, h, opts = {}) {
     // GPU path failed (OOM/std::bad_alloc at this resolution, unsupported op,
     // device lost). Record the failure SIZE for this model — smaller inputs
     // (e.g. tiles) may still fit — drop the bad session, and re-run this image
-    // on CPU WASM: same graph, same outputs, just slower.
+    // on CPU WASM. The result says so, and the run stays on the CPU (computeClient.js).
     onLog?.(
       `${label}: WebGPU path failed at ${w}×${h} (${err?.message || err}) — ` +
-        'falling back to CPU WASM for inputs this size or larger',
+        'falling back to CPU WASM for the rest of this run, and later for inputs this size or larger',
     )
     const npix = w * h
     const prev = gpuFailedAtPx.get(modelKey)
@@ -204,7 +203,11 @@ export async function detectLearned(spec, pixels, w, h, opts = {}) {
       `${label}: first inference done in ${Math.round(performance.now() - tRun)} ms on ${backend}; subsequent images reuse the compiled graph`,
     )
   }
-  return { ...parseDetections(results, session.outputNames, spec, maxKeypoints), runBackend: choice.runBackend }
+  return {
+    ...parseDetections(results, session.outputNames, spec, maxKeypoints),
+    // A detector that never runs on the GPU says nothing about the run.
+    runBackend: spec.webgpu === false ? undefined : backend,
+  }
 }
 
 /**

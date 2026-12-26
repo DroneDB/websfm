@@ -66,20 +66,24 @@ async function findBackend() {
 // a GPU that answers late serves the next run. This worker keeps its own answer for the
 // run; the first answer any worker gave is the run's, and the page sends it with every
 // later call (computeClient.js), so a worker that takes over in the middle follows it.
-let held = null // { runId, backend: Promise } of the latest run
+// One that finds no GPU for a run on the GPU goes on on the CPU, as after a failed GPU, and
+// the run stays there: no photo or pair is lost, and the backend changes once.
+let held = null // { runId, backend: Promise, warned } of the latest run
 /**
  * @param {unknown} [runId]  names the run; without it the backend is looked up afresh
  * @param {'webgpu'|'wasm'} [runBackend]  what the run is on, once a worker has said it
- * @returns {Promise<'webgpu'|'wasm'>}  rejects when the run is on the GPU and this worker gets none
+ * @param {(msg: string, level?: string) => void} [onLog]
+ * @returns {Promise<'webgpu'|'wasm'>}
  */
-export async function resolveBackend(runId, runBackend) {
+export async function resolveBackend(runId, runBackend, onLog) {
   if (runId === undefined) return findBackend()
   if (runBackend === 'wasm') return 'wasm'
   if (held?.runId !== runId) held = { runId, backend: findBackend() }
-  const backend = await held.backend
-  if (runBackend === 'webgpu' && backend === 'wasm') {
-    held = null // the next call looks again
-    throw new Error('this run began on the GPU, which does not answer now: run the step again for what is missing')
+  const run = held
+  const backend = await run.backend
+  if (runBackend === 'webgpu' && backend === 'wasm' && !run.warned) {
+    run.warned = true
+    onLog?.('This run began on the GPU, which does not answer now: the rest of it runs on the CPU', 'warn')
   }
   return backend
 }

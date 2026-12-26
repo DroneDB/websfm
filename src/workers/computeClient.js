@@ -12,6 +12,8 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
+import { useLog } from '../composables/useLog.js'
+import { createSilenceWatch } from './silenceWatch.js'
 import { workerNotices, workerPool } from './noticeBus.js'
 import { workerName } from './gpu/deviceAdapter.js'
 
@@ -29,6 +31,19 @@ const answered = new WeakSet()
 let rr = 0
 let nextId = 1
 const pending = new Map()
+// Says in the log which job has sent nothing for a long time. The orthophoto's jobs are left
+// to its own watch, which says more (core/products/orthoWatch.js).
+const silence = createSilenceWatch({ log: useLog().log })
+const ORTHO_WATCHED_OPS = new Set([
+  'generateOrtho',
+  'orthoPlan',
+  'orthoLabels',
+  'orthoShare',
+  'orthoReply',
+  'orthoOpenWork',
+  'orthoCogAdd',
+  'orthoFinish',
+])
 
 function handleMessage(e) {
   const { id, ok, result, error, ev, args, fatal, messageError, ready } = e.data
@@ -43,6 +58,8 @@ function handleMessage(e) {
   answered.add(entry.worker)
   const slot = workers?.indexOf(entry.worker) ?? -1
   if (slot >= 0) startFailures[slot] = 0
+  if (ev) entry.watch?.heard()
+  else entry.watch?.answered()
   // Intermediate streaming event (e.g. reconstruct log/progress) — not terminal.
   // A step's reduced result is said the same way from any job (noticeBus.js).
   if (ev === 'notice') return void workerNotices.handler?.(...args)
@@ -501,9 +518,18 @@ function call(
   }
   const id = nextId++
   return new Promise((resolve, reject) => {
+    // Every way a job ends goes through resolve or reject: its watch ends there.
+    const watch = ORTHO_WATCHED_OPS.has(op) ? null : silence.job(op, slot)
     const entry = {
-      resolve,
-      reject,
+      watch,
+      resolve: (result) => {
+        watch?.end()
+        resolve(result)
+      },
+      reject: (err) => {
+        watch?.end()
+        reject(err)
+      },
       onEvent,
       onTiming,
       worker,
@@ -522,7 +548,7 @@ function call(
       entry.postMessageMs = performance.now() - entry.started
     } catch (err) {
       pending.delete(id)
-      reject(err)
+      entry.reject(err)
     }
   })
 }

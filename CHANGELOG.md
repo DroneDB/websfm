@@ -6,6 +6,7 @@ Notable changes to WebSfM. The format follows
 ## [Unreleased]
 
 ### Added
+- **The log says when a step has been silent for a long time.** After five minutes without a sign of life from a computing job, a line names the operation, and another one says when it answered. Long computing is silent too, so the line can be normal.
 - **Process the photos of a DroneDB dataset.** In DroneDB, **Process locally** (Beta) opens the selected photos as a new project, and the photos and results stay on your computer until you save or publish them. A download that stops continues where it was, the sign-in is renewed while the tab is open, a large set can go in a folder on your disk, and each user of a browser sees only their own local projects.
 - **Keep a project in its dataset.** **Export ▸ Save to DroneDB** writes the project as one `.websfm` file in the dataset, and **Open project** in DroneDB brings it back on any computer. Photos that the dataset has are not copied into the file, depth maps are left out unless you include them, and a file that someone else changed in the meantime is never written over.
 - **Publish results to DroneDB.** **Export ▸ Publish to DroneDB** uploads the main orthophoto, DSM, DTM, point cloud and mesh to the dataset of the project. It asks before it replaces a file, and **Retry failed** sends only what is missing.

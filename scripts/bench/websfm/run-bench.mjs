@@ -26,11 +26,27 @@
 // added to a project are: "detect,match,recon,ingestRest,detect:new,match:new,recon:add"
 // with `detect:new` { overwrite: false }, `match:new` { onlyNewPairs: true } and
 // `recon:add` { addToModel: true }), browser ("chrome", default, or "firefox": the
-// same run in Playwright's Firefox, without Chrome's memory probes or WebGPU flags).
+// same run in Playwright's Firefox, without Chrome's memory probes or WebGPU flags),
+// expect ({ match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm with
+// `gpu: false`: a stage that uses another backend stops the run with exit code 3, and no
+// time is reported), measureGpu (GPU time per kind of pass, by timestamp queries).
+//
+// Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
 import { startWorkerHeapSampler } from '../lib/worker-heap.mjs'
 import { checkOut, scratchOut } from '../lib/paths.mjs'
 import { loadReference } from '../lib/reference.mjs'
+import { isSoftwareAdapter } from '../../../src/workers/gpu/softwareAdapter.js'
+import {
+  BackendError,
+  WRONG_BACKEND_EXIT,
+  expectedBackends,
+  fallbackInLine,
+  stageFamily,
+  usedBackend,
+  wrongBackend,
+} from './expectation.js'
+import { accountRun, mergeGpuTimes, stageTiming } from './accounting.js'
 import { spawn, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
 import { createWriteStream, createReadStream } from 'node:fs'
@@ -109,6 +125,7 @@ for (const k of [
   'project',
   'exportOrthoCog',
   'holdBack',
+  'measureGpu',
 ])
   if (args[k] !== undefined) cfg[k] = args[k]
 for (const k of ['detect', 'match', 'recon', 'videoImport'])
@@ -304,10 +321,10 @@ if (!cfg.profile && cfg.browser === 'firefox') {
   console.log(`== profile: ${profileDir} (Firefox: on a fast disk, deleted afterwards)`)
 }
 // The GPU by default: on Linux only a headed Chrome with these flags reaches it (headless
-// has no adapter or SwiftShader, and matching quietly falls back to the CPU; README ▸
-// Linux). With a display, a config that sets neither `headed` nor `gpu` runs headed with
-// them, and gpuRequired below stops the run if the GPU is not there. `"gpu": false` runs
-// headless on the CPU; a config's own `headed` and `chromeArgs` are kept.
+// has no adapter or SwiftShader, and the app falls back to the CPU; README ▸ Linux). With
+// a display, a config that sets neither `headed` nor `gpu` runs headed with them. A stage
+// that expects WebGPU and does not get it stops the run (expectation.js). `"gpu": false`
+// runs headless on the CPU; a config's own `headed` and `chromeArgs` are kept.
 const GPU_FLAGS = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--ignore-gpu-blocklist']
 const isFirefox = cfg.browser === 'firefox'
 // Firefox needs none of these: its WebGPU is one preference (on unless `"gpu": false`),
@@ -317,8 +334,14 @@ const chromeGpu = !isFirefox && cfg.gpu !== false
 if (chromeGpu && cfg.headed === undefined && hasDisplay) cfg.headed = true
 if (chromeGpu && cfg.headed && !(cfg.chromeArgs ?? []).includes('--enable-unsafe-webgpu'))
   cfg.chromeArgs = [...(cfg.chromeArgs ?? []), ...GPU_FLAGS]
-if (chromeGpu && !cfg.headed)
-  console.warn(`== gpu: ${hasDisplay ? 'headless run' : 'no display'}, so no WebGPU: matching runs on the CPU`)
+if (chromeGpu && !cfg.headed && !(cfg.chromeArgs ?? []).includes('--enable-unsafe-webgpu'))
+  console.warn(
+    `== gpu: ${hasDisplay ? 'headless run' : 'no display'} without the WebGPU flags: a stage that expects WebGPU stops the run`,
+  )
+const expected = expectedBackends(cfg)
+const measureGpu = !!cfg.measureGpu && cfg.measureGpu !== 'false'
+// Chrome rounds timestamp queries to 100 µs without its developer features.
+if (measureGpu && !isFirefox) cfg.chromeArgs = [...(cfg.chromeArgs ?? []), '--enable-webgpu-developer-features']
 
 // Precise heap readings + a callable gc(), so the `== memory` lines below report live
 // bytes rather than quantised numbers that include uncollected garbage.
@@ -347,9 +370,14 @@ const result = {
   commit: gitCommit(),
   stages: {},
 }
-// A headed run with the WebGPU flags needs the real GPU (checked at start and mid-run).
-const gpuRequired =
-  !!cfg.headed && (cfg.chromeArgs ?? []).includes('--enable-unsafe-webgpu') && cfg.requireGpu !== false
+// The stage under way, the page's adapter as text, and a backend failure seen in a log
+// line, which closes the browser: the stage would only go on, much slower.
+let currentStage = null,
+  adapterText = 'unknown',
+  backendFailure = null,
+  learnedOnGpu = false
+// Octree builds run in the background, beside whatever stage is under way.
+const octreeBuilds = []
 let heap = null // worker heap sampler (lib/worker-heap.mjs), started with the page
 try {
   const page = browser.pages()[0] ?? (await browser.newPage())
@@ -366,6 +394,13 @@ try {
     )
   await stored('websfm.compute.workerCount', cfg.workers)
   await stored('websfm.dense.memBudgetGb', cfg.memBudgetGb)
+  // `gpu: false` is Settings ▸ Compute ▸ Use GPU off, which the app else turns on wherever
+  // the browser has WebGPU.
+  await page.addInitScript((off) => {
+    if (off) localStorage.setItem('websfm.compute.useGpu', 'false')
+    else localStorage.removeItem('websfm.compute.useGpu')
+  }, cfg.gpu === false)
+  await page.addInitScript((on) => (window.__benchMeasureGpu = on), measureGpu)
   // Worker heap per SfM segment: closed by the solver's `stage "…" took` and
   // `memory mark "…"` debug lines (sfm.js), reported with each recon stage.
   // (DevTools protocol: Chrome only; Firefox gets an empty one.)
@@ -452,7 +487,6 @@ try {
       watchdog.timers.push(t)
     })
   watchdog.timers = []
-  let gpuLost = false
   page.on('console', (msg) => {
     const text = msg.text()
     if (text.startsWith('@@LOG ')) {
@@ -466,11 +500,14 @@ try {
       }
       logOut.write(fmt(e) + '\n')
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
-      // A GPU stage that reports SwiftShader means Chrome lost the GPU mid-run (its GPU
-      // process crashed): stop now, as the startup check does, not hours later.
-      if (gpuRequired && !gpuLost && /backend = WebGPU \(google swiftshader\)/.test(e.message)) {
-        gpuLost = true
-        console.error(`GPU run without the GPU (lost mid-run: ${e.message.slice(0, 80)}) — rerun`)
+      // What a learned matcher says it runs on (its sessions last the whole run).
+      if (/^(LightGlue: .*backend webgpu|FlexGlue: .* on WebGPU)/.test(e.message)) learnedOnGpu = true
+      // The stage left the GPU it expects: stop now, not hours later.
+      const left = fallbackInLine(e.message, isSoftwareAdapter)
+      const family = currentStage && stageFamily(currentStage.stage)
+      if (!backendFailure && left && left.family === family && expected[family] === 'webgpu') {
+        const why = left.software ? `a software adapter (${left.software})` : `left the GPU: ${e.message}`
+        backendFailure = new BackendError(currentStage.key, adapterText, why)
         browser.close().catch(() => {})
       }
     } else if (msg.type() === 'error') {
@@ -495,21 +532,29 @@ try {
         })
   await page.goto(benchUrl)
   await page.waitForFunction(() => window.benchReady === true, null, { timeout: 120_000 })
-  // A headed run that asks for the GPU must get it: a Chrome that came up on
-  // SwiftShader (it happens now and then in a long desktop session) matches and builds
-  // depth maps in software, hours instead of minutes, with nothing failing. Stop at
-  // once instead; a rerun usually gets the GPU (else log in again or reboot).
-  // `requireGpu: false` lets such a run go on.
-  if (gpuRequired) {
-    const adapter = await page.evaluate(async () => {
-      const a = await navigator.gpu?.requestAdapter()
-      return a ? `${a.info?.vendor ?? ''} ${a.info?.architecture ?? ''}`.trim() || 'unknown' : null
-    })
-    console.log(`== gpu: ${adapter ?? 'no adapter'}`)
-    if (!adapter || /swiftshader/i.test(adapter))
-      throw new Error(
-        `GPU run without the GPU (WebGPU adapter: ${adapter ?? 'none'}) — rerun; if it persists, log in again or reboot`,
-      )
+  // The adapter the run has. A stage of this run that expects WebGPU needs a hardware one.
+  const adapter = await page.evaluate(() => window.bench.adapter())
+  result.adapter = adapter
+  result.browserVersion = browser.browser()?.version() ?? null
+  if (adapter)
+    adapterText = [adapter.vendor, adapter.architecture || adapter.description].filter(Boolean).join(' ') || 'unnamed'
+  else adapterText = 'none'
+  console.log(`== gpu: ${adapterText}${adapter?.software ? ' (software)' : ''}`)
+  if (!adapter || adapter.software) {
+    const names = cfg.variants?.length ? [...stages, 'match'] : stages
+    const needs = names
+      .map((e) => e.split(':')[0])
+      .find((st) => st !== 'mesh' && expected[stageFamily(st)] === 'webgpu')
+    if (needs)
+      throw new BackendError(needs, adapterText, adapter ? 'a software adapter, not a GPU' : 'no WebGPU adapter')
+  }
+  if (measureGpu && !adapter?.timestampQuery)
+    console.warn('== measureGpu: the adapter has no timestamp-query, so no GPU times')
+  // What the page saw since the last take (probe.js); octree builds are kept for the end.
+  const takeMeasured = async () => {
+    const m = await page.evaluate(() => window.bench.takeMeasured())
+    octreeBuilds.push(...m.octree)
+    return m
   }
 
   const t0 = Date.now()
@@ -561,7 +606,14 @@ try {
       await writeFile(`${outPrefix}.ingest.page.cpuprofile`, JSON.stringify(profile))
     }
   }
-  result.stages.ingest = { images: added, seconds: (Date.now() - t0) / 1000, ...(video ? { video } : {}) }
+  const ingestCall = { startEpochMs: t0, endEpochMs: Date.now() }
+  result.stages.ingest = {
+    images: added,
+    seconds: (ingestCall.endEpochMs - t0) / 1000,
+    ...(video ? { video } : {}),
+    ...stageTiming((await takeMeasured()).spans, ingestCall, { waitOnly: reuse }),
+    backend: null,
+  }
   // `hist` (scripts/bench/hist/README.md): a historical block's certificate focal +
   // scan pitch on one sensor, a static mask, and the surveyed GCPs (gcp.csv).
   // A reused profile already holds all of this; the project is restored by `reopen`
@@ -944,6 +996,7 @@ try {
       (await page.evaluate(() => window.bench.currentProject())) ??
       (await page.evaluate((n) => window.bench.latestProject(n), cfg.project ?? null))
     lastLogAt = Date.now()
+    await takeMeasured() // the reload ends what the page saw
     await page.reload()
     await page.waitForFunction(() => window.benchReady === true, null, { timeout: 120_000 })
     // `profileReopen`: a CPU profile of the restore (DevTools-loadable .cpuprofile),
@@ -1065,9 +1118,13 @@ try {
     heap.mark('(before stage)')
     heap.take()
     if (stage === 'recon' && cfg.dumpSfmInput) await page.evaluate(() => window.bench.armSfmCapture())
+    await takeMeasured() // what came before is not this stage's
+    currentStage = { stage, key }
+    const call = { startEpochMs: Date.now() }
     let r
     try {
       r = await Promise.race([page.evaluate(([f, x]) => window.bench[f](x), [run[stage], s]), watchdog()])
+      call.endEpochMs = Date.now()
     } catch (err) {
       heap.mark('(at abort)')
       result.stages[key] = { error: String(err?.message ?? err), workerHeap: heap.take() }
@@ -1081,6 +1138,20 @@ try {
         await prof.done
       }
     }
+    if (backendFailure) throw backendFailure
+    const measured = await takeMeasured()
+    currentStage = null
+    // `lod` is the bench waiting for the background build, none of it the app's work.
+    Object.assign(r, stageTiming(measured.spans, call, { waitOnly: stage === 'lod' }), { backend: null })
+    Object.assign(r, mergeGpuTimes(measured.gpu))
+    const family = stageFamily(stage)
+    if (family) {
+      r.backend = usedBackend(family, { ...measured, learned: learnedOnGpu })
+      const why = wrongBackend(stage, expected[family], r.backend)
+      if (why) throw new BackendError(key, adapterText, why)
+    }
+    if (stage === 'match' && measured.match?.gpuMatches)
+      r.units = { gpu: measured.match.gpuMatches.full + measured.match.gpuMatches.gate, cpu: measured.match.fallbacks }
     if (stage === 'recon' && lidarCfg) {
       if (r.pointsEnu?.length && r.enuOrigin) {
         const { loadLidarGrid, lidarCheck } = await import('../score/lidar.mjs')
@@ -1126,7 +1197,70 @@ try {
     console.log(`== ${key}: ${JSON.stringify(numbers)}`)
     if (stage !== 'recon') await memory(`after ${key}`)
     await inventory(`after ${key}`)
+    await digestStage(stage, r)
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+  }
+  // The digest of what the stage made (tests/bench/digest.js), and its counts. The bench's
+  // time, after the stage's last span. The older FNV digest of a depth or mesh stage
+  // stays, as `fnvDigest`.
+  const digestStage = async (stage, r) => {
+    const {
+      seconds: _s,
+      startEpochMs: _a,
+      endEpochMs: _b,
+      engineSeconds: _e,
+      gpuIdleMs: _i,
+      gpuPassesDropped: _d,
+      ...rest
+    } = r
+    r.metrics = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === 'number'))
+    const of = async (kind) => {
+      try {
+        return await page.evaluate((k) => window.bench.stageDigest(k), kind)
+      } catch (err) {
+        console.warn(`== digest of ${kind} failed: ${err?.message ?? err}`)
+        r.digestError = String(err?.message ?? err)
+        return null
+      }
+    }
+    if (typeof r.digest === 'string') r.fnvDigest = r.digest
+    r.digest = await of(stage)
+    if (stage === 'mesh') {
+      const textured = await of('texture')
+      if (textured) r.textureDigest = textured
+    }
+    if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
+  }
+  // The octree builds: stages of their own, run beside the others. Waits first for one
+  // still under way, which the browser's closing would cut short.
+  const addOctreeStages = async () => {
+    const limit = Date.now() + 3600e3
+    for (let idle = 0; idle < 2 && Date.now() < limit;) {
+      await new Promise((r) => setTimeout(r, 1000))
+      idle = (await page.evaluate(() => window.bench.octreeBuilds())) ? 0 : idle + 1
+    }
+    await takeMeasured()
+    const keys = []
+    octreeBuilds
+      .sort((a, b) => a.startEpochMs - b.startEpochMs)
+      .forEach(({ startEpochMs, endEpochMs, ok }, i) => {
+        const key = i ? `octree[${i + 1}]` : 'octree'
+        const engineSeconds = (endEpochMs - startEpochMs) / 1000
+        result.stages[key] = { startEpochMs, endEpochMs, engineSeconds, backend: null, ok }
+        keys.push(key)
+      })
+    return keys
+  }
+  // A stage the loop runs without runStage (reopen, an export, an import) is timed here.
+  let entryUnderWay = null
+  const closeEntry = async () => {
+    if (!entryUnderWay) return
+    const { entry, startEpochMs } = entryUnderWay
+    entryUnderWay = null
+    const r = result.stages[entry]
+    if (!r || Array.isArray(r) || r.startEpochMs != null) return
+    const call = { startEpochMs, endEpochMs: Date.now() }
+    Object.assign(r, stageTiming((await takeMeasured()).spans, call), { backend: null })
   }
   if (cfg.variants?.length) {
     // Detect once, then per variant: re-match (from no pairs) only when its match settings
@@ -1149,6 +1283,8 @@ try {
     // key `dense:loose` (falling back to `dense`) and reports under that key, so one run
     // can repeat a stage with other settings on the same inputs.
     for (const entry of stages) {
+      await closeEntry()
+      entryUnderWay = { entry, startEpochMs: Date.now() }
       if (entry === 'reopen') {
         await reopen()
         continue
@@ -1394,9 +1530,38 @@ try {
       if (stage === 'dem' && (cfg.exportDem || cfg.hist?.refDem)) await exportDem(tag)
     }
   }
+  await closeEntry()
+  const background = await addOctreeStages()
+  // Stages and gaps must add up to the run (accounting.js).
+  const timed = Object.fromEntries(
+    Object.entries(result.stages).filter(([, v]) => !Array.isArray(v) && v.startEpochMs != null),
+  )
+  const account = accountRun({ startEpochMs: t0, endEpochMs: Date.now(), stages: timed, background })
+  for (const [key, added] of Object.entries(account.stages)) Object.assign(result.stages[key], added)
+  result.totalSeconds = account.totalSeconds
+  result.gaps = account.gaps
+  if (account.error) throw new Error(`time accounting: ${account.error}`)
   result.finishedAt = new Date().toISOString()
   await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
   console.log(`\nlog:     ${outPrefix}.log\nsummary: ${outPrefix}.json`)
+} catch (err) {
+  const failure = backendFailure ?? err
+  if (!(failure instanceof BackendError)) {
+    result.error = { code: 1, message: String(err?.message ?? err) }
+    await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2)).catch(() => {})
+    throw err
+  }
+  // No time result: the times of such a run are not the times of the backend it names.
+  result.stages = {}
+  result.error = {
+    code: WRONG_BACKEND_EXIT,
+    stage: failure.stage,
+    adapter: failure.adapter,
+    message: failure.message,
+  }
+  await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+  console.error(`== wrong backend: ${failure.message}`)
+  process.exitCode = WRONG_BACKEND_EXIT
 } finally {
   // The sampler's poll timer would otherwise keep node alive after the browser closes.
   await heap?.stop()

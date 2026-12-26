@@ -29,7 +29,7 @@ const notices = vi.hoisted(() => [])
 vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => notices.push(o.detail) }))
 
 const { createMeshRun } = await import('./meshRun.js')
-const { ledger, registerHolder } = await import('../memory.js')
+const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js')
 const { markSolveMemory } = await import('../../core/products/meshQuality.js')
 
 const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
@@ -64,6 +64,7 @@ beforeEach(() => {
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
+  setMemoryRuntime(() => ({}), 16 * GiB)
 })
 
 describe('Build Mesh over the pool', () => {
@@ -118,16 +119,17 @@ describe('Build Mesh over the pool', () => {
     expect(Math.max(...pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toBe(workers)
   })
 
-  // A budget kept from before it was the tab's total never limited one solve.
+  // A budget kept from before it was the tab's total says nothing of the computer: one solve
+  // then gets what the automatic total, 16 GiB here, leaves free.
   it.each([
-    ['a project larger than the budget', 3, 2, Infinity],
-    ['a project inside it', 1.4, 2, Infinity],
-    ['a total of the tab: all that is free, not a step’s share', 1.4, 10, 7.6],
-  ])('gives one solve %s', async (_name, held, gib, free) => {
+    ['a project larger than the budget', 3, 2, 12],
+    ['a project inside it', 1.4, 2, 13.6],
+    ['a total of the tab: all that is free, not a step’s share', 1.4, 10, 7.6, true],
+  ])('gives one solve %s', async (_name, held, gib, free, total) => {
     registerHolder('project', () => ({ bytes: held * GiB, pool: 0 }))
     pool.prepare = () => ({ depth: 9, solveBytes: 6 * GiB, heldBytes: GiB, task })
     const { deps, run } = setup()
-    await run.generateMesh({ ...budget(gib), ...(free < Infinity ? { memCapacityBytes: gib * GiB } : {}) })
+    await run.generateMesh({ ...budget(gib), ...(total ? { memCapacityBytes: gib * GiB } : {}) })
     expect(pool.inputs[0].settings.stepBytes / GiB).toBeCloseTo(free)
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
     expect(notices).toEqual([])

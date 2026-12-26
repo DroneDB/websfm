@@ -59,14 +59,8 @@ describe('the memory plan of a mesh', () => {
     expect(render(changes[0])).toContain(`${n} tiles`)
   })
 
-  it('is one solve without a limit of the step, as a budget of the old meaning gives none', async () => {
-    const { plan, changes } = await prepare({ stepBytes: Infinity })
-    expect(plan.task.whole).toBe(true)
-    expect(changes).toEqual([])
-  })
-
   it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {
-    const { plan, changes } = await prepare({ stepBytes: Infinity }, { maxSolveBytes: 2 * GiB })
+    const { plan, changes } = await prepare({ stepBytes: 16 * GiB }, { maxSolveBytes: 2 * GiB })
     expect(plan.depth).toBe(DEPTH)
     expect(plan.solveBytes).toBeLessThanOrEqual(2 * GiB)
     expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])

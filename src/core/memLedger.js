@@ -97,8 +97,9 @@ export function deviceTotalBytes(reportedGB, { deviceTotals, unknownDeviceTotalG
  *    (a budget stored or given with that meaning): the step gets it whole, and the total
  *    is that plus what the tab holds. A step that has always planned beside the open
  *    project says so (`heldWithin`): what is held then comes off its working memory. The
- *    idle workers' heaps never do: such a value was always beside them. `freeBytes` has no
- *    limit then: such a value never said what a computer has.
+ *    idle workers' heaps never do: such a value was always beside them. It never said what
+ *    a computer has, so what is free then is what the automatic total (`automaticBytes`)
+ *    leaves, and never less than the step's own memory.
  * `vramBytes`: the step's GPU memory, where the GPU shares the computer's. It comes out
  * of the room beside the working memory first.
  * → { ramBytes (all the step may use), poolBytes (of it in ArrayBuffers), freeBytes (all
@@ -115,6 +116,7 @@ export function stepAllowance({
   heldWithin = false,
   defaultBytes = 2 * GiB,
   tuning = MEMORY_TUNING,
+  automaticBytes = deviceTotalBytes(null, tuning),
 }) {
   const base = tuning.tabBaseMiB * MiB
   const buffers = amount(settings.memBudgetBytes)
@@ -124,7 +126,7 @@ export function stepAllowance({
   const idle = amount(idleBytes)
   const vram = amount(vramBytes)
   const within = heldWithin && !total
-  const room = total ? total - base - held - idle - vram : Infinity
+  const room = (total || automaticBytes) - base - held - idle - vram
   const ram = total
     ? Math.min(amount(settings.memWorkingBytes) || workingBytesFor(total, tuning.workingPoints), room)
     : working - vram - (within ? held : amount(reservedBytes))
@@ -139,7 +141,7 @@ export function stepAllowance({
   return {
     ramBytes,
     poolBytes: Math.max(1, Math.floor(pool)),
-    freeBytes: Math.max(1, Math.round(room)),
+    freeBytes: Math.max(total ? 1 : ramBytes, Math.round(room)),
     capacityBytes: total || working + held + idle + base,
     heldBytes: held + idle,
     vramBytes: vram,

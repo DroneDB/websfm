@@ -42,6 +42,7 @@ const steps = new Set() // the tags of the running steps' reservations
 const running = [] // the open steps, the innermost last: { id, reserve }
 const yielding = new Set() // tags of background work, which makes room for a step (holdMemory)
 let runtime = () => ({})
+let automatic // undefined: that of a computer that says nothing of its memory
 let seq = 0
 // When the first of the running steps opened (workers/noticeBus.js workerPool): a worker
 // that took a job since is one of the steps' own.
@@ -50,8 +51,12 @@ let stepsSince = Infinity
 /** What a part of the open project holds on the page: `held()` → { bytes, pool }. */
 export const registerHolder = (tag, held) => holders.set(tag, held)
 
-/** The budget of a run whose settings carry none (composables/useComputeSettings.js). */
-export const setMemoryRuntime = (provider) => (runtime = provider)
+/** The budget of a run whose settings carry none, and the automatic total of this computer
+ *  (composables/useComputeSettings.js). */
+export function setMemoryRuntime(provider, automaticBytes) {
+  runtime = provider
+  automatic = automaticBytes
+}
 
 /**
  * Memory something takes outside a step until it is released. `yields`: work in the
@@ -149,6 +154,7 @@ function allowanceOf(given, gpu, { heldWithin = false, withoutIdle = false } = {
     reservedBytes: reserved,
     vramBytes: vram,
     heldWithin,
+    automaticBytes: automatic,
     defaultBytes: DEFAULT_BUDGET_BYTES,
     tuning,
   })

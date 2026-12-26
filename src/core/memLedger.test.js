@@ -92,10 +92,15 @@ describe('what a step may use', () => {
     expect(within(tab(24), 3, 2)).toMatchObject({ ramBytes: 16 * GiB, poolBytes: 12 * GiB })
   })
 
-  it('has all that is free for a step whose result needs it, without a limit under an unmarked value', () => {
+  it('has all that is free for a step whose result needs it, by the automatic total under an unmarked value', () => {
     expect(allowance(tab(10), 1.5)).toMatchObject({ ramBytes: 4 * GiB, freeBytes: 7.5 * GiB })
     expect(allowance(tab(5), 30).freeBytes).toBe(1)
-    expect(allowance(step(2), 3, { heldWithin: true })).toMatchObject({ ramBytes: 1, freeBytes: Infinity })
+    const automatic = { heldWithin: true, automaticBytes: 10 * GiB }
+    expect(allowance(step(2), 3, automatic)).toMatchObject({ ramBytes: 1, freeBytes: 6 * GiB })
+    expect(allowance(step(2), 30, automatic).freeBytes).toBe(1)
+    // Never less than the step's own memory, and with no word of the computer the smallest.
+    expect(allowance(step(12), 1, automatic).freeBytes).toBe(11 * GiB)
+    expect(allowance(step(2), 1, { heldWithin: true }).freeBytes).toBe(3 * GiB)
   })
 
   it('keeps the budget out of what a result records', () => {

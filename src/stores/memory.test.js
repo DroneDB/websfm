@@ -72,14 +72,16 @@ describe('a step’s memory', () => {
     expect(useLog().entries.value.at(-1).message).toContain('Mesh reserved 6.0 GB of the 7.0 GB it may use')
   })
 
-  it('has no limit for such a step under a budget that is one step’s working memory', () => {
+  it('takes the automatic total for such a step under a budget that is one step’s working memory', () => {
+    setMemoryRuntime(() => ({}), 16 * GiB)
     registerHolder('test', () => ({ bytes: 3 * GiB }))
     const unmarked = { memBudgetBytes: 2 * GiB, ramBudgetBytes: 2 * GiB }
     const step = openStep('mesh', unmarked, { heldWithin: true, takesFree: true })
     expect(step.ramBytes).toBe(1)
-    expect(step.reserve(9 * GiB)).toBe(true)
+    expect([step.reserve(9 * GiB), step.reserve(12.5 * GiB)]).toEqual([true, false])
     step.release()
-    expect(useLog().entries.value.at(-1).message).toContain('Mesh reserved 9.0 GB; ')
+    setMemoryRuntime(() => ({}))
+    expect(useLog().entries.value.at(-1).message).toContain('Mesh reserved 9.0 GB of the 12 GB it may use; ')
   })
 
   it('is raised to the peak of a step inside it, and to what a worker reports', () => {

@@ -139,9 +139,9 @@ function replay({ samples, levels }, bits, { gridFirst, pinned }) {
 // blocks between the octree and the matrices, in bytes per node of the finest level.
 const PINNED = [0, 2, 4, 6, 8, 12, 16, 20, 24, 28]
 const ARRANGEMENTS = [false, true].flatMap((gridFirst) => PINNED.map((pinned) => ({ gridFirst, pinned })))
-// For what no arrangement has. 37 solves of three aerial scenes and a close-range one, whole
+// For what no arrangement has. 46 solves of three aerial scenes and a close-range one, whole
 // and in parts, from 70 thousand to 4.3 million nodes in both builds (Chrome 159), peaked at
-// 0.75 to 1.00 of the figure with it.
+// 0.75 to 1.00 of the figure with it; nine of them were measured after it was set.
 const MARGIN = 1.02
 // Coarser levels than this hold too little to matter.
 const LEAST_NODES = 1000

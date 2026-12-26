@@ -968,20 +968,25 @@ export function createMatchAll({
       stationary: 0,
     })
     const stats = noStats()
-    const tally = (_pid, entry) => {
+    // `sign` -1 takes an outcome's counts back (untally).
+    const tally = (_pid, entry, sign = 1) => {
       if (entry.status !== 'done') return
-      stats.stationary += entry.stationaryDropped ?? 0
-      stats.siblingMerged += entry.siblingMerged ?? 0
-      stats.siblingAmbiguous += entry.siblingAmbiguous ?? 0
+      stats.stationary += sign * (entry.stationaryDropped ?? 0)
+      stats.siblingMerged += sign * (entry.siblingMerged ?? 0)
+      stats.siblingAmbiguous += sign * (entry.siblingAmbiguous ?? 0)
       // Order matters: outcome flags are mutually exclusive but explicit (weak/gated/
       // skipped) so a decoupled raw-skip floor never misclassifies a reject as a skip.
-      if (entry.gated) stats.gated++
-      else if (entry.skipped) stats.skipped++
-      else if (entry.weak) stats.weak++
+      if (entry.gated) stats.gated += sign
+      else if (entry.skipped) stats.skipped += sign
+      else if (entry.weak) stats.weak += sign
       else if (entry.inlierCount > 0) {
-        stats.matched++
-        stats.inliers += entry.inlierCount
-        if (entry.rawCount) stats.ratios.push(entry.inlierCount / entry.rawCount)
+        stats.matched += sign
+        stats.inliers += sign * entry.inlierCount
+        if (entry.rawCount) {
+          const ratio = entry.inlierCount / entry.rawCount
+          if (sign > 0) stats.ratios.push(ratio)
+          else stats.ratios.splice(stats.ratios.lastIndexOf(ratio), 1)
+        }
         // H/F degeneracy is a per-pair label (planar scene / pure rotation) that no
         // count or ratio gate acts on, so it only ever reached the debug log — yet the
         // run-level SHARE is a first-order diagnostic: how much of the graph is planar
@@ -989,17 +994,13 @@ export function createMatchAll({
         // pairs only, because that is the exact population where H ran: `hSkipBelow`
         // = minMatches skips H below the accept floor, so any other denominator would
         // dilute the share with pairs that were never evaluated.
-        if (entry.degenerate) stats.degenerate++
-      } else stats.rejected++
+        if (entry.degenerate) stats.degenerate += sign
+      } else stats.rejected += sign
     }
 
-    // A pair matched again (bridge repair) leaves its first outcome's count first.
+    // A pair matched again (bridge repair) leaves its first outcome's counts first.
     const untally = (entry) => {
-      if (entry?.status !== 'done') return
-      if (entry.gated) stats.gated--
-      else if (entry.skipped) stats.skipped--
-      else if (entry.weak) stats.weak--
-      else if (!(entry.inlierCount > 0)) stats.rejected--
+      if (entry) tally(null, entry, -1)
     }
 
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which

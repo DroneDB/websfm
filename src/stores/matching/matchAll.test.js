@@ -243,6 +243,20 @@ describe('matching on the GPU while its first pair is checked on the CPU', () =>
     expect(await reopened()).toEqual([])
   })
 
+  it('counts a pair that bridge repair matches again once', async () => {
+    // Every pair with d has too few matches, all but three of them real: skipped, then retried.
+    reset({
+      cpu: (_kind, pair) => (pair.endsWith('d') ? [...matches(3), ...matches(8, 1)] : matches(40, 1)),
+    })
+    const settings = { useGpu: false, subsetGate: false, filterStationary: true }
+    await run(settings)
+    const once = (await outcome()).closing
+    expect(once).toMatch('9 stationary putatives dropped')
+    await run({ ...settings, bridgeRounds: 1, bridgeMinComponent: 1 })
+    expect(workers.matchDescriptors).toHaveBeenCalledTimes(6 + 6 + 3) // d's pairs again
+    expect((await outcome()).closing).toBe(once)
+  })
+
   it('a check that fails after the pair pass starts the run over, with the earlier results back', async () => {
     // Every pair is gated by a first run, then rescued: the full matcher's first use.
     const planted = { cpu: (kind) => matches(kind === 'gate' ? 2 : 40) }

@@ -20,42 +20,61 @@ const listed = (o) =>
     .join(', ')
 
 /** Two results whose shares differ by more than this many points are not one comparison. */
-export const MAX_SHARE_DIFFERENCE_PCT = 2
+export const MAX_SHARE_DIFFERENCE_PCT = 0.5
 
 /**
  * Whether the results of two runs answer for the same part of the reference: what a run has
  * nothing for is left out of its figures, so a run could gain by missing the hard parts.
- * → {} for one run, else { comparable, reason? }
+ * `shares`: run → { share: points of a hundred, null where the run does not tell }.
+ * → {} for one run, else { comparable }, with `reason` and `smaller` (the run or runs that
+ *   answer for less) when they do not
  */
-export function comparison(results) {
-  const runs = Object.entries(results)
+export function comparison(shares) {
+  const runs = Object.keys(shares)
   if (runs.length < 2) return {}
-  const reasons = ['coveragePct', 'matchedPct'].flatMap((share) => {
-    const of = runs.map(([, r]) => r[share] ?? r.shift?.[share])
-    return of.every(Number.isFinite) && Math.max(...of) - Math.min(...of) > MAX_SHARE_DIFFERENCE_PCT
-      ? [`${share} is ${runs.map(([name], i) => `${of[i].toFixed(1)} for ${name}`).join(' and ')}`]
-      : []
-  })
-  return reasons.length ? { comparable: false, reason: reasons.join('; ') } : { comparable: true }
+  const names = [...new Set(runs.flatMap((r) => Object.keys(shares[r])))]
+  if (!names.length) return { comparable: false, reason: 'the results have no share to compare', smaller: null }
+  const reasons = [],
+    smaller = new Set()
+  for (const name of names) {
+    const of = runs.map((r) => shares[r][name])
+    const told = of.map((v) => (Number.isFinite(v) ? v : -Infinity))
+    const least = Math.min(...told)
+    if (least > -Infinity && Math.max(...told) - least <= MAX_SHARE_DIFFERENCE_PCT) continue
+    reasons.push(
+      `${name} is ${runs.map((r, i) => `${told[i] > -Infinity ? of[i].toFixed(2) : 'not known'} for ${r}`).join(' and ')}`,
+    )
+    if (Math.max(...told) > least) smaller.add(runs[told.indexOf(least)])
+  }
+  return reasons.length
+    ? { comparable: false, reason: reasons.join('; '), smaller: [...smaller].join(' and ') || null }
+    : { comparable: true }
 }
 
 /** The margin of the test window around a block: the search, the fit's reach, made even. */
 export const blockMargin = (search) => search + 3 + ((search + 3) & 1)
 
-// Empty cells (NaN) stay empty.
+// The mean of the cells that are there; empty (NaN) where none is.
 function half(a, size) {
   const n = size >> 1
   const out = new Float32Array(n * n)
   for (let r = 0; r < n; r++)
     for (let c = 0; c < n; c++) {
       const i = 2 * r * size + 2 * c
-      out[r * n + c] = (a[i] + a[i + 1] + a[i + size] + a[i + size + 1]) / 4
+      let k = 0,
+        s = 0
+      for (const v of [a[i], a[i + 1], a[i + size], a[i + size + 1]]) {
+        if (v !== v) continue
+        k++
+        s += v
+      }
+      out[r * n + c] = s / k
     }
   return out
 }
 
 // The correlation of `ref` (n × n) with the window of `mov` (m × m) at (x, y), over the
-// cells `mov` has, −1 when those are less than `minShare` of the block.
+// cells `mov` has: −∞ when those are less than `minShare` of the block, −1 when it is flat.
 function ncc(ref, n, mov, m, x, y, minShare) {
   let k = 0,
     sr = 0,
@@ -75,7 +94,7 @@ function ncc(ref, n, mov, m, x, y, minShare) {
       smm += b * b
       srm += a * b
     }
-  if (k < minShare * n * n) return -1
+  if (k < minShare * n * n) return -Infinity
   const va = srr - (sr * sr) / k,
     vb = smm - (sm * sm) / k
   return va > 0 && vb > 0 ? (srm - (sr * sm) / k) / Math.sqrt(va * vb) : -1
@@ -122,9 +141,36 @@ function textured(ref, n, minStd) {
 const unusable = (ref, size, minStd) =>
   ref.some(Number.isNaN) ? 'noData' : textured(ref, size, minStd ?? 0) ? null : 'flat'
 
+// `mov` with each empty cell given the mean of the cells around it, for the outer samples of
+// the cubic interpolation, which weigh little.
+function filled(mov, m) {
+  if (!mov.some(Number.isNaN)) return mov
+  const out = mov.slice()
+  for (let r = 0; r < m; r++)
+    for (let c = 0; c < m; c++) {
+      if (!Number.isNaN(mov[r * m + c])) continue
+      let k = 0,
+        s = 0
+      for (let j = Math.max(0, r - 1); j <= Math.min(m - 1, r + 1); j++)
+        for (let i = Math.max(0, c - 1); i <= Math.min(m - 1, c + 1); i++) {
+          const v = mov[j * m + i]
+          if (v !== v) continue
+          k++
+          s += v
+        }
+      out[r * m + c] = s / k
+    }
+  return out
+}
+
+// The least share of a block that the fit of a part of a cell rests on.
+const MIN_READ = 0.1
+
 // Gauss-Newton on mov(cell + d) = gain · ref(cell) + offset, `mov` read by cubic
-// interpolation with its own slopes, over the cells it has.
+// interpolation with its own slopes, over the cells it has. Null when they are too few, or
+// when the shift leaves the whole cells it starts from.
 function refine(ref, n, mov, m, origin, start) {
+  const whole = filled(mov, m)
   let [dx, dy] = [start.x, start.y]
   let k = 0,
     sr = 0,
@@ -154,6 +200,7 @@ function refine(ref, n, mov, m, origin, start) {
       sy = cubicSlopes(dy - yi)
     const A = Array.from({ length: 4 }, () => [0, 0, 0, 0]),
       b = [0, 0, 0, 0]
+    let read = 0
     for (let r = 0; r < n; r++)
       for (let c = 0; c < n; c++) {
         let v = 0,
@@ -164,7 +211,7 @@ function refine(ref, n, mov, m, origin, start) {
           let row = 0,
             slope = 0
           for (let i = 0; i < 4; i++) {
-            const p = mov[at + j * m + i]
+            const p = whole[at + j * m + i]
             row += wx[i] * p
             slope += sx[i] * p
           }
@@ -172,7 +219,10 @@ function refine(ref, n, mov, m, origin, start) {
           gx += wy[j] * slope
           gy += sy[j] * row
         }
-        if (v !== v) continue
+        // The four cells around the place, which carry the value, are the raster's own.
+        const own = mov[at + m + 1] + mov[at + m + 2] + mov[at + 2 * m + 1] + mov[at + 2 * m + 2]
+        if (v !== v || own !== own) continue
+        read++
         const a = ref[r * n + c]
         const e = v - gain * a - offset
         J[0] = gx
@@ -185,6 +235,7 @@ function refine(ref, n, mov, m, origin, start) {
         }
       }
     for (let i = 1; i < 4; i++) for (let j = 0; j < i; j++) A[i][j] = A[j][i]
+    if (read < MIN_READ * n * n) return null
     const step = solveLinear(A, b)
     if (!step) return null
     dx += step[0]
@@ -224,6 +275,8 @@ export function matchBlock(ref, mov, size, search, { minStd = 0, minNcc = 0.6, m
     coarseSearch,
     minShare,
   )
+  // No place of the search has enough cells, or the window has no texture at all.
+  if (!(coarse.score > -1)) return { why: coarse.score === -1 ? 'weak' : 'noData' }
   const fine = best(ref, size, mov, m, margin, 2 * coarse.x, 2 * coarse.y, 2, search, minShare)
   if (Math.abs(fine.x) >= search || Math.abs(fine.y) >= search) return { why: 'atLimit' }
   if (!(fine.score >= minNcc)) return { why: 'weak' }

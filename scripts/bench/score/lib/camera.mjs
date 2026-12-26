@@ -3,13 +3,46 @@
 
 import { applySimilarity } from '../../../../src/core/products/georef.js'
 import { distortPixel, undistortPixel } from '../../../../src/core/sfm/distortion.js'
+import { projectRollingShutter, readoutFraction } from '../../../../src/core/sfm/geometry.js'
 import { leastSquares } from './geometry.mjs'
-import { resample } from './raster.mjs'
+import { resample, sampleAt } from './raster.mjs'
 import { summary } from './stats.mjs'
 
-// A cell is hidden when the DEM rises above its line of sight by more than this many cells:
-// less is the roughness of the surface it lies on.
-const HIDDEN_BY = 2
+// A cell is hidden when the DEM rises above its line of sight by more than this part of a
+// cell: less is the roughness of the surface it lies on.
+const HIDDEN_BY = 0.5
+// Beside a step the DEM does not say on which side of the edge a cell lies. Such a cell is left
+// out when the view angle turns the step into more than this part of a cell on the ground.
+const STEP_SHIFT = 0.5
+// The side of the squares of cells whose greatest height lets the line of sight skip ahead.
+const TILE = 16
+
+/**
+ * The photo's pixel of a point of the camera frame, through the lens and, when the shutter
+ * rolls, from where the camera was when it read that row (the app's own model). Or null.
+ */
+export function photoPixel(lens, [x, y, z]) {
+  const through = (a, b, c) => {
+    if (!(c > 0)) return null
+    const q = distortPixel(lens.fx * (a / c) + lens.cx, lens.fy * (b / c) + lens.cy, lens, lens)
+    return { u: q.x, v: q.y }
+  }
+  const first = through(x, y, z)
+  const p = first && lens.shutter ? projectRollingShutter(lens.shutter, x, y, z, first, through) : first
+  return p && [p.u, p.v]
+}
+
+/** The other way: the point of the camera frame at depth z that the photo shows at (u, v). */
+export function pointAt(lens, u, v, z) {
+  const p = undistortPixel(u, v, lens, lens)
+  const k = shutterTime(lens, [u, v])
+  const w = lens.shutter?.v ?? [0, 0, 0]
+  const along = z - k * w[2]
+  return [((p.x - lens.cx) / lens.fx) * along + k * w[0], ((p.y - lens.cy) / lens.fy) * along + k * w[1], z]
+}
+
+/** When a pixel was read, in seconds from the middle of the readout; 0 without a rolling shutter. */
+const shutterTime = ({ shutter }, [u, v]) => (shutter ? shutter.tau * readoutFraction(shutter, u, v) : 0)
 
 // The reference camera in the run's frame: a point of the CRS of the products to its pixel.
 export function cameraOfReference(camera, lens, sim, frame) {
@@ -26,12 +59,22 @@ export function cameraOfReference(camera, lens, sim, frame) {
     const r = [0, 1, 2].map((i) => sim.R[0][i] * d[0] + sim.R[1][i] * d[1] + sim.R[2][i] * d[2])
     return [0, 1, 2].map((i) => camera.R[i][0] * r[0] + camera.R[i][1] * r[1] + camera.R[i][2] * r[2] + camera.t[i])
   }
-  const pixel = ([x, y, z]) => {
-    if (!(z > 0) || Math.hypot(x, y) > 1.05 * reach * z) return null
-    const q = distortPixel(lens.fx * (x / z) + lens.cx, lens.fy * (y / z) + lens.cy, lens, lens)
-    return [q.x, q.y]
+  const pixel = (p) => (Math.hypot(p[0], p[1]) > 1.05 * reach * p[2] ? null : photoPixel(lens, p))
+  const place = (C) => frame.toCrs(applySimilarity(sim, C))
+  const centre = place(camera.C)
+  // Where the camera is a second later, in the CRS.
+  const later = lens.shutter ? place(camera.C.map((c, i) => c + camera.rs.v[i])) : centre
+  return {
+    inCamera,
+    pixel,
+    project: (p) => pixel(inCamera(p)),
+    centre,
+    /** The camera's place when it read this pixel of the photo. */
+    eyeAt: (p) => {
+      const k = shutterTime(lens, p)
+      return k ? centre.map((c, i) => c + k * (later[i] - c)) : centre
+    },
   }
-  return { inCamera, pixel, project: (p) => pixel(inCamera(p)), centre: frame.toCrs(applySimilarity(sim, camera.C)) }
 }
 
 export const inFrame = (p, photo) => p && p[0] >= 0 && p[1] >= 0 && p[0] <= photo.width - 1 && p[1] <= photo.height - 1
@@ -101,33 +144,77 @@ export function refinePose(camera, matches) {
 }
 
 /**
- * The DEM on the grid over what the camera sees and the way up to it, and whether it hides a
- * cell: whether, along the line of sight from the cell to the camera, it rises above it.
+ * The DEM on the grid over what the camera sees and the way up to it, and what the camera can
+ * say of a cell: `hidden`, the DEM rises above the line of sight to where the camera was
+ * (`eye`, CRS); `besideStep`, a step next to it that the view angle turns into a shift.
  */
 export async function sightOver(dem, grid, cells, centre) {
-  const eye = [(centre[0] - grid.x0) / grid.dx - 0.5, (grid.y0 - centre[1]) / grid.dy - 0.5]
+  const inGrid = (p) => [(p[0] - grid.x0) / grid.dx - 0.5, (grid.y0 - p[1]) / grid.dy - 0.5]
+  const foot = inGrid(centre)
   const clip = (v, most) => Math.max(0, Math.min(most, v))
   const right = Math.ceil((dem.x0 + dem.width * dem.dx - grid.x0) / grid.dx),
     bottom = Math.ceil((grid.y0 - dem.y0 + dem.height * dem.dy) / grid.dy)
-  const c0 = clip(Math.floor(Math.min(cells.c0, eye[0])), right),
-    c1 = clip(Math.ceil(Math.max(cells.c1, eye[0] + 1)), right),
-    r0 = clip(Math.floor(Math.min(cells.r0, eye[1])), bottom),
-    r1 = clip(Math.ceil(Math.max(cells.r1, eye[1] + 1)), bottom)
-  const w = c1 - c0,
-    h = r1 - r0
-  const z = w > 0 && h > 0 ? await resample(dem, grid, c0, r0, w, h, { channel: 0, kind: 'bilinear' }) : []
-  let top = -Infinity
-  for (const v of z) if (v > top) top = v
+  const c0 = clip(Math.floor(Math.min(cells.c0, foot[0])), right),
+    c1 = clip(Math.ceil(Math.max(cells.c1, foot[0] + 1)), right),
+    r0 = clip(Math.floor(Math.min(cells.r0, foot[1])), bottom),
+    r1 = clip(Math.ceil(Math.max(cells.r1, foot[1] + 1)), bottom)
+  const w = Math.max(0, c1 - c0),
+    h = Math.max(0, r1 - r0)
+  const z = w && h ? await resample(dem, grid, c0, r0, w, h, { channel: 0, kind: 'bilinear' }) : []
   const at = (col, row) => (col < c0 || row < r0 || col >= c1 || row >= r1 ? NaN : z[(row - r0) * w + col - c0])
+
+  // The greatest height of each square of cells, then of it with the squares around it: a
+  // line above that can go one square ahead.
+  const tw = Math.ceil(w / TILE),
+    th = Math.ceil(h / TILE)
+  const top = new Float32Array(tw * th).fill(-Infinity),
+    around = new Float32Array(tw * th).fill(-Infinity)
+  for (let i = 0; i < z.length; i++) {
+    const t = Math.floor(i / w / TILE) * tw + Math.floor((i % w) / TILE)
+    if (z[i] > top[t]) top[t] = z[i]
+  }
+  for (let r = 0; r < th; r++)
+    for (let c = 0; c < tw; c++)
+      for (let j = Math.max(0, r - 1); j <= Math.min(th - 1, r + 1); j++)
+        for (let i = Math.max(0, c - 1); i <= Math.min(tw - 1, c + 1); i++)
+          around[r * tw + c] = Math.max(around[r * tw + c], top[j * tw + i])
+
   return {
     height: at,
-    hidden(col, row, height) {
-      const away = Math.hypot(eye[0] - col, eye[1] - row)
-      const [dc, dr, up] = [(eye[0] - col) / away, (eye[1] - row) / away, (centre[2] - height) / away]
-      for (let s = 1; s < away; s++) {
+    besideStep(col, row, height, eye) {
+      const to = inGrid(eye)
+      const tan = (Math.hypot(to[0] - col, to[1] - row) * grid.dx) / (eye[2] - height)
+      // What the height does beyond a slope: a slope alone is no step.
+      let step = 0
+      for (const [i, j] of [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+        [1, -1],
+      ]) {
+        const bend = Math.abs(at(col + i, row + j) + at(col - i, row - j) - 2 * height)
+        if (bend > step) step = bend
+      }
+      return step * tan > STEP_SHIFT * grid.dx
+    },
+    hidden(col, row, height, eye) {
+      const to = inGrid(eye)
+      const away = Math.hypot(to[0] - col, to[1] - row)
+      const [dc, dr, up] = [(to[0] - col) / away, (to[1] - row) / away, (eye[2] - height) / away]
+      for (let s = 0.5; s < away;) {
+        const x = col + s * dc - c0,
+          y = row + s * dr - r0
+        // Past the edge of the DEM on the way to a camera outside it.
+        if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return false
         const line = height + s * up + HIDDEN_BY * grid.dx
-        if (line > top) return false
-        if (at(Math.round(col + s * dc), Math.round(row + s * dr)) > line) return true
+        const xi = Math.floor(x),
+          yi = Math.floor(y)
+        if (line > around[Math.floor(yi / TILE) * tw + Math.floor(xi / TILE)]) {
+          s += TILE
+          continue
+        }
+        if (sampleAt(z, w, h, x, y) > line) return true
+        s += 0.5
       }
       return false
     },

@@ -2,12 +2,14 @@
 // The shapes are described in ../README.md. Photos are matched by name without folder and
 // extension, in lower case.
 
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import exifr from 'exifr'
 import { frameFromSimilarity } from '../../../../src/core/products/georef.js'
 import { cameraCenter } from '../../../../src/core/sfm/geometry.js'
+import { hasMovingShutter } from '../../../../src/core/sfm/rollingShutter.js'
 import { loadReference } from '../../lib/reference.mjs'
 import { stem } from '../../ref/ref-score.mjs'
 import { crsFrame, enuFrame } from './frames.mjs'
@@ -82,18 +84,39 @@ export async function readRun(path, stage = null) {
   return runModel(await readJson(found), { result, what: found })
 }
 
+// What a camera of a run may carry: its pose and size, what lensOf applies, and what says
+// nothing of where the photo shows a point. Anything else is refused, a new field too.
+const CAMERA_FIELDS = new Set(['R', 't', 'C', 'K', 'dist', 'rs', 'width', 'height', 'centerProject'])
+
 /**
- * The lens of a camera with its photo's size: a truth camera's, or a run's K and dist. What
- * else can lie between a run's pinhole pixel and the photo's is refused, not left out.
+ * Everything between the camera frame and the photo's pixel: a truth camera's lens, or a
+ * run's K and dist with the photo's size and, for a rolling shutter that moved, `shutter`:
+ * the app's `rs` with its velocity in the camera frame (lib/camera.mjs photoPixel).
  */
 export function lensOf(camera, name) {
   if (camera.lens) return camera.lens
-  for (const part of ['selfCal', 'fiducial', 'refraction'])
-    if (camera[part] != null) throw new Error(`the camera of "${name}" has a ${part} model, which is not applied here`)
+  for (const [field, value] of Object.entries(camera))
+    if (value != null && !CAMERA_FIELDS.has(field))
+      throw new Error(`the camera of "${name}" has "${field}", which is not applied here`)
   if (!camera.K || !(camera.width > 0 && camera.height > 0))
     throw new Error(`the camera of "${name}" has no lens (K, width and height)`)
-  return { width: camera.width, height: camera.height, ...camera.K, ...camera.dist }
+  const { R, rs } = camera
+  return {
+    width: camera.width,
+    height: camera.height,
+    ...camera.K,
+    ...camera.dist,
+    ...(hasMovingShutter(camera)
+      ? { shutter: { ...rs, v: R.map((r) => r[0] * rs.v[0] + r[1] * rs.v[1] + r[2] * rs.v[2]) } }
+      : {}),
+  }
 }
+
+/** The SHA-256 of a file, which names a truth or a reference whatever its path. */
+export const fileSha256 = async (path) =>
+  createHash('sha256')
+    .update(await readFile(path))
+    .digest('hex')
 
 /** Which zero the heights of the two sides count from; `same` is null when one is not known. */
 export function heightDatums(reference, run) {

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { undistortPixel } from '../../../src/core/sfm/distortion.js'
+import { readoutFraction } from '../../../src/core/sfm/geometry.js'
 import { scoreDem } from './dem.mjs'
 import { leftOutScore } from './leftout.mjs'
 import { orthoShift } from './ortho-shift.mjs'
+import { blockMargin, comparison, matchBlock } from './lib/blockShift.mjs'
+import { cameraOfReference, photoPixel, pointAt } from './lib/camera.mjs'
+import { lensOf } from './lib/inputs.mjs'
 import { GRID, exportedCamera, rasterOf, waves } from './lib/testScenes.mjs'
 
 const tex = [waves(1, 0.6, 3), waves(2, 0.6, 3), waves(3, 0.6, 3)]
@@ -35,9 +40,9 @@ const down = (tilt) => [
   [0, -1, 0],
   [Math.sin(tilt), 0, -Math.cos(tilt)],
 ]
-const camera = (C, tilt) => {
+const camera = (C, tilt, rs = null) => {
   const R = down(tilt)
-  return { C, ...exportedCamera({ R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }, lens) }
+  return { C, rs, ...exportedCamera({ R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }, lens) }
 }
 const cameras = new Map([
   ['left', camera([17, -15, 62], 0.05)],
@@ -47,17 +52,31 @@ const cameras = new Map([
   ['d', camera([30, -30, 63], 0.04)],
   // Low over the eastern edge: it sees a few blocks there only.
   ['east', camera([36, -16, 24], 0)],
+  // From the west at 43 degrees.
+  ['oblique', camera([-30, -16, 50], 0.75)],
+  // Its shutter rolls while it moves: 3 m on the ground, 30 pixels, from the first row to the last.
+  ['rolling', camera([17, -15, 62], 0.05, { v: [8, 6, 0], h: lens.height, tau: 0.3 })],
 ])
 
-function photoOf({ R, C }) {
+// The photo of the ground, or of `surface`, which lies up to `above` metres over it.
+function photoOf({ R, C, rs }, surface = ground, above = 0) {
   const data = Buffer.alloc(3 * lens.width * lens.height)
   for (let v = 0; v < lens.height; v++)
     for (let u = 0; u < lens.width; u++) {
       const p = undistortPixel(u, v, lens, lens)
       const ray = [(p.x - lens.cx) / lens.fx, (p.y - lens.cy) / lens.fy, 1]
       const d = [0, 1, 2].map((k) => R[0][k] * ray[0] + R[1][k] * ray[1] + R[2][k] * ray[2])
-      const t = (ground(C[0], C[1]) - C[2]) / (d[2] - 0.04 * d[0] + 0.03 * d[1])
-      colour.forEach((f, b) => (data[3 * (v * lens.width + u) + b] = Math.round(f(C[0] + t * d[0], C[1] + t * d[1]))))
+      const time = rs ? rs.tau * readoutFraction(rs, u, v) : 0
+      const from = rs ? C.map((c, i) => c + time * rs.v[i]) : C
+      const down = d[2] - 0.04 * d[0] + 0.03 * d[1]
+      const reach = (height) => (ground(from[0], from[1]) + height - from[2]) / down
+      // Down the ray from the greatest height to the first point under the surface.
+      let t = reach(above)
+      const end = reach(0)
+      while (t < end && from[2] + t * d[2] > surface(from[0] + t * d[0], from[1] + t * d[1])) t += 0.02
+      t = Math.min(t, end)
+      const [E, N] = [from[0] + t * d[0], from[1] + t * d[1]]
+      colour.forEach((f, b) => (data[3 * (v * lens.width + u) + b] = Math.round(f(E, N))))
     }
   return { width: lens.width, height: lens.height, data }
 }
@@ -72,11 +91,14 @@ function referenceRun() {
     [0, 0, 1],
   ]
   const apply = (p) => [0, 1, 2].map((i) => scale * (Q[i][0] * p[0] + Q[i][1] * p[1] + Q[i][2] * p[2]) + shift[i])
+  const origin = apply([0, 0, 0])
+  const velocity = (v) => apply(v).map((a, i) => a - origin[i])
   return new Map(
     [...cameras].map(([name, c]) => {
+      const rs = c.rs && { ...c.rs, v: velocity(c.rs.v) }
       const R = c.R.map((r) => [0, 1, 2].map((j) => r[0] * Q[j][0] + r[1] * Q[j][1] + r[2] * Q[j][2]))
       const C = apply(c.C)
-      return [name, { ...c, R, C, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }]
+      return [name, { ...c, rs, R, C, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }]
     }),
   )
 }
@@ -131,7 +153,7 @@ const SCORERS = {
       colour.map((f) => moved(f, -east, -north)),
       wide,
     )
-    const out = (await leftOut({ A: runWithout(['left'], { ortho }) })).results.A
+    const out = (await leftOut({ A: runWithout(['left'], { ortho }) })).results.A.steep
     expect(out.colour.p95).toBeLessThan(east || north ? 40 : 1)
     expect(out.photos[0].refined.p50).toBeLessThan(0.1)
     expect(out.shift.metres.p50).toBeCloseTo(GRID.cell * out.shift.cells.p50, 9)
@@ -201,9 +223,10 @@ describe('left-out photos of two runs', () => {
       A: runWithout(['left'], { ortho: contrast(1) }),
       B: runWithout(['left'], { ortho: contrast(0.5) }),
     })
-    expect(results.A.colour.p50).toBeGreaterThan(2)
-    expect(results.B.colour.p50 / results.A.colour.p50).toBeCloseTo(1, 2)
-    expect(results.B.colour.gain.min[0] / results.A.colour.gain.min[0]).toBeCloseTo(2, 2)
+    const [A, B] = [results.A.steep, results.B.steep]
+    expect(A.colour.p50).toBeGreaterThan(2)
+    expect(B.colour.p50 / A.colour.p50).toBeCloseTo(1, 2)
+    expect(B.colour.gain.min[0] / A.colour.gain.min[0]).toBeCloseTo(2, 2)
   })
 
   it('are measured on one grid, whatever the cells of each orthophoto', async () => {
@@ -212,12 +235,12 @@ describe('left-out photos of two runs', () => {
     const half = rasterOf(colour.map(coarse), { width: 192, height: 160 })
     const B = runWithout(['left'], { ortho: { ...half, dx: 0.2, dy: 0.2 } })
     const out = await leftOut({ A: runWithout(['left']), B })
-    expect(out.results.A.shift.cells.p50).toBeLessThan(0.05)
-    expect(out.results.B.shift.cells.p50).toBeCloseTo(1, 1)
-    expect(out.results.B.shift.metres.p50).toBeCloseTo(0.1, 2)
+    expect(out.results.A.steep.shift.cells.p50).toBeLessThan(0.05)
+    expect(out.results.B.steep.shift.cells.p50).toBeCloseTo(1, 1)
+    expect(out.results.B.steep.shift.metres.p50).toBeCloseTo(0.1, 2)
     // Alone, each run reads the same as beside the other.
     const alone = await leftOut({ B })
-    expect(alone.results.B.shift.metres.p50).toBeCloseTo(0.1, 2)
+    expect(alone.results.B.steep.shift.metres.p50).toBeCloseTo(0.1, 2)
     expect(alone.comparable).toBeUndefined()
   })
 
@@ -226,24 +249,103 @@ describe('left-out photos of two runs', () => {
     // B has no orthophoto in the east.
     const ortho = rasterOf(colour, { ...wide, hole: (c) => c >= 270 })
     const out = await leftOut({ A: runWithout(left), B: runWithout(left, { ortho }) }, { left, blocks: 60 })
-    expect(out.results.A.dropped).toEqual([])
-    expect(out.results.B.dropped).toEqual(['east'])
-    expect(out.photosCompared).toBe(1)
-    const [A, B] = ['A', 'B'].map((n) => out.results[n])
+    const [A, B] = ['A', 'B'].map((n) => out.results[n].steep)
+    expect(A.dropped).toEqual([])
+    expect(B.dropped).toEqual(['east'])
+    expect(A.photosCompared).toBe(1)
     expect(A.matchedPct).toBeGreaterThan(95)
     expect(B.matchedPct).toBeCloseTo(B.photos.find((p) => p.name === 'left').matchedPct / 2, 9)
     expect(out.comparable).toBe(false)
   })
 
-  it('leaves out and counts the ground that the DEM hides', async () => {
+  it('leaves out and counts the ground that a wall hides, and is not moved by it', async () => {
     // A wall 6 m high along the middle: the ground east of it is behind it for a camera in the west.
-    const wall = (E) => E > 24 && E < 24.6
+    const wall = (E) => E > 24 && E < 26
     const walled = (E, N) => ground(E, N) + (wall(E) ? 6 : 0)
-    const dem = rasterOf([walled], wide)
-    const out = await leftOut({ A: runWithout(['left']), B: runWithout(['left'], { dem }) }, { blocks: 200 })
-    expect(out.results.A.hiddenPct).toBe(0)
-    expect(out.results.B.hiddenPct).toBeGreaterThan(1)
-    expect(out.results.B.photos[0].blocks.used).toBeGreaterThan(3)
+    const run = (left) => runWithout(left, { dem: rasterOf([walled], wide) })
+    const photo = async (name) => photoOf(cameras.get(name), walled, 6)
+    const steep = (await leftOut({ A: run(['left']) }, { blocks: 200, loadPhoto: photo })).results.A.steep
+    expect(steep.hiddenPct).toBeGreaterThan(1)
+    expect(steep.besideStepPct).toBeGreaterThan(0.5)
+    expect(steep.matchedPct).toBeGreaterThan(80)
+    expect(steep.shift.cells.p95).toBeLessThan(0.1)
+    expect(steep.colour.p95).toBeLessThan(3)
+    const left = ['oblique']
+    const { oblique } = (await leftOut({ A: run(left) }, { left, blocks: 200, loadPhoto: photo })).results.A
+    expect(oblique.hiddenPct).toBeGreaterThan(5)
+    expect(oblique.shift.cells.p95).toBeLessThan(0.1)
+  })
+
+  it('are scored apart where the view is oblique, and the steep blocks alone are compared', async () => {
+    const left = ['oblique', 'left']
+    const out = await leftOut({ A: runWithout(left), B: runWithout(left) }, { left })
+    expect(out.comparable).toBe(true)
+    const { steep, oblique } = out.results.A
+    expect(steep.photos.map((p) => p.name)).toEqual(['left'])
+    expect(oblique.photos.map((p) => p.name)).toEqual(['oblique'])
+    expect(oblique.shift.cells.p95).toBeLessThan(0.1)
+    const alone = await leftOut({ A: runWithout(['oblique']), B: runWithout(['oblique']) }, { left: ['oblique'] })
+    expect(alone.results.A.steep.available).toBe(false)
+    expect(alone.comparable).toBe(false)
+  })
+
+  it('follow a rolling shutter, as the run solved it', async () => {
+    const { results } = await leftOut({ A: runWithout(['rolling']) }, { left: ['rolling'] })
+    expect(results.A.steep.matchedPct).toBeGreaterThan(95)
+    expect(results.A.steep.shift.cells.p95).toBeLessThan(0.05)
+    const seen = cameras.get('rolling')
+    const sim = { scale: 1, R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], t: [0, 0, 0] } // prettier-ignore
+    const { eyeAt, centre } = cameraOfReference(seen, lensOf(seen, 'rolling'), sim, frame)
+    // At the first row it was half a readout behind.
+    eyeAt([240, 0]).forEach((v, i) => expect(v - centre[i]).toBeCloseTo(-0.15 * seen.rs.v[i], 6))
+    const X = [3, -7, 58]
+    pointAt(lensOf(seen, 'rolling'), ...photoPixel(lensOf(seen, 'rolling'), X), X[2]).forEach((v, i) =>
+      expect(v).toBeCloseTo(X[i], 3),
+    )
+  })
+})
+
+describe('a block with empty cells', () => {
+  const [size, search] = [32, 6]
+  const m = size + 2 * blockMargin(search)
+  const f = colour[0]
+  const at = (n, shift) =>
+    Float32Array.from({ length: n * n }, (_, i) => f(((i % n) + shift) * 0.1, Math.floor(i / n) * 0.1))
+  // Cell (margin, margin) of the window is the block's first, moved 1.4 cells.
+  const windowOf = (empty) => {
+    const margin = blockMargin(search)
+    return Float32Array.from({ length: m * m }, (_, i) =>
+      empty(i % m, Math.floor(i / m)) ? NaN : f(((i % m) - margin - 1.4) * 0.1, (Math.floor(i / m) - margin) * 0.1),
+    )
+  }
+  const match = (empty) => matchBlock(at(size, 0), windowOf(empty), size, search, { minStd: 3, minShare: 0.75 })
+  const rand = seededRandom(4)
+  it.each([
+    ['none', () => false],
+    ['a fifth of them, scattered', () => rand() < 0.2],
+    ['one side', (c) => c > 40],
+  ])('is matched on the others: %s', (_, empty) => {
+    const d = match(empty)
+    expect(Math.abs(d.dx - 1.4)).toBeLessThan(0.05)
+    expect(Math.abs(d.dy)).toBeLessThan(0.05)
+  })
+  it('is one with no data, not one beyond the search, when no place has enough of them', () => {
+    const inMiddle = (v) => Math.abs(v - (m - 1) / 2) < 12.9
+    expect(match((c, r) => inMiddle(c) && inMiddle(r))).toEqual({ why: 'noData' })
+  })
+})
+
+describe('the shares of two runs', () => {
+  it.each([
+    // [name, A, B, comparable, smaller]
+    ['equal within half a point', { matchedPct: 90 }, { matchedPct: 90.4 }, true, undefined],
+    ['a point apart', { coveragePct: 90 }, { coveragePct: 89 }, false, 'B'],
+    ['each smaller in one', { coveragePct: 90, matchedPct: 70 }, { coveragePct: 80, matchedPct: 80 }, false, 'B and A'],
+    ['one not known', { coveragePct: null }, { coveragePct: 80 }, false, 'A'],
+    ['none at all', {}, {}, false, null],
+  ])('%s', (_, A, B, comparable, smaller) => {
+    const out = comparison({ A, B })
+    expect([out.comparable, out.smaller]).toEqual([comparable, smaller])
   })
 })
 

@@ -14,7 +14,8 @@ import {
   estimatePointSpacing,
   parseMeshStats,
 } from './mesh.js'
-import { octreeLoad, poissonHeapBytes, solverFor } from './meshMemory.js'
+import { poissonHeapBytes } from './meshHeap.js'
+import { HEAP64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import { removeIsolated } from './cloudEdit.js'
 import { MESH_TUNING } from '../tuning.js'
 import { MESH_DEFAULTS } from '../defaults.user.js'
@@ -595,75 +596,97 @@ describe('maskIsolated', () => {
 })
 
 describe('octreeLoad', () => {
+  const box = (from, to, visit) => {
+    for (let x = from[0]; x <= to[0]; x++)
+      for (let y = from[1]; y <= to[1]; y++) for (let z = from[2]; z <= to[2]; z++) visit([x, y, z])
+  }
+  const around = (p, visit) =>
+    box(
+      p.map((v) => v - 2),
+      p.map((v) => v + 2),
+      visit,
+    )
+  const entriesOf = (nodes) => {
+    let entries = 0
+    for (const c of nodes.values()) around(c, (o) => (entries += nodes.has(o.join()) ? 1 : 0))
+    return entries
+  }
+
   it.each([
     ['flat', [30, 40, 3]],
     ['upright', [2, 25, 45]],
     ['a cube', [12, 12, 12]],
     ['one point', [0, 0, 0]],
-  ])('counts the nodes and the matrix entries of %s', (_name, size) => {
+  ])('counts the nodes and the matrix entries of %s, and of the level above', (_name, size) => {
     const pos = scatter(size[0] ? 150 : 1, size)
     const load = octreeLoad(pos, { origin: [-1, -1, -1], leaf: 1 })
-    const nodes = new Map()
-    const around = (p, visit) => {
-      for (let x = -2; x <= 2; x++)
-        for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) visit([p[0] + x, p[1] + y, p[2] + z])
-    }
+    const nodes = new Map(),
+      above = new Map()
     for (let i = 0; i < pos.length; i += 3)
       around(
         [0, 1, 2].map((k) => Math.floor(pos[i + k] + 1)),
         (c) => nodes.set(c.join(), c),
       )
-    let entries = 0
-    for (const c of nodes.values()) around(c, (o) => (entries += nodes.has(o.join()) ? 1 : 0))
-    expect(load).toMatchObject({ samples: pos.length / 3, nodes: nodes.size, entries })
+    // Above a node: four cells an axis around its own, on the side it lies in it.
+    for (const c of nodes.values()) {
+      const from = c.map((v) => (v % 2 ? (v - 1) / 2 - 1 : v / 2 - 2))
+      box(
+        from,
+        from.map((v) => v + 3),
+        (o) => above.set(o.join(), o),
+      )
+    }
+    const counts = { nodes: nodes.size, entries: entriesOf(nodes) }
+    const coarser = { nodes: above.size, entries: entriesOf(above) }
+    expect(load).toMatchObject({ samples: pos.length / 3, ...counts, coarser })
     // The columns of a region, along the two longest axes.
     const [a, b] = load.axes
     const within = new Map([...nodes].filter(([, c]) => c[a] >= 5 && c[a] < 20 && c[b] < 12))
-    let inside = 0
-    for (const c of within.values()) around(c, (o) => (inside += within.has(o.join()) ? 1 : 0))
+    const inside = entriesOf(within)
     const part = load.loadIn(5, 20, -Infinity, 12)
     expect(part.nodes).toBe(within.size)
     // Those that reach over the border count too: never fewer than there are.
     expect(part.entries).toBeGreaterThanOrEqual(inside)
     expect(part.entries).toBeLessThan(1.3 * inside + 1)
-    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity)).toEqual({ nodes: nodes.size, entries })
+    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity)).toEqual({ ...counts, coarser })
   })
 })
 
 describe('the memory of a solve', () => {
   // Peak heaps (MB) of the two builds in Chrome 159, whole clouds and parts of them, at
-  // depths 7 to 9. null: the 32-bit build ran out of memory.
+  // depths 7 to 10: samples, nodes and entries of the finest level, those of the one above.
+  // null: the 32-bit build does not hold it.
   const MEASURED = [
-    [93_086, 9_556_152, 445, 403],
-    [309_434, 32_899_432, 1_064, 1_085],
-    [390_638, 40_165_508, 1_750, 1_787],
-    [805_249, 81_063_553, 3_556, 3_608],
-    [869_002, 100_584_052, 3_458, 3_264],
-    [1_092_209, 110_452_837, 3_650, 5_081],
-    [1_396_849, 147_971_533, null, 7_342],
-    [1_607_646, 162_822_862, null, 7_236],
-    [1_779_185, 172_695_395, null, 7_425],
-  ]
+    [77_427, 309_434, 32_899_432, 84_459, 9_043_789, 1_063, 1_084],
+    [133_439, 805_249, 81_063_553, 244_573, 25_807_593, 3_555, 3_607],
+    [186_814, 1_092_209, 110_452_837, 325_388, 34_517_288, 3_649, 5_080],
+    [185_490, 952_676, 100_611_480, 254_559, 27_728_239, 3_323, 3_995],
+    [204_711, 869_002, 100_584_052, 159_459, 18_586_295, 3_457, 3_263],
+    [302_712, 1_321_032, 135_124_844, 388_173, 40_795_993, null, 6_195],
+    [285_370, 1_396_849, 147_971_533, 368_984, 40_318_802, null, 7_341],
+    [266_877, 1_607_646, 162_822_862, 480_573, 51_508_711, null, 7_235],
+    [239_022, 1_779_185, 172_695_395, 599_299, 63_359_749, null, 7_424],
+    [644_398, 4_290_873, 460_118_607, 945_180, 111_457_816, null, 13_328],
+  ].map(([samples, nodes, entries, n, e, mb32, mb64]) => [
+    nodes,
+    { samples, nodes, entries, coarser: { nodes: n, entries: e } },
+    { 32: mb32, 64: mb64 },
+  ])
 
-  it.each(MEASURED)('covers %i nodes and %i entries, never by twice', (nodes, entries, mb32, mb64) => {
-    for (const [bits, mb] of [
-      [32, mb32],
-      [64, mb64],
-    ]) {
-      if (mb == null) continue
-      const share = (mb * 1e6) / poissonHeapBytes({ nodes, entries }, bits)
+  it.each(MEASURED)('covers %i nodes, with a third to spare at most', (_nodes, load, measured) => {
+    for (const bits of [32, 64]) {
+      if (measured[bits] == null) continue
+      const share = (measured[bits] * 1e6) / poissonHeapBytes(load, bits)
       expect(share).toBeLessThan(1)
-      expect(share).toBeGreaterThan(0.6)
+      expect(share).toBeGreaterThan(0.75)
     }
   })
 
-  it.each(MEASURED)(
-    'gives %i nodes and %i entries to the 32-bit solver only where it holds them',
-    (nodes, entries, mb32) => {
-      const { bits, bytes } = solverFor({ nodes, entries }, true)
-      if (mb32 == null) expect(bits).toBe(64)
-      expect(bytes).toBe(poissonHeapBytes({ nodes, entries }, bits))
-      expect(solverFor({ nodes, entries }, false).bytes).toBe(bits === 32 ? bytes : Infinity)
-    },
-  )
+  it.each(MEASURED)('has a solver for %i nodes, the 32-bit one only where it holds them', (_nodes, load, measured) => {
+    const { bits, bytes } = solverFor(load, true)
+    if (measured[32] == null) expect(bits).toBe(64)
+    expect(bytes).toBe(poissonHeapBytes(load, bits))
+    expect(bytes).toBeLessThanOrEqual(HEAP64_BYTES)
+    expect(solverFor(load, false).bytes).toBe(bits === 32 ? bytes : Infinity)
+  })
 })

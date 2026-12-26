@@ -1,4 +1,5 @@
-// The memory a screened Poisson solve needs, known before it starts. Pure.
+// The octree of a screened Poisson solve, counted before it starts, and the build of the
+// solver that holds it (what it needs: meshHeap.js). Pure.
 //
 // The solver (crates/mesh) keeps its octree per node and, at the finest level, a matrix
 // row of up to 125 neighbours per node, so its heap follows the nodes and the matrix
@@ -6,47 +7,80 @@
 // half. Both are counted exactly from the samples' cells (octreeLoad), which takes a
 // fraction of a second where a solve takes a minute.
 
+import { poissonHeapBytes } from './meshHeap.js'
+
 const popcount = (v) => {
   v -= (v >>> 1) & 0x55555555
   v = (v & 0x33333333) + ((v >>> 2) & 0x33333333)
   return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24
 }
 
-// A sample makes every cell within this many of its own a node, and a node's matrix row
-// reaches as far (crates/mesh PoissonLayer::from_points and ::solve).
+// The nodes of a level around the samples: `cell` of a sample's cell in the finest grid, and
+// how far around it they reach (crates/mesh PoissonLayer::from_points and ::from_next_layer).
+const FINEST = { cell: (c) => c, back: 2, ahead: 2 }
+const COARSER = { cell: (c) => (c + 1) >> 1, back: 3, ahead: 2 }
+// A node's matrix row reaches this many cells around it (PoissonLayer::solve).
 const REACH = 2
-const PAD = 2 * REACH
 // The table of nodes per column is binned to at most this many bins a side.
 const MAX_BINS = 2048
 
 /**
- * The finest octree level the solver builds for the samples `pos` on `grid`
+ * The two finest octree levels the solver builds for the samples `pos` on `grid`
  * ({ origin, leaf }: meshTiles.js poissonGrid).
- * → { samples, nodes, entries, axes: [a, b], loadIn(a0, a1, b0, b1) }: `entries` of its
- * matrix; `axes` the two longest; `loadIn` the { nodes, entries } of the octree over the
- * columns of cells [a0, a1) × [b0, b1) (never fewer than there are; ±Infinity: to the end).
- *
- * The cells are bits along the shortest axis, a slice of the longest at a time: a slice of
- * nodes is the samples' cells of the five slices around it, spread by two along the others.
+ * → { samples, nodes, entries, coarser: { nodes, entries }, axes: [a, b],
+ * loadIn(a0, a1, b0, b1) }: `entries` of a level's matrix; `coarser` the level above the
+ * finest; `axes` the two longest; `loadIn` the { nodes, entries, coarser } of the octree
+ * over the columns of the finest cells [a0, a1) × [b0, b1) (never fewer than there are;
+ * ±Infinity: to the end).
  */
 export function octreeLoad(pos, grid) {
   const n = pos.length / 3
+  const finest = levelLoad(pos, grid, FINEST)
+  const { axes, nodes, entries } = finest
+  const coarser = levelLoad(pos, grid, COARSER, axes)
+  // The coarser nodes over the finest ones from `from`, and up to `to`.
+  const from = (cell) => Math.floor((cell + 1) / 2) - 2
+  const to = (cell) => Math.floor(cell / 2) + 2
+  return {
+    samples: n,
+    nodes,
+    entries,
+    coarser: { nodes: coarser.nodes, entries: coarser.entries },
+    axes,
+    loadIn: (a0, a1, b0, b1) => ({
+      ...finest.loadIn(a0, a1, b0, b1),
+      coarser: coarser.loadIn(from(a0), to(a1), from(b0), to(b1)),
+    }),
+  }
+}
+
+/**
+ * One level of octreeLoad, with its columns along `asked` (null: its two longest axes).
+ *
+ * The cells are bits along the shortest axis, a slice of the longest at a time: a slice of
+ * nodes is the samples' cells of the slices around it, spread along the others.
+ */
+function levelLoad(pos, grid, { cell: cellOf, back, ahead }, asked = null) {
+  const PAD = back + REACH
+  const n = pos.length / 3
   const lo = [Infinity, Infinity, Infinity],
     hi = [-Infinity, -Infinity, -Infinity]
-  const cell = (i, k) => Math.floor((pos[3 * i + k] - grid.origin[k]) / grid.leaf)
+  const cell = (i, k) => cellOf(Math.floor((pos[3 * i + k] - grid.origin[k]) / grid.leaf))
   for (let i = 0; i < n; i++)
     for (let k = 0; k < 3; k++) {
       const c = cell(i, k)
       if (c < lo[k]) lo[k] = c
       if (c > hi[k]) hi[k] = c
     }
-  const [a, b, c] = [0, 1, 2].sort((p, q) => hi[q] - lo[q] - (hi[p] - lo[p]))
+  const longest = [0, 1, 2].sort((p, q) => hi[q] - lo[q] - (hi[p] - lo[p]))
+  const [a, b] = asked ?? longest
+  const c = 3 - a - b
   const axes = [a, b]
   if (!(n > 0) || !Number.isFinite(hi[a] - lo[a]))
-    return { samples: 0, nodes: 0, entries: 0, axes, loadIn: () => ({ nodes: 0, entries: 0 }) }
+    return { nodes: 0, entries: 0, axes, loadIn: () => ({ nodes: 0, entries: 0 }) }
 
   // Sizes with room for the spread and the rows' reach, so no shift leaves its row.
-  const nA = hi[a] - lo[a] + 1 + 2 * REACH // slices that hold nodes
+  const nA = hi[a] - lo[a] + 1 + back + ahead // slices that hold nodes
   const nB = hi[b] - lo[b] + 1 + 2 * PAD
   const words = (hi[c] - lo[c] + 1 + 2 * PAD + 31) >>> 5
   const slice = () => new Uint32Array(nB * words)
@@ -74,13 +108,19 @@ export function octreeLoad(pos, grid) {
     for (let j = 0; j < raw.length; j++) {
       const v = raw[j]
       if (!v) continue
-      wide[j] |= v | (v << 1) | (v << 2) | (v >>> 1) | (v >>> 2)
-      wide[j + 1] |= (v >>> 31) | (v >>> 30)
-      wide[j - 1] |= (v << 31) | (v << 30)
+      wide[j] |= v
+      for (let r = 1; r <= ahead; r++) {
+        wide[j] |= v << r
+        wide[j + 1] |= v >>> (32 - r)
+      }
+      for (let r = 1; r <= back; r++) {
+        wide[j] |= v >>> r
+        wide[j - 1] |= v << (32 - r)
+      }
     }
     for (let j = 0; j < wide.length; j++) {
       const v = wide[j]
-      if (v) for (let r = -REACH; r <= REACH; r++) out[j + r * words] |= v
+      if (v) for (let r = -back; r <= ahead; r++) out[j + r * words] |= v
     }
   }
 
@@ -97,12 +137,12 @@ export function octreeLoad(pos, grid) {
   // Then summed over both axes. A pair counts where its later node lies.
   const nodeTable = new Float64Array((binsA + 1) * (binsB + 1))
   const pairTable = new Float64Array(nodeTable.length)
-  const spreads = Array.from({ length: 2 * REACH + 1 }, slice)
+  const spreads = Array.from({ length: back + ahead + 1 }, slice)
   const slices = Array.from({ length: REACH + 1 }, slice)
   const samplesA = hi[a] - lo[a] + 1
   let nodes = 0,
     pairs = 0
-  // Node slice `s` lies `REACH` before the samples' slice `s`.
+  // Node slice `s` lies `back` before the samples' slice `s`.
   for (let s = 0; s < nA; s++) {
     const next = spreads[s % spreads.length]
     if (s < samplesA) spread(s, next)
@@ -143,7 +183,7 @@ export function octreeLoad(pos, grid) {
       }
   const edge = (cellAt, base, bins, round) => Math.max(0, Math.min(bins, round((cellAt - base) / bin)))
   const loadIn = (a0, a1, b0, b1) => {
-    const [i0, i1] = [edge(a0, lo[a] - REACH, binsA, Math.floor), edge(a1, lo[a] - REACH, binsA, Math.ceil)]
+    const [i0, i1] = [edge(a0, lo[a] - back, binsA, Math.floor), edge(a1, lo[a] - back, binsA, Math.ceil)]
     const [j0, j1] = [edge(b0, lo[b] - PAD, binsB, Math.floor), edge(b1, lo[b] - PAD, binsB, Math.ceil)]
     if (i1 <= i0 || j1 <= j0) return { nodes: 0, entries: 0 }
     const sum = (table) => {
@@ -153,35 +193,16 @@ export function octreeLoad(pos, grid) {
     const inside = sum(nodeTable)
     return { nodes: inside, entries: inside + 2 * sum(pairTable) }
   }
-  return { samples: n, nodes, entries: nodes + 2 * pairs, axes, loadIn }
+  return { nodes, entries: nodes + 2 * pairs, axes, loadIn }
 }
 
 const GiB = 2 ** 30
-// What the module itself and small arrays take.
-const BASE_BYTES = 64 * 2 ** 20
-// Per node of the finest level, with the coarser levels': the cell maps, the search tree
-// and the vectors of the solve. Per matrix entry: a value and an index as wide as an
-// address. The matrix is two arrays that grow by doubling, so what counts is the power of
-// two above its entries, and a quarter of it again is left behind by the growth.
-//
-// Set to cover every peak measured: 37 solves of two aerial scenes and a close-range one,
-// whole and in parts, from 70 thousand to 1.8 million nodes in both builds (Chrome 159),
-// peaked at 0.66 to 0.99 of this. A solve planned too large costs little (the slower build,
-// a tile more), one planned too small is lost.
-const NODE_BYTES = { 32: 1900, 64: 2200 }
-const ENTRY_BYTES = { 32: 12, 64: 16 }
-const GROWTH = 1.25
-// The 32-bit build: 4 GiB, a little left for what the figures above miss; and no array
-// over 2 GiB, which the matrix values pass above 2^27 entries.
+// The 32-bit build: 4 GiB, a little left for the module itself; and no array over 2 GiB,
+// which the matrix values pass above 2^27 entries.
 export const HEAP32_BYTES = 4 * GiB - 64 * 2 ** 20
 const MAX_ENTRIES32 = 2 ** 27
-/** The most one solve may plan for: the 64-bit build stops at 16 GiB, and near it the
- *  growth of an array can still fail. */
-export const HEAP64_BYTES = 12 * GiB
-
-/** The peak heap of a solve of `load` (octreeLoad) in the 32- or 64-bit build. */
-export const poissonHeapBytes = ({ nodes, entries }, bits = 64) =>
-  BASE_BYTES + NODE_BYTES[bits] * nodes + GROWTH * ENTRY_BYTES[bits] * 2 ** Math.ceil(Math.log2(Math.max(4, entries)))
+/** The same of the 64-bit build, whose heap stops at 16 GiB. */
+export const HEAP64_BYTES = 16 * GiB - 64 * 2 ** 20
 
 /** The build that solves `load`: the 32-bit one, which is faster, where the solve is sure
  *  to fit it, else the 64-bit one where there is one (`memory64`).

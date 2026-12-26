@@ -8,7 +8,8 @@ import {
   tileShare,
   wholeTask,
 } from '../../core/products/mesh.js'
-import { HEAP32_BYTES, HEAP64_BYTES, octreeLoad, poissonHeapBytes, solverFor } from '../../core/products/meshMemory.js'
+import { poissonHeapBytes } from '../../core/products/meshHeap.js'
+import { HEAP32_BYTES, HEAP64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
 import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'

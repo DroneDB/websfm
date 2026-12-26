@@ -9,7 +9,8 @@ import { MESH_TUNING } from '../tuning.js'
 import { createCellIndex } from './cellIndex.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
-import { octreeLoad, poissonHeapBytes, solverFor } from './meshMemory.js'
+import { poissonHeapBytes } from './meshHeap.js'
+import { octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,

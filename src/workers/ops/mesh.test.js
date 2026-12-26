@@ -30,11 +30,18 @@ vi.mock('../../core/bigArray.js', async (real) => ({
   bigArrayCaps: () => ({ memory64: solvers.memory64 }),
 }))
 // One heap of the octree each test counts: what matters here is which build it picks.
-const load = vi.hoisted(() => ({ nodes: 1e5, entries: 1e7 }))
+const octree = vi.hoisted(() => (samples, nodes, entries, above) => ({
+  samples,
+  nodes,
+  entries,
+  coarser: { nodes: above[0], entries: above[1] },
+}))
+const load = vi.hoisted(() => ({}))
 vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad: () => load }))
 
 const { makeMeshOps } = await import('./mesh.js')
-const { HEAP32_BYTES, poissonHeapBytes } = await import('../../core/products/meshMemory.js')
+const { poissonHeapBytes } = await import('../../core/products/meshHeap.js')
+const { HEAP32_BYTES } = await import('../../core/products/meshMemory.js')
 const { solveMemoryNeed } = await import('../../core/products/meshQuality.js')
 
 const GiB = 2 ** 30
@@ -51,17 +58,17 @@ const solve = async (more) => {
 beforeEach(() => {
   for (const s of [solvers.b32.state, solvers.b64.state]) Object.assign(s, { panic: undefined, calls: 0 })
   solvers.memory64 = true
-  Object.assign(load, { nodes: 1e5, entries: 1e7 })
+  Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
 })
 
 describe('the solver of a mesh', () => {
   it.each([
-    ['the 32-bit one for a small octree', { nodes: 390_638, entries: 40_165_508 }, 32],
+    ['the 32-bit one for a small octree', octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000]), 32],
     // More than 2^27 entries: an array of the 32-bit build stops there.
-    ['the 64-bit one for a large matrix', { nodes: 1_607_646, entries: 162_822_862 }, 64],
-    ['the 64-bit one for a heap near 4 GB', { nodes: 1_237_734, entries: 125_533_276 }, 64],
-  ])('is %s, in one solve', async (_name, octree, bits) => {
-    Object.assign(load, octree)
+    ['the 64-bit one for a large matrix', octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]), 64],
+    ['the 64-bit one for a heap near 4 GB', octree(213_501, 1_237_734, 125_533_276, [367_576, 39_129_068]), 64],
+  ])('is %s, in one solve', async (_name, size, bits) => {
+    Object.assign(load, size)
     expect(await solve()).toBe(bits)
     expect(solvers.b32.state.calls + solvers.b64.state.calls).toBe(1)
   })
@@ -69,11 +76,11 @@ describe('the solver of a mesh', () => {
 
 describe('a mesh solve above the memory reserved for it', () => {
   it.each([
-    [32, { nodes: 390_638, entries: 40_165_508 }],
-    [64, { nodes: 1_607_646, entries: 162_822_862 }],
-  ])('is not started, and says what the %i-bit solver needs', async (bits, octree) => {
-    Object.assign(load, octree)
-    const needBytes = poissonHeapBytes(octree, bits)
+    [32, octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])],
+    [64, octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])],
+  ])('is not started, and says what the %i-bit solver needs', async (bits, size) => {
+    Object.assign(load, size)
+    const needBytes = poissonHeapBytes(size, bits)
     const err = await solve({ roomBytes: needBytes - 1 }).catch((e) => e)
     expect(solveMemoryNeed(err)).toEqual({ depth: 10, bits, needBytes })
     expect(solvers.b32.state.calls + solvers.b64.state.calls).toBe(0)
@@ -99,7 +106,7 @@ describe('a 32-bit mesh solver that runs out of memory', () => {
   // One worker for the whole mesh: the stopped heap stays with it.
   it.each([
     ['goes on', 12, 1],
-    ['stops', 4.5, 0],
+    ['stops', 4, 0],
   ])('%s in the only worker, the stopped heap counted, where a step has %d GiB', async (_name, gib, solves) => {
     solvers.b32.state.panic = ''
     const n = 60

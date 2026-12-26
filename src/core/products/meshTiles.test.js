@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
 import { generateMesh, parseMeshBuffer } from './mesh.js'
-import { octreeLoad, poissonHeapBytes } from './meshMemory.js'
+import { octreeLoad } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -281,7 +281,7 @@ describe('generateMesh in tiles', () => {
     const tiled = generateMesh(dense, poissonFn, {
       ...base,
       oneSolveBytes: 1,
-      tileHeapBytes: poissonHeapBytes({ nodes: 46_000, entries: 2 ** 22 }, 32),
+      tileHeapBytes: 200e6,
       tileMinCoreOverlaps: 1,
     })
     const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
@@ -289,7 +289,7 @@ describe('generateMesh in tiles', () => {
     expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)
     expect(Math.abs(tiled.count - whole.count) / whole.count).toBeLessThan(0.01)
     // Open edges: the surface's own borders (the holes, the scene's edge) in both; the
-    // tiles add some where a hole crosses a seam (measured 759 vs 692, 12 tiles).
+    // tiles add some where a hole crosses a seam (measured 774 vs 692, 4 tiles).
     expect(o2 - o1).toBeLessThan(0.15 * o1)
   })
 })

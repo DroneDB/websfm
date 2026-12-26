@@ -2417,15 +2417,16 @@ cleanup below is part of the method.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
 - **Colour**: from the nearest dense-cloud voxel, then a leaf-sized grid, else gray.
-- **Memory of a solve** (`core/products/meshMemory.js`): the peak heap follows the octree,
-  not the samples, so the nodes n of the finest level and the entries m of its matrix (a row
-  of up to 125 neighbours per node) are counted exactly from the samples' cells before the
-  solve (`octreeLoad`). The matrix is two arrays that grow by doubling, so the heap is at most
-  64 MiB + a·n + 1.25·b·2^⌈log₂ m⌉, with a = 1,900 bytes and b = 12 in the 32-bit build and
-  2,200 and 16 in the 64-bit one. The 32-bit build solves what surely fits its 4 GiB (and
-  2²⁷ entries), the Memory64 build the rest.
+- **Memory of a solve** (`core/products/meshMemory.js`, `meshHeap.js`): the peak heap follows
+  the octree, not the samples, so the nodes of the two finest levels and the entries of their
+  matrices (a row of up to 125 neighbours per node) are counted exactly from the samples'
+  cells before the solve (`octreeLoad`). A matrix is two arrays that grow by doubling, each
+  time into a new block, and a WebAssembly heap keeps the gaps, so the same counts can end in
+  heaps that differ by a fifth. `poissonHeapBytes` replays what the solver allocates in
+  several arrangements of the small blocks and takes the largest heap. The 32-bit build
+  solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the rest.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
-  12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
+  16 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most
   3 GiB with at least 12 leaves of overlap (the trim's support cell is 4 leaves and reaches 2
   cells, plus a cell of rounding). The nodes and entries of each tile are counted too. A tile

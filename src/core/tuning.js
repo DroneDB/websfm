@@ -1657,7 +1657,7 @@ export const MESH_TUNING = {
   // solved in tiles of at most tileHeapBytes each, with at least tileOverlapCells leaves
   // of overlap. More overlap leaves fewer open edges at the seams, at more time.
   //
-  // meshTiles.js; one solve holds the worker's `oneSolveBytes` (~12 GiB with Memory64, the
+  // meshTiles.js; one solve holds the worker's `oneSolveBytes` (~16 GiB with Memory64, the
   // 32-bit heap otherwise), and the faster 32-bit build holds a tile. The density trim's
   // support cell is 4 leaves and reaches 2 cells, plus a cell of lattice rounding. Where a trimmed border (a hole) crosses a seam, the tiles can still decide
   // the refill differently and leave short open edges there (synthetic terrain with holes:

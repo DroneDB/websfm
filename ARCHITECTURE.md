@@ -195,6 +195,8 @@ to the algorithm; the other steps differ only in file names.
   then in ways that change it (said before the start), and else the step is refused. A
   plan made in a worker tells the step its peak with a `reserve` event. Work in the
   background (an octree build) takes what the steps leave, and never comes off theirs.
+  The WebAssembly memories that idle workers keep are held too: where they would make a
+  step's allowance smaller, the step ends those workers as it opens, else they stay.
 - **Default settings have one home.** User-facing defaults are in
   `src/core/defaults.user.js` and internal tuning values in `src/core/tuning.js`.
   The dialogs and the core code read the same objects. Fixed facts that several

@@ -38,17 +38,19 @@ class ScheduledFile extends Blob {
   }
 }
 
-const scene = makeScene()
+const scene = makeScene(),
+  strip = makeScene({ strip: true })
 beforeAll(async () => {
   setActivePinia(createPinia())
   vi.stubGlobal('ImageData', class {})
   vi.stubGlobal('crossOriginIsolated', true)
   vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 1e12, usage: 0 }) } })
-  for (const m of scene.maps) for (const f of Object.values(m.files)) f.bytes = await f.arrayBuffer()
+  for (const m of [...scene.maps, ...strip.maps])
+    for (const f of Object.values(m.files)) f.bytes = await f.arrayBuffer()
 })
 afterAll(() => vi.unstubAllGlobals())
 
-const filesOn = (schedule) =>
+const filesOn = (scene, schedule) =>
   scene.maps.map((m) => ({
     ...m,
     files: Object.fromEntries(Object.entries(m.files).map(([k, f]) => [k, new ScheduledFile(f, f.bytes, schedule)])),
@@ -57,16 +59,20 @@ const filesOn = (schedule) =>
 // The plan gives way to the seed's: how many workers, how much memory for the photos (none, a
 // few, most, all) and for the depth maps of each worker, how many photos ahead. Each photo is
 // refused once by a third of the seeds, as by a browser that is short of memory.
-async function runOnce(seed, settings) {
+async function runOnce(
+  seed,
+  settings,
+  { scene: on = scene, workers = [2, 3, 4, 5, 6, 7], chunks = [0, 1, 2, 5, 2000] } = {},
+) {
   const schedule = randomSchedule(seed)
   const pick = (list) => list[Math.floor(schedule.random() * list.length)]
-  const orthoWorkers = pick([2, 3, 4, 5, 6, 7])
+  const orthoWorkers = pick(workers)
   const memory = {
-    photoBytes: pick([0, 1, 2, 5, 2000]) * CHUNK_BYTES,
+    photoBytes: pick(chunks) * CHUNK_BYTES,
     cacheBytes: pick([1, 2e6, 1e9]),
     photoPrefetch: pick([1, 2, 4]),
   }
-  const refusals = new Set(pick([true, false, false]) ? scene.maps.keys() : [])
+  const refusals = new Set(pick([true, false, false]) ? on.maps.keys() : [])
   at.disk = fakeDisk({ schedule })
   at.pool = createPool({
     writeMs: 1,
@@ -74,7 +80,7 @@ async function runOnce(seed, settings) {
     replan: (plan) => Object.assign(plan.memory, memory),
     refuse: (k) => refusals.delete(k),
   })
-  const runs = orthoRuns(createProductRuns, { ...scene, maps: filesOn(schedule) })
+  const runs = orthoRuns(createProductRuns, { ...on, maps: filesOn(on, schedule) })
   const { record, lines } = await schedule.run(
     () => runs.run({ gsd: 1, groupBlocks: 1, ...settings, orthoWorkers, pixels: false }),
     () => at.pool.busy(),
@@ -111,6 +117,34 @@ describe('an orthophoto whose messages, decodes, reads and writes come in any or
         expect(at.pool.photosMade()).toBeLessThanOrEqual(got.limit)
       }
       expect(Math.min(stolen, spilled)).toBeGreaterThan(seeds / 8)
+    },
+    240_000,
+  )
+
+  // Photos of two to five chunks along a strip: the first are done before the last are read,
+  // so with little memory a photo is written into the chunks of others, whole or in part.
+  it.each([
+    ['the best view', { blend: 'best' }, 4],
+    ['a mosaic, which takes two chunks of each', { blend: 'mosaic', seamline: 'nadir', seamWidth: 0 }, 0],
+  ])(
+    'writes photos into the memory of those that are done, with the same pixels: %s',
+    async (_, settings, least) => {
+      let first = null,
+        mixed = 0 // seeds with a photo in chunks of several others
+      for (let seed = 1; seed <= 16; seed++) {
+        const got = await runOnce(
+          seed,
+          { gsd: 0.3, groupBlocks: 8, ...settings },
+          { scene: strip, workers: [2, 3], chunks: [6, 9, 14, 2000] },
+        )
+        first ??= got.digest
+        expect([seed, got.digest]).toEqual([seed, first])
+        const [made, placed] = [at.pool.photosMade(), at.pool.photosPlaced]
+        expect(made).toBeLessThanOrEqual(got.limit)
+        expect([seed, placed > made]).toEqual([seed, true])
+        mixed += at.pool.photosMixed > 0
+      }
+      expect(mixed).toBeGreaterThanOrEqual(least)
     },
     240_000,
   )

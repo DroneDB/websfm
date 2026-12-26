@@ -9,19 +9,22 @@ import { setImmediate } from 'node:timers'
 import { fromArrayBuffer } from 'geotiff'
 import { vi } from 'vitest'
 import { makeOrthoOps } from '../../workers/ops/ortho.js'
+import { CHUNK_BYTES } from '../../core/products/orthoWindow.js'
 
 // ── The scene ──────────────────────────────────────────────────────────────────
 
-const W = 210,
-  H = 106, // the DEM's cells, a metre each; the ortho has ten to a cell: 6 blocks of 1,024²
-  UP = 100,
+// (the DEM's cells are a metre each; the ortho has ten to a cell: 6 blocks of 1,024²)
+const UP = 100,
   PHOTO = [900, 700],
   HALF = 0.5 // depth-map pixels per photo pixel
 const random = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647
 
-/** `curved`: a projected CRS whose curvature is restored, so that no affine is exact. */
-export function makeScene({ curved = true } = {}) {
-  const [w, h] = PHOTO
+/** `curved`: a projected CRS whose curvature is restored, so that no affine is exact.
+ *  `strip`: a strip of ten photos in the order of the blocks, each over two or three others
+ *  at most, so that the first are done before the last are read; in three widths. */
+export function makeScene({ curved = true, strip = false } = {}) {
+  const [W, H] = strip ? [60, 530] : [210, 106]
+  const h = PHOTO[1]
   const rnd = random(11)
   const data = new Float32Array(W * H),
     mask = new Uint8Array(W * H).fill(1)
@@ -44,13 +47,15 @@ export function makeScene({ curved = true } = {}) {
     unit: 'm',
   }
   const dem = { width: W, height: H, gsd: 1, originX: -W / 2, originY: H / 2, data, mask, frame, unit: 'm' }
-  const K = { fx: 1000, fy: 1000, cx: w / 2 - 4.5, cy: h / 2 + 3.5 }
   const cameras = new Map(),
     images = [],
     maps = []
   for (let k = 0; k < 10; k++) {
     const uuid = `photo-${k}`
-    const at = [-84 + (k % 5) * 42 + rnd() * 3, (k < 5 ? 24 : -24) + rnd() * 3, UP]
+    const w = strip ? [600, 900, 1400][k % 3] : PHOTO[0]
+    const K = { fx: 1000, fy: 1000, cx: w / 2 - 4.5, cy: h / 2 + 3.5 }
+    const [x, y] = strip ? [-1, 234 - k * 52] : [-84 + (k % 5) * 42, k < 5 ? 24 : -24]
+    const at = [x + rnd() * 3, y + rnd() * 3, UP]
     const R = [
       [1, 0, 0],
       [0, -1, 0],
@@ -59,7 +64,7 @@ export function makeScene({ curved = true } = {}) {
     const t = [-at[0], at[1], at[2]]
     // A readout of 30 ms at 12 m/s: up to 1.8 photo pixels.
     cameras.set(uuid, { R, t, K, rs: { v: [12, 0.5, 0], h, tau: 0.03 } })
-    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url: `photo:${k}`, meta: { width: w, height: h } })
+    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url: `photo:${k}:${w}:${h}`, meta: { width: w, height: h } })
     const mw = w * HALF,
       mh = h * HALF
     const depth = new Float32Array(mw * mh),
@@ -105,8 +110,7 @@ export function makeScene({ curved = true } = {}) {
  *  at full size, as the blocks read them (the survey reads them coarse); `wait(k)`: until
  *  photo k is decoded. */
 export const photoDecoder = (log, wait) => async (url, maxDim) => {
-  const k = Number(url.split(':')[1]),
-    [natW, natH] = PHOTO
+  const [k, natW, natH] = url.split(':').slice(1).map(Number)
   const scale = Math.min(1, maxDim / Math.max(natW, natH))
   const w = Math.round(natW * scale),
     h = Math.round(natH * scale)
@@ -193,7 +197,7 @@ const timers = {
  * waits: `run` rejects then, with who waits for what (`waiting()`).
  */
 export function randomSchedule(seed) {
-  const rnd = random(seed)
+  const rnd = random(seed * 7919) // (the first number of a small seed is always near 0)
   const queues = new Map() // channel → what happens there, in order
   let last = 0
   const post = (channel, fn) => queues.set(channel, [...(queues.get(channel) ?? []), fn])
@@ -230,7 +234,9 @@ export function randomSchedule(seed) {
  *     that were sent and not yet written), reserved (the run's projected peaks), shares (per
  *     share of the colour: its worker), labelled (per share: the blocks it got labels of),
  *     photosAtPage (the bytes of photos in shared memory that the page was handed),
- *     photosMade() (the shared memory made for them), ended (each time the idle workers
+ *     photosPlaced (the bytes of the chunks the photos were given in all), photosMade() (the
+ *     shared memory made for them), photosMixed (the photos written into chunks of more than
+ *     one earlier photo, or of some and new ones), ended (each time the idle workers
  *     were ended: the jobs under way),
  *     busy() (what the jobs under way wait for) }
  */
@@ -243,11 +249,22 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
     shares: [],
     labelled: [],
     photosAtPage: 0,
+    photosPlaced: 0,
+    photosMixed: 0,
     ended: [],
   }
   vi.stubGlobal('MessageChannel', channelsOf(schedule))
   Port.sent = new Set()
   pool.photosMade = () => [...Port.sent].reduce((n, b) => n + b.byteLength, 0)
+  const writtenBy = new Map() // chunk → which placement of a photo had it last
+  let placements = 0
+  const placed = (chunks) => {
+    pool.photosPlaced += chunks.length * CHUNK_BYTES
+    const before = new Set(chunks.map((c) => writtenBy.get(c.id) ?? null))
+    if (before.size > 1) pool.photosMixed++
+    for (const c of chunks) writtenBy.set(c.id, placements)
+    placements++
+  }
   const jobs = new Map() // each job under way, by its message → the photos it asked for
   const open = new Map() // worker → its blocks not written
   const workerAt = (k) => {
@@ -298,6 +315,8 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
         if (op === 'orthoCogAdd' && writeMs) await schedule.wait('write', writeMs)
         if (op === 'orthoReply') {
           if (args[1].written) count(k, -1)
+          // (the answer to where a photo goes: its chunks)
+          if (Array.isArray(args[1].answer)) placed(args[1].answer)
           for (const j of jobs.values()) if (j.token === args[0]) j.asks.delete(args[1].ask)
         }
         if (op === 'orthoShare') {

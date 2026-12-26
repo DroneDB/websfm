@@ -221,6 +221,33 @@ describe('an orthophoto in which nothing moves', () => {
     expect(vi.getTimerCount()).toBe(0)
   }, 60_000)
 
+  it('takes a log line for a sign of life, also of a run on one worker', async () => {
+    let say, end
+    at.pool.call = (k, op, _args, onEvent) => {
+      if (op === 'orthoOpenWork') return Promise.resolve([{ kind: 'writeBlock', block: 0, ms: 0 }])
+      say = () => onEvent('log', ['Orthophoto: 1 of 6 blocks done', 'info', 'Products'])
+      return new Promise((_, reject) => (end = reject))
+    }
+    const runs = orthoRuns(createProductRuns, curved)
+    const running = runs.run({ ...split, orthoWorkers: 1 })
+    await vi.waitFor(() => expect(say).toBeDefined())
+    const wait = async (seconds) => {
+      for (let t = 0; t < seconds; t += 10) {
+        vi.advanceTimersByTime(10_000)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+    for (let i = 0; i < 6; i++) {
+      await wait(50)
+      say()
+    }
+    expect(runs.lines.filter((l) => said.test(l))).toEqual([])
+    await wait(70)
+    expect(runs.lines.filter((l) => said.test(l))).toHaveLength(1)
+    end(new Error('over'))
+    await running
+  })
+
   it.each([
     ['an error', () => new Error('no such file'), /^error: .*no such file/],
     ['a cancel', () => Object.assign(new Error('cancelled'), { name: 'AbortError' }), /^info: .*cancelled/],

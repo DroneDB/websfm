@@ -854,7 +854,11 @@ export function createProductRuns({
   // one, as does a pool of two.
   // settings.orthoWorkers: the most workers that take groups (default: the pool less one).
   async function splitOrtho(input, step, watch, onProgress) {
-    const onLog = (m, l, c) => log(m, l, c ?? 'Products')
+    // (a log line is a sign of life as well: a group's blocks end with nothing else)
+    const logOf = (worker) => (m, l, c) => {
+      watch.moved(worker)
+      log(m, l, c ?? 'Products')
+    }
     const want = input.streamed ? Math.min(POOL_SIZE - 1, input.settings.orthoWorkers ?? Infinity) : 1
     // The steps; on one worker the worker tags its reports with them and gives each its
     // share of the bar (workers/ops/ortho.js).
@@ -864,7 +868,7 @@ export function createProductRuns({
       return watch.job(
         0,
         workerGenerateOrtho(input, {
-          onLog,
+          onLog: logOf(0),
           worker: 0,
           onProgress: (d, t, lbl, f, phase) => {
             watch.moved(0)
@@ -879,7 +883,7 @@ export function createProductRuns({
       workerOrthoPlan(
         { ...input, settings: { ...input.settings, orthoShares: want } },
         {
-          onLog,
+          onLog: logOf(0),
           worker: 0,
           // The worker tags the survey as orthorectifying, as on one worker: here it is the plan.
           onProgress: (d, t, lbl, f) => {
@@ -991,7 +995,7 @@ export function createProductRuns({
             'orthorectify',
           ),
         (k, list, claims, progress) =>
-          workerOrthoLabels([shared, plan, list, claims], { worker: k + 1, onLog, onProgress: progress }),
+          workerOrthoLabels([shared, plan, list, claims], { worker: k + 1, onLog: logOf(k + 1), onProgress: progress }),
       )
       seen = { labels: [], users: [], needs: [] }
       needs = createNeeds(input.maps)
@@ -1104,7 +1108,7 @@ export function createProductRuns({
       return workerOrthoShare([shared, plan, list, share], {
         worker,
         transfer: ports ?? [],
-        onLog,
+        onLog: logOf(worker),
         onProgress: progress,
         onPhoto: orFail((what, ...args) => {
           watch.moved(worker)
@@ -1141,7 +1145,7 @@ export function createProductRuns({
         },
       ],
       {
-        onLog,
+        onLog: logOf(0),
         worker: 0,
         onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, 0.95 + 0.05 * (f ?? 0), 'write'),
       },

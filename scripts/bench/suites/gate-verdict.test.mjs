@@ -1,27 +1,68 @@
 // The regression gate's verdict (gate-verdict.mjs) on made-up runs, and its sets' roots.
 import { describe, expect, it } from 'vitest'
-import { RULES, STAGES, baselineOf, environmentKey, judge, report, runOf } from './gate-verdict.mjs'
+import { createHeightContent, createOrthoContent } from '../../../tests/bench/content.js'
+import { RULES, STAGES, baselineOf, environmentKey, judge, ledgerLine, report, runOf } from './gate-verdict.mjs'
 import { loadSets, withRoots } from './gate-sets.mjs'
 
 const BACKEND = { match: 'webgpu', depth: 'webgpu', texture: 'webgpu' }
 const at = (stage) => STAGES.indexOf(stage)
 
-/** A run-bench result: every rule's number at 1000, each stage's digest its own name. */
-function result({ driver = '1.2', chrome = '150.0.1', stages = {}, error } = {}) {
+// What the products of a made-up block show: 64 m of ground in cells of 0.1 m, a DEM that rises
+// to the east and an orthophoto (the texture too) of a pattern.
+const SIZE = 640
+const FRAME = { width: SIZE, height: SIZE, gsd: 0.1, originX: 0, originY: 64 }
+function dem({ rise = 0 } = {}) {
+  const dem = createHeightContent(FRAME)
+  dem.addRows(
+    0,
+    Float32Array.from({ length: SIZE * SIZE }, (_, i) => 100 + rise + (i % SIZE) / 100),
+  )
+  const { heights, heightMean, heightMad } = dem.finish()
+  return { content: { heights }, metrics: { heightMean, heightMad } }
+}
+function colours({ shift = 0, black = false } = {}) {
+  const ortho = createOrthoContent({ ...FRAME, samples: 3 })
+  const bytes = new Uint8Array(SIZE * SIZE * 3)
+  for (let i = 0; i < SIZE * SIZE; i++) {
+    const c = (i % SIZE) - shift,
+      r = Math.floor(i / SIZE)
+    const v = black ? 0 : 110 + 50 * Math.sin(c / 4 + Math.sin(r / 9)) * Math.cos(r / 5 + Math.sin(c / 11))
+    bytes.fill(v, 3 * i, 3 * i + 3)
+  }
+  ortho.addRows(0, bytes)
+  return ortho.finish()
+}
+const SHOWN = colours()
+const PRODUCTS = {
+  dem: dem(),
+  ortho: { content: SHOWN },
+  texture: { content: { colours: SHOWN.colours } },
+}
+
+/** A run-bench result: every other number at 1000, each stage's digest its own name. */
+function result({ driver = '1.2', chrome = '150.0.1', stages = {}, error, loggedErrors } = {}) {
   const metrics = (stage) =>
     Object.fromEntries(
       Object.entries(RULES[stage])
-        .filter(([, rule]) => !rule.optional)
-        .map(([name]) => [name, 1000]),
+        .filter(([, rule]) => !rule.optional && !rule.grid && !rule.patches)
+        .map(([name]) => [name, PRODUCTS[stage]?.metrics?.[name] ?? 1000])
+        .concat(stage === 'dem' ? [['gsd', 0.1]] : []),
     )
   const made = Object.fromEntries(
     STAGES.map((stage) => [
       stage,
-      { digest: `sha256:${stage}`, backend: BACKEND[stage] ?? null, metrics: metrics(stage), ...stages[stage] },
+      {
+        digest: `sha256:${stage}`,
+        backend: BACKEND[stage] ?? null,
+        content: PRODUCTS[stage]?.content,
+        metrics: metrics(stage),
+        ...stages[stage],
+      },
     ]),
   )
   for (const [stage, s] of Object.entries(stages)) {
     if (s === null) delete made[stage]
+    else if (!STAGES.includes(stage)) made[stage] = s
     else if (s.metrics) made[stage].metrics = { ...metrics(stage), ...s.metrics }
   }
   return {
@@ -32,6 +73,7 @@ function result({ driver = '1.2', chrome = '150.0.1', stages = {}, error } = {})
       config: {},
       stages: made,
       error,
+      loggedErrors,
     },
   }
 }
@@ -98,11 +140,32 @@ describe('judge', () => {
     ['a number not reported', { stages: { ortho: { metrics: { sharpness: null } } } }, null, ['ortho']],
     ['no digest', { stages: { mesh: { digest: null } } }, null, ['mesh']],
     ['a background build that failed', { stages: { octree: { ok: false } } }, null, ['octree']],
+    ['a second one', { stages: { 'octree[2]': { ok: false, error: 'full' } } }, null, ['run']],
+    ['an error only logged', { loggedErrors: [{ stage: 'dem', message: 'not saved' }] }, null, ['dem']],
+    ['one between two stages', { loggedErrors: [{ stage: null, message: 'not saved' }] }, null, ['run']],
+    ['heights 1 m too high', { stages: { dem: dem({ rise: 1 }) } }, 'dem', ['dem']],
+    ['heights a fifth of a cell too high', { stages: { dem: dem({ rise: 0.02 }) } }, 'dem', []],
+    ['an orthophoto shifted by a cell', { stages: { ortho: { content: colours({ shift: 1 }) } } }, 'ortho', ['ortho']],
+    ['a black orthophoto', { stages: { ortho: { content: colours({ black: true }) } } }, 'ortho', ['ortho']],
+    ['black texture pages', { stages: { texture: { content: colours({ black: true }) } } }, 'texture', ['texture']],
+    ['no colours', { stages: { texture: { content: {} } } }, 'texture', ['texture']],
     ['a stage on the wrong backend', { driver: '9.9', stages: { texture: { backend: 'wasm' } } }, null, ['texture']],
   ])('%s', (_, run, changed, stages) => {
     const v = verdict(runFrom(result(run)), { changed })
     expect(failed(v)).toEqual(stages)
     expect(v.first).toBe(stages[0] ?? null)
+  })
+
+  it('says in the closing line when no digest was compared', () => {
+    const closing = (v, o) =>
+      report([{ id: 'set', ...v }], o)
+        .split('\n')
+        .at(-1)
+    expect(closing(verdict(runFrom(result())))).toBe('Gate PASSED')
+    const elsewhere = verdict(runFrom(result({ driver: '9.9' })))
+    expect(closing(elsewhere)).toMatch(/^Gate PASSED\. ANOTHER ENVIRONMENT \(.*driver 9\.9.*no digest was compared/)
+    const changed = verdict(runFrom(result()), { changed: 'depth' })
+    expect(closing(changed, { changed: 'depth' })).toMatch(/^Gate PASSED\. From depth on only the numbers/)
   })
 
   it('names the first stage that differs', () => {
@@ -129,12 +192,13 @@ describe('judge', () => {
 
   it('judges only the stages the set runs, and reference cameras where the baseline has them', () => {
     const stages = ['detect', 'match', 'recon']
-    const run = runFrom(result({ stages: { recon: { metrics: { off: 0, medianError: 0.01 } } } }))
+    const seen = (metrics) => runFrom(result({ stages: { recon: { metrics: { positionRms3d: 0.5, ...metrics } } } }))
+    const run = seen({ off: 0, medianError: 0.01 })
     const own = baselineOf(null, run, { commit: 'c1', date: '2027-01-02', stages })
     expect(judge(run, own, { stages })).toMatchObject({ pass: true })
-    const worse = runFrom(result({ stages: { recon: { metrics: { off: 1, medianError: 0.02 } } } }))
-    expect(judge(worse, own, { stages }).lines[2].text).toMatch(/off 1, .*medianError 0.02/)
-    const better = runFrom(result({ stages: { recon: { metrics: { off: 0, medianError: 0.005 } } } }))
+    const worse = seen({ off: 1, medianError: 0.02, positionRms3d: 0.52 })
+    expect(judge(worse, own, { stages }).lines[2].text).toMatch(/positionRms3d 0.52.*; off 1, .*medianError 0.02/)
+    const better = seen({ off: 0, medianError: 0.005, positionRms3d: 0.51 })
     expect(judge(better, own, { stages })).toMatchObject({ pass: true })
   })
 })
@@ -155,7 +219,24 @@ describe('baseline', () => {
     expect(without({ stages: { mesh: null } })).toThrow(/mesh/)
     expect(without({ stages: { dem: { digest: null } } })).toThrow(/dem/)
     expect(without({ stages: { dense: { metrics: { points: null } } } })).toThrow(/points/)
+    expect(without({ stages: { ortho: { content: {} } } })).toThrow(/colours/)
     expect(without({ error: { message: 'stalled' } })).toThrow(/stalled/)
+    expect(without({ loggedErrors: [{ stage: 'dem', message: 'not saved' }] })).toThrow(/not saved/)
+    expect(without({ chrome: undefined, driver: null })).toThrow(/not known/)
+  })
+})
+
+describe('the log the pre-push hook reads', () => {
+  const run = { sha: 'abc', dirty: false, pass: true, at: 'now', out: '/o' }
+  // The hook takes `clean` and `pass` in the second and third field.
+  it.each([
+    [{}, 'abc clean pass now /o full'],
+    [{ unknown: true }, 'abc clean pass now /o other-environment'],
+    [{ changed: 'depth' }, 'abc clean pass-in-part now /o changed=depth'],
+    [{ baseline: 'my sets.json' }, 'abc clean pass-in-part now /o baseline=my_sets.json'],
+    [{ changed: 'depth', pass: false, dirty: true }, 'abc dirty FAIL now /o changed=depth'],
+  ])('%o', (more, line) => {
+    expect(ledgerLine({ ...run, ...more })).toBe(line)
   })
 })
 

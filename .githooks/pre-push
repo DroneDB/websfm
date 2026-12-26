@@ -2,7 +2,8 @@
 # Warns (never blocks) when a push carries changes to a processing step (detection to
 # texture) that no passing regression gate has covered: a full
 # `node scripts/bench/suites/gate.mjs` run on a clean tree at that commit or a later one
-# records "<sha> clean pass" in .git/websfm-gate.log.
+# records "<sha> clean pass" in .git/websfm-gate.log (a run with --changed or --baseline
+# records "pass-in-part", which is not enough).
 # Enable once per clone: npm run hooks (git config core.hooksPath .githooks).
 GATED="crates/sift crates/matching crates/reconstruction crates/mesh crates/imagecodec src/core/features src/core/sfm
   src/core/dense src/core/products src/stores/matching src/stores/reconstruction src/workers/ops src/workers/gpu"

@@ -21,7 +21,8 @@
 // Exit code 0: every stage of every set passes. 1: one fails (gate-verdict.mjs says when;
 // a stage on the wrong backend fails). 2: the gate could not run.
 // A run of every default set, of this tree's own build and settings, goes to
-// .git/websfm-gate.log by commit, which the pre-push hook (.githooks/pre-push) reads.
+// .git/websfm-gate.log by commit, which the pre-push hook (.githooks/pre-push) reads. With
+// --changed or --baseline the log says so, and the hook does not take it for a full pass.
 import { spawn, spawnSync } from 'node:child_process'
 import { appendFile, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -32,7 +33,7 @@ import { EXP, checkOut, repo, today } from '../lib/paths.mjs'
 import { machine, photoList } from '../lib/record.mjs'
 import { describeBuild } from '../campaign/build.mjs'
 import { BASELINE, dumpPath, loadSets } from './gate-sets.mjs'
-import { BACKGROUND, STAGES, baselineOf, judge, report, runOf } from './gate-verdict.mjs'
+import { BACKGROUND, STAGES, baselineOf, judge, ledgerLine, report, runOf } from './gate-verdict.mjs'
 
 const stop = (message) => {
   console.error(message)
@@ -165,7 +166,7 @@ const pass = verdicts.every((v) => v.pass)
 const title =
   `Gate at ${sha.slice(0, 7)}${dirty ? ' (uncommitted changes)' : ''}` +
   `${args.changed ? `, changed from ${args.changed}` : ''}${args.with ? `, with ${args.with}` : ''}`
-const text = `${title}\n${report(verdicts)}`
+const text = `${title}\n${report(verdicts, { changed: args.changed })}`
 console.log(`\n${text}`)
 await writeFile(join(out, 'gate.txt'), `${text}\n`)
 await writeFile(
@@ -176,10 +177,12 @@ await writeFile(
 // A full run is one that ran every default set as committed.
 if (!args.only && asCommitted) {
   const ledger = join(resolve(repo, git('rev-parse', '--git-common-dir')), 'websfm-gate.log')
-  await appendFile(
-    ledger,
-    `${sha} ${dirty ? 'dirty' : 'clean'} ${pass ? 'pass' : 'FAIL'} ${new Date().toISOString()} ${out}\n`,
-  )
+  const line = ledgerLine({
+    ...{ sha, dirty, pass, out, changed: args.changed, baseline: args.baseline },
+    unknown: verdicts.some((v) => v.unknown),
+    at: new Date().toISOString(),
+  })
+  await appendFile(ledger, `${line}\n`)
 }
 
 if (writing) {

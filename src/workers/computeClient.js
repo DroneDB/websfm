@@ -311,8 +311,23 @@ let committed = false
 // or hands the signal to what takes one, so a Cancel stops it there rather than at its
 // next worker job. One per run: resetRun makes a fresh one.
 let runController = new AbortController()
+// The run as the learned models see it: ONNX Runtime's two backends do not give the same
+// numbers, so all calls of one run use one. The first answer decides it: the worker that
+// ran the first call says what it ran on, and every later call takes that along, to
+// whichever worker holds the slot by then (core/features/ort.js resolveBackend). A run
+// whose GPU failed goes on on the CPU, and stays there.
+let learnedRun = { runId: 0, runBackend: undefined }
+const callForRun = async (op, args, options) => {
+  const run = learnedRun
+  const last = args.length - 1
+  const res = await call(op, [...args.slice(0, last), { ...args[last], ...run }], options)
+  if (res?.runBackend === 'wasm') run.runBackend = 'wasm'
+  else run.runBackend ??= res?.runBackend
+  return res
+}
 /** A run begins or ends: no Cancel pending, not committed, a fresh cancel token. */
 export function resetRun() {
+  learnedRun = { runId: learnedRun.runId + 1, runBackend: undefined }
   pendingCancel = null
   committed = false
   if (runController.signal.aborted) runController = new AbortController()
@@ -507,7 +522,7 @@ export function detectKeypoints(url, options = {}, { onLog } = {}) {
   // the GPU — which stalls hard. Pin it to one worker so that happens exactly
   // once; SIFT (tiny wasm) stays round-robin. Streams init/backend log lines.
   const learned = isLearnedDetector(options.detector)
-  return call('detect', [url, options], {
+  return (learned ? callForRun : call)('detect', [url, options], {
     worker: learned ? 0 : undefined,
     onEvent: onLog
       ? (ev, a) => {
@@ -667,7 +682,7 @@ export function matchDescriptorsGpu(args, { onTiming } = {}) {
 // one heavy ORT session, loaded once — so concurrent pairs serialize on it rather
 // than each booting their own runtime. Streams first-run init log lines.
 export function matchLightGlue(args, { onLog, onTiming } = {}) {
-  return call('matchLightGlue', [args], {
+  return callForRun('matchLightGlue', [args], {
     onTiming,
     worker: 0,
     onEvent: onLog

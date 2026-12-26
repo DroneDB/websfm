@@ -368,3 +368,45 @@ describe('a worker that never loads', () => {
     off()
   })
 })
+
+describe('the backend of a run of learned models', () => {
+  const first = () => made.at(-client.POOL_SIZE)
+  const argsOf = (w) => w.sent.at(-1).args.at(-1)
+  const answer = (w, result) => w.onmessage({ data: { id: w.sent.at(-1).id, ok: true, result } })
+
+  it('is decided by the first answer, for a worker that takes over too, and anew for the next run', async () => {
+    client.terminateAll('reset for this test')
+    client.resetRun()
+    const photo = client.detectKeypoints('a', { detector: 'aliked' })
+    const w = first()
+    const { runId, runBackend } = argsOf(w)
+    expect(runBackend).toBeUndefined()
+    answer(w, { runBackend: 'wasm' })
+    await photo
+
+    client.recycleWorker(0)
+    const pair = client.matchLightGlue({ useGpu: true })
+    expect(argsOf(made.at(-1))).toEqual({ useGpu: true, runId, runBackend: 'wasm' })
+
+    client.resetRun()
+    // An answer that belongs to the run before decides nothing for this one.
+    answer(made.at(-1), { runBackend: 'wasm' })
+    await pair
+    client.matchLightGlue({}).catch(() => {})
+    expect(argsOf(made.at(-1))).toEqual({ runId: runId + 1, runBackend: undefined })
+    client.terminateAll('reset for this test')
+  })
+
+  it('goes to the CPU for the rest of the run once its GPU failed', async () => {
+    client.resetRun()
+    for (const runBackend of ['webgpu', 'wasm', 'webgpu']) {
+      const pair = client.matchLightGlue({})
+      const w = made.findLast((m) => m.sent.length)
+      answer(w, { runBackend })
+      await pair
+    }
+    client.matchLightGlue({}).catch(() => {})
+    expect(argsOf(made.findLast((m) => m.sent.length)).runBackend).toBe('wasm')
+    client.terminateAll('reset for this test')
+  })
+})

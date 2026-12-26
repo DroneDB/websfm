@@ -63,7 +63,7 @@ const unsupportedOp = (err) => /not (yet )?supported|not implemented/i.test(err?
 // machine has no usable WebGPU adapter (resolveBackend gates that to Chromium +
 // adapter); else WebGPU. Returns { backend, reason } so the caller can log an
 // honest explanation instead of the generic "Chromium-only" line.
-async function chooseBackend(spec, modelKey, npix, runId) {
+async function chooseBackend(spec, modelKey, npix, { runId, runBackend }) {
   if (spec.webgpu === false)
     return { backend: 'wasm', reason: `ONNX Runtime's WebGPU path lacks an operator ${spec.label} needs` }
   const failedAt = gpuFailedAtPx.get(modelKey)
@@ -75,9 +75,10 @@ async function chooseBackend(spec, modelKey, npix, runId) {
         : 'its WebGPU path lacks an operator — every input stays on CPU',
     }
   }
-  const backend = await resolveBackend(runId)
+  const backend = await resolveBackend(runId, runBackend)
   return {
     backend,
+    runBackend: backend,
     reason: backend === 'webgpu' ? '' : 'WebGPU via ORT is Chromium-only for now — use Chrome/Edge for GPU speed',
   }
 }
@@ -143,13 +144,16 @@ export function classifyOutputs(results, outputNames, dim) {
  * @param {string} [opts.modelKey=spec.modelId]  session-cache key
  * @param {string|number} [opts.runId=0]  the run this image belongs to: its images share a backend
  *        (ort.js resolveBackend). Calls that name none count as one run.
- * @returns {Promise<{keypoints:{x:number,y:number,score:number}[], descriptors:Float32Array, dim:number}>}
+ * @param {'webgpu'|'wasm'} [opts.runBackend]  the backend the run is on, if known
+ * @returns {Promise<{keypoints:{x:number,y:number,score:number}[], descriptors:Float32Array, dim:number,
+ *   runBackend?:string}>}  runBackend: what the run is on, where this image had the choice
  */
 export async function detectLearned(spec, pixels, w, h, opts = {}) {
   const { label, channels } = spec
   const { maxKeypoints = 5000, model = modelUrl(spec.modelId), modelKey = spec.modelId, runId = 0, onLog } = opts
-  let { backend, reason } = await chooseBackend(spec, modelKey, w * h, runId)
-  let session = await getSession(label, model, modelKey, backend, onLog, reason)
+  const choice = await chooseBackend(spec, modelKey, w * h, { runId, runBackend: opts.runBackend })
+  let { backend } = choice
+  let session = await getSession(label, model, modelKey, backend, onLog, choice.reason)
 
   // Tensor data is consumed by run(); build fresh copies so the WASM re-run after
   // a WebGPU failure isn't handed an already-consumed buffer.
@@ -200,7 +204,7 @@ export async function detectLearned(spec, pixels, w, h, opts = {}) {
       `${label}: first inference done in ${Math.round(performance.now() - tRun)} ms on ${backend}; subsequent images reuse the compiled graph`,
     )
   }
-  return parseDetections(results, session.outputNames, spec, maxKeypoints)
+  return { ...parseDetections(results, session.outputNames, spec, maxKeypoints), runBackend: choice.runBackend }
 }
 
 /**

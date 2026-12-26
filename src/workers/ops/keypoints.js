@@ -145,17 +145,22 @@ export function makeKeypointOps({ rasterize }) {
   // bundle. Descriptor width is the spec's (SuperPoint 256, DISK and ALIKED 128) — carried
   // through as descLen so persistence and matching read the width off the buffer
   // rather than a hardcoded const.
-  async function runLearned(spec, data, width, height, { maxKeypoints, onLog }) {
+  async function runLearned(spec, data, width, height, { maxKeypoints, onLog, run }) {
     // Planar float [0,1]: luma for SuperPoint, RGB for DISK and ALIKED.
     const pixels = rgbaToPlanar(data, width, height, spec.channels)
     const t0 = performance.now()
-    const { keypoints, descriptors, dim } = await detectLearned(spec, pixels, width, height, { maxKeypoints, onLog })
+    const { keypoints, descriptors, dim, runBackend } = await detectLearned(spec, pixels, width, height, {
+      maxKeypoints,
+      onLog,
+      ...run,
+    })
     const ms = performance.now() - t0
 
     const n = keypoints.length
     const scores = keypoints.map((k) => k.score).sort((a, b) => a - b)
     return {
       descLen: dim,
+      runBackend,
       ms,
       count: n,
       // No blob scale from a learned detector — report score as the "response".
@@ -205,7 +210,7 @@ export function makeKeypointOps({ rasterize }) {
     raster,
     detector,
     tileSize,
-    { contrastThreshold, maxKeypoints, maxOrientations, subpixel, capRule, overlap, maskLut, onLog },
+    { contrastThreshold, maxKeypoints, maxOrientations, subpixel, capRule, overlap, maskLut, onLog, run },
   ) {
     const { data, width, height } = raster
     const spec = learnedDetector(detector)
@@ -224,6 +229,7 @@ export function makeKeypointOps({ rasterize }) {
       tileIds = [],
       descChunks = []
     let descLen = spec ? spec.descDim : DESC_LEN
+    let runBackend
     let totalMs = 0
     let maskedPreCap = 0
     let outsideCore = 0
@@ -231,9 +237,10 @@ export function makeKeypointOps({ rasterize }) {
       const tile = tiles[ti]
       const sub = sliceRaster(data, width, height, tile)
       const bundle = spec
-        ? await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog })
+        ? await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog, run })
         : await runSift(sub, tile.w, tile.h, { contrastThreshold, maxOrientations, subpixel })
       descLen = bundle.descLen
+      runBackend ??= bundle.runBackend
       totalMs += bundle.ms
       const owned = []
       for (let i = 0; i < bundle.count; i++) {
@@ -315,6 +322,7 @@ export function makeKeypointOps({ rasterize }) {
     }
     return {
       descLen,
+      runBackend,
       ms: totalMs,
       count: keep.length,
       at: (i) => ({ x: xs[keep[i]], y: ys[keep[i]], scale: scales[keep[i]], response: resps[keep[i]] }),
@@ -346,6 +354,8 @@ export function makeKeypointOps({ rasterize }) {
       // the keypoints come back in the photo's own pixels, the descriptors as turned.
       turn = 0,
     } = options
+    // The run a learned detector works for, and its backend (computeClient.js).
+    const run = { runId: options.runId, runBackend: options.runBackend }
     const read = await rasterize(url, maxDim)
     // The resize's actual per-axis factors (the raster size is rounded), unturned.
     const { width: uw, height: uh, scale, natW, natH } = read
@@ -380,9 +390,10 @@ export function makeKeypointOps({ rasterize }) {
           overlap,
           maskLut,
           onLog,
+          run,
         })
       : spec
-        ? await runLearned(spec, data, width, height, { maxKeypoints, onLog })
+        ? await runLearned(spec, data, width, height, { maxKeypoints, onLog, run })
         : await siftWithRetry(data, width, height, {
             contrastThreshold,
             maxOrientations,
@@ -464,6 +475,7 @@ export function makeKeypointOps({ rasterize }) {
         detectHeight: uh,
         ms: feats.ms,
         diag,
+        runBackend: feats.runBackend,
       },
       transfer: [descriptors.buffer, keypoints.data.buffer, keypoints.rgb.buffer],
     }

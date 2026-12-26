@@ -1,7 +1,8 @@
 // Probes what this browser offers, for core/browserSupport.js. Once per page: the
-// answers do not change while it is open.
+// answers do not change while it is open. The GPU's is the exception (hasWebGpu).
 import { bigArrayCaps } from '../core/bigArray.js'
 import { folderStorageSupported } from '../core/io/folderProject.js'
+import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
 
 // The smallest module with a SIMD instruction: a function returning v128.const 0.
 const SIMD_PROBE = new Uint8Array([
@@ -27,12 +28,12 @@ async function hasStorage() {
   }
 }
 
-async function hasWebGpu() {
-  try {
-    return !!(navigator.gpu && (await navigator.gpu.requestAdapter()))
-  } catch {
-    return false
-  }
+// Whether WebGPU gives a GPU to compute on (a software adapter is none). A found one is
+// kept; "none" is asked again as workers/gpu/deviceAdapter.js allows.
+let gpu = false
+export async function hasWebGpu() {
+  gpu ||= !!(await requestGpuAdapter())
+  return gpu
 }
 
 // The probe's context is released at once: a page holds only a few live WebGL contexts,
@@ -50,14 +51,13 @@ function hasWebGl2() {
 let probe = null
 
 /** @returns {Promise<object>} the caps core/browserSupport.js reads */
-export function browserCaps() {
+export async function browserCaps() {
   probe ??= (async () => {
     const mem = bigArrayCaps()
     const deviceMemoryGB = Number(navigator.deviceMemory)
     return {
       storage: await hasStorage(),
       webgl2: hasWebGl2(),
-      webgpu: await hasWebGpu(),
       isolated: globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined',
       sharedMemory: mem.shared,
       simd: wasmSimdSupported(),
@@ -67,5 +67,6 @@ export function browserCaps() {
       deviceMemoryGB: Number.isFinite(deviceMemoryGB) && deviceMemoryGB > 0 ? deviceMemoryGB : null,
     }
   })()
-  return probe
+  const [caps, webgpu] = await Promise.all([probe, hasWebGpu()])
+  return { ...caps, webgpu }
 }

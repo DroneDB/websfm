@@ -5,6 +5,7 @@ import { version as appVersion } from '../../package.json'
 import { featureReport } from '../core/browserSupport.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { isFolderProject } from '../core/io/folderProject.js'
+import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
 import { browserCaps } from './browserCaps.js'
 import * as opfs from './opfs.js'
 import { changedFlags } from '../stores/tuningOverrides.js'
@@ -26,9 +27,9 @@ export async function gpuName() {
   } catch {
     /* best effort */
   }
-  if ((!name || name === 'No WebGL') && navigator.gpu) {
+  if (!name || name === 'No WebGL') {
     try {
-      const adapter = await navigator.gpu.requestAdapter()
+      const adapter = await requestGpuAdapter()
       const info = adapter && (adapter.info || (adapter.requestAdapterInfo && (await adapter.requestAdapterInfo())))
       name = [info?.description, info?.device, info?.vendor].find((s) => s) || name
     } catch {

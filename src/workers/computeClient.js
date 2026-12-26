@@ -13,6 +13,7 @@ import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
 import { workerNotices, workerPool } from './noticeBus.js'
+import { workerName } from './gpu/deviceAdapter.js'
 
 // One worker per core (minus one for the UI thread), capped so we don't spawn a
 // pile of workers that each load their own wasm copy on first use.
@@ -197,7 +198,7 @@ export function onWorkerLoadError(fn) {
 function spawn(index) {
   const w = new Worker(new URL('./compute.worker.js', import.meta.url), {
     type: 'module',
-    name: 'compute',
+    name: workerName('compute'),
   })
   w.onmessage = handleMessage
   w.onerror = (e) => {

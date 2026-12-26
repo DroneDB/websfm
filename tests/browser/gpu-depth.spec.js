@@ -20,7 +20,7 @@ test('the WebGPU depth-map kernel reaches the Rust kernel’s bounds', async ({ 
     const page = await browser.newPage({ baseURL })
     await page.goto('/tests/bench/gpuDepthCheck.html')
     await page.waitForFunction(() => window.checkReady === true, null, { timeout: 60_000 })
-    const r = await page.evaluate(() => window.check())
+    const r = await page.evaluate(() => window.check({ software: true }))
     expect(r.adapter, 'a WebGPU adapter').toBeTruthy()
     expect(r.cases.length).toBeGreaterThan(0)
     for (const c of r.cases) {

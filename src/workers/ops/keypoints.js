@@ -30,6 +30,7 @@ import { IMAGE_QUALITY_TUNING } from '../../core/tuning.js'
 import { DETECT_SIFT_DEFAULTS } from '../../core/defaults.user.js'
 import { faintRetry } from '../../core/features/faintRetry.js'
 import { quantileNearest } from '../../core/stats.js'
+import { requestGpuAdapter } from '../gpu/deviceAdapter.js'
 
 export function makeKeypointOps({ rasterize }) {
   // Must match STRIDE in crates/sift/src/lib.rs: [x, y, scale, response, angle, d0..d127]
@@ -172,13 +173,7 @@ export function makeKeypointOps({ rasterize }) {
   // device, so we don't spin up a second WebGPU device competing with ORT's for
   // memory). 0 when there's no adapter.
   async function queryGpuBindingBytes() {
-    try {
-      if (typeof navigator === 'undefined' || !navigator.gpu) return 0
-      const adapter = await navigator.gpu.requestAdapter()
-      return adapter?.limits?.maxStorageBufferBindingSize ?? 0
-    } catch {
-      return 0
-    }
+    return (await requestGpuAdapter())?.limits?.maxStorageBufferBindingSize ?? 0
   }
 
   // Resolve the working tile size for a run: an explicit `manual` size, else auto.

@@ -43,7 +43,7 @@ try {
   const page = await browser.newPage()
   await page.goto(page_)
   await page.waitForFunction(() => window.checkReady === true, null, { timeout: 60_000 })
-  const r = await page.evaluate(() => window.check())
+  const r = await page.evaluate((software) => window.check({ software }), soft)
   console.log(`adapter: ${r.adapter ?? 'none (no WebGPU)'}`)
   const limit = DENSE_TUNING.gpuCheckWarn
   let ok = !!r.adapter

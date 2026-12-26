@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 // A fake WebGPU: each device can be lost by hand, with the reason the browser gives.
 function fakeGpu() {
@@ -57,8 +57,11 @@ describe('lossDetail', () => {
 })
 
 describe('a failed acquisition', () => {
+  afterEach(() => vi.useRealTimers())
+
   it('is tried again after a while, not on every call', async () => {
     vi.resetModules()
+    vi.useFakeTimers()
     const fake = fakeGpu()
     let adapters = 0
     const working = fake.gpu.requestAdapter
@@ -67,18 +70,19 @@ describe('a failed acquisition', () => {
       gpu: { requestAdapter: async () => (adapters++, gone ? null : working()) },
     })
     const device = await import('./device.js')
-    let t = 1_000_000
-    const now = () => t
-    expect(await device.ensureDevice({ now })).toBeNull()
-    t += 5_000
-    expect(await device.ensureDevice({ now })).toBeNull()
-    expect(adapters).toBe(1) // within the pause: the failure stands
+    const first = device.ensureDevice()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await first).toBeNull()
+    expect(adapters).toBe(3)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(await device.ensureDevice()).toBeNull()
+    expect(adapters).toBe(3) // within the pause: the failure stands
     gone = false
-    t += 30_000
-    expect(await device.ensureDevice({ now })).toMatchObject({ device: fake.devices[0] })
-    expect(adapters).toBe(2)
-    await device.ensureDevice({ now })
-    expect(adapters).toBe(2) // a device in hand is kept
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(await device.ensureDevice()).toMatchObject({ device: fake.devices[0] })
+    expect(adapters).toBe(4)
+    await device.ensureDevice()
+    expect(adapters).toBe(4) // a device in hand is kept
   })
 })
 

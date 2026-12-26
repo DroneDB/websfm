@@ -25,6 +25,8 @@
 // sync with the onnxruntime-web version. Versioned paths also bypass older
 // deployments that cached the unversioned loaders with a one-year lifetime.
 
+import { requestGpuAdapter } from '../../workers/gpu/deviceAdapter.js'
+
 let ortPromise = null
 
 export function getOrt(onLog) {
@@ -46,29 +48,18 @@ export function getOrt(onLog) {
   return ortPromise
 }
 
-// Decide the execution backend once. ORT's WebGPU (JSEP) EP is only reliable on
+// Decide the execution backend. ORT's WebGPU (JSEP) EP is only reliable on
 // Chromium — on Safari, adapter acquisition succeeds but the EP then *hangs*
 // inside session creation (WebGPU-in-worker + JSEP immaturity), and because it
 // hangs rather than errors ORT never falls through to WASM. So we only offer
 // WebGPU to ORT on Chromium (UA contains "Chrome/" — Chrome/Edge/Brave/Opera,
-// but not Safari or Firefox) with an actual adapter; everyone else uses CPU WASM.
-let backendPromise = null
-export function resolveBackend() {
-  if (!backendPromise) {
-    backendPromise = (async () => {
-      const ua = globalThis.navigator?.userAgent || ''
-      const chromium = /Chrome\//.test(ua)
-      if (chromium && globalThis.navigator?.gpu) {
-        try {
-          if (await navigator.gpu.requestAdapter()) return 'webgpu'
-        } catch {
-          /* fall through to wasm */
-        }
-      }
-      return 'wasm'
-    })()
-  }
-  return backendPromise
+// but not Safari or Firefox) with a GPU behind an adapter; everyone else uses CPU
+// WASM. A found GPU is kept; "none" is asked again as deviceAdapter.js allows.
+let webgpu = false
+export async function resolveBackend() {
+  const ua = globalThis.navigator?.userAgent || ''
+  webgpu ||= /Chrome\//.test(ua) && !!(await requestGpuAdapter())
+  return webgpu ? 'webgpu' : 'wasm'
 }
 
 /**

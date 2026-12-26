@@ -4,7 +4,7 @@
 // with reference cameras, scored against them. WEBSFM_SFM_GATE_SETS adds the sets of another
 // manifest, as `gate.mjs --sets` does. The inputs are the exact worker payloads, so a
 // change under src/core/sfm is judged without the GPU and without matching's own changes.
-// About a minute a set, twice.
+// About a minute a set, twice. A set without a saved input fails.
 //
 // Each input also runs a second time with its photo pairs in reverse order. Registration
 // should not depend on that order; a set whose camera count changes with it is on a knife
@@ -58,9 +58,11 @@ describe.skipIf(!RUN)('SfM replay gate', () => {
 
   for (const set of sets) {
     const path = dumpPath(set.id)
-    it.skipIf(!existsSync(path))(
+    it(
       set.id,
       async () => {
+        // A set that is not judged must not look like one that passed.
+        if (!existsSync(path)) throw new Error(`no SfM input at ${path}: save it with "npm run gate -- --dump"`)
         const load = () => {
           const input = decodeSfmInput(readFileSync(path))
           wrapPackedMatches(input.pairs)

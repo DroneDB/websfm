@@ -11,6 +11,7 @@ import {
   demGdalMetadata,
   gdalBandNames,
   assembleStripTiff,
+  predictInPlace,
 } from './geotiff.js'
 
 // Minimal baseline-TIFF reader (little-endian) — enough to verify the writer.
@@ -930,5 +931,157 @@ describe('demGdalMetadata', () => {
       '<GDALMetadata><Item name="DESCRIPTION" sample="0" role="description">Height</Item></GDALMetadata>',
     )
     expect(demGdalMetadata({ unit: 'US-ft' })).toContain('role="unittype">US survey foot</Item>')
+  })
+})
+
+describe('predictors', () => {
+  const w = 101,
+    h = 67
+  const make = (Type, spp, value) => Type.from({ length: w * h * spp }, (_, i) => value(i))
+  // [name, sample type, bits, SampleFormat, samples per pixel, predictor, value of sample i]
+  const rasters = [
+    ['RGBA with holes', Uint8Array, 8, 1, 4, 2, (i) => (i % 4 === 3 ? (i % 97 < 30 ? 0 : 255) : (i * 7) % 256)],
+    ['unsigned 16-bit', Uint16Array, 16, 1, 3, 2, (i) => (i * 40503) % 65536],
+    ['signed 16-bit', Int16Array, 16, 2, 1, 2, (i) => ((i * 977) % 65536) - 32768],
+    ['heights with holes', Float32Array, 32, 3, 1, 3, (i) => (i % 101 > 90 || i % 37 === 0 ? NaN : 250 + i / 77)],
+    ['two float bands', Float32Array, 32, 3, 2, 3, (i) => Math.sin(i) * 10 ** (i % 9)],
+  ]
+  const bytesOf = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
+  // Every level's decoded bytes and its Predictor tag, as geotiff.js reads them.
+  const decoded = async (file) => {
+    const tiff = await fromArrayBuffer(toBuf(file))
+    const levels = []
+    for (let i = 0, n = await tiff.getImageCount(); i < n; i++) {
+      const image = await tiff.getImage(i)
+      levels.push({
+        predictor: await tag(image, 'Predictor'),
+        cells: Buffer.from(bytesOf(await image.readRasters({ interleave: true }))),
+      })
+    }
+    return levels
+  }
+
+  it.each(rasters)(
+    'keeps every byte of %s, on every level, tiled and in strips',
+    async (_, Type, bits, format, spp, predictor, value) => {
+      const data = make(Type, spp, value)
+      if (Type === Float32Array) new Uint32Array(data.buffer).set([0x80000000, 0x7fc01234, 0xffc00001], 1) // -0, NaNs
+      const untouched = bytesOf(data).slice()
+      const samples = Array.from({ length: spp }, () => ({ bits, format }))
+      const spec = {
+        width: w,
+        height: h,
+        samples,
+        photometric: spp === 4 ? 2 : 1,
+        extraSamples: spp === 4 ? [2] : spp > 1 ? new Array(spp - 1).fill(0) : null,
+        pixelScale: [1, 1, 0],
+        tiepoint: [0, 0, 0, 0, 0, 0],
+        geoKeys: geoKeysForEpsg(3031, false),
+        tileSize: 32,
+      }
+      const tiled = async (extra) => writeCogDeflate({ ...spec, ...extra, data }, deflateBytes)
+      const plain = await decoded(await tiled({}))
+      expect(plain[0].cells.equals(Buffer.from(untouched))).toBe(true)
+      const cog = await tiled({ predictor })
+      const levels = await decoded(cog)
+      expect(levels.length).toBeGreaterThan(1)
+      levels.forEach((level, i) => {
+        expect(level.predictor).toBe(predictor)
+        expect(level.cells.equals(plain[i].cells)).toBe(true)
+      })
+
+      // The same pixels in a BigTIFF.
+      const { plan, tiles } = planCog({ ...spec, predictor, data })
+      const packed = []
+      for (const t of tiles) packed.push(await deflateBytes(t))
+      const big = await decoded(assembleCog(plan, packed, { compression: 8, bigTiff: true }))
+      big.forEach((level, i) => {
+        expect(level.predictor).toBe(predictor)
+        expect(level.cells.equals(plain[i].cells)).toBe(true)
+      })
+
+      // The same file from blocks.
+      const builder = createCogBuilder(
+        { ...spec, predictor, ArrayType: Type },
+        { blockSize: 128, compress: deflateBytes },
+      )
+      await builder.addBlock({ col0: 0, row0: 0, width: w, height: h, data })
+      const built = new Uint8Array(await new Blob((await builder.finish()).parts).arrayBuffer())
+      expect(Buffer.from(built).equals(Buffer.from(cog))).toBe(true)
+
+      // One strip, and strips of 10 rows with a shorter last one.
+      const rowBytes = w * spp * (bits / 8)
+      const pack = (bytes) => deflateBytes(predictInPlace(bytes.slice(), { predictor, width: w, samples }))
+      const stripped = { ...spec, predictor, compression: 8 }
+      const strips = []
+      for (let y = 0; y < h; y += 10)
+        strips.push(await pack(bytesOf(data).subarray(y * rowBytes, Math.min(h, y + 10) * rowBytes)))
+      for (const file of [
+        writeGeoTiff({ ...stripped, data: await pack(bytesOf(data)) }),
+        assembleStripTiff({ ...stripped, rowsPerStrip: 10 }, strips),
+      ]) {
+        const [level] = await decoded(file)
+        expect(level.predictor).toBe(predictor)
+        expect(level.cells.equals(Buffer.from(untouched))).toBe(true)
+      }
+      expect(Buffer.from(bytesOf(data)).equals(Buffer.from(untouched))).toBe(true)
+    },
+  )
+
+  // The bytes GDAL writes and reads for these pixels, borrows and wraps included.
+  it.each([
+    [
+      'RGBA',
+      2,
+      { bits: 8, format: 1 },
+      4,
+      [0, 128, 255, 127, 1, 127, 0, 128, 0, 128, 255, 127, 255, 255, 0, 0],
+      [0, 128, 255, 127, 1, 255, 1, 1, 255, 1, 255, 255, 255, 127, 1, 129],
+    ],
+    ['16-bit', 2, { bits: 16, format: 1 }, 1, [2, 1, 255, 255, 0, 0], [2, 1, 253, 254, 1, 0]],
+    [
+      'Float32 1, -2.5',
+      3,
+      { bits: 32, format: 3 },
+      1,
+      [0, 0, 128, 63, 0, 0, 32, 192],
+      [63, 129, 192, 160, 224, 0, 0, 0],
+    ],
+  ])('writes the known bytes of %s', (_, predictor, sample, spp, pixels, predicted) => {
+    const samples = Array.from({ length: spp }, () => sample)
+    const width = pixels.length / spp / (sample.bits / 8)
+    const bytes = Uint8Array.from(pixels)
+    expect(predictInPlace(bytes, { predictor, width, samples })).toBe(bytes)
+    expect([...bytes]).toEqual(predicted)
+  })
+
+  it('takes every byte from every byte, in each of the four samples of a pixel', () => {
+    // Every pair (before, value) in each sample, rows of two pixels, aligned (a word at a
+    // time) and not (a byte at a time).
+    const pixels = new Uint8Array(65536 * 8)
+    for (let i = 0; i < 65536; i++) {
+      const a = i >> 8,
+        b = i & 255
+      pixels.set([a, b, 255 - a, 255 - b, b, a, b, a], i * 8)
+    }
+    const expected = pixels.map((v, i) => (i % 8 < 4 ? v : v - pixels[i - 4]))
+    const spec = { predictor: 2, width: 2, samples: Array.from({ length: 4 }, () => ({ bits: 8, format: 1 })) }
+    expect(Buffer.from(predictInPlace(pixels.slice(), spec)).equals(Buffer.from(expected))).toBe(true)
+    const shifted = new Uint8Array(pixels.length + 1)
+    shifted.set(pixels, 1)
+    expect(Buffer.from(predictInPlace(shifted.subarray(1), spec)).equals(Buffer.from(expected))).toBe(true)
+  })
+
+  it('refuses samples a predictor does not fit, and an uncompressed file', () => {
+    const float = [{ bits: 32, format: 3 }],
+      byte = [{ bits: 8, format: 1 }]
+    const bytes = new Uint8Array(16)
+    expect(() => predictInPlace(bytes, { predictor: 2, width: 4, samples: float })).toThrow('does not fit')
+    expect(() => predictInPlace(bytes, { predictor: 3, width: 4, samples: byte })).toThrow('does not fit')
+    expect(() => predictInPlace(bytes, { predictor: 2, width: 3, samples: byte })).toThrow('whole rows')
+    const spec = { ...cogBase, width: 2, height: 2, predictor: 3 }
+    expect(() => writeCog({ ...spec, data: new Float32Array(4) })).toThrow('compressed')
+    expect(() => createCogBuilder({ ...spec, ArrayType: Float32Array })).toThrow('compressed')
+    expect(() => writeGeoTiff({ ...spec, data: bytes })).toThrow('compressed')
   })
 })

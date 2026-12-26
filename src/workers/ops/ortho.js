@@ -571,6 +571,7 @@ export function makeOrthoOps({ rasterize } = {}) {
         samples: [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 })),
         photometric: 2,
         extraSamples: [2], // RGB + unassociated alpha (transparent = no colour)
+        predictor: 2, // horizontal differences: the colours compress better
         pixelScale: [ctx.geom.gsd, ctx.geom.gsd, 0],
         tiepoint: [0, 0, 0, ctx.geom.originX, ctx.geom.originY, 0],
         geoKeys: geoKeysForEpsg(tags.code, tags.geographic),

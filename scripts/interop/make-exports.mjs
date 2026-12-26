@@ -91,7 +91,8 @@ const toBytes = async (x) => (x instanceof Blob ? blobBytes(x) : x instanceof Ui
 const W = 1100,
   H = 700
 const z = (c, r) => 100 + 0.01 * c - 0.02 * r
-const hole = (c, r) => c >= 200 && c < 260 && r >= 300 && r < 340
+// A second one in the last column and row of tiles, at either tile size.
+const hole = (c, r) => (c >= 200 && c < 260 && r >= 300 && r < 340) || (c >= 1050 && c < 1080 && r >= 640 && r < 670)
 const demData = new Float32Array(W * H)
 for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) demData[r * W + c] = hole(c, r) ? NaN : z(c, r)
 const dem = { width: W, height: H, gsd: GSD, originX: X0, originY: Y0, data: demData }
@@ -116,6 +117,7 @@ await writeFile(
       ArrayType: Float32Array,
       samples: [{ bits: 32, format: 3 }],
       photometric: 1,
+      predictor: 3,
       gdalNoData: 'nan',
       pixelScale: [GSD, GSD, 0],
       tiepoint: [0, 0, 0, X0, Y0, 0],
@@ -154,6 +156,9 @@ expected.dem = {
   geotransform: [X0, GSD, 0, Y0, 0, -GSD],
   samples,
   hole: { col: 230, row: 320 },
+  edgeHole: { col: 1060, row: 650 },
+  // A cell of the first overview: the mean of its four cells, on the plane their middle.
+  overview: { col: 100, row: 50, z: z(200.5, 100.5) },
 }
 
 // ── Ortho: an RGBA pattern with a transparent corner ──────────────────────────────────

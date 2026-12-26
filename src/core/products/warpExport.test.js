@@ -91,6 +91,7 @@ describe('warpRaster (export a DEM in another CRS)', () => {
       const image = await (await fromBlob(result.blob)).getImage(0)
       expect(image.getGeoKeys().ProjectedCSTypeGeoKey).toBe(32633)
       expect(image.getWidth()).toBe(result.width)
+      expect(await image.getFileDirectory().loadValue('Predictor')).toBe(3)
       expect(result.gsd).toBeGreaterThan(4.98)
       expect(result.gsd).toBeLessThan(5.02)
       const [z] = await image.readRasters({ samples: [0], interleave: false })
@@ -156,6 +157,7 @@ describe('warpRaster (export a DEM in another CRS)', () => {
       { emit },
     )
     const image = await (await fromBlob(result.blob)).getImage(0)
+    expect(await image.getFileDirectory().loadValue('Predictor')).toBe(2)
     const px = await image.readRasters({ interleave: true })
     const mid = (Math.floor(result.height / 2) * result.width + Math.floor(result.width / 2)) * 4
     expect([...px.subarray(mid, mid + 4)]).toEqual([200, 120, 40, 255])
@@ -343,5 +345,51 @@ describe('warpRaster (export a DEM or orthophoto at another cell size)', () => {
     const px = await image.readRasters({ interleave: true })
     const mid = (30 * result.width + 50) * 4
     expect([...px.subarray(mid, mid + 4)]).toEqual([120, 0, 120, 255])
+  })
+})
+
+describe('exportOrtho (the stored orthophoto as a GeoTIFF in strips)', () => {
+  const ops = makeExportOps()
+  const w = 300,
+    h = 200
+  const rgba = Uint8ClampedArray.from({ length: w * h * 4 }, (_, i) =>
+    i % 4 === 3 ? ((i >> 2) % w < 30 ? 0 : 255) : (i * 7 + (i >> 9)) % 254,
+  )
+
+  it.each([
+    ['with alpha, deflated', { alpha: true, deflate: true }, 2],
+    ['as RGB with NODATA, deflated', { alpha: false, deflate: true, nodata: 255 }, 2],
+    ['uncompressed', { alpha: true, deflate: false }, undefined],
+  ])('keeps every pixel: %s', async (_, how, predictor) => {
+    const builder = createCogBuilder(
+      {
+        width: w,
+        height: h,
+        tileSize: 256,
+        ArrayType: Uint8ClampedArray,
+        samples: [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 })),
+        photometric: 2,
+        extraSamples: [2],
+        predictor: 2,
+        pixelScale: [5, 5, 0],
+        tiepoint: [0, 0, 0, geo.originX, geo.originY, 0],
+        geoKeys: geoKeysForEpsg(32632, false),
+      },
+      { blockSize: 512, compress: deflate },
+    )
+    await builder.addBlock({ col0: 0, row0: 0, width: w, height: h, data: rgba })
+    const file = new Blob((await builder.finish()).parts, { type: 'image/tiff' })
+    const { result } = await ops.exportOrtho([{ file, format: 'geotiff', ...how }], { emit: () => {} })
+    const image = await (await fromBlob(result.blob)).getImage(0)
+    expect(await image.getFileDirectory().loadValue('Predictor')).toBe(predictor)
+    const bands = how.alpha ? 4 : 3
+    const expected = how.alpha
+      ? Array.from(rgba)
+      : Array.from({ length: w * h * 3 }, (_, i) => {
+          const at = Math.floor(i / 3) * 4
+          return rgba[at + 3] === 0 ? 255 : rgba[at + (i % 3)]
+        })
+    expect(image.getSamplesPerPixel()).toBe(bands)
+    expect(Array.from(await image.readRasters({ interleave: true }))).toEqual(expected)
   })
 })

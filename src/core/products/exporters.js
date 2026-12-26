@@ -5,7 +5,14 @@
 
 import { flatAxes } from './flatAxes.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../bufferLimit.js'
-import { writeGeoTiff, writeCogDeflate, geoKeysForEpsg, demGdalMetadata, rasterStats } from './geotiff.js'
+import {
+  writeGeoTiff,
+  writeCogDeflate,
+  predictInPlace,
+  geoKeysForEpsg,
+  demGdalMetadata,
+  rasterStats,
+} from './geotiff.js'
 import { bigSet } from '../bigCollections.js'
 import { applySimilarity } from './georef.js'
 import { srgbToLinear } from './colourGains.js'
@@ -1037,25 +1044,31 @@ export async function demToGeoTiff(dem, { crs = {}, nodata = -9999, deflate = nu
   const { width, height, gsd, originX, originY, data } = dem
   const buf = new Float32Array(width * height)
   for (let i = 0; i < buf.length; i++) buf[i] = Number.isFinite(data[i]) ? data[i] : nodata
+  const samples = [{ bits: 32, format: 3 }]
+  const stats = rasterStats(buf, 1, nodata)
   let strip = new Uint8Array(buf.buffer)
-  let compression = 1
+  let compression = 1,
+    predictor = 1
   if (deflate) {
-    strip = await deflate(strip)
+    predictor = 3
+    // `strip` is `buf`, this function's own copy of the heights: predicted where it is.
+    strip = await deflate(predictInPlace(strip, { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({
     width,
     height,
-    samples: [{ bits: 32, format: 3 }],
+    samples,
     photometric: 1,
     extraSamples: null,
     data: strip,
     compression,
+    predictor,
     pixelScale: [gsd, gsd, 0],
     tiepoint: [0, 0, 0, originX, originY, 0],
     geoKeys: geoKeysForEpsg(crs.code, crs.geographic, vertical),
     gdalNoData: nodata,
-    gdalMetadata: demGdalMetadata({ stats: rasterStats(buf, 1, nodata), unit: vertical?.unit }),
+    gdalMetadata: demGdalMetadata({ stats, unit: vertical?.unit }),
   })
 }
 
@@ -1113,6 +1126,7 @@ export async function demToCog(
       // pixels to tile them and to box-average the overviews.
       data: buf,
       tileSize,
+      predictor: deflate ? 3 : 1,
       pixelScale: [gsd, gsd, 0],
       tiepoint: [0, 0, 0, originX, originY, 0],
       geoKeys: geoKeysForEpsg(crs.code, crs.geographic, vertical),
@@ -1129,20 +1143,25 @@ export async function demToCog(
 export async function orthoToGeoTiff(ortho, geo, { crs = {}, deflate = null } = {}) {
   const { width, height, rgba } = ortho
   const { gsd, originX, originY } = geo
+  const samples = [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 }))
   let strip = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength)
-  let compression = 1
+  let compression = 1,
+    predictor = 1
   if (deflate) {
-    strip = await deflate(strip)
+    predictor = 2
+    // A copy: these are the pixels of the caller's orthophoto.
+    strip = await deflate(predictInPlace(new Uint8Array(strip), { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({
     width,
     height,
-    samples: [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 })),
+    samples,
     photometric: 2,
     extraSamples: [2], // unassociated alpha
     data: strip,
     compression,
+    predictor,
     pixelScale: [gsd, gsd, 0],
     tiepoint: [0, 0, 0, originX, originY, 0],
     geoKeys: geoKeysForEpsg(crs.code, crs.geographic),

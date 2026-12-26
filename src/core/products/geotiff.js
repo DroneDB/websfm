@@ -22,6 +22,9 @@
 //                                  // The writer stays sync: when 8, `data` must ALREADY be
 //                                  // zlib-deflated by the caller (CompressionStream lives in
 //                                  // the DOM/worker layer, not this pure path).
+//   predictor?: number            // TIFF Predictor tag (1 = none, 2 = horizontal, 3 = floating
+//                                  // point), only with compression 8. `data` must ALREADY be
+//                                  // predicted (predictInPlace) before it was deflated.
 
 const TYPE = { SHORT: 3, LONG: 4, DOUBLE: 12, ASCII: 2 }
 
@@ -47,6 +50,82 @@ function doubleArrayBytes(vals) {
   return b
 }
 
+// ── Predictor (TIFF tag 317) ──
+// Differences along each row ahead of DEFLATE, which the reader undoes: the same pixels in a
+// smaller file. 2 takes each 8- or 16-bit integer sample less the same sample of the pixel
+// before. 3, for Float32, gathers a row's bytes by significance (most significant first) and
+// then takes byte differences, a pixel's samples apart. The writers of this file put the tag
+// from the `predictor` of a file's spec or plan, so whoever compresses bytes of such a file
+// hands them through predictInPlace first.
+const PREDICTABLE = {
+  2: ({ bits, format }) => (bits === 8 || bits === 16) && (format === 1 || format === 2),
+  3: ({ bits, format }) => bits === 32 && format === 3,
+}
+
+function checkPredictor(predictor, samples, compression) {
+  if (predictor === 1) return
+  if (!PREDICTABLE[predictor] || !samples.every((s) => s.bits === samples[0].bits && PREDICTABLE[predictor](s)))
+    throw new Error(`GeoTIFF: predictor ${predictor} does not fit these samples`)
+  if (compression === 1) throw new Error('GeoTIFF: a predictor needs a compressed file')
+}
+
+/**
+ * Applies `predictor` to `bytes` where they are: whole rows of `width` pixels of interleaved
+ * little-endian `samples` (a tile, a strip). Only for bytes nobody else reads (a tile just
+ * cut, a copy): hand it a copy of a caller's array. → `bytes`
+ */
+export function predictInPlace(bytes, { predictor = 1, width, samples }) {
+  if (predictor === 1) return bytes
+  checkPredictor(predictor, samples)
+  const spp = samples.length,
+    size = samples[0].bits / 8,
+    row = width * spp * size
+  if (!(row > 0) || bytes.length % row) throw new Error('GeoTIFF: a predictor works on whole rows')
+  if (predictor === 3) differenceFloatRows(bytes, row, spp)
+  else if (size === 2) {
+    const values = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2),
+      across = row / 2
+    for (let r = 0; r < values.length; r += across)
+      for (let i = r + across - 1; i >= r + spp; i--) values[i] -= values[i - spp]
+  } else if (spp === 4 && bytes.byteOffset % 4 === 0) differenceRgbaRows(bytes, width)
+  else
+    for (let r = 0; r < bytes.length; r += row)
+      // From the end, so that each sample is taken from one not yet changed.
+      for (let i = r + row - 1; i >= r + spp; i--) bytes[i] -= bytes[i - spp]
+  return bytes
+}
+
+// Predictor 2 of four 8-bit samples a pixel, a pixel at a time as one 32-bit word: the four
+// bytes less the four of the pixel before, each modulo 256. The high bit of every byte is set
+// aside, so that no subtraction borrows from the byte beside it, and then put right.
+function differenceRgbaRows(bytes, width) {
+  const pixels = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)
+  for (let r = 0; r < pixels.length; r += width) {
+    let before = pixels[r]
+    for (let i = r + 1; i < r + width; i++) {
+      const v = pixels[i]
+      pixels[i] = ((v | 0x80808080) - (before & 0x7f7f7f7f)) ^ ((v ^ ~before) & 0x80808080)
+      before = v
+    }
+  }
+}
+
+// Predictor 3: each row's bytes by significance, then their differences.
+function differenceFloatRows(bytes, row, spp) {
+  const words = row / 4,
+    from = new Uint8Array(row)
+  for (let r = 0; r < bytes.length; r += row) {
+    from.set(bytes.subarray(r, r + row))
+    for (let i = 0; i < words; i++) {
+      bytes[r + i] = from[4 * i + 3]
+      bytes[r + words + i] = from[4 * i + 2]
+      bytes[r + 2 * words + i] = from[4 * i + 1]
+      bytes[r + 3 * words + i] = from[4 * i]
+    }
+    for (let i = r + row - 1; i >= r + spp; i--) bytes[i] -= bytes[i - spp]
+  }
+}
+
 export function writeGeoTiff(spec) {
   const {
     width,
@@ -61,8 +140,10 @@ export function writeGeoTiff(spec) {
     gdalNoData,
     gdalMetadata = null,
     compression = 1,
+    predictor = 1,
   } = spec
   const spp = samples.length
+  checkPredictor(predictor, samples, compression)
 
   // Entries are appended in ascending tag order (TIFF requires sorted IFD).
   const entries = [] // { tag, type, count, inline? , externIndex? }
@@ -93,6 +174,7 @@ export function writeGeoTiff(spec) {
   inline(277, TYPE.SHORT, spp) // SamplesPerPixel
   inline(278, TYPE.LONG, height) // RowsPerStrip (single strip)
   inline(279, TYPE.LONG, data.length) // StripByteCounts
+  if (predictor !== 1) inline(317, TYPE.SHORT, predictor) // Predictor
   if (extraSamples && extraSamples.length) shortField(338, extraSamples) // ExtraSamples
   shortField(
     339,
@@ -160,7 +242,8 @@ export function writeGeoTiff(spec) {
 // first, then the strips in order, so the header can be written before any strip is
 // read back. `strips` = Uint8Array or { length, part } (a Blob part, as assembleCog
 // takes), ceil(height / rowsPerStrip) of them, each the rows' interleaved samples —
-// raw, or deflated when `compression` is 8. → Uint8Array, or the parts for a Blob.
+// raw, or deflated when `compression` is 8 (each through predictInPlace first when the spec
+// names a `predictor`). → Uint8Array, or the parts for a Blob.
 export function assembleStripTiff(spec, strips, { parts = false } = {}) {
   const {
     width,
@@ -173,8 +256,10 @@ export function assembleStripTiff(spec, strips, { parts = false } = {}) {
     geoKeys,
     gdalNoData,
     compression = 1,
+    predictor = 1,
     rowsPerStrip,
   } = spec
+  checkPredictor(predictor, samples, compression)
   const n = strips.length
   if (!(rowsPerStrip > 0) || n !== Math.ceil(height / rowsPerStrip))
     throw new Error(`assembleStripTiff: ${n} strips for ${height} rows of ${rowsPerStrip}`)
@@ -218,6 +303,7 @@ export function assembleStripTiff(spec, strips, { parts = false } = {}) {
     279,
     strips.map((s) => s.length),
   )
+  if (predictor !== 1) inline(317, TYPE.SHORT, predictor)
   if (extraSamples && extraSamples.length) shortField(338, extraSamples)
   shortField(
     339,
@@ -324,6 +410,8 @@ export function assembleStripTiff(spec, strips, { parts = false } = {}) {
 //   data: TypedArray             // length width*height*samples.length
 //   tileSize?: number            // default 256; must be a multiple of 16
 //   maxOverviews?: number        // default: until the level fits one tile
+//   predictor?: number           // as writeGeoTiff's, but applied here: planCog's tiles come
+//                                  // out predicted, createCogBuilder predicts before `compress`
 //
 // Little-endian only, like the rest of this file: typed-array bytes are taken
 // verbatim as the on-disk sample order.
@@ -491,6 +579,7 @@ export function planCog(spec) {
     gdalMetadata = null,
     tileSize = 256,
     maxOverviews = Infinity,
+    predictor = 1,
   } = spec
   const spp = samples.length
   const { bits, format } = samples[0]
@@ -523,7 +612,7 @@ export function planCog(spec) {
   for (let li = levels.length - 1; li >= 0; li--) {
     cut[li].tiles.forEach((t, ti) => {
       order.push({ li, ti })
-      tiles.push(t)
+      tiles.push(predictInPlace(t, { predictor, width: tileSize, samples })) // t: cutTiles' own
     })
   }
   const plan = {
@@ -540,6 +629,7 @@ export function planCog(spec) {
     gdalNoData,
     gdalMetadata: typeof gdalMetadata === 'function' ? gdalMetadata(rasterStats(data, spp, gdalNoData)) : gdalMetadata,
     tileSize,
+    predictor,
   }
   return { plan, tiles }
 }
@@ -553,7 +643,8 @@ export function planCog(spec) {
 // geotiff.js read both; a classic file is what older tools expect, so it stays the
 // form whenever it fits.
 export function assembleCog(plan, tileBuffers, { compression = 1, parts = false, bigTiff = 'auto' } = {}) {
-  const { order, tileCounts, levels } = plan
+  const { order, tileCounts, levels, samples, predictor = 1 } = plan
+  checkPredictor(predictor, samples, compression)
   if (tileBuffers.length !== order.length)
     throw new Error(`assembleCog: expected ${order.length} tiles, got ${tileBuffers.length}`)
   // Per-level tile byte counts, from what the caller actually produced.
@@ -648,6 +739,7 @@ function layoutCog(plan, byteCounts, tileBuffers, compression, big) {
     gdalNoData,
     gdalMetadata = null,
     tileSize,
+    predictor = 1,
   } = plan
   const even = (n) => (n % 2 ? n + 1 : n)
   const cap = big ? 8 : 4
@@ -679,6 +771,7 @@ function layoutCog(plan, byteCounts, tileBuffers, compression, big) {
     shorts(262, [photometric])
     shorts(277, [spp])
     shorts(284, [1]) // PlanarConfiguration: chunky
+    if (predictor !== 1) shorts(317, [predictor]) // on every level: each is decoded by its own IFD
     long(322, tileSize) // TileWidth
     long(323, tileSize) // TileLength
     // TileOffsets: known only after layout, so only their size here. A single-tile
@@ -801,6 +894,7 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
     tileSize = 256,
     maxOverviews = Infinity,
     ArrayType = Uint8Array,
+    predictor = 1,
   } = spec
   const spp = samples.length
   const { bits, format } = samples[0]
@@ -808,6 +902,7 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
     throw new Error('createCogBuilder: every sample must share bits and format')
   if (!(blockSize > 0) || blockSize % tileSize)
     throw new Error('createCogBuilder: blockSize must be a multiple of tileSize')
+  checkPredictor(predictor, samples, compress ? 8 : 1)
   const layout = planCogFromTiles({ width, height, tileSize, maxOverviews })
   const { levels, across, tileCounts } = layout
   const float = isFloatFormat(format)
@@ -831,7 +926,9 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
 
   const packed = levels.map((_, li) => new Array(tileCounts[li]).fill(null))
   const pack = async (li, tiles, tx0, ty0, nAcross) => {
-    const out = compress ? await Promise.all(tiles.map((t) => compress(t))) : tiles
+    const out = compress
+      ? await Promise.all(tiles.map((t) => compress(predictInPlace(t, { predictor, width: tileSize, samples }))))
+      : tiles
     out.forEach((t, i) => {
       packed[li][(ty0 + Math.floor(i / nAcross)) * across[li] + tx0 + (i % nAcross)] = t
     })
@@ -907,6 +1004,7 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
       gdalNoData,
       gdalMetadata: stats ? gdalMetadata(stats.result()) : gdalMetadata,
       tileSize,
+      predictor,
     }
     const parts = assembleCog(plan, buffers, { compression: compress ? 8 : 1, parts: true })
     return { parts, preview: previewOut, levels }

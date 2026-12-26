@@ -1,0 +1,132 @@
+// Distance between two meshes, both ways: points spread evenly over the area of one (seeded)
+// to the exact nearest point of the other, over the footprint the two share. That footprint
+// follows the run, so a missing edge shows as outsideCropPct; `--crop cameras` takes the
+// outline of the truth's camera positions instead, the same area for every run.
+//   testToTruth  how far the run's surface lies from the true (or reference) one
+//   truthToTest  how much of the true surface the run has: parts it misses are far
+//
+//   node scripts/bench/score/mesh-distance.mjs --truth <mesh> --test <mesh>
+//     [--origin <cameras.json>] [--truth-crs EPSG:…] [--test-crs EPSG:…]
+//     [--truth-offset E,N,H] [--test-offset E,N,H] [--crop common|cameras|none]
+//     [--samples 200000] [--seed 1] [--thresholds 0.05,0.1,0.25] [--out x.json]
+
+import { cloudToMeshDistance } from '../../../src/core/products/cloudDistance.js'
+import { sampleMesh } from '../../../src/core/products/meshSample.js'
+import { quantileSorted } from '../../../src/core/stats.js'
+import { listArg, numberArg, required, runScorer } from './lib/cli.mjs'
+import { between, crsFrame, enuFrame } from './lib/frames.mjs'
+import { readCameras } from './lib/inputs.mjs'
+import { cropPoints, mapVertices, outline, readMesh } from './lib/mesh.mjs'
+
+const THRESHOLDS = [0.05, 0.1, 0.25]
+
+/** mean, median, p95 and the share within each threshold of distances in metres. */
+export function distanceSummary(distances, thresholds) {
+  if (!distances.length) throw new Error('no distances to summarise')
+  const sorted = Float64Array.from(distances).sort()
+  let sum = 0
+  for (const d of sorted) sum += d
+  return {
+    mean: sum / sorted.length,
+    median: quantileSorted(sorted, 0.5),
+    p95: quantileSorted(sorted, 0.95),
+    withinPct: Object.fromEntries(
+      thresholds.map((t) => {
+        let lo = 0,
+          hi = sorted.length
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1
+          if (sorted[mid] <= t) lo = mid + 1
+          else hi = mid
+        }
+        return [t, (100 * lo) / sorted.length]
+      }),
+    ),
+  }
+}
+
+/**
+ * Both meshes in one metric frame, in the same units. `crop`: 'common', 'none', or an
+ * outline [[x, y], …] seen from above.
+ */
+export function meshDistance(
+  truth,
+  test,
+  { samples = 200_000, seed = 1, thresholds = THRESHOLDS, crop = 'common' } = {},
+) {
+  const area = Array.isArray(crop) ? [crop] : null
+  if (!area && !['common', 'none'].includes(crop)) throw new Error(`unknown crop "${crop}"`)
+  const hulls = area ?? (crop === 'common' ? [outline(truth.pos), outline(test.pos)] : [])
+  const direction = (from, to) => {
+    const points = sampleMesh(from, { count: samples, seed }).pos
+    if (!points.length) throw new Error('a mesh has no area to sample')
+    const kept = hulls.length ? cropPoints(points, hulls) : points
+    if (!kept.length) throw new Error('the meshes have no common footprint inside the crop')
+    const { distance } = cloudToMeshDistance({ pos: kept }, to, { signed: false })
+    return {
+      samples: kept.length / 3,
+      outsideCropPct: 100 * (1 - kept.length / points.length),
+      ...distanceSummary(distance, thresholds),
+    }
+  }
+  return { testToTruth: direction(test, truth), truthToTest: direction(truth, test) }
+}
+
+/**
+ * A mesh file in the scoring frame: its offset added, then from `crs` into the ENU frame
+ * about `origin` when a CRS is given. Without one, it is taken as already in that frame.
+ */
+export async function loadMesh(path, { crs, offset, origin }) {
+  let m = await readMesh(path)
+  if (offset) m = mapVertices(m, (p) => p.map((v, i) => v + offset[i]))
+  if (crs && origin) m = mapVertices(m, between(crsFrame(crs), { fromGeodetic: enuFrame(origin).fromGeodetic }))
+  return m
+}
+
+export function offsetArg(values, name) {
+  const v = listArg(values, name, null)
+  if (v && v.length !== 3) throw new Error(`--${name} takes E,N,H`)
+  return v
+}
+
+runScorer(import.meta.url, {
+  usage:
+    'mesh-distance.mjs --truth mesh --test mesh [--origin cameras.json] [--truth-crs EPSG:…] [--test-crs EPSG:…] ' +
+    '[--truth-offset E,N,H] [--test-offset E,N,H] [--crop common|cameras|none] [--samples n] [--thresholds m,…] [--out x.json]',
+  options: [
+    'truth',
+    'test',
+    'origin',
+    'truth-crs',
+    'test-crs',
+    'truth-offset',
+    'test-offset',
+    'crop',
+    'samples',
+    'seed',
+    'thresholds',
+  ],
+  async run(v) {
+    required(v, 'truth', 'test')
+    // A mesh in a CRS meets one in ENU through the declared origin; two in one CRS stay.
+    const same = v['truth-crs'] === v['test-crs']
+    if (!same && !v.origin) throw new Error('--origin is required to bring a mesh from its CRS into the ENU frame')
+    const cameras = v.origin ? await readCameras(v.origin) : null
+    const origin = same ? null : cameras.origin
+    let crop = v.crop ?? 'common'
+    if (crop === 'cameras') {
+      // The camera positions are in ENU, so the meshes must end up there too.
+      if (!cameras || (same && v['truth-crs'])) throw new Error('--crop cameras needs --origin and the truth in ENU')
+      crop = outline(Float64Array.from([...cameras.cameras.values()].flatMap((c) => c.C)))
+    }
+    const load = (side) => loadMesh(v[side], { crs: v[`${side}-crs`], offset: offsetArg(v, `${side}-offset`), origin })
+    const truth = await load('truth'),
+      test = await load('test')
+    return meshDistance(truth, test, {
+      samples: numberArg(v, 'samples', 200_000),
+      seed: numberArg(v, 'seed', 1),
+      thresholds: listArg(v, 'thresholds', THRESHOLDS),
+      crop,
+    })
+  },
+})

@@ -131,7 +131,7 @@ export async function publish(root, set, version, inputs) {
       for (const { from, to } of moves.reverse()) await rename(to, from)
     } catch (e) {
       // The archives are hours of work: what could not be moved back is left where it is.
-      throw new Error(`${error.message}; and taking it back failed, look in ${staging}: ${e.message}`, { cause: error })
+      throw new Error(`${error.message}; and taking it back failed, look in ${staging}: ${e.message}`, { cause: e })
     }
     await rm(staging, { recursive: true, force: true })
     throw error

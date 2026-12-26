@@ -22,7 +22,7 @@ import { runCampaign } from './campaign.mjs'
 import { CLASSES, compare, judgeChange, METRICS, ratioOf } from './compare.mjs'
 import { driverHash } from './driver.mjs'
 import { createClockLock, releaseAtEnd } from './gpu-lock.mjs'
-import { readPlan } from './plan.mjs'
+import { changedKey, readPlan } from './plan.mjs'
 import { appendRecord, pairsOf, readRecords } from './records.mjs'
 import { createExecutor, removeProfiles, systemClock, systemSensors } from './run.mjs'
 import { pairsNeeded } from './stats.mjs'
@@ -102,10 +102,8 @@ async function run(planFile, flags) {
     ...(input && { input: inputRecord }),
     ...(plan.variants && { variants: plan.variants }),
   }
-  if (earlier)
-    for (const [key, value] of Object.entries(fixed))
-      if (JSON.stringify(value) !== JSON.stringify(key === 'pairs' ? earlier.pairs : earlier.fixed[key]))
-        throw new Error(`"${key}" changed since the campaign in ${dir} began: start a new one (--dir)`)
+  const changed = earlier && changedKey(fixed, { ...earlier.fixed, pairs: earlier.pairs })
+  if (changed) throw new Error(`"${changed}" changed since the campaign in ${dir} began: start a new one (--dir)`)
   const pairs = earlier?.pairs ?? (plan.pairs === 'auto' ? pairsFromAA(plan.aa) : plan.pairs)
 
   const logFile = join(dir, 'campaign.log')

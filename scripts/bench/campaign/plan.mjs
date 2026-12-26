@@ -79,6 +79,18 @@ export function checkPairs(pairs, proof) {
   return pairs
 }
 
+// What only some plans have: that one of them is gone is a change as well.
+const OPTIONAL = ['input', 'variants']
+
+/**
+ * The first key of what must not change between the nights of a campaign that is not as it
+ * was when the campaign began, or null. `pairs` is compared when the plan names a number.
+ */
+export function changedKey(fixed, earlier) {
+  const keys = new Set([...Object.keys(fixed), ...OPTIONAL])
+  return [...keys].find((k) => JSON.stringify(fixed[k]) !== JSON.stringify(earlier[k])) ?? null
+}
+
 /** The locked graphics clock, chosen for this card by a test (README ▸ GPU clock). */
 export const GPU_CLOCK_MHZ = 2700
 

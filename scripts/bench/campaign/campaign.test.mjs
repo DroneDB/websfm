@@ -7,7 +7,7 @@ import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runCampaign } from './campaign.mjs'
 import { createClockLock, END_SIGNALS, processIdentity } from './gpu-lock.mjs'
-import { readPlan } from './plan.mjs'
+import { changedKey, readPlan } from './plan.mjs'
 import { nightWindow, unmet } from './quiet.mjs'
 import { compare } from './compare.mjs'
 import { driverHash, moduleFiles, pageHash } from './driver.mjs'
@@ -92,6 +92,14 @@ describe('the plan', () => {
       [{ variants: [{ name: 'v', include: 'a.jpg' }] }, /list/],
     ])
       expect(() => readPlan({ ...base, ...plan }, '/r')).toThrow(error)
+  })
+
+  it.each([['input'], ['variants']])('has changed when its %s is gone, new or another', (key) => {
+    const [one, other] = [{ mode: 'quality' }, { mode: 'quality', [key]: [1] }]
+    expect(changedKey(one, other)).toBe(key)
+    expect(changedKey(other, one)).toBe(key)
+    expect(changedKey(other, { ...one, [key]: [2] })).toBe(key)
+    expect([changedKey(one, { ...one }), changedKey(other, { ...other })]).toEqual([null, null])
   })
 
   it('lets the stages follow each other as in the app where memory is measured', () => {

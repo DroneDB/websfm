@@ -8,6 +8,7 @@
 import { getRoot } from './base.js'
 import { lodBuildLock } from './reconstruction.js'
 import { holdLock } from '../heldLock.js'
+import { openSyncAccess } from './syncAccess.js'
 
 const tmpRoot = async () => (await getRoot()).getDirectoryHandle('tmp', { create: true })
 
@@ -47,7 +48,7 @@ export function orthoSpill(name) {
   return {
     async write(mi, bytes) {
       const file = `${mi}.rgb`
-      const handle = await (await (await folder()).getFileHandle(file, { create: true })).createSyncAccessHandle()
+      const handle = await openSyncAccess(await (await folder()).getFileHandle(file, { create: true }))
       try {
         handle.truncate(0)
         if (handle.write(bytes, { at: 0 }) !== bytes.byteLength) throw new Error('the file is not complete')

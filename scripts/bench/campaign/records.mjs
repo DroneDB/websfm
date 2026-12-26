@@ -202,6 +202,8 @@ function stageRecord(s, samples) {
     wallSeconds: start != null && end != null ? seconds(end - start) : (s.seconds ?? null),
     engineSeconds: s.engineSeconds ?? null,
     benchSeconds: s.benchSeconds ?? null,
+    // Of a stage in the background: how long another one ran beside it.
+    overlapSeconds: s.overlapSeconds ?? null,
     ...resources(samples, s.engineSpans),
     ...gpuTimes(s),
     digest: s.digest ?? null,

@@ -80,7 +80,9 @@ input: the build that happens while it opens). Its SHA-256 is held to the manife
 the start, and each record has `input: { name, version, sha256 }` (else null). The archive,
 not the photo folder, is read before each run. The record's stages are those that run from
 the input; opening it counts nowhere. `environment` has the memory budget, its scope and the
-depth maps' `maxDim`.
+depth maps' `maxDim`. The octree is built while the photos are still being restored: a `time`
+run from the octree's input is rejected, and its block repeated, when the opening ran beside
+more than 2 % of the build (`overlapSeconds`) or the run does not tell.
 
 The bench config must take the photos the input was made from, and gives the stage its
 settings: the manifest's `settings` is the config to start from. A config or a side with a
@@ -207,6 +209,7 @@ sampler's interval (0.5 s) may hold no line: its peaks are then `null`.
 |---|---|
 | `engineSeconds` | the app's time, from the bench: what `ratio` compares and decides on |
 | `wallSeconds` | from start to end, the bench's own work included (about 5 % of a run): information, without a verdict |
+| `overlapSeconds` | of an octree build: how long other stages, or the opening of the input, ran beside it; null for the other stages |
 | `ok`, `error` | whether the stage says that it failed |
 | `peakPssBytes`, `peakAnonBytes`, `peakVramBytes`, `peakDiskBytes` | largest sample: the browser's processes, their video memory (graphics and compute lists), its profile on disk |
 | `cpuSeconds`, `bytesWritten` | growth of the counters, processes that ended included: information |

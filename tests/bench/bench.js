@@ -76,7 +76,7 @@ import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
 import { cloudPart } from './cloudPart.js'
-import { positionsInSolve, UNKNOWN_POSITIONS } from './positions.js'
+import { positionsInSolve, solveRecord, UNKNOWN_POSITIONS } from './positions.js'
 import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
   addedTo,
@@ -3511,7 +3511,8 @@ window.bench = {
     }
     // Which positions the solve holds to, by where they came from: the photos' EXIF, or an
     // imported file (the config's reference cameras through importReferencePoses).
-    const held = positionsInSolve(poses.poses, posePriors)
+    const held = positionsInSolve(poses.poses, images.images, posePriors)
+    const modelBefore = modelStamp(recon.mainSparseCloud)
     const t0 = performance.now()
     const truePoses = poses.poses.map((p) => ({
       p,
@@ -3588,7 +3589,7 @@ window.bench = {
           })
     }
     const cloud = recon.mainSparseCloud
-    lastSolve = { model: modelStamp(cloud), positions: held }
+    lastSolve = solveRecord({ before: modelBefore, after: modelStamp(cloud), earlier: lastSolve, positions: held })
     const points = cloud?.points ?? null
     let ge3 = 0,
       obs = 0

@@ -544,10 +544,11 @@ then written again, and the later one replaces the first (stages with another ta
 another file).
 
 `posePriors` is the setting of the reconstruction, true or false; `posePriorsCount` how many
-camera positions were on when it started; `positionsInSolve` which (`EXIF`, `reference file`,
-both with their counts, or `none`). Positions that a `georef` stage turns on afterwards do not
-change them. All three are null for a model that this run did not reconstruct, or that a later
-stage has changed: such a file does not say whether positions took part in the solve.
+camera positions of the project's photos were on when it started; `positionsInSolve` which
+(`EXIF`, `reference file`, both with their counts, or `none`). Positions that a `georef` stage
+turns on afterwards do not change them. All three are null for a model that this run did not
+reconstruct, that a later stage has changed, or that was extended (`addToModel`) with another
+setting than it was made with: such a file does not say whether positions took part in the solve.
 
 A depth map that cannot be read ends the run with an error that names the photo, and the
 folder has no `index.json`. No mesh or depth map file is written without one of its products, and no mesh file without a

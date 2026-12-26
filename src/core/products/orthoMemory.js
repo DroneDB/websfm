@@ -20,7 +20,7 @@
 //   finished blocks      w · 2 · (6 B² + 6.7 B²): as they wait, and as the writer cuts them
 //   a photo's decode     w · a · (4.6 n + 8 p)
 //   the depth maps       w · from (1 + a) to all of them, 4 B (8 with their cost) × m
-//   the photos           3 B × p, whole tiles; in memory up to the plan's share, and for each
+//   the photos           3 B × p, in whole chunks; in memory up to the plan's share, and for each
 //                        one read from a file 1 + a in the worker's cache
 //   the file's levels    4 B · W·H / 64 (blocks of 2,048) or / 16 (of 1,024), three times
 //                        that at the end

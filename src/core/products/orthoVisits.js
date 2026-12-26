@@ -192,9 +192,8 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
       pos = p
     },
     // A group is done with its photos: those that count for all the workers together (the
-    // broker, orthoPhotos.js) are let go here before they are there, or they would stay in
-    // memory, counted nowhere, until this worker drops their maps. A copy of its own counts
-    // in this cache and stays.
+    // broker, orthoPhotos.js) are let go here before they are there, as another photo may be
+    // written where they are. A copy of its own counts in this cache and stays.
     releasePhotos: () => {
       for (const e of cache.values())
         if (e.photo && !e.own) {

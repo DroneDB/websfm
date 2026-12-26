@@ -15,7 +15,7 @@ import {
 } from '../../core/products/orthoMemory.js'
 import { createNeeds, cutBytesExpected, needsBytes, wholeCutBytes } from '../../core/products/orthoCrops.js'
 import { dealGroupRuns } from '../../core/products/orthoPlan.js'
-import { createCutExchange, createPhotoClient } from '../../core/products/orthoPhotos.js'
+import { createChunkStore, createPhotoClient } from '../../core/products/orthoPhotos.js'
 import { createOpenWork } from '../../core/products/orthoWatch.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
@@ -74,12 +74,14 @@ function photoMap(im, m, srcScale) {
   const oy = im.dist?.fisheye ? m.K.cy - ((im.K.cy + 0.5) * outScale[1] - 0.5) : 0
   return ox || oy ? (u, v) => base(u - ox, v - oy) : base
 }
-function makePhotoLoader(images, rasterize, emit) {
+// `during(what, work)`: createOpenWork's, for a run that stands still.
+function makePhotoLoader(images, rasterize, emit, during) {
   if (!images?.length || !rasterize) return null
   const byUuid = new Map(images.map((im) => [im.uuid, im]))
   // `rethrowOutOfMemory`: a decode the browser refused memory for throws (err.outOfMemory)
   // instead of falling back, so the caller can make room and try again.
-  const load = async (mi, m, mapPxPerCell, { rethrowOutOfMemory = false } = {}) => {
+  const load = (mi, ...args) => during({ kind: 'decode', photo: mi }, () => decode(mi, ...args))
+  const decode = async (mi, m, mapPxPerCell, { rethrowOutOfMemory = false } = {}) => {
     const im = byUuid.get(m.uuid)
     if (!im) {
       load.fellBack++
@@ -130,14 +132,14 @@ const sharedBytes = (n) => new Uint8Array(new SharedArrayBuffer(n))
 const bytesOf = (a) => a?.byteLength ?? 0
 
 // The run's temporary files for photos (utils/opfs/orthoSpill.js), a read the browser
-// refuses memory for told apart as the loader tells a decode.
-function spillFiles(folder) {
+// refuses memory for told apart as the loader tells a decode. `during` as makePhotoLoader's.
+function spillFiles(folder, during) {
   const files = orthoSpill(folder)
   return {
-    write: files.write,
-    async read(file) {
+    write: (mi, bytes) => during({ kind: 'writeCut', photo: mi }, () => files.write(mi, bytes)),
+    async read(file, mi) {
       try {
-        return await files.read(file)
+        return await during({ kind: 'readCut', photo: mi }, () => files.read(file))
       } catch (err) {
         throw isOutOfMemory(err) ? Object.assign(new Error(err.message), { outOfMemory: true }) : err
       }
@@ -192,8 +194,9 @@ function decodeBytes(im, m, mapPxPerCell) {
 }
 
 // The error of a run whose files do not fit in the browser's storage, before it needs them.
-async function checkStorage(bytes) {
-  const estimate = bytes > 0 ? await globalThis.navigator?.storage?.estimate?.() : null
+async function checkStorage(bytes, during) {
+  const estimate =
+    bytes > 0 ? await during({ kind: 'storage' }, () => globalThis.navigator?.storage?.estimate?.()) : null
   const short = orthoStorageShortage(bytes, estimate)
   if (short) throw short
 }
@@ -219,6 +222,10 @@ function shareGrid({ data, mask, ...grid }) {
 const ORTHO_SURFACE_SHARE = 0.1
 
 export function makeOrthoOps({ rasterize } = {}) {
+  // This worker's open operations, for the page to ask when the run stands still
+  // (core/products/orthoWatch.js): every wait for the browser, the page or another worker.
+  const open = createOpenWork()
+
   // Build the height grid the ortho walks, from whichever surface the user chose.
   // Ortho needs a height per ground cell — the DEM is only one way to get one, and
   // it is the holey one (see core/products/surface.js). `surface` is one of:
@@ -352,7 +359,7 @@ export function makeOrthoOps({ rasterize } = {}) {
     if (surface?.kind === 'dem' && surface.grid?.cog && !surface.built) {
       const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
       const g = surface.grid
-      const read = await readDemGrid(g, null, Math.floor(budget / 5 / 5))
+      const read = await open.during({ kind: 'readSurface' }, () => readDemGrid(g, null, Math.floor(budget / 5 / 5)))
       say(
         `Orthophoto: DEM surface read from its GeoTIFF at ${read.width}×${read.height} @ ${read.gsd.toPrecision(3)}` +
           `${read.level ? ` (level ${read.level}; the full ${g.fullWidth}×${g.fullHeight} grid exceeds the memory budget)` : ' (full resolution)'}`,
@@ -489,15 +496,18 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
-      ? (i, { rgb = false, depth = true } = {}) => readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb })
+      ? (i, { rgb = false, depth = true } = {}) =>
+          open.during({ kind: 'readMap', photo: i }, () =>
+            readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb }),
+          )
       : async (i) => maps[i]
-    const loadImage = makePhotoLoader(input.images, rasterize, emit)
+    const loadImage = makePhotoLoader(input.images, rasterize, emit, open.during)
     // The mosaic's gain fit and graph-cut survey read every photo once more, coarse (a
     // gain needs means, a coarse seam grid no detail); their own loader keeps the decode
     // figures below about the colour pass.
     const loadStatsImage =
       settings.blend === 'mosaic' && (settings.colourBalance || settings.seamline === 'graphcut')
-        ? makePhotoLoader(input.images, rasterize, emit)
+        ? makePhotoLoader(input.images, rasterize, emit, open.during)
         : null
     return {
       settings,
@@ -518,7 +528,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       loadMap,
       loadImage,
       loadStatsImage,
-      spill: input.spillFolder ? spillFiles(input.spillFolder) : null,
+      spill: input.spillFolder ? spillFiles(input.spillFolder, open.during) : null,
       warn: (text) => emit('log', [`Orthophoto: ${text}`, 'warn', 'Products']),
     }
   }
@@ -570,12 +580,15 @@ export function makeOrthoOps({ rasterize } = {}) {
   }
   // `index`: the run's source index (core/products/orthoSourceIndex.js), which keeps the
   // block's labels at its coarse scale before the seams may be painted over them.
-  const addOrthoBlock = async (builder, settings, b, index) => {
+  const addOrthoBlock = async ({ settings, width, blockSize }, builder, b, index) => {
+    const block = (b.row0 / blockSize) * Math.ceil(width / blockSize) + b.col0 / blockSize
     index?.add(b)
     // `debugSeams` (bench only, not in the dialog): paint the seams magenta, so
     // side-by-sides show where each variant put them.
     if (settings.debugSeams && b.labels) paintSeams(b.rgba, b.labels, b.width, b.height)
-    await builder.addBlock({ col0: b.col0, row0: b.row0, width: b.width, height: b.height, data: b.rgba })
+    await open.during({ kind: 'writeBlock', block }, () =>
+      builder.addBlock({ col0: b.col0, row0: b.row0, width: b.width, height: b.height, data: b.rgba }),
+    )
   }
 
   // The finished ortho: the GeoTIFF, its preview, the run's log lines and the record.
@@ -587,12 +600,10 @@ export function makeOrthoOps({ rasterize } = {}) {
     // Which photo coloured each cell, coarse: the seamlines' export reads it.
     const source = index?.finish() ?? null
     emit('progress', [1, 1, msg('progress.label.writingGeotiff'), 0.96, 'write'])
-    const { parts, preview } = await builder.finish()
+    const { parts, preview } = await open.during({ kind: 'finish' }, () => builder.finish())
     const cog = new Blob(parts, { type: 'image/tiff' })
-    const previewBlob = await rasterToPng(
-      new ImageData(preview.data, preview.width, preview.height),
-      preview.width,
-      preview.height,
+    const previewBlob = await open.during({ kind: 'preview' }, () =>
+      rasterToPng(new ImageData(preview.data, preview.width, preview.height), preview.width, preview.height),
     )
 
     const { covered, sampled, filled, surfaceCells, stats } = res
@@ -847,13 +858,13 @@ export function makeOrthoOps({ rasterize } = {}) {
         },
         onPhotos: (bytes) => {
           reserve(emit, ctx.memory, bytes)
-          return checkStorage(orthoFilesBytes(ctx.memory, bytes))
+          return checkStorage(orthoFilesBytes(ctx.memory, bytes), open.during)
         },
         onProgress: (d, t, survey) => prog.progress(d, t, survey),
         onGroup: (gi, n, size) => prog.group(gi, n, size),
         onBlocksStart: (count) => prog.blocksStart(count),
         onBlock: async (b) => {
-          await addOrthoBlock(builder, ctx.settings, b, index)
+          await addOrthoBlock(ctx, builder, b, index)
           prog.blockDone()
         },
       },
@@ -942,17 +953,10 @@ export function makeOrthoOps({ rasterize } = {}) {
     groupIndices,
     claims,
   })
-  // This worker's open operations in a split run, for the page to ask when the run stands
-  // still (core/products/orthoWatch.js).
-  const open = createOpenWork()
   const orthoOpenWork = async () => ({ result: open.list() })
   async function shareSetup(input, plan, emit) {
     const surface = plan.built ? { ...input.surface, built: plan.built } : input.surface
-    const ctx = await orthoSetup({ ...input, surface }, emit, { plan })
-    return {
-      ...ctx,
-      loadMap: (mi, planes) => open.during({ kind: 'readMap', photo: mi }, () => ctx.loadMap(mi, planes)),
-    }
+    return orthoSetup({ ...input, surface }, emit, { plan })
   }
 
   // One worker's share of a split mosaic's labels: its groups (`claims` as for orthoShare).
@@ -982,9 +986,9 @@ export function makeOrthoOps({ rasterize } = {}) {
 
   // What the page answers a running share (orthoReply), by the share's token.
   const shareReplies = new Map() // token → { written, wake, asks: Map(id → resolve) }
-  // The photos of the run in shared memory, for all the shares this worker takes of it. They
-  // go with the worker, which the page ends after the run.
-  let cuts = null
+  // The memory of the run's photos, for all the shares this worker takes of it: it goes with a
+  // share that fails, else with the worker, which the page ends after the run.
+  let store = null
 
   // One worker's share of a split ortho: its groups, the plan's survey; each finished block
   // goes out as a 'block' event (its arrays transferred), at most
@@ -996,7 +1000,7 @@ export function makeOrthoOps({ rasterize } = {}) {
   // The photos are the run's: the page keeps the broker (core/products/orthoPhotos.js), and
   // this side asks it with 'photo' events, answered by orthoReply. `filesBytes`: what the
   // run's temporary files take, about. `links`: in the first share of a worker, its ports to
-  // the others (linkWorkers), over which the photos in shared memory go.
+  // the others (linkWorkers), over which the memory of the photos goes.
   // The share ends once its last block is written, or a worker that then takes another one
   // would have more blocks waiting than that.
   async function orthoShare(
@@ -1006,7 +1010,12 @@ export function makeOrthoOps({ rasterize } = {}) {
     const ctx = await shareSetup(input, plan, emit)
     const replies = { written: 0, wake: null, asks: new Map() }
     shareReplies.set(token, replies)
-    if (links) cuts = createCutExchange(links)
+    if (links)
+      store = createChunkStore({
+        ports: links,
+        alloc: sharedBytes,
+        waits: (photo, from, work) => open.during({ kind: 'cut', photo, from }, work),
+      })
     let sent = 0,
       askId = 0
     const question = (what, mi, bytes) =>
@@ -1027,27 +1036,18 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
     const broker = {
       ask: (mi) => question('ask', mi),
-      fits: (mi, bytes) => question('fits', mi, bytes),
-      put: (mi, value, bytes) => emit('photo', ['put', mi, value, bytes]),
+      place: (mi, bytes) => question('place', mi, bytes),
+      put: (mi, value, placed) => emit('photo', ['put', mi, value, placed]),
       giveUp: (mi) => emit('photo', ['giveUp', mi]),
       used: (list) => emit('photo', ['used', list]),
     }
     const photos = createPhotoClient({
       broker,
-      decode: ctx.loadImage
-        ? (mi, ...args) => open.during({ kind: 'decode', photo: mi }, () => ctx.loadImage(mi, ...args))
-        : async () => null,
+      decode: ctx.loadImage ?? (async () => null),
       needs: mosaic ? createNeeds(ctx.maps).merge(mosaic.needs) : null,
       mapOf: ctx.loadImage?.mapOf,
-      alloc: canShare() ? sharedBytes : undefined,
-      cuts: cuts && {
-        put: cuts.put,
-        get: (mi) => open.during({ kind: 'photo', photo: mi }, () => cuts.get(mi)),
-      },
-      spill: ctx.spill && {
-        write: (mi, bytes) => open.during({ kind: 'writeCut', photo: mi }, () => ctx.spill.write(mi, bytes)),
-        read: (file, mi) => open.during({ kind: 'readCut', photo: mi }, () => ctx.spill.read(file)),
-      },
+      store: store ?? undefined,
+      spill: ctx.spill,
       filesBytes,
       warn: ctx.warn,
     })
@@ -1081,6 +1081,10 @@ export function makeOrthoOps({ rasterize } = {}) {
       return {
         result: { ...rest, grouping: { ...rest.grouping, predicted: plan.predicted }, decode: fig(ctx.loadImage) },
       }
+    } catch (err) {
+      store?.close()
+      store = null
+      throw err
     } finally {
       shareReplies.delete(token)
     }
@@ -1088,13 +1092,8 @@ export function makeOrthoOps({ rasterize } = {}) {
 
   // The page to a running share: a block of it is written (`written`), or the answer to a
   // question about a photo (`ask`, the question's id): it is there, or is its to decode, or
-  // it fits in the memory. Or, for no share in particular, a photo of this worker that none
-  // reads any more (`dropped`).
-  async function orthoReply([token, { ask = null, answer = null, written = false, dropped = null }]) {
-    if (dropped != null) {
-      cuts?.drop(dropped)
-      return { result: true }
-    }
+  // where it goes in the memory.
+  async function orthoReply([token, { ask = null, answer = null, written = false }]) {
     const r = shareReplies.get(token)
     if (!r) return { result: false }
     if (written) {
@@ -1112,7 +1111,7 @@ export function makeOrthoOps({ rasterize } = {}) {
   async function orthoCogAdd([b]) {
     if (!orthoSession) throw new Error('orthoCogAdd: no ortho in progress on this worker')
     const { builder, ctx, index } = orthoSession
-    await open.during({ kind: 'writeBlock' }, () => addOrthoBlock(builder, ctx.settings, b, index))
+    await addOrthoBlock(ctx, builder, b, index)
     return { result: true }
   }
 

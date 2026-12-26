@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createProductRuns } from './productRuns.js'
 import { createPool, makeScene, orthoRuns, pixelDigest, randomSchedule } from './orthoRun.testutil.js'
+import { CHUNK_BYTES } from '../../core/products/orthoWindow.js'
 import { fakeDisk } from '../../utils/opfs/orthoSpill.testutil.js'
 
 const at = vi.hoisted(() => ({ pool: null, disk: null }))
@@ -61,7 +62,7 @@ async function runOnce(seed, settings) {
   const pick = (list) => list[Math.floor(schedule.random() * list.length)]
   const orthoWorkers = pick([2, 3, 4, 5, 6, 7])
   const memory = {
-    photoBytes: pick([0, 60e3, 200e3, 1e9]),
+    photoBytes: pick([0, 1, 2, 5, 2000]) * CHUNK_BYTES,
     cacheBytes: pick([1, 2e6, 1e9]),
     photoPrefetch: pick([1, 2, 4]),
   }
@@ -79,7 +80,12 @@ async function runOnce(seed, settings) {
     () => at.pool.busy(),
   )
   if (!record) throw new Error(lines.at(-1))
-  return { digest: await pixelDigest(record.cog), log: lines.join('\n'), spilled: at.disk.written }
+  return {
+    digest: await pixelDigest(record.cog),
+    log: lines.join('\n'),
+    spilled: at.disk.written,
+    limit: memory.photoBytes,
+  }
 }
 
 describe('an orthophoto whose messages, decodes, reads and writes come in any order', () => {
@@ -101,6 +107,8 @@ describe('an orthophoto whose messages, decodes, reads and writes come in any or
         expect(got.log).toMatch(/ 10 photo decodes for 10 photos used/)
         stolen += /offered to workers that finished early/.test(got.log)
         spilled += got.spilled > 0
+        // (all that was ever made for them, whatever a collection has taken back)
+        expect(at.pool.photosMade()).toBeLessThanOrEqual(got.limit)
       }
       expect(Math.min(stolen, spilled)).toBeGreaterThan(seeds / 8)
     },

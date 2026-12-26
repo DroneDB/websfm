@@ -50,6 +50,20 @@ const input = {
 const settled = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 describe('a share of a split orthophoto', () => {
+  it('lets go of its photos and its ports to the other workers when it fails', async () => {
+    const ops = makeOrthoOps()
+    const mine = { ...input, surface: { ...input.surface } } // (the plan takes the surface)
+    const { result } = await ops.orthoPlan([mine], { emit: () => {} })
+    const port = { postMessage: vi.fn(), close: vi.fn() }
+    const running = ops.orthoShare([mine, result.plan, result.shares.flat(), { token: 't', links: [port] }], {
+      emit: (ev) => {
+        if (ev === 'photo') throw new Error('the page is gone')
+      },
+    })
+    await expect(running).rejects.toThrow('the page is gone')
+    expect(port.close).toHaveBeenCalledOnce()
+  }, 60_000)
+
   it('lets only a few finished blocks wait for the writer, then stops until one is written', async () => {
     const ops = makeOrthoOps()
     const events = []

@@ -4,7 +4,7 @@
 // for, and the seam band around both. A photo is then decoded once, cut to the tiles that
 // hold those pixels, and the passes run on the cut as they would on the whole photo. Pure.
 
-import { PHOTO_TILE, winCellToSfm } from './orthoWindow.js'
+import { CHUNK_BYTES, PHOTO_TILE, TILE_BYTES, winCellToSfm } from './orthoWindow.js'
 
 // ── Labels between the passes ─────────────────────────────────────────────────
 
@@ -148,10 +148,15 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
 export const needsBytes = (metas) =>
   metas.reduce((n, m) => n + Math.ceil(m.width / MAP_TILE) * Math.ceil(m.height / MAP_TILE), 0)
 
-const TILE_BYTES = 3 * PHOTO_TILE * PHOTO_TILE
-/** The most a photo of `width` × `height` pixels takes: all of its tiles. */
+/** The chunks that hold a cut of `bytes`. */
+export const chunksFor = (bytes) => Math.ceil(bytes / CHUNK_BYTES)
+const inChunks = (bytes) => chunksFor(bytes) * CHUNK_BYTES
+/** The most a photo of `width` × `height` pixels takes: all of its tiles, in whole chunks. */
 export const wholeCutBytes = (width, height) =>
-  TILE_BYTES * Math.ceil(width / PHOTO_TILE) * Math.ceil(height / PHOTO_TILE)
+  inChunks(TILE_BYTES * Math.ceil(width / PHOTO_TILE) * Math.ceil(height / PHOTO_TILE))
+/** One array that holds a cut (`bytes` of it), as its chunks: views, not copies. */
+export const chunkViews = (data) =>
+  Array.from({ length: chunksFor(data.byteLength) }, (_, k) => data.subarray(k * CHUNK_BYTES, (k + 1) * CHUNK_BYTES))
 
 // Photo pixels added around where the edge of a marked tile lands.
 const EDGE_PAD = 2
@@ -199,38 +204,37 @@ function photoTiles(marked, mapWidth, mapHeight, { width: w, height: h, map }) {
  * What is kept of a decoded photo: `marked`, its depth map's tiles that are read
  * (createNeeds; null: all of the photo), and `m` that map.
  * → { tiles, bytes }: tile t of the photo (PHOTO_TILE a side, row by row, whole also at the
- *   edges) starts at byte tiles[t] of the cut, or is not in it (−1)
+ *   edges) is tile tiles[t] of the cut, or not in it (−1)
  */
 export function cutLayout(photo, marked, m) {
   const keep = photoTiles(marked, m?.width, m?.height, photo)
   const tiles = new Int32Array(keep.length)
-  let bytes = 0
-  for (let t = 0; t < keep.length; t++) {
-    tiles[t] = keep[t] ? bytes : -1
-    if (keep[t]) bytes += TILE_BYTES
-  }
-  return { tiles, bytes }
+  let kept = 0
+  for (let t = 0; t < keep.length; t++) tiles[t] = keep[t] ? kept++ : -1
+  return { tiles, bytes: kept * TILE_BYTES }
 }
 
 /**
- * A decoded photo (RGBA, or packed RGB) cut to `layout` (cutLayout), as packed RGB in an
- * array of `alloc(bytes)`.
- * → { data, channels: 3, width, height (the whole photo's), tiles }
+ * A decoded photo (RGBA, or packed RGB) cut to `layout` (cutLayout), as packed RGB in
+ * `chunks` (chunksFor(bytes) of them).
+ * → { chunks, channels: 3, width, height (the whole photo's), tiles }
  */
-export function cutPhoto(photo, { tiles, bytes }, alloc = (n) => new Uint8Array(n)) {
+export function cutPhoto(photo, { tiles }, chunks) {
   const { data, width, height } = photo,
     ch = photo.channels ?? 4
   const nx = Math.ceil(width / PHOTO_TILE)
-  const out = alloc(bytes)
+  const perChunk = CHUNK_BYTES / TILE_BYTES
   for (let t = 0; t < tiles.length; t++) {
     if (tiles[t] < 0) continue
     const c0 = (t % nx) * PHOTO_TILE,
       r0 = Math.floor(t / nx) * PHOTO_TILE
     const w = Math.min(PHOTO_TILE, width - c0),
       h = Math.min(PHOTO_TILE, height - r0)
+    const out = chunks[Math.floor(tiles[t] / perChunk)],
+      start = (tiles[t] % perChunk) * TILE_BYTES
     for (let r = 0; r < h; r++) {
       const from = ((r0 + r) * width + c0) * ch,
-        to = tiles[t] + 3 * r * PHOTO_TILE
+        to = start + 3 * r * PHOTO_TILE
       if (ch === 3) out.set(data.subarray(from, from + 3 * w), to)
       else
         for (let c = 0, i = from, j = to; c < w; c++, i += 4, j += 3) {
@@ -240,17 +244,17 @@ export function cutPhoto(photo, { tiles, bytes }, alloc = (n) => new Uint8Array(
         }
     }
   }
-  return { data: out, channels: 3, width, height, tiles }
+  return { chunks, channels: 3, width, height, tiles }
 }
 
 // What the tiles of a cut hold beside the pixels that are read, along the edges of a patch.
 const EDGE_SHARE = 1.4
 
-/** The bytes a photo's cut takes, about: from what is read of its depth map (`marked`,
+/** The bytes a photo's cut takes, about, in whole chunks: from what is read of its depth map (`marked`,
  *  null: all) and the decoded photo's pixels per depth-map pixel along a side. */
 export function cutBytesExpected(marked, { width, height }, pxPerMapPx) {
   let px = 0
   if (!marked) px = width * height
   else for (const t of marked) px += t * MAP_TILE * MAP_TILE * EDGE_SHARE
-  return Math.ceil(3 * px * pxPerMapPx * pxPerMapPx)
+  return inChunks(3 * px * pxPerMapPx * pxPerMapPx)
 }

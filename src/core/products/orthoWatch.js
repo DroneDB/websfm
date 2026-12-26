@@ -9,7 +9,9 @@
 import { formatBytes } from '../dense/memBudget.js'
 
 // The run is quiet for this long before the line; the line comes again no sooner than that.
+// (Where no worker answers at all, they compute, all of them: that may take longer.)
 const QUIET_MS = 60_000,
+  MUTE_MS = 300_000,
   REPEAT_MS = 300_000,
   CHECK_MS = 10_000
 
@@ -17,8 +19,9 @@ const clock = () => performance.now()
 
 /**
  * A worker's open operations. `during(what, work)` runs `work()` and holds `what` in the
- * list until its promise settles: { kind (KINDS), photo (a map index), blocks() → [sent,
- * written] }. `list()` → [{ kind, photo, blocks, ms }], as a message carries it.
+ * list until its promise settles: { kind (KINDS), photo (a map index), block (its place in the
+ * ortho), from (a worker), blocks() → [sent, written] }. `list()` → the same with `ms`, how
+ * long each is open, as a message carries it.
  */
 export function createOpenWork({ now = clock } = {}) {
   const open = new Set()
@@ -36,6 +39,8 @@ export function createOpenWork({ now = clock } = {}) {
       [...open].map(({ what, since }) => ({
         kind: what.kind,
         photo: what.photo ?? null,
+        block: what.block ?? null,
+        from: what.from ?? null,
         blocks: what.blocks?.() ?? null,
         ms: now() - since,
       })),
@@ -49,9 +54,18 @@ const KINDS = {
   writeCut: { text: ({ photo }) => `writing the temporary file of ${name(photo)}` },
   readCut: { text: ({ photo }) => `reading the temporary file of ${name(photo)}` },
   readMap: { text: ({ photo }) => `reading the depth map of ${name(photo)}` },
-  writeBlock: { text: () => 'writing a block' },
-  photo: { waits: true, text: ({ photo }, photos) => `waiting for ${name(photo)}${whoseTurn(photo, photos)}` },
-  room: { waits: true, text: ({ photo }) => `waiting to hear whether ${name(photo)} fits in memory` },
+  readSurface: { text: () => 'reading the DEM from its file' },
+  writeBlock: { text: ({ block }) => `compressing block ${block + 1} for the file` },
+  finish: { text: () => 'compressing the coarse levels of the file' },
+  preview: { text: () => 'making the preview image' },
+  storage: { text: () => 'asking the browser for its free storage' },
+  photo: {
+    waits: true,
+    text: ({ photo }, photos) => `waiting for the page about ${name(photo)}${whoseTurn(photo, photos)}`,
+  },
+  room: { waits: true, text: ({ photo }) => `waiting for the page about the memory for ${name(photo)}` },
+  // (the page has answered: the memory itself comes from the worker that made it)
+  cut: { waits: true, text: ({ photo, from }) => `waiting for the memory of ${name(photo)} from worker ${from}` },
   writer: {
     waits: true,
     text: ({ blocks: [sent, written] }) => `waiting for the writer (blocks: ${sent} sent, ${written} written)`,
@@ -59,12 +73,11 @@ const KINDS = {
 }
 function whoseTurn(photo, photos) {
   const by = photos?.decoding.find((d) => d.photo === photo)?.worker
-  if (by != null) return ` of worker ${by}`
+  if (by != null) return `, which worker ${by} has`
   return photos?.ready.includes(photo) ? ', which is there' : ', which no worker decodes'
 }
 
 const seconds = (ms) => `${Math.round(ms / 1000).toLocaleString('en')} s`
-const title = (worker) => (worker === 0 ? 'the writer' : `worker ${worker}`)
 
 // A worker's operations, the same ones told once: "writing a block (3 open, 61 s)".
 function openText(open, photos) {
@@ -79,9 +92,14 @@ function openText(open, photos) {
 
 /**
  * The line. `workers`: [{ worker (0: the writer), quietMs, open (its list; null: it did not
- * answer) }]; `photos`: the broker's state(), or null; `blocks`: { sent, written, of }, or null.
+ * answer) }]; `page`: the page's own list; `photos`: the broker's state(), or null; `blocks`:
+ * { sent, written, of }, or null.
  */
-export function describeStandstill({ quietMs, workers, photos = null, blocks = null }) {
+export function describeStandstill({ quietMs, workers: pool, page = [], photos = null, blocks = null }) {
+  const PAGE = -1
+  const title = (worker) =>
+    worker === PAGE ? 'the page' : worker ? `worker ${worker}` : pool.length > 1 ? 'the writer' : 'the worker'
+  const workers = page.length ? [...pool, { worker: PAGE, quietMs, open: page }] : pool
   const atWork = workers
     .flatMap(({ worker, open }) => (open ?? []).filter((o) => !KINDS[o.kind].waits).map((o) => ({ ...o, worker })))
     .sort((a, b) => b.ms - a.ms)[0]
@@ -126,7 +144,7 @@ export function describeStandstill({ quietMs, workers, photos = null, blocks = n
  * The page's side. `ask(worker)` → a promise of its createOpenWork list; `log(text)`: the line.
  * Between `start()` and `stop()` every sign of life of a worker is told with `moved(worker)`,
  * and its jobs with `job(worker, promise)`. `follow(facts)`: from here on `facts()` gives the
- * line its { photos, blocks }.
+ * line its { photos, blocks }. `during`: createOpenWork's, for what the page itself waits for.
  */
 export function createOrthoWatch({ ask, log, now = clock }) {
   const jobs = new Map(), // worker → its jobs under way
@@ -136,6 +154,7 @@ export function createOrthoWatch({ ask, log, now = clock }) {
     told = -Infinity,
     facts = () => ({}),
     answers = null // worker → { open, at }, once the run is quiet
+  const page = createOpenWork({ now })
 
   function moved(worker) {
     last = now()
@@ -156,7 +175,10 @@ export function createOrthoWatch({ ask, log, now = clock }) {
     const t = now()
     if (t - last < QUIET_MS - CHECK_MS || t - told < REPEAT_MS - CHECK_MS) return
     if (!answers) return askAll()
-    if (t - last < QUIET_MS || t - told < REPEAT_MS) return
+    // (an answer that has just come is of a worker that computed until now: it goes on by itself)
+    const answered = [...answers.values()].some((a) => t - a.at >= CHECK_MS / 2)
+    const mute = jobs.size > 0 && !answered && !page.list().length
+    if (t - last < (mute ? MUTE_MS : QUIET_MS) || t - told < REPEAT_MS) return
     told = t
     const workers = [...jobs.keys()]
       .sort((a, b) => a - b)
@@ -169,7 +191,7 @@ export function createOrthoWatch({ ask, log, now = clock }) {
         }
       })
     answers = null
-    log(describeStandstill({ quietMs: t - last, workers, ...facts() }))
+    log(describeStandstill({ quietMs: t - last, workers, page: page.list(), ...facts() }))
   }
   return {
     start() {
@@ -181,6 +203,7 @@ export function createOrthoWatch({ ask, log, now = clock }) {
       timer = null
     },
     follow: (given) => void (facts = given),
+    during: page.during,
     moved,
     job(worker, work) {
       jobs.set(worker, (jobs.get(worker) ?? 0) + 1)

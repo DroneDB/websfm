@@ -148,6 +148,7 @@ function sharedBytesIn(v) {
 
 /** A MessagePort whose messages arrive when `schedule` comes to them. */
 class Port {
+  static sent = new Set() // the shared buffers posted, of the pool that runs
   #handler = null
   #early = [] // (a port keeps what comes before it has a handler)
   constructor(channel, schedule) {
@@ -155,12 +156,14 @@ class Port {
   }
   postMessage(message) {
     const data = posted(message)
+    Port.sent.add(data.memory.buffer)
     this.schedule.post(this.channel, () => this.peer.#receive(data))
   }
   #receive(data) {
     if (this.#handler) this.#handler({ data })
     else this.#early.push(data)
   }
+  close() {}
   set onmessage(handler) {
     this.#handler = handler
     for (const data of this.#early.splice(0)) handler({ data })
@@ -226,8 +229,8 @@ export function randomSchedule(seed) {
  * → { call(worker, op, args, onEvent), decodes, waiting (per worker, the most of its blocks
  *     that were sent and not yet written), reserved (the run's projected peaks), shares (per
  *     share of the colour: its worker), labelled (per share: the blocks it got labels of),
- *     photosAtPage (the bytes of photos in shared memory that the page was handed), dropped
- *     (the photos the page said no worker reads any more), ended (each time the idle workers
+ *     photosAtPage (the bytes of photos in shared memory that the page was handed),
+ *     photosMade() (the shared memory made for them), ended (each time the idle workers
  *     were ended: the jobs under way),
  *     busy() (what the jobs under way wait for) }
  */
@@ -240,10 +243,11 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
     shares: [],
     labelled: [],
     photosAtPage: 0,
-    dropped: [],
     ended: [],
   }
   vi.stubGlobal('MessageChannel', channelsOf(schedule))
+  Port.sent = new Set()
+  pool.photosMade = () => [...Port.sent].reduce((n, b) => n + b.byteLength, 0)
   const jobs = new Map() // each job under way, by its message → the photos it asked for
   const open = new Map() // worker → its blocks not written
   const workerAt = (k) => {
@@ -294,7 +298,6 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
         if (op === 'orthoCogAdd' && writeMs) await schedule.wait('write', writeMs)
         if (op === 'orthoReply') {
           if (args[1].written) count(k, -1)
-          if (args[1].dropped != null) pool.dropped.push(args[1].dropped)
           for (const j of jobs.values()) if (j.token === args[0]) j.asks.delete(args[1].ask)
         }
         if (op === 'orthoShare') {

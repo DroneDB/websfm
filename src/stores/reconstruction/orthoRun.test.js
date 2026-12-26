@@ -87,15 +87,14 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   }, 60_000)
 
   it.each([
-    ['three workers', 3, curved.maps.map((_, i) => i)],
-    ['one worker, which keeps them to itself', 1, []],
+    ['three workers', 3],
+    ['one worker', 1],
   ])(
     'lets go of its photos: none reaches the page, whose memory waits for a collection, and the workers end: %s',
-    async (_, orthoWorkers, dropped) => {
+    async (_, orthoWorkers) => {
       const got = await run({ ...graphcut, orthoWorkers }, flat)
       expect(got.digest).toBe('337fe6ab3d934119')
       expect(at.pool.photosAtPage).toBe(0)
-      expect([...at.pool.dropped].sort((a, b) => a - b)).toEqual(dropped)
       expect(at.pool.ended).toEqual(['']) // once, with no job under way
     },
     60_000,
@@ -152,6 +151,45 @@ describe('an orthophoto whose photos do not fit in memory', () => {
   )
 })
 
+describe('an orthophoto whose workers lose each other', () => {
+  // `broken(op, args)`: what the call of `op` comes to instead, or null.
+  const breaks = (broken) => {
+    const { call } = at.pool
+    at.pool.call = (k, op, args, ...rest) => broken(op, args) ?? call(k, op, args, ...rest)
+  }
+  const split = { blend: 'best', orthoWorkers: 2, groupBlocks: 1 }
+
+  it.each([
+    ['an answer about a photo', (op, [, r]) => op === 'orthoReply' && r.ask != null],
+    ['the word that a block is written', (op, [, r]) => op === 'orthoReply' && r.written],
+    ['a block for the file', (op) => op === 'orthoCogAdd'],
+  ])(
+    'ends at once with the message when %s cannot be sent',
+    async (_, which) => {
+      breaks((op, args) => (which(op, args) ? Promise.reject(new Error('it could not be posted')) : null))
+      const got = await run(split)
+      expect(got.record).toBeNull()
+      expect(got.lines.at(-1)).toMatch(/^error: .*it could not be posted/)
+      // (its workers still wait: nothing had to end first)
+      expect(at.pool.ended[0]).toMatch(/orthoShare on worker/)
+    },
+    60_000,
+  )
+
+  it('goes on when an answer finds its worker ended by a Cancel', async () => {
+    let first = true
+    const abort = Object.assign(new Error('cancelled'), { name: 'AbortError' })
+    const { call } = at.pool
+    at.pool.call = (k, op, args, ...rest) => {
+      const sent = call(k, op, args, ...rest)
+      if (op !== 'orthoReply' || !first) return sent
+      first = false
+      return sent.then(() => Promise.reject(abort))
+    }
+    expect((await run(split)).digest).toBe('d7d48d32221890f3')
+  }, 60_000)
+})
+
 describe('an orthophoto in which nothing moves', () => {
   // The clock of the watch alone: it stands until a test moves it.
   beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] }))
@@ -178,7 +216,7 @@ describe('an orthophoto in which nothing moves', () => {
     const told = lines.filter((l) => said.test(l))
     expect(told).toHaveLength(1)
     expect(told[0]).toMatch(/^warn: .*; the longest operation still running is worker \d decoding photo \d+ \(\d+ s\)/)
-    expect(told[0]).toMatch(/worker \d: [^;]*waiting for photo \d+ of worker \d \(\d+ s\)/)
+    expect(told[0]).toMatch(/worker \d: [^;]*waiting for the page about photo \d+, which worker \d has \(\d+ s\)/)
     expect(told[0]).toMatch(/blocks: 0 of 6 finished, 0 written$/)
     expect(vi.getTimerCount()).toBe(0)
   }, 60_000)

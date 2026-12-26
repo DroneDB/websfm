@@ -4,9 +4,9 @@ import { orthorectifyTiled } from './ortho.js'
 import { resampledGeometry } from './surface.js'
 import { packRgb } from './undistort.js'
 import { createNeeds } from './orthoCrops.js'
-import { countUses, createCutExchange, createPhotoBroker, createPhotoClient, linkWorkers } from './orthoPhotos.js'
+import { countUses, createChunkStore, createPhotoBroker, createPhotoClient, linkWorkers } from './orthoPhotos.js'
+import { CHUNK_BYTES } from './orthoWindow.js'
 import { unionMaps } from './orthoPlan.js'
-import { collectGarbage } from './liveBuffers.testutil.js'
 
 // Nine overlapping views of rolling ground with a step, their photos 2.1 times as fine as
 // the depth maps, behind a lens, of pixels that share nothing with their neighbours: a
@@ -231,9 +231,10 @@ describe('an orthophoto decodes each photo once', () => {
   })
 
   it('keeps of a photo what the mosaic reads of it', async () => {
-    const all = await run(flat, { blend: 'best', blockSize: 128 }, decoder())
-    const mosaic = await run(flat, { ...variants[2][1], blockSize: 128 }, decoder())
-    expect(mosaic.res.photos.peakBytes).toBeLessThan(0.6 * all.res.photos.peakBytes)
+    const files = { blockSize: 128, photoBytes: 0, photoExpected: () => 1 }
+    const all = await run(flat, { blend: 'best', ...files }, decoder(), { spill: fakeSpill() })
+    const mosaic = await run(flat, { ...variants[2][1], ...files }, decoder(), { spill: fakeSpill() })
+    expect(mosaic.res.photos.spilledBytes).toBeLessThan(0.6 * all.res.photos.spilledBytes)
   })
 
   it('decodes a photo again, whole, when a lens that jumps moves a cell outside what was kept', async () => {
@@ -249,56 +250,95 @@ describe('an orthophoto decodes each photo once', () => {
   })
 })
 
-describe('an orthophoto split over workers decodes each photo once', () => {
-  // As the store and the workers' ops do it: a plan, the labels of every group, then the
-  // colour, two workers on opposite ends of the groups with one claim table and one broker.
-  async function split(
-    frame,
-    opts,
-    load,
-    { slow = [0, 0], spill = fakeSpill(), limitBytes = Infinity, watch = (b) => b } = {},
-  ) {
-    const stats = decoder()
-    const { plan } = structuredClone(
-      await build(frame, { ...opts, planOnly: true }, { loadImage: load, loadStatsImage: stats }),
-    )
-    const shared = { ...opts, survey: plan.survey, heights: plan.heights, groupBlocks: plan.groupBlocks }
-    const all = Array.from({ length: plan.groups }, (_, gi) => gi)
-    const both = (stage) => {
-      const claims = new Int32Array(new SharedArrayBuffer(4 * plan.groups))
-      return Promise.all([stage(0, all, claims), stage(1, [...all].reverse(), claims)])
-    }
-    const labels = [],
-      users = [],
-      needs = createNeeds(maps)
-    if (plan.survey) {
-      const parts = await both((_, groupIndices, claims) =>
-        build(frame, { ...shared, groupIndices, claims, stage: 'labels' }, { loadImage: load }),
-      )
-      for (const p of parts) {
-        for (const l of p.labels) [labels[l.block], users[l.block]] = [l.runs, l.users]
-        needs.merge(structuredClone(p.needs))
-      }
-    }
-    const readers = plan.survey
-      ? plan.groupBlockLists.map((g) => unionMaps(g.map((bi) => ({ maps: users[bi] ?? [] }))))
-      : plan.groupMaps
-    const broker = watch(createPhotoBroker({ uses: countUses(readers), limitBytes, expected: () => 1 }))
-    const out = canvas()
-    const parts = await both((k, groupIndices, claims) =>
-      build(
-        frame,
-        { ...shared, groupIndices, claims, stage: 'colour', labels, users },
-        { photos: createPhotoClient({ broker, decode: load, needs: plan.survey ? needs : null, spill }) },
-        async (b) => {
-          await new Promise((resolve) => setTimeout(resolve, slow[k]))
-          out.onBlock(b)
-        },
-      ),
-    )
-    return { parts, digest: digest(out), broker, groups: plan.groups }
-  }
+const inShared = (n) => new Uint8Array(new SharedArrayBuffer(n))
 
+// As the store and the workers' ops do it: a plan, the labels of every group, then the
+// colour, two workers on opposite ends of the groups (or taking them in turn) with one claim table
+// and one broker.
+async function split(
+  frame,
+  opts,
+  load,
+  { slow = [0, 0], spill = fakeSpill(), limitBytes = Infinity, channel = () => (fn) => fn(), sameEnd = false } = {},
+) {
+  const stats = decoder()
+  const { plan } = structuredClone(
+    await build(frame, { ...opts, planOnly: true }, { loadImage: load, loadStatsImage: stats }),
+  )
+  const shared = { ...opts, survey: plan.survey, heights: plan.heights, groupBlocks: plan.groupBlocks }
+  const all = Array.from({ length: plan.groups }, (_, gi) => gi)
+  const both = (stage) => {
+    const claims = new Int32Array(new SharedArrayBuffer(4 * plan.groups))
+    return Promise.all([stage(0, all, claims), stage(1, sameEnd ? all : [...all].reverse(), claims)])
+  }
+  const labels = [],
+    users = [],
+    needs = createNeeds(maps)
+  if (plan.survey) {
+    const parts = await both((_, groupIndices, claims) =>
+      build(frame, { ...shared, groupIndices, claims, stage: 'labels' }, { loadImage: load }),
+    )
+    for (const p of parts) {
+      for (const l of p.labels) [labels[l.block], users[l.block]] = [l.runs, l.users]
+      needs.merge(structuredClone(p.needs))
+    }
+  }
+  const readers = plan.survey
+    ? plan.groupBlockLists.map((g) => unionMaps(g.map((bi) => ({ maps: users[bi] ?? [] }))))
+    : plan.groupMaps
+  const broker = createPhotoBroker({ uses: countUses(readers), limitBytes, expected: () => 1 })
+  const links = linkWorkers(2)
+  let made = 0,
+    written = 0
+  const alloc = (n) => {
+    made += n
+    return inShared(n)
+  }
+  // The broker at one worker, as messages to the page and back.
+  const brokerAt = () => {
+    const there = channel(),
+      back = channel()
+    const ask =
+      (op) =>
+      (...args) =>
+        new Promise((resolve) =>
+          there(() => Promise.resolve(broker[op](...args)).then((answer) => back(() => resolve(answer)))),
+        )
+    const tell =
+      (op) =>
+      (...args) =>
+        there(() => broker[op](...args))
+    const put = (mi, value, placed) => {
+      if (placed) written += CHUNK_BYTES
+      there(() => broker.put(mi, value, placed))
+    }
+    return { ask: ask('ask'), place: ask('place'), put, giveUp: tell('giveUp'), used: tell('used') }
+  }
+  const photosOf = (k) =>
+    createPhotoClient({
+      broker: brokerAt(),
+      decode: load,
+      needs: plan.survey ? needs : null,
+      store: createChunkStore({ ports: links[k], alloc }),
+      spill,
+    })
+  const out = canvas()
+  const parts = await both((k, groupIndices, claims) =>
+    build(
+      frame,
+      { ...shared, groupIndices, claims, stage: 'colour', labels, users },
+      { photos: photosOf(k) },
+      async (b) => {
+        await new Promise((resolve) => setTimeout(resolve, slow[k]))
+        out.onBlock(b)
+      },
+    ),
+  )
+  for (const port of links.flat()) port.close()
+  return { parts, digest: digest(out), broker, made, written, groups: plan.groups }
+}
+
+describe('an orthophoto split over workers decodes each photo once', () => {
   it.each(variants)('%s', async (_, v, inFlat, inCurved) => {
     for (const [frame, want, how] of [
       [flat, inFlat, { slow: [9, 0] }],
@@ -315,64 +355,115 @@ describe('an orthophoto split over workers decodes each photo once', () => {
     }
   })
 
-  it('leaves no photo in memory once the last group that takes colour from it is done', async () => {
-    // The broker lets a photo go: what a worker still had of it would be counted nowhere. Most
-    // groups see a photo's depth map after the last that takes colour from the photo.
-    const kept = new Map() // photo → a weak hold on its pixels
-    const over = []
-    let largest = 0
-    const watch = (broker) => ({
-      ...broker,
-      put(mi, value, bytes) {
-        if (value) kept.set(mi, new WeakRef(value.data))
-        largest = Math.max(largest, bytes)
-        broker.put(mi, value, bytes)
-      },
-      async used(list) {
-        broker.used(list)
-        await new Promise((resolve) => setTimeout(resolve)) // (a weak hold lasts to the end of its task)
-        collectGarbage()
-        let live = 0
-        for (const ref of kept.values()) live += ref.deref()?.byteLength ?? 0
-        over.push(live - broker.held())
-      },
-    })
+  it('makes no more memory for the photos than was held at once, also with one worker done early', async () => {
     const [, v, digestOf] = variants[2]
-    const got = await split(flat, { ...v, blockSize: 64, normalBlock: 128 }, decoder(), { watch })
+    const got = await split(flat, { ...v, blockSize: 64, normalBlock: 128 }, decoder(), { slow: [60, 0] })
     expect(got.digest).toBe(digestOf)
-    // (the engine may hold on to the photo that each of the two workers read last)
-    expect(Math.max(...over)).toBeLessThanOrEqual(2 * largest)
+    expect(got.parts[1].groups).toBeGreaterThan(got.parts[0].groups)
+    expect(got.made).toBe(got.broker.madeBytes())
+    expect(got.made).toBeLessThanOrEqual(got.broker.peakBytes())
+    expect(got.made).toBeLessThan(got.written) // later photos went where earlier ones were
   })
 })
 
+describe('the memory of photos that are done, in any order of the messages', () => {
+  // Each channel keeps its order and takes a random time over each message.
+  const channels = (rnd) => () => {
+    const queue = []
+    const next = () => {
+      let ticks = Math.floor(rnd() * 12)
+      const tick = () => {
+        if (ticks-- > 0) return void setImmediate(tick)
+        queue.shift()()
+        if (queue.length) next()
+      }
+      setImmediate(tick)
+    }
+    return (fn) => {
+      if (queue.push(fn) === 1) next()
+    }
+  }
+
+  it.each([
+    ['a flat frame', flat, 2],
+    ['a projected CRS', curved, 3],
+  ])(
+    'is written again only when no worker reads it: %s',
+    async (_, frame, at) => {
+      // (hard seams: a photo is done long before the last one is begun)
+      const { [1]: v, [at]: digestOf } = variants[2]
+      let reused = 0
+      for (let seed = 1; seed <= 24; seed++) {
+        const rnd = random(seed * 7919)
+        const chunks = [2, 4, 6, Infinity][seed % 4]
+        const layout = { blockSize: 64, normalBlock: 128, photoPrefetch: 1 + (seed % 3) }
+        const got = await split(frame, { ...v, ...layout }, decoder(), {
+          slow: [rnd() * 4, rnd() * 4],
+          limitBytes: chunks * CHUNK_BYTES,
+          channel: channels(rnd),
+          sameEnd: true,
+        })
+        expect([seed, got.digest]).toEqual([seed, digestOf])
+        expect(got.made).toBeLessThanOrEqual(got.broker.peakBytes())
+        expect(got.broker.peakBytes()).toBeLessThanOrEqual(chunks * CHUNK_BYTES)
+        reused += got.made < got.written
+      }
+      expect(reused).toBeGreaterThan(8)
+    },
+    60_000,
+  )
+})
+
 describe('the photo broker', () => {
+  const C = CHUNK_BYTES
+
   it('gives a photo to the first that asks, and hands it on when that one has no memory for it', async () => {
-    const broker = createPhotoBroker({ uses: new Map([[7, 2]]), limitBytes: 100, expected: () => 80 })
-    expect(await broker.ask(7)).toEqual({ own: true, spill: false, bytes: 80 })
+    const broker = createPhotoBroker({ uses: new Map([[7, 2]]), limitBytes: 5 * C, expected: () => 4 * C })
+    expect(await broker.ask(7, 1)).toEqual({ own: true, spill: false })
     // A second photo beside the first is past the limit.
-    expect(await broker.ask(8)).toEqual({ own: true, spill: true, bytes: 0 })
-    const second = broker.ask(7),
-      third = broker.ask(7)
+    expect(await broker.ask(8, 1)).toEqual({ own: true, spill: true })
+    const second = broker.ask(7, 2),
+      third = broker.ask(7, 3)
+    expect(broker.place(7, 4 * C)).toHaveLength(4)
     broker.giveUp(7)
-    expect(await second).toEqual({ own: true, spill: false, bytes: 80 })
-    broker.put(7, 'photo', 60)
-    expect(await third).toEqual({ value: 'photo' })
-    expect(broker.held()).toBe(60)
+    expect(broker.madeBytes()).toBe(0)
+    expect(await second).toEqual({ own: true, spill: false })
+    // What the first was refused is to make again.
+    expect(broker.place(7, 3 * C - 1).map((c) => c.from)).toEqual([null, null, null])
+    broker.put(7, { scale: 1 }, true)
+    const { value } = await third
+    expect(value.scale).toBe(1)
+    expect(value.chunks.map((c) => c.from)).toEqual([2, 2, 2])
+    expect(broker.held()).toBe(3 * C)
     broker.used([7])
-    expect(await broker.ask(7)).toEqual({ value: 'photo' })
+    expect((await broker.ask(7)).value).toBe(value)
     broker.used([7])
-    expect(broker.held()).toBe(0)
-    expect(broker.peakBytes()).toBe(80)
+    expect([broker.held(), broker.peakBytes(), broker.madeBytes()]).toEqual([0, 4 * C, 3 * C])
   })
 
   it('counts what a photo really takes, or sends it to a file', () => {
-    const broker = createPhotoBroker({ uses: new Map(), limitBytes: 100, expected: () => 40 })
+    const broker = createPhotoBroker({ uses: new Map(), limitBytes: 5 * C, expected: () => 2 * C })
     broker.ask(1)
     broker.ask(2)
-    expect(broker.fits(1, 60)).toBe(true)
-    expect(broker.held()).toBe(100)
-    expect(broker.fits(2, 41)).toBe(false)
-    expect(broker.held()).toBe(60)
+    expect(broker.place(1, 3 * C)).toHaveLength(3)
+    expect(broker.held()).toBe(5 * C)
+    expect(broker.place(2, 2 * C + 1)).toBe(null)
+    expect(broker.held()).toBe(3 * C)
+  })
+
+  it('writes photos of any size where earlier ones were, and makes only what is missing', () => {
+    const sizes = [6, 2, 3, 5, 1, 7, 8]
+    const broker = createPhotoBroker({ uses: new Map(sizes.map((_, mi) => [mi, 1])), limitBytes: 8 * C })
+    const made = sizes.map((n, mi) => {
+      broker.ask(mi, 1 + (mi % 3))
+      const places = broker.place(mi, n * C)
+      expect(new Set(places.map((c) => c.id)).size).toBe(n)
+      broker.put(mi, {}, true)
+      broker.used([mi])
+      return places.filter((c) => c.from == null).length
+    })
+    expect(made).toEqual([6, 0, 0, 0, 0, 1, 1])
+    expect(broker.madeBytes()).toBe(8 * C)
   })
 
   const full = {
@@ -380,11 +471,10 @@ describe('the photo broker', () => {
       throw new Error('disk full')
     },
   }
-  const shared = (n) => new Uint8Array(new SharedArrayBuffer(n))
-
-  it('passes a failed decode on, and keeps a photo in shared memory, counted, when its file cannot be written', async () => {
+  it('passes a failed decode on, and keeps a photo in memory, counted, when its file cannot be written', async () => {
     // (it is expected to take more than there is: to a file)
     const broker = createPhotoBroker({ uses: new Map([[0, 1]]), limitBytes: 1e6, expected: () => 1e9 })
+    const links = linkWorkers(2)
     const warn = []
     let refuse = true,
       noRoom = true
@@ -394,10 +484,13 @@ describe('the photo broker', () => {
         if (refuse) throw new Error('no memory')
         return photoOf(mi)
       },
-      alloc: (n) => {
-        if (noRoom) throw new RangeError('Array buffer allocation failed')
-        return shared(n)
-      },
+      store: createChunkStore({
+        ports: links[0],
+        alloc: (n) => {
+          if (noRoom) throw new RangeError('Array buffer allocation failed')
+          return inShared(n)
+        },
+      }),
       spill: full,
       warn: (text) => warn.push(text),
     })
@@ -408,44 +501,48 @@ describe('the photo broker', () => {
     noRoom = false
     warn.length = 0
     const p = await client.get(0, maps[0])
-    expect(p.data.length).toBeGreaterThanOrEqual(3 * p.width * p.height)
-    expect(p.data.buffer).toBeInstanceOf(SharedArrayBuffer)
-    expect(broker.held()).toBe(p.data.byteLength)
+    expect(p.chunks[0].buffer).toBeInstanceOf(SharedArrayBuffer)
+    expect(broker.held()).toBe(p.chunks.length * C)
+    expect(broker.madeBytes()).toBe(broker.held())
     expect(warn[0]).toMatch(/disk full/)
     // Every other reader has the same memory, not a copy.
-    const other = createPhotoClient({ broker, decode: null, spill: full })
-    expect((await other.get(0, maps[0])).data).toBe(p.data)
+    const other = createPhotoClient({ broker, decode: null, store: createChunkStore({ ports: links[1] }) })
+    const q = await other.get(0, maps[0])
+    p.chunks[0][5] ^= 255
+    expect(q.chunks[0][5]).toBe(p.chunks[0][5])
+    for (const port of links.flat()) port.close()
     expect(client.counts).toMatchObject({ decoded: 2, spilled: 0, fellBack: 0 })
   })
 
-  it('hands a photo in shared memory from worker to worker, also to one that asks before it is there', async () => {
-    const ports = linkWorkers(2)
-    const [mine, theirs] = ports.map(createCutExchange)
-    const data = shared(8),
-      early = theirs.get(4)
-    mine.put(4, data)
-    expect(await mine.get(4)).toBe(data)
-    expect((await early).buffer).toBeInstanceOf(SharedArrayBuffer)
-    data[3] = 7
-    expect((await early)[3]).toBe(7) // the same memory
-    // Once dropped it is at neither: a later one of that number is waited for.
-    mine.drop(4)
-    mine.put(5, shared(1))
-    await theirs.get(5) // (what was sent before it is there too)
-    let there = false
-    for (const side of [mine, theirs]) side.get(4).then(() => (there = true))
-    await new Promise((resolve) => setTimeout(resolve))
-    expect(there).toBe(false)
-    for (const port of ports.flat()) port.close()
+  it('waits for memory that is still on its way from the worker that made it, and says so meanwhile', async () => {
+    const [mine, theirs] = linkWorkers(2)
+    const waited = []
+    const waits = (...what) => (waited.push(what.slice(0, 2)), what[2]())
+    const maker = createChunkStore({ ports: mine, alloc: inShared }),
+      reader = createChunkStore({ ports: theirs, waits })
+    const early = reader.take([{ id: 4, from: 1 }], 9)
+    const [chunk] = await maker.take([{ id: 4, from: null }], 9)
+    chunk[3] = 7
+    expect((await early)[0][3]).toBe(7)
+    expect(waited).toEqual([[9, 1]])
+    // Once there it is had at once.
+    await reader.take([{ id: 4, from: 1 }], 2)
+    expect(waited).toHaveLength(1)
+    // A worker that is done lets go of it all, and nobody waits for ever.
+    const late = reader.take([{ id: 5, from: 1 }], 2)
+    reader.close()
+    await expect(late).rejects.toThrow(/let go/)
+    await expect(reader.take([{ id: 4, from: 1 }], 2)).rejects.toThrow(/let go/)
+    maker.close()
   })
 
-  it('fails those who wait for a photo that cannot be read from another worker', async () => {
+  it('fails those who wait for memory that cannot be read from another worker', async () => {
     const port = { postMessage: () => {} }
-    const cuts = createCutExchange([port])
-    const waits = cuts.get(1)
+    const store = createChunkStore({ ports: [port] })
+    const waits = store.take([{ id: 1, from: 2 }], 0)
     port.onmessageerror()
     await expect(waits).rejects.toThrow(/could not be read/)
-    await expect(cuts.get(2)).rejects.toThrow(/could not be read/)
+    await expect(store.take([{ id: 2, from: 2 }], 0)).rejects.toThrow(/could not be read/)
   })
 
   it('stops with what the files need when a photo fits neither in memory nor in a file', async () => {
@@ -453,7 +550,6 @@ describe('the photo broker', () => {
     const client = createPhotoClient({
       broker,
       decode: async (mi) => photoOf(mi),
-      alloc: shared,
       spill: full,
       filesBytes: 3 * 2 ** 30,
     })
@@ -470,10 +566,12 @@ describe('the photo broker', () => {
     const photos = createPhotoClient({
       broker: createPhotoBroker({ uses: new Map(groups.map((mi) => [mi, 99])) }),
       decode: load,
-      alloc: (n) => {
-        if (times-- > 0) throw new RangeError('Array buffer allocation failed')
-        return new Uint8Array(n)
-      },
+      store: createChunkStore({
+        alloc: (n) => {
+          if (times-- > 0) throw new RangeError('Array buffer allocation failed')
+          return new Uint8Array(n)
+        },
+      }),
       warn: (text) => warn.push(text),
     })
     const { res, digest: got } = await run(flat, { ...v, blockSize: 128 }, null, { photos })

@@ -43,6 +43,13 @@ export const samplePhoto = (photo, x, y, px) =>
 export const PHOTO_TILE = 32
 const TILE_SHIFT = 5, // PHOTO_TILE as a shift
   TILE_MASK = PHOTO_TILE - 1
+/** A tile in packed RGB. */
+export const TILE_BYTES = 3 * PHOTO_TILE * PHOTO_TILE
+const CHUNK_SHIFT = 7,
+  CHUNK_MASK = (1 << CHUNK_SHIFT) - 1
+/** The pieces of memory a cut lies in, each of so many tiles: all of one size, so that one a
+ *  photo gives back serves any other (orthoPhotos.js createPhotoBroker). */
+export const CHUNK_BYTES = TILE_BYTES << CHUNK_SHIFT
 
 /** A sample outside the part of photo `mi` that was kept: the caller reads it whole. */
 export class CutMiss extends Error {
@@ -53,9 +60,10 @@ export class CutMiss extends Error {
 }
 
 // undistort.js sampleRgbBilinear on a photo's cut: the same pixels, clamped to the edges
-// of the whole photo, and the same arithmetic. Only the place of a pixel differs.
+// of the whole photo, and the same arithmetic. Only the place of a pixel differs: tile n of
+// the cut is in chunk n >> CHUNK_SHIFT.
 function sampleCut(photo, x, y, out) {
-  const { data, width: w, height: h, tiles } = photo
+  const { chunks, width: w, height: h, tiles } = photo
   const x0 = Math.max(0, Math.min(w - 1, Math.floor(x)))
   const y0 = Math.max(0, Math.min(h - 1, Math.floor(y)))
   const x1 = Math.min(w - 1, x0 + 1),
@@ -74,13 +82,18 @@ function sampleCut(photo, x, y, out) {
   if (t00 < 0 || t10 < 0 || t01 < 0 || t11 < 0) throw new CutMiss(photo.mi)
   const in0 = (y0 & TILE_MASK) << TILE_SHIFT,
     in1 = (y1 & TILE_MASK) << TILE_SHIFT
-  const i00 = t00 + 3 * (in0 + (x0 & TILE_MASK)),
-    i10 = t10 + 3 * (in0 + (x1 & TILE_MASK)),
-    i01 = t01 + 3 * (in1 + (x0 & TILE_MASK)),
-    i11 = t11 + 3 * (in1 + (x1 & TILE_MASK))
+  const d00 = chunks[t00 >> CHUNK_SHIFT],
+    one = t00 === t11 // (most samples lie in one tile)
+  const d10 = one ? d00 : chunks[t10 >> CHUNK_SHIFT],
+    d01 = one ? d00 : chunks[t01 >> CHUNK_SHIFT],
+    d11 = one ? d00 : chunks[t11 >> CHUNK_SHIFT]
+  const i00 = (t00 & CHUNK_MASK) * TILE_BYTES + 3 * (in0 + (x0 & TILE_MASK)),
+    i10 = (t10 & CHUNK_MASK) * TILE_BYTES + 3 * (in0 + (x1 & TILE_MASK)),
+    i01 = (t01 & CHUNK_MASK) * TILE_BYTES + 3 * (in1 + (x0 & TILE_MASK)),
+    i11 = (t11 & CHUNK_MASK) * TILE_BYTES + 3 * (in1 + (x1 & TILE_MASK))
   for (let c = 0; c < 3; c++) {
-    const top = data[i00 + c] * (1 - fx) + data[i10 + c] * fx
-    const bot = data[i01 + c] * (1 - fx) + data[i11 + c] * fx
+    const top = d00[i00 + c] * (1 - fx) + d10[i10 + c] * fx
+    const bot = d01[i01 + c] * (1 - fx) + d11[i11 + c] * fx
     out[c] = top * (1 - fy) + bot * fy
   }
 }

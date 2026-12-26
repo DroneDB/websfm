@@ -697,6 +697,7 @@ export const useReconstructionStore = registerProjectStore(
     // Level-of-detail octrees of big clouds (reconstruction/cloudLod.js).
     const {
       buildCloudLod,
+      whenLodMayBuild,
       openCloudLod,
       importStreamedCloud,
       importCopcCloud,
@@ -1029,6 +1030,7 @@ export const useReconstructionStore = registerProjectStore(
       redoCloudEdit,
       textureMesh,
       buildCloudLod,
+      whenLodMayBuild,
       openCloudLod,
       importStreamedCloud,
       importCopcCloud,

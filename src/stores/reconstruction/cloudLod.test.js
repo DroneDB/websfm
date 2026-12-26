@@ -309,6 +309,42 @@ describe('a hold on octree builds', () => {
     expect(events).toEqual(['build a', 'stop a', 'build a'])
   })
 
+  it('stops the build of a cloud another one replaces under its id, and builds only the new one', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, log, store } = setup({ id: 'none', kind: 'mesh' })
+    await add(clouds, 'a')
+    await vi.waitFor(() => expect(events).toEqual(['build a']))
+    const old = store.buildCloudLod('a')
+    clouds.value.splice(1, 1, cloudOf('a'))
+    // A step that reads the new cloud: its hold passes the build under this id.
+    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value[1]), { reads: 'a' })
+    expect(await old).toBe(null)
+    await vi.waitFor(() => expect(events.filter((e) => e === 'build a')).toHaveLength(2))
+    await finish('a')
+    await read
+    expect(events.sort()).toEqual(['build a', 'build a', 'stop a'])
+    expect(removeLodBuildFiles).toHaveBeenCalledOnce()
+    expect(log.mock.calls.filter(([m]) => /stopped for a processing step|failed/.test(m))).toEqual([])
+  })
+
+  it('lets a caller that builds an octree itself wait for every step, and for nothing without one', async () => {
+    const { events } = fakeBuilds()
+    const { store } = setup({ id: 'a', kind: 'mesh' })
+    expect(store.whenLodMayBuild('a')).toBe(null)
+    const first = step(events, 'first'),
+      second = step(events, 'second')
+    const one = store.withLodBuildsHeld(first.run)
+    const wait = store.whenLodMayBuild('a').then(() => events.push('export'))
+    const two = store.withLodBuildsHeld(second.run)
+    first.done()
+    await one
+    await nextTick()
+    expect(events).toEqual(['first', 'second'])
+    second.done()
+    await Promise.all([two, wait])
+    expect(events).toEqual(['first', 'second', 'export'])
+  })
+
   it('waits for every hold: a second step started at once', async () => {
     const { events, finish } = fakeBuilds()
     const { clouds, store } = setup({ id: 'none', kind: 'mesh' })

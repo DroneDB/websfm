@@ -118,13 +118,22 @@ export function createCloudLod({
   }
 
   const waiting = new Set() // { id, resume }: builds a hold keeps from starting
-  // The builds going on: { id, stop (its AbortController), done }.
+  // The builds going on: { cloud, stop (its AbortController), done }.
   const attempts = new Set()
+  // A cloud replaced or removed: nothing reads the octree of its build. The one that
+  // replaces it may have its id (Dense Cloud ▸ Replace), so an id does not tell them apart.
+  const gone = (attempt) => !clouds.value.includes(attempt.cloud)
+  watch(
+    () => [...clouds.value],
+    () => {
+      for (const attempt of attempts) if (gone(attempt)) attempt.stop.abort()
+    },
+  )
   watch(
     holds,
     (now, before) => {
       if (now.some((h) => h.stop && !before.includes(h)))
-        for (const attempt of attempts) if (held(attempt.id)) attempt.stop.abort()
+        for (const attempt of attempts) if (held(attempt.cloud.id) || gone(attempt)) attempt.stop.abort()
       for (const w of waiting)
         if (!held(w.id)) {
           waiting.delete(w)
@@ -135,6 +144,15 @@ export function createCloudLod({
   )
   // A promise of the moment the cloud's build may start, or null when it may now.
   const mayStart = (id) => (held(id) ? new Promise((resume) => waiting.add({ id, resume })) : null)
+
+  // The same for a caller that builds an octree itself (3D Tiles of a cloud without one):
+  // null when it may now, else a promise of the moment no hold is left.
+  const whenLodMayBuild = (id) =>
+    held(id)
+      ? (async () => {
+          for (let wait; (wait = mayStart(id));) await wait
+        })()
+      : null
 
   // Runs `step` with no octree build beside it: a build that runs is stopped first, its
   // files removed, and starts again once no hold is left, as one that did not start. A
@@ -265,13 +283,14 @@ export function createCloudLod({
     if (inflight.has(cloud)) return inflight.get(cloud)
     const run = (async () => {
       for (;;) {
+        // Replaced or removed while it waited or was built.
+        if (!clouds.value.includes(cloud)) return null
         const wait = mayStart(cloudId)
         if (wait) {
           await wait
-          if (!clouds.value.includes(cloud)) return null
           continue
         }
-        const built = await buildCloudLodNow(cloudId, onProgress)
+        const built = await buildCloudLodNow(cloud, onProgress)
         if (built !== CANCELLED && built !== STOPPED) return built
       }
     })().finally(() => inflight.delete(cloud))
@@ -280,10 +299,9 @@ export function createCloudLod({
   }
   const CANCELLED = Symbol('build ended with its worker')
   const STOPPED = Symbol('build stopped by a hold')
-  async function buildCloudLodNow(cloudId, onProgress) {
-    const cloud = clouds.value.find((c) => c.id === cloudId)
+  async function buildCloudLodNow(cloud, onProgress) {
     const pid = projectId()
-    if (!cloud || cloud.kind !== 'dense' || !cloud.count || !pid) return null
+    if (cloud.kind !== 'dense' || !cloud.count || !pid) return null
     const name = `${cloud.id}-${Date.now().toString(36)}`
     // Copies the worker may keep; a shared cloud (core/bigArray.js, past 2 GiB) is sent as
     // a view of itself, which a copy could not be.
@@ -294,7 +312,7 @@ export function createCloudLod({
     const transfer = [pos.buffer, ...(col ? [col.buffer] : []), ...Object.values(attributes).map((a) => a.buffer)]
     const stop = new AbortController()
     let finished
-    const attempt = { id: cloudId, stop, done: new Promise((resolve) => (finished = resolve)) }
+    const attempt = { cloud, stop, done: new Promise((resolve) => (finished = resolve)) }
     attempts.add(attempt)
     let stopped = false
     startBuilding(name)
@@ -317,8 +335,7 @@ export function createCloudLod({
       )
       // The cloud may have been replaced or removed meanwhile, or its project closed:
       // then the files go.
-      const live = projectId() === pid ? clouds.value.find((c) => c.id === cloudId) : null
-      if (live !== cloud) {
+      if (projectId() !== pid || gone(attempt)) {
         await discard(dir, meta)
         return null
       }
@@ -329,6 +346,7 @@ export function createCloudLod({
       return meta
     } catch (err) {
       stopped = stop.signal.aborted
+      if (stopped && gone(attempt)) return null
       if (stopped) {
         log(
           `Level of detail: the octree of "${cloud.name}" stopped for a processing step; it is built again afterwards`,
@@ -823,6 +841,7 @@ export function createCloudLod({
       const built = buildCloudLod(cloudId, onProgress)
       return signal ? untilCancelled(built, signal) : built
     },
+    whenLodMayBuild,
     withLodBuildsHeld,
     openCloudLod,
     importStreamedCloud,

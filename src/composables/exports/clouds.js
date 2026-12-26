@@ -700,6 +700,13 @@ export function createCloudExports({
     if (!cloud.lod && points > MAX_FLOAT64_XYZ_POINTS) {
       log(`"${cloud.name}": waiting for its octree, to write the tiles from it`, 'info', 'Export')
       await store.buildCloudLod(cloud.id)
+    } else if (!cloud.lod) {
+      // The worker builds the octree: not beside a step that no octree build runs beside.
+      const wait = store.whenLodMayBuild(cloud.id)
+      if (wait) {
+        log(`"${cloud.name}": the 3D Tiles are written once the running step has ended`, 'info', 'Export')
+        await wait
+      }
     }
     let input
     if (cloud.lod && (streamed || cloud.lod.points === cloud.count)) {

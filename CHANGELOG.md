@@ -32,6 +32,8 @@ Notable changes to WebSfM. The format follows
 - **Smart Select works again after a processing step.** A click on a photo that was read before the step reads the photo again instead of failing.
 - **The same DEM of a large cloud each time.** A DEM reads every point of a cloud that fits in the memory budget, and reads the cloud's index only when the cloud is too large for that, whether or not the index happened to be ready.
 - **An orthophoto stays within the memory budget.** The plan now counts the DEM, everything that reading a photo takes and the finished parts that wait to be written, so a large orthophoto no longer takes more than the budget allows.
+- **An orthophoto that needs temporary files checks the browser storage first.** When the photos fit neither in memory nor in the free storage, the run stops before it reads them and says how much it needs, instead of taking more memory than the budget allows.
+- **The same orthophoto on every computer.** In a projected coordinate system, single pixels of a small orthophoto could differ between computers with a different number of compute workers. They are now the same with any number of workers.
 - **More free memory for depth maps.** Workers that are done with the alignment are closed before the depth maps start.
 - **Memory that an earlier step left behind counts.** The memory budget now includes what idle workers keep after a step, and a step that needs that memory closes those workers before it starts, with the same result. With enough memory they stay, so nothing gets slower.
 

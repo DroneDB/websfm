@@ -13,6 +13,7 @@ Notable changes to WebSfM. The format follows
 - **Ground control lists of ODM.** Import reads a `gcp_list.txt` with its coordinate system, photo marks and check points (names that start with `CHK-`). Save to DroneDB and Publish to DroneDB can write one from the marks of the project.
 
 ### Changed
+- **One memory budget for the whole tab.** The memory budget now covers the open project as well as the computing, and every step plans for what is left of it. A step that does not fit splits its work, says before it starts when only a reduced result fits, and does not start when nothing does, with the memory needed and available. A budget set earlier keeps its old meaning until you set it again.
 - **Adding many photos needs less memory.** WebSfM reads the size of a JPEG from its header instead of loading the whole photo, and reads and copies at most eight photos at a time.
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 

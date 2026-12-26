@@ -110,7 +110,7 @@ project.<!-- /hub:omit -->
 **Chrome and Edge** support everything; WebGPU (depth maps and matching on the graphics
 card) depends on the driver. **Firefox** runs the whole pipeline: matching, depth maps
 and texturing use the graphics card where Firefox offers WebGPU<!-- hub:omit -->, the learned detectors
-and matchers run on the CPU<!-- /hub:omit -->. It starts with a 2 GB memory limit (raise it in Settings ▸
+and matchers run on the CPU<!-- /hub:omit -->. It starts with a 5 GB memory budget (raise it in Settings ▸
 Compute), keeps projects in browser storage only, and downloads large exports rather
 than writing them where you choose. **Safari**
 passes the browser tests but hasn't been tried on real data. **Other ▸ System info ▸

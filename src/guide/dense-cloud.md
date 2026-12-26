@@ -14,8 +14,8 @@ One point every N depth-map pixels. `1` keeps full density; a larger step gives 
 smaller cloud for previews or export. The **Light**, **Medium** and **Full** cards set
 it to 4, 2 and 1. If the cloud wouldn't fit the memory budget,
 fusion spaces the points wider (up to two ground samples), then raises the step (up to
-4 px), and says so. Other dense clouds open in the project count against that budget:
-remove the ones you no longer need.
+4 px), and a notice says so before it starts. The open project counts against that budget:
+remove the dense clouds you no longer need.
 
 ## Auto thresholds
 <!-- param: auto default: On -->

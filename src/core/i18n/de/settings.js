@@ -133,8 +133,10 @@ export default {
   },
 
   memory: {
-    label: 'Speichergrenze',
-    desc: 'Der Speicher, mit dem die aufwendigen Schritte (Detektion, Tiefenkarten, dichte Punktwolke, DEM, Orthofoto) planen: Sie teilen ihre Arbeit so auf, dass sie darunter bleiben, und starten nicht, wenn das nicht geht. Erhöhen Sie sie, wenn der Rechner mehr freien Speicher hat und ein Schritt abgelehnt wird; senken Sie sie, wenn der Tab abstürzt.',
+    label: 'Speicherbudget',
+    desc: 'Der Speicher, den der ganze Tab nutzen darf: das offene Projekt, die Berechnung und etwas Luft dazwischen. Jeder Schritt plant mit dem Rest: Er teilt seine Arbeit passend auf, sagt vor dem Start, wenn nur ein reduziertes Ergebnis passt, und startet nicht, wenn nichts passt. Erhöhen Sie das Budget, wenn der Rechner mehr freien Speicher hat und ein Schritt abgelehnt wird; senken Sie es, wenn der Tab abstürzt.',
+    perStep:
+      'In einer früheren Version gesetzt: Der Wert gilt für den Arbeitsspeicher jedes einzelnen Schritts, bis Sie ihn neu setzen.',
     auto: 'Automatisch gesetzt: {source, select, device {der Rechner meldet {gb, number} GB Arbeitsspeicher} heap {nach der Speichergrenze des Browsers} other {der Browser meldet keinen Speicher, daher ein sicherer Startwert}}.',
     manual: 'Von Hand gesetzt.',
     unit: 'GB',
@@ -234,7 +236,7 @@ export default {
   },
   transfer: {
     label: 'Einstellungen und Presets',
-    desc: 'Ihre Einstellungen, Dialog-Presets und Workflow-Vorlagen in eine Datei speichern, um sie in einen anderen Browser oder auf einen anderen Rechner mitzunehmen. Speichergrenze, Worker und GPU-Schalter bleiben bei diesem Rechner.',
+    desc: 'Ihre Einstellungen, Dialog-Presets und Workflow-Vorlagen in eine Datei speichern, um sie in einen anderen Browser oder auf einen anderen Rechner mitzunehmen. Speicherbudget, Worker und GPU-Schalter bleiben bei diesem Rechner.',
     export: 'Exportieren',
     import: 'Importieren…',
     busy: 'Warten Sie, bis der Lauf, das Öffnen oder das Speichern abgeschlossen ist: WebSfM lädt dafür neu',

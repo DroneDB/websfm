@@ -62,7 +62,7 @@ export default {
     deviceMemory: {
       label: 'Device memory reading',
       without:
-        'The memory safety limit starts at 2 GB, because the browser does not say how much memory the device has. Raise it on the Compute tab of Other ▸ Settings if the device has more.',
+        'The memory budget starts at 5 GB, because the browser does not say how much memory the device has. Raise it on the Compute tab of Other ▸ Settings if the device has more.',
     },
     folderAccess: {
       label: 'Folders on disk',

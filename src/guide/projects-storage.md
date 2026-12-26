@@ -119,7 +119,7 @@ and in the project file; clear the text to remove one. In the console it is `ima
 ## Your settings on another computer
 Settings are kept in the browser, not in a project. **Settings ▸ Storage ▸ Export** saves
 your preferences, dialog presets and workflow templates to `websfm-settings.json`;
-**Import…** on the other browser or computer reads it back and reloads. The memory limit,
+**Import…** on the other browser or computer reads it back and reloads. The memory budget,
 the number of workers and the GPU switch stay behind, as they belong to the computer.
 **Reset all settings** puts every setting back to its default; projects, presets and
 templates are kept.

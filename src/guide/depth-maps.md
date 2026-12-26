@@ -27,7 +27,8 @@ large photos, a higher limit in Settings ▸ Compute allows a larger size.
 <!-- param: maxDim  default: auto -->
 Fixes the long side, in pixels, that PatchMatch works at instead of Quality. Leave it
 blank normally. It is never stepped down: a size past the GPU's limits runs in tiles, and
-one that doesn't fit the memory budget even so stops the run before it starts.
+one that doesn't fit the memory budget even so stops the run before it starts. A Quality
+that doesn't fit is made smaller or computed in tiles, and a notice says so before the start.
 
 ## Source views per image
 <!-- param: maxSources  default: 10 -->

@@ -51,7 +51,7 @@ export const BROWSER_FEATURES = [
     label: 'Device memory reading',
     ok: (c) => Number.isFinite(c.deviceMemoryGB) && c.deviceMemoryGB > 0,
     without:
-      'The memory safety limit starts at 2 GB, because the browser does not say how much memory the device has. ' +
+      'The memory budget starts at 5 GB, because the browser does not say how much memory the device has. ' +
       'Raise it on the Compute tab of Other ▸ Settings if the device has more.',
     warn: true,
   },

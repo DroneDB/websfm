@@ -63,7 +63,8 @@ some programs and older graphics cards can't show it.
 ## Maximum pages
 <!-- param: maxPages default: 8 -->
 The most atlas pages the texture may use; the resolution drops to fit. Raise it for a
-large model at full detail. Each 4096 page needs about 64 MB of graphics memory.
+large model at full detail. Each 4096 page needs about 64 MB of graphics memory. When the pages don't fit the memory
+budget, the texture uses fewer and says so before it starts.
 
 ## Level colours
 <!-- param: levelColours default: On -->

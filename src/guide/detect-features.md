@@ -107,7 +107,8 @@ settings.
 
 ## Batch throughput
 SIFT spreads images over every worker the memory budget (Settings ▸ Compute) allows;
-very large images run one at a time. The log reports how many ran in parallel. Cancel
+very large images run one at a time. A photo detected in tiles counts one tile, so more of
+them run at once. The log reports how many ran in parallel. Cancel
 stops new work and discards unfinished results.
 
 ## For experts

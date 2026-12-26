@@ -56,7 +56,7 @@ export default {
     deviceMemory: {
       label: 'Gerätespeicher lesbar',
       without:
-        'Die Speicher-Sicherheitsgrenze beginnt bei 2 GB, weil der Browser nicht sagt, wie viel Speicher das Gerät hat. Erhöhen Sie sie auf der Seite Rechnen von Weiteres ▸ Einstellungen, wenn das Gerät mehr hat.',
+        'Das Speicherbudget beginnt bei 5 GB, weil der Browser nicht sagt, wie viel Speicher das Gerät hat. Erhöhen Sie sie auf der Seite Rechnen von Weiteres ▸ Einstellungen, wenn das Gerät mehr hat.',
     },
     folderAccess: {
       label: 'Ordner auf der Festplatte',

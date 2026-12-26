@@ -137,8 +137,9 @@ export default {
   },
 
   memory: {
-    label: 'Memory safety limit',
-    desc: 'The memory the heavy steps (detection, depth maps, dense cloud, DEM, orthophoto) plan for: they split their work to stay under it, and refuse to start when they cannot. Raise it if the computer has more free memory and a step is refused; lower it if the tab crashes.',
+    label: 'Memory budget',
+    desc: 'The memory the whole tab may use: the open project, the computing and some room between them. Each step plans for what is left of it: it splits its work to fit, says before it starts when only a reduced result fits, and does not start when nothing does. Raise it if the computer has more free memory and a step is refused; lower it if the tab crashes.',
+    perStep: 'Set in an earlier version: it counts the working memory of each step alone, until you set it again.',
     auto: 'Set automatically: {source, select, device {the computer reports {gb, number} GB of memory} heap {from the browser’s memory limit} other {the browser reports no memory, so a safe starting value}}.',
     manual: 'Set by hand.',
     unit: 'GB',
@@ -236,7 +237,7 @@ export default {
   },
   transfer: {
     label: 'Settings and presets',
-    desc: 'Save your preferences, dialog presets and workflow templates to a file, to bring them to another browser or computer. The memory limit, the workers and the GPU switch stay with this computer.',
+    desc: 'Save your preferences, dialog presets and workflow templates to a file, to bring them to another browser or computer. The memory budget, the workers and the GPU switch stay with this computer.',
     export: 'Export',
     import: 'Import…',
     busy: 'Wait for the run, the opening or the saving to finish: WebSfM reloads to apply this',

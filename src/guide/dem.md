@@ -110,9 +110,11 @@ GPS, GCPs, CRS products) and the **model frame**, a top-down view of the local m
 and its Local products.
 
 ## Memory
-A DEM holds a copy of the cloud's points (about 32 bytes each) and its grid within the
-memory budget (Settings ▸ Compute). If a build is refused, raise the budget, set a
-region, thin the cloud (Tools ▸ Point Cloud ▸ Filter) or use a coarser cell size. A
+A DEM holds a copy of the cloud's points (about 32 bytes each) and its grid within what
+the memory budget (Settings ▸ Compute) leaves beside the open project. When the median does
+not fit, each cell takes the mean, and a notice says so before the grid is made. If a build
+is refused, raise the budget, set a region, thin the cloud (Tools ▸ Point Cloud ▸ Filter) or
+use a coarser cell size. A
 cloud too large to copy is read from its octree instead (the DEM waits until that is
 built), only as finely as the cell size needs; when that needs more than three quarters
 of the budget, the DEM reads an even, thinner sample, and the log warns that cells

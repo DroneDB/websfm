@@ -50,6 +50,7 @@ const { glossaryTermsEnabled, setGlossaryTermsEnabled } = useGlossarySettings()
 const {
   memBudgetGb,
   memBudgetAuto,
+  memBudgetPerStep,
   setMemBudgetGb,
   resetMemBudgetAuto,
   deviceBudgetInfo,
@@ -714,6 +715,7 @@ function keepValid(e, set, stored, key) {
                     })
                   : t('settings.memory.manual')
               }}
+              {{ memBudgetPerStep ? t('settings.memory.perStep') : '' }}
             </span>
           </div>
           <div class="setting-actions">
@@ -725,7 +727,7 @@ function keepValid(e, set, stored, key) {
                 min="0.25"
                 :max="MAX_BUDGET_GB"
                 step="0.5"
-                :value="drafts.memBudgetGb ?? memBudgetGb"
+                :value="drafts.memBudgetGb ?? Math.round(memBudgetGb * 10) / 10"
                 @input="keepDraft('memBudgetGb', $event)"
                 @change="keepValid($event, setMemBudgetGb, () => memBudgetGb, 'memBudgetGb')"
               />

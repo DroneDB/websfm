@@ -188,6 +188,11 @@ to the algorithm; the other steps differ only in file names.
   worker, `shareableArray` for one that crosses), which puts it in WebAssembly memory,
   where neither limit applies. Its `.buffer` is longer than the array, and a shared one
   must not be in a transfer list (the compute client and worker filter them out).
+- **One memory budget for the tab.** `core/memLedger.js` is the ledger: what the open
+  project holds (registered by the stores, `stores/memory.js`) and what the running step
+  reserved. A store run takes a step (`withMemoryStep`) and plans within the allowance
+  it is given; a plan that does not fit is first changed in ways that keep the result,
+  then in ways that change it (said before the start), and else the step is refused.
 - **Default settings have one home.** User-facing defaults are in
   `src/core/defaults.user.js` and internal tuning values in `src/core/tuning.js`.
   The dialogs and the core code read the same objects. Fixed facts that several

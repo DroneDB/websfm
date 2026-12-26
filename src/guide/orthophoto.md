@@ -13,6 +13,9 @@ orthophoto can be as sharp as the photos even from lower-quality depth maps.
 It is built in blocks over all compute workers (Settings ▸ Compute) within the memory
 budget; the log says how many workers and how far the run has got. A large orthophoto
 takes minutes.
+It takes what the memory budget leaves beside the open project. A DEM too large for that is
+read at a coarser level, with a notice, and an orthophoto that doesn't fit at all does not
+start: the message gives the memory needed and available.
 
 ## Surface
 <!-- param: surface default: DEM -->

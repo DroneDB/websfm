@@ -11,7 +11,8 @@
 //        [--baseline <file>]     another baseline (for sets of your own)
 //        [--with <json>]         config keys laid over every set's, to try a setting:
 //                                --with '{"depth":{"maxSources":9}}'
-//        [--out <dir>] [--port 4187] [--build <dir>]  `build`: serve an existing build
+//        [--out <dir>] [--port 4187] [--build <dir>]  `build`: serve an existing build; only
+//                                one frozen from HEAD (campaign ▸ freeze) can write a baseline
 //        [--dump]                also save each set's SfM input, for the CPU gate
 //        [--write-baseline]      make this run the baseline (a clean tree, every set)
 //        [--add-environment]     add this environment's digests to the baseline after a
@@ -29,8 +30,9 @@ import { parseArgs } from 'node:util'
 import { readTruth, scoreCameras } from '../score/camera-score.mjs'
 import { EXP, checkOut, repo, today } from '../lib/paths.mjs'
 import { machine, photoList } from '../lib/record.mjs'
+import { describeBuild } from '../campaign/build.mjs'
 import { BASELINE, dumpPath, loadSets } from './gate-sets.mjs'
-import { STAGES, baselineOf, judge, report, runOf } from './gate-verdict.mjs'
+import { BACKGROUND, STAGES, baselineOf, judge, report, runOf } from './gate-verdict.mjs'
 
 const stop = (message) => {
   console.error(message)
@@ -50,11 +52,20 @@ const writing = args['write-baseline'] || args['add-environment']
 const git = (...a) => spawnSync('git', a, { cwd: repo, encoding: 'utf8' }).stdout.trim()
 const sha = git('rev-parse', 'HEAD')
 const dirty = git('status', '--porcelain', '--untracked-files=no', '--', 'src', 'crates', 'scripts', 'tests') !== ''
-// What ran is this tree's own build, with the sets' own settings.
-const asCommitted = !args.build && !args.with
+// What ran is this commit's code (a build made now, or one frozen from it) with the sets'
+// own settings.
+const frozenHere = (dir) => {
+  try {
+    const build = describeBuild(resolve(dir))
+    return build.commit === sha && build.dirty === false
+  } catch {
+    return false
+  }
+}
+const asCommitted = !args.with && (!args.build || frozenHere(args.build))
 if (args.changed && !STAGES.includes(args.changed)) stop(`--changed takes a stage: ${STAGES.join(', ')}`)
 if (writing && (dirty || args.only || !asCommitted))
-  stop('a baseline is written from a clean tree, every set, without --build or --with')
+  stop('a baseline is written from a clean tree and every set, without --with; a --build must be frozen from HEAD')
 if (args['write-baseline'] && args['add-environment']) stop('--write-baseline or --add-environment, not both')
 
 const sets = loadSets({ extra: args.sets, only: args.only })
@@ -108,9 +119,7 @@ if (!args.build) {
 const verdicts = []
 const runs = {}
 for (const s of sets) {
-  // The octree build of the dense cloud is waited for (`lod`), so it runs beside no
-  // later stage.
-  const stages = s.stages.flatMap((stage) => (stage === 'dense' ? [stage, 'lod'] : [stage]))
+  const stages = s.stages.filter((stage) => !BACKGROUND.includes(stage))
   const cfg = {
     name: `gate-${s.id}`,
     build: buildDir,

@@ -644,7 +644,7 @@ release run uses it; the other tools run once (their versions are pinned).
 ## The regression gate (`gate.mjs`, `npm run gate`)
 
 A drone block (`gate.json`: Aukerman, 77 photos) through every stage, detection, matching,
-sparse model, depth maps, dense cloud, DEM, orthophoto, mesh and texture, held to
+sparse model, depth maps, dense cloud and its octree, DEM, orthophoto, mesh and texture, held to
 `gate-baseline.json`. Run it for every change to a processing step and quote its lines in
 the commit; about 5 minutes on a workstation GPU. The photos are at `{data}/aukerman/images`:
 set the data root in `paths.local.json` (`"data"`) or `$WEBSFM_DATA`.
@@ -655,6 +655,7 @@ npm run gate -- --changed depth                  # depth and the later stages ar
 npm run gate -- --with '{"depth":{"maxSources":9}}'   # try a setting against the baseline
 npm run gate -- --write-baseline                 # this run becomes the baseline
 npm run gate -- --add-environment                # add this machine's digests to it
+npm run gate -- --build <dir>                    # serve a build made with campaign ▸ freeze
 ```
 
 The verdict is one line per stage. A stage **fails** when:
@@ -680,6 +681,7 @@ The numbers and their tolerances (`RULES` in `gate-verdict.mjs`, written into th
 | recon | cameras, points, points in 3+ photos, mean reprojection error |
 | depth | maps, share of all pixels with a depth |
 | dense | points |
+| octree | none: its digest, or that the build succeeded |
 | dem | cells with a height |
 | ortho | covered pixels, sharpness |
 | mesh | vertices, triangles, surface area |

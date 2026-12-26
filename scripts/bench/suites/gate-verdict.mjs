@@ -7,10 +7,12 @@
 // equal. A stage named as changed, and every stage after it, and every stage in another
 // environment, is judged by the numbers alone.
 
-import { expectedBackends, stageFamily } from '../websfm/expectation.js'
+import { stageExpectation, wrongBackend } from '../websfm/expectation.js'
 
 /** The judged stages, in the order they run. */
-export const STAGES = ['detect', 'match', 'recon', 'depth', 'dense', 'dem', 'ortho', 'mesh', 'texture']
+export const STAGES = ['detect', 'match', 'recon', 'depth', 'dense', 'octree', 'dem', 'ortho', 'mesh', 'texture']
+/** Stages the app runs by itself, in the background: the bench is not asked for them. */
+export const BACKGROUND = ['octree']
 
 // How far a number may move from the baseline, as a share of it, by what it counts. Two
 // runs of one build give the same outputs, so none of this is room for noise: it is how much
@@ -35,6 +37,7 @@ export const RULES = {
   },
   depth: { depthMaps: { tol: EXACT }, depthCoverage: { tol: EXTENT } },
   dense: { points: { tol: AMOUNT } },
+  octree: {}, // the dense cloud again, as the viewer reads it: its digest, or that it was built
   dem: { covered: { tol: EXTENT } },
   ortho: { covered: { tol: EXTENT }, sharpness: { tol: QUALITY } },
   mesh: { vertices: { tol: AMOUNT }, triangles: { tol: AMOUNT }, area: { tol: EXTENT } },
@@ -57,9 +60,11 @@ export function runOf(result, { driver, photos }) {
   const stages = {}
   for (const stage of STAGES) {
     const s = result?.stages?.[stage]
-    if (s && !s.error)
+    // `ok`: false for a background build that failed.
+    if (s && !s.error && s.ok !== false)
       stages[stage] = { digest: s.digest ?? null, backend: s.backend ?? null, metrics: s.metrics ?? {} }
   }
+  const config = result?.config ?? {}
   return {
     env: environmentKey({
       adapter: result?.adapter,
@@ -69,7 +74,8 @@ export function runOf(result, { driver, photos }) {
     photos,
     stages,
     error: result ? (result.error ?? null) : { message: 'the run left no result' },
-    expect: expectedBackends(result?.config ?? {}),
+    // The backend each stage must have used, where it has one.
+    expect: Object.fromEntries(STAGES.map((st) => [st, stageExpectation(st, config[st], config)?.backend ?? null])),
   }
 }
 
@@ -124,9 +130,8 @@ export function judge(run, baseline, { stages = STAGES, changed = null } = {}) {
       continue
     }
     const problems = []
-    const family = stage === 'mesh' ? null : stageFamily(stage)
-    if (family && s.backend !== run.expect[family])
-      problems.push(`wrong backend: ${s.backend ?? 'none'}, expected ${run.expect[family]}`)
+    const wrong = run.expect[stage] && wrongBackend(stage, run.expect[stage], s.backend)
+    if (wrong) problems.push(`wrong backend: ${wrong}`)
     const byDigest = !!recorded && STAGES.indexOf(stage) < from
     if (byDigest) {
       if (!s.digest) problems.push('the run has no digest')

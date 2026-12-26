@@ -4,6 +4,7 @@ import { RULES, STAGES, baselineOf, environmentKey, judge, report, runOf } from 
 import { loadSets, withRoots } from './gate-sets.mjs'
 
 const BACKEND = { match: 'webgpu', depth: 'webgpu', texture: 'webgpu' }
+const at = (stage) => STAGES.indexOf(stage)
 
 /** A run-bench result: every rule's number at 1000, each stage's digest its own name. */
 function result({ driver = '1.2', chrome = '150.0.1', stages = {}, error } = {}) {
@@ -96,6 +97,7 @@ describe('judge', () => {
     ['a camera lost', { driver: '9.9', stages: { recon: { metrics: { cameras: 999 } } } }, null, ['recon']],
     ['a number not reported', { stages: { ortho: { metrics: { sharpness: null } } } }, null, ['ortho']],
     ['no digest', { stages: { mesh: { digest: null } } }, null, ['mesh']],
+    ['a background build that failed', { stages: { octree: { ok: false } } }, null, ['octree']],
     ['a stage on the wrong backend', { driver: '9.9', stages: { texture: { backend: 'wasm' } } }, null, ['texture']],
   ])('%s', (_, run, changed, stages) => {
     const v = verdict(runFrom(result(run)), { changed })
@@ -111,11 +113,11 @@ describe('judge', () => {
 
   it('says why a run that stopped fails', () => {
     const stopped = result({ error: { code: 3, stage: 'depth', message: 'left the GPU' } })
-    for (const stage of STAGES.slice(3)) delete stopped.result.stages[stage]
+    for (const stage of STAGES.slice(at('depth'))) delete stopped.result.stages[stage]
     const v = verdict(runFrom(stopped))
     expect(v.first).toBe('depth')
-    expect(v.lines[3].text).toContain('left the GPU')
-    expect(failed(v)).toEqual(STAGES.slice(3))
+    expect(v.lines[at('depth')].text).toContain('left the GPU')
+    expect(failed(v)).toEqual(STAGES.slice(at('depth')))
   })
 
   it('fails on an error after the last stage, other photos, or no baseline', () => {

@@ -136,13 +136,44 @@ export function createPairMatcher({
         entry.timing.roundTripMs += t.roundTripMs
       },
     })
+    // A GPU run may use an answer before the run's check of the GPU has passed. The entry
+    // is not done until it has, and is withdrawn if the check does not bear it out: an
+    // unfinished entry is never saved (core/features/matchStorage.js) nor counted.
+    const withdraw = () => {
+      markHeavy()
+      // Matched again meanwhile: the pair's matches are the newer entry's.
+      if (matchStore.value.get(pid) !== entry) return
+      matchCache.delete(pid)
+      entry.nMatches = 0
+      entry.src = null
+      entry.status = 'error'
+      touchSoon()
+    }
+    const claim = gpuRun?.claim(withdraw, { hold: !!settings._holdGpu })
+    if (claim) entry.backends = claim.backends
+    const finishEntry = () => {
+      if (!claim) {
+        entry.status = 'done'
+        return
+      }
+      let later = false
+      gpuRun.whenVerified(claim, () => {
+        entry.status = 'done'
+        // Verified after the pair was worked through: it is counted and saved now.
+        if (!later) return
+        markHeavy()
+        touchSoon()
+        onDone?.(pid, entry)
+      })
+      later = true
+    }
     // Brute-force NN: through the GPU router when this run has one (it validates,
     // caches descriptors by image id and falls back to WASM per pair), else WASM.
     // While a GPU run is active, WASM work keeps off the GPU-pinned worker.
     const avoidWorker = gpuRun ? GPU_MATCH_WORKER : undefined
     const bruteForce = (dA, dB, opts, kind, ids = [null, null]) =>
       gpuRun
-        ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
+        ? gpuRun.match(dA, dB, { ...opts, kind, claim, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
         : matchDescriptors(dA, dB, opts, timing('matchingMs'))
     // Supersedes the old result before any early exit (gated, failed or cancelled):
     // the next save writes this entry, never the old one — nor keeps its matches.
@@ -261,8 +292,8 @@ export function createPairMatcher({
         entry.gateScore = gate.matches.length
         if (gate.matches.length >= gateThreshold) return false
         entry.rawCount = 0
-        entry.status = 'done'
         entry.gated = true
+        finishEntry()
         // No line per gated pair: on PUTI the 96k of them cost 28 s of main thread.
         // The count goes into the run's summary; the score stays on the entry.
         touchSoon()
@@ -481,8 +512,8 @@ export function createPairMatcher({
       const rawSkipFloor = Math.min(settings.rawSkipFloor, minMatches)
 
       if (raw.length < rawSkipFloor) {
-        entry.status = 'done'
         entry.skipped = true
+        finishEntry()
         const label = `${imgA.name} ↔ ${imgB.name}`
         log(`Skip: ${label} — only ${raw.length} raw matches (need ${rawSkipFloor})`, 'debug', 'Matching')
         touchSoon()
@@ -590,8 +621,8 @@ export function createPairMatcher({
         matches = swapMatchRoles(matches)
         if (entry.F) entry.F = transposeF(entry.F)
       }
-      holdMatches(pid, entry, matches)
-      entry.status = 'done'
+      if (!claim?.withdrawn) holdMatches(pid, entry, matches)
+      finishEntry()
 
       // Every done pair persists — accepted, weak (a weak bridge must survive a reload
       // or the graph re-severs on restore) and rejected (packMatchDocument keeps any

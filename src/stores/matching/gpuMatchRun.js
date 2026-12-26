@@ -9,10 +9,18 @@ import { compareMatchSets } from '../../core/features/nnSelect.js'
 //   • VALIDATE FIRST. The run's first full match — and, separately, its first
 //     subset-gate match — runs on both backends, the WASM half on another worker of
 //     the pool at the same time as the GPU call, and logs the agreement. The pairs
-//     after it go on matching on the GPU meanwhile, but no GPU answer of that kind is
-//     used before the verdict: a failed check answers them, and the REST OF THE RUN,
-//     on WASM, and the failing pair itself from the WASM result. (Waiting for the
-//     check before matching on held every run's GPU for a full WASM match, ~4 s.)
+//     after it go on meanwhile and use their GPU answers ON CLAIM: the caller opens a
+//     claim for each result it makes (claim()), and a result resting on an answer of
+//     a kind not yet checked stays unfinished (whenVerified()) until its check passes.
+//     (Holding those answers back kept the GPU idle for a full WASM match.)
+//       - A failed check of either kind withdraws every claim that holds a GPU answer
+//         of this run; the failing pair takes the WASM result, and the REST OF THE RUN
+//         matches on WASM.
+//       - A check that ends without a verdict (too few matches to judge, its WASM half
+//         or its GPU call failed) withdraws the claims that used that kind early, and
+//         from then on no answer of that kind is used before its verdict.
+//     The caller watches withdrawals() and makes again what was withdrawn. A call
+//     without a claim waits for the verdict.
 //   • PER-PAIR FALLBACK. Any GPU error answers that pair on WASM; the first error is
 //     logged, later ones are counted into the end-of-run summary. A CANCELLED run is
 //     the exception: Cancel hard-terminates the pool, so every in-flight GPU call
@@ -86,6 +94,14 @@ export async function createGpuMatchRun({
   const gates = { full: null, gate: null }
   const validation = { full: null, gate: null }
   const counts = { full: 0, gate: 0 }
+  // The claims not withdrawn, and per kind those resting on an answer not yet checked.
+  const claims = new Set()
+  const unchecked = { full: new Set(), gate: new Set() }
+  // Whether an answer of the kind may still be used before its verdict.
+  const early = { full: true, gate: true }
+  let withdrawn = 0
+  // A check failed: no GPU answer of this run holds, whatever its kind.
+  let failed = false
   let fallbacks = 0
   // GPU errors since its last success (GPU_ERRORS_TO_DISABLE moves the run to WASM).
   let errorsInARow = 0
@@ -101,6 +117,45 @@ export async function createGpuMatchRun({
 
   const checkCancel = () => {
     if (shouldCancel()) throw new Error('matching cancelled')
+  }
+
+  // One result of the caller's: the backend of its answer of each kind (`backends`), and
+  // `withdraw`, called once if the result may not stand. A `hold` claim uses no answer
+  // before its verdict.
+  const claim = (withdraw, { hold = false } = {}) => {
+    const c = { backends: {}, waitsFor: new Set(), withdrawn: false, commit: null, hold, withdraw }
+    claims.add(c)
+    return c
+  }
+
+  const revoke = (c) => {
+    if (c.withdrawn) return
+    c.withdrawn = true
+    withdrawn++
+    claims.delete(c)
+    for (const kind of c.waitsFor) unchecked[kind].delete(c)
+    for (const [kind, backend] of Object.entries(c.backends)) if (backend === 'gpu') counts[kind]--
+    c.commit = null
+    c.withdraw()
+  }
+
+  // Calls `commit` once the result rests on no unchecked answer: at once, at the verdict,
+  // or never (withdrawn).
+  const whenVerified = (c, commit) => {
+    if (c.withdrawn) return
+    if (c.waitsFor.size) c.commit = commit
+    else commit()
+  }
+
+  const confirm = (kind) => {
+    for (const c of unchecked[kind]) {
+      c.waitsFor.delete(kind)
+      if (c.waitsFor.size || !c.commit) continue
+      const commit = c.commit
+      c.commit = null
+      commit()
+    }
+    unchecked[kind].clear()
   }
 
   // A failed check on a pair with almost no matches is too little evidence to judge the
@@ -130,13 +185,22 @@ export async function createGpuMatchRun({
   async function match(
     descA,
     descB,
-    { idA = null, idB = null, dim, ratioThreshold, crossCheck, kind = 'full' },
+    { idA = null, idB = null, dim, ratioThreshold, crossCheck, kind = 'full', claim: owner = null },
     hooks,
   ) {
     const o = { dim, ratioThreshold, crossCheck }
+    const record = (backend) => {
+      if (owner) owner.backends[kind] = backend
+      if (backend === 'gpu' && !owner?.withdrawn) counts[kind]++
+    }
     const cpu = () => {
       checkCancel()
+      record('wasm')
       return client.cpuMatch(descA, descB, o, hooks)
+    }
+    const gpu = (res) => {
+      record('gpu')
+      return res
     }
     checkCancel()
     if (disabledReason) return await cpu()
@@ -144,13 +208,13 @@ export async function createGpuMatchRun({
     // inconclusive. Its WASM match starts at once, beside its GPU call.
     let check = null
     let release = null
-    const claim = () => {
+    const startValidating = () => {
       gates[kind] = new Promise((resolve) => {
         release = resolve
       })
       check = startCheck(descA, descB, o)
     }
-    if (!validated[kind] && !gates[kind]) claim()
+    if (!validated[kind] && !gates[kind]) startValidating()
     try {
       let res
       try {
@@ -191,18 +255,18 @@ export async function createGpuMatchRun({
           disable(`${errorsInARow} GPU errors in a row (the device may have been lost; last: ${msg})`)
         const checked = check ? await check : null
         checkCancel()
-        return checked?.res ?? (await cpu())
+        if (!checked?.res) return await cpu()
+        record('wasm')
+        return checked.res
       }
-      // A GPU answer is used once its kind has passed the check; until then it waits for
-      // the verdict, and is answered on WASM if the check failed.
+      // A GPU answer is used once its kind has passed the check, or before that on a
+      // claim; else it waits for the verdict.
       for (;;) {
-        if (passed[kind]) {
-          counts[kind]++
-          return res
-        }
         // A check that failed sends every later answer to WASM, whatever else happened.
-        if (disabledReason || (validated[kind] && !passed[kind])) return await cpu()
-        if (!check && !validated[kind] && !gates[kind]) claim()
+        if (failed) return await cpu()
+        if (passed[kind]) return gpu(res)
+        if (disabledReason) return await cpu()
+        if (!check && !gates[kind]) startValidating()
         if (check) {
           const checked = await check
           checkCancel()
@@ -230,16 +294,33 @@ export async function createGpuMatchRun({
             validated[kind] = true
             passed[kind] = v.pass
             log(describeValidation(kind, v), v.pass ? 'info' : 'error')
-            if (!v.pass) disable(`GPU/WASM disagreement on the first ${kind === 'gate' ? 'subset-gate' : 'full'} match`)
+            if (v.pass) confirm(kind)
+            else {
+              disable(`GPU/WASM disagreement on the first ${kind === 'gate' ? 'subset-gate' : 'full'} match`)
+              failed = true
+              for (const c of [...claims]) if (Object.values(c.backends).includes('gpu')) revoke(c)
+            }
           }
-          if (!v.pass) return { ...checked.res, validation: v, backend: 'wasm' }
-          counts[kind]++
-          return { ...res, validation: v }
+          if (!v.pass) {
+            record('wasm')
+            return { ...checked.res, validation: v, backend: 'wasm' }
+          }
+          return gpu({ ...res, validation: v })
+        }
+        if (owner && !owner.hold && !owner.withdrawn && early[kind]) {
+          owner.waitsFor.add(kind)
+          unchecked[kind].add(owner)
+          return gpu(res)
         }
         await gates[kind]
         checkCancel()
       }
     } finally {
+      // The check of this call ended without a verdict.
+      if (check && !validated[kind]) {
+        early[kind] = false
+        for (const c of [...unchecked[kind]]) revoke(c)
+      }
       release?.()
     }
   }
@@ -279,5 +360,19 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { match, finish }
+  return {
+    match,
+    finish,
+    claim,
+    whenVerified,
+    // How many claims were withdrawn so far.
+    withdrawals: () => withdrawn,
+    failed: () => failed,
+    // Whether a result rests on an answer of a kind without a verdict.
+    unverified: () => unchecked.full.size + unchecked.gate.size > 0,
+    // Withdraws every result of the run, to make them all again.
+    withdrawAll: () => {
+      for (const c of [...claims]) revoke(c)
+    },
+  }
 }

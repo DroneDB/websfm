@@ -97,6 +97,32 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  it('lets a claim use an answer before the verdict, unless it holds', async () => {
+    let finishCheck
+    const { client } = fakeClient({
+      cpu: () =>
+        new Promise((resolve) => {
+          finishCheck = () => resolve({ matches: AGREE, count: AGREE.length })
+        }),
+    })
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30 })
+    const done = []
+    const commit = vi.fn()
+    const use = (idB, claim) => run.match(D, D, opts({ idB, claim })).then(() => done.push(idB))
+    const early = run.claim(vi.fn())
+    const pairs = [use('b', run.claim(vi.fn())), use('c', early), use('d', run.claim(vi.fn(), { hold: true }))]
+    for (let k = 0; k < 10; k++) await Promise.resolve()
+    expect(done).toEqual(['c'])
+    run.whenVerified(early, commit)
+    expect(commit).not.toHaveBeenCalled()
+    expect(run.unverified()).toBe(true)
+    finishCheck()
+    await Promise.all(pairs)
+    expect(commit).toHaveBeenCalledTimes(1)
+    expect(run.unverified()).toBe(false)
+    expect(run.withdrawals()).toBe(0)
+  })
+
   it('resends with buffers when the worker reports a cache miss', async () => {
     const { client, calls } = fakeClient({
       gpu: (args, n) => (n === 3 ? { needs: ['a'] } : { matches: AGREE, count: AGREE.length }),

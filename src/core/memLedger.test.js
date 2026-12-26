@@ -51,6 +51,21 @@ describe('what a step may use', () => {
     expect(a.poolBytes).toBeCloseTo(buffers * GiB, -1)
   })
 
+  // With room, every step gets what it planned with before the tab had one budget: 16 GB,
+  // 12 of them in buffers. The project: its dense cloud at 27 bytes a point, and the
+  // keypoints and matches kept in memory (0.5 GB).
+  it.each([
+    ['77 photos, 10.5 M points', 10.5e6],
+    ['248 photos, 53 M points', 53e6],
+  ])('changes no plan of a project of %s at 16 GB for a step', (_, points) => {
+    const held = (points * 27) / GiB + 0.5
+    for (const memory of [step(16), tab(24)])
+      expect(allowance(memory, held)).toMatchObject({ ramBytes: 16 * GiB, poolBytes: 12 * GiB })
+    // Fusion took the project off both, and still does.
+    const { ramBytes, poolBytes } = allowance(step(16), held, { heldWithin: true })
+    expect([ramBytes, poolBytes]).toEqual([16, 12].map((gb) => Math.round((gb - held) * GiB)))
+  })
+
   it('counts an unmarked value as the working memory: the total is that plus what is held', () => {
     expect(allowance(step(4), 3).capacityBytes).toBe((4 + 3 + 1) * GiB)
   })

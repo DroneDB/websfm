@@ -56,10 +56,21 @@ export function getOrt(onLog) {
 // but not Safari or Firefox) with a GPU behind an adapter; everyone else uses CPU
 // WASM. A found GPU is kept; "none" is asked again as deviceAdapter.js allows.
 let webgpu = false
-export async function resolveBackend() {
+async function findBackend() {
   const ua = globalThis.navigator?.userAgent || ''
   webgpu ||= /Chrome\//.test(ua) && !!(await requestGpuAdapter())
   return webgpu ? 'webgpu' : 'wasm'
+}
+
+// The two backends do not give the same numbers, so a run stays on the one it began with
+// in this realm: a GPU that answers late serves the next run. `runId` is any value that
+// names the run; without one the backend is looked up afresh.
+let held = null // { runId, backend: Promise } of the latest run
+/** @param {unknown} [runId] */
+export function resolveBackend(runId) {
+  if (runId === undefined) return findBackend()
+  if (held?.runId !== runId) held = { runId, backend: findBackend() }
+  return held.backend
 }
 
 /**

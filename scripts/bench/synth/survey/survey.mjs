@@ -2,7 +2,7 @@
 // cameras and depth, surface, orthophoto and mesh, and a manifest of hashes.
 //
 //   photos/gps    blurred and noisy, EXIF positions with the error of a consumer receiver
-//   photos/rtk    the same pixels, exact positions tagged as a fixed RTK solution
+//   photos/rtk    the same pixels, positions with the error of a fixed RTK solution, tagged so
 //   photos/clean  no blur and no noise, exact positions
 
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -150,8 +150,10 @@ export async function renderSurvey(
     const colour = shared(Float32Array, width * height * 3)
     const depth = shared(Float32Array, width * height)
     const file = shared(Uint8Array, width * height * 3)
+    // The standard deviations of each receiver's positions, across and up.
+    const receivers = { gps: { h: spec.gpsSigma, v: spec.gpsSigma }, rtk: spec.rtkSigma }
     const skyShare = {}
-    const gps = {}
+    const measured = { gps: {}, rtk: {} }
     const backShare = {}
     for (const camera of chosen) {
       t = Date.now()
@@ -195,12 +197,11 @@ export async function renderSurvey(
       // The index in the whole flight, so that a proof writes the same tags.
       const index = cameras.indexOf(camera)
       const [lat, lon] = frame.toGeodetic(camera.e, camera.n)
-      const seed = seedOf(`${spec.name}/${name}/gps`)
-      const noisy = frame.toGeodetic(
-        camera.e + spec.gpsSigma * normalAt(seed, 0),
-        camera.n + spec.gpsSigma * normalAt(seed, 1),
-      )
-      gps[name] = { lat: noisy[0], lon: noisy[1], altitude: camera.h + spec.gpsSigma * normalAt(seed, 2) }
+      for (const [receiver, { h, v }] of Object.entries(receivers)) {
+        const seed = seedOf(`${spec.name}/${name}/${receiver}`)
+        const at = frame.toGeodetic(camera.e + h * normalAt(seed, 0), camera.n + h * normalAt(seed, 1))
+        measured[receiver][name] = { lat: at[0], lon: at[1], altitude: camera.h + v * normalAt(seed, 2) }
+      }
       const common = {
         lens,
         focalMm: spec.focalMm,
@@ -208,10 +209,13 @@ export async function renderSurvey(
         model: `Survey ${spec.name}`,
         time: `2026:01:01 12:${String(Math.floor(index / 30)).padStart(2, '0')}:${String((index % 30) * 2).padStart(2, '0')}`,
       }
-      const exact = { lat, lon, altitude: camera.h, rtk: spec.rtkSigma }
-      writeExif(join(out, 'photos/gps', name), exifArgs({ ...common, ...gps[name] }))
-      writeExif(join(out, 'photos/rtk', name), exifArgs({ ...common, ...exact }))
-      writeExif(join(out, 'photos/clean', name), exifArgs({ ...common, ...exact }))
+      const positions = {
+        gps: measured.gps[name],
+        rtk: { ...measured.rtk[name], rtk: spec.rtkSigma },
+        clean: { lat, lon, altitude: camera.h, rtk: spec.rtkSigma },
+      }
+      for (const variant of VARIANTS)
+        writeExif(join(out, 'photos', variant, name), exifArgs({ ...common, ...positions[variant] }))
       times.photos.push({ name, cast, total: since(t) })
       say(
         `${name}: cast ${cast.toFixed(1)} s, all ${since(t).toFixed(1)} s, sky ${(100 * skyShare[name]).toFixed(3)} %, ` +
@@ -262,7 +266,8 @@ export async function renderSurvey(
       photos: chosen.length,
       grid: rasters ? grid : null,
       skyShare,
-      gpsPositions: gps,
+      gpsPositions: measured.gps,
+      rtkPositions: measured.rtk,
       texturePages: hashes,
       files: hashTree(out, ['manifest.json', 'render-log.json']),
     })

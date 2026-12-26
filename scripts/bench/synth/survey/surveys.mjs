@@ -22,6 +22,7 @@ const COMMON = {
   // Variance of the linear signal: shot · signal + read².
   noise: { shot: 1e-4, read: 0.002 },
   jpegQuality: 95,
+  // The errors of the EXIF positions (metres), and what the RTK tags declare.
   gpsSigma: 1.5,
   rtkSigma: { h: 0.01, v: 0.02 },
   cell: 0.035,

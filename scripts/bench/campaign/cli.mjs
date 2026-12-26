@@ -157,6 +157,7 @@ async function run(planFile, flags) {
       threads: availableParallelism(),
       ramLimitBytes: plan.ramLimitBytes ?? null,
       memoryBudgetGb: config.memBudgetGb ?? null,
+      memoryBudgetScope: config.memBudgetScope ?? null,
       detail: plan.detail ?? config.depth?.quality ?? null,
       meshQuality: plan.meshQuality ?? null,
       driver: machine().driver,

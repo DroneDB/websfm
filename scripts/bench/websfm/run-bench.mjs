@@ -420,6 +420,12 @@ try {
     )
   await stored('websfm.compute.workerCount', cfg.workers)
   await stored('websfm.dense.memBudgetGb', cfg.memBudgetGb)
+  // `memBudgetScope: "tab"`: the budget is the total of the tab (page, workers, WebAssembly),
+  // as the Hub sends it; without it the value is what one step may use.
+  await page.addInitScript(
+    ([k, v]) => (v ? localStorage.setItem(k, v) : localStorage.removeItem(k)),
+    ['websfm.dense.memBudgetScope', cfg.memBudgetScope ?? ''],
+  )
   // `gpu: false` is Settings ▸ Compute ▸ Use GPU off, which the app else turns on wherever
   // the browser has WebGPU.
   await page.addInitScript((off) => {

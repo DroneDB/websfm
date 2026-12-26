@@ -30,11 +30,12 @@ import { IMAGE_QUALITY_TUNING } from '../../core/tuning.js'
 import { DETECT_SIFT_DEFAULTS } from '../../core/defaults.user.js'
 import { faintRetry } from '../../core/features/faintRetry.js'
 import { quantileNearest } from '../../core/stats.js'
+import { resolveBackend } from '../../core/features/ort.js'
+import { requestGpuAdapter } from '../gpu/deviceAdapter.js'
 
 export function makeKeypointOps({ rasterize }) {
-  // GPU storage-buffer binding limit, queried once for auto tile sizing (0 once we
-  // know there's no adapter; undefined = not yet asked).
-  let gpuBindingBytes
+  // GPU storage-buffer binding limit for auto tile sizing, kept once an adapter gave it.
+  let gpuBindingBytes = 0
 
   // Percentile helper over a value array (sorted ascending in place by caller).
   const percentile = (sorted, q) => (sorted.length ? quantileNearest(sorted, q) : 0)
@@ -147,17 +148,22 @@ export function makeKeypointOps({ rasterize }) {
   // bundle. Descriptor width is the spec's (SuperPoint 256, DISK and ALIKED 128) — carried
   // through as descLen so persistence and matching read the width off the buffer
   // rather than a hardcoded const.
-  async function runLearned(spec, data, width, height, { maxKeypoints, onLog }) {
+  async function runLearned(spec, data, width, height, { maxKeypoints, onLog, run }) {
     // Planar float [0,1]: luma for SuperPoint, RGB for DISK and ALIKED.
     const pixels = rgbaToPlanar(data, width, height, spec.channels)
     const t0 = performance.now()
-    const { keypoints, descriptors, dim } = await detectLearned(spec, pixels, width, height, { maxKeypoints, onLog })
+    const { keypoints, descriptors, dim, runBackend } = await detectLearned(spec, pixels, width, height, {
+      maxKeypoints,
+      onLog,
+      ...run,
+    })
     const ms = performance.now() - t0
 
     const n = keypoints.length
     const scores = keypoints.map((k) => k.score).sort((a, b) => a - b)
     return {
       descLen: dim,
+      runBackend,
       ms,
       count: n,
       // No blob scale from a learned detector — report score as the "response".
@@ -171,17 +177,11 @@ export function makeKeypointOps({ rasterize }) {
     }
   }
 
-  // Query the adapter's storage-buffer binding limit once (just the adapter — no
+  // Query the adapter's storage-buffer binding limit (just the adapter — no
   // device, so we don't spin up a second WebGPU device competing with ORT's for
   // memory). 0 when there's no adapter.
   async function queryGpuBindingBytes() {
-    try {
-      if (typeof navigator === 'undefined' || !navigator.gpu) return 0
-      const adapter = await navigator.gpu.requestAdapter()
-      return adapter?.limits?.maxStorageBufferBindingSize ?? 0
-    } catch {
-      return 0
-    }
+    return (await requestGpuAdapter())?.limits?.maxStorageBufferBindingSize ?? 0
   }
 
   // Resolve the working tile size for a run: an explicit `manual` size, else auto.
@@ -192,11 +192,13 @@ export function makeKeypointOps({ rasterize }) {
   // that stays under that empirical failure point. SIFT is CPU, so memory isn't the
   // constraint and it gets the larger default.
   const SP_GPU_TILE_MAX = 1024
-  async function resolveTileSize(detector, tiling, tileSize) {
+  // A run on the CPU has no limit to go by; a GPU found for a later run gets its own size.
+  async function resolveTileSize(detector, tiling, tileSize, { run, onLog }) {
     if (tiling === 'manual' && tileSize > 0) return tileSize
     if (!learnedDetector(detector)) return autoTileSize({ maxBindingBytes: 0 })
-    if (gpuBindingBytes === undefined) gpuBindingBytes = await queryGpuBindingBytes()
-    return autoTileSize({ maxBindingBytes: gpuBindingBytes, max: SP_GPU_TILE_MAX })
+    const onGpu = (await resolveBackend(run.runId, run.runBackend, onLog)) === 'webgpu'
+    if (onGpu) gpuBindingBytes ||= await queryGpuBindingBytes()
+    return autoTileSize({ maxBindingBytes: onGpu ? gpuBindingBytes : 0, max: SP_GPU_TILE_MAX })
   }
 
   // Run the detector tile-by-tile over an already-rasterised full raster and merge
@@ -216,7 +218,7 @@ export function makeKeypointOps({ rasterize }) {
     raster,
     detector,
     tileSize,
-    { contrastThreshold, maxKeypoints, maxOrientations, subpixel, capRule, overlap, maskLut, onLog },
+    { contrastThreshold, maxKeypoints, maxOrientations, subpixel, capRule, overlap, maskLut, onLog, run },
   ) {
     const { data, width, height } = raster
     const spec = learnedDetector(detector)
@@ -272,18 +274,20 @@ export function makeKeypointOps({ rasterize }) {
       }
       let chosen, desc, ms
       if (spec) {
-        const bundle = await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog })
+        const bundle = await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog, run })
+        // A tile whose GPU failed keeps the next ones off it.
+        if (bundle.runBackend) run = { ...run, runBackend: bundle.runBackend }
         chosen = choose(bundle)
         descLen = bundle.descLen
         ms = bundle.ms
         desc = (k) => bundle.desc(chosen[k].i).slice() // detach from the tile bundle's buffer
       } else {
-        const run = await runSift(sub, tile.w, tile.h, { contrastThreshold, maxOrientations, subpixel }, (found) => {
+        const sift = await runSift(sub, tile.w, tile.h, { contrastThreshold, maxOrientations, subpixel }, (found) => {
           chosen = choose(found)
           return chosen.map((o) => o.i)
         })
-        ms = run.ms
-        desc = run.desc // the tile's array holds the chosen ones only
+        ms = sift.ms
+        desc = sift.desc // the tile's array holds the chosen ones only
       }
       totalMs += ms
       for (let k = 0; k < chosen.length; k++) {
@@ -340,6 +344,7 @@ export function makeKeypointOps({ rasterize }) {
     }
     return {
       descLen,
+      runBackend: run.runBackend,
       ms: totalMs,
       count: keep.length,
       at: (i) => ({ x: xs[keep[i]], y: ys[keep[i]], scale: scales[keep[i]], response: resps[keep[i]] }),
@@ -371,6 +376,8 @@ export function makeKeypointOps({ rasterize }) {
       // the keypoints come back in the photo's own pixels, the descriptors as turned.
       turn = 0,
     } = options
+    // The run a learned detector works for, and its backend (computeClient.js).
+    const run = { runId: options.runId ?? 0, runBackend: options.runBackend }
     const read = await rasterize(url, maxDim)
     // The resize's actual per-axis factors (the raster size is rounded), unturned.
     const { width: uw, height: uh, scale, natW, natH } = read
@@ -391,7 +398,7 @@ export function makeKeypointOps({ rasterize }) {
 
     // Tiling kicks in only when it'd actually split — a raster ≤ tile size runs the
     // plain single-pass path (identical to the pre-tiling behaviour).
-    const resolvedTile = tiling !== 'off' ? await resolveTileSize(detector, tiling, tileSize) : 0
+    const resolvedTile = tiling !== 'off' ? await resolveTileSize(detector, tiling, tileSize, { run, onLog }) : 0
     const tilingActive = tiling !== 'off' && (width > resolvedTile || height > resolvedTile)
 
     const spec = learnedDetector(detector)
@@ -405,9 +412,10 @@ export function makeKeypointOps({ rasterize }) {
           overlap,
           maskLut,
           onLog,
+          run,
         })
       : spec
-        ? await runLearned(spec, data, width, height, { maxKeypoints, onLog })
+        ? await runLearned(spec, data, width, height, { maxKeypoints, onLog, run })
         : await siftWithRetry(data, width, height, {
             contrastThreshold,
             maxOrientations,
@@ -489,6 +497,7 @@ export function makeKeypointOps({ rasterize }) {
         detectHeight: uh,
         ms: feats.ms,
         diag,
+        runBackend: feats.runBackend,
       },
       transfer: [descriptors.buffer, keypoints.data.buffer, keypoints.rgb.buffer],
     }

@@ -25,6 +25,8 @@
 // sync with the onnxruntime-web version. Versioned paths also bypass older
 // deployments that cached the unversioned loaders with a one-year lifetime.
 
+import { requestGpuAdapter } from '../../workers/gpu/deviceAdapter.js'
+
 let ortPromise = null
 
 export function getOrt(onLog) {
@@ -46,29 +48,44 @@ export function getOrt(onLog) {
   return ortPromise
 }
 
-// Decide the execution backend once. ORT's WebGPU (JSEP) EP is only reliable on
+// Decide the execution backend. ORT's WebGPU (JSEP) EP is only reliable on
 // Chromium — on Safari, adapter acquisition succeeds but the EP then *hangs*
 // inside session creation (WebGPU-in-worker + JSEP immaturity), and because it
 // hangs rather than errors ORT never falls through to WASM. So we only offer
 // WebGPU to ORT on Chromium (UA contains "Chrome/" — Chrome/Edge/Brave/Opera,
-// but not Safari or Firefox) with an actual adapter; everyone else uses CPU WASM.
-let backendPromise = null
-export function resolveBackend() {
-  if (!backendPromise) {
-    backendPromise = (async () => {
-      const ua = globalThis.navigator?.userAgent || ''
-      const chromium = /Chrome\//.test(ua)
-      if (chromium && globalThis.navigator?.gpu) {
-        try {
-          if (await navigator.gpu.requestAdapter()) return 'webgpu'
-        } catch {
-          /* fall through to wasm */
-        }
-      }
-      return 'wasm'
-    })()
+// but not Safari or Firefox) with a GPU behind an adapter; everyone else uses CPU
+// WASM. A found GPU is kept; "none" is asked again as deviceAdapter.js allows.
+let webgpu = false
+async function findBackend() {
+  const ua = globalThis.navigator?.userAgent || ''
+  webgpu ||= /Chrome\//.test(ua) && !!(await requestGpuAdapter())
+  return webgpu ? 'webgpu' : 'wasm'
+}
+
+// The two backends do not give the same numbers, so a run stays on the one it began with:
+// a GPU that answers late serves the next run. This worker keeps its own answer for the
+// run; the first answer any worker gave is the run's, and the page sends it with every
+// later call (computeClient.js), so a worker that takes over in the middle follows it.
+// One that finds no GPU for a run on the GPU goes on on the CPU, as after a failed GPU, and
+// the run stays there: no photo or pair is lost, and the backend changes once.
+let held = null // { runId, backend: Promise, warned } of the latest run
+/**
+ * @param {unknown} [runId]  names the run; without it the backend is looked up afresh
+ * @param {'webgpu'|'wasm'} [runBackend]  what the run is on, once a worker has said it
+ * @param {(msg: string, level?: string) => void} [onLog]
+ * @returns {Promise<'webgpu'|'wasm'>}
+ */
+export async function resolveBackend(runId, runBackend, onLog) {
+  if (runId === undefined) return findBackend()
+  if (runBackend === 'wasm') return 'wasm'
+  if (held?.runId !== runId) held = { runId, backend: findBackend() }
+  const run = held
+  const backend = await run.backend
+  if (runBackend === 'webgpu' && backend === 'wasm' && !run.warned) {
+    run.warned = true
+    onLog?.('This run began on the GPU, which does not answer now: the rest of it runs on the CPU', 'warn')
   }
-  return backendPromise
+  return backend
 }
 
 /**

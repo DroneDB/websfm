@@ -155,7 +155,7 @@ export default {
   gpu: {
     label: 'Use GPU',
     recommended: 'Recommended',
-    desc: 'On when this browser offers WebGPU. Matching and the dense steps run on the graphics card where they can, else on the CPU.',
+    desc: 'On by default where this browser offers WebGPU. Matching and the dense steps run on the graphics card where WebGPU finds one, else on the CPU.',
   },
   keepAwake: {
     label: 'Keep the screen on during a run',

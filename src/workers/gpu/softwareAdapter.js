@@ -21,3 +21,11 @@ export function adapterFields(info) {
 export function isSoftwareAdapter(info) {
   return Object.values(adapterFields(info)).some((v) => SOFTWARE.some((re) => re.test(v)))
 }
+
+/**
+ * Whether a GPUAdapter runs on the processor: the browser's own flag
+ * (`info.isFallbackAdapter`, on the adapter itself in older browsers) or a name above.
+ */
+export function isSoftwareRenderer(adapter) {
+  return !!(adapter.info?.isFallbackAdapter || adapter.isFallbackAdapter || isSoftwareAdapter(adapter.info))
+}

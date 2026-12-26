@@ -233,3 +233,28 @@ it('edits wait while a step runs, and not for its full bar to go', async () => {
   expect(p.progressOpen.value).toBe(false)
   vi.useRealTimers()
 })
+
+it.each([
+  ['no graphics card behind WebGPU', 'Chrome/140', { info: { architecture: 'swiftshader' } }, false],
+  ['a browser whose WebGPU the matcher does not use', 'Firefox/140', { info: { vendor: 'nvidia' } }, false],
+  ['a graphics card in Chrome', 'Chrome/140', { info: { vendor: 'nvidia' } }, true],
+])('FlexGlue with %s', async (_, userAgent, adapter, runs) => {
+  vi.resetModules() // the answer about the graphics card is kept per page
+  vi.stubGlobal('navigator', { userAgent, gpu: { requestAdapter: async () => adapter } })
+  const pinia = await import('pinia')
+  pinia.setActivePinia(pinia.createPinia())
+  const { useModelsStore } = await import('../stores/useModelsStore.js')
+  const { useMatchesStore } = await import('../stores/useMatchesStore.js')
+  const { useLog } = await import('./useLog.js')
+  const { usePipeline: freshPipeline } = await import('./usePipeline.js')
+  // The download is not granted, so a run that gets as far as asking ends there.
+  const ensureReady = vi.spyOn(useModelsStore(), 'ensureReady').mockResolvedValue(false)
+  const ready = ['a', 'b'].map((uuid) => ({ uuid, name: uuid, kpStatus: 'done', kpCount: 9 }))
+  const { matchAll } = useMatchesStore()
+  const p = freshPipeline({ images: ref(ready), matchAll })
+  await p.runMatch({ matcher: 'flexglue' })
+  await matchAll(ready, { matcher: 'flexglue' })
+  expect(ensureReady).toHaveBeenCalledTimes(runs ? 2 : 0)
+  expect(useLog().entries.value.some((l) => /FlexGlue needs WebGPU/.test(JSON.stringify(l)))).toBe(!runs)
+  vi.unstubAllGlobals()
+})

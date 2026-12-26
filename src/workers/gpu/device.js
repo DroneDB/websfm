@@ -5,7 +5,9 @@
 // pure/DOM-free). Returns null whenever GPU is unavailable so callers can fall
 // back to the WASM path.
 
+import { RETRY_AFTER_MS, requestGpuAdapter } from './deviceAdapter.js'
 import { gpuMeasurement } from './gpuTiming.js'
+import { isSoftwareRenderer } from './softwareAdapter.js'
 
 let devicePromise = null
 // The browser's reason for the last device it lost ({ reason, message }), kept after the
@@ -40,15 +42,16 @@ export function isGpuAvailable() {
 // A failed acquisition (no adapter, the device refused) is tried again once
 // RETRY_AFTER_MS has passed: the GPU may come back (its process restarting after a loss),
 // and a worker lives for the session. Not on every call, so a machine without a usable
-// GPU does not ask for an adapter per image.
-const RETRY_AFTER_MS = 30_000
+// GPU does not ask for an adapter per image. When an adapter is asked for, and that a
+// software one is none, is deviceAdapter.js; `allowSoftware` (a check on a software GPU)
+// counts only for the call that acquires the device, which later calls share.
 let failedAt = 0
-export function ensureDevice({ now = Date.now } = {}) {
+export function ensureDevice({ now = Date.now, allowSoftware = false } = {}) {
   if (!isGpuAvailable()) return Promise.resolve(null)
   if (devicePromise && failedAt && now() - failedAt >= RETRY_AFTER_MS) devicePromise = null
   if (!devicePromise) {
     failedAt = 0
-    devicePromise = initDevice().then((state) => {
+    devicePromise = initDevice({ now, allowSoftware }).then((state) => {
       if (!state) failedAt = now()
       return state
     })
@@ -56,9 +59,9 @@ export function ensureDevice({ now = Date.now } = {}) {
   return devicePromise
 }
 
-async function initDevice() {
+async function initDevice(options) {
   try {
-    const request = () => navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    const request = () => requestGpuAdapter(options)
     let adapter = await request()
     if (!adapter) return null
 
@@ -99,7 +102,7 @@ async function initDevice() {
       adapter,
       info: {},
       limits: device.limits,
-      isFallback: !!adapter.isFallbackAdapter,
+      isFallback: isSoftwareRenderer(adapter),
       lossInfo: null,
     }
     device.lost.then((info) => {

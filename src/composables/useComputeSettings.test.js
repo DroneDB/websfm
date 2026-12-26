@@ -41,6 +41,35 @@ describe('useComputeSettings hardware budget wiring', () => {
     expect(render(recs.depthmap.quality.reason)).toContain('8 GB')
   })
 
+  it('turns the GPU off by default where WebGPU only renders in software, and stores nothing', async () => {
+    const storage = memoryStorage()
+    vi.stubGlobal('localStorage', storage)
+    const adapter = { info: { architecture: 'swiftshader' } }
+    vi.stubGlobal('navigator', { hardwareConcurrency: 8, gpu: { requestAdapter: async () => adapter } })
+    const { useComputeSettings } = await import('./useComputeSettings.js')
+    const settings = useComputeSettings()
+
+    await vi.waitFor(() => expect(settings.useGpu.value).toBe(false))
+    expect(storage.getItem('websfm.compute.useGpu')).toBeNull()
+  })
+
+  it('keeps the GPU on when WebGPU gave no adapter yet, and only shows that none was found', async () => {
+    vi.useFakeTimers()
+    let adapter = null
+    vi.stubGlobal('navigator', { hardwareConcurrency: 8, gpu: { requestAdapter: async () => adapter } })
+    const { useComputeSettings } = await import('./useComputeSettings.js')
+    const settings = useComputeSettings()
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(settings.gpuFound.value).toBe(false)
+    expect(settings.useGpu.value).toBe(true)
+
+    adapter = { info: { vendor: 'nvidia' } }
+    await vi.advanceTimersByTimeAsync(30_000)
+    useComputeSettings()
+    await vi.waitFor(() => expect(settings.gpuFound.value).toBe(true))
+    vi.useRealTimers()
+  })
+
   it('preserves a manual safety limit and can reset it to automatic', async () => {
     const storage = memoryStorage({ 'websfm.dense.memBudgetGb': '3' })
     vi.stubGlobal('localStorage', storage)

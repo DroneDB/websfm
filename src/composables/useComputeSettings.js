@@ -1,7 +1,9 @@
 import { prefGet, prefSet, prefRemove } from '../utils/localPrefs.js'
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
+import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
+import { isSoftwareRenderer } from '../workers/gpu/softwareAdapter.js'
 import { DEFAULT_BUDGET_BYTES, MAX_BUDGET_BYTES, deviceBudget } from '../core/dense/memBudget.js'
 import { capacityForWorking, deviceTotalBytes, workingBytesFor } from '../core/memLedger.js'
 import { setMemoryRuntime } from '../stores/memory.js'
@@ -125,13 +127,32 @@ setMemoryRuntime(runtimeBudget)
 // an operation fails, and an explicit user opt-out remains persisted.
 const GPU_KEY = 'websfm.compute.useGpu'
 const storedGpu = prefGet(GPU_KEY)
-// Prefer WebGPU on first use when the browser exposes it. The worker still performs
-// the authoritative adapter/device probe and safely falls back to WASM, while a
-// stored true/false remains an explicit user choice on later visits.
-const gpuApiAvailable = typeof navigator !== 'undefined' && !!navigator.gpu
-const useGpu = ref(storedGpu == null ? gpuApiAvailable : storedGpu === 'true')
-
-watch(useGpu, (v) => prefSet(GPU_KEY, String(!!v)))
+// Prefer WebGPU on first use, unless this browser is known for good to have no GPU (no
+// API, or an adapter that renders in software). The worker performs the authoritative
+// adapter/device probe and safely falls back to WASM, so an empty answer here, which may
+// be the GPU process still starting, turns nothing off. A stored true/false remains an
+// explicit user choice on later visits; the answer of the probe is never stored.
+const chosenGpu = ref(storedGpu == null ? null : storedGpu === 'true')
+const hasGpuApi = !!globalThis.navigator?.gpu
+const softwareOnly = ref(false)
+// What the last probe found, for a dialog to show: a run goes by `useGpu`. The browser's
+// API stands for it until the probe has answered.
+const gpuFound = ref(hasGpuApi)
+let adapterSeen = false
+async function probeGpu() {
+  if (adapterSeen) return
+  const adapter = await requestGpuAdapter({ allowSoftware: true })
+  adapterSeen = !!adapter
+  softwareOnly.value = adapterSeen && isSoftwareRenderer(adapter)
+  gpuFound.value = adapterSeen && !softwareOnly.value
+}
+const useGpu = computed({
+  get: () => chosenGpu.value ?? (hasGpuApi && !softwareOnly.value),
+  set: (v) => {
+    chosenGpu.value = !!v
+    prefSet(GPU_KEY, String(!!v))
+  },
+})
 
 // 0 means automatic (one worker per available core minus the UI thread, capped
 // at MAX_POOL_SIZE). A lower manual value is useful on memory-constrained devices.
@@ -140,6 +161,7 @@ const storedWorkers = Number(prefGet(WORKERS_KEY))
 const workerCount = ref(storedWorkers > 0 ? Math.min(MAX_POOL_SIZE, Math.round(storedWorkers)) : 0)
 
 export function useComputeSettings() {
+  void probeGpu()
   const memBudgetGb = computed(() => projectBudgetGb() ?? ownBudgetGb.value)
   const memBudgetAuto = computed(() =>
     projectLimits() ? openProjectEntry().dataset.memBudgetGb == null : ownBudgetAuto.value,
@@ -217,6 +239,7 @@ export function useComputeSettings() {
     recommendForDataset,
     useGpu,
     setUseGpu,
+    gpuFound,
     workerCount,
     setWorkerCount,
     MAX_POOL_SIZE,

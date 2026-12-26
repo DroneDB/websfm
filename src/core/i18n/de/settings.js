@@ -152,7 +152,7 @@ export default {
   gpu: {
     label: 'GPU verwenden',
     recommended: 'Empfohlen',
-    desc: 'An, wenn dieser Browser WebGPU bietet. Matching und die dichten Schritte laufen, wo sie können, auf der Grafikkarte, sonst auf der CPU.',
+    desc: 'Standardmäßig an, wenn dieser Browser WebGPU bietet. Matching und die dichten Schritte laufen auf der Grafikkarte, wenn WebGPU eine findet, sonst auf der CPU.',
   },
   keepAwake: {
     label: 'Bildschirm während eines Laufs anlassen',

@@ -6,6 +6,7 @@ import { useModelsStore } from '../stores/useModelsStore.js'
 import { useLog } from './useLog.js'
 import { learnedDetector, lightGlueModelFor } from '../core/features/learnedDetectors.js'
 import { flexGlueModelIds } from '../core/features/flexglue.js'
+import { resolveBackend } from '../core/features/ort.js'
 import { MATCH_DEFAULTS } from '../core/defaults.user.js'
 import { FUSION_STEPS, SPARSE_STEPS } from '../core/runSteps.js'
 import { isMsg, msg } from '../core/i18n/msg.js'
@@ -422,8 +423,8 @@ export function usePipeline({
     const lg = settings.matcher === 'lightglue' ? lightGlueModelFor(ready) : null
     if (lg?.ok && !(await ensureModels([lg.modelId]))) return refused('LightGlue model download was cancelled', true)
     // FlexGlue: its image features model (supplied by the user) and the matcher of the
-    // chosen depth, where the browser can run it at all (matchAll says why when not).
-    if (settings.matcher === 'flexglue' && globalThis.navigator?.gpu) {
+    // chosen depth, where this browser and computer can run it at all (matchAll says why when not).
+    if (settings.matcher === 'flexglue' && (await resolveBackend()) === 'webgpu') {
       if (!(await ensureModels(flexGlueModelIds(settings.fgDepth ?? MATCH_DEFAULTS.fgDepth))))
         return refused('FlexGlue model download was cancelled', true)
     }

@@ -108,7 +108,8 @@ project.<!-- /hub:omit -->
 
 ## Supported browsers
 **Chrome and Edge** support everything; WebGPU (depth maps and matching on the graphics
-card) depends on the driver. **Firefox** runs the whole pipeline: matching, depth maps
+card) depends on the driver. A WebGPU that only renders in software, on the processor,
+counts as none. **Firefox** runs the whole pipeline: matching, depth maps
 and texturing use the graphics card where Firefox offers WebGPU<!-- hub:omit -->, the learned detectors
 and matchers run on the CPU<!-- /hub:omit -->. It starts with a 5 GB memory budget (raise it in Settings ▸
 Compute), keeps projects in browser storage only, and downloads large exports rather

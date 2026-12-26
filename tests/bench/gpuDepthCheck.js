@@ -7,8 +7,9 @@ import { computeDepthMapGPU } from '/src/workers/gpu/depthMapGpu.js'
 import { ensureDevice } from '/src/workers/gpu/device.js'
 import { PATCHMATCH_CASES, runPatchmatchCase, caseFailures } from './patchmatchCases.js'
 
-window.check = async () => {
-  const st = await ensureDevice()
+// `software`: the check runs on a software GPU, which the app itself would not take.
+window.check = async ({ software = false } = {}) => {
+  const st = await ensureDevice({ allowSoftware: software })
   const i = st?.info ?? {}
   const out = {
     adapter: st ? `${i.vendor ?? '?'} / ${i.architecture ?? '?'}${st.isFallback ? ' [software]' : ''}` : null,

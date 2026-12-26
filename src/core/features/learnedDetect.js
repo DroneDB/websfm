@@ -43,7 +43,7 @@ function sizeOverflowError(label, w, h) {
 // One cached session per `${modelKey}:${backend}` — a modelKey can hold both a
 // WebGPU and a WASM session if we fall back mid-run (see detectLearned).
 const sessions = new Map()
-// Model keys whose first (shader-compiling) inference has already run.
+// `${modelKey}:${backend}` whose first (on WebGPU, shader-compiling) inference has run.
 const warmedUp = new Set()
 // Once the WebGPU path fails for a modelKey (OOM / device error on a run) we
 // remember the SMALLEST input (pixel count) it failed at and use CPU WASM for
@@ -63,7 +63,7 @@ const unsupportedOp = (err) => /not (yet )?supported|not implemented/i.test(err?
 // machine has no usable WebGPU adapter (resolveBackend gates that to Chromium +
 // adapter); else WebGPU. Returns { backend, reason } so the caller can log an
 // honest explanation instead of the generic "Chromium-only" line.
-async function chooseBackend(spec, modelKey, npix) {
+async function chooseBackend(spec, modelKey, npix, { runId, runBackend, onLog }) {
   if (spec.webgpu === false)
     return { backend: 'wasm', reason: `ONNX Runtime's WebGPU path lacks an operator ${spec.label} needs` }
   const failedAt = gpuFailedAtPx.get(modelKey)
@@ -75,7 +75,7 @@ async function chooseBackend(spec, modelKey, npix) {
         : 'its WebGPU path lacks an operator — every input stays on CPU',
     }
   }
-  const backend = await resolveBackend()
+  const backend = await resolveBackend(runId, runBackend, onLog)
   return {
     backend,
     reason: backend === 'webgpu' ? '' : 'WebGPU via ORT is Chromium-only for now — use Chrome/Edge for GPU speed',
@@ -141,20 +141,25 @@ export function classifyOutputs(results, outputNames, dim) {
  * @param {number} [opts.maxKeypoints=5000]  keep top-K by score (0 = all)
  * @param {ArrayBuffer|Uint8Array|string} [opts.model]  onnx source (default: the registry URL)
  * @param {string} [opts.modelKey=spec.modelId]  session-cache key
- * @returns {Promise<{keypoints:{x:number,y:number,score:number}[], descriptors:Float32Array, dim:number}>}
+ * @param {unknown} [opts.runId=0]  the run this image belongs to: its images share a backend
+ *        (ort.js resolveBackend). Calls that name none count as one run.
+ * @param {'webgpu'|'wasm'} [opts.runBackend]  the backend the run is on, if known
+ * @returns {Promise<{keypoints:{x:number,y:number,score:number}[], descriptors:Float32Array, dim:number,
+ *   runBackend?:string}>}  runBackend: what this image ran on, for the rest of the run
  */
 export async function detectLearned(spec, pixels, w, h, opts = {}) {
   const { label, channels } = spec
-  const { maxKeypoints = 5000, model = modelUrl(spec.modelId), modelKey = spec.modelId, onLog } = opts
-  let { backend, reason } = await chooseBackend(spec, modelKey, w * h)
-  let session = await getSession(label, model, modelKey, backend, onLog, reason)
+  const { maxKeypoints = 5000, model = modelUrl(spec.modelId), modelKey = spec.modelId, runId = 0, onLog } = opts
+  const choice = await chooseBackend(spec, modelKey, w * h, { runId, runBackend: opts.runBackend, onLog })
+  let { backend } = choice
+  let session = await getSession(label, model, modelKey, backend, onLog, choice.reason)
 
   // Tensor data is consumed by run(); build fresh copies so the WASM re-run after
   // a WebGPU failure isn't handed an already-consumed buffer.
   const makeInput = () => tensor('float32', pixels.slice(), [1, channels, h, w])
   // On WebGPU the first run() compiles the graph's shaders — often the real
   // first-image cost (not createSession). Time it once so a stall here is visible.
-  const first = !warmedUp.has(modelKey)
+  const first = !warmedUp.has(`${modelKey}:${backend}`)
   if (first)
     onLog?.(
       `${label}: first inference on ${w}×${h} on ${backend}` +
@@ -173,10 +178,10 @@ export async function detectLearned(spec, pixels, w, h, opts = {}) {
     // GPU path failed (OOM/std::bad_alloc at this resolution, unsupported op,
     // device lost). Record the failure SIZE for this model — smaller inputs
     // (e.g. tiles) may still fit — drop the bad session, and re-run this image
-    // on CPU WASM: same graph, same outputs, just slower.
+    // on CPU WASM. The result says so, and the run stays on the CPU (computeClient.js).
     onLog?.(
       `${label}: WebGPU path failed at ${w}×${h} (${err?.message || err}) — ` +
-        'falling back to CPU WASM for inputs this size or larger',
+        'falling back to CPU WASM for the rest of this run, and later for inputs this size or larger',
     )
     const npix = w * h
     const prev = gpuFailedAtPx.get(modelKey)
@@ -193,12 +198,16 @@ export async function detectLearned(spec, pixels, w, h, opts = {}) {
     }
   }
   if (first) {
-    warmedUp.add(modelKey)
+    warmedUp.add(`${modelKey}:${backend}`)
     onLog?.(
       `${label}: first inference done in ${Math.round(performance.now() - tRun)} ms on ${backend}; subsequent images reuse the compiled graph`,
     )
   }
-  return parseDetections(results, session.outputNames, spec, maxKeypoints)
+  return {
+    ...parseDetections(results, session.outputNames, spec, maxKeypoints),
+    // A detector that never runs on the GPU says nothing about the run.
+    runBackend: spec.webgpu === false ? undefined : backend,
+  }
 }
 
 /**

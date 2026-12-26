@@ -156,8 +156,9 @@ export function makeReferenceGcpOps({ rasterize }) {
   // tiles: `rotationDeg` turns it first (rotateGray), and the returned points are
   // back in the unturned raster's samples. Keypoints near nodata are dropped, as
   // `inside` does for SIFT. → { kps (Keypoints in the turned canvas, for LightGlue),
-  // points, descriptors, width, height } with the turned canvas' size.
-  async function learnedFeatures(spec, raster, rotationDeg, onLog) {
+  // points, descriptors, width, height } with the turned canvas' size. `run` names the
+  // search the features are for, and takes the backend it is on (core/features/ort.js).
+  async function learnedFeatures(spec, raster, rotationDeg, onLog, run) {
     const n = raster.width * raster.height,
       gray = new Float32Array(n)
     for (let i = 0; i < n; i++) gray[i] = raster.data[i * 4] / 255
@@ -175,10 +176,12 @@ export function makeReferenceGcpOps({ rasterize }) {
           y * tile.w,
         )
       for (let c = 1; c < spec.channels; c++) planar.copyWithin(c * tile.w * tile.h, 0, tile.w * tile.h)
-      const { keypoints, descriptors } = await detectLearned(spec, planar, tile.w, tile.h, {
+      const { keypoints, descriptors, runBackend } = await detectLearned(spec, planar, tile.w, tile.h, {
         maxKeypoints: LIGHTGLUE_KEYPOINTS,
         onLog,
+        ...run,
       })
+      run.runBackend = runBackend ?? run.runBackend
       keypoints.forEach((k, i) => {
         const x = k.x + tile.x,
           y = k.y + tile.y
@@ -315,6 +318,7 @@ export function makeReferenceGcpOps({ rasterize }) {
       if (!learnedCache.has(key)) learnedCache.set(key, make())
       return learnedCache.get(key)
     }
+    const run = { runId: Symbol('Find GCPs'), runBackend: undefined }
     const onLog = (m, level = 'debug') => emit?.('log', [m, level, 'Georeferencing'])
     // One learned look at a reference rect under a hypothesis { scale, rotationDeg }
     // → the same shape as look(), or null.
@@ -334,12 +338,12 @@ export function makeReferenceGcpOps({ rasterize }) {
           overviews: true,
         })
         const ref = referenceGray(raw)
-        return ref.coverage < 0.02 ? null : { raw, ref, f: await learnedFeatures(spec, ref, 0, onLog) }
+        return ref.coverage < 0.02 ? null : { raw, ref, f: await learnedFeatures(spec, ref, 0, onLog, run) }
       })
       if (!r || r.f.points.length < 8) return null
       const l = await cached(`l:${localMaxDim}:${rotationDeg}`, async () => {
         const { layout, raster } = await localAt(localMaxDim)
-        return { layout, f: await learnedFeatures(spec, raster, rotationDeg, onLog) }
+        return { layout, f: await learnedFeatures(spec, raster, rotationDeg, onLog, run) }
       })
       if (l.f.points.length < 8) return null
       const { matches } = await matchLightGlue({
@@ -499,8 +503,8 @@ export function makeReferenceGcpOps({ rasterize }) {
       // coarse look (SIFT matched none of Rachel's tiles film to satellite).
       const turn = hypothesisOf(coarse.H).rotationDeg
       const learnedPairs = async (lg, rg) => {
-        const fl = await learnedFeatures(spec, lg, turn, onLog),
-          fr = await learnedFeatures(spec, rg, 0, onLog)
+        const fl = await learnedFeatures(spec, lg, turn, onLog, run),
+          fr = await learnedFeatures(spec, rg, 0, onLog, run)
         if (fl.points.length < 8 || fr.points.length < 8) return []
         const { matches: m } = await matchLightGlue({
           kpsA: fl.kps,

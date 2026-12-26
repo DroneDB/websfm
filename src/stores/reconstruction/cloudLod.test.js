@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 
-const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true }))
+const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true, pool: 1 }))
 vi.mock('../../utils/opfs.js', () => ({
   loadLodFile: vi.fn(async () => {
     if (!worker.filesMissing) return {}
@@ -15,7 +15,11 @@ vi.mock('../../utils/opfs.js', () => ({
   removeLodBuildFiles: vi.fn(async () => true),
 }))
 vi.mock('../../workers/computeClient.js', () => ({
-  POOL_SIZE: 1,
+  get POOL_SIZE() {
+    return worker.pool
+  },
+  buildLodChunk: (...args) => worker.buildLodChunk(...args),
+  finishLodPool: (...args) => worker.finishLodPool(...args),
   buildLod: (...args) => worker.buildLod(...args),
   extractLod: (...args) => worker.extractLod(...args),
   isAbort: (err) => err?.name === 'AbortError',
@@ -24,6 +28,7 @@ vi.mock('../../workers/computeClient.js', () => ({
 const abort = () => Object.assign(new Error('cancelled'), { name: 'AbortError' })
 
 const { createCloudLod, holdLodBuilds, lodWait } = await import('./cloudLod.js')
+const memory = await import('../memory.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
 const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
@@ -415,5 +420,66 @@ describe('a hold on octree builds', () => {
     expect(await run).toBe(true)
     expect(events.slice(0, 4)).toEqual(['reconstruct', 'build a', 'stop a', 'gen-dem'])
     expect(events.slice(4).sort()).toEqual(['build a', 'filter-cloud'])
+  })
+})
+
+describe('the memory of an octree build', () => {
+  const GiB = 1024 ** 3
+  const budget = (gb) => ({ memBudgetBytes: gb * GiB, ramBudgetBytes: gb * GiB, memCapacityBytes: gb * GiB })
+  // A build of `n` chunks of a million points each, held open until the test ends them.
+  function start(n, gb) {
+    memory.setMemoryRuntime(() => budget(gb))
+    worker.pool = 8
+    const open = []
+    const done = []
+    worker.buildLod = vi.fn(async () => ({
+      pooled: { chunks: Array.from({ length: n }, (_, i) => ({ key: [1, i, 0, 0], count: 1e6 })) },
+      extra: {},
+    }))
+    worker.buildLodChunk = vi.fn(
+      ({ index }) => new Promise((resolve) => open.push(() => (done.push(index), resolve({ entries: [], roots: [] })))),
+    )
+    worker.finishLodPool = vi.fn(async () => lod)
+    const { store } = setup({ id: 'a', kind: 'dense', count: 2, pos: new Float32Array(6) })
+    const build = store.buildCloudLod('a')
+    return { open, done, build }
+  }
+  const chunkBytes = 1e6 * 150
+  const end = async (open) => {
+    open.shift()()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  it.each([
+    ['every worker where the budget has room', 10, 8],
+    ['the workers that fit', 2, 5], // 0.8 GB for a step, and for the build
+    ['one worker where nothing is free', 1, 1],
+  ])('builds on %s, over the same chunks', async (_, gb, atOnce) => {
+    const { open, done, build } = start(12, gb)
+    await vi.waitFor(() => expect(open).toHaveLength(atOnce))
+    expect(memory.ledger.used() - 24).toBeCloseTo(atOnce * chunkBytes, -3)
+    // The chunks decide which node a point goes to: their size is not the budget's.
+    expect(worker.buildLod.mock.calls[0][0].pool.chunkMax).toBe(1_789_569)
+    while (done.length < 12) await end(open)
+    expect(await build).toBe(lod)
+    expect(worker.finishLodPool.mock.calls[0][0].parts.map((p) => p.index)).toEqual([...Array(12).keys()])
+    expect(memory.ledger.used()).toBe(0)
+  })
+
+  it('gives its memory back to a step that starts, whose allowance it does not lower', async () => {
+    const { open, done, build } = start(30, 5)
+    await vi.waitFor(() => expect(open).toHaveLength(8))
+    memory.registerHolder('test', () => ({ bytes: 2 * GiB }))
+    const step = memory.openStep('dense', budget(5))
+    expect(step.ramBytes).toBe(2 * GiB)
+    for (let i = 0; i < 8; i++) await end(open)
+    expect(open).toHaveLength(1)
+    // The step ends: the next chunks go to every worker again.
+    step.release()
+    await end(open)
+    expect(open).toHaveLength(8)
+    memory.registerHolder('test', () => ({ bytes: 0 }))
+    while (done.length < 30) await end(open)
+    await build
   })
 })

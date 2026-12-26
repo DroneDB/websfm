@@ -246,6 +246,8 @@ export function createPhotoClient({
   const attach = (mi, m, value, chunks, ownBytes) => ({
     ...value,
     chunks,
+    last: -1, // the chunk sampled last (orthoWindow.js sampleCut), and its memory
+    lastChunk: null,
     mi,
     ownBytes,
     map: mapOf ? mapOf(mi, m, value) : value.map,

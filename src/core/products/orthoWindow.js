@@ -61,16 +61,40 @@ export class CutMiss extends Error {
 
 // undistort.js sampleRgbBilinear on a photo's cut: the same pixels, clamped to the edges
 // of the whole photo, and the same arithmetic. Only the place of a pixel differs: tile n of
-// the cut is in chunk n >> CHUNK_SHIFT.
+// the cut is in chunk n >> CHUNK_SHIFT. In three functions, each small enough for the engine
+// to inline it into the loop over the cells.
 function sampleCut(photo, x, y, out) {
-  const { chunks, width: w, height: h, tiles } = photo
-  const x0 = Math.max(0, Math.min(w - 1, Math.floor(x)))
-  const y0 = Math.max(0, Math.min(h - 1, Math.floor(y)))
-  const x1 = Math.min(w - 1, x0 + 1),
-    y1 = Math.min(h - 1, y0 + 1)
+  const right = photo.width - 1,
+    bottom = photo.height - 1
+  const x0 = Math.max(0, Math.min(right, Math.floor(x))),
+    y0 = Math.max(0, Math.min(bottom, Math.floor(y)))
   const fx = x - x0,
     fy = y - y0
-  const nx = Math.ceil(w / PHOTO_TILE)
+  const inX = x0 & TILE_MASK,
+    inY = y0 & TILE_MASK
+  if (inX === TILE_MASK || inY === TILE_MASK) return sampleAcross(photo, x0, y0, fx, fy, out)
+  // Most samples lie in one tile: one lookup, one chunk.
+  const t = photo.tiles[(y0 >> TILE_SHIFT) * ((right >> TILE_SHIFT) + 1) + (x0 >> TILE_SHIFT)]
+  if (t < 0) throw new CutMiss(photo.mi)
+  // The next sample is mostly in the same chunk: kept at the photo, its pixels need not wait
+  // for the lookup (a tenth of the time of a sample).
+  const c = t >> CHUNK_SHIFT
+  if (c !== photo.last) {
+    photo.last = c
+    photo.lastChunk = photo.chunks[c]
+  }
+  const d = photo.lastChunk,
+    i00 = (t & CHUNK_MASK) * TILE_BYTES + 3 * ((inY << TILE_SHIFT) + inX),
+    i10 = x0 < right ? i00 + 3 : i00,
+    down = y0 < bottom ? 3 * PHOTO_TILE : 0
+  mix(d, i00, d, i10, d, i00 + down, d, i10 + down, fx, fy, out)
+}
+
+// sampleCut where the four pixels may lie in more than one tile.
+function sampleAcross({ chunks, tiles, width, height, mi }, x0, y0, fx, fy, out) {
+  const x1 = Math.min(width - 1, x0 + 1),
+    y1 = Math.min(height - 1, y0 + 1)
+  const nx = (width + TILE_MASK) >> TILE_SHIFT
   const tx0 = x0 >> TILE_SHIFT,
     tx1 = x1 >> TILE_SHIFT,
     row0 = (y0 >> TILE_SHIFT) * nx,
@@ -79,18 +103,24 @@ function sampleCut(photo, x, y, out) {
     t10 = tiles[row0 + tx1],
     t01 = tiles[row1 + tx0],
     t11 = tiles[row1 + tx1]
-  if (t00 < 0 || t10 < 0 || t01 < 0 || t11 < 0) throw new CutMiss(photo.mi)
-  const in0 = (y0 & TILE_MASK) << TILE_SHIFT,
-    in1 = (y1 & TILE_MASK) << TILE_SHIFT
-  const d00 = chunks[t00 >> CHUNK_SHIFT],
-    one = t00 === t11 // (most samples lie in one tile)
-  const d10 = one ? d00 : chunks[t10 >> CHUNK_SHIFT],
-    d01 = one ? d00 : chunks[t01 >> CHUNK_SHIFT],
-    d11 = one ? d00 : chunks[t11 >> CHUNK_SHIFT]
-  const i00 = (t00 & CHUNK_MASK) * TILE_BYTES + 3 * (in0 + (x0 & TILE_MASK)),
-    i10 = (t10 & CHUNK_MASK) * TILE_BYTES + 3 * (in0 + (x1 & TILE_MASK)),
-    i01 = (t01 & CHUNK_MASK) * TILE_BYTES + 3 * (in1 + (x0 & TILE_MASK)),
-    i11 = (t11 & CHUNK_MASK) * TILE_BYTES + 3 * (in1 + (x1 & TILE_MASK))
+  if (t00 < 0 || t10 < 0 || t01 < 0 || t11 < 0) throw new CutMiss(mi)
+  const place = (t, x, y) => (t & CHUNK_MASK) * TILE_BYTES + 3 * (((y & TILE_MASK) << TILE_SHIFT) + (x & TILE_MASK))
+  mix(
+    chunks[t00 >> CHUNK_SHIFT],
+    place(t00, x0, y0),
+    chunks[t10 >> CHUNK_SHIFT],
+    place(t10, x1, y0),
+    chunks[t01 >> CHUNK_SHIFT],
+    place(t01, x0, y1),
+    chunks[t11 >> CHUNK_SHIFT],
+    place(t11, x1, y1),
+    fx,
+    fy,
+    out,
+  )
+}
+
+function mix(d00, i00, d10, i10, d01, i01, d11, i11, fx, fy, out) {
   for (let c = 0; c < 3; c++) {
     const top = d00[i00 + c] * (1 - fx) + d10[i10 + c] * fx
     const bot = d01[i01 + c] * (1 - fx) + d11[i11 + c] * fx

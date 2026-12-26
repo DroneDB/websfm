@@ -73,7 +73,7 @@ describe('a step’s memory', () => {
   })
 
   it('takes the automatic total for such a step under a budget that is one step’s working memory', () => {
-    setMemoryRuntime(() => ({}), 16 * GiB)
+    setMemoryRuntime(() => ({}), { automaticBytes: 16 * GiB })
     registerHolder('test', () => ({ bytes: 3 * GiB }))
     const unmarked = { memBudgetBytes: 2 * GiB, ramBudgetBytes: 2 * GiB }
     const step = openStep('mesh', unmarked, { heldWithin: true, takesFree: true })

@@ -99,7 +99,8 @@ export function deviceTotalBytes(reportedGB, { deviceTotals, unknownDeviceTotalG
  *    project says so (`heldWithin`): what is held then comes off its working memory. The
  *    idle workers' heaps never do: such a value was always beside them. It never said what
  *    a computer has, so what is free then is what the automatic total (`automaticBytes`)
- *    leaves, and never less than the step's own memory.
+ *    leaves, or the step's own memory where that is more and the memory the computer
+ *    reports (`reportedBytes`) has room for it.
  * `vramBytes`: the step's GPU memory, where the GPU shares the computer's. It comes out
  * of the room beside the working memory first.
  * → { ramBytes (all the step may use), poolBytes (of it in ArrayBuffers), freeBytes (all
@@ -117,6 +118,7 @@ export function stepAllowance({
   defaultBytes = 2 * GiB,
   tuning = MEMORY_TUNING,
   automaticBytes = deviceTotalBytes(null, tuning),
+  reportedBytes = Infinity,
 }) {
   const base = tuning.tabBaseMiB * MiB
   const buffers = amount(settings.memBudgetBytes)
@@ -126,7 +128,8 @@ export function stepAllowance({
   const idle = amount(idleBytes)
   const vram = amount(vramBytes)
   const within = heldWithin && !total
-  const room = (total || automaticBytes) - base - held - idle - vram
+  const roomIn = (bytes) => bytes - base - held - idle - vram
+  const room = roomIn(total || automaticBytes)
   const ram = total
     ? Math.min(amount(settings.memWorkingBytes) || workingBytesFor(total, tuning.workingPoints), room)
     : working - vram - (within ? held : amount(reservedBytes))
@@ -141,7 +144,7 @@ export function stepAllowance({
   return {
     ramBytes,
     poolBytes: Math.max(1, Math.floor(pool)),
-    freeBytes: Math.max(total ? 1 : ramBytes, Math.round(room)),
+    freeBytes: Math.max(1, Math.round(total ? room : Math.max(room, Math.min(ramBytes, roomIn(reportedBytes))))),
     capacityBytes: total || working + held + idle + base,
     heldBytes: held + idle,
     vramBytes: vram,

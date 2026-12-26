@@ -118,7 +118,10 @@ function runtimeBudget() {
     ...(budgetScope() === TAB && !projectLimits() ? { memWorkingBytes: Math.round(ownWorkingBytes(bytes)) } : {}),
   }
 }
-setMemoryRuntime(runtimeBudget, deviceBudgetInfo.capacityBytes)
+setMemoryRuntime(runtimeBudget, {
+  automaticBytes: deviceBudgetInfo.capacityBytes,
+  reportedBytes: deviceBudgetInfo.deviceMemoryGB > 0 ? deviceBudgetInfo.deviceMemoryGB * GiB : undefined,
+})
 
 // useGpu: prefer the experimental WebGPU backends (brute-force + LightGlue matching,
 // PatchMatch depth maps) automatically on capable browsers. A property of *this browser/GPU*,

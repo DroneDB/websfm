@@ -98,8 +98,13 @@ describe('what a step may use', () => {
     const automatic = { heldWithin: true, automaticBytes: 10 * GiB }
     expect(allowance(step(2), 3, automatic)).toMatchObject({ ramBytes: 1, freeBytes: 6 * GiB })
     expect(allowance(step(2), 30, automatic).freeBytes).toBe(1)
-    // Never less than the step's own memory, and with no word of the computer the smallest.
+    // The step's own memory where that is more, as far as the computer has it; with no word
+    // of the computer the smallest total.
     expect(allowance(step(12), 1, automatic).freeBytes).toBe(11 * GiB)
+    const small = { heldWithin: true, automaticBytes: 5 * GiB, reportedBytes: 8 * GiB }
+    expect(allowance(step(12), 1, small).freeBytes).toBe(6 * GiB)
+    expect(allowance(step(12), 9, small).freeBytes).toBe(1)
+    expect(allowance(step(2), 1, small).freeBytes).toBe(3 * GiB)
     expect(allowance(step(2), 1, { heldWithin: true }).freeBytes).toBe(3 * GiB)
   })
 

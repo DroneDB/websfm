@@ -38,6 +38,8 @@ import { RECONSTRUCT_DEFAULTS, RECONSTRUCT_PRESETS } from '/src/core/defaults.us
 import { flexGlueModelIds } from '/src/core/features/flexglue.js'
 import { learnedDetector, lightGlueModelIdFor } from '/src/core/features/learnedDetectors.js'
 import { LOD_MIN_POINTS } from '/src/core/lod/build.js'
+import { openLodReader } from '/src/core/lod/reader.js'
+import { isPersistedMatchEntry } from '/src/core/features/matchStorage.js'
 import { MODEL_CACHE_NAME, modelUrl } from '/src/core/models/registry.js'
 import { cameraPositionCheck, gcpCheck } from '/src/core/eval/positionCheck.js'
 import { applySimilarity, frameFromSimilarity } from '/src/core/products/georef.js'
@@ -69,12 +71,15 @@ import { adapterFields, isSoftwareAdapter } from '/src/workers/gpu/softwareAdapt
 import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
 import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
-import { KP_STRIDE } from '/src/core/features/keypoints.js'
 import { createProbe } from './probe.js'
 import {
+  addedTo,
   bytesDigest,
+  createPointSet,
   keyedDigest,
   keypointsDigest,
+  meshContentDigest,
+  modelsDigest,
   pairDigest,
   partsDigest,
   pointSetDigest,
@@ -183,6 +188,17 @@ const engine = (work) =>
   })
 
 const editClouds = (...args) => engine(() => recon.editClouds(...args))
+
+// The mesh the last mesh, decimate or texture stage added, which its digest covers: null
+// when it added none, however many the project held before.
+let addedMesh = null
+async function withAddedMesh(work, wanted = () => true) {
+  addedMesh = null
+  const before = recon.clouds.map(toRaw)
+  const run = await work()
+  addedMesh = addedTo(before, recon.clouds.map(toRaw), (c) => c.kind === 'mesh' && wanted(c))
+  return { run, mesh: addedMesh }
+}
 
 // A stage's keys that are no dialog setting but an internal tuning value (`sfm.secondaryMinImages`,
 // `sfm.baSolver.direct`) are set as Debug ▸ Flags sets them, checked as the console's `set`
@@ -545,7 +561,9 @@ async function detectDigest() {
   for (const img of images.images.filter((i) => i.kpStatus === 'done')) {
     const kps = await images.readKeypoints(img)
     const descriptors = await opfs.loadDescriptors(projects.currentProjectId, img.uuid)
-    entries.push([img.name, await keypointsDigest({ data: kps?.data, stride: KP_STRIDE, descriptors })])
+    const { detector = null, descDim = null, descNorm = null, detectScale = null } = img
+    const about = { detector, descDim, descNorm, detectScale }
+    entries.push([img.name, await keypointsDigest({ data: kps?.data, rgb: kps?.rgb, descriptors, about })])
   }
   return keyedDigest(entries)
 }
@@ -554,17 +572,24 @@ async function matchDigest() {
   const names = byName()
   const entries = []
   for (const [id, e] of matches.matchStore) {
-    if (!(e.nMatches > 0)) continue
+    // A pair that was tried and rejected is stored too, without matches.
+    if (!isPersistedMatchEntry(e)) continue
     const [nameA, nameB] = id.split('--').map((u) => names.get(u) ?? u)
-    const pair = { nameA, nameB, matches: await matches.readPairMatches(id), F: e.F ? toRaw(e.F) : null }
-    entries.push(await pairDigest(pair))
+    const list = e.nMatches > 0 ? await matches.readPairMatches(id) : null
+    entries.push(await pairDigest({ ...toRaw(e), nameA, nameB, matches: list, F: e.F ? toRaw(e.F) : null }))
   }
   return keyedDigest(entries)
 }
 
+// Every sparse model of the run: the main one, and those it could not join to it.
 async function reconDigest() {
-  const cloud = recon.mainSparseCloud
-  if (!cloud?.points) return null
+  const main = recon.mainSparseCloud
+  if (!main?.points) return null
+  const others = recon.clouds.filter((c) => c.kind === 'sparse' && c.secondary && c.id !== main.id)
+  return modelsDigest(await modelDigest(main), await Promise.all(others.map(modelDigest)))
+}
+
+async function modelDigest(cloud) {
   const names = byName()
   const imageOf = new Map(images.images.map((i) => [i.uuid, i]))
   const lensOf = makeFrameModelResolver({
@@ -573,15 +598,27 @@ async function reconDigest() {
     sensors: sensorsStore.sensors,
   })
   const cameras = [...cloud.cameras].map(([uuid, c]) => {
-    const { dist, selfCal, fiducial } = lensOf(imageOf.get(uuid) ?? { uuid })
-    return { name: names.get(uuid) ?? uuid, R: c.R, t: c.t, K: c.K, dist, selfCal, fiducial }
+    const { dist, selfCal, fiducial, refraction = null } = lensOf(imageOf.get(uuid) ?? { uuid })
+    return { name: names.get(uuid) ?? uuid, ...toRaw(c), dist, selfCal, fiducial, refraction }
   })
+  // What the calibration adds to each camera's lens: the precision of a group's terms. A
+  // sensor's id is the project's own, so a group goes by its photos.
+  const groups = (cloud.calibration?.groups ?? []).map(({ sensorId, imageUuid, ...group }) => ({
+    ...group,
+    photos: images.images
+      .filter((i) => (imageUuid ? i.uuid === imageUuid : i.sensorId === sensorId))
+      .map((i) => i.name)
+      .sort(),
+  }))
+  const about = { groups, heldFrame: cloud.heldFrame ?? null }
   const points = toRaw(cloud.points)
   const viewNames = points.viewUuids.map((u) => names.get(u) ?? u)
-  return sparseDigest({ cameras, points, viewNames }, names)
+  const pairCheck = cloud.pairCheck ? toRaw(cloud.pairCheck) : null
+  return sparseDigest({ cameras, points: points.columns(), viewNames, pairCheck, about }, names)
 }
 
-// Every plane of every saved map: depth, cost, normals and colours.
+// Every plane of every saved map (depth, cost, normals, colours), its camera and the photos
+// it was matched against.
 async function depthDigest() {
   const names = byName()
   const maps = await opfs.loadDepthFiles(projects.currentProjectId, [...recon.depthMapsMeta])
@@ -591,7 +628,8 @@ async function depthDigest() {
     for (const [plane, file] of Object.entries(m.files))
       planes[plane] = file ? await bytesDigest(await file.arrayBuffer()) : null
     const name = names.get(m.uuid) ?? m.uuid
-    entries.push([name, await partsDigest({ width: m.width, height: m.height, ...planes })])
+    const { width, height, K, R, t, sources = null, normalsOct = false } = m
+    entries.push([name, await partsDigest({ width, height, K, R, t, sources, normalsOct, ...planes }, names)])
   }
   return keyedDigest(entries)
 }
@@ -604,7 +642,26 @@ async function denseDigest() {
     pos: toRaw(c.pos),
     col: c.col ? toRaw(c.col) : null,
     nrm: c.nrm ? toRaw(c.nrm) : null,
+    attributes: c.attributes ? toRaw(c.attributes) : null,
   })
+}
+
+// An octree in the project's lod/ folder, named as its build named it: the points of all
+// its nodes as a set, and what the cloud's record says of them. Which node holds a point
+// (the file's bytes) depends on the order of the cloud's points, which is no result.
+async function octreeDigest(name) {
+  const lod = recon.clouds.find((c) => c.lod?.dataFile === `${name}.lod`)?.lod
+  if (!lod?.hierarchyFile) return null
+  const id = projects.currentProjectId
+  const [data, hierarchy] = await Promise.all([
+    opfs.loadLodFile(id, lod.dataFile),
+    opfs.loadLodFile(id, lod.hierarchyFile),
+  ])
+  const reader = await openLodReader(lod, { data, hierarchy })
+  const set = createPointSet()
+  for (const node of reader.nodes.values()) set.add(await reader.read(node, { as: 'absolute' }))
+  const { root, layout, spacing, bounds, stats, points } = lod
+  return set.digest({ root, layout, spacing, bounds, stats, points })
 }
 
 // The decoded cells of a stored raster, a fixed number of rows at a time.
@@ -627,17 +684,25 @@ async function demDigest() {
     gsd: d.fullGsd ?? d.gsd,
     originX: d.originX,
     originY: d.originY,
+    crs: d.crs ?? null,
+    verticalDatum: d.verticalDatum ?? null,
   }
+  // The share of each cell that points measured, kept at the overview's size.
+  const support = d.support ? toRaw(d.support) : null
   // A DEM in blocks is its GeoTIFF (its no-data cells are the mask); else the plane.
-  if (d.cog) return partsDigest({ transform, cells: await rasterCells(d.cog) })
-  return partsDigest({ transform, data: toRaw(d.data), mask: d.mask ? toRaw(d.mask) : null })
+  if (d.cog) return partsDigest({ transform, support, cells: await rasterCells(d.cog) })
+  return partsDigest({ transform, support, data: toRaw(d.data), mask: d.mask ? toRaw(d.mask) : null })
 }
 
 async function orthoDigest() {
   const o = recon.ortho
   if (!o?.cog) return null
-  const transform = { width: o.width, height: o.height, gsd: o.gsd, originX: o.originX, originY: o.originY }
-  return partsDigest({ transform, cells: await rasterCells(o.cog) })
+  const { width, height, gsd, originX, originY, crs = null } = o
+  // The photo each coarse cell was taken from: `sources` names the photos of its labels.
+  const sources = o.sourceIndex ? toRaw(o.sourceIndex) : null
+  const labels = o.sourceLabels ? toRaw(o.sourceLabels) : null
+  const transform = { width, height, gsd, originX, originY, crs }
+  return partsDigest({ transform, sources, labels, cells: await rasterCells(o.cog) }, byName())
 }
 
 // The DEM cells that hold a height: from its plane, or from its GeoTIFF when it is in blocks.
@@ -658,18 +723,12 @@ async function demCovered(d) {
   return n
 }
 
-const newestMesh = (textured) => recon.clouds.filter((c) => c.kind === 'mesh' && !!c.texture === textured).pop()
+const meshGeometryDigest = () => (addedMesh ? meshContentDigest(addedMesh) : null)
 
-async function meshGeometryDigest() {
-  const m = newestMesh(false) ?? newestMesh(true)
-  if (!m) return null
-  const raw = (a) => (a ? toRaw(a) : null)
-  return partsDigest({ pos: raw(m.pos), idx: raw(m.idx), col: raw(m.col), nrm: raw(m.nrm) })
-}
-
+// The texture's pages are decoded: the same pixels, not the same JPEG bytes.
 async function textureDigest() {
-  const c = newestMesh(true)
-  if (!c) return null
+  const c = addedMesh
+  if (!c?.texture) return null
   const pages = []
   for (const p of c.texture.pages) {
     const blob = new Blob([c.texture.data.subarray(p.offset, p.offset + p.length)], { type: p.type })
@@ -682,13 +741,7 @@ async function textureDigest() {
     const { data } = g.getImageData(0, 0, canvas.width, canvas.height)
     pages.push({ width: canvas.width, height: canvas.height, pixels: await bytesDigest(data) })
   }
-  return partsDigest({
-    pages,
-    groups: c.texture.groups,
-    uv: toRaw(c.uv),
-    pos: toRaw(c.pos),
-    idx: toRaw(c.idx),
-  })
+  return meshContentDigest({ ...c, groups: c.texture.groups }, pages)
 }
 
 const STAGE_DIGESTS = {
@@ -702,6 +755,7 @@ const STAGE_DIGESTS = {
   mesh: meshGeometryDigest,
   decimate: meshGeometryDigest,
   texture: textureDigest,
+  octree: octreeDigest,
 }
 
 // A dense cloud that gets an octree in the background and has none yet.
@@ -1430,10 +1484,8 @@ window.bench = {
   // Texture step textures with Settings ▸ Compute's GPU and limit (`texture: false` for
   // vertex colours).
   async mesh(opts = {}) {
-    const before = new Set(recon.clouds.map((c) => c.id))
-    const run = await runStage('run_mesh', 'gen-mesh', 'mesh', opts)
     // The mesh this run added (a reopened project already holds earlier ones).
-    const m = recon.clouds.find((c) => c.kind === 'mesh' && !before.has(c.id))
+    const { run, mesh: m } = await withAddedMesh(() => runStage('run_mesh', 'gen-mesh', 'mesh', opts))
     // Surface area in the mesh's own units.
     const area = m ? meshMeasure({ pos: toRaw(m.pos), idx: toRaw(m.idx) }, { weld: false }).area : null
     return { ...run, triangles: m?.count ?? 0, vertices: m?.nVerts ?? 0, area, digest: meshDigest(m) }
@@ -1443,10 +1495,8 @@ window.bench = {
   // Triangle count, as it did before the stage ran through the registry. Takes no flags.
   async decimate(opts = {}) {
     const o = opts.targetTriangles > 0 && opts.targetMode == null ? { ...opts, targetMode: 'count' } : opts
-    const before = new Set(recon.clouds.map((c) => c.id))
-    const run = await runStage('run_decimate', 'decimate-mesh', null, o)
     // None when the mesh is already at or below the target (the run keeps it).
-    const m = recon.clouds.find((c) => c.kind === 'mesh' && !before.has(c.id))
+    const { run, mesh: m } = await withAddedMesh(() => runStage('run_decimate', 'decimate-mesh', null, o))
     return { ...run, triangles: m?.count ?? null, digest: meshDigest(m) }
   },
 
@@ -1454,9 +1504,10 @@ window.bench = {
   // first to `decimateTo` triangles when set; Settings ▸ Compute's GPU and limit. A separate
   // `decimate` stage before it does not chain: the main mesh is textured. Takes no flags.
   async texture(opts = {}) {
-    const before = new Set(recon.clouds.map((c) => c.id))
-    const run = await runStage('run_texture', 'texture-mesh', null, opts)
-    const cloud = recon.clouds.find((c) => c.kind === 'mesh' && c.texture && !before.has(c.id))
+    const { run, mesh: cloud } = await withAddedMesh(
+      () => runStage('run_texture', 'texture-mesh', null, opts),
+      (c) => !!c.texture,
+    )
     const src = recon.clouds.find((c) => c.id === cloud?.textureSummary?.sourceId)
     return {
       ...run,

@@ -1235,7 +1235,7 @@ try {
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
   }
   // The digest of what the stage made (tests/bench/digest.js), and its counts. The bench's
-  // time, after the stage's last span. The older FNV digest of a depth or mesh stage
+  // time, after the stage's last span; what it read is collected before the next stage. The older FNV digest of a depth or mesh stage
   // stays, as `fnvDigest`.
   const digestStage = async (stage, r) => {
     const {
@@ -1265,6 +1265,7 @@ try {
       if (textured) r.textureDigest = textured
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
+    await page.evaluate(() => window.bench.collect())
   }
   // The octree builds: stages of their own, run beside the others.
   const addOctreeStages = async () => {

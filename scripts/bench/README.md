@@ -124,18 +124,27 @@ inventory or hashes, since the page that would do this also hands out the build'
 wait is in the gap after the stage, so the next stage starts with the octree there.
 
 A digest is equal for two runs exactly when the output is: photos are named, not
-identified by the project's random ids.
+identified by the project's random ids. It covers what the stage stores in the project
+([docs/project-format.md](../../docs/project-format.md)):
 
 | stage | covers |
 |---|---|
-| `detect` | each photo's keypoint positions, scales and descriptors |
-| `match` | every pair's matches and fundamental matrix |
-| `recon` | camera poses and lenses, the points in their order, each track as a set |
-| `depth` | every plane of every map: depth, cost, normals, colours |
-| `dense` | the points (position, colour, normal) as a set, and their count |
-| `dem`, `ortho` | the decoded cells (a DEM's no-data mask included) and the geotransform, not the file's bytes |
-| `mesh`, `decimate` | vertex positions, triangles, colours (and `textureDigest` when the mesh step textured) |
-| `texture` | the decoded atlas pages, UVs, positions, triangles, page groups |
+| `detect` | each photo's keypoints (every column: position, normalised position, scale, response), their colours and descriptors, the detector |
+| `match` | every pair tried, the rejected ones too: matches, fundamental matrix, raw and inlier counts, excluded and weak flags, H/F ratio |
+| `recon` | camera poses, lenses and the precision of their terms; the points in their order with their colours, each track as a set with the pixel of each observation; the check of the pairs; the models that could not be joined to the main one |
+| `depth` | every map's planes (depth, cost, normals, colours), camera and source photos |
+| `dense` | the points (position, colour, normal, attributes) as a set, and their count |
+| `octree` | the points of all nodes as a set; the layout, bounds and statistics |
+| `dem` | the decoded cells, the no-data mask, the measured share of each cell, the geotransform, the CRS |
+| `ortho` | the decoded cells, the photo of each coarse cell, the geotransform, the CRS |
+| `mesh`, `decimate` | the mesh the stage added (null when it added none): vertex positions, triangles, vertex colours (and `textureDigest` when the mesh step textured) |
+| `texture` | the mesh it added, with the decoded atlas pages, UVs and page groups |
+
+Left out, on purpose: names, dates and ids; how long a step took (`kpMs`, the run summaries);
+the settings and the keys made from them (`detectSettings`, `mapsKey`, `cameraKeys`); what is
+computed from digested values (previews, a map's coverage figures, a cloud's box, the
+georeference); the encoded bytes of the JPEG pages and GeoTIFFs, whose pixels count; and which
+octree node holds which point, which depends on the order of the cloud's points.
 
 The shorter digests of older records stay (`kpDigest`, `featureDigest`, `pairDigest`,
 `matchDigest`, `fDigest`, `perMap`); the `digest` a depth or mesh stage had before is

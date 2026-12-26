@@ -12,6 +12,8 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
+import { useLog } from '../composables/useLog.js'
+import { createSilenceWatch } from './silenceWatch.js'
 import { workerNotices, workerPool } from './noticeBus.js'
 import { workerName } from './gpu/deviceAdapter.js'
 
@@ -29,6 +31,19 @@ const answered = new WeakSet()
 let rr = 0
 let nextId = 1
 const pending = new Map()
+// Says in the log which job has sent nothing for a long time. The orthophoto's jobs are left
+// to its own watch, which says more (core/products/orthoWatch.js).
+const silence = createSilenceWatch({ log: useLog().log })
+const ORTHO_WATCHED_OPS = new Set([
+  'generateOrtho',
+  'orthoPlan',
+  'orthoLabels',
+  'orthoShare',
+  'orthoReply',
+  'orthoOpenWork',
+  'orthoCogAdd',
+  'orthoFinish',
+])
 
 function handleMessage(e) {
   const { id, ok, result, error, ev, args, fatal, messageError, ready } = e.data
@@ -43,6 +58,8 @@ function handleMessage(e) {
   answered.add(entry.worker)
   const slot = workers?.indexOf(entry.worker) ?? -1
   if (slot >= 0) startFailures[slot] = 0
+  if (ev) entry.watch?.heard()
+  else entry.watch?.answered()
   // Intermediate streaming event (e.g. reconstruct log/progress) — not terminal.
   // A step's reduced result is said the same way from any job (noticeBus.js).
   if (ev === 'notice') return void workerNotices.handler?.(...args)
@@ -70,12 +87,25 @@ function handleMessage(e) {
 }
 
 // The WebAssembly memory of the pool, from what each worker said last (wasmMeter.js): a
-// step logs the most it saw (stores/memory.js). A worker that ended is not in the sum.
+// step logs the most it saw (stores/memory.js). A worker that ended during the step stays in
+// its sum with what it said last, until another one answers in its slot: a run that ends its
+// workers one by one would else show the last one alone, and one that puts fresh workers in a
+// slot counts it once.
 const wasmBytesOf = new WeakMap()
+const answeredLast = [] // slot → the worker that answered in it last
 function noteWasmMemory(worker, bytes) {
   if (!(bytes >= 0)) return
   wasmBytesOf.set(worker, bytes)
-  workerNotices.wasm?.((workers ?? []).reduce((n, w) => n + (wasmBytesOf.get(w) ?? 0), 0))
+  const slot = workers?.indexOf(worker) ?? -1
+  if (slot >= 0) answeredLast[slot] = worker
+  workerNotices.wasm?.(wasmSaidSince)
+}
+function wasmSaidSince(since) {
+  let n = 0
+  answeredLast.forEach((w, slot) => {
+    if (workers?.[slot] === w || workedSince(w, since)) n += wasmBytesOf.get(w)
+  })
+  return n
 }
 
 // The same figures split for the memory ledger (noticeBus.js workerPool), summed when it
@@ -488,9 +518,18 @@ function call(
   }
   const id = nextId++
   return new Promise((resolve, reject) => {
+    // Every way a job ends goes through resolve or reject: its watch ends there.
+    const watch = ORTHO_WATCHED_OPS.has(op) ? null : silence.job(op, slot)
     const entry = {
-      resolve,
-      reject,
+      watch,
+      resolve: (result) => {
+        watch?.end()
+        resolve(result)
+      },
+      reject: (err) => {
+        watch?.end()
+        reject(err)
+      },
       onEvent,
       onTiming,
       worker,
@@ -509,7 +548,7 @@ function call(
       entry.postMessageMs = performance.now() - entry.started
     } catch (err) {
       pending.delete(id)
-      reject(err)
+      entry.reject(err)
     }
   })
 }

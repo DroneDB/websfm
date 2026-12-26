@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 import { outcomeOf } from '../campaign/records.mjs'
 import { DATA, EVAL, EXP, checkOut, expDir, repo } from '../lib/paths.mjs'
 import { withRoots } from '../suites/gate-sets.mjs'
-import { CHAIN, MIN_FREE_BYTES, STAGES } from './inputs.mjs'
+import { CHAIN, MIN_FREE_BYTES, STAGES, upstreamOf } from './inputs.mjs'
 
 const RUN_BENCH = join(repo, 'scripts/bench/websfm/run-bench.mjs')
 const SETS = join(repo, 'scripts/bench/inputs/sets.json')
@@ -149,3 +149,11 @@ export function differences(complete, exported) {
     return [`${stage}: ${a[stage] ?? 'no digest'} in the uninterrupted run, ${b[stage] ?? 'no digest'} while exporting`]
   })
 }
+
+/**
+ * The digest of what `name` made, as the input of `stage` holds it. Matching may detect some
+ * photos again, and a stage after it opens those features.
+ */
+export const heldDigest = (result, name, stage) =>
+  (name === 'detect' && upstreamOf(stage).includes('match') && result.stages.match?.featuresDigest) ||
+  stageDigests(result)[name]

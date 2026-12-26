@@ -22,12 +22,13 @@
 // Docker runs rootless (`docker context use rootless`). Run it alone, not beside a bench
 // run, or both timings lie.
 import { spawn, spawnSync } from 'node:child_process'
-import { readFile, writeFile, readdir, mkdir, link, rm, open } from 'node:fs/promises'
+import { readFile, writeFile, readdir, mkdir, link, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { loadReference } from '../lib/reference.mjs'
 import { checkOut, scratchOut } from '../lib/paths.mjs'
 import { parseOpenSfm } from '../../../src/core/io/sfmInterop.js'
 import { scoreCameraPositions, benchModel, stem } from './ref-score.mjs'
+import { benchmarkSeconds, lasPointCount } from './odmFiles.mjs'
 
 const args = {}
 for (let i = 2; i < process.argv.length; i++) {
@@ -219,26 +220,13 @@ const recon = JSON.parse(await readFile(join(proj, 'opensfm/reconstruction.json'
 const model = parseOpenSfm(recon)
 // Scored against the reference file, or the ORIGINAL photos' EXIF GPS (the copies have none).
 const { pc, positionSource } = await scoreCameraPositions(model, images, ref)
-// ODM's benchmark.txt: `<stage> runtime: <s> seconds`, one line per stage.
 const bench = await readFile(join(proj, 'benchmark.txt'), 'utf8').catch(() => '')
 const stageSeconds = Object.fromEntries(
-  [...bench.matchAll(/^(\w+) runtime: ([\d.e+-]+) seconds$/gm)].map((m) => [m[1], Math.round(Number(m[2]))]),
+  Object.entries(benchmarkSeconds(bench)).map(([stage, seconds]) => [stage, Math.round(seconds)]),
 )
-// The dense cloud's point count (full mode), from the LAZ header: no need to unpack it.
-let densePoints = null
-if (mode === 'full') {
-  try {
-    const fh = await open(join(proj, 'odm_georeferencing/odm_georeferenced_model.laz'), 'r')
-    const buf = Buffer.alloc(375)
-    await fh.read(buf, 0, 375, 0)
-    await fh.close()
-    // LAS: the u32 count at 107; LAS 1.4 may leave it 0 with the u64 count at 247.
-    const n32 = buf.readUInt32LE(107)
-    densePoints = n32 || (buf[25] >= 4 ? Number(buf.readBigUInt64LE(247)) : null)
-  } catch {
-    densePoints = null
-  }
-}
+// The dense cloud's point count (full mode).
+const densePoints =
+  mode === 'full' ? await lasPointCount(join(proj, 'odm_georeferencing/odm_georeferenced_model.laz')) : null
 const out = {
   name,
   config: args.config,

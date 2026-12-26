@@ -13,7 +13,7 @@ import {
   stepSettings,
   withMemoryStep,
 } from './memory.js'
-import { workerNotices } from '../workers/noticeBus.js'
+import { workerNotices, workerPool } from '../workers/noticeBus.js'
 import { useLog } from '../composables/useLog.js'
 import { toasts } from '../composables/useToasts.js'
 import { msg } from '../core/i18n/msg.js'
@@ -35,7 +35,7 @@ describe('a step’s memory', () => {
         expect(ledger.used()).toBe(before + step.ramBytes)
         step.reserve(GiB)
         expect(ledger.used()).toBe(before + GiB)
-        for (const bytes of [GiB / 2, 3 * GiB, GiB]) workerNotices.wasm(bytes)
+        for (const bytes of [GiB / 2, 3 * GiB, GiB]) workerNotices.wasm(() => bytes)
         throw step.refusal(8 * GiB, 'dem')
       }),
     ).rejects.toThrow('DEM did not start: it needs about 8.0 GB of memory and 4.0 GB is available')
@@ -101,7 +101,7 @@ describe('a step’s memory', () => {
     // A smaller part of the run later does not lower the peak.
     outer.reserve(2 * GiB)
     expect(ledger.used() - before).toBe(3.5 * GiB)
-    workerNotices.wasm(GiB)
+    workerNotices.wasm(() => GiB)
     outer.release()
     expect(ledger.used()).toBe(before)
     // 1 GB of WebAssembly memory is not the most of 3.5: no figure rather than a low one.
@@ -230,6 +230,40 @@ describe('the WebAssembly memory of the workers', () => {
     expect(said.map((e) => e.level)).toEqual(busy ? [] : ['debug'])
     if (!busy) expect(said[0].message).toMatch(ended ? /; ended, as Match Features would have / : /; kept, as /)
     step.release()
+  })
+
+  it('is named after a step with the workers that ended in it, and not those of before', () => {
+    const run = (slot) => (start(slot), made.findLast((w) => w.sent.length && !w.dead))
+    const step = (most) => {
+      const open = openStep('dense', tab(24))
+      open.reserve(most * GiB)
+      return () => (
+        open.release(),
+        useLog()
+          .entries.value.at(-1)
+          .message.match(/alone took (.*)$/)?.[1]
+      )
+    }
+    // A worker that ended before the step is not its own.
+    answer(run(0), 4)
+    client.endIdleWorkers()
+    const took = step(3)
+    const first = run(1)
+    const second = run(2)
+    answer(first, 2)
+    client.endIdleWorkers()
+    expect([first.dead, second.dead]).toEqual([true, false])
+    answer(second, 1.5)
+    // The next worker in a slot takes the place of the one that ended there.
+    answer(run(1), 1)
+    // The ledger counts only the workers there are.
+    expect(workerPool.heaps(0).used / GiB).toBeCloseTo(2.5)
+    expect(took()).toBe('3.5 GB')
+
+    const tookNext = step(1)
+    client.releaseIdleWorkers()
+    answer(run(3), 1)
+    expect(tookNext()).toBe('1.0 GB')
   })
 
   it('is ended for a step that takes all that is free, though its working memory has room beside it', () => {

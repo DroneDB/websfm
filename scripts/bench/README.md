@@ -20,7 +20,7 @@ are the disk's.
 | `cli.mjs` | `npm run bench`: the way to start any run ([Where runs go](#where-runs-go-npm-run-bench)) |
 | `lib/` | what the runners share: the folders (`paths.mjs`), run records (`record.mjs`), how each tool runs a job (`jobs.mjs`), reference data (`reference.mjs`), slimming, the worker heap sampler |
 | `websfm/` | the headless WebSfM run (`run-bench.mjs`) and its build config |
-| `ref/` | the reference tools on a bench config: COLMAP, Metashape (and its Python), ODM |
+| `ref/` | the reference tools on a bench config: COLMAP, Metashape (and its Python), ODM; [ODX beside a WebSfM run](#odx-beside-a-websfm-run) |
 | `score/` | scorers: cameras against a reference, ETH3D dense (ours and ETH3D's own evaluator), LiDAR, point classes |
 | `prep/` | turning a downloaded dataset into bench reference data (EuroSDR, quarry, Mill19, Strecha) |
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
@@ -553,6 +553,78 @@ setting than it was made with: such a file does not say whether positions took p
 A depth map that cannot be read ends the run with an error that names the photo, and the
 folder has no `index.json`. No mesh or depth map file is written without one of its products, and no mesh file without a
 georeference.
+
+## ODX beside a WebSfM run
+
+`ref/odx.mjs` runs ODX as a black box (a local Docker image of NodeODX, never pulled) on the
+photos of a WebSfM run, by its HTTP API: the cell sizes of that run's DEM and orthophoto, a
+DSM, and otherwise the program's defaults. Its server is told to skip its own map and point
+tiles, which are no part of the pipeline.
+
+```bash
+node scripts/bench/ref/odx.mjs --run <websfm run.json> --out <folder> [--repeat 3] \
+  [--mode time --run-minutes 20] [--limit 12] [--threads 8] [--cpuset 24-31] [--memory 16g] [--no-gpu]
+node scripts/bench/ref/odx.mjs --rebuild <folder>   # records and products again; nothing runs
+```
+
+`--threads` is the limit the program is told (all the machine's threads by default, as the app
+takes); it does not pin it. `--cpuset` is what the container may run on, and `--memory` what it
+may hold: give all three for a limited profile. The container is on an internal Docker network
+of its own, so it cannot leave the computer and publishes no port. The runner needs a Docker
+daemon whose container addresses the host can reach (rootful), and refuses to start a run that
+would leave less than 200 GB of the disk free. Do not run `--mode memory` beside a timed run.
+
+`--repeat <n>` runs until n runs have ended well, and prints their medians with the lowest and
+the highest value. The same command with the same `--out` goes on with what is missing, and
+refuses when the settings, the photos, the image, the driver or the code changed meanwhile.
+`--mode time` holds to a [campaign's](campaign/README.md) conditions: each run waits for the
+night (22:00 to 07:00) and an idle, cool machine, the GPU clock is locked under its watchdog,
+and a run is rejected and repeated (three attempts) when the GPU slowed down for heat or left
+the locked clock, or when it ended after the morning limit. A run that could not end before
+morning does not start (exit code 2, start the command again): `--run-minutes` says how long
+one takes until a first one has shown it.
+
+The folder gets `records.jsonl` with one record a run in the shape of a campaign's (`proof:
+"baseline"`, `engine: "odx"`), `summary.json` with the medians, and `runs/<n>/` with the files
+of each run. Its stages are those the program's log names, timed from when each line was read
+(every 0.5 s); `reportedSeconds` is what the program says in `benchmark.txt`. A stage whose
+first and last line came in one reading has the program's own time, and null for what it used.
+`ref/container_sampler.py` gives the fields of the campaign's sampler: CPU time from the
+container's cgroup; PSS, anonymous memory, bytes written and the data folder's size (photos
+included) from a second container in the same PID namespace; video memory and GPU use from
+NVML. `--mode time` starts no second container: those four are null.
+
+The data of a run is deleted at its end, a failed one's too (`--keep` keeps it). When the
+runner is killed, the sampler removes the container and its network, and the next start of the
+same command the data.
+
+The program does other work than the app, so a time says little without the numbers beside it
+(`counts`: `faces`, `orthoMeshFaces`, `points`, `registered`; those of the WebSfM run are in
+`environment.referenceRun`):
+
+| | ODX with its defaults | WebSfM |
+|---|---|---|
+| meshes | two: a 3D one, and a 2.5D one for the orthophoto alone (`--use-3dmesh` uses the first for both) | one; the orthophoto takes its surface from the DEM, or from this mesh |
+| textures | both meshes are textured, so `mvs_texturing` works twice | one, for the mesh |
+| faces | up to twice `--mesh-size` (200,000 vertices) in each mesh | set by its mesh quality |
+| report | a PDF with its maps and previews: `odm_report`, in the total | none in a run |
+| upload | the photos go to the server by HTTP first: `server.uploadSeconds`, in no stage and no total | none |
+| ingest | `dataset` reads the photos' metadata | `ingest` copies the photos into the project, with thumbnails |
+| octree | none (its server's viewer tiles are left out) | built in the background after the dense cloud: the `octree` stage |
+
+A record is `comparable: false`, with the reason in `notComparable`, when the cell of its
+orthophoto or DEM is more than 0.5 % off the one asked for: the program caps a resolution at
+its estimate of what the photos resolve.
+
+Each run's `products/` holds what the scorers read:
+
+| file | scorer |
+|---|---|
+| `dsm.tif` | `dem.mjs --a` or `--reference`, as it is |
+| `odm_orthophoto.tif` | `ortho-shift.mjs --a` or `--reference`, as it is |
+| `odx.cameras.json` (made from `shots.geojson`) | `positions.mjs --run`, with `--allow-held`: the program takes the photos' GPS into its solve. It has poses only, no lens, so `leftout.mjs` cannot use it |
+| `textured/*.obj` | `mesh-distance.mjs`, with the record's `products.texturedModel.offset` as `--test-offset` (or `--truth-offset`) |
+| `odm_georeferenced_model.laz` | none as it is: `dense.mjs` would need an adapter that unpacks it |
 
 ## Frozen stage inputs
 

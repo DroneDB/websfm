@@ -19,7 +19,7 @@ import {
   refuseStageBudgets,
   upstreamOf,
 } from './inputs.mjs'
-import { chooseSets, differences, inputStages, makingRuns, setConfig } from './runs.mjs'
+import { heldDigest, chooseSets, differences, inputStages, makingRuns, setConfig } from './runs.mjs'
 import { verdictOf } from './verdict.mjs'
 
 // A project file as the app lays one out, with these clouds and files.
@@ -230,6 +230,15 @@ describe('verify', () => {
     expect(status).toBe(1)
     expect(checks).toHaveLength(count)
     if (problem) expect(problemOf('octree')).toMatch(problem)
+  })
+})
+
+describe('heldDigest', () => {
+  it('gives the stages after matching the features that matching left', () => {
+    const stages = { detect: { digest: 'd' }, match: { digest: 'm', featuresDigest: 'd2' } }
+    expect(['match', 'recon', 'octree'].map((s) => heldDigest({ stages }, 'detect', s))).toEqual(['d', 'd2', 'd2'])
+    expect(heldDigest({ stages }, 'match', 'recon')).toBe('m')
+    expect(heldDigest({ stages: { detect: { digest: 'd' }, match: {} } }, 'detect', 'recon')).toBe('d')
   })
 })
 

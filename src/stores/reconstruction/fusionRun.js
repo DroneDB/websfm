@@ -11,6 +11,7 @@ import {
   POOL_SIZE,
   cancelRun,
   releaseIdleWorkers,
+  endIdleWorkers,
   densify as workerDensify,
 } from '../../workers/computeClient.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
@@ -188,12 +189,16 @@ export function createFusionRun({
         slabDone[i] = 1
         report(`slab ${i + 1}/${nT} done`)
       }
+      // No slab left for this worker, so it ends now if it has no other job: its accumulator,
+      // cell index and cached planes are garbage that an idle worker never collects. They
+      // stayed beside the slabs still fusing, while every finished slab added its points, and
+      // that was the peak of the run. The page has its slabs already.
+      endIdleWorkers()
     }
     await Promise.all(Array.from({ length: plan.workers }, (_, w) => runner(w)))
-    // The slab workers' accumulators are wasm memories that an idle worker never collects:
-    // they stayed resident through the join and the octree build (+3–5 GB past the plan on
-    // a 73 M-point cloud). Their slabs are in shared memory the page holds, so they survive.
-    releaseIdleWorkers()
+    // A worker that also has a job in the background (a part of an octree) was left: it ends
+    // with that job, and holds what it fused no longer than that.
+    endIdleWorkers({ busyToo: true })
     if (!stillCurrent()) return null
     const merged = mergeFusionCounters(counters)
     const sum = (k) => streams.reduce((s, x) => s + (x?.[k] ?? 0), 0)

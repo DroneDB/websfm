@@ -15,7 +15,7 @@ import { isObservationList } from './baObservations.js'
 import { SFM_TUNING } from '../tuning.js'
 import { isKnownAerialFilmWidth, scanWidthPx, usesFormatWidth } from './filmFormat.js'
 import { isFisheyeModel } from './distortion.js'
-import { orientationNumber } from '../io/metadata.js'
+import { focalPlaneUnitMm, orientationNumber } from '../io/metadata.js'
 import { eigSym3 } from './rotations.js'
 import { centredPrincipalPoint } from '../imageFrame.js'
 
@@ -155,16 +155,15 @@ function sensorWidthFromDb(meta) {
 }
 
 // Physical sensor width (mm) from EXIF focal-plane resolution (how exiftool/COLMAP
-// derive sensor size), else a make/model table. FocalPlaneResolutionUnit: 2=inch,
-// 3=cm, 4=mm. Returns null when nothing usable is available.
+// derive sensor size), else a make/model table. Returns null when nothing usable is
+// available.
 export function sensorWidthMm(meta) {
   const res = meta?.focalPlaneXRes
   // FocalPlaneXResolution is along the sensor's width: the displayed height of a photo
   // decoded turned by 90° (EXIF orientation 5–8).
   const w = orientationNumber(meta?.orientation) >= 5 ? meta?.height : meta?.width
   if (res && w) {
-    const unitMm = meta?.focalPlaneResUnit === 3 ? 10 : meta?.focalPlaneResUnit === 4 ? 1 : 25.4
-    const mm = (w / res) * unitMm
+    const mm = (w / res) * focalPlaneUnitMm(meta?.focalPlaneResUnit)
     if (mm > 1 && mm < 80) return mm // reject implausible values from bad EXIF
   }
   return sensorWidthFromDb(meta)

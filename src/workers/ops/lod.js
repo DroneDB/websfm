@@ -11,6 +11,7 @@ import { lodToLas, lodToText, lodToE57, lasPlanFor, newTally } from '../../core/
 import { lodToCopc, copcBlob, lodWkt } from '../../core/lod/copcWrite.js'
 import { withVerticalWkt } from '../../core/verticalDatum.js'
 import { epsgToWkt } from '../../core/products/wkt.js'
+import { openSyncAccess } from '../../utils/opfs/syncAccess.js'
 import {
   streamedEditSource,
   planTiledEdit,
@@ -48,8 +49,7 @@ async function tmpStore(dirName) {
       oh.close()
       open.delete(oldest)
     }
-    const fh = await dir.getFileHandle(name, { create: true })
-    h = await fh.createSyncAccessHandle()
+    h = await openSyncAccess(await dir.getFileHandle(name, { create: true }))
     open.set(name, h)
     return h
   }
@@ -654,8 +654,9 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const tile = plan.tiles[i]
     const out = editTile(await readTile(reader, lod, plan, tile), plan, tile)
     const bytes = packTile(out, tileOutputsSource(lod, plan, null).attributes)
-    const fh = await (await tileDir(dir, { create: true })).getFileHandle(`${i}.bin`, { create: true })
-    const h = await fh.createSyncAccessHandle()
+    const h = await openSyncAccess(
+      await (await tileDir(dir, { create: true })).getFileHandle(`${i}.bin`, { create: true }),
+    )
     try {
       h.truncate(0)
       h.write(bytes, { at: 0 })

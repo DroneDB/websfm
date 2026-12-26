@@ -33,6 +33,7 @@ import {
   inputStages,
   makingRuns,
   runBench,
+  heldDigest,
   runFolder,
   setConfig,
   stageDigests,
@@ -76,7 +77,7 @@ function manifestOf({ set, stage, reference, build, config, digests }) {
     digests: Object.fromEntries(
       [...upstreamOf(stage), ...(after && hasOctree && stage !== 'octree' ? ['octree'] : [])].map((s) => [
         s,
-        digests[s],
+        heldDigest(reference, s, stage),
       ]),
     ),
     ...(set.keep

@@ -18,6 +18,11 @@ export default [
     files: ['**/*.js', '**/*.mjs'],
     languageOptions: { ecmaVersion: 'latest', sourceType: 'module', globals: globals.browser },
     rules: {
+      // Its promise can stay open for ever when the file handle is collected meanwhile.
+      'no-restricted-properties': [
+        'error',
+        { property: 'createSyncAccessHandle', message: 'Use openSyncAccess (src/utils/opfs/syncAccess.js).' },
+      ],
       // An import or a binding nothing reads is usually a leftover, sometimes a bug (a
       // shadowed name: usePipeline's cancel once called itself). Arguments and caught
       // errors are exempt (signatures), and `_name` marks one kept on purpose.

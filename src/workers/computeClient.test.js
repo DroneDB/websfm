@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { useLog } from '../composables/useLog.js'
 
 // A stand-in Worker: records what the pool does with it, never answers.
 const made = []
@@ -73,6 +74,108 @@ it('passes on the code of the error a job failed with', async () => {
   w.onmessage({ data: { id: w.sent[0].id, ok: false, error: 'gone', errorCode: 'no-embedding' } })
   expect(await jobs[0]).toMatchObject({ message: 'gone', code: 'no-embedding' })
   client.terminateAll('reset for this test')
+})
+
+describe('a job that is silent for long', () => {
+  const MIN = 60_000
+  const { entries, clear } = useLog()
+  const lines = () => entries.value.map((e) => e.message)
+  const pass = (minutes) => vi.advanceTimersByTime(minutes * MIN)
+  // (the log's own notification timer is over within a moment)
+  const timers = () => {
+    vi.advanceTimersByTime(100)
+    return vi.getTimerCount()
+  }
+  const say = (w, data) => w.onmessage({ data: { id: w.sent[0].id, ...data } })
+  beforeEach(() => {
+    client.terminateAll('reset for this test')
+    client.resetRun()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    clear()
+  })
+  afterEach(() => {
+    client.terminateAll('reset for this test')
+    vi.useRealTimers()
+  })
+
+  it('is told once after five minutes, again after fifteen more, and once more when it answers', async () => {
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+    pass(4.9)
+    expect(lines()).toEqual([])
+    pass(0.1)
+    expect(entries.value).toMatchObject([{ level: 'info', source: 'System' }])
+    expect(lines()).toEqual([
+      'The "buildLod" operation on compute worker 0 has sent nothing for 5 minutes. ' +
+        'Long computing sends no messages, so this can be normal.',
+    ])
+    pass(14.9)
+    expect(lines()).toHaveLength(1)
+    pass(0.1)
+    expect(lines()[1]).toMatch(/has sent nothing for 20 minutes/)
+    pass(1)
+    reply(pool[0])
+    await jobs[0]
+    expect(lines().slice(2)).toEqual([
+      'The "buildLod" operation on compute worker 0 answered after 21 minutes of silence.',
+    ])
+    expect(timers()).toBe(0)
+  })
+
+  it('is not told while it talks, and no timer is left once it answered', async () => {
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+    for (let k = 0; k < 10; k++) {
+      pass(4)
+      say(pool[0], { ev: 'progress', args: [] })
+    }
+    reply(pool[0])
+    await jobs[0]
+    expect(lines()).toEqual([])
+    expect(timers()).toBe(0)
+  })
+
+  it('is told that it speaks again, and no sooner than after fifteen minutes that it is silent again', () => {
+    const { pool } = poolWithJobs([{ worker: 0 }])
+    pass(7)
+    say(pool[0], { ev: 'log', args: ['a line'] })
+    expect(lines()[1]).toBe(
+      'The "buildLod" operation on compute worker 0 sent a message again after 7 minutes of silence.',
+    )
+    pass(12.9)
+    expect(lines()).toHaveLength(2)
+    pass(0.1)
+    expect(lines()[2]).toMatch(/has sent nothing for 13 minutes/)
+  })
+
+  it('has one timer for every job, and leaves nothing behind when its worker is ended or crashes', async () => {
+    const ways = {
+      crash: (w) => w.onerror({ message: 'out of memory' }),
+      trap: (w) => say(w, { ok: false, error: 'unreachable', fatal: true }),
+      cancel: () => client.cancelRun(),
+      reset: () => client.terminateAll(),
+    }
+    for (const [way, end] of Object.entries(ways)) {
+      clear()
+      const { pool, jobs } = poolWithJobs([{ worker: 0 }, { worker: 0 }])
+      expect([way, timers()]).toEqual([way, 1])
+      pass(6)
+      expect([way, lines().length]).toEqual([way, 2])
+      end(pool[0])
+      await Promise.all(jobs)
+      expect([way, lines().length]).toEqual([way, 4])
+      expect([way, timers()]).toEqual([way, 0])
+    }
+    expect(lines().at(-1)).toBe(
+      'The "buildLod" operation on compute worker 0 ended without an answer after 6 minutes of silence.',
+    )
+  })
+
+  it("is left to the orthophoto's own watch where that one covers it", () => {
+    client.orthoPlan({}, { worker: 0 }).catch(() => {})
+    client.orthoCogAdd({ rgba: new Uint8Array(4) }, { worker: 0 }).catch(() => {})
+    expect(timers()).toBe(0)
+    pass(30)
+    expect(lines()).toEqual([])
+  })
 })
 
 describe('endIdleWorkers', () => {

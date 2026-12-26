@@ -9,21 +9,36 @@
 // `new WebAssembly.Memory` (core/bigArray.js, the threaded modules). A memory never
 // shrinks, so its size when a job ends is its peak; one that is dropped goes with the
 // next collection, so the sum is also taken whenever a memory is added.
+//
+// The meter must not keep what it counts: making or reading a WeakRef holds its memory until
+// the job that did it ends, whatever is collected meanwhile, and a worker that is idle after
+// that job collects nothing. Fusion drops its cell index before it makes the finished slab's
+// memory; the sum taken there kept all 8 indexes (134 MB each) to the end of the run. So a
+// memory that cannot grow (every big array) is counted by its size alone until it is
+// collected. Only one that can grow is read again: the modules', which live with the worker.
 export function meterWasmMemory(W = globalThis.WebAssembly) {
-  const refs = new Set()
-  let peak = 0
+  const counted = new WeakSet()
+  const growing = new Set() // WeakRefs
+  let fixedBytes = 0,
+    peak = 0
+  const collected = new FinalizationRegistry((n) => (fixedBytes -= n))
   const bytes = () => {
-    let n = 0
-    for (const ref of refs) {
+    let n = fixedBytes
+    for (const ref of growing) {
       const memory = ref.deref()
       if (memory) n += memory.buffer.byteLength
-      else refs.delete(ref)
+      else growing.delete(ref)
     }
     return n
   }
-  const add = (memory) => {
-    for (const ref of refs) if (ref.deref() === memory) return
-    refs.add(new WeakRef(memory))
+  const add = (memory, { initial, maximum } = {}) => {
+    if (counted.has(memory)) return
+    counted.add(memory)
+    if (maximum !== undefined && maximum === initial) {
+      const n = memory.buffer.byteLength
+      fixedBytes += n
+      collected.register(memory, n)
+    } else growing.add(new WeakRef(memory))
     peak = Math.max(peak, bytes())
   }
   // A proxy, not a subclass: `instanceof WebAssembly.Memory` stays true of every memory.
@@ -31,7 +46,7 @@ export function meterWasmMemory(W = globalThis.WebAssembly) {
   W.Memory = new Proxy(Memory, {
     construct(target, args) {
       const memory = Reflect.construct(target, args)
-      add(memory)
+      add(memory, args[0])
       return memory
     },
   })

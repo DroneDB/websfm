@@ -2253,6 +2253,12 @@ inverse-distance weighting (Shepard 1968), and a hillshade is made for preview.
 cell of √(area / points), about one point per cell, up to `demAutoMaxSide` (8,192) cells a
 side; past one plane of 4,096 the grid is built in blocks into a Cloud-Optimized GeoTIFF.
 
+**In the file** (`geotiff.js applyPredictor`): a deflated Float32 GeoTIFF of heights (the
+tiled DEM, the DEM, terrain and resampled exports) carries TIFF predictor 3 on every level:
+a row's bytes grouped by significance, then differenced, which makes heights smaller and
+faster to compress and loses nothing. Orthophotos and the DEM support layer carry none:
+differences of photo colours compress more slowly, and the support percentages larger.
+
 **Cell aggregation** (`aggregate`): `median` by default, or `max` (top surface), `mean`,
 `min`. `max` biases the DEM upward by the slope across a cell (metres on steep terrain at
 coarse cells), not just noise. A median whose per-point buffer exceeds the memory budget

@@ -576,6 +576,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
               ArrayType: Float32Array,
               samples: [{ bits: 32, format: 3 }],
               photometric: 1,
+              predictor: 3,
               gdalNoData: nodata ?? 'nan',
               gdalMetadata: (stats) => demGdalMetadata({ stats, unit: vertical?.unit }),
             }),

@@ -319,6 +319,7 @@ export function makeDemOps() {
         ArrayType: Float32Array,
         samples: [{ bits: 32, format: 3 }],
         photometric: 1,
+        predictor: 3, // floating-point differences: heights compress better and faster
         gdalNoData: 'nan',
         // The heights' unit and statistics, so GIS software styles the file at once.
         gdalMetadata: (stats) => demGdalMetadata({ stats, unit: tags.geographic ? 'm' : frame.unit }),

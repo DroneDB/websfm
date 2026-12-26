@@ -19,6 +19,7 @@ import {
   objMaterialLibrary,
   meshExportShift,
 } from './exporters.js'
+import { deflateBytes } from '../../utils/deflate.js'
 import { joinParts, jsonParts } from '../io/parts.js'
 import { SparsePoints } from '../sfm/sparsePoints.js'
 
@@ -679,6 +680,30 @@ describe('DEM GeoTIFF statistics and unit (GDAL_METADATA)', () => {
       // The nodata tag is still there and still read.
       expect(img.getGDALNoData()).toBe(-9999)
     }
+  })
+})
+
+describe('deflated DEM GeoTIFF and COG', () => {
+  it('are written with the floating-point predictor, read back equal and leave the heights as they were', async () => {
+    const data = Float32Array.from({ length: 40 * 24 }, (_, i) => (i % 41 === 0 ? NaN : 250 + i / 30))
+    const dem = { width: 40, height: 24, gsd: 1, originX: 0, originY: 0, data }
+    const before = new Uint8Array(data.buffer).slice()
+    const expected = data.map((v) => (Number.isNaN(v) ? -9999 : v))
+    for (const write of [
+      (deflate) => demToGeoTiff(dem, { deflate }),
+      (deflate) => demToCog(dem, { deflate, tileSize: 16 }),
+    ])
+      for (const [deflate, tagged] of [
+        [deflateBytes, 3],
+        [null, undefined],
+      ]) {
+        const bytes = await write(deflate)
+        const tiff = await fromArrayBuffer(bytes.buffer)
+        const image = await tiff.getImage()
+        expect(await image.getFileDirectory().loadValue('Predictor')).toBe(tagged)
+        expect((await image.readRasters({ interleave: true })).slice()).toEqual(expected)
+      }
+    expect(new Uint8Array(data.buffer)).toEqual(before)
   })
 })
 

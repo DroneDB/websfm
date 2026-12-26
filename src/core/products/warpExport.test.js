@@ -91,6 +91,7 @@ describe('warpRaster (export a DEM in another CRS)', () => {
       const image = await (await fromBlob(result.blob)).getImage(0)
       expect(image.getGeoKeys().ProjectedCSTypeGeoKey).toBe(32633)
       expect(image.getWidth()).toBe(result.width)
+      expect(await image.getFileDirectory().loadValue('Predictor')).toBe(3)
       expect(result.gsd).toBeGreaterThan(4.98)
       expect(result.gsd).toBeLessThan(5.02)
       const [z] = await image.readRasters({ samples: [0], interleave: false })

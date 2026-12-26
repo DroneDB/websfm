@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-import { writeArrayBuffer } from 'geotiff'
+import { writeArrayBuffer, fromArrayBuffer } from 'geotiff'
+import { demToGeoTiff } from '../core/products/exporters.js'
+import { deflateBytes } from './deflate.js'
 
 // The preview encode needs OffscreenCanvas (a browser API); the parse under test
 // does not depend on it.
@@ -50,6 +52,20 @@ describe('parseRaster nodata', () => {
       expect(result.meta.zMax).toBe(115)
     })
   }
+})
+
+describe('a DEM GeoTIFF with a predictor, as the DEM export writes one', () => {
+  it('imports with the heights it holds, also once made tiled', async () => {
+    const data = Float32Array.from({ length: 40 * 30 }, (_, i) => (i % 41 === 0 ? NaN : 250 + i / 700))
+    const dem = { width: 40, height: 30, gsd: 1, originX: 1000, originY: 2000, data }
+    const bytes = await demToGeoTiff(dem, { crs: { code: 32633 }, deflate: deflateBytes })
+    const { result } = await parse(bytes.slice().buffer)
+    expect(result.plane).toEqual(data)
+    const { result: tiled } = await makeIoOps().prepareRasterCog([{ file: new Blob([bytes]), meta: result.meta }])
+    expect(tiled.reused).toBe(false)
+    const [z] = await (await (await fromArrayBuffer(await tiled.file.arrayBuffer())).getImage(0)).readRasters()
+    expect(Array.from(z)).toEqual(Array.from(data, (v) => (Number.isNaN(v) ? -9999 : v)))
+  })
 })
 
 describe('parseRaster buffer wall', () => {

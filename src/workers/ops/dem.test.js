@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { fromArrayBuffer } from 'geotiff'
 import { makeDemOps } from './dem.js'
 import { demBlockBytes, rasterizeDem } from '../../core/products/dem.js'
 import { sharedArray, isSharedArray } from '../../core/bigArray.js'
@@ -60,6 +61,9 @@ describe('a DEM in blocks on several workers', () => {
     const one = await ops.generateDem([input(terrain(), { demShares: 1 })], { emit })
     expect(one.split).toBeUndefined()
     expect(one.fullWidth).toBeGreaterThan(4096)
+    const tiff = await fromArrayBuffer(await one.cog.arrayBuffer())
+    for (let i = 0, levels = await tiff.getImageCount(); i < levels; i++)
+      expect(await (await tiff.getImage(i)).getFileDirectory().loadValue('Predictor')).toBe(3)
 
     // Split: the points in shared memory, the blocks built elsewhere and added back in
     // another order than they were made.

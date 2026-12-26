@@ -24,15 +24,15 @@ bytes whatever the number of workers. What is flown, with which lens and noise, 
 | path | content |
 |---|---|
 | `photos/gps/syn_NNNN.jpg` | blurred and noisy, EXIF positions with a seeded error of 1.5 m per axis, no accuracy tags |
-| `photos/rtk/syn_NNNN.jpg` | the same pixels, exact positions, tagged as a fixed RTK solution (1 cm, 2 cm up) |
-| `photos/clean/syn_NNNN.jpg` | no blur and no noise, 4:4:4, exact positions and RTK tags |
+| `photos/rtk/syn_NNNN.jpg` | the same pixels, positions with a seeded error of 1 cm per axis across and 2 cm up, tagged as a fixed RTK solution of that accuracy |
+| `photos/clean/syn_NNNN.jpg` | no blur and no noise, 4:4:4, exact positions with the same RTK tags |
 | `truth/cameras.json` | `{origin, crs, cameras: {<file name>: {R, C}}, lens}` |
 | `truth/depth/syn_NNNN.f32` | Float32, little-endian, width × height, row by row; −9999 = sky |
 | `truth/dsm.tif` | height of the first surface under each cell centre; Float32, −9999 = none |
 | `truth/ortho.tif` | its colour, 3 Float32 bands of whole numbers 0..255 (sRGB), −9999 = none |
 | `truth/mesh.ply` | the whole model in ENU, binary, no colours |
-| `manifest.json` | settings, grid, share of sky per photo, the `gps` positions, SHA-256 of every file and of the texture pages read |
-| `render-log.json` | times (not part of the manifest) |
+| `manifest.json` | settings, grid, share of sky per photo, the `gps` and `rtk` positions, SHA-256 of every file and of the texture pages read |
+| `render-log.json` | times and the share of back faces (not part of the manifest) |
 
 ## Conventions
 
@@ -69,6 +69,12 @@ have a median offset of under 4 cm (less than one of its 5 cm cells), and the su
   with the view, there are no reflections, and detail under 2–5 cm does not exist.
 - The model has holes (mostly between tree crowns): they show the flat sky colour in the
   photos and are −9999 in depth and rasters.
+- The ray caster is two-sided: a ray that goes through a hole can meet the underside of
+  another surface, which then shows its texture in the photo and has a depth or height like
+  any other. `backFaces` in `render-log.json` gives the share of the samples of each photo
+  (9 a pixel) and of the raster cells that hold such a back (corners clockwise from where
+  the ray comes). It is small: 0.002 % of the samples for `wietrznia` and 0.016 % for `zoo`
+  (0.19 % in the worst photo, an oblique), and under 0.001 % of the cells of both.
 - No vignetting, exposure changes, rolling shutter or motion blur.
 
 ## A run of the app on it

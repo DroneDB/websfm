@@ -5,8 +5,11 @@
 //             run, or a cameras file in ENU).
 // With exact truth, also the rotation error of each camera.
 //
+// RTK or EXIF positions that the solve was held to say little about it, so a run that used
+// positions, or does not say, is refused against them unless --allow-held is given.
+//
 //   node scripts/bench/score/positions.mjs (--run <out.json> [--stage recon] | --cameras <cameras.json>)
-//     (--truth <cameras.json> | --reference <file> | --photos <dir>) [--out x.json]
+//     (--truth <cameras.json> | --reference <file> | --photos <dir>) [--allow-held] [--out x.json]
 
 import { cameraPositionCheck, geodeticToEcef } from '../../../src/core/eval/positionCheck.js'
 import { applySimilarity, fitSimilarity } from '../../../src/core/products/georef.js'
@@ -15,7 +18,15 @@ import { quantileSorted } from '../../../src/core/stats.js'
 import { runScorer } from './lib/cli.mjs'
 import { enuFrame } from './lib/frames.mjs'
 import { leastSquares, mul3, nearestRotation, rotationAngle, transpose3 } from './lib/geometry.mjs'
-import { camerasGeodetic, exifPositions, readCameras, readRun, referencePositions, runGeodetic } from './lib/inputs.mjs'
+import {
+  camerasGeodetic,
+  exifPositions,
+  heightDatums,
+  readCameras,
+  readRun,
+  referencePositions,
+  runGeodetic,
+} from './lib/inputs.mjs'
 import { summary } from './lib/stats.mjs'
 
 const RINGS = 4
@@ -168,35 +179,59 @@ export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
   }
 }
 
+/**
+ * Whether the positions scored against had a part in the run: in the solve, or in the
+ * georeference that `absolute` rests on. Throws for a solve held to them.
+ */
+export function independence(run, against, { allowHeld = false } = {}) {
+  const held = run?.positionsHeld ?? null
+  const measured = against === 'reference'
+  if (measured && held !== false && !allowHeld)
+    throw new Error(
+      held
+        ? `the solve was held to positions (${run.positionsInSolve ?? 'pose priors'}), so they cannot check it: ` +
+            'run it without them (posePriors: false), or give --allow-held'
+        : 'the run does not say whether its solve was held to positions: give --allow-held to score it all the same',
+    )
+  const fittedTo = run?.georef?.method ?? null
+  return {
+    positionsInSolve: held == null ? 'not recorded' : (run.positionsInSolve ?? (held ? 'pose priors' : 'none')),
+    solveIndependent: !measured || (held == null ? null : !held),
+    georeference: fittedTo,
+    // A georeference fitted to the camera positions takes their common error with it.
+    absoluteIndependent: !measured || (fittedTo == null || held == null ? null : !held && fittedTo === 'gcps'),
+  }
+}
+
 runScorer(import.meta.url, {
   usage:
     'positions.mjs (--run out.json [--stage recon] | --cameras cameras.json) ' +
-    '(--truth cameras.json | --reference file | --photos dir) [--out x.json]',
-  options: ['run', 'stage', 'cameras', 'truth', 'reference', 'photos'],
+    '(--truth cameras.json | --reference file | --photos dir) [--allow-held] [--out x.json]',
+  options: ['run', 'stage', 'cameras', 'truth', 'reference', 'photos', 'allow-held!'],
   async run(v) {
     if (!v.run === !v.cameras) throw new Error('give one of --run and --cameras')
     if ([v.truth, v.reference, v.photos].filter(Boolean).length !== 1)
       throw new Error('give one of --truth, --reference and --photos')
-    let cameras, estimate, leverArm, run
-    if (v.run) {
-      run = await readRun(v.run, v.stage)
-      cameras = run.cameras
-      estimate = runGeodetic(run)
-    } else {
-      const file = await readCameras(v.cameras)
-      cameras = file.cameras
-      estimate = camerasGeodetic(file)
-    }
-    let truth
-    if (v.truth) truth = await readCameras(v.truth)
-    else {
-      truth = v.reference ? await referencePositions(v.reference) : await exifPositions(v.photos)
-      leverArm = truth.leverArm
-    }
+    const against = v.truth ? 'truth' : 'reference'
+    const run = v.run ? await readRun(v.run, v.stage) : null
+    const basis = independence(run, against, { allowHeld: v['allow-held'] })
+    const file = run ?? (await readCameras(v.cameras))
+    const truth = v.truth
+      ? await readCameras(v.truth)
+      : v.reference
+        ? await referencePositions(v.reference)
+        : await exifPositions(v.photos)
     return {
-      ...scorePositions({ cameras, truth, estimate, leverArm }),
-      posePriors: run?.posePriors ?? null,
-      positionsInSolve: run?.positionsInSolve ?? null,
+      against,
+      model: file.file ?? v.cameras,
+      ...basis,
+      heights: heightDatums(truth.verticalDatum ?? 'ellipsoidal', run ? run.georef?.verticalDatum : 'ellipsoidal'),
+      ...scorePositions({
+        cameras: file.cameras,
+        truth,
+        estimate: run ? runGeodetic(run) : camerasGeodetic(file),
+        leverArm: truth.leverArm,
+      }),
     }
   },
 })

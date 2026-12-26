@@ -1,8 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { scorePositions } from './positions.mjs'
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { independence, scorePositions } from './positions.mjs'
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
 import { nearestRotation } from './lib/geometry.mjs'
-import { camerasFile, runGeodetic, runModel } from './lib/inputs.mjs'
+import { camerasFile, lensOf, readRun, runGeodetic, runModel } from './lib/inputs.mjs'
+import { exportedCamera } from './lib/testScenes.mjs'
 
 const origin = { lat: 46.2, lon: 9.4, h: 300 }
 const crs = 'EPSG:32632'
@@ -30,12 +34,26 @@ const CAMERAS = Array.from({ length: 25 }, (_, i) => {
 })
 const truth = camerasFile({ origin, crs, cameras: Object.fromEntries(CAMERAS.map((c) => [c.name, c])) })
 
+const lens = {
+  width: 4000,
+  height: 3000,
+  fx: 2800,
+  fy: 2810,
+  cx: 1990,
+  cy: 1505,
+  k1: -0.1,
+  k2: 0.02,
+  k3: 0,
+  p1: 0,
+  p2: 0,
+}
+
 /**
- * A bench result that reproduces the truth up to `error`: its model is the CRS less an
+ * A run's cameras export that reproduces the truth up to `error`: its model is the CRS less an
  * offset, and its georeference puts the offset back (plus `shift`).
  */
 function result({ error = (c) => c, shift = [0, 0, 0], count = CAMERAS.length } = {}) {
-  const model = {}
+  const exported = {}
   for (const camera of CAMERAS.slice(0, count)) {
     const { R, C } = error(camera)
     const at = toCrs(C)
@@ -47,15 +65,16 @@ function result({ error = (c) => c, shift = [0, 0, 0], count = CAMERAS.length } 
     const toEnu = nearestRotation([0, 1, 2].map((i) => [axes[0][i], axes[1][i], i === 2 ? 1 : 0]))
     const Rm = times(R, toEnu)
     const m = at.map((v, i) => v - offset[i])
-    model[camera.name] = { R: Rm, t: Rm.map((r) => -(r[0] * m[0] + r[1] * m[1] + r[2] * m[2])), K: {} }
+    const t = Rm.map((r) => -(r[0] * m[0] + r[1] * m[1] + r[2] * m[2]))
+    exported[camera.name] = exportedCamera({ R: Rm, t }, lens)
   }
   const I = [
     [1, 0, 0],
     [0, 1, 0],
     [0, 0, 1],
   ]
-  const georef = { crs, sim: { scale: 1, R: I, t: offset.map((v, i) => v + shift[i]) } }
-  return { stages: { recon: { model, georef, posePriors: false } } }
+  const sim = { scale: 1, R: I, t: offset.map((v, i) => v + shift[i]) }
+  return { georef: { crs, method: 'gcps', verticalDatum: 'ellipsoidal', sim }, cameras: exported }
 }
 
 const score = (options) => {
@@ -117,7 +136,7 @@ describe('camera positions', () => {
 
   it('says why there is no error without a fit', () => {
     const doc = result()
-    delete doc.stages.recon.georef
+    doc.georef = null
     const run = runModel(doc)
     const out = scorePositions({ cameras: run.cameras, truth, estimate: runGeodetic(run) })
     expect(out.absolute).toEqual({ available: false, reason: expect.stringMatching(/no georeference/) })
@@ -125,8 +144,76 @@ describe('camera positions', () => {
 
   it.each([
     ['too few cameras', () => score({ count: 2 }), /only 2 of 2 cameras match/],
-    ['a run with no model', () => runModel({ stages: {} }), /no camera model/],
+    ['a run with no model', () => runModel({ stages: { recon: {} } }), /not a cameras export/],
+    [
+      'a lens with a part that is not applied',
+      () => lensOf({ ...result().cameras['p0.jpg'], refraction: {} }, 'p0'),
+      /refraction/,
+    ],
   ])('refuses %s', (_, run, message) => {
     expect(run).toThrow(message)
+  })
+})
+
+describe('a run on disk', () => {
+  // The bench's folder: <out>.json, whose stages name the exports, beside <out>.<tag>.cameras.json.
+  async function folder(tags) {
+    const dir = await mkdtemp(join(tmpdir(), 'score-run-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const stages = {}
+    for (const [tag, posePriors] of Object.entries(tags)) {
+      const file = join(dir, `x${tag && `.${tag}`}.cameras.json`)
+      await writeFile(file, JSON.stringify(result()))
+      const positionsInSolve = posePriors ? 'EXIF' : 'none'
+      stages[tag ? `recon:${tag}` : 'recon'] = { posePriors, positionsInSolve, exportCameras: { file } }
+    }
+    await writeFile(join(dir, 'x.json'), JSON.stringify({ stages }))
+    return dir
+  }
+
+  it('is read by its result or by its export, with its lens and what it says of its positions', async () => {
+    const dir = await folder({ '': 25 })
+    for (const name of ['x.json', 'x.cameras.json']) {
+      const run = await readRun(join(dir, name))
+      expect([run.cameras.size, run.positionsHeld, run.georef.crs]).toEqual([25, true, crs])
+      expect(lensOf(run.cameras.get('p3'), 'p3')).toEqual(lens)
+    }
+    const moved = `${dir}-moved`
+    await rename(dir, moved)
+    onTestFinished(() => rm(moved, { recursive: true, force: true }))
+    expect((await readRun(join(moved, 'x.json'))).cameras.size).toBe(25)
+  })
+
+  it('of several variants is named, never guessed', async () => {
+    const file = join(await folder({ priors: 25, free: 0 }), 'x.json')
+    await expect(readRun(file)).rejects.toThrow(/recon:priors, recon:free/)
+    expect((await readRun(file, 'recon:free')).positionsHeld).toBe(false)
+    expect((await readRun(file, 'recon:priors')).positionsHeld).toBe(true)
+  })
+})
+
+describe('positions that took part in the run', () => {
+  const run = (posePriors, method = 'gcps') => {
+    const doc = result()
+    return runModel({ ...doc, posePriors, georef: { ...doc.georef, method } })
+  }
+  const held = { on: true, count: 25 },
+    free = { on: false, count: 0 }
+  it.each([
+    // [name, run, against, flag, solve independent, absolute error independent]
+    ['a free solve on GCPs', run(free), 'reference', false, true, true],
+    ['a free solve, georeferenced by the positions', run(free, 'poses'), 'reference', false, true, false],
+    ['a held solve, allowed', run(held), 'reference', true, false, false],
+    ['a held solve against exact truth', run(held, 'poses'), 'truth', false, true, true],
+    ['a run that does not say, allowed', run(undefined), 'reference', true, null, null],
+  ])('%s', (_, model, against, allowHeld, solve, absolute) => {
+    const out = independence(model, against, { allowHeld })
+    expect([out.solveIndependent, out.absoluteIndependent]).toEqual([solve, absolute])
+  })
+  it.each([
+    ['a held solve', run(held), /held to positions/],
+    ['a run that does not say', run(undefined), /does not say/],
+  ])('refuses %s against measured positions', (_, model, message) => {
+    expect(() => independence(model, 'reference')).toThrow(message)
   })
 })

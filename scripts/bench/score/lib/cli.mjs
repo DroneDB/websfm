@@ -42,6 +42,12 @@ export function required(values, ...names) {
   for (const n of names) if (values[n] == null) throw new Error(`--${n} is required`)
 }
 
+/** What the scores are against: `truth` (exact) or `reference` (another run, a survey), and its path. */
+export function againstArg(values) {
+  if (!values.truth === !values.reference) throw new Error('give one of --truth and --reference')
+  return values.truth ? { against: 'truth', path: values.truth } : { against: 'reference', path: values.reference }
+}
+
 export function numberArg(values, name, fallback) {
   if (values[name] == null) return fallback
   const v = Number(values[name])

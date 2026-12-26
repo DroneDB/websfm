@@ -31,6 +31,11 @@ export function rasterOf(bands, { width = 320, height = 320, dx = 0, dy = 0, hol
   return memoryRaster({ width, height, x0, y0, dx: GRID.cell, crs: GRID.crs, channels, nodata: -9999 })
 }
 
+/** A camera as the bench's exportCameras writes it, from its pose and a flat lens. */
+export function exportedCamera({ R, t }, { width, height, fx, fy, cx, cy, ...dist }) {
+  return { R, t, K: { fx, fy, cx, cy }, dist, selfCal: null, fiducial: null, refraction: null, width, height }
+}
+
 /** A square mesh of n × n squares over [x0, x1] × [y0, y1] with heights z(x, y). */
 export function gridMesh({ x0 = 0, x1 = 10, y0 = 0, y1 = 10, n = 40, z = () => 0, hole = () => false }) {
   const pos = [],

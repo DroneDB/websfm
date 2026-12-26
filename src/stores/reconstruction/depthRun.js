@@ -37,6 +37,7 @@ import {
   cancelRun,
   isWorkerCrash,
   releaseIdleWorkers,
+  endIdleWorkers,
   filterDepthMaps as workerFilterDepthMaps,
   throwIfCancelled,
 } from '../../workers/computeClient.js'
@@ -334,6 +335,10 @@ export function createDepthRun({
       }
       // The method (Full: ACMH + planar prior + geometric pass; Fast: best-K, one pass). An
       // explicit low-level choice (bench, console) still wins.
+      // The maps start on fresh workers: one that stayed idle since an earlier stage still
+      // holds that stage's memory. Before the backend below, never after it: the GPU device
+      // it prepares lives in its worker.
+      endIdleWorkers()
       const backend = settings.useGpu ? await workerDepthBackend(0) : null
       const onGpu = !!backend?.gpu
       const method = resolveDepthMethod(settings.method, onGpu)

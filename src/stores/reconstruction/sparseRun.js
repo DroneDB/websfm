@@ -27,6 +27,7 @@ import {
   isAbort,
   throwIfCancelled,
   releaseIdleWorkers,
+  endIdleWorkers,
   reconstruct as workerReconstruct,
 } from '../../workers/computeClient.js'
 import { keypointSetFrom, keypointSetTransfer } from '../../core/sfm/keypointSet.js'
@@ -1134,6 +1135,10 @@ export function createSparseRun({
           const model = mainSparseCloud.value
           await editClouds({ mode: 'anchor', sourceIds: [model.id], settings: { createdAt: model.createdAt } })
         }
+        // The model is stored and adjusted: the solve's WebAssembly heap and the matching
+        // workers' garbage go back before the depth maps need the memory, though a photo
+        // ingest or an octree build may keep a worker of its own.
+        endIdleWorkers()
       } else {
         reconStatus.value = result.status === 'error' ? 'error' : 'idle'
       }

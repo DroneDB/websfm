@@ -17,6 +17,3 @@ Read [README.md](README.md) ▸ *The build ritual* before the first change here.
   change both.
 - wasm32 has a 4 GB memory: a solver whose memory grows with the camera count needs a
   plan for large blocks (README ▸ *Memory64*).
-- `mesh`: `src/core/products/meshHeap.js` replays what the solver allocates to plan its
-  memory. A change to its tables, arrays or their order changes the replay too, and the
-  heaps measured in `mesh.test.js` with it.

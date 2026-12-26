@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { fromArrayBuffer } from 'geotiff'
 import { createProductRuns } from './productRuns.js'
 import { createPool, makeScene, orthoRuns } from './orthoRun.testutil.js'
 import { fakeDisk } from '../../utils/opfs/orthoSpill.testutil.js'
@@ -80,6 +81,10 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     vi.stubGlobal('crossOriginIsolated', false)
     const got = await run({ ...graphcut, orthoWorkers: 3 }, flat)
     expect(got.digest).toBe('337fe6ab3d934119')
+    // The stored file: the horizontal predictor on every level (the digest is of its pixels).
+    const tiff = await fromArrayBuffer(await got.record.cog.arrayBuffer())
+    for (let i = 0, levels = await tiff.getImageCount(); i < levels; i++)
+      expect(await (await tiff.getImage(i)).getFileDirectory().loadValue('Predictor')).toBe(2)
     once()
     expect(at.disk.files.size).toBe(0) // (removed at the end)
     expect(at.disk.written).toBe(10)

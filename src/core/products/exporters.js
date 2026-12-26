@@ -1142,20 +1142,25 @@ export async function demToCog(
 export async function orthoToGeoTiff(ortho, geo, { crs = {}, deflate = null } = {}) {
   const { width, height, rgba } = ortho
   const { gsd, originX, originY } = geo
+  const samples = [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 }))
   let strip = rgba instanceof Uint8Array ? rgba : new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength)
-  let compression = 1
+  let compression = 1,
+    predictor = 1
   if (deflate) {
-    strip = await deflate(strip)
+    predictor = 2
+    // A copy: these are the pixels of the caller's orthophoto.
+    strip = await deflate(applyPredictor(strip, { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({
     width,
     height,
-    samples: [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 })),
+    samples,
     photometric: 2,
     extraSamples: [2], // unassociated alpha
     data: strip,
     compression,
+    predictor,
     pixelScale: [gsd, gsd, 0],
     tiepoint: [0, 0, 0, originX, originY, 0],
     geoKeys: geoKeysForEpsg(crs.code, crs.geographic),

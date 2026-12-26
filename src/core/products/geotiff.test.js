@@ -12,6 +12,7 @@ import {
   gdalBandNames,
   assembleStripTiff,
   applyPredictor,
+  predictInPlace,
 } from './geotiff.js'
 
 // Minimal baseline-TIFF reader (little-endian) — enough to verify the writer.
@@ -1016,6 +1017,52 @@ describe('predictors', () => {
       expect(Buffer.from(bytesOf(data)).equals(Buffer.from(untouched))).toBe(true)
     },
   )
+
+  // The bytes GDAL writes and reads for these pixels, borrows and wraps included.
+  it.each([
+    [
+      'RGBA',
+      2,
+      { bits: 8, format: 1 },
+      4,
+      [0, 128, 255, 127, 1, 127, 0, 128, 0, 128, 255, 127, 255, 255, 0, 0],
+      [0, 128, 255, 127, 1, 255, 1, 1, 255, 1, 255, 255, 255, 127, 1, 129],
+    ],
+    ['16-bit', 2, { bits: 16, format: 1 }, 1, [2, 1, 255, 255, 0, 0], [2, 1, 253, 254, 1, 0]],
+    [
+      'Float32 1, -2.5',
+      3,
+      { bits: 32, format: 3 },
+      1,
+      [0, 0, 128, 63, 0, 0, 32, 192],
+      [63, 129, 192, 160, 224, 0, 0, 0],
+    ],
+  ])('writes the known bytes of %s', (_, predictor, sample, spp, pixels, predicted) => {
+    const samples = Array.from({ length: spp }, () => sample)
+    const width = pixels.length / spp / (sample.bits / 8)
+    const bytes = Uint8Array.from(pixels)
+    expect([...applyPredictor(bytes, { predictor, width, samples })]).toEqual(predicted)
+    expect([...bytes]).toEqual(pixels)
+    expect(predictInPlace(bytes, { predictor, width, samples })).toBe(bytes)
+    expect([...bytes]).toEqual(predicted)
+  })
+
+  it('takes every byte from every byte, in each of the four samples of a pixel', () => {
+    // Every pair (before, value) in each sample, rows of two pixels, aligned (a word at a
+    // time) and not (a byte at a time).
+    const pixels = new Uint8Array(65536 * 8)
+    for (let i = 0; i < 65536; i++) {
+      const a = i >> 8,
+        b = i & 255
+      pixels.set([a, b, 255 - a, 255 - b, b, a, b, a], i * 8)
+    }
+    const expected = pixels.map((v, i) => (i % 8 < 4 ? v : v - pixels[i - 4]))
+    const spec = { predictor: 2, width: 2, samples: Array.from({ length: 4 }, () => ({ bits: 8, format: 1 })) }
+    expect(Buffer.from(applyPredictor(pixels, spec)).equals(Buffer.from(expected))).toBe(true)
+    const shifted = new Uint8Array(pixels.length + 1)
+    shifted.set(pixels, 1)
+    expect(Buffer.from(predictInPlace(shifted.subarray(1), spec)).equals(Buffer.from(expected))).toBe(true)
+  })
 
   it('refuses samples a predictor does not fit, and an uncompressed file', () => {
     const float = [{ bits: 32, format: 3 }],

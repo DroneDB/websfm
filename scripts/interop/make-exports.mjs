@@ -116,6 +116,7 @@ await writeFile(
       ArrayType: Float32Array,
       samples: [{ bits: 32, format: 3 }],
       photometric: 1,
+      predictor: 3,
       gdalNoData: 'nan',
       pixelScale: [GSD, GSD, 0],
       tiepoint: [0, 0, 0, X0, Y0, 0],

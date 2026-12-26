@@ -4,6 +4,7 @@ import {
   demSupportToGeoTiff,
   demToGeoTiff,
   demToCog,
+  orthoToGeoTiff,
   SUPPORT_NODATA,
   cloudToPlyParts,
   meshToPlyParts,
@@ -704,6 +705,24 @@ describe('deflated DEM GeoTIFF and COG', () => {
         expect((await image.readRasters({ interleave: true })).slice()).toEqual(expected)
       }
     expect(new Uint8Array(data.buffer)).toEqual(before)
+  })
+})
+
+describe('deflated orthophoto GeoTIFF', () => {
+  it("is written with the horizontal predictor, read back equal and leaves the caller's pixels", async () => {
+    const rgba = Uint8ClampedArray.from({ length: 40 * 24 * 4 }, (_, i) => (i * 7 + (i >> 9)) % 256)
+    const before = rgba.slice()
+    const geo = { gsd: 1, originX: 0, originY: 0 }
+    for (const [deflate, tagged] of [
+      [deflateBytes, 2],
+      [null, undefined],
+    ]) {
+      const bytes = await orthoToGeoTiff({ width: 40, height: 24, rgba }, geo, { deflate })
+      const image = await (await fromArrayBuffer(bytes.buffer)).getImage()
+      expect(await image.getFileDirectory().loadValue('Predictor')).toBe(tagged)
+      expect(Array.from(await image.readRasters({ interleave: true }))).toEqual(Array.from(before))
+      expect(rgba).toEqual(before)
+    }
   })
 })
 

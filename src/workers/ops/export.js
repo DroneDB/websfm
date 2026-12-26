@@ -20,7 +20,13 @@ import { cloudToXyzParts } from '../../core/io/cloudText.js'
 import { cloudToE57Parts } from '../../core/io/e57.js'
 import { writeGeoPackage } from '../../core/io/vectorFormats.js'
 import { partsToBlob } from '../../utils/blobParts.js'
-import { assembleStripTiff, geoKeysForEpsg, createCogBuilder, demGdalMetadata } from '../../core/products/geotiff.js'
+import {
+  assembleStripTiff,
+  predictInPlace,
+  geoKeysForEpsg,
+  createCogBuilder,
+  demGdalMetadata,
+} from '../../core/products/geotiff.js'
 import { MAX_RASTER_SIDE } from '../../core/products/rasterSize.js'
 import {
   warpGrid,
@@ -291,20 +297,27 @@ export function makeExportOps({ lazCodec = null } = {}) {
           'an uncompressed GeoTIFF of this orthophoto would exceed the 4 GiB classic-TIFF limit — choose DEFLATE, or the Cloud-Optimized GeoTIFF',
         )
       }
+      const samples = Array.from({ length: bands }, () => ({ bits: 8, format: 1 }))
+      const predictor = deflate ? 2 : 1
       const strips = []
       for (let i = 0; i < n; i++) {
         const y0 = i * rows,
           y1 = Math.min(height, y0 + rows)
         const rgba = await readWindowBytes(image, 0, y0, width, y1)
         const bytes = alpha ? rgba : rgbaToRgb(rgba, nodataByte)
-        strips.push(deflate ? await deflatePart(bytes) : { length: bytes.length, part: new Blob([bytes]) })
+        strips.push(
+          deflate // (the window was read for this strip alone: predicted where it is)
+            ? await deflatePart(predictInPlace(bytes, { predictor, width, samples }))
+            : { length: bytes.length, part: new Blob([bytes]) },
+        )
         emit('progress', [i + 1, n, msg('progress.label.geotiffStrips')])
       }
       const parts = assembleStripTiff(
         {
           width,
           height,
-          samples: Array.from({ length: bands }, () => ({ bits: 8, format: 1 })),
+          samples,
+          predictor,
           photometric: 2,
           extraSamples: alpha ? [2] : null,
           gdalNoData: alpha ? undefined : String(nodataByte),
@@ -571,6 +584,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
               samples: [0, 1, 2, 3].map(() => ({ bits: 8, format: 1 })),
               photometric: 2,
               extraSamples: [2],
+              predictor: 2,
             }
           : {
               ArrayType: Float32Array,

@@ -1,5 +1,5 @@
 import { setBigArrayCaps } from '../bigArray.js'
-import { DENSIFY_CELL_BYTES, maxFusionTileCells } from './memBudget.js'
+import { DENSIFY_CELL_BYTES, formatBytes, maxFusionTileCells } from './memBudget.js'
 import { describe, it, expect } from 'vitest'
 import { fuseDepthMaps, fuseDepthMapsStreamed, finishFusion, mergeFusionCounters } from './mvs.js'
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../products/ortho.js'
@@ -787,6 +787,28 @@ describe('bounded map loading', () => {
     } finally {
       setBigArrayCaps(null)
     }
+  })
+
+  it('names the need and the room of the limit a plan passes, and reserves the plan it runs', () => {
+    const ms = maps()
+    const { total } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused
+    // Past the whole limit, and past the buffers alone with memory to spare.
+    const whole = { memBudgetBytes: total - 1, ramBudgetBytes: total - 1 }
+    const buffers = { memBudgetBytes: 1, ramBudgetBytes: 1e12 }
+    const refusal = fuseDepthMaps(ms, { ...buffers, autoStep: false }).refused
+    expect(refusal.availableBytes).toBe(1)
+    expect(refusal.needBytes).toBeGreaterThan(1)
+    expect(refusal.needBytes).toBeLessThan(total)
+    const notices = [],
+      plans = []
+    const out = fuseDepthMaps(ms, whole, () => {}, {
+      onNotice: (n) => notices.push(n),
+      onReserve: (p) => plans.push(p),
+    })
+    expect(out.refused).toBeUndefined()
+    expect(plans).toMatchObject([{ step: 'dense' }])
+    expect(plans[0].bytes).toBeLessThanOrEqual(whole.ramBudgetBytes)
+    for (const n of notices) expect(n.available).toBe(formatBytes(whole.memBudgetBytes))
   })
 
   it('depth-only comparison loads give the identical cloud and a monotonic bar', async () => {

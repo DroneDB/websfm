@@ -11,19 +11,12 @@
 // did not have. A map saved without its sources is kept only when no camera changed at
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
+import { BUDGET_KEYS } from '../memLedger.js'
 import { resolveDepthMethod, qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
 
 // Settings that only say where and how fast the maps are computed, not what they are.
-const MACHINE = new Set([
-  'memBudgetBytes',
-  'ramBudgetBytes',
-  'memCapacityBytes',
-  'useGpu',
-  'keepMaps',
-  '_journalMs',
-  '_holdAt',
-])
+const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
 
 // What a run with the dialog's settings `s` computes, as the store resolves it
 // (stores/reconstruction/depthRun.js): Auto to the method it runs (`onGpu`: a GPU backend

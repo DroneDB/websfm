@@ -1,7 +1,7 @@
 import { readPhotoText, POOL_SIZE, releaseIdleWorkers } from '../../workers/computeClient.js'
 import { computeSourceOf } from '../../utils/image.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
-import { compactLines, ocrConcurrency, OCR_ENGINE } from '../../core/ocr/textRun.js'
+import { compactLines, ocrConcurrency, ocrJobBytes, OCR_ENGINE } from '../../core/ocr/textRun.js'
 import { pluralize } from '../../core/textFormat.js'
 import { withMemoryStep } from '../memory.js'
 
@@ -22,15 +22,14 @@ export function createPhotoText({ images, log, save, whenComputeReady }) {
    * what it read. Returns `{ read, failed, skipped }`.
    */
   const readPhotoTexts = (targets, { memory = {}, ...options } = {}) =>
-    withMemoryStep('text', memory, { source: 'Images' }, (step) =>
-      readTexts(targets, { ...options, budgetBytes: step.settings.memBudgetBytes }),
-    )
+    withMemoryStep('text', memory, { source: 'Images' }, (step) => readTexts(targets, { ...options, step }))
 
-  async function readTexts(targets, { force = false, budgetBytes, onProgress, isCancelled = () => false }) {
+  async function readTexts(targets, { force = false, step, onProgress, isCancelled = () => false }) {
     const todo = targets.filter((img) => force || !hasText(img))
     const skipped = targets.length - todo.length
     if (!todo.length) return { read: 0, failed: 0, skipped }
-    const workers = ocrConcurrency(todo.length, POOL_SIZE, budgetBytes)
+    const workers = ocrConcurrency(todo.length, POOL_SIZE, step.poolBytes)
+    step.reserve(workers * ocrJobBytes())
     log(
       `Read text: ${pluralize(todo.length, 'photo')} on ${pluralize(workers, 'worker')}` +
         (skipped ? ` (${skipped} already read)` : ''),

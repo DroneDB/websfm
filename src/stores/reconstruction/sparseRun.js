@@ -18,6 +18,7 @@ import {
   projectSparsePeakBreakdownBytes,
   sparseMemoryDecision,
   planSparseRun,
+  sparseShortfall,
   WASM_SOLVER_LIMIT_BYTES,
   SPARSE_HEAP_FRACTION,
 } from '../../core/sfm/memBudget.js'
@@ -531,9 +532,8 @@ export function createSparseRun({
         if (!decisions.renderer.buffersSafe || !decisions.worker.buffersSafe) parts.push('device memory')
         if (peak.wasmSolverSafe === false) parts.push('bundle-adjustment (wasm) memory')
         const where = parts.join(' and ') || 'memory'
-        const over = !decisions.worker.safe ? decisions.worker : decisions.renderer
-        if (!over.safe && over.limitBytes)
-          showRefusal(step.refusal(over.estimateBytes + over.bufferBytes, 'sparse', over.limitBytes))
+        const short = sparseShortfall({ peak, decisions, roomBytes: step.ramBytes })
+        if (short) showRefusal(step.refusal(short.needBytes, 'sparse', short.availableBytes))
         log(
           `Sparse reconstruction stopped before start because the projected ${where} would exceed ` +
             'its safety ceiling. Close other memory-heavy tabs or reduce the image/keypoint/match set' +
@@ -582,7 +582,7 @@ export function createSparseRun({
           'error',
           'Sparse',
         )
-        refuse({}, { renderer: pre.renderer, worker: { heapSafe: true, buffersSafe: true } })
+        refuse({}, { renderer: pre.renderer, worker: { safe: true, heapSafe: true, buffersSafe: true } })
         return
       }
 
@@ -635,13 +635,19 @@ export function createSparseRun({
       // 2. With the tracks counted: the worker, the solver's wasm memory and guided
       // extension's descriptors. When guided extension is what pushes the run past a
       // ceiling, the run goes ahead without it rather than being refused.
-      const plan = planSparseRun({ guided, project: (g) => project(g, tracks), decide: decideMemory })
+      const plan = planSparseRun({
+        guided,
+        project: (g) => project(g, tracks),
+        decide: decideMemory,
+        roomBytes: step.ramBytes,
+      })
       const { peak, decisions } = plan
       let guidedSkippedForMemory = null
       if (plan.guidedDropped) {
         guided = false
         const w = plan.withGuidedPeak
-        step.reduced(msg('memory.change.sparseGuided'), w.workerBytes)
+        const short = sparseShortfall({ peak: w, decisions: decideMemory(w), roomBytes: step.ramBytes })
+        step.reduced(msg('memory.change.sparseGuided'), short.needBytes, short.availableBytes)
         const reason =
           `worker heap ${formatBytes(w.workerHeapBytes)} / buffers ` +
           `${formatBytes(w.workerBufferBytes)} projected with it, ` +
@@ -675,7 +681,8 @@ export function createSparseRun({
         return
       }
 
-      step.reserve(peak.totalBytes)
+      // Inside the allowance: planSparseRun held the run to it.
+      step.reserve(peak.peakBytes)
       const imageNameByUuid = new Map(imgs.map((img) => [img.uuid, img.name]))
       const input = {
         images: imgs.map((img) => {

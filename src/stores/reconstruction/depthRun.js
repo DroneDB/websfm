@@ -59,7 +59,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
-import { withMemoryStep, showRefusal } from '../memory.js'
+import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -435,7 +435,6 @@ export function createDepthRun({
             'Dense',
           )
         }
-        if (fit) step.reserve(fit.proj.total)
         resolved.wasmPlanes = !!fit?.wasmPlanes
         if (resolved.wasmPlanes)
           log(
@@ -836,6 +835,7 @@ export function createDepthRun({
         tileOverlap: DENSE_TUNING.depthTileOverlap,
       }).total
       workers = depthWorkerCount({ n, poolSize: POOL_SIZE, budget, perWorkerBytes })
+      if (workers > 1) reserveFor({ step: 'depth', bytes: workers * perWorkerBytes })
     }
     if (workers === 1) {
       return workerComputeDepthMaps(
@@ -964,6 +964,7 @@ export function createDepthRun({
       'info',
       'Dense',
     )
+    reserveFor({ step: 'depth', bytes: workers * perWorker })
     let stats, ms
     // Judging a subset goes through the split path (judge, then apply), on one worker too.
     if (workers === 1 && !own) {

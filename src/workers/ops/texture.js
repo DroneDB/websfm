@@ -90,6 +90,8 @@ export function makeTextureOps({ rasterize } = {}) {
     const shares = budget
       ? Math.max(1, Math.min(want, Math.floor((budget - maxPages * pageSize * pageSize * 4) / perShare)))
       : want
+    const pageBytes = maxPages * pageSize * pageSize * 4
+    emit('reserve', [{ step: 'texture', bytes: pageBytes + Math.max(photo + meshBytes, shares * perShare) }])
     const pos = run.mesh.pos.slice(),
       idx = run.mesh.idx.slice()
     return { result: { pos, idx, maxPages, shares, perShare }, transfer: [pos.buffer, idx.buffer] }

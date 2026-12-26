@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createProductRuns } from './productRuns.js'
+import { render } from '../../core/i18n/index.js'
+import { toasts } from '../../composables/useToasts.js'
 import { generateDem as workerGenerateDem } from '../../workers/computeClient.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
@@ -274,6 +276,10 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
 
 describe('the source of a DEM', () => {
   const GiB = 2 ** 30
+  const plain = {
+    source: 'local',
+    frameSpec: { origin: [0, 0, 0], east: [1, 0, 0], north: [0, 1, 0], up: [0, 0, 1], crs: 'local', unit: 'model' },
+  }
   // `pos` is not read to decide. 24 bytes a point staged; one buffer holds 89,391,104 points.
   it.each([
     ['53 M points in 4 GiB, no octree yet', 53e6, 4 * GiB, true, {}, false],
@@ -294,6 +300,46 @@ describe('the source of a DEM', () => {
     })
     await runs.generateDem({ memBudgetBytes })
     expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })
+  })
+
+  // A grid past 4,096 cells a side is made in blocks: 8 bytes a point more, for the lists
+  // of each block's points, and one block.
+  it.each([
+    ['a grid in one piece', { gsd: 1 }, false],
+    ['a grid in blocks', { gsd: 0.01 }, true],
+  ])('counts the block lists of %s where they decide', async (_, size, octree) => {
+    const n = 5_000_000
+    const pos = new Float32Array(3 * n)
+    for (let i = 0; i < n; i++) {
+      pos[3 * i] = (i * 7919) % 100
+      pos[3 * i + 1] = (i * 104729) % 97
+    }
+    const cloud = { id: 'c', kind: 'dense', count: n, pos }
+    const withLodBuildsHeld = vi.fn()
+    const overrides = { effectiveFrameSpec: async () => plain, isPersisting: () => true, withLodBuildsHeld }
+    const { runs } = setup({ source: { cloud, kind: 'dense', count: n }, extract: vi.fn(), overrides })
+    await runs.generateDem({ ...size, extent: 'all', memBudgetBytes: n * 32 })
+    expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })
+  })
+
+  it('says that an Auto cell is made from part of the points', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const cloud = { id: 'c', kind: 'dense', count: 100_000_000, pos: new Float32Array(3) }
+    const { runs, log } = setup({
+      source: { cloud, kind: 'dense', count: cloud.count },
+      extract: vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: false, spacing: 2 } })),
+      overrides: {
+        effectiveFrameSpec: async () => local,
+        isPersisting: () => true,
+        putRasterProduct: (r) => ({ ...r, name: 'DEM' }),
+      },
+    })
+    await runs.generateDem({ memBudgetBytes: 2 * GiB })
+    // 100 M points at 32 bytes with a quarter kept for the grid, against the budget.
+    expect(render(toasts.value.at(-1).detail)).toBe(
+      'Only part of the points of the cloud are read, so that the step fits in memory: 4.0 GB needed, 2.0 GB available.',
+    )
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/Auto cell is larger/), 'warn', 'Products')
   })
 
   it.each([

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { detectionConcurrency, fiducialDetectionConcurrency } from './detectConcurrency.js'
+import { detectionConcurrency, fiducialDetectionConcurrency, matchingConcurrency } from './detectConcurrency.js'
 const images = (size, n = 10) => Array.from({ length: n }, () => ({ meta: { width: size, height: size } }))
 it('bounds SIFT concurrency by the pool, image count and estimated decode/pyramid memory', () => {
   expect(detectionConcurrency(images(1200), { maxDim: 1200 }, 8)).toBe(4)
@@ -21,6 +21,27 @@ it('sizes SIFT concurrency to the machine compute budget when one is given', () 
   // Detected in tiles, a job holds the photo and one tile's pyramid, not the whole one.
   const tiled = { maxDim: 3200, tiling: 'manual', tileSize: 1024 }
   expect(detectionConcurrency(sb, { ...tiled, memBudgetBytes: 1.5 * 1024 ** 3 }, 8, 8)).toBe(8) // 140 MB
+})
+
+describe('matchingConcurrency', () => {
+  const MiB = 2 ** 20
+  // 20,000 keypoints of 128 bytes: 2.4 MiB a photo, 44 MiB a pair being matched.
+  const block = (n) => Array.from({ length: n }, () => ({ kpCount: 20_000 }))
+  const pair = 2 * 20_000 * 128 * 9
+  it.each([
+    ['77 photos, 16 GB for the step', 77, 16_384, 8, 77 * 2_560_000 + 8 * pair],
+    ['248 photos, 16 GB for the step', 248, 16_384, 8, 248 * 2_560_000 + 8 * pair],
+    ['more descriptors than the cache keeps', 2000, 16_384, 8, 2048 * MiB + 8 * pair],
+    ['room for three pairs beside the cache', 77, 330, 3, 77 * 2_560_000 + 3 * pair],
+    ['room for none: one', 77, 100, 1, 77 * 2_560_000 + pair],
+  ])('%s', (_, photos, roomMiB, concurrency, bytes) => {
+    const plan = matchingConcurrency(block(photos), {
+      wanted: 8,
+      cacheBytes: 2048 * MiB,
+      roomBytes: roomMiB * MiB,
+    })
+    expect(plan).toEqual({ concurrency, bytes })
+  })
 })
 
 describe('fiducialDetectionConcurrency', () => {

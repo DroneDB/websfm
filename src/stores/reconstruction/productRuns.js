@@ -3,6 +3,7 @@ import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js
 import { disabledUuids } from '../../core/imageEnabled.js'
 import {
   stageDemPoints,
+  demBlockBytes,
   coreExtent,
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
@@ -114,9 +115,15 @@ export function createProductRuns({
   // the budget alone, never from whether its octree is built yet, so the same cloud gives
   // the same DEM whenever it is run: a read of the octree waits for the build (and starts
   // it), and a cloud that fits in memory needs no build to succeed.
-  function demStagePlan(src, settings, classified) {
+  // `blocks`: the grid is past one plane, so the points are also listed by block, beside
+  // one block being made (demGridInBlocks).
+  const DEM_POINT_BYTES = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
+  const DEM_ONE_BLOCK_BYTES = demBlockBytes({ blockSize: 2048, halo: 2 })
+  function demStagePlan(src, settings, classified, blocks = false) {
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    const stageBytes = src.count * DEM_STAGE_BYTES_PER_POINT
+    const stageBytes = blocks
+      ? src.count * DEM_POINT_BYTES + DEM_ONE_BLOCK_BYTES
+      : src.count * DEM_STAGE_BYTES_PER_POINT
     const fitsMemory = src.count <= MAX_FLOAT64_XYZ_POINTS && stageBytes <= budgetBytes
     const fromOctree =
       isStreamed(src) ||
@@ -126,8 +133,17 @@ export function createProductRuns({
         isPersisting() &&
         src.kind === 'dense' &&
         (!classified || !!src.attributes?.classification))
-    const perPoint = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
-    return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / perPoint) }
+    return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / DEM_POINT_BYTES) }
+  }
+
+  // Whether the run's grid is past one plane, asked only where that decides how the cloud
+  // is read: its points fit the budget, but not with their block lists beside them. From
+  // the dialog's own estimate; where there is none yet (no georeference), yes.
+  async function demGridInBlocks(src, settings, classified) {
+    const plain = demStagePlan(src, settings, classified)
+    if (plain.fromOctree || !demStagePlan(src, settings, classified, true).fromOctree) return false
+    const size = await estimateRasterSize('dem', settings)
+    return !!(size?.blocks || size?.unavailable)
   }
 
   // Build a DEM from the densest available cloud, in the requested frame
@@ -200,7 +216,7 @@ export function createProductRuns({
         'Products',
       )
     }
-    const stage = demStagePlan(src, settings, !!classes)
+    const stage = demStagePlan(src, settings, !!classes, await demGridInBlocks(src, settings, !!classes))
     const region = src.imported ? null : activeRegion()
     return withLodBuildsHeld(
       () =>
@@ -238,6 +254,7 @@ export function createProductRuns({
       if (steps.length) onProgress?.(0, 1, msg('progress.label.readingOctree'), 0, 'read', steps)
       const gridProgress = progressShare(onProgress, readShare, 1 - readShare, 'grid')
       let staged
+      step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
         // From the octree (core/lod): down to half the cell size when one is set (finer
         // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
@@ -274,8 +291,18 @@ export function createProductRuns({
         )
         // The budget stopped the read above the spacing the cell needs: many cells get
         // no point of their own (a 2 m grid from a level at 12 m left half its cells empty).
-        if (!plan.complete && minSpacing > 0 && plan.spacing > minSpacing)
-          step.reduced(msg('memory.change.demPoints'), src.count * DEM_STAGE_BYTES_PER_POINT)
+        // An Auto cell follows the points that were read, so it comes out larger. The need
+        // is every point, with the quarter of the budget kept for the grid (demStagePlan).
+        if (!plan.complete && (!minSpacing || plan.spacing > minSpacing))
+          step.reduced(msg('memory.change.demPoints'), Math.ceil((src.count * DEM_POINT_BYTES * 4) / 3), budgetBytes)
+        if (!plan.complete && !minSpacing)
+          log(
+            `${label}: the memory budget holds ${flat.count.toLocaleString('en')} of the cloud's ` +
+              `${src.count.toLocaleString('en')} points, so the Auto cell is larger than from all of them. Raise ` +
+              'the memory budget (Settings ▸ Compute) for the finer one',
+            'warn',
+            'Products',
+          )
         if (!plan.complete && minSpacing > 0 && plan.spacing > minSpacing)
           log(
             `${label}: the memory budget holds ${flat.count.toLocaleString('en')} of the cloud's ` +

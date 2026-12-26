@@ -1,9 +1,15 @@
 import { describe, it, expect, vi } from 'vitest'
 import { makeDemOps } from './dem.js'
+import { demBlockBytes, rasterizeDem } from '../../core/products/dem.js'
 import { sharedArray, isSharedArray } from '../../core/bigArray.js'
 
 // The preview is a canvas encode (OffscreenCanvas), which Node lacks.
 vi.mock('../rasterPreview.js', () => ({ rasterToPng: async () => new Blob(['png']) }))
+
+vi.mock('../../core/products/dem.js', async (original) => {
+  const dem = await original()
+  return { ...dem, rasterizeDem: vi.fn(dem.rasterizeDem) }
+})
 
 // Call the ops as compute.worker.js does: it reads `{ result }` from every op's answer.
 function workerOps() {
@@ -108,10 +114,39 @@ describe('a DEM in blocks on several workers', () => {
   })
 })
 
-it('says before it grids that the median gave way to the mean', async () => {
-  const notices = []
-  // Room for the grid's planes, not for the median's figure per point.
-  const small = input(terrain(), { gsd: 1, memBudgetBytes: 3 * n * 8 + 40_000 })
-  await workerOps().generateDem([small], { emit: (ev, [a]) => ev === 'notice' && notices.push(a) })
-  expect(notices).toMatchObject([{ step: 'dem', change: { key: 'memory.change.demMean' } }])
+describe('the memory plan of a DEM', () => {
+  // The points (24 B each), and beside them the grid's planes: 101 × 7 cells of 24 B.
+  const points = 3 * n * 8
+  const run = async (settings) => {
+    const said = []
+    rasterizeDem.mockClear()
+    const emit = (ev, [a]) =>
+      (ev === 'notice' || ev === 'reserve') && said.push({ ev, ...a, gridded: rasterizeDem.mock.calls.length > 0 })
+    const res = await workerOps().generateDem([input(terrain(), settings)], { emit })
+    return { res, said }
+  }
+
+  it('says before it grids that the median gives way to the mean, and what it reserves', async () => {
+    // Room for the grid's planes, not for the median's figure per point.
+    const { said } = await run({ gsd: 1, memBudgetBytes: points + 40_000 })
+    expect(said).toMatchObject([
+      { ev: 'notice', step: 'dem', change: { key: 'memory.change.demMean' }, gridded: false },
+      { ev: 'reserve', step: 'dem', gridded: false },
+    ])
+    expect(said[1].bytes).toBeGreaterThan(points)
+    expect(said[1].bytes).toBeLessThanOrEqual(points + 40_000)
+  })
+
+  it('counts the block lists of a grid in blocks, gives way to the mean, and refuses past them', async () => {
+    const oneBlock = demBlockBytes({ blockSize: 2048, halo: 2, aggregate: 'mean' })
+    const least = points + n * 8 + oneBlock
+    const mean = await run({ demShares: 1, memBudgetBytes: least + 500_000 })
+    expect(mean.said).toMatchObject([
+      { ev: 'notice', change: { key: 'memory.change.demMean' } },
+      { ev: 'reserve', step: 'dem' },
+    ])
+    expect(mean.said[1].bytes).toBeGreaterThanOrEqual(least)
+    expect(mean.res.fullWidth).toBeGreaterThan(4096)
+    await expect(run({ demShares: 1, memBudgetBytes: least - 1 })).rejects.toThrow(/DEM did not start/)
+  }, 60_000)
 })

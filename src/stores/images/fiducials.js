@@ -25,7 +25,7 @@ import { fitFiducialTransform, applyFiducialTransform } from '../../core/sfm/fid
 import { panoramicSegments, stripToSegment, segmentName } from '../../core/sfm/panoramic.js'
 import { useGcpsStore } from '../useGcpsStore.js'
 import { useSensorsStore } from '../useSensorsStore.js'
-import { fiducialDetectionConcurrency } from '../../core/features/detectConcurrency.js'
+import { fiducialDetectionConcurrency, fiducialJobBytes } from '../../core/features/detectConcurrency.js'
 import { refineSpotBatch } from '../../core/sfm/fiducialBatch.js'
 import { refineAutoBatch } from '../../core/sfm/fiducialAutoBatch.js'
 import { slotsForPositions } from '../../core/sfm/fiducialModel.js'
@@ -271,7 +271,7 @@ export function createImageFiducials({
   // `memory`: the run's memory budget (composables/useComputeSettings.js memoryRuntime).
   const detectFiducialsForSensor = ({ memory = {}, ...options } = {}) =>
     withMemoryStep('fiducials', memory, { source: 'Fiducials' }, (step) =>
-      runFiducials({ ...options, memBudgetBytes: step.settings.memBudgetBytes }),
+      runFiducials({ ...options, step, memBudgetBytes: step.settings.memBudgetBytes }),
     )
 
   async function runFiducials({
@@ -281,6 +281,7 @@ export function createImageFiducials({
     overwrite = false,
     // The budget's share is this step's (stores/memory.js, passed by runFiducials).
     memBudgetBytes = 0,
+    step = null,
     onProgress,
     shouldCancel,
   } = {}) {
@@ -309,6 +310,8 @@ export function createImageFiducials({
             'full-resolution decodes)'
           : ` on ${POOL_SIZE.toLocaleString('en')} workers (full-resolution decode budget)`,
     }
+    const jobBytes = fiducialJobBytes(targets)
+    if (jobBytes) step?.reserve(concurrency.workers * jobBytes)
     // Generic marks: the automatic detection (a first pass per scan, then the flight);
     // the other mark types: the spot detector, its template retry and the batch checks.
     const spotRows = async () => {

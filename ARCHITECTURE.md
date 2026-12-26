@@ -192,7 +192,9 @@ to the algorithm; the other steps differ only in file names.
   project holds (registered by the stores, `stores/memory.js`) and what the running step
   reserved. A store run takes a step (`withMemoryStep`) and plans within the allowance
   it is given; a plan that does not fit is first changed in ways that keep the result,
-  then in ways that change it (said before the start), and else the step is refused.
+  then in ways that change it (said before the start), and else the step is refused. A
+  plan made in a worker tells the step its peak with a `reserve` event. Work in the
+  background (an octree build) takes what the steps leave, and never comes off theirs.
 - **Default settings have one home.** User-facing defaults are in
   `src/core/defaults.user.js` and internal tuning values in `src/core/tuning.js`.
   The dialogs and the core code read the same objects. Fixed facts that several

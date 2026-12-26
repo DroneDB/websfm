@@ -54,9 +54,24 @@ const MAX_TILE_POINTS = 6_000_000
 // The points are counted on a grid of at most this many cells a side to plan the tiles.
 const PLAN_CELLS = 512
 
-/** Points per tile, margin included, for `workers` with half of `budgetBytes` between them. */
-export const tilePointsFor = (budgetBytes, workers) =>
-  Math.max(MIN_TILE_POINTS, Math.min(MAX_TILE_POINTS, Math.floor(budgetBytes / 2 / workers / TILE_BYTES_PER_POINT)))
+// What every worker of a tiled run reads and writes in shared memory, a point: its height
+// above ground and its class.
+const SHARED_BYTES_PER_POINT = 5
+
+/**
+ * The tiles of a cloud of `count` points: half of `budgetBytes` between `poolSize` workers
+ * with a tile each, margin included, and fewer workers where the smallest tiles do not fit
+ * beside what the run holds for the whole cloud (`copyBytes`: its copy of the points).
+ * → { tilePoints, workers, bytes (in all) }
+ */
+export function planClassifyTiles({ count, budgetBytes, poolSize, copyBytes = 0 }) {
+  const fit = Math.floor(budgetBytes / 2 / poolSize / TILE_BYTES_PER_POINT)
+  const tilePoints = Math.max(MIN_TILE_POINTS, Math.min(MAX_TILE_POINTS, fit))
+  const held = copyBytes + count * SHARED_BYTES_PER_POINT
+  const tileBytes = Math.min(tilePoints, count) * TILE_BYTES_PER_POINT
+  const workers = Math.max(1, Math.min(poolSize, Math.floor((budgetBytes - held) / tileBytes)))
+  return { tilePoints, workers, bytes: held + workers * tileBytes }
+}
 
 // ── Worker side ───────────────────────────────────────────────────────────────
 

@@ -117,8 +117,8 @@ is refused, raise the budget, set a region, thin the cloud (Tools ▸ Point Clou
 use a coarser cell size. A
 cloud too large to copy is read from its octree instead (the DEM waits until that is
 built), only as finely as the cell size needs; when that needs more than three quarters
-of the budget, the DEM reads an even, thinner sample, and the log warns that cells
-between its points are interpolated or left empty.
+of the budget, the DEM reads an even, thinner sample, and a notice says so: cells
+between its points are interpolated or left empty, and an Auto cell comes out larger.
 
 ## Inspect before export
 Look for spikes, pits, extrapolated edges and bridges across gaps, and check the height

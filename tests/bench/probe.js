@@ -12,7 +12,8 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
     gpu = [],
     depth = [],
     texture = [],
-    builds = []
+    builds = [],
+    extracts = 0 // reads of points from an octree into memory
   const requests = new Map() // `worker:id` → { op, build }
   const open = new Map() // build key → { start, seen (its last message), name of the octree }
 
@@ -41,6 +42,7 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
     onPost(worker, message) {
       if (typeof message?.op !== 'string') return
       if (measureGpu) message.gpuMeasure = true
+      if (message.op === 'extractLod') extracts++
       const { op, id } = message
       const input = message.args?.[0]
       let build = null
@@ -82,12 +84,13 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
 
     /** Everything seen since the last take. */
     take() {
-      const out = { spans, gpu, depth, texture, octree: builds }
+      const out = { spans, gpu, depth, texture, octree: builds, extracts }
       spans = []
       gpu = []
       depth = []
       texture = []
       builds = []
+      extracts = 0
       return out
     },
   }

@@ -45,6 +45,9 @@ import { cameraPositionCheck, gcpCheck } from '/src/core/eval/positionCheck.js'
 import { applySimilarity, frameFromSimilarity } from '/src/core/products/georef.js'
 import { frameFromSpec } from '/src/core/products/frameSpec.js'
 import { makeFrameModelResolver, gcpsInPinholeFrame } from '/src/core/sfm/displayFrame.js'
+import { cameraCenter } from '/src/core/sfm/geometry.js'
+import { inNameOrder } from '/src/core/sfm/matchCodec.js'
+import { readDepthFiles } from '/src/core/dense/depthFileReader.js'
 import { triangulateGcp } from '/src/core/sfm/gcpTriangulation.js'
 import { encodeSfmInputParts } from './sfmInputDump.js'
 import { demToGeoTiff } from '/src/core/products/exporters.js'
@@ -72,6 +75,8 @@ import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
 import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
+import { cloudPart } from './cloudPart.js'
+import { positionsInSolve, solveRecord, UNKNOWN_POSITIONS } from './positions.js'
 import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
   addedTo,
@@ -105,6 +110,9 @@ let sfmCaptureArmed = false,
 // The last reconstruction's camera-GPS fit (SfM → local ENU): later stages put their
 // points in that frame for the node-side LiDAR comparison (densePointsEnu).
 let lastPositionCheck = null
+// The model the last reconstruction made (modelStamp) and the positions it held to.
+let lastSolve = null
+const modelStamp = (cloud) => (cloud ? `${cloud.id} ${cloud.createdAt}` : null)
 // The camera-GPS fit of a sparse cloud's cameras. Independent shape check when the
 // images carry GNSS the solve never used (EXIF; the bench imports no poses, so there are
 // no camera priors): see positionCheck.js. Reference positions (a survey file) win over
@@ -595,7 +603,8 @@ async function reconDigest() {
   return modelsDigest(await modelDigest(main), await Promise.all(others.map(modelDigest)))
 }
 
-async function modelDigest(cloud) {
+// The cameras of a sparse model by photo name, each with the lens the run gave it.
+function posedCameras(cloud) {
   const names = byName()
   const imageOf = new Map(images.images.map((i) => [i.uuid, i]))
   const lensOf = makeFrameModelResolver({
@@ -603,10 +612,15 @@ async function modelDigest(cloud) {
     summary: toRaw(recon.summary),
     sensors: sensorsStore.sensors,
   })
-  const cameras = [...cloud.cameras].map(([uuid, c]) => {
+  return [...cloud.cameras].map(([uuid, c]) => {
     const { dist, selfCal, fiducial, refraction = null } = lensOf(imageOf.get(uuid) ?? { uuid })
     return { name: names.get(uuid) ?? uuid, ...toRaw(c), dist, selfCal, fiducial, refraction }
   })
+}
+
+async function modelDigest(cloud) {
+  const names = byName()
+  const cameras = posedCameras(cloud)
   // What the calibration adds to each camera's lens: the precision of a group's terms. A
   // sensor's id is the project's own, so a group goes by its photos.
   const groups = (cloud.calibration?.groups ?? []).map(({ sensorId, imageUuid, ...group }) => ({
@@ -778,7 +792,10 @@ async function depthNumbers() {
     pixels += depth.length
     for (let i = 0; i < depth.length; i++) if (depth[i] > 0) withDepth++
   }
-  return { depthCoverage: pixels ? withDepth / pixels : null, fnvDigest: h.toString(16), perMap }
+  // The working size the maps were computed at, after any step down for memory.
+  const index = await opfs.loadDepthIndex(projects.currentProjectId)
+  const maxDim = index?.settings?.maxDim ?? null
+  return { depthCoverage: pixels ? withDepth / pixels : null, maxDim, fnvDigest: h.toString(16), perMap }
 }
 
 // The surface area in the mesh's own units, and its short digest.
@@ -862,6 +879,21 @@ const STAGE_NUMBERS = {
   decimate: () => ({ fnvDigest: meshDigest(addedMeshes.decimate) }),
   texture: textureNumbers,
 }
+
+// The frame of the project's CRS, as the products use it, or null without a georeference.
+async function projectFrame() {
+  const resolved = await recon.effectiveFrameSpec({ crs: 'project' })
+  if (resolved.source !== 'georef') return null
+  return { frame: frameFromSpec(resolved.frameSpec), crs: resolved.frameSpec?.crs ?? null }
+}
+
+// Bytes as base64, for the runner to write to a file.
+function toBase64(u8) {
+  let s = ''
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
+  return btoa(s)
+}
+const jsonOf = (value) => JSON.stringify(value, (_, v) => (ArrayBuffer.isView(v) ? Array.from(v) : v))
 
 // A dense cloud that gets an octree in the background and has none yet.
 const withoutOctree = (c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS
@@ -1458,6 +1490,8 @@ window.bench = {
   async openProjectFile() {
     const file = document.getElementById('bench-project-file')?.files?.[0]
     if (!file) throw new Error('openProjectFile: no file on #bench-project-file')
+    // As the project page has it: the index read before a project is added to it.
+    await projects.loadIndex()
     const t0 = performance.now()
     const id = await engine(() => projects.importProject(file, { onLog: (m, l, c) => useLog().log(m, l, c) }))
     const importSeconds = (performance.now() - t0) / 1000
@@ -1880,43 +1914,34 @@ window.bench = {
     return { count: c.count, stride, origin: pc.origin, b64: btoa(s) }
   },
 
-  // A cloud in the project CRS (grid E, N and height, through the products' own frame
-  // resolver), every `stride`-th point so at most `maxPoints` come back, as base64
-  // Float64 xyz — for scoring points against a truth surface (synthetic blocks).
+  // A part of a cloud in the project CRS (grid E, N and height, through the products' own
+  // frame resolver), as base64 Float64 xyz, for scoring points against a truth surface: every
+  // `stride`-th point so at most `maxPoints` come back over all parts (null: every point),
+  // `count` of them from `start` (cloudPart.js).
   // kind: 'sparse' (with each point's view count as a 4th value) | 'dense'.
-  async cloudPointsProject({ kind = 'dense', maxPoints = 2_000_000 } = {}) {
-    const resolved = await recon.effectiveFrameSpec({ crs: 'project' })
-    if (resolved.source !== 'georef') return null
-    const frame = frameFromSpec(resolved.frameSpec)
+  async cloudPointsProject({ kind = 'dense', maxPoints = null, start = 0, count = Infinity } = {}) {
+    const project = await projectFrame()
+    if (!project) return null
+    const { frame, crs } = project
     const sparse = recon.clouds.find((x) => x.kind === 'sparse' && !x.imported)
     const c = kind === 'sparse' ? sparse : recon.mainDenseCloud
     if (!c) return null
-    const n = kind === 'sparse' ? c.points.length : c.count
-    const stride = Math.max(1, Math.ceil(n / maxPoints))
-    const width = kind === 'sparse' ? 4 : 3
-    const out = new Float64Array(width * Math.ceil(n / stride))
-    let k = 0
-    for (let i = 0; i < n; i += stride) {
-      const sp = kind === 'sparse' ? c.points : null
-      const q = frame.fromSfm(sp ? sp.xyz(i) : [c.pos[3 * i], c.pos[3 * i + 1], c.pos[3 * i + 2]])
-      out[k++] = q[0]
-      out[k++] = q[1]
-      out[k++] = q[2]
-      if (sp) out[k++] = sp.viewCount(i)
-    }
-    const u8 = new Uint8Array(out.buffer, 0, 8 * k)
-    let s = ''
-    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
-    return { count: n, stride, width, crs: resolved.frameSpec?.crs ?? null, b64: btoa(s) }
+    const sp = kind === 'sparse' ? c.points : null
+    const xyz = (i) => (sp ? sp.xyz(i) : [c.pos[3 * i], c.pos[3 * i + 1], c.pos[3 * i + 2]])
+    const { values, ...part } = cloudPart(
+      { totalPoints: sp ? sp.length : c.count, maxPoints, width: sp ? 4 : 3, start, count },
+      (i) => [...frame.fromSfm(xyz(i)).slice(0, 3), ...(sp ? [sp.viewCount(i)] : [])],
+    )
+    return { ...part, crs, b64: toBase64(new Uint8Array(values.buffer)) }
   },
 
   // Every tie point of the computed sparse model in the project CRS, with the photos
   // that see it: CSV text (E,N,H,views,photos joined by ';'), for splitting tie points by
   // which photos triangulated them (same strip or across strips). Null without a georeference.
   async tieTracks() {
-    const resolved = await recon.effectiveFrameSpec({ crs: 'project' })
-    if (resolved.source !== 'georef') return null
-    const frame = frameFromSpec(resolved.frameSpec)
+    const project = await projectFrame()
+    if (!project) return null
+    const { frame, crs } = project
     const sp = recon.clouds.find((x) => x.kind === 'sparse' && !x.imported)?.points
     if (!sp) return null
     const nameOf = new Map(images.images.map((im) => [im.uuid, im.name]))
@@ -1927,7 +1952,102 @@ window.bench = {
       sp.forEachView(i, (uuid) => names.push(nameOf.get(uuid) ?? uuid))
       rows.push(`${q[0].toFixed(3)},${q[1].toFixed(3)},${q[2].toFixed(3)},${names.length},${names.join(';')}`)
     }
-    return { count: sp.length, crs: resolved.frameSpec?.crs ?? null, csv: rows.join('\n') + '\n' }
+    return { count: sp.length, crs, csv: rows.join('\n') + '\n' }
+  },
+
+  // ── Exports for the scorers (scripts/bench/README.md ▸ Exports for scoring) ──
+
+  // The main sparse model's cameras in its own frame, each with its lens, the
+  // georeference that takes them into the project's CRS, and the camera positions that took
+  // part in the solve. → JSON text, or null.
+  async cameraData() {
+    const cloud = recon.mainSparseCloud
+    if (!cloud?.cameras?.size) return null
+    // Only a georeference that is there: asking for one would fit it, which is the app's work.
+    const g = recon.validGeoref
+    const project = g ? await projectFrame() : null
+    const sizeOf = new Map(images.images.map((i) => [i.name, i.meta]))
+    const cameras = {}
+    for (const { name, ...camera } of posedCameras(cloud))
+      cameras[name] = {
+        ...camera,
+        width: sizeOf.get(name)?.width ?? null,
+        height: sizeOf.get(name)?.height ?? null,
+        ...(project ? { centerProject: project.frame.fromSfm(cameraCenter(camera)) } : {}),
+      }
+    const georef = project
+      ? { crs: project.crs, method: g.method, verticalDatum: g.verticalDatum ?? null, sim: g.sim }
+      : null
+    const solve = lastSolve?.model === modelStamp(cloud) ? lastSolve.positions : UNKNOWN_POSITIONS
+    return jsonOf({ ...solve, georef, cameras })
+  },
+
+  // The accepted pairs (not weak, not excluded): their photos in name order, the inlier
+  // count and the verified matches as keypoint indices [a, b, a, b, …]. → JSON text
+  async pairData() {
+    const names = byName()
+    const pairs = []
+    for (const [id, e] of matches.matchStore) {
+      if (e.status !== 'done' || e.weak || e.enabled === false || !(e.nMatches > 0)) continue
+      const [idA, idB] = id.split('--')
+      pairs.push({
+        idA,
+        idB,
+        inliers: e.inlierCount ?? e.nMatches,
+        matches: Uint32Array.from((await matches.readPairMatches(id)) ?? []),
+      })
+    }
+    return jsonOf(
+      inNameOrder(pairs, (id) => names.get(id)).map(({ idA, idB, inliers, matches: m }) => ({
+        a: names.get(idA) ?? idA,
+        b: names.get(idB) ?? idB,
+        inliers,
+        matches: m,
+      })),
+    )
+  },
+
+  // The saved depth maps in name order: each one's camera (the pinhole camera of its
+  // working size, in the sparse model's frame), without its pixels. → JSON text
+  depthMapList() {
+    const names = byName()
+    const maps = recon.depthMapsMeta.map(({ uuid, width, height, K, R, t }) => {
+      return { uuid, name: names.get(uuid) ?? uuid, width, height, K, R, t }
+    })
+    return jsonOf(maps.sort((a, b) => a.name.localeCompare(b.name)))
+  },
+
+  // One map's depths as Float32, through the app's own reader of whatever is stored.
+  async depthMapPlane(uuid) {
+    const meta = recon.depthMapsMeta.find((m) => m.uuid === uuid)
+    const [entry] = await opfs.loadDepthFiles(projects.currentProjectId, [meta])
+    if (!entry) return null
+    const { depth } = await readDepthFiles(entry, { normals: false })
+    return toBase64(new Uint8Array(depth.buffer, depth.byteOffset, depth.byteLength))
+  },
+
+  // The run's mesh (else the newest one held) in the project's CRS: Float64 x, y, z and
+  // Uint32 corner indices. Null without a mesh or a georeference.
+  async meshData() {
+    const added = addedMeshes.texture ?? addedMeshes.decimate ?? addedMeshes.mesh
+    const m = added ?? toRaw(recon.clouds.findLast((c) => c.kind === 'mesh'))
+    if (!m || !recon.validGeoref) return null
+    const project = await projectFrame()
+    if (!project) return null
+    const pos = new Float64Array(3 * m.nVerts)
+    for (let i = 0; i < pos.length; i += 3) pos.set(project.frame.fromSfm([m.pos[i], m.pos[i + 1], m.pos[i + 2]]), i)
+    const idx = Uint32Array.from(m.idx.subarray(0, 3 * m.count))
+    return { crs: project.crs, pos: toBase64(new Uint8Array(pos.buffer)), idx: toBase64(new Uint8Array(idx.buffer)) }
+  },
+
+  // Every `every`-th photo in name order, disabled or enabled again, as the app's own
+  // switch does it.
+  async setEnabled({ every, enabled = true } = {}) {
+    if (!(every > 1)) throw new Error('setEnabled: "every" is a number from 2')
+    const sorted = [...images.images].sort((a, b) => a.name.localeCompare(b.name))
+    const ids = sorted.filter((_, i) => i % every === every - 1).map((i) => i.id)
+    const changed = await engine(() => images.setImagesEnabled(ids, enabled))
+    return { changed, enabled: images.images.filter((i) => i.enabled !== false).length }
   },
 
   // The reference camera positions as imported poses (WGS84), as a user importing a
@@ -3166,7 +3286,9 @@ window.bench = {
   // dialog opens on: Preselect with camera positions …); a suite that compares runs pins it.
   // Keys `run match` does not take are `match.…` flags for this stage (setFlags:
   // `bridgeVerifier`, `bridgeRatioThreshold` …).
-  async match({ preset = null, fresh = false, ...overrides } = {}) {
+  // `reversePairs`: the photos in the opposite order while matching, so the pairs run last
+  // to first. Which photo of a pair is matched from stays the app's choice (by name).
+  async match({ preset = null, fresh = false, reversePairs = false, ...overrides } = {}) {
     if (fresh) matches.clear({ purge: true })
     const matchKeys = workflowSettingKeys('match-features')
     const input = {},
@@ -3180,9 +3302,11 @@ window.bench = {
     const t0 = performance.now()
     const restoreFlags = setFlags('match', flags)
     let run
+    if (reversePairs) images.images.reverse()
     try {
       run = await engine(() => runOperation('run_match', settings))
     } finally {
+      if (reversePairs) images.images.reverse()
       restoreFlags()
     }
     let accepted = 0,
@@ -3256,7 +3380,7 @@ window.bench = {
       }
     }
     return {
-      settings: { ...settings, ...flags },
+      settings: { ...settings, ...flags, ...(reversePairs ? { reversePairs } : {}) },
       console: run.console,
       seconds: (performance.now() - t0) / 1000,
       pairs: matches.matchStore.size,
@@ -3385,12 +3509,10 @@ window.bench = {
       const base = (sensorBase[s.id] ??= Object.fromEntries(SENSOR_OVERRIDE_FIELDS.map((k) => [k, s[k]])))
       Object.assign(s, base, sensor ?? {})
     }
-    const priors = poses.poses.filter((p) => p.enabled !== false).length
     // Which positions the solve holds to, by where they came from: the photos' EXIF, or an
     // imported file (the config's reference cameras through importReferencePoses).
-    const priorSources = {}
-    for (const p of poses.poses)
-      if (p.enabled !== false) priorSources[p.source ?? 'imported'] = (priorSources[p.source ?? 'imported'] ?? 0) + 1
+    const held = positionsInSolve(poses.poses, images.images, posePriors)
+    const modelBefore = modelStamp(recon.mainSparseCloud)
     const t0 = performance.now()
     const truePoses = poses.poses.map((p) => ({
       p,
@@ -3467,6 +3589,7 @@ window.bench = {
           })
     }
     const cloud = recon.mainSparseCloud
+    lastSolve = solveRecord({ before: modelBefore, after: modelStamp(cloud), earlier: lastSolve, positions: held })
     const points = cloud?.points ?? null
     let ge3 = 0,
       obs = 0
@@ -3548,8 +3671,8 @@ window.bench = {
       checkpointCheck,
       checkpointOffsets,
       gcpResiduals,
-      posePriors: priors,
-      positionsInSolve: positionsLabel(priorSources),
+      posePriors: held.posePriorsCount,
+      positionsInSolve: held.positionsInSolve,
       leverArm: arm,
       sensor,
       pointsEnu,
@@ -3560,15 +3683,6 @@ window.bench = {
         : null,
     }
   },
-}
-// The positions a solve held to, in the bench tables' words: 'EXIF', 'reference file',
-// both with their counts, or 'none' (scripts/bench/suites/scoreboard.mjs ▸ positions).
-function positionsLabel(sources) {
-  const words = { exif: 'EXIF', imported: 'reference file' }
-  const parts = Object.entries(sources).filter(([, n]) => n > 0)
-  if (!parts.length) return 'none'
-  if (parts.length === 1) return words[parts[0][0]] ?? parts[0][0]
-  return parts.map(([k, n]) => `${words[k] ?? k} ${n}`).join(' + ')
 }
 
 document.getElementById('status').textContent = 'ready'

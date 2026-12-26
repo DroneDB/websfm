@@ -22,17 +22,15 @@ reaching the GPU*). The traps below each cost a run before they were written dow
 - Keep `out` and `profile` off `/tmp` (a tmpfs: runs die with QuotaExceededError). Never
   delete a profile after an ABORTED stage: it is the only way to resume. Without a
   `"profile"` key the run deletes its own when a stage fails: set one on a long run.
-- Runs use the GPU by default, and a stage that does not get the backend it expects stops
-  the run with exit code 3, naming the stage and the adapter (SwiftShader is not a GPU):
-  such a run has no times. A CPU run says so with `"gpu": false` (README ▸ *Config*,
-  `expect`).
+- Runs use the GPU by default. Before quoting a timing, check the log's
+  `backend = WebGPU (…)` line: a run that fell back to SwiftShader is slow without error.
 - From a git worktree, symlink the gitignored `public/models` in, and never `git add -A`
-  there (the symlink gets committed and replaces the real folder on merge). The gate's
-  extra set `example-aukerman` needs `public/examples`: symlink it too, and add
+  there (the symlink gets committed and replaces the real folder on merge). The GPU gate
+  also needs `public/examples` (example-aukerman fails with ENOENT): symlink it too, and add
   `/public/examples` to `.git/info/exclude` (the ignore rule matches the folder, not a link,
-  and a new baseline wants a clean tree).
+  and the gate wants a clean tree).
 - A worktree has no `scripts/bench/paths.local.json` (gitignored): copy it in, or its runs
-  land in the worktree's own `bench-out/` and the gate finds no data root.
+  and the gate's `--write-baseline` run land in the worktree's own `bench-out/`.
 - Don't edit `src/` or `package.json` while a bench or Playwright suite runs: Vite reloads
   the page, or re-optimizes its dependencies and a page gets two Pinias ("no active
   Pinia"), and the failures are false. Rerun a failure on a settled tree.

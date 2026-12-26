@@ -67,7 +67,7 @@ const limited = computed(() => !!props.onlyIds?.length)
 const emit = defineEmits(['close', 'run'])
 
 // GPU is a machine-level preference now (Settings ▸ Compute), injected on run.
-const { useGpu, memoryRuntime } = useComputeSettings()
+const { useGpu, gpuFound, memoryRuntime } = useComputeSettings()
 const { recommendations, profile } = useDatasetRecommendations()
 const { log } = useLog()
 
@@ -141,7 +141,7 @@ function selectStrategy(value) {
 // FlexGlue (learned; any detector) runs on ORT's WebGPU backend only, which WebSfM
 // uses in Chromium with a GPU (core/features/ort.js resolveBackend).
 const matcher = ref('bruteforce')
-const webgpuMatcher = typeof navigator !== 'undefined' && !!navigator.gpu && /Chrome\//.test(navigator.userAgent || '')
+const webgpuMatcher = computed(() => gpuFound.value && /Chrome\//.test(navigator.userAgent || ''))
 const matchers = computed(() =>
   [
     { id: 'bruteforce', label: t('matchFeatures.field.matcher.bruteforce') },
@@ -149,7 +149,7 @@ const matchers = computed(() =>
     {
       id: 'flexglue',
       label: t('matchFeatures.field.matcher.flexglue'),
-      disabled: !webgpuMatcher,
+      disabled: !webgpuMatcher.value,
       reason: t('matchFeatures.field.matcher.noWebgpu'),
     },
   ].filter((m) => MATCHER_IDS.includes(m.id)),
@@ -184,7 +184,7 @@ const dialog = useDialogSettings(
     extra: { strategy, matcher },
     extraValid: {
       strategy: (v) => strategies.value.some((s) => s.id === v && !s.disabled),
-      matcher: (v) => MATCHER_IDS.includes(v) && (v !== 'flexglue' || webgpuMatcher),
+      matcher: (v) => MATCHER_IDS.includes(v) && (v !== 'flexglue' || webgpuMatcher.value),
     },
   },
 )

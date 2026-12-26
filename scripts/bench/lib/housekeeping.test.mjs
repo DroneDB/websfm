@@ -7,7 +7,7 @@ import { join } from 'node:path'
 // A fixed eval root, whatever this machine's paths.local.json says.
 process.env.WEBSFM_EVAL = '/srv/eval'
 const { EVAL, EXP, checkOut, expDir, slug } = await import('./paths.mjs')
-const { backendOf, datasetFingerprint } = await import('./record.mjs')
+const { backendOf, datasetFingerprint, photoList } = await import('./record.mjs')
 const { slim, slimKeeps } = await import('./slim.mjs')
 const { configHash, refKey } = await import('./refstore.mjs')
 
@@ -55,6 +55,8 @@ describe('record', () => {
     writeFileSync(join(d, 'c.png'), 'c')
     const all = datasetFingerprint(d)
     expect(all).toMatchObject({ files: 3, bytes: 6 })
+    // Campaigns and the gate hold the whole hash, record.json its first 16 hex digits.
+    expect(photoList(d).sha256).toMatch(new RegExp(`^${all.sha256}[0-9a-f]{48}$`))
     expect(datasetFingerprint(d, { include: '\\.jpg$' })).toMatchObject({ files: 2, bytes: 5 })
     expect(datasetFingerprint(d, { limit: 1 })).toMatchObject({ files: 1, bytes: 2 })
     writeFileSync(join(d, 'b.jpg'), 'bbbb') // one size changes: another set

@@ -67,6 +67,8 @@ import { openVideoSource, analyzeVideo, extractVideoFrames } from '/src/utils/vi
 import { installBrowserCoreIo } from '/src/utils/installCoreIo.js'
 import { adapterFields, isSoftwareAdapter } from '/src/workers/gpu/softwareAdapter.js'
 import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
+import { meshMeasure } from '/src/core/products/meshEdit.js'
+import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { KP_STRIDE } from '/src/core/features/keypoints.js'
 import { createProbe } from './probe.js'
 import {
@@ -634,6 +636,24 @@ async function orthoDigest() {
   if (!o?.cog) return null
   const transform = { width: o.width, height: o.height, gsd: o.gsd, originX: o.originX, originY: o.originY }
   return partsDigest({ transform, cells: await rasterCells(o.cog) })
+}
+
+// The DEM cells that hold a height: from its plane, or from its GeoTIFF when it is in blocks.
+async function demCovered(d) {
+  const count = (cells, noData) => {
+    let n = 0
+    for (let i = 0; i < cells.length; i++) if (Number.isFinite(cells[i]) && cells[i] !== noData) n++
+    return n
+  }
+  if (!d.cog) return count(toRaw(d.data), null)
+  const image = await openRaster(d.cog)
+  const width = image.getWidth(),
+    height = image.getHeight(),
+    noData = image.getGDALNoData()
+  let n = 0
+  for (let y = 0; y < height; y += 512)
+    n += count(await image.readRasters({ window: [0, y, width, Math.min(height, y + 512)], interleave: true }), noData)
+  return n
 }
 
 const newestMesh = (textured) => recon.clouds.filter((c) => c.kind === 'mesh' && !!c.texture === textured).pop()
@@ -1226,7 +1246,6 @@ window.bench = {
   // The main sparse model's Quality Report numbers (core/eval/sparseStats.js): the
   // reprojection distribution over every stored observation, cameras, points.
   async modelStats() {
-    const { sparseModelStats } = await import('/src/core/eval/sparseStats.js')
     const c = recon.mainSparseCloud
     if (!c) throw new Error('modelStats: no sparse model')
     const st = sparseModelStats(c.cameras, c.points)
@@ -1262,6 +1281,9 @@ window.bench = {
     // uuid order changed the digest of identical maps (ETH3D office, 11-14).
     let digest = null
     const perMap = {}
+    // The share of all pixels of all maps that hold a depth, after the checks across views.
+    let pixels = 0,
+      withDepth = 0
     try {
       const opfs = await import('/src/utils/opfs.js')
       const { useImagesStore } = await import('/src/stores/useImagesStore.js')
@@ -1278,6 +1300,9 @@ window.bench = {
           m = Math.imul(m ^ bytes[i], 16777619) >>> 0
         }
         perMap[name(e)] = m.toString(16)
+        const depth = new Float32Array(bytes.buffer)
+        pixels += depth.length
+        for (let i = 0; i < depth.length; i++) if (depth[i] > 0) withDepth++
       }
       digest = h.toString(16)
     } catch {
@@ -1286,6 +1311,7 @@ window.bench = {
     return {
       ...run,
       depthMaps: recon.depthMapCount,
+      depthCoverage: pixels ? withDepth / pixels : null,
       digest,
       perMap,
     }
@@ -1371,6 +1397,7 @@ window.bench = {
       width: d?.fullWidth ?? d?.width ?? 0,
       height: d?.fullHeight ?? d?.height ?? 0,
       gsd: d?.fullGsd ?? d?.gsd ?? null,
+      covered: d ? await demCovered(d) : 0,
     }
   },
 
@@ -1382,7 +1409,9 @@ window.bench = {
     const run = await runStage('run_mesh', 'gen-mesh', 'mesh', opts)
     // The mesh this run added (a reopened project already holds earlier ones).
     const m = recon.clouds.find((c) => c.kind === 'mesh' && !before.has(c.id))
-    return { ...run, triangles: m?.count ?? 0, vertices: m?.nVerts ?? 0, digest: meshDigest(m) }
+    // Surface area in the mesh's own units.
+    const area = m ? meshMeasure({ pos: toRaw(m.pos), idx: toRaw(m.idx) }, { weld: false }).area : null
+    return { ...run, triangles: m?.count ?? 0, vertices: m?.nVerts ?? 0, area, digest: meshDigest(m) }
   },
 
   // Decimate Mesh (`run decimate`) on the main mesh. `targetTriangles` alone means Reduce to ▸
@@ -1408,6 +1437,8 @@ window.bench = {
       ...run,
       source: src?.name ?? cloud?.textureSummary?.sourceName ?? null,
       sourceTriangles: src?.count ?? 0,
+      // The share of the triangles that at least one photo textures.
+      coverage: cloud?.textureSummary?.faces ? cloud.textureSummary.seenFaces / cloud.textureSummary.faces : null,
       summary: cloud?.textureSummary ?? null,
     }
   },
@@ -1517,6 +1548,7 @@ window.bench = {
       sampled: o?.sampled ?? 0,
       filled: o?.filled ?? 0,
       stats: o?.stats ?? null,
+      sharpness: o?.stats?.sharpness ?? null,
       cogBytes: o?.cog?.size ?? 0,
     }
   },
@@ -3329,6 +3361,8 @@ window.bench = {
       pointsGe3: ge3,
       observations: obs,
       reprojection: s?.reprojection ?? s?.finalReprojection ?? null,
+      // Mean reprojection error over every stored observation, as the Quality Report has it.
+      reprojMeanPx: cloud?.cameras?.size ? sparseModelStats(cloud.cameras, points).reproj.mean : null,
       // BA linear-solver totals + stage wall clock: the PCG-vs-Cholesky comparison
       // (TODO ▸ MEM ▸ PCG) reads these; set recon.baSolver per variant to compare.
       baSolver: s?.baSolver ?? null,

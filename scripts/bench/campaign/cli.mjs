@@ -13,7 +13,7 @@ import { availableParallelism, constants, release } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { checkOut, EXP, expDir, repo } from '../lib/paths.mjs'
-import { datasetFingerprint, fileHash, machine } from '../lib/record.mjs'
+import { fileHash, machine, photoList } from '../lib/record.mjs'
 import { describeBuild, freeze } from './build.mjs'
 import { runCampaign } from './campaign.mjs'
 import { createClockLock } from './gpu-lock.mjs'
@@ -64,7 +64,7 @@ async function run(planFile, flags) {
   const earlier = existsSync(stateFile) ? readJson(stateFile) : null
 
   const builds = { A: describeBuild(plan.a.build), B: describeBuild(plan.b.build) }
-  const { sha256, files } = datasetFingerprint(images, config) ?? {}
+  const { sha256, files } = photoList(images, config) ?? {}
   if (!files) throw new Error(`no photos in ${images}`)
   // What must not change between the nights of one campaign.
   const fixed = {

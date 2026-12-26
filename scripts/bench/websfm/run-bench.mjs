@@ -571,6 +571,22 @@ try {
     octreeBuilds.push(...m.octree)
     return m
   }
+  // The octrees being built in the background are waited for before the bench does work of
+  // its own (garbage collection, inventory, digests): the page hands out their chunks, so
+  // that work would lengthen them. The wait belongs to no stage's engine time.
+  const octreesDone = async () => {
+    lastLogAt = Date.now()
+    try {
+      await Promise.race([page.evaluate(() => window.bench.octreesIdle()), watchdog()])
+    } finally {
+      for (const t of watchdog.timers.splice(0)) clearInterval(t)
+    }
+    await takeMeasured()
+    for (const build of octreeBuilds.filter((b) => b.ok && b.digest === undefined)) {
+      build.digest = await page.evaluate((n) => window.bench.stageDigest('octree', n), build.name)
+      if (build.digest) console.log(`== digest octree: ${build.digest}`)
+    }
+  }
 
   const t0 = Date.now()
   const reuse = !!cfg.profile && stages[0] === 'reopen'
@@ -1166,6 +1182,7 @@ try {
       const why = wrongBackend(stage, expectation.backend, r.backend)
       if (why) throw new BackendError(key, adapterText, why)
     }
+    await octreesDone()
     if (stage === 'match' && measured.match?.gpuMatches)
       r.units = { gpu: measured.match.gpuMatches.full + measured.match.gpuMatches.gate, cpu: measured.match.fallbacks }
     if (stage === 'recon' && lidarCfg) {
@@ -1249,22 +1266,16 @@ try {
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
   }
-  // The octree builds: stages of their own, run beside the others. Waits first for one
-  // still under way, which the browser's closing would cut short.
+  // The octree builds: stages of their own, run beside the others.
   const addOctreeStages = async () => {
-    const limit = Date.now() + 3600e3
-    for (let idle = 0; idle < 2 && Date.now() < limit;) {
-      await new Promise((r) => setTimeout(r, 1000))
-      idle = (await page.evaluate(() => window.bench.octreeBuilds())) ? 0 : idle + 1
-    }
-    await takeMeasured()
+    await octreesDone()
     const keys = []
     octreeBuilds
       .sort((a, b) => a.startEpochMs - b.startEpochMs)
-      .forEach(({ startEpochMs, endEpochMs, ok }, i) => {
+      .forEach(({ startEpochMs, endEpochMs, ok, digest = null }, i) => {
         const key = i ? `octree[${i + 1}]` : 'octree'
-        const engineSeconds = (endEpochMs - startEpochMs) / 1000
-        result.stages[key] = { startEpochMs, endEpochMs, engineSeconds, backend: null, ok }
+        const build = { startEpochMs, endEpochMs }
+        result.stages[key] = { ...stageTiming([build], build), backend: null, ok, digest }
         keys.push(key)
       })
     return keys
@@ -1280,6 +1291,7 @@ try {
     const call = { startEpochMs, endEpochMs: Date.now() }
     const benchOnly = BENCH_ONLY.has(entry.split(':')[0])
     Object.assign(r, stageTiming((await takeMeasured()).spans, call, { benchOnly }), { backend: null })
+    await octreesDone()
   }
   if (cfg.variants?.length) {
     // Detect once, then per variant: re-match (from no pairs) only when its match settings

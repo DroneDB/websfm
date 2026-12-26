@@ -704,17 +704,33 @@ const STAGE_DIGESTS = {
   texture: textureDigest,
 }
 
+// A dense cloud that gets an octree in the background and has none yet.
+const withoutOctree = (c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS
+
 window.bench = {
-  stageDigest(stage) {
-    return STAGE_DIGESTS[stage]?.() ?? null
+  // `name`: which octree.
+  stageDigest(stage, name = null) {
+    return STAGE_DIGESTS[stage]?.(name) ?? null
+  },
+  // The bench's own garbage collected: the next stage's memory starts without it.
+  async collect() {
+    await liveHeap()
+  },
+  // Until no octree is being built in the background, and what it made is saved. A build
+  // that failed leaves its cloud without one: two seconds without a build end the wait.
+  async octreesIdle() {
+    let busyAt = performance.now()
+    for (;;) {
+      if (probe.openBuilds()) busyAt = performance.now()
+      else if (!recon.clouds.some(withoutOctree) || performance.now() - busyAt > 2000) break
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    await flushPersistence().catch(() => {})
   },
   // What the probe saw since the last call, and the last match run's backend record.
   takeMeasured() {
     const record = matches.matchRun?.backend
     return { ...probe.take(), match: record ? { ...toRaw(record), cache: undefined, validation: undefined } : null }
-  },
-  octreeBuilds() {
-    return probe.openBuilds()
   },
   // The page's WebGPU adapter, or null. Asked a few times: a first request can come back
   // empty while the GPU process starts.
@@ -948,33 +964,37 @@ window.bench = {
     const tFirst = performance.now()
     const est = await navigator.storage.estimate().catch(() => null)
     const firstAccessMs = performance.now() - tFirst
-    const tIdx = performance.now()
-    await projects.loadIndex()
-    const indexMs = performance.now() - tIdx
-    const t0 = performance.now()
-    const projectData = await projects.switchProject(id)
-    if (!projectData) throw new Error('reopen: project.json missing')
-    const switchMs = performance.now() - t0
-    await sensorsStore.restoreSensors(id)
-    const sensorsMs = performance.now() - t0 - switchMs
-    const imagesDone = images
-      .restoreImages(projectData.images || [], id, null, { groups: projectData.imageGroups })
-      .then(() => performance.now() - t0)
-    const storesDone = restoreProjectStores({ projectId: id, projectData })
-    const [imagesMs, storeTimings] = await Promise.all([imagesDone, storesDone])
-    return {
-      seconds: (performance.now() - t0) / 1000,
-      imagesSeconds: imagesMs / 1000,
-      phases: {
-        storageEstimateMs: Math.round(firstAccessMs),
-        usageGB: est ? +(est.usage / 1024 ** 3).toFixed(2) : null,
-        indexMs: Math.round(indexMs),
-        switchMs: Math.round(switchMs),
-        sensorsMs: Math.round(sensorsMs),
-      },
-      stores: Object.fromEntries(storeTimings.map(({ store, ms }) => [store, Math.round(ms)])),
-      inventory: await window.bench.inventory(),
-    }
+    const restored = await engine(async () => {
+      const tIdx = performance.now()
+      await projects.loadIndex()
+      const indexMs = performance.now() - tIdx
+      const t0 = performance.now()
+      const projectData = await projects.switchProject(id)
+      if (!projectData) throw new Error('reopen: project.json missing')
+      const switchMs = performance.now() - t0
+      await sensorsStore.restoreSensors(id)
+      const sensorsMs = performance.now() - t0 - switchMs
+      const imagesDone = images
+        .restoreImages(projectData.images || [], id, null, { groups: projectData.imageGroups })
+        .then(() => performance.now() - t0)
+      const storesDone = restoreProjectStores({ projectId: id, projectData })
+      const [imagesMs, storeTimings] = await Promise.all([imagesDone, storesDone])
+      return {
+        seconds: (performance.now() - t0) / 1000,
+        imagesSeconds: imagesMs / 1000,
+        phases: {
+          storageEstimateMs: Math.round(firstAccessMs),
+          usageGB: est ? +(est.usage / 1024 ** 3).toFixed(2) : null,
+          indexMs: Math.round(indexMs),
+          switchMs: Math.round(switchMs),
+          sensorsMs: Math.round(sensorsMs),
+        },
+        stores: Object.fromEntries(storeTimings.map(({ store, ms }) => [store, Math.round(ms)])),
+      }
+    })
+    // The bench's: a large cloud may be getting an octree it was saved without.
+    await this.octreesIdle()
+    return { ...restored, inventory: await this.inventory() }
   },
 
   // A Tools ▸ Model ▾ edit of the main sparse model ('optimize' = Optimize cameras,
@@ -1383,8 +1403,7 @@ window.bench = {
   // dense cloud held in memory, as a user who leaves the tab alone after fusion would:
   // the memory trace then covers the octree too. Up to `minutes`.
   async lod({ minutes = 30 } = {}) {
-    const need = () =>
-      recon.clouds.filter((c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS).map((c) => c.name)
+    const need = () => recon.clouds.filter(withoutOctree).map((c) => c.name)
     const t0 = performance.now()
     const before = need()
     while (need().length && performance.now() - t0 < minutes * 60e3) await new Promise((r) => setTimeout(r, 2000))

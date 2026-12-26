@@ -119,8 +119,9 @@ add up to the total within 1 s; the runner fails a run where they do not.
 A dense cloud's octree is built in the background (clouds of 4 M points or more). It is a
 stage of its own (`octree`, `octree[2]` …) with the build's real interval; `overlap`,
 `overlapSeconds` and `overlaps` say what ran beside it, and only the rest of it counts
-towards the total. `dem` no longer waits for it (the stage `lod` does, as bench time). The
-run waits for a build still under way before it closes the browser.
+towards the total. The bench waits for the build before it collects garbage, takes its
+inventory or hashes, since the page that would do this also hands out the build's work; the
+wait is in the gap after the stage, so the next stage starts with the octree there.
 
 A digest is equal for two runs exactly when the output is: photos are named, not
 identified by the project's random ids.

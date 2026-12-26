@@ -19,7 +19,7 @@ describe('createProbe', () => {
 
   it('times an octree build from its first job to the join over the pool', () => {
     const probe = createProbe({ now: clock() })
-    probe.onPost(0, { id: 1, op: 'buildLod', args: [{ pool: { tmpDir: 'build-a' } }] })
+    probe.onPost(0, { id: 1, op: 'buildLod', args: [{ name: 'a', pool: { tmpDir: 'build-a' } }] })
     probe.onReply(0, ok(1, { pooled: {} }))
     probe.onPost(1, { id: 2, op: 'buildLodChunk', args: [{ tmpDir: 'build-a' }] })
     probe.onReply(1, { id: 2, ev: 'progress' })
@@ -27,7 +27,7 @@ describe('createProbe', () => {
     expect(probe.openBuilds()).toBe(1)
     probe.onPost(0, { id: 3, op: 'finishLodPool', args: [{ tmpDir: 'build-a' }] })
     probe.onReply(0, ok(3, {}))
-    expect(probe.take().octree).toEqual([{ startEpochMs: 10, endEpochMs: 20, ok: true }])
+    expect(probe.take().octree).toEqual([{ name: 'a', startEpochMs: 10, endEpochMs: 20, ok: true }])
     expect(probe.openBuilds()).toBe(0)
   })
 

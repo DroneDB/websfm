@@ -99,6 +99,53 @@ function openInBand(mesh, plan, grid) {
   return [open, uses.size]
 }
 
+// A square of `side` cells: a flat ground, with a solid block of points over a quarter of it.
+function groundAndBlock(side, height) {
+  const pos = []
+  for (let x = 0; x < side; x++)
+    for (let y = 0; y < side; y++)
+      for (let z = 0; z < (x < side / 2 && y < side / 2 ? height : 1); z++) pos.push(x, y, z)
+  return Float32Array.from(pos)
+}
+
+describe('the plan of the tiles', () => {
+  const plan = (pos, options) => {
+    const grid = { ...poissonGrid(pos, 0), origin: [-1, -1, -1], leaf: 1 }
+    const load = octreeLoad(pos, grid)
+    const bytesFor = options.bytesFor ?? (({ entries }) => entries)
+    const tiling = planMeshTiles(pos, grid, load, {
+      bytesFor,
+      oneSolveBytes: 1,
+      heapTarget: bytesFor(load) / 3,
+      overlapCells: 6,
+      ...options,
+    })
+    return { grid, bytesFor, tiling }
+  }
+
+  it('counts each tile’s own matrix: a solid part has more entries a node than flat ground', () => {
+    const pos = groundAndBlock(160, 12)
+    const { grid, bytesFor, tiling } = plan(pos, {})
+    expect(tiling.tiles.length).toBeGreaterThan(1)
+    for (const tile of tiling.tiles) {
+      const own = tileInput({ pos, nrm: pos, wgt: null }, tiling, tile, grid)
+      expect(tile.bytes).toBeGreaterThanOrEqual(bytesFor(octreeLoad(own.pos, grid)))
+    }
+  })
+
+  it('has no tile narrower than four overlaps, and no plan where the memory asks for one', () => {
+    const pos = groundAndBlock(160, 2)
+    const spans = ({ tiles }) =>
+      tiles.flatMap(({ core: { a0, a1, b0, b1 } }) => [
+        Math.min(a1, 161) - Math.max(a0, 1),
+        Math.min(b1, 161) - Math.max(b0, 1),
+      ])
+    const smallest = (heapTarget) => plan(pos, { bytesFor: ({ samples }) => samples, heapTarget }).tiling
+    expect(Math.min(...spans(smallest(pos.length / 3 / 6)))).toBeGreaterThanOrEqual(24)
+    expect(smallest(26 * 26)).toBeNull()
+  })
+})
+
 describe('tiled Poisson', () => {
   it('the grid is the one the crate builds for the samples itself', () => {
     const sub = terrain(3000)
@@ -235,6 +282,7 @@ describe('generateMesh in tiles', () => {
       ...base,
       oneSolveBytes: 1,
       tileHeapBytes: poissonHeapBytes({ nodes: 46_000, entries: 2 ** 22 }, 32),
+      tileMinCoreOverlaps: 1,
     })
     const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
     expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)

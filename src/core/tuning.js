@@ -1664,6 +1664,11 @@ export const MESH_TUNING = {
   // +1.7 % open seam-band edges at 8 leaves, +0.6 % at 12; none without holes).
   tileHeapBytes: 3 * 2 ** 30,
   tileOverlapCells: 12,
+  // The narrowest a tile may be without its overlap, in overlaps. Higher keeps the seams
+  // apart, and builds the mesh at a lower octree depth sooner where memory is short.
+  //
+  // At 4 the overlaps, on both sides, are just over half of the work; at 2, three quarters.
+  tileMinCoreOverlaps: 4,
   oneSolveBytes: 3.5 * 2 ** 30,
   grayFallback: [180, 180, 180], // colour for a vertex with no dense point nearby
   // Input thinning: a cloud denser than the octree's finest cells is thinned to about one

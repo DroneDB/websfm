@@ -22,9 +22,9 @@ const MAX_BINS = 2048
 /**
  * The finest octree level the solver builds for the samples `pos` on `grid`
  * ({ origin, leaf }: meshTiles.js poissonGrid).
- * → { samples, nodes, entries, axes: [a, b], nodesIn(a0, a1, b0, b1) }: `entries` of its
- * matrix; `axes` the two longest; `nodesIn` the nodes over the columns of cells
- * [a0, a1) × [b0, b1) (never fewer than there are; ±Infinity: to the end).
+ * → { samples, nodes, entries, axes: [a, b], loadIn(a0, a1, b0, b1) }: `entries` of its
+ * matrix; `axes` the two longest; `loadIn` the { nodes, entries } of the octree over the
+ * columns of cells [a0, a1) × [b0, b1) (never fewer than there are; ±Infinity: to the end).
  *
  * The cells are bits along the shortest axis, a slice of the longest at a time: a slice of
  * nodes is the samples' cells of the five slices around it, spread by two along the others.
@@ -42,7 +42,8 @@ export function octreeLoad(pos, grid) {
     }
   const [a, b, c] = [0, 1, 2].sort((p, q) => hi[q] - lo[q] - (hi[p] - lo[p]))
   const axes = [a, b]
-  if (!(n > 0) || !Number.isFinite(hi[a] - lo[a])) return { samples: 0, nodes: 0, entries: 0, axes, nodesIn: () => 0 }
+  if (!(n > 0) || !Number.isFinite(hi[a] - lo[a]))
+    return { samples: 0, nodes: 0, entries: 0, axes, loadIn: () => ({ nodes: 0, entries: 0 }) }
 
   // Sizes with room for the spread and the rows' reach, so no shift leaves its row.
   const nA = hi[a] - lo[a] + 1 + 2 * REACH // slices that hold nodes
@@ -93,7 +94,9 @@ export function octreeLoad(pos, grid) {
 
   const bin = Math.ceil(Math.max(nA, nB) / MAX_BINS)
   const [binsA, binsB] = [Math.ceil(nA / bin), Math.ceil(nB / bin)]
-  const table = new Float64Array((binsA + 1) * (binsB + 1)) // then summed over both axes
+  // Then summed over both axes. A pair counts where its later node lies.
+  const nodeTable = new Float64Array((binsA + 1) * (binsB + 1))
+  const pairTable = new Float64Array(nodeTable.length)
   const spreads = Array.from({ length: 2 * REACH + 1 }, slice)
   const slices = Array.from({ length: REACH + 1 }, slice)
   const samplesA = hi[a] - lo[a] + 1
@@ -113,7 +116,9 @@ export function octreeLoad(pos, grid) {
       if (!v) continue
       const here = popcount(v)
       nodes += here
-      table[row + Math.floor(Math.floor(j / words) / bin)] += here
+      const at = row + Math.floor(Math.floor(j / words) / bin)
+      nodeTable[at] += here
+      let links = 0
       for (const [da, db, dc] of offsets) {
         if (da > s) break
         const other = slices[(s - da) % slices.length]
@@ -124,24 +129,31 @@ export function octreeLoad(pos, grid) {
             : dc > 0
               ? (other[k] >>> dc) | (other[k + 1] << (32 - dc))
               : (other[k] << -dc) | (other[k - 1] >>> (32 + dc))
-        if (w & v) pairs += popcount(w & v)
+        if (w & v) links += popcount(w & v)
       }
+      pairs += links
+      pairTable[at] += links
     }
   }
-  for (let i = 1; i <= binsA; i++)
-    for (let j = 1; j <= binsB; j++) {
-      const at = i * (binsB + 1) + j
-      table[at] += table[at - 1] + table[at - binsB - 1] - table[at - binsB - 2]
-    }
+  for (const table of [nodeTable, pairTable])
+    for (let i = 1; i <= binsA; i++)
+      for (let j = 1; j <= binsB; j++) {
+        const at = i * (binsB + 1) + j
+        table[at] += table[at - 1] + table[at - binsB - 1] - table[at - binsB - 2]
+      }
   const edge = (cellAt, base, bins, round) => Math.max(0, Math.min(bins, round((cellAt - base) / bin)))
-  const nodesIn = (a0, a1, b0, b1) => {
+  const loadIn = (a0, a1, b0, b1) => {
     const [i0, i1] = [edge(a0, lo[a] - REACH, binsA, Math.floor), edge(a1, lo[a] - REACH, binsA, Math.ceil)]
     const [j0, j1] = [edge(b0, lo[b] - PAD, binsB, Math.floor), edge(b1, lo[b] - PAD, binsB, Math.ceil)]
-    if (i1 <= i0 || j1 <= j0) return 0
-    const at = (i, j) => table[i * (binsB + 1) + j]
-    return at(i1, j1) - at(i0, j1) - at(i1, j0) + at(i0, j0)
+    if (i1 <= i0 || j1 <= j0) return { nodes: 0, entries: 0 }
+    const sum = (table) => {
+      const at = (i, j) => table[i * (binsB + 1) + j]
+      return at(i1, j1) - at(i0, j1) - at(i1, j0) + at(i0, j0)
+    }
+    const inside = sum(nodeTable)
+    return { nodes: inside, entries: inside + 2 * sum(pairTable) }
   }
-  return { samples: n, nodes, entries: nodes + 2 * pairs, axes, nodesIn }
+  return { samples: n, nodes, entries: nodes + 2 * pairs, axes, loadIn }
 }
 
 const GiB = 2 ** 30

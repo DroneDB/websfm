@@ -618,9 +618,15 @@ describe('octreeLoad', () => {
     expect(load).toMatchObject({ samples: pos.length / 3, nodes: nodes.size, entries })
     // The columns of a region, along the two longest axes.
     const [a, b] = load.axes
-    const within = [...nodes.values()].filter((c) => c[a] >= 5 && c[a] < 20 && c[b] >= -Infinity && c[b] < 12)
-    expect(load.nodesIn(5, 20, -Infinity, 12)).toBe(within.length)
-    expect(load.nodesIn(-Infinity, Infinity, -Infinity, Infinity)).toBe(nodes.size)
+    const within = new Map([...nodes].filter(([, c]) => c[a] >= 5 && c[a] < 20 && c[b] < 12))
+    let inside = 0
+    for (const c of within.values()) around(c, (o) => (inside += within.has(o.join()) ? 1 : 0))
+    const part = load.loadIn(5, 20, -Infinity, 12)
+    expect(part.nodes).toBe(within.size)
+    // Those that reach over the border count too: never fewer than there are.
+    expect(part.entries).toBeGreaterThanOrEqual(inside)
+    expect(part.entries).toBeLessThan(1.3 * inside + 1)
+    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity)).toEqual({ nodes: nodes.size, entries })
   })
 })
 

@@ -744,8 +744,8 @@ export function solveMesh(dense, ctx, poissonFn, onLog = () => {}) {
 
 // generateMesh's input conditioning (steps 1–5 above) and its plan: the solve's arguments,
 // the scene's leaf grid and, when one solve would not fit, the tiles. "Fit" is by
-// `settings.oneSolveBytes` and by the step's memory, `stepBytes`, of which the input takes
-// `inputBytes`; `memory64`: there is a 64-bit solver. Returns the context wholeTask /
+// `settings.oneSolveBytes` and by all the step may take, `stepBytes`, of which the input
+// takes `inputBytes`; `memory64`: there is a 64-bit solver. Returns the context wholeTask /
 // tileShare and completeMesh read.
 export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   if (!dense || !dense.pos || !(dense.count > 0)) throw new Error('generateMesh: empty dense cloud')
@@ -920,6 +920,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
           oneSolveBytes,
           heapTarget: Math.min(cfg.tileHeapBytes, roomBytes),
           overlapCells: cfg.tileOverlapCells,
+          minCoreOverlaps: cfg.tileMinCoreOverlaps,
         })
   return {
     cfg,

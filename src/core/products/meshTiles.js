@@ -37,12 +37,18 @@ export function poissonGrid(pos, depth) {
 const cellOf = (v, o, leaf) => Math.floor((v - o) / leaf)
 
 // Cut points along one axis that split `cells` (sorted cell indices) into `k` parts of
-// about equal count, as cell boundaries (a part is [cut[i], cut[i+1])).
-function quantileCuts(cells, k) {
+// about equal count, as cell boundaries (a part is [cut[i], cut[i+1])). No part is narrower
+// than `least` cells, so there may be fewer.
+function quantileCuts(cells, k, least) {
+  if (!cells.length) return [-Infinity, Infinity]
+  const end = cells[cells.length - 1] + 1
+  const parts = Math.max(1, Math.min(k, Math.floor((end - cells[0]) / least)))
   const cuts = []
-  for (let i = 1; i < k; i++) {
-    const c = cells[Math.floor((i * cells.length) / k)]
-    if (cuts.length === 0 || c > cuts[cuts.length - 1]) cuts.push(c)
+  let from = cells[0]
+  for (let i = 1; i < parts; i++) {
+    const even = cells[Math.floor((i * cells.length) / parts)]
+    from = Math.max(from + least, Math.min(even, end - (parts - i) * least))
+    cuts.push(from)
   }
   return [-Infinity, ...cuts, Infinity]
 }
@@ -52,10 +58,16 @@ function quantileCuts(cells, k) {
  * (meshMemory.js octreeLoad), or null when one solve fits, or when no tile does.
  * `bytesFor({ samples, nodes, entries })`: the bytes of a solve. Over `oneSolveBytes` it
  * tiles, each tile with its overlap planned to `heapTarget`. `overlapCells` is the least
- * overlap; tiles no wider than that would solve little but overlaps.
+ * overlap, and a tile without it at least `minCoreOverlaps` as wide: narrower ones would
+ * solve little but overlaps, and leave a seam every few cells.
  * Returns { axes: [a, b], overlap, tiles: [{ core: { a0, a1, b0, b1 }, samples, bytes }] }.
  */
-export function planMeshTiles(pos, grid, load, { bytesFor, oneSolveBytes, heapTarget, overlapCells = 8 }) {
+export function planMeshTiles(
+  pos,
+  grid,
+  load,
+  { bytesFor, oneSolveBytes, heapTarget, overlapCells = 8, minCoreOverlaps = 4 },
+) {
   const n = pos.length / 3
   const whole = bytesFor(load)
   if (!(n > 0) || whole <= oneSolveBytes) return null
@@ -70,12 +82,13 @@ export function planMeshTiles(pos, grid, load, { bytesFor, oneSolveBytes, heapTa
   }
   const sortedA = Int32Array.from(ca).sort()
   const cellsA = sortedA[n - 1] - sortedA[0] + 1
+  const minCore = minCoreOverlaps * overlapCells
   const first = Number.isFinite(whole) ? Math.max(2, Math.ceil(whole / heapTarget)) : 2
   for (let tiles = first; tiles <= 4096; tiles = Math.ceil(tiles * 1.5)) {
     const na = Math.max(1, Math.round(Math.sqrt((tiles * ext[a]) / Math.max(ext[b], 1e-12))))
     const nb = Math.max(1, Math.ceil(tiles / na))
-    if (na > 1 && cellsA / na < overlapCells) return null
-    const cutsA = quantileCuts(sortedA, na)
+    if (na > 1 && cellsA / na < minCore) return null
+    const cutsA = quantileCuts(sortedA, na, minCore)
     // The overlap from each tile's own span (in cells), at least `overlapCells`.
     const ov = Math.max(overlapCells, Math.ceil(0.05 * (cellsA / na)))
     const out = []
@@ -87,6 +100,7 @@ export function planMeshTiles(pos, grid, load, { bytesFor, oneSolveBytes, heapTa
       const cutsB = quantileCuts(
         inStrip.sort((p, q) => p - q),
         nb,
+        minCore,
       )
       for (let j = 0; j + 1 < cutsB.length && fits; j++) {
         const [b0, b1] = [cutsB[j], cutsB[j + 1]]
@@ -95,8 +109,7 @@ export function planMeshTiles(pos, grid, load, { bytesFor, oneSolveBytes, heapTa
           if (ca[s] >= a0 - ov && ca[s] < a1 + ov && cb[s] >= b0 - ov && cb[s] < b1 + ov) samples++
         if (!samples) continue
         // Its nodes reach two cells past its samples.
-        const nodes = load.nodesIn(a0 - ov - 2, a1 + ov + 2, b0 - ov - 2, b1 + ov + 2)
-        const bytes = bytesFor({ samples, nodes, entries: (nodes * load.entries) / load.nodes })
+        const bytes = bytesFor({ samples, ...load.loadIn(a0 - ov - 2, a1 + ov + 2, b0 - ov - 2, b1 + ov + 2) })
         if (bytes > heapTarget) fits = false
         out.push({ core: { a0, a1, b0, b1 }, samples, bytes })
       }

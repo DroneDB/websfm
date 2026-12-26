@@ -15,6 +15,8 @@ describe('a run that follows the app', () => {
   it.each([
     [['detect', 'match', 'recon', 'depth', 'dense', 'dem', 'ortho', 'mesh', 'texture', 'export:las'], {}, null],
     [['reopen', 'depth:fine', 'dense'], {}, null],
+    [['openproject', 'dense'], {}, null],
+    [['detect', 'openproject'], {}, /openproject/],
     [['detect', 'reopen'], {}, /reopen/],
     [['dense:a', 'dense:b'], {}, /dense runs twice/],
     [['detect', 'pruneclouds'], {}, /pruneclouds/],

@@ -47,12 +47,14 @@ describe('createProbe', () => {
     probe.onReply(0, ok(1, { summary: { backend: 'gpu', nMaps: 3 }, gpuTimes: { idleMs: 1 } }))
     probe.onPost(1, { id: 2, op: 'textureVisibility', args: [] })
     probe.onReply(1, ok(2, { gpu: { state: 'on' } }))
+    probe.onPost(1, { id: 3, op: 'extractLod', args: [] })
     expect(probe.take()).toMatchObject({
       spans: [{ startEpochMs: 10, endEpochMs: 20 }],
       gpu: [{ worker: 0, idleMs: 1 }],
       depth: [{ backend: 'gpu', maps: 3 }],
       texture: ['on'],
+      extracts: 1,
     })
-    expect(probe.take()).toMatchObject({ spans: [], gpu: [], depth: [], texture: [] })
+    expect(probe.take()).toMatchObject({ spans: [], gpu: [], depth: [], texture: [], extracts: 0 })
   })
 })

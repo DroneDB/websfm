@@ -83,6 +83,29 @@ const LEFT_GPU = [
 // The adapter a line says the GPU backend runs on.
 const ON_GPU = /backend = WebGPU \((.*?)\) —/
 
+// A depth run that keeps saved maps says how many it keeps and how many it computes.
+const KEPT_SOME = /^(\d+) depth maps? of \d+ kept \(.*\); computing (\d+) maps?$/
+const KEPT_ALL = /^All (\d+) depth maps? kept /
+
+/** The maps a depth run keeps and computes, from its log line: { keptMaps, computedMaps } or null. */
+export function keptMapsInLine(message) {
+  const some = KEPT_SOME.exec(message)
+  if (some) return { keptMaps: Number(some[1]), computedMaps: Number(some[2]) }
+  const all = KEPT_ALL.exec(message)
+  return all ? { keptMaps: Number(all[1]), computedMaps: 0 } : null
+}
+
+/**
+ * How a stage from a frozen input did other work than the input is made for, or null.
+ * `expect`: the values of the stage that its manifest gives (the maps a keep set holds).
+ */
+export function missedWork(stage, expect) {
+  const missed = Object.entries(expect ?? {}).filter(([key, want]) => stage[key] !== want)
+  return missed.length
+    ? missed.map(([key, want]) => `${key} is ${stage[key] ?? 'not logged'}, not ${want}`).join(', ')
+    : null
+}
+
 /**
  * What a log line says about leaving the GPU: { family, software? } or null. `software`
  * names a software renderer the line reports as the adapter (`isSoftware(info)` judges).

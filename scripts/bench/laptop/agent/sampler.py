@@ -4,8 +4,8 @@
   sampler.py --profile <dir> --out <file.jsonl> --stop-file <file> [--gpu nvidia|amd]
              [--sensors-only] [--keep-awake]
       one JSON line every 0.5 s until the stop file appears, or until the process that
-      started it ends. The browser is the chrome.exe processes with `<dir>` on their command
-      line, and their descendants: no other browser is counted.
+      started it ends. The browser is the chrome.exe processes with `<dir>` as their
+      --user-data-dir, and their descendants: no other browser is counted.
       --sensors-only leaves the browser and its profile unread (all their fields null).
       --keep-awake asks Windows, for as long as this process lives, not to sleep.
 
@@ -30,6 +30,7 @@ import threading
 import time
 
 INTERVAL = 0.5
+FIRST_ANSWER = 15  # seconds nvidia-smi may take for its first line
 BROWSER_FIELDS = ('pssBytes', 'anonBytes', 'cpuS', 'vramBytes', 'gpuUtil', 'ioWriteBytes',
                   'workingSetBytes', 'vramSharedBytes', 'gpus')
 VENDORS = {0x10DE: 'nvidia', 0x1002: 'amd', 0x8086: 'intel'}
@@ -70,6 +71,20 @@ def memory_use(items, pids):
         if parsed and parsed[0] in pids:
             out[parsed[1]] = out.get(parsed[1], 0) + value
     return out
+
+
+def over_adapters(use, names, total):
+    """`total` of a counter's values on the named adapters. 0 is a reading: no value read, no
+    adapter known, or values on unknown ones only are None."""
+    values = [v for luid, v in use.items() if luid in names]
+    return total(values) if values else None
+
+
+def profile_of(command_line):
+    """The value of a browser's --user-data-dir, or None."""
+    words = [w.replace('"', '') for w in re.findall(r'(?:[^\s"]|"[^"]*"?)+', command_line)]
+    values = [w.split('=', 1)[1] for w in words if w.startswith('--user-data-dir=')]
+    return values[-1] if values else None
 
 
 def descendants(processes, roots):
@@ -324,7 +339,8 @@ class NvidiaSmi(threading.Thread):
 
     def __init__(self):
         super().__init__(daemon=True)
-        self.values = dict.fromkeys(('gpuTempC', 'gpuMHz', 'throttle', 'gpuBusy'))
+        self.values = self.unknown = dict.fromkeys(('gpuTempC', 'gpuMHz', 'throttle', 'gpuBusy'))
+        self.answered = threading.Event()  # or it has ended
         try:
             self.process = subprocess.Popen(
                 ['nvidia-smi', f'--query-gpu={self.QUERY}', '--format=csv,noheader,nounits', '-i', '0',
@@ -332,12 +348,16 @@ class NvidiaSmi(threading.Thread):
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, creationflags=0x08000000)
         except OSError:
             self.process = None
+            self.answered.set()
         else:
             self.start()
 
     def run(self):
         for line in self.process.stdout:
             self.values = parse_nvidia(line)
+            self.answered.set()
+        self.values = self.unknown  # it ended: its last line says nothing about the time after
+        self.answered.set()
 
     def stop(self):
         if self.process:
@@ -367,6 +387,9 @@ class Browser:
         self.known = {}  # pid -> creation time, of those found before
         self.totals = Totals()
 
+    def is_mine(self, command_line):
+        return (profile_of(command_line) or '').replace('/', '\\').lower() == self.profile
+
     def mine(self):
         """pid -> (creation time, handle) of the browser's processes; the caller closes."""
         listed = self.windows.processes()
@@ -384,7 +407,7 @@ class Browser:
             tree[pid] = (parent, start)
             if self.known.get(pid) == start:
                 roots.append(pid)
-            elif exe == 'chrome.exe' and self.profile in self.windows.command_line(handle).lower():
+            elif exe == 'chrome.exe' and self.is_mine(self.windows.command_line(handle)):
                 roots.append(pid)
         mine = descendants(tree, roots)
         out = {}
@@ -424,15 +447,13 @@ class Browser:
             items = read[counter]
             if items is None:
                 continue
-            use = engine_use(items, pids) if counter == 'engines' else memory_use(items, pids)
+            engines = counter == 'engines'
+            use = engine_use(items, pids) if engines else memory_use(items, pids)
             for luid, value in use.items():
                 if luid in names:
-                    gpus.setdefault(names[luid][0], {})[key] = round(value) if counter != 'engines' else round(value, 1)
-            values = [v for luid, v in use.items() if luid in names]
-            if counter == 'engines':
-                out[key] = round(max(values, default=0), 1)
-            else:
-                out[key] = round(sum(values))
+                    gpus.setdefault(names[luid][0], {})[key] = round(value, 1) if engines else round(value)
+            value = over_adapters(use, names, max if engines else sum)
+            out[key] = value if value is None else round(value, 1) if engines else round(value)
         out['gpus'] = gpus or None
         return out
 
@@ -477,6 +498,9 @@ def sample_forever(args):
         profile = os.path.abspath(args.profile)
         browser, disk = Browser(windows, profile), DiskUse(profile)
     parent = os.getppid()
+    # A first line without the GPU's state would leave the whole run without a word on heat.
+    if nvidia and not nvidia.answered.wait(FIRST_ANSWER):
+        print('== laptop: nvidia-smi does not answer', flush=True)
     next_at = time.time()
     with open(args.out, 'w', encoding='utf8') as out:
         while True:
@@ -490,7 +514,7 @@ def sample_forever(args):
             clock = {
                 'cpuMHz': round(frequency[0][1] * performance[0][1] / 100) if frequency and performance else None,
                 'gpuTempC': None, 'gpuMHz': None, 'throttle': None,
-                'gpuBusy': None if engines is None or chosen is None else round(engine_use(engines).get(chosen, 0), 1),
+                'gpuBusy': over_adapters(engine_use(engines or []), {chosen}, lambda v: round(v[0], 1)),
             }
             if nvidia:
                 clock.update(nvidia.values)

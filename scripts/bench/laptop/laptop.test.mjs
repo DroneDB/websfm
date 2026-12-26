@@ -150,11 +150,25 @@ engine = lambda pid, eng, value: (f'pid_{pid}_luid_0x0_0xA_phys_0_eng_{eng}_engt
 items = [engine(1, 0, 30), engine(2, 0, 40), engine(1, 1, 50), engine(9, 0, 60)]
 memory = [('pid_1_luid_0x0_0xA_phys_0', 5), ('pid_9_luid_0x0_0xA_phys_0', 7), ('_Total', 1)]
 totals = s.Totals()
+names = {(0, 10): ('nvidia', 'x')}
+# nvidia-smi, slow to answer and then gone.
+popen = s.subprocess.Popen
+s.subprocess.Popen = lambda *a, **k: popen(
+    [sys.executable, '-c', "import time; time.sleep(0.3); print('49, 1035, 0x24, 5', flush=True); time.sleep(0.3)"],
+    stdout=s.subprocess.PIPE, text=True)
+smi = s.NvidiaSmi()
+smi.answered.wait(5)
+first = smi.values['throttle']
+smi.join()
 seen = [totals.add({}), totals.add({(1, 0): (1.0, 10), (2, 0): (2.0, 20)}), totals.add({(1, 0): (3.0, 30)})]
 print(json.dumps([
     s.engine_use(items, {1, 2})[(0, 10)], s.engine_use(items)[(0, 10)], s.memory_use(memory, {1})[(0, 10)],
     sorted(s.descendants({1: (0, 5), 2: (1, 6), 3: (2, 7), 4: (1, 4), 5: (99, 9)}, [1])), seen,
     s.parse_nvidia('49.34, 1035, 0x0000000000000024, [N/A]'),
+    [s.over_adapters(use, known, max) for use, known in
+     (({(0, 10): 0}, names), ({}, names), ({(0, 10): 5}, {}), ({(0, 11): 5}, names))],
+    [first, smi.values['throttle']],
+    [s.profile_of('chrome.exe "--user-data-dir=C:\\\\a b" x'), s.profile_of('chrome.exe C:\\\\a')],
 ]))
 `
 
@@ -174,6 +188,10 @@ describe.skipIf(process.platform !== 'linux')('the Windows sampler', () => {
         [5, 50],
       ],
       { gpuTempC: 49, gpuMHz: 1035, throttle: 36, gpuBusy: null },
+      // A read 0 stays; nothing read, no adapter known, and an unknown adapter's value are no 0.
+      [0, null, null, null],
+      [36, null],
+      ['C:\\a b', null],
     ])
   })
 })

@@ -2,12 +2,15 @@
 // pairs, depth maps and the mesh in the project's CRS (their shapes: ../README.md ▸
 // Exports for scoring). The page reads the products; here they are written.
 
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, open, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-/** The export a stage's product has: config key → the stages after which it is written. */
+/**
+ * The export a stage's product has: config key → the stages after which it is written (the
+ * later one replaces the file). `georef` places the cameras that a solve left unplaced.
+ */
 export const EXPORTS = {
-  exportCameras: ['recon'],
+  exportCameras: ['recon', 'georef'],
   exportPairs: ['match'],
   exportDepthMaps: ['depth'],
   exportMesh: ['mesh', 'decimate', 'texture'],
@@ -35,6 +38,41 @@ export function meshPly(pos, idx, crs = null) {
 /** A depth map's file name from its photo's: one name for one photo, safe on any disk. */
 export const depthFileName = (photo) => `${encodeURIComponent(photo)}.depth.f32`
 
+/** The exports that a config asks for of the product of `stage`. */
+export const exportsAfter = (cfg, stage) =>
+  Object.keys(EXPORTS).filter((key) => cfg[key] && cfg[key] !== 'false' && EXPORTS[key].includes(stage))
+
+/** The points of a cloud that `exportCloudsProject` writes, at most; "all" takes them all. */
+export const PROJECT_CLOUD_POINTS = 2_000_000
+// One part of them, small enough for one string.
+const PART_POINTS = 1_000_000
+
+/**
+ * Write the sparse or the dense cloud in the project's CRS to `file`, little-endian Float64
+ * x, y, z (and a sparse point's number of photos). `wanted`: the config's
+ * `exportCloudsProject`. → { points (in the file), totalPoints (of the cloud), stride, width,
+ * file }, or null without the cloud or a georeference.
+ */
+export async function writeProjectCloud(page, kind, file, wanted) {
+  const maxPoints = wanted === 'all' ? null : PROJECT_CLOUD_POINTS
+  const read = (start) =>
+    page.evaluate((o) => window.bench.cloudPointsProject(o), { kind, maxPoints, start, count: PART_POINTS })
+  let part = await read(0)
+  if (!part) return null
+  const { points, totalPoints, stride, width } = part
+  const out = await open(file, 'w')
+  try {
+    for (let start = 0; ; part = await read(start)) {
+      await out.writeFile(Buffer.from(part.b64, 'base64'))
+      start += PART_POINTS
+      if (!(start < points)) break
+    }
+  } finally {
+    await out.close()
+  }
+  return { points, totalPoints, stride, width, file }
+}
+
 /**
  * Write the export `key` of the open project as `<prefix>.…`. → what was written, for the
  * run's summary, or null when the project has nothing of it.
@@ -55,8 +93,13 @@ export async function writeExport(page, key, prefix) {
     await mkdir(folder, { recursive: true })
     const index = []
     for (const { uuid, ...map } of maps) {
-      const plane = await page.evaluate((u) => window.bench.depthMapPlane(u), uuid)
-      if (plane == null) continue
+      const unread = (why, cause) => new Error(`exportDepthMaps: the depth map of ${map.name} ${why}`, { cause })
+      const plane = await page
+        .evaluate((u) => window.bench.depthMapPlane(u), uuid)
+        .catch((e) => {
+          throw unread(`cannot be read: ${e.message}`, e)
+        })
+      if (plane == null) throw unread('has no file')
       const file = depthFileName(map.name)
       await writeFile(join(folder, file), Buffer.from(plane, 'base64'))
       index.push({ ...map, file })

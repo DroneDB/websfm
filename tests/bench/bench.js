@@ -75,6 +75,8 @@ import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
 import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
+import { cloudPart } from './cloudPart.js'
+import { positionsInSolve, UNKNOWN_POSITIONS } from './positions.js'
 import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
   addedTo,
@@ -108,6 +110,9 @@ let sfmCaptureArmed = false,
 // The last reconstruction's camera-GPS fit (SfM → local ENU): later stages put their
 // points in that frame for the node-side LiDAR comparison (densePointsEnu).
 let lastPositionCheck = null
+// The model the last reconstruction made (modelStamp) and the positions it held to.
+let lastSolve = null
+const modelStamp = (cloud) => (cloud ? `${cloud.id} ${cloud.createdAt}` : null)
 // The camera-GPS fit of a sparse cloud's cameras. Independent shape check when the
 // images carry GNSS the solve never used (EXIF; the bench imports no poses, so there are
 // no camera priors): see positionCheck.js. Reference positions (a survey file) win over
@@ -1909,34 +1914,25 @@ window.bench = {
     return { count: c.count, stride, origin: pc.origin, b64: btoa(s) }
   },
 
-  // A cloud in the project CRS (grid E, N and height, through the products' own frame
-  // resolver), every `stride`-th point so at most `maxPoints` come back, as base64
-  // Float64 xyz — for scoring points against a truth surface (synthetic blocks).
+  // A part of a cloud in the project CRS (grid E, N and height, through the products' own
+  // frame resolver), as base64 Float64 xyz, for scoring points against a truth surface: every
+  // `stride`-th point so at most `maxPoints` come back over all parts (null: every point),
+  // `count` of them from `start` (cloudPart.js).
   // kind: 'sparse' (with each point's view count as a 4th value) | 'dense'.
-  async cloudPointsProject({ kind = 'dense', maxPoints = 2_000_000 } = {}) {
+  async cloudPointsProject({ kind = 'dense', maxPoints = null, start = 0, count = Infinity } = {}) {
     const project = await projectFrame()
     if (!project) return null
     const { frame, crs } = project
     const sparse = recon.clouds.find((x) => x.kind === 'sparse' && !x.imported)
     const c = kind === 'sparse' ? sparse : recon.mainDenseCloud
     if (!c) return null
-    const n = kind === 'sparse' ? c.points.length : c.count
-    const stride = Math.max(1, Math.ceil(n / maxPoints))
-    const width = kind === 'sparse' ? 4 : 3
-    const out = new Float64Array(width * Math.ceil(n / stride))
-    let k = 0
-    for (let i = 0; i < n; i += stride) {
-      const sp = kind === 'sparse' ? c.points : null
-      const q = frame.fromSfm(sp ? sp.xyz(i) : [c.pos[3 * i], c.pos[3 * i + 1], c.pos[3 * i + 2]])
-      out[k++] = q[0]
-      out[k++] = q[1]
-      out[k++] = q[2]
-      if (sp) out[k++] = sp.viewCount(i)
-    }
-    const u8 = new Uint8Array(out.buffer, 0, 8 * k)
-    let s = ''
-    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
-    return { count: n, stride, width, crs, b64: btoa(s) }
+    const sp = kind === 'sparse' ? c.points : null
+    const xyz = (i) => (sp ? sp.xyz(i) : [c.pos[3 * i], c.pos[3 * i + 1], c.pos[3 * i + 2]])
+    const { values, ...part } = cloudPart(
+      { totalPoints: sp ? sp.length : c.count, maxPoints, width: sp ? 4 : 3, start, count },
+      (i) => [...frame.fromSfm(xyz(i)).slice(0, 3), ...(sp ? [sp.viewCount(i)] : [])],
+    )
+    return { ...part, crs, b64: toBase64(new Uint8Array(values.buffer)) }
   },
 
   // Every tie point of the computed sparse model in the project CRS, with the photos
@@ -1961,8 +1957,9 @@ window.bench = {
 
   // ── Exports for the scorers (scripts/bench/README.md ▸ Exports for scoring) ──
 
-  // The main sparse model's cameras in its own frame, each with its lens, and the
-  // georeference that takes them into the project's CRS. → JSON text, or null.
+  // The main sparse model's cameras in its own frame, each with its lens, the
+  // georeference that takes them into the project's CRS, and the camera positions that took
+  // part in the solve. → JSON text, or null.
   async cameraData() {
     const cloud = recon.mainSparseCloud
     if (!cloud?.cameras?.size) return null
@@ -1981,7 +1978,8 @@ window.bench = {
     const georef = project
       ? { crs: project.crs, method: g.method, verticalDatum: g.verticalDatum ?? null, sim: g.sim }
       : null
-    return jsonOf({ georef, cameras })
+    const solve = lastSolve?.model === modelStamp(cloud) ? lastSolve.positions : UNKNOWN_POSITIONS
+    return jsonOf({ ...solve, georef, cameras })
   },
 
   // The accepted pairs (not weak, not excluded): their photos in name order, the inlier
@@ -3511,12 +3509,9 @@ window.bench = {
       const base = (sensorBase[s.id] ??= Object.fromEntries(SENSOR_OVERRIDE_FIELDS.map((k) => [k, s[k]])))
       Object.assign(s, base, sensor ?? {})
     }
-    const priors = poses.poses.filter((p) => p.enabled !== false).length
     // Which positions the solve holds to, by where they came from: the photos' EXIF, or an
     // imported file (the config's reference cameras through importReferencePoses).
-    const priorSources = {}
-    for (const p of poses.poses)
-      if (p.enabled !== false) priorSources[p.source ?? 'imported'] = (priorSources[p.source ?? 'imported'] ?? 0) + 1
+    const held = positionsInSolve(poses.poses, posePriors)
     const t0 = performance.now()
     const truePoses = poses.poses.map((p) => ({
       p,
@@ -3593,6 +3588,7 @@ window.bench = {
           })
     }
     const cloud = recon.mainSparseCloud
+    lastSolve = { model: modelStamp(cloud), positions: held }
     const points = cloud?.points ?? null
     let ge3 = 0,
       obs = 0
@@ -3674,8 +3670,8 @@ window.bench = {
       checkpointCheck,
       checkpointOffsets,
       gcpResiduals,
-      posePriors: priors,
-      positionsInSolve: positionsLabel(priorSources),
+      posePriors: held.posePriorsCount,
+      positionsInSolve: held.positionsInSolve,
       leverArm: arm,
       sensor,
       pointsEnu,
@@ -3686,15 +3682,6 @@ window.bench = {
         : null,
     }
   },
-}
-// The positions a solve held to, in the bench tables' words: 'EXIF', 'reference file',
-// both with their counts, or 'none' (scripts/bench/suites/scoreboard.mjs ▸ positions).
-function positionsLabel(sources) {
-  const words = { exif: 'EXIF', imported: 'reference file' }
-  const parts = Object.entries(sources).filter(([, n]) => n > 0)
-  if (!parts.length) return 'none'
-  if (parts.length === 1) return words[parts[0][0]] ?? parts[0][0]
-  return parts.map(([k, n]) => `${words[k] ?? k} ${n}`).join(' + ')
 }
 
 document.getElementById('status').textContent = 'ready'

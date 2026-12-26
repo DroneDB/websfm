@@ -59,7 +59,7 @@ import {
 import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
 import { checkFollowApp, followsApp } from './follow.js'
 import { applyPhotoVariant } from './variant.js'
-import { EXPORTS, writeExport } from './exports.mjs'
+import { EXPORTS, exportsAfter, writeExport, writeProjectCloud } from './exports.mjs'
 import { MANIFEST, freeBytes, inputName, refuseStageBudgets, upstreamOf } from '../inputs/inputs.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
@@ -1027,17 +1027,19 @@ try {
     result.stages[tag ? `exportDense:${tag}` : 'exportDense'] = { points: info.count, file }
   }
   // `exportCloudsProject: true`: after recon (sparse, with view counts) and dense, the
-  // points in the project CRS as raw Float64 (x, y, z[, views]) to <out>.<kind>.project.bin.
+  // points in the project CRS as raw Float64 (x, y, z[, views]) to <out>.<kind>.project.bin:
+  // every n-th so that at most 2 M are written, or each one with `"all"`.
   const exportCloudProject = async (kind, tag) => {
-    const d = await page.evaluate((kind) => window.bench.cloudPointsProject({ kind }), kind)
+    const file = `${outPrefix}${tag ? `.${tag}` : ''}.${kind}.project.bin`
+    const d = await writeProjectCloud(page, kind, file, cfg.exportCloudsProject)
     if (!d) {
       console.log(`== exportCloudsProject: no ${kind} cloud or no georeference`)
       return
     }
-    const file = `${outPrefix}${tag ? `.${tag}` : ''}.${kind}.project.bin`
-    await writeFile(file, Buffer.from(d.b64, 'base64'))
-    console.log(`== exportCloudsProject: ${kind} ${d.count} points (stride ${d.stride}, ${d.width} values) → ${file}`)
-    result.stages[`export:${kind}${tag ? `:${tag}` : ''}`] = { points: d.count, stride: d.stride, width: d.width, file }
+    console.log(
+      `== exportCloudsProject: ${kind} ${d.points} of ${d.totalPoints} points (stride ${d.stride}, ${d.width} values) → ${file}`,
+    )
+    result.stages[`export:${kind}${tag ? `:${tag}` : ''}`] = d
   }
   // With `reference.lidar`: score the fused cloud (a ≤1 M-point stride sample, in the
   // reconstruction's camera-GPS ENU frame) against the LiDAR surface, like the sparse
@@ -1451,8 +1453,7 @@ try {
       }
     }
     if (stage === 'dem' && (cfg.exportDem || cfg.hist?.refDem)) await exportDem(tag)
-    for (const [key, after] of Object.entries(EXPORTS)) {
-      if (!cfg[key] || cfg[key] === 'false' || !after.includes(stage)) continue
+    for (const key of exportsAfter(cfg, stage)) {
       const written = await writeExport(page, key, `${outPrefix}${tag ? `.${tag}` : ''}`)
       console.log(`== ${key}: ${written ? written.file : 'nothing to export'}`)
       if (written) result.stages[entry][key] = written

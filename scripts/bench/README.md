@@ -527,8 +527,9 @@ product, as `<out>[.<tag>].…`.
 | key | after | file |
 |---|---|---|
 | `exportPairs` | `match` | `.pairs.json`: `[{ a, b, inliers, matches }]`, the accepted pairs (not weak, not excluded), `a` the first of the two names; `matches` are keypoint indices `[ia, ib, ia, ib, …]` |
-| `exportCameras` | `recon` | `.cameras.json`: `{ georef, cameras: { <photo>: … } }`, below |
+| `exportCameras` | `recon`, and again after `georef` | `.cameras.json`: `{ posePriors, posePriorsCount, positionsInSolve, georef, cameras: { <photo>: … } }`, below |
 | `exportDepthMaps` | `depth` | `.depthmaps/`: `index.json` `{ maps: [{ name, file, width, height, K, R, t }] }` and one file a map, `width × height` little-endian Float32, row by row: the depth along the optical axis, 0 where there is none. `K`, `R`, `t` are the map's pinhole camera at its working size, in the sparse model's frame |
+| `exportCloudsProject` | `recon`, `dense` | `.sparse.project.bin`, `.dense.project.bin`: little-endian Float64 `x y z` in the project's CRS, of a sparse point its number of photos too. `true` writes every n-th point so that at most 2 M are written, `"all"` each one. The run's JSON says it in `stages["export:dense"]` (`export:sparse`): `points` in the file, `totalPoints` of the cloud, `stride`, `width` |
 | `exportMesh` | `mesh`, `decimate`, `texture` | `.mesh.ply`: binary little-endian, Float64 `x y z` in the project's CRS (`comment crs …`), triangles |
 
 `cameras.json`: a camera is `{ R, t, K, dist, selfCal, fiducial, refraction, width, height,
@@ -538,7 +539,18 @@ integers; `dist` and `selfCal` are the lens terms in the convention of
 `src/core/sfm/distortion.js`. `georef` is `{ crs, method, verticalDatum, sim }`, `sim` the
 similarity `{ scale, R, t, local? }` from the model's frame, and `centerProject` the camera
 centre in that CRS; without a georeference `georef` is null and there is no `centerProject`.
-No mesh or depth map file is written without one of its products, and no mesh file without a
+After `recon` with `posePriors: false` it is null, until a `georef` stage makes one: the file is
+then written again, and the later one replaces the first (stages with another tag write
+another file).
+
+`posePriors` is the setting of the reconstruction, true or false; `posePriorsCount` how many
+camera positions were on when it started; `positionsInSolve` which (`EXIF`, `reference file`,
+both with their counts, or `none`). Positions that a `georef` stage turns on afterwards do not
+change them. All three are null for a model that this run did not reconstruct, or that a later
+stage has changed: such a file does not say whether positions took part in the solve.
+
+A depth map that cannot be read ends the run with an error that names the photo, and the
+folder has no `index.json`. No mesh or depth map file is written without one of its products, and no mesh file without a
 georeference.
 
 ## Frozen stage inputs
@@ -866,7 +878,8 @@ Rays are intersected with the terrain in ECEF, so Earth curvature is in the imag
         --film-warp-um 100 --scan-rot-deg 0.3 --scan-shift-px 40   # SAT-5: reseau + deformed film
 
 `exportCloudsProject: true` in a config writes the sparse (with view counts) and dense
-clouds in the project CRS after recon / dense (`<out>.sparse.project.bin`, Float64), and
+clouds in the project CRS after recon / dense (`<out>.sparse.project.bin`, Float64; at most
+2 M points, [Exports for scoring](#exports-for-scoring)), and
 `synth/score_points.py <truth_dem.tif> <bins…>` scores their heights against the truth.
 `hist/residual_trend.py <run.json> <truth.json | gcp.csv>` fits each recon stage's GCP
 residuals against distance from the block centre (a bowl shows as dU ~ r², SAT-6).

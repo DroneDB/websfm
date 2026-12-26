@@ -4,8 +4,11 @@ const N_HIST: usize = 4;   // 4×4 spatial grid
 const N_ORI:  usize = 8;   // 8 orientation bins per cell
 const DESC_LEN: usize = N_HIST * N_HIST * N_ORI; // 128
 
+/// Values per keypoint without its descriptor: x, y, scale, response, angle.
+const POINT_STRIDE: usize = 5;
+
 /// Output stride per keypoint: x, y, scale, response, angle, desc[128]
-const STRIDE: usize = 5 + DESC_LEN; // 133
+const STRIDE: usize = POINT_STRIDE + DESC_LEN; // 133
 
 /// Near-duplicate suppression radius (input pixels). A strong blob fires as a DoG
 /// extremum at several adjacent scale levels and again in the next octave; mapped
@@ -53,38 +56,109 @@ pub fn detect_sift(
     max_orientations: usize,
     subpixel: bool,
 ) -> Vec<f32> {
-    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
-        return Vec::new();
-    }
+    let found = detect(rgba, width, height, contrast_threshold, max_orientations, subpixel);
+    let Some(suppressed) = found.suppressed else { return Vec::new() };
+    let raw_found = found.kps.len(); // post-dedup, before the max_keypoints cap
+    let kept = if max_keypoints > 0 { raw_found.min(max_keypoints) } else { raw_found };
 
-    let gray = to_gray(rgba, width, height);
-    let max_orientations = max_orientations.clamp(1, MAX_ORIENTATIONS);
-    let kps = sift_keypoints(&gray, width, height, contrast_threshold, max_orientations, subpixel);
-    let detected = kps.len(); // total extrema, before dedup and before the cap
-
-    // Response-desc first so near-duplicate suppression keeps the strongest at each
-    // location, then feeds the max_keypoints cap the best survivors.
-    let mut kps = kps;
-    kps.sort_by(|a, b| b.response.partial_cmp(&a.response).unwrap_or(std::cmp::Ordering::Equal));
-    let mut kps = suppress_duplicate_positions(kps, DEDUP_RADIUS_PX);
-    let suppressed = detected - kps.len();
-    let raw_found = kps.len(); // post-dedup, before the max_keypoints cap
-    if max_keypoints > 0 && kps.len() > max_keypoints {
-        kps.truncate(max_keypoints);
-    }
-
-    let mut out = Vec::with_capacity(kps.len() * STRIDE + 1);
-    for k in kps {
-        out.push(k.x);
-        out.push(k.y);
-        out.push(k.scale);
-        out.push(k.response);
-        out.push(k.angle);
-        out.extend_from_slice(&k.desc);
+    let mut out = Vec::with_capacity(kept * STRIDE + 2);
+    for (i, k) in found.kps[..kept].iter().enumerate() {
+        out.extend_from_slice(&k.values());
+        found.describe_into(i, &mut out);
     }
     out.push(raw_found as f32); // trailing sentinels: post-dedup count …
     out.push(suppressed as f32); // … then near-duplicates suppressed
     out
+}
+
+/// The keypoints of one image without descriptors, and what describing them takes: the
+/// Gaussian layers a keypoint can lie on, about 16 bytes a pixel of the image. A caller
+/// that keeps only some keypoints chooses from `points`, describes those with `describe`
+/// and then calls `free`.
+#[wasm_bindgen]
+pub struct Detection {
+    /// Near-duplicates suppressed, strongest response first.
+    kps: Vec<Kp>,
+    octaves: Vec<Octave>,
+    /// How many near-duplicates were dropped; None for a degenerate input.
+    suppressed: Option<usize>,
+    subpixel: bool,
+}
+
+/// `detect_sift` up to the descriptors: every keypoint, with no cap (same parameters).
+#[wasm_bindgen]
+pub fn detect(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    contrast_threshold: f32,
+    max_orientations: usize,
+    subpixel: bool,
+) -> Detection {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return Detection { kps: Vec::new(), octaves: Vec::new(), suppressed: None, subpixel };
+    }
+
+    let gray = to_gray(rgba, width, height);
+    let max_orientations = max_orientations.clamp(1, MAX_ORIENTATIONS);
+    let (mut kps, octaves) =
+        sift_keypoints(&gray, width, height, contrast_threshold, max_orientations, subpixel);
+    let detected = kps.len(); // total extrema, before dedup and before any cap
+
+    // Response-desc first so near-duplicate suppression keeps the strongest at each
+    // location, then feeds a cap the best survivors.
+    kps.sort_by(|a, b| b.response.partial_cmp(&a.response).unwrap_or(std::cmp::Ordering::Equal));
+    let kps = suppress_duplicate_positions(kps, DEDUP_RADIUS_PX);
+    let suppressed = Some(detected - kps.len());
+    Detection { kps, octaves, suppressed, subpixel }
+}
+
+#[wasm_bindgen]
+impl Detection {
+    /// `[x, y, scale, response, angle]` per keypoint in `detect_sift`'s order, then the
+    /// same two trailing values; empty for a degenerate input.
+    pub fn points(&self) -> Vec<f32> {
+        let Some(suppressed) = self.suppressed else { return Vec::new() };
+        let mut out = Vec::with_capacity(self.kps.len() * POINT_STRIDE + 2);
+        for k in &self.kps {
+            out.extend_from_slice(&k.values());
+        }
+        out.push(self.kps.len() as f32);
+        out.push(suppressed as f32);
+        out
+    }
+
+    /// The descriptors of the keypoints at `indices` (positions in `points`), 128 values
+    /// each, in the order of `indices`.
+    pub fn describe(&self, indices: &[u32]) -> Vec<f32> {
+        let mut out = Vec::with_capacity(indices.len() * DESC_LEN);
+        for &i in indices {
+            self.describe_into(i as usize, &mut out);
+        }
+        out
+    }
+}
+
+impl Detection {
+    /// Appends keypoint `i`'s descriptor. Not inlined, so `detect_sift` and `describe` run
+    /// the same compiled code (the app warms it up through one of them).
+    #[inline(never)]
+    fn describe_into(&self, i: usize, out: &mut Vec<f32>) {
+        let k = &self.kps[i];
+        let o = &self.octaves[k.octave as usize];
+        // Back to the octave's pixels: exact, the factor is a power of two.
+        let f = (1usize << k.octave) as f32;
+        out.extend_from_slice(&compute_descriptor(
+            &o.layers[k.layer as usize - 1],
+            o.w,
+            o.h,
+            k.x / f,
+            k.y / f,
+            k.scale / f,
+            k.angle,
+            self.subpixel,
+        ));
+    }
 }
 
 /// Drop near-duplicate keypoints: for a response-desc–sorted list, keep a keypoint
@@ -146,7 +220,22 @@ struct Kp {
     scale:    f32,
     response: f32,
     angle:    f32,
-    desc:     [f32; DESC_LEN],
+    /// Where its windows are read: the octave, and the Gaussian layer in it.
+    octave:   u8,
+    layer:    u8,
+}
+
+impl Kp {
+    fn values(&self) -> [f32; POINT_STRIDE] {
+        [self.x, self.y, self.scale, self.response, self.angle]
+    }
+}
+
+/// One octave's Gaussian layers that a keypoint can lie on: `layers[s - 1]` is level `s`.
+struct Octave {
+    w: usize,
+    h: usize,
+    layers: Vec<Vec<f32>>,
 }
 
 // ── Image helpers ─────────────────────────────────────────────────────────────
@@ -633,10 +722,13 @@ fn refine_extremum(
     None
 }
 
+/// Every extremum's keypoints in scan order, and each octave's layers to describe them from.
+/// Not inlined: `detect_sift` and `detect` share the compiled code.
+#[inline(never)]
 fn sift_keypoints(
     gray: &[f32], width: usize, height: usize, contrast_threshold: f32, max_orientations: usize,
     subpixel: bool,
-) -> Vec<Kp> {
+) -> (Vec<Kp>, Vec<Octave>) {
     let scales_per_octave = 3usize;
     let k        = 2f32.powf(1.0 / scales_per_octave as f32);
     let sigma0   = 1.6f32;
@@ -645,6 +737,7 @@ fn sift_keypoints(
     let edge_threshold = 10.0f32;
 
     let mut kps = Vec::new();
+    let mut octaves = Vec::with_capacity(max_octaves);
     // The samples refinement converged at, per octave: two discrete extrema that walk to
     // the same one would give bit-identical keypoints, which the near-duplicate pass
     // takes for orientation siblings and the ratio test for an ambiguous match.
@@ -753,14 +846,14 @@ fn sift_keypoints(
                     // One keypoint per orientation; siblings share x/y/scale/response.
                     let angles = compute_orientations(&gauss[s], w, h, kx, ky, kscale, max_orientations, subpixel);
                     for angle in angles {
-                        let desc = compute_descriptor(&gauss[s], w, h, kx, ky, kscale, angle, subpixel);
                         kps.push(Kp {
                             x:        kx * scale_factor,
                             y:        ky * scale_factor,
                             scale:    kscale * scale_factor,
                             response: contrast.abs(),
                             angle,
-                            desc,
+                            octave: octave as u8,
+                            layer: s as u8,
                         });
                     }
                 }
@@ -769,12 +862,15 @@ fn sift_keypoints(
 
         // Next octave's base is the octave's mid-point Gaussian, halved.
         let (ds, nw, nh) = downsample(&gauss[scales_per_octave], w, h);
+        // The extrema lie on levels 1..=scales_per_octave; the other levels and the
+        // differences are freed with the octave.
+        octaves.push(Octave { w, h, layers: gauss.drain(1..=scales_per_octave).collect() });
         cur = ds;
         w   = nw;
         h   = nh;
     }
 
-    kps
+    (kps, octaves)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1171,7 +1267,7 @@ mod tests {
     #[test]
     fn duplicate_suppression_keeps_siblings_but_drops_them_with_their_extremum() {
         let kp = |x: f32, y: f32, scale: f32, response: f32, angle: f32| Kp {
-            x, y, scale, response, angle, desc: [0.0; DESC_LEN],
+            x, y, scale, response, angle, octave: 0, layer: 1,
         };
         // Response-desc order, as detect_sift feeds it: A + sibling, then B (+ sibling)
         // 1 px away from A at another scale (a second extremum of the same blob), then C far away.

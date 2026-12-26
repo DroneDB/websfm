@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { initSync, detect_sift } from '../../wasm/detection/sift.js'
-import { detectSift } from './sift.js'
+import { initSync, detect_sift, Detection } from '../../wasm/detection/sift.js'
+import { detectSift, detectSiftSelected } from './sift.js'
 
 beforeAll(() => {
   initSync({ module: readFileSync(fileURLToPath(new URL('../../wasm/detection/sift_bg.wasm', import.meta.url))) })
@@ -55,5 +55,34 @@ describe('detectSift', () => {
     big.set(img, 4096)
     const view = await detectSift(big.subarray(4096), w, h, { maxKeypoints: 200 })
     expect(Array.from(view.flat)).toEqual(Array.from(own.flat))
+  })
+
+  it.each([
+    { name: 'some, out of order', choose: () => [7, 2, 20, 0] },
+    { name: 'none', choose: () => [] },
+    {
+      name: 'an error in the choice',
+      error: 'cancelled',
+      choose: () => {
+        throw new Error('cancelled')
+      },
+    },
+  ])('describes the chosen keypoints and releases the rest: $name', async ({ choose, error }) => {
+    const w = 96,
+      h = 80,
+      img = texture(w, h)
+    const full = (await detectSift(img, w, h, { maxKeypoints: 0 })).flat
+    expect((full.length - 2) / 133).toBeGreaterThan(20)
+    const free = vi.spyOn(Detection.prototype, 'free')
+    let indices
+    const run = detectSiftSelected(img, w, h, {}, () => (indices = choose()))
+    if (error) await expect(run).rejects.toThrow(error)
+    else {
+      const { descriptors } = await run
+      const rows = indices.flatMap((i) => Array.from(full.subarray(i * 133 + 5, (i + 1) * 133)))
+      expect(Array.from(descriptors)).toEqual(rows)
+    }
+    expect(free).toHaveBeenCalledTimes(1)
+    free.mockRestore()
   })
 })

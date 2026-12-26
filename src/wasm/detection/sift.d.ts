@@ -2,6 +2,33 @@
 /* eslint-disable */
 
 /**
+ * The keypoints of one image without descriptors, and what describing them takes: the
+ * Gaussian layers a keypoint can lie on, about 16 bytes a pixel of the image. A caller
+ * that keeps only some keypoints chooses from `points`, describes those with `describe`
+ * and then calls `free`.
+ */
+export class Detection {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The descriptors of the keypoints at `indices` (positions in `points`), 128 values
+     * each, in the order of `indices`.
+     */
+    describe(indices: Uint32Array): Float32Array;
+    /**
+     * `[x, y, scale, response, angle]` per keypoint in `detect_sift`'s order, then the
+     * same two trailing values; empty for a degenerate input.
+     */
+    points(): Float32Array;
+}
+
+/**
+ * `detect_sift` up to the descriptors: every keypoint, with no cap (same parameters).
+ */
+export function detect(rgba: Uint8Array, width: number, height: number, contrast_threshold: number, max_orientations: number, subpixel: boolean): Detection;
+
+/**
  * Detect SIFT keypoints and compute 128-d descriptors.
  *
  * `max_orientations` (1..=4; 0 is treated as 1): every scale-space extremum yields
@@ -33,7 +60,11 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_detection_free: (a: number, b: number) => void;
+    readonly detect: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly detect_sift: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number];
+    readonly detection_describe: (a: number, b: number, c: number) => [number, number];
+    readonly detection_points: (a: number) => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

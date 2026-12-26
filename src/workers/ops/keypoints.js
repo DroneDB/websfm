@@ -2,7 +2,7 @@
 // `rasterize` (OffscreenCanvas pixel decode) stays in the worker and is injected; the
 // STRIDE parse + shared feature-bundle shape live here next to the two detector runners.
 
-import { detectSift } from '../../core/features/sift.js'
+import { detectSift, detectSiftSelected, SIFT_DESC_LEN, SIFT_POINT_STRIDE } from '../../core/features/sift.js'
 import { SIFT_TUNING } from '../../core/tuning.js'
 import { detectLearned, rgbaToPlanar } from '../../core/features/learnedDetect.js'
 import { learnedDetector, detectorLabel } from '../../core/features/learnedDetectors.js'
@@ -32,9 +32,6 @@ import { faintRetry } from '../../core/features/faintRetry.js'
 import { quantileNearest } from '../../core/stats.js'
 
 export function makeKeypointOps({ rasterize }) {
-  // Must match STRIDE in crates/sift/src/lib.rs: [x, y, scale, response, angle, d0..d127]
-  const STRIDE = 133
-  const DESC_LEN = 128
   // GPU storage-buffer binding limit, queried once for auto tile sizing (0 once we
   // know there's no adapter; undefined = not yet asked).
   let gpuBindingBytes
@@ -42,49 +39,49 @@ export function makeKeypointOps({ rasterize }) {
   // Percentile helper over a value array (sorted ascending in place by caller).
   const percentile = (sorted, q) => (sorted.length ? quantileNearest(sorted, q) : 0)
 
-  // SIFT detector → a uniform feature bundle (see detect() for the shared shape):
-  // count, per-keypoint accessors, a descriptor-row view, and detector-specific diag.
-  // UNCAPPED: the cap is a selection rule (core/features/keypointCap.js) applied by
-  // the caller after masking and, when tiled, after the seam merge. The crate builds
-  // every descriptor before truncating anyway, so this costs only the copy out.
-  async function runSift(data, width, height, { contrastThreshold, maxOrientations, subpixel }) {
-    // wasm init + detect_sift now live in core/features/sift.js; the STRIDE parse
-    // into the shared feature bundle (below) stays worker-side.
-    const { flat, ms } = await detectSift(data, width, height, {
-      contrastThreshold,
-      maxKeypoints: 0,
-      maxOrientations,
-      subpixel,
-    })
-
-    // Layout: STRIDE floats per keypoint [x,y,scale,response,angle,d0..d127], then two
-    // trailing scalars — rawFound (survivors of near-duplicate suppression) and
+  // The keypoints SIFT found on one raster, before their descriptors (detectSiftSelected's
+  // `points`): count, per-keypoint accessor and detector-specific diag.
+  function siftPoints(points) {
+    // The trailing values are rawFound (survivors of near-duplicate suppression) and
     // suppressed. Empty (degenerate input) ⇒ 0.
-    const suppressed = flat.length >= 2 ? flat[flat.length - 1] : 0
-    const n = flat.length >= 2 ? Math.floor((flat.length - 2) / STRIDE) : 0
+    const suppressed = points.length >= 2 ? points[points.length - 1] : 0
+    const n = points.length >= 2 ? Math.floor((points.length - 2) / SIFT_POINT_STRIDE) : 0
     return {
-      descLen: DESC_LEN,
-      ms,
       count: n,
       at: (i) => ({
-        x: flat[i * STRIDE],
-        y: flat[i * STRIDE + 1],
-        scale: flat[i * STRIDE + 2],
-        response: flat[i * STRIDE + 3],
+        x: points[i * SIFT_POINT_STRIDE],
+        y: points[i * SIFT_POINT_STRIDE + 1],
+        scale: points[i * SIFT_POINT_STRIDE + 2],
+        response: points[i * SIFT_POINT_STRIDE + 3],
       }),
-      desc: (i) => flat.subarray(i * STRIDE + 5, i * STRIDE + 5 + DESC_LEN),
       diag: { rawFound: n, suppressed },
     }
   }
 
-  // Mask, then cap, an uncapped SIFT bundle. Masking first means masked regions
+  // SIFT on one raster in two steps: `choose` picks from all its keypoints (siftPoints)
+  // and returns the indices to keep, and only those are described. No cap in the crate:
+  // the cap is a selection rule (core/features/keypointCap.js) applied by `choose` after
+  // masking. `desc(k)` is the descriptor of the k-th chosen keypoint.
+  async function runSift(data, width, height, { contrastThreshold, maxOrientations, subpixel }, choose) {
+    const { descriptors, ms } = await detectSiftSelected(
+      data,
+      width,
+      height,
+      { contrastThreshold, maxOrientations, subpixel },
+      (points) => choose(siftPoints(points)),
+    )
+    return { ms, desc: (k) => descriptors.subarray(k * SIFT_DESC_LEN, (k + 1) * SIFT_DESC_LEN) }
+  }
+
+  // Mask, then cap, the keypoints of siftPoints. Masking first means masked regions
   // never take cap slots (a masked film border can otherwise eat ~20 % of them).
-  function capSift(bundle, { maxKeypoints, capRule, maskLut, width, height }) {
+  // → { indices (into `found`, in output order), at, diag }
+  function capSift(found, { maxKeypoints, capRule, maskLut, width, height }) {
     const items = []
     const src = []
     let maskedPreCap = 0
-    for (let i = 0; i < bundle.count; i++) {
-      const f = bundle.at(i)
+    for (let i = 0; i < found.count; i++) {
+      const f = found.at(i)
       if (maskLut) {
         const px = Math.min(width - 1, Math.max(0, Math.round(f.x)))
         const py = Math.min(height - 1, Math.max(0, Math.round(f.y)))
@@ -100,13 +97,10 @@ export function makeKeypointOps({ rasterize }) {
     const { minResponse, minScale } = capBoundary(items, keep)
     const keptResp = keep.map((k) => items[k].response).sort((a, b) => a - b)
     return {
-      descLen: bundle.descLen,
-      ms: bundle.ms,
-      count: keep.length,
+      indices: keep.map((k) => src[k]),
       at: (i) => items[keep[i]],
-      desc: (i) => bundle.desc(src[keep[i]]),
       diag: {
-        ...bundle.diag,
+        ...found.diag,
         maskedPreCap,
         capRule,
         capHit: maxKeypoints > 0 && items.length > maxKeypoints,
@@ -118,22 +112,31 @@ export function makeKeypointOps({ rasterize }) {
     }
   }
 
-  // SIFT on one raster, capped; a faint image is detected again at a lower contrast
-  // threshold (core/features/faintRetry.js) and keeps the second set if it is larger.
-  async function siftWithRetry(
-    data,
-    width,
-    height,
-    { contrastThreshold, maxOrientations, subpixel, faintRetry: enabled, ...cap },
-  ) {
-    const opts = { ...cap, width, height }
-    const first = capSift(await runSift(data, width, height, { contrastThreshold, maxOrientations, subpixel }), opts)
-    const retry = faintRetry(first.count, { contrastThreshold, maxKeypoints: cap.maxKeypoints, enabled })
+  // SIFT on one raster, masked and capped → a feature bundle (see detect() for the shape).
+  async function siftCapped(data, width, height, { contrastThreshold, maxOrientations, subpixel, ...cap }) {
+    let kept
+    const run = await runSift(data, width, height, { contrastThreshold, maxOrientations, subpixel }, (found) => {
+      kept = capSift(found, { ...cap, width, height })
+      return kept.indices
+    })
+    return {
+      descLen: SIFT_DESC_LEN,
+      ms: run.ms,
+      count: kept.indices.length,
+      at: kept.at,
+      desc: run.desc,
+      diag: kept.diag,
+    }
+  }
+
+  // siftCapped, and a faint image is detected again at a lower contrast threshold
+  // (core/features/faintRetry.js) and keeps the second set if it is larger.
+  async function siftWithRetry(data, width, height, { faintRetry: enabled, ...opts }) {
+    const first = await siftCapped(data, width, height, opts)
+    const { contrastThreshold, maxKeypoints } = opts
+    const retry = faintRetry(first.count, { contrastThreshold, maxKeypoints, enabled })
     if (!retry) return first
-    const second = capSift(
-      await runSift(data, width, height, { contrastThreshold: retry.contrast, maxOrientations, subpixel }),
-      opts,
-    )
+    const second = await siftCapped(data, width, height, { ...opts, contrastThreshold: retry.contrast })
     if (second.count <= first.count) return first
     second.ms += first.ms
     second.diag = { ...second.diag, faintRetry: { ...retry, before: first.count } }
@@ -205,7 +208,10 @@ export function makeKeypointOps({ rasterize }) {
   // tile is pre-capped by the same rule only to bound memory, and that cannot drop a
   // keypoint the global cap would keep: one ranked below maxKeypoints others in its
   // own tile has at least that many distinct better-ranked keypoints in the image.
-  // SIFT pre-caps after ownership and masking; a learned detector's top-K is applied per tile.
+  // SIFT pre-caps after ownership and masking, and describes only what that keeps; a
+  // learned detector's top-K is applied per tile. (What the seam step and the global cap
+  // still drop was described for nothing: describing later would mean keeping every
+  // tile's pyramid.)
   async function runTiled(
     raster,
     detector,
@@ -228,52 +234,66 @@ export function makeKeypointOps({ rasterize }) {
       resps = [],
       tileIds = [],
       descChunks = []
-    let descLen = spec ? spec.descDim : DESC_LEN
+    let descLen = spec ? spec.descDim : SIFT_DESC_LEN
     let totalMs = 0
     let maskedPreCap = 0
     let outsideCore = 0
     for (let ti = 0; ti < tiles.length; ti++) {
       const tile = tiles[ti]
       const sub = sliceRaster(data, width, height, tile)
-      const bundle = spec
-        ? await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog })
-        : await runSift(sub, tile.w, tile.h, { contrastThreshold, maxOrientations, subpixel })
-      descLen = bundle.descLen
-      totalMs += bundle.ms
-      const owned = []
-      for (let i = 0; i < bundle.count; i++) {
-        const f = bundle.at(i)
-        const gx = f.x + tile.x,
-          gy = f.y + tile.y
-        // A neighbour owns it, and sees it with more context.
-        if (!tileOwns(tile, gx, gy)) {
-          outsideCore++
-          continue
-        }
-        // Drop masked keypoints BEFORE the global top-K, so masked regions don't
-        // consume cap slots (a masked border can otherwise eat ~20% of the budget;
-        // the caller's post-cap mask check then finds nothing left to drop).
-        if (maskLut) {
-          const px = Math.min(width - 1, Math.max(0, Math.round(gx)))
-          const py = Math.min(height - 1, Math.max(0, Math.round(gy)))
-          if (maskLut[py * width + px]) {
-            maskedPreCap++
+      // What one tile gives to the merge, out of its bundle (in output order).
+      const choose = (bundle) => {
+        const owned = []
+        for (let i = 0; i < bundle.count; i++) {
+          const f = bundle.at(i)
+          const gx = f.x + tile.x,
+            gy = f.y + tile.y
+          // A neighbour owns it, and sees it with more context.
+          if (!tileOwns(tile, gx, gy)) {
+            outsideCore++
             continue
           }
+          // Drop masked keypoints BEFORE the global top-K, so masked regions don't
+          // consume cap slots (a masked border can otherwise eat ~20% of the budget;
+          // the caller's post-cap mask check then finds nothing left to drop).
+          if (maskLut) {
+            const px = Math.min(width - 1, Math.max(0, Math.round(gx)))
+            const py = Math.min(height - 1, Math.max(0, Math.round(gy)))
+            if (maskLut[py * width + px]) {
+              maskedPreCap++
+              continue
+            }
+          }
+          owned.push({ i, gx, gy, scale: f.scale, response: f.response })
         }
-        owned.push({ i, gx, gy, scale: f.scale, response: f.response })
+        // Bound memory with the global rule applied per tile: an owned, unmasked keypoint
+        // ranked below maxKeypoints others of its own tile cannot survive the global cap.
+        return spec ? owned : capOrder(owned, maxKeypoints, capRule).map((k) => owned[k])
       }
-      // Bound memory with the global rule applied per tile: an owned, unmasked keypoint
-      // ranked below maxKeypoints others of its own tile cannot survive the global cap.
-      const pick = spec ? owned.map((_, k) => k) : capOrder(owned, maxKeypoints, capRule)
-      for (const k of pick) {
-        const o = owned[k]
+      let chosen, desc, ms
+      if (spec) {
+        const bundle = await runLearned(spec, sub, tile.w, tile.h, { maxKeypoints, onLog })
+        chosen = choose(bundle)
+        descLen = bundle.descLen
+        ms = bundle.ms
+        desc = (k) => bundle.desc(chosen[k].i).slice() // detach from the tile bundle's buffer
+      } else {
+        const run = await runSift(sub, tile.w, tile.h, { contrastThreshold, maxOrientations, subpixel }, (found) => {
+          chosen = choose(found)
+          return chosen.map((o) => o.i)
+        })
+        ms = run.ms
+        desc = run.desc // the tile's array holds the chosen ones only
+      }
+      totalMs += ms
+      for (let k = 0; k < chosen.length; k++) {
+        const o = chosen[k]
         xs.push(o.gx)
         ys.push(o.gy)
         scales.push(o.scale)
         resps.push(o.response)
         tileIds.push(ti)
-        descChunks.push(bundle.desc(o.i).slice()) // detach from the tile bundle's buffer
+        descChunks.push(desc(k))
       }
     }
 

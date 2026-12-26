@@ -29,8 +29,9 @@
 // same run in Playwright's Firefox, without Chrome's memory probes or WebGPU flags),
 // expect ({ detect, match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm
 // with `gpu: false` and for a learned detector that has no WebGPU path; SIFT is always
-// detected on the processor: a stage that uses another backend stops the run with exit code 3, and no
-// time is reported), measureGpu (GPU time per kind of pass, by timestamp queries).
+// detected on the processor: a stage that uses another backend stops the run with exit
+// code 3, and no time is reported), measureGpu (GPU time per kind of pass, by timestamp
+// queries).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
@@ -378,8 +379,9 @@ const BENCH_ONLY = new Set([
   ...['lod', 'pool', 'sensor', 'stats', 'radial', 'region', 'regioncheck', 'georefkey'],
   ...['gcpreport', 'togglepair', 'tietracks', 'texturedump'],
 ])
-// The stage under way ({ stage, key, family, backend } it is held to), the page's adapter as text, and a backend failure seen in a log
-// line, which closes the browser: the stage would only go on, much slower.
+// The stage under way (with the family and backend it is held to), the page's adapter as
+// text, and a backend failure seen in a log line, which closes the browser: the stage would
+// only go on, much slower.
 let currentStage = null,
   adapterText = 'unknown',
   backendFailure = null,
@@ -571,6 +573,17 @@ try {
     octreeBuilds.push(...m.octree)
     return m
   }
+  // The digest of what a stage made (tests/bench/digest.js; `name`: which octree), or why
+  // there is none: a digest that fails does not fail the run. → { digest, digestError? }
+  const digestOf = async (kind, name = null) => {
+    try {
+      return { digest: await page.evaluate(([k, n]) => window.bench.stageDigest(k, n), [kind, name]) }
+    } catch (err) {
+      const digestError = String(err?.message ?? err)
+      console.warn(`== digest of ${kind} failed: ${digestError}`)
+      return { digest: null, digestError }
+    }
+  }
   // The octrees being built in the background are waited for before the bench does work of
   // its own (garbage collection, inventory, digests): the page hands out their chunks, so
   // that work would lengthen them. The wait belongs to no stage's engine time.
@@ -583,7 +596,7 @@ try {
     }
     await takeMeasured()
     for (const build of octreeBuilds.filter((b) => b.ok && b.digest === undefined)) {
-      build.digest = await page.evaluate((n) => window.bench.stageDigest('octree', n), build.name)
+      Object.assign(build, await digestOf('octree', build.name))
       if (build.digest) console.log(`== digest octree: ${build.digest}`)
     }
   }
@@ -1234,8 +1247,8 @@ try {
     await digestStage(stage, r)
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
   }
-  // The digest of what the stage made (tests/bench/digest.js), and its counts. The bench's
-  // time, after the stage's last span; what it read is collected before the next stage. The older FNV digest of a depth or mesh stage
+  // The stage's digest and its counts. The bench's time, after the stage's last span; what it
+  // read is collected before the next stage. The older FNV digest of a depth or mesh stage
   // stays, as `fnvDigest`.
   const digestStage = async (stage, r) => {
     const {
@@ -1249,20 +1262,11 @@ try {
       ...rest
     } = r
     r.metrics = Object.fromEntries(Object.entries(rest).filter(([, v]) => typeof v === 'number'))
-    const of = async (kind) => {
-      try {
-        return await page.evaluate((k) => window.bench.stageDigest(k), kind)
-      } catch (err) {
-        console.warn(`== digest of ${kind} failed: ${err?.message ?? err}`)
-        r.digestError = String(err?.message ?? err)
-        return null
-      }
-    }
     if (typeof r.digest === 'string') r.fnvDigest = r.digest
-    r.digest = await of(stage)
+    Object.assign(r, await digestOf(stage))
     if (stage === 'mesh') {
-      const textured = await of('texture')
-      if (textured) r.textureDigest = textured
+      const { digest: textured, ...failure } = await digestOf('texture')
+      Object.assign(r, textured ? { textureDigest: textured } : failure)
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
     await page.evaluate(() => window.bench.collect())
@@ -1273,10 +1277,10 @@ try {
     const keys = []
     octreeBuilds
       .sort((a, b) => a.startEpochMs - b.startEpochMs)
-      .forEach(({ startEpochMs, endEpochMs, ok, digest = null }, i) => {
+      .forEach(({ startEpochMs, endEpochMs, name: _n, ...rest }, i) => {
         const key = i ? `octree[${i + 1}]` : 'octree'
         const build = { startEpochMs, endEpochMs }
-        result.stages[key] = { ...stageTiming([build], build), backend: null, ok, digest }
+        result.stages[key] = { ...stageTiming([build], build), backend: null, digest: null, ...rest }
         keys.push(key)
       })
     return keys

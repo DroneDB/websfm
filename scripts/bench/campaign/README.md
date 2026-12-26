@@ -103,7 +103,8 @@ Under `exp/<date>-campaign-<name>/` of the eval root (`../lib/paths.mjs`):
 never 0. The stages take their values from the sampler's lines in the times the app worked on
 them; `total` takes them from the times it worked on any stage, the octree built in the
 background included, a time two stages share once. What the bench does between (hashing,
-garbage collection, files) counts in neither, so it can set no peak:
+garbage collection, files) counts in neither, so it can set no peak. A stage shorter than the
+sampler's interval (0.5 s) may hold no line: its peaks are then `null`.
 
 | field | how |
 |---|---|

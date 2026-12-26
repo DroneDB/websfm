@@ -26,7 +26,7 @@ const ground = (() => {
   return { count: SIDE * SIDE, pos, nrm }
 })()
 
-const prepare = async (settings, more = {}) => {
+const prepare = async (settings, more = {}, ops = makeMeshOps()) => {
   const notices = []
   const emit = (ev, [a]) => ev === 'notice' && notices.push(a)
   const input = {
@@ -35,9 +35,7 @@ const prepare = async (settings, more = {}) => {
     runId: 'r',
     ...more,
   }
-  const { result: plan, error } = await makeMeshOps()
-    .meshPrepare([input], { emit })
-    .catch((e) => ({ error: e }))
+  const { result: plan, error } = await ops.meshPrepare([input], { emit }).catch((e) => ({ error: e }))
   return { plan, error, changes: notices.map((n) => n.change) }
 }
 
@@ -76,6 +74,40 @@ describe('the memory plan of a mesh', () => {
     const { plan, changes } = await prepare({ stepBytes: 4 * GiB, tiles: 'off' })
     expect(plan).toMatchObject({ depth: DEPTH - 1, task: { whole: true } })
     expect(changes).toMatchObject([{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 1, asked: DEPTH } }])
+  })
+
+  describe('with nothing that ends the surface at the samples', () => {
+    const lower = [{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 2, asked: DEPTH } }]
+    const open = { trim: 'off' }
+
+    it.each([
+      ['alone', {}],
+      ['but a distance trim, however wide', { distanceTrim: 1000 }],
+    ])('%s: tries the depth asked where the step has room for all that a solver’s heap can be', async (_name, more) => {
+      const { plan, changes } = await prepare({ stepBytes: 17 * GiB, ...open, ...more })
+      expect(plan).toMatchObject({ depth: DEPTH, tried: true, solveBytes: 16 * GiB, task: { whole: true } })
+      expect(changes).toEqual([])
+    })
+
+    it('is a lower depth after that stopped, by the most it can take, said once', async () => {
+      const ops = makeMeshOps()
+      await prepare({ stepBytes: 17 * GiB, ...open }, {}, ops)
+      const { plan, changes } = await prepare({}, { dense: undefined, settings: undefined, worstCase: true }, ops)
+      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false, task: { whole: true } })
+      expect(changes).toMatchObject(lower)
+    })
+
+    it('is a lower depth at once where the step has less', async () => {
+      const { plan, changes } = await prepare({ stepBytes: 16 * GiB, ...open })
+      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false, task: { whole: true } })
+      expect(changes).toMatchObject(lower)
+    })
+
+    it('tries no depth but the one asked, and nothing that does not fit without that surface', async () => {
+      const { plan, changes } = await prepare({ stepBytes: 17 * GiB, ...open, depth: DEPTH + 1, minLeafSpacings: 0.1 })
+      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false })
+      expect(changes).toMatchObject([{ key: 'memory.change.meshDepth' }])
+    })
   })
 
   it('is refused, with the memory needed and available, when no depth fits', async () => {

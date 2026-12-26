@@ -64,8 +64,10 @@ beforeEach(() => {
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
-  setMemoryRuntime(() => ({}), 16 * GiB)
+  setMemoryRuntime(() => ({}), { automaticBytes: 16 * GiB })
 })
+
+const outOf = (bits, needBytes) => markSolveMemory(new Error('unreachable'), { depth: 9, bits, needBytes })
 
 describe('Build Mesh over the pool', () => {
   it('ends the solver before the mesh is made, and every worker of it before the texture', async () => {
@@ -135,8 +137,6 @@ describe('Build Mesh over the pool', () => {
     expect(notices).toEqual([])
   })
 
-  const outOf = (bits, needBytes) => markSolveMemory(new Error('unreachable'), { depth: 9, bits, needBytes })
-
   it('solves again on the 64-bit solver once its memory is reserved and the stopped worker is gone', async () => {
     const asked = []
     pool.solve = (input) => {
@@ -186,6 +186,39 @@ describe('Build Mesh over the pool', () => {
     const { deps, run } = setup()
     await run.generateMesh({ ...budget(10), memCapacityBytes: 10 * GiB })
     expect(pool.inputs.map((i) => i.maxSolveBytes)).toEqual([undefined, 2.5 * GiB])
+    expect(pool.inputs[1].worstCase).toBe(true)
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a solve that was tried', () => {
+  it('is planned by its worst case once it stopped, on a fresh worker', async () => {
+    pool.prepare = ({ worstCase }) =>
+      worstCase
+        ? { depth: 7, solveBytes: 4 * GiB, heldBytes: GiB, task }
+        : { depth: 8, solveBytes: 16 * GiB, heldBytes: GiB, task, tried: true }
+    pool.solve = ({ roomBytes }) => {
+      if (roomBytes === 16 * GiB) throw outOf(0, 16 * GiB)
+      return { solved: {} }
+    }
+    const { deps, run } = setup()
+    await run.generateMesh({ ...budget(24), memCapacityBytes: 24 * GiB })
+    expect(pool.inputs.map(({ worstCase, maxSolveBytes }) => [worstCase, maxSolveBytes])).toEqual([
+      [undefined, undefined],
+      [true, undefined],
+    ])
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Build Mesh on a computer with less than its budget', () => {
+  it('solves as many tiles at once as the computer has room for', async () => {
+    setMemoryRuntime(() => ({}), { automaticBytes: 5 * GiB, reportedBytes: 8 * GiB })
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(4) })
+    const { deps, run } = setup()
+    await run.generateMesh(budget(12))
+    expect(new Set(pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toEqual(new Set([1, 2]))
+    expect(pool.inputs[0].settings.stepBytes).toBe(7 * GiB)
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })

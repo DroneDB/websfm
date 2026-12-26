@@ -310,11 +310,12 @@ export function createMeshRun({
       } catch (err) {
         // A solve that ran out of memory against its plan, and nothing larger is free: the
         // mesh is made of solves of half that size, in tiles or else at a lower octree
-        // depth, which the plan says.
+        // depth, which the plan says. One that was only tried is planned by what it can take
+        // at most.
         const need = solveMemoryNeed(err)
         if (!need) throw err
         onLog(`Mesh: a solve needs ${formatBytes(need.needBytes)}, more than it can get: planning smaller ones`, 'warn')
-        prep = await prepare({ maxSolveBytes: prep.solveBytes / 2 }, [])
+        prep = await prepare({ worstCase: true, ...(prep.tried ? {} : { maxSolveBytes: prep.solveBytes / 2 }) }, [])
       }
     }
     // The solver workers' heaps stay at their largest solve while they live: give them up
@@ -336,13 +337,15 @@ export function createMeshRun({
     const { share, task: whole, solveBytes, heldBytes } = prep
     const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
     const n = tiles.length
-    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((step.ramBytes - heldBytes) / solveBytes)))
+    // A budget entered as a step's working memory can be more than the computer has free.
+    const working = Math.min(step.ramBytes, step.freeBytes)
+    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((working - heldBytes) / solveBytes)))
     const together = workers * solveBytes
     if (!step.reserve(heldBytes + together)) throw step.refusal(heldBytes + together, 'mesh')
     if (share)
       onLog(
         `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, ` +
-          `${workers > 1 ? `side by side in the ${formatBytes(step.ramBytes)} a step works with` : 'one at a time'}; ` +
+          `${workers > 1 ? `side by side in the ${formatBytes(working)} a step works with` : 'one at a time'}; ` +
           `the input holds ${formatBytes(heldBytes)})`,
         'info',
       )

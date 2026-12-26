@@ -9,7 +9,7 @@ import {
   wholeTask,
 } from '../../core/products/mesh.js'
 import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
-import { HEAP32_BYTES, HEAP64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
+import { HEAP32_BYTES, HEAP64_BYTES, MOST64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
 import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
@@ -141,7 +141,7 @@ export function makeMeshOps() {
       const load = octreeLoad(args.pos, grid, args.depth)
       const trims = { open: isOpen(args) }
       const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true, trims).bits === 64)
-      const need = poissonHeapBytes(load, big ? 64 : 32, trims)
+      const need = Math.min(poissonHeapBytes(load, big ? 64 : 32, trims), big ? MOST64_BYTES : Infinity)
       emit('log', [
         `Mesh: ${args.tile ? `tile ${args.tile.index + 1}/${args.tile.count} ` : ''}Poisson heap ≤ ` +
           `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
@@ -160,7 +160,7 @@ export function makeMeshOps() {
         } catch (err) {
           if (!outOfMemory(err, wasm64)) throw err
           // The whole heap was not enough.
-          throw tooLarge(err, { needBytes: 16 * 2 ** 30 })
+          throw tooLarge(err, { needBytes: MOST64_BYTES })
         }
       }
       if (big) return run64(need)
@@ -183,8 +183,9 @@ export function makeMeshOps() {
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
   // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
   // that fits. What changes the result is said before the solve. `maxSolveBytes`: the most
-  // of any solve, where a larger one ran out of memory against its plan.
-  function prepareWithin(dense, settings, memory64, emit, maxSolveBytes = Infinity) {
+  // of any solve, where a larger one ran out of memory against its plan. `worstCase`: the
+  // depth asked is not tried where it may not fit (core/products/mesh.js prepareMesh).
+  function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity, worstCase = false } = {}) {
     const log = (m, l, c) => emit('log', [m, l, c])
     const need = [] // of each depth tried
     const at = (depth) => () => {
@@ -193,6 +194,7 @@ export function makeMeshOps() {
         memory64,
         oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
+        worstCase: worstCase || !!depth,
         ...(depth ? { depth } : {}),
       }
       const ctx = prepareMesh(dense, own, log)
@@ -234,7 +236,8 @@ export function makeMeshOps() {
     }
     emit('progress', [0, 1, msg('progress.label.poisson')])
     const t0 = performance.now()
-    const ctx = prepareWithin(dense, settings, !!wasm64, emit)
+    // Nothing is tried: after a trap this worker has no 64-bit build to go on with.
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { worstCase: true })
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
     const solver = poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
@@ -265,19 +268,20 @@ export function makeMeshOps() {
   // tileTask), and their memory: { depth, solveBytes (the largest solve), heldBytes (beside
   // the solves) }. meshTile runs a task anywhere, meshFinish makes the mesh here. A solve is
   // never run here: its heap keeps its largest size for as long as its worker lives.
-  // `{ runId, maxSolveBytes }` alone prepares a held run again, in smaller solves.
+  // `{ runId, maxSolveBytes, worstCase }` alone prepares a held run again, in smaller solves;
+  // `tried`: the solve is started though it may not fit.
   const runs = new Map()
   async function meshPrepare([input], { emit }) {
     const wasm64 = await ensureSolvers()
-    const { runId, maxSolveBytes } = input
+    const { runId, maxSolveBytes, worstCase } = input
     const { dense, settings = {}, t0 = performance.now() } = runs.get(runId) ?? input
     if (!dense?.pos || !(dense.count > 0)) throw new Error('meshPrepare: empty dense cloud')
-    const ctx = prepareWithin(dense, settings, !!wasm64, emit, maxSolveBytes)
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { maxSolveBytes, worstCase })
     const share = ctx.tiling ? tileShare(ctx, (m, l, c) => emit('log', [m, l, c])) : null
     runs.clear() // one mesh run at a time; a cancelled one's context goes
     runs.set(runId, { dense, settings, ctx, share, t0 })
-    const { solveBytes, heldBytes } = ctx
-    const plan = { depth: ctx.depth, solveBytes, heldBytes }
+    const { solveBytes, heldBytes, tried } = ctx
+    const plan = { depth: ctx.depth, solveBytes, heldBytes, tried }
     if (share) return { result: { ...plan, share }, transfer: [] }
     const task = wholeTask(ctx)
     // The samples' normals are the input's own where nothing was thinned: those stay.

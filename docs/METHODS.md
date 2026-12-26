@@ -2424,8 +2424,10 @@ cleanup below is part of the method.
   that grow by doubling, each time into a new block, and a WebAssembly heap keeps the gaps,
   so the same counts can end in heaps that differ by a fifth. `poissonHeapBytes` replays what
   the solver allocates in several arrangements of the small blocks and takes the largest
-  heap. Where neither the support nor the distance trims it, the surface goes on to the edge
-  of the octree, at most about 400·4^d cells, whose tables can take more than the matrix. The
+  heap. Without the support trim the surface goes on to the edge of the octree, at most about
+  400·4^d cells, whose tables can take more than the matrix. How far shows only when it is
+  taken out, so where the step has room for all that the Memory64 heap can grow to, a solve
+  that fits without that surface is tried, and planned by the most it can take if it stops. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than

@@ -752,8 +752,10 @@ describe('the memory of a solve', () => {
 
   it('takes more where nothing trims the surface', () => {
     const load = MEASURED[0][1]
-    // It took 9.1 GB of the 64-bit build, and the 32-bit one ran out of memory.
-    expect(poissonHeapBytes(load, 64, { open: true })).toBeGreaterThan(9.1e9)
+    // It took 9.1 GB of the 64-bit build, and the 32-bit one ran out of memory. Another block
+    // of that depth, with half as much again of surface to go on, passed the 17.2 GB there are.
+    expect(poissonHeapBytes(load, 64, { open: true })).toBeGreaterThan(17.2e9)
+    expect(poissonHeapBytes(load, 64, { open: true })).toBeLessThan(19e9)
     expect(solverFor(load, true).bits).toBe(32)
     expect(solverFor(load, true, { open: true }).bits).toBe(64)
   })

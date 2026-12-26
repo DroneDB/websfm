@@ -186,7 +186,7 @@ function extract(heap, cells, solved) {
     if (done >= cells) break
   }
 }
-// With neither the support nor the distance trim the surface goes on past the samples to the
+// Without the support trim the surface goes on past the samples to the
 // edge of the octree: this many cells for a square of the widest cells' side, at most (23 to
 // 395 over six scenes).
 const OPEN_CELLS = 400
@@ -207,10 +207,11 @@ const ARRANGEMENTS = [false, true].flatMap((gridFirst) => [
 // A solve of a few MB can.
 const MARGIN = 1.02
 
-/** Whether nothing trims the surface of a solve with these arguments. */
-export const isOpen = ({ densityRatio, trimDist }) => !(densityRatio > 0 || trimDist > 0)
+/** Whether the surface of a solve with these arguments goes on past the samples: the support
+ *  trim ends it a few cells from them. A distance trim can be as wide as the scene. */
+export const isOpen = ({ densityRatio }) => !(densityRatio > 0)
 
 /** The most the heap of a solve of `load` (meshMemory.js octreeLoad) grows to in the 32- or
- *  64-bit build. `open`: nothing trims its surface. */
+ *  64-bit build. `open`: isOpen. */
 export const poissonHeapBytes = (load, bits, { open = false } = {}) =>
   Math.ceil(MARGIN * Math.max(...ARRANGEMENTS.map((a) => replay(load, bits, open, a))))

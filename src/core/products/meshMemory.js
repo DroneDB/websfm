@@ -291,8 +291,10 @@ const GiB = 2 ** 30
 // which the matrix values pass above 2^27 entries.
 export const HEAP32_BYTES = 4 * GiB - 64 * 2 ** 20
 const MAX_ENTRIES32 = 2 ** 27
-/** The same of the 64-bit build, whose heap stops at 16 GiB. */
-export const HEAP64_BYTES = 16 * GiB - 64 * 2 ** 20
+/** The most a heap of the 64-bit build can grow to, whatever the solve. */
+export const MOST64_BYTES = 16 * GiB
+/** What a solve is planned with in it. */
+export const HEAP64_BYTES = MOST64_BYTES - 64 * 2 ** 20
 
 /** The build that solves `load`: the 32-bit one, which is faster, where the solve is sure
  *  to fit it, else the 64-bit one where there is one (`memory64`). `trims`: { open }

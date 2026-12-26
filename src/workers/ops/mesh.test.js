@@ -86,6 +86,28 @@ describe('a mesh solve above the memory reserved for it', () => {
   })
 })
 
+describe('a mesh solve of a surface that nothing trims', () => {
+  const open = { ...task(), solveArgs: { depth: 10 } }
+  beforeEach(() => {
+    const levels = Array.from({ length: 11 }, (_, l) => ({ ...load.levels[Math.min(l, 1)] }))
+    Object.assign(load, { levels })
+  })
+
+  it('goes to the 64-bit solver at once, though it may not fit, where it has all of its heap', async () => {
+    expect(poissonHeapBytes(load, 64, { open: true })).toBeGreaterThan(16 * GiB)
+    expect(await solve({ task: open, roomBytes: 16 * GiB })).toBe(64)
+    expect(solvers.b32.state.calls).toBe(0)
+    const err = await solve({ task: open, roomBytes: 15 * GiB }).catch((e) => e)
+    expect(solveMemoryNeed(err)).toEqual({ depth: 10, bits: 64, needBytes: 16 * GiB })
+  })
+
+  it('names no solver for it once the 64-bit one stopped', async () => {
+    solvers.b64.state.panic = ''
+    const err = await solve({ task: open, roomBytes: 16 * GiB }).catch((e) => e)
+    expect(solveMemoryNeed(err)).toEqual({ depth: 10, bits: 0, needBytes: 16 * GiB })
+  })
+})
+
 describe('a 32-bit mesh solver that runs out of memory', () => {
   it.each([
     ['aborts without a message', ''],

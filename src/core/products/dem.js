@@ -46,6 +46,28 @@ export const DEM_STAGE_BYTES_PER_POINT = 24
 // And what binning it by block adds in rasterizeDemBlocks: an Int32 block, a Uint32 order.
 export const DEM_BIN_BYTES_PER_POINT = 8
 
+// Grid planes (data, measured, mask, the mean path's sum and count) ≈ 24 B a cell; the
+// median adds a table of the cells and one Float64 a point.
+const windowBytes = (cells, points, aggregate) => cells * 24 + (aggregate === 'median' ? cells * 4 + points * 8 : 0)
+
+/** What one block of a DEM in blocks holds while it is made: its window's planes, the
+ *  median's figures for its `points`, and its core, sent to the writer (5 B a cell). */
+export const demBlockBytes = ({ blockSize, halo = 0, points = 0, aggregate = DEM_DEFAULTS.aggregate }) =>
+  windowBytes((blockSize + 2 * halo) ** 2, points, aggregate) + blockSize * blockSize * 5
+
+/**
+ * How a grid in one piece is made within `budget`, beside what the caller holds: the
+ * median of a cloud too big for its figure per point gives way to the mean, which is as
+ * unbiased on slopes and needs none (the caller says so before it grids).
+ * → { aggregate, needBytes (of that), askedBytes (of the one asked for) }
+ */
+export function planDemGrid({ cells, points, budget, aggregate = DEM_DEFAULTS.aggregate, fillHoles = false }) {
+  const bytes = (a) => windowBytes(cells, points, a) + (fillHoles ? cells * ENCLOSED_FILL_BYTES_PER_CELL : 0)
+  const askedBytes = bytes(aggregate)
+  const mean = aggregate === 'median' && askedBytes > budget && bytes('mean') <= budget
+  return { aggregate: mean ? 'mean' : aggregate, needBytes: mean ? bytes('mean') : askedBytes, askedBytes }
+}
+
 // Copy a cloud's positions into a fresh Float64 buffer the worker can take by
 // transfer (the source cloud is never detached), keeping only the points for
 // which `inside(x, y, z, i)` holds when it is given (i: the point's index, for a
@@ -324,19 +346,18 @@ export function demGeometry(allPoints, opts = {}) {
 //                  area (fillEnclosedGaps): the ground under removed buildings
 export function rasterizeDem(allPoints, opts = {}) {
   const { fillMethod = 'idw', fillRadius = 2, fillHoles = false } = opts
-  let { aggregate = DEM_DEFAULTS.aggregate } = opts
   const geom = demGeometry(allPoints, opts)
   if (!geom) return null
   const { points, width, height, gsd, originX, originY } = geom
   const cells = width * height
-  // Grid planes (data, measured, mask, the mean path's sum + count) ≈ 24 B/cell;
-  // median adds a cell-offset table and one Float64 per point.
   const budget = Number.isFinite(opts.memBudgetBytes) ? opts.memBudgetBytes : DEFAULT_BUDGET_BYTES
-  const base = cells * 24 + (fillHoles ? cells * ENCLOSED_FILL_BYTES_PER_CELL : 0)
-  // Median is the default; a cloud too big for its per-point buffer takes the mean,
-  // which is as unbiased on slopes and needs none (the caller reports the swap).
-  if (aggregate === 'median' && base + cells * 4 + points.length * 8 > budget && base <= budget) aggregate = 'mean'
-  const need = base + (aggregate === 'median' ? cells * 4 + points.length * 8 : 0)
+  const { aggregate, needBytes: need } = planDemGrid({
+    cells,
+    points: points.length,
+    budget,
+    aggregate: opts.aggregate,
+    fillHoles,
+  })
   if (!Number.isSafeInteger(cells) || need > budget) throw userError(memoryRefusal('dem', need, budget, 'dem'))
   const {
     data,

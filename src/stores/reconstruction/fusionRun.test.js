@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFusionRun } from './fusionRun.js'
-import { cancelRun, densify as workerDensify } from '../../workers/computeClient.js'
+import { cancelRun, densify as workerDensify, endIdleWorkers } from '../../workers/computeClient.js'
 import { registerHolder } from '../memory.js'
 import { toasts } from '../../composables/useToasts.js'
 import { render } from '../../core/i18n/index.js'
@@ -9,6 +9,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   POOL_SIZE: 8,
   cancelRun: vi.fn(() => 1),
   releaseIdleWorkers: vi.fn(() => true),
+  endIdleWorkers: vi.fn(() => 1),
   recycleWorker: vi.fn(() => true),
   densify: vi.fn(),
   fusePlanAnswer: vi.fn(),
@@ -68,6 +69,27 @@ describe('fusion over the pool', () => {
     expect(settings.map((s) => s.cacheWantedBytes)).toEqual(
       [512 * 2 ** 20, GiB / 6, GiB / 14, GiB / 16].map(Math.floor),
     )
+  })
+
+  it('ends a worker once no slab is left for it, while the others still fuse', async () => {
+    const finish = []
+    workerDensify.mockImplementation((req) => {
+      if (req.mode === 'plan') return Promise.resolve({ plan: { ...plan, slabs: plan.slabs.slice(0, 3) } })
+      return new Promise((res) => finish.push(() => res({ part: { count: 0 }, counters: {}, stream: {} })))
+    })
+    const settle = () => new Promise((r) => setTimeout(r))
+    const run = runs().densifyParallel([], {}, 16e9, 2, null, () => true)
+    await vi.waitFor(() => expect(finish).toHaveLength(2))
+    finish[0]()
+    await vi.waitFor(() => expect(finish).toHaveLength(3))
+    expect(endIdleWorkers).not.toHaveBeenCalled() // it took the third slab
+    finish[1]()
+    await settle()
+    expect(endIdleWorkers).toHaveBeenCalledTimes(1)
+    finish[2]()
+    // The join of these empty parts may fail; only the workers matter here.
+    await run.catch(() => {})
+    expect(endIdleWorkers).toHaveBeenCalledTimes(2)
   })
 
   it('runs every slab when none fails', async () => {

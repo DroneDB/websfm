@@ -449,13 +449,15 @@ export function createMatchAll({
         Array.from({ length: Math.min(POOL_SIZE, probes.length) }, async () => {
           while (cursor < probes.length) {
             if (shouldCancel?.()) return
-            const p = probes[cursor++]
+            const at = cursor++
+            const p = probes[at]
             const a = byUuid.get(p.idMain)
             const native = Math.max(a.meta?.width || 0, a.meta?.height || 0, 1000)
             const r = await turnProbeMatch(looks.get(p.idMain), looks.get(p.idPiece), {
               threshPx: settings.turnProbeThreshFrac * native,
             })
-            results.push({ ...p, ...r })
+            // In the probes' order, not the one they end in: the first of two equal turns wins.
+            results[at] = { ...p, ...r }
             tick(msg('progress.label.turnProbePairs'))
           }
         }),

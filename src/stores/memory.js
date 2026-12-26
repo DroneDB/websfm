@@ -66,7 +66,7 @@ const memoryTuning = () => ({ ...MEMORY_TUNING, ...tuningOverrides('memory') })
 
 function allowanceOf(given, gpu) {
   const tuning = memoryTuning()
-  const vram = gpu ? tuning.sharedGpuMiB * 2 ** 20 : 0
+  const vram = gpu ? tuning.sharedGpuBytes : 0
   // Inside another step: its allowance is the budget, less this step's GPU memory where
   // the outer one holds no device.
   const taken = given[IN_STEP]

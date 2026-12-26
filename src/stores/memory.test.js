@@ -57,13 +57,13 @@ describe('a step’s memory', () => {
 
 describe('GPU memory where the GPU shares the computer’s', () => {
   it('comes off the steps that hold a device, once for a step inside another', () => {
-    setTuningOverride('memory', ['sharedGpuMiB'], 1024)
+    setTuningOverride('memory', ['sharedGpuBytes'], GiB)
     const cpu = openStep('mesh', budget)
     const texture = openStep('texture', budgetWithin(cpu.settings), { gpu: true })
     expect([cpu.ramBytes, texture.ramBytes]).toEqual([4 * GiB, 3 * GiB])
     const match = openStep('match', budgetWithin(texture.settings), { gpu: true })
     expect(match.ramBytes).toBe(3 * GiB)
     for (const step of [match, texture, cpu]) step.release()
-    setTuningOverride('memory', ['sharedGpuMiB'], undefined)
+    setTuningOverride('memory', ['sharedGpuBytes'], undefined)
   })
 })

@@ -1854,11 +1854,11 @@ export const MEMORY_TUNING = {
   poolMostReservedMiB: 4096,
   // Kept free in the same pool beside the step and what the open project holds in it.
   poolSlackMiB: 2048,
-  // For testing computers whose GPU shares the memory: GPU memory, in MB, that each step
+  // For testing computers whose GPU shares the memory: GPU memory, in bytes, that each step
   // using the GPU counts against the budget. 0: the GPU has its own memory.
   //
   // A fixed figure until the steps can state their own.
-  sharedGpuMiB: 0,
+  sharedGpuBytes: 0,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

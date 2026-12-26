@@ -113,7 +113,7 @@ export const TUNING_GROUPS = {
     dialogName: 'Compute settings',
     appliesTo: 'the next run of any step',
     logSource: 'System',
-    keys: ['sharedGpuMiB'],
+    keys: ['sharedGpuBytes'],
   },
 }
 

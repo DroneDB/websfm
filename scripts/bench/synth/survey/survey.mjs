@@ -23,6 +23,8 @@ import { NODATA } from './render.mjs'
 export const VARIANTS = ['gps', 'rtk', 'clean']
 const BAND = 16
 
+const sum = (values) => values.reduce((a, b) => a + b, 0)
+
 /** A raster grid of `cell` metres over `rect`, its edges on whole cells of the UTM grid. */
 export function rasterGrid({ e0, n0, e1, n1 }, cell) {
   const west = Math.floor(e0 / cell),
@@ -150,10 +152,11 @@ export async function renderSurvey(
     const file = shared(Uint8Array, width * height * 3)
     const skyShare = {}
     const gps = {}
+    const backShare = {}
     for (const camera of chosen) {
       t = Date.now()
       const { R, C, name } = camera
-      const missed = await pool.map(
+      const met = await pool.map(
         'photo',
         bands(height, BAND).map(([y0, y1]) => ({
           camera: { R, C },
@@ -168,7 +171,9 @@ export async function renderSurvey(
         })),
       )
       const cast = since(t)
-      skyShare[name] = missed.reduce((a, b) => a + b, 0) / (width * height * n * n)
+      const samples = width * height * n * n
+      skyShare[name] = sum(met.map((m) => m.missed)) / samples
+      backShare[name] = sum(met.map((m) => m.back)) / samples
       writeArray(join(out, 'truth/depth', name.replace(/\.jpg$/, '.f32')), depth)
 
       const sensors = {
@@ -209,7 +214,8 @@ export async function renderSurvey(
       writeExif(join(out, 'photos/clean', name), exifArgs({ ...common, ...exact }))
       times.photos.push({ name, cast, total: since(t) })
       say(
-        `${name}: cast ${cast.toFixed(1)} s, all ${since(t).toFixed(1)} s, sky ${(100 * skyShare[name]).toFixed(3)} %`,
+        `${name}: cast ${cast.toFixed(1)} s, all ${since(t).toFixed(1)} s, sky ${(100 * skyShare[name]).toFixed(3)} %, ` +
+          `back faces ${(100 * backShare[name]).toFixed(4)} %`,
       )
     }
 
@@ -222,6 +228,8 @@ export async function renderSurvey(
       lens,
     })
     writeMesh(join(truth, 'mesh.ply'), scene)
+    // The share of the samples of the photos, and of the raster cells, on the back of a triangle.
+    const backFaces = { photos: backShare, allPhotos: sum(Object.values(backShare)) / chosen.length }
 
     if (rasters) {
       t = Date.now()
@@ -229,7 +237,7 @@ export async function renderSurvey(
       const rgb = shared(Uint8Array, grid.width * grid.height * 3)
       const raster = { ...grid, top }
       say(`rasters ${grid.width} × ${grid.height} cells of ${grid.cell} m`)
-      await pool.map(
+      const back = await pool.map(
         'raster',
         bands(grid.height, 32).map(([row0, row1]) => ({ raster, row0, row1, heights, rgb })),
       )
@@ -239,7 +247,10 @@ export async function renderSurvey(
       writeRasters(truth, { heights, rgb }, grid, Number(spec.crs.split(':')[1]))
       times.rasters = since(t)
       grid.nodataShare = holes / heights.length
+      backFaces.rasters = sum(back) / heights.length
+      say(`back faces in the rasters: ${(100 * backFaces.rasters).toFixed(4)} % of the cells`)
     }
+    say(`back faces in the photos: ${(100 * backFaces.allPhotos).toFixed(4)} % of the samples`)
 
     json('manifest.json', {
       name: spec.name,
@@ -256,7 +267,7 @@ export async function renderSurvey(
       files: hashTree(out, ['manifest.json', 'render-log.json']),
     })
     times.total = since(started)
-    json('render-log.json', { ...provenance, workers, ...times })
+    json('render-log.json', { ...provenance, workers, ...times, backFaces })
     return { cameras: chosen, grid: rasters ? grid : null, frame, skyShare, times }
   } finally {
     await pool.close()

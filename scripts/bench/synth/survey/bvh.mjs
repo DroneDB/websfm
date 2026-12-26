@@ -129,14 +129,15 @@ export function buildBvh(corners) {
 
 /**
  * A nearest-hit caster over a built hierarchy. `cast` returns the triangle's place (or −1)
- * and leaves `t` (in lengths of the direction), `u`, `v` on the caster. The last hit is
- * tried first, which prunes most of the tree for a neighbouring ray; `reset` forgets it.
+ * and leaves `t` (in lengths of the direction), `u`, `v` and `back` (the ray met the side
+ * from which the corners run clockwise) on the caster. The last hit is tried first, which
+ * prunes most of the tree for a neighbouring ray; `reset` forgets it.
  */
 export function makeCaster({ tri, bounds, links }) {
   const stack = new Int32Array(128)
   let last = -1
   let ox, oy, oz, dx, dy, dz, ix, iy, iz
-  let best, bestTri, bestU, bestV
+  let best, bestTri, bestU, bestV, bestBack
 
   // Möller–Trumbore, both sides; the small tolerance closes the edge between neighbours.
   const test = (i) => {
@@ -169,6 +170,7 @@ export function makeCaster({ tri, bounds, links }) {
       bestTri = i
       bestU = u
       bestV = v
+      bestBack = det < 0
     }
   }
 
@@ -194,6 +196,7 @@ export function makeCaster({ tri, bounds, links }) {
     t: 0,
     u: 0,
     v: 0,
+    back: false,
     reset() {
       last = -1
     },
@@ -238,6 +241,7 @@ export function makeCaster({ tri, bounds, links }) {
       caster.t = best
       caster.u = bestU
       caster.v = bestV
+      caster.back = bestTri >= 0 && bestBack
       return bestTri
     },
   }

@@ -63,14 +63,16 @@ export function fillRays(lens, n, rays, y0, y1) {
 
 /**
  * Rows [y0, y1) of a photo: linear RGB, and the depth along the optical axis at each pixel
- * centre (`n` is odd, so the middle sample is the centre). Returns the samples that met sky.
+ * centre (`n` is odd, so the middle sample is the centre). Returns how many samples met sky
+ * (`missed`) and how many the back of a triangle (`back`).
  */
 export function renderBand(scene, caster, { R, C }, lens, n, sky, rays, y0, y1, colour, depth) {
   const [skyR, skyG, skyB] = sky.map((c) => toLinear[c])
   const samples = n * n,
     centre = (samples - 1) / 2
   const hit = [0, 0, 0]
-  let missed = 0
+  let missed = 0,
+    back = 0
   caster.reset()
   for (let v = y0; v < y1; v++)
     for (let u = 0; u < lens.width; u++) {
@@ -98,6 +100,7 @@ export function renderBand(scene, caster, { R, C }, lens, n, sky, rays, y0, y1, 
           b += skyB
           continue
         }
+        if (caster.back) back++
         sample(scene, i, caster.u, caster.v, hit)
         r += hit[0]
         g += hit[1]
@@ -107,17 +110,19 @@ export function renderBand(scene, caster, { R, C }, lens, n, sky, rays, y0, y1, 
       colour[pixel * 3 + 1] = g / samples
       colour[pixel * 3 + 2] = b / samples
     }
-  return missed
+  return { missed, back }
 }
 
 /**
  * Rows [row0, row1) of the surface and orthophoto: one vertical ray at each cell centre,
  * which is a place of the UTM grid, first hit from above. `raster` = {e0, n1, cell, width,
- * top}: the outer west and north edges, and a height above the whole surface.
+ * top}: the outer west and north edges, and a height above the whole surface. Returns how
+ * many cells hold the back of a triangle.
  */
 export function rasterBand(scene, caster, frame, raster, row0, row1, heights, rgb) {
   const { e0, n1, cell, width, top } = raster
   const hit = [0, 0, 0]
+  let back = 0
   caster.reset()
   for (let row = row0; row < row1; row++)
     for (let col = 0; col < width; col++) {
@@ -131,8 +136,10 @@ export function rasterBand(scene, caster, frame, raster, row0, row1, heights, rg
         heights[at] = NODATA
         continue
       }
+      if (caster.back) back++
       heights[at] = top - caster.t
       sample(scene, i, caster.u, caster.v, hit)
       for (let n = 0; n < 3; n++) rgb[at * 3 + n] = toSrgb8(hit[n])
     }
+  return back
 }

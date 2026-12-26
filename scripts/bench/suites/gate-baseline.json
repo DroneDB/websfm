@@ -1,3 +1,117 @@
 {
-  "sets": {}
+  "sets": {
+    "aukerman": {
+      "commit": "b1521fe803b97dbd86775960e69b5de04bda1e9c",
+      "date": "2026-12-26",
+      "photos": {
+        "count": 77,
+        "sha256": "2896b55601ccf1e42d406fbacec6c859700f2894895db7ad6186a786571c37d5"
+      },
+      "metrics": {
+        "detect": {
+          "keypoints": {
+            "value": 702138,
+            "tol": 0.01
+          }
+        },
+        "match": {
+          "accepted": {
+            "value": 442,
+            "tol": 0.01
+          },
+          "inliers": {
+            "value": 335220,
+            "tol": 0.01
+          }
+        },
+        "recon": {
+          "cameras": {
+            "value": 77,
+            "tol": 0
+          },
+          "points": {
+            "value": 32282,
+            "tol": 0.01
+          },
+          "pointsGe3": {
+            "value": 24361,
+            "tol": 0.01
+          },
+          "reprojMeanPx": {
+            "value": 1.101199258169701,
+            "tol": 0.02
+          }
+        },
+        "depth": {
+          "depthMaps": {
+            "value": 77,
+            "tol": 0
+          },
+          "depthCoverage": {
+            "value": 0.7551842318758889,
+            "tol": 0.005
+          }
+        },
+        "dense": {
+          "points": {
+            "value": 10455721,
+            "tol": 0.01
+          }
+        },
+        "dem": {
+          "covered": {
+            "value": 6696651,
+            "tol": 0.005
+          }
+        },
+        "ortho": {
+          "covered": {
+            "value": 18790943,
+            "tol": 0.005
+          },
+          "sharpness": {
+            "value": 6.889751574356021,
+            "tol": 0.02
+          }
+        },
+        "mesh": {
+          "vertices": {
+            "value": 308813,
+            "tol": 0.01
+          },
+          "triangles": {
+            "value": 610022,
+            "tol": 0.01
+          },
+          "area": {
+            "value": 257.3847024148121,
+            "tol": 0.005
+          }
+        },
+        "texture": {
+          "coverage": {
+            "value": 0.8643180082029829,
+            "tol": 0.005
+          }
+        }
+      },
+      "digests": {
+        "nvidia blackwell | driver 595.112.07 | Chrome 159": {
+          "commit": "b1521fe803b97dbd86775960e69b5de04bda1e9c",
+          "date": "2026-12-26",
+          "stages": {
+            "detect": "sha256:28fbd452e8e65ebdf70bddd47ce60bdeda9883ecacc725a9d470679f5a796c95",
+            "match": "sha256:eb937e4ec7ceb7f72fa477e15338343dabab57d7aa40c0e8cb8e5bbdb939396c",
+            "recon": "sha256:31e869a6c3cdca253d69717d96b97947229892c5e9e257c461cfeb0e56fbd539",
+            "depth": "sha256:ccf85d39204955095fe2b12e6522008977caa2e0d25a22b9626e79054c788312",
+            "dense": "sha256:8751dd1b614cebe8cffd195bdfc2c8ef894bb759dd13cf2e82e48f54edca3aa3",
+            "dem": "sha256:e16885af9ef9d803f1058c8b150cb1f1a894bdadce342de61b6fe59ed080aa6c",
+            "ortho": "sha256:26f02745237f7a19ba1c9109f67e5546d09f2705d2f345f0b7a4e39e0b310fe0",
+            "mesh": "sha256:0690162f7f994eb14e32014a435cbcebebbb9ddce8372339c1e689f3970c4f0b",
+            "texture": "sha256:fa8efbca47b8b6f2eb4e22a13bb7615fe96f4b1d7aa9300b56ad6580d131954b"
+          }
+        }
+      }
+    }
+  }
 }

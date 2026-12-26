@@ -27,8 +27,9 @@
 // with `detect:new` { overwrite: false }, `match:new` { onlyNewPairs: true } and
 // `recon:add` { addToModel: true }), browser ("chrome", default, or "firefox": the
 // same run in Playwright's Firefox, without Chrome's memory probes or WebGPU flags),
-// expect ({ match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm with
-// `gpu: false`: a stage that uses another backend stops the run with exit code 3, and no
+// expect ({ detect, match, depth, texture: 'webgpu' | 'wasm' }; by default WebGPU, or wasm
+// with `gpu: false` and for a learned detector that has no WebGPU path; SIFT is always
+// detected on the processor: a stage that uses another backend stops the run with exit code 3, and no
 // time is reported), measureGpu (GPU time per kind of pass, by timestamp queries).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
@@ -37,12 +38,14 @@ import { startWorkerHeapSampler } from '../lib/worker-heap.mjs'
 import { checkOut, scratchOut } from '../lib/paths.mjs'
 import { loadReference } from '../lib/reference.mjs'
 import { isSoftwareAdapter } from '../../../src/workers/gpu/softwareAdapter.js'
+import { learnedDetector } from '../../../src/core/features/learnedDetectors.js'
 import {
   BackendError,
   WRONG_BACKEND_EXIT,
+  detectorInLine,
   expectedBackends,
   fallbackInLine,
-  stageFamily,
+  stageExpectation,
   usedBackend,
   wrongBackend,
 } from './expectation.js'
@@ -338,7 +341,7 @@ if (chromeGpu && !cfg.headed && !(cfg.chromeArgs ?? []).includes('--enable-unsaf
   console.warn(
     `== gpu: ${hasDisplay ? 'headless run' : 'no display'} without the WebGPU flags: a stage that expects WebGPU stops the run`,
   )
-const expected = expectedBackends(cfg)
+expectedBackends(cfg) // a mistake in `expect` stops here
 const measureGpu = !!cfg.measureGpu && cfg.measureGpu !== 'false'
 // Chrome rounds timestamp queries to 100 µs without its developer features.
 if (measureGpu && !isFirefox) cfg.chromeArgs = [...(cfg.chromeArgs ?? []), '--enable-webgpu-developer-features']
@@ -376,6 +379,8 @@ let currentStage = null,
   adapterText = 'unknown',
   backendFailure = null,
   learnedOnGpu = false
+// The backends each learned detector said it runs on (its sessions last the whole run).
+const detectorBackends = new Map()
 // Octree builds run in the background, beside whatever stage is under way.
 const octreeBuilds = []
 let heap = null // worker heap sampler (lib/worker-heap.mjs), started with the page
@@ -502,10 +507,15 @@ try {
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
       // What a learned matcher says it runs on (its sessions last the whole run).
       if (/^(LightGlue: .*backend webgpu|FlexGlue: .* on WebGPU)/.test(e.message)) learnedOnGpu = true
+      const detector = detectorInLine(e.message)
+      if (detector)
+        detectorBackends.set(
+          detector.detector,
+          (detectorBackends.get(detector.detector) ?? new Set()).add(detector.backend),
+        )
       // The stage left the GPU it expects: stop now, not hours later.
       const left = fallbackInLine(e.message, isSoftwareAdapter)
-      const family = currentStage && stageFamily(currentStage.stage)
-      if (!backendFailure && left && left.family === family && expected[family] === 'webgpu') {
+      if (!backendFailure && left && currentStage?.family === left.family && currentStage.backend === 'webgpu') {
         const why = left.software ? `a software adapter (${left.software})` : `left the GPU: ${e.message}`
         backendFailure = new BackendError(currentStage.key, adapterText, why)
         browser.close().catch(() => {})
@@ -543,8 +553,8 @@ try {
   if (!adapter || adapter.software) {
     const names = cfg.variants?.length ? [...stages, 'match'] : stages
     const needs = names
-      .map((e) => e.split(':')[0])
-      .find((st) => st !== 'mesh' && expected[stageFamily(st)] === 'webgpu')
+      .map((e) => ({ stage: e.split(':')[0], settings: cfg[e] ?? cfg[e.split(':')[0]] }))
+      .find((s) => s.stage !== 'mesh' && stageExpectation(s.stage, s.settings, cfg)?.backend === 'webgpu')?.stage
     if (needs)
       throw new BackendError(needs, adapterText, adapter ? 'a software adapter, not a GPU' : 'no WebGPU adapter')
   }
@@ -1119,7 +1129,8 @@ try {
     heap.take()
     if (stage === 'recon' && cfg.dumpSfmInput) await page.evaluate(() => window.bench.armSfmCapture())
     await takeMeasured() // what came before is not this stage's
-    currentStage = { stage, key }
+    const expectation = stageExpectation(stage, s, cfg)
+    currentStage = { stage, key, ...expectation }
     const call = { startEpochMs: Date.now() }
     let r
     try {
@@ -1144,10 +1155,11 @@ try {
     // `lod` is the bench waiting for the background build, none of it the app's work.
     Object.assign(r, stageTiming(measured.spans, call, { waitOnly: stage === 'lod' }), { backend: null })
     Object.assign(r, mergeGpuTimes(measured.gpu))
-    const family = stageFamily(stage)
-    if (family) {
-      r.backend = usedBackend(family, { ...measured, learned: learnedOnGpu })
-      const why = wrongBackend(stage, expected[family], r.backend)
+    if (expectation) {
+      const detector = learnedDetector(s?.detector)?.label
+      const detect = [...(detectorBackends.get(detector) ?? [])]
+      r.backend = usedBackend(expectation.family, { ...measured, detect, learned: learnedOnGpu })
+      const why = wrongBackend(stage, expectation.backend, r.backend)
       if (why) throw new BackendError(key, adapterText, why)
     }
     if (stage === 'match' && measured.match?.gpuMatches)

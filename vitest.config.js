@@ -39,6 +39,10 @@ export default defineConfig({
       'scripts/bench/suites/scoreboard.test.mjs',
       // The bench's folders, run records and slimming: plain Node helpers.
       'scripts/bench/lib/housekeeping.test.mjs',
+      // The bench's campaigns, its headless run and its page: plain Node helpers too.
+      'scripts/bench/campaign/**/*.test.{js,mjs}',
+      'scripts/bench/websfm/**/*.test.{js,mjs}',
+      'tests/bench/**/*.test.{js,mjs}',
       // docs/BENCHMARKS.md's tables against docs/benchmarks.json.
       'scripts/bench/lib/bench-tables.test.mjs',
       // The plain-Node scripts reach no import only Vite resolves (`?url`, import.meta.glob).

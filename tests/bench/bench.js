@@ -239,8 +239,12 @@ function setCompute({ memBudgetBytes, useGpu } = {}) {
   if (memBudgetBytes > 0) c.setMemBudgetGb(memBudgetBytes / 1024 ** 3)
   if (useGpu != null) c.setUseGpu(useGpu)
   return () => {
-    if (was.auto) c.resetMemBudgetAuto()
-    else c.setMemBudgetGb(was.gb)
+    // Only a budget that this stage set: setting it again would make a stored budget of the
+    // older kind (what one step may use) the total of the tab.
+    if (memBudgetBytes > 0) {
+      if (was.auto) c.resetMemBudgetAuto()
+      else c.setMemBudgetGb(was.gb)
+    }
     c.setUseGpu(was.gpu)
   }
 }

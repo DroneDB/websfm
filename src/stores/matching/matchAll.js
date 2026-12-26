@@ -42,6 +42,7 @@ import { isImageEnabled } from '../../core/imageEnabled.js'
 import { detectorLabel, learnedDetector, lightGlueModelFor } from '../../core/features/learnedDetectors.js'
 import { flexGlueModelIds } from '../../core/features/flexglue.js'
 import { resolveBackend } from '../../core/features/ort.js'
+import { hasWebGpu } from '../../utils/browserCaps.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -1044,11 +1045,10 @@ export function createMatchAll({
       step.reserve(plan.bytes)
     }
     if (!lightglue && !flexglue && !gpuRun) {
-      log(
-        `Backend = WASM (CPU)${gpuRequested ? '' : ' — enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'}`,
-        'info',
-        'Matching',
-      )
+      const gpuHint = (await hasWebGpu())
+        ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
+        : 'the WebGPU matcher needs a GPU, and none was found here'
+      log(`Backend = WASM (CPU)${gpuRequested ? '' : ` — ${gpuHint}`}`, 'info', 'Matching')
     }
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved

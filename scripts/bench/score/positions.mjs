@@ -86,14 +86,24 @@ const angles = (list) => {
  *   cameras: Map stem → {R, t} in the model's frame.
  *   truth: {origin, cameras: Map stem → {R, C}} in ENU, or {positions: Map stem → {lat, lon, alt}}.
  *   estimate: {toGeodetic(modelPoint)} for the error with no fit, or {reason}.
+ *   The centre of a rolling-shutter camera is where it was in the middle of its readout, for
+ *   the run as for the positions, so it is taken as it is.
  *   leverArm: the antenna in the camera frame, metres (the positions are the antenna's).
  */
 export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
   const reference = truth.positions ?? truth.cameras
-  const names = [...cameras.keys()].filter((n) => reference.has(n)).sort()
+  const both = [...cameras.keys()].filter((n) => reference.has(n)).sort()
+  // A height or a pose that is not told would read as 0 in the sums below.
+  const told = (n) => {
+    const { R, t } = cameras.get(n),
+      p = reference.get(n)
+    return [...R.flat(), ...t, ...(truth.positions ? [p.lat, p.lon, p.alt] : p.C)].every(Number.isFinite)
+  }
+  const names = both.filter(told)
   if (names.length < 3)
     throw new Error(
-      `only ${names.length} of ${cameras.size} cameras match the truth's ${reference.size} by name (3 needed)`,
+      `only ${names.length} of ${cameras.size} cameras match the truth's ${reference.size} by name with a whole ` +
+        'position (3 needed)',
     )
 
   // The truth's ENU frame, and the similarity from the model into it.
@@ -172,6 +182,7 @@ export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
       run: cameras.size,
       truth: reference.size,
       matched: names.length,
+      incomplete: both.filter((n) => !told(n)),
       notRegistered: [...reference.keys()].filter((n) => !cameras.has(n)).sort(),
     },
     fitted,

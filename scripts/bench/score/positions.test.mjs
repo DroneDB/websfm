@@ -146,6 +146,25 @@ describe('camera positions', () => {
     expect(out.fitted.rotationDeg.available).toBe(false)
   })
 
+  it.each([
+    ['a position with no height', (positions) => (positions.get('p3').alt = null)],
+    ['a camera with a number missing', (_, cameras) => (cameras.get('p3').t[2] = null)],
+  ])('leaves out and lists %s', (_, spoil) => {
+    const positions = new Map(
+      CAMERAS.map((c) => {
+        const g = enu.toGeodetic(c.C)
+        return [c.name.replace('.jpg', ''), { lat: g.lat, lon: g.lon, alt: g.h }]
+      }),
+    )
+    const run = runModel(result())
+    spoil(positions, run.cameras)
+    const out = scorePositions({ cameras: run.cameras, truth: { positions }, estimate: runGeodetic(run) })
+    expect(out.cameras.matched).toBe(24)
+    expect(out.cameras.incomplete).toEqual(['p3'])
+    expect(out.fitted.rms3d).toBeLessThan(0.002)
+    expect(out.absolute.rmsV).toBeLessThan(0.002)
+  })
+
   it('says why there is no error without a fit', () => {
     const doc = result()
     doc.georef = null

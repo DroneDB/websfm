@@ -41,6 +41,7 @@ import { findRigs, rigMembership, rigPairs, rigSummary } from '../../core/sensor
 import { isImageEnabled } from '../../core/imageEnabled.js'
 import { detectorLabel, learnedDetector, lightGlueModelFor } from '../../core/features/learnedDetectors.js'
 import { flexGlueModelIds } from '../../core/features/flexglue.js'
+import { resolveBackend } from '../../core/features/ort.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -664,9 +665,9 @@ export function createMatchAll({
     // FlexGlue runs on WebGPU only (core/features/flexglue.js), with its image features
     // model (which the user supplies) and the matcher of the chosen depth.
     if (settings.matcher === 'flexglue') {
-      if (!globalThis.navigator?.gpu) {
+      if ((await resolveBackend()) !== 'webgpu') {
         log(
-          'FlexGlue needs WebGPU, which this browser does not offer — use Chrome or Edge with a GPU, or another matcher',
+          'FlexGlue needs WebGPU in Chrome or Edge on a computer with a GPU, and none was found here — use another matcher',
           'error',
           'Matching',
         )

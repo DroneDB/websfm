@@ -629,31 +629,73 @@ release run uses it; the other tools run once (their versions are pinned).
 
 ## The regression gate (`gate.mjs`, `npm run gate`)
 
-One block of each kind (`gate.json`: the six ETH3D scenes, South Building, the example
-drone set, Casa Grande film scans) through detection, matching and the sparse model, held
-to `gate-baseline.json`. Run it for every change to detection, matching, verification or
-SfM, and quote its table in the commit; about 15 minutes on the GPU.
+A drone block (`gate.json`: Aukerman, 77 photos) through every stage, detection, matching,
+sparse model, depth maps, dense cloud, DEM, orthophoto, mesh and texture, held to
+`gate-baseline.json`. Run it for every change to a processing step and quote its lines in
+the commit; about 5 minutes on a workstation GPU. The photos are at `{data}/aukerman/images`:
+set the data root in `paths.local.json` (`"data"`) or `$WEBSFM_DATA`.
 
 ```sh
-npm run gate                                  # every set; exit 1 on a failure
-node scripts/bench/suites/gate.mjs --only eth3d-office,south-building
-node scripts/bench/suites/gate.mjs --write-baseline --dump   # new baseline + fresh SfM inputs
-npm run gate:sfm                              # SfM only, on the CPU, from the saved inputs
+npm run gate                                     # exit 1 on a failure
+npm run gate -- --changed depth                  # depth and the later stages are meant to change
+npm run gate -- --with '{"depth":{"maxSources":9}}'   # try a setting against the baseline
+npm run gate -- --write-baseline                 # this run becomes the baseline
+npm run gate -- --add-environment                # add this machine's digests to it
 ```
 
-- **Fails** on a camera lost, more cameras off the reference, a median camera error over
-  1.25× the baseline, or a different photo count. **Warns** on points seen in three or more
-  photos under 0.9× the baseline, a run over 1.5× as long, or more photos registered near
-  the correspondence floor.
-- A full run records `<sha> clean|dirty pass|FAIL` in `.git/websfm-gate.log`; the
-  pre-push hook (`npm run hooks` enables `.githooks/`) warns when a push carries changes to
-  the gated folders that no clean passing run covers. It never blocks.
-- `gate:sfm` replays each set's saved SfM input (`--dump` writes them to `dumpDir`) in Node:
-  a change under `src/core/sfm` is judged in minutes without the GPU. It replays each input
-  a second time with the pairs in reverse order and warns (KNIFE EDGE) when the camera
-  count changes: a set where any small change can cost cameras.
-- A new baseline (`--write-baseline`) needs a clean tree and every set, and goes with
-  `--dump` so the CPU gate's inputs match it. Say in the commit why the numbers moved.
+The verdict is one line per stage. A stage **fails** when:
+
+- its output's digest differs from the baseline's, on the same GPU (vendor and
+  architecture), driver and Chrome major version (two runs there give the same bytes);
+- one of its numbers is outside the tolerance the baseline holds beside it;
+- it ran on another backend than it expects, did not finish, or reports no digest or number.
+
+With `--changed <stage>`, that stage and all later ones are judged by their numbers alone,
+the earlier ones still by their digests. In an environment the baseline has no digests for
+(a driver or Chrome update too), every stage is judged by its numbers, and the lines say so;
+`--add-environment` records its digests after a run that passes. Digests are compared only
+where the driver is known (`nvidia-smi`). The photo list (names and sizes) must be the
+baseline's. The exit code is 1 for a failed stage and 2 when the gate could not run.
+
+The numbers and their tolerances (`RULES` in `gate-verdict.mjs`, written into the baseline):
+
+| stage | numbers |
+|---|---|
+| detect | keypoints |
+| match | accepted pairs, inliers |
+| recon | cameras, points, points in 3+ photos, mean reprojection error |
+| depth | maps, share of all pixels with a depth |
+| dense | points |
+| dem | cells with a height |
+| ortho | covered pixels, sharpness |
+| mesh | vertices, triangles, surface area |
+| texture | share of triangles seen by a photo |
+
+Cameras and depth maps allow no change; a measure of extent (a coverage, cells, pixels,
+area) 0.5 %; a count (keypoints, pairs, inliers, points, vertices, triangles) 1 %; the
+reprojection error and the sharpness 2 %. Two runs on one machine give the same numbers, so
+these are not noise bounds: they are how far a number may move on another GPU, or with an
+intended change, before the gate fails. They are not measured across GPUs.
+
+A set with reference cameras also has the cameras off (no more) and the median camera error
+(up to 1.25×).
+
+- The default set is one kind of block. `--sets scripts/bench/suites/gate-extra-sets.json`
+  adds close range (ETH3D, South Building), the example drone set and Casa Grande film
+  scans, through detection, matching and the sparse model, where their photos are; they need
+  a baseline of their own (`--baseline <file> --write-baseline`, then `--baseline <file>`).
+  Another manifest of the same form adds other sets.
+- A new baseline needs a clean tree and every set of the run. It drops the digests of other
+  environments, which older code made. Say in the commit why the numbers moved.
+- A full run of this tree (no `--only`, `--with` or `--build`) records
+  `<sha> clean|dirty pass|FAIL` in `.git/websfm-gate.log`; the pre-push hook (`npm run hooks`
+  enables `.githooks/`) warns when a push carries changes to a processing step that no clean
+  passing run covers. It never blocks.
+- `npm run gate:sfm` replays each set's saved SfM input (`--dump` writes them to the eval
+  root's `shared/sfm-dumps`) in Node: a change under `src/core/sfm` is judged in minutes
+  without the GPU. It replays each input a second time with the pairs in reverse order and
+  warns (KNIFE EDGE) when the camera count changes: a set where any small change can cost
+  cameras. `WEBSFM_SFM_GATE_SETS` names a manifest of more sets.
 - The held-out sets (the scoreboard's `heldout` tables) are never in the gate.
 
 ## Historical blocks (`hist`)

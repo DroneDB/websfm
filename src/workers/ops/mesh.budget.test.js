@@ -103,6 +103,18 @@ describe('the memory plan of a mesh', () => {
       expect(changes).toMatchObject(lower)
     })
 
+    it('is tiles there where those fit, and not a solve that can pass what the step has', async () => {
+      const { plan, changes } = await prepare({
+        stepBytes: 4.55 * GiB,
+        ...open,
+        depth: DEPTH - 2,
+        tileHeapBytes: 8 * GiB,
+      })
+      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false })
+      expect(plan.heldBytes + plan.solveBytes).toBeLessThanOrEqual(4.55 * GiB)
+      expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])
+    })
+
     it('tries no depth but the one asked, and nothing that does not fit without that surface', async () => {
       const { plan, changes } = await prepare({ stepBytes: 17 * GiB, ...open, depth: DEPTH + 1, minLeafSpacings: 0.1 })
       expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false })

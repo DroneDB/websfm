@@ -3,8 +3,9 @@
 // (clock, sensors, GPU lock, the run itself) comes from outside, and what is done already is
 // read from the records.
 
-import { blockRuns, warmupRuns } from './plan.mjs'
+import { blockRuns, variantRuns, warmupRuns } from './plan.mjs'
 import { completeBlocks, machineReadings, outcomeOf, SCHEMA, stagesOf } from './records.mjs'
+import { LOSS_LIMIT } from './compare.mjs'
 import { nightWindow, waitForQuiet } from './quiet.mjs'
 
 /** Attempts of one block (or of the warm-up) before runs that are rejected stop the campaign. */
@@ -12,6 +13,12 @@ export const MAX_ATTEMPTS = 3
 // The wait between two runs, mostly for the load average to fall again.
 const SETTLE_MS = 150_000
 const MARGIN = 1.1
+/**
+ * How much of an octree build measured from its input the opening of the project may run
+ * beside: a slowdown of up to twice in that share changes the time by at most half of it, so
+ * it cannot make or hide the loss that a time campaign must exclude.
+ */
+export const MAX_OPENING_SHARE = LOSS_LIMIT.time
 
 const SAME_ENVIRONMENT = ['browser', 'driver', 'adapter', 'kernel']
 
@@ -25,6 +32,17 @@ const longestRun = (records, plan) => {
     .filter((r) => r.result.state === 'ok')
     .map((r) => Date.parse(r.finishedAt) - Date.parse(r.startedAt))
   return durations.length ? Math.max(...durations) : (plan.runMinutes ?? 0) * 60_000
+}
+
+// Why the time of an octree built while a project was opened does not count, or null.
+function openingBeside(stages) {
+  for (const [key, s] of Object.entries(stages)) {
+    if (!/^octree(\[|$)/.test(key)) continue
+    if (s.overlapSeconds == null || !s.wallSeconds) return `how long the opening ran beside ${key} is not known`
+    const share = s.overlapSeconds / s.wallSeconds
+    if (share > MAX_OPENING_SHARE) return `the project was still opening during ${(100 * share).toFixed(1)} % of ${key}`
+  }
+  return null
 }
 
 /**
@@ -59,7 +77,9 @@ export async function runCampaign({
   const all = [...records]
   const timed = plan.mode === 'time'
   const night = timed ? nightWindow(clock.now(), plan.night) : null
-  const blocks = plan.pairs / 2
+  const variants = plan.variants ?? null
+  const blocks = variants ? variants.length : plan.pairs / 2
+  const runsOf = (block) => (variants ? variantRuns(block, variants[block].name) : blockRuns(block))
   const stopIfAborted = () => {
     if (aborted?.()) throw new Error('interrupted')
   }
@@ -106,10 +126,12 @@ export async function runCampaign({
       followApp: about.followApp ?? null,
       build: about.builds[run.side],
       config: about.config,
-      dataset: about.dataset,
+      dataset: run.variant ? { ...about.dataset, variant: run.variant } : about.dataset,
       input: about.input,
       environment: {
         ...about.environment,
+        // The working size of the depth maps: the run's own, else the input's.
+        ...(about.input && out.result?.stages?.depth?.maxDim && { maxDim: out.result.stages.depth.maxDim }),
         browser: out.result?.browserVersion ?? null,
         adapter: out.result?.adapter ?? null,
         load1: reading.load1 ?? null,
@@ -125,6 +147,7 @@ export async function runCampaign({
     if (record.result.state === 'ok') {
       const reject = (reason) => (record.result = { ...record.result, state: 'rejected-noise', reason })
       const first = all.find((r) => r.result.state === 'ok')
+      const beside = timed && plan.input?.stage === 'octree' ? openingBeside(record.stages) : null
       const changed = SAME_ENVIRONMENT.filter(
         (k) => first && JSON.stringify(first.environment[k]) !== JSON.stringify(record.environment[k]),
       )
@@ -140,6 +163,7 @@ export async function runCampaign({
           `the GPU ran at another clock than ${plan.gpuClockMHz} MHz while it worked ` +
             `(${machine.gpuClockSeenMHz.min} to ${machine.gpuClockSeenMHz.max} MHz)`,
         )
+      else if (beside) reject(beside)
       else if (timed && out.finishedAtMs > night.endMs) reject('ended after the morning limit')
     }
     all.push(record)
@@ -169,7 +193,8 @@ export async function runCampaign({
 
   try {
     const done = completeBlocks(all)
-    if (done.size < blocks) {
+    // A variants campaign measures no time or memory: nothing has to warm up.
+    if (done.size < blocks && !variants) {
       // Every session warms the machine up again; not for a block that would not fit after it.
       if (timed && Math.max(clock.now(), night.startMs) + blockMs(6) >= night.endMs) return notRun()
       const end = await group(warmupRuns(), (r) => r.warmup)
@@ -179,7 +204,7 @@ export async function runCampaign({
       if (done.has(block)) continue
       // A block that cannot end before the morning limit does not start.
       if (timed && Math.max(clock.now(), night.startMs) + blockMs() >= night.endMs) return notRun()
-      const end = await group(blockRuns(block), (r) => r.block === block)
+      const end = await group(runsOf(block), (r) => r.block === block)
       if (end) return end
     }
     return { state: 'done', reason: null }

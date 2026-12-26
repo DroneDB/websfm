@@ -78,28 +78,34 @@ const isDigested = (stage) => DIGESTED.includes(stage.split(/[:[]/)[0])
 export function digestsOf(records) {
   const runs = records.filter(ok)
   const stages = [...new Set(runs.flatMap((r) => Object.keys(r.stages)))].filter(isDigested)
+  // The variants of a variants campaign differ from each other by design: the digests are
+  // held to each other within one variant.
+  const variants = [...Map.groupBy(runs, (r) => r.variant ?? null).values()]
   return Object.fromEntries(
     stages.map((stage) => {
-      const of = (side) =>
-        new Set(
-          runs
-            .filter((r) => r.side === side)
-            .map((r) => r.stages[stage])
-            .map((s) => (s?.digest ? `${s.digest} ${s.textureDigest ?? ''}` : null)),
-        )
-      const [a, b] = [of('A'), of('B')]
-      const all = new Set([...a, ...b])
-      const state =
-        all.has(null) || !a.size || !b.size
-          ? 'missing'
-          : all.size === 1
-            ? 'equal'
-            : a.size > 1
-              ? 'A differs from itself'
-              : 'differs'
-      return [stage, state]
+      const states = variants.map((all) => digestState(all, stage))
+      return [stage, states.find((s) => s !== 'equal') ?? 'equal']
     }),
   )
+}
+
+function digestState(runs, stage) {
+  const of = (side) =>
+    new Set(
+      runs
+        .filter((r) => r.side === side)
+        .map((r) => r.stages[stage])
+        .map((s) => (s?.digest ? `${s.digest} ${s.textureDigest ?? ''}` : null)),
+    )
+  const [a, b] = [of('A'), of('B')]
+  const all = new Set([...a, ...b])
+  return all.has(null) || !a.size || !b.size
+    ? 'missing'
+    : all.size === 1
+      ? 'equal'
+      : a.size > 1
+        ? 'A differs from itself'
+        : 'differs'
 }
 
 /**

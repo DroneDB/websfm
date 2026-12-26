@@ -1,7 +1,7 @@
 // What a campaign shows, from made-up records.
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tempDir } from './tempDir.testutil.mjs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { compare, digestsOf, judgeChange, metricVerdict } from './compare.mjs'
 import { appendRecord, readRecords } from './records.mjs'
@@ -67,7 +67,7 @@ describe('a metric', () => {
 
 describe('compare', () => {
   it('reads a cut file and schema 2 lines only, and recomputes the ratio', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'rec-'))
+    const dir = tempDir('rec-')
     writeFileSync(join(dir, 'records.jsonl'), '{"schema":1,"tool":"websfm"}\n{"schema":2,"cut')
     const records = campaign({ mode: 'time', b: { engineSeconds: 1.1 } })
     // A rejected earlier attempt of a block does not count, and is reported.
@@ -111,6 +111,13 @@ describe('compare', () => {
     let n = 0
     expect(of({ digest: () => String(n++) })).toEqual({ depth: 'A differs from itself' })
     expect(of({ digest: (side) => (side === 'A' ? 'd' : null) })).toEqual({ depth: 'missing' })
+    // Variants differ from each other; the builds are held to each other within each.
+    const varied = (digest) => of({ edit: (r) => Object.assign(r, { variant: `v${r.pair}` }, digest(r)) })
+    const own = (r) => ({ stages: { depth: { digest: `d${r.pair}` } } })
+    expect(varied(own)).toEqual({ depth: 'equal' })
+    expect(varied((r) => ({ stages: { depth: { digest: r.pair === 3 ? r.side : 'd' } } }))).toEqual({
+      depth: 'differs',
+    })
   })
 })
 

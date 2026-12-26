@@ -8,6 +8,7 @@ import { mkdir, open, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { inputArgs } from '../inputs/inputs.mjs'
 import { repo } from '../lib/paths.mjs'
 import { parseLines } from './records.mjs'
 
@@ -24,13 +25,17 @@ export const systemSensors = {
   },
 }
 
-/** Read every file under `dir` once, so that no run pays for the first read of the photos. */
-export async function readPhotos(dir) {
+/**
+ * Read a file, or every file under a folder, once: no run pays for the first read of its
+ * photos, or of the frozen input it opens.
+ */
+export async function readOnce(path) {
   const buffer = Buffer.alloc(8 * 2 ** 20)
-  for (const name of await readdir(dir, { recursive: true })) {
-    const path = join(dir, name)
-    if (!(await stat(path)).isFile()) continue
-    const file = await open(path)
+  const names = (await stat(path)).isDirectory() ? await readdir(path, { recursive: true }) : ['']
+  for (const name of names) {
+    const at = join(path, name)
+    if (!(await stat(at)).isFile()) continue
+    const file = await open(at)
     try {
       while ((await file.read(buffer, 0, buffer.length, null)).bytesRead);
     } finally {
@@ -91,15 +96,18 @@ export async function removeProfiles(dir) {
   for (const name of await readdir(runs)) await rm(join(runs, name, 'profile'), { recursive: true, force: true })
 }
 
+const variantArgs = (variants, name) => ['--photoVariant', JSON.stringify(variants.find((v) => v.name === name))]
+
 /**
  * The `execute` of a campaign: runs under <dir>/runs/.
  * @param {object} o
  * @param {object} o.plan
  * @param {string} o.dir the campaign folder
  * @param {string} o.images the photo folder of the bench config
+ * @param {object | null} [o.input] the frozen input the runs open (../inputs/inputs.mjs)
  * @param {Set<object>} o.children the processes that run now, for a signal handler
  */
-export function createExecutor({ plan, dir, images, children }) {
+export function createExecutor({ plan, dir, images, input = null, children }) {
   return async (run) => {
     const side = plan[run.side.toLowerCase()]
     const runs = join(dir, 'runs')
@@ -109,7 +117,8 @@ export function createExecutor({ plan, dir, images, children }) {
     await mkdir(folder)
     const profile = join(folder, 'profile')
     const samplesFile = join(folder, 'samples.jsonl')
-    await readPhotos(images)
+    // A run from a frozen input reads that, not the photo folder.
+    await readOnce(input ? input.file : images)
 
     let sampler = null
     const log = openSync(join(folder, 'console.log'), 'a')
@@ -131,6 +140,8 @@ export function createExecutor({ plan, dir, images, children }) {
           ...['--out', join(folder, 'run'), '--profile', profile],
           ...['--followApp', String(plan.followApp)],
           ...side.args,
+          ...(input ? inputArgs(input) : []),
+          ...(run.variant ? variantArgs(plan.variants, run.variant) : []),
         ],
         { stdio: ['ignore', log, log], env: { ...process.env, ...side.env } },
       )

@@ -25,6 +25,8 @@ are the disk's.
 | `prep/` | turning a downloaded dataset into bench reference data (EuroSDR, quarry, Mill19, Strecha) |
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
 | `checks/` | single checks the tests and docs call: the GPU depth and matching kernels, the texture lab |
+| `campaign/` | two frozen builds compared run by run, with intervals ([README](campaign/README.md)) |
+| `inputs/` | frozen stage inputs: their maker and verifier ([Frozen stage inputs](#frozen-stage-inputs)) |
 | `hist/`, `synth/` | film blocks and synthetic satellite blocks: their setup, reference runs and scoring |
 | `configs/` | bench configs (local, gitignored: they name local paths) |
 
@@ -78,6 +80,7 @@ The eval root is `$WEBSFM_EVAL`, else `"eval"` in `scripts/bench/paths.local.jso
 | `ref/<tool>-<version>/` | reference-tool runs kept for reuse |
 | `exp/<date>-<topic>/` | everything else: one folder per question, a `NOTE.md` (question, answer), one folder per run |
 | `shared/` | inputs, masks, tools and caches several runs read |
+| `inputs/<set>/<stage>/v<n>/` | published [frozen stage inputs](#frozen-stage-inputs) |
 | `archive/` | runs from before this layout, slimmed to their evidence |
 
 - **`run`** starts a tool on a config exactly as the scoreboard does (`lib/jobs.mjs`: the same
@@ -516,6 +519,92 @@ node scripts/bench/score/classify-score.mjs --ply site.ply --label label --map '
   the keypoint agreement by Metashape's key point size, and the two self-calibrated lenses
   as an image displacement (`lens`).
 
+## Exports for scoring
+
+Each is optional (a config key, or `--<key> true`), written after the stage that makes the
+product, as `<out>[.<tag>].…`.
+
+| key | after | file |
+|---|---|---|
+| `exportPairs` | `match` | `.pairs.json`: `[{ a, b, inliers, matches }]`, the accepted pairs (not weak, not excluded), `a` the first of the two names; `matches` are keypoint indices `[ia, ib, ia, ib, …]` |
+| `exportCameras` | `recon`, and again after `georef` | `.cameras.json`: `{ posePriors, posePriorsCount, positionsInSolve, georef, cameras: { <photo>: … } }`, below |
+| `exportDepthMaps` | `depth` | `.depthmaps/`: `index.json` `{ maps: [{ name, file, width, height, K, R, t }] }` and one file a map, `width × height` little-endian Float32, row by row: the depth along the optical axis, 0 where there is none. `K`, `R`, `t` are the map's pinhole camera at its working size, in the sparse model's frame |
+| `exportCloudsProject` | `recon`, `dense` | `.sparse.project.bin`, `.dense.project.bin`: little-endian Float64 `x y z` in the project's CRS, of a sparse point its number of photos too. `true` writes every n-th point so that at most 2 M are written, `"all"` each one. The run's JSON says it in `stages["export:dense"]` (`export:sparse`): `points` in the file, `totalPoints` of the cloud, `stride`, `width` |
+| `exportMesh` | `mesh`, `decimate`, `texture` | `.mesh.ply`: binary little-endian, Float64 `x y z` in the project's CRS (`comment crs …`), triangles |
+
+`cameras.json`: a camera is `{ R, t, K, dist, selfCal, fiducial, refraction, width, height,
+centerProject }`. `R` (3×3, row by row) and `t` take a point of the sparse model's frame into
+the camera (x right, y down, z forward); `K` is `{ fx, fy, cx, cy }` with pixel centres at
+integers; `dist` and `selfCal` are the lens terms in the convention of
+`src/core/sfm/distortion.js`. `georef` is `{ crs, method, verticalDatum, sim }`, `sim` the
+similarity `{ scale, R, t, local? }` from the model's frame, and `centerProject` the camera
+centre in that CRS; without a georeference `georef` is null and there is no `centerProject`.
+After `recon` with `posePriors: false` it is null, until a `georef` stage makes one: the file is
+then written again, and the later one replaces the first (stages with another tag write
+another file).
+
+`posePriors` is the setting of the reconstruction, true or false; `posePriorsCount` how many
+camera positions of the project's photos were on when it started; `positionsInSolve` which
+(`EXIF`, `reference file`, both with their counts, or `none`). Positions that a `georef` stage
+turns on afterwards do not change them. All three are null for a model that this run did not
+reconstruct, that a later stage has changed, or that was extended (`addToModel`) with another
+setting than it was made with: such a file does not say whether positions took part in the solve.
+
+A depth map that cannot be read ends the run with an error that names the photo, and the
+folder has no `index.json`. No mesh or depth map file is written without one of its products, and no mesh file without a
+georeference.
+
+## Frozen stage inputs
+
+One input is a project file (`.websfm`, derived data included) as it stood before one stage,
+holding nothing of that stage or a later one, with a `manifest.json`: set, stage, version,
+SHA-256, size, the build (commit, WebAssembly and content hashes), the run's `settings` (a
+bench config), the photos' fingerprint, the digests of the stages before, the digest the
+stage gives in a complete run (`expected`), the depth maps' `maxDim`, where the DEM read its
+points (`demSource`) and whether the project has its octree (`octree`). It lives in
+`$WEBSFM_EVAL/inputs/<set>/<stage>/v<n>/`, and a published version is never written again.
+
+The stages are `detect` (the photos alone), `match`, `recon`, `depth`, `dense`, `dem`,
+`ortho`, `mesh`, `texture` and `octree`. The octree's input is the project after the dense
+stage without its `lod/` files: the app builds the octree while it opens, and that build is
+the stage. A cloud too small for an octree has no such input: the manifest of its `dem` input
+says `octree: "none"`.
+
+```sh
+node scripts/bench/campaign/cli.mjs freeze <tree> <build>
+node scripts/bench/inputs/make.mjs aukerman --build <build> --version 1 --dry   # runs, folders, disk
+node scripts/bench/inputs/make.mjs aukerman --build <build> --version 1
+node scripts/bench/inputs/verify.mjs aukerman                                  # or --version, --stage, --build
+```
+
+The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
+`make` runs the complete chain once without stopping and once with a project export before
+each stage, and publishes only when both give the same digest for every stage. It refuses to
+start, and each export refuses to go on, when less than 200 GB would stay free. Every input
+holds the photos, because a project file has no other way to carry them. When the publication
+fails, the exports stay in the folder of the runs and no input of that version is there.
+
+`verify` runs each stage from its input in a new profile and compares the digest and what the
+opened project holds. It takes one version of the whole set, the highest that any stage has or
+`--version`. An input that is missing or cannot be read is a failed check and the other stages
+are still run; only the octree input of a cloud without one is left out. Its `verify.json`, in
+the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
+several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
+1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless
+Chrome's arguments, say).
+
+`aukerman50-keep10` is a set of its own: the first 50 photos of Aukerman with 40 depth maps
+saved and 10 missing (published only when the file holds exactly the maps it names), made
+without a GPU under the memory budget of an 8 GB computer, so the `depth` stage computes 10
+maps beside the 40 it keeps. `verify` holds a build to those two numbers. Its digests are not
+those of a complete run of 50 maps: it serves A/B comparisons only. The kept maps are filtered
+again with the new ones, as the app does.
+
+A run from an input (`verify`, or a campaign with `input`) is `openproject` and then the
+stage: the photo import is skipped, the restore ends before the stage begins, and only the
+stage is measured. It takes no `memBudgetBytes` of a stage, only the run's `memBudgetGb` and
+`memBudgetScope`.
+
 ## Notes
 
 - Images are fed in sorted filename order. The UI uses whatever order the file picker
@@ -790,7 +879,8 @@ Rays are intersected with the terrain in ECEF, so Earth curvature is in the imag
         --film-warp-um 100 --scan-rot-deg 0.3 --scan-shift-px 40   # SAT-5: reseau + deformed film
 
 `exportCloudsProject: true` in a config writes the sparse (with view counts) and dense
-clouds in the project CRS after recon / dense (`<out>.sparse.project.bin`, Float64), and
+clouds in the project CRS after recon / dense (`<out>.sparse.project.bin`, Float64; at most
+2 M points, [Exports for scoring](#exports-for-scoring)), and
 `synth/score_points.py <truth_dem.tif> <bins…>` scores their heights against the truth.
 `hist/residual_trend.py <run.json> <truth.json | gcp.csv>` fits each recon stage's GCP
 residuals against distance from the block centre (a bowl shows as dU ~ r², SAT-6).

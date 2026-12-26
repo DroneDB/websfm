@@ -1,9 +1,9 @@
 // The sampler against real processes: it counts the processes of one browser profile, their
 // children included, and keeps the CPU time of those that have ended.
 import { describe, expect, it } from 'vitest'
+import { tempDir } from './tempDir.testutil.mjs'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseLines } from './records.mjs'
@@ -66,7 +66,7 @@ describe.skipIf(process.platform !== 'linux')('sampler', () => {
   })
 
   it('counts the browser of its profile alone, and what its ended processes used', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'smp-'))
+    const dir = tempDir('smp-')
     const profile = join(dir, 'profile')
     const out = join(dir, 'samples.jsonl')
     const lines = () => (existsSync(out) ? parseLines(readFileSync(out, 'utf8')) : [])

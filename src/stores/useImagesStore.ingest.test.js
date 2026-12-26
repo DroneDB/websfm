@@ -1,8 +1,16 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 import * as opfs from '../utils/opfs.js'
 import { IMPORT_TUNING } from '../core/tuning.js'
+import {
+  discardAllPersistenceFailures,
+  flushPersistence,
+  pendingPersistence,
+  trackPersistence,
+} from '../utils/persistence.js'
 import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
+import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useImagesStore } from './useImagesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 
@@ -123,7 +131,11 @@ describe('addImages with many photos', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.restoreAllMocks()
+    vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+    setStorageFullHandler(null)
+    discardAllPersistenceFailures()
   })
+  afterEach(() => vi.unstubAllGlobals())
 
   // JPEGs as far as their size goes: SOI, a 80×48 frame header and the start of a scan.
   const header = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 48, 0, 80, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2])
@@ -131,23 +143,27 @@ describe('addImages with many photos', () => {
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
   // A persisting project whose copies go through `save`. → the names of the copied
-  // photos in the order their copies began, and the most copies under way at once.
+  // photos in the order their copies began, the most copies under way at once, and the
+  // names of those stored.
   function project(save = async () => {}) {
     const projects = useProjectsStore()
     projects.persistenceAvailable = true
     projects.projects = [{ id: 'p1', name: 'test', sceneType: 'object' }]
     projects.currentProjectId = 'p1'
-    const copies = { begun: [], inFlight: 0, peak: 0 }
-    vi.spyOn(opfs, 'saveImage').mockImplementation(async (_pid, _uuid, file) => {
-      copies.begun.push(file.name)
-      copies.peak = Math.max(copies.peak, ++copies.inFlight)
-      await tick()
-      try {
-        await save(file)
-      } finally {
-        copies.inFlight--
-      }
-    })
+    const copies = { begun: [], inFlight: 0, peak: 0, stored: [] }
+    vi.spyOn(opfs, 'saveImage').mockImplementation((pid, uuid, file) =>
+      trackPersistence(`saveImage:${pid}:${uuid}`, async () => {
+        copies.begun.push(file.name)
+        copies.peak = Math.max(copies.peak, ++copies.inFlight)
+        await tick()
+        try {
+          await save(file)
+          copies.stored.push(file.name)
+        } finally {
+          copies.inFlight--
+        }
+      }),
+    )
     vi.spyOn(opfs, 'writeProject').mockResolvedValue()
     vi.spyOn(opfs, 'writeImageIndex').mockResolvedValue()
     vi.spyOn(opfs, 'loadImageBlob').mockRejectedValue(new Error('not stored'))
@@ -191,6 +207,84 @@ describe('addImages with many photos', () => {
     answer(true)
     await Promise.all([asked, done])
     expect(copies.begun).toHaveLength(3)
-    setStorageFullHandler(null)
+  })
+
+  it('a save during the import waits for every photo, those not yet begun too', async () => {
+    const copies = project()
+    const store = useImagesStore()
+    const files = photos(40)
+    const done = store.addImages(files)
+    // Never "nothing left to save" between two photos.
+    let idle = false
+    const stop = watch(pendingPersistence, (n) => (idle ||= n === 0 && copies.stored.length < 40), { flush: 'sync' })
+    await flushPersistence()
+    stop()
+    expect(copies.stored).toEqual(files.map((f) => f.name))
+    expect(copies.peak).toBe(IMPORT_TUNING.photosInFlight)
+    expect(idle).toBe(false)
+    await done
+    expect(pendingPersistence.value).toBe(0)
+  })
+
+  it('a save during the import tells of a photo that could not be stored, once the rest is', async () => {
+    const copies = project(async (file) => {
+      if (file.name === 'p30.jpg') throw new Error('disk error')
+    })
+    const done = useImagesStore().addImages(photos(40))
+    await expect(flushPersistence()).rejects.toThrow('disk error')
+    expect(copies.stored).toHaveLength(39)
+    await done
+  })
+
+  it('a save during the import does not wait for a photo removed before its turn', async () => {
+    let release
+    const gate = new Promise((resolve) => (release = resolve))
+    const copies = project(() => gate)
+    const store = useImagesStore()
+    const done = store.addImages(photos(20))
+    const saved = flushPersistence()
+    await vi.waitFor(() => expect(copies.begun).toHaveLength(IMPORT_TUNING.photosInFlight))
+    for (const img of store.images.slice(IMPORT_TUNING.photosInFlight)) store.removeImage(img.id)
+    release()
+    await saved
+    expect(copies.stored).toHaveLength(IMPORT_TUNING.photosInFlight)
+    await done
+  })
+
+  // Browser storage is full for the sixth photo, until the project moves.
+  it.each([
+    { moved: true, stored: 19 },
+    { moved: false, stored: 18 },
+  ])('a save waits for the storage-full question and the photos after it (moved: $moved)', async (row) => {
+    let full = true
+    const copies = project(async (file) => {
+      if (full && file.name === 'p5.jpg')
+        throw Object.assign(new Error('Storage is full'), { name: 'QuotaExceededError' })
+    })
+    let answer
+    const handler = vi.fn(() => new Promise((resolve) => (answer = resolve)))
+    setStorageFullHandler(handler)
+    const store = useImagesStore()
+    const done = store.addImages(photos(20))
+    let settled = false
+    const saved = flushPersistence().finally(() => (settled = true))
+    const outcome = saved.then(
+      () => 'saved',
+      (err) => err.message,
+    )
+    // The move waits for no photo that has yet to begin: they wait for the answer.
+    await vi.waitFor(() => expect(handler).toHaveBeenCalled())
+    const begun = copies.begun.length
+    for (let i = 0; i < 5; i++) await tick()
+    expect(settled).toBe(false)
+    expect(copies.begun).toHaveLength(begun)
+    store.removeImage(store.images[19].id)
+    if (row.moved) full = false
+    answer(row.moved)
+    expect(await outcome).toMatch(row.moved ? /^saved$/ : /Storage is full/)
+    expect(copies.stored).toHaveLength(row.stored)
+    expect(copies.begun).not.toContain('p19.jpg')
+    expect(handler).toHaveBeenCalledTimes(1)
+    await done
   })
 })

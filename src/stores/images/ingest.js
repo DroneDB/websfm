@@ -13,6 +13,7 @@ import { IMPORT_TUNING } from '../../core/tuning.js'
 import { announceImport } from '../../composables/useImportSummary.js'
 import { photosLocation } from '../../core/places.js'
 import { createKeyedQueue } from '../../utils/keyedQueue.js'
+import { expectWrites } from '../../utils/persistence.js'
 import { askToMove, isAsking } from '../../utils/storageFull.js'
 
 const READ_BACK_CONCURRENCY = IMPORT_TUNING.readBackConcurrency
@@ -115,10 +116,14 @@ export function createIngest({
       })
   }
 
+  const isRemoved = (projectId, uuid) =>
+    projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
+
   async function storeOriginal(projectId, uuid, file, stored) {
     // A write begun while the storage-full question is open fails instead of waiting for
     // the answer (utils/persistence.js), so a photo whose turn comes then waits here.
     while (isAsking()) await askToMove().catch(() => {})
+    if (isRemoved(projectId, uuid)) return
     await trackWrite(
       opfs
         .saveImage(projectId, uuid, file)
@@ -132,8 +137,7 @@ export function createIngest({
   // One photo's turn in the queue. `url` is the one made from the File: a TIFF's preview
   // may replace the record's before the turn comes.
   async function importPhoto({ uuid, url, file, projectId, stored, copy, dims, meta }) {
-    const removed = projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
-    if (removed) return
+    if (isRemoved(projectId, uuid)) return
     const source = { uuid, url }
     // A TIFF's header gives its real size without the slow pixel decode (readTiffDimensions),
     // so its metadata does not wait for the transcode.
@@ -251,7 +255,9 @@ export function createIngest({
         dims: given?.dims ?? null,
         meta: given?.meta ?? null,
       }
-      photoTasks.push(photoQueue.request(photo, () => importPhoto(photo)))
+      const task = photoQueue.request(photo, () => importPhoto(photo))
+      // A save waits for the copies still to come, not only for those under way.
+      photoTasks.push(persistImport ? expectWrites(task) : task)
 
       // Browsers (bar Safari) can't decode TIFF natively, so createImage's blob
       // URL renders blank until transcoded. Batch the transcode below — off the

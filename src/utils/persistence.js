@@ -7,6 +7,8 @@ export const persistenceFailures = shallowRef([])
 const pending = new Set()
 const failures = new Map()
 const queues = new Map()
+// Work that has yet to begin its writes (expectWrites).
+const expected = new Set()
 
 // Writes waiting for the storage-full question (askToMove): the move waits for the
 // other writes in flight, never for these, which wait for it.
@@ -58,8 +60,26 @@ export function trackPersistence(key, work) {
   return promise
 }
 
+/**
+ * Work that will write once its turn comes, such as a photo waiting to be copied: it counts
+ * as pending, and flushPersistence() waits for it, from now until `work` settles. The
+ * storage-full question does not wait for it, because such work may itself wait for the
+ * answer. Its writes still go through trackPersistence, which records those that fail.
+ * → `work`
+ */
+export function expectWrites(work) {
+  pendingPersistence.value++
+  expected.add(work)
+  const done = () => {
+    expected.delete(work)
+    pendingPersistence.value--
+  }
+  work.then(done, done)
+  return work
+}
+
 export async function flushPersistence() {
-  while (pending.size) await Promise.allSettled([...pending])
+  while (pending.size || expected.size) await Promise.allSettled([...pending, ...expected])
   if (failures.size)
     throw new Error(`Unsaved changes: ${[...failures.values()][0].error?.message ?? 'storage write failed'}`)
 }

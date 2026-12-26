@@ -4,6 +4,7 @@ import {
   sparseMemoryDecision,
   SPARSE_MEMORY_MODEL,
   planSparseRun,
+  sparseShortfall,
   projectSolverWasmBytes,
   WASM_SOLVER_LIMIT_BYTES,
 } from './memBudget.js'
@@ -119,6 +120,34 @@ describe('planSparseRun', () => {
     const r = planSparseRun({ guided: true, project, decide: decide(1) })
     expect(r).toMatchObject({ safe: false, guided: true, guidedDropped: false })
     expect(r.peak.heap).toBe(2.5 * GiB)
+  })
+
+  it('holds the whole peak to what the step may use', () => {
+    const fits = () => ({ renderer: { safe: true }, worker: { safe: true } })
+    const sized = (g) => ({ peakBytes: (g ? 3 : 2) * GiB })
+    const plan = (guided, gb) => planSparseRun({ guided, project: sized, decide: fits, roomBytes: gb * GiB })
+    expect(plan(true, 3)).toMatchObject({ safe: true, guidedDropped: false })
+    expect(plan(true, 2)).toMatchObject({ safe: true, guidedDropped: true })
+    expect(plan(true, 1.9).safe).toBe(false)
+    expect(plan(false, 1.9).safe).toBe(false)
+  })
+
+  // Each limit with its own two figures, never the need of one beside the room of another.
+  it.each([
+    ['a heap', { heapSafe: false, usedBytes: 1, estimateBytes: 4, limitBytes: 3 }, {}, 5, 3],
+    ['the buffers', { heapSafe: true, bufferBytes: 9, bufferLimitBytes: 6, limitBytes: 3 }, {}, 9, 6],
+    ['no heap reading', { source: 'device', estimateBytes: 4, bufferBytes: 5, limitBytes: 6 }, {}, 9, 6],
+    [
+      'the solver',
+      { safe: true },
+      { wasmSolverSafe: false, solverWasmBytes: 4 * GiB },
+      4 * GiB,
+      WASM_SOLVER_LIMIT_BYTES,
+    ],
+    ['the step', { safe: true }, { peakBytes: 21 }, 21, 20],
+  ])('names what is short: %s', (_, worker, peak, needBytes, availableBytes) => {
+    const decisions = { renderer: { safe: true }, worker: { safe: false, ...worker } }
+    expect(sparseShortfall({ peak, decisions, roomBytes: 20 })).toEqual({ needBytes, availableBytes })
   })
 
   it('never turns guided extension on', () => {

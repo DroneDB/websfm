@@ -554,7 +554,8 @@ points (`demSource`) and whether the project has its octree (`octree`). It lives
 The stages are `detect` (the photos alone), `match`, `recon`, `depth`, `dense`, `dem`,
 `ortho`, `mesh`, `texture` and `octree`. The octree's input is the project after the dense
 stage without its `lod/` files: the app builds the octree while it opens, and that build is
-the stage. A cloud too small for an octree has no such input.
+the stage. A cloud too small for an octree has no such input: the manifest of its `dem` input
+says `octree: "none"`.
 
 ```sh
 node scripts/bench/campaign/cli.mjs freeze <tree> <build>
@@ -563,21 +564,28 @@ node scripts/bench/inputs/make.mjs aukerman --build <build> --version 1
 node scripts/bench/inputs/verify.mjs aukerman                                  # or --version, --stage, --build
 ```
 
-The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and
-Zoo. `make` runs the complete chain once without stopping and once with a project export
-before each stage, and publishes only when both give the same digest for every stage. It
-refuses to start, and each export refuses to go on, when less than 200 GB would stay free.
-Every input holds the photos, because a project file has no other way to carry them.
+The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
+`make` runs the complete chain once without stopping and once with a project export before
+each stage, and publishes only when both give the same digest for every stage. It refuses to
+start, and each export refuses to go on, when less than 200 GB would stay free. Every input
+holds the photos, because a project file has no other way to carry them. When the publication
+fails, the exports stay in the folder of the runs and no input of that version is there.
+
 `verify` runs each stage from its input in a new profile and compares the digest and what the
-opened project holds; given several sets, it also fails when none of them read its DEM from
-the octree (a dense cloud past 1 GiB of staged points). `--extra <config.json>` adds bench
-keys to the runs (headless Chrome's arguments, say).
+opened project holds. It takes one version of the whole set, the highest that any stage has or
+`--version`. An input that is missing or cannot be read is a failed check and the other stages
+are still run; only the octree input of a cloud without one is left out. Its `verify.json`, in
+the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
+several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
+1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless
+Chrome's arguments, say).
 
 `aukerman50-keep10` is a set of its own: the first 50 photos of Aukerman with 40 depth maps
-saved and 10 missing, made without a GPU under the memory budget of an 8 GB computer, so the
-`depth` stage computes 10 maps beside the 40 it keeps. `verify` holds a build to those two
-numbers. Its digests are not those of a complete run of 50 maps: it serves A/B comparisons
-only. The kept maps are filtered again with the new ones, as the app does.
+saved and 10 missing (published only when the file holds exactly the maps it names), made
+without a GPU under the memory budget of an 8 GB computer, so the `depth` stage computes 10
+maps beside the 40 it keeps. `verify` holds a build to those two numbers. Its digests are not
+those of a complete run of 50 maps: it serves A/B comparisons only. The kept maps are filtered
+again with the new ones, as the app does.
 
 A run from an input (`verify`, or a campaign with `input`) is `openproject` and then the
 stage: the photo import is skipped, the restore ends before the stage begins, and only the

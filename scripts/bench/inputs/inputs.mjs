@@ -84,7 +84,8 @@ export function assertUnpublished(root, set, stages, version) {
 /**
  * Publish the inputs of one set: each `{ stage, archive, manifest }` gets its folder. The
  * archives are moved (same disk), written beside their folders first and renamed into place,
- * so a folder is either a whole input or not there.
+ * so a folder is either a whole input or not there. An error takes every move back: no
+ * folder of this call stays, and each archive is again where it was.
  */
 export async function publish(root, set, version, inputs) {
   assertUnpublished(
@@ -94,12 +95,17 @@ export async function publish(root, set, version, inputs) {
     version,
   )
   const staging = join(root, set, `.v${version}-${process.pid}.partial`)
+  const moves = []
+  const move = async (from, to) => {
+    await rename(from, to)
+    moves.push({ from, to })
+  }
   const published = []
   try {
     for (const { stage, archive, manifest } of inputs) {
       const dir = join(staging, stage)
       await mkdir(dir, { recursive: true })
-      await rename(archive, join(dir, ARCHIVE))
+      await move(archive, join(dir, ARCHIVE))
       const full = {
         schema: 1,
         set,
@@ -117,12 +123,20 @@ export async function publish(root, set, version, inputs) {
       await mkdir(dirname(to), { recursive: true })
       // A rename onto a folder that has files fails; an empty one is not an input.
       if (existsSync(to)) throw new Error(`${to} is published already`)
-      await rename(join(staging, stage), to)
+      await move(join(staging, stage), to)
       published.push(to)
     }
-  } finally {
+  } catch (error) {
+    try {
+      for (const { from, to } of moves.reverse()) await rename(to, from)
+    } catch (e) {
+      // The archives are hours of work: what could not be moved back is left where it is.
+      throw new Error(`${error.message}; and taking it back failed, look in ${staging}: ${e.message}`, { cause: error })
+    }
     await rm(staging, { recursive: true, force: true })
+    throw error
   }
+  await rm(staging, { recursive: true, force: true })
   return published
 }
 

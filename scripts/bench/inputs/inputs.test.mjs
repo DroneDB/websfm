@@ -2,12 +2,23 @@
 // that make one and how a run from one is judged.
 
 import { describe, expect, it } from 'vitest'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { zipParts, readZipIndex, zipEntryBlob } from '../../../src/utils/zip.js'
 import { tempDir } from '../campaign/tempDir.testutil.mjs'
 import { fileSource, laterContent, refuseLaterContent, withoutOctree } from './archive.mjs'
-import { STAGES, inputArgs, latestVersion, openInput, publish, refuseStageBudgets, upstreamOf } from './inputs.mjs'
+import {
+  CHAIN,
+  STAGES,
+  inputArgs,
+  latestVersion,
+  openInput,
+  publish,
+  refuseStageBudgets,
+  upstreamOf,
+} from './inputs.mjs'
 import { chooseSets, differences, inputStages, makingRuns, setConfig } from './runs.mjs'
 import { verdictOf } from './verdict.mjs'
 
@@ -121,11 +132,23 @@ describe('publishing and opening', () => {
     await expect(openInput(root, { ...ref, stage: 'ingest' })).rejects.toThrow(/one of/)
   })
 
-  it('publishes a set whole or not at all', async () => {
+  it('publishes a set whole or not at all, and keeps the archives when it cannot', async () => {
     const root = tempDir('inputs-')
-    const gone = { stage: 'dem', archive: join(root, 'missing.websfm'), manifest: {} }
-    await expect(publish(root, 's', 1, [made(root, 'first'), gone])).rejects.toThrow(/ENOENT/)
-    expect(existsSync(join(root, 's', 'dense', 'v1'))).toBe(false)
+    const [first, second] = [made(root, 'first'), { ...made(root, 'second'), stage: 'dem' }]
+    const untouched = () => {
+      expect(existsSync(join(root, 's', 'dense', 'v1'))).toBe(false)
+      expect([first, second].map((i) => readFileSync(i.archive, 'utf8'))).toEqual(['first', 'second'])
+      expect(readdirSync(join(root, 's')).filter((n) => n.endsWith('.partial'))).toEqual([])
+    }
+    const gone = { stage: 'ortho', archive: join(root, 'missing.websfm'), manifest: {} }
+    await expect(publish(root, 's', 1, [first, second, gone])).rejects.toThrow(/ENOENT/)
+    untouched()
+    // The first folder is in place already when the second one cannot be made.
+    writeFileSync(join(root, 's', 'dem'), '')
+    await expect(publish(root, 's', 1, [first, second])).rejects.toThrow(/EEXIST|ENOTDIR/)
+    untouched()
+    rmSync(join(root, 's', 'dem'))
+    expect(await publish(root, 's', 1, [first, second])).toHaveLength(2)
   })
 })
 
@@ -149,6 +172,7 @@ describe('a run from an input', () => {
 
   const of = (s, upstream = {}) => ({ stages: { openproject: { upstream }, depth: s } })
   const complete = { stage: 'depth', ac010: true, expected: 'd', digests: { recon: 'r' } }
+  const kept = { stage: 'depth', expect: { keptMaps: 40 } }
 
   it.each([
     ['holds', complete, of({ digest: 'd' }, { recon: { digest: 'r', from: 'page' } }), null],
@@ -156,11 +180,56 @@ describe('a run from an input', () => {
     ['another project', complete, of({ digest: 'd' }, { recon: { digest: 'q', from: 'page' } }), /q for recon/],
     ['a digest only told', complete, of({ digest: 'd' }, { recon: { digest: 'q', from: 'manifest' } }), null],
     ['no stage', complete, { stages: {} }, /no depth stage/],
-    ['maps recomputed', { stage: 'depth', expect: { keptMaps: 40 } }, of({ keptMaps: 0 }), /keptMaps is 0, not 40/],
+    ['no digest', complete, of({ digest: null }), /no digest/],
+    ['maps kept', kept, of({ digest: 'd', keptMaps: 40 }), null],
+    ['maps recomputed', kept, of({ digest: 'd', keptMaps: 0 }), /keptMaps is 0, not 40/],
+    ['maps kept, no digest', kept, of({ digest: null, keptMaps: 40 }), /no digest/],
   ])('%s', (_, held, result, problem) => {
     const verdict = verdictOf(held, result)
     expect(verdict.ok).toBe(problem == null)
     if (problem) expect(verdict.problems.join()).toMatch(problem)
+  })
+})
+
+// The command itself, on inputs whose build is gone: no check of these gets as far as a browser.
+describe('verify', () => {
+  const VERIFY = fileURLToPath(new URL('./verify.mjs', import.meta.url))
+  const verify = (root, ...args) => {
+    const env = { ...process.env, WEBSFM_EVAL: root, WEBSFM_DATA: root }
+    const { status, stdout } = spawnSync(process.execPath, [VERIFY, 'aukerman', ...args], { env, encoding: 'utf8' })
+    const [report] = readdirSync(join(root, 'exp'), { recursive: true }).filter((f) => f.endsWith('verify.json'))
+    const checks = JSON.parse(readFileSync(join(root, 'exp', report), 'utf8'))
+    return { status, stdout, checks, problemOf: (s) => checks.find((c) => c.stage === s)?.problems.join() }
+  }
+  const publishOne = async (root, stage, version, octree) => {
+    const archive = join(root, 'a.websfm')
+    writeFileSync(archive, stage)
+    const build = { path: join(root, 'no-build') }
+    await publish(join(root, 'inputs'), 'aukerman', version, [{ stage, archive, manifest: { build, octree } }])
+  }
+
+  it('checks every stage of one version, a missing input too, and skips only an octree that never was', async () => {
+    const root = tempDir('verify-')
+    await publishOne(root, 'depth', 1)
+    await publishOne(root, 'dem', 2, 'none')
+    const { status, checks, problemOf } = verify(root)
+    expect(status).toBe(1)
+    expect(checks.map((c) => [c.stage, c.version])).toEqual(CHAIN.map((stage) => [stage, 2]))
+    expect(problemOf('depth')).toMatch(/no input in/) // version 1 is another set of inputs
+    expect(problemOf('dem')).toMatch(/no build in/)
+  })
+
+  it.each([
+    ['the cloud has an octree', 'built', 1, /no input in/],
+    ['nothing says that it has none', undefined, 1, /no input in/],
+    ['the cloud has none, and nothing else is checked', 'none', 0, null],
+  ])('fails for the octree input alone when %s', async (_, octree, count, problem) => {
+    const root = tempDir('verify-')
+    await publishOne(root, 'dem', 1, octree)
+    const { status, checks, problemOf } = verify(root, '--stage', 'octree', '--version', '1')
+    expect(status).toBe(1)
+    expect(checks).toHaveLength(count)
+    if (problem) expect(problemOf('octree')).toMatch(problem)
   })
 })
 

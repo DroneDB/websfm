@@ -12,8 +12,9 @@ export function verdictOf(manifest, result) {
   const s = result.stages[stage]
   const problems = []
   if (!s) return { ok: false, problems: [`the run has no ${stage} stage`], digest: null }
-  if (manifest.expected != null && s.digest !== manifest.expected)
-    problems.push(`${stage} gave ${s.digest ?? 'no digest'}, the complete run ${manifest.expected}`)
+  if (s.digest == null) problems.push(`${stage} gave no digest${s.digestError ? ` (${s.digestError})` : ''}`)
+  else if (manifest.expected != null && s.digest !== manifest.expected)
+    problems.push(`${stage} gave ${s.digest}, the complete run ${manifest.expected}`)
   if (manifest.ac010 && manifest.expected == null) problems.push('the manifest has no digest to hold the run to')
   // What the opened project holds, where the page can tell.
   for (const [name, { digest, from }] of Object.entries(result.stages.openproject?.upstream ?? {}))

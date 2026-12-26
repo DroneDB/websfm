@@ -5,66 +5,83 @@
 //   node scripts/bench/inputs/verify.mjs <set>… [--version <n>] [--stage depth,dem]
 //        [--build <frozen build>] [--extra <config.json>] [--port <p>] [--dry]
 //
-// Without `--version` the highest of each stage; without `--build` the build that made the
-// input. Ends with 0 when every input holds, else 1.
+// One version for the whole set: without `--version` the highest that any stage of it has.
+// Without `--build` the build that made the input. Ends with 0 when every input holds, else
+// 1; an input that is missing or cannot be read does not hold, and the others are still run.
 
-import { readFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { describeBuild } from '../campaign/build.mjs'
 import { INPUTS, STAGES, inputArgs, inputDir, latestVersion, openInput, readInput, runStages } from './inputs.mjs'
 import { verdictOf } from './verdict.mjs'
 import { chooseSets, commandLine, inputStages, runBench, runFolder } from './runs.mjs'
 
-/** The inputs that a command names: [{ set, stage, version }], version null when not published. */
+/** The inputs that a command names, all of one version (null when the set has none). */
 function namedInputs(set, { version, stage }) {
   const wanted = stage ? stage.split(',') : inputStages(set)
   const unknown = wanted.find((s) => !STAGES.includes(s))
   if (unknown) throw new Error(`no stage "${unknown}" (${STAGES.join(', ')})`)
-  return wanted.map((s) => ({ set: set.id, stage: s, version: version ?? latestVersion(INPUTS, set.id, s) }))
+  const published = inputStages(set).map((s) => latestVersion(INPUTS, set.id, s) ?? 0)
+  const one = version ?? (Math.max(...published) || null)
+  return wanted.map((s) => ({ set: set.id, stage: s, version: one }))
+}
+
+/** Whether the set's dense cloud got no octree, so that its version has no octree input. */
+function hasNoOctree(ref) {
+  if (ref.stage !== 'octree' || !ref.version || existsSync(inputDir(INPUTS, ref))) return false
+  return readInput(INPUTS, { ...ref, stage: 'dem' }).manifest.octree === 'none'
+}
+
+/** Run one stage from its input. → what verify.json says of it, or null (`--dry`) */
+async function check(ref, { dir, flags, extra }) {
+  if (!ref.version) throw new Error(`no published input in ${INPUTS}`)
+  const { manifest } = readInput(INPUTS, ref)
+  const build = flags.build ? resolve(flags.build) : manifest.build.path
+  console.log(`   from ${inputDir(INPUTS, ref)}, build ${build}`)
+  // The project unpacked into the run's browser profile, deleted after it.
+  console.log(`   disk: about ${(manifest.size / 1e9).toFixed(1)} GB while it runs`)
+  if (flags.dry) return null
+  const about = describeBuild(build)
+  const same = about.contentSha256 === manifest.build.contentSha256
+  if (!flags.build && !same) throw new Error(`${build} is not the build that made the input any more`)
+  const input = await openInput(INPUTS, ref)
+  const result = await runBench({
+    dir,
+    label: ref.stage,
+    config: { ...manifest.settings, ...extra },
+    build,
+    port: flags.port,
+    args: inputArgs(input, { check: true }),
+  })
+  return { build: about.commit, sameBuild: same, demSource: null, ...verdictOf(manifest, result) }
 }
 
 async function verify(set, flags, extra) {
+  const refs = namedInputs(set, flags)
   const dir = flags.dry ? null : runFolder(set.id, 'verify')
   const checks = []
-  for (const ref of namedInputs(set, flags)) {
-    if (!ref.version) {
-      // A dense cloud below the size that gets an octree has no octree input.
-      console.log(`== ${ref.set}/${ref.stage}: ${runStages(ref.stage)}, no published input in ${INPUTS}`)
-      if (!flags.dry && ref.stage !== 'octree') checks.push({ ...ref, ok: false, problems: ['not published'] })
-      continue
-    }
-    const { manifest } = readInput(INPUTS, ref)
-    const build = flags.build ? resolve(flags.build) : manifest.build.path
-    console.log(
-      `== ${ref.set}/${ref.stage} v${ref.version}: ${runStages(ref.stage)} from ${inputDir(INPUTS, ref)}, build ${build}`,
-    )
-    // The project unpacked into the run's browser profile, deleted after it.
-    console.log(`   disk: about ${(manifest.size / 1e9).toFixed(1)} GB while it runs`)
-    if (flags.dry) continue
-    const about = describeBuild(build)
-    const same = about.contentSha256 === manifest.build.contentSha256
-    if (!flags.build && !same) throw new Error(`${build} is not the build that made the input any more`)
-    const input = await openInput(INPUTS, ref)
-    let check
+  for (const ref of refs) {
+    console.log(`== ${ref.set}/${ref.stage} v${ref.version ?? '-'}: ${runStages(ref.stage)}`)
+    let result
     try {
-      const result = await runBench({
-        dir,
-        label: ref.stage,
-        config: { ...manifest.settings, ...extra },
-        build,
-        port: flags.port,
-        args: inputArgs(input, { check: true }),
-      })
-      check = verdictOf(manifest, result)
+      if (hasNoOctree(ref)) {
+        console.log('   no octree input: the dense cloud is below the size that gets one')
+        continue
+      }
+      result = await check(ref, { dir, flags, extra })
     } catch (e) {
-      check = { ok: false, problems: [e.message] }
+      result = { ok: false, problems: [e.message] }
     }
-    checks.push({ ...ref, build: about.commit, sameBuild: same, demSource: check.demSource ?? null, ...check })
-    console.log(`   ${check.ok ? 'holds' : `FAILS: ${check.problems.join('; ')}`}`)
-    if (check.demSource) console.log(`   the DEM read its points from ${check.demSource}`)
+    if (!result) continue
+    checks.push({ ...ref, ...result })
+    console.log(`   ${result.ok ? 'holds' : `FAILS: ${result.problems.join('; ')}`}`)
+    if (result.demSource) console.log(`   the DEM read its points from ${result.demSource}`)
   }
-  if (dir && checks.length) await writeFile(join(dir, 'verify.json'), JSON.stringify(checks, null, 2) + '\n')
+  if (dir) {
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'verify.json'), JSON.stringify(checks, null, 2) + '\n')
+  }
   return checks
 }
 
@@ -75,7 +92,12 @@ try {
   const extra = flags.extra ? JSON.parse(readFileSync(flags.extra, 'utf8')) : {}
   const chosen = chooseSets(sets)
   const checks = []
-  for (const set of chosen) checks.push(...(await verify(set, flags, extra)))
+  const unchecked = []
+  for (const set of chosen) {
+    const of = await verify(set, flags, extra)
+    if (!of.length) unchecked.push(set.id)
+    checks.push(...of)
+  }
   if (!flags.dry) {
     const failed = checks.filter((c) => !c.ok)
     console.log(`== ${checks.length - failed.length} of ${checks.length} inputs hold`)
@@ -84,7 +106,8 @@ try {
     const dems = checks.filter((c) => c.stage === 'dem')
     const unproven = chosen.length > 1 && dems.length && !dems.some((c) => c.demSource === 'octree')
     if (unproven) console.log('== no set read its DEM from the octree: that path is not checked')
-    if (failed.length || unproven) process.exitCode = 1
+    if (unchecked.length) console.log(`== nothing was checked of ${unchecked.join(', ')}`)
+    if (failed.length || unproven || unchecked.length) process.exitCode = 1
   }
 } catch (e) {
   console.error(e.message)

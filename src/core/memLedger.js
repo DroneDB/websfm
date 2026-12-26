@@ -76,6 +76,16 @@ export const capacityForWorking = (workingBytes, points = MEMORY_TUNING.workingP
   interpolate(amount(workingBytes) / GiB, points, 1, 0) * GiB
 
 /**
+ * The automatic tab budget on a computer that reports `reportedGB` of memory (null: it
+ * reports none, and gets that of the smallest class). Never less than the first of
+ * MEMORY_TUNING.deviceTotals, below which no step would have room.
+ */
+export function deviceTotalBytes(reportedGB, { deviceTotals, unknownDeviceTotalGB } = MEMORY_TUNING) {
+  if (!(reportedGB > 0)) return unknownDeviceTotalGB * GiB
+  return Math.max(deviceTotals[0][1], interpolate(reportedGB, deviceTotals, 0, 1)) * GiB
+}
+
+/**
  * What a step may use. `settings` carry the budget in one of two meanings:
  *  - `memCapacityBytes`: the tab's total. A step gets what is left beside what the tab
  *    holds (`heldBytes`, the heaps of idle workers in `idleBytes`, the other reservations

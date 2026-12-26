@@ -1853,6 +1853,23 @@ export const MEMORY_TUNING = {
     [10, 4],
     [24, 16],
   ],
+  // The automatic budget, as [memory the computer reports in GB, budget in GB] points. What is
+  // left of the memory is for the browser and GPU processes and the system. Higher gives
+  // larger projects room, at the risk of the browser ending the tab.
+  //
+  // The totals of the computer classes: at least 3 GB stay free from 8 GB up. A step works
+  // with half of the reported memory (memBudget.js deviceBudget) where the total leaves it
+  // that beside the project. With 4 GB only 1 stays free, and with 2 none: the tab itself
+  // takes 1 GB, and a step that gets less than its half would no longer run what it did.
+  deviceTotals: [
+    [2, 2],
+    [4, 3],
+    [8, 5],
+    [16, 10],
+    [32, 24],
+  ],
+  // The automatic budget, in GB, where the browser does not report the computer's memory.
+  unknownDeviceTotalGB: 5,
   // The part of the budget kept for the tab itself (the app and its workers, without their
   // WebAssembly memories) before the open project.
   tabBaseMiB: 1024,

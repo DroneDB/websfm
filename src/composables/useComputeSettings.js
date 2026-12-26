@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { DEFAULT_BUDGET_BYTES, MAX_BUDGET_BYTES, deviceBudget } from '../core/dense/memBudget.js'
-import { capacityForWorking, workingBytesFor } from '../core/memLedger.js'
+import { capacityForWorking, deviceTotalBytes, workingBytesFor } from '../core/memLedger.js'
 import { setMemoryRuntime } from '../stores/memory.js'
 import { recommendSettings } from '../core/recommend.js'
 import { useLog } from './useLog.js'
@@ -34,10 +34,12 @@ export const POOL_BUDGET_GB = MAX_BUDGET_BYTES / GiB
 
 // Read browser-only hardware signals here, on the main thread; core receives only
 // injected numbers and remains DOM-free. Both APIs are intentionally optional.
-const deviceBudgetInfo = deviceBudget({
+const readings = deviceBudget({
   deviceMemoryGB: typeof navigator !== 'undefined' ? Number(navigator.deviceMemory) : null,
   jsHeapLimitBytes: typeof performance !== 'undefined' ? Number(performance.memory?.jsHeapSizeLimit) : null,
 })
+// What a step works with comes from the reading, the tab's total from the class of computer.
+const deviceBudgetInfo = { ...readings, capacityBytes: deviceTotalBytes(readings.deviceMemoryGB) }
 
 // The limit may go up to the RAM the browser reports (deviceMemory, itself rounded down
 // and capped at 32), at least the total whose steps fill the pool's share where it reports
@@ -53,7 +55,8 @@ const storedBudgetGb = Number(prefGet(BUDGET_KEY))
 const hasStoredBudget = Number.isFinite(storedBudgetGb) && storedBudgetGb > 0
 const storedMaxGb = maxGbFor(prefGet(SCOPE_KEY))
 // The automatic budget: a total below the memory of the computer, with its own working part
-// (memBudget.js deviceBudget), which is more than the table gives such a total.
+// (memBudget.js deviceBudget), which is more than the table gives such a total. A step gets
+// that part as far as the total has it free.
 const AUTO_BUDGET_GB = deviceBudgetInfo.capacityBytes / GiB
 const ownBudgetGb = ref(hasStoredBudget ? Math.min(storedMaxGb, storedBudgetGb) : AUTO_BUDGET_GB)
 // What a step works with under the user's own total: at least the automatic working part

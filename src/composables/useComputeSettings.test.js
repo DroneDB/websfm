@@ -26,11 +26,11 @@ describe('useComputeSettings hardware budget wiring', () => {
 
     expect(settings.memBudgetAuto.value).toBe(true)
     // Half of the reported memory is the working memory; the budget is the tab's total.
-    expect(settings.memBudgetGb.value).toBe(7)
+    expect(settings.memBudgetGb.value).toBe(5)
     expect(settings.memoryRuntime.value).toEqual({
-      memBudgetBytes: 7 * GiB,
-      ramBudgetBytes: 7 * GiB,
-      memCapacityBytes: 7 * GiB,
+      memBudgetBytes: 5 * GiB,
+      ramBudgetBytes: 5 * GiB,
+      memCapacityBytes: 5 * GiB,
       memWorkingBytes: 4 * GiB,
     })
     expect(settings.deviceBudgetInfo.source).toBe('navigator.deviceMemory')
@@ -56,24 +56,35 @@ describe('useComputeSettings hardware budget wiring', () => {
 
     settings.resetMemBudgetAuto()
     expect(settings.memBudgetAuto.value).toBe(true)
-    expect(settings.memBudgetGb.value).toBe(7)
+    expect(settings.memBudgetGb.value).toBe(5)
     expect(storage.getItem('websfm.dense.memBudgetGb')).toBeNull()
   })
 
-  // Reported GB → the automatic total, what a step works with, the most that can be set.
+  // Reported GB → the automatic total, what a step works with, what it gets beside a project
+  // of 0, 1.4 and 3 GB, the most that can be set. At least 3 GB stay for the browser, the
+  // GPU process and the system from 8 GB up. With 4 only 1 does: the tab itself takes 1, and
+  // a step with less than its 2 would not run what it always ran.
   it.each([
-    [4, 3.5, 2, 20],
-    [8, 7, 4, 20],
-    [16, 14, 8, 20],
-    [32, 24, 16, 32],
-    [undefined, 5, 2, 20],
-  ])('stays below a reported %s GB: %s GB in all, a step %s', async (deviceMemory, total, working, most) => {
+    [2, 2, 1, [1, 0, 0], 20],
+    [4, 3, 2, [2, 0.6, 0], 20],
+    [8, 5, 4, [4, 2.6, 1], 20],
+    [16, 10, 8, [8, 7.6, 6], 20],
+    [32, 24, 16, [16, 16, 16], 32],
+    [undefined, 5, 2, [2, 2, 1], 20],
+  ])('stays below a reported %s GB: %s GB in all, a step %s', async (deviceMemory, total, working, gets, most) => {
     vi.stubGlobal('navigator', { hardwareConcurrency: 8, deviceMemory })
     vi.stubGlobal('performance', { now: () => 0 })
     const { useComputeSettings } = await import('./useComputeSettings.js')
     const settings = useComputeSettings()
     const gb = () => [settings.memBudgetGb.value, settings.memoryRuntime.value.memWorkingBytes / GiB]
     expect(gb()).toEqual([total, working])
+    if (deviceMemory >= 8) expect(deviceMemory - total).toBeGreaterThanOrEqual(3)
+    const { stepAllowance } = await import('../core/memLedger.js')
+    gets.forEach((ram, i) => {
+      const heldBytes = [0, 1.4, 3][i] * GiB
+      const { ramBytes } = stepAllowance({ settings: settings.memoryRuntime.value, heldBytes })
+      expect(ramBytes / GiB).toBeCloseTo(ram, 5)
+    })
     expect(settings.MAX_BUDGET_GB).toBe(most)
     // Raising the budget by hand never gives a step less; lowering it does.
     settings.setMemBudgetGb(total + 1)

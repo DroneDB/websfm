@@ -5,8 +5,10 @@ Read [README.md](README.md) ▸ *Invariants* before touching the maths.
 - PatchMatch exists twice, in WGSL here and in Rust (`crates/reconstruction`, `mvs.rs`).
   A change to one is a change to both; `tests/bench/patchmatchCases.js` holds both to
   the same accuracy.
-- The unit tests and the Playwright suite run on SwiftShader (software WebGPU): they
-  check results, never speed. Time a kernel headed, on the real GPU
+- The app takes a software adapter (SwiftShader) for no GPU, so on a machine without a GPU
+  the Playwright suite runs the processor's paths. Only the depth check
+  (`tests/browser/gpu-depth.spec.js`) asks for SwiftShader itself (`allowSoftware`): it
+  checks results, never speed. Time a kernel headed, on the real GPU
   (`scripts/bench/checks/gpu-depth-check.mjs`, or the bench).
 - A read in `planeCost`'s tap loop is paid per window sample, per source, per hypothesis:
   four mask loads a tap doubled depth-map time on every lens photo (2026-12-04). Make such

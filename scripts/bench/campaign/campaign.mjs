@@ -3,7 +3,7 @@
 // (clock, sensors, GPU lock, the run itself) comes from outside, and what is done already is
 // read from the records.
 
-import { blockRuns, warmupRuns } from './plan.mjs'
+import { blockRuns, variantRuns, warmupRuns } from './plan.mjs'
 import { completeBlocks, machineReadings, outcomeOf, SCHEMA, stagesOf } from './records.mjs'
 import { nightWindow, waitForQuiet } from './quiet.mjs'
 
@@ -59,7 +59,9 @@ export async function runCampaign({
   const all = [...records]
   const timed = plan.mode === 'time'
   const night = timed ? nightWindow(clock.now(), plan.night) : null
-  const blocks = plan.pairs / 2
+  const variants = plan.variants ?? null
+  const blocks = variants ? variants.length : plan.pairs / 2
+  const runsOf = (block) => (variants ? variantRuns(block, variants[block].name) : blockRuns(block))
   const stopIfAborted = () => {
     if (aborted?.()) throw new Error('interrupted')
   }
@@ -106,10 +108,12 @@ export async function runCampaign({
       followApp: about.followApp ?? null,
       build: about.builds[run.side],
       config: about.config,
-      dataset: about.dataset,
+      dataset: run.variant ? { ...about.dataset, variant: run.variant } : about.dataset,
       input: about.input,
       environment: {
         ...about.environment,
+        // The working size of the depth maps: the run's own, else the input's.
+        ...(about.input && out.result?.stages?.depth?.maxDim && { maxDim: out.result.stages.depth.maxDim }),
         browser: out.result?.browserVersion ?? null,
         adapter: out.result?.adapter ?? null,
         load1: reading.load1 ?? null,
@@ -169,7 +173,8 @@ export async function runCampaign({
 
   try {
     const done = completeBlocks(all)
-    if (done.size < blocks) {
+    // A variants campaign measures no time or memory: nothing has to warm up.
+    if (done.size < blocks && !variants) {
       // Every session warms the machine up again; not for a block that would not fit after it.
       if (timed && Math.max(clock.now(), night.startMs) + blockMs(6) >= night.endMs) return notRun()
       const end = await group(warmupRuns(), (r) => r.warmup)
@@ -179,7 +184,7 @@ export async function runCampaign({
       if (done.has(block)) continue
       // A block that cannot end before the morning limit does not start.
       if (timed && Math.max(clock.now(), night.startMs) + blockMs() >= night.endMs) return notRun()
-      const end = await group(blockRuns(block), (r) => r.block === block)
+      const end = await group(runsOf(block), (r) => r.block === block)
       if (end) return end
     }
     return { state: 'done', reason: null }

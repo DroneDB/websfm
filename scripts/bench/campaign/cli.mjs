@@ -14,6 +14,7 @@ import { mkdir } from 'node:fs/promises'
 import { availableParallelism, constants, release } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { INPUTS, inputName, openInput, refuseStageBudgets } from '../inputs/inputs.mjs'
 import { checkOut, EXP, expDir, repo } from '../lib/paths.mjs'
 import { fileHash, machine, photoList } from '../lib/record.mjs'
 import { checkSamePage, describeBuild, freeze } from './build.mjs'
@@ -72,6 +73,16 @@ async function run(planFile, flags) {
   const driver = () => driverHash(plan.driver)
   const { sha256, files } = photoList(images, config) ?? {}
   if (!files) throw new Error(`no photos in ${images}`)
+  // The input is read and its hash held to the manifest once, before the first run.
+  if (plan.input) refuseStageBudgets(config, plan.config)
+  const input = plan.input ? await openInput(INPUTS, plan.input) : null
+  if (input && input.manifest.dataset?.sha256 !== sha256)
+    throw new Error(`${plan.config} takes other photos than those the input was made from`)
+  const inputRecord = input && {
+    name: inputName(plan.input),
+    version: plan.input.version,
+    sha256: input.manifest.sha256,
+  }
   // What must not change between the nights of one campaign.
   const fixed = {
     mode: plan.mode,
@@ -88,6 +99,8 @@ async function run(planFile, flags) {
       ]),
     ),
     ...(plan.pairs === 'auto' ? {} : { pairs: plan.pairs }),
+    ...(input && { input: inputRecord }),
+    ...(plan.variants && { variants: plan.variants }),
   }
   if (earlier)
     for (const [key, value] of Object.entries(fixed))
@@ -132,7 +145,7 @@ async function run(planFile, flags) {
   lock.repair()
   await removeProfiles(dir)
   log(`campaign ${plan.name}: ${plan.mode}, ${pairs} pairs, ${dir}`)
-  const execute = createExecutor({ plan, dir, images, children })
+  const execute = createExecutor({ plan, dir, images, input, children })
   const about = {
     campaign: plan.name,
     driver: fixed.driver,
@@ -145,7 +158,7 @@ async function run(planFile, flags) {
       variant: plan.dataset?.variant ?? null,
       role: plan.dataset?.role ?? null,
     },
-    input: plan.input ?? null,
+    input: inputRecord,
     builds: {
       A: { ...builds.A, flags: plan.a.args, env: plan.a.env },
       B: { ...builds.B, flags: plan.b.args, env: plan.b.env },
@@ -158,6 +171,8 @@ async function run(planFile, flags) {
       ramLimitBytes: plan.ramLimitBytes ?? null,
       memoryBudgetGb: config.memBudgetGb ?? null,
       memoryBudgetScope: config.memBudgetScope ?? null,
+      // Of the input's depth maps; a run that computes its own records that (campaign.mjs).
+      ...(input && { maxDim: input.manifest.maxDim }),
       detail: plan.detail ?? config.depth?.quality ?? null,
       meshQuality: plan.meshQuality ?? null,
       driver: machine().driver,

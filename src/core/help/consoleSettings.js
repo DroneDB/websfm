@@ -8,7 +8,7 @@
 // dialog lie about what runs. Each group lists where its overrides take effect: the
 // settings of that run are merged with them on the main thread, before the worker.
 
-import { SFM_TUNING, MATCH_TUNING, SIFT_TUNING, MESH_TUNING, DENSE_TUNING } from '../tuning.js'
+import { MEMORY_TUNING, SFM_TUNING, MATCH_TUNING, SIFT_TUNING, MESH_TUNING, DENSE_TUNING } from '../tuning.js'
 import { DENSE_KNOB_RANGES } from '../dense/denseOptions.js'
 import {
   RECONSTRUCT_DEFAULTS,
@@ -105,6 +105,15 @@ export const TUNING_GROUPS = {
       'fuseAutoCellMax',
       'fuseAutoStepMax',
     ],
+  },
+  memory: {
+    defaults: MEMORY_TUNING,
+    exportName: 'MEMORY_TUNING',
+    dialog: {},
+    dialogName: 'Compute settings',
+    appliesTo: 'the next run of any step',
+    logSource: 'System',
+    keys: ['sharedGpuMiB'],
   },
 }
 

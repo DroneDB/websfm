@@ -1,0 +1,50 @@
+// What a step says about the memory budget, before it starts (stores/memory.js): that
+// its result is reduced so that it fits, or that it does not fit at all.
+export default {
+  step: {
+    detect: 'Detect Features',
+    match: 'Match Features',
+    sparse: 'Sparse Model',
+    depth: 'Depth Maps',
+    dense: 'Dense Cloud',
+    dem: 'DEM',
+    ortho: 'Orthophoto',
+    mesh: 'Mesh',
+    texture: 'Texture',
+    classify: 'Point cloud tool',
+    reflectance: 'Reflectance Map',
+    fiducials: 'Fiducial detection',
+    text: 'Read text',
+  },
+  toast: {
+    reduced: '{step}: reduced result',
+    refused: '{step}: not enough memory',
+  },
+  refused: '{step} did not start: it needs about {need} of memory and {available} is available. {remedy}',
+  refusedOver: 'It needs about {need} of memory and {available} is available. {remedy}',
+  reduced: '{change}, so that the step fits in memory: {need} needed, {available} available.',
+  change: {
+    depthSize: 'Depth maps are made at {px, number} px instead of {asked, number} px',
+    depthTiles: 'Each depth map is computed in tiles, which can change it slightly',
+    fusionCell: 'The dense cloud gets a coarser point spacing, {scale} times the ground sample',
+    fusionStep: 'The dense cloud reads one pixel in {step, number} along each side of the depth maps',
+    demMean: 'Each cell takes the mean of its points, not the median',
+    demPoints: 'Only part of the points of the cloud are read',
+    demSurface: 'The orthophoto reads a coarser copy of the DEM',
+    meshDepth: 'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}',
+    texturePages: 'The texture uses {pages, plural, one {# page} other {# pages}} instead of {asked, number}',
+    sparseGuided: 'Guided track extension is left out',
+  },
+  remedy: {
+    detect: 'Raise the memory budget (Settings, Compute tab), turn Tiling on, or detect at a lower resolution.',
+    budget: 'Raise the memory budget (Settings, Compute tab), or close the project’s other large data.',
+    depth: 'Choose a lower Quality, or raise the memory budget (Settings, Compute tab).',
+    dense:
+      'Raise the point density sample step, set a Region, make depth maps at a lower Quality, or raise the memory budget (Settings, Compute tab).',
+    dem: 'Choose a coarser cell size, set a Region, or raise the memory budget (Settings, Compute tab).',
+    ortho: 'Choose a coarser cell size, or raise the memory budget (Settings, Compute tab).',
+    mesh: 'Set a Region around part of the scene, or raise the memory budget (Settings, Compute tab).',
+    texture: 'Decimate the mesh, use smaller pages, or raise the memory budget (Settings, Compute tab).',
+    sparse: 'Use fewer photos or fewer keypoints per photo, or raise the memory budget (Settings, Compute tab).',
+  },
+}

@@ -15,6 +15,7 @@ import { MAX_BUFFER_BYTES, TAB_BUFFER_POOL_BYTES } from '../bufferLimit.js'
 import { LOCAL_MIN_BYTES, maxLocalArrayBytes, maxShareableArrayBytes } from '../bigArray.js'
 import { clamp } from '../stats.js'
 import { DENSE_TUNING } from '../tuning.js'
+import { createMemLedger } from '../memLedger.js'
 
 // Default budget: ~2 GB. Conservative for a browser tab on unified-memory Macs
 // (the GPU competes for the same RAM Safari polices).
@@ -39,7 +40,9 @@ export const cloudPointLimit = (maxArrayBytes = maxShareableArrayBytes()) => Mat
 
 // A device-derived budget never gates below 1 GB (even a small machine can run a modest
 // dense job, and the per-run pre-flight is the real guard). It has no ceiling of its own:
-// runs held in ArrayBuffers take at most MAX_BUDGET_BYTES of it. The ceiling was 6 GB
+// runs held in ArrayBuffers take at most MAX_BUDGET_BYTES of it.
+// This is the working memory of one step; the budget of the whole tab follows from it
+// (core/memLedger.js capacityForWorking). The ceiling was 6 GB
 // while deviceMemory read at most 8; Chrome 156 reads up to 32 (61 GB machine, probed
 // 2026-10-23), and the 6 GB clamp had stepped a High run down to Medium on a machine
 // with room for it.
@@ -79,7 +82,7 @@ export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } 
       // deviceMemory is rounded down to a power of two and capped (at 32 in Chrome 156,
       // at 8 in older versions) for fingerprinting resistance, so a high-RAM machine
       // reads the cap and lands at the clamp — that is expected, not a bug.
-      note: `Device budget ${formatBytes(budgetBytes)} — ${DEVICE_MEMORY_FRACTION * 100}% of ${deviceMemoryGB} GB device memory (as the browser reports it); runs held in ArrayBuffers use at most ${formatBytes(Math.min(budgetBytes, MAX_BUDGET_BYTES))} of it.`,
+      note: `Device budget ${formatBytes(budgetBytes)} for a step — ${DEVICE_MEMORY_FRACTION * 100}% of ${deviceMemoryGB} GB device memory (as the browser reports it); runs held in ArrayBuffers use at most ${formatBytes(Math.min(budgetBytes, MAX_BUDGET_BYTES))} of it.`,
     }
   }
   if (Number.isFinite(jsHeapLimitBytes) && jsHeapLimitBytes > 0) {
@@ -99,35 +102,8 @@ export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } 
   }
 }
 
-// A tagged allocation ledger. track()/release() by tag; used() is the current
-// live total; peak() the high-water mark. Re-tracking a live tag replaces its
-// size (so a resized buffer is accounted correctly). Releasing an unknown tag is
-// a no-op (idempotent cleanup on error paths).
-export function createMemLedger() {
-  const entries = new Map() // tag → bytes
-  let used = 0
-  let peak = 0
-  return {
-    track(tag, bytes) {
-      // Not `bytes | 0`: it wraps 2–4 GiB to a negative number (recorded as 0).
-      const b = Math.max(0, Number(bytes) || 0)
-      used += b - (entries.get(tag) || 0)
-      entries.set(tag, b)
-      if (used > peak) peak = used
-      return used
-    },
-    release(tag) {
-      if (entries.has(tag)) {
-        used -= entries.get(tag)
-        entries.delete(tag)
-      }
-      return used
-    },
-    used: () => used,
-    peak: () => peak,
-    size: () => entries.size,
-  }
-}
+// The ledger the depth loop tracks its rasters in is the tab's (core/memLedger.js).
+export { createMemLedger }
 
 // The finished maps a streamed depth run holds at once: the one being computed, the one
 // being finished beside it (workers/ops/dense.js chains them), and up to `unsaved` handed

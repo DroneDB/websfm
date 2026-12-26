@@ -21,6 +21,7 @@ import reseau from './reseau.js'
 import areaMap from './areaMap.js'
 import hubBuild from './hubBuild.js'
 import capacity from './capacity.js'
+import memory from './memory.js'
 import dronedbPublish from './dronedbPublish.js'
 import dronedb from './dronedb.js'
 import dronedbSave from './dronedbSave.js'
@@ -141,6 +142,7 @@ export default {
   areaMap,
   hubBuild,
   capacity,
+  memory,
   dronedbPublish,
   dronedb,
   dronedbSave,

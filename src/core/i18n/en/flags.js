@@ -20,6 +20,7 @@ export default {
       mesh: 'Mesh',
       depth: 'Depth Maps',
       fuse: 'Dense Cloud',
+      memory: 'Memory',
     },
     other: 'Other',
     changedTip: '{n, plural, one {# flag changed} other {# flags changed}} here',

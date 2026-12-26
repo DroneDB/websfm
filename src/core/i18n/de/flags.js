@@ -18,6 +18,7 @@ export default {
       mesh: 'Mesh',
       depth: 'Tiefenkarten',
       fuse: 'Dichte Punktwolke',
+      memory: 'Speicher',
     },
     other: 'Sonstige',
     changedTip: '{n, plural, one {# Flag geändert} other {# Flags geändert}}',

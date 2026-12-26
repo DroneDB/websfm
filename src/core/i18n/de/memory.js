@@ -1,0 +1,53 @@
+export default {
+  step: {
+    detect: 'Features erkennen',
+    match: 'Features zuordnen',
+    sparse: 'Sparse-Modell',
+    depth: 'Tiefenkarten',
+    dense: 'Dichte Punktwolke',
+    dem: 'DEM',
+    ortho: 'Orthofoto',
+    mesh: 'Mesh',
+    texture: 'Textur',
+    classify: 'Punktwolkenwerkzeug',
+    reflectance: 'Reflektanzkarte',
+    fiducials: 'Rahmenmarken erkennen',
+    text: 'Text lesen',
+  },
+  toast: {
+    reduced: '{step}: reduziertes Ergebnis',
+    refused: '{step}: zu wenig Speicher',
+  },
+  refused:
+    '{step} wurde nicht gestartet: Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
+  refusedOver: 'Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
+  reduced: '{change}, damit der Schritt in den Speicher passt: {need} nötig, {available} verfügbar.',
+  change: {
+    depthSize: 'Die Tiefenkarten werden mit {px, number} px statt {asked, number} px berechnet',
+    depthTiles: 'Jede Tiefenkarte wird in Kacheln berechnet, was sie leicht verändern kann',
+    fusionCell: 'Die dichte Punktwolke bekommt einen gröberen Punktabstand, das {scale}-Fache der Bodenauflösung',
+    fusionStep: 'Die dichte Punktwolke liest je Seite der Tiefenkarten nur ein Pixel von {step, number}',
+    demMean: 'Jede Zelle erhält den Mittelwert ihrer Punkte, nicht den Median',
+    demPoints: 'Nur ein Teil der Punkte der Wolke wird gelesen',
+    demSurface: 'Das Orthofoto liest eine gröbere Fassung des DEM',
+    meshDepth: 'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}',
+    texturePages: 'Die Textur verwendet {pages, plural, one {# Seite} other {# Seiten}} statt {asked, number}',
+    sparseGuided: 'Die geführte Track-Verlängerung entfällt',
+  },
+  remedy: {
+    detect:
+      'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), schalten Sie die Kachelung ein oder erkennen Sie in geringerer Auflösung.',
+    budget:
+      'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen) oder entfernen Sie andere große Daten des Projekts.',
+    depth: 'Wählen Sie eine niedrigere Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    dense:
+      'Erhöhen Sie die Abtastschrittweite, setzen Sie eine Region, berechnen Sie Tiefenkarten in niedrigerer Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    dem: 'Wählen Sie eine gröbere Zellgröße, setzen Sie eine Region oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    ortho: 'Wählen Sie eine gröbere Zellgröße oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    mesh: 'Setzen Sie eine Region um einen Teil der Szene oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    texture:
+      'Dezimieren Sie das Mesh, verwenden Sie kleinere Seiten oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    sparse:
+      'Verwenden Sie weniger Fotos oder weniger Keypoints pro Foto oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+  },
+}

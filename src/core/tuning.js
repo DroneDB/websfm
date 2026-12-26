@@ -1832,6 +1832,35 @@ export const TEXTURE_TUNING = {
   gpuCheckCoverage: 0.02,
 }
 
+// ── Memory budget (all steps) ──────────────────────────────────
+// The memory budget is what the whole tab may use; core/memLedger.js shares it out.
+export const MEMORY_TUNING = {
+  // What a step works with under each memory budget, as [budget GB, working GB] points.
+  // The rest of the budget is room for the open project and the tab itself. A larger
+  // working part lets caches and workers grow, at the risk of the browser ending the tab.
+  //
+  // The working parts are those the computer classes of 8, 16 and 32 GB ran projects
+  // with (2, 4 and 16 GB). Runs of 77 and 248 photos had a tab about 3 GB above its
+  // working memory (8 GB class); the larger classes hold larger clouds and more photos.
+  workingPoints: [
+    [5, 2],
+    [10, 4],
+    [24, 16],
+  ],
+  // The part of the budget kept for the tab itself (the app, idle workers and their
+  // WebAssembly modules) before the open project.
+  tabBaseMiB: 1024,
+  // The most one step may hold in ArrayBuffers is the tab's 16 GB pool less this.
+  poolMostReservedMiB: 4096,
+  // Kept free in the same pool beside the step and what the open project holds in it.
+  poolSlackMiB: 2048,
+  // For testing computers whose GPU shares the memory: GPU memory, in MB, that each step
+  // using the GPU counts against the budget. 0: the GPU has its own memory.
+  //
+  // A fixed figure until the steps can state their own.
+  sharedGpuMiB: 0,
+}
+
 // ── Resident feature data (stores) ─────────────────────────────
 // Keypoints and matches live on disk and are read per image / per pair on demand
 // (utils/byteLru.js). These budgets bound the CLEAN copies kept for re-use — the open

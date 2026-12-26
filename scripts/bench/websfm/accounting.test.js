@@ -8,14 +8,20 @@ describe('stageTiming', () => {
     expect(stageTiming([span(5, 7), span(2, 3), span(6, 8)], span(0, 20))).toEqual({
       ...span(2, 8),
       engineSeconds: 4,
+      engineSpans: [span(2, 3), span(5, 8)],
     })
-    expect(stageTiming([], span(1, 4))).toEqual({ ...span(1, 4), engineSeconds: 3 })
-    expect(stageTiming([], span(1, 4), { waitOnly: true })).toEqual({ ...span(1, 4), engineSeconds: 0 })
+    // A stage that recorded none does not say how much of the call was the app's.
+    expect(stageTiming([], span(1, 4))).toEqual({ ...span(1, 4), engineSeconds: null, engineSpans: null })
+    expect(stageTiming([], span(1, 4), { benchOnly: true })).toEqual({
+      ...span(1, 4),
+      engineSeconds: 0,
+      engineSpans: [],
+    })
   })
 })
 
 describe('accountRun', () => {
-  const stage = (s, e, engine = e - s) => ({ ...span(s, e), engineSeconds: engine })
+  const stage = (s, e, engine = e - s) => ({ ...span(s, e), engineSeconds: engine, engineSpans: [span(s, s + engine)] })
 
   it('fills the time between stages with gaps, the bench time of the stage before', () => {
     const run = accountRun({ ...span(0, 30), stages: { ingest: stage(2, 10, 6), detect: stage(13, 20) } })
@@ -38,6 +44,17 @@ describe('accountRun', () => {
     expect(run.error).toBeNull()
     expect(run.stages.octree).toEqual({ benchSeconds: 0, overlap: true, overlapSeconds: 4, overlaps: ['dem'] })
     expect(run.gaps.map((g) => [g.seconds, g.after])).toEqual([[10, 'dem']])
+    // 0-10, 10-16 and 12-20: the 4 s two stages share count once.
+    expect(run.engineSeconds).toBe(20)
+  })
+
+  it('tells no engine time of a run with a stage that does not tell its own', () => {
+    const run = accountRun({
+      ...span(0, 10),
+      stages: { a: stage(0, 4), b: { ...span(5, 9), engineSeconds: null, engineSpans: null } },
+    })
+    expect(run.engineSeconds).toBeNull()
+    expect(run.stages.b).toEqual({ benchSeconds: null })
   })
 
   it('says so when stages and gaps do not add up', () => {

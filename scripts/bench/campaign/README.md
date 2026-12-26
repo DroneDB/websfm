@@ -57,7 +57,7 @@ are overridden.
 |---|---|
 | `mode` | `time`, `memory` or `quality`: measured in separate campaigns |
 | `proof` | `card`, `group`, `baseline`, `capacity` or `release` |
-| `pairs` | even, 6 to 20, fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign |
+| `pairs` | even, 6 to 20, fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign (`total` and `engineSeconds` for the whole chain) |
 | `gpuClockMHz` | the locked graphics clock (default 2100; the card may settle a step below, which each record gives as `gpuClockSeenMHz`) |
 | `night` | `{ "start": "22:00", "end": "07:00" }` (the default), local time |
 | `runMinutes` | how long one run takes, for the first check against the morning limit |
@@ -100,14 +100,19 @@ Under `exp/<date>-campaign-<name>/` of the eval root (`../lib/paths.mjs`):
 | `runs/<n>-<side>/` | `run.json` and `run.log` of the bench, `console.log`, `samples.jsonl` |
 
 `records.mjs` documents the record by building it. A value that cannot be known is `null`,
-never 0. The stages take their values from the sampler's lines between their start and end:
+never 0. The stages take their values from the sampler's lines in the times the app worked on
+them; `total` takes them from the times it worked on any stage, the octree built in the
+background included, a time two stages share once. What the bench does between (hashing,
+garbage collection, files) counts in neither, so it can set no peak:
 
 | field | how |
 |---|---|
-| `wallSeconds`, `engineSeconds` | from the bench |
+| `engineSeconds` | the app's time, from the bench: what `ratio` compares and decides on |
+| `wallSeconds` | from start to end, the bench's own work included (about 5 % of a run): information, without a verdict |
 | `peakPssBytes`, `peakAnonBytes`, `peakVramBytes`, `peakDiskBytes` | largest sample: the browser's processes, their video memory (graphics and compute lists), its profile on disk |
 | `cpuSeconds`, `bytesWritten` | growth of the counters, processes that ended included |
-| `gpuBusySeconds` | NVML's per-process utilization over time |
+| `gpuBusySeconds` | NVML's per-process utilization over time; between two of its samples the last one stands for up to 2 s, then the value is `null` |
+| `gpuPasses`, `gpuIdleMs` | from the bench, with `measureGpu`; the times are `null` when `gpuPassesDropped` (the passes that could not be timed) is not 0 |
 
 A `time` campaign samples only the machine (throttling, temperatures, clocks), so its
 resource fields are `null`: reading a browser's memory takes a lock in the process that is

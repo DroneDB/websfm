@@ -373,7 +373,12 @@ const result = {
   commit: gitCommit(),
   stages: {},
 }
-// The stage under way, the page's adapter as text, and a backend failure seen in a log
+// The stages that are the bench's own checks, waits and set-up: none of it the app's work.
+const BENCH_ONLY = new Set([
+  ...['lod', 'pool', 'sensor', 'stats', 'radial', 'region', 'regioncheck', 'georefkey'],
+  ...['gcpreport', 'togglepair', 'tietracks', 'texturedump'],
+])
+// The stage under way ({ stage, key, family, backend } it is held to), the page's adapter as text, and a backend failure seen in a log
 // line, which closes the browser: the stage would only go on, much slower.
 let currentStage = null,
   adapterText = 'unknown',
@@ -621,7 +626,7 @@ try {
     images: added,
     seconds: (ingestCall.endEpochMs - t0) / 1000,
     ...(video ? { video } : {}),
-    ...stageTiming((await takeMeasured()).spans, ingestCall, { waitOnly: reuse }),
+    ...stageTiming((await takeMeasured()).spans, ingestCall, { benchOnly: reuse }),
     backend: null,
   }
   // `hist` (scripts/bench/hist/README.md): a historical block's certificate focal +
@@ -1152,8 +1157,7 @@ try {
     if (backendFailure) throw backendFailure
     const measured = await takeMeasured()
     currentStage = null
-    // `lod` is the bench waiting for the background build, none of it the app's work.
-    Object.assign(r, stageTiming(measured.spans, call, { waitOnly: stage === 'lod' }), { backend: null })
+    Object.assign(r, stageTiming(measured.spans, call, { benchOnly: BENCH_ONLY.has(stage) }), { backend: null })
     Object.assign(r, mergeGpuTimes(measured.gpu))
     if (expectation) {
       const detector = learnedDetector(s?.detector)?.label
@@ -1204,6 +1208,7 @@ try {
       rawPerPair: _rp,
       kpPerImage: _k,
       featureDigest: _f,
+      engineSpans: _es,
       ...numbers
     } = r
     console.log(`== ${key}: ${JSON.stringify(numbers)}`)
@@ -1221,6 +1226,7 @@ try {
       startEpochMs: _a,
       endEpochMs: _b,
       engineSeconds: _e,
+      engineSpans: _es,
       gpuIdleMs: _i,
       gpuPassesDropped: _d,
       ...rest
@@ -1272,7 +1278,8 @@ try {
     const r = result.stages[entry]
     if (!r || Array.isArray(r) || r.startEpochMs != null) return
     const call = { startEpochMs, endEpochMs: Date.now() }
-    Object.assign(r, stageTiming((await takeMeasured()).spans, call), { backend: null })
+    const benchOnly = BENCH_ONLY.has(entry.split(':')[0])
+    Object.assign(r, stageTiming((await takeMeasured()).spans, call, { benchOnly }), { backend: null })
   }
   if (cfg.variants?.length) {
     // Detect once, then per variant: re-match (from no pairs) only when its match settings
@@ -1551,6 +1558,7 @@ try {
   const account = accountRun({ startEpochMs: t0, endEpochMs: Date.now(), stages: timed, background })
   for (const [key, added] of Object.entries(account.stages)) Object.assign(result.stages[key], added)
   result.totalSeconds = account.totalSeconds
+  result.engineSeconds = account.engineSeconds
   result.gaps = account.gaps
   if (account.error) throw new Error(`time accounting: ${account.error}`)
   result.finishedAt = new Date().toISOString()

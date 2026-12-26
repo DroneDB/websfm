@@ -4,6 +4,7 @@
 
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { chainSpans, spansSeconds } from '../websfm/accounting.js'
 import { pairedRatio, narrowEnough } from './stats.mjs'
 
 export const SCHEMA = 2
@@ -82,17 +83,32 @@ function gpuBusy(samples, start, end) {
   return seen ? ms / 1000 : null
 }
 
-/** What the browser used between two epoch times, from the sampler's lines. */
-export function resources(samples, start, end) {
-  const inside = start == null || end == null ? [] : samples.filter((s) => s.t >= start && s.t <= end)
-  const known = start != null && end != null
+// The sum of what `of(start, end)` gives for each span; null when one of them cannot be known.
+function overSpans(spans, of) {
+  let sum = spans.length ? 0 : null
+  for (const { startEpochMs, endEpochMs } of spans) {
+    const v = of(startEpochMs, endEpochMs)
+    if (v == null) return null
+    sum += v
+  }
+  return sum
+}
+
+/**
+ * What the browser used while the app worked, from the sampler's lines. `spans`: the disjoint
+ * times it did (null: not known), so that the bench's own work between them counts nowhere.
+ */
+export function resources(samples, spans) {
+  const known = spans ?? []
+  const inside = samples.filter((s) => known.some((p) => s.t >= p.startEpochMs && s.t <= p.endEpochMs))
+  const counter = (key) => overSpans(known, (start, end) => grown(samples, key, start, end))
   return {
-    cpuSeconds: known ? grown(samples, 'cpuS', start, end) : null,
-    gpuBusySeconds: known ? gpuBusy(samples, start, end) : null,
+    cpuSeconds: counter('cpuS'),
+    gpuBusySeconds: overSpans(known, (start, end) => gpuBusy(samples, start, end)),
     peakPssBytes: max(values(inside, 'pssBytes')),
     peakAnonBytes: max(values(inside, 'anonBytes')),
     peakVramBytes: max(values(inside, 'vramBytes')),
-    bytesWritten: known ? grown(samples, 'ioWriteBytes', start, end) : null,
+    bytesWritten: counter('ioWriteBytes'),
     peakDiskBytes: max(values(inside, 'profileBytes')),
   }
 }
@@ -134,6 +150,19 @@ export function outcomeOf({ exit, signal, result, logTail }) {
 
 const seconds = (ms) => (ms == null ? null : ms / 1000)
 
+// The GPU's time by timestamp queries. A pass that could not be timed makes every sum a part
+// of the truth: the counts of the timed ones stay, the times are null.
+function gpuTimes(s) {
+  const passes = s.gpuPasses ?? null
+  const dropped = s.gpuPassesDropped ?? (passes ? 0 : null)
+  const untimed = ([type, p]) => [type, { ...p, ms: null }]
+  return {
+    gpuPasses: passes && dropped ? Object.fromEntries(Object.entries(passes).map(untimed)) : passes,
+    gpuIdleMs: dropped ? null : (s.gpuIdleMs ?? null),
+    gpuPassesDropped: dropped,
+  }
+}
+
 function stageRecord(s, samples) {
   const start = s.startEpochMs ?? null
   const end = s.endEpochMs ?? null
@@ -143,9 +172,8 @@ function stageRecord(s, samples) {
     wallSeconds: start != null && end != null ? seconds(end - start) : (s.seconds ?? null),
     engineSeconds: s.engineSeconds ?? null,
     benchSeconds: s.benchSeconds ?? null,
-    ...resources(samples, start, end),
-    gpuPasses: s.gpuPasses ?? null,
-    gpuIdleMs: s.gpuIdleMs ?? null,
+    ...resources(samples, s.engineSpans),
+    ...gpuTimes(s),
     digest: s.digest ?? null,
     metrics: s.metrics ?? null,
     fallbacks: s.fallbacks ?? s.fellBack ?? null,
@@ -159,16 +187,14 @@ function stageRecord(s, samples) {
  */
 export function stagesOf(result, samples) {
   const entries = Object.entries(result?.stages ?? {})
-  const times = (key) => entries.map(([, s]) => s[key]).filter((v) => v != null)
-  const starts = times('startEpochMs')
-  const ends = times('endEpochMs')
-  const start = starts.length ? -max(starts.map((v) => -v)) : null
-  const end = max(ends)
+  // The chain is the time the app worked on any stage, the octree in the background included.
+  const chain = chainSpans(entries.map(([, s]) => s).filter((s) => s?.startEpochMs != null))
   return {
     stages: Object.fromEntries(entries.map(([key, s]) => [key, stageRecord(s, samples)])),
     total: {
-      wallSeconds: result?.totalSeconds ?? (start != null && end != null ? seconds(end - start) : null),
-      ...resources(samples, start, end),
+      wallSeconds: result?.totalSeconds ?? null,
+      engineSeconds: chain && spansSeconds(chain),
+      ...resources(samples, chain),
     },
     gaps: result?.gaps ?? null,
   }
@@ -212,7 +238,7 @@ export function pairsOf(records) {
 }
 
 export const METRICS = {
-  time: ['wallSeconds', 'engineSeconds'],
+  time: ['engineSeconds', 'wallSeconds'],
   memory: [
     'peakPssBytes',
     'peakAnonBytes',
@@ -224,6 +250,9 @@ export const METRICS = {
   ],
   quality: [],
 }
+
+/** Whether a metric is only reported: the wall time holds the bench's own work. */
+export const isInformation = (metric) => metric === 'wallSeconds'
 
 const valueOf = (r, stage, metric) => (stage === 'total' ? r.total : r.stages[stage])?.[metric]
 
@@ -251,6 +280,10 @@ export function compare(records, { limit } = {}) {
     for (const metric of METRICS[first?.mode] ?? []) {
       const r = ratioOf(pairs, stage, metric)
       if (!r) continue
+      if (isInformation(metric)) {
+        rows.push({ stage, metric, ...r, information: true, verdict: null })
+        continue
+      }
       const short = r.pairs < (first.pairs ?? r.pairs)
       const proved = !limit || (!short && narrowEnough(r.halfWidth, limit))
       rows.push({ stage, metric, ...r, verdict: proved ? null : 'not proved' })

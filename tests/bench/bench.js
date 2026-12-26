@@ -182,6 +182,8 @@ const engine = (work) =>
     return out
   })
 
+const editClouds = (...args) => engine(() => recon.editClouds(...args))
+
 // A stage's keys that are no dialog setting but an internal tuning value (`sfm.secondaryMinImages`,
 // `sfm.baSolver.direct`) are set as Debug ▸ Flags sets them, checked as the console's `set`
 // checks them, for this stage only: the run logs them as changed flags. A key that is
@@ -844,11 +846,13 @@ window.bench = {
     // This model's georeference as the merge will find it: kept on disk, and still valid.
     const georefBefore = { stored: recon.georef?.method ?? null, valid: recon.validGeoref?.method ?? null }
     const t0 = performance.now()
-    const r = await useProjectMerge().importProjectInto(
-      src.id,
-      () => {},
-      () => false,
-      { model, align },
+    const r = await engine(() =>
+      useProjectMerge().importProjectInto(
+        src.id,
+        () => {},
+        () => false,
+        { model, align },
+      ),
     )
     const seconds = (performance.now() - t0) / 1000
     const cloud = recon.mainSparseCloud
@@ -1000,7 +1004,7 @@ window.bench = {
     const fx = (c) => [...new Set([...c.cameras.values()].map((cam) => +cam.K.fx.toFixed(2)))]
     const was = { fx: fx(before), points: before.points.length, positions: fit(before) }
     const t0 = performance.now()
-    const r = await recon.editClouds({
+    const r = await editClouds({
       mode,
       sourceIds: [before.id],
       settings: { ...settings, createdAt: before.createdAt },
@@ -1066,7 +1070,7 @@ window.bench = {
       unit,
       name: 'Bench bar',
     })
-    const fit = await recon.fitScaleBars()
+    const fit = await engine(() => recon.fitScaleBars())
     return {
       modelDistance: model,
       knownDistance: model * factor,
@@ -1097,7 +1101,7 @@ window.bench = {
       const copc = copcReadsInPlace(full, { minPoints: stream ? 0 : COPC_IN_PLACE_MIN_POINTS })
       if (stream || copc) {
         const t0 = performance.now()
-        const c = await (copc ? recon.importCopcCloud : recon.importStreamedCloud)(file, report)
+        const c = await engine(() => (copc ? recon.importCopcCloud : recon.importStreamedCloud)(file, report))
         return {
           ok: !!c,
           streamed: true,
@@ -1116,12 +1120,12 @@ window.bench = {
     }, 100)
     const t0 = performance.now()
     try {
-      const { parsed, stats } = await parseCloudFile(file, { onLog: (m, l, c) => useLog().log(m, l, c) })
-      const parseSeconds = (performance.now() - t0) / 1000
-      const ok = recon.importCloud(
-        applyImportTransform(parsed, { onLog: (m, l, c) => useLog().log(m, l, c) }),
-        file.name,
-      )
+      const onLog = (m, l, c) => useLog().log(m, l, c)
+      const { ok, stats, parseSeconds } = await engine(async () => {
+        const { parsed, stats } = await parseCloudFile(file, { onLog })
+        const parseSeconds = (performance.now() - t0) / 1000
+        return { ok: recon.importCloud(applyImportTransform(parsed, { onLog }), file.name), stats, parseSeconds }
+      })
       const c = recon.clouds[recon.clouds.length - 1]
       return {
         ok,
@@ -1264,7 +1268,7 @@ window.bench = {
     const file = document.getElementById('bench-project-file')?.files?.[0]
     if (!file) throw new Error('openProjectFile: no file on #bench-project-file')
     const t0 = performance.now()
-    const id = await projects.importProject(file, { onLog: (m, l, c) => useLog().log(m, l, c) })
+    const id = await engine(() => projects.importProject(file, { onLog: (m, l, c) => useLog().log(m, l, c) }))
     const importSeconds = (performance.now() - t0) / 1000
     return { importSeconds, bytes: file.size, ...(await window.bench.reopen(id)) }
   },
@@ -1343,11 +1347,13 @@ window.bench = {
       }
     })
     const t0 = performance.now()
-    const vis = overlapVisibility(recon.mainSparseCloud.points, cameras, { maxAngle, maxPoints: 10000 })
-    const keep = chooseOverlapSubset(vis, cameras.length, { coverage })
-    const off = cameras.filter((c, i) => !keep[i]).map((c) => c.id)
-    imagesStore.setImagesEnabled(off, false)
-    await flushPersistence()
+    const off = await engine(() => {
+      const vis = overlapVisibility(recon.mainSparseCloud.points, cameras, { maxAngle, maxPoints: 10000 })
+      const keep = chooseOverlapSubset(vis, cameras.length, { coverage })
+      const off = cameras.filter((c, i) => !keep[i]).map((c) => c.id)
+      imagesStore.setImagesEnabled(off, false)
+      return off
+    })
     return { enabled: cameras.length, kept: cameras.length - off.length, ms: performance.now() - t0 }
   },
 
@@ -1368,7 +1374,7 @@ window.bench = {
   async pruneclouds({ meshes = false, all = false } = {}) {
     const main = all ? null : recon.mainDenseCloud?.id
     const drop = recon.clouds.filter((c) => (c.kind === 'dense' && c.id !== main) || (c.kind === 'mesh' && !meshes))
-    for (const c of drop) recon.removeCloud(c.id)
+    await engine(() => drop.forEach((c) => recon.removeCloud(c.id)))
     await new Promise((r) => setTimeout(r, 3000)) // the save it schedules
     return { removed: drop.map((c) => c.name), kept: recon.clouds.map((c) => `${c.kind}:${c.name}`) }
   },
@@ -1508,7 +1514,7 @@ window.bench = {
         pages: c.texture.pages.map((p) => ({ ...p })),
         groups: c.texture.groups.map((g) => ({ ...g })),
       }
-      const { blob, ext } = await exportMeshFile({ mesh, format, texture, name: 'textured' })
+      const { blob, ext } = await engine(() => exportMeshFile({ mesh, format, texture, name: 'textured' }))
       window.__benchExports.push(blob)
       files.push({ format, ext, size: blob.size, seconds: (performance.now() - t0) / 1000 })
     }
@@ -1615,18 +1621,22 @@ window.bench = {
     async function runExport() {
       if (kind === 'project') {
         const t0 = performance.now()
-        const r = await projects.exportProject(projects.currentProjectId, {
-          includeDerived: settings.includeDerived ?? true,
-          onLog: (m, l, c) => useLog().log(m, l, c),
-        })
+        const r = await engine(() =>
+          projects.exportProject(projects.currentProjectId, {
+            includeDerived: settings.includeDerived ?? true,
+            onLog: (m, l, c) => useLog().log(m, l, c),
+          }),
+        )
         return { seconds: (performance.now() - t0) / 1000, ...r }
       }
       if (kind === 'keypoints' || kind === 'matches') {
         // The sidebar's Keypoints / Matches JSON downloads (exports/tabular.js).
         const t0 = performance.now()
-        await (kind === 'keypoints'
-          ? ex.doExportKeypoints({ format: 'json', ...settings })
-          : ex.doExportMatches({ format: 'json', content: 'matches', ...settings }))
+        await engine(() =>
+          kind === 'keypoints'
+            ? ex.doExportKeypoints({ format: 'json', ...settings })
+            : ex.doExportMatches({ format: 'json', content: 'matches', ...settings }),
+        )
         return { seconds: (performance.now() - t0) / 1000 }
       }
       // Unnamed: the newest computed cloud, the one this run made. A reopened profile still
@@ -1644,7 +1654,7 @@ window.bench = {
       } else if (target) ex.openCloudExport(target.id)
       else ex.exportKind.value = kind
       const t0 = performance.now()
-      await ex.onExportRun(settings)
+      await engine(() => ex.onExportRun(settings))
       return { seconds: (performance.now() - t0) / 1000 }
     }
   },
@@ -1656,7 +1666,7 @@ window.bench = {
     const files = {}
     for (const f of list) files[f.name] = new Uint8Array(await f.arrayBuffer())
     const t0 = performance.now()
-    const ok = recon.importColmapModel(files)
+    const ok = await engine(() => recon.importColmapModel(files))
     const cloud = recon.mainSparseCloud
     return {
       ok,
@@ -1671,7 +1681,7 @@ window.bench = {
   // runner reads the files): dense then runs on known poses, e.g. ETH3D's ground truth.
   async importColmap({ files }) {
     const t0 = performance.now()
-    const ok = recon.importColmapModel(files)
+    const ok = await engine(() => recon.importColmapModel(files))
     const cloud = recon.mainSparseCloud
     return {
       ok,
@@ -1841,7 +1851,7 @@ window.bench = {
       ...overrides,
     }
     const t0 = performance.now()
-    const { calibration, perImage } = await images.detectReseauForSensor({ sensor, settings })
+    const { calibration, perImage } = await engine(() => images.detectReseauForSensor({ sensor, settings }))
     if (calibration) sensorsStore.setFiducialCalibration(sensor.id, calibration)
     const fits = images.images
       .map((img) => {
@@ -1861,10 +1871,8 @@ window.bench = {
     const sensor = sensorsStore.sensors[0]
     if (!sensor) return { error: 'no sensor' }
     const t0 = performance.now()
-    const { pairs } = await images.stitchReseauHalvesForSensor({
-      sensor,
-      settings: { ...RESEAU_DEFAULTS, ...overrides },
-    })
+    const settings = { ...RESEAU_DEFAULTS, ...overrides }
+    const { pairs } = await engine(() => images.stitchReseauHalvesForSensor({ sensor, settings }))
     const fits = pairs.flatMap((p) => p.fits ?? [])
     return {
       seconds: (performance.now() - t0) / 1000,
@@ -1880,7 +1888,7 @@ window.bench = {
     if (!sensor) return { error: 'no sensor' }
     const t0 = performance.now()
     const { removeStrips, ...settings } = { ...PANORAMIC_DEFAULTS, ...overrides }
-    const { strips } = await images.splitPanoramicForSensor({ sensor, settings, removeStrips })
+    const { strips } = await engine(() => images.splitPanoramicForSensor({ sensor, settings, removeStrips }))
     return { seconds: (performance.now() - t0) / 1000, images: images.images.length, strips }
   },
   // One static mask for every image (fiducial borders, data strip): a PNG data URL,
@@ -1961,8 +1969,8 @@ window.bench = {
     if (req.object === 'centre' || req.object === 'model') await provideModels(OBJECT_MODEL_IDS)
     const progress = { open() {}, report() {}, close: async () => {}, aborted: { value: false } }
     const t0 = performance.now()
-    await useAutoMaskRun(progress).runAutoMask({ ...req, imageIds: images.images.map((i) => i.id) })
-    await flushPersistence()
+    const imageIds = images.images.map((i) => i.id)
+    await engine(() => useAutoMaskRun(progress).runAutoMask({ ...req, imageIds }))
     return {
       settings: opts,
       masked: images.images.filter((i) => i.mask).length,
@@ -2162,15 +2170,17 @@ window.bench = {
       matcher: used,
       prior,
       coverage,
-    } = await findGcpCandidates({
-      referenceId: ref.id,
-      band,
-      matcher,
-      limit,
-      demId: refDem.id,
-      onLog: (m, level, ctx) => useLog().log(m, level, ctx),
-      stableSetId: stableSet?.id ?? null,
-    })
+    } = await engine(() =>
+      findGcpCandidates({
+        referenceId: ref.id,
+        band,
+        matcher,
+        limit,
+        demId: refDem.id,
+        onLog: (m, level, ctx) => useLog().log(m, level, ctx),
+        stableSetId: stableSet?.id ?? null,
+      }),
+    )
     const chosen = candidates.filter((c) => c.confidence >= minConfidence)
     let filled = 0
     for (const c of chosen) {
@@ -2252,7 +2262,7 @@ window.bench = {
     const ref = useExternalStore().rasters.find((r) => r.name === dem || r.name.startsWith(dem))
     if (!ref) return { error: `reference DEM ${dem} not imported` }
     const stableSet = stable ? useFootprintsStore().sets.find((s) => s.name === stable) : null
-    const cmp = await qr.demReferenceComparison(ref.id, { stableSetId: stableSet?.id ?? null })
+    const cmp = await engine(() => qr.demReferenceComparison(ref.id, { stableSetId: stableSet?.id ?? null }))
     const out = { stats: cmp?.stats ?? null, compared: cmp?.compared ?? 0, coreg: cmp?.coreg ?? null }
     // Each ground point: its coordinates and the fit's residual (triangulated − GCP).
     if (!recon.validGeoref) await recon.georeference()
@@ -2279,13 +2289,15 @@ window.bench = {
     const stableSet = stable ? useFootprintsStore().sets.find((s) => s.name === stable) : null
     if (stable && !stableSet) return { error: `layer ${stable} not imported` }
     const t0 = performance.now()
-    const { result, record } = await useDemCoregistration().run({
-      demId: recon.dem?.id,
-      referenceId: ref.id,
-      stableSetId: stableSet?.id ?? null,
-      ...COREG_DEFAULTS,
-      ...steps,
-    })
+    const { result, record } = await engine(() =>
+      useDemCoregistration().run({
+        demId: recon.dem?.id,
+        referenceId: ref.id,
+        stableSetId: stableSet?.id ?? null,
+        ...COREG_DEFAULTS,
+        ...steps,
+      }),
+    )
     return {
       seconds: (performance.now() - t0) / 1000,
       shift: result.shift,
@@ -2415,7 +2427,7 @@ window.bench = {
         .map((e) => e.message)
     const t0 = performance.now()
     const tf = transformFromEuler({ translate: translateFrac.map((f) => f * diag), rotateDeg, scale: 1, pivot: c0 })
-    const moved = await recon.editClouds({
+    const moved = await editClouds({
       mode: 'transform',
       sourceIds: [src.id],
       settings: { matrix: matrixFromTransform(tf) },
@@ -2451,7 +2463,7 @@ window.bench = {
       [ia, ib, ic].map((i, k) => ({ src: at(moved, i), dst: at(src, i).map((v, j) => v + noise[k][j]) })),
       { scale: false },
     )
-    const paired = await recon.editClouds({
+    const paired = await editClouds({
       mode: 'transform',
       sourceIds: [moved.id],
       settings: { matrix: matrixFromTransform(fit.transform) },
@@ -2459,7 +2471,7 @@ window.bench = {
     })
     const nIcp = useLog().entries.value.length
     const icpSettings = { ...ICP_DEFAULTS, ...icp }
-    const aligned = await recon.editClouds({
+    const aligned = await editClouds({
       mode: 'icp',
       sourceIds: [paired.id, ref.id],
       settings: icpSettings,
@@ -2467,7 +2479,7 @@ window.bench = {
     })
     const icpLog = lines(nIcp).filter((m) => m.startsWith('ICP'))
     const nDist = useLog().entries.value.length
-    await recon.editClouds({
+    await editClouds({
       mode: 'distance',
       sourceIds: [aligned.id, ref.id],
       settings: { ...DISTANCE_DEFAULTS, ...distance },
@@ -2525,8 +2537,8 @@ window.bench = {
     const { useExternalStore } = await import('/src/stores/useExternalStore.js')
     const ext = useExternalStore()
     const g = useGcpsStore()
-    const fill = await g.fillZFromReferenceDem(ext.sampleReferenceDem, { overwrite: true })
-    const rows = await g.checkZAgainstReferenceDem(ext.sampleReferenceDem)
+    const fill = await engine(() => g.fillZFromReferenceDem(ext.sampleReferenceDem, { overwrite: true }))
+    const rows = await engine(() => g.checkZAgainstReferenceDem(ext.sampleReferenceDem))
     const dz = rows.map((r) => r.dz).filter((v) => v != null)
     const mean = dz.reduce((a, v) => a + v, 0) / (dz.length || 1)
     const rms = Math.sqrt(dz.reduce((a, v) => a + v * v, 0) / (dz.length || 1))
@@ -2550,9 +2562,13 @@ window.bench = {
     const file = document.getElementById('bench-raster-file')?.files?.[0]
     if (!file) throw new Error('importRasterFile: no file on #bench-raster-file')
     const t0 = performance.now()
-    const rec = await ext.importRaster(file)
-    const t1 = performance.now()
-    await ext.flushPendingWork()
+    let t1 = t0
+    const rec = await engine(async () => {
+      const rec = await ext.importRaster(file)
+      t1 = performance.now()
+      await ext.flushPendingWork()
+      return rec
+    })
     const t2 = performance.now()
     if (rec && (verticalDatum !== undefined || verticalAccuracy !== undefined))
       await ext.setRasterAccuracy(rec.id, { verticalDatum, verticalAccuracy })
@@ -2591,7 +2607,7 @@ window.bench = {
     const t0 = performance.now()
     for (const [x, y] of points) {
       const t = performance.now()
-      const r = await ext.sampleReferenceDem(x, y, { rasterId: meta.id })
+      const r = await engine(() => ext.sampleReferenceDem(x, y, { rasterId: meta.id }))
       out.push({
         x,
         y,
@@ -2616,8 +2632,11 @@ window.bench = {
     const ext = useExternalStore()
     const meta = ext.rasters.at(-1)
     const t0 = performance.now()
-    const ok = await ext.setRasterStyle(meta.id, { ...meta.style, loPct, hiPct })
-    await ext.flushPendingWork()
+    const ok = await engine(async () => {
+      const ok = await ext.setRasterStyle(meta.id, { ...meta.style, loPct, hiPct })
+      await ext.flushPendingWork()
+      return ok
+    })
     return { ok, seconds: (performance.now() - t0) / 1000 }
   },
 
@@ -2640,7 +2659,7 @@ window.bench = {
             ? { methods: ['sor'], sor: { k: F.sorK, stdRatio: F.sorStdRatio }, split }
             : { k: N.k, orient: { kind: 'up' }, split }
         const t0 = performance.now()
-        const c = await recon.editClouds({ mode, sourceIds: [src.id], settings, name: `${mode} ${split}` }, report)
+        const c = await editClouds({ mode, sourceIds: [src.id], settings, name: `${mode} ${split}` }, report)
         out.push({ mode, split, seconds: (performance.now() - t0) / 1000, points: c?.count ?? 0 })
         results[`${mode}-${split}`] = c
       }
@@ -2675,7 +2694,7 @@ window.bench = {
       const b = src.lod.bounds
       const mid = [0, 1].map((k) => (b.min[k] + b.max[k]) / 2)
       const half = [0, 1].map((k) => (b.max[k] - b.min[k]) * 0.15)
-      const crop = await recon.editClouds(
+      const crop = await editClouds(
         {
           mode: 'crop',
           sourceIds: [src.id],
@@ -2688,7 +2707,7 @@ window.bench = {
         report,
       )
       const offset = [0.8, -0.5, 0.3]
-      const moved = await recon.editClouds(
+      const moved = await editClouds(
         {
           mode: 'transform',
           sourceIds: [src.id],
@@ -2708,7 +2727,7 @@ window.bench = {
         report,
       )
       const t0 = performance.now()
-      const aligned = await recon.editClouds(
+      const aligned = await editClouds(
         { mode: 'icp', sourceIds: [moved.id, crop.id], settings: { ...ICP_DEFAULTS, maxDistance: 2 }, name: 'aligned' },
         report,
       )
@@ -2729,7 +2748,7 @@ window.bench = {
             ? { methods: ['sor'], sor: { k: F.sorK, stdRatio: F.sorStdRatio }, split }
             : { ...G, frame: null, metresPerUnit: 1, unitLabel: 'm', cameras: [], split }
         const t0 = performance.now()
-        const c = await recon.editClouds({ mode, sourceIds: [src.id], settings, name: `${mode} ${split}` }, report)
+        const c = await editClouds({ mode, sourceIds: [src.id], settings, name: `${mode} ${split}` }, report)
         runs.push({
           mode,
           split,
@@ -2759,7 +2778,7 @@ window.bench = {
       const runs = []
       for (const split of splits) {
         const t0 = performance.now()
-        const out = await recon.editClouds(
+        const out = await editClouds(
           {
             mode: 'mesh-decimate',
             sourceIds: [m.id],
@@ -2786,7 +2805,7 @@ window.bench = {
     const steps = []
     const run = async (label, mode, from, settings) => {
       const t0 = performance.now()
-      const out = await recon.editClouds({ mode, sourceIds: [from.id], settings, name: label }, report)
+      const out = await editClouds({ mode, sourceIds: [from.id], settings, name: label }, report)
       steps.push({
         label,
         mode,
@@ -2822,7 +2841,7 @@ window.bench = {
   async georef({ enablePoses = false } = {}) {
     if (enablePoses) for (const p of poses.poses) p.enabled = true
     const t0 = performance.now()
-    const g = await recon.georeference()
+    const g = await engine(() => recon.georeference())
     return {
       seconds: (performance.now() - t0) / 1000,
       ok: !!g,

@@ -18,7 +18,7 @@ import { describeBuild, freeze } from './build.mjs'
 import { runCampaign } from './campaign.mjs'
 import { createClockLock, releaseAtEnd } from './gpu-lock.mjs'
 import { readPlan } from './plan.mjs'
-import { appendRecord, compare, METRICS, pairsOf, ratioOf, readRecords } from './records.mjs'
+import { appendRecord, compare, isInformation, METRICS, pairsOf, ratioOf, readRecords } from './records.mjs'
 import { createExecutor, removeProfiles, systemClock, systemSensors } from './run.mjs'
 import { pairsNeeded } from './stats.mjs'
 
@@ -185,7 +185,7 @@ function ratio(path, flags) {
   for (const r of report.rows)
     console.log(
       `${r.stage.padEnd(14)} ${r.metric.padEnd(15)} ${fixed(r.ratio)}  [${fixed(r.low)}, ${fixed(r.high)}]  ` +
-        `n=${r.pairs}${r.verdict ? `  ${r.verdict}` : ''}`,
+        `n=${r.pairs}${r.information ? '  information' : r.verdict ? `  ${r.verdict}` : ''}`,
     )
   for (const f of report.failures)
     console.log(`run ${f.seq} (${f.side}${f.warmup ? ', warm-up' : ''}): ${f.state}: ${f.reason}`)
@@ -199,7 +199,7 @@ function pairsFor(path, flags) {
   if (pairs.length < 2) throw new Error(`no complete block in ${path}`)
   const stages = [...new Set(pairs.flatMap(({ a }) => Object.keys(a.stages))), 'total']
   for (const stage of stages)
-    for (const metric of METRICS[records[0].mode]) {
+    for (const metric of METRICS[records[0].mode].filter((m) => !isInformation(m))) {
       const r = ratioOf(pairs, stage, metric)
       if (r?.sd == null) continue
       const n = pairsNeeded(r.sd, limit)

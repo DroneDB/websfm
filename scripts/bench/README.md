@@ -102,15 +102,17 @@ The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's 
 | field | holds |
 |---|---|
 | `startEpochMs`, `endEpochMs` | first to last moment the app worked on the stage (its saves included); what a sampler's readings are matched against |
-| `engineSeconds` | the app's time in that interval |
+| `engineSpans`, `engineSeconds` | when the app worked in that interval, and how long in all; null for a stage that does not tell (`ui:findgcps`), empty and 0 for the bench's own checks |
 | `benchSeconds` | the bench's own time for the stage: hashing, checks, waits, files, inside the interval and in the gap after it |
 | `backend` | `webgpu`, `wasm` or `mixed` for the stages with `expect` (below), else null |
 | `units` | match: pairs matched on the GPU and on the CPU |
 | `gpuPasses`, `gpuIdleMs` | with `measureGpu`: per kind of pass its count and GPU ms; the ms between passes (null when more than one worker ran them) |
+| `gpuPassesDropped` | how many passes could not be timed, when any: the times above are then only a part |
 | `digest` | `sha256:…` of what the stage made (below) |
 | `metrics` | the stage's plain numbers |
 
-and for the run `totalSeconds`, `gaps` (the time in no stage, each with the stage it
+and for the run `totalSeconds`, `engineSeconds` (the app's time in all stages, a time that two
+share counted once), `gaps` (the time in no stage, each with the stage it
 follows), `adapter`, `browserVersion`, and `error` when the run stopped. Stages and gaps
 add up to the total within 1 s; the runner fails a run where they do not.
 

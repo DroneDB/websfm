@@ -1,7 +1,8 @@
 import { test, expect } from './fixtures.js'
 
 // No octree build runs beside a processing step: one that runs when the step starts is
-// stopped, its files leave OPFS, and it is built again after the step.
+// stopped, its files leave OPFS, and it is built again after the step. An export that waits
+// for the octree gets it then.
 
 test('a mesh run stops the octree build, whose files go, and the build starts again', async ({ page }) => {
   test.setTimeout(180_000)
@@ -60,9 +61,13 @@ test('a mesh run stops the octree build, whose files go, and the build starts ag
     }
     const builtBefore = store.clouds.some((c) => c.lod)
 
+    let exported = null
+    store.buildCloudLod(store.clouds.at(-1).id).then((meta) => (exported = meta))
+
     // The mesh reports its first progress once the build has stopped.
     let listing
     await store.generateMesh({ sourceId: sphere.id, depth: 6, tiles: 'off' }, () => (listing ??= octreeFiles()))
+    window.__octreeForExport = () => exported?.points ?? 0
     return { builtBefore, during: await listing, meshes: store.clouds.filter((c) => c.kind === 'mesh').length }
   })
 
@@ -80,6 +85,7 @@ test('a mesh run stops the octree build, whose files go, and the build starts ag
       { timeout: 120_000 },
     )
     .toBe(4_500_000)
+  await expect.poll(() => page.evaluate(() => window.__octreeForExport())).toBe(4_500_000)
   expect(errors).toEqual([])
 })
 

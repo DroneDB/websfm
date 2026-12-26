@@ -56,7 +56,11 @@ function handleMessage(e) {
     roundTripMs: performance.now() - entry.started,
   })
   if (ok) entry.resolve(result)
-  else entry.reject(e.data.errorMsg ? userError(e.data.errorMsg) : new Error(error))
+  else {
+    const err = e.data.errorMsg ? userError(e.data.errorMsg) : new Error(error)
+    if (e.data.errorCode != null) err.code = e.data.errorCode
+    entry.reject(err)
+  }
   if (fatal) retireWorker(entry.worker, error)
   endStoppedWorkers()
 }
@@ -722,7 +726,8 @@ export function segmentEncode(uuid, url, options = {}, { onLog } = {}) {
 
 // segmentDecode: run the decoder for `points` ([{ x, y, positive }] in the
 // encoded raster's pixel space) against the cached embedding. Resolves to
-// { uuid, width, height, mask: Uint8Array(w·h), iou, ms }.
+// { uuid, width, height, mask: Uint8Array(w·h), iou, ms }; rejects with the code
+// NO_EMBEDDING (core/segment/sam2.js) when the worker has none for the image.
 export function segmentDecode(uuid, points, options = {}, { onLog } = {}) {
   return call('segmentDecode', [uuid, points, options], {
     worker: 0,

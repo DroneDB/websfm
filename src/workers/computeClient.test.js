@@ -67,6 +67,14 @@ function poolWithJobs(slots) {
 }
 const reply = (w, k = 0) => w.onmessage({ data: { id: w.sent[k].id, ok: true, result: 'done' } })
 
+it('passes on the code of the error a job failed with', async () => {
+  const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+  const w = pool[0]
+  w.onmessage({ data: { id: w.sent[0].id, ok: false, error: 'gone', errorCode: 'no-embedding' } })
+  expect(await jobs[0]).toMatchObject({ message: 'gone', code: 'no-embedding' })
+  client.terminateAll('reset for this test')
+})
+
 describe('endIdleWorkers', () => {
   it('ends every slot with no job while another works, and a later call gets a fresh one', async () => {
     const { pool, jobs } = poolWithJobs([{ worker: 0 }])

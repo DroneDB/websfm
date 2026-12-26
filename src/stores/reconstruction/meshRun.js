@@ -47,6 +47,8 @@ export function createMeshRun({
   save,
   textureForMesh = null,
   upsertMeshCloud,
+  // As in productRuns.js: it may wait, so the run reads its inputs before it.
+  withLodBuildsHeld = (step) => step(),
 }) {
   // Build Mesh ▸ Auto depth's inputs for the dialog (core/products/mesh.js meshDepthBasis):
   // a strided sample of the source, clipped by the Region as generateMesh clips it, with
@@ -140,6 +142,17 @@ export function createMeshRun({
       log('Mesh: no point of the source lies inside the region', 'warn', 'Products')
       return
     }
+    const photos = mainSparseCloud?.value?.cameras?.size ?? 0
+    return withLodBuildsHeld(() =>
+      buildMesh({ tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
+    )
+  }
+
+  // generateMesh's run, on the inputs it read when it was started.
+  async function buildMesh(
+    { tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+    onProgress,
+  ) {
     // A shared cloud (core/bigArray.js, past 178 M points) goes as a view of itself:
     // nothing can detach it, and a copy would be one buffer over 2 GiB.
     const posCopy = clipped ? clipped.pos : postableCopy(dense.pos)
@@ -159,7 +172,6 @@ export function createMeshRun({
     // The bar: the surface, then the texture, each with its share (a bar never goes back,
     // so a texture counted from 0 again would sit behind a full bar); the steps it lists:
     // the surface's (one, or the tiles') and the texture.
-    const photos = mainSparseCloud?.value?.cameras?.size ?? 0
     const textured = !!(texture && photos && textureForMesh)
     const tiled = POOL_SIZE > 1 && meshSettings.tiles !== 'off'
     const steps = meshSteps({ tiled, textured })

@@ -18,9 +18,10 @@ const HOLDING_BLOCKS = new Set(['gen-dem', 'gen-ortho', 'gen-mesh', 'texture-mes
 // per run, so a cleanup chain can hand its newest cloud to the next tool), `measure(metric)`
 // (a Quality Gate's value, with the same context), `openInteractive(type)` and `recordRun(snapshot)`.
 // Optional `checkSources()` → a warning message or null: whether every image can still
-// be read, asked once before a run that has a block reading pixels. `holdBuilds()` → the
-// function that lets the hold go: keeps octree builds from starting while a run that has
-// a DEM, orthophoto, mesh or texture stage lasts, so none starts between two stages.
+// be read, asked once before a run that has a block reading pixels. `holdBuilds({ stop })` →
+// the function that lets the hold go: keeps octree builds from starting (`stop`: and stops
+// one that runs) up to the end of the run's last DEM, orthophoto, mesh or texture stage, so
+// none starts between two stages. They run while the workflow waits for the user.
 export function useWorkflowRunner({
   state,
   runAutomated,
@@ -146,7 +147,22 @@ export function useWorkflowRunner({
       return nextActive(to)
     }
     let jumpTo
-    const releaseBuilds = blocks.some((b, i) => active[i] && HOLDING_BLOCKS.has(b.type)) ? holdBuilds() : null
+    const lastHolding = blocks.findLastIndex((b, i) => active[i] && HOLDING_BLOCKS.has(b.type))
+    let releaseBuilds = null
+    let waited = false
+    const letBuildsRun = () => {
+      releaseBuilds?.()
+      releaseBuilds = null
+    }
+    const holdBuildsAt = (index) => {
+      if (index > lastHolding) letBuildsRun()
+      else releaseBuilds ??= holdBuilds({ stop: waited })
+    }
+    const askUser = (value) => {
+      letBuildsRun()
+      waited = true
+      return waitForDecision(value)
+    }
     try {
       for (let index = nextActive(fromIndex); index < blocks.length; index = jumpTo ?? nextActive(index + 1)) {
         jumpTo = null
@@ -155,6 +171,7 @@ export function useWorkflowRunner({
           outcome = 'stopped'
           break
         }
+        holdBuildsAt(index)
         const spec = WORKFLOW_BLOCK_BY_ID.get(block.type)
         if (!spec) continue
         currentBlockId.value = block.id
@@ -214,7 +231,7 @@ export function useWorkflowRunner({
             onLog(`Workflow stopped — ${error}`, 'error', 'Workflow')
             break
           }
-          const answer = await waitForDecision({ kind: 'gate', blockId: block.id, message })
+          const answer = await askUser({ kind: 'gate', blockId: block.id, message })
           record.decision = answer === 'continue' ? 'continue' : 'stop'
           if (answer !== 'continue') {
             outcome = 'stopped'
@@ -232,7 +249,7 @@ export function useWorkflowRunner({
           }
           if (reuse === 'ask') {
             setStatus(block.id, 'paused', 'Existing output is valid')
-            const answer = await waitForDecision({
+            const answer = await askUser({
               kind: 'reuse',
               blockId: block.id,
               message: msg('workflowBuilder.run.reuse', { block: msg(`workflowBuilder.block.${block.type}`) }),
@@ -245,13 +262,14 @@ export function useWorkflowRunner({
               setStatus(block.id, 'reused', 'User chose existing output')
               continue
             }
+            holdBuildsAt(index)
           }
         }
 
         if (!spec.automated) {
           setStatus(block.id, 'waiting', 'Complete the opened command, then continue')
           openInteractive(block.type)
-          const answer = await waitForDecision({
+          const answer = await askUser({
             kind: 'interactive',
             blockId: block.id,
             message: msg('workflowBuilder.run.interactive', { block: msg(`workflowBuilder.block.${block.type}`) }),
@@ -289,7 +307,7 @@ export function useWorkflowRunner({
       if (currentBlockId.value) setStatus(currentBlockId.value, 'failed', error)
       onLog(`Workflow failed: ${error}`, 'error', 'Workflow')
     } finally {
-      releaseBuilds?.()
+      letBuildsRun()
       const finishedAt = new Date().toISOString()
       recordRun({
         workflow: JSON.parse(JSON.stringify(workflow)),

@@ -739,12 +739,16 @@ async function onFootprintFromPoses(settings) {
     return
   }
   const controller = new AbortController()
-  exportProgress.open(msg('progress.title.footprints'), 1, () => controller.abort(), { indeterminate: true })
+  const run = exportProgress.open(msg('progress.title.footprints'), 1, () => controller.abort(), {
+    indeterminate: true,
+    source: 'Poses',
+  })
+  if (!run) return
   let result = null
   try {
     result = await computeFootprints(settings, { signal: controller.signal })
   } finally {
-    await exportProgress.close(!!result && !result.cancelled && result.computed > 0)
+    await run.close(!!result && !result.cancelled && result.computed > 0)
   }
   if (result.computed > 0 && result.setId) zoomToVectorSet(result.setId)
 }

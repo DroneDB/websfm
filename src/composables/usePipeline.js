@@ -11,7 +11,7 @@ import { FUSION_STEPS, SPARSE_STEPS } from '../core/runSteps.js'
 import { isMsg, msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
 import { dialogRunTitle } from './useDialogBusy.js'
-import { runLocked, runLockTitle } from './useRunLock.js'
+import { stepRunning, runLockTitle } from './useRunLock.js'
 import { dropRunTime } from './useRunTimes.js'
 import { lodWait } from '../stores/reconstruction/cloudLod.js'
 import { createRunEstimate } from '../core/dronedb/capacityGateEstimate.js'
@@ -238,8 +238,10 @@ export function usePipeline({
     errorsAtStart = useLog().errorCount()
     progressOpen.value = true
     runLockTitle.value = title
-    runLocked.value = true
+    stepRunning.value = true
   }
+  // The run that has the card, as openIfFree gave it out; null once it has closed.
+  let current = null
   // The session's error-line count when the run started (finishRun).
   let errorsAtStart = 0
   // The console source of the running run (its opts.source).
@@ -253,7 +255,8 @@ export function usePipeline({
     resetRun()
     // The step is done and its result kept: an edit made while the full bar is still up
     // (an undo right after a filter) need not wait for the card to go.
-    runLocked.value = false
+    stepRunning.value = false
+    current = null
     lastRun.value = {
       title: progressTitle.value,
       ok,
@@ -322,7 +325,10 @@ export function usePipeline({
   }
 
   // Open the progress card unless another run holds it (or the workers, as a dialog's
-  // own run does), which is refused with a log line under `opts.source`. → opened.
+  // own run does), which is refused with a log line under `opts.source`. The card counts
+  // as held until it is gone, its full bar included (between two stages of a workflow).
+  // → the run, or null when refused. Its report and close act on this run alone: after
+  // its end they do nothing, so no caller can end or move the card of another run.
   function openIfFree(title, total, onCancel, opts = {}) {
     const running = progressOpen.value ? progressTitle.value : dialogRunTitle.value
     if (running) {
@@ -331,10 +337,16 @@ export function usePipeline({
         'warn',
         opts.source,
       )
-      return false
+      return null
     }
     openProgress(title, total, onCancel, opts)
-    return true
+    const run = {
+      report: (...args) => (current === run ? report(...args) : undefined),
+      close: async (ok) => (current === run ? closeProgress(ok) : undefined),
+      aborted,
+    }
+    current = run
+    return run
   }
 
   // Open the progress modal, run `body`, and always close it again. Most store runs
@@ -640,7 +652,8 @@ export function usePipeline({
     // a frozen UI with no bar. Exposed rather than reimplemented so there stays
     // exactly one place that clamps the fraction monotonically and lands on 100%
     // once (see ProgressModal's 99% cap).
-    // `open` refuses (false, logged) while another run holds the card, as withProgress does.
-    progress: { open: openIfFree, report, close: closeProgress, aborted },
+    // `open` → the run ({ report, close, aborted }), or null (logged) while another run
+    // holds the card, as withProgress does: the caller then does not start its job.
+    progress: { open: openIfFree },
   }
 }

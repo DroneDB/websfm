@@ -32,7 +32,7 @@ const offeredRules = (req) => (HUB_BUILD ? { ...req, text: false, object: 'off' 
 // was done; the log has each photo. The dialog's preview runs the same rules on one
 // photo into a target kept aside (maskTarget.js).
 //
-// `progress`: usePipeline's progress contract ({ open, report, close, aborted }).
+// `progress`: usePipeline's progress card ({ open }).
 export function useAutoMaskRun(progress) {
   const imagesStore = useImagesStore()
   const modelsStore = useModelsStore()
@@ -181,10 +181,9 @@ export function useAutoMaskRun(progress) {
     await stopPreview()
 
     let cancelled = false
-    const isCancelled = () => cancelled || progress.aborted.value
     const t0 = performance.now()
     const steps = autoMaskSteps({ edges, text: req.text, content, object: object !== 'off' })
-    const opened = progress.open(
+    const run = progress.open(
       t('autoMask.title'),
       sized.length,
       () => {
@@ -197,7 +196,8 @@ export function useAutoMaskRun(progress) {
       },
       { unit: 'photos', steps, source: 'Images' },
     )
-    if (!opened) return { ok: false, cancelled: false, reason: 'Another run is in progress' }
+    if (!run) return { ok: false, cancelled: false, reason: 'Another run is in progress' }
+    const isCancelled = () => cancelled || run.aborted.value
     let parts = null
     let ok = true,
       failure = ''
@@ -207,7 +207,7 @@ export function useAutoMaskRun(progress) {
         req,
         storeMaskTarget(imagesStore),
         isCancelled,
-        sharedSteps(progress.report, steps, stepWeight(edges)),
+        sharedSteps(run.report, steps, stepWeight(edges)),
       )
     } catch (err) {
       ok = false
@@ -216,7 +216,7 @@ export function useAutoMaskRun(progress) {
       log(`Masks failed: ${why}`, 'error', 'Images')
       showToast(t('autoMask.failed'), { detail: txError(err), kind: 'error', ms: 6000 })
     } finally {
-      await progress.close(ok)
+      await run.close(ok)
     }
     if (!ok) return { ok: false, cancelled: false, reason: `Masks failed: ${failure}` }
     if (!parts) {

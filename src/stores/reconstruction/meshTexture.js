@@ -36,6 +36,8 @@ export function createMeshTexture({
   mainSparseCloud,
   reconStatus,
   save,
+  // As in productRuns.js: it may wait, so the run reads its inputs before it.
+  withLodBuildsHeld = (step) => step(),
 }) {
   // { sourceId, settings, name } → the new cloud, or null (refused, failed, empty).
   async function textureMesh({ sourceId, settings = {}, name } = {}, onProgress) {
@@ -45,6 +47,12 @@ export function createMeshTexture({
       log('Texture: choose a mesh to texture', 'warn', 'Products')
       return null
     }
+    const inputs = textureInputs()
+    return withLodBuildsHeld(() => buildTexturedMesh({ tRun, source, settings, name, inputs }, onProgress))
+  }
+
+  // textureMesh's run, on the inputs it read when it was started.
+  async function buildTexturedMesh({ tRun, source, settings, name, inputs }, onProgress) {
     const prev = reconStatus.value
     reconStatus.value = 'running'
     try {
@@ -52,6 +60,7 @@ export function createMeshTexture({
         { pos: source.pos.slice(), idx: source.idx.slice(), col: source.col?.slice() ?? null },
         settings,
         onProgress,
+        inputs,
       )
       if (!res) {
         reconStatus.value = prev
@@ -96,29 +105,36 @@ export function createMeshTexture({
     }
   }
 
+  // What a texture run reads of the project.
+  const textureInputs = () => ({
+    sparse: mainSparseCloud.value,
+    frameModel: frameModelFor.value,
+    images: images.value,
+  })
+
   // The photo texture of a mesh's geometry ({ pos, idx, col? }, copies the run may hand
   // over to the workers), from the registered photos of the main sparse model: the run's
   // { mesh (with uv, its vertices split along the seams), texture, summary }, or null
   // (logged) when no photo can texture it. Texture Mesh and Build Mesh ▸ Texture share it.
-  const textureGeometry = (geometry, settings = {}, onProgress) =>
+  const textureGeometry = (geometry, settings = {}, onProgress, inputs = textureInputs()) =>
     withMemoryStep('texture', settings, { gpu: !!settings.useGpu, source: 'Products' }, (step) =>
-      bakeTexture(geometry, step.settings, onProgress),
+      bakeTexture(geometry, step.settings, onProgress, inputs),
     )
 
-  async function bakeTexture({ pos, idx, col = null }, settings, onProgress) {
-    const cameras = mainSparseCloud.value?.cameras
+  async function bakeTexture({ pos, idx, col = null }, settings, onProgress, inputs) {
+    const { sparse, frameModel, images } = inputs
+    const cameras = sparse?.cameras
     if (!cameras?.size) {
       log('Texture: needs a sparse model with registered cameras', 'error', 'Products')
       return null
     }
-    const frameModel = frameModelFor.value
     // A rolling-shutter photo is read on its principal row's pose (RSH-4).
-    const rsWarps = rollingShutterWarps(cameras, mainSparseCloud.value.points)
-    const imagesByUuid = new Map(images.value.map((im) => [im.uuid, im]))
+    const rsWarps = rollingShutterWarps(cameras, sparse.points)
+    const imagesByUuid = new Map(images.map((im) => [im.uuid, im]))
     const views = []
     let unready = 0
     let disabled = 0
-    for (const im of images.value) {
+    for (const im of images) {
       const cam = cameras.get(im.uuid)
       if (!cam) continue
       // Disabled (core/imageEnabled.js): no colour from it.

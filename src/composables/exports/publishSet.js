@@ -61,11 +61,11 @@ async function rasterFiles(kind, record, { log }) {
   return [{ path: publishPath(kind), blob }]
 }
 
-async function cloudFiles(record, frame, { log }) {
+async function cloudFiles(record, frame, { log, signal }) {
   const blob = await cloudFileBlob(
     record,
     { format: 'laz', includeColor: true, applyGeoref: true },
-    { exportSimilarity: async () => frame.placement, log },
+    { exportSimilarity: async () => frame.placement, log, signal },
   )
   return [{ path: publishPath('cloud'), blob }]
 }

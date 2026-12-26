@@ -1,6 +1,6 @@
 import { computeSourceOf } from '../utils/image.js'
 import { ref, shallowRef } from 'vue'
-import { logitsToBinaryMask } from '../core/segment/sam2.js'
+import { logitsToBinaryMask, NO_EMBEDDING } from '../core/segment/sam2.js'
 import { segmentEncode, segmentDecode, segmentForget } from '../workers/computeClient.js'
 import { useModelsStore } from '../stores/useModelsStore.js'
 import { createRevision } from '../utils/revision.js'
@@ -108,6 +108,24 @@ export function useSmartSelect({ image, nativeSize, drawOverlay }) {
     }
   }
 
+  // Decode `pts`. The embedding is gone when its worker was ended (a processing step frees
+  // its memory, or was cancelled): then the photo is encoded again, once, and decoded.
+  // → null when that failed (smartStatus says how) or the candidate is not wanted any more.
+  async function decodePoints(pts, candidate) {
+    const { uuid } = image()
+    try {
+      return await segmentDecode(uuid, pts)
+    } catch (err) {
+      if (err?.code !== NO_EMBEDDING) throw err
+      if (!candidateRev.isCurrent(candidate)) return null
+      smartEnc = null
+      await ensureEncoded()
+      if (!smartEnc || !candidateRev.isCurrent(candidate)) return null
+      smartStatus.value = 'segmenting'
+      return segmentDecode(uuid, pts)
+    }
+  }
+
   // Decode the current smartPoints into a candidate segment, coalescing overlapping
   // clicks (one decode in flight; a click mid-decode re-runs afterward).
   async function runSmartDecode() {
@@ -123,12 +141,13 @@ export function useSmartSelect({ image, nativeSize, drawOverlay }) {
         smartDirty = false
         if (!smartEnc || !smartPoints.length) break // discarded/reset while the last decode ran
         const rev = candidateRev.current()
-        const enc = smartEnc
         const pts = smartPoints.map((p) => ({ ...p }))
-        const res = await segmentDecode(image().uuid, pts)
+        const res = await decodePoints(pts, rev)
         // Discarded (or the image reset) while decoding: drop the stale segment. A
         // click made since then set smartDirty, so the loop re-runs for it.
         if (!candidateRev.isCurrent(rev)) continue
+        if (!res) break
+        const enc = smartEnc
         smartResult = { logits: res.logits, mw: res.mw, mh: res.mh }
         const pv = logitsToBinaryMask(res.logits, res.mw, res.mh, enc.width, enc.height)
         smartPreviewCanvas.value = buildMaskCanvas(pv, enc.width, enc.height, [80, 200, 255, 255])

@@ -9,19 +9,20 @@ import { useModalsStore } from '../stores/useModalsStore.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import { lodWait } from '../stores/reconstruction/cloudLod.js'
-import { createWorkflowBlock } from '../core/workflow.js'
+import { createWorkflow, createWorkflowBlock } from '../core/workflow.js'
 import { DEPTHMAP_DEFAULTS, MESH_DEFAULTS, MESH_PRESETS } from '../core/defaults.user.js'
 import { confirmDialog } from './useConfirmations.js'
 import { useComputeSettings } from './useComputeSettings.js'
 import { useDialogSettings } from './useDialogSettings.js'
 import { usePipelineHost } from './usePipelineHost.js'
+import { runLocked } from './useRunLock.js'
 
 vi.mock('./useConfirmations.js', async (original) => ({ ...(await original()), confirmDialog: vi.fn() }))
 
 const LIMITS = { memBudgetGb: 2, maxPhotos: 77, maxGigapixels: 0.087, detail: 'medium', meshQuality: 'low' }
 
 // A project with `n` photos of 20 MP; `limits` null for one without.
-function open(n, { limits = LIMITS } = {}) {
+function open(n, { limits = LIMITS, dispatch } = {}) {
   setActivePinia(createPinia())
   const projects = useProjectsStore()
   projects.persistenceAvailable = false
@@ -41,7 +42,7 @@ function open(n, { limits = LIMITS } = {}) {
     sparse: vi.spyOn(recon, 'reconstruct').mockResolvedValue(),
     mesh: vi.spyOn(recon, 'generateMesh').mockResolvedValue(),
   }
-  return { projects, runs, ...usePipelineHost() }
+  return { projects, runs, ...usePipelineHost({ dispatch }) }
 }
 
 beforeEach(() => {
@@ -108,6 +109,24 @@ it('says that the run waits for the point cloud index', async () => {
   lodWait.value = null
   release()
   await run
+})
+
+describe('a workflow', () => {
+  it('counts as running between two stages, and not while it waits for the user', async () => {
+    const { pipeline, workflow } = open(2, { limits: null, dispatch: vi.fn() })
+    vi.spyOn(useImagesStore(), 'estimateImageQuality').mockResolvedValue()
+    const recipe = createWorkflow('Checked', ['image-quality', 'auto-mask'])
+    recipe.defaults.warningPolicy = 'continue'
+    const run = workflow.workflowRunner.start(recipe)
+    await vi.waitFor(() => expect(pipeline.progressComplete.value).toBe(true))
+    expect(runLocked.value).toBe(true)
+    expect(pipeline.progress.open('Importing Cloud', 1, null, { source: 'Import' })).toBe(null)
+    await vi.waitFor(() => expect(workflow.workflowRunner.pause.value?.kind).toBe('interactive'))
+    expect(runLocked.value).toBe(false)
+    workflow.workflowRunner.respond('stop')
+    await run
+    expect(runLocked.value).toBe(false)
+  })
 })
 
 describe('the accuracy of the GCPs', () => {

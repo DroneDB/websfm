@@ -47,28 +47,21 @@ photos, with the first pixel's centre at (0, 0).
 **RTK or EXIF positions** (`--reference`, `--photos`): the bench's reference file (JSON
 `{positions: {stem: {lat, lon, alt}}, verticalDatum?, leverArm?}` or the `file lat lon h`
 table), or the GPS tags of a photo folder. Heights are ellipsoidal unless the JSON says
-otherwise, and are never converted. A run whose solve was held to positions, or that does
-not say, is refused against them; `--allow-held` scores it, and the output says
+otherwise, and are never converted. A run whose solve was held to positions, or that cannot
+tell, is refused against them; `--allow-held` scores it, and the output says
 `solveIndependent: false`. `absoluteIndependent` is false too when the georeference was
 fitted to the camera positions: the error with no fit then leaves out what they share.
 
 **A run** (`--run`, `--a-run`, `--reference-run` …): the bench's cameras export
-(`exportCameras: true`), given as `<out>.cameras.json` or by the result `<out>.json` that
-names it. With several variants in one result, give the export of one (or `--stage
-recon:<tag>` to `positions.mjs`).
-
-```json
-{ "georef": { "crs": "EPSG:32632", "method": "gcps", "verticalDatum": "ellipsoidal",
-              "sim": { "scale": 1, "R": [], "t": [], "local": null } },
-  "posePriors": { "on": false, "count": 0 }, "positionsInSolve": "none",
-  "cameras": { "a.jpg": { "R": [], "t": [], "K": { "fx": 0, "fy": 0, "cx": 0, "cy": 0 }, "dist": { "k1": 0 },
-               "selfCal": null, "fiducial": null, "refraction": null, "width": 0, "height": 0 } } }
-```
+(`exportCameras`, [bench README](../README.md#exports-for-scoring)), given as
+`<out>[.<tag>].cameras.json` or by the result `<out>.json` that records it. A result with the
+cameras of several stages is refused: give the export of one (or `--stage recon:<tag>` to
+`positions.mjs`).
 
 - `georef` (null without one) is needed by `positions` with no fit, `leftout`, and `dense`
-  from a `.dense.bin`.
-- `posePriors` and `positionsInSolve` are read from the result's `recon` stage when the
-  export has none; there `posePriors` is a count.
+  from a `.dense.bin`. A run with `posePriors: false` gets it from a `georef` stage.
+- `positionsInSolve` decides whether measured positions may check the run. It is null when
+  the run cannot know, which is refused like a held solve.
 - The lens is `K` with `dist` (null: none), needed by `depth`, and by `leftout` for the
   reference. A camera with `selfCal`, `fiducial` or `refraction` is refused there: those
   corrections are not applied.
@@ -76,7 +69,7 @@ recon:<tag>` to `positions.mjs`).
   `--cell`. Its output names the reference with its SHA-256; to score a run later against
   the same one, `--same-as <earlier output>` refuses any other reference, grid or photos.
 
-**Rasters**: north-up GeoTIFF, one band of heights (nodata -9999 or NaN), or RGB with an
+**Rasters** (`exportDem`: `<out>.dem.tif`, `exportOrthoCog`: `<out>.ortho.tif`): north-up GeoTIFF, one band of heights (nodata -9999 or NaN), or RGB with an
 alpha band. An internal mask (a JPEG COG) is refused: give it an alpha band first
 (`gdal_translate -b 1 -b 2 -b 3 -b mask -colorinterp_4 alpha`). Two rasters must be in one
 CRS.
@@ -87,13 +80,14 @@ its CRS into the ENU frame; without them both are taken to be in one frame. A re
 mesh with closing faces far from the surface needs them removed first. `dense.mjs` signs its
 distances by the faces, so theirs must all face one side (either); others are refused.
 
-**Clouds**: `<out>.dense.project.bin` (little-endian Float64, E N height, `--width` values a
-point) or `<out>.dense.bin` (Float32, SfM frame), with `--run`: the result's stage that names
-the file has its `points` (or `totalPoints`) and `stride`. The coverage of a cloud exported
-with a stride above 1, or of one with no `--run` to tell, is refused.
+**Clouds**: `<out>.dense.project.bin` (`exportCloudsProject`: little-endian Float64, E N
+height, `--width` values a point) or `<out>.dense.bin` (`exportDense`: Float32, SfM frame),
+with `--run`, whose result records the file's `points`, `totalPoints` and `stride`. Export
+with `"all"`: the coverage of every n-th point, or of a cloud with no `--run` to tell, is
+refused.
 
-**Depth maps**: a folder with `index.json` `{maps: [{name, file, width, height, K: {fx, fy,
-cx, cy}}]}`; each file is little-endian Float32, the camera z in the run's units, 0 where
+**Depth maps** (`exportDepthMaps`): the folder `<out>.depthmaps/` with `index.json`
+`{maps: [{name, file, width, height, K: {fx, fy, cx, cy}}]}`; each file is little-endian Float32, the camera z in the run's units, 0 where
 none. True depth: one file a photo (`<stem>.tif` or raw Float32) on the raw photo's pixels,
 in metres.
 

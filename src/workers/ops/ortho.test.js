@@ -71,10 +71,15 @@ describe('a share of a split orthophoto', () => {
     const all = plan.groupBlockLists.flat().length
     expect(all).toBe(6)
     const wait = RASTER_TUNING.orthoBlocksWaiting
-    for (let written = 0; written <= all - wait; written++) {
-      await vi.waitFor(() => expect(blocks).toHaveLength(written + wait), 20_000)
+    let ended = false
+    running.then(() => (ended = true))
+    for (let written = 0; written < all; written++) {
+      const sent = Math.min(all, written + wait)
+      await vi.waitFor(() => expect(blocks).toHaveLength(sent), 20_000)
       await settled()
-      expect(blocks).toHaveLength(written + wait)
+      expect(blocks).toHaveLength(sent)
+      // The share is not over before its last block is written: its worker may take another.
+      expect(ended).toBe(false)
       await ops.orthoReply(['t', { written: true }])
     }
     const { result } = await running

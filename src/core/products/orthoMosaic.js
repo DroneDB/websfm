@@ -492,7 +492,10 @@ export function finishMosaicWindow(win) {
 const SURVEY_TILE = 32
 
 // The survey's lattice for the gains: every k-th cell.
-const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
+export const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
+/** What the gain fit keeps of its lattice (24 B a point) and of its `sightings`, a point
+ *  seen by a photo (20 B, and 4 B for their order), in lists that double as they grow. */
+export const orthoGainSurveyBytes = (sightings) => 3 * 24 * GAIN_LATTICE_CELLS + (3 * 20 + 4) * sightings
 
 /** Whether the survey takes a map's colour from its own colour plane, not from its photo:
  *  where a step of the finer of its two samplings spans at least 2 map pixels (`per`: the

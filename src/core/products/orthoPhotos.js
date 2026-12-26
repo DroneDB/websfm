@@ -7,14 +7,16 @@
 // One broker serves the run: in the worker for a run of one worker, on the page for a
 // split one (stores/reconstruction/productRuns.js). Each worker has a client. Pure.
 
-import { cutPhoto } from './orthoCrops.js'
+import { isBufferAllocationFailure } from '../bufferLimit.js'
+import { cutLayout, cutPhoto } from './orthoCrops.js'
+import { orthoStorageError } from './orthoMemory.js'
 
 /**
  * `uses`: per photo (map index), how many groups of blocks read it (a Map); `limitBytes`:
  * the memory for the photos; `expected(mi)`: what a photo's cut takes, before it is made.
- * `ask(mi)` → a promise of { own: true, spill } (the caller decodes and then calls `put`
- * or `giveUp`; `spill`: its cut goes to a file), or { value } (what `put` was given; null
- * for a photo that cannot be decoded).
+ * `ask(mi)` → a promise of { own: true, spill, bytes } (the caller decodes and then calls
+ * `put` or `giveUp`; `spill`: its cut goes to a file; `bytes`: what is counted for it in
+ * memory), or { value } (what `put` was given; null for a photo that cannot be decoded).
  */
 export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () => 0 }) {
   const left = new Map(uses)
@@ -38,7 +40,7 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
     const spill = held + bytes > limitBytes
     e.bytes = spill ? 0 : bytes
     count(e.bytes)
-    return { own: true, spill }
+    return { own: true, spill, bytes: e.bytes }
   }
   return {
     ask(mi) {
@@ -50,6 +52,15 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
       }
       if (e.ready) return Promise.resolve({ value: e.value })
       return new Promise((resolve) => e.waiting.push(resolve))
+    },
+    /** Its decoder knows what the photo takes: whether that fits in the memory, and then it
+     *  is counted. */
+    fits(mi, bytes) {
+      const e = entries.get(mi)
+      const room = held - e.bytes + bytes <= limitBytes
+      count((room ? bytes : 0) - e.bytes)
+      e.bytes = room ? bytes : 0
+      return room
     },
     /** The photo is ready: `value` goes to everyone who asks, `bytes` of it are in memory. */
     put(mi, value, bytes = 0) {
@@ -91,8 +102,10 @@ export function countUses(groups) {
  * A worker's side. `decode(mi, m, mapPxPerCell, opts)` → the decoded photo or null (the
  * depth map's own colour stands in); `needs`: what is read of each photo (createNeeds; null:
  * all of it); `mapOf(mi, m, cut)`: the depth-map pixel → photo pixel function of a photo
- * another worker decoded (without it, `cut.map`); `alloc`: the array a cut is made in;
- * `spill`: { write(mi, bytes) → a handle, read(handle) → bytes }, or null.
+ * another worker decoded (without it, `cut.map`); `alloc`: the array a cut is made in that
+ * stays in memory (shared where other workers read it); `spill`: { write(mi, bytes) → a
+ * handle, read(handle) → bytes }, or null; `filesBytes`: what all the files of the run take,
+ * about, for the error when there is no room for one.
  */
 export function createPhotoClient({
   broker,
@@ -101,10 +114,12 @@ export function createPhotoClient({
   mapOf = null,
   alloc,
   spill = null,
+  filesBytes = 0,
   warn = () => {},
 }) {
-  const counts = { decoded: 0, again: 0, spilled: 0, spilledBytes: 0, spillReads: 0 }
-  const whole = new Map() // photos a sample missed in: decoded again and kept whole
+  const counts = { decoded: 0, again: 0, spilled: 0, spilledBytes: 0, spillReads: 0, fellBack: 0 }
+  // Photos a sample missed in, decoded again whole for the group that starts over.
+  const whole = new Map()
   const attach = (mi, m, value, data, ownBytes) => ({
     ...value,
     data,
@@ -112,22 +127,54 @@ export function createPhotoClient({
     ownBytes,
     map: mapOf ? mapOf(mi, m, value) : value.map,
   })
-  async function decodeOnce(mi, m, per, opts, toFile) {
+  async function decodeOnce(mi, m, per, opts, ticket) {
     const photo = await decode(mi, m, per, opts)
     if (!photo) {
       await broker.put(mi, null, 0)
       return null
     }
     counts.decoded++
-    const cut = cutPhoto(photo, needs ? needs.of(mi) : null, m, toFile ? undefined : alloc)
-    const { data, ...value } = { ...cut, scale: photo.scale ?? null, ...(mapOf ? {} : { map: photo.map ?? null }) }
-    if (toFile && spill) {
+    const layout = cutLayout(photo, needs ? needs.of(mi) : null, m)
+    // (what is read of a photo is an estimate until here: past it, the memory may be full)
+    const toFile = ticket.spill || (layout.bytes > ticket.bytes && !(await broker.fits(mi, layout.bytes)))
+    // The browser refuses the memory for it: as for a photo that cannot be decoded for want
+    // of memory (workers/ops/ortho.js), the caller makes room and tries once more, and then
+    // the depth map's own colour stands in.
+    const refused = async (err) => {
+      if (!isBufferAllocationFailure(err)) throw err
+      if (opts?.rethrowOutOfMemory) throw Object.assign(new Error(err.message), { outOfMemory: true })
+      warn(`no memory for photo ${mi + 1} (${err.message}); using its depth-map colour`)
+      counts.fellBack++
+      await broker.put(mi, null, 0)
+      return null
+    }
+    let cut
+    try {
+      cut = cutPhoto(photo, layout, toFile ? undefined : alloc)
+    } catch (err) {
+      return refused(err)
+    }
+    let { data, ...value } = { ...cut, scale: photo.scale ?? null, ...(mapOf ? {} : { map: photo.map ?? null }) }
+    if (toFile) {
       try {
+        if (!spill) throw new Error('there is no folder for it')
         value.file = await spill.write(mi, data)
         counts.spilled++
         counts.spilledBytes += data.byteLength
       } catch (err) {
+        if (!(await broker.fits(mi, data.byteLength)))
+          throw orthoStorageError(Math.max(filesBytes, data.byteLength), { cause: err })
         warn(`keeping a photo in memory, as its temporary file could not be written (${err?.message ?? err})`)
+        if (alloc) {
+          let kept
+          try {
+            kept = alloc(data.byteLength)
+          } catch (refusal) {
+            return refused(refusal)
+          }
+          kept.set(data)
+          data = kept
+        }
       }
     }
     if (value.file == null) value.data = data
@@ -143,7 +190,7 @@ export function createPhotoClient({
       const ticket = await broker.ask(mi)
       if (ticket.own) {
         try {
-          return await decodeOnce(mi, m, per, opts, ticket.spill)
+          return await decodeOnce(mi, m, per, opts, ticket)
         } catch (err) {
           await broker.giveUp(mi)
           throw err
@@ -164,6 +211,10 @@ export function createPhotoClient({
       const photo = await decode(mi, m, per)
       whole.set(mi, photo && { ...photo, mi })
     },
-    used: (list) => broker.used(list),
+    /** A group of blocks that read these photos is done. */
+    used(list) {
+      whole.clear()
+      return broker.used(list)
+    },
   }
 }

@@ -22,11 +22,12 @@ import { MEMORY_TUNING } from '../core/tuning.js'
 import { tuningOverrides } from './tuningOverrides.js'
 import { useLog } from '../composables/useLog.js'
 import { showToast } from '../composables/useToasts.js'
-import { workerNotices } from '../workers/noticeBus.js'
+import { workerNotices, workerPool } from '../workers/noticeBus.js'
 
 // A symbol: an object spread keeps it, and nothing that is saved or posted does. Its value
 // is what a step inside needs of the outer one: { vram (the GPU memory its allowance leaves
-// out), spare (what the budget has free beside it), raise (its reservation, up to a peak) }.
+// out), spare (what the budget has free beside it), idle (the idle workers' heaps that this
+// free part leaves out), raise (its reservation, up to a peak) }.
 const IN_STEP = Symbol('inStep')
 /** What a step run inside another takes from the outer one's settings. */
 export const budgetWithin = (s) => ({
@@ -42,6 +43,9 @@ const running = [] // the open steps, the innermost last: { id, reserve }
 const yielding = new Set() // tags of background work, which makes room for a step (holdMemory)
 let runtime = () => ({})
 let seq = 0
+// When the first of the running steps opened (workers/noticeBus.js workerPool): a worker
+// that took a job since is one of the steps' own.
+let stepsSince = Infinity
 
 /** What a part of the open project holds on the page: `held()` → { bytes, pool }. */
 export const registerHolder = (tag, held) => holders.set(tag, held)
@@ -63,8 +67,29 @@ export function releaseMemory(tag) {
   return ledger.release(tag)
 }
 
+/**
+ * The WebAssembly memories of the pool that no reservation covers, counted when the ledger
+ * is read: `idle`, in `workers` that no running step used (they can be ended), and `over`.
+ *
+ * A worker that a step uses is part of that step's reservation, so its heap leaves `idle`
+ * with its first job. A heap that was larger than what the step plans stays so, as a memory
+ * never shrinks: the step's jobs run inside it, and only what the used heaps have past the
+ * reservations is counted beside them (`over`). Under a tab total the step was opened with
+ * the whole heap counted beside its allowance, so what it gets always leaves room for it.
+ */
+function workerHeaps() {
+  const { idle, workers, used } = workerPool.heaps(stepsSince)
+  let reserved = 0
+  for (const tag of steps) reserved += ledger.get(tag).bytes
+  return { idle, workers, over: Math.max(0, used - reserved) }
+}
+const WORKERS = 'workers' // the ledger's entry for them
+
 function syncHolds() {
   for (const [tag, held] of holders) ledger.hold(`page:${tag}`, held())
+  const heaps = workerHeaps()
+  ledger.hold(WORKERS, { bytes: heaps.idle + heaps.over, pool: 0 })
+  return heaps
 }
 
 /** → { bytes, pool }: what the open project holds on the page now. */
@@ -84,7 +109,8 @@ const hasBudget = (s) => BUDGET_KEYS.some((key) => s[key] > 0)
 
 const memoryTuning = () => ({ ...MEMORY_TUNING, ...tuningOverrides('memory') })
 
-function allowanceOf(given, gpu, heldWithin = false) {
+// `withoutIdle`: as it is once the idle workers are ended (roomForStep).
+function allowanceOf(given, gpu, { heldWithin = false, withoutIdle = false } = {}) {
   const tuning = memoryTuning()
   const vram = gpu ? tuning.sharedGpuBytes : 0
   // Inside another step: its allowance is the budget, less this step's GPU memory where
@@ -92,15 +118,16 @@ function allowanceOf(given, gpu, heldWithin = false) {
   const outer = given[IN_STEP]
   if (outer) {
     const extra = outer.vram ? 0 : vram
-    const ramBytes = Math.max(1, given.ramBudgetBytes - Math.max(0, extra - outer.spare))
+    const free = outer.spare + (withoutIdle ? Math.min(outer.idle, workerHeaps().idle) : 0)
+    const ramBytes = Math.max(1, given.ramBudgetBytes - Math.max(0, extra - free))
     const poolBytes = Math.min(given.memBudgetBytes, ramBytes)
-    const spare = Math.max(0, outer.spare - extra)
+    const spare = Math.max(0, free - extra)
     const inStep = { ...outer, vram: outer.vram || extra, spare }
     const settings = { ...given, memBudgetBytes: poolBytes, ramBudgetBytes: ramBytes, [IN_STEP]: inStep }
     return { settings, ramBytes, poolBytes, vramBytes: extra }
   }
   const settings = hasBudget(given) ? given : { ...given, ...runtime() }
-  syncHolds()
+  const heaps = syncHolds()
   let reserved = 0
   for (const tag of steps) {
     const e = ledger.get(tag)
@@ -111,20 +138,23 @@ function allowanceOf(given, gpu, heldWithin = false) {
     const e = ledger.get(tag)
     background += e ? e.bytes + e.vram : 0
   }
-  const held = ledger.used() - reserved - background
+  const held = ledger.used() - reserved - background - ledger.get(WORKERS).bytes
   let heldPool = 0
   for (const tag of holders.keys()) heldPool += ledger.get(`page:${tag}`).pool
   const a = stepAllowance({
     settings,
     heldBytes: held,
     heldPoolBytes: heldPool,
+    idleBytes: heaps.over + (withoutIdle ? 0 : heaps.idle),
     reservedBytes: reserved,
     vramBytes: vram,
     heldWithin,
     defaultBytes: DEFAULT_BUDGET_BYTES,
     tuning,
   })
-  const inStep = { vram: a.vramBytes, spare: a.spareBytes, raise: null }
+  // A budget that is one step's working memory leaves the idle heaps out of nothing.
+  const idle = settings.memCapacityBytes > 0 && !withoutIdle ? heaps.idle : 0
+  const inStep = { vram: a.vramBytes, spare: a.spareBytes, idle, raise: null }
   return {
     ...a,
     settings: {
@@ -137,8 +167,41 @@ function allowanceOf(given, gpu, heldWithin = false) {
 }
 
 /** A run's settings with the step's allowance, reserving nothing: for a dialog's
- *  estimate, and for what is decided before the step starts. */
-export const stepSettings = (settings = {}, { gpu = false } = {}) => allowanceOf(settings, gpu).settings
+ *  estimate, and for what is decided before the step starts. The step ends idle workers
+ *  that are in its way, so they take nothing off. */
+export const stepSettings = (settings = {}, { gpu = false } = {}) =>
+  allowanceOf(settings, gpu, { withoutIdle: true }).settings
+
+/**
+ * The allowance of a step that opens. Where the heaps of idle workers would make it
+ * smaller, they are ended first: the result is the same, so nothing is said beyond the
+ * log. Where there is room they stay, as a new worker loads its modules again and may need
+ * a new GPU device. A worker with a job, or one that a running step used and may keep its
+ * state in between two calls, is never ended.
+ */
+function roomForStep(id, given, gpu, heldWithin, source) {
+  const kept = allowanceOf(given, gpu, { heldWithin })
+  const { idle, workers } = workerHeaps()
+  if (!idle) return kept
+  const { ramBytes } = allowanceOf(given, gpu, { heldWithin, withoutIdle: true })
+  const heaps = `idle workers (${workers}) hold ${formatBytes(idle)} of WebAssembly memory`
+  const say = (text) => useLog().log(`Memory: ${heaps}; ${text}`, 'debug', source)
+  if (ramBytes <= kept.ramBytes) {
+    say(`kept, as ${stepName(id)} has its ${formatBytes(ramBytes)} beside them`)
+    return kept
+  }
+  const outer = given[IN_STEP]
+  if (outer) {
+    const freed = Math.min(outer.idle, idle)
+    outer.spare += freed
+    outer.idle -= freed
+  }
+  workerPool.endIdle(stepsSince)
+  say(
+    `ended, as ${stepName(id)} would have ${formatBytes(kept.ramBytes)} instead of ${formatBytes(ramBytes)} beside them`,
+  )
+  return allowanceOf(given, gpu, { heldWithin })
+}
 
 /** What the work in the background held under `tag` may take in all now, in ArrayBuffers:
  *  the budget beside what the tab and other such work hold and the running steps reserved,
@@ -202,7 +265,7 @@ const NOTICE_SOURCES = { depth: 'Dense', dense: 'Dense', sparse: 'Sparse' }
  */
 export function openStep(id, settings = {}, { gpu = false, source = 'System', heldWithin = false } = {}) {
   const outer = settings[IN_STEP]
-  const a = allowanceOf(settings, gpu, heldWithin)
+  const a = roomForStep(id, settings, gpu, heldWithin, source)
   const tag = `step:${id}:${++seq}`
   let planned = null, // this step's projected peak, once it has one
     inside = 0, // the largest peak of a step inside it
@@ -214,6 +277,7 @@ export function openStep(id, settings = {}, { gpu = false, source = 'System', he
     ledger.hold(tag, { bytes, pool: Math.min(bytes, a.poolBytes), vram })
   }
   if (!outer) {
+    if (!steps.size) stepsSince = workerPool.clock()
     steps.add(tag)
     sync()
     // A step inside has this step's reservation, and raises it to its own peak.
@@ -248,7 +312,7 @@ export function openStep(id, settings = {}, { gpu = false, source = 'System', he
       if (!open) return
       open = false
       running.splice(running.indexOf(entry), 1)
-      steps.delete(tag)
+      if (steps.delete(tag) && !steps.size) stepsSince = Infinity
       ledger.release(tag)
       const bytes = planned == null ? a.ramBytes : Math.max(planned, inside)
       const reserved = formatBytes(bytes)

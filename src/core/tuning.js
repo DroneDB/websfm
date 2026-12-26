@@ -1847,8 +1847,8 @@ export const MEMORY_TUNING = {
     [10, 4],
     [24, 16],
   ],
-  // The part of the budget kept for the tab itself (the app, idle workers and their
-  // WebAssembly modules) before the open project.
+  // The part of the budget kept for the tab itself (the app and its workers, without their
+  // WebAssembly memories) before the open project.
   tabBaseMiB: 1024,
   // The most one step may hold in ArrayBuffers is the tab's 16 GB pool less this.
   poolMostReservedMiB: 4096,

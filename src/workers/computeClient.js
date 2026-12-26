@@ -12,7 +12,7 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
-import { workerNotices } from './noticeBus.js'
+import { workerNotices, workerPool } from './noticeBus.js'
 
 // One worker per core (minus one for the UI thread), capped so we don't spawn a
 // pile of workers that each load their own wasm copy on first use.
@@ -75,6 +75,36 @@ function noteWasmMemory(worker, bytes) {
   wasmBytesOf.set(worker, bytes)
   workerNotices.wasm?.((workers ?? []).reduce((n, w) => n + (wasmBytesOf.get(w) ?? 0), 0))
 }
+
+// The same figures split for the memory ledger (noticeBus.js workerPool), summed when it
+// asks. An idle worker keeps what it said last: a WebAssembly memory never shrinks, and one
+// that was dropped waits for a collection, which only a worker that allocates runs. (A
+// result in shared memory counts here and with the page that holds it until the worker is
+// ended: too much, never too little.) A busy worker from before `since` is in neither
+// figure: its memory is that job's, and cannot be had by ending it.
+const lastJobOf = new WeakMap() // worker → the id of its latest job, background work apart
+const workedSince = (w, since) => (lastJobOf.get(w) ?? 0) >= since
+function busyWorkers() {
+  const busy = new Set()
+  for (const { worker } of pending.values()) busy.add(worker)
+  return busy
+}
+workerPool.clock = () => nextId
+workerPool.heaps = (since) => {
+  const busy = busyWorkers()
+  const out = { idle: 0, workers: 0, used: 0 }
+  for (const w of workers ?? []) {
+    if (!w) continue
+    const bytes = wasmBytesOf.get(w) ?? 0
+    if (workedSince(w, since)) out.used += bytes
+    else if (!busy.has(w)) {
+      out.idle += bytes
+      out.workers++
+    }
+  }
+  return out
+}
+workerPool.endIdle = (since) => endIdleWorkers({ since })
 
 // A call with a `signal` is work its caller can give up (an octree build that must make
 // room for a step). A job cannot be interrupted, only its worker ended, and that would
@@ -330,13 +360,14 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
 // End every worker with no job in flight, however busy the others are: what it holds (a
 // run's WebAssembly heap, garbage no collection reaches, its GPU device and model
 // sessions) goes back, and its slot gets a new worker on its next call. → the number ended.
-export function endIdleWorkers() {
+// `since` (workerPool.clock): leaves a worker that took a job from then on, which may hold
+// the state of a run between two of its calls.
+export function endIdleWorkers({ since = Infinity } = {}) {
   if (!workers) return 0
-  const busy = new Set()
-  for (const { worker } of pending.values()) busy.add(worker)
+  const busy = busyWorkers()
   let ended = 0
   workers.forEach((w, i) => {
-    if (!w || busy.has(w)) return
+    if (!w || busy.has(w) || workedSince(w, since)) return
     w.terminate()
     workers[i] = null
     ended++
@@ -434,6 +465,7 @@ function call(
       postMessageMs: 0,
     }
     pending.set(id, entry)
+    if (!background) lastJobOf.set(worker, id)
     // (one listener a signal, however many of its jobs: the same function is added once)
     signal?.addEventListener('abort', endStoppedWorkers, { once: true })
     try {

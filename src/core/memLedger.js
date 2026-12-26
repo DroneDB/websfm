@@ -78,13 +78,15 @@ export const capacityForWorking = (workingBytes, points = MEMORY_TUNING.workingP
 /**
  * What a step may use. `settings` carry the budget in one of two meanings:
  *  - `memCapacityBytes`: the tab's total. A step gets what is left beside what the tab
- *    holds (`heldBytes`, the other reservations in `reservedBytes`) and the tab itself,
- *    and no more than the working memory of that total (`memWorkingBytes` where the budget
- *    names it, else workingBytesFor): the rest is room for the project to grow into.
+ *    holds (`heldBytes`, the heaps of idle workers in `idleBytes`, the other reservations
+ *    in `reservedBytes`) and the tab itself, and no more than the working memory of that
+ *    total (`memWorkingBytes` where the budget names it, else workingBytesFor): the rest is
+ *    room for the project to grow into.
  *  - without it, `ramBudgetBytes` / `memBudgetBytes` are the working memory of one step
  *    (a budget stored or given with that meaning): the step gets it whole, and the total
  *    is that plus what the tab holds. A step that has always planned beside the open
- *    project says so (`heldWithin`): what is held then comes off its working memory.
+ *    project says so (`heldWithin`): what is held then comes off its working memory. The
+ *    idle workers' heaps never do: such a value was always beside them.
  * `vramBytes`: the step's GPU memory, where the GPU shares the computer's. It comes out
  * of the room beside the working memory first.
  * → { ramBytes (all the step may use), poolBytes (of it in ArrayBuffers), capacityBytes,
@@ -94,6 +96,7 @@ export function stepAllowance({
   settings = {},
   heldBytes = 0,
   heldPoolBytes = 0,
+  idleBytes = 0,
   reservedBytes = 0,
   vramBytes = 0,
   heldWithin = false,
@@ -105,9 +108,10 @@ export function stepAllowance({
   const working = Math.max(amount(settings.ramBudgetBytes), buffers) || defaultBytes
   const total = amount(settings.memCapacityBytes)
   const held = amount(heldBytes) + amount(reservedBytes)
+  const idle = amount(idleBytes)
   const vram = amount(vramBytes)
   const within = heldWithin && !total
-  const room = total ? total - base - held - vram : Infinity
+  const room = total ? total - base - held - idle - vram : Infinity
   const ram = total
     ? Math.min(amount(settings.memWorkingBytes) || workingBytesFor(total, tuning.workingPoints), room)
     : working - vram - (within ? held : amount(reservedBytes))
@@ -122,8 +126,8 @@ export function stepAllowance({
   return {
     ramBytes,
     poolBytes: Math.max(1, Math.floor(pool)),
-    capacityBytes: total || working + held + base,
-    heldBytes: held,
+    capacityBytes: total || working + held + idle + base,
+    heldBytes: held + idle,
     vramBytes: vram,
     spareBytes: total ? Math.max(0, Math.round(room) - ramBytes) : 0,
   }

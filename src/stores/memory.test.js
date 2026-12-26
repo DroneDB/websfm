@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   budgetWithin,
   freeMemory,
@@ -10,6 +10,7 @@ import {
   releaseMemory,
   reserveFor,
   setMemoryRuntime,
+  stepSettings,
   withMemoryStep,
 } from './memory.js'
 import { workerNotices } from '../workers/noticeBus.js'
@@ -132,6 +133,123 @@ describe('GPU memory where the GPU shares the computer’s', () => {
     const match = openStep('match', budgetWithin(texture.settings), { gpu: true })
     expect(match.ramBytes).toBe(3 * GiB)
     for (const step of [match, texture, cpu]) step.release()
+    setTuningOverride('memory', ['sharedGpuBytes'], undefined)
+  })
+})
+
+describe('the WebAssembly memory of the workers', () => {
+  const tab = (gb) => ({ memBudgetBytes: gb * GiB, ramBudgetBytes: gb * GiB, memCapacityBytes: gb * GiB })
+  const unmarked = (gb) => ({ memBudgetBytes: gb * GiB, ramBudgetBytes: gb * GiB })
+  let client,
+    made = []
+  beforeAll(async () => {
+    vi.stubGlobal(
+      'Worker',
+      class {
+        sent = []
+        dead = false
+        constructor() {
+          made.push(this)
+        }
+        postMessage(m) {
+          this.sent.push(m)
+        }
+        terminate() {
+          this.dead = true
+        }
+      },
+    )
+    client = await import('../workers/computeClient.js')
+  })
+  beforeEach(() => {
+    client.terminateAll()
+    made = []
+  })
+  afterEach(() => client.terminateAll())
+
+  const start = (worker, options = {}) => client.buildLod({}, { worker, ...options }).catch(() => {})
+  const answer = (w, gb) => w.onmessage({ data: { id: w.sent.at(-1).id, ok: true, wasmBytes: gb * GiB } })
+  // The pool after a step whose heaps took `gb` in all; `busy`: every worker has a new job.
+  function poolHolding(gb, { busy = false } = {}) {
+    for (let i = 0; i < client.POOL_SIZE; i++) start(i)
+    const pool = made.slice()
+    for (const w of pool) answer(w, gb / pool.length)
+    if (busy) pool.forEach((_, i) => start(i))
+    return pool
+  }
+  const counted = () => (pageHeld(), ledger.get('workers').bytes / GiB)
+
+  it.each([
+    // the budget, GB in the heaps, GB of the project → ended?, GB for the step, GB counted
+    ['a 5 GB tab with room for them', tab(5), 1, 0.5, false, false, 2, 1],
+    ['a 5 GB tab without', tab(5), 2, 0.5, false, true, 2, 0],
+    ['a 5 GB tab whose project fills it', tab(5), 1, 3.5, false, true, 0.5, 0],
+    ['a 5 GB tab, every worker with a job', tab(5), 2, 0.5, true, false, 2, 0],
+    ['a 24 GB tab with room for them', tab(24), 6, 1, false, false, 16, 6],
+    ['a 24 GB tab without', tab(24), 8, 1, false, true, 16, 0],
+    ['a 24 GB tab, every worker with a job', tab(24), 8, 1, true, false, 16, 0],
+    ['an unmarked 2 GB for a step', unmarked(2), 3, 1, false, false, 2, 3],
+    ['an unmarked 16 GB for a step', unmarked(16), 11, 3, false, false, 16, 11],
+  ])('%s', (_, settings, gb, project, busy, ended, ram, left) => {
+    registerHolder('test', () => ({ bytes: project * GiB }))
+    const pool = poolHolding(gb, { busy })
+    // A dialog's estimate is what the step gets.
+    expect(stepSettings(settings).ramBudgetBytes).toBeCloseTo(ram * GiB, -1)
+    expect(pool.some((w) => w.dead)).toBe(false)
+    const lines = useLog().entries.value.length
+    const step = openStep('match', settings)
+    expect(step.ramBytes).toBeCloseTo(ram * GiB, -1)
+    expect(pool.map((w) => w.dead)).toEqual(pool.map(() => ended))
+    expect(counted()).toBeCloseTo(left)
+    const said = useLog().entries.value.slice(lines)
+    expect(said.map((e) => e.level)).toEqual(busy ? [] : ['debug'])
+    if (!busy) expect(said[0].message).toMatch(ended ? /; ended, as Match Features would have / : /; kept, as /)
+    step.release()
+  })
+
+  it('is the step’s own from the first job a worker takes in it, and counts beside it only past the plan', () => {
+    if (client.POOL_SIZE === 1) return
+    const each = 6 / client.POOL_SIZE
+    const pool = poolHolding(6)
+    const step = openStep('match', tab(24))
+    step.reserve(3 * GiB)
+    expect(counted()).toBeCloseTo(6)
+    start(0)
+    expect(counted()).toBeCloseTo(6 - each)
+    answer(pool[0], each)
+    expect(counted()).toBeCloseTo(6 - each)
+    // It grew past the 3 GB of the plan.
+    start(0)
+    answer(pool[0], 4)
+    expect(counted()).toBeCloseTo(6 - each + 1)
+    // Work in the background is not the step's, and its worker can be ended after it.
+    start(1, { background: true })
+    answer(pool[1], each)
+    expect(counted()).toBeCloseTo(6 - each + 1)
+    // Another step opens beside it: the first one's worker may hold its state.
+    const second = openStep('detect', tab(10))
+    expect(second.ramBytes).toBe(4 * GiB)
+    expect(pool.map((w) => w.dead)).toEqual(pool.map((_, i) => i !== 0))
+    second.release()
+    expect(counted()).toBeCloseTo(1)
+    // No step runs: what is left is an idle worker's.
+    step.release()
+    expect(counted()).toBeCloseTo(4)
+  })
+
+  it('makes room for a step inside another, without the workers that the outer one used', () => {
+    if (client.POOL_SIZE === 1) return
+    setTuningOverride('memory', ['sharedGpuBytes'], GiB)
+    // 5 GB less the tab's 1, the step's 2 and the heaps' 2: nothing for the GPU beside them.
+    const pool = poolHolding(2)
+    const outer = openStep('mesh', tab(5))
+    expect(outer.ramBytes).toBe(2 * GiB)
+    start(0)
+    answer(pool[0], 2 / client.POOL_SIZE)
+    const inner = openStep('texture', budgetWithin(outer.settings), { gpu: true })
+    expect(pool.map((w) => w.dead)).toEqual(pool.map((_, i) => i !== 0))
+    expect(inner.ramBytes).toBe(2 * GiB)
+    for (const step of [inner, outer]) step.release()
     setTuningOverride('memory', ['sharedGpuBytes'], undefined)
   })
 })

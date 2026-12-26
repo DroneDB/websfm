@@ -3,3 +3,16 @@
 // `wasm`, the bytes of the pool's WebAssembly memories after each job. Its own module, so a
 // listener does not need the client itself.
 export const workerNotices = { handler: null, reserve: null, wasm: null }
+
+// What the page's memory ledger asks of the pool, when it needs to know (computeClient.js
+// fills it in; until then there is no pool, and nothing held):
+//  - `clock()`: the moment now, to ask about the workers since;
+//  - `heaps(since)` → { idle, workers, used }: the bytes of WebAssembly memory that idle
+//    workers keep from before `since`, how many such workers there are, and the bytes in
+//    the workers that took a job from then on (background work apart);
+//  - `endIdle(since)`: ends those idle workers. → the number ended.
+export const workerPool = {
+  clock: () => 0,
+  heaps: () => ({ idle: 0, workers: 0, used: 0 }),
+  endIdle: () => 0,
+}

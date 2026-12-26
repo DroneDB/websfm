@@ -1,67 +1,75 @@
-// Golden-output gate for representation refactors of the SfM core
-// (changes to how the solver stores data must not change its output).
+// Golden-output test of the SfM core: a change to how the solver stores or orders its
+// work must not change a single bit of its output.
 //
 // Runs the real `reconstruct()` with the real wasm on synthetic scenes that exercise
-// every stage the refactor touches — EXIF-only self-calibration with distortion folds,
-// calibrated ingest undistortion + F refit, guided extension, camera priors, GCP
-// anchoring, weak bridges, seed retries and a stranded secondary block — and digests
-// what the worker would transfer: the packed result buffers, cameras, the summary and
-// every log line, minus wall-clock times.
+// EXIF-only self-calibration with distortion folds, calibrated ingest undistortion + F
+// refit, guided extension, camera priors, GCP anchoring, weak bridges, seed retries and
+// a stranded secondary block, and hashes what the worker would transfer (the packed
+// result buffers, cameras, the summary and every log line, minus wall-clock times)
+// against sfmGolden.ref.json.
 //
-// Off by default (it takes a while). Same pattern as crates/mesh's solver weights:
-//   WEBSFM_SFM_GOLDEN=write  npx vitest run src/core/sfm/sfmGolden.test.js   (old code)
-//   WEBSFM_SFM_GOLDEN=check  npx vitest run src/core/sfm/sfmGolden.test.js   (new code)
-// `write` also runs every scene twice and fails unless both runs are identical, which
-// is the plan's precondition: the gate is only meaningful on a deterministic solver.
-// WEBSFM_SFM_GOLDEN_FILE overrides the location (default: the OS temp directory).
+// A change that is meant to alter the output rewrites the reference, in the same commit:
+//   WEBSFM_SFM_GOLDEN=write  npx vitest run src/core/sfm/sfmGolden.test.js
+// `write` also runs every scene twice and fails unless both runs are identical: the
+// comparison is only meaningful on a deterministic solver.
+// WEBSFM_SFM_GOLDEN_FILE reads and writes another reference file.
+// WEBSFM_SFM_GOLDEN_DUMP=<file> also writes the full output, so that the dumps of two
+// versions of the code show which value or log line differs.
 // WEBSFM_SFM_TRACKS=map|typed runs the solver on that track store implementation.
 // WEBSFM_SFM_GOLDEN_INPUTS adds real-data scenes: bench SfM input dumps (comma-separated
-// paths; scripts/bench `dumpSfmInput`).
+// paths; scripts/bench `dumpSfmInput`). Their hashes never go into sfmGolden.ref.json:
+// set WEBSFM_SFM_GOLDEN_FILE, write it with the old code and compare with the new.
 
 import { readFile, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import process from 'node:process'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, it, expect } from 'vitest'
 
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
-import { goldenScenes, runGoldenScene, firstDiff } from './sfmGolden.testutil.js'
+import { goldenScenes, runGoldenScene, hashScene, firstDiff } from './sfmGolden.testutil.js'
 
-const MODE = process.env.WEBSFM_SFM_GOLDEN
-const FILE = process.env.WEBSFM_SFM_GOLDEN_FILE || join(tmpdir(), 'websfm-sfm-golden.json')
+const WRITE = process.env.WEBSFM_SFM_GOLDEN === 'write'
+const REFERENCE = fileURLToPath(new URL('./sfmGolden.ref.json', import.meta.url))
+const FILE = process.env.WEBSFM_SFM_GOLDEN_FILE || REFERENCE
+const DUMP = process.env.WEBSFM_SFM_GOLDEN_DUMP
+const INPUTS = process.env.WEBSFM_SFM_GOLDEN_INPUTS
+// Real-data scenes can take tens of minutes.
+const TIMEOUT_MS = INPUTS ? 4 * 3600_000 : 180_000
 
-describe.skipIf(!MODE)('SfM golden output (bit-identical refactor gate)', () => {
+describe('SfM golden output', () => {
   beforeAll(async () => {
     const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
     await initRecon({ module_or_path: await readFile(fileURLToPath(wasmUrl)) })
   })
 
   it(
-    `${MODE} ${FILE}`,
+    WRITE ? 'writes the reference hashes' : 'matches the reference hashes',
     async () => {
+      expect(!INPUTS || FILE !== REFERENCE, 'real-data scenes need WEBSFM_SFM_GOLDEN_FILE').toBe(true)
+      const digests = {}
       const got = {}
       for (const name of Object.keys(goldenScenes())) {
-        got[name] = await runGoldenScene(name)
+        digests[name] = await runGoldenScene(name)
         // WEBSFM_SFM_GOLDEN_ONCE=1 skips the determinism re-run (long real-data scenes).
-        if (MODE === 'write' && !process.env.WEBSFM_SFM_GOLDEN_ONCE) {
-          const again = await runGoldenScene(name)
-          const d = firstDiff(got[name], again)
+        if (WRITE && !process.env.WEBSFM_SFM_GOLDEN_ONCE) {
+          const d = firstDiff(digests[name], await runGoldenScene(name))
           expect(d, `scene ${name} is not deterministic: ${d}`).toBeNull()
         }
+        got[name] = hashScene(digests[name])
       }
-      if (MODE === 'write') {
-        await writeFile(FILE, JSON.stringify(got))
+      if (DUMP) await writeFile(DUMP, JSON.stringify(digests, null, 1))
+      if (WRITE) {
+        await writeFile(FILE, `${JSON.stringify(got, null, 2)}\n`)
         return
       }
       const want = JSON.parse(await readFile(FILE, 'utf8'))
-      // Round-trip `got` through JSON so both sides have the same number encoding.
-      const norm = JSON.parse(JSON.stringify(got))
-      for (const name of Object.keys(goldenScenes())) {
-        const d = firstDiff(want[name], norm[name], name)
-        expect(d, `scene ${name} changed: ${d}`).toBeNull()
+      expect(Object.keys(got), 'the scenes of the reference file').toEqual(Object.keys(want))
+      for (const name of Object.keys(got)) {
+        expect
+          .soft(got[name], `scene ${name} changed (WEBSFM_SFM_GOLDEN=write rewrites the reference)`)
+          .toEqual(want[name])
       }
     },
-    4 * 3600_000,
-  ) // real-data scenes (WEBSFM_SFM_GOLDEN_INPUTS) can take tens of minutes
+    TIMEOUT_MS,
+  )
 })

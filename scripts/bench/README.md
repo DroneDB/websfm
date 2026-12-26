@@ -351,7 +351,8 @@ node scripts/bench/score/classify-score.mjs --ply site.ply --label label --map '
   real peak. Users cannot do this; use it only to measure.
 - `dumpSfmInput: true`: save each recon's exact SfM worker payload as
   `<out>.<stage>.sfminput` (`tests/bench/sfmInputDump.js`). Node replays it bit for bit
-  as a real-data golden scene (`WEBSFM_SFM_GOLDEN_INPUTS`, `src/core/sfm/sfmGolden.test.js`).
+  as a real-data golden scene (`WEBSFM_SFM_GOLDEN_INPUTS`, `src/core/sfm/sfmGolden.test.js`,
+  with its own reference file in `WEBSFM_SFM_GOLDEN_FILE`).
   The page writes it straight into a Blob, part by part, so it needs no second copy in
   the page heap (whose usage the sparse watchdog reads) and may pass 2 GB (PUTI at
   5,000 px: 2.3 GB). Node's `readFileSync` stops at 2 GiB: read a larger dump in chunks.

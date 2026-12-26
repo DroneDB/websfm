@@ -1,0 +1,38 @@
+{
+  "selfCal": {
+    "cameras": "24 #cf9fc7b8ab4ea005",
+    "points": "2441 #914f4f21775874b8",
+    "summary": "#b9bc50698d192e17",
+    "logs": "187 #ffc784d0dd69cb61"
+  },
+  "calibrated": {
+    "cameras": "18 #8366b65ea32387b8",
+    "points": "2093 #177ee56dd816e86b",
+    "summary": "#487e12472aa305a1",
+    "logs": "149 #2f1e7cfb08b9e123"
+  },
+  "stranded": {
+    "cameras": "9 #fb24b90b02e4a3ec",
+    "points": "1208 #06fffdd659df1dd7",
+    "summary": "#927280bab0eeb535",
+    "logs": "1184 #8669161f5801be17",
+    "secondary": [
+      {
+        "cameras": "9 #01cc11e13eeceefd",
+        "points": "1126 #f3f3abbeecc4240f",
+        "summary": "#f89a9ec679584351"
+      },
+      {
+        "cameras": "9 #bc1ccbb91c82aff3",
+        "points": "1195 #4010d78c2e15a7c1",
+        "summary": "#51f1d6e7e6f01f6d"
+      }
+    ]
+  },
+  "film": {
+    "cameras": "12 #cf04e1eff6f121f2",
+    "points": "1388 #f37f308cc3db8e32",
+    "summary": "#f074e2c4dce8b252",
+    "logs": "139 #a1b033c4b8e07139"
+  }
+}

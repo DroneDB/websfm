@@ -35,8 +35,8 @@ export default defineConfig({
       'src/workers/**/*.test.{js,ts}',
       // The build's third-party notices (scripts/licenses/): plain Node helpers.
       'scripts/licenses/**/*.test.{js,mjs}',
-      // The scoreboard's tabulation (scripts/bench/suites/scoreboard.mjs): plain functions.
-      'scripts/bench/suites/scoreboard.test.mjs',
+      // The scoreboard's tabulation and the regression gate's verdict (scripts/bench/suites/).
+      'scripts/bench/suites/**/*.test.mjs',
       // The bench's folders, run records and slimming: plain Node helpers.
       'scripts/bench/lib/housekeeping.test.mjs',
       // The bench's campaigns, its headless run and its page: plain Node helpers too.

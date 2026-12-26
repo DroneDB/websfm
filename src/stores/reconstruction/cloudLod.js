@@ -336,37 +336,45 @@ export function createCloudLod({
     const pid = projectId()
     if (cloud.kind !== 'dense' || !cloud.count || !pid) return null
     const name = `${cloud.id}-${Date.now().toString(36)}`
-    // Copies the worker may keep; a shared cloud (core/bigArray.js, past 2 GiB) is sent as
-    // a view of itself, which a copy could not be.
-    const pos = postableCopy(cloud.pos, 3 * cloud.count),
-      col = cloud.col ? postableCopy(cloud.col, 3 * cloud.count) : null
-    const attributes = {}
-    for (const [k, a] of Object.entries(cloud.attributes ?? {})) attributes[k] = postableCopy(a, cloud.count)
-    const transfer = [pos.buffer, ...(col ? [col.buffer] : []), ...Object.values(attributes).map((a) => a.buffer)]
+    // What the worker is handed: copies it may keep, or, of a shared cloud (core/bigArray.js),
+    // views, which take nothing more.
+    const own = Object.entries(cloud.attributes ?? {})
+    const sourceBytes = [
+      [cloud.pos, 3 * cloud.count],
+      [cloud.col, 3 * cloud.count],
+      ...own.map(([, a]) => [a, cloud.count]),
+    ].reduce((sum, [a, n]) => sum + (a && !isSharedArray(a) ? a.subarray(0, n).byteLength : 0), 0)
+    const source = () => ({
+      count: cloud.count,
+      pos: postableCopy(cloud.pos, 3 * cloud.count),
+      col: cloud.col ? postableCopy(cloud.col, 3 * cloud.count) : null,
+      attributes: Object.fromEntries(own.map(([k, a]) => [k, postableCopy(a, cloud.count)])),
+    })
     const stop = new AbortController()
     let finished
     const attempt = { cloud, stop, done: new Promise((resolve) => (finished = resolve)) }
     attempts.add(attempt)
     let stopped = false
-    // The copies the worker is handed: the arrays that are not the cloud's own.
-    const sourceBytes = [pos, ...(col ? [col] : []), ...Object.values(attributes)]
-      .filter((a) => !isSharedArray(a))
-      .reduce((n, a) => n + a.byteLength, 0)
     startBuilding(name)
     try {
       const dir = await opfs.lodDir(pid)
       const meta = await buildOnPool(
-        (pool, report) =>
-          workerBuildLod(
-            { cloud: { count: cloud.count, pos, col, attributes }, dir, name, pool },
+        async (pool, report) => {
+          // Not before the build goes on: a build that starts between two steps is often
+          // stopped by the second one before its worker has any work.
+          stop.signal.throwIfAborted()
+          const points = source()
+          return workerBuildLod(
+            { cloud: points, dir, name, pool },
             {
               onLog: (m, l, c) => log(m, l, c ?? 'Products'),
               onProgress: (d, t, lbl, f) => report?.(d, t, lbl, f),
-              transfer,
+              transfer: [points.pos, points.col, ...Object.values(points.attributes)],
               background: true,
               signal: stop.signal,
             },
-          ),
+          )
+        },
         { dir, name, report: { kind: 'build' }, background: true, signal: stop.signal, sourceBytes },
         onProgress,
       )

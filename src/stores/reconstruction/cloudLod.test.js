@@ -149,6 +149,7 @@ describe('a hold on octree builds', () => {
     const events = []
     const open = new Map() // cloud id → finish
     worker.buildLod = vi.fn(({ name }, { signal }) => {
+      if (signal.aborted) return Promise.reject(signal.reason) // (as computeClient.js)
       const id = name.slice(0, name.lastIndexOf('-'))
       events.push(`build ${id}`)
       return new Promise((resolve, reject) => {
@@ -217,6 +218,21 @@ describe('a hold on octree builds', () => {
     await finish('a')
     await built(clouds, 'a')
     expect(log.mock.calls.filter(([, level]) => level === 'error')).toEqual([])
+  })
+
+  it('copies the points only for a build that goes on: a step that starts at once stops it before', async () => {
+    const { finish } = fakeBuilds()
+    const { clouds, store } = setup(cloudOf('a'))
+    const slice = vi.spyOn(clouds.value[0].pos, 'slice')
+    const octree = store.buildCloudLod('a')
+    await store.withLodBuildsHeld(async () => {})
+    await finish('a')
+    expect((await octree)?.points).toBe(2)
+    expect(slice).toHaveBeenCalledTimes(1)
+    expect(worker.buildLod).toHaveBeenCalledTimes(1)
+    const [{ cloud }, { transfer }] = worker.buildLod.mock.calls[0]
+    expect(cloud.pos).not.toBe(clouds.value[0].pos)
+    expect(transfer).toContain(cloud.pos)
   })
 
   it.each([

@@ -144,13 +144,16 @@ export function createMeshRun({
     }
     const photos = mainSparseCloud?.value?.cameras?.size ?? 0
     return withLodBuildsHeld(() =>
-      buildMesh({ tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
+      buildMesh(
+        { step, given, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+        onProgress,
+      ),
     )
   }
 
   // generateMesh's run, on the inputs it read when it was started.
   async function buildMesh(
-    { tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+    { step, given, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
     onProgress,
   ) {
     // A shared cloud (core/bigArray.js, past 178 M points) goes as a view of itself:

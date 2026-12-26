@@ -203,14 +203,15 @@ export function createProductRuns({
     const stage = demStagePlan(src, settings, !!classes)
     const region = src.imported ? null : activeRegion()
     return withLodBuildsHeld(
-      () => buildDem({ settings, tRun, sparse, source, classes, what, label, resolved, stage, region }, onProgress),
+      () =>
+        buildDem({ step, settings, tRun, sparse, source, classes, what, label, resolved, stage, region }, onProgress),
       { reads: stage.fromOctree ? src.id : null },
     )
   }
 
   // generateDem's run, on the inputs it read when it was started.
   async function buildDem(
-    { settings, tRun, sparse, source, classes, what, label, resolved, stage, region: r },
+    { step, settings, tRun, sparse, source, classes, what, label, resolved, stage, region: r },
     onProgress,
   ) {
     const src = source.cloud

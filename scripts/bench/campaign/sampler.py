@@ -27,6 +27,7 @@ import time
 INTERVAL = 0.5
 NVML_SUCCESS, NVML_NOT_FOUND, NVML_INSUFFICIENT_SIZE = 0, 6, 7
 NOT_AVAILABLE = 2**64 - 1
+CARRY = 2  # seconds a GPU use without a newer sample still stands for
 
 
 def read(path):
@@ -54,6 +55,10 @@ class UtilizationSample(C.Structure):
                 ('enc', C.c_uint), ('dec', C.c_uint)]
 
 
+class UtilizationRates(C.Structure):
+    _fields_ = [('gpu', C.c_uint), ('mem', C.c_uint)]
+
+
 class Gpu:
     """One NVIDIA GPU. Every reading is None where NVML cannot give it."""
 
@@ -68,7 +73,7 @@ class Gpu:
         except (OSError, AttributeError):
             pass
 
-    def _value(self, name, kind, *args):
+    def _read(self, name, kind, *args):
         if not self.lib:
             return None
         out = kind()
@@ -76,7 +81,11 @@ class Gpu:
             code = getattr(self.lib, name)(self.handle, *args, C.byref(out))
         except AttributeError:
             return None
-        return out.value if code == NVML_SUCCESS else None
+        return out if code == NVML_SUCCESS else None
+
+    def _value(self, name, kind, *args):
+        out = self._read(name, kind, *args)
+        return None if out is None else out.value
 
     def temperature(self):
         return self._value('nvmlDeviceGetTemperature', C.c_uint, 0)
@@ -120,8 +129,14 @@ class Gpu:
                 seen[p.pid] = None if mem is None or old is None else max(old, mem)
         return seen
 
+    def busy(self):
+        """The share of the time the whole GPU works, in percent."""
+        rates = self._read('nvmlDeviceGetUtilizationRates', UtilizationRates)
+        return None if rates is None else rates.gpu
+
     def utilization(self, since_us):
-        """The per-process utilization samples newer than `since_us`."""
+        """The per-process utilization samples newer than `since_us`; none for an idle GPU,
+        and also while the driver has taken no new sample of a busy one."""
         return self._array('nvmlDeviceGetProcessUtilization', UtilizationSample,
                            lambda count, out: (out, C.byref(count), C.c_ulonglong(since_us)))
 
@@ -177,6 +192,7 @@ class Browser:
         self.retired_io = 0
         self.cpu = None
         self.io = None
+        self.util = None  # (time, percent) of the last known GPU use
 
     def scan(self):
         """pid -> stat of every process of the browser that is there now."""
@@ -218,6 +234,21 @@ class Browser:
             self.retired_cpu += k['cpu']
             self.retired_io += k.get('io') or 0
 
+    def gpu_use(self, mine, gpu, since_us, now):
+        """The GPU use of these processes in percent. Without a new sample it is 0 only when
+        the whole GPU says it is idle; else the last one stands for a while, then null."""
+        samples = gpu.utilization(since_us)
+        if samples is None:
+            return None
+        if not samples and gpu.busy() != 0:
+            return self.util[1] if self.util and now - self.util[0] <= CARRY else None
+        busy = {}
+        for u in samples:
+            if u.pid in mine:
+                busy[u.pid] = max(busy.get(u.pid, 0), u.sm)
+        self.util = (now, min(100, sum(busy.values())))
+        return self.util[1]
+
     def sample(self, gpu, since_us):
         mine = self.scan()
         pss = anon = 0
@@ -253,13 +284,7 @@ class Browser:
             if memory is not None:
                 held = [memory[p] for p in mine if p in memory]
                 vram = None if None in held else sum(held)
-            samples = gpu.utilization(since_us)
-            if samples is not None:
-                busy = {}
-                for u in samples:
-                    if u.pid in mine:
-                        busy[u.pid] = max(busy.get(u.pid, 0), u.sm)
-                util = min(100, sum(busy.values()))
+            util = self.gpu_use(mine, gpu, since_us, time.time())
         return {
             'pssBytes': pss if mine and memory_ok else None,
             'anonBytes': anon if mine and memory_ok else None,

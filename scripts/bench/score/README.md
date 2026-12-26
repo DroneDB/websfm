@@ -9,14 +9,26 @@ gives the same output. Photos are matched by name without folder and extension, 
 case. Rasters are read in blocks.
 
 What a run has nothing for is left out of its error figures, so each result also says how
-much that was: `coveragePct` (cells, surface, pixels), `matchedPct` (blocks), `missing` or
-`dropped` (photos). Read an error together with its share. Where A and B are scored in one
-call their errors are over what both have, and `comparable: false` with a `reason` marks two
-shares more than half a point apart; `smaller` names the run that answers for less. `dense`,
-`depth` and `mesh-distance` score one run a call: `compare.mjs --a <x.json> --b <y.json>`
-says the same of two of their outputs, with their figures side by side, and refuses two that
-were scored against another truth or with other settings (`basis`). `against` is `truth` (exact, `--truth`) or `reference`
-(another run or a survey, `--reference`); options called `--truth-…` go with either.
+much that was: `coveragePct` (cells, surface, pixels), `keptPct` (cells under left-out photos),
+`matchedPct` (blocks), `missing`, `dropped` or `tooFewBlocks` (photos). Read an error together
+with its share. Where A and B are scored in one call their errors are over what both have; in
+`leftout` a cell that either leaves out is left out of both before a block is matched, so no
+run drops its own errors. `comparable: false` comes with a `reason` and with `smaller`, the run
+that answers for less, when they differ by more than this:
+
+- cells and surface (`coveragePct`, `keptPct`): 0.5 points. They are shares of very many cells,
+  so chance is far smaller than that.
+- blocks: with a the blocks that A alone matches and b those that B alone matches,
+  |a − b| > max(0.5 % of the blocks, 2·√(a + b)). A block of a hundred is a whole point, so half
+  a point would flag chance. Of two equal runs a block matched by one alone is as likely the
+  other's: |a − b| is then about √(a + b), and beyond twice that about once in 20 times.
+
+`dense`, `depth` and `mesh-distance` score one run a call: `compare.mjs --a <x.json> --b
+<y.json>` says the same of two of their outputs, with their figures side by side, and refuses
+two that were scored against another truth or with other settings (`basis`).
+
+`against` is `truth` (exact, `--truth`) or `reference` (another run or a survey,
+`--reference`); options called `--truth-…` go with either.
 `heights` names the vertical datum of the two sides, null where it is not known (a DEM file
 does not say: `dem.mjs --heights`), and whether they are the same.
 
@@ -55,7 +67,8 @@ otherwise, and are never converted. A run whose solve was held to positions, or 
 tell, is refused against them; `--allow-held` scores it, and the output says
 `solveIndependent: false`. `absoluteIndependent` is false too when the georeference was
 fitted to the camera positions: the error with no fit then leaves out what they share. A
-position or a camera with a number missing is left out and listed (`incomplete`).
+reference position with a number missing is left out and listed (`incomplete`); a run with one
+in a camera pose is refused.
 
 **A run** (`--run`, `--a-run`, `--reference-run` …): the bench's cameras export
 (`exportCameras`, [bench README](../README.md#exports-for-scoring)), given as

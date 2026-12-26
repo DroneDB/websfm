@@ -105,3 +105,21 @@ export function createClockLock({
     },
   }
 }
+
+/** The signals that end a campaign and can be caught. */
+export const END_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT']
+
+/** Release the clock on every way out of this process; a signal then goes to `onSignal`. */
+export function releaseAtEnd(lock, onSignal) {
+  process.on('exit', () => lock.close())
+  process.on('uncaughtException', (e) => {
+    lock.close()
+    console.error(e)
+    process.exit(1)
+  })
+  for (const signal of END_SIGNALS)
+    process.on(signal, () => {
+      lock.close()
+      onSignal(signal)
+    })
+}

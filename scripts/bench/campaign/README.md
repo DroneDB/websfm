@@ -83,7 +83,7 @@ as `failed`; `ratio` lists these runs also after a later session has completed t
 ## GPU clock
 
 The campaign locks the clock before its first run and releases it when it ends, also after
-an error or `SIGINT`, `SIGTERM`, `SIGHUP`. A marker in `~/.cache/websfm-bench/` names the
+an error or `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`. A marker in `~/.cache/websfm-bench/` names the
 holder: if a campaign was killed outright (`SIGKILL`), the next one releases its lock at the
 start; the bench run it had started goes on until it ends by itself. To release by hand:
 `sudo nvidia-smi -rgc`.

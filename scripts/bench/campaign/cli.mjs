@@ -16,7 +16,7 @@ import { checkOut, EXP, expDir, repo } from '../lib/paths.mjs'
 import { fileHash, machine, photoList } from '../lib/record.mjs'
 import { describeBuild, freeze } from './build.mjs'
 import { runCampaign } from './campaign.mjs'
-import { createClockLock } from './gpu-lock.mjs'
+import { createClockLock, releaseAtEnd } from './gpu-lock.mjs'
 import { readPlan } from './plan.mjs'
 import { appendRecord, compare, METRICS, pairsOf, ratioOf, readRecords } from './records.mjs'
 import { createExecutor, removeProfiles, systemClock, systemSensors } from './run.mjs'
@@ -103,30 +103,21 @@ async function run(planFile, flags) {
   let interrupted = false
   let running = Promise.resolve()
   const killAll = (signal) => children.forEach((c) => c.kill(signal))
-  // Every way out releases the clock.
-  process.on('exit', () => lock.close())
-  process.on('uncaughtException', (e) => {
-    lock.close()
-    console.error(e)
-    process.exit(1)
-  })
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
-    process.on(signal, async () => {
-      const code = 128 + constants.signals[signal]
-      if (interrupted) {
-        killAll('SIGKILL')
-        process.exit(code)
-      }
-      interrupted = true
-      lock.close()
-      killAll('SIGTERM')
-      log(`${signal}: stopping`)
-      // The run's own cleanup deletes its profile.
-      await Promise.race([running.catch(() => {}), systemClock.sleep(20_000)])
+  releaseAtEnd(lock, async (signal) => {
+    const code = 128 + constants.signals[signal]
+    if (interrupted) {
       killAll('SIGKILL')
-      save({ state: 'interrupted', reason: signal })
       process.exit(code)
-    })
+    }
+    interrupted = true
+    killAll('SIGTERM')
+    log(`${signal}: stopping`)
+    // The run's own cleanup deletes its profile.
+    await Promise.race([running.catch(() => {}), systemClock.sleep(20_000)])
+    killAll('SIGKILL')
+    save({ state: 'interrupted', reason: signal })
+    process.exit(code)
+  })
   // A closed terminal must not end the campaign before it has released the clock.
   for (const stream of [process.stdout, process.stderr]) stream.on('error', () => {})
 

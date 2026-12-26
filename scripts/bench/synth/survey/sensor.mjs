@@ -1,8 +1,11 @@
 // What the sensor does to the light that reaches it: the blur of the optics and pixel, then
 // shot and read noise, then the sRGB file values.
 
-import { normalAt } from './random.mjs'
+import { pixelNormalAt, seedOf } from './random.mjs'
 import { toSrgb8 } from './render.mjs'
+
+/** The seed of the noise of one photo of a survey. */
+export const noiseSeed = (survey, photo) => seedOf(`${survey}/${photo}`)
 
 function gaussian(sigma) {
   if (!(sigma > 0)) return { radius: 0, weights: [1] }
@@ -41,7 +44,7 @@ export function finishBand(colour, width, height, { sigma, noise, seed }, y0, y1
           value += weights[k + radius] * rows[((yy - top) * width + x) * 3 + c]
         }
         const at = (y * width + x) * 3 + c
-        if (noise) value += Math.sqrt(noise.shot * Math.max(0, value) + noise.read ** 2) * normalAt(seed, at)
+        if (noise) value += Math.sqrt(noise.shot * Math.max(0, value) + noise.read ** 2) * pixelNormalAt(seed, at)
         out[at] = toSrgb8(value)
       }
 }

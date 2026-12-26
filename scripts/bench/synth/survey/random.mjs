@@ -8,18 +8,36 @@ export function seedOf(text) {
   return h >>> 0
 }
 
-// A uniform number in (0, 1) from a seed and a counter (the finaliser of splitmix32).
-export function uniformAt(seed, counter) {
-  let z = (seed + Math.imul(counter + 1, 0x9e3779b9)) | 0
+// A bijection of the 32-bit numbers that looks random (the finaliser of splitmix32).
+function hash(z) {
   z = Math.imul(z ^ (z >>> 16), 0x21f0aaad)
   z = Math.imul(z ^ (z >>> 15), 0x735a2d97)
-  z ^= z >>> 15
-  return ((z >>> 0) + 0.5) / 4294967296
+  return z ^ (z >>> 15)
 }
 
-/** A standard normal number from a seed and a counter (Box–Muller). */
-export function normalAt(seed, counter) {
-  const u = uniformAt(seed, 2 * counter)
-  const v = uniformAt(seed, 2 * counter + 1)
+// A standard normal number from two hashes (Box–Muller).
+function normalOf(a, b) {
+  const u = ((a >>> 0) + 0.5) / 4294967296,
+    v = ((b >>> 0) + 0.5) / 4294967296
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v)
+}
+
+/**
+ * A standard normal number from a seed and a counter, for the few numbers of a station (its
+ * place, attitude and measured positions). All seeds walk one sequence, each from its own
+ * start, so two long runs can overlap: the noise of a photo is `pixelNormalAt`. The flights
+ * depend on this one: a change to it moves every camera.
+ */
+export function normalAt(seed, counter) {
+  const at = (k) => hash((seed + Math.imul(k + 1, 0x9e3779b9)) | 0)
+  return normalOf(at(2 * counter), at(2 * counter + 1))
+}
+
+/**
+ * A standard normal number from a seed and a counter, for the millions of values of a
+ * photo. The counter is hashed before it meets the seed, so no seed's numbers are another's
+ * shifted.
+ */
+export function pixelNormalAt(seed, counter) {
+  return normalOf(hash(hash(2 * counter) ^ seed), hash(hash(2 * counter + 1) ^ seed))
 }

@@ -16,6 +16,7 @@ import { pngHeader } from './png.mjs'
 import { bands, createPool } from './pool.mjs'
 import { normalAt, seedOf } from './random.mjs'
 import { makeScene, trianglesInView } from './scene.mjs'
+import { noiseSeed } from './sensor.mjs'
 import { copyTiles, layoutPages } from './textures.mjs'
 import { NODATA } from './render.mjs'
 
@@ -171,7 +172,7 @@ export async function renderSurvey(
       writeArray(join(out, 'truth/depth', name.replace(/\.jpg$/, '.f32')), depth)
 
       const sensors = {
-        gps: { sigma: spec.blurSigma, noise: spec.noise, seed: seedOf(`${spec.name}/${name}`), chroma: '4:2:0' },
+        gps: { sigma: spec.blurSigma, noise: spec.noise, seed: noiseSeed(spec.name, name), chroma: '4:2:0' },
         clean: { sigma: 0, noise: null, seed: 0, chroma: '4:4:4' },
       }
       for (const [variant, sensor] of Object.entries(sensors)) {

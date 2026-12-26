@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFusionRun } from './fusionRun.js'
 import { cancelRun, densify as workerDensify } from '../../workers/computeClient.js'
+import { registerHolder } from '../memory.js'
+import { toasts } from '../../composables/useToasts.js'
+import { render } from '../../core/i18n/index.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
   POOL_SIZE: 8,
@@ -16,6 +19,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   meshFinish: vi.fn(),
 }))
 
+const GiB = 1024 ** 3
 beforeEach(() => vi.clearAllMocks())
 
 describe('fusion over the pool', () => {
@@ -112,11 +116,32 @@ describe('fusion on one worker', () => {
   })
 
   it('keeps the cloud there was, and says so, when its memory plan refuses', async () => {
-    workerDensify.mockResolvedValue({ refused: true, mapBuffers: [] })
+    // Past the buffers alone, with memory to spare: said too, with that limit's figures.
+    const refused = { total: 2 * GiB, needBytes: 1.5 * GiB, availableBytes: GiB }
+    workerDensify.mockResolvedValue({ refused, mapBuffers: [] })
     const reconStatus = { value: 'idle' }
     // Nothing that would take the new cloud is given: a refusal must not reach for it.
-    expect(await runs(vi.fn(), reconStatus, true).densify({ position: 'own' })).toEqual({ refused: true })
+    const settings = { position: 'own', memBudgetBytes: GiB, ramBudgetBytes: 16 * GiB }
+    expect(await runs(vi.fn(), reconStatus, true).densify(settings)).toEqual({ refused: true })
     expect(reconStatus.value).toBe('error')
+    expect(render(toasts.value.at(-1).detail)).toContain('about 1.5 GB of memory and 1.0 GB is available')
+  })
+
+  // A budget that is one step's working memory: beside a 95 M-point cloud a plan with all
+  // of it ran the tab past its limit.
+  it('plans with what the open project leaves of an older budget', async () => {
+    registerHolder('test', () => ({ bytes: 3 * GiB, pool: GiB }))
+    workerDensify.mockRejectedValue(new Error('enough'))
+    const budgets = async (settings) => {
+      await runs(vi.fn(), { value: 'idle' }, true).densify({ position: 'own', ...settings })
+      const { memBudgetBytes, ramBudgetBytes } = workerDensify.mock.lastCall[0].settings
+      return [ramBudgetBytes / GiB, memBudgetBytes / GiB]
+    }
+    const older = { memBudgetBytes: 12 * GiB, ramBudgetBytes: 16 * GiB }
+    expect(await budgets(older)).toEqual([13, 11])
+    // A total for the tab has the project out of it already.
+    expect(await budgets({ ...older, ramBudgetBytes: 24 * GiB, memCapacityBytes: 24 * GiB })).toEqual([16, 12])
+    registerHolder('test', () => ({ bytes: 0 }))
   })
 
   it('still reports a real failure as one', async () => {

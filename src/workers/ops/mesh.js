@@ -251,7 +251,7 @@ export function makeMeshOps() {
     const log = (m, l, c) => emit('log', [m, l, c])
     const oneSolveBytes = wasm64 ? HEAP64_BYTES : HEAP32_BYTES
     const t0 = performance.now()
-    const ctx = prepareMesh(dense, { ...settings, oneSolveBytes }, log)
+    const ctx = prepareWithin(dense, settings, oneSolveBytes, emit)
     if (!ctx.tiling) {
       const t = performance.now()
       const mesh = completeMesh(dense, ctx, poissonOnce(emit, wasm64, ctx), performance.now() - t, log)

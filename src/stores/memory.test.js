@@ -75,9 +75,13 @@ describe('a step’s memory', () => {
     // A smaller part of the run later does not lower the peak.
     outer.reserve(2 * GiB)
     expect(ledger.used() - before).toBe(3.5 * GiB)
+    workerNotices.wasm(GiB)
     outer.release()
     expect(ledger.used()).toBe(before)
-    expect(useLog().entries.value.at(-1).message).toMatch(/Match Features reserved 3\.5 GB of the 4\.0 GB/)
+    // 1 GB of WebAssembly memory is not the most of 3.5: no figure rather than a low one.
+    expect(useLog().entries.value.at(-1).message).toMatch(
+      /Match Features reserved 3\.5 GB of the 4\.0 GB it may use; the browser gives no measured peak for the tab$/,
+    )
   })
 
   it('does not shrink for work in the background, which takes what a step leaves', () => {

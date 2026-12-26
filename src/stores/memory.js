@@ -250,14 +250,17 @@ export function openStep(id, settings = {}, { gpu = false, source = 'System', he
       running.splice(running.indexOf(entry), 1)
       steps.delete(tag)
       ledger.release(tag)
-      const reserved = formatBytes(planned == null ? a.ramBytes : Math.max(planned, inside))
-      // What was measured is the workers' WebAssembly memory alone, and it says so: no
-      // browser gives a figure for the tab that can be used (workers/wasmMeter.js).
+      const bytes = planned == null ? a.ramBytes : Math.max(planned, inside)
+      const reserved = formatBytes(bytes)
+      // No browser gives a figure for the tab that can be used (workers/wasmMeter.js). The
+      // workers' WebAssembly memories are named as what they are, and only where they are
+      // the larger part of what was planned: beside a GPU kernel's buffers or plain
+      // arrays they would read as a step that took next to nothing.
       useLog().log(
         `Memory: ${stepName(id)} reserved ` +
           `${planned == null ? `at most ${reserved}` : `${reserved} of the ${formatBytes(a.ramBytes)} it may use`}; ` +
           `the browser gives no measured peak for the tab` +
-          (entry.wasm ? `, the workers' WebAssembly memories alone took ${formatBytes(entry.wasm)}` : '') +
+          (entry.wasm >= bytes / 2 ? `, the workers' WebAssembly memories alone took ${formatBytes(entry.wasm)}` : '') +
           (a.vramBytes ? `; planned GPU memory ${formatBytes(a.vramBytes)}, counted against the budget` : ''),
         'info',
         source,

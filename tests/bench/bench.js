@@ -866,10 +866,10 @@ const STAGE_NUMBERS = {
 // A dense cloud that gets an octree in the background and has none yet.
 const withoutOctree = (c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS
 // Whether an octree is being written: the app holds the lock of its name from the first job
-// to the last, also of a build it stops or gives up.
+// to the last, also of a build it stops or gives up (heldLock.js puts its prefix before it).
 async function octreeBuilding() {
   const { held, pending } = await navigator.locks.query()
-  return [...held, ...pending].some((l) => l.name.startsWith(opfs.lodBuildLock('')))
+  return [...held, ...pending].some((l) => l.name.includes(opfs.lodBuildLock('')))
 }
 
 window.bench = {

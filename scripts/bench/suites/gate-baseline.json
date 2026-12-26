@@ -1,7 +1,7 @@
 {
   "sets": {
     "aukerman": {
-      "commit": "b1521fe803b97dbd86775960e69b5de04bda1e9c",
+      "commit": "30ea41459d81962ec07b1c187cb003a377bd1efe",
       "date": "2026-12-26",
       "photos": {
         "count": 77,
@@ -58,6 +58,7 @@
             "tol": 0.01
           }
         },
+        "octree": {},
         "dem": {
           "covered": {
             "value": 6696651,
@@ -97,18 +98,19 @@
       },
       "digests": {
         "nvidia blackwell | driver 595.112.07 | Chrome 159": {
-          "commit": "b1521fe803b97dbd86775960e69b5de04bda1e9c",
+          "commit": "30ea41459d81962ec07b1c187cb003a377bd1efe",
           "date": "2026-12-26",
           "stages": {
-            "detect": "sha256:28fbd452e8e65ebdf70bddd47ce60bdeda9883ecacc725a9d470679f5a796c95",
-            "match": "sha256:eb937e4ec7ceb7f72fa477e15338343dabab57d7aa40c0e8cb8e5bbdb939396c",
-            "recon": "sha256:31e869a6c3cdca253d69717d96b97947229892c5e9e257c461cfeb0e56fbd539",
-            "depth": "sha256:ccf85d39204955095fe2b12e6522008977caa2e0d25a22b9626e79054c788312",
-            "dense": "sha256:8751dd1b614cebe8cffd195bdfc2c8ef894bb759dd13cf2e82e48f54edca3aa3",
-            "dem": "sha256:e16885af9ef9d803f1058c8b150cb1f1a894bdadce342de61b6fe59ed080aa6c",
-            "ortho": "sha256:26f02745237f7a19ba1c9109f67e5546d09f2705d2f345f0b7a4e39e0b310fe0",
-            "mesh": "sha256:0690162f7f994eb14e32014a435cbcebebbb9ddce8372339c1e689f3970c4f0b",
-            "texture": "sha256:fa8efbca47b8b6f2eb4e22a13bb7615fe96f4b1d7aa9300b56ad6580d131954b"
+            "detect": "sha256:a06fc18bc9a3314943b090d6e2a49ca64d4b1f622024a11b7958278e1d526600",
+            "match": "sha256:01a7a2e6c855e8679311eeed7fcb4c4782cbb4bb78d09827bafa70c0312b8475",
+            "recon": "sha256:0bac4260e8bc8e40b679302ed98c2db86e8dd9de74749698fe608f52e0f5b265",
+            "depth": "sha256:23030e53e009f84421c248a13c0a9ed9c585fe3f96df031d208dfd68a1fe0d05",
+            "dense": "sha256:c6e1cee04e4f0cd1262b6fcce4a8d2f02823eac2b62b498edf5d4909ade9b4c8",
+            "octree": "sha256:154538df2bfde8e3a653c114e36602708a8e7537b7dbf5a8a605d7b6f4f885bf",
+            "dem": "sha256:f9acaed773fcb93e5fb800dbe8e8ea8963d0e818295688063b5ada7714c159c2",
+            "ortho": "sha256:f817b5c42d367bcede05bd5a6a808ba0a2d656a540a98b5e1c4dbe1fb469a516",
+            "mesh": "sha256:8847959b33e5aa5bf35e33069a48505e88958eb228bcbb39258a2e39a4c40bd3",
+            "texture": "sha256:56511fc63d986645aeab4cd356dc21fef8c0f0798711a6177670fbbea5ef291a"
           }
         }
       }

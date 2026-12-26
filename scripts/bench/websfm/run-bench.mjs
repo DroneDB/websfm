@@ -1304,6 +1304,7 @@ try {
     if (backendFailure) throw backendFailure
     const measured = await takeMeasured()
     Object.assign(r, currentStage.maps)
+    if (currentStage.cpuPass) r.redetected = true // matching made the features of some photos anew
     currentStage = null
     // A frozen input that fixes the stage's work: a run that did other work has failed.
     const missed = cfg.input?.stage === stage ? missedWork(r, cfg.input.expect) : null
@@ -1395,6 +1396,8 @@ try {
       Object.assign(r, textured ? { textureDigest: textured } : failure)
     }
     if (r.digest) console.log(`== digest ${stage}: ${r.digest}`)
+    // What the later stages find as the detected features.
+    if (r.redetected) r.featuresDigest = (await digestOf('detect')).digest
     await page.evaluate(() => window.bench.collect())
   }
   // The octree builds: stages of their own, run beside the others. A build that ended

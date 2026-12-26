@@ -30,12 +30,10 @@ vi.mock('../../core/bigArray.js', async (real) => ({
   bigArrayCaps: () => ({ memory64: solvers.memory64 }),
 }))
 // One heap of the octree each test counts: what matters here is which build it picks.
-const octree = vi.hoisted(() => (samples, nodes, entries, above) => ({
-  samples,
-  nodes,
-  entries,
-  coarser: { nodes: above[0], entries: above[1] },
-}))
+const octree = vi.hoisted(() => (samples, nodes, entries, above) => {
+  const level = ([n, e]) => ({ nodes: n, entries: e, places: 1.7 * n, ids: 0, crowd: 200 })
+  return { samples, nodes, entries, levels: [level([nodes, entries]), level(above)] }
+})
 const load = vi.hoisted(() => ({}))
 vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad: () => load }))
 
@@ -48,7 +46,7 @@ const GiB = 2 ** 30
 const task = () => ({
   whole: true,
   input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) },
-  solveArgs: { depth: 10 },
+  solveArgs: { depth: 10, densityRatio: 0.1 },
 })
 const solve = async (more) => {
   const { result } = await makeMeshOps().meshTile([{ task: task(), ...more }], { emit: () => {} })
@@ -66,7 +64,7 @@ describe('the solver of a mesh', () => {
     ['the 32-bit one for a small octree', octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000]), 32],
     // More than 2^27 entries: an array of the 32-bit build stops there.
     ['the 64-bit one for a large matrix', octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]), 64],
-    ['the 64-bit one for a heap near 4 GB', octree(213_501, 1_237_734, 125_533_276, [367_576, 39_129_068]), 64],
+    ['the 64-bit one for a heap near 4 GB', octree(240_000, 1_330_000, 134_000_000, [400_000, 42_000_000]), 64],
   ])('is %s, in one solve', async (_name, size, bits) => {
     Object.assign(load, size)
     expect(await solve()).toBe(bits)

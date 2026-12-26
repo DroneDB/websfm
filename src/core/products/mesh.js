@@ -9,7 +9,7 @@ import { MESH_TUNING } from '../tuning.js'
 import { createCellIndex } from './cellIndex.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
-import { poissonHeapBytes } from './meshHeap.js'
+import { isOpen, poissonHeapBytes } from './meshHeap.js'
 import { octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
@@ -907,10 +907,11 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const grid = poissonGrid(sub.pos, depth)
   // What the step holds beside the solves: the input it was handed, and the samples here
   // and on their way to the solver. The rest of its memory is for the solves.
-  const load = octreeLoad(sub.pos, grid)
+  const load = octreeLoad(sub.pos, grid, depth)
   const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
   const roomBytes = Math.max(1, (cfg.stepBytes ?? Infinity) - heldBytes)
-  const bytesFor = (l) => solverFor(l, cfg.memory64).bytes
+  const trims = { open: isOpen(solveArgs) }
+  const bytesFor = (l) => solverFor(l, cfg.memory64, trims).bytes
   const oneBytes = bytesFor(load)
   const oneSolveBytes = Math.min(cfg.oneSolveBytes, roomBytes)
   const tiling =
@@ -946,7 +947,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     // the whole would take, and whether only the step's memory made it tiles.
     solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes,
     fits: !!tiling || oneBytes <= oneSolveBytes,
-    wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32),
+    wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),
     tiledForMemory: !!tiling && oneBytes <= cfg.oneSolveBytes,
     heldBytes,
     roomBytes,

@@ -8,7 +8,7 @@ import {
   tileShare,
   wholeTask,
 } from '../../core/products/mesh.js'
-import { poissonHeapBytes } from '../../core/products/meshHeap.js'
+import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
 import { HEAP32_BYTES, HEAP64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
 import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
@@ -138,9 +138,10 @@ export function makeMeshOps() {
   function poissonFor(emit, wasm64, { roomBytes = Infinity, bits: asked = 32, reserveHere = null } = {}) {
     return (args) => {
       const grid = args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
-      const load = octreeLoad(args.pos, grid)
-      const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true).bits === 64)
-      const need = poissonHeapBytes(load, big ? 64 : 32)
+      const load = octreeLoad(args.pos, grid, args.depth)
+      const trims = { open: isOpen(args) }
+      const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true, trims).bits === 64)
+      const need = poissonHeapBytes(load, big ? 64 : 32, trims)
       emit('log', [
         `Mesh: ${args.tile ? `tile ${args.tile.index + 1}/${args.tile.count} ` : ''}Poisson heap ≤ ` +
           `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
@@ -169,7 +170,7 @@ export function makeMeshOps() {
       } catch (err) {
         // Any other panic is a bug that the other build would only repeat.
         if (!outOfMemory(err, mesh32)) throw err
-        const need64 = poissonHeapBytes(load, 64)
+        const need64 = poissonHeapBytes(load, 64, trims)
         if (!wasm64) throw tooLarge(err, { needBytes: Math.max(need64, 4 * 2 ** 30) })
         if (!reserveHere) throw tooLarge(err, { bits: 64, needBytes: need64 })
         broken32 = true

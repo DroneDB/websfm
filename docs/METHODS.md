@@ -2418,13 +2418,16 @@ cleanup below is part of the method.
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
 - **Colour**: from the nearest dense-cloud voxel, then a leaf-sized grid, else gray.
 - **Memory of a solve** (`core/products/meshMemory.js`, `meshHeap.js`): the peak heap follows
-  the octree, not the samples, so the nodes of the two finest levels and the entries of their
-  matrices (a row of up to 125 neighbours per node) are counted exactly from the samples'
-  cells before the solve (`octreeLoad`). A matrix is two arrays that grow by doubling, each
-  time into a new block, and a WebAssembly heap keeps the gaps, so the same counts can end in
-  heaps that differ by a fifth. `poissonHeapBytes` replays what the solver allocates in
-  several arrangements of the small blocks and takes the largest heap. The 32-bit build
-  solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the rest.
+  the octree, not the samples, so the nodes of every level and the entries of its matrix (a
+  row of up to 125 neighbours per node) are counted exactly from the samples' cells before
+  the solve (`octreeLoad`), with the lists of the samples in a cell. A matrix is two arrays
+  that grow by doubling, each time into a new block, and a WebAssembly heap keeps the gaps,
+  so the same counts can end in heaps that differ by a fifth. `poissonHeapBytes` replays what
+  the solver allocates in several arrangements of the small blocks and takes the largest
+  heap. Where neither the support nor the distance trims it, the surface goes on to the edge
+  of the octree, at most about 400·4^d cells, whose tables can take more than the matrix. The
+  32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
+  rest.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
   16 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most

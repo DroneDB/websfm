@@ -57,6 +57,15 @@ class Heap {
     return { at: block.at, size }
   }
 
+  /** A small block in the middle of the largest gap. */
+  halve() {
+    const gap = this.gaps.reduce((p, q) => (p && p.size >= q.size ? p : q), null)
+    if (!(gap?.size > 2 ** 20)) return
+    const half = Math.floor(gap.size / 32) * 16
+    this.gaps.push({ at: gap.at + half + 64, size: gap.size - half - 64 })
+    gap.size = half
+  }
+
   #cut(gap, size) {
     const at = gap.at
     gap.at += size
@@ -66,9 +75,9 @@ class Heap {
   }
 }
 
-/** The heap of one solve in one arrangement. `levels`: { nodes, entries }, finest first.
+/** The heap of one solve in one arrangement (`samples`, `levels`: meshMemory.js octreeLoad).
  *  The bytes are those of the structures of crates/mesh, in its order. */
-function replay({ samples, levels }, bits, { gridFirst, pinned }) {
+function replay({ samples, levels }, bits, open, { gridFirst, pinned = 0, beside = 0, halved = false }) {
   const word = bits / 8
   const heap = new Heap(2 ** 20)
   const free = (...blocks) => blocks.forEach((b) => heap.give(b))
@@ -84,7 +93,7 @@ function replay({ samples, levels }, bits, { gridFirst, pinned }) {
   // Per node: an entry in the table of the nodes and in that of the cells, its key, the
   // list of its cell; then the search tree (about half a tree node each) and the weight.
   // A table doubles at 7/8 of its slots, and a slot has a byte beside its entry.
-  const weights = levels.map(({ nodes: n }) => {
+  const weights = levels.map(({ nodes: n, ids }) => {
     const tables = gridFirst ? [bits === 64 ? 49 : 41, 33] : [33, bits === 64 ? 49 : 41]
     const held = [null, null]
     let keys = null
@@ -99,6 +108,8 @@ function replay({ samples, levels }, bits, { gridFirst, pinned }) {
       heap.take((until - filled) * 6 * word)
       filled = until
     }
+    // The samples of a cell stand in its list.
+    if (ids) heap.take(ids * word)
     const order = heap.take(word * n)
     const boxes = heap.take(48 * n)
     heap.take(40 * n)
@@ -107,15 +118,18 @@ function replay({ samples, levels }, bits, { gridFirst, pinned }) {
     return heap.take(8 * n)
   })
   // The vector field, and the samples in doubles.
-  for (const { nodes } of levels) heap.take(24 * nodes)
+  const field = levels.map(({ nodes }) => heap.take(24 * nodes))
   for (const bytes of [8, 24, 24, 8]) heap.take(bytes * samples)
   free(...input)
   if (pinned) heap.take(pinned * levels[0].nodes)
 
   let coarser = null // the solution of the coarser levels at this one
   for (let l = levels.length - 1; l >= 0; l--) {
-    const { nodes, entries } = levels[l]
+    const { nodes, entries, crowd } = levels[l]
+    if (halved && l === 0) heap.halve()
+    if (beside && l < 2) heap.take(beside * levels[0].nodes)
     const rows = heap.take(word * nodes)
+    const near = array(Math.min(samples, crowd), 128) // the samples around a node
     let index = null,
       values = null
     for (let room = 4; ; room *= 2) {
@@ -124,40 +138,79 @@ function replay({ samples, levels }, bits, { gridFirst, pinned }) {
       if (room >= entries) break
     }
     const [solution, ...vectors] = [0, 1, 2, 3].map(() => heap.take(8 * nodes))
-    free(...vectors, rows, index, values, weights[l])
+    free(...vectors, rows, near, index, values, weights[l])
     weights[l] = solution
     if (l > 0) {
-      const next = heap.take(33 * pow2((levels[l - 1].nodes * 16) / 7))
+      // Made for two places a node, it doubles where a scattered level has more.
+      const finer = levels[l - 1]
+      let slots = pow2((finer.nodes * 16) / 7)
+      let next = heap.take(33 * slots)
+      while (slots * 7 < finer.places * 8) {
+        const larger = heap.take(33 * (slots *= 2))
+        free(next)
+        next = larger
+      }
       if (coarser) free(coarser)
       coarser = next
     }
   }
+  if (open) extract(heap, OPEN_CELLS * 4 ** (levels.length - 1), [...field, coarser].filter(Boolean))
   return heap.bytes
 }
 
-// The arrangements: the order in which two tables grow, which follows the samples, and small
-// blocks between the octree and the matrices, in bytes per node of the finest level.
-const PINNED = [0, 2, 4, 6, 8, 12, 16, 20, 24, 28]
-const ARRANGEMENTS = [false, true].flatMap((gridFirst) => PINNED.map((pinned) => ({ gridFirst, pinned })))
-// For what no arrangement has. 46 solves of three aerial scenes and a close-range one, whole
-// and in parts, from 70 thousand to 4.3 million nodes in both builds (Chrome 159), peaked at
-// 0.75 to 1.00 of the figure with it; nine of them were measured after it was set.
-const MARGIN = 1.02
-// Coarser levels than this hold too little to matter.
-const LEAST_NODES = 1000
-const MOST_LEVELS = 16
-
-/**
- * The most the heap of a solve grows to. `load` (meshMemory.js octreeLoad): { samples,
- * nodes, entries, coarser: { nodes, entries } } of the two finest levels; those above them
- * shrink alike. `bits`: 32 or 64, the build.
- */
-export function poissonHeapBytes({ samples, nodes, entries, coarser }, bits) {
-  const levels = [{ nodes, entries }]
-  const [fewerNodes, fewerEntries] = [coarser.nodes / nodes, coarser.entries / entries]
-  for (let l = coarser; l.nodes > LEAST_NODES && levels.length < MOST_LEVELS;) {
-    levels.push(l)
-    l = { nodes: Math.ceil(l.nodes * fewerNodes), entries: Math.ceil(l.entries * fewerEntries) }
+/** The surface of `cells` of the finest grid taken out of the solution, with `solved` freed
+ *  before: the tables of the cells looked at (three deep), of their corners and of the edges
+ *  with a vertex, and the arrays of the vertices, the triangles and the cells to go on from. */
+function extract(heap, cells, solved) {
+  for (const b of solved) heap.give(b)
+  const tables = [
+    { each: 3, bytes: 33 },
+    { each: 4, bytes: 33 },
+    { each: 1, bytes: 29 },
+  ]
+  const arrays = [
+    { each: 1, bytes: 24 },
+    { each: 6, bytes: 4 },
+    { each: 1, bytes: 24 },
+  ]
+  for (let done = 2 ** 10; ; done *= 2) {
+    const upto = Math.min(done, cells)
+    for (const t of tables) {
+      const slots = pow2((t.each * upto * 8) / 7)
+      if (slots === t.slots) continue
+      const larger = heap.take(slots * t.bytes)
+      if (t.block) heap.give(t.block)
+      Object.assign(t, { block: larger, slots })
+    }
+    for (const a of arrays) a.block = heap.resize(a.block, pow2(a.each * upto) * a.bytes)
+    if (done >= cells) break
   }
-  return Math.ceil(MARGIN * Math.max(...ARRANGEMENTS.map((a) => replay({ samples, levels }, bits, a))))
 }
+// With neither the support nor the distance trim the surface goes on past the samples to the
+// edge of the octree: this many cells for a square of the widest cells' side, at most (23 to
+// 395 over six scenes).
+const OPEN_CELLS = 400
+
+// The arrangements: the order in which two tables grow, which follows the samples, and small
+// blocks that stay, in bytes per node of the finest level: `pinned` between the octree and
+// the matrices, `beside` before each of the two largest matrices, `halved` in the middle of
+// the gap that the last matrix finds.
+const ARRANGEMENTS = [false, true].flatMap((gridFirst) => [
+  ...[0, 2, 4, 6, 8, 12, 16, 20, 24, 28].map((pinned) => ({ gridFirst, pinned })),
+  ...[1, 2, 3, 4, 5, 6].map((beside) => ({ gridFirst, beside })),
+  { gridFirst, halved: true },
+])
+// For what no arrangement has. 51 solves of three aerial scenes, a close-range one and three
+// made ones, whole and in parts, from 70 thousand to 4.3 million nodes in both builds
+// (Chrome 159), peaked at 0.69 to 0.99 of the figure with it. Of 59 random clouds solved
+// after it was set none passed it; of 58 before the last arrangements two did, by up to a tenth.
+// A solve of a few MB can.
+const MARGIN = 1.02
+
+/** Whether nothing trims the surface of a solve with these arguments. */
+export const isOpen = ({ densityRatio, trimDist }) => !(densityRatio > 0 || trimDist > 0)
+
+/** The most the heap of a solve of `load` (meshMemory.js octreeLoad) grows to in the 32- or
+ *  64-bit build. `open`: nothing trims its surface. */
+export const poissonHeapBytes = (load, bits, { open = false } = {}) =>
+  Math.ceil(MARGIN * Math.max(...ARRANGEMENTS.map((a) => replay(load, bits, open, a))))

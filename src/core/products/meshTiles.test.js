@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
 import { generateMesh, parseMeshBuffer } from './mesh.js'
+import { poissonHeapBytes } from './meshHeap.js'
 import { octreeLoad } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
@@ -16,9 +17,10 @@ import {
 } from './meshTiles.js'
 
 // The real 32-bit solver (crates/mesh), on a smooth synthetic terrain.
+let wasm
 beforeAll(async () => {
-  const url = new URL('../../wasm/mesh/mesh_bg.wasm', import.meta.url)
-  await initMesh({ module_or_path: await readFile(fileURLToPath(url)) })
+  wasm = await readFile(fileURLToPath(new URL('../../wasm/mesh/mesh_bg.wasm', import.meta.url)))
+  await initMesh({ module_or_path: wasm })
 })
 
 function terrain(n = 12000, seed = 7) {
@@ -111,7 +113,7 @@ function groundAndBlock(side, height) {
 describe('the plan of the tiles', () => {
   const plan = (pos, options) => {
     const grid = { ...poissonGrid(pos, 0), origin: [-1, -1, -1], leaf: 1 }
-    const load = octreeLoad(pos, grid)
+    const load = octreeLoad(pos, grid, 4)
     const bytesFor = options.bytesFor ?? (({ entries }) => entries)
     const tiling = planMeshTiles(pos, grid, load, {
       bytesFor,
@@ -129,7 +131,7 @@ describe('the plan of the tiles', () => {
     expect(tiling.tiles.length).toBeGreaterThan(1)
     for (const tile of tiling.tiles) {
       const own = tileInput({ pos, nrm: pos, wgt: null }, tiling, tile, grid)
-      expect(tile.bytes).toBeGreaterThanOrEqual(bytesFor(octreeLoad(own.pos, grid)))
+      expect(tile.bytes).toBeGreaterThanOrEqual(bytesFor(octreeLoad(own.pos, grid, 4)))
     }
   })
 
@@ -143,6 +145,34 @@ describe('the plan of the tiles', () => {
     const smallest = (heapTarget) => plan(pos, { bytesFor: ({ samples }) => samples, heapTarget }).tiling
     expect(Math.min(...spans(smallest(pos.length / 3 / 6)))).toBeGreaterThanOrEqual(24)
     expect(smallest(26 * 26)).toBeNull()
+  })
+})
+
+// meshHeap.js replays what the crate allocates: a change of one is a change of the other.
+describe('the heap of a real solve', () => {
+  const few = terrain()
+  const specks = terrain(2400, 3)
+  for (let i = 0; i < 400; i++) specks.pos[3 * i + 2] = (i * 7919) % 31
+  const crowded = terrain(40000, 5)
+  for (let i = 0; i < 90000; i++) if (i % 3 < 2 && i % 2) crowded.pos[i] = 10 + crowded.pos[i] / 20
+
+  it.each([
+    ['a terrain', few, 7, 0.1],
+    ['a terrain with specks', specks, 7, 0.1],
+    ['a crowded corner', crowded, 7, 0.1],
+    ['a surface that nothing trims', few, 5, 0],
+  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio) => {
+    // A module of its own: a heap keeps its largest size.
+    vi.resetModules()
+    const fresh = await import('../../wasm/mesh/mesh.js')
+    const { memory } = await fresh.default({ module_or_path: wasm })
+    const mesher = fresh.PoissonMesher.build(pos, nrm, new Float32Array(pos.length / 3).fill(1), depth, 4)
+    while (mesher.solve_step());
+    mesher.finish(0, densityRatio, 0.05, 0.01, 0)
+    const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
+    const share = memory.buffer.byteLength / planned
+    expect(share).toBeLessThanOrEqual(1)
+    expect(share).toBeGreaterThan(0.7)
   })
 })
 
@@ -162,7 +192,7 @@ describe('tiled Poisson', () => {
     const grid = poissonGrid(sub.pos, DEPTH)
     const g = [...grid.origin, grid.leaf]
     // A heap model of one byte a sample: force four tiles.
-    const plan = planMeshTiles(sub.pos, grid, octreeLoad(sub.pos, grid), {
+    const plan = planMeshTiles(sub.pos, grid, octreeLoad(sub.pos, grid, DEPTH), {
       bytesFor: ({ samples }) => samples,
       oneSolveBytes: sub.pos.length / 3 - 1,
       heapTarget: Math.ceil(sub.pos.length / 3 / 3),

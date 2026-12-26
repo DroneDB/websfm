@@ -606,72 +606,132 @@ describe('octreeLoad', () => {
       p.map((v) => v + 2),
       visit,
     )
-  const entriesOf = (nodes) => {
+  const counts = (nodes) => {
+    const places = new Set()
     let entries = 0
-    for (const c of nodes.values()) around(c, (o) => (entries += nodes.has(o.join()) ? 1 : 0))
-    return entries
+    for (const c of nodes.values())
+      around(c, (o) => {
+        places.add(o.join())
+        if (nodes.has(o.join())) entries++
+      })
+    return { nodes: nodes.size, entries, places: places.size }
+  }
+  // Every level as the solver builds it: the cells within two of a sample's, and above a
+  // node four cells an axis around its own, on the side it lies in it.
+  const levelsOf = (cells, depth) => {
+    let nodes = new Map()
+    for (const cell of cells) around(cell, (c) => nodes.set(c.join(), c))
+    const levels = [nodes]
+    for (let l = 1; l <= depth; l++) {
+      const above = new Map()
+      for (const c of nodes.values()) {
+        const from = c.map((v) => (v % 2 ? (v - 1) / 2 - 1 : v / 2 - 2))
+        box(
+          from,
+          from.map((v) => v + 3),
+          (o) => above.set(o.join(), o),
+        )
+      }
+      levels.push((nodes = above))
+    }
+    return levels
   }
 
   it.each([
-    ['flat', [30, 40, 3]],
-    ['upright', [2, 25, 45]],
-    ['a cube', [12, 12, 12]],
-    ['one point', [0, 0, 0]],
-  ])('counts the nodes and the matrix entries of %s, and of the level above', (_name, size) => {
-    const pos = scatter(size[0] ? 150 : 1, size)
-    const load = octreeLoad(pos, { origin: [-1, -1, -1], leaf: 1 })
-    const nodes = new Map(),
-      above = new Map()
-    for (let i = 0; i < pos.length; i += 3)
-      around(
-        [0, 1, 2].map((k) => Math.floor(pos[i + k] + 1)),
-        (c) => nodes.set(c.join(), c),
-      )
-    // Above a node: four cells an axis around its own, on the side it lies in it.
-    for (const c of nodes.values()) {
-      const from = c.map((v) => (v % 2 ? (v - 1) / 2 - 1 : v / 2 - 2))
-      box(
-        from,
-        from.map((v) => v + 3),
-        (o) => above.set(o.join(), o),
-      )
-    }
-    const counts = { nodes: nodes.size, entries: entriesOf(nodes) }
-    const coarser = { nodes: above.size, entries: entriesOf(above) }
-    expect(load).toMatchObject({ samples: pos.length / 3, ...counts, coarser })
-    // The columns of a region, along the two longest axes.
+    ['flat', 150, [30, 40, 3]],
+    ['upright', 150, [2, 25, 45]],
+    ['a cube', 150, [12, 12, 12]],
+    ['single points far apart', 25, [90, 70, 80]],
+    ['one point', 1, [0, 0, 0]],
+  ])('counts every level of %s', (_name, n, size) => {
+    const pos = scatter(n, size)
+    const cells = Array.from({ length: n }, (_, i) => [0, 1, 2].map((k) => Math.floor(pos[3 * i + k] + 1)))
+    const load = octreeLoad(pos, { origin: [-1, -1, -1], leaf: 1 }, 3)
+    const nodes = levelsOf(cells, 3)
+    expect(load.samples).toBe(n)
+    expect(load.levels).toMatchObject(nodes.map(counts))
+    expect(load).toMatchObject({ nodes: load.levels[0].nodes, entries: load.levels[0].entries })
+    // The columns of a region, along the two longest axes: never fewer than there are.
     const [a, b] = load.axes
-    const within = new Map([...nodes].filter(([, c]) => c[a] >= 5 && c[a] < 20 && c[b] < 12))
-    const inside = entriesOf(within)
+    const inside = (c) => c[a] >= 5 && c[a] < 20 && c[b] < 12
     const part = load.loadIn(5, 20, -Infinity, 12)
-    expect(part.nodes).toBe(within.size)
-    // Those that reach over the border count too: never fewer than there are.
-    expect(part.entries).toBeGreaterThanOrEqual(inside)
-    expect(part.entries).toBeLessThan(1.3 * inside + 1)
-    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity)).toEqual({ ...counts, coarser })
+    const least = levelsOf(
+      cells.filter((c) => c[a] >= 7 && c[a] < 18 && c[b] < 10),
+      3,
+    ).map(counts)
+    expect(part.nodes).toBe([...nodes[0].values()].filter(inside).length)
+    part.levels.forEach((level, l) => {
+      for (const key of ['nodes', 'entries', 'places'])
+        expect(level[key], `${key} of level ${l}`).toBeGreaterThanOrEqual(least[l].nodes && least[l][key])
+    })
+    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity).levels).toEqual(load.levels)
+  })
+
+  it('counts the lists of samples that outgrow their first four places, and those near a node', () => {
+    // Nine samples in one cell and three in another: with the mark of the node, 16 places.
+    const pos = Float32Array.from([...Array(9).fill([0.5, 0.5, 0.5]), ...Array(3).fill([8.5, 0.5, 0.5])].flat())
+    const { levels } = octreeLoad(pos, { origin: [-1, -1, -1], leaf: 1 }, 5)
+    expect(levels[0]).toMatchObject({ ids: 16, crowd: 12 })
+    // All in one cell at last.
+    expect(levels.at(-1)).toMatchObject({ ids: 16, crowd: 12 })
   })
 })
 
 describe('the memory of a solve', () => {
-  // Peak heaps (MB) of the two builds in Chrome 159, whole clouds and parts of them, at
-  // depths 7 to 10: samples, nodes and entries of the finest level, those of the one above.
-  // null: the 32-bit build does not hold it.
+  // Peak heaps (MB) of the 32- and the 64-bit build in Chrome 159 (null: not held), the
+  // samples, and nodes/entries/places/ids/crowd of every level of octreeLoad: aerial scenes at
+  // depths 8 and 9, an object at 7 and 8 and a surface with single points around it.
   const MEASURED = [
-    [77_427, 309_434, 32_899_432, 84_459, 9_043_789, 1_063, 1_084],
-    [133_439, 805_249, 81_063_553, 244_573, 25_807_593, 3_555, 3_607],
-    [186_814, 1_092_209, 110_452_837, 325_388, 34_517_288, 3_649, 5_080],
-    [185_490, 952_676, 100_611_480, 254_559, 27_728_239, 3_323, 3_995],
-    [204_711, 869_002, 100_584_052, 159_459, 18_586_295, 3_457, 3_263],
-    [302_712, 1_321_032, 135_124_844, 388_173, 40_795_993, null, 6_195],
-    [285_370, 1_396_849, 147_971_533, 368_984, 40_318_802, null, 7_341],
-    [266_877, 1_607_646, 162_822_862, 480_573, 51_508_711, null, 7_235],
-    [239_022, 1_779_185, 172_695_395, 599_299, 63_359_749, null, 7_424],
-    [644_398, 4_290_873, 460_118_607, 945_180, 111_457_816, null, 13_328],
-  ].map(([samples, nodes, entries, n, e, mb32, mb64]) => [
-    nodes,
-    { samples, nodes, entries, coarser: { nodes: n, entries: e } },
-    { 32: mb32, 64: mb64 },
-  ])
+    [
+      1063,
+      1084,
+      77427,
+      '309434/32899432/517999/12648/189 84459/9043789/140025/105672/513 23371/2443231/41599/112520/1863 7241/724267/14497/111792/10206 2694/252780/6262/110112/44955 1204/104770/3300/114096/77427 672/53940/2112/95296/77427 497/37961/1705/115712/77427 392/28594/1452/131072/77427',
+    ],
+    [
+      3649,
+      5080,
+      186814,
+      '1092209/110452837/1973260/4128/189 325388/34517288/532821/263424/378 86836/9215212/144033/283552/1620 24090/2500794/42697/281904/6615 7337/731323/14364/277872/27297 2601/242927/5989/276616/110862 1209/104521/3261/279392/186814 679/54317/2123/262176/186814 497/37961/1705/294944/186814 392/28594/1452/262176/186814',
+    ],
+    [
+      3457,
+      3263,
+      204711,
+      '869002/100584052/1121065/48960/216 159459/18586295/211128/251560/513 31818/3577202/48420/293544/2106 7917/838049/14421/298168/14256 2519/243897/5611/294904/88776 1041/90145/2857/276040/204711 561/43989/1849/294928/204711 392/28594/1452/262160/204711',
+    ],
+    [
+      null,
+      6338,
+      129000,
+      '1449970/107990146/5247782/91072/378 1032822/110683686/1438931/169480/756 199483/23408903/248055/179592/1944 35215/3936181/49931/186232/5238 7567/782815/13271/191864/18171 2233/209505/5017/205448/66609 949/80697/2669/228672/129000 561/43989/1849/200976/129000 392/28594/1452/132096/129000',
+    ],
+    [
+      null,
+      6195,
+      302712,
+      '1321032/135124844/2343125/11376/162 388173/40795993/646282/457120/405 105488/11062688/176583/457816/1701 29379/3022643/51904/444232/7317 9095/905013/17677/436040/29268 3199/301629/7155/428672/94338 1351/117885/3575/419720/267192 749/60929/2277/394248/302712 497/37961/1705/458760/302712 392/28594/1452/524296/302712',
+    ],
+    [
+      null,
+      7341,
+      285370,
+      '1396849/147971533/2320422/80568/216 368984/40318802/575885/380752/486 91815/9933619/148006/417912/1809 24407/2564337/42833/412472/8721 7459/748785/14780/406016/34101 2733/256903/6321/405112/139536 1211/105615/3311/395880/285370 672/53940/2112/348416/285370 497/37961/1705/462848/285370 392/28594/1452/524288/285370',
+    ],
+    [
+      null,
+      13328,
+      644398,
+      '4290873/460118607/6596473/136776/216 945180/111457816/1169402/770944/540 165417/19325275/217382/915296/2025 32603/3668519/49346/930392/13905 8022/849882/14549/926408/96525 2533/245217/5629/942248/445230 1042/90214/2858/894776/644398 561/43989/1849/917512/644398 392/28594/1452/1048584/644398',
+    ],
+  ].map(([mb32, mb64, samples, text]) => {
+    const levels = text.split(' ').map((level) => {
+      const [nodes, entries, places, ids, crowd] = level.split('/').map(Number)
+      return { nodes, entries, places, ids, crowd }
+    })
+    const [{ nodes, entries }] = levels
+    return [nodes, { samples, nodes, entries, levels }, { 32: mb32, 64: mb64 }]
+  })
 
   it.each(MEASURED)('covers %i nodes, with a third to spare at most', (_nodes, load, measured) => {
     for (const bits of [32, 64]) {
@@ -688,5 +748,13 @@ describe('the memory of a solve', () => {
     expect(bytes).toBe(poissonHeapBytes(load, bits))
     expect(bytes).toBeLessThanOrEqual(HEAP64_BYTES)
     expect(solverFor(load, false).bytes).toBe(bits === 32 ? bytes : Infinity)
+  })
+
+  it('takes more where nothing trims the surface', () => {
+    const load = MEASURED[0][1]
+    // It took 9.1 GB of the 64-bit build, and the 32-bit one ran out of memory.
+    expect(poissonHeapBytes(load, 64, { open: true })).toBeGreaterThan(9.1e9)
+    expect(solverFor(load, true).bits).toBe(32)
+    expect(solverFor(load, true, { open: true }).bits).toBe(64)
   })
 })

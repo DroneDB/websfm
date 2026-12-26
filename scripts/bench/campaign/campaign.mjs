@@ -1,0 +1,159 @@
+// The course of a campaign: one warm-up pair, then blocks of four runs, each block inside one
+// night when times are measured. Everything it touches (clock, sensors, GPU lock, the run
+// itself) comes from outside, and what is done already is read from the records.
+
+import { blockRuns, warmupRuns } from './plan.mjs'
+import { completeBlocks, machineReadings, outcomeOf, SCHEMA, stagesOf } from './records.mjs'
+import { nightWindow, waitForQuiet } from './quiet.mjs'
+
+/** Attempts of one block (or of the warm-up) before runs that are rejected stop the campaign. */
+export const MAX_ATTEMPTS = 3
+// The wait between two runs, mostly for the load average to fall again.
+const SETTLE_MS = 150_000
+const MARGIN = 1.1
+
+const SAME_ENVIRONMENT = ['browser', 'driver', 'adapter', 'kernel']
+
+const nightName = (night) => {
+  const d = new Date(night.startMs)
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+}
+
+const longestRun = (records, plan) => {
+  const durations = records
+    .filter((r) => r.result.state === 'ok')
+    .map((r) => Date.parse(r.finishedAt) - Date.parse(r.startedAt))
+  return durations.length ? Math.max(...durations) : (plan.runMinutes ?? 0) * 60_000
+}
+
+/**
+ * @param {object} o
+ * @param {object} o.plan readPlan's result, `pairs` fixed
+ * @param {object} o.about what every record of the campaign shares:
+ *   { campaign, config, dataset, input, builds: { A, B }, environment }
+ * @param {object[]} o.records those of earlier sessions
+ * @param {(record: object) => void} o.append
+ * @param {{ now: () => number, sleep: (ms: number) => Promise<void> }} o.clock
+ * @param {{ read: () => Promise<object> }} o.sensors
+ * @param {{ lock: (mhz: number) => void, release: () => void }} o.lock
+ * @param {(run: object) => Promise<object>} o.execute runs the bench once: { exit, signal,
+ *   result, samples, logTail, folder, startedAtMs, finishedAtMs }
+ * @param {() => boolean} [o.aborted] a signal asked to stop
+ * @returns {Promise<{ state: 'done' | 'not run' | 'failed', reason: string | null }>}
+ */
+export async function runCampaign({ plan, about, records, append, clock, sensors, lock, execute, log, aborted }) {
+  const all = [...records]
+  const timed = plan.mode === 'time'
+  const night = timed ? nightWindow(clock.now(), plan.night) : null
+  const blocks = plan.pairs / 2
+  const stopIfAborted = () => {
+    if (aborted?.()) throw new Error('interrupted')
+  }
+  const blockMs = () => 4 * (longestRun(all, plan) + SETTLE_MS) * MARGIN
+  const notRun = () => ({
+    state: 'not run',
+    reason:
+      `the morning limit: ${completeBlocks(all).size} of ${blocks} blocks done (a block needs about ` +
+      `${Math.round(blockMs() / 60_000)} min); start the same command again to go on`,
+  })
+
+  // One run and its record; null when the night ends before it may start.
+  async function one(run, attempt) {
+    let reading
+    if (timed) {
+      reading = await waitForQuiet({ clock, sensors, night, runMs: longestRun(all, plan), log })
+      if (!reading) return null
+    } else reading = await sensors.read()
+    stopIfAborted()
+    lock.lock(plan.gpuClockMHz)
+    log(`run ${run.side}: ${run.warmup ? 'warm-up' : `block ${run.block + 1} of ${blocks}, pair ${run.pair}`}`)
+    const out = await execute(run)
+    stopIfAborted()
+    const machine = machineReadings(out.samples)
+    const record = {
+      schema: SCHEMA,
+      campaign: about.campaign,
+      proof: plan.proof,
+      mode: plan.mode,
+      pairs: plan.pairs,
+      ...run,
+      attempt,
+      night: night ? nightName(night) : null,
+      folder: out.folder ?? null,
+      startedAt: new Date(out.startedAtMs).toISOString(),
+      finishedAt: new Date(out.finishedAtMs).toISOString(),
+      build: about.builds[run.side],
+      config: about.config,
+      dataset: about.dataset,
+      input: about.input,
+      environment: {
+        ...about.environment,
+        browser: out.result?.browserVersion ?? null,
+        adapter: out.result?.adapter ?? null,
+        load1: reading.load1 ?? null,
+        cpuTempC: reading.cpuTempC ?? null,
+        gpuTempC: reading.gpuTempC ?? null,
+        gpuClockMHz: plan.gpuClockMHz,
+        ...machine,
+      },
+      ...stagesOf(out.result, out.samples),
+      quality: out.result?.quality ?? null,
+      result: outcomeOf(out),
+    }
+    if (record.result.state === 'ok') {
+      const reject = (reason) => (record.result = { ...record.result, state: 'rejected-noise', reason })
+      const first = all.find((r) => r.result.state === 'ok')
+      const changed = SAME_ENVIRONMENT.filter(
+        (k) => first && JSON.stringify(first.environment[k]) !== JSON.stringify(record.environment[k]),
+      )
+      if (changed.length) {
+        reject(`changed during the campaign: ${changed.join(', ')}`)
+        record.result.fatal = true
+      } else if (machine.gpuThrottled) reject('thermal throttling of the GPU')
+      else if (plan.mode !== 'quality' && !out.samples.length) reject('the sampler gave no readings')
+      else if (timed && out.finishedAtMs > night.endMs) reject('ended after the morning limit')
+    }
+    all.push(record)
+    append(record)
+    log(`run ${run.side}: ${record.result.state}${record.result.reason ? ` (${record.result.reason})` : ''}`)
+    return record
+  }
+
+  // Runs that count only together: repeated as a whole when one is rejected.
+  async function group(runs, previous) {
+    for (let tries = 1; ; tries++) {
+      const attempt = 1 + Math.max(0, ...all.filter(previous).map((r) => r.attempt))
+      let bad = null
+      for (const run of runs) {
+        const record = await one(run, attempt)
+        if (!record) return notRun()
+        if (record.result.state !== 'ok') {
+          bad = record.result
+          break
+        }
+      }
+      if (!bad) return null
+      if (bad.state !== 'rejected-noise' || bad.fatal || tries >= MAX_ATTEMPTS)
+        return { state: 'failed', reason: `${bad.state}: ${bad.reason}` }
+    }
+  }
+
+  try {
+    const done = completeBlocks(all)
+    const warm = new Set(all.filter((r) => r.warmup && r.result.state === 'ok').map((r) => r.side))
+    if (warm.size < 2 && done.size < blocks) {
+      const end = await group(warmupRuns(), (r) => r.warmup)
+      if (end) return end
+    }
+    for (let block = 0; block < blocks; block++) {
+      if (done.has(block)) continue
+      // A block that cannot end before the morning limit does not start.
+      if (timed && Math.max(clock.now(), night.startMs) + blockMs() >= night.endMs) return notRun()
+      const end = await group(blockRuns(block), (r) => r.block === block)
+      if (end) return end
+    }
+    return { state: 'done', reason: null }
+  } finally {
+    lock.release()
+  }
+}

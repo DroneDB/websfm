@@ -1,34 +1,54 @@
-// Photos left out of a run, predicted by it: each is ortho-rectified on the run's DEM and
-// compared with the run's orthophoto on the same cells.
+// Photos left out of one or two runs, predicted by them: each photo is ortho-rectified on a
+// run's DEM and compared with that run's orthophoto.
 //
-// The photo's pose comes from a reference run that had every photo, brought into the run's
+// The photo's pose comes from a reference run that had every photo, brought into each run's
 // frame by the similarity over the cameras both have, with the reference's lens. Nothing is
 // refined before the score. `refined` is a diagnostic only: the shift left after the pose
 // is fitted to the block matches themselves, so what a wrong pose explains can be told from
-// what the products explain. Surfaces hidden from the left-out camera are not detected;
-// their blocks correlate poorly and are counted as weak.
+// what the products explain.
+//
+// So that A and B can be compared, everything that is measured is fixed outside them:
+//   the grid     cells of one size (--cell, else those of the reference run's orthophoto) at
+//                whole multiples in the CRS; both products are read on it;
+//   the blocks   those of the photo that either run sees, chosen by the seed. A run that has
+//                nothing for one, or a poor match, has a smaller share (matchedPct); shift
+//                and colour are over the blocks and cells that both have;
+//   the colour   photo = gain × orthophoto + offset, so the difference is in the photo's own
+//                values and an orthophoto with less contrast gains nothing.
+// A cell that the DEM hides from the camera is left out and counted (hiddenPct). The shift is
+// that of the photo's content from the orthophoto's.
 //
 // Which photos to leave out (seeded; the variants never leave a photo out twice):
 //   node scripts/bench/score/leftout.mjs --plan --photos <dir> [--share 0.05] [--variants 8] [--seed 1] --out plan.json
-// The score of one run:
-//   node scripts/bench/score/leftout.mjs (--run <out.json> | --cameras <cameras.json>)
-//     (--reference-run <out.json> | --reference-cameras <cameras.json>) --photos <dir>
-//     --dem <dem.tif> --ortho <ortho.tif> (--left-out a.jpg,b.jpg | --plan-file plan.json --variant v1)
+// The score of one run, or of two:
+//   node scripts/bench/score/leftout.mjs (--a-run <out.json> | --a-cameras <cameras.json>) --a-dem <tif> --a-ortho <tif>
+//     [(--b-run <out.json> | --b-cameras <cameras.json>) --b-dem <tif> --b-ortho <tif>]
+//     (--reference-run <out.json> | --reference-cameras <cameras.json>) [--cell <m>] --photos <dir>
+//     (--left-out a.jpg,b.jpg | --plan-file plan.json --variant v1) [--same-as <earlier x.json>]
 //     [--block 64] [--search 16] [--blocks 100] [--seed 1] [--out x.json]
+// --same-as refuses to score against another reference, grid or choice of photos than that of
+// an earlier result.
 
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { applySimilarity, fitSimilarity } from '../../../src/core/products/georef.js'
-import { distortPixel, undistortPixel } from '../../../src/core/sfm/distortion.js'
 import { stem } from '../ref/ref-score.mjs'
 import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { blockMargin, matchBlock, seededPick, shiftSummary } from './lib/blockShift.mjs'
+import { blockMargin, comparison, matchBlock, seededPick, shiftSummary } from './lib/blockShift.mjs'
+import { cameraOfReference, inFrame, refinePose, sightOver } from './lib/camera.mjs'
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
 import { leastSquares } from './lib/geometry.mjs'
 import { decodePhoto, photoNames } from './lib/image.mjs'
-import { byStem, productFrame, readCameras, readJson, readRun } from './lib/inputs.mjs'
-import { openGeoTiff, plane, resample, sampleAt } from './lib/raster.mjs'
+import { byStem, lensOf, productFrame, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { openGeoTiff, resample, sampleAt } from './lib/raster.mjs'
 import { summary } from './lib/stats.mjs'
+
+// A block is matched while the camera sees at least this share of its cells.
+const MIN_VISIBLE = 0.75
+// A photo with fewer blocks than this says nothing about its run.
+const MIN_BLOCKS = 3
 
 const hash = (text) => [...text].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0, 0x811c9dc5)
 
@@ -53,108 +73,98 @@ export function planLeftOut(names, { share = 0.05, variants = 8, seed = 1 } = {}
   }
 }
 
-// The reference camera in the run's frame: a point of the CRS of the products to its pixel.
-function cameraOfReference(camera, sim, frame) {
-  const lens = camera.lens
-  // The lens polynomial folds back far outside the frame: no point past the corners.
-  let reach = 0
-  for (const u of [0, lens.width / 2, lens.width - 1])
-    for (const v of [0, lens.height / 2, lens.height - 1]) {
-      const p = undistortPixel(u, v, lens, lens)
-      reach = Math.max(reach, Math.hypot((p.x - lens.cx) / lens.fx, (p.y - lens.cy) / lens.fy))
-    }
-  const inCamera = (crsPoint) => {
-    const p = frame.toModel(crsPoint)
-    const d = [0, 1, 2].map((i) => (p[i] - sim.t[i]) / sim.scale)
-    const r = [0, 1, 2].map((i) => sim.R[0][i] * d[0] + sim.R[1][i] * d[1] + sim.R[2][i] * d[2])
-    return [0, 1, 2].map((i) => camera.R[i][0] * r[0] + camera.R[i][1] * r[1] + camera.R[i][2] * r[2] + camera.t[i])
-  }
-  const pixel = ([x, y, z]) => {
-    if (!(z > 0) || Math.hypot(x, y) > 1.05 * reach * z) return null
-    const q = distortPixel(lens.fx * (x / z) + lens.cx, lens.fy * (y / z) + lens.cy, lens, lens)
-    return [q.x, q.y]
-  }
-  return { inCamera, pixel, project: (p) => pixel(inCamera(p)) }
-}
-
-const inFrame = (p, photo) => p && p[0] >= 0 && p[1] >= 0 && p[0] <= photo.width - 1 && p[1] <= photo.height - 1
-
-// Rodrigues: the rotation of the vector w.
-function rotation(w) {
-  const a = Math.hypot(...w)
-  const [x, y, z] = a ? w.map((v) => v / a) : [0, 0, 0]
-  const s = Math.sin(a),
-    c = 1 - Math.cos(a)
-  return [
-    [1 - c * (y * y + z * z), c * x * y - s * z, c * x * z + s * y],
-    [c * x * y + s * z, 1 - c * (x * x + z * z), c * y * z - s * x],
-    [c * x * z - s * y, c * y * z + s * x, 1 - c * (x * x + y * y)],
-  ]
-}
-
-// The pose that best explains the matches (Huber-weighted Gauss-Newton), as a small motion
-// of the camera: what it leaves of each match, in cells.
-function refinePose(camera, matches) {
-  if (matches.length < 6) return { available: false, reason: 'a pose needs 6 blocks' }
-  const points = matches.map((m) => camera.inCamera(m.ground))
-  const moved = (p, q) => {
-    const R = rotation(q.slice(0, 3))
-    return camera.pixel([0, 1, 2].map((i) => R[i][0] * p[0] + R[i][1] * p[1] + R[i][2] * p[2] + q[3 + i]))
-  }
-  const depth = summary(points.map((p) => p[2])).p50
-  const steps = [1e-6, 1e-6, 1e-6, 1e-6 * depth, 1e-6 * depth, 1e-6 * depth]
-  let q = [0, 0, 0, 0, 0, 0]
-  for (let it = 0; it < 15; it++) {
-    const rows = [],
-      values = []
-    for (let k = 0; k < matches.length; k++) {
-      const at = moved(points[k], q)
-      if (!at) return { available: false, reason: 'the fit left the frame of the camera' }
-      const e = [matches[k].seen[0] - at[0], matches[k].seen[1] - at[1]]
-      const weight = Math.sqrt(Math.min(1, 1 / Math.max(1e-12, Math.hypot(...e))))
-      const J = steps.map((h, i) => {
-        const near = moved(
-          points[k],
-          q.map((v, j) => (j === i ? v + h : v)),
-        )
-        return near ? [(near[0] - at[0]) / h, (near[1] - at[1]) / h] : [0, 0]
-      })
-      for (let a = 0; a < 2; a++) {
-        rows.push(J.map((d) => d[a] * weight))
-        values.push(e[a] * weight)
-      }
-    }
-    const step = leastSquares(rows, values)
-    if (!step) return { available: false, reason: 'the matches do not fix a pose' }
-    q = q.map((v, i) => v + step[i])
-    if (step.every((s, i) => Math.abs(s) < steps[i])) break
-  }
-  const left = matches.map((m, k) => {
-    const at = moved(points[k], q)
-    // Pixels back to cells through how the pixel moves with one cell east and south.
-    const [a, c] = [m.east[0] - m.at[0], m.east[1] - m.at[1]],
-      [b, d] = [m.south[0] - m.at[0], m.south[1] - m.at[1]]
-    const det = a * d - b * c,
-      ex = m.seen[0] - at[0],
-      ey = m.seen[1] - at[1]
-    return Math.hypot((d * ex - b * ey) / det, (a * ey - c * ex) / det)
-  })
-  const { p50, p95 } = summary(left)
-  return { p50, p95, rotationDeg: (Math.hypot(...q.slice(0, 3)) * 180) / Math.PI }
-}
-
-function gainOffset(pairs) {
-  const out = [0, 1, 2].map((band) => {
+/** For each band the line photo = gain × orthophoto + offset over [ortho, photo] pairs, and what it leaves. */
+function colourFit(bands) {
+  const fits = bands.map((pairs) => {
     const fit = leastSquares(
-      pairs.map((p) => [p[band], 1]),
-      pairs.map((p) => p[3 + band]),
+      pairs.map(([o]) => [o, 1]),
+      pairs.map(([, p]) => p),
     )
-    return fit ?? [0, pairs.reduce((s, p) => s + p[3 + band], 0) / pairs.length]
+    return fit ?? [0, pairs.reduce((s, [, p]) => s + p, 0) / pairs.length]
   })
-  return { gain: out.map((f) => f[0]), offset: out.map((f) => f[1]) }
+  const difference = bands[0].map(
+    (_, i) => bands.reduce((s, pairs, b) => s + Math.abs(pairs[i][1] - fits[b][0] * pairs[i][0] - fits[b][1]), 0) / 3,
+  )
+  return { gain: fits.map((f) => f[0]), offset: fits.map((f) => f[1]), difference }
 }
 
-async function scorePhoto({ photo, camera, grid, lattice, dem, ortho, size, search, blocks, seed }) {
+/** The least, the greatest and their distance for each band, over the photos. */
+function spread(perPhoto) {
+  const bands = [0, 1, 2].map((b) => perPhoto.map((p) => p[b]))
+  const min = bands.map((v) => Math.min(...v)),
+    max = bands.map((v) => Math.max(...v))
+  return { min, max, spread: max.map((v, b) => v - min[b]) }
+}
+
+const luma = (bands) => bands[0].map((_, i) => 0.299 * bands[0][i] + 0.587 * bands[1][i] + 0.114 * bands[2][i])
+
+/**
+ * The fixed grid over the products of every run: cells of `cell` metres, whose blocks lie at
+ * whole multiples of the block in the CRS, and each run's height at each block's middle (its
+ * own, else another run's, else its median: a block with no DEM is still one to answer for).
+ */
+async function fixedGrid(runs, cell, size) {
+  const step = size * cell
+  const rasters = runs.flatMap((r) => [r.dem, r.ortho])
+  const [west, south] = [
+    Math.floor(Math.min(...rasters.map((r) => r.x0)) / step),
+    Math.floor(Math.min(...rasters.map((r) => r.y0 - r.height * r.dy)) / step),
+  ]
+  const [east, north] = [
+    Math.ceil(Math.max(...rasters.map((r) => r.x0 + r.width * r.dx)) / step),
+    Math.ceil(Math.max(...rasters.map((r) => r.y0)) / step),
+  ]
+  const grid = { x0: west * step, y0: north * step, dx: cell, dy: cell }
+  const columns = east - west,
+    rows = north - south
+  // One cell a block, its centre that of the block's middle cell.
+  const toMiddle = ((size >> 1) + 0.5) * cell - step / 2
+  const middles = { x0: grid.x0 + toMiddle, y0: grid.y0 - toMiddle, dx: step, dy: step }
+  const heights = []
+  for (const { dem } of runs) {
+    const z = new Float32Array(columns * rows)
+    for (let row = 0; row < rows; row++)
+      z.set(await resample(dem, middles, 0, row, columns, 1, { channel: 0, kind: 'bilinear' }), row * columns)
+    heights.push(z)
+  }
+  const medians = heights.map((z, i) => {
+    const known = z.filter((v) => !Number.isNaN(v))
+    if (!known.length) throw new Error(`the DEM of run ${runs[i].name} has no height at any block`)
+    return summary(known).p50
+  })
+  const lattice = Array.from({ length: columns * rows }, (_, i) => {
+    const known = heights.map((z) => z[i])
+    const other = known.find((v) => !Number.isNaN(v))
+    return {
+      col: size * (i % columns),
+      row: size * Math.floor(i / columns),
+      z: known.map((v, k) => (Number.isNaN(v) ? (other ?? medians[k]) : v)),
+    }
+  })
+  return { grid, lattice }
+}
+
+/** The run's orthophoto on a block of the grid, 3 bands: finer cells are averaged. */
+async function orthoBlock(ortho, grid, col, row, size) {
+  const k = Math.max(1, Math.round(grid.dx / ortho.dx))
+  const fine = { ...grid, dx: grid.dx / k, dy: grid.dy / k }
+  const bands = []
+  for (let b = 0; b < 3; b++) {
+    if (b >= ortho.channels) {
+      bands.push(bands[0])
+      continue
+    }
+    const v = await resample(ortho, fine, k * col, k * row, k * size, k * size, { channel: b })
+    const out = new Float32Array(size * size)
+    for (let i = 0; i < v.length; i++)
+      out[Math.floor(i / (k * size) / k) * size + Math.floor((i % (k * size)) / k)] += v[i] / (k * k)
+    bands.push(out)
+  }
+  return bands
+}
+
+/** One photo in every run, on the same blocks. → one score a run, with what the totals need. */
+async function scorePhoto({ photo, runs, grid, lattice, size, search, blocks, seed }) {
   const margin = blockMargin(search),
     m = size + 2 * margin
   const planes = [0, 1, 2].map((b) => {
@@ -163,90 +173,135 @@ async function scorePhoto({ photo, camera, grid, lattice, dem, ortho, size, sear
     return out
   })
   const centre = (col, row) => [grid.x0 + (col + 0.5) * grid.dx, grid.y0 - (row + 0.5) * grid.dy]
+  const corners = [-margin, size + margin]
   const seen = lattice.filter(({ col, row, z }) =>
-    [-margin, size + margin].every((i) =>
-      [-margin, size + margin].every((j) => inFrame(camera.project([...centre(col + i, row + j), z]), photo)),
+    runs.some(({ camera }, k) =>
+      corners.every((i) => corners.every((j) => inFrame(camera.project([...centre(col + i, row + j), z[k]]), photo))),
     ),
   )
-  const rejected = { noData: 0, flat: 0, weak: 0, atLimit: 0, diverged: 0 }
-  const shifts = [],
-    matches = [],
-    colours = []
   const picked = seededPick(seen, blocks, seed)
-  for (const { col, row } of picked) {
-    const window = await ortho.read(col, row, size, size)
-    const reference = plane(window)
-    if (reference.some(Number.isNaN)) {
-      rejected.noData++
-      continue
-    }
-    const heights = await resample(dem, grid, col - margin, row - margin, m, m, { channel: 0, kind: 'bilinear' })
+  const extent = {
+    c0: Math.min(...picked.map((b) => b.col)) - margin,
+    c1: Math.max(...picked.map((b) => b.col)) + size + margin,
+    r0: Math.min(...picked.map((b) => b.row)) - margin,
+    r1: Math.max(...picked.map((b) => b.row)) + size + margin,
+  }
+
+  async function blockOf({ camera, ortho, sight }, { col, row }, count) {
+    const bands = await orthoBlock(ortho, grid, col, row, size)
     const predicted = [0, 1, 2].map(() => new Float32Array(m * m).fill(NaN))
-    const luma = new Float32Array(m * m).fill(NaN)
+    let hidden = 0
     for (let j = 0; j < m; j++)
       for (let i = 0; i < m; i++) {
-        const k = j * m + i
-        if (Number.isNaN(heights[k])) continue
-        const p = camera.project([...centre(col - margin + i, row - margin + j), heights[k]])
+        const c = col - margin + i,
+          r = row - margin + j,
+          z = sight.height(c, r)
+        if (Number.isNaN(z)) continue
+        const own = i >= margin && j >= margin && i < margin + size && j < margin + size
+        if (own) count.cells++
+        if (sight.hidden(c, r, z)) {
+          hidden++
+          if (own) count.hidden++
+          continue
+        }
+        const p = camera.project([...centre(c, r), z])
         if (!inFrame(p, photo)) continue
         for (let b = 0; b < 3; b++)
-          predicted[b][k] = sampleAt(planes[b], photo.width, photo.height, p[0], p[1], 'cubic')
-        luma[k] = 0.299 * predicted[0][k] + 0.587 * predicted[1][k] + 0.114 * predicted[2][k]
+          predicted[b][j * m + i] = sampleAt(planes[b], photo.width, photo.height, p[0], p[1], 'cubic')
       }
-    const d = matchBlock(reference, luma, size, search, { minStd: 3 })
-    if (d.why) {
-      rejected[d.why]++
-      continue
-    }
-    shifts.push(d)
-    // The prediction as it is, with no shift taken out, against the orthophoto.
-    for (let j = 0; j < size; j++)
-      for (let i = 0; i < size; i++) {
-        const k = (j + margin) * m + i + margin,
-          o = j * size + i
-        colours.push([...predicted.map((p) => p[k]), ...[0, 1, 2].map((b) => window.data[b % window.data.length][o])])
-      }
+    const d = matchBlock(luma(bands), luma(predicted), size, search, { minStd: 3, minShare: MIN_VISIBLE })
+    if (d.why) return { why: d.why === 'noData' && hidden > (1 - MIN_VISIBLE) * m * m ? 'hidden' : d.why }
     // For the diagnostic: the ground at the block's middle and where the photo shows it.
-    const mid = (size >> 1) + margin
-    const [E, N] = centre(col - margin + mid, row - margin + mid)
-    const z = heights[mid * m + mid]
-    const at = camera.project([E, N, z])
-    const seenAt = camera.project([E + d.dx * grid.dx, N - d.dy * grid.dy, z])
-    const east = camera.project([E + grid.dx, N, z]),
+    const mid = [col + (size >> 1), row + (size >> 1)]
+    const [E, N] = centre(...mid),
+      z = sight.height(...mid)
+    const at = camera.project([E, N, z]),
+      seenAt = camera.project([E + d.dx * grid.dx, N - d.dy * grid.dy, z]),
+      east = camera.project([E + grid.dx, N, z]),
       south = camera.project([E, N - grid.dy, z])
-    if (at && seenAt && east && south) matches.push({ ground: [E, N, z], at, seen: seenAt, east, south })
+    return {
+      shift: d,
+      match: at && seenAt && east && south ? { ground: [E, N, z], at, seen: seenAt, east, south } : null,
+      // The prediction as it is, with no shift taken out, against the orthophoto.
+      pixels: bands.map((o, b) =>
+        Array.from(o, (v, i) => [v, predicted[b][(Math.floor(i / size) + margin) * m + (i % size) + margin]]),
+      ),
+    }
   }
-  const counts = { inPhoto: seen.length, sampled: picked.length, used: shifts.length, rejected }
-  if (shifts.length < 3)
-    return { score: { blocks: counts, available: false, reason: 'fewer than 3 blocks of the photo can be matched' } }
-  const { gain, offset } = gainOffset(colours)
-  const difference = colours.map(
-    (p) => [0, 1, 2].reduce((s, b) => s + Math.abs(p[3 + b] - gain[b] * p[b] - offset[b]), 0) / 3,
-  )
-  return {
-    score: {
-      blocks: counts,
-      shift: shiftSummary(shifts),
-      colour: { ...summary(difference), gain, offset },
-      refined: refinePose(camera, matches),
-    },
-    shifts,
-    difference,
+
+  const found = []
+  for (const run of runs) {
+    const sight = picked.length ? await sightOver(run.dem, grid, extent, run.camera.centre) : null
+    const count = { cells: 0, hidden: 0 }
+    const rejected = { noData: 0, hidden: 0, flat: 0, weak: 0, atLimit: 0, diverged: 0 }
+    const results = []
+    for (const block of picked) {
+      const r = await blockOf({ ...run, sight }, block, count)
+      if (r.why) rejected[r.why]++
+      results.push(r)
+    }
+    found.push({ results, rejected, count, used: results.filter((r) => !r.why).length })
   }
+  const common = picked.map((_, i) => i).filter((i) => found.every((f) => !f.results[i].why))
+  const compared = common.length >= MIN_BLOCKS && found.every((f) => f.used >= MIN_BLOCKS)
+  // The colour of the cells that every run predicts.
+  const both = (b, i, c) => found.every((f) => !Number.isNaN(f.results[i].pixels[b][c][1]))
+  return found.map(({ results, rejected, count, used }, k) => {
+    const dropped = used < MIN_BLOCKS
+    const score = {
+      blocks: { sampled: picked.length, used, rejected },
+      matchedPct: dropped ? 0 : (100 * used) / picked.length,
+      hiddenPct: count.cells ? (100 * count.hidden) / count.cells : null,
+      dropped,
+    }
+    if (!compared) return { score, count }
+    const ours = common.map((i) => results[i])
+    const shifts = ours.map((r) => r.shift)
+    const { gain, offset, difference } = colourFit(
+      [0, 1, 2].map((b) => common.flatMap((i) => results[i].pixels[b].filter((_, c) => both(b, i, c)))),
+    )
+    return {
+      score: {
+        ...score,
+        shift: { cells: shiftSummary(shifts) },
+        colour: { ...summary(difference), gain, offset },
+        refined: refinePose(runs[k].camera, ours.map((r) => r.match).filter(Boolean)),
+      },
+      count,
+      shifts,
+      difference,
+    }
+  })
 }
+
+// The similarity from the reference's frame into the run's, over the cameras of both.
+function alignment(run, reference, leftOut) {
+  const common = [...run.cameras.keys()].filter((n) => reference.cameras.has(n) && !leftOut.includes(n)).sort()
+  const sim = fitSimilarity(common.map((n) => ({ src: reference.cameras.get(n).C, dst: run.cameras.get(n).C })))
+  if (!sim)
+    throw new Error(`run ${run.name} and the reference share only ${common.length} cameras: no similarity (3 needed)`)
+  const fit = summary(
+    common.map((n) =>
+      Math.hypot(...applySimilarity(sim, reference.cameras.get(n).C).map((v, i) => v - run.cameras.get(n).C[i])),
+    ),
+  )
+  return { sim, commonCameras: common.length, medianRunUnits: fit.p50 }
+}
+
+const scaled = (summary, by) => Object.fromEntries(Object.entries(summary).map(([k, v]) => [k, v * by]))
 
 /**
  * @param {object} input
- *   run: {cameras: Map stem → {C}, frame: {crs, toCrs, toModel}}
- *   reference: {cameras: Map stem → {R, t, C, lens}}
- *   leftOut: stems; dem, ortho: rasters in frame.crs; loadPhoto(stem) → {width, height, data}
+ *   runs: name → {cameras: Map stem → {C}, frame: {crs, toCrs, toModel}, dem, ortho}, rasters in frame.crs
+ *   reference: {cameras: Map stem → {R, t, C, lens or K and dist}}
+ *   cell: the cell of the fixed grid, metres
+ *   leftOut: stems; loadPhoto(stem) → {width, height, data}
  */
 export async function leftOutScore({
-  run,
+  runs,
   reference,
   leftOut,
-  dem,
-  ortho,
+  cell,
   loadPhoto,
   size = 64,
   search = 16,
@@ -255,71 +310,85 @@ export async function leftOutScore({
   allowUsed = false,
 }) {
   if (!leftOut.length) throw new Error('no photo is left out')
-  for (const raster of [dem, ortho])
-    if (raster.crs && run.frame.crs && raster.crs !== run.frame.crs)
-      throw new Error(`a product is in ${raster.crs}, the run's frame in ${run.frame.crs}`)
+  if (!(cell > 0)) throw new Error('the grid has no cell size')
+  const list = Object.entries(runs).map(([name, run]) => ({ name, ...run }))
+  const { crs } = list[0].frame
+  for (const run of list) {
+    if (run.frame.crs !== crs) throw new Error(`the runs are in ${crs} and ${run.frame.crs}`)
+    for (const raster of [run.dem, run.ortho])
+      if (raster.crs && crs && raster.crs !== crs)
+        throw new Error(`a product of run ${run.name} is in ${raster.crs}, its frame in ${crs}`)
+  }
   for (const name of leftOut) {
     if (!reference.cameras.has(name)) throw new Error(`the reference has no camera for "${name}"`)
-    if (!reference.cameras.get(name).lens) throw new Error('the reference has no lens per camera')
-    if (!allowUsed && run.cameras.has(name)) throw new Error(`"${name}" is in the run's model: it was not left out`)
+    for (const run of list)
+      if (!allowUsed && run.cameras.has(name))
+        throw new Error(`"${name}" is in the model of run ${run.name}: it was not left out`)
   }
-  const common = [...run.cameras.keys()].filter((n) => reference.cameras.has(n) && !leftOut.includes(n)).sort()
-  const sim = fitSimilarity(common.map((n) => ({ src: reference.cameras.get(n).C, dst: run.cameras.get(n).C })))
-  if (!sim) throw new Error(`the run and the reference share only ${common.length} cameras: no similarity (3 needed)`)
-  const fit = summary(
-    common.map((n) =>
-      Math.hypot(...applySimilarity(sim, reference.cameras.get(n).C).map((v, i) => v - run.cameras.get(n).C[i])),
-    ),
-  )
+  const aligned = list.map((run) => alignment(run, reference, leftOut))
+  const { grid, lattice } = await fixedGrid(list, cell, size)
 
-  // The blocks of the orthophoto, at the same places of the CRS for every run of one cell
-  // size, each with the height under its middle.
-  const step = [size * ortho.dx, size * ortho.dy]
-  const first = [
-    Math.round((Math.ceil(ortho.x0 / step[0]) * step[0] - ortho.x0) / ortho.dx),
-    Math.round((ortho.y0 - Math.floor(ortho.y0 / step[1]) * step[1]) / ortho.dy),
-  ]
-  const lattice = []
-  for (let row = first[1]; row + size <= ortho.height; row += size)
-    for (let col = first[0]; col + size <= ortho.width; col += size) {
-      const [z] = await resample(dem, ortho, col + (size >> 1), row + (size >> 1), 1, 1, {
-        channel: 0,
-        kind: 'bilinear',
-      })
-      if (!Number.isNaN(z)) lattice.push({ col, row, z })
-    }
-  if (!lattice.length) throw new Error('the DEM and the orthophoto do not overlap')
-
-  const photos = [],
-    shifts = [],
-    differences = []
+  const totals = list.map(() => ({ photos: [], shifts: [], differences: [], cells: 0, hidden: 0 }))
   for (const name of [...leftOut].sort()) {
-    const out = await scorePhoto({
+    const camera = reference.cameras.get(name),
+      lens = lensOf(camera, name)
+    const scores = await scorePhoto({
       photo: await loadPhoto(name),
-      camera: cameraOfReference(reference.cameras.get(name), sim, run.frame),
-      grid: ortho,
+      runs: list.map((run, k) => ({ ...run, camera: cameraOfReference(camera, lens, aligned[k].sim, run.frame) })),
+      grid,
       lattice,
-      dem,
-      ortho,
       size,
       search,
       blocks,
       seed: (seed ^ hash(name)) >>> 0,
     })
-    photos.push({ name, ...out.score })
-    for (const s of out.shifts ?? []) shifts.push(s)
-    for (const d of out.difference ?? []) differences.push(d)
+    scores.forEach(({ score, count, shifts = [], difference = [] }, k) => {
+      const t = totals[k]
+      t.photos.push({ name, ...score })
+      for (const s of shifts) t.shifts.push(s)
+      for (const d of difference) t.differences.push(d)
+      t.cells += count.cells
+      t.hidden += count.hidden
+    })
   }
-  if (!shifts.length) throw new Error('no left-out photo can be scored: ' + JSON.stringify(photos.map((p) => p.blocks)))
+  const compared = totals[0].photos.filter((p) => p.shift).map((p) => p.name)
+  if (!compared.length)
+    throw new Error(
+      'no left-out photo can be scored: ' +
+        list.map((r, k) => `${r.name} ${JSON.stringify(totals[k].photos.map((p) => p.blocks))}`).join('; '),
+    )
+  const results = Object.fromEntries(
+    list.map((run, k) => {
+      const t = totals[k],
+        scored = t.photos.filter((p) => p.shift),
+        cells = shiftSummary(t.shifts)
+      return [
+        run.name,
+        {
+          commonCameras: aligned[k].commonCameras,
+          alignment: { scale: aligned[k].sim.scale, medianRunUnits: aligned[k].medianRunUnits },
+          // Every left-out photo weighs the same; one that dropped out counts as nothing matched.
+          matchedPct: t.photos.reduce((s, p) => s + p.matchedPct, 0) / t.photos.length,
+          dropped: t.photos.filter((p) => p.dropped).map((p) => p.name),
+          hiddenPct: t.cells ? (100 * t.hidden) / t.cells : null,
+          shift: { cells, metres: scaled(cells, cell) },
+          colour: {
+            ...summary(t.differences),
+            gain: spread(scored.map((p) => p.colour.gain)),
+            offset: spread(scored.map((p) => p.colour.offset)),
+          },
+          photos: t.photos,
+        },
+      ]
+    }),
+  )
   return {
-    cellSize: [ortho.dx, ortho.dy],
-    commonCameras: common.length,
-    alignment: { scale: sim.scale, medianRunUnits: fit.p50 },
-    photosScored: photos.filter((p) => p.shift).length,
-    blocks: shifts.length,
-    shift: shiftSummary(shifts),
-    colour: summary(differences),
-    photos,
+    cell,
+    photos: leftOut.length,
+    photosCompared: compared.length,
+    commonBlocks: totals[0].shifts.length,
+    ...comparison(results),
+    results,
   }
 }
 
@@ -332,8 +401,20 @@ async function main(v) {
       variants: numberArg(v, 'variants', 8),
       seed: numberArg(v, 'seed', 1),
     })
-  required(v, 'dem', 'ortho')
-  if (!v.run === !v.cameras) throw new Error('give one of --run and --cameras')
+  const side = async (name, x) => {
+    required(v, `${x}-dem`, `${x}-ortho`)
+    if (!v[`${x}-run`] === !v[`${x}-cameras`]) throw new Error(`give one of --${x}-run and --${x}-cameras`)
+    const products = { dem: await openGeoTiff(v[`${x}-dem`]), ortho: await openGeoTiff(v[`${x}-ortho`]) }
+    if (v[`${x}-run`]) {
+      const r = await readRun(v[`${x}-run`])
+      return [name, { cameras: r.cameras, frame: productFrame(r), ...products }]
+    }
+    const { cameras, crs, origin } = await readCameras(v[`${x}-cameras`])
+    if (!crs) throw new Error(`${v[`${x}-cameras`]} names no CRS`)
+    const enu = enuFrame(origin)
+    const frame = { crs, toCrs: between(enu, crsFrame(crs)), toModel: between(crsFrame(crs), enu) }
+    return [name, { cameras, frame, ...products }]
+  }
   if (!v['reference-run'] === !v['reference-cameras'])
     throw new Error('give one of --reference-run and --reference-cameras')
   let leftOut = v['left-out']?.split(',')
@@ -343,72 +424,79 @@ async function main(v) {
     leftOut = variant.exclude
   }
   if (!leftOut) throw new Error('give --left-out, or --plan-file with --variant')
+  leftOut = leftOut.map((n) => stem(n)).sort()
 
-  const dem = await openGeoTiff(v.dem),
-    ortho = await openGeoTiff(v.ortho)
-  let run
-  if (v.run) {
-    const r = await readRun(v.run)
-    run = { cameras: r.cameras, frame: productFrame(r) }
-  } else {
-    const file = await readCameras(v.cameras)
-    const crs = file.crs
-    if (!crs) throw new Error(`${v.cameras} names no CRS`)
-    const enu = enuFrame(file.origin)
-    run = {
-      cameras: file.cameras,
-      frame: { crs, toCrs: between(enu, crsFrame(crs)), toModel: between(crsFrame(crs), enu) },
-    }
-  }
   const reference = v['reference-run'] ? await readRun(v['reference-run']) : await readCameras(v['reference-cameras'])
+  const referenceFile = reference.file ?? v['reference-cameras']
+  const cell = numberArg(v, 'cell', reference.result?.stages?.ortho?.gsd)
+  if (!cell) throw new Error('--cell is required: the reference has no orthophoto to take the cell size from')
+  const options = {
+    size: numberArg(v, 'block', 64),
+    search: numberArg(v, 'search', 16),
+    blocks: numberArg(v, 'blocks', 100),
+    seed: numberArg(v, 'seed', 1),
+  }
+  const basis = {
+    against: v['reference-run'] ? 'reference' : 'truth',
+    referenceSha256: createHash('sha256')
+      .update(await readFile(referenceFile))
+      .digest('hex'),
+    cell,
+    ...options,
+    leftOut,
+  }
+  if (v['same-as']) {
+    const other = (await readJson(v['same-as'])).basis ?? {}
+    const differs = Object.keys(basis).filter((k) => JSON.stringify(basis[k]) !== JSON.stringify(other[k]))
+    if (differs.length)
+      throw new Error(`${v['same-as']} cannot be compared with this score: another ${differs.join(', ')}`)
+  }
+  const second = ['run', 'cameras', 'dem', 'ortho'].some((o) => v[`b-${o}`])
+  const runs = Object.fromEntries([await side('A', 'a'), ...(second ? [await side('B', 'b')] : [])])
   const byName = byStem(
     files.map((f) => [f, f]),
     v.photos,
   )
-  return leftOutScore({
-    run,
+  const score = await leftOutScore({
+    runs,
     reference,
-    leftOut: leftOut.map((n) => stem(n)),
-    dem,
-    ortho,
+    leftOut,
+    cell,
     async loadPhoto(name) {
       if (!byName.has(name)) throw new Error(`${v.photos} has no photo "${name}"`)
       const photo = await decodePhoto(join(v.photos, byName.get(name)))
-      const lens = reference.cameras.get(name).lens
+      const lens = lensOf(reference.cameras.get(name), name)
       if (photo.width !== lens.width || photo.height !== lens.height)
         throw new Error(
           `${byName.get(name)} is ${photo.width} × ${photo.height}, its lens ${lens.width} × ${lens.height}`,
         )
       return photo
     },
-    size: numberArg(v, 'block', 64),
-    search: numberArg(v, 'search', 16),
-    blocks: numberArg(v, 'blocks', 100),
-    seed: numberArg(v, 'seed', 1),
+    ...options,
     allowUsed: !!v['allow-used'],
   })
+  return { against: basis.against, reference: referenceFile, basis, ...score }
 }
 
 runScorer(import.meta.url, {
   usage:
-    'leftout.mjs --plan --photos dir | (--run out.json | --cameras c.json) (--reference-run out.json | ' +
-    '--reference-cameras c.json) --photos dir --dem dem.tif --ortho ortho.tif (--left-out names | --plan-file p.json ' +
-    '--variant v1) [--allow-used] [--out x.json]',
+    'leftout.mjs --plan --photos dir | (--a-run out.json | --a-cameras c.json) --a-dem dem.tif --a-ortho ortho.tif ' +
+    '[--b-…] (--reference-run out.json | --reference-cameras c.json) [--cell m] --photos dir (--left-out names | ' +
+    '--plan-file p.json --variant v1) [--same-as x.json] [--allow-used] [--out x.json]',
   options: [
     'plan!',
     'photos',
     'share',
     'variants',
     'seed',
-    'run',
-    'cameras',
+    ...['a', 'b'].flatMap((x) => ['run', 'cameras', 'dem', 'ortho'].map((o) => `${x}-${o}`)),
     'reference-run',
     'reference-cameras',
-    'dem',
-    'ortho',
+    'cell',
     'left-out',
     'plan-file',
     'variant',
+    'same-as',
     'block',
     'search',
     'blocks',

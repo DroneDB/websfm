@@ -359,6 +359,14 @@ export function densifyInputBytes(
   return bytes * residency
 }
 
+// A slab that ends inside a section of the cloud's order keeps each cell's first pixel, a
+// Uint32 (voxelAccumulator.js `firstPixels`): while it fuses, and again in the finished slab.
+const DENSIFY_ORDER_BYTES = 4
+const slabCellBytes = (cutsSections) => ({
+  live: DENSIFY_CELL_BYTES + (cutsSections ? 2 * DENSIFY_ORDER_BYTES : 0),
+  done: DENSIFY_CLOUD_BYTES_PER_CELL + (cutsSections ? DENSIFY_ORDER_BYTES : 0),
+})
+
 // Project the peak resident bytes of a Build-Point-Cloud (Stage B fusion) run, so
 // the gate can refuse before the browser OOM-kills the tab. `cells` is MEASURED by
 // fusion itself (mvs.js fusionCellEstimateSteps: the distinct merge cells of every
@@ -370,16 +378,18 @@ export function densifyInputBytes(
 // accumulator at a time, beside the finished slabs already in the cloud's own layout;
 // joining the slabs at the end holds the cloud twice.
 // `workers` slabs in flight at once (parallel fusion) each hold their own input and
-// accumulator.
+// accumulator. `cutsSections`: the slabs end inside sections of the cloud's order
+// (fusionPlan.js slabsCutSections).
 // Returns { input, accumulator, finished, assemble, total, cells, tileCells, workers }.
-export function projectDensifyPeakBytes({ inputBytes, cells, tileCells = cells, workers = 1 }) {
+export function projectDensifyPeakBytes({ inputBytes, cells, tileCells = cells, workers = 1, cutsSections = false }) {
   const t = Math.min(tileCells, cells),
     k = Math.max(1, workers)
+  const { live: liveBytes, done } = slabCellBytes(cutsSections)
   const live = Math.min(cells, k * t)
   const input = k * inputBytes
-  const accumulator = live * DENSIFY_CELL_BYTES
-  const finished = (cells - live) * DENSIFY_CLOUD_BYTES_PER_CELL
-  const assemble = t < cells ? 2 * cells * DENSIFY_CLOUD_BYTES_PER_CELL : 0
+  const accumulator = live * liveBytes
+  const finished = (cells - live) * done
+  const assemble = t < cells ? cells * (done + DENSIFY_CLOUD_BYTES_PER_CELL) : 0
   const fusing = input + accumulator + finished
   return { input, accumulator, finished, assemble, total: Math.max(fusing, assemble), cells, tileCells: t, workers: k }
 }
@@ -408,8 +418,9 @@ export function projectDensifyPoolBytes({
   sharedPastPlain = false,
   slabsShared = false,
   cloudShared = false,
+  cutsSections = false,
 }) {
-  const p = projectDensifyPeakBytes({ inputBytes, cells, tileCells, workers })
+  const p = projectDensifyPeakBytes({ inputBytes, cells, tileCells, workers, cutsSections })
   const t = p.tileCells
   const plain = (bytes) => (sharedPastPlain && bytes > MAX_BUFFER_BYTES ? 0 : bytes)
   const cloud = (n) =>
@@ -417,8 +428,8 @@ export function projectDensifyPoolBytes({
       ? 0
       : plain(12 * n) + plain(3 * n) + plain(12 * n)
   // Finished slabs are clouds of up to `t` cells each.
-  const slab = t < cells && slabsShared ? 0 : cloud(t)
-  const finished = t > 0 ? (p.finished / (DENSIFY_CLOUD_BYTES_PER_CELL * t)) * slab : 0
+  const slab = t < cells && slabsShared ? 0 : cloud(t) + (cutsSections ? plain(DENSIFY_ORDER_BYTES * t) : 0)
+  const finished = t > 0 ? (p.finished / (slabCellBytes(cutsSections).done * t)) * slab : 0
   const fusing = (inputInPool ? p.input : 0) + (accumulatorsInPool ? p.accumulator : 0) + finished
   const assemble = t < cells ? (cells / t) * slab + cloud(cells) : 0
   return { fusing, assemble, total: Math.max(fusing, assemble) }
@@ -426,11 +437,11 @@ export function projectDensifyPoolBytes({
 
 // The largest slab (in cells) that keeps a tiled fusion run within `budget`; 0 when
 // no slab size does (the cloud itself, held twice while joining, is over budget).
-export function maxFusionTileCells({ inputBytes, cells, budget, workers = 1 }) {
-  if (2 * cells * DENSIFY_CLOUD_BYTES_PER_CELL > budget) return 0
+export function maxFusionTileCells({ inputBytes, cells, budget, workers = 1, cutsSections = false }) {
+  const { live, done } = slabCellBytes(cutsSections)
+  if (cells * (done + DENSIFY_CLOUD_BYTES_PER_CELL) > budget) return 0
   const k = Math.max(1, workers)
-  const perTileCell = DENSIFY_CELL_BYTES - DENSIFY_CLOUD_BYTES_PER_CELL
-  const t = Math.floor((budget - k * inputBytes - cells * DENSIFY_CLOUD_BYTES_PER_CELL) / (k * perTileCell))
+  const t = Math.floor((budget - k * inputBytes - cells * done) / (k * (live - done)))
   return Math.max(0, Math.min(cells, t))
 }
 

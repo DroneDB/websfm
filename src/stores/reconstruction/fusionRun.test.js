@@ -58,6 +58,18 @@ describe('fusion over the pool', () => {
     expect(started).toHaveLength(2)
   })
 
+  it('plans with the same cache per worker on any pool, as what fits decides the cell size', async () => {
+    workerDensify.mockImplementation(async () => ({ refused: { needBytes: 1, availableBytes: 1 } }))
+    for (const workers of [1, 3, 7, 8]) await runs().densifyParallel([], {}, 2 * GiB, workers, null, () => true)
+    const settings = workerDensify.mock.calls.map(([r]) => r.settings)
+    expect(settings.map((s) => s.parallel)).toEqual([1, 3, 7, 8])
+    expect(new Set(settings.map((s) => s.cacheBytes))).toEqual(new Set([GiB / 16]))
+    // Fewer workers ask for more, which the plan gives them where it fits.
+    expect(settings.map((s) => s.cacheWantedBytes)).toEqual(
+      [512 * 2 ** 20, GiB / 6, GiB / 14, GiB / 16].map(Math.floor),
+    )
+  })
+
   it('runs every slab when none fails', async () => {
     workerDensify.mockImplementation(async (req) => {
       if (req.mode === 'plan') return { plan }

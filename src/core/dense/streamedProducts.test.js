@@ -9,6 +9,7 @@ import { serializeDepthMap } from './depthMapCodec.js'
 import { readDepthFiles, readDepthOnly, readDepthCostMap, readDepthCrop, cropMapPlanes } from './depthFileReader.js'
 import { fusionPrepassSteps, planReadBytes } from './fusionPlan.js'
 import { checkBands } from './fusion.js'
+import { joinCloudParts } from './cloudParts.js'
 import { pixelReach, pixelUnprojector } from './denseGeometry.js'
 import { createVoxelAccumulator } from './voxelAccumulator.js'
 
@@ -491,6 +492,7 @@ describe('bounded map loading', () => {
       })
       const planned = createVoxelAccumulator(plan.mergeCell, plan.bounds, {
         capacity: Math.ceil(plan.slabs[i].accCells * 1.05),
+        firstPixels: plan.cutsSections,
       }).bytes
       expect(run.counters.accBytes).toBeLessThanOrEqual(planned)
     }
@@ -729,6 +731,85 @@ describe('bounded map loading', () => {
       expect({ ...joined.summary, slabs: 1 }).toEqual(one.summary)
     },
   )
+  // The steps after fusion see the order of the points (a sample with a stride, a float sum),
+  // so the cloud must come out in one order, whatever slabs the workers and the memory gave.
+  describe('the cloud point by point', () => {
+    const noisy = (m, j) => ({
+      ...m,
+      depth: Float32Array.from(m.depth, (d, i) => {
+        const v = Math.sin(12.9898 * i + 37.719 * j) * 43758.5453
+        return d > 0 ? d * (1 + 0.006 * (2 * (v - Math.floor(v)) - 1)) : 0
+      }),
+    })
+    const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))].map(noisy)
+    const entries = files(ms)
+    const load = (i) => readDepthFiles(entries[i])
+    const base = { mergeCell: 0.4, orderSections: 8, cacheBytes: 2 * 32 * 32 * 4 }
+    // The slabs of a plan fused in a scrambled order, as a pool finishes them, and joined.
+    async function fuse(opts) {
+      const plan = structuredClone(await fuseDepthMapsStreamed(entries, load, { ...opts, planOnly: true }))
+      const parts = []
+      for (const i of plan.slabs.map((_, k) => k).sort((a, b) => ((a * 7) % 5) - ((b * 7) % 5) || b - a))
+        await fuseDepthMapsStreamed(entries, load, { ...opts, plan, slabIndices: [i] }, () => {}, {
+          loadDepth: (k) => readDepthOnly(entries[k]),
+          onTile: (part) => (parts[i] = part),
+        })
+      const { count, pos, col, nrm } = joinCloudParts([...parts])
+      return { plan, parts, cloud: { count, pos: [...pos], col: [...col], nrm: [...nrm] } }
+    }
+
+    it.each([
+      { position: 'mean' },
+      { position: 'mean', removeIsolated: false, mergeCell: 0.05 },
+      { position: 'own', step: 2, minViews: 1, minTriAngleDeg: 0 },
+    ])('is the same on 1, 3, 7, 8 and 16 workers, and under a budget that cuts more slabs: %j', async (more) => {
+      const opts = { ...base, ...more }
+      const one = await fuse(opts)
+      expect(one.plan.slabs).toHaveLength(1)
+      expect(one.cloud.count).toBeGreaterThan(200)
+      const eight = await fuse({ ...opts, parallel: 8 })
+      const { refused } = await fuseDepthMapsStreamed(entries, load, { ...opts, memBudgetBytes: 1, autoStep: false })
+      const slabCounts = new Set()
+      for (const slabsWanted of [0, 1, 2, 3, 5, 8]) {
+        const memBudgetBytes = slabsWanted ? slabBudget(refused, slabsWanted) + 8 * refused.cells : 0
+        for (const parallel of [1, 3, 7, 8, 16]) {
+          const { plan, cloud } = await fuse({ ...opts, memBudgetBytes, parallel })
+          if (plan.gates.step > one.plan.gates.step) continue // too small for this cloud
+          expect(cloud, `${parallel} workers, ${plan.slabs.length} slabs`).toEqual(one.cloud)
+          slabCounts.add(plan.slabs.length)
+        }
+      }
+      expect(slabCounts.size).toBeGreaterThan(3)
+      // Eight workers with room take a section each: their slabs, one after another.
+      expect(eight.plan.slabs.map((s) => s.lo).slice(1)).toEqual(eight.plan.sectionCuts)
+      expect(eight.plan.cutsSections).toBe(false)
+      expect(eight.parts.flatMap((p) => [...p.pos])).toEqual(one.cloud.pos)
+      // Which is not the order of a single pass: the sections are what makes them equal.
+      expect((await fuse({ ...opts, orderSections: 1 })).cloud.pos).not.toEqual(one.cloud.pos)
+    })
+
+    it('is as fine on any number of workers, whatever the budget', async () => {
+      const opts = { ...base, mergeCell: null, position: 'mean' }
+      const seen = new Set()
+      for (let b = 900_000; b > 60_000; b = Math.floor(b * 0.9)) {
+        const plans = []
+        for (const parallel of [1, 3, 7, 8]) {
+          const { refused, ...plan } = await fuseDepthMapsStreamed(entries, load, {
+            ...opts,
+            memBudgetBytes: b,
+            parallel,
+            cacheWantedBytes: opts.cacheBytes * (8 / parallel),
+            planOnly: true,
+          })
+          plans.push({ refused: !!refused, cell: plan.mergeCell, step: plan.gates?.step })
+        }
+        for (const p of plans) expect(p, `budget ${b}`).toEqual(plans[0])
+        seen.add(JSON.stringify(plans[0]))
+      }
+      expect(seen.size).toBeGreaterThan(2) // kept, made coarser, refused
+    })
+  })
+
   it('splits a piece too large for one accumulator into slabs, whatever the budget', () => {
     const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
     const one = fuseDepthMaps(ms, {})

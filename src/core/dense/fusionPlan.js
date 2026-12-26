@@ -281,7 +281,7 @@ export function mergeCellEstimates(parts, nMaps, { sampleCap, tile = null, withC
   const seen = new Map()
   for (const p of parts)
     for (let i = 0; i < p.keys.length; i++)
-      if ((Math.floor(p.keys[i] / 2097152) & mask) === 0) seen.set(p.keys[i], p.ias[i])
+      if ((Math.floor(p.keys[i] / 2097152) & mask) === 0 && !seen.has(p.keys[i])) seen.set(p.keys[i], p.ias[i])
   while (seen.size > sampleCap) {
     level++
     mask = (2 ** level - 1) | 0
@@ -636,6 +636,45 @@ export function balancedFusionSlabs(hist, cap, halo = 0, workers = 1) {
   return planFusionSlabs(hist, lo, halo)
 }
 
+// The sections of the cloud's own order (sectionCuts). 8, as fusion on 8 workers with room
+// for them runs one slab per section: joining the slabs is then a plain copy.
+const ORDER_SECTIONS = 8
+
+// Whether fusion over these maps splits over the pool: from 16 maps, or from
+// DENSE_TUNING.fuseParallelMinPx pixels of maps (a few film frames), on. It follows from the
+// maps alone, and so does the order of the cloud.
+export const splitsFusion = (maps) =>
+  maps.length >= 16 ||
+  maps.reduce((s, m) => s + (m.width ?? 0) * (m.height ?? 0), 0) >= (DENSE_TUNING.fuseParallelMinPx ?? Infinity)
+
+/**
+ * The order of a fused cloud: sections along the tile axis, each with about the same number
+ * of cells, and inside a section the cells by the first pixel that gave them a point, map by
+ * map. → the first cell index of every section but the first. They follow from the measured
+ * cells (`hist`, as planFusionSlabs) alone, never from the workers or the memory: the slabs
+ * do, and the steps after fusion see the order of the points (a sample with a stride, a sum
+ * of floats, the first of several equal ones). So whatever the slabs, the cloud is put
+ * in this order (voxelAccumulator.js finalizeCloud, cloudParts.js).
+ */
+export function sectionCuts(hist, halo = 0, sections = ORDER_SECTIONS) {
+  if (!(sections > 1)) return []
+  let total = 0
+  for (const c of hist.values()) total += c
+  return balancedFusionSlabs(hist, Math.ceil(total), halo, sections)
+    .slice(1)
+    .map((s) => s.lo)
+}
+
+// Whether a slab of a plan ends inside a section: its cells then keep their first pixels, to
+// be merged with the rest of the section.
+const slabsCutSections = (slabs, cuts) => slabs.some((s) => Number.isFinite(s.lo) && !cuts.includes(s.lo))
+
+// The widest split whose plans are looked at before the cloud is made coarser, whatever the
+// pool has (at least its largest size, workers/computeClient.js MAX_POOL_SIZE): on fewer
+// workers its slabs take no more memory, so a cloud that fits on some number of workers
+// fits, as fine, on any.
+export const WIDEST_FUSION_SPLIT = 8
+
 // Where a kept point sits ('mean' | 'own'): an explicit choice wins; 'auto', blank or
 // unknown follows the project's scene type (DENSE_POSITION_AUTO, aerial when unknown).
 export function resolveFusePosition(position, sceneType) {
@@ -953,6 +992,7 @@ function* planSteps(maps, opts, onLog, hooks) {
       cells: estCells,
       tileCells: p.tileCells,
       workers: p.workers,
+      cutsSections: p.cutsSections,
       accumulatorsInPool: !caps.wasm,
       // A streamed run reads its planes into wasm memory (depthFileReader.js `local`).
       inputInPool: !(hooks.streaming && caps.wasm),
@@ -973,7 +1013,22 @@ function* planSteps(maps, opts, onLog, hooks) {
     'info',
     'Dense',
   )
-  const scaledHist = () => new Map([...est.hist].map(([ia, c]) => [ia, c * margin]))
+  const scaledHist = new Map([...est.hist].map(([ia, c]) => [ia, c * margin]))
+  const cuts = sectionCuts(scaledHist, slabHalo, opts.orderSections ?? (splitsFusion(maps) ? ORDER_SECTIONS : 1))
+  // A slab plan with its projected peak on `k` workers of `inp` bytes of input each.
+  const projectSlabs = (planned, inp, k) => {
+    const cutsSections = slabsCutSections(planned, cuts)
+    return {
+      ...projectDensifyPeakBytes({
+        inputBytes: inp,
+        cells: estCells,
+        tileCells: Math.max(...planned.map((s) => s.accCells)),
+        workers: Math.min(k, planned.length),
+        cutsSections,
+      }),
+      cutsSections,
+    }
+  }
   let slabs = [{ lo: -Infinity, hi: Infinity, cells: estCells, accCells: estCells }]
   let workers = 1
   // Whatever the budget, no slab may need an accumulator past accumulatorCellLimit (its
@@ -998,57 +1053,63 @@ function* planSteps(maps, opts, onLog, hooks) {
     : 0
   const readsWithin = (plan, k, boxes = null) =>
     !hooks.streaming || planReadBytes(maps, est.mapLo, est.mapHi, plan, slabHalo, { ...readOpts, boxes }) <= k * oneRead
-  if (parallel > 1 && est.hist.size > 1) {
-    // Each worker holds one slab's input and accumulator. Streamed, a slab's input is its
-    // references' share, less than the whole cloud's: plan from the least input, then
-    // from the plan's own until it fits (a few rounds), as one worker's slabs are below.
-    // Planned from the whole cloud's input, very large maps (four film scans of 200 MP)
-    // left no room for a second worker at 32 GB and ran on one.
-    // Fewer workers when that many do not fit side by side (each holds its own input): the
-    // most that fit, down to two.
-    const tryWorkers = (k) => {
-      let inp = inputFloor
-      for (let round = 0; round < 4; round++) {
-        const cap = Math.min(
-          maxFusionTileCells({ inputBytes: inp, cells: estCells, budget: budget || Infinity, workers: k }),
-          slabMax,
-        )
-        if (!(cap > 0)) break
-        // One slab per worker when they fit, balanced by cells: every extra cut makes the maps
-        // that span it read and unprojected once more (17 slabs on quarry ran slower than
-        // one). Smaller than that, as few as fit, in whole rounds of the workers, balanced.
-        const planned = balancedFusionSlabs(scaledHist(), cap, slabHalo, k)
-        if (planned.length < 2) break
-        // Smaller slabs only read more: past the guard, no later round helps.
-        if (!readsWithin(planned, k)) break
-        inp = inputFor(planned)
-        const parProj = projectDensifyPeakBytes({
-          inputBytes: inp,
-          cells: estCells,
-          tileCells: Math.max(...planned.map((s) => s.accCells)),
-          workers: Math.min(k, planned.length),
-        })
-        if (fits(parProj, inp)) return { planned, parProj, inp, k }
-      }
-      return null
+  // Each worker holds one slab's input and accumulator. Streamed, a slab's input is its
+  // references' share, less than the whole cloud's: plan from the least input, then
+  // from the plan's own until it fits (a few rounds), as one worker's slabs are below.
+  // Planned from the whole cloud's input, very large maps (four film scans of 200 MP)
+  // left no room for a second worker at 32 GB and ran on one.
+  const slabCap = (inp, k, cutsSections) =>
+    Math.min(
+      maxFusionTileCells({ inputBytes: inp, cells: estCells, budget: budget || Infinity, workers: k, cutsSections }),
+      slabMax,
+    )
+  const tryWorkers = (k) => {
+    let inp = inputFloor,
+      cut = false
+    for (let round = 0; round < 4; round++) {
+      const cap = slabCap(inp, k, cut)
+      if (!(cap > 0)) break
+      // One slab per worker when they fit, balanced by cells: every extra cut makes the maps
+      // that span it read and unprojected once more (17 slabs on quarry ran slower than
+      // one). Smaller than that, as few as fit, in whole rounds of the workers, balanced.
+      const planned = balancedFusionSlabs(scaledHist, cap, slabHalo, k)
+      if (planned.length < 2) break
+      // Smaller slabs only read more: past the guard, no later round helps.
+      if (!readsWithin(planned, k)) break
+      inp = inputFor(planned)
+      const p = projectSlabs(planned, inp, k)
+      if (fits(p, inp)) return { slabs: planned, inp, k }
+      cut ||= p.cutsSections
     }
+    return null
+  }
+  let boxed = null // the plan taken, where its slabs read boxes
+  // Take a slab plan, on as many of its `k` workers as this run has.
+  const take = ({ slabs: planned, inp, k }) => {
+    slabs = planned
+    workers = Math.min(k, parallel, planned.length)
+    proj = projectSlabs(planned, inp, workers)
+    planInput = inp
+    onLog(
+      `Fusion: ${slabs.length} slabs along ${axKey} on ${pluralize(workers, 'worker')}` +
+        (boxed
+          ? `, each reading only its part of each map (≤ ${formatBytes(inp)} per worker with its cache, ` +
+            `≤ ${Math.ceil(proj.tileCells).toLocaleString('en')} cells each)`
+          : ` (≤ ${Math.ceil(proj.tileCells).toLocaleString('en')} cells each)`) +
+        `; projected peak ≈ ${formatBytes(proj.total)} (accumulators ${formatBytes(proj.accumulator)} + finished slabs ` +
+        `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
+      'info',
+      'Dense',
+    )
+  }
+  const planFits = () => fits(proj) && (onePieceFits || slabs.length > 1)
+  const splittable = opts.parallel >= 1 && est.hist.size > 1
+  // Fewer workers when that many do not fit side by side (each holds its own input): the
+  // most that fit, down to two.
+  if (splittable) {
     let found = null
     for (let k = parallel; k >= 2 && !found; k--) found = tryWorkers(k)
-    if (found) {
-      const { planned, parProj, inp, k } = found
-      const largest = Math.max(...planned.map((s) => s.accCells))
-      slabs = planned
-      proj = parProj
-      planInput = inp
-      workers = Math.min(k, planned.length)
-      onLog(
-        `Fusion: ${slabs.length} slabs along ${axKey} on ${workers} workers (≤ ${Math.ceil(largest).toLocaleString('en')} cells each); ` +
-          `projected peak ≈ ${formatBytes(proj.total)} (accumulators ${formatBytes(proj.accumulator)} + finished slabs ` +
-          `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
-        'info',
-        'Dense',
-      )
-    }
+    if (found) take(found)
   }
   // Very large maps (a few film scans) that no worker can hold whole beside another: slabs
   // planned for box reads, each reading only its part of each map, so several workers fit
@@ -1059,121 +1120,103 @@ function* planSteps(maps, opts, onLog, hooks) {
   // leaves it out.
   // The comparison cache holds at least one whole depth plane.
   const cachePlane = Math.max(opts.cacheBytes ?? 0, ...maps.map((m) => 4 * m.width * m.height))
-  let boxed = null
-  if (
-    workers === 1 &&
-    parallel > 1 &&
-    hooks.streaming &&
-    est.hist.size > 1 &&
-    opts.boxPlan !== false &&
-    (!fits(proj) || !onePieceFits)
-  ) {
+  const boxable = splittable && hooks.streaming && opts.boxPlan !== false
+  const measured = new Set() // the splits whose boxes were measured
+  const guessBoxes = (k) => {
+    let inp = cachePlane,
+      cut = false
+    for (let round = 0; round < 4; round++) {
+      const cap = slabCap(inp, k, cut)
+      if (!(cap > 0)) break
+      const planned = balancedFusionSlabs(scaledHist, cap, slabHalo, k)
+      if (planned.length < 2) break
+      inp = guessedBoxedInput(maps, est.mapBins, planned, slabHalo, est.mapReach, batchPx) + cachePlane
+      const p = projectSlabs(planned, inp, k)
+      // Whether its reads stay within the guard is known only with the measured boxes.
+      if (fits(p, inp)) return planned
+      cut ||= p.cutsSections
+    }
+    return null
+  }
+  function* measureBoxes(planned, k0) {
+    measured.add(k0)
+    const outlines = perMap(
+      yield* prepass('outlines', {
+        slabs: planned,
+        halo: slabHalo,
+        reach,
+        step,
+        maxCost,
+        cell: mergeCell,
+        axis,
+        mapLo: est.mapLo,
+        mapHi: est.mapHi,
+      }),
+    )
+    const boxes = planned.map((_, ti) => outlines.map((o) => o?.slabs[ti]?.box ?? null))
+    const inp = boxedStreamedInput(maps, boxes, est.mapBins, planned, slabHalo, est.mapReach, batchPx) + cachePlane
+    for (let k = Math.min(k0, planned.length); k > 1; k--)
+      if (fits(projectSlabs(planned, inp, k), inp) && readsWithin(planned, k, boxes))
+        return { slabs: planned, outlines, inp, k }
+    onLog(
+      `Fusion: ${planned.length} slabs reading only their parts of the maps would need ` +
+        `${formatBytes(inp)} per worker, more than ${k0} workers can hold; looking for another plan`,
+      'info',
+      'Dense',
+    )
+    return null
+  }
+  if (boxable && workers === 1 && !planFits()) {
     let guess = null
-    for (let k = parallel; k >= 2 && !guess; k--) {
-      let inp = cachePlane
-      for (let round = 0; round < 4; round++) {
-        const cap = Math.min(
-          maxFusionTileCells({ inputBytes: inp, cells: estCells, budget: budget || Infinity, workers: k }),
-          slabMax,
-        )
-        if (!(cap > 0)) break
-        const planned = balancedFusionSlabs(scaledHist(), cap, slabHalo, k)
-        if (planned.length < 2) break
-        inp = guessedBoxedInput(maps, est.mapBins, planned, slabHalo, est.mapReach, batchPx) + cachePlane
-        const largest = Math.max(...planned.map((sl) => sl.accCells))
-        const p = projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, tileCells: largest, workers: k })
-        if (fits(p, inp)) {
-          // Whether its reads stay within the guard is known only with the measured boxes.
-          guess = { planned, k }
-          break
-        }
-      }
-    }
-    if (guess) {
-      const outlines = perMap(
-        yield* prepass('outlines', {
-          slabs: guess.planned,
-          halo: slabHalo,
-          reach,
-          step,
-          maxCost,
-          cell: mergeCell,
-          axis,
-          mapLo: est.mapLo,
-          mapHi: est.mapHi,
-        }),
-      )
-      const boxes = guess.planned.map((_, ti) => outlines.map((o) => o?.slabs[ti]?.box ?? null))
-      const inp =
-        boxedStreamedInput(maps, boxes, est.mapBins, guess.planned, slabHalo, est.mapReach, batchPx) + cachePlane
-      const largest = Math.max(...guess.planned.map((sl) => sl.accCells))
-      for (let k = Math.min(guess.k, guess.planned.length); k > 1 && !boxed; k--) {
-        const p = projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, tileCells: largest, workers: k })
-        if (fits(p, inp) && readsWithin(guess.planned, k, boxes))
-          boxed = { slabs: guess.planned, outlines, inp, proj: p, k }
-      }
-      if (boxed) {
-        slabs = boxed.slabs
-        proj = boxed.proj
-        planInput = boxed.inp
-        workers = boxed.k
-        onLog(
-          `Fusion: ${slabs.length} slabs along ${axKey} on ${workers} workers, each reading only its part of each map ` +
-            `(≤ ${formatBytes(boxed.inp)} per worker with its cache, ≤ ${Math.ceil(largest).toLocaleString('en')} cells ` +
-            `each); projected peak ≈ ${formatBytes(proj.total)} (accumulators ${formatBytes(proj.accumulator)} + ` +
-            `finished slabs ${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
-          'info',
-          'Dense',
-        )
-      } else
-        onLog(
-          `Fusion: ${guess.planned.length} slabs reading only their parts of the maps would need ` +
-            `${formatBytes(inp)} per worker, more than ${guess.k} workers can hold; fusing as planned for one worker`,
-          'info',
-          'Dense',
-        )
-    }
+    let k = parallel
+    for (; k >= 2 && !guess; k--) guess = guessBoxes(k)
+    if (guess) boxed = yield* measureBoxes(guess, k + 1)
+    if (boxed) take(boxed)
   }
   // Over budget in one piece: build the cloud slab by slab, so only one slab's
   // accumulator is resident beside the finished slabs (already in the cloud's 27 B
   // layout). The cloud itself still has to fit, twice while the slabs are joined.
-  if (workers === 1 && (!fits(proj) || !onePieceFits)) {
+  if (workers === 1 && !planFits()) {
     // Streamed, more slabs also shrink the input (each holds its references' pixels in
     // it): plan from the least input, then from the plan's own until it fits (a few rounds).
     let inp = inputFloor,
-      planned = null,
+      cut = false,
+      tiles = null,
       tiledProj = null
     for (let round = 0; round < 4; round++) {
-      const cap = Math.min(
-        budget ? maxFusionTileCells({ inputBytes: inp, cells: estCells, budget }) : estCells,
-        slabMax,
-      )
+      const cap = slabCap(inp, 1, cut)
       if (!(cap > 0)) break
-      planned = planFusionSlabs(scaledHist(), cap, slabHalo)
-      inp = inputFor(planned)
-      tiledProj = projectDensifyPeakBytes({
-        inputBytes: inp,
-        cells: estCells,
-        tileCells: Math.max(...planned.map((s) => s.accCells)),
-      })
+      tiles = planFusionSlabs(scaledHist, cap, slabHalo)
+      inp = inputFor(tiles)
+      tiledProj = projectSlabs(tiles, inp, 1)
       if (fits(tiledProj, inp)) break
+      cut ||= tiledProj.cutsSections
     }
-    if (planned && tiledProj) {
-      const largest = Math.max(...planned.map((s) => s.accCells))
-      if (planned.length > 1 && fits(tiledProj, inp)) {
-        slabs = planned
-        proj = tiledProj
-        planInput = inp
-        onLog(
-          `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells }).total)} — ` +
-            `fusing in ${slabs.length} slabs along ${axKey} (≤ ${Math.ceil(largest).toLocaleString('en')} cells each); ` +
-            `projected peak ≈ ${formatBytes(proj.total)} (accumulator ${formatBytes(proj.accumulator)} + finished slabs ` +
-            `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
-          'info',
-          'Dense',
-        )
-      }
+    if (tiles?.length > 1 && fits(tiledProj, inp)) {
+      slabs = tiles
+      proj = tiledProj
+      planInput = inp
+      onLog(
+        `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells }).total)} — ` +
+          `fusing in ${slabs.length} slabs along ${axKey} (≤ ${Math.ceil(proj.tileCells).toLocaleString('en')} cells each); ` +
+          `projected peak ≈ ${formatBytes(proj.total)} (accumulator ${formatBytes(proj.accumulator)} + finished slabs ` +
+          `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
+        'info',
+        'Dense',
+      )
     }
+  }
+  // Nothing fits so far, and what follows makes another cloud: first every split not tried
+  // yet, up to the widest one, so that the number of workers never decides how fine the
+  // cloud is. On fewer workers than it was planned for, a plan takes no more memory.
+  if (splittable && !planFits()) {
+    let found = null
+    for (let k = parallel + 1; k <= WIDEST_FUSION_SPLIT && !found; k++) found = tryWorkers(k)
+    for (let k = Math.max(parallel, WIDEST_FUSION_SPLIT); boxable && k >= 2 && !found; k--) {
+      const guess = measured.has(k) ? null : guessBoxes(k)
+      if (guess) found = boxed = yield* measureBoxes(guess, k)
+    }
+    if (found) take(found)
   }
   // Over budget even in slabs, or past what the browser can hold at all (a cloud whose
   // positions would not fit one ArrayBuffer, or a piece too large for one accumulator
@@ -1343,12 +1386,12 @@ function* planSteps(maps, opts, onLog, hooks) {
       const inp =
         boxedStreamedInput(maps, slabBoxes, est.mapBins, slabs, slabHalo, est.mapReach, batchPx) +
         Math.max(opts.cacheBytes ?? 0, plane)
-      const largest = Math.max(...slabs.map((sl) => sl.accCells ?? sl.cells))
       for (let k = Math.min(parallel, slabs.length); k > 1; k--) {
-        const p = projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, tileCells: largest, workers: k })
+        const p = projectSlabs(slabs, inp, k)
         if (!fits(p, inp)) continue
         workers = k
         proj = p
+        planInput = inp
         cropReads = true
         onLog(
           `Fusion: each slab reads only its part of each map (≤ ${formatBytes(inp)} per worker with its cache) — ` +
@@ -1358,6 +1401,19 @@ function* planSteps(maps, opts, onLog, hooks) {
         )
         break
       }
+    }
+  }
+  // The comparison cache was counted at the least a worker may have, the same for any number
+  // of them. A run on few workers takes the larger one it asks for where that fits too.
+  let cacheBytes = opts.cacheBytes
+  const more = (opts.cacheWantedBytes ?? 0) - (cacheBytes ?? 0)
+  if (hooks.streaming && more > 0) {
+    const inp = planInput + more
+    const p = tiled ? projectSlabs(slabs, inp, workers) : projectDensifyPeakBytes({ inputBytes: inp, cells: estCells })
+    if (fits(p, inp)) {
+      proj = p
+      planInput = inp
+      cacheBytes = opts.cacheWantedBytes
     }
   }
   hooks.onReserve?.({ step: 'dense', bytes: proj.total })
@@ -1378,6 +1434,11 @@ function* planSteps(maps, opts, onLog, hooks) {
     slabs,
     tiled,
     halo,
+    // The cloud's order (sectionCuts), and whether a slab ends inside one of its sections.
+    sectionCuts: cuts,
+    cutsSections: tiled && slabsCutSections(slabs, cuts),
+    // The run's comparison cache per worker.
+    cacheBytes,
     // Point position "mean": pixelReach's k, how far a pixel's point may move (cells per unit
     // of distance); a tiled slab checks a pixel within halo + its reach (fusion.js).
     reach: tiled ? reach : 0,

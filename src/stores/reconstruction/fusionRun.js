@@ -16,7 +16,12 @@ import {
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { contiguousChunks } from '../../core/dense/depthSplit.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
-import { FUSION_PLAN_SHARE, resolveFusePosition } from '../../core/dense/fusionPlan.js'
+import {
+  FUSION_PLAN_SHARE,
+  WIDEST_FUSION_SPLIT,
+  resolveFusePosition,
+  splitsFusion,
+} from '../../core/dense/fusionPlan.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
@@ -59,12 +64,20 @@ export function createFusionRun({
     // preflight counts it per worker. Where the planes are read into wasm memory (outside
     // the buffer pool), at least two whole depth planes if the budget allows: a reference
     // checked in several bands asks for its views once per band, and a cache of one plane
-    // read them again for each.
+    // read them again for each. The plan counts the share a worker has on the widest split,
+    // and takes the share of these workers where that fits too: what fits must not depend on
+    // how many there are, as a cloud that does not is made coarser.
     const plane = Math.max(0, ...mapsInput.map((m) => 4 * (m.width ?? 0) * (m.height ?? 0)))
     const caps = bigArrayCaps()
     const cacheCap = Math.max(DENSE_TUNING.densifyCacheMaxMiB * 2 ** 20, caps.wasm ? 2 * plane : 0)
-    const cacheBytes = Math.floor(Math.min(cacheCap, budget / (4 * workers)))
-    const fuseSettings = withRegion({ ...settings, memBudgetBytes: budget, cacheBytes, parallel: workers })
+    const cacheOf = (k) => Math.floor(Math.min(cacheCap, budget / (4 * k)))
+    const fuseSettings = withRegion({
+      ...settings,
+      memBudgetBytes: budget,
+      cacheBytes: cacheOf(WIDEST_FUSION_SPLIT),
+      cacheWantedBytes: cacheOf(workers),
+      parallel: workers,
+    })
     const PLAN_SHARE = FUSION_PLAN_SHARE
     const onLog = (m, l, c) => log(m, l, c ?? 'Dense')
     onProgress?.(0, 1, msg('progress.label.planningFusion'), 0, 'plan')
@@ -190,15 +203,15 @@ export function createFusionRun({
       skipped: sum('skipped'),
       reads: sum('reads'),
       hits: sum('hits'),
-      cacheBytes,
+      cacheBytes: plan.cacheBytes,
       workers: plan.workers,
       loadMs: sum('loadMs'),
       eligMs: sum('eligMs'),
       checkMs: sum('checkMs'),
     })
     const { summary } = finishFusion(plan, merged, [], onLog)
-    // Join the slabs (in slab order, so a run is deterministic for a given plan), in shared
-    // memory where the page is isolated: later workers then read the cloud uncopied.
+    // Join the slabs, in shared memory where the page is isolated: later workers then read
+    // the cloud uncopied.
     const cloud = joinCloudParts(parts)
     const n = cloud.count
     log(
@@ -333,13 +346,12 @@ export function createFusionRun({
     }
     // Saved maps can be read by every worker, so fusion CAN split over the pool: one
     // worker plans (pre-passes + slab layout), then the slabs run in parallel, each
-    // exact on its own (core/dense/mvs.js fusionSteps), and are joined in slab order.
+    // exact on its own (core/dense/mvs.js fusionSteps), and are joined in the cloud's order.
     // Up to DENSE_TUNING.fuseWorkers (quarry at Medium: 8 workers 308 s, one 478 s), from
-    // 16 maps or DENSE_TUNING.fuseParallelMinPx pixels of maps on (a few film frames).
-    const mapPx = maps.reduce((s, m) => s + (m.width ?? 0) * (m.height ?? 0), 0)
-    const big = maps.length >= 16 || mapPx >= (DENSE_TUNING.fuseParallelMinPx ?? Infinity)
-    const workers = streamed && big ? Math.min(POOL_SIZE, DENSE_TUNING.fuseWorkers ?? 1) : 1
-    if (workers > 1) {
+    // the size splitsFusion says on; a pool of one plans the same way, so it makes the same
+    // cloud under the same budget.
+    if (streamed && splitsFusion(maps)) {
+      const workers = Math.max(1, Math.min(POOL_SIZE, DENSE_TUNING.fuseWorkers ?? 1))
       try {
         const done = await densifyParallel(mapsInput, settings, budget, workers, onProgress, stillCurrent)
         if (!stillCurrent() || !done) {

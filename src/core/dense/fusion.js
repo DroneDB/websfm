@@ -12,6 +12,7 @@ import { formatBytes, DENSIFY_CHECK_BATCH_PX } from './memBudget.js'
 import { cameraCenter, triangulationAngle } from '../sfm/geometry.js'
 import { project, pixelProjector, pixelUnprojector, pixelReach, sliceMisses, MEAN_REACH } from './denseGeometry.js'
 import { createVoxelAccumulator } from './voxelAccumulator.js'
+import { joinCloudParts } from './cloudParts.js'
 import { runWithMaps, fusionPlanSteps } from './fusionPlan.js'
 import { comparisonCache } from './comparisonCache.js'
 import { cropMapPlanes } from './depthFileReader.js'
@@ -111,9 +112,12 @@ export function fuseDepthMaps(maps, opts = {}, onLog = () => {}, hooks = {}) {
 // reference was N² plane reads: 33 min of fusion on quarry's 347 maps.
 export async function fuseDepthMapsStreamed(metas, loadMap, opts = {}, onLog = () => {}, hooks = {}) {
   // The comparison cache is part of the run's memory: an eighth of the budget, at
-  // most 1 GiB, and counted in the fusion preflight's input term.
+  // most 1 GiB, and counted in the fusion preflight's input term. A plan that was made has
+  // its own (fusionPlan.js `cacheBytes`).
   const cacheBytes =
-    opts.cacheBytes ?? Math.min(1024 ** 3, (opts.memBudgetBytes > 0 ? opts.memBudgetBytes : 4 * 1024 ** 3) / 8)
+    opts.plan?.cacheBytes ??
+    opts.cacheBytes ??
+    Math.min(1024 ** 3, (opts.memBudgetBytes > 0 ? opts.memBudgetBytes : 4 * 1024 ** 3) / 8)
   // hooks.runBatch(request) → the parts: the plan's pre-passes, each split over the pool
   // (fusionPlan.js fusionPrepassSteps; workers/ops/dense.js runs the shares).
   const iterator = fusionSteps(metas, { ...opts, cacheBytes }, onLog, {
@@ -493,6 +497,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
   const { consistencyPx, depthTolRel, step, minTriAngleDeg, removeIsolated, incidenceOn, cosIncGate, meanPosition } =
     plan.gates
   const { minViews, maxCost, bounds, mergeCell, region, axis, slabs, tiled, halo, visits, firstSlab, est } = plan
+  const { sectionCuts = [], cutsSections = false } = plan
   const reach = tiled ? (plan.reach ?? 0) : 0
   const batchPx = plan.checkBatchPx ?? DENSIFY_CHECK_BATCH_PX
   const twoPhotoStereo = plan.twoPhotoStereo === true
@@ -546,7 +551,10 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     const tT = now()
     // A tiled slab's accumulator holds its halo too (planFusionSlabs accCells).
     const accCells = tiled ? (slabs[ti].accCells ?? slabs[ti].cells) * 1.05 : slabs[ti].cells
-    let acc = createVoxelAccumulator(mergeCell, bounds, { capacity: Math.ceil(accCells) })
+    let acc = createVoxelAccumulator(mergeCell, bounds, {
+      capacity: Math.ceil(accCells),
+      firstPixels: cutsSections,
+    })
     for (const mi of visits[ti]) {
       const firstVisit = firstSlab[mi] === ti
       // Tiled + streamed with the outline pass's gate counts: the slab reads only its box
@@ -845,7 +853,8 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
           // checked it too); its pixel is still counted here, where it was own.
           const cf = reachOf ? Math.floor(P[axKey] * inv) : 0
           const o = idx * 3
-          if (!reachOf || (cf >= loH && cf < hiH)) acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz)
+          if (!reachOf || (cf >= loH && cf < hiH))
+            acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz, v * w + u)
           if (own) {
             kept++
             mapKept++
@@ -854,6 +863,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
       }
       // Every band is asked for, even one the walk had no row of (the check side planned them).
       while (bands && band + 1 < bands.length) yield checkOf(++band)
+      acc.endMap(mi)
       counters.considered += considered
       counters.noDepth += noDepth
       counters.highCost += highCost
@@ -896,7 +906,16 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     // Straight into the cloud's layout, releasing the accumulator on the way.
     // Shared memory (where isolated): a slab the page joins, or the whole cloud, which
     // later workers then read uncopied (core/dense/cloudParts.js).
-    const { degenerate, ...part } = acc.finalizeCloud({ shared: true })
+    // In the cloud's own order: by section, so the join gives the same cloud whatever slabs
+    // it was fused in.
+    const { degenerate, ...part } = acc.finalizeCloud({
+      shared: true,
+      sections: {
+        axis,
+        first: sectionCuts.filter((c) => c <= lo).length,
+        cuts: sectionCuts.filter((c) => c > lo && c < hi),
+      },
+    })
     counters.degenerate += degenerate
     // Dropped before the next slab's is built, so the two never hold memory at once.
     // eslint-disable-next-line no-useless-assignment
@@ -1005,24 +1024,19 @@ export function finishFusion(plan, counters, parts = [], onLog = () => {}, hooks
   let flat
   if (!parts.length) flat = Object.assign(new Float32Array(0), { nrm: null })
   else {
+    const cloud = joinCloudParts(parts)
     flat = new Float32Array(cells * 6)
-    const nrm = new Float32Array(cells * 3)
-    let o = 0
-    for (const p of parts) {
-      for (let i = 0; i < p.count; i++) {
-        const d = (o + i) * 6,
-          q = i * 3
-        flat[d] = p.pos[q]
-        flat[d + 1] = p.pos[q + 1]
-        flat[d + 2] = p.pos[q + 2]
-        flat[d + 3] = p.col[q]
-        flat[d + 4] = p.col[q + 1]
-        flat[d + 5] = p.col[q + 2]
-      }
-      nrm.set(p.nrm, o * 3)
-      o += p.count
+    for (let i = 0; i < cloud.count; i++) {
+      const d = i * 6,
+        q = i * 3
+      flat[d] = cloud.pos[q]
+      flat[d + 1] = cloud.pos[q + 1]
+      flat[d + 2] = cloud.pos[q + 2]
+      flat[d + 3] = cloud.col[q]
+      flat[d + 4] = cloud.col[q + 1]
+      flat[d + 5] = cloud.col[q + 2]
     }
-    flat.nrm = nrm
+    flat.nrm = cloud.nrm
   }
   if (noNormalMaps) {
     onLog(

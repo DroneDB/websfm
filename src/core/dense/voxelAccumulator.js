@@ -95,7 +95,10 @@ export function mix32(h) {
 // 2 GiB. The 11 per-cell arrays share one memory and the index another (wasm memories are
 // few: core/bigArray.js), and the finished cloud's three arrays one, shareable, as it
 // crosses to the page.
-export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {}) {
+// `firstPixels`: also keep the pixel that opened each cell (`add`'s last argument), 4 B a
+// cell: with endMap it is the cell's place in the order one accumulator over the whole scene
+// would give (finalizeCloud `sections`).
+export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firstPixels = false } = {}) {
   const inv = 1 / cellSize
   const ix0 = Math.floor(bounds.minX * inv),
     iy0 = Math.floor(bounds.minY * inv),
@@ -135,8 +138,11 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
     Float32Array,
     Float32Array,
     Uint32Array,
+    ...(firstPixels ? [Uint32Array] : []),
   ]
-  let [keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt] = localArrays(slotTypes.map((T) => [T, cap]))
+  let [keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt, first] = localArrays(slotTypes.map((T) => [T, cap]))
+  const maps = [], // the maps of endMap, and the slots there were when each ended
+    mapEnds = []
   let removed = 0 // cells zeroed by filterIsolated (WS4); excluded from count + finalize
   // Open-addressing index (linear probing): table[i] = slot, −1 = empty. Power-of-two
   // size, load kept ≤ ½.
@@ -174,9 +180,9 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
   const grow = () => {
     cap *= 2
     const next = localArrays(slotTypes.map((T) => [T, cap])) // tail zero-filled
-    const old = [keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt]
+    const old = [keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt, first]
     for (let k = 0; k < next.length; k++) next[k].set(old[k])
-    ;[keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt] = next
+    ;[keyOf, sx, sy, sz, sr, sg, sb, snx, sny, snz, cnt, first] = next
   }
   // Occupied 26-neighbours of a cell, stopping at `need` (filterIsolated's probe).
   const neighbours = (dix, diy, diz, radius, need) => {
@@ -304,8 +310,9 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
   }
   return {
     // Normals (nx,ny,nz) are optional (world-space, unit) — omitted callers still
-    // get the exact same cells/averages for the 6-float wire format.
-    add(x, y, z, r, g, b, nx_ = 0, ny_ = 0, nz_ = 0) {
+    // get the exact same cells/averages for the 6-float wire format. `px`: the pixel the
+    // point comes from, kept for a cell it opens (`firstPixels`).
+    add(x, y, z, r, g, b, nx_ = 0, ny_ = 0, nz_ = 0, px = 0) {
       const dix = Math.floor(x * inv) - bx
       const diy = Math.floor(y * inv) - by
       const diz = Math.floor(z * inv) - bz
@@ -319,6 +326,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
           if (n === cap) grow()
           s = n++
           keyOf[s] = key
+          if (first) first[s] = px
           table[-1 - i] = s
           if (2 * ++nGrid > tsize) growTable()
         }
@@ -329,6 +337,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
           if (n === cap) grow()
           s = n++
           keyOf[s] = -1
+          if (first) first[s] = px
           overflow.set(key, s)
         }
       }
@@ -343,6 +352,11 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
       snz[s] += nz_
       cnt[s]++
     },
+    // The points of map `map` are all in: the cells opened since the last call are its.
+    endMap(map) {
+      maps.push(map)
+      mapEnds.push(n)
+    },
     get count() {
       return n - removed
     },
@@ -354,7 +368,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
     // Bytes the accumulator holds (slot arrays at capacity + the index table) — the
     // figure fusion logs against its pre-flight projection.
     get bytes() {
-      return cap * 60 + tsize * 4
+      return cap * (first ? 64 : 60) + tsize * 4
     },
     // Post-fusion isolated-cell removal (WS4): a real surface cell has occupied
     // neighbours; a lone low-support cell is fusion noise (a sky/vegetation flyer that
@@ -421,37 +435,53 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
     // Returns { count, pos, col, nrm, degenerate }. `shared`: the arrays in shared memory
     // whatever their size (core/bigArray.js sharedArrays) — a slab of a tiled run, which the
     // page joins: plain slabs held the tab's buffer pool while K workers fused beside them.
-    finalizeCloud({ shared = false } = {}) {
+    // The cells come in the order they were opened. With `sections` ({ axis, first, cuts }:
+    // ascending cell indices along an axis) they come section by section, a cell below
+    // cuts[0] in the first (number `first` of the cloud's), in that order inside each. The
+    // result then has `sections` { first, counts (cells per section) } and, with
+    // `firstPixels`, what joins a section cut over several slabs (cloudParts.js): `px`, each
+    // cell's first pixel, `maps`, and `ends`, per section the cells up to the end of each map.
+    finalizeCloud({ shared = false, sections = null } = {}) {
       const m = n - removed
       table = null
-      keyOf = null
-      overflow.clear()
-      const [pos, col, nrm] = (shared ? sharedArrays : shareableArrays)([
+      const cuts = sections?.cuts ?? []
+      const nSec = cuts.length + 1
+      const sectionOf = (s) => {
+        const a = cellIndex(s, sections.axis)
+        let k = 0
+        while (k < cuts.length && a >= cuts[k]) k++
+        return k
+      }
+      const next = new Float64Array(nSec) // where each section's next cell goes
+      const counts = new Array(nSec).fill(0)
+      if (nSec > 1) {
+        for (let s = 0; s < n; s++) if (cnt[s] !== 0) counts[sectionOf(s)]++
+        for (let k = 1; k < nSec; k++) next[k] = next[k - 1] + counts[k - 1]
+      } else counts[0] = m
+      const starts = next.slice()
+      const make = shared ? sharedArrays : shareableArrays
+      const [pos, col, nrm, px] = make([
         [Float32Array, 3 * m],
         [Uint8Array, 3 * m],
         [Float32Array, 3 * m],
+        ...(first ? [[Uint32Array, m]] : []),
       ])
-      for (let s = 0, o = 0; s < n; s++) {
-        if (cnt[s] === 0) continue
-        const k = 1 / cnt[s]
-        pos[o] = sx[s] * k
-        pos[o + 1] = sy[s] * k
-        pos[o + 2] = sz[s] * k
-        o += 3
-      }
-      sx = sy = sz = null
-      for (let s = 0, o = 0; s < n; s++) {
-        if (cnt[s] === 0) continue
-        const k = 1 / cnt[s]
-        col[o] = Math.round(sr[s] * k)
-        col[o + 1] = Math.round(sg[s] * k)
-        col[o + 2] = Math.round(sb[s] * k)
-        o += 3
-      }
-      sr = sg = sb = null
+      const ends = first ? new Float64Array(nSec * maps.length) : null
       let degenerate = 0
-      for (let s = 0, o = 0; s < n; s++) {
-        if (cnt[s] === 0) continue
+      for (let s = 0, k = 0; s < n || (first && k < maps.length); s++) {
+        // The maps whose cells end before this one.
+        for (; first && k < maps.length && (s >= n || mapEnds[k] <= s); k++)
+          for (let j = 0; j < nSec; j++) ends[j * maps.length + k] = next[j] - starts[j]
+        if (s >= n || cnt[s] === 0) continue
+        const at = next[nSec > 1 ? sectionOf(s) : 0]++
+        const o = 3 * at,
+          w = 1 / cnt[s]
+        pos[o] = sx[s] * w
+        pos[o + 1] = sy[s] * w
+        pos[o + 2] = sz[s] * w
+        col[o] = Math.round(sr[s] * w)
+        col[o + 1] = Math.round(sg[s] * w)
+        col[o + 2] = Math.round(sb[s] * w)
         const ax = snx[s],
           ay = sny[s],
           az = snz[s]
@@ -466,11 +496,20 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024 } = {
           nrm[o + 2] = 1
           degenerate++
         }
-        o += 3
+        if (first) px[at] = first[s]
       }
-      snx = sny = snz = null
-      cnt = null
-      return { count: m, pos, col, nrm, degenerate }
+      overflow.clear()
+      keyOf = sx = sy = sz = sr = sg = sb = snx = sny = snz = cnt = first = null
+      return {
+        count: m,
+        pos,
+        col,
+        nrm,
+        degenerate,
+        ...(sections && {
+          sections: { first: sections.first, counts, ...(px && { px, maps: Int32Array.from(maps), ends }) },
+        }),
+      }
     },
     // Finalize straight into the wire format the densify op returns: a flat
     // Float32Array of [x,y,z,r,g,b] per merged cell (no intermediate objects). Cells

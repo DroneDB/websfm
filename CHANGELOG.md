@@ -31,6 +31,7 @@ Notable changes to WebSfM. The format follows
 - **Smart Select works again after a processing step.** A click on a photo that was read before the step reads the photo again instead of failing.
 - **The same DEM of a large cloud each time.** A DEM reads every point of a cloud that fits in the memory budget, and reads the cloud's index only when the cloud is too large for that, whether or not the index happened to be ready.
 - **More free memory for depth maps.** Workers that are done with the alignment are closed before the depth maps start.
+- **The same result on every computer.** The products no longer depend on how many workers WebSfM uses or on how it splits a step to fit the memory. A smaller number of workers gave the points of a large dense cloud another order, and the DEM then a slightly different extent, which the orthophoto, the mesh and the texture took over. The point index, tiled ground filters, normals of large clouds and decimated large meshes no longer follow the number of workers either, and a dense cloud is made coarser only when it fits on no number of workers. With eight workers, results stay as they were.
 - **Memory that an earlier step left behind counts.** The memory budget now includes what idle workers keep after a step, and a step that needs that memory closes those workers before it starts, with the same result. With enough memory they stay, so nothing gets slower.
 
 ### Removed

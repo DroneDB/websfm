@@ -214,6 +214,13 @@ to the algorithm; the other steps differ only in file names.
   share of the memory budget), and bundle adjustment runs on WASM threads. Where a stage
   stays on one worker (a GPU path, or fusion, which is bound by reads), a comment says
   why.
+- **The number of workers is not in a result.** The same photos and settings give the same
+  bits on any pool, and under any memory budget that asks for no reduction. A split that
+  shows in the result (the tiles of a ground filter, the slabs of a normal estimate, an
+  octree's chunks) has a size of its own, and the pool and the budget decide how many parts
+  run at once. Parts are joined by their place, never by the order they end in: a float sum,
+  the first of equal ones and a sample with a stride all see an order. The dense cloud has
+  its own (`core/dense/cloudParts.js`).
 - **Log derived values with their inputs.** Every automatically chosen value gets a
   log line, so a run can be reproduced from its log. Sources, levels and channels are
   in `core/logRules.js`, the rules in [conventions](docs/conventions.md#the-console).

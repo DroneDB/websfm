@@ -2083,7 +2083,15 @@ opt-out):
 
 The result is independent of cell order, so a large cloud is fused in **slabs** along the
 long axis (one slab's accumulator resident, a halo of (radius + 1)·s − 1 cells: one cell at
-step 1) and gives the identical cloud. With Point position *mean* a point moves along its ray
+step 1) and gives the identical cloud, point for point. The order of the points matters after
+fusion (a sample with a stride, a sum of floats, the first of several equal ones), so it is
+the cloud's own and never the slabs': eight **sections** along the long axis with about the
+same number of cells (`sectionCuts`, from the measured cells alone), and inside a section the
+cells by the first pixel that gave them a point, map by map. A small set of maps, which never
+splits over the workers (`splitsFusion`), is one section. Eight workers with room take a
+section each and their slabs are joined as they are; a slab that ends inside a section keeps
+each cell's first pixel (4 B), and the join merges the section's parts by them
+(`cloudParts.js`). With Point position *mean* a point moves along its ray
 by at most 1.5 · depth tolerance · its distance from the camera (each view's depth is held
 within it, above), so a slab also checks each
 pixel whose point lies within that pixel's own reach of the slab and halo (`pixelReach`), and
@@ -2106,7 +2114,10 @@ box reads: each slab reads just its outline's pixel box of each map (`readDepthC
 `boxedStreamedInput`). The boxes are guessed from the estimate's per-map bins as bands across
 the maps (`guessedBoxedInput`) to size slabs for k workers, then measured by the outline pass;
 the plan is taken on as many workers as the measured boxes fit and the read limit allows, and
-otherwise the slabs planned for one worker run as before, one outline pass later. A slab
+otherwise the slabs planned for one worker run as before, one outline pass later. Whether a
+cloud fits at its cell does not depend on the pool: before it is made coarser (below), every
+split up to eight workers is tried, whose slabs take no more memory on fewer workers, and a
+worker's comparison cache is counted at its share on eight. A slab
 planned for one worker is also tried with boxes on more. The pixels a box leaves out are
 counted for the summary from the outline pass, so the counts match a whole read. A
 strip-shaped slab's box spans most rows of a map, and a row-major file then costs its whole
@@ -2229,7 +2240,8 @@ raw box: an oblique capture sees to the horizon, and a thin far field would set 
 size and GSD. Background thins out per unit area, so the core is found by density: trim at
 the 0.1/99.9 % quantiles, histogram on a 128×128 grid, keep the box of cells holding ≥ 2 %
 of the point-weighted median cell count, and repeat inside it. (A cell percentile fails
-when background fills most cells.) Points outside are left out and counted (warning above
+when background fills most cells.) The quantiles come from every n-th point, so the box
+follows the order of the points, which fusion fixes (§7.4). Points outside are left out and counted (warning above
 5 %). Extent ▸ All points restores the raw box; a Region (§8.6) bounds the input first.
 
 ### 8.2 DEM

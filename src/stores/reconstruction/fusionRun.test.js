@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFusionRun } from './fusionRun.js'
-import { createMeshRun } from './meshRun.js'
 import { cancelRun, densify as workerDensify } from '../../workers/computeClient.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
@@ -17,19 +16,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   meshFinish: vi.fn(),
 }))
 
-// Two reference rasters decoded in the page, as Find GCPs leaves them.
-const RASTER_BYTES = 1_800_000_000
-vi.mock('../useExternalStore.js', () => ({ useExternalStore: () => ({ heldBytes: () => RASTER_BYTES }) }))
-
 beforeEach(() => vi.clearAllMocks())
-
-describe('what the open project holds in the tab', () => {
-  it('counts the reference rasters beside the clouds, in the buffer pool', () => {
-    const cloud = { pos: new Float32Array(1000), col: new Uint8Array(1000), attributes: {}, points: null }
-    const { pageHeldBytes } = createMeshRun({ clouds: { value: [cloud] } })
-    expect(pageHeldBytes()).toEqual({ pageBytes: RASTER_BYTES + 5000, pagePoolBytes: RASTER_BYTES + 5000 })
-  })
-})
 
 describe('fusion over the pool', () => {
   const plan = {
@@ -107,7 +94,6 @@ describe('fusion on one worker', () => {
       loadDepthIndexIntoMeta: async () => recovered,
       log,
       mainSparseCloud: { value: {} },
-      pageHeldBytes: () => ({ pageBytes: 0, pagePoolBytes: 0 }),
       projects: { currentProjectId: 'p', currentSceneType: null },
       reconStatus,
       withRegion: (s) => s,

@@ -59,7 +59,7 @@ const groundOptionLabel = (c) =>
   })
 const units = computed(() => cloudUnits(source.value, props.frameSignature))
 const noScale = computed(() => units.value.unit === 'model')
-const { memBudgetBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 
 // Colour lets vegetation be found by being green (pointClasses.js); a streamed cloud
 // says so in its octree's layout.
@@ -142,7 +142,7 @@ function run() {
     settings: {
       ...ground,
       aboveGround: { vegetation, buildings, lowVegetationMax, mediumVegetationMax, minBuildingHeight, minBuildingArea },
-      memBudgetBytes: memBudgetBytes.value,
+      ...memoryRuntime.value,
     },
     name: t('classifyGround.name', {
       name: source.value?.name ?? t('common.cloud'),

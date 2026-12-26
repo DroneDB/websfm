@@ -20,6 +20,8 @@ import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import { exposureOf } from '../../core/products/colourGains.js'
 import { pageBytes } from '../../core/bigArray.js'
 import { formatBytes } from '../../core/dense/memBudget.js'
+import { withMemoryStep, showRefusal } from '../memory.js'
+import { withoutBudget } from '../../core/memLedger.js'
 
 // Tools ▸ Mesh ▾ ▸ Texture (dev/planning/plan-texture.md): a NEW mesh with per-vertex
 // UVs and JPEG atlas pages, textured from the registered photos. Like every mesh tool
@@ -63,7 +65,12 @@ export function createMeshTexture({
           from: [source],
         },
       )
-      cloud.textureSummary = { ...res.summary, sourceId: source.id, sourceName: source.name, settings }
+      cloud.textureSummary = {
+        ...res.summary,
+        sourceId: source.id,
+        sourceName: source.name,
+        settings: withoutBudget(settings),
+      }
       // Show the result in place of its source; the source stays one toggle away.
       source.visible = false
       log(
@@ -83,6 +90,7 @@ export function createMeshTexture({
         return null
       }
       log(`Texture failed: ${err?.message ?? err}`, 'error', 'Products')
+      showRefusal(err)
       reconStatus.value = 'error'
       return null
     }
@@ -92,7 +100,12 @@ export function createMeshTexture({
   // over to the workers), from the registered photos of the main sparse model: the run's
   // { mesh (with uv, its vertices split along the seams), texture, summary }, or null
   // (logged) when no photo can texture it. Texture Mesh and Build Mesh ▸ Texture share it.
-  async function textureGeometry({ pos, idx, col = null }, settings = {}, onProgress) {
+  const textureGeometry = (geometry, settings = {}, onProgress) =>
+    withMemoryStep('texture', settings, { gpu: !!settings.useGpu, source: 'Products' }, (step) =>
+      bakeTexture(geometry, step.settings, onProgress),
+    )
+
+  async function bakeTexture({ pos, idx, col = null }, settings, onProgress) {
     const cameras = mainSparseCloud.value?.cameras
     if (!cameras?.size) {
       log('Texture: needs a sparse model with registered cameras', 'error', 'Products')

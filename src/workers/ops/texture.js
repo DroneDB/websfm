@@ -17,7 +17,8 @@ import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
 import { createTextureDepthGpu, compareDepth } from '../gpu/textureDepthGpu.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
-import { formatBytes } from '../../core/dense/memBudget.js'
+import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
+import { msg, userError } from '../../core/i18n/msg.js'
 
 // GPU vs CPU depth on the first view the mesh covers enough of to judge
 // (TEXTURE_TUNING says how it is judged).
@@ -65,17 +66,12 @@ export function makeTextureOps({ rasterize } = {}) {
     if (budget) {
       const fit = Math.floor((budget - photo - meshBytes) / (pageSize * pageSize * 4))
       if (fit < 1) {
-        throw new Error(
-          `Texture needs at least ${formatBytes(photo + meshBytes + pageSize * pageSize * 4)} ` +
-            `but the memory budget is ${formatBytes(budget)}; decimate the mesh, use smaller pages or raise the budget`,
-        )
+        throw userError(memoryRefusal('texture', photo + meshBytes + pageSize * pageSize * 4, budget, 'texture'))
       }
       if (fit < maxPages) {
-        log(
-          `Texture: at most ${fit} page${fit === 1 ? '' : 's'} of ${pageSize} px fit the memory budget ` +
-            `(${formatBytes(budget)}), not ${maxPages}`,
-          'warn',
-        )
+        const need = photo + meshBytes + maxPages * pageSize * pageSize * 4
+        const change = msg('memory.change.texturePages', { pages: fit, asked: maxPages })
+        emit('notice', [memoryNotice('texture', change, need, budget)])
         maxPages = fit
       }
     }

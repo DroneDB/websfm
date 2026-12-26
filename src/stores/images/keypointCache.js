@@ -3,6 +3,7 @@ import { RESIDENT_TUNING } from '../../core/tuning.js'
 import { markRaw } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import { Keypoints } from '../../core/features/keypoints.js'
+import { registerHolder } from '../memory.js'
 
 // Keypoints on disk, read per image on demand, split out of
 // useImagesStore: a byte-budgeted LRU of resident keypoint sets, single-flight disk
@@ -23,6 +24,10 @@ export function createKeypointCache({ hasKeypoints, imageById, isPersisting, log
   //                           otherwise flush the interactive working set
   //   residentKeypoints(img) — synchronous peek, null when not loaded
   const keypointCache = createByteLru({ budgetBytes: RESIDENT_TUNING.keypointCacheMiB * 2 ** 20 })
+  registerHolder('keypoints', () => {
+    const { bytes } = keypointCache.stats()
+    return { bytes }
+  })
   const keypointLoads = new Map() // uuid → in-flight read
   let keypointEpoch = 0 // bumps on restore/clear: a read that straddles it is dropped
   const keypointBytes = (k) => k.data.byteLength + (k.rgb?.byteLength ?? 0)

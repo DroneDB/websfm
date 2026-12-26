@@ -92,3 +92,10 @@ describe('unit conversion', () => {
     expect(out.classes).not.toBe(classes)
   })
 })
+
+it('passes a tab total on to every step that plans by memory', () => {
+  const tab = { memBudgetBytes: 10, ramBudgetBytes: 10, memCapacityBytes: 10 }
+  for (const run of [depthRunSettings, denseRunSettings, demRunSettings, orthoRunSettings, textureRunSettings])
+    expect(run({}, tab)).toMatchObject(tab)
+  expect(meshRunSettings({ texture: true }, tab)).toMatchObject({ ...tab, texture: tab })
+})

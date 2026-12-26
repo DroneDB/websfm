@@ -95,6 +95,7 @@ export async function openDatasetProject(
   const { log } = useLog()
   const projects = useProjectsStore()
   const { org, ds, project: path, limits } = record
+  const limitsScope = record.memBudgetScope ?? null // what the memory budget counts
   const controller = new AbortController()
   const { signal } = controller
   opening = controller
@@ -123,7 +124,7 @@ export async function openDatasetProject(
 
   // The dataset and the path are those the user opened the file from.
   async function openLocal(id, limitsToKeep) {
-    await projects.setDatasetLink(id, { org, ds, path, limits: limitsToKeep })
+    await projects.setDatasetLink(id, { org, ds, path, limits: limitsToKeep, limitsScope })
     return showProject(id)
   }
 
@@ -233,6 +234,7 @@ export async function openDatasetProject(
         savedAt: info.manifest.exportedAt,
         // A launch for a project names no detail: the project keeps its own.
         limits: { ...limits, detail: summary?.detail ?? null },
+        limitsScope,
       },
       replace: !!existing,
       dirHandle,

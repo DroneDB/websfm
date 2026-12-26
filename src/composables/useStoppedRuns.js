@@ -48,7 +48,7 @@ export function useStoppedRuns({ runs, isBusy = () => false }) {
         // Today's memory budget and GPU choice, not the stopped run's (runJournal.js
         // RUN_ENV_KEYS): it may have stopped for want of memory.
         await run.start(
-          { ...journal.settings, useGpu: compute.useGpu.value, memBudgetBytes: compute.memBudgetBytes.value },
+          { ...journal.settings, useGpu: compute.useGpu.value, ...compute.memoryRuntime.value },
           { resume: journal },
         )
       } else if (answer === 'alt') {

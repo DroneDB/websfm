@@ -39,6 +39,7 @@ import {
   orthoRunSettings,
   meshRunSettings,
   textureRunSettings,
+  budgetOf,
 } from './runSettings.js'
 import { initialMatchStrategy } from './recommend.js'
 import { normalizeSettings, fieldChoices } from './dialogSettings.js'
@@ -1044,7 +1045,7 @@ export function resolveWorkflowSettings(type, settings = {}, runtime = {}) {
     return {
       ...withPresetValues(defaults, presets, value),
       useGpu: runtime.useGpu,
-      memBudgetBytes: runtime.memBudgetBytes,
+      ...budgetOf(runtime),
     }
   }
   if (type === 'match-features') {
@@ -1066,9 +1067,11 @@ export function resolveWorkflowSettings(type, settings = {}, runtime = {}) {
       onlyNewPairs: !value.overwrite,
       strategy,
       useGpu: runtime.useGpu,
+      ...budgetOf(runtime),
     }
   }
-  if (type === 'reconstruct') return withPresetValues(RECONSTRUCT_DEFAULTS, RECONSTRUCT_PRESETS, value)
+  if (type === 'reconstruct')
+    return { ...withPresetValues(RECONSTRUCT_DEFAULTS, RECONSTRUCT_PRESETS, value), ...budgetOf(runtime) }
   // The Reconstruct blocks convert through the dialogs' own functions (core/runSettings.js).
   if (type === 'compute-depth') return depthRunSettings(value, runtime)
   if (type === 'dense') return denseRunSettings(value, runtime)
@@ -1144,7 +1147,7 @@ export function resolveWorkflowSettings(type, settings = {}, runtime = {}) {
         minBuildingHeight: s.minBuildingHeight,
         minBuildingArea: s.minBuildingArea,
       },
-      memBudgetBytes: runtime.memBudgetBytes,
+      ...budgetOf(runtime),
     }
   }
   // The frame, the auto line and thickness are the project's: resolved at Run

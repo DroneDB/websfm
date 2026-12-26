@@ -3,6 +3,7 @@ import { computeSourceOf } from '../../utils/image.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { compactLines, ocrConcurrency, OCR_ENGINE } from '../../core/ocr/textRun.js'
 import { pluralize } from '../../core/textFormat.js'
+import { withMemoryStep } from '../memory.js'
 
 // The text on the photos (core/ocr/), kept on each image record as `textLines`:
 // `{ engine, lines: [{ quad, text, score, angle }], at }`, quads in native pixels. Auto
@@ -17,10 +18,15 @@ export function createPhotoText({ images, log, save, whenComputeReady }) {
   /**
    * Read the text on `targets` (image records) that hold none from the current engine,
    * or on all of them with `force`. Spreads the photos over as many workers as
-   * `budgetBytes` holds. `isCancelled()` stops between photos; a cancelled run keeps
+   * the memory budget (`memory`) holds. `isCancelled()` stops between photos; a cancelled run keeps
    * what it read. Returns `{ read, failed, skipped }`.
    */
-  async function readPhotoTexts(targets, { force = false, budgetBytes, onProgress, isCancelled = () => false } = {}) {
+  const readPhotoTexts = (targets, { memory = {}, ...options } = {}) =>
+    withMemoryStep('text', memory, { source: 'Images' }, (step) =>
+      readTexts(targets, { ...options, budgetBytes: step.settings.memBudgetBytes }),
+    )
+
+  async function readTexts(targets, { force = false, budgetBytes, onProgress, isCancelled = () => false }) {
     const todo = targets.filter((img) => force || !hasText(img))
     const skipped = targets.length - todo.length
     if (!todo.length) return { read: 0, failed: 0, skipped }

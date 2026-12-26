@@ -149,13 +149,13 @@ describe('where a project with limits starts', () => {
   it("takes their memory budget, and keeps a change to the project's own", async () => {
     const { projects } = open(1)
     const settings = useComputeSettings()
-    const own = settings.memBudgetGb.value
     projects.projects = [{ id: 'p', dataset: { limits: { ...LIMITS, memBudgetGb: 0.5 } } }]
     expect(settings.memBudgetGb.value).toBe(0.5)
     settings.setMemBudgetGb(1)
     expect(settings.memBudgetGb.value).toBe(1)
     projects.currentProjectId = null
-    expect(settings.memBudgetGb.value).toBe(own)
+    // The user's own again: automatic, on a browser that reports no memory.
+    expect(settings.memBudgetGb.value).toBe(5)
   })
 
   it('takes their detail and mesh quality in the dialogs and in new workflow blocks', () => {

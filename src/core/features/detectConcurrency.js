@@ -2,31 +2,45 @@
 // Allow room for the SIFT pyramid/scratch arrays and full-size image decoding.
 import { resolveDetectMaxDim } from './detectResolution.js'
 import { isLearnedDetector } from './learnedDetectors.js'
+import { siftNeedsTiles, plannedTileSize } from './detectPlan.js'
 
 // Without a machine budget: a quarter of the reported device memory, at most 1 GB.
 // `navigator.deviceMemory` reads at most 8, so this caps every machine at 1 GB in
 // total, which ran native-resolution SIFT on South Building one image at a time.
 const fallbackBudget = (deviceMemoryGB) => Math.min(1024, deviceMemoryGB > 0 ? deviceMemoryGB * 256 : 512) * 1024 ** 2
 
-// `settings.memBudgetBytes` is the machine compute budget (Settings ▸ Compute, the one
-// dense and DEM size themselves to), injected at run() like theirs; the jobs together
-// must fit it. Each job runs in its own worker, so they never share wasm memory. Within
-// the budget every worker of the pool takes a job: a fixed cap of four (from when the
-// budget was at most 1 GB) left half of an 8-worker pool idle, quarry 347 detected in
-// 161 s instead of 86 s.
-export function detectionConcurrency(images, settings, poolSize, deviceMemoryGB = null) {
-  if (isLearnedDetector(settings.detector) || !images.length) return 1
-  const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : fallbackBudget(deviceMemoryGB)
-  let largest = 1
+// What one detection job holds: the photo decoded (8 B a pixel of it) and the SIFT pyramid
+// (80 B a pixel at the detection size), of one tile where the photo is detected in tiles.
+// 0 when a photo's size is not known.
+export function detectionJobBytes(images, settings) {
+  let largest = 0
   for (const image of images) {
     const w = image.meta?.width,
       h = image.meta?.height
-    if (!(w > 0 && h > 0)) return 1
+    if (!(w > 0 && h > 0)) return 0
     const maxDim = resolveDetectMaxDim(Math.max(w, h), settings).maxDim
     const scale = Math.min(1, maxDim > 0 ? maxDim / Math.max(w, h) : 1)
-    largest = Math.max(largest, w * h * (8 + 80 * scale * scale))
+    const tiled = (settings.tiling ?? 'off') !== 'off' || siftNeedsTiles(w, h, settings)
+    const tile = tiled
+      ? plannedTileSize({ ...settings, tiling: settings.tiling === 'manual' ? 'manual' : 'auto' }).size
+      : 0
+    const searched = Math.min(w * h * scale * scale, tile > 0 ? tile * tile : Infinity)
+    largest = Math.max(largest, w * h * 8 + 80 * searched)
   }
-  return Math.max(1, Math.min(poolSize, images.length, Math.floor(budget / largest)))
+  return largest
+}
+
+// `settings.memBudgetBytes` is what the step may hold (core/memLedger.js), injected at
+// run() as dense and DEM take theirs; the jobs together must fit it. Each job runs in its
+// own worker, so they never share wasm memory. Within the budget every worker of the pool
+// takes a job: a fixed cap of four (from when the budget was at most 1 GB) left half of an
+// 8-worker pool idle, quarry 347 detected in 161 s instead of 86 s.
+export function detectionConcurrency(images, settings, poolSize, deviceMemoryGB = null) {
+  if (isLearnedDetector(settings.detector) || !images.length) return 1
+  const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : fallbackBudget(deviceMemoryGB)
+  const job = detectionJobBytes(images, settings)
+  if (!job) return 1
+  return Math.max(1, Math.min(poolSize, images.length, Math.floor(budget / job)))
 }
 
 // Fiducial detection decodes every scan at full resolution (the native refine

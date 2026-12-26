@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { DEFAULT_BUDGET_BYTES, MAX_BUDGET_BYTES, deviceBudget } from '../core/dense/memBudget.js'
+import { capacityForWorking } from '../core/memLedger.js'
+import { setMemoryRuntime } from '../stores/memory.js'
 import { recommendSettings } from '../core/recommend.js'
 import { useLog } from './useLog.js'
 import { configureWorkerPoolSize, MAX_POOL_SIZE } from '../workers/computeClient.js'
@@ -14,10 +16,17 @@ import { configureWorkerPoolSize, MAX_POOL_SIZE } from '../workers/computeClient
 // starts on their budget, and a change made while it is open is its own, so the user's
 // setting for every other project stays.
 //
-// memBudgetGb: the dense pre-flight (Build Depth Maps, Step 5) refuses to start if
-// the projected peak memory exceeds this, to stop the browser killing the tab. It's
-// a property of *this machine's* RAM, not of a given project — hence a global setting.
+// memBudgetGb: what the whole tab may use (core/memLedger.js). Every step takes what is
+// left of it, and reduces its work or refuses to start rather than let the browser end the
+// tab. It's a property of *this machine's* RAM, not of a given project — hence a global
+// setting.
+//
+// A budget stored without the scope key below (or a project's without its scope field) was
+// entered or sent as the working memory of one step: it keeps that meaning until it is set
+// again.
 const BUDGET_KEY = 'websfm.dense.memBudgetGb'
+const SCOPE_KEY = 'websfm.dense.memBudgetScope'
+const TAB = 'tab'
 const GiB = 1024 ** 3
 const DEFAULT_BUDGET_GB = DEFAULT_BUDGET_BYTES / GiB
 // What runs held in ArrayBuffers may use (a Chrome tab holds 16 GB of them).
@@ -36,8 +45,11 @@ export const MAX_BUDGET_GB = Math.max(POOL_BUDGET_GB, deviceBudgetInfo.deviceMem
 
 const storedBudgetGb = Number(prefGet(BUDGET_KEY))
 const hasStoredBudget = Number.isFinite(storedBudgetGb) && storedBudgetGb > 0
-const ownBudgetGb = ref(hasStoredBudget ? Math.min(MAX_BUDGET_GB, storedBudgetGb) : deviceBudgetInfo.budgetBytes / GiB)
+// The automatic budget: the tab total whose steps work with the device's share.
+const AUTO_BUDGET_GB = capacityForWorking(deviceBudgetInfo.budgetBytes) / GiB
+const ownBudgetGb = ref(hasStoredBudget ? Math.min(MAX_BUDGET_GB, storedBudgetGb) : AUTO_BUDGET_GB)
 const ownBudgetAuto = ref(!hasStoredBudget)
+const ownScope = ref(hasStoredBudget ? prefGet(SCOPE_KEY) : TAB)
 
 const openProjectEntry = () => (getActivePinia() ? useProjectsStore().currentProject : null)
 /** The limits of the open project, or null: a project without them behaves as ever. */
@@ -48,9 +60,18 @@ function projectBudgetGb() {
   if (!link?.limits) return null
   return Math.min(MAX_BUDGET_GB, link.memBudgetGb ?? link.limits.memBudgetGb)
 }
+// Whether the value in force is a tab total (else the working memory of a step).
+function budgetScope() {
+  const link = openProjectEntry()?.dataset
+  if (!link?.limits) return ownScope.value
+  return link.memBudgetGb != null ? link.memBudgetScope : link.limitsScope
+}
 const setProjectBudgetGb = (memBudgetGb) =>
   useProjectsStore()
-    .setDatasetLink(useProjectsStore().currentProjectId, { memBudgetGb })
+    .setDatasetLink(useProjectsStore().currentProjectId, {
+      memBudgetGb,
+      memBudgetScope: memBudgetGb == null ? null : TAB,
+    })
     .catch((err) => useLog().log(`Could not keep the memory budget (${err?.message ?? err})`, 'warn', 'System'))
 
 // U2/U3 consume the real device-memory reading, not the user's safety-limit
@@ -62,6 +83,20 @@ const recommendationBudget = Object.freeze({
 })
 
 let budgetLogged = false
+
+// What a run is given (core/runSettings.js): the budget, and what of it may sit in
+// ArrayBuffers (never past what a Chrome tab can hold, memBudget.js MAX_BUDGET_BYTES,
+// whatever was entered). A tab total is named as one; an older value is the working memory.
+function runtimeBudget() {
+  const gb = Number(projectBudgetGb() ?? ownBudgetGb.value) || DEFAULT_BUDGET_GB
+  const bytes = Math.max(0.25, gb) * GiB
+  return {
+    memBudgetBytes: Math.min(MAX_BUDGET_BYTES, bytes),
+    ramBudgetBytes: bytes,
+    ...(budgetScope() === TAB ? { memCapacityBytes: bytes } : {}),
+  }
+}
+setMemoryRuntime(runtimeBudget)
 
 // useGpu: prefer the experimental WebGPU backends (brute-force + LightGlue matching,
 // PatchMatch depth maps) automatically on capable browsers. A property of *this browser/GPU*,
@@ -89,20 +124,17 @@ export function useComputeSettings() {
   const memBudgetAuto = computed(() =>
     projectLimits() ? openProjectEntry().dataset.memBudgetGb == null : ownBudgetAuto.value,
   )
-  const limitBytes = () => Math.max(0.25, Number(memBudgetGb.value) || DEFAULT_BUDGET_GB) * GiB
-  // What every run held in ArrayBuffers gets: never past what a Chrome tab can hold
-  // (memBudget.js MAX_BUDGET_BYTES), whatever was entered; a budget above it only moved
-  // the failure to the end of a long run.
-  const memBudgetBytes = computed(() => Math.min(MAX_BUDGET_BYTES, limitBytes()))
-  // The whole limit, for the runs that keep their big arrays in wasm memory outside the
-  // pool (fusion: core/bigArray.js, fusionPlan.js). They still keep their ArrayBuffers
-  // within memBudgetBytes.
-  const memBudgetRamBytes = computed(() => limitBytes())
+  // What every run is given: see runtimeBudget.
+  const memoryRuntime = computed(runtimeBudget)
+  const memBudgetBytes = computed(() => memoryRuntime.value.memBudgetBytes)
+  const memBudgetRamBytes = computed(() => memoryRuntime.value.ramBudgetBytes)
+  // A value kept from before the budget meant the tab's total.
+  const memBudgetPerStep = computed(() => budgetScope() !== TAB)
   if (!budgetLogged) {
     const { log } = useLog()
     const suffix = hasStoredBudget
-      ? ` Using saved manual safety limit ${storedBudgetGb} GB.`
-      : ' Using it as the automatic dense-run safety limit.'
+      ? ` Using the saved memory budget, ${storedBudgetGb} GB.`
+      : ` The automatic memory budget of the tab is ${AUTO_BUDGET_GB.toFixed(1)} GB.`
     log(`${deviceBudgetInfo.note}${suffix}`, 'info', 'System')
     if (hasStoredBudget && storedBudgetGb > MAX_BUDGET_GB) {
       log(
@@ -121,13 +153,17 @@ export function useComputeSettings() {
     if (projectLimits()) return void setProjectBudgetGb(n)
     ownBudgetGb.value = n
     ownBudgetAuto.value = false
+    ownScope.value = TAB
     prefSet(BUDGET_KEY, String(n))
+    prefSet(SCOPE_KEY, TAB)
   }
   function resetMemBudgetAuto() {
     if (projectLimits()) return void setProjectBudgetGb(null)
     prefRemove(BUDGET_KEY)
-    ownBudgetGb.value = deviceBudgetInfo.budgetBytes / GiB
+    prefRemove(SCOPE_KEY)
+    ownBudgetGb.value = AUTO_BUDGET_GB
     ownBudgetAuto.value = true
+    ownScope.value = TAB
   }
   // Canonical U2 bridge: callers provide the metadata-only profile; this
   // composable supplies the hardware signal C1 owns.
@@ -148,6 +184,8 @@ export function useComputeSettings() {
     memBudgetGb,
     memBudgetBytes,
     memBudgetRamBytes,
+    memoryRuntime,
+    memBudgetPerStep,
     memBudgetAuto,
     setMemBudgetGb,
     resetMemBudgetAuto,

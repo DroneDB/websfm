@@ -47,9 +47,13 @@ import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
 import { useModelsStore } from '../useModelsStore.js'
 import { nounFor, pluralize } from '../../core/textFormat.js'
+import { withMemoryStep, budgetWithin } from '../memory.js'
 
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
 const en = (n) => n.toLocaleString('en')
+
+export const descCacheMiBFor = (wantedMiB, allowanceBytes) =>
+  Math.min(wantedMiB, Math.max(256, Math.floor(allowanceBytes / 2 / 2 ** 20)))
 
 export function createMatchAll({
   log,
@@ -309,7 +313,7 @@ export function createMatchAll({
       ...gapDetectSettings(chosen, { maxKeypoints: settings.gapMaxKeypoints }),
       onlyIds: chosen.map((im) => im.id),
       _matchAgain: true, // its pairs are matched again below: no "re-match these" per image
-      ...(settings.memBudgetBytes > 0 ? { memBudgetBytes: settings.memBudgetBytes } : {}),
+      ...budgetWithin(settings),
     }
     log(
       `${apart}, detected at ${plan.scale.toFixed(2)}× of their size — detecting ` +
@@ -334,7 +338,7 @@ export function createMatchAll({
     const record = matchRun.value
     await matchAll(
       images,
-      { ...requested, onlyIds: detect.onlyIds, gapRedetect: false, onlyNewPairs: false },
+      { ...requested, ...budgetWithin(settings), onlyIds: detect.onlyIds, gapRedetect: false, onlyNewPairs: false },
       (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
       shouldCancel,
     )
@@ -511,7 +515,7 @@ export function createMatchAll({
             ...g.detect,
             onlyIds: g.ids,
             _matchAgain: true,
-            ...(settings.memBudgetBytes > 0 ? { memBudgetBytes: settings.memBudgetBytes } : {}),
+            ...budgetWithin(settings),
           },
           null,
           (kk, n, name) =>
@@ -530,7 +534,14 @@ export function createMatchAll({
       const record = matchRun.value
       await matchAll(
         images,
-        { ...requested, onlyIds: turnedIds, gapRedetect: false, turnSearch: false, onlyNewPairs: false },
+        {
+          ...requested,
+          ...budgetWithin(settings),
+          onlyIds: turnedIds,
+          gapRedetect: false,
+          turnSearch: false,
+          onlyNewPairs: false,
+        },
         (kk, n, label, f) => onProgress?.(kk, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
         shouldCancel,
       )
@@ -561,7 +572,15 @@ export function createMatchAll({
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The pairs it lists are kept as saved; only the rest are matched.
-  async function matchAll(images, settings = {}, onProgress, shouldCancel, { resume = null } = {}) {
+  async function matchAll(images, settings = {}, onProgress, shouldCancel, options = {}) {
+    // The GPU here is brute force and the learned matchers alike.
+    return withMemoryStep('match', settings, { gpu: !!settings.useGpu, source: 'Matching' }, (step) =>
+      runMatch(step, images, onProgress, shouldCancel, options),
+    )
+  }
+
+  async function runMatch(step, images, onProgress, shouldCancel, { resume = null }) {
+    let settings = step.settings
     const tRun = performance.now()
     const requested = journalSettings(structuredClone(toRaw(settings)))
     bumpGeneration()
@@ -573,6 +592,10 @@ export function createMatchAll({
     // The project type sizes the subset gate's sample (subsetGateSceneScale). A caller's
     // own value wins.
     if (settings.sceneType === undefined) settings = { ...settings, sceneType: projects.currentSceneType ?? null }
+    // The page's descriptor cache takes at most half the allowance: a smaller one reads
+    // more from disk and gives the same matches.
+    settings = { ...settings, descCacheMiB: descCacheMiBFor(settings.descCacheMiB, step.ramBytes) }
+    step.reserve(Math.min(step.ramBytes, settings.descCacheMiB * 2 ** 20))
     const gateSceneScale = subsetGateSceneScale(settings.sceneType)
     // The rescue's sample, relative to this project's own pre-test sample.
     const rescueScale = (settings.subsetGateRescueScale ?? 4) / gateSceneScale

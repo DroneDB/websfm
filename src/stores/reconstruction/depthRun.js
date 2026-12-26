@@ -59,6 +59,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
+import { withMemoryStep, showRefusal } from '../memory.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -149,7 +150,13 @@ export function createDepthRun({
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
   // crash ends the run.
-  async function computeDepthMaps(settings = {}, onProgress, { resume = null, continued = false } = {}) {
+  const computeDepthMaps = (settings = {}, onProgress, options = {}) =>
+    withMemoryStep('depth', settings, { gpu: !!settings.useGpu, source: 'Dense' }, (step) =>
+      runDepthStage(step, onProgress, options),
+    )
+
+  async function runDepthStage(step, onProgress, { resume = null, continued = false }) {
+    let settings = step.settings
     const tRun = performance.now()
     // Debug ▸ Flags / `set depth.…` (consoleSettings.js): merged into the settings, so they
     // reach the workers and the keys of the journal and of the kept maps. A continued run
@@ -417,6 +424,10 @@ export function createDepthRun({
               'Dense',
             )
           resolved.maxDim = fit.maxDim
+          if (fit.reduced) {
+            const change = msg('memory.change.depthSize', { px: fit.maxDim, asked })
+            step.reduced(change, plan(resolved.quality, Infinity, 0).proj.total)
+          }
           log(
             `Quality '${resolved.quality}' → working ≤${resolved.maxDim}px ` +
               `(¼-scale presets of ${nativeLong}px native)`,
@@ -424,6 +435,7 @@ export function createDepthRun({
             'Dense',
           )
         }
+        if (fit) step.reserve(fit.proj.total)
         resolved.wasmPlanes = !!fit?.wasmPlanes
         if (resolved.wasmPlanes)
           log(
@@ -441,6 +453,8 @@ export function createDepthRun({
             : onGpu && backend.maxTextureDim > 0 && Math.min(resolved.maxDim, nativeLong) > backend.maxTextureDim
               ? `past the GPU's texture limit of ${backend.maxTextureDim.toLocaleString('en')} px`
               : `too large for one pass within the ${formatBytes(budget)} budget`
+          if (why.startsWith('too large') && !explicit)
+            step.reduced(msg('memory.change.depthTiles'), plan(resolved.quality, Infinity, 0).proj.total)
           log(
             why === 'set to'
               ? `Depth maps: tiles of ${resolved.tilePx.toLocaleString('en')} px, as set`
@@ -759,6 +773,7 @@ export function createDepthRun({
         return computeDepthMaps(settings, onProgress, { resume: structuredClone(live.journal), continued: true })
       }
       log(`Depth maps failed: ${(writeFailure ?? err)?.message ?? err}`, 'error', 'Dense')
+      showRefusal(err)
       reconStatus.value = 'error'
     }
   }

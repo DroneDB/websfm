@@ -216,7 +216,14 @@ export function useHubStart({ openOnStart, openProject, handleCreateProject, pro
     // The list first: once the record is gone it is all that says what is still to come.
     await pendingPhotos.write(id, list)
     const { org, ds, folder, limits } = record
-    await projects.setDatasetLink(id, { org, ds, folder, limits, launchId })
+    await projects.setDatasetLink(id, {
+      org,
+      ds,
+      folder,
+      limits,
+      limitsScope: record.memBudgetScope ?? null,
+      launchId,
+    })
     finishLaunch(id)
     // Opened as any project: opening adds documents that creating does not, which would
     // else count as the user's work after a reload. It also starts on the photos.

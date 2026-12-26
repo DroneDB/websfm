@@ -10,6 +10,7 @@ import { useProjectsStore } from './useProjectsStore.js'
 import { createRasterImport } from './external/rasterImport.js'
 import { createRasterSampling } from './external/rasterSampling.js'
 import { createRasterStyle } from './external/rasterStyle.js'
+import { registerHolder } from './memory.js'
 
 // Project-scoped store: **external reference rasters** — georeferenced DEMs and
 // orthophotos the user imported rather than the app produced. Ground truth, used
@@ -390,6 +391,8 @@ export const useExternalStore = registerProjectStore(
       for (const src of sources.value.values()) n += src?.heldBytes?.() ?? 0
       return n
     }
+
+    registerHolder('rasters', () => ({ bytes: heldBytes() }))
 
     return {
       rasters,

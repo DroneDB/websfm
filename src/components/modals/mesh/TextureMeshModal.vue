@@ -48,7 +48,7 @@ const { baseId, activePreset, selectPreset } = usePresetSettings({
   initialId: 'high',
 })
 // Settings ▸ Compute: the WebGPU depth pass and the memory gate the page count obeys.
-const { useGpu, memBudgetBytes } = useComputeSettings()
+const { useGpu, memoryRuntime } = useComputeSettings()
 const { id: sourceId, item: source } = useSourcePick(() => props.meshes, { initialId: props.initialId })
 const PAGE_SIZES = [2048, 4096, 8192]
 // The numbers as their inputs allow them (a blank Seam penalty reached the run as '').
@@ -81,7 +81,7 @@ function run() {
   dialog.remember()
   emit('run', {
     sourceId: sourceId.value,
-    settings: textureRunSettings(settings.value, { useGpu: useGpu.value, memBudgetBytes: memBudgetBytes.value }),
+    settings: textureRunSettings(settings.value, { useGpu: useGpu.value, ...memoryRuntime.value }),
     name: t('textureMesh.resultName', { name: source.value?.name ?? t('textureMesh.source') }),
   })
 }

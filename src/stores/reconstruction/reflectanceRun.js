@@ -22,6 +22,7 @@ import {
   reflectanceShare,
 } from '../../workers/computeClient.js'
 import { useExternalStore } from '../useExternalStore.js'
+import { withMemoryStep } from '../memory.js'
 
 const CALIBRATION_LABEL = {
   'panel+dls': 'calibration panel, carried to each photo by the sun sensor',
@@ -38,7 +39,10 @@ export function createReflectanceRun({ dem, frameModelFor, images, log, mainSpar
 
   // `settings`: REFLECTANCE_DEFAULTS' fields. `onProgress(done, total, label)`.
   // Returns the new reference raster's record, or null.
-  async function generateReflectanceMap(settings = {}, onProgress) {
+  const generateReflectanceMap = (settings = {}, onProgress) =>
+    withMemoryStep('reflectance', settings, { source: 'Products' }, (step) => runReflectance(step.settings, onProgress))
+
+  async function runReflectance(settings, onProgress) {
     const s = { ...REFLECTANCE_DEFAULTS, ...settings }
     const d = dem.value,
       sparse = mainSparseCloud.value

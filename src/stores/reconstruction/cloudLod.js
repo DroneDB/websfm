@@ -28,6 +28,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
+import { holdMemory, releaseMemory } from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool. Each worker holds one tile at
@@ -299,6 +300,11 @@ export function createCloudLod({
     const attempt = { id: cloudId, stop, done: new Promise((resolve) => (finished = resolve)) }
     attempts.add(attempt)
     let stopped = false
+    // What a build takes, for the steps that run beside it: the copies the worker is
+    // handed, and the chunks it sizes for DEFAULT_BUDGET_BYTES whatever the budget.
+    holdMemory(`octree:${name}`, {
+      bytes: DEFAULT_BUDGET_BYTES + transfer.reduce((n, buffer) => n + buffer.byteLength, 0),
+    })
     startBuilding(name)
     try {
       const dir = await opfs.lodDir(pid)
@@ -343,6 +349,7 @@ export function createCloudLod({
       log(`Level of detail failed: ${err?.message ?? err}`, 'error', 'Products')
       return null
     } finally {
+      releaseMemory(`octree:${name}`)
       if (stopped) await opfs.removeLodBuildFiles(pid, name).catch(() => {})
       endBuilding(name)
       await prune().catch(() => {})

@@ -25,7 +25,7 @@ export function useTextMask() {
   const imagesStore = useImagesStore()
   const sensorsStore = useSensorsStore()
   const modelsStore = useModelsStore()
-  const { memBudgetBytes } = useComputeSettings()
+  const { memoryRuntime } = useComputeSettings()
   const { log } = useLog()
 
   const busy = ref(false)
@@ -52,7 +52,7 @@ export function useTextMask() {
     setProgress({ phase: 'read', done: 0, total: images.length })
     const { failed, read } = await imagesStore.readPhotoTexts(images, {
       force,
-      budgetBytes: memBudgetBytes.value,
+      memory: memoryRuntime.value,
       isCancelled: () => cancelled,
       onProgress: (done, total) => setProgress({ phase: 'read', done, total }),
     })

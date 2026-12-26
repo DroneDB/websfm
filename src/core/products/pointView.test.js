@@ -26,5 +26,5 @@ it('rejects oversized raster allocations before allocating', () => {
       ],
       { gsd: 1, maxGrid: 20000 },
     ),
-  ).toThrow('working-memory limit')
+  ).toThrow('DEM did not start')
 })

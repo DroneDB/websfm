@@ -858,7 +858,14 @@ export const useProjectsStore = defineStore('projects', () => {
         ...ownerFields(),
         // A new project: it belongs to the same dataset, but is saved there as a new file.
         ...(entry.dataset
-          ? { dataset: { org: entry.dataset.org, ds: entry.dataset.ds, limits: entry.dataset.limits } }
+          ? {
+              dataset: {
+                org: entry.dataset.org,
+                ds: entry.dataset.ds,
+                limits: entry.dataset.limits,
+                limitsScope: entry.dataset.limitsScope ?? null,
+              },
+            }
           : {}),
       }
       await opfs.updateProject(newId, (data) => ({ ...data, ...withoutLocalFields(copy) }))

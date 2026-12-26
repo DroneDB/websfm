@@ -30,6 +30,7 @@ import { editCommand } from '../../core/help/consoleEdits.js'
 import { msg, render } from '../../core/i18n/index.js'
 import { t } from '../../composables/useI18n.js'
 import { progressShare } from '../../core/runSteps.js'
+import { withMemoryStep } from '../memory.js'
 
 // Sizes that decide how an edit runs (core/tuning.js CLOUD_EDIT_TUNING says why).
 const {
@@ -1134,7 +1135,12 @@ export function createCloudEdits({
   async function editClouds(request, onProgress) {
     cloudEditsRunning.value++
     try {
-      return await editCloudsNow(request, onProgress)
+      // The edits that plan by the memory budget take it as a step.
+      if (request.mode !== 'classify-ground' && request.mode !== 'filter')
+        return await editCloudsNow(request, onProgress)
+      return await withMemoryStep('classify', request.settings ?? {}, { source: 'Products' }, (step) =>
+        editCloudsNow({ ...request, settings: step.settings }, onProgress),
+      )
     } finally {
       cloudEditsRunning.value--
     }

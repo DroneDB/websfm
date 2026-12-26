@@ -45,7 +45,7 @@ import { demSteps, orthoSteps, progressShare } from '../../core/runSteps.js'
 import { render } from '../../core/i18n/index.js'
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import { exposureOf } from '../../core/products/colourGains.js'
-import { useExternalStore } from '../useExternalStore.js'
+import { withMemoryStep, stepSettings, showRefusal, pageHeld } from '../memory.js'
 
 // Generating the computed rasters, split out of useReconstructionStore: the DEM
 // from the densest cloud and the orthophoto over a DEM or mesh surface, each in
@@ -128,7 +128,8 @@ export function createProductRuns({
   }
 
   // The cloud whose octree a DEM with these settings reads, or null.
-  function demOctreeCloud(settings = {}) {
+  function demOctreeCloud(given = {}) {
+    const settings = stepSettings(given)
     const classes = demPointClasses(settings)
     const src = (classes ? groundSource.value : demSource.value)?.cloud
     return src && demStagePlan(src, settings, !!classes).fromOctree ? src : null
@@ -154,7 +155,11 @@ export function createProductRuns({
     )
   }
 
-  async function generateDem(settings = {}, onProgress) {
+  const generateDem = (settings = {}, onProgress) =>
+    withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress))
+
+  async function runDemStage(step, onProgress) {
+    const settings = step.settings
     const tRun = performance.now()
     const sparse = mainSparseCloud.value
     const groundOnly = settings.points === 'ground'
@@ -260,6 +265,8 @@ export function createProductRuns({
         // The budget stopped the read above the spacing the cell needs: many cells get
         // no point of their own (a 2 m grid from a level at 12 m left half its cells empty).
         if (!plan.complete && minSpacing > 0 && plan.spacing > minSpacing)
+          step.reduced(msg('memory.change.demPoints'), src.count * DEM_STAGE_BYTES_PER_POINT)
+        if (!plan.complete && minSpacing > 0 && plan.spacing > minSpacing)
           log(
             `${label}: the memory budget holds ${flat.count.toLocaleString('en')} of the cloud's ` +
               `${src.count.toLocaleString('en')} points, ${spacing(plan.spacing)} apart where the ` +
@@ -352,6 +359,7 @@ export function createProductRuns({
       rasterClosing(label, record, tRun)
     } catch (err) {
       if (cancelled(err, 'DEM')) return
+      showRefusal(err)
       log(
         `DEM failed: ${bufferFailureText(err?.message ?? err, 'Lower the memory budget (Settings ▸ Compute) or build at a coarser GSD')}`,
         'error',
@@ -594,7 +602,11 @@ export function createProductRuns({
   // Orthorectify a surface using the cached depth maps (occlusion via their depth
   // planes, colour from their RGB planes). Needs depth maps and a surface — which
   // is a DEM only when the user picks one (see orthoSurfaces).
-  async function generateOrtho(settings = {}, onProgress) {
+  const generateOrtho = (settings = {}, onProgress) =>
+    withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress))
+
+  async function runOrthoStage(step, onProgress) {
+    const settings = step.settings
     const tRun = performance.now()
     const projectId = projects.currentProjectId,
       sparse = mainSparseCloud.value
@@ -675,7 +687,7 @@ export function createProductRuns({
       // `pageBytes`: what the page itself holds in the tab's one buffer pool, so the cache
       // also leaves the tab room for it (a 98 M-point dense cloud is ~3 GB of it).
       const memBudgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-      const pageBytes = pageBufferBytes() + (streamed ? 0 : mapsPayload.reduce((n, m) => n + bytesOf(m), 0))
+      const pageBytes = pageHeld().pool
       log(`Orthophoto: the open project holds ${formatBytes(pageBytes)} of buffers in this tab`, 'debug', 'Products')
       releaseIdleWorkers() // as for the DEM
       const res = await runOrtho(
@@ -730,6 +742,7 @@ export function createProductRuns({
     } catch (err) {
       if (!stillCurrent()) return
       if (cancelled(err, 'Orthophoto')) return
+      showRefusal(err)
       log(
         `Orthophoto failed: ${bufferFailureText(
           err?.message ?? err,
@@ -864,21 +877,6 @@ export function createProductRuns({
     })
   }
 
-  // ArrayBuffers the page holds for the project — clouds (and a sparse cloud's
-  // columns), the mesh, the DEM plane, the reference rasters' decoded planes — which
-  // share the tab's buffer pool with every worker (core/bufferLimit.js
-  // TAB_BUFFER_POOL_BYTES).
-  const bytesOf = (o) => {
-    let n = 0
-    if (o) for (const v of Object.values(o)) if (ArrayBuffer.isView(v)) n += v.byteLength
-    return n
-  }
-  function pageBufferBytes() {
-    let n = 0
-    for (const c of clouds?.value ?? []) n += bytesOf(c) + bytesOf(c.attributes) + bytesOf(c.points)
-    return n + bytesOf(dem.value) + useExternalStore().heldBytes()
-  }
-
   // ── Size before the run (the DEM / Orthophoto dialogs' readout) ───────────────
   // The raster a run with these settings would build, from a ≤ 200 k-point sample of
   // its source in the run's frame, through the same extent rule (dem.js coreExtent) and
@@ -887,7 +885,8 @@ export function createProductRuns({
   // density. → { width, height, gsd, unit, blocks, coarsened, requestedGsd, approx }
   //   | { unavailable: reason } | null (nothing to build from)
   const SIZE_SAMPLE = 200_000
-  async function estimateRasterSize(kind, settings = {}) {
+  async function estimateRasterSize(kind, given = {}) {
+    const settings = stepSettings(given)
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     if (kind === 'ortho' && (settings.surface ?? 'dem') === 'dem') {
       const d = dem.value

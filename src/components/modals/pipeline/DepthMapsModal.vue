@@ -47,7 +47,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'run'])
 
 // Memory budget + GPU are machine-level (Settings ▸ Compute); read here, apply on run.
-const { memBudgetBytes, memBudgetRamBytes, useGpu } = useComputeSettings()
+const { memoryRuntime, useGpu } = useComputeSettings()
 // The GPU a run would use: asked for in Settings ▸ Compute, and present here (an adapter
 // this browser offers; utils/browserCaps.js). Auto resolves its method on this.
 const gpuPresent = ref(null)
@@ -142,8 +142,7 @@ provideStepLayout('depth-maps')
 const runSettings = computed(() =>
   depthRunSettings(settings.value, {
     useGpu: useGpu.value,
-    memBudgetBytes: memBudgetBytes.value,
-    ramBudgetBytes: memBudgetRamBytes.value,
+    ...memoryRuntime.value,
   }),
 )
 const keptMaps = computed(() => {

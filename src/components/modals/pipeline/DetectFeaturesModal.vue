@@ -64,7 +64,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'run'])
 const { recommendations } = useDatasetRecommendations()
 // The machine compute budget bounds how many images SIFT runs at once (injected at run()).
-const { memBudgetBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 
 const limited = computed(() => !!props.onlyIds?.length)
 // A selection is detected again, whatever it holds now.
@@ -431,7 +431,7 @@ function doRun() {
     overwrite: overwrite.value,
     ...(limited.value ? { onlyIds: [...props.onlyIds] } : {}),
     ...settings.value,
-    memBudgetBytes: memBudgetBytes.value,
+    ...memoryRuntime.value,
   })
 }
 function attemptRun() {

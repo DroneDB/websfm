@@ -113,7 +113,7 @@ const numbers = computed(() =>
 
 // The machine's whole memory limit (Settings ▸ Compute): how many tiles solve at once.
 // The Texture step also takes the WebGPU depth pass and the memory gate its page count obeys.
-const { memBudgetRamBytes, useGpu, memBudgetBytes } = useComputeSettings()
+const { memoryRuntime, useGpu } = useComputeSettings()
 // The texture resolution, as Texture Mesh's quality cards (TEXTURE_PRESET_META) name it.
 const TEXTURE_QUALITY = computed(() => [
   { id: 'high', label: t('textureMesh.preset.high.label') },
@@ -132,9 +132,8 @@ function run() {
   dialog.remember()
   emit('run', {
     ...meshRunSettings(settings.value, {
-      ramBudgetBytes: memBudgetRamBytes.value,
+      ...memoryRuntime.value,
       useGpu: useGpu.value,
-      memBudgetBytes: memBudgetBytes.value,
     }),
     sourceId: sourceId.value,
   })

@@ -26,7 +26,8 @@ import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { isSharedArray, postableCopy } from '../../core/bigArray.js'
 import { poissonHeapBytes } from '../../core/products/mesh.js'
-import { useExternalStore } from '../useExternalStore.js'
+import { withMemoryStep, budgetWithin, showRefusal } from '../memory.js'
+import { withoutBudget } from '../../core/memLedger.js'
 
 // The bar's share of the surface when the run textures the mesh too; the texture takes
 // the rest. The two take about as long (an object of 6,000 triangles: 2.2 s and 2.0 s).
@@ -91,12 +92,19 @@ export function createMeshRun({
   // → { error: { code, depth, suggestedQuality, suggestedSettings } } when the mesh needs
   // a lower quality (core/products/meshQuality.js), for the caller to offer it; else
   // nothing.
-  async function generateMesh(settings = {}, onProgress) {
+  const generateMesh = (settings = {}, onProgress) =>
+    withMemoryStep('mesh', settings, { source: 'Products' }, (step) => runMesh(step, onProgress))
+
+  async function runMesh(step, onProgress) {
     const tRun = performance.now()
     // replaceMain: Mesh ▸ Replace the main mesh (where the mesh goes, not how it is built).
     // texture: Texture Mesh's run settings (Build Mesh ▸ Texture), or null for vertex
     // colours alone.
-    const { sourceId, replaceMain, texture = null, ...meshSettings } = settings
+    const { sourceId, replaceMain, texture: textureAsked = null, ...given } = step.settings
+    // The budget is this run's alone: the mesh's record keeps the settings without it.
+    const meshSettings = withoutBudget(given)
+    // The texture step inside this one keeps its allowance.
+    const texture = textureAsked && { ...textureAsked, ...budgetWithin(step.settings) }
     const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
     const dense = pick ? clouds.value.find((c) => c.id === pick.id) : null
     if (!dense?.count) {
@@ -142,6 +150,9 @@ export function createMeshRun({
       // Debug ▸ Flags / `set mesh.…` (stores/tuningOverrides.js).
       settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell }, (m) => log(m, 'warn', 'Products')),
     }
+    // The solve gets what the step has beside the input it is handed.
+    const copyBytes = [posCopy, colCopy, nrmCopy].reduce((n, a) => n + (a && !isSharedArray(a) ? a.byteLength : 0), 0)
+    input.settings.maxSolveBytes = Math.max(1, step.ramBytes - copyBytes)
     const transfer = [posCopy.buffer]
     if (colCopy) transfer.push(colCopy.buffer)
     transfer.push(nrmCopy.buffer)
@@ -161,12 +172,8 @@ export function createMeshRun({
     releaseIdleWorkers()
     try {
       const { mesh } = tiled
-        ? await meshOnPool(input, transfer, meshSettings, surfaceProgress, {
-            // Worker 0 keeps the input until the join; a shared cloud goes as a view.
-            heldBytes:
-              pageHeldBytes().pageBytes +
-              [posCopy, colCopy, nrmCopy].reduce((n, a) => n + (a && !isSharedArray(a) ? a.byteLength : 0), 0),
-          })
+        ? // Worker 0 keeps the input until the join; a shared cloud goes as a view.
+          await meshOnPool(input, transfer, given, surfaceProgress, { heldBytes: copyBytes })
         : await workerMeshify(input, {
             onLog: (m, l, c) => log(m, l, c ?? 'Products'),
             onProgress: (d, t, lbl, f) => surfaceProgress(d, t, lbl, f),
@@ -195,7 +202,11 @@ export function createMeshRun({
         settings: meshSettings,
         replace: !!replaceMain,
         ...(baked
-          ? { uv: baked.mesh.uv, texture: baked.texture, textureSummary: { ...baked.summary, settings: texture } }
+          ? {
+              uv: baked.mesh.uv,
+              texture: baked.texture,
+              textureSummary: { ...baked.summary, settings: withoutBudget(texture) },
+            }
           : {}),
       })
       reconStatus.value = 'done'
@@ -218,27 +229,10 @@ export function createMeshRun({
             ? `Build it at a lower quality (${render(msg(`mesh.preset.${lower.suggestedQuality}.label`))})`
             : 'Lower the octree depth, or set a Region around part of the scene')
       log(`Mesh failed: ${why}`, 'error', 'Products')
+      showRefusal(err)
       reconStatus.value = 'error'
       if (lower) return { error: { code: MESH_NEEDS_LOWER_QUALITY, depth: need.depth, ...lower } }
     }
-  }
-
-  // What the open project holds in this tab: its clouds' point data and the reference
-  // rasters' decoded planes (a Find GCPs reference can be gigabytes). All of it
-  // (pageBytes), and the part in the tab's ArrayBuffer pool (pagePoolBytes; shared
-  // arrays are wasm memory). Fusion and Build Mesh plan with what is left.
-  function pageHeldBytes() {
-    const rasterBytes = useExternalStore().heldBytes()
-    let pageBytes = rasterBytes,
-      pagePoolBytes = rasterBytes
-    for (const c of clouds.value ?? [])
-      for (const v of [c, c.attributes, c.points])
-        for (const a of Object.values(v ?? {}))
-          if (ArrayBuffer.isView(a)) {
-            pageBytes += a.byteLength
-            if (!isSharedArray(a)) pagePoolBytes += a.byteLength
-          }
-    return { pageBytes, pagePoolBytes }
   }
 
   // The texture step of Build Mesh: the mesh's photo texture, or null when it keeps its
@@ -265,6 +259,7 @@ export function createMeshRun({
       )
     } catch (err) {
       if (isAbort(err)) throw err
+      showRefusal(err)
       log(
         `Mesh: texturing failed: ${err?.message ?? err}. The mesh keeps its vertex colours; ` +
           'run Tools ▸ Mesh ▸ Texture to try again',
@@ -292,8 +287,8 @@ export function createMeshRun({
     const tiles = share.tiling.tiles
     const perTile = poissonHeapBytes(Math.max(...tiles.map((t) => t.samples)), share.solveArgs.depth)
     const budget = settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : DEFAULT_BUDGET_BYTES
-    // The tiles plan with the budget less what the tab already holds (the project's
-    // clouds, worker 0's copy of the input): each solve's wasm heap keeps its high-water
+    // The tiles plan with the step's allowance less worker 0's copy of the input (what
+    // the open project holds is out of it already): each solve's wasm heap keeps its high-water
     // mark until the worker goes. Worker 0 holds the run for the join, so the tiles go to
     // the others where the pool has them.
     const room = Math.max(perTile, budget - heldBytes)
@@ -301,7 +296,7 @@ export function createMeshRun({
     const workers = Math.max(1, Math.min(POOL_SIZE - first, n, Math.floor(room / perTile)))
     log(
       `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(perTile)} each, memory ` +
-        `budget ${formatBytes(budget)}${heldBytes > 0 ? `, of which the open project and the input hold ${formatBytes(heldBytes)}` : ''})`,
+        `budget ${formatBytes(budget)}${heldBytes > 0 ? `, of which the input holds ${formatBytes(heldBytes)}` : ''})`,
       'info',
       'Products',
     )
@@ -354,5 +349,5 @@ export function createMeshRun({
     return workerMeshFinish({ runId, results }, { worker: 0, onLog })
   }
 
-  return { generateMesh, meshDepthInputs, pageHeldBytes }
+  return { generateMesh, meshDepthInputs }
 }

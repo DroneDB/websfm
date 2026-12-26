@@ -31,6 +31,7 @@ import { createBlockProgress } from '../../utils/blockProgress.js'
 import { deflateTile } from '../deflateTile.js'
 import { MAX_ORTHO_SIDE, rebuildFrame, frameDescriptor, productBounds } from './productsShared.js'
 import { msg, userError } from '../../core/i18n/msg.js'
+import { memoryNotice } from '../../core/memLedger.js'
 
 // A DEM past DEM_PLANE_MAX is built in blocks of this side.
 const DEM_BLOCK = 2048
@@ -124,12 +125,11 @@ export function makeDemOps() {
     }
     const grid = rasterizeDem(framed, { ...settings, bounds, memBudgetBytes: budget })
     if (!grid) throw userError(msg('error.demNoGrid', { label }))
-    if (settings.aggregate && grid.aggregate !== settings.aggregate)
-      emit?.('log', [
-        `${label}: each cell takes the mean, not the median: the median's per-point buffer does not fit in memory`,
-        'warn',
-        'Products',
-      ])
+    if (settings.aggregate && grid.aggregate !== settings.aggregate) {
+      // The median holds 8 B a point and a table of the cells beside the grid's planes.
+      const need = grid.width * grid.height * 28 + view.length * 8
+      emit?.('notice', [memoryNotice('dem', msg('memory.change.demMean'), need, budget)])
+    }
 
     // A rebuild keeps the previous DEM's symbology (an automatic range follows the new
     // heights; a manual one is the user's and stays).
@@ -266,7 +266,9 @@ export function makeDemOps() {
     const cells = (B + 2 * halo) ** 2
     const median = (settings.aggregate ?? DEM_DEFAULTS.aggregate) === 'median'
     const perWorker = cells * 24 + (median ? cells * 4 + maxPts * 8 : 0) + B * B * 5
-    const held = chunks.reduce((n, c) => n + c.byteLength, 0) + plan.order.byteLength + plan.edge.byteLength
+    // The block lists: each point's block (4 B) while they are made, and the points in block order.
+    const lists = 2 * plan.order.byteLength + plan.edge.byteLength
+    const held = chunks.reduce((n, c) => n + c.byteLength, 0) + lists
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     return Math.max(1, Math.min(offer, Math.floor((budget - held) / perWorker)))
   }

@@ -49,6 +49,7 @@ export const STORED_KEYS = {
   'websfm.assistant.offered': 'portable',
 
   'websfm.dense.memBudgetGb': 'machine',
+  'websfm.dense.memBudgetScope': 'machine',
   'websfm.compute.useGpu': 'machine',
   'websfm.compute.workerCount': 'machine',
   // Debug ▸ Flags kept after reload: an experiment in this browser, so reset with the

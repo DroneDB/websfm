@@ -81,11 +81,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
   const workflowsStore = useWorkflowsStore()
   const { addWorkflow, updateWorkflow, recordRun: recordWorkflowRun } = workflowsStore
   const { workflowBuilderOpen } = storeToRefs(useModalsStore())
-  const {
-    useGpu: workflowUseGpu,
-    memBudgetBytes: workflowMemBudgetBytes,
-    memBudgetRamBytes: workflowRamBudgetBytes,
-  } = useComputeSettings()
+  const { useGpu: workflowUseGpu, memoryRuntime: workflowMemory } = useComputeSettings()
 
   // Workflow preflight/execution state uses semantic output names rather than UI
   // counter names. The runner re-reads this computed before every block, so outputs
@@ -125,8 +121,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     const autoPairing = type === 'match-features' && (rawSettings.strategy ?? 'auto') === 'auto'
     const settings = resolveWorkflowSettings(type, rawSettings, {
       useGpu: workflowUseGpu.value,
-      memBudgetBytes: workflowMemBudgetBytes.value,
-      ramBudgetBytes: workflowRamBudgetBytes.value,
+      ...workflowMemory.value,
       mergeCell: denseSummary.value?.mergeCell ?? 0,
       // Build DEM / Orthophoto Frame Auto: the project CRS where the dialog would open on it.
       georeferenced: !!canGeoreference.value,

@@ -67,7 +67,7 @@ const limited = computed(() => !!props.onlyIds?.length)
 const emit = defineEmits(['close', 'run'])
 
 // GPU is a machine-level preference now (Settings ▸ Compute), injected on run.
-const { useGpu, memBudgetBytes } = useComputeSettings()
+const { useGpu, memoryRuntime } = useComputeSettings()
 const { recommendations, profile } = useDatasetRecommendations()
 const { log } = useLog()
 
@@ -457,7 +457,7 @@ function run() {
     ...(limited.value ? { onlyIds: [...props.onlyIds] } : {}),
     useGpu: useGpu.value,
     // Detecting gaps again plans its concurrency from it, as Detect Features does.
-    memBudgetBytes: memBudgetBytes.value,
+    ...memoryRuntime.value,
   })
 }
 

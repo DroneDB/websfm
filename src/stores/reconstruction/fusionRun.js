@@ -22,6 +22,7 @@ import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
 import { pluralize } from '../../core/textFormat.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
+import { withMemoryStep, showRefusal, pageHeld } from '../memory.js'
 
 export function createFusionRun({
   cancelled,
@@ -32,7 +33,6 @@ export function createFusionRun({
   loadDepthIndexIntoMeta,
   log,
   mainSparseCloud,
-  pageHeldBytes,
   projects,
   reconStatus,
   save,
@@ -51,7 +51,7 @@ export function createFusionRun({
   // Fusion over saved maps on `workers` pool slots. The plan's preflight already counted
   // every worker's input, accumulator and the join; a plan that cannot split (small
   // scene, tight budget) runs whole on one worker without repeating the pre-passes.
-  // Returns { cloud, summary }, { refused: true } (by the memory plan, already logged) or
+  // Returns { cloud, summary }, { refused } (by the memory plan, already logged) or
   // null (superseded).
   async function densifyParallel(mapsInput, settings, budget, workers, onProgress, stillCurrent) {
     const t0 = performance.now()
@@ -109,7 +109,7 @@ export function createFusionRun({
         onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, PLAN_SHARE * (f ?? 0), 'plan'),
       },
     )
-    if (refused) return { refused: true }
+    if (refused) return { refused }
     if (!plan || !stillCurrent()) return null
     if (plan.workers <= 1) {
       const { cloud, summary } = await workerDensify(
@@ -227,7 +227,18 @@ export function createFusionRun({
     return kept
   }
 
-  async function densify(settings = {}, onProgress) {
+  const densify = (settings = {}, onProgress) =>
+    withMemoryStep('dense', settings, { source: 'Dense' }, (step) => runDensify(step, onProgress))
+
+  // A plan that does not fit says what it needs (the plan logged the details).
+  function refusedForMemory(step, refused) {
+    if (refused?.total > step.ramBytes) showRefusal(step.refusal(refused.total, 'dense'))
+    reconStatus.value = 'error'
+    return { refused: true }
+  }
+
+  async function runDensify(step, onProgress) {
+    let settings = step.settings
     const projectId = projects.currentProjectId,
       sparse = mainSparseCloud.value
     const stillCurrent = () => projectId === projects.currentProjectId && sparse === mainSparseCloud.value
@@ -258,17 +269,13 @@ export function createFusionRun({
     // pass, returning the transferred buffers home — a pixel-count guess here could
     // not see the merge cell, the step or the view overlap. Same budget knob as Stage A.
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    // What the open project already holds in this tab (its clouds, the previous dense
-    // cloud among them until the new one replaces it, and the reference rasters' decoded
-    // planes: unseen by the plan, 1.8 GB of Find GCPs references ran a fusion out of
-    // the tab's 16 GB): fusion plans with the rest of the
-    // budget, and with the rest of the buffer pool for its plain arrays (shared ones are
-    // wasm memory, outside the pool). Quarry: projected 12 GB, the renderer peaked at
-    // 17.7 GB with the previous 95 M-point cloud open.
-    const { pageBytes, pagePoolBytes } = pageHeldBytes()
-    if (pageBytes > 0)
+    // The step's allowance already leaves out what the open project holds (its clouds, the
+    // previous dense cloud among them until the new one replaces it, and the reference
+    // rasters' decoded planes).
+    const { bytes: held } = pageHeld()
+    if (held > 0)
       log(
-        `The open project holds ${formatBytes(pageBytes)} of point data and reference rasters in this tab`,
+        `The open project holds ${formatBytes(held)} of point data and reference rasters in this tab`,
         'debug',
         'Dense',
       )
@@ -283,9 +290,7 @@ export function createFusionRun({
         'Dense',
       )
     // Debug ▸ Flags ▸ Dense Cloud: fusion's internal values, over tuning.js (core/help/consoleSettings.js ▸ fuse).
-    settings = applyTuningOverrides('fuse', { ...settings, pageBytes, pagePoolBytes, sceneType }, (m) =>
-      log(m, 'warn', 'Dense'),
-    )
+    settings = applyTuningOverrides('fuse', { ...settings, sceneType }, (m) => log(m, 'warn', 'Dense'))
     if (streamed)
       log('Reading saved maps on demand (one reference + one comparison); releasing planes after use', 'info', 'Dense')
     // Start from fresh workers: the pool's idle ones still hold the depth filter's
@@ -338,10 +343,7 @@ export function createFusionRun({
           if (!done) reconStatus.value = 'error'
           return
         }
-        if (done.refused) {
-          reconStatus.value = 'error'
-          return { refused: true }
-        }
+        if (done.refused) return refusedForMemory(step, done.refused)
         closing(upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain }), maps.length)
         // The wall clock of the whole run (the Quality Report's run strip).
         denseSummary.value = { ...done.summary, wallMs: performance.now() - tRun }
@@ -385,10 +387,7 @@ export function createFusionRun({
         }
       }
       // Refused by fusion's measured pre-flight (logged there with its numbers).
-      if (refused) {
-        reconStatus.value = 'error'
-        return { refused: true }
-      }
+      if (refused) return refusedForMemory(step, refused)
       // The worker returns the cloud already split (Float32 pos, Uint8 col, Float32
       // world-space normals for the Poisson mesh), assembled from its fusion slabs.
       closing(upsertDenseCloud(cloud, { replace: !!settings.replaceMain }), maps.length)

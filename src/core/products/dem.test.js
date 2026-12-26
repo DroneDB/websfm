@@ -151,13 +151,13 @@ describe('rasterizeDem median', () => {
     }
   })
 
-  it('refuses a grid over the given budget, naming the size', () => {
+  it('refuses a grid over the given budget, naming what it needs', () => {
     const pts = [
       { x: 0, y: 0, z: 0 },
       { x: 99, y: 99, z: 1 },
     ]
     expect(() => rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 - 1 })).toThrow(
-      /\(100×100\) needs .*working-memory limit/,
+      /DEM did not start: it needs about 273 KB of memory and 234 KB is available/,
     )
     expect(rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 })).not.toBeNull()
   })

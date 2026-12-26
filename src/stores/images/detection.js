@@ -16,8 +16,11 @@ import * as opfs from '../../utils/opfs.js'
 import { markRaw, toRaw } from 'vue'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { useMatchesStore } from '../useMatchesStore.js'
-import { detectionConcurrency } from '../../core/features/detectConcurrency.js'
+import { detectionConcurrency, detectionJobBytes } from '../../core/features/detectConcurrency.js'
+import { isLearnedDetector } from '../../core/features/learnedDetectors.js'
 import { siftNeedsTiles } from '../../core/features/detectPlan.js'
+import { formatBytes } from '../../core/formatBytes.js'
+import { withMemoryStep } from '../memory.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
@@ -271,8 +274,15 @@ export function createDetection({
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The images it lists keep their features; only the rest are detected.
-  async function detectAll(settings = {}, onDetected, onProgress, shouldCancel, { resume = null } = {}) {
-    settings = withScene(settings)
+  async function detectAll(settings = {}, onDetected, onProgress, shouldCancel, options = {}) {
+    const gpu = isLearnedDetector(settings.detector) && !!settings.useGpu
+    return withMemoryStep('detect', settings, { gpu, source: 'Detection' }, (step) =>
+      runDetection(step, onDetected, onProgress, shouldCancel, options),
+    )
+  }
+
+  async function runDetection(step, onDetected, onProgress, shouldCancel, { resume = null }) {
+    const settings = withScene(step.settings)
     // Debug ▸ Flags in effect for this run, logged once (each image reads them, siftTuning).
     applyTuningOverrides('detect', {}, (msg) => log(msg, 'warn', 'Detection'))
     const requested = journalSettings(structuredClone(toRaw(settings)))
@@ -351,6 +361,16 @@ export function createDetection({
       ? `auto resolution (${preset}${band.closeRange ? ' close-range' : ''} band, ≥${maxDim}px)`
       : `≤${maxDim}px`
     const concurrency = detectionConcurrency(pending, settings, POOL_SIZE, navigator.deviceMemory)
+    // An estimate for scheduling, not a measured peak: a photo past the budget is still
+    // detected, one at a time, rather than refused.
+    const jobBytes = isLearnedDetector(detector) ? 0 : detectionJobBytes(pending, settings)
+    if (jobBytes && !step.reserve(concurrency * jobBytes))
+      log(
+        `One photo takes about ${formatBytes(jobBytes)} and the step may use ${formatBytes(step.ramBytes)}: ` +
+          'one photo at a time',
+        'warn',
+        'Detection',
+      )
     const started = performance.now()
     const budgetNote =
       settings.memBudgetBytes > 0 ? ` (memory budget ${(settings.memBudgetBytes / 1024 ** 3).toFixed(1)} GB)` : ''
@@ -376,7 +396,7 @@ export function createDetection({
     if (memoryUnknown && settings.memBudgetBytes === DEFAULT_BUDGET_BYTES && concurrency < Math.min(POOL_SIZE, total)) {
       log(
         `${pluralize(concurrency, 'photo')} at a time, though ${POOL_SIZE.toLocaleString('en')} workers are free: this ` +
-          `browser does not report the computer's memory, so the memory safety limit is its starting value of ` +
+          `browser does not report the computer's memory, so the memory budget is its starting one and a step works with ` +
           `${(DEFAULT_BUDGET_BYTES / 1024 ** 3).toFixed(1)} GB. Raise it in Settings ▸ Compute if this computer has more ` +
           'memory free, and detection runs more photos at once',
         'warn',

@@ -30,7 +30,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['close', 'open-image'])
 const imagesStore = useImagesStore()
-const { memBudgetBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 // The last run's settings in this project, and the presets (useDialogSettings.js).
 const dialog = useDialogSettings('film-fiducials', FIDUCIAL_SPOT_DEFAULTS)
 const settings = dialog.settings
@@ -201,7 +201,7 @@ async function run() {
       sensor: props.sensor,
       settings: settings.value,
       overwrite: settings.value.overwrite,
-      memBudgetBytes: memBudgetBytes.value,
+      memory: memoryRuntime.value,
       onProgress: (done, total) => {
         progress.value = { done, total }
       },

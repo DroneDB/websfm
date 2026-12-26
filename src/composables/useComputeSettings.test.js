@@ -25,8 +25,13 @@ describe('useComputeSettings hardware budget wiring', () => {
     const settings = useComputeSettings()
 
     expect(settings.memBudgetAuto.value).toBe(true)
-    expect(settings.memBudgetGb.value).toBe(4)
-    expect(settings.memBudgetBytes.value).toBe(4 * GiB)
+    // Half of the reported memory is the working memory; the budget is the tab's total.
+    expect(settings.memBudgetGb.value).toBe(10)
+    expect(settings.memoryRuntime.value).toEqual({
+      memBudgetBytes: 10 * GiB,
+      ramBudgetBytes: 10 * GiB,
+      memCapacityBytes: 10 * GiB,
+    })
     expect(settings.deviceBudgetInfo.source).toBe('navigator.deviceMemory')
     expect(settings.useGpu.value).toBe(false)
 
@@ -50,8 +55,25 @@ describe('useComputeSettings hardware budget wiring', () => {
 
     settings.resetMemBudgetAuto()
     expect(settings.memBudgetAuto.value).toBe(true)
-    expect(settings.memBudgetGb.value).toBe(4)
+    expect(settings.memBudgetGb.value).toBe(10)
     expect(storage.getItem('websfm.dense.memBudgetGb')).toBeNull()
+  })
+
+  // A value stored before the budget was the tab's total is the working memory of a step,
+  // until it is set again.
+  it.each(['2', '4'])('keeps the meaning of an unmarked stored %s GB', async (gb) => {
+    const storage = memoryStorage({ 'websfm.dense.memBudgetGb': gb })
+    vi.stubGlobal('localStorage', storage)
+    const { useComputeSettings } = await import('./useComputeSettings.js')
+    const settings = useComputeSettings()
+    const bytes = Number(gb) * GiB
+
+    expect(settings.memBudgetPerStep.value).toBe(true)
+    expect(settings.memoryRuntime.value).toEqual({ memBudgetBytes: bytes, ramBudgetBytes: bytes })
+    settings.setMemBudgetGb(Number(gb))
+    expect(settings.memBudgetPerStep.value).toBe(false)
+    expect(settings.memoryRuntime.value.memCapacityBytes).toBe(bytes)
+    expect(storage.getItem('websfm.dense.memBudgetScope')).toBe('tab')
   })
 
   it('enables GPU by default when WebGPU is exposed', async () => {

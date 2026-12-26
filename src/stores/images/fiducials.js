@@ -35,6 +35,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
 import { canAcceptDraft, draftsAtOrAbove, reviewedDetection, runDrafts } from '../../core/sfm/fiducialReview.js'
 import { msg, userError } from '../../core/i18n/msg.js'
+import { withMemoryStep } from '../memory.js'
 
 // Film-scan fiducials on the image records, split out of useImagesStore: detector
 // results and hand-placed marks per slot (F4), imported observations, and the
@@ -267,12 +268,18 @@ export function createImageFiducials({
   // written — detections and masks are committed together, synchronously, only
   // after the last check. A worker call already in flight runs to its end, but its
   // result is discarded. A cancelled run resolves to `{ cancelled: true }`.
-  async function detectFiducialsForSensor({
+  // `memory`: the run's memory budget (composables/useComputeSettings.js memoryRuntime).
+  const detectFiducialsForSensor = ({ memory = {}, ...options } = {}) =>
+    withMemoryStep('fiducials', memory, { source: 'Fiducials' }, (step) =>
+      runFiducials({ ...options, memBudgetBytes: step.settings.memBudgetBytes }),
+    )
+
+  async function runFiducials({
     sensor,
     imageIds = null,
     settings = {},
     overwrite = false,
-    // The machine compute budget (Settings ▸ Compute): how many scans decode at once.
+    // The budget's share is this step's (stores/memory.js, passed by runFiducials).
     memBudgetBytes = 0,
     onProgress,
     shouldCancel,

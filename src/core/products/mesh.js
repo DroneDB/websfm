@@ -689,7 +689,11 @@ function solveTiled(ctx, poissonFn, onLog) {
 // col, summary } — `pos` keeps the source's precision (Float64 in ⇒ Float64 out) and
 // `summary` is the run record persisted with the mesh. Errors loudly if nrm is missing.
 export function generateMesh(dense, poissonFn, settings = {}, onLog = () => {}) {
-  const ctx = prepareMesh(dense, settings, onLog)
+  return solveMesh(dense, prepareMesh(dense, settings, onLog), poissonFn, onLog)
+}
+
+// generateMesh after prepareMesh: the solve (tiled where the plan says) and the mesh.
+export function solveMesh(dense, ctx, poissonFn, onLog = () => {}) {
   const tSolve = now()
   const solved = ctx.tiling ? solveTiled(ctx, poissonFn, onLog) : solveWhole(ctx, poissonFn)
   return completeMesh(dense, ctx, solved, now() - tSolve, onLog)

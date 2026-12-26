@@ -26,6 +26,7 @@ import { usePosesStore } from './usePosesStore.js'
 import { useImagesStore } from './useImagesStore.js'
 import { pluralize } from '../core/textFormat.js'
 import { editCommand } from '../core/help/consoleEdits.js'
+import { registerHolder } from './memory.js'
 
 const EMPTY_MATCHES = new Uint32Array(0)
 
@@ -63,6 +64,10 @@ export const useMatchesStore = registerProjectStore(
     //   streamPairMatches(entries, onPair) — a bulk pass in the caller's order, one read
     //     per run of adjacent pairs (SfM input, exports, fingerprints)
     const matchCache = createByteLru({ budgetBytes: RESIDENT_TUNING.matchCacheMiB * 2 ** 20 })
+    registerHolder('matches', () => {
+      const { bytes } = matchCache.stats()
+      return { bytes }
+    })
     const matchLoads = new Map() // pairId → { entry, promise }
     const pairIdOf = (e) => `${e.idA}--${e.idB}` // entries keep idA < idB
     function holdMatches(pid, entry, matches) {

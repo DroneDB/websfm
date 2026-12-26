@@ -298,6 +298,7 @@ export function createDatasetProjects({
           savedAt: link.savedAt ?? now,
           size: link.size ?? file.size,
           limits: link.limits ?? existing?.dataset?.limits ?? null,
+          limitsScope: (link.limits ? link.limitsScope : existing?.dataset?.limitsScope) ?? null,
           conflict: false,
         },
       }

@@ -43,7 +43,8 @@ import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { createRasterCache, gridScale, paddedK } from './depthRasters.js'
 import { chooseDepthBackend, warmUpDepthBackend, depthMapOnBackend } from './depthBackend.js'
 import { finishDepthMap } from './depthMapFinish.js'
-import { msg } from '../../core/i18n/msg.js'
+import { msg, userError } from '../../core/i18n/msg.js'
+import { memoryRefusal } from '../../core/memLedger.js'
 
 // Dense MVS ops (Stage A depth maps + Stage B fusion). `rasterize` (OffscreenCanvas
 // pixel decode) is injected. computeDepthMaps runs Stage A's loop; its parts are
@@ -265,10 +266,8 @@ export function makeDenseOps({ rasterize }) {
         'error',
         'Dense',
       ])
-      throw new Error(
-        `dense pre-flight: projected ${formatBytes(proj.total)} (${formatBytes(proj.pool)} in buffers) exceeds ` +
-          `budget ${formatBytes(ramBudget)} (${formatBytes(budget)} in buffers)`,
-      )
+      const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
+      throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
@@ -814,6 +813,7 @@ export function makeDenseOps({ rasterize }) {
           loadDepth,
           loadLight,
           runBatch,
+          onNotice: (notice) => emit('notice', [notice]),
           onPlanProgress: (d, t, lbl, f) => emit('progress', [d, t, lbl, f, 'plan']),
         })
         return {
@@ -857,6 +857,7 @@ export function makeDenseOps({ rasterize }) {
     const parts = []
     const share = settings.plan ? 0 : FUSION_PLAN_SHARE
     const flat = await fuse(maps, settings, (m, l, c) => emit('log', [m, l, c]), {
+      onNotice: (notice) => emit('notice', [notice]),
       onPlanProgress: (d, t, lbl, f) => emit('progress', [d, t, lbl, share * f, 'plan']),
       onProgress: (d, t, lbl) => emit('progress', [d, t, lbl, share + (1 - share) * (t > 0 ? d / t : 0), 'fuse']),
       onTile: (p) => parts.push(p),

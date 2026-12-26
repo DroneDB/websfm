@@ -86,10 +86,26 @@ export function parseLaunchRecord(raw, { now = Date.now } = {}) {
   const limits = limitsOf(data.limits, project !== null)
   if (!limits) return invalid('limits')
 
+  // Beside the limits, not in them: what their memory budget counts. 'tab': the whole
+  // tab; absent: the working memory of one step.
+  const scope = data.memBudgetScope === 'tab' ? { memBudgetScope: 'tab' } : {}
+
   const { version, userId, org, ds, folder } = data
   return {
     ok: true,
-    record: { version, createdAt: data.createdAt, userId, org, ds, folder, photos, gcpFile, project, limits },
+    record: {
+      version,
+      createdAt: data.createdAt,
+      userId,
+      org,
+      ds,
+      folder,
+      photos,
+      gcpFile,
+      project,
+      limits,
+      ...scope,
+    },
   }
 }
 

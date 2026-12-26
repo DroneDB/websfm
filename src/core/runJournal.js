@@ -110,7 +110,7 @@ function agoMessage(ms) {
 // and the GPU switch (Settings ▸ Compute). A continued run takes today's
 // (useStoppedRuns.js), so a run stopped because it ran out of memory continues under a
 // lower budget, and a changed budget does not make it a different run.
-export const RUN_ENV_KEYS = ['useGpu', 'memBudgetBytes', 'ramBudgetBytes']
+export const RUN_ENV_KEYS = ['useGpu', 'memBudgetBytes', 'ramBudgetBytes', 'memCapacityBytes']
 
 /**
  * A run's settings as its journal keeps them (and as its key sees them): without the

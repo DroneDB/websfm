@@ -11,7 +11,7 @@ import {
   withFocalSigma,
   withFocalHeight,
 } from '../../core/sfm/displayFrame.js'
-import { formatBytes, deviceBudget } from '../../core/dense/memBudget.js'
+import { formatBytes } from '../../core/dense/memBudget.js'
 import { SFM_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import {
@@ -60,6 +60,9 @@ import { demLayerTest } from '../../composables/demLayerTest.js'
 import { demHoldExtent, buildDemHoldGrid } from '../../core/sfm/demHoldGrid.js'
 import { localToGrid, gridToLocal, NON_CONFORMAL_LIMIT } from '../../core/products/localFrame.js'
 import { datumLabel, isConvertible, heightShifter, shiftRange } from '../../core/verticalDatum.js'
+import { withMemoryStep, showRefusal } from '../memory.js'
+import { withoutBudget } from '../../core/memLedger.js'
+import { msg } from '../../core/i18n/msg.js'
 
 // The sparse reconstruction run, split out of useReconstructionStore: packing the
 // keypoints, matches and survey constraints for the SfM worker, the memory
@@ -390,7 +393,12 @@ export function createSparseRun({
     )
   }
 
-  async function reconstruct(settings = {}, onProgress) {
+  const reconstruct = (settings = {}, onProgress) =>
+    withMemoryStep('sparse', settings, { source: 'Sparse' }, (step) =>
+      runSparse(step, withoutBudget(settings), onProgress),
+    )
+
+  async function runSparse(step, settings, onProgress) {
     const { addToModel = false, existingCameras = 'auto', demHold: demHoldRequest = null, ...solverSettings } = settings
     // The console's session overrides of SFM_TUNING knobs (stores/tuningOverrides.js).
     settings = applyTuningOverrides('sfm', solverSettings, (msg) => log(msg, 'warn', 'Sparse'))
@@ -492,17 +500,13 @@ export function createSparseRun({
           census,
         })
       const heap = globalThis.performance?.memory
-      const hardwareBudget = deviceBudget({
-        deviceMemoryGB: Number(globalThis.navigator?.deviceMemory) || null,
-        jsHeapLimitBytes: Number(heap?.jsHeapSizeLimit) || null,
-      }).budgetBytes
       const decideMemory = (peak) => ({
         renderer: sparseMemoryDecision({
           estimateBytes: peak.rendererHeapBytes,
           bufferBytes: peak.rendererBufferBytes,
           usedHeapBytes: Number(globalThis.performance?.memory?.usedJSHeapSize),
           heapLimitBytes: Number(globalThis.performance?.memory?.jsHeapSizeLimit),
-          fallbackBudgetBytes: hardwareBudget,
+          fallbackBudgetBytes: step.ramBytes,
         }),
         // A Web Worker is a separate V8 isolate with its own heap ceiling. Comparing
         // renderer-used + worker-projected bytes to one isolate's limit rejected safe
@@ -515,7 +519,7 @@ export function createSparseRun({
           bufferBytes: peak.workerBufferBytes,
           usedHeapBytes: 0,
           heapLimitBytes: Number(globalThis.performance?.memory?.jsHeapSizeLimit),
-          fallbackBudgetBytes: hardwareBudget,
+          fallbackBudgetBytes: step.ramBytes,
         }),
       })
       const ceiling = (d) => (d.limitBytes ? ` ≤ ${formatBytes(d.limitBytes)} ceiling` : '')
@@ -527,6 +531,9 @@ export function createSparseRun({
         if (!decisions.renderer.buffersSafe || !decisions.worker.buffersSafe) parts.push('device memory')
         if (peak.wasmSolverSafe === false) parts.push('bundle-adjustment (wasm) memory')
         const where = parts.join(' and ') || 'memory'
+        const over = !decisions.worker.safe ? decisions.worker : decisions.renderer
+        if (!over.safe && over.limitBytes)
+          showRefusal(step.refusal(over.estimateBytes + over.bufferBytes, 'sparse', over.limitBytes))
         log(
           `Sparse reconstruction stopped before start because the projected ${where} would exceed ` +
             'its safety ceiling. Close other memory-heavy tabs or reduce the image/keypoint/match set' +
@@ -634,6 +641,7 @@ export function createSparseRun({
       if (plan.guidedDropped) {
         guided = false
         const w = plan.withGuidedPeak
+        step.reduced(msg('memory.change.sparseGuided'), w.workerBytes)
         const reason =
           `worker heap ${formatBytes(w.workerHeapBytes)} / buffers ` +
           `${formatBytes(w.workerBufferBytes)} projected with it, ` +
@@ -667,6 +675,7 @@ export function createSparseRun({
         return
       }
 
+      step.reserve(peak.totalBytes)
       const imageNameByUuid = new Map(imgs.map((img) => [img.uuid, img.name]))
       const input = {
         images: imgs.map((img) => {

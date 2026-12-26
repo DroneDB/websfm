@@ -12,8 +12,10 @@
 import { requestedGsd as requestedGsdFor } from './rasterSize.js'
 import { DEM_DEFAULTS } from '../defaults.user.js'
 import { MAX_FLOAT64_XYZ_POINTS, posChunks, tooManyPointsMessage } from '../bufferLimit.js'
-import { DEFAULT_BUDGET_BYTES, formatBytes } from '../dense/memBudget.js'
+import { DEFAULT_BUDGET_BYTES } from '../dense/memBudget.js'
 import { sharedArray } from '../bigArray.js'
+import { userError } from '../i18n/msg.js'
+import { memoryRefusal } from '../memLedger.js'
 
 // Grid coordinates for a cell centre: pixel (col,row) → frame (x,y).
 export function cellCenter(grid, col, row) {
@@ -79,11 +81,7 @@ export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUD
     )
   }
   if (bytes > budgetBytes) {
-    throw new Error(
-      `DEM point staging needs ${formatBytes(bytes)} for ${count.toLocaleString('en')} points, ` +
-        `over the ${formatBytes(budgetBytes)} memory budget (Settings ▸ Compute); ` +
-        'raise the budget, subsample the cloud or set a region',
-    )
+    throw userError(memoryRefusal('dem', bytes, budgetBytes, 'dem'))
   }
   const pos = shared ? sharedArray(Float64Array, count * 3, { minBytes: 0 }) : new Float64Array(count * 3)
   if (!inside && src) {
@@ -339,12 +337,7 @@ export function rasterizeDem(allPoints, opts = {}) {
   // which is as unbiased on slopes and needs none (the caller reports the swap).
   if (aggregate === 'median' && base + cells * 4 + points.length * 8 > budget && base <= budget) aggregate = 'mean'
   const need = base + (aggregate === 'median' ? cells * 4 + points.length * 8 : 0)
-  if (!Number.isSafeInteger(cells) || need > budget) {
-    throw new Error(
-      `DEM raster (${width}×${height}) needs ${formatBytes(need)}, over the ` +
-        `${formatBytes(budget)} working-memory limit; increase GSD or reduce the grid size`,
-    )
-  }
+  if (!Number.isSafeInteger(cells) || need > budget) throw userError(memoryRefusal('dem', need, budget, 'dem'))
   const {
     data,
     measured,

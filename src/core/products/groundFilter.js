@@ -56,6 +56,8 @@ import { classifyAboveGround, aboveGroundLine } from './pointClasses.js'
 import { CLASSIFY_DEFAULTS } from '../defaults.user.js'
 import { CLASSIFY_TUNING } from '../tuning.js'
 import { fillArray } from '../bigArray.js'
+import { userError } from '../i18n/msg.js'
+import { memoryRefusal } from '../memLedger.js'
 
 export const CLASS_NEVER = 0
 export const CLASS_UNCLASSIFIED = 1
@@ -598,10 +600,7 @@ export function classifyCloudGround(cloud, frame, opts = {}) {
   // The staged frame positions (24 B a point) and the heights above ground (4 B).
   const bytes = count * 28
   if (bytes > budgetBytes) {
-    throw new Error(
-      `Ground filter needs ${Math.ceil(bytes / 2 ** 20).toLocaleString('en')} MiB for ${count.toLocaleString('en')} ` +
-        'points, over the memory budget (Settings ▸ Compute); raise the budget or subsample the cloud',
-    )
+    throw userError(memoryRefusal('classify', bytes, budgetBytes, 'budget'))
   }
   const framed = frame ? fromSfmPacked(frame, pos, new Float64Array(count * 3), count) : pos
   const bounds = classifiedBounds(framed, count, extent, onLog)

@@ -97,7 +97,7 @@ const localUnit = computed(() => (props.hasScale ? 'm/px' : t('raster.modelUnits
 
 // The machine-level memory budget (Settings ▸ Compute), injected at run() like
 // the dense modals: it bounds the staged points and the grid.
-const { memBudgetBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 
 // Run stays disabled while a field is blank or out of range (rules = the inputs'
 // own min/max/step). GSD 0 is auto; blank is not — it would read as 0 silently.
@@ -120,7 +120,7 @@ const runReason = computed(() =>
 // What a run gets: the size field shown (a cell size, or a long side in px), only
 // when set — 0 ⇒ the worker's auto (core/runSettings.js, shared with the Workflow Builder).
 function runSettings() {
-  return demRunSettings(settings.value, { memBudgetBytes: memBudgetBytes.value })
+  return demRunSettings(settings.value, memoryRuntime.value)
 }
 function run() {
   dialog.remember()
@@ -134,7 +134,7 @@ let estimateGen = 0,
 watch(
   () => {
     const s = settings.value
-    return JSON.stringify([s.crs, s.extent, s.points, s.sizeBy, s.gsd, s.longSide, memBudgetBytes.value])
+    return JSON.stringify([s.crs, s.extent, s.points, s.sizeBy, s.gsd, s.longSide, memoryRuntime.value])
   },
   () => {
     if (!props.estimateSize) return

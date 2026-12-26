@@ -12,6 +12,7 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
+import { workerNotices } from './noticeBus.js'
 
 // One worker per core (minus one for the UI thread), capped so we don't spawn a
 // pile of workers that each load their own wasm copy on first use.
@@ -42,6 +43,8 @@ function handleMessage(e) {
   const slot = workers?.indexOf(entry.worker) ?? -1
   if (slot >= 0) startFailures[slot] = 0
   // Intermediate streaming event (e.g. reconstruct log/progress) — not terminal.
+  // A step's reduced result is said the same way from any job (noticeBus.js).
+  if (ev === 'notice') return void workerNotices.handler?.(...args)
   if (ev) {
     entry.onEvent?.(ev, args)
     return

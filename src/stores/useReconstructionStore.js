@@ -34,6 +34,9 @@ import { pluralize } from '../core/textFormat.js'
 import { mainOf, nextProductName, outdatedReasons, stampOf } from '../core/products/productSet.js'
 import { t } from '../composables/useI18n.js'
 import { productLogSource } from '../core/logRules.js'
+import { registerHolder } from './memory.js'
+import { heldArrays } from '../core/memLedger.js'
+import { isSharedArray } from '../core/bigArray.js'
 
 // A new product's name in the language the app shows when it is made ("Dense cloud 2",
 // "Dichte Punktwolke 2"); from then on it is the user's name, kept as it is.
@@ -662,6 +665,18 @@ export const useReconstructionStore = registerProjectStore(
     // Build Mesh ▸ Texture bakes with Texture Mesh's run (createMeshTexture, below, once
     // the mesh tools exist); called only when a mesh run reaches it.
     const textureForMesh = (...args) => textureGeometry(...args)
+    // What the open project holds on the page, out of every step's allowance: the clouds
+    // and meshes, the computed rasters and the depth maps in memory.
+    registerHolder('project', () =>
+      heldArrays(
+        [
+          ...clouds.value.flatMap((c) => [c, c.attributes, c.points]),
+          ...rasterProducts.value,
+          ...depthMaps.value.values(),
+        ],
+        isSharedArray,
+      ),
+    )
     const { computeDepthMaps, depthCameraKeys, densify, generateMesh, meshDepthInputs } = createDense({
       beginStreamedDepthMaps,
       clipToRegion,

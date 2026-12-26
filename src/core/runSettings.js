@@ -5,7 +5,7 @@
 // dialogs and the Workflow Builder both convert through these functions, so a block in a
 // workflow runs exactly as the dialog would. Each takes the dialog's settings (missing
 // keys fall back to the user defaults) and the runtime facts the dialog adds from
-// Settings ▸ Compute ({ useGpu, memBudgetBytes, ramBudgetBytes }).
+// Settings ▸ Compute ({ useGpu, memBudgetBytes, ramBudgetBytes, memCapacityBytes }).
 
 import {
   DEPTHMAP_DEFAULTS,
@@ -17,7 +17,13 @@ import {
   TEXTURE_PRESETS,
 } from './defaults.user.js'
 
-const ram = (runtime) => (runtime.ramBudgetBytes > 0 ? { ramBudgetBytes: runtime.ramBudgetBytes } : {})
+// The memory budget as the dialog or runner has it (composables/useComputeSettings.js
+// runtimeBudget): the buffer limit, the whole budget, and the tab total where it is one.
+export const budgetOf = ({ memBudgetBytes, ramBudgetBytes, memCapacityBytes }) => ({
+  memBudgetBytes,
+  ...(ramBudgetBytes > 0 ? { ramBudgetBytes } : {}),
+  ...(memCapacityBytes > 0 ? { memCapacityBytes } : {}),
+})
 
 /** Depth Maps. The store keys kept maps on exactly this shape (depthReuse.js). */
 export function depthRunSettings(ui = {}, runtime = {}) {
@@ -26,9 +32,9 @@ export function depthRunSettings(ui = {}, runtime = {}) {
     ...rest,
     filterRelTol: filterRelTol / 100,
     useGpu: runtime.useGpu,
-    memBudgetBytes: runtime.memBudgetBytes,
-    // The whole limit: very large maps keep their planes in wasm memory (depthMap.js planDepthRun).
-    ...ram(runtime),
+    // Above the buffer limit, very large maps keep their planes in wasm memory
+    // (depthMap.js planDepthRun).
+    ...budgetOf(runtime),
     // Only when set: otherwise the run derives them (maxDim from quality, bestK per image).
     ...(maxDim > 0 ? { maxDim } : {}),
     ...(bestK > 0 ? { bestK } : {}),
@@ -48,9 +54,8 @@ export function denseRunSettings(ui = {}, runtime = {}) {
     maxIncidenceDeg: v.maxIncidenceDeg,
     removeIsolated: v.removeIsolated,
     replaceMain: !!v.replaceMain,
-    memBudgetBytes: runtime.memBudgetBytes,
-    // The whole limit: fusion keeps its accumulators in wasm memory (fusionPlan.js).
-    ...ram(runtime),
+    // Above the buffer limit, fusion keeps its accumulators in wasm memory (fusionPlan.js).
+    ...budgetOf(runtime),
   }
 }
 
@@ -59,7 +64,7 @@ export function demRunSettings(ui = {}, runtime = {}) {
   const { gsd, longSide, ...rest } = { ...DEM_DEFAULTS, ...ui }
   const size = rest.sizeBy === 'px' ? (longSide > 1 ? { longSide } : {}) : gsd > 0 ? { gsd } : {}
   // A plain array: a reactive one cannot be posted to the worker.
-  return { ...rest, classes: [...(rest.classes ?? [])], memBudgetBytes: runtime.memBudgetBytes, ...size }
+  return { ...rest, classes: [...(rest.classes ?? [])], ...budgetOf(runtime), ...size }
 }
 
 /** Build Orthophoto. Tolerance from %, max cost 0 ⇒ no limit, the size field `sizeBy` names. */
@@ -68,7 +73,7 @@ export function orthoRunSettings(ui = {}, runtime = {}) {
   const byPx = rest.sizeBy === 'px'
   return {
     ...rest,
-    memBudgetBytes: runtime.memBudgetBytes,
+    ...budgetOf(runtime),
     // The surface is built at its own natural resolution and the ortho grid is
     // resampled to `gsd` (or the long side in px); passing it through as the surface
     // GSD too would make a fine ortho pay for a needlessly fine mesh rasterisation.
@@ -86,7 +91,7 @@ export function meshRunSettings(ui = {}, runtime = {}) {
   const { texture, textureQuality, preset: _preset, ...mesh } = { ...MESH_DEFAULTS, ...ui }
   return {
     ...mesh,
-    ...ram(runtime),
+    ...budgetOf(runtime),
     texture: texture ? textureRunSettings(TEXTURE_PRESETS[textureQuality] ?? {}, runtime) : null,
   }
 }
@@ -104,6 +109,6 @@ export function textureRunSettings(ui = {}, runtime = {}) {
     unseen: s.unseen,
     photoConsistency: !!s.photoConsistency,
     useGpu: !!runtime.useGpu,
-    memBudgetBytes: runtime.memBudgetBytes,
+    ...budgetOf(runtime),
   }
 }

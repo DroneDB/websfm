@@ -28,6 +28,7 @@ import { deflateTile } from '../deflateTile.js'
 import { MAX_ORTHO_SIDE, readDemGrid, rebuildFrame, frameDescriptor, productBounds } from './productsShared.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { createSourceIndex } from '../../core/products/orthoSourceIndex.js'
+import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
 
 // The browser refusing memory, however it says it: V8's RangeError, a canvas's "Out of
 // memory at ImageData creation", a Blob read's NotReadableError (core/bufferLimit.js), or
@@ -289,6 +290,11 @@ export function makeOrthoOps({ rasterize } = {}) {
           `${read.level ? ` (level ${read.level}; the full ${g.fullWidth}×${g.fullHeight} grid exceeds the memory budget)` : ' (full resolution)'}`,
         read.level ? 'warn' : 'info',
       )
+      if (read.level && !quiet) {
+        // A height and its mask, 5 B a cell, a fifth of the budget at most.
+        const need = g.fullWidth * g.fullHeight * 25
+        emit('notice', [memoryNotice('ortho', msg('memory.change.demSurface'), need, budget)])
+      }
       surface.grid = { ...read, frame: g.frame }
     }
     const built = buildSurfaceGrid(surface, quiet ? () => {} : emit)
@@ -366,11 +372,12 @@ export function makeOrthoOps({ rasterize } = {}) {
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : Infinity
     const fixed = blockBytes + pyramidBytes
     if (fixed + maxEntry > budget) {
-      throw new Error(
-        `the orthophoto needs ~${formatBytes(fixed + maxEntry)} at once (one ${blockSize}² block ` +
-          `${formatBytes(blockBytes)}, overviews ${formatBytes(pyramidBytes)}, one depth map + photo ${formatBytes(maxEntry)}) ` +
-          `and the memory budget is ${formatBytes(budget)} — raise it in Settings ▸ Compute, or build at a coarser GSD`,
+      // One block's working planes, the overviews, one depth map and its photo.
+      say(
+        `Orthophoto: one ${blockSize}² block takes ${formatBytes(blockBytes)}, the overviews ` +
+          `${formatBytes(pyramidBytes)}, one depth map and its photo ${formatBytes(maxEntry)}`,
       )
+      throw userError(memoryRefusal('ortho', fixed + maxEntry, budget, 'ortho'))
     }
     // The cache evicts after a visit, so a miss loads its entry on top of a full cache:
     // leave room for one. The budget is the run's; the tab's buffer pool also holds what

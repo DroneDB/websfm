@@ -146,6 +146,11 @@ describe('workflow schema', () => {
 
   it('keeps existing matches unless the block replaces them', () => {
     const block = createWorkflowBlock('match-features').settings
+    for (const type of ['match-features', 'reconstruct', 'detect-features'])
+      expect(resolveWorkflowSettings(type, {}, { memBudgetBytes: 5, memCapacityBytes: 7 })).toMatchObject({
+        memBudgetBytes: 5,
+        memCapacityBytes: 7,
+      })
     expect(resolveWorkflowSettings('match-features', block, {}).onlyNewPairs).toBe(true)
     expect(resolveWorkflowSettings('match-features', { ...block, overwrite: true }, {}).onlyNewPairs).toBe(false)
   })

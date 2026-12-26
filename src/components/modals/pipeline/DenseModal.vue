@@ -35,7 +35,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'run'])
 
 // Memory budget for the fusion pre-flight is machine-level (Settings ▸ Compute).
-const { memBudgetBytes, memBudgetRamBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 
 // Stage B — Build Dense Cloud (fuse depth maps). `depthTolPct` is exposed as a
 // percentage; converted to the fraction core/dense/mvs.js fuseDepthMaps expects. In
@@ -85,8 +85,7 @@ function run() {
   emit(
     'run',
     denseRunSettings(settings.value, {
-      memBudgetBytes: memBudgetBytes.value,
-      ramBudgetBytes: memBudgetRamBytes.value,
+      ...memoryRuntime.value,
     }),
   )
 }

@@ -28,6 +28,8 @@ import { mix32, clampCellForBounds } from './voxelAccumulator.js'
 import { numOpt, boolOpt, DENSE_KNOB_RANGES } from './denseOptions.js'
 import { pluralize } from '../textFormat.js'
 import { bigArrayCaps, fillArray } from '../bigArray.js'
+import { msg } from '../i18n/msg.js'
+import { memoryNotice } from '../memLedger.js'
 
 // The valid-pixel cost distribution across all depth maps: its median (the run
 // summary) and p70 (the weak-signal warning: a genuine ZNCC match is ≥ ~0.55, cost
@@ -936,24 +938,12 @@ function* planSteps(maps, opts, onLog, hooks) {
   // Accumulators in wasm memory (core/bigArray.js) and a cloud past 2 GiB in shared
   // memory are outside the pool, so the budget may be the user's whole limit
   // (`ramBudgetBytes`, Settings ▸ Compute); without wasm memories both are the pool's.
-  // What the page already holds (`pageBytes`, of it `pagePoolBytes` in ArrayBuffers: the
-  // store's open clouds) comes off both.
+  // Both are the step's allowance, what the open project holds already left out
+  // (stores/memory.js).
   const caps = bigArrayCaps()
-  const held = Math.max(0, opts.pageBytes ?? 0),
-    heldPool = Math.max(0, opts.pagePoolBytes ?? 0)
-  const poolCap = opts.memBudgetBytes > 0 ? Math.max(1, Math.min(opts.memBudgetBytes, MAX_BUDGET_BYTES) - heldPool) : 0
-  // With wasm memories, the run's peak is held to the whole budget less what the page
-  // holds — not to the larger of that and the buffer share: the page's clouds in shared
-  // memory leave the share whole while the budget is already spent.
+  const poolCap = opts.memBudgetBytes > 0 ? Math.max(1, Math.min(opts.memBudgetBytes, MAX_BUDGET_BYTES)) : 0
   const ram = opts.ramBudgetBytes ?? 0
-  const budget = poolCap && caps.wasm && ram > 0 ? Math.max(1, ram - held) : poolCap
-  if (held > 0 && budget)
-    onLog(
-      `Fusion: the open project holds ${formatBytes(held)} in this tab — planning with ${formatBytes(budget)} ` +
-        `of the budget (${formatBytes(poolCap)} of it in buffers)`,
-      'info',
-      'Dense',
-    )
+  const budget = poolCap && caps.wasm && ram > 0 ? ram : poolCap
   // The chosen plan's input (one piece's until slabs are chosen below).
   let planInput = inputBytes
   const poolOf = (p, inp = planInput) =>
@@ -1224,7 +1214,8 @@ function* planSteps(maps, opts, onLog, hooks) {
       'info',
       'Dense',
     )
-    return yield* planSteps(maps, { ...opts, cellScale: cellScale * cellStep }, onLog, hooks)
+    const firstBytes = opts.firstBytes ?? proj.total
+    return yield* planSteps(maps, { ...opts, firstBytes, cellScale: cellScale * cellStep }, onLog, hooks)
   }
   const autoStepMax = numOpt(opts.fuseAutoStepMax, DENSE_TUNING.fuseAutoStepMax ?? 4, DENSE_KNOB_RANGES.fuseAutoStepMax)
   if ((overBudget || tooLarge) && opts.autoStep !== false && step * 2 <= autoStepMax) {
@@ -1233,7 +1224,13 @@ function* planSteps(maps, opts, onLog, hooks) {
       'warn',
       'Dense',
     )
-    return yield* planSteps(maps, { ...opts, step: step * 2 }, onLog, hooks)
+    const firstBytes = opts.firstBytes ?? proj.total
+    return yield* planSteps(
+      maps,
+      { ...opts, firstBytes, askedStep: opts.askedStep ?? step, step: step * 2 },
+      onLog,
+      hooks,
+    )
   }
   if (tooLarge) {
     onLog(`Fusion: ${why}.`, 'error', 'Dense')
@@ -1261,6 +1258,10 @@ function* planSteps(maps, opts, onLog, hooks) {
     )
     return { refused: { ...proj, budget, mergeCell } }
   }
+  // A coarser result than asked, said before the consistency pass.
+  const coarser = (change) => hooks.onNotice?.(memoryNotice('dense', change, opts.firstBytes, budget || poolCap))
+  if (opts.askedStep && step > opts.askedStep) coarser(msg('memory.change.fusionStep', { step }))
+  else if (cellScale > 1) coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2) }))
   if (cellScale > 1)
     onLog(
       `Fusion: the cloud at one point per ground sample would not fit the memory budget — merge cell ` +

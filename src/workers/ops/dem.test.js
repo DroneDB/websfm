@@ -107,3 +107,11 @@ describe('a DEM in blocks on several workers', () => {
     expect(res.cog).toBeInstanceOf(Blob)
   })
 })
+
+it('says before it grids that the median gave way to the mean', async () => {
+  const notices = []
+  // Room for the grid's planes, not for the median's figure per point.
+  const small = input(terrain(), { gsd: 1, memBudgetBytes: 3 * n * 8 + 40_000 })
+  await workerOps().generateDem([small], { emit: (ev, [a]) => ev === 'notice' && notices.push(a) })
+  expect(notices).toMatchObject([{ step: 'dem', change: { key: 'memory.change.demMean' } }])
+})

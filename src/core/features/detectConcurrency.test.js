@@ -18,6 +18,9 @@ it('sizes SIFT concurrency to the machine compute budget when one is given', () 
   expect(detectionConcurrency(sb, { maxDim: 3200, memBudgetBytes: 3 * 1024 ** 3 }, 8, 8)).toBe(5) // 3 GB / 594 MB
   expect(detectionConcurrency(sb, { maxDim: 3200, memBudgetBytes: 1.5 * 1024 ** 3 }, 8, 8)).toBe(2)
   expect(detectionConcurrency(sb, { maxDim: 3200, memBudgetBytes: 6 * 1024 ** 3 }, 3, 8)).toBe(3) // the pool
+  // Detected in tiles, a job holds the photo and one tile's pyramid, not the whole one.
+  const tiled = { maxDim: 3200, tiling: 'manual', tileSize: 1024 }
+  expect(detectionConcurrency(sb, { ...tiled, memBudgetBytes: 1.5 * 1024 ** 3 }, 8, 8)).toBe(8) // 140 MB
 })
 
 describe('fiducialDetectionConcurrency', () => {

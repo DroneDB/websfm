@@ -126,7 +126,7 @@ function surfaceOption(s) {
 
 // The machine-level memory budget (Settings ▸ Compute), injected at run() like
 // Build DEM: it sizes the run's map/photo cache and gates its working set.
-const { memBudgetBytes } = useComputeSettings()
+const { memoryRuntime } = useComputeSettings()
 
 // Run stays disabled while a field is blank or out of range (rules = the inputs'
 // own min/max/step). 0 is a meaningful GSD / max cost; blank is not. Fields hidden
@@ -157,7 +157,7 @@ const runReason = computed(() =>
 
 // What a run gets (core/runSettings.js, shared with the Workflow Builder).
 function runSettings() {
-  return orthoRunSettings(settings.value, { memBudgetBytes: memBudgetBytes.value })
+  return orthoRunSettings(settings.value, memoryRuntime.value)
 }
 function run() {
   dialog.remember()
@@ -171,7 +171,7 @@ let estimateGen = 0,
 watch(
   () => {
     const s = settings.value
-    return JSON.stringify([s.surface, s.crs, s.extent, s.sizeBy, s.gsd, s.longSide, memBudgetBytes.value])
+    return JSON.stringify([s.surface, s.crs, s.extent, s.sizeBy, s.gsd, s.longSide, memoryRuntime.value])
   },
   () => {
     if (!props.estimateSize || !canRun.value) {

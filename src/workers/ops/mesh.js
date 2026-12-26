@@ -1,9 +1,9 @@
 import init, * as mesh32 from '../../wasm/mesh/mesh.js'
 import {
   completeMesh,
-  generateMesh,
   poissonHeapBytes,
   prepareMesh,
+  solveMesh,
   solveTileTask,
   stitchMeshTiles,
   tileShare,
@@ -12,7 +12,9 @@ import {
 } from '../../core/products/mesh.js'
 import { markNeedsLowerQuality, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
-import { msg } from '../../core/i18n/msg.js'
+import { msg, userError } from '../../core/i18n/msg.js'
+import { memoryNotice, memoryRefusal, planWithReductions } from '../../core/memLedger.js'
+import { MESH_TUNING } from '../../core/tuning.js'
 
 // Relative cost of the staged phases, for an honest progress fraction. A multigrid
 // layer costs ~3× the one before it (nodes grow with the surface area at each level);
@@ -172,6 +174,28 @@ export function makeMeshOps() {
     }
   }
 
+  // The mesh prepared at an octree depth whose solve the step's memory holds: the depth
+  // asked first, else the highest below it that fits, said before the solve.
+  function prepareWithin(dense, settings, oneSolveBytes, emit) {
+    const log = (m, l, c) => emit('log', [m, l, c])
+    const at = (depth) => () => {
+      const ctx = prepareMesh(dense, { ...settings, oneSolveBytes, ...(depth ? { depth } : {}) }, log)
+      const samples = ctx.tiling ? Math.max(...ctx.tiling.tiles.map((t) => t.samples)) : ctx.sub.pos.length / 3
+      return { bytes: poissonHeapBytes(samples, ctx.solveArgs.depth), ctx }
+    }
+    const room = settings.maxSolveBytes ?? Infinity
+    const asked = at(0)()
+    if (asked.bytes <= room) return asked.ctx
+    const lower = []
+    for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at(d))
+    const found = planWithReductions(room, { reduced: lower })
+    if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(asked.bytes, found.needBytes), room, 'mesh'))
+    const { ctx } = found.plan
+    const change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: asked.ctx.depth })
+    emit('notice', [memoryNotice('mesh', change, asked.bytes, room)])
+    return ctx
+  }
+
   // Build a triangle mesh from the dense cloud. Input carries the dense buffers
   // (transferred in by the store); we round-trip them home (same convention as
   // densify) so the store keeps its dense cloud usable afterwards.
@@ -187,9 +211,8 @@ export function makeMeshOps() {
     const t0 = performance.now()
     // What one solve holds here decides whether generateMesh tiles (meshTiles.js).
     const oneSolveBytes = wasm64 ? HEAP64_BYTES : HEAP32_BYTES
-    const mesh = generateMesh(dense, poissonFor(emit, wasm64), { ...settings, oneSolveBytes }, (m, l, c) =>
-      emit('log', [m, l, c]),
-    )
+    const ctx = prepareWithin(dense, settings, oneSolveBytes, emit)
+    const mesh = solveMesh(dense, ctx, poissonFor(emit, wasm64), (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
       `Mesh: built ${mesh.nVerts} vertices / ${mesh.count} triangles ` +
         `in ${((performance.now() - t0) / 1000).toFixed(1)}s`,

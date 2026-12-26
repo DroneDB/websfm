@@ -242,6 +242,38 @@ export const lodBuildLock = (name) => `lod-build:${name}`
 // A tmp/ folder's octree: tmp/build-<name>, tmp/edit-<name>, tmp/lod-<name> (workers/ops/lod.js).
 const tmpOctree = (entry) => entry.replace(/^(build|edit|lod)-/, '')
 
+/**
+ * Remove the files of the octree build `name` whose worker was ended: its data and
+ * hierarchy in lod/, its chunk folder in tmp/. terminate() returns before the worker is
+ * gone (Chromium lets a busy one run on for about two seconds), its files stay locked
+ * until it is, and no event says when: a locked entry is tried again until it goes, one
+ * still locked after `timeoutMs` is left to pruneLodFiles. So when this returns true, the
+ * worker no longer runs. → whether all are gone.
+ */
+export async function removeLodBuildFiles(projectId, name, { timeoutMs = 5000 } = {}) {
+  const lod = await getSubDir(projectId, 'lod')
+  const tmp = await (await getRoot()).getDirectoryHandle('tmp', { create: true })
+  let left = [
+    [lod, `${name}.lod`],
+    [lod, `${name}.hier`],
+    [tmp, `build-${name}`],
+    [tmp, `lod-${name}`],
+  ]
+  const until = Date.now() + timeoutMs
+  for (let wait = 5; left.length; wait = Math.min(200, 2 * wait)) {
+    const locked = []
+    for (const [dir, entry] of left)
+      await dir.removeEntry(entry, { recursive: true }).catch((error) => {
+        if (error?.name === 'NoModificationAllowedError') locked.push([dir, entry])
+        else ignoreMissing(error)
+      })
+    left = locked
+    if (!left.length || Date.now() >= until) break
+    await new Promise((resolve) => setTimeout(resolve, wait))
+  }
+  return !left.length
+}
+
 // Remove every octree file not named in `keepNames`, and the temporary folders (tmp/,
 // shared by every tab of the origin) of builds no tab is running: a build holds its
 // lodBuildLock, which the browser lets go of when its tab closes. Without Web Locks,

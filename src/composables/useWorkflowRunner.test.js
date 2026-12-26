@@ -127,6 +127,36 @@ describe('useWorkflowRunner', () => {
   })
 })
 
+describe('useWorkflowRunner and octree builds', () => {
+  const state = () => ref({ images: true, matches: true, cloud: true, dense: true, depthMaps: true, dem: true })
+  it.each([
+    ['holds them over a run with a product stage', ['gen-dem'], async () => ({ ok: true }), 1],
+    ['lets go when the stage fails', ['gen-mesh'], async () => ({ ok: false }), 1],
+    ['lets go when the run is cancelled', ['gen-ortho'], async () => ({ cancelled: true }), 1],
+    ['holds nothing for a run with no product stage', ['reconstruct'], async () => ({ ok: true }), 0],
+  ])('%s', async (_, types, runAutomated, holds) => {
+    const release = vi.fn()
+    const holdBuilds = vi.fn(() => release)
+    const runner = useWorkflowRunner({
+      state: state(),
+      runAutomated: async () => {
+        expect(holdBuilds).toHaveBeenCalledTimes(holds)
+        expect(release).not.toHaveBeenCalled()
+        return runAutomated()
+      },
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+      holdBuilds,
+    })
+    const workflow = createWorkflow('Run', types)
+    workflow.defaults.warningPolicy = 'continue'
+    workflow.defaults.reusePolicy = 'rerun'
+    await runner.start(workflow)
+    expect(holdBuilds).toHaveBeenCalledTimes(holds)
+    expect(release).toHaveBeenCalledTimes(holds)
+  })
+})
+
 describe('useWorkflowRunner quality gates', () => {
   // Sparse model → gate on reprojection → (fail) high-preset retry at "hq", else on.
   function gated(gate, tail = [['compute-depth']]) {

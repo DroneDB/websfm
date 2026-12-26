@@ -112,7 +112,7 @@ export function createProductRuns({
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const stageBytes = src.count * DEM_STAGE_BYTES_PER_POINT
     const needsOctree = src.count > MAX_FLOAT64_XYZ_POINTS || stageBytes > budgetBytes
-    const octree = !!src.lod || (needsOctree && isPersisting())
+    const octree = (needsOctree && isPersisting())
     const octreeHasClasses = src.lod
       ? src.lod.layout?.attributes?.some((a) => a.name === 'classification')
       : !!src.attributes?.classification

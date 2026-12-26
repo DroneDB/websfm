@@ -88,14 +88,14 @@ export function denseScore(
             available: false,
             reason:
               exported.stride > 1
-                ? `the cloud holds every ${exported.stride}-th point of the run's`
+                ? `the cloud holds every ${exported.stride}-th point of the run's: export it with exportCloudsProject: "all"`
                 : 'whether the cloud holds every point of the run is not known: give --run',
           },
   }
 }
 
 /** Packed little-endian values of a file, `width` a point, through `convert` to xyz. */
-async function readCloud(path, Type, width, convert) {
+export async function readCloud(path, Type, width, convert) {
   const file = await open(path)
   const { size } = await file.stat()
   const record = width * Type.BYTES_PER_ELEMENT
@@ -121,12 +121,10 @@ async function readCloud(path, Type, width, convert) {
 export function cloudExport(result, file, count) {
   const entry = Object.values(result?.stages ?? {}).find((s) => s?.file && basename(s.file) === basename(file))
   if (!entry) return { stride: null, totalPoints: null }
-  const totalPoints = entry.totalPoints ?? entry.points ?? null
-  // An export with no stride wrote every point.
-  const stride = entry.stride ?? 1
-  if (totalPoints != null && Math.ceil(totalPoints / stride) !== count)
-    throw new Error(`${file} holds ${count} points, its run says ${totalPoints} at a stride of ${stride}: another run?`)
-  return { stride, totalPoints }
+  if (entry.points !== count)
+    throw new Error(`${file} holds ${count} points, its run wrote ${entry.points}: another run?`)
+  // exportDense writes every point and says no stride; exportCloudsProject says both.
+  return { stride: entry.stride ?? 1, totalPoints: entry.totalPoints ?? entry.points }
 }
 
 runScorer(import.meta.url, {

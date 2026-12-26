@@ -26,58 +26,60 @@ export function byStem(entries, what) {
 }
 
 /**
- * A run's cameras export (`<out>.cameras.json`) and, when there is one, its bench result
- * (`<out>.json`), whose `recon` stage says what an older export leaves out.
+ * A run's cameras export (`<out>[.<tag>].cameras.json`, ../README.md ▸ Inputs) with the bench
+ * result that names it, if any.
  * → { cameras: Map stem → {R, t, C, K, dist, …}, georef: {crs, method, verticalDatum, sim}|null,
- *     positionsInSolve: words|null, positionsHeld: boolean|null (not recorded), result, file }
+ *     positionsInSolve: words, or null: the run cannot know, result, file }
  */
-export function runModel(doc, { result = null, stage = 'recon', what = "the run's cameras file" } = {}) {
-  if (!doc?.cameras || doc.origin) throw new Error(`${what} is not a cameras export of a run ({georef, cameras})`)
-  const recon = result?.stages?.[stage.replace(/^[^:]*/, 'recon')] ?? result?.stages?.recon
-  const inSolve = doc.positionsInSolve ?? recon?.positionsInSolve ?? null,
-    priors = doc.posePriors ?? recon?.posePriors ?? null
-  // The bench result has the number of priors, the export {on, count}.
-  const said = [
-    inSolve == null ? null : inSolve !== 'none',
-    priors == null ? null : typeof priors === 'number' ? priors > 0 : priors.on && priors.count > 0,
-  ].filter((v) => v != null)
+export function runModel(doc, { result = null, what = "the run's cameras file" } = {}) {
+  if (!doc?.cameras || doc.georef === undefined || doc.positionsInSolve === undefined)
+    throw new Error(`${what} is not a cameras export of this bench ({positionsInSolve, georef, cameras})`)
   return {
     cameras: byStem(
       Object.entries(doc.cameras).map(([name, c]) => [name, { ...c, C: cameraCenter(c) }]),
       what,
     ),
-    georef: doc.georef?.sim && doc.georef.crs ? doc.georef : null,
-    positionsInSolve: inSolve,
-    positionsHeld: said.length ? said.some(Boolean) : null,
+    georef: doc.georef,
+    positionsInSolve: doc.positionsInSolve,
     result,
     file: what,
   }
 }
 
+// The cameras exports a bench result records: [stage, path]. The one after `georef` replaces
+// that of `recon` with the same tag, so two stages may name one file.
+const camerasExports = (result) =>
+  Object.entries(result.stages ?? {}).flatMap(([name, s]) => (s?.exportCameras ? [[name, s.exportCameras.file]] : []))
+
+// The result that names this cameras export: <out>.json, for a tagged file too.
+async function resultOf(path) {
+  const out = path.replace(/\.cameras\.json$/, '')
+  for (const prefix of [out, out.replace(/\.[^./]*$/, '')]) {
+    if (!existsSync(`${prefix}.json`)) continue
+    const result = await readJson(`${prefix}.json`)
+    if (camerasExports(result).some(([, file]) => basename(file) === basename(path))) return result
+  }
+  return null
+}
+
 /**
- * A run by its bench result or its cameras export. A result names the export of each stage;
- * without `stage` ('recon', 'recon:<tag>', 'georef' …) the last one is read.
+ * A run by its cameras export or by its bench result, which names the exports. A result with
+ * more than one of them needs `stage` ('recon', 'recon:<tag>', 'georef:<tag>' …).
  */
 export async function readRun(path, stage = null) {
-  if (path.endsWith('.cameras.json')) {
-    const beside = path.replace(/\.cameras\.json$/, '.json')
-    return runModel(await readJson(path), { result: existsSync(beside) ? await readJson(beside) : null, what: path })
-  }
+  if (path.endsWith('.cameras.json'))
+    return runModel(await readJson(path), { result: await resultOf(path), what: path })
   const result = await readJson(path)
-  const tagOf = (name) => (name.includes(':') ? `.${name.split(':')[1]}` : '')
-  const exports = Object.entries(result.stages ?? {}).filter(
-    ([name, s]) => s?.exportCameras?.file && (!stage || name === stage),
-  )
-  if (new Set(exports.map(([name]) => tagOf(name))).size > 1)
-    throw new Error(`${path} holds the runs ${exports.map(([n]) => n).join(', ')}: name the .cameras.json of one`)
-  const [from, written] = exports.at(-1) ?? [stage ?? 'recon', null]
+  const exports = camerasExports(result).filter(([name]) => !stage || name === stage)
+  if (!exports.length)
+    throw new Error(`${path} names no cameras export${stage ? ` of ${stage}` : ''}: run the bench with exportCameras`)
+  const [file, ...others] = new Set(exports.map(([, f]) => f))
+  if (others.length)
+    throw new Error(`${path} has the cameras of ${exports.map(([n]) => n).join(', ')}: name the .cameras.json of one`)
   // Beside the result first: the folder of a run may have been copied or moved since.
-  const beside = written
-    ? join(dirname(path), basename(written.exportCameras.file))
-    : path.replace(/\.json$/, `${tagOf(from)}.cameras.json`)
-  const file = [beside, written?.exportCameras.file].find((f) => f && existsSync(f))
-  if (!file) throw new Error(`${path} has no cameras export (${beside}): run the bench with exportCameras`)
-  return runModel(await readJson(file), { result, stage: from, what: file })
+  const beside = join(dirname(path), basename(file))
+  const found = existsSync(beside) ? beside : file
+  return runModel(await readJson(found), { result, what: found })
 }
 
 /**

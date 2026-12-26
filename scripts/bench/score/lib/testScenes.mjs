@@ -2,6 +2,7 @@
 // so a raster shifted by any part of a cell is exact.
 
 import { seededRandom } from '../../../../src/core/features/retrieval.js'
+import { makeFrameModelResolver } from '../../../../src/core/sfm/displayFrame.js'
 import { memoryRaster } from './raster.mjs'
 
 /** A sum of waves with lengths between `shortest` and `longest`, in [−1, 1]. */
@@ -31,9 +32,20 @@ export function rasterOf(bands, { width = 320, height = 320, dx = 0, dy = 0, hol
   return memoryRaster({ width, height, x0, y0, dx: GRID.cell, crs: GRID.crs, channels, nodata: -9999 })
 }
 
-/** A camera as the bench's exportCameras writes it, from its pose and a flat lens. */
-export function exportedCamera({ R, t }, { width, height, fx, fy, cx, cy, ...dist }) {
-  return { R, t, K: { fx, fy, cx, cy }, dist, selfCal: null, fiducial: null, refraction: null, width, height }
+/**
+ * A camera as the bench exports it, from its pose and a flat lens: the lens parts are those
+ * the app's own resolver gives for a sensor with these terms.
+ */
+export function exportedCamera({ R, t }, { width, height, fx, fy, cx, cy, ...terms }) {
+  const lensOfPhoto = makeFrameModelResolver({ sensors: [{ id: 1, ...terms }] })
+  const { dist, selfCal, fiducial, refraction } = lensOfPhoto({ uuid: 'photo', sensorId: 1 })
+  return { R, t, K: { fx, fy, cx, cy }, dist, selfCal, fiducial, refraction, width, height }
+}
+
+/** The bench page over functions given here: the bench's own writers then make the files. */
+export function benchPage(bench) {
+  globalThis.window = { bench }
+  return { evaluate: async (f, arg) => f(arg) }
 }
 
 /** A square mesh of n × n squares over [x0, x1] × [y0, y1] with heights z(x, y). */

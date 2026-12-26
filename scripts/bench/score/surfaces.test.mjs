@@ -1,17 +1,19 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { writeCog, writeGeoTiff, geoKeysForEpsg } from '../../../src/core/products/geotiff.js'
 import { distortPixel } from '../../../src/core/sfm/distortion.js'
-import { cloudExport, denseScore } from './dense.mjs'
-import { depthScore, rawPixel } from './depth.mjs'
+import { cloudExport, denseScore, readCloud } from './dense.mjs'
+import { depthExport, depthScore, rawPixel } from './depth.mjs'
 import { meshDistance } from './mesh-distance.mjs'
 import { resultJson } from './lib/cli.mjs'
 import { readMesh } from './lib/mesh.mjs'
 import { openGeoTiff, plane } from './lib/raster.mjs'
-import { exportedCamera, gridMesh } from './lib/testScenes.mjs'
+import { benchPage, exportedCamera, gridMesh } from './lib/testScenes.mjs'
+import { cloudPart } from '../../../tests/bench/cloudPart.js'
+import { PROJECT_CLOUD_POINTS, writeExport, writeProjectCloud } from '../websfm/exports.mjs'
 
 const options = { samples: 20_000, thresholds: [0.05, 0.25, 0.5] }
 const flat = gridMesh({})
@@ -73,19 +75,31 @@ describe('dense cloud', () => {
     expect(Math.abs(out.unsigned.median - Math.max(Math.abs(bias), nmad / 1.4826))).toBeLessThan(2e-4)
     expect(Math.abs(out.coveragePct[0.1] - coverage)).toBeLessThan(1)
   })
-  it('refuses the coverage of a part of the points, and tells how many the run has', () => {
-    const cloud = cloudOn(0),
-      count = cloud.length / 3
-    const stage = { file: '/runs/x.dense.project.bin', points: 4 * count - 1, stride: 4 }
-    const exported = cloudExport({ stages: { 'export:dense': stage } }, 'copy/x.dense.project.bin', count)
-    const out = dense(cloud, flat, exported)
+  it('refuses the coverage of a part of the points, and tells how many the run has', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'score-cloud-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const file = join(dir, 'x.dense.project.bin'),
+      total = PROJECT_CLOUD_POINTS + 5
+    // The page's part of a cloud past the limit, on the plane.
+    const page = benchPage({
+      cloudPointsProject: ({ maxPoints, start, count }) => {
+        const part = cloudPart({ totalPoints: total, maxPoints, width: 3, start, count }, (i) => [i % 10, i % 7, 0])
+        return { ...part, b64: Buffer.from(part.values.buffer).toString('base64') }
+      },
+    })
+    const stage = await writeProjectCloud(page, 'dense', file, true)
+    const read = await readCloud(file, Float64Array, 3, (p) => p)
+    const exported = cloudExport({ stages: { 'export:dense': stage } }, file, read.length / 3)
+    expect(exported).toEqual({ stride: 2, totalPoints: total })
+    const out = dense(read.subarray(0, 3000), flat, exported)
     expect(out.coveragePct.available).toBe(false)
-    expect([out.points, out.exportedPoints]).toEqual([4 * count - 1, count])
+    expect(out.points).toBe(total)
+    // Every point: "all", as the runner records it.
+    const whole = { ...stage, ...cloudPart({ totalPoints: 9, width: 3, start: 0, count: 9 }, () => [0, 0, 0]) }
+    expect(cloudExport({ stages: { e: whole } }, file, 9)).toEqual({ stride: 1, totalPoints: 9 })
+    expect(() => cloudExport({ stages: { e: whole } }, file, 8)).toThrow(/another run/)
     // Without the run nothing says that the file is complete.
-    expect(dense(cloud, flat, cloudExport(null, 'x.dense.project.bin', count)).coveragePct.available).toBe(false)
-    expect(() => cloudExport({ stages: { e: { ...stage, points: 7 } } }, 'x.dense.project.bin', count)).toThrow(
-      /another run/,
-    )
+    expect(dense(cloudOn(0), flat, cloudExport(null, file, 9)).coveragePct.available).toBe(false)
   })
   it.each([
     ['half its faces turned', { pos: flat.pos, idx: flat.idx.map((v, i) => (i % 6 < 3 ? v : turned.idx[i])) }],
@@ -217,6 +231,22 @@ describe('files', () => {
     expect(Number.isNaN(plane(whole)[0])).toBe(true)
     await d.close()
     await o.close()
+  })
+
+  it('reads the depth maps and the mesh that the bench writes', async () => {
+    const plane = Float32Array.from([1.5, 0, 2.5, 3])
+    const base64 = (a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('base64')
+    const K = { fx: 2, fy: 2, cx: 0.5, cy: 0.5 }
+    const page = benchPage({
+      depthMapList: () => JSON.stringify([{ uuid: 'u', name: 'a b.JPG', width: 2, height: 2, K }]),
+      depthMapPlane: () => base64(plane),
+      meshData: () => ({ crs: 'EPSG:32632', pos: base64(flat.pos), idx: base64(flat.idx) }),
+    })
+    const { file } = await writeExport(page, 'exportDepthMaps', join(dir, 'x'))
+    const map = (await depthExport(join(file, 'index.json'))).get('a b')
+    expect([map.width, map.height, map.K]).toEqual([2, 2, K])
+    expect(await map.load()).toEqual(plane)
+    expect(await readMesh((await writeExport(page, 'exportMesh', join(dir, 'x'))).file)).toEqual(flat)
   })
 
   it.each([

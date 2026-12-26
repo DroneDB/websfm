@@ -6,7 +6,7 @@
 // With exact truth, also the rotation error of each camera.
 //
 // RTK or EXIF positions that the solve was held to say little about it, so a run that used
-// positions, or does not say, is refused against them unless --allow-held is given.
+// positions, or cannot tell, is refused against them unless --allow-held is given.
 //
 //   node scripts/bench/score/positions.mjs (--run <out.json> [--stage recon] | --cameras <cameras.json>)
 //     (--truth <cameras.json> | --reference <file> | --photos <dir>) [--allow-held] [--out x.json]
@@ -184,18 +184,22 @@ export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
  * georeference that `absolute` rests on. Throws for a solve held to them.
  */
 export function independence(run, against, { allowHeld = false } = {}) {
-  const held = run?.positionsHeld ?? null
+  const inSolve = run?.positionsInSolve ?? null
+  const held = inSolve == null ? null : inSolve !== 'none'
   const measured = against === 'reference'
   if (measured && held !== false && !allowHeld)
     throw new Error(
       held
-        ? `the solve was held to positions (${run.positionsInSolve ?? 'pose priors'}), so they cannot check it: ` +
-            'run it without them (posePriors: false), or give --allow-held'
-        : 'the run does not say whether its solve was held to positions: give --allow-held to score it all the same',
+        ? `the solve was held to positions (${inSolve}), so they cannot check it: run it without them ` +
+            '(posePriors: false), or give --allow-held'
+        : (run
+            ? 'the run cannot tell whether positions took part in the solve (it did not make this model itself, or a later stage changed it)'
+            : 'a cameras file does not say whether positions took part in its solve') +
+            ': give --allow-held to score it all the same',
     )
   const fittedTo = run?.georef?.method ?? null
   return {
-    positionsInSolve: held == null ? 'not recorded' : (run.positionsInSolve ?? (held ? 'pose priors' : 'none')),
+    positionsInSolve: inSolve,
     solveIndependent: !measured || (held == null ? null : !held),
     georeference: fittedTo,
     // A georeference fitted to the camera positions takes their common error with it.

@@ -48,7 +48,7 @@ import { ORTHO_BLOCK, surveyHeights, blockWindows, partsOfNormal, windowStates }
 import { createVisits } from './orthoVisits.js'
 import { createNeeds, collectNeeds, decodeRuns, encodeRuns } from './orthoCrops.js'
 import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
-import { orthoFilesBytes, orthoPhotoRoom } from './orthoMemory.js'
+import { orthoFilesBytes } from './orthoMemory.js'
 import { RUN_DEFAULTS, colourFromMap, countColoured, finishWindow, gridProjection } from './orthoColour.js'
 
 // The highest matching cost left in the depth maps, given the settings of the run that
@@ -332,14 +332,15 @@ export async function orthorectifyStreamed(
 //   (% of the short side, O4a feathering; 0 = hard seams), opts.blockSize (default ORTHO_BLOCK),
 //   opts.normalBlock (the block side of the same run with memory to spare, a multiple of
 //   blockSize: the ortho is then that run's bits in every frame), opts.cacheBytes (map cache
-//   budget, default 1 GiB), opts.photoBytes (memory for the photos kept, default no limit;
-//   a mosaic's labels past opts.labelBytes come out of it), opts.photoExpected(mi, tiles)
-//   (what is kept of a photo),
+//   budget, default 1 GiB), opts.photoBytes (memory for the photos kept, default no limit),
+//   opts.photoExpected(mi, tiles) (what is kept of a photo),
 //   opts.mapsResident (the maps are already in memory).
 // hooks: { loadImage (as orthorectifyStreamed's), loadStatsImage (the gain pass's
 //   photos; default loadImage), spill (files for the photos past opts.photoBytes:
-//   orthoPhotos.js createPhotoClient), onPhotos(bytes, labelBytes) (awaited: what the run
-//   keeps of its photos and of its labels, once known), warn(text),
+//   orthoPhotos.js createPhotoClient), onLabels(bytes, groupBlocks) (what a
+//   mosaic's labels take, once known, with the blocks of a group → { cacheBytes, photoBytes,
+//   photoPrefetch }: the memory from there on), onPhotos(bytes) (awaited: what is kept of the
+//   photos), warn(text),
 //   onProgress(done, total, survey) —
 //   `survey` is the survey's own view count while it runs (its visits cost more than a
 //   block's, so a time left counts it alone), else null,
@@ -489,7 +490,8 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     ...(labelling ? visitSequence(groupMaps, 0, 1) : []),
     ...(colouring ? visitSequence(groupMaps, colourFrom, passes) : []),
   ]
-  const cacheBytes = cacheTotal - (grouping.size - 1) * (opts.blockBytes ?? 0)
+  const cacheFor = (bytes) => bytes - (grouping.size - 1) * (opts.blockBytes ?? 0)
+  const cacheBytes = cacheFor(cacheTotal)
   // The photos of the colour passes: of all the workers (hooks.photos), else this run's own,
   // made once it is known what is read of them.
   let photos = hooks.photos ?? null
@@ -640,18 +642,24 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   const uses = countUses(runGroups.flatMap((gi, k) => (taken.get(gi) === false ? [] : [groupUsers(gi, k)])))
   let broker = null
   if (!photos && loadImage) {
-    const labelBytes = labels.reduce((n, runs) => n + (runs?.byteLength ?? 0), 0)
-    const memory = { photoBytes: opts.photoBytes ?? Infinity, labelBytes: opts.labelBytes ?? Infinity }
+    let memory = { photoBytes: opts.photoBytes ?? Infinity }
+    if (mosaic && hooks.onLabels) {
+      memory = hooks.onLabels(
+        labels.reduce((n, runs) => n + (runs?.byteLength ?? 0), 0),
+        grouping.size,
+      )
+      visits.resize({ ...memory, cacheBytes: cacheFor(memory.cacheBytes) })
+    }
     const expected = (mi) => opts.photoExpected?.(mi, needs?.of(mi) ?? null) ?? 0
     const all = [...uses.keys()].reduce((n, mi) => n + expected(mi), 0)
-    await hooks.onPhotos?.(all, labelBytes)
-    broker = createPhotoBroker({ uses, limitBytes: orthoPhotoRoom(memory, labelBytes), expected })
+    await hooks.onPhotos?.(all)
+    broker = createPhotoBroker({ uses, limitBytes: memory.photoBytes, expected })
     photos = createPhotoClient({
       broker,
       decode: loadImage,
       needs,
       spill: hooks.spill ?? null,
-      filesBytes: orthoFilesBytes(memory, all, labelBytes),
+      filesBytes: orthoFilesBytes(memory, all),
       warn: hooks.warn,
     })
   }

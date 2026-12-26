@@ -38,12 +38,13 @@ import {
 import { countUses, createPhotoBroker } from '../../core/products/orthoPhotos.js'
 import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
 import {
+  describeLabelFit,
+  fitOrthoLabels,
   orthoFilesBytes,
   orthoPeakBytes,
-  orthoPhotoRoom,
   orthoStorageShortage,
 } from '../../core/products/orthoMemory.js'
-import { unionMaps } from '../../core/products/orthoPlan.js'
+import { dealGroupRuns, unionMaps } from '../../core/products/orthoPlan.js'
 import { orthoSpillFolder } from '../../utils/opfs/orthoSpill.js'
 import { createBlockProgress, createStepProgress, createLogPacer } from '../../utils/blockProgress.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -857,11 +858,13 @@ export function createProductRuns({
       })
     const PLAN = 0.1 // the bar's share of the survey and plan
     const planProgress = progressShare(onProgress, 0, PLAN, 'orthoPlan')
-    const { plan, shares, width, height } = await workerOrthoPlan(
+    const planned = await workerOrthoPlan(
       { ...input, settings: { ...input.settings, orthoShares: want } },
       // The worker tags the survey as orthorectifying, as on one worker: here it is the plan.
       { onLog, worker: 0, onProgress: (d, t, lbl, f) => planProgress(d, t, lbl, f) },
     )
+    const { width, height } = planned
+    let { plan, shares } = planned
     // The workers read the plan's surface, where they can share it: not a copy each.
     const { grid, pos: _pos, idx: _idx, ...surface } = input.surface
     const shared = plan.built
@@ -985,18 +988,32 @@ export function createProductRuns({
     // photo goes through a temporary file.
     const canShare = !!plan.built
     const photosBytes = [...uses.keys()].reduce((n, mi) => n + expected(mi), 0)
-    const labelBytes = (seen?.labels ?? []).reduce((n, runs) => n + runs.byteLength, 0)
-    const room = canShare ? orthoPhotoRoom(plan.memory, labelBytes) : 0
+    if (mosaic) {
+      const labelBytes = seen.labels.reduce((n, runs) => n + runs.byteLength, 0)
+      const memory = fitOrthoLabels(plan.memory, labelBytes, plan.groupBlocks)
+      const changed = describeLabelFit(plan.memory, memory)
+      if (changed) log(`Orthophoto: ${changed}`, 'info', 'Products')
+      if (memory.workers < shares.length) {
+        shares = dealGroupRuns(
+          plan.groupMaps.map((maps) => maps.length),
+          memory.workers,
+        )
+        // The workers left out go, with what their label pass left behind; the first holds
+        // the GeoTIFF.
+        releaseIdleWorkers({ keep: [0] })
+      }
+      plan = { ...plan, memory }
+    }
+    const room = canShare ? plan.memory.photoBytes : 0
     const broker = createPhotoBroker({ uses, limitBytes: room, expected })
-    // What the photos and the labels take is known now: the run's peak, often below what the
-    // plan left them, and its temporary files.
-    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0, labelBytes)
+    // What the photos take is known now: the run's peak, often below what the plan left them,
+    // and its temporary files.
+    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0)
     if (!step.reserve(peak)) throw step.refusal(peak, 'ortho')
-    const filesBytes = canShare ? orthoFilesBytes(plan.memory, photosBytes, labelBytes) : photosBytes
+    const filesBytes = canShare ? orthoFilesBytes(plan.memory, photosBytes) : photosBytes
     log(
       `Orthophoto: ${formatBytes(photosBytes)} of the photos is read, ${formatBytes(room)} may stay in memory` +
-        (filesBytes ? `, about ${formatBytes(filesBytes)} goes to temporary files` : '') +
-        (mosaic ? `; the labels take ${formatBytes(labelBytes)} (planned ${formatBytes(plan.memory.labelBytes)})` : ''),
+        (filesBytes ? `, about ${formatBytes(filesBytes)} goes to temporary files` : ''),
       'debug',
       'Products',
     )

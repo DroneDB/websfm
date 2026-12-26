@@ -19,8 +19,12 @@ export default {
   toast: {
     reduced: '{step}: reduced result',
     refused: '{step}: not enough memory',
+    filesFull: '{step}: not enough browser storage',
   },
   refused: '{step} did not start: it needs about {need} of memory and {available} is available. {remedy}',
+  stopped: '{step} stopped: it needs about {need} of memory and {available} is available. {remedy}',
+  filesFull:
+    'The photos that do not fit in memory need about {need} of browser storage for temporary files, and {full, select, yes {it is full} other {{free} of it is free}}{why, select, none {} other { ({why})}}. {remedy}',
   refusedOver: 'It needs about {need} of memory and {available} is available. {remedy}',
   reduced: '{change}, so that the step fits in memory: {need} needed, {available} available.',
   change: {
@@ -45,6 +49,8 @@ export default {
       'Raise the point density sample step, set a Region, make depth maps at a lower Quality, or raise the memory budget (Settings, Compute tab).',
     dem: 'Choose a coarser cell size, set a Region, or raise the memory budget (Settings, Compute tab).',
     ortho: 'Choose a coarser cell size, or raise the memory budget (Settings, Compute tab).',
+    storage:
+      'Free storage, for example by deleting a project, or raise the memory budget (Settings, Compute tab), so that fewer photos need a file.',
     mesh: 'Set a Region around part of the scene, or raise the memory budget (Settings, Compute tab).',
     texture: 'Decimate the mesh, use smaller pages, or raise the memory budget (Settings, Compute tab).',
     sparse: 'Use fewer photos or fewer keypoints per photo, or raise the memory budget (Settings, Compute tab).',

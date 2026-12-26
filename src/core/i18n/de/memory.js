@@ -17,9 +17,13 @@ export default {
   toast: {
     reduced: '{step}: reduziertes Ergebnis',
     refused: '{step}: zu wenig Speicher',
+    filesFull: '{step}: zu wenig Browserspeicher',
   },
   refused:
     '{step} wurde nicht gestartet: Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
+  stopped: '{step} wurde abgebrochen: Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
+  filesFull:
+    'Die Fotos, die nicht in den Arbeitsspeicher passen, brauchen etwa {need} Browserspeicher für temporäre Dateien, {full, select, yes {und er ist voll} other {frei sind {free}}}{why, select, none {} other { ({why})}}. {remedy}',
   refusedOver: 'Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
   reduced: '{change}, damit der Schritt in den Speicher passt: {need} nötig, {available} verfügbar.',
   change: {
@@ -47,6 +51,8 @@ export default {
       'Erhöhen Sie die Abtastschrittweite, setzen Sie eine Region, berechnen Sie Tiefenkarten in niedrigerer Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     dem: 'Wählen Sie eine gröbere Zellgröße, setzen Sie eine Region oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     ortho: 'Wählen Sie eine gröbere Zellgröße oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    storage:
+      'Geben Sie Speicherplatz frei, zum Beispiel durch Löschen eines Projekts, oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), damit weniger Fotos eine Datei brauchen.',
     mesh: 'Setzen Sie eine Region um einen Teil der Szene oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     texture:
       'Dezimieren Sie das Mesh, verwenden Sie kleinere Seiten oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',

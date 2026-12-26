@@ -5,8 +5,20 @@ import { createPool, makeScene, orthoRuns } from './orthoRun.testutil.js'
 import { fakeDisk } from '../../utils/opfs/orthoSpill.testutil.js'
 import { RASTER_TUNING } from '../../core/tuning.js'
 
-const at = vi.hoisted(() => ({ pool: null, disk: null }))
+const at = vi.hoisted(() => ({ pool: null, disk: null, longestRun: Infinity }))
 vi.mock('../../workers/rasterPreview.js', () => ({ rasterToPng: async () => new Blob(['png']) }))
+// Labels as noisy as `longestRun` cells: the same labels, in runs of at most that many.
+vi.mock('../../core/products/orthoCrops.js', async (original) => {
+  const crops = await original()
+  const short = (v) => {
+    const parts = []
+    for (let n = (v & 0xffff) + 1; n > 0; n -= at.longestRun)
+      parts.push((v & 0xffff0000) | (Math.min(n, at.longestRun) - 1))
+    return parts
+  }
+  const encodeRuns = (plane) => Uint32Array.from([...crops.encodeRuns(plane)].flatMap(short))
+  return { ...crops, encodeRuns }
+})
 vi.mock('../../workers/computeClient.js', async () =>
   (await import('./orthoRun.testutil.js')).poolClient(() => at.pool),
 )
@@ -29,6 +41,7 @@ beforeEach(() => {
   vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 1e12, usage: 0 }) } })
   at.pool = createPool()
   at.disk = fakeDisk()
+  at.longestRun = Infinity
 })
 afterAll(() => vi.unstubAllGlobals())
 
@@ -118,6 +131,57 @@ describe('an orthophoto whose photos do not fit in memory', () => {
       expect(new Set(at.pool.shares).size).toBe(2)
       expect(got.record).toBeNull()
       expect(got.lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*QuotaExceededError/)
+    },
+    60_000,
+  )
+})
+
+describe('an orthophoto whose labels take far more than planned', () => {
+  // A run of labels for every cell: 14 MB where 1.2 MB was planned.
+  beforeEach(() => (at.longestRun = 1))
+  const flatDigest = '337fe6ab3d934119'
+  const mosaic = (orthoWorkers, megabytes) =>
+    run({ ...graphcut, orthoWorkers, memBudgetBytes: megabytes * 2 ** 20 }, flat)
+
+  it.each([
+    ['one worker', 1, 250],
+    ['three workers', 3, 640],
+  ])(
+    'stays within the budget with less for the photos and maps, and the same result: %s',
+    async (_, workers, megabytes) => {
+      const got = await mosaic(workers, megabytes)
+      expect(got.digest).toBe(flatDigest)
+      expect(got.lines.join('\n')).toMatch(/the labels take 1\d MB, 1\.\d MB was planned: /)
+      expect(Math.max(...at.pool.reserved)).toBeLessThanOrEqual(megabytes * 2 ** 20)
+      once()
+    },
+    60_000,
+  )
+
+  it('goes on with fewer workers when nothing else is left to give', async () => {
+    // (the plan of three workers at their least, as if the budget had ended there)
+    at.pool = createPool({
+      replan: ({ memory }) => {
+        Object.assign(memory, { photoBytes: 0, cacheBytes: memory.least, bytes: memory.asked.budget, labelBytes: 0 })
+        memory.asked.budget = 480 * 2 ** 20
+      },
+    })
+    const got = await mosaic(3, 900)
+    expect(got.digest).toBe(flatDigest)
+    expect(new Set(at.pool.shares).size).toBe(2)
+    expect(got.lines.join('\n')).toMatch(/workers 3 → 2/)
+  }, 60_000)
+
+  it.each([
+    ['one worker', 1, 215],
+    ['a split run', 2, 224],
+  ])(
+    'stops when no plan with the same result fits, and says so: %s',
+    async (_, workers, megabytes) => {
+      const got = await mosaic(workers, megabytes)
+      expect(got.record).toBeNull()
+      expect(got.lines.at(-1)).toMatch(/^error: .*Orthophoto stopped: it needs about \d+ MB .* is available/)
+      expect(at.pool.decodes).toEqual([])
     },
     60_000,
   )

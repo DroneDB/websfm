@@ -4,6 +4,12 @@
 // (its cut, orthoCrops.js) stays in memory, or in a temporary file where the memory for the
 // photos is full, until the last group of blocks that reads it is done.
 //
+// No run can stand still over its photos, in whatever order the workers take the groups and
+// ask ahead. The broker never holds an owner back: with the memory full it says "to a file".
+// An owner has asked for nothing else in that load: it decodes, writes, and puts or gives up
+// the photo, and those who wait for it wait for that alone. A photo is counted out only once
+// it is there and its last group is done, so none is freed under a reader or decoded twice.
+//
 // One broker serves the run: in the worker for a run of one worker, on the page for a
 // split one (stores/reconstruction/productRuns.js). Each worker has a client. Pure.
 

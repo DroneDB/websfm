@@ -101,16 +101,16 @@ export function makeScene({ curved = true } = {}) {
 
 /** The photo decoder of a worker: compute.worker.js rasterize, with what the browser holds
  *  beside the pixels meanwhile (the file, the bitmap, the canvas). `log`: the photos decoded
- *  at full size, as the blocks read them (the survey reads them coarse); `ms(k)`: how long
- *  photo k takes. */
-export const photoDecoder = (log, ms) => async (url, maxDim) => {
+ *  at full size, as the blocks read them (the survey reads them coarse); `wait(k)`: until
+ *  photo k is decoded. */
+export const photoDecoder = (log, wait) => async (url, maxDim) => {
   const k = Number(url.split(':')[1]),
     [natW, natH] = PHOTO
   const scale = Math.min(1, maxDim / Math.max(natW, natH))
   const w = Math.round(natW * scale),
     h = Math.round(natH * scale)
   const held = [new Uint8Array(0.6 * natW * natH), new Uint8Array(4 * natW * natH), new Uint8Array(4 * w * h)]
-  await new Promise((resolve) => setTimeout(resolve, ms(k)))
+  await wait(k)
   if (scale === 1) log.push(k)
   const data = new Uint8ClampedArray(4 * w * h),
     words = new Uint32Array(data.buffer)
@@ -139,50 +139,120 @@ export function posted(v) {
   if (v instanceof Map) return new Map([...v].map(([k, x]) => [k, posted(x)]))
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, posted(x)]))
 }
-const later = (fn) => setImmediate(fn)
+const timers = {
+  post: (_, fn) => setImmediate(fn),
+  wait: (_, ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}
 
 /**
- * `writeMs`: how long the writer takes for a block; `decodeMs(k)`: a worker for photo k.
+ * The order of a run's messages, decodes, reads and writes, drawn from `seed`: one at a time
+ * happens, any of those under way but for the messages of one sender to one receiver, which
+ * arrive as they were sent. When nothing is under way and the run is not over, all of it
+ * waits: `run` rejects then, with who waits for what (`waiting()`).
+ */
+export function randomSchedule(seed) {
+  const rnd = random(seed)
+  const queues = new Map() // channel → what happens there, in order
+  let last = 0
+  const post = (channel, fn) => queues.set(channel, [...(queues.get(channel) ?? []), fn])
+  return {
+    random: rnd,
+    post,
+    wait: (what) => new Promise((resolve) => post(`${what} ${last++}`, resolve)),
+    async run(start, waiting) {
+      let over = false
+      const end = start().finally(() => (over = true))
+      end.catch(() => {})
+      while (!over) {
+        // (what one event leads to is done, or under way itself, before the next)
+        await new Promise((resolve) => setImmediate(resolve))
+        if (over) break
+        const channels = [...queues.keys()]
+        if (!channels.length) throw new Error(`nothing happens any more: ${waiting()}`)
+        const channel = channels[Math.floor(rnd() * channels.length)]
+        const [fn, ...rest] = queues.get(channel)
+        if (rest.length) queues.set(channel, rest)
+        else queues.delete(channel)
+        fn()
+      }
+      return end
+    },
+  }
+}
+
+/**
+ * `writeMs`: how long the writer takes for a block; `decodeMs(k)`: a worker for photo k;
+ * `schedule`: randomSchedule's instead; `replan(plan)`: the plan of a split run, to change;
+ * `refuse(k)`: whether the browser has no memory for photo k this time.
  * → { call(worker, op, args, onEvent), decodes, waiting (per worker, the most of its blocks
  *     that were sent and not yet written), reserved (the run's projected peaks), shares (per
- *     share of the colour: its worker), labelled (per share: the blocks it got labels of) }
+ *     share of the colour: its worker), labelled (per share: the blocks it got labels of),
+ *     busy() (what the jobs under way wait for) }
  */
-export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5 } = {}) {
+export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedule = timers, replan, refuse } = {}) {
   const ops = new Map()
   const pool = { decodes: [], waiting: new Map(), reserved: [], shares: [], labelled: [] }
+  const jobs = new Map() // each job under way, by its message → the photos it asked for
   const open = new Map() // worker → its blocks not written
   const workerAt = (k) => {
-    if (!ops.has(k)) ops.set(k, makeOrthoOps({ rasterize: photoDecoder(pool.decodes, decodeMs) }))
+    if (!ops.has(k))
+      ops.set(
+        k,
+        makeOrthoOps({
+          rasterize: photoDecoder(pool.decodes, async (p) => {
+            await schedule.wait('decode', decodeMs(p))
+            if (refuse?.(p)) throw new RangeError('Array buffer allocation failed')
+          }),
+        }),
+      )
     return ops.get(k)
   }
   const count = (k, d) => {
     open.set(k, (open.get(k) ?? 0) + d)
     pool.waiting.set(k, Math.max(pool.waiting.get(k) ?? 0, open.get(k)))
   }
+  pool.busy = () =>
+    [...jobs.values()]
+      .map(({ k, op, asks }) => {
+        const photos = asks.size ? `, asked for photos ${[...asks.values()].join(' and ')}` : ''
+        return `${op} on worker ${k}${photos}${op === 'orthoShare' ? `, ${open.get(k) ?? 0} blocks not written` : ''}`
+      })
+      .join('; ')
   pool.call = (k, op, args, onEvent) => {
     const message = [posted(args)]
+    const job = { k, op, token: op === 'orthoShare' ? args[3].token : null, asks: new Map() }
+    jobs.set(message, job)
     const emit = (ev, evArgs) => {
       const copy = posted(evArgs)
       if (ev === 'block') count(k, 1)
-      later(() => {
+      if (ev === 'photo' && evArgs[0] === 'ask') job.asks.set(evArgs[2], evArgs[1])
+      schedule.post(`from ${k}`, () => {
         if (ev === 'reserve') pool.reserved.push(copy[0].bytes)
         else onEvent?.(ev, copy)
       })
     }
     return new Promise((resolve, reject) => {
-      later(async () => {
-        if (op === 'orthoCogAdd' && writeMs) await new Promise((r) => setTimeout(r, writeMs))
-        if (op === 'orthoReply' && args[1].written) count(k, -1)
+      const answer = (settle, value) =>
+        schedule.post(`from ${k}`, () => {
+          jobs.delete(message)
+          settle(value)
+        })
+      schedule.post(`to ${k}`, async () => {
+        if (op === 'orthoCogAdd' && writeMs) await schedule.wait('write', writeMs)
+        if (op === 'orthoReply') {
+          if (args[1].written) count(k, -1)
+          for (const j of jobs.values()) if (j.token === args[0]) j.asks.delete(args[1].ask)
+        }
         if (op === 'orthoShare') {
           pool.shares.push(k)
           pool.labelled.push(Object.keys(args[3].mosaic?.labels ?? {}).length)
         }
         try {
           const { result } = await workerAt(k)[op](message.pop(), { emit })
-          const copy = posted(result)
-          later(() => resolve(copy))
+          if (op === 'orthoPlan') replan?.(result.plan)
+          answer(resolve, posted(result))
         } catch (err) {
-          later(() => reject(err))
+          answer(reject, err)
         }
       })
     })

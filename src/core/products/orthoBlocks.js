@@ -38,6 +38,26 @@ export function maxWindow(W, H, B, halo, align) {
   return { ew: Math.min(W, ext), eh: Math.min(H, ext) }
 }
 
+// The part of a side of `size` cells that the window of the block at `at` spans: its core
+// and the halo, clipped to the grid and rounded out to the pyramid lattice.
+const windowSpan = (at, size, { B, halo, align }) => [
+  Math.max(0, Math.floor((at - halo) / align) * align),
+  Math.min(size, Math.ceil((Math.min(size, at + B) + halo) / align) * align),
+]
+
+/** The cells of all the block windows together: the halos overlap. */
+export function orthoWindowCells({ width, height, blockSize = ORTHO_BLOCK, halo, align }) {
+  const along = (size) => {
+    let cells = 0
+    for (let at = 0; at < size; at += blockSize) {
+      const [from, to] = windowSpan(at, size, { B: blockSize, halo, align })
+      cells += to - from
+    }
+    return cells
+  }
+  return along(width) * along(height)
+}
+
 // The block layout and per-cell working bytes of a tiled run, for the caller's preflight.
 // Per extended-window cell: height 4 + mask 1 + rgba 4 + label 2 + the gap fill's sample
 // flags 1 + the stats' luma 4, plus the blend's state: 8 'best' / 32 'average' / for
@@ -154,10 +174,8 @@ export function blockWindows({ geom, B, nbx, nby, halo, align, blockLo, blockHi,
         row0 = by * B,
         bw = Math.min(B, W - col0),
         bh = Math.min(B, H - row0)
-      const ex0 = Math.max(0, Math.floor((col0 - halo) / align) * align),
-        ey0 = Math.max(0, Math.floor((row0 - halo) / align) * align)
-      const ex1 = Math.min(W, Math.ceil((col0 + bw + halo) / align) * align),
-        ey1 = Math.min(H, Math.ceil((row0 + bh + halo) / align) * align)
+      const [ex0, ex1] = windowSpan(col0, W, { B, halo, align }),
+        [ey0, ey1] = windowSpan(row0, H, { B, halo, align })
       let lo = Infinity,
         hi = -Infinity
       for (let ny = Math.max(0, by - reach); ny <= Math.min(nby - 1, by + reach); ny++) {

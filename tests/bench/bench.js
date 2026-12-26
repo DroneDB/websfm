@@ -892,6 +892,12 @@ const jsonOf = (value) => JSON.stringify(value, (_, v) => (ArrayBuffer.isView(v)
 
 // A dense cloud that gets an octree in the background and has none yet.
 const withoutOctree = (c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS
+// Whether an octree is being written: the app holds the lock of its name from the first job
+// to the last, also of a build it stops or gives up (heldLock.js puts its prefix before it).
+async function octreeBuilding() {
+  const { held, pending } = await navigator.locks.query()
+  return [...held, ...pending].some((l) => l.name.includes(opfs.lodBuildLock('')))
+}
 
 window.bench = {
   // `name`: which octree, or the stage that made the textured mesh.
@@ -911,10 +917,11 @@ window.bench = {
   async octreesIdle() {
     let busyAt = performance.now()
     for (;;) {
-      if (probe.openBuilds()) busyAt = performance.now()
+      if (await octreeBuilding()) busyAt = performance.now()
       else if (!recon.clouds.some(withoutOctree) || performance.now() - busyAt > 2000) break
       await new Promise((r) => setTimeout(r, 50))
     }
+    probe.endBuilds()
     await flushPersistence().catch(() => {})
     return recon.clouds.filter(withoutOctree).map((c) => c.id)
   },

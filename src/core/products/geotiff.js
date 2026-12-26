@@ -24,7 +24,7 @@
 //                                  // the DOM/worker layer, not this pure path).
 //   predictor?: number            // TIFF Predictor tag (1 = none, 2 = horizontal, 3 = floating
 //                                  // point), only with compression 8. `data` must ALREADY be
-//                                  // predicted (applyPredictor) before it was deflated.
+//                                  // predicted (predictInPlace) before it was deflated.
 
 const TYPE = { SHORT: 3, LONG: 4, DOUBLE: 12, ASCII: 2 }
 
@@ -56,7 +56,7 @@ function doubleArrayBytes(vals) {
 // before. 3, for Float32, gathers a row's bytes by significance (most significant first) and
 // then takes byte differences, a pixel's samples apart. The writers of this file put the tag
 // from the `predictor` of a file's spec or plan, so whoever compresses bytes of such a file
-// hands them through applyPredictor first.
+// hands them through predictInPlace first.
 const PREDICTABLE = {
   2: ({ bits, format }) => (bits === 8 || bits === 16) && (format === 1 || format === 2),
   3: ({ bits, format }) => bits === 32 && format === 3,
@@ -70,43 +70,44 @@ function checkPredictor(predictor, samples, compression) {
 }
 
 /**
- * A predicted COPY of `bytes`: whole rows of `width` pixels of interleaved little-endian
- * `samples` (a tile, a strip). `bytes` is left as it is; predictor 1 returns it.
+ * Applies `predictor` to `bytes` where they are: whole rows of `width` pixels of interleaved
+ * little-endian `samples` (a tile, a strip). Only for bytes nobody else reads (a tile just
+ * cut, a copy): hand it a copy of a caller's array. → `bytes`
  */
-export function applyPredictor(bytes, { predictor = 1, width, samples }) {
+export function predictInPlace(bytes, { predictor = 1, width, samples }) {
   if (predictor === 1) return bytes
   checkPredictor(predictor, samples)
   const spp = samples.length,
     size = samples[0].bits / 8,
     row = width * spp * size
   if (!(row > 0) || bytes.length % row) throw new Error('GeoTIFF: a predictor works on whole rows')
-  const out = new Uint8Array(bytes.length)
-  if (predictor === 3) {
-    const words = width * spp
-    for (let r = 0; r < bytes.length; r += row) {
-      for (let i = 0; i < words; i++) {
-        const at = r + 4 * i
-        out[r + i] = bytes[at + 3]
-        out[r + words + i] = bytes[at + 2]
-        out[r + 2 * words + i] = bytes[at + 1]
-        out[r + 3 * words + i] = bytes[at]
-      }
-      // From the end, so that each byte is taken from one not yet changed.
-      for (let i = r + row - 1; i >= r + spp; i--) out[i] -= out[i - spp]
-    }
-  } else if (size === 1) {
-    for (let r = 0; r < bytes.length; r += row) {
-      for (let i = r; i < r + spp; i++) out[i] = bytes[i]
-      for (let i = r + spp; i < r + row; i++) out[i] = bytes[i] - bytes[i - spp]
-    }
-  } else {
-    out.set(bytes)
-    const values = new Uint16Array(out.buffer),
+  if (predictor === 3) differenceFloatRows(bytes, row, spp)
+  else if (size === 2) {
+    const values = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2),
       across = row / 2
     for (let r = 0; r < values.length; r += across)
       for (let i = r + across - 1; i >= r + spp; i--) values[i] -= values[i - spp]
+  } else
+    for (let r = 0; r < bytes.length; r += row)
+      // From the end, so that each sample is taken from one not yet changed.
+      for (let i = r + row - 1; i >= r + spp; i--) bytes[i] -= bytes[i - spp]
+  return bytes
+}
+
+// Predictor 3: each row's bytes by significance, then their differences.
+function differenceFloatRows(bytes, row, spp) {
+  const words = row / 4,
+    from = new Uint8Array(row)
+  for (let r = 0; r < bytes.length; r += row) {
+    from.set(bytes.subarray(r, r + row))
+    for (let i = 0; i < words; i++) {
+      bytes[r + i] = from[4 * i + 3]
+      bytes[r + words + i] = from[4 * i + 2]
+      bytes[r + 2 * words + i] = from[4 * i + 1]
+      bytes[r + 3 * words + i] = from[4 * i]
+    }
+    for (let i = r + row - 1; i >= r + spp; i--) bytes[i] -= bytes[i - spp]
   }
-  return out
 }
 
 export function writeGeoTiff(spec) {
@@ -225,7 +226,7 @@ export function writeGeoTiff(spec) {
 // first, then the strips in order, so the header can be written before any strip is
 // read back. `strips` = Uint8Array or { length, part } (a Blob part, as assembleCog
 // takes), ceil(height / rowsPerStrip) of them, each the rows' interleaved samples —
-// raw, or deflated when `compression` is 8 (each through applyPredictor first when the spec
+// raw, or deflated when `compression` is 8 (each through predictInPlace first when the spec
 // names a `predictor`). → Uint8Array, or the parts for a Blob.
 export function assembleStripTiff(spec, strips, { parts = false } = {}) {
   const {
@@ -595,7 +596,7 @@ export function planCog(spec) {
   for (let li = levels.length - 1; li >= 0; li--) {
     cut[li].tiles.forEach((t, ti) => {
       order.push({ li, ti })
-      tiles.push(applyPredictor(t, { predictor, width: tileSize, samples }))
+      tiles.push(predictInPlace(t, { predictor, width: tileSize, samples })) // t: cutTiles' own
     })
   }
   const plan = {
@@ -910,7 +911,7 @@ export function createCogBuilder(spec, { blockSize = 2048, compress = null, prev
   const packed = levels.map((_, li) => new Array(tileCounts[li]).fill(null))
   const pack = async (li, tiles, tx0, ty0, nAcross) => {
     const out = compress
-      ? await Promise.all(tiles.map((t) => compress(applyPredictor(t, { predictor, width: tileSize, samples }))))
+      ? await Promise.all(tiles.map((t) => compress(predictInPlace(t, { predictor, width: tileSize, samples }))))
       : tiles
     out.forEach((t, i) => {
       packed[li][(ty0 + Math.floor(i / nAcross)) * across[li] + tx0 + (i % nAcross)] = t

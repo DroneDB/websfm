@@ -8,7 +8,7 @@ import { MAX_FLOAT64_XYZ_POINTS } from '../bufferLimit.js'
 import {
   writeGeoTiff,
   writeCogDeflate,
-  applyPredictor,
+  predictInPlace,
   geoKeysForEpsg,
   demGdalMetadata,
   rasterStats,
@@ -1051,7 +1051,8 @@ export async function demToGeoTiff(dem, { crs = {}, nodata = -9999, deflate = nu
     predictor = 1
   if (deflate) {
     predictor = 3
-    strip = await deflate(applyPredictor(strip, { predictor, width, samples }))
+    // `strip` is `buf`, this function's own copy of the heights: predicted where it is.
+    strip = await deflate(predictInPlace(strip, { predictor, width, samples }))
     compression = 8
   }
   return writeGeoTiff({

@@ -11,7 +11,7 @@ import {
   demGdalMetadata,
   gdalBandNames,
   assembleStripTiff,
-  applyPredictor,
+  predictInPlace,
 } from './geotiff.js'
 
 // Minimal baseline-TIFF reader (little-endian) — enough to verify the writer.
@@ -965,6 +965,7 @@ describe('predictors', () => {
     'keeps every byte of %s, on every level, tiled and in strips',
     async (_, Type, bits, format, spp, predictor, value) => {
       const data = make(Type, spp, value)
+      if (Type === Float32Array) new Uint32Array(data.buffer).set([0x80000000, 0x7fc01234, 0xffc00001], 1) // -0, NaNs
       const untouched = bytesOf(data).slice()
       const samples = Array.from({ length: spp }, () => ({ bits, format }))
       const spec = {
@@ -989,6 +990,16 @@ describe('predictors', () => {
         expect(level.cells.equals(plain[i].cells)).toBe(true)
       })
 
+      // The same pixels in a BigTIFF.
+      const { plan, tiles } = planCog({ ...spec, predictor, data })
+      const packed = []
+      for (const t of tiles) packed.push(await deflateBytes(t))
+      const big = await decoded(assembleCog(plan, packed, { compression: 8, bigTiff: true }))
+      big.forEach((level, i) => {
+        expect(level.predictor).toBe(predictor)
+        expect(level.cells.equals(plain[i].cells)).toBe(true)
+      })
+
       // The same file from blocks.
       const builder = createCogBuilder(
         { ...spec, predictor, ArrayType: Type },
@@ -1000,7 +1011,7 @@ describe('predictors', () => {
 
       // One strip, and strips of 10 rows with a shorter last one.
       const rowBytes = w * spp * (bits / 8)
-      const pack = (bytes) => deflateBytes(applyPredictor(bytes, { predictor, width: w, samples }))
+      const pack = (bytes) => deflateBytes(predictInPlace(bytes.slice(), { predictor, width: w, samples }))
       const stripped = { ...spec, predictor, compression: 8 }
       const strips = []
       for (let y = 0; y < h; y += 10)
@@ -1021,9 +1032,9 @@ describe('predictors', () => {
     const float = [{ bits: 32, format: 3 }],
       byte = [{ bits: 8, format: 1 }]
     const bytes = new Uint8Array(16)
-    expect(() => applyPredictor(bytes, { predictor: 2, width: 4, samples: float })).toThrow('does not fit')
-    expect(() => applyPredictor(bytes, { predictor: 3, width: 4, samples: byte })).toThrow('does not fit')
-    expect(() => applyPredictor(bytes, { predictor: 2, width: 3, samples: byte })).toThrow('whole rows')
+    expect(() => predictInPlace(bytes, { predictor: 2, width: 4, samples: float })).toThrow('does not fit')
+    expect(() => predictInPlace(bytes, { predictor: 3, width: 4, samples: byte })).toThrow('does not fit')
+    expect(() => predictInPlace(bytes, { predictor: 2, width: 3, samples: byte })).toThrow('whole rows')
     const spec = { ...cogBase, width: 2, height: 2, predictor: 3 }
     expect(() => writeCog({ ...spec, data: new Float32Array(4) })).toThrow('compressed')
     expect(() => createCogBuilder({ ...spec, ArrayType: Float32Array })).toThrow('compressed')

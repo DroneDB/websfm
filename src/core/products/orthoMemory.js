@@ -14,6 +14,11 @@ import {
 } from './orthoBlocks.js'
 import { mosaicMode, orthoHalo } from './orthoMosaic.js'
 
+/** The peak of a run on plan `memory` that keeps `photos` bytes of its photos: those past
+ *  the plan's share of the memory go to files. */
+export const orthoPeakBytes = (memory, photos) =>
+  Math.ceil(memory.bytes - memory.photoBytes + Math.min(memory.photoBytes, photos))
+
 // Run-length labels (orthoCrops.js encodeRuns), bytes per ortho cell: 4 B a run, and runs of
 // a dozen cells or more; the windows overlap.
 const LABEL_BYTES_PER_CELL = 0.5

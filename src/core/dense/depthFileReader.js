@@ -29,13 +29,11 @@ export async function readWhole(
 
 // File/Blob handles are structured-cloned without materializing their bytes.
 // Each call owns one map; callers release it before requesting its replacement.
-// `normals: false` leaves the normal plane unread (4 B/px, 12 in maps saved before): the
-// orthophoto never uses it.
 // `local`: see readWhole (also for the readers below).
-export async function readDepthFiles(entry, { normals = true, local = false } = {}) {
+export async function readDepthFiles(entry, { local = false } = {}) {
   const buffers = {}
   for (const [key, file] of Object.entries(entry.files)) {
-    buffers[key] = file && (normals || key !== 'nrm') ? await readWhole(file, { local }) : null
+    buffers[key] = file ? await readWhole(file, { local }) : null
   }
   const map = deserializeDepthMap(entry, buffers)
   if (!map) throw new Error(`Corrupt depth map ${entry.uuid}; recompute depth maps`)

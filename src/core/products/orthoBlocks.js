@@ -173,8 +173,8 @@ export function partsOfNormal(blocks, { normal, B, nbx, nby, blockLo, blockHi, .
   if (!Number.isInteger(f)) throw new Error(`orthorectifyTiled: blocks of ${B} are no part of blocks of ${normal}`)
   const nx = Math.ceil(nbx / f),
     ny = Math.ceil(nby / f)
-  const lo = new Float64Array(nx * ny).fill(Infinity),
-    hi = new Float64Array(nx * ny).fill(-Infinity)
+  const lo = fillArray(new Float64Array(nx * ny), Infinity),
+    hi = fillArray(new Float64Array(nx * ny), -Infinity)
   const at = (bi) => Math.floor(Math.floor(bi / nbx) / f) * nx + Math.floor((bi % nbx) / f)
   for (let bi = 0; bi < blocks.length; bi++) {
     lo[at(bi)] = Math.min(lo[at(bi)], blockLo[bi])

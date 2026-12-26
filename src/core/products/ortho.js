@@ -335,7 +335,8 @@ export async function orthorectifyStreamed(
 //   opts.mapsResident (the maps are already in memory).
 // hooks: { loadImage (as orthorectifyStreamed's), loadStatsImage (the gain pass's
 //   photos; default loadImage), spill (files for the photos past opts.photoBytes:
-//   orthoPhotos.js createPhotoClient), warn(text), onProgress(done, total, survey) —
+//   orthoPhotos.js createPhotoClient), onPhotos(bytes) (what the run keeps of its photos, once
+//   known, with opts.photoExpected), warn(text), onProgress(done, total, survey) —
 //   `survey` is the survey's own view count while it runs (its visits cost more than a
 //   block's, so a time left counts it alone), else null,
 //   onBlocksStart(blockCount) — once, after the mosaic survey, before the first block,
@@ -640,6 +641,8 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
       limitBytes: opts.photoBytes ?? Infinity,
       expected: opts.photoExpected ? (mi) => opts.photoExpected(mi, needs?.of(mi) ?? null) : undefined,
     })
+    if (opts.photoExpected)
+      hooks.onPhotos?.([...uses.keys()].reduce((n, mi) => n + opts.photoExpected(mi, needs?.of(mi) ?? null), 0))
     photos = createPhotoClient({ broker, decode: loadImage, needs, spill: hooks.spill ?? null, warn: hooks.warn })
   }
   for (const [k, gi] of runGroups.entries()) {

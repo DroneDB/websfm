@@ -37,6 +37,7 @@ import {
 } from '../../workers/computeClient.js'
 import { countUses, createPhotoBroker } from '../../core/products/orthoPhotos.js'
 import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
+import { orthoPeakBytes } from '../../core/products/orthoMemory.js'
 import { unionMaps } from '../../core/products/orthoPlan.js'
 import { orthoSpillFolder } from '../../utils/opfs/orthoSpill.js'
 import { createBlockProgress, createStepProgress, createLogPacer } from '../../utils/blockProgress.js'
@@ -846,7 +847,6 @@ export function createProductRuns({
       return workerGenerateOrtho(input, {
         onLog,
         onProgress: (d, t, lbl, f, phase) => onProgress?.(d, t, lbl, f, phase),
-        onEvent: (ev, [bytes]) => ev === 'memory' && step.reserve(bytes),
       })
     const PLAN = 0.1 // the bar's share of the survey and plan
     const planProgress = progressShare(onProgress, 0, PLAN, 'orthoPlan')
@@ -855,7 +855,6 @@ export function createProductRuns({
       // The worker tags the survey as orthorectifying, as on one worker: here it is the plan.
       { onLog, worker: 0, onProgress: (d, t, lbl, f) => planProgress(d, t, lbl, f) },
     )
-    step.reserve(plan.memory.bytes)
     // The workers read the plan's surface, where they can share it: not a copy each.
     const { grid, pos: _pos, idx: _idx, ...surface } = input.surface
     const shared = plan.built
@@ -984,8 +983,9 @@ export function createProductRuns({
       limitBytes: canShare ? plan.memory.photoBytes : 0,
       expected,
     })
-    // What the photos take is known now: often less than the plan left them.
-    step.reserve(plan.memory.bytes - Math.max(0, plan.memory.photoBytes - photosBytes))
+    // What the photos take is known now: the run's peak, often below what the plan left them.
+    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0)
+    if (!step.reserve(peak)) throw step.refusal(peak, 'ortho')
 
     const nBlocks = Math.ceil(width / plan.memory.blockSize) * Math.ceil(height / plan.memory.blockSize)
     // Groups finish their blocks in bursts: the map visits give the time left.

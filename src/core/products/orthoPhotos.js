@@ -119,7 +119,7 @@ export function createPhotoClient({
       return null
     }
     counts.decoded++
-    const cut = cutPhoto(photo, needs ? needs.of(mi) : null, toFile ? undefined : alloc)
+    const cut = cutPhoto(photo, needs ? needs.of(mi) : null, m, toFile ? undefined : alloc)
     const { data, ...value } = { ...cut, scale: photo.scale ?? null, ...(mapOf ? {} : { map: photo.map ?? null }) }
     if (toFile && spill) {
       try {

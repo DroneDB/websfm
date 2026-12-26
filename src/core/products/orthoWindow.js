@@ -25,9 +25,9 @@ export const newLabels = (n, opts, nMaps) =>
   opts.blend !== 'average' && nMaps < NO_LABEL ? new Uint16Array(n).fill(NO_LABEL) : null
 
 // A decoded photo: RGBA, or packed RGB with `channels: 3` (the products worker's loader),
-// whole or cut to part of its rows (orthoCrops.js).
+// whole or cut to some of its tiles (orthoCrops.js).
 export const samplePhoto = (photo, x, y, px) =>
-  photo.rows
+  photo.tiles
     ? sampleCut(photo, x, y, px)
     : (photo.channels === 3 ? sampleRgbBilinear : sampleRgbaBilinear)(
         photo.data,
@@ -39,6 +39,11 @@ export const samplePhoto = (photo, x, y, px) =>
         0,
       )
 
+/** The side of the tiles a photo's cut is kept in (orthoCrops.js cutPhoto). */
+export const PHOTO_TILE = 32
+const TILE_SHIFT = 5, // PHOTO_TILE as a shift
+  TILE_MASK = PHOTO_TILE - 1
+
 /** A sample outside the part of photo `mi` that was kept: the caller reads it whole. */
 export class CutMiss extends Error {
   constructor(mi) {
@@ -48,27 +53,35 @@ export class CutMiss extends Error {
 }
 
 // undistort.js sampleRgbBilinear on a photo's cut: the same pixels, clamped to the edges
-// of the whole photo, and the same arithmetic. Only the place of a row differs.
+// of the whole photo, and the same arithmetic. Only the place of a pixel differs.
 function sampleCut(photo, x, y, out) {
-  const { data, width: w, height: h } = photo,
-    { top, lo, hi, at } = photo.rows
+  const { data, width: w, height: h, tiles } = photo
   const x0 = Math.max(0, Math.min(w - 1, Math.floor(x)))
   const y0 = Math.max(0, Math.min(h - 1, Math.floor(y)))
   const x1 = Math.min(w - 1, x0 + 1),
     y1 = Math.min(h - 1, y0 + 1)
-  const a = y0 - top,
-    b = y1 - top
-  if (a < 0 || b >= lo.length || x0 < lo[a] || x1 >= hi[a] || x0 < lo[b] || x1 >= hi[b]) throw new CutMiss(photo.mi)
   const fx = x - x0,
     fy = y - y0
-  const i00 = at[a] + x0 * 3,
-    i10 = at[a] + x1 * 3
-  const i01 = at[b] + x0 * 3,
-    i11 = at[b] + x1 * 3
+  const nx = Math.ceil(w / PHOTO_TILE)
+  const tx0 = x0 >> TILE_SHIFT,
+    tx1 = x1 >> TILE_SHIFT,
+    row0 = (y0 >> TILE_SHIFT) * nx,
+    row1 = (y1 >> TILE_SHIFT) * nx
+  const t00 = tiles[row0 + tx0],
+    t10 = tiles[row0 + tx1],
+    t01 = tiles[row1 + tx0],
+    t11 = tiles[row1 + tx1]
+  if (t00 < 0 || t10 < 0 || t01 < 0 || t11 < 0) throw new CutMiss(photo.mi)
+  const in0 = (y0 & TILE_MASK) << TILE_SHIFT,
+    in1 = (y1 & TILE_MASK) << TILE_SHIFT
+  const i00 = t00 + 3 * (in0 + (x0 & TILE_MASK)),
+    i10 = t10 + 3 * (in0 + (x1 & TILE_MASK)),
+    i01 = t01 + 3 * (in1 + (x0 & TILE_MASK)),
+    i11 = t11 + 3 * (in1 + (x1 & TILE_MASK))
   for (let c = 0; c < 3; c++) {
-    const up = data[i00 + c] * (1 - fx) + data[i10 + c] * fx
-    const down = data[i01 + c] * (1 - fx) + data[i11 + c] * fx
-    out[c] = up * (1 - fy) + down * fy
+    const top = data[i00 + c] * (1 - fx) + data[i10 + c] * fx
+    const bot = data[i01 + c] * (1 - fx) + data[i11 + c] * fx
+    out[c] = top * (1 - fy) + bot * fy
   }
 }
 
@@ -171,8 +184,8 @@ function latticeTiles(win, grid, gp, { x0: lx, y0: ly, w: lw, h: lh, heights }) 
     ty0 = Math.floor((win.y0 - ly) / WIN_TILE)
   const nx = Math.ceil((win.x0 + win.w - lx) / WIN_TILE) - tx0,
     ny = Math.ceil((win.y0 + win.h - ly) / WIN_TILE) - ty0
-  const lo = new Float64Array(nx * ny).fill(Infinity),
-    hi = new Float64Array(nx * ny).fill(-Infinity)
+  const lo = fillArray(new Float64Array(nx * ny), Infinity),
+    hi = fillArray(new Float64Array(nx * ny), -Infinity)
   const near = new Array(nx * ny).fill(null),
     cellAff = new Array(nx * ny).fill(null)
   const data = new Float32Array(WIN_TILE * WIN_TILE),

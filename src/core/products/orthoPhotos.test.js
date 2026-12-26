@@ -79,8 +79,8 @@ function makeScene() {
 }
 const { surface, maps } = makeScene()
 
-// `lens`: 'jump' moves a strip of 3 depth-map pixels by 30 photo pixels, which a cut made
-// from the lens at every 8th pixel misses.
+// `lens`: 'jump' moves a strip of 3 depth-map pixels by 90 photo pixels, which a cut made
+// from the outlines of its tiles misses.
 function photoOf(mi, { lens = null } = {}) {
   const m = maps[mi],
     width = Math.round(m.width * PHOTO) - (mi % 4 === 3 ? 14 : 0), // (one side not covered)
@@ -91,7 +91,7 @@ function photoOf(mi, { lens = null } = {}) {
     const x = (u - m.K.cx) / m.K.fx,
       y = (v - m.K.cy) / m.K.fy,
       k = 1 - 0.08 * (x * x + y * y)
-    const jump = lens === 'jump' && u % 24 > 10 && u % 24 < 13 ? 30 : 0
+    const jump = lens === 'jump' && u % 24 > 12 && u % 24 < 15 ? 90 : 0
     return {
       x: (x * k * m.K.fx + m.K.cx + 0.5) * PHOTO - 0.5 + jump,
       y: (y * k * m.K.fy + m.K.cy + 0.5) * PHOTO - 0.5,
@@ -187,7 +187,7 @@ const variants = [
     'd7b9f1d8421419e3',
   ],
 ]
-const JUMPING_LENS = '264e11af0f642ceb' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = '9fc50b56c5dd8ac0' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.
@@ -347,12 +347,12 @@ describe('the photo broker', () => {
       },
       warn: (text) => warn.push(text),
     })
-    await expect(client.get(0)).rejects.toThrow('no memory')
+    await expect(client.get(0, maps[0])).rejects.toThrow('no memory')
     refuse = false
-    const p = await client.get(0)
-    expect(p.data.length).toBe(3 * p.width * p.height)
+    const p = await client.get(0, maps[0])
+    expect(p.data.length).toBeGreaterThanOrEqual(3 * p.width * p.height)
     expect(warn[0]).toMatch(/disk full/)
-    expect((await client.get(0)).data).toBe(p.data)
+    expect((await client.get(0, maps[0])).data).toBe(p.data)
     expect(client.counts).toMatchObject({ decoded: 1, spilled: 0 })
   })
 })

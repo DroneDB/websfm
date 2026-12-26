@@ -5,7 +5,7 @@
 import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
-import { planOrthoMemory } from '../../core/products/orthoMemory.js'
+import { orthoPeakBytes, planOrthoMemory } from '../../core/products/orthoMemory.js'
 import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
 import { createPhotoClient } from '../../core/products/orthoPhotos.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
@@ -134,6 +134,10 @@ function spillFiles(folder) {
     },
   }
 }
+
+// The run's projected peak, told to the page: its plan with `photos` bytes kept of the
+// photos, which are known only once a mosaic's cells are labelled.
+const reserve = (emit, memory, photos) => emit('reserve', [{ step: 'ortho', bytes: orthoPeakBytes(memory, photos) }])
 
 // The ortho's preview is at most 2,048 px a side (the viewers draw the tiles for detail).
 const PREVIEW_MAX = 2048
@@ -767,7 +771,7 @@ export function makeOrthoOps({ rasterize } = {}) {
 
   async function generateOrtho([input], { emit }) {
     const ctx = await orthoSetup(input, emit)
-    emit('memory', [ctx.memory.bytes])
+    reserve(emit, ctx.memory, 0)
     const t0 = performance.now()
     const builder = orthoBuilder(ctx)
     const index = createSourceIndex(ctx.width, ctx.height)
@@ -786,6 +790,7 @@ export function makeOrthoOps({ rasterize } = {}) {
         loadStatsImage: ctx.loadStatsImage,
         spill: ctx.spill,
         warn: ctx.warn,
+        onPhotos: (bytes) => reserve(emit, ctx.memory, bytes),
         onProgress: (d, t, survey) => prog.progress(d, t, survey),
         onGroup: (gi, n, size) => prog.group(gi, n, size),
         onBlocksStart: (count) => prog.blocksStart(count),
@@ -815,6 +820,7 @@ export function makeOrthoOps({ rasterize } = {}) {
   // → { plan (for orthoLabels and orthoShare), shares: [[group index…]…], width, height }
   async function orthoPlan([input], { emit }) {
     const ctx = await orthoSetup(input, emit, { split: Math.max(1, input.settings?.orthoShares ?? 1) })
+    reserve(emit, ctx.memory, 0)
     const t0 = performance.now()
     emit('progress', [0, 1, msg('progress.label.orthorectifying')])
     const prog = orthoProgress(emit)

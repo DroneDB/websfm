@@ -1,10 +1,10 @@
 // What a mosaic's colour passes read of each photo, and the photo cut down to it. The
 // labels of every block come first (core/products/ortho.js), so the pixels a photo gives
 // are known before it is decoded: the ones under the cells it owns, the ones it stands in
-// for, and the seam band around both. A photo is then decoded once, cut to those pixels,
-// and the passes run on the cut as they would on the whole photo. Pure.
+// for, and the seam band around both. A photo is then decoded once, cut to the tiles that
+// hold those pixels, and the passes run on the cut as they would on the whole photo. Pure.
 
-import { winCellToSfm } from './orthoWindow.js'
+import { PHOTO_TILE, winCellToSfm } from './orthoWindow.js'
 
 // ── Labels between the passes ─────────────────────────────────────────────────
 
@@ -40,34 +40,34 @@ export function decodeRuns(runs, plane) {
 
 // ── The pixels each photo gives ───────────────────────────────────────────────
 
+// The side of the tiles in which a depth map's pixels are marked as read. Seams wind, and cells far from a photo's own region take it as a
+// stand-in, so what is read of a photo is a scatter of patches rather than one piece.
+const MAP_TILE = 8
+
 /**
- * Per map, for each row of the depth map, the span of its pixels that the colour passes
- * look at. `metas`: { width, height } per map. Only a union, so neither the order of the
- * blocks nor of the workers changes it.
- * → { rows(mi) (made on the first call), of(mi) (or null), pack(), merge(packed) }
+ * Per map, the tiles of its pixels that the colour passes look at. `metas`: { width,
+ * height } per map. Only a union, so neither the order of the blocks nor of the workers
+ * changes it.
+ * → { tiles(mi) (made on the first call), of(mi) (or null), pack(), merge(packed) }
  */
 export function createNeeds(metas) {
-  const all = new Map() // mi → { lo, hi } per row, inclusive; lo > hi: nothing
-  const rows = (mi) => {
-    let r = all.get(mi)
-    if (!r) {
-      const { width, height } = metas[mi]
-      r = { lo: new Int32Array(height).fill(width), hi: new Int32Array(height).fill(-1) }
-      all.set(mi, r)
+  const all = new Map() // mi → Uint8Array, 1 for a tile that is read
+  const tiles = (mi) => {
+    let t = all.get(mi)
+    if (!t) {
+      t = new Uint8Array(Math.ceil(metas[mi].width / MAP_TILE) * Math.ceil(metas[mi].height / MAP_TILE))
+      all.set(mi, t)
     }
-    return r
+    return t
   }
   return {
-    rows,
+    tiles,
     of: (mi) => all.get(mi) ?? null,
-    pack: () => [...all].map(([mi, { lo, hi }]) => ({ mi, lo, hi })),
+    pack: () => [...all].map(([mi, marked]) => ({ mi, marked })),
     merge(packed) {
-      for (const { mi, lo, hi } of packed) {
-        const r = rows(mi)
-        for (let v = 0; v < lo.length; v++) {
-          if (lo[v] < r.lo[v]) r.lo[v] = lo[v]
-          if (hi[v] > r.hi[v]) r.hi[v] = hi[v]
-        }
+      for (const { mi, marked } of packed) {
+        const t = tiles(mi)
+        for (let i = 0; i < t.length; i++) t[i] |= marked[i]
       }
       return this
     },
@@ -115,7 +115,8 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
     users.push(mi)
     if (!needs) continue
     const { R, t, K, width: mw, height: mh } = metas[mi]
-    const span = needs.rows(mi)
+    const marked = needs.tiles(mi),
+      across = Math.ceil(mw / MAP_TILE)
     for (let r = Math.max(0, top[j] - reach), r1 = Math.min(h - 1, bottom[j] + reach); r <= r1; r++) {
       let c0 = w,
         c1 = -1
@@ -136,108 +137,104 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
         const ui = Math.round(K.fx * ((R[0][0] * P[0] + R[0][1] * P[1] + R[0][2] * P[2] + t[0]) / zc) + K.cx)
         const vi = Math.round(K.fy * ((R[1][0] * P[0] + R[1][1] * P[1] + R[1][2] * P[2] + t[1]) / zc) + K.cy)
         if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
-        if (ui < span.lo[vi]) span.lo[vi] = ui
-        if (ui > span.hi[vi]) span.hi[vi] = ui
+        marked[Math.floor(vi / MAP_TILE) * across + Math.floor(ui / MAP_TILE)] = 1
       }
     }
   }
   return users
 }
 
-// Depth-map pixels between the points at which a photo's lens is worked out for its cut,
-// and the photo pixels added around what they enclose.
-const SPAN_STEP = 8
-const SPAN_PAD = 2
+// Photo pixels added around where the edge of a marked tile lands.
+const EDGE_PAD = 2
 
-/**
- * The rows of a decoded photo that cover what `need` ({ lo, hi } per depth-map row)
- * reads, with the neighbours a bilinear sample takes.
- * → { top, lo, hi } (from photo row `top`, columns [lo, hi)), or null for the whole photo
- */
-export function photoRows(need, { width: w, height: h, map }) {
-  if (!need) return null
-  const lo = new Int32Array(h).fill(w),
-    hi = new Int32Array(h).fill(0)
+// The tiles of a decoded photo that hold what is read of it (`marked`, of a map with
+// `mapWidth` × `mapHeight` pixels), with the neighbours a bilinear sample takes: each
+// marked tile's outline goes through the lens, and the box around it is taken. → 1 per tile
+function photoTiles(marked, mapWidth, mapHeight, { width: w, height: h, map }) {
+  const nx = Math.ceil(w / PHOTO_TILE),
+    ny = Math.ceil(h / PHOTO_TILE)
+  const out = new Uint8Array(nx * ny)
+  if (!marked) return out.fill(1)
   const at = map ?? ((x, y) => ({ x, y }))
-  const clamp = (v, n) => Math.max(0, Math.min(n - 1, v))
-  let first = h,
-    last = -1
-  for (let v = 0; v < need.lo.length; v++) {
-    const end = need.hi[v] + 0.5
-    if (need.hi[v] < need.lo[v]) continue
-    let p = null
-    for (let u = need.lo[v] - 0.5; ; u = Math.min(end, u + SPAN_STEP)) {
-      const q = [at(u, v - 0.5), at(u, v + 0.5)]
-      if (p) {
-        const xs = [p[0].x, p[1].x, q[0].x, q[1].x],
-          ys = [p[0].y, p[1].y, q[0].y, q[1].y]
-        const x0 = Math.min(...xs),
-          x1 = Math.max(...xs),
-          y0 = Math.min(...ys),
-          y1 = Math.max(...ys)
-        if (!Number.isFinite(x0 + x1 + y0 + y1)) return null
-        const c0 = clamp(Math.floor(x0) - SPAN_PAD, w),
-          c1 = clamp(Math.floor(x1) + 1 + SPAN_PAD, w) + 1
-        const r0 = clamp(Math.floor(y0) - SPAN_PAD, h),
-          r1 = clamp(Math.floor(y1) + 1 + SPAN_PAD, h)
-        for (let r = r0; r <= r1; r++) {
-          if (c0 < lo[r]) lo[r] = c0
-          if (c1 > hi[r]) hi[r] = c1
-        }
-        if (r0 < first) first = r0
-        if (r1 > last) last = r1
-      }
-      if (u >= end) break
-      p = q
+  const tile = (v, n) => Math.floor(Math.max(0, Math.min(n - 1, v)) / PHOTO_TILE)
+  const across = Math.ceil(mapWidth / MAP_TILE)
+  for (let t = 0; t < marked.length; t++) {
+    if (!marked[t]) continue
+    const u0 = (t % across) * MAP_TILE,
+      v0 = Math.floor(t / across) * MAP_TILE
+    const u1 = Math.min(mapWidth, u0 + MAP_TILE),
+      v1 = Math.min(mapHeight, v0 + MAP_TILE)
+    let x0 = Infinity,
+      x1 = -Infinity,
+      y0 = Infinity,
+      y1 = -Infinity
+    // The outline, its corners and the middles of its sides (pixel centres are integers).
+    for (let k = 0; k < 9; k++) {
+      if (k === 4) continue
+      const q = at(u0 - 0.5 + ((k % 3) * (u1 - u0)) / 2, v0 - 0.5 + (Math.floor(k / 3) * (v1 - v0)) / 2)
+      if (!Number.isFinite(q.x + q.y)) return out.fill(1)
+      x0 = Math.min(x0, q.x)
+      x1 = Math.max(x1, q.x)
+      y0 = Math.min(y0, q.y)
+      y1 = Math.max(y1, q.y)
     }
+    const c1 = tile(x1 + 1 + EDGE_PAD, w),
+      r1 = tile(y1 + 1 + EDGE_PAD, h)
+    for (let r = tile(y0 - EDGE_PAD, h); r <= r1; r++)
+      for (let c = tile(x0 - EDGE_PAD, w); c <= c1; c++) out[r * nx + c] = 1
   }
-  if (last < first) return { top: 0, lo: new Int32Array(0), hi: new Int32Array(0) }
-  return { top: first, lo: lo.slice(first, last + 1), hi: hi.slice(first, last + 1) }
+  return out
 }
 
 /**
- * The part of a decoded photo (RGBA, or packed RGB) that `need` reads, as packed RGB
- * (null: all of it). `alloc(bytes)` makes its pixels' array.
- * → { data, channels: 3, width, height (the whole photo's), rows: { top, lo, hi, at } }
+ * The part of a decoded photo (RGBA, or packed RGB) that is read of it, as packed RGB.
+ * `marked`: its depth map's tiles (createNeeds; null: all of the photo) and `m` that map.
+ * `alloc(bytes)` makes its pixels' array.
+ * → { data, channels: 3, width, height (the whole photo's), tiles } : tile t of the photo
+ *   (PHOTO_TILE a side, row by row, whole also at the edges) starts at byte tiles[t] of
+ *   `data`, or is not there (−1)
  */
-export function cutPhoto(photo, need, alloc = (n) => new Uint8Array(n)) {
+export function cutPhoto(photo, marked, m, alloc = (n) => new Uint8Array(n)) {
   const { data, width, height } = photo,
     ch = photo.channels ?? 4
-  const rows = photoRows(need, photo) ?? {
-    top: 0,
-    lo: new Int32Array(height),
-    hi: new Int32Array(height).fill(width),
-  }
-  const n = rows.lo.length
-  // Where each row's column 0 would be in the cut.
-  const at = new Int32Array(n)
+  const nx = Math.ceil(width / PHOTO_TILE)
+  const keep = photoTiles(marked, m?.width, m?.height, photo)
+  const tiles = new Int32Array(keep.length)
   let bytes = 0
-  for (let r = 0; r < n; r++) {
-    const len = Math.max(0, rows.hi[r] - rows.lo[r])
-    at[r] = bytes - 3 * rows.lo[r]
-    bytes += 3 * len
+  for (let t = 0; t < keep.length; t++) {
+    tiles[t] = keep[t] ? bytes : -1
+    if (keep[t]) bytes += 3 * PHOTO_TILE * PHOTO_TILE
   }
   const out = alloc(bytes)
-  for (let r = 0, o = 0; r < n; r++) {
-    const a = ((rows.top + r) * width + rows.lo[r]) * ch,
-      len = Math.max(0, rows.hi[r] - rows.lo[r])
-    if (ch === 3) out.set(data.subarray(a, a + 3 * len), o)
-    else
-      for (let c = 0, i = a, j = o; c < len; c++, i += 4, j += 3) {
-        out[j] = data[i]
-        out[j + 1] = data[i + 1]
-        out[j + 2] = data[i + 2]
-      }
-    o += 3 * len
+  for (let t = 0; t < keep.length; t++) {
+    if (!keep[t]) continue
+    const c0 = (t % nx) * PHOTO_TILE,
+      r0 = Math.floor(t / nx) * PHOTO_TILE
+    const w = Math.min(PHOTO_TILE, width - c0),
+      h = Math.min(PHOTO_TILE, height - r0)
+    for (let r = 0; r < h; r++) {
+      const from = ((r0 + r) * width + c0) * ch,
+        to = tiles[t] + 3 * r * PHOTO_TILE
+      if (ch === 3) out.set(data.subarray(from, from + 3 * w), to)
+      else
+        for (let c = 0, i = from, j = to; c < w; c++, i += 4, j += 3) {
+          out[j] = data[i]
+          out[j + 1] = data[i + 1]
+          out[j + 2] = data[i + 2]
+        }
+    }
   }
-  return { data: out, channels: 3, width, height, rows: { ...rows, at } }
+  return { data: out, channels: 3, width, height, tiles }
 }
 
-/** The bytes a photo's cut takes, from what is read of its depth map (`need`, null: all)
- *  and the decoded photo's pixels per depth-map pixel along a side. */
-export function cutBytesExpected(need, { width, height }, pxPerMapPx) {
+// What the tiles of a cut hold beside the pixels that are read, along the edges of a patch.
+const EDGE_SHARE = 1.4
+
+/** The bytes a photo's cut takes, about: from what is read of its depth map (`marked`,
+ *  null: all) and the decoded photo's pixels per depth-map pixel along a side. */
+export function cutBytesExpected(marked, { width, height }, pxPerMapPx) {
   let px = 0
-  if (!need) px = width * height
-  else for (let v = 0; v < need.lo.length; v++) if (need.hi[v] >= need.lo[v]) px += need.hi[v] - need.lo[v] + 1 + 8
+  if (!marked) px = width * height
+  else for (const t of marked) px += t * MAP_TILE * MAP_TILE * EDGE_SHARE
   return Math.ceil(3 * px * pxPerMapPx * pxPerMapPx)
 }

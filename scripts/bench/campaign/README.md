@@ -19,7 +19,8 @@ memory-capped scope as any heavy job (`../CLAUDE.md`). It ends with 0 (done), 1 
 
 `freeze` writes `frozen.json` beside the build: the commit, whether the tree had changes, the
 hash of the WebAssembly modules and of the bench page. `run` refuses a build without it, and
-two builds whose bench pages differ: they would not measure in the same way.
+two builds whose bench pages differ: they would not measure in the same way. A campaign from
+a frozen input needs builds whose page knows them: freeze again after the bench page changes.
 
 The page that a run drives (`tests/bench/`) is part of the build, so an older version is
 frozen with the measurement code of today: the commits that made or changed the bench, its
@@ -68,7 +69,33 @@ are overridden.
 | `gpuClockMHz` | the locked graphics clock (default 2700, below; the card may settle a step below, which each record gives as `gpuClockSeenMHz`) |
 | `night` | `{ "start": "22:00", "end": "07:00" }` (the default), local time |
 | `runMinutes` | how long one run takes, for the first check against the morning limit |
-| `computer`, `limitedProfile`, `ramLimitBytes`, `detail`, `meshQuality`, `input` | recorded as they are (`input`: `{ name, version, sha256 }` of a frozen input) |
+| `computer`, `limitedProfile`, `ramLimitBytes`, `detail`, `meshQuality` | recorded as they are |
+| `input` | `{ set, stage, version }` of a frozen input ([../README.md](../README.md) ▸ *Frozen stage inputs*), below |
+| `variants` | variants of the photo set, below |
+
+## From a frozen input
+
+With `input`, each run opens the published project file and runs the one stage (the octree's
+input: the build that happens while it opens). Its SHA-256 is held to the manifest once, at
+the start, and each record has `input: { name, version, sha256 }` (else null). The archive,
+not the photo folder, is read before each run. The record's stages are those that run from
+the input; opening it counts nowhere. `environment` has the memory budget, its scope and the
+depth maps' `maxDim`.
+
+The bench config must take the photos the input was made from, and gives the stage its
+settings: the manifest's `settings` is the config to start from. A config or a side with a
+stage's `memBudgetBytes` is refused, and a side's `args` may not set `--stages`,
+`--openProject` or `--input`.
+
+## Variants
+
+`"variants": [{ "name": "v1", "exclude": ["a.jpg"] }, { "name": "v2", "include": ["b.jpg"] },
+{ "name": "v3", "reversePairs": true }]` in a `quality` campaign: one run of A and one of B
+for each variant (a pair; AB and BA in turn), no warm-up, `pairs` left out. A record names
+its variant (`dataset.variant`), and digests are compared within one variant. A name that is
+no photo of the set fails the run. `reversePairs` matches the pairs last to first; which
+photo of a pair is matched from the other stays the app's choice, by name. The quality of the
+products is the scorers' work; `verdict` does not judge it.
 
 ## The order
 

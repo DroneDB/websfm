@@ -31,6 +31,7 @@ export default {
     demMean: 'Each cell takes the mean of its points, not the median',
     demPoints: 'Only part of the points of the cloud are read',
     demSurface: 'The orthophoto reads a coarser copy of the DEM',
+    meshTiles: 'The mesh is solved in {n, number} tiles, which can leave short open edges where they meet',
     meshDepth: 'The mesh is built at a lower quality, octree depth {depth, number} instead of {asked, number}',
     texturePages: 'The texture uses {pages, plural, one {# page} other {# pages}} instead of {asked, number}',
     sparseGuided: 'Guided track extension is left out',

@@ -1,72 +1,156 @@
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
-const failure = vi.hoisted(() => ({ error: null }))
+const GiB = 2 ** 30
+// The pool, by the order of what the run asks of it, and what the solver worker answers.
+const pool = vi.hoisted(() => ({ calls: [], prepare: null, solve: null }))
 vi.mock('../../workers/computeClient.js', () => ({
-  POOL_SIZE: 1,
+  POOL_SIZE: 8,
   isAbort: (err) => err?.name === 'AbortError',
-  releaseIdleWorkers: () => true,
-  meshify: async () => {
-    throw failure.error
+  releaseIdleWorkers: ({ keep = [] } = {}) => pool.calls.push(['end all but', ...keep]),
+  endIdleWorkers: () => pool.calls.push(['end idle']),
+  recycleWorker: (w) => pool.calls.push(['fresh', w]),
+  meshify: vi.fn(),
+  meshPrepare: async (input, { worker }) => {
+    pool.calls.push(['prepare', worker])
+    return pool.prepare(input)
+  },
+  meshTile: async (input, { worker }) => {
+    pool.calls.push(['solve', worker])
+    return pool.solve(input)
+  },
+  meshFinish: async ({ results }, { worker }) => {
+    pool.calls.push(['finish', worker, results.length])
+    return { mesh: { nVerts: 3, count: 1, pos: new Float32Array(9), idx: new Uint32Array(3), summary: {} } }
   },
 }))
+const notices = vi.hoisted(() => [])
+vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => notices.push(o.detail) }))
 
 const { createMeshRun } = await import('./meshRun.js')
+const { ledger, registerHolder } = await import('../memory.js')
 const { markNeedsLowerQuality } = await import('../../core/products/meshQuality.js')
-const { MESH_PRESETS } = await import('../../core/defaults.user.js')
 
-function setup() {
+const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
+const share = (n) => {
+  const pos = new Float32Array(3)
+  const tile = { core: { a0: -Infinity, a1: Infinity, b0: -Infinity, b1: Infinity }, samples: 1 }
+  const tiling = { axes: [0, 1], overlap: 12, tiles: Array.from({ length: n }, () => tile) }
+  return { sub: { pos, nrm: pos, wgt: null }, grid: { origin: [0, 0, 0], leaf: 1 }, tiling, solveArgs: { depth: 9 } }
+}
+
+function setup(extra = {}) {
   const dense = { id: 'd', name: 'Dense', kind: 'dense', count: 1, pos: new Float32Array(3), nrm: new Float32Array(3) }
-  const clouds = ref([dense, { id: 'm', kind: 'mesh' }])
   const deps = {
-    cancelled: () => false,
+    cancelled: (err) => err?.name === 'AbortError',
     clipToRegion: () => null,
-    clouds,
+    clouds: ref([dense, { id: 'm', kind: 'mesh' }]),
     denseSummary: ref(null),
     log: vi.fn(),
     meshSources: ref([dense]),
     meshSource: ref(dense),
     reconStatus: ref('idle'),
     save: vi.fn(),
-    upsertMeshCloud: vi.fn(),
+    upsertMeshCloud: vi.fn(() => ({ name: 'Mesh' })),
+    ...extra,
   }
   return { deps, run: createMeshRun(deps) }
 }
+const budget = (gib, more) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib * GiB, ...more })
 
-describe('Build Mesh that does not fit the solver', () => {
+beforeEach(() => {
+  pool.calls.length = notices.length = 0
+  pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
+  pool.solve = () => ({ solved: {}, solveMs: 1 })
+  registerHolder('project', () => ({ bytes: 0, pool: 0 }))
+})
+
+describe('Build Mesh over the pool', () => {
+  it('ends the solver before the mesh is made, and every worker of it before the texture', async () => {
+    const { run } = setup({
+      mainSparseCloud: ref({ cameras: new Map([[1, {}]]) }),
+      textureForMesh: async () => {
+        pool.calls.push(['texture'])
+        throw new Error('no photo')
+      },
+    })
+    await run.generateMesh({ ...budget(12), texture: {} })
+    expect(pool.calls).toEqual([
+      ['end all but'],
+      ['prepare', 0],
+      ['solve', 1],
+      ['end all but', 0],
+      ['finish', 0, 1],
+      ['end idle'],
+      ['texture'],
+    ])
+  })
+
+  it('reserves the input and the solves that run at once', async () => {
+    let reserved
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
+    pool.solve = () => {
+      reserved ??= ledger.used()
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(12))
+    // 12 GiB: the input and three solves of 3 GiB.
+    expect(reserved).toBe(10 * GiB)
+    expect(new Set(pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toEqual(new Set([1, 2, 3]))
+    expect(pool.calls.filter(([c]) => c === 'solve').length).toBe(5)
+    expect(ledger.used()).toBe(0)
+  })
+
   it.each([
-    [MESH_PRESETS.high, 'medium'],
-    [{}, 'low'],
-    [MESH_PRESETS.low, null],
-  ])('offers the next coarser quality (%o) and keeps the mesh there was', async (settings, quality) => {
-    failure.error = markNeedsLowerQuality(new Error('unreachable'), 10)
+    ['the working memory of one step leaves room for the open project', {}, 2],
+    // A total has the project out of the step's memory already: 24 GiB give 16 to a step.
+    ['a total of the tab does not take it twice', { memCapacityBytes: 24 * GiB }, 5],
+  ])('%s', async (_name, more, workers) => {
+    registerHolder('project', () => ({ bytes: 4 * GiB, pool: 0 }))
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(6) })
+    await setup().run.generateMesh({ ...budget(12), ...more })
+    expect(Math.max(...pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toBe(workers)
+  })
+
+  it('builds one depth lower, and says so, when a solve runs out of memory all the same', async () => {
+    const asked = []
+    pool.prepare = ({ depth }) => {
+      asked.push(depth)
+      return { depth: depth ?? 9, solveBytes: GiB, heldBytes: GiB, task }
+    }
+    pool.solve = () => {
+      if (asked.length > 1) return { solved: {} }
+      const memory = { depth: 9, needBytes: 5 * GiB, availableBytes: 4 * GiB }
+      throw markNeedsLowerQuality(new Error('unreachable'), memory)
+    }
+    const { deps, run } = setup()
+    expect(await run.generateMesh(budget(12))).toBeUndefined()
+    expect(asked).toEqual([undefined, 8])
+    expect(notices).toMatchObject([
+      {
+        key: 'memory.reduced',
+        params: { change: { key: 'memory.change.meshDepth', params: { depth: 8, asked: 9 } }, need: '5.0 GB' },
+      },
+    ])
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+})
+
+describe('Build Mesh that makes no mesh', () => {
+  it.each([
+    ['fails', new Error('index out of bounds'), 'error'],
+    ['is cancelled', Object.assign(new Error('mesh cancelled'), { name: 'AbortError' }), 'running'],
+  ])('keeps the mesh there was and ends its workers when it %s', async (_name, error, status) => {
+    pool.solve = () => {
+      throw error
+    }
     const { deps, run } = setup()
     const before = [...deps.clouds.value]
-    const { error } = await run.generateMesh({ ...settings })
-    expect(error).toMatchObject({ code: 'mesh-needs-lower-quality', depth: 10, suggestedQuality: quality })
-    // What the offer lays over the run's settings gives a coarser mesh than they did.
-    const next = { ...settings, ...error.suggestedSettings }
-    if (quality) expect(next).toMatchObject({ depth: 0, ...MESH_PRESETS[quality] })
-    else expect(next.depth).toBe(9)
+    expect(await run.generateMesh(budget(12))).toBeUndefined()
     expect(deps.upsertMeshCloud).not.toHaveBeenCalled()
     expect(deps.save).not.toHaveBeenCalled()
     expect(deps.clouds.value).toEqual(before)
-    expect(deps.reconStatus.value).toBe('error')
-  })
-
-  it('keeps the mesh there was when the run is cancelled', async () => {
-    failure.error = Object.assign(new Error('mesh cancelled'), { name: 'AbortError' })
-    const { deps } = setup()
-    deps.cancelled = () => true
-    const before = [...deps.clouds.value]
-    await createMeshRun(deps).generateMesh({})
-    expect(deps.upsertMeshCloud).not.toHaveBeenCalled()
-    expect(deps.clouds.value).toEqual(before)
-  })
-
-  it('returns nothing for another failure', async () => {
-    failure.error = new Error('index out of bounds')
-    const { run } = setup()
-    expect(await run.generateMesh({})).toBeUndefined()
+    expect(deps.reconStatus.value).toBe(status)
+    expect(pool.calls.at(-1)).toEqual(['end idle'])
   })
 })

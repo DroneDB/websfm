@@ -15,7 +15,6 @@ import { stepRunning, runLockTitle } from './useRunLock.js'
 import { dropRunTime } from './useRunTimes.js'
 import { lodWait } from '../stores/reconstruction/cloudLod.js'
 import { createRunEstimate } from '../core/dronedb/capacityGateEstimate.js'
-import { MESH_NEEDS_LOWER_QUALITY } from '../core/products/meshQuality.js'
 import { roughDuration } from '../core/runTimes.js'
 
 // A progress label is a string or a message; a message is a new object on every report,
@@ -547,11 +546,8 @@ export function usePipeline({
       () => cancelWorkers('mesh cancelled'),
       { indeterminate: true, source: 'Products' },
       async () => {
-        const result = await generateMesh(settings, report)
-        if (result?.error?.code !== MESH_NEEDS_LOWER_QUALITY) return finishRun()
-        const done = await finishRun(false, 'The mesh needs a lower quality')
-        guards?.offerMesh(result.error, (lower) => runGenerateMesh({ ...settings, ...lower }))
-        return done
+        await generateMesh(settings, report)
+        return finishRun()
       },
     )
   }

@@ -36,7 +36,11 @@ import { makeLodOps } from './ops/lod.js'
 import { makeTiles3dOps } from './ops/tiles3d.js'
 import { makeWebTilesOps } from './ops/webTiles.js'
 import { makeReflectanceOps } from './ops/reflectance.js'
+import { meterWasmMemory } from './wasmMeter.js'
 import { isPyramid, openPyramid, rasterizePyramid } from './rasterSource.js'
+
+// What this worker's WebAssembly memories take, told with every answer (computeClient.js).
+const wasmMeter = meterWasmMemory()
 
 // The network and app storage for the core modules that need them (core/coreIo.js).
 installBrowserCoreIo()
@@ -137,7 +141,10 @@ self.onmessage = async (e) => {
   try {
     const started = performance.now()
     const { result, transfer } = await handler(args, { emit })
-    self.postMessage({ id, ok: true, result, workerMs: performance.now() - started }, transferList(transfer))
+    self.postMessage(
+      { id, ok: true, result, workerMs: performance.now() - started, wasmBytes: wasmMeter.takePeak() },
+      transferList(transfer),
+    )
   } catch (err) {
     // A WebAssembly trap (a Rust panic: the crates build with panic = "abort") leaves the
     // instance undefined (stack pointer not restored, borrows held), so the pool must not
@@ -155,6 +162,7 @@ self.onmessage = async (e) => {
       error: fatal ? `${message} (WebAssembly trap in ${op})` : message,
       errorMsg: err?.msg ?? null,
       errorCode: err?.code ?? null,
+      wasmBytes: wasmMeter.takePeak(),
       fatal,
     })
   }

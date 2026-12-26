@@ -11,6 +11,7 @@
 //   phase     where the run is (a stage's own names, e.g. 'pass1', 'filter')
 //   done      the units already saved in the current phase (stage-specific records)
 
+import { BUDGET_KEYS } from './memLedger.js'
 import { msg } from './i18n/msg.js'
 
 /** A stable string for plain data: object keys sorted, so key order never matters. */
@@ -110,7 +111,7 @@ function agoMessage(ms) {
 // and the GPU switch (Settings ▸ Compute). A continued run takes today's
 // (useStoppedRuns.js), so a run stopped because it ran out of memory continues under a
 // lower budget, and a changed budget does not make it a different run.
-export const RUN_ENV_KEYS = ['useGpu', 'memBudgetBytes', 'ramBudgetBytes', 'memCapacityBytes']
+export const RUN_ENV_KEYS = ['useGpu', ...BUDGET_KEYS]
 
 /**
  * A run's settings as its journal keeps them (and as its key sees them): without the

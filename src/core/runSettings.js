@@ -5,7 +5,7 @@
 // dialogs and the Workflow Builder both convert through these functions, so a block in a
 // workflow runs exactly as the dialog would. Each takes the dialog's settings (missing
 // keys fall back to the user defaults) and the runtime facts the dialog adds from
-// Settings ▸ Compute ({ useGpu, memBudgetBytes, ramBudgetBytes, memCapacityBytes }).
+// Settings ▸ Compute ({ useGpu } and the memory budget's keys, core/memLedger.js).
 
 import {
   DEPTHMAP_DEFAULTS,
@@ -18,11 +18,13 @@ import {
 } from './defaults.user.js'
 
 // The memory budget as the dialog or runner has it (composables/useComputeSettings.js
-// runtimeBudget): the buffer limit, the whole budget, and the tab total where it is one.
-export const budgetOf = ({ memBudgetBytes, ramBudgetBytes, memCapacityBytes }) => ({
+// runtimeBudget): the buffer limit, the whole budget, and the tab total where it is one,
+// with a step's part of it where that is not the table's (core/memLedger.js).
+export const budgetOf = ({ memBudgetBytes, ramBudgetBytes, memCapacityBytes, memWorkingBytes }) => ({
   memBudgetBytes,
   ...(ramBudgetBytes > 0 ? { ramBudgetBytes } : {}),
   ...(memCapacityBytes > 0 ? { memCapacityBytes } : {}),
+  ...(memWorkingBytes > 0 ? { memWorkingBytes } : {}),
 })
 
 /** Depth Maps. The store keys kept maps on exactly this shape (depthReuse.js). */

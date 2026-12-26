@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { DEFAULT_BUDGET_BYTES, MAX_BUDGET_BYTES, deviceBudget } from '../core/dense/memBudget.js'
-import { capacityForWorking } from '../core/memLedger.js'
+import { capacityForWorking, workingBytesFor } from '../core/memLedger.js'
 import { setMemoryRuntime } from '../stores/memory.js'
 import { recommendSettings } from '../core/recommend.js'
 import { useLog } from './useLog.js'
@@ -40,14 +40,30 @@ const deviceBudgetInfo = deviceBudget({
 })
 
 // The limit may go up to the RAM the browser reports (deviceMemory, itself rounded down
-// and capped at 32), at least the pool's share where it reports nothing.
-export const MAX_BUDGET_GB = Math.max(POOL_BUDGET_GB, deviceBudgetInfo.deviceMemoryGB ?? 0)
+// and capped at 32), at least the total whose steps fill the pool's share where it reports
+// less or nothing. A value that is a step's working memory has that share itself.
+export const MAX_BUDGET_GB = Math.max(
+  Math.ceil(capacityForWorking(MAX_BUDGET_BYTES) / GiB),
+  deviceBudgetInfo.deviceMemoryGB ?? 0,
+)
+const MAX_STEP_GB = Math.max(POOL_BUDGET_GB, deviceBudgetInfo.deviceMemoryGB ?? 0)
+const maxGbFor = (scope) => (scope === TAB ? MAX_BUDGET_GB : MAX_STEP_GB)
 
 const storedBudgetGb = Number(prefGet(BUDGET_KEY))
 const hasStoredBudget = Number.isFinite(storedBudgetGb) && storedBudgetGb > 0
-// The automatic budget: the tab total whose steps work with the device's share.
-const AUTO_BUDGET_GB = capacityForWorking(deviceBudgetInfo.budgetBytes) / GiB
-const ownBudgetGb = ref(hasStoredBudget ? Math.min(MAX_BUDGET_GB, storedBudgetGb) : AUTO_BUDGET_GB)
+const storedMaxGb = maxGbFor(prefGet(SCOPE_KEY))
+// The automatic budget: a total below the memory of the computer, with its own working part
+// (memBudget.js deviceBudget), which is more than the table gives such a total.
+const AUTO_BUDGET_GB = deviceBudgetInfo.capacityBytes / GiB
+const ownBudgetGb = ref(hasStoredBudget ? Math.min(storedMaxGb, storedBudgetGb) : AUTO_BUDGET_GB)
+// What a step works with under the user's own total: at least the automatic working part
+// from the automatic total up and its share below, so that a higher budget never gives a
+// step less.
+const ownWorkingBytes = (totalBytes) =>
+  Math.max(
+    workingBytesFor(totalBytes),
+    deviceBudgetInfo.budgetBytes * Math.min(1, totalBytes / deviceBudgetInfo.capacityBytes),
+  )
 const ownBudgetAuto = ref(!hasStoredBudget)
 const ownScope = ref(hasStoredBudget ? prefGet(SCOPE_KEY) : TAB)
 
@@ -58,7 +74,7 @@ export const projectLimits = () => openProjectEntry()?.dataset?.limits ?? null
 function projectBudgetGb() {
   const link = openProjectEntry()?.dataset
   if (!link?.limits) return null
-  return Math.min(MAX_BUDGET_GB, link.memBudgetGb ?? link.limits.memBudgetGb)
+  return Math.min(maxGbFor(budgetScope()), link.memBudgetGb ?? link.limits.memBudgetGb)
 }
 // Whether the value in force is a tab total (else the working memory of a step).
 function budgetScope() {
@@ -94,6 +110,7 @@ function runtimeBudget() {
     memBudgetBytes: Math.min(MAX_BUDGET_BYTES, bytes),
     ramBudgetBytes: bytes,
     ...(budgetScope() === TAB ? { memCapacityBytes: bytes } : {}),
+    ...(budgetScope() === TAB && !projectLimits() ? { memWorkingBytes: Math.round(ownWorkingBytes(bytes)) } : {}),
   }
 }
 setMemoryRuntime(runtimeBudget)
@@ -136,10 +153,10 @@ export function useComputeSettings() {
       ? ` Using the saved memory budget, ${storedBudgetGb} GB.`
       : ` The automatic memory budget of the tab is ${AUTO_BUDGET_GB.toFixed(1)} GB.`
     log(`${deviceBudgetInfo.note}${suffix}`, 'info', 'System')
-    if (hasStoredBudget && storedBudgetGb > MAX_BUDGET_GB) {
+    if (hasStoredBudget && storedBudgetGb > storedMaxGb) {
       log(
-        `Memory budget: the saved ${storedBudgetGb} GB is more than the ${MAX_BUDGET_GB} GB this browser reports; ` +
-          `using ${MAX_BUDGET_GB} GB.`,
+        `Memory budget: the saved ${storedBudgetGb} GB is more than the ${storedMaxGb} GB it may be on this ` +
+          `computer; using ${storedMaxGb} GB.`,
         'warn',
         'System',
       )

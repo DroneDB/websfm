@@ -27,6 +27,14 @@ export function byStem(entries, what) {
   return out
 }
 
+/** The cameras of a run, refused when a number of a pose is missing: it would be read as 0. */
+export function wholePoses(cameras, what = 'the run') {
+  for (const [name, { R, t, C = [] }] of cameras)
+    if (![...R.flat(), ...t, ...C].every(Number.isFinite))
+      throw new Error(`${what}: the pose of "${name}" has a number missing`)
+  return cameras
+}
+
 /**
  * A run's cameras export (`<out>[.<tag>].cameras.json`, ../README.md ▸ Inputs) with the bench
  * result that names it, if any.
@@ -37,8 +45,11 @@ export function runModel(doc, { result = null, what = "the run's cameras file" }
   if (!doc?.cameras || doc.georef === undefined || doc.positionsInSolve === undefined)
     throw new Error(`${what} is not a cameras export of this bench ({positionsInSolve, georef, cameras})`)
   return {
-    cameras: byStem(
-      Object.entries(doc.cameras).map(([name, c]) => [name, { ...c, C: cameraCenter(c) }]),
+    cameras: wholePoses(
+      byStem(
+        Object.entries(doc.cameras).map(([name, c]) => [name, { ...c, C: cameraCenter(c) }]),
+        what,
+      ),
       what,
     ),
     georef: doc.georef,

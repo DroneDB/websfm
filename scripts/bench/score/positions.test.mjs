@@ -146,10 +146,7 @@ describe('camera positions', () => {
     expect(out.fitted.rotationDeg.available).toBe(false)
   })
 
-  it.each([
-    ['a position with no height', (positions) => (positions.get('p3').alt = null)],
-    ['a camera with a number missing', (_, cameras) => (cameras.get('p3').t[2] = null)],
-  ])('leaves out and lists %s', (_, spoil) => {
+  it('leaves out and lists a reference position with no height', () => {
     const positions = new Map(
       CAMERAS.map((c) => {
         const g = enu.toGeodetic(c.C)
@@ -157,7 +154,7 @@ describe('camera positions', () => {
       }),
     )
     const run = runModel(result())
-    spoil(positions, run.cameras)
+    positions.get('p3').alt = null
     const out = scorePositions({ cameras: run.cameras, truth: { positions }, estimate: runGeodetic(run) })
     expect(out.cameras.matched).toBe(24)
     expect(out.cameras.incomplete).toEqual(['p3'])
@@ -185,6 +182,25 @@ describe('camera positions', () => {
       'a lens with a part that is not applied',
       () => lensOf({ ...result().cameras['p0.jpg'], refraction: {} }, 'p0'),
       /refraction/,
+    ],
+    ['a camera field that is not known', () => lensOf({ ...result().cameras['p0.jpg'], wobble: 1 }, 'p0'), /wobble/],
+    [
+      'a run with a number missing in a pose',
+      () => {
+        const doc = result()
+        doc.cameras['p3.jpg'].t[2] = null
+        return runModel(doc)
+      },
+      /pose of "p3" has a number missing/,
+    ],
+    [
+      'cameras of a file with a number missing in a centre',
+      () => {
+        const spoiled = CAMERAS.map((c) => [c.name, c.name === 'p3.jpg' ? { ...c, C: [0, 0, null] } : c])
+        const file = camerasFile({ origin, crs, cameras: Object.fromEntries(spoiled) })
+        return scorePositions({ cameras: file.cameras, truth })
+      },
+      /pose of "p3" has a number missing/,
     ],
   ])('refuses %s', (_, run, message) => {
     expect(run).toThrow(message)

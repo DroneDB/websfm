@@ -13,7 +13,7 @@ import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describeBuild } from '../campaign/build.mjs'
 import { photoList } from '../lib/record.mjs'
-import { laterContent, withoutOctree } from './archive.mjs'
+import { refuseLaterContent, withoutOctree } from './archive.mjs'
 import { estimateDisk } from './disk.mjs'
 import {
   CHAIN,
@@ -149,11 +149,10 @@ async function make(set, { build, version, extra, port, dry }) {
     inputs.push({ stage, archive, manifest: manifestOf({ set, stage, reference, build, config, digests }) })
   }
   // Every archive is checked before the first is moved: stripping reads the DEM's.
-  for (const { stage, archive } of inputs) {
-    const later = await laterContent(archive, stage)
-    if (later.length)
-      throw new Error(`${set.id}: nothing is published, the input of ${stage} holds ${later.slice(0, 5).join(', ')}`)
-  }
+  for (const input of inputs)
+    await refuseLaterContent(input).catch((e) => {
+      throw new Error(`${set.id}: nothing is published, ${e.message}`, { cause: e })
+    })
   for (const published of await publish(INPUTS, set.id, version, inputs)) console.log(`== published ${published}`)
   console.log(`   runs: ${dir}; stages of the chain: ${CHAIN.join(', ')}`)
 }

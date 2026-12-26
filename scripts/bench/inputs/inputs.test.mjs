@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { zipParts, readZipIndex, zipEntryBlob } from '../../../src/utils/zip.js'
 import { tempDir } from '../campaign/tempDir.testutil.mjs'
-import { fileSource, laterContent, withoutOctree } from './archive.mjs'
+import { fileSource, laterContent, refuseLaterContent, withoutOctree } from './archive.mjs'
 import { STAGES, inputArgs, latestVersion, openInput, publish, refuseStageBudgets, upstreamOf } from './inputs.mjs'
 import { chooseSets, differences, inputStages, makingRuns, setConfig } from './runs.mjs'
 import { verdictOf } from './verdict.mjs'
@@ -45,6 +45,23 @@ describe('what an input may hold', () => {
       'lod/c.lod',
       'products/dem.json',
     ])
+  })
+
+  it('lets a depth input hold the maps its manifest names, no other number of them', async () => {
+    const dir = tempDir('kept-')
+    const planes = (photo) => ['depth', 'cost', 'rgb'].map((key) => `depthmaps/${photo}.${key}.bin`)
+    const held = [sparse],
+      maps = ['depthmaps/index.json', ...planes('a'), ...planes('b')]
+    const input = async (more, expected) => ({
+      stage: 'depth',
+      archive: await archive(dir, held, [...maps, ...more]),
+      manifest: expected,
+    })
+    await expect(refuseLaterContent(await input([], { expect: { keptMaps: 2 } }))).resolves.toBeUndefined()
+    await expect(refuseLaterContent(await input(planes('c'), { expect: { keptMaps: 2 } }))).rejects.toThrow(/3 .* 2/)
+    await expect(refuseLaterContent(await input(['lod/c.lod'], { expect: { keptMaps: 2 } }))).rejects.toThrow(/lod/)
+    // The input of a complete run holds none.
+    await expect(refuseLaterContent(await input([], { expected: 'd' }))).rejects.toThrow(/a\.depth\.bin/)
   })
 
   it('leaves the octree out of a copy, and keeps every other byte', async () => {

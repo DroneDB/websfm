@@ -57,19 +57,27 @@ const FILES_FROM = [
   [/^products\/dem/, 'ortho'],
   [/^products\/ortho/, 'mesh'],
 ]
+const DEPTH_MAP = /^depthmaps\/(.+)\.(?:depth|cost|nrm|rgb)\.bin$/
 const CLOUDS_FROM = { sparse: 'depth', dense: 'dem', mesh: 'texture' }
 
 /**
  * What the archive holds that the input of `stage` must not: files and clouds of this stage
- * or a later one. The octree's input is the input of `dem` without the octree.
+ * or a later one. The octree's input is the input of `dem` without the octree. `keptMaps`:
+ * how many photos' depth maps the input holds on purpose; no fewer and no more.
  * @returns {Promise<string[]>}
  */
-export async function laterContent(path, stage) {
+export async function laterContent(path, stage, { keptMaps = null } = {}) {
   const at = STAGES.indexOf(stage === 'octree' ? 'dem' : stage)
   const early = (from) => at < STAGES.indexOf(from)
   const source = fileSource(path)
   const found = []
+  const maps = new Set()
   for (const entry of await readZipIndex(source)) {
+    const map = keptMaps != null && DEPTH_MAP.exec(entry.name)
+    if (map) {
+      maps.add(map[1])
+      continue
+    }
     if (FILES_FROM.some(([re, from]) => re.test(entry.name) && early(from))) found.push(entry.name)
     if (entry.name.startsWith('lod/') && (stage === 'octree' || early('dem'))) found.push(entry.name)
     if (entry.name !== RECONSTRUCTION) continue
@@ -79,7 +87,15 @@ export async function laterContent(path, stage) {
       if (cloud.lod && stage === 'octree') found.push(`the octree of "${cloud.name}"`)
     }
   }
+  if (keptMaps != null && maps.size !== keptMaps)
+    found.push(`the depth maps of ${maps.size} photos, not of ${keptMaps}`)
   return found
+}
+
+/** Throws when an input `{ stage, archive, manifest }` holds what its stage must make. */
+export async function refuseLaterContent({ stage, archive, manifest }) {
+  const later = await laterContent(archive, stage, { keptMaps: manifest.expect?.keptMaps })
+  if (later.length) throw new Error(`the input of ${stage} holds ${later.slice(0, 5).join(', ')}`)
 }
 
 /**

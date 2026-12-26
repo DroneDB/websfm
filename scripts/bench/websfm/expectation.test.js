@@ -4,6 +4,7 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  isCpuPass,
   keptMapsInLine,
   missedWork,
   stageExpectation,
@@ -79,6 +80,17 @@ describe('fallbackInLine', () => {
     ['texture', 'Texture: GPU depth pass failed (lost); using the CPU'],
   ])('sees a %s stage leave the GPU: %s', (family, message) => {
     expect(fallbackInLine(message, isSoftwareAdapter)).toEqual({ family })
+  })
+
+  it('lets the pass over photos detected anew run on the processor, and nothing else', () => {
+    const wasm = 'Backend = WASM (CPU) — enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
+    const stage = {}
+    expect(isCpuPass(stage, wasm)).toBe(false)
+    expect(isCpuPass(stage, '2 images are still apart — detecting 2 images again at full size (≤4896 px, tiled')).toBe(
+      false,
+    )
+    expect(isCpuPass(stage, wasm)).toBe(true)
+    expect(isCpuPass(stage, 'GPU matching failed on a pair: lost; the pair is matched on the CPU (WASM)')).toBe(false)
   })
 
   it('sees a software adapter behind a GPU backend', () => {

@@ -1,11 +1,13 @@
 // The GPU clock lock of a campaign: `sudo -n nvidia-smi -lgc` and `-rgc`, the only two
 // commands that run as root. A marker file, written before the lock, names the process that
-// holds it, so a campaign can release the lock that a killed one left behind.
+// holds it: a watchdog process (gpu-watchdog.mjs) releases the lock when that process is gone,
+// and so does the next campaign.
 
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const MARKER = join(homedir(), '.cache', 'websfm-bench', 'gpu-clock.lock.json')
 
@@ -25,9 +27,34 @@ export function processIdentity(pid) {
   }
 }
 
+const WATCHDOG = join(dirname(fileURLToPath(import.meta.url)), 'gpu-watchdog.mjs')
+
+/**
+ * Start the watchdog of a lock. As a service of the user's systemd it is in no control group
+ * of the campaign (a memory-capped scope is killed as a whole); without one it is a process
+ * of its own session.
+ */
+export function startWatchdog(marker, { service = true } = {}) {
+  const command = [process.execPath, WATCHDOG, marker]
+  if (service) {
+    const unit = `websfm-gpu-clock-${process.pid}-${Date.now()}`
+    const r = spawnSync('systemd-run', ['--user', '--quiet', '--collect', '--unit', unit, ...command])
+    if (r.status === 0) return
+  }
+  const child = spawn(command[0], command.slice(1), { detached: true, stdio: 'ignore' })
+  if (!child.pid) throw new Error('the watchdog of the GPU clock lock cannot be started')
+  child.unref()
+}
+
+// Wait without giving way: a release happens on the way out of a process.
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+/** How long one process may take to release the lock of a dead campaign. */
+const REPAIR_MS = 30_000
+
 /**
  * @param {object} [o]
  * @param {string} [o.marker]
+ * @param {(marker: string) => void} [o.watch] starts the watchdog
  * @param {(args: string[]) => { ok: boolean, output: string }} [o.nvidiaSmi]
  * @param {(pid: number) => string | null} [o.identity]
  */
@@ -35,6 +62,7 @@ export function createClockLock({
   marker = MARKER,
   nvidiaSmi = sudoNvidiaSmi,
   identity = processIdentity,
+  watch = startWatchdog,
   log = console.log,
 } = {}) {
   let held = false
@@ -60,20 +88,52 @@ export function createClockLock({
     log(`GPU CLOCK STILL LOCKED, release it with "sudo nvidia-smi -rgc": ${last.output}`)
     return false
   }
+  const alive = (m) => !!m?.pid && identity(m.pid) === m.identity
   const refuseIfHeld = (m) => {
-    if (m?.pid && identity(m.pid) === m.identity)
-      throw new Error(`another campaign (process ${m.pid}) holds the GPU clock: ${marker}`)
+    if (alive(m)) throw new Error(`another campaign (process ${m.pid}) holds the GPU clock: ${marker}`)
+  }
+  // Only one process at a time releases the lock of a dead campaign: a watchdog that came
+  // late would release the lock of the campaign after it.
+  const alone = (work) => {
+    const guard = `${marker}.repair`
+    for (;;) {
+      try {
+        writeFileSync(guard, String(process.pid), { flag: 'wx' })
+        break
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e
+      }
+      try {
+        if (Date.now() - statSync(guard).mtimeMs > REPAIR_MS) rmSync(guard, { force: true })
+      } catch {
+        /* released meanwhile */
+      }
+      pause(50)
+    }
+    try {
+      return work()
+    } finally {
+      rmSync(guard, { force: true })
+    }
   }
 
   return {
+    /** Who has the lock: 'none', 'alive', or 'dead' for a campaign that is gone. */
+    holder() {
+      const m = read()
+      return m ? (alive(m) ? 'alive' : 'dead') : 'none'
+    },
     /** Release a lock that a campaign left when it was killed. */
     repair() {
-      const m = read()
-      if (!m || held) return false
-      refuseIfHeld(m)
-      log('releasing the GPU clock lock that an earlier campaign left')
-      if (!resetClock()) throw new Error('the GPU clock lock of an earlier campaign cannot be released')
-      return true
+      if (!read() || held) return false
+      return alone(() => {
+        const m = read()
+        if (!m) return false
+        refuseIfHeld(m)
+        log('releasing the GPU clock lock that an earlier campaign left')
+        if (!resetClock()) throw new Error('the GPU clock lock of an earlier campaign cannot be released')
+        return true
+      })
     },
     lock(mhz) {
       if (closed) throw new Error('the GPU clock lock is closed')
@@ -84,6 +144,12 @@ export function createClockLock({
         flag: 'wx',
       })
       held = true
+      try {
+        watch(marker)
+      } catch (e) {
+        this.release()
+        throw e
+      }
       const r = nvidiaSmi(['-lgc', `${mhz},${mhz}`])
       if (!r.ok) {
         this.release()

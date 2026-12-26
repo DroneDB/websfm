@@ -9,6 +9,7 @@ node scripts/bench/campaign/cli.mjs freeze <tree of A> <build A>
 node scripts/bench/campaign/cli.mjs freeze <tree of B> <build B>
 node scripts/bench/campaign/cli.mjs run plan.json [--dir <campaign folder>]
 node scripts/bench/campaign/cli.mjs ratio <campaign folder> [--limit 0.02] [--json]
+node scripts/bench/campaign/cli.mjs verdict <campaign folder>... --class exact [--stage depth]
 node scripts/bench/campaign/cli.mjs pairs <A/A campaign folder> --limit 0.02
 ```
 
@@ -17,7 +18,8 @@ memory-capped scope as any heavy job (`../CLAUDE.md`). It ends with 0 (done), 1 
 2 (not run: the night ended).
 
 `freeze` writes `frozen.json` beside the build: the commit, whether the tree had changes, the
-hash of the WebAssembly modules. `run` refuses a build without it.
+hash of the WebAssembly modules and of the bench page. `run` refuses a build without it, and
+two builds whose bench pages differ: they would not measure in the same way.
 
 The page that a run drives (`tests/bench/`) is part of the build, so an older version is
 frozen with the measurement code of today: the commits that made or changed the bench, its
@@ -32,6 +34,10 @@ cd - && node scripts/bench/campaign/cli.mjs freeze ../websfm-start <build A>
 
 The record then names the commit of that branch: keep the branch. Freeze both builds again when
 the measurement code changes.
+
+The rest of the measurement code, the headless runner with all it imports, the sampler and
+the campaign itself, has one hash (`driver` in `campaign.json` and in each record). When it
+changes, the campaign stops before its next run and cannot go on: start a new one.
 
 ## Plan
 
@@ -56,16 +62,18 @@ are overridden.
 | key | meaning |
 |---|---|
 | `mode` | `time`, `memory` or `quality`: measured in separate campaigns |
-| `proof` | `card`, `group`, `baseline`, `capacity` or `release` |
-| `pairs` | even, 6 to 20, fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign (`total` and `engineSeconds` for the whole chain) |
-| `gpuClockMHz` | the locked graphics clock (default 2100; the card may settle a step below, which each record gives as `gpuClockSeenMHz`) |
+| `proof` | `card`, `group`, `baseline`, `capacity`, `release`, or `self-test`: the runner tried on one or two blocks, never evidence |
+| `followApp` | the stages follow each other at once, as in the app, and the bench's own work waits for the end (`../README.md`): by default for `memory` campaigns and for the proof `capacity`. A `time` campaign lets each stage end, with its octree, before the next |
+| `pairs` | even, 6 to 20 (a self-test: from 2), fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign (`total` and `engineSeconds` for the whole chain) |
+| `gpuClockMHz` | the locked graphics clock (default 2700, below; the card may settle a step below, which each record gives as `gpuClockSeenMHz`) |
 | `night` | `{ "start": "22:00", "end": "07:00" }` (the default), local time |
 | `runMinutes` | how long one run takes, for the first check against the morning limit |
 | `computer`, `limitedProfile`, `ramLimitBytes`, `detail`, `meshQuality`, `input` | recorded as they are (`input`: `{ name, version, sha256 }` of a frozen input) |
 
 ## The order
 
-One warm-up pair (A, B), not used; then blocks of four runs, `ABBA`, `BAAB`, `ABBA`, … Two
+Each session (a night, or a start of the command) begins with one warm-up pair (A, B), not
+used; then blocks of four runs, `ABBA`, `BAAB`, `ABBA`, … Two
 adjacent runs are a pair; the result is the t interval of the mean of ln(B/A) over the pairs.
 Each run reads the photos once first and gets a new browser profile, deleted afterwards.
 
@@ -77,16 +85,73 @@ the next night, after the last complete block. Turn off automatic updates of Chr
 whole campaign: a new browser, driver or kernel stops it.
 
 A run in which the GPU slows down for heat is rejected and its block repeated (three
-attempts); so is a `time` run that cannot say whether it did. A crash, an out-of-memory stop, a lost GPU or a wrong backend ends the campaign
-as `failed`; `ratio` lists these runs also after a later session has completed the block.
+attempts); so is a `time` run in which the GPU, while it works, is more than 5 % away from the
+locked clock in more than one sample of 20, and one that cannot say. A crash, an out-of-memory
+stop, a lost GPU or a wrong backend ends the campaign as `failed`; `ratio` lists these runs
+also after a later session has completed the block. A run that went on to its end is a crash
+too when a stage says it failed (`ok: false`, the octree in the background for one) or the app
+logged an error.
+
+## What the ratios say
+
+`ratio` gives a verdict for each metric of each stage, from the ratio B/A and its interval:
+
+| verdict | when |
+|---|---|
+| `better` | the estimate is 0.97 or less, and the interval excludes 1 |
+| `no loss` | the interval ends at or below 1 + the limit: 2 % for time, 3 % for RAM, video memory and disk (`--limit` sets another) |
+| `worse` | the whole interval is above 1, and it ends beyond the limit |
+| `not proved` | anything else, fewer pairs than planned, or no pair with both values |
+
+`verdict` judges a change as a whole, from a `time` and a `memory` campaign of the same two
+builds on each dataset (all folders in one command), and ends with 0 (`accept`), 1 (`reject`)
+or 2 (`not proved`). It looks at the whole chain: no loss on any dataset, a gain on one.
+
+| `--class` | besides no loss |
+|---|---|
+| `exact` | every digest equal; a gain of 3 % of the chain in one resource, or of 10 % of the stage named with `--stage` |
+| `equivalent`, `method` | a gain of 3 % of the chain; their quality is judged by the scorers, not here |
+| `necessary` | no gain needed: other work needs the change |
+| `defect` | no gain needed; the time a correction costs is recorded and has no limit |
+
+A chain that is slower is still accepted when its peak RAM (`peakPssBytes`) or video memory is
+20 % lower or more, the interval excludes 1, and the whole interval of its time is within
++5 %: memory first. Keep the sum of the time such trades cost. A run of B that crashes, runs out
+of memory or loses the GPU rejects the change when A completes that run, whatever the ratios.
 
 ## GPU clock
 
 The campaign locks the clock before its first run and releases it when it ends, also after
-an error or `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`. A marker in `~/.cache/websfm-bench/` names the
-holder: if a campaign was killed outright (`SIGKILL`), the next one releases its lock at the
-start; the bench run it had started goes on until it ends by itself. To release by hand:
+an error or `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`. A marker in `~/.cache/websfm-bench/` names
+the holder. A watchdog (`gpu-watchdog.mjs`), started with the lock as a service of the user's
+systemd, releases it within a second when the holder is gone without having done so
+(`SIGKILL`, the kernel out of memory); the next campaign does the same at its start. The bench
+run of a campaign that was killed goes on until it ends by itself. To release by hand:
 `sudo nvidia-smi -rgc`.
+
+The default, 2700 MHz, is for the RTX PRO 6000 Blackwell (driver 595.112.07) and was chosen
+with the depth step of Aukerman, the longest GPU step, while the lock went down in steps of 8
+or 9 s. Each step read the clock, the power and the heat ten times a second, and NVML's
+counters of the time the card held its clock down (`nvidia-smi -q -d PERFORMANCE`). Other GPU
+work ran beside it, so this is hotter than a campaign.
+
+| lock (MHz) | clock while busy (MHz) | power, median / highest (W, limit 600) | hottest (°C) |
+|---|---|---|---|
+| 3090 (the highest supported) | 2835 to 2857 | 348 / 378 | 58 |
+| 2850 | 2812 to 2842 | 383 / 403 | 62 |
+| 2835 | 2790 to 2812 | 407 / 428 | 78 |
+| 2805 | 2782 to 2797 | 414 / 438 | 80 |
+| 2775 | 2767 | 403 / 437 | 81 |
+| 2745 | 2737 | 351 / 384 | 81 |
+| 2700 | 2692 | 319 to 326 / 364 | 61 to 78 |
+| 2400 | 2385 to 2392 | 234 / 275 | 60 |
+| 2100 | 2085 | 201 / 208 | 58 |
+
+No counter moved at any lock: neither power nor heat held the card back. Above 2775 MHz it
+does not reach the locked clock, and the clock it does reach falls as it warms up, so times
+drift with the heat of the runs before. 2775 is the highest clock it keeps; 2700 leaves 3 %
+for a warmer room or a heavier step. For another card, or after a driver update, look for the
+highest clock that stays the same while the card is hot, and set `gpuClockMHz`.
 
 ## What a campaign folder holds
 
@@ -110,13 +175,18 @@ sampler's interval (0.5 s) may hold no line: its peaks are then `null`.
 |---|---|
 | `engineSeconds` | the app's time, from the bench: what `ratio` compares and decides on |
 | `wallSeconds` | from start to end, the bench's own work included (about 5 % of a run): information, without a verdict |
+| `ok`, `error` | whether the stage says that it failed |
 | `peakPssBytes`, `peakAnonBytes`, `peakVramBytes`, `peakDiskBytes` | largest sample: the browser's processes, their video memory (graphics and compute lists), its profile on disk |
-| `cpuSeconds`, `bytesWritten` | growth of the counters, processes that ended included |
-| `gpuBusySeconds` | NVML's per-process utilization over time; between two of its samples the last one stands for up to 2 s, then the value is `null` |
+| `cpuSeconds`, `bytesWritten` | growth of the counters, processes that ended included: information |
+| `gpuBusySeconds` | information: NVML's per-process utilization over time, which misses work shorter than its samples (the GPU time of a stage is `gpuPasses`, with `measureGpu`); between two of its samples the last one stands for up to 2 s, then the value is `null` |
 | `gpuPasses`, `gpuIdleMs` | from the bench, with `measureGpu`; the times are `null` when `gpuPassesDropped` (the passes that could not be timed) is not 0 |
 
 A `time` campaign samples only the machine (throttling, temperatures, clocks), so its
 resource fields are `null`: reading a browser's memory takes a lock in the process that is
 being timed. `memory` campaigns give them; `quality` campaigns sample nothing.
+
+The record also has `driver` and `followApp`, and in `environment` the locked clock, the lowest
+and highest clock seen (`gpuClockSeenMHz`) and whether the GPU held it while it worked
+(`gpuClockHeld`).
 
 `sampler.py --profile <dir>` and `sampler.py --probe` also work alone.

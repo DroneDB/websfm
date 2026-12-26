@@ -6,6 +6,7 @@ import { packRgb } from './undistort.js'
 import { createNeeds } from './orthoCrops.js'
 import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
 import { unionMaps } from './orthoPlan.js'
+import { collectGarbage } from './liveBuffers.testutil.js'
 
 // Nine overlapping views of rolling ground with a step, their photos 2.1 times as fine as
 // the depth maps, behind a lens, of pixels that share nothing with their neighbours: a
@@ -251,7 +252,12 @@ describe('an orthophoto decodes each photo once', () => {
 describe('an orthophoto split over workers decodes each photo once', () => {
   // As the store and the workers' ops do it: a plan, the labels of every group, then the
   // colour, two workers on opposite ends of the groups with one claim table and one broker.
-  async function split(frame, opts, load, { slow = [0, 0], spill = fakeSpill(), limitBytes = Infinity } = {}) {
+  async function split(
+    frame,
+    opts,
+    load,
+    { slow = [0, 0], spill = fakeSpill(), limitBytes = Infinity, watch = (b) => b } = {},
+  ) {
     const stats = decoder()
     const { plan } = structuredClone(
       await build(frame, { ...opts, planOnly: true }, { loadImage: load, loadStatsImage: stats }),
@@ -277,7 +283,7 @@ describe('an orthophoto split over workers decodes each photo once', () => {
     const readers = plan.survey
       ? plan.groupBlockLists.map((g) => unionMaps(g.map((bi) => ({ maps: users[bi] ?? [] }))))
       : plan.groupMaps
-    const broker = createPhotoBroker({ uses: countUses(readers), limitBytes, expected: () => 1 })
+    const broker = watch(createPhotoBroker({ uses: countUses(readers), limitBytes, expected: () => 1 }))
     const out = canvas()
     const parts = await both((k, groupIndices, claims) =>
       build(
@@ -308,18 +314,47 @@ describe('an orthophoto split over workers decodes each photo once', () => {
       expect(got.broker.held()).toBe(0) // each photo let go with the last group that reads it
     }
   })
+
+  it('leaves no photo in memory once the last group that takes colour from it is done', async () => {
+    // The broker lets a photo go: what a worker still had of it would be counted nowhere. Most
+    // groups see a photo's depth map after the last that takes colour from the photo.
+    const kept = new Map() // photo → a weak hold on its pixels
+    const over = []
+    let largest = 0
+    const watch = (broker) => ({
+      ...broker,
+      put(mi, value, bytes) {
+        if (value) kept.set(mi, new WeakRef(value.data))
+        largest = Math.max(largest, bytes)
+        broker.put(mi, value, bytes)
+      },
+      async used(list) {
+        broker.used(list)
+        await new Promise((resolve) => setTimeout(resolve)) // (a weak hold lasts to the end of its task)
+        collectGarbage()
+        let live = 0
+        for (const ref of kept.values()) live += ref.deref()?.byteLength ?? 0
+        over.push(live - broker.held())
+      },
+    })
+    const [, v, digestOf] = variants[2]
+    const got = await split(flat, { ...v, blockSize: 64, normalBlock: 128 }, decoder(), { watch })
+    expect(got.digest).toBe(digestOf)
+    // (the engine may hold on to the photo that each of the two workers read last)
+    expect(Math.max(...over)).toBeLessThanOrEqual(2 * largest)
+  })
 })
 
 describe('the photo broker', () => {
   it('gives a photo to the first that asks, and hands it on when that one has no memory for it', async () => {
     const broker = createPhotoBroker({ uses: new Map([[7, 2]]), limitBytes: 100, expected: () => 80 })
-    expect(await broker.ask(7)).toEqual({ own: true, spill: false })
+    expect(await broker.ask(7)).toEqual({ own: true, spill: false, bytes: 80 })
     // A second photo beside the first is past the limit.
-    expect(await broker.ask(8)).toEqual({ own: true, spill: true })
+    expect(await broker.ask(8)).toEqual({ own: true, spill: true, bytes: 0 })
     const second = broker.ask(7),
       third = broker.ask(7)
     broker.giveUp(7)
-    expect(await second).toEqual({ own: true, spill: false })
+    expect(await second).toEqual({ own: true, spill: false, bytes: 80 })
     broker.put(7, 'photo', 60)
     expect(await third).toEqual({ value: 'photo' })
     expect(broker.held()).toBe(60)
@@ -330,29 +365,102 @@ describe('the photo broker', () => {
     expect(broker.peakBytes()).toBe(80)
   })
 
-  it('passes a failed decode on, and keeps a photo in memory when its file cannot be written', async () => {
-    const broker = createPhotoBroker({ uses: new Map([[0, 1]]), limitBytes: 0, expected: () => 1 })
+  it('counts what a photo really takes, or sends it to a file', () => {
+    const broker = createPhotoBroker({ uses: new Map(), limitBytes: 100, expected: () => 40 })
+    broker.ask(1)
+    broker.ask(2)
+    expect(broker.fits(1, 60)).toBe(true)
+    expect(broker.held()).toBe(100)
+    expect(broker.fits(2, 41)).toBe(false)
+    expect(broker.held()).toBe(60)
+  })
+
+  const full = {
+    write: async () => {
+      throw new Error('disk full')
+    },
+  }
+  const shared = (n) => new Uint8Array(new SharedArrayBuffer(n))
+
+  it('passes a failed decode on, and keeps a photo in shared memory, counted, when its file cannot be written', async () => {
+    // (it is expected to take more than there is: to a file)
+    const broker = createPhotoBroker({ uses: new Map([[0, 1]]), limitBytes: 1e6, expected: () => 1e9 })
     const warn = []
-    let refuse = true
+    let refuse = true,
+      noRoom = true
     const client = createPhotoClient({
       broker,
       decode: async (mi) => {
         if (refuse) throw new Error('no memory')
         return photoOf(mi)
       },
-      spill: {
-        write: async () => {
-          throw new Error('disk full')
-        },
+      alloc: (n) => {
+        if (noRoom) throw new RangeError('Array buffer allocation failed')
+        return shared(n)
       },
+      spill: full,
       warn: (text) => warn.push(text),
     })
     await expect(client.get(0, maps[0])).rejects.toThrow('no memory')
     refuse = false
+    await expect(client.get(0, maps[0], 1, { rethrowOutOfMemory: true })).rejects.toMatchObject({ outOfMemory: true })
+    expect(broker.held()).toBe(0)
+    noRoom = false
+    warn.length = 0
     const p = await client.get(0, maps[0])
     expect(p.data.length).toBeGreaterThanOrEqual(3 * p.width * p.height)
+    expect(p.data.buffer).toBeInstanceOf(SharedArrayBuffer)
+    expect(broker.held()).toBe(p.data.byteLength)
     expect(warn[0]).toMatch(/disk full/)
-    expect((await client.get(0, maps[0])).data).toBe(p.data)
-    expect(client.counts).toMatchObject({ decoded: 1, spilled: 0 })
+    // Every other reader has the same memory, not a copy.
+    const other = createPhotoClient({ broker, decode: null, spill: full })
+    expect((await other.get(0, maps[0])).data).toBe(p.data)
+    expect(client.counts).toMatchObject({ decoded: 2, spilled: 0, fellBack: 0 })
+  })
+
+  it('stops with what the files need when a photo fits neither in memory nor in a file', async () => {
+    const broker = createPhotoBroker({ uses: new Map([[0, 1]]), limitBytes: 1000, expected: () => 1e6 })
+    const client = createPhotoClient({
+      broker,
+      decode: async (mi) => photoOf(mi),
+      alloc: shared,
+      spill: full,
+      filesBytes: 3 * 2 ** 30,
+    })
+    await expect(client.get(0, maps[0])).rejects.toThrow(/need about 3\.0 GB of browser storage.*full.*disk full/)
+    expect(broker.held()).toBe(0)
+  })
+
+  // The memory for a photo's cut refused `times` times, in a run of one worker.
+  const refusing = async (times) => {
+    const [, v, digestOf] = variants[0]
+    const load = decoder(),
+      warn = []
+    const groups = Array.from({ length: 9 }, (_, mi) => mi)
+    const photos = createPhotoClient({
+      broker: createPhotoBroker({ uses: new Map(groups.map((mi) => [mi, 99])) }),
+      decode: load,
+      alloc: (n) => {
+        if (times-- > 0) throw new RangeError('Array buffer allocation failed')
+        return new Uint8Array(n)
+      },
+      warn: (text) => warn.push(text),
+    })
+    const { res, digest: got } = await run(flat, { ...v, blockSize: 128 }, null, { photos })
+    return { res, same: got === digestOf, warn, load }
+  }
+
+  it('makes room and tries again when the browser refuses the memory for what is kept of a photo', async () => {
+    const { res, same, warn } = await refusing(1)
+    expect(same).toBe(true)
+    expect(res.cacheShrinks).toBe(1)
+    expect(warn).toEqual([])
+  })
+
+  it('takes the colour of the depth map when it refuses twice, as for a photo that cannot be decoded', async () => {
+    const { res, same, warn } = await refusing(2)
+    expect(same).toBe(false)
+    expect(res.photos.fellBack).toBe(1)
+    expect(warn[0]).toMatch(/no memory for photo 1 .*depth-map colour/)
   })
 })

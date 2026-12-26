@@ -15,7 +15,9 @@ budget; the log says how many workers and how far the run has got. A large ortho
 takes minutes.
 It takes what the memory budget leaves beside the open project. With less memory it uses
 fewer workers and keeps the photos in temporary files, which takes longer but gives the same
-orthophoto; each photo is read once either way. A DEM too large for the budget is
+orthophoto; each photo is read once either way. The temporary files need free browser
+storage, up to 3 bytes for each photo pixel. When there is not enough, the run stops before
+it reads the photos, and the log says how much it needs. A DEM too large for the budget is
 read at a coarser level, with a notice, and an orthophoto that doesn't fit at all does not
 start: the message gives the memory needed and available.
 

@@ -167,6 +167,20 @@ test('an orthophoto decodes each photo once, in memory or in files, with the sam
   }
 })
 
+test('an orthophoto whose photos fit neither in memory nor in storage does not start, and says what they need', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  await install(page)
+  const lines = await page.evaluate(async () => {
+    navigator.storage.estimate = async () => ({ usage: 0, quota: 2 ** 20 })
+    const bytes = 480 * 2 ** 20
+    return (await window.__ortho.run({ blend: 'average', memBudgetBytes: bytes, ramBudgetBytes: bytes })).lines
+  })
+  expect(lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*1\.0 MB of it is free/)
+  await expect.poll(() => page.evaluate(() => window.__ortho.tmp())).toEqual([])
+})
+
 test('a cancelled orthophoto leaves no photo behind, and what a closed tab left goes at the next open', async ({
   page,
 }) => {

@@ -144,6 +144,15 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
   return users
 }
 
+/** What createNeeds holds once every one of these maps is marked. */
+export const needsBytes = (metas) =>
+  metas.reduce((n, m) => n + Math.ceil(m.width / MAP_TILE) * Math.ceil(m.height / MAP_TILE), 0)
+
+const TILE_BYTES = 3 * PHOTO_TILE * PHOTO_TILE
+/** The most a photo of `width` × `height` pixels takes: all of its tiles. */
+export const wholeCutBytes = (width, height) =>
+  TILE_BYTES * Math.ceil(width / PHOTO_TILE) * Math.ceil(height / PHOTO_TILE)
+
 // Photo pixels added around where the edge of a marked tile lands.
 const EDGE_PAD = 2
 
@@ -187,27 +196,34 @@ function photoTiles(marked, mapWidth, mapHeight, { width: w, height: h, map }) {
 }
 
 /**
- * The part of a decoded photo (RGBA, or packed RGB) that is read of it, as packed RGB.
- * `marked`: its depth map's tiles (createNeeds; null: all of the photo) and `m` that map.
- * `alloc(bytes)` makes its pixels' array.
- * → { data, channels: 3, width, height (the whole photo's), tiles } : tile t of the photo
- *   (PHOTO_TILE a side, row by row, whole also at the edges) starts at byte tiles[t] of
- *   `data`, or is not there (−1)
+ * What is kept of a decoded photo: `marked`, its depth map's tiles that are read
+ * (createNeeds; null: all of the photo), and `m` that map.
+ * → { tiles, bytes }: tile t of the photo (PHOTO_TILE a side, row by row, whole also at the
+ *   edges) starts at byte tiles[t] of the cut, or is not in it (−1)
  */
-export function cutPhoto(photo, marked, m, alloc = (n) => new Uint8Array(n)) {
-  const { data, width, height } = photo,
-    ch = photo.channels ?? 4
-  const nx = Math.ceil(width / PHOTO_TILE)
+export function cutLayout(photo, marked, m) {
   const keep = photoTiles(marked, m?.width, m?.height, photo)
   const tiles = new Int32Array(keep.length)
   let bytes = 0
   for (let t = 0; t < keep.length; t++) {
     tiles[t] = keep[t] ? bytes : -1
-    if (keep[t]) bytes += 3 * PHOTO_TILE * PHOTO_TILE
+    if (keep[t]) bytes += TILE_BYTES
   }
+  return { tiles, bytes }
+}
+
+/**
+ * A decoded photo (RGBA, or packed RGB) cut to `layout` (cutLayout), as packed RGB in an
+ * array of `alloc(bytes)`.
+ * → { data, channels: 3, width, height (the whole photo's), tiles }
+ */
+export function cutPhoto(photo, { tiles, bytes }, alloc = (n) => new Uint8Array(n)) {
+  const { data, width, height } = photo,
+    ch = photo.channels ?? 4
+  const nx = Math.ceil(width / PHOTO_TILE)
   const out = alloc(bytes)
-  for (let t = 0; t < keep.length; t++) {
-    if (!keep[t]) continue
+  for (let t = 0; t < tiles.length; t++) {
+    if (tiles[t] < 0) continue
     const c0 = (t % nx) * PHOTO_TILE,
       r0 = Math.floor(t / nx) * PHOTO_TILE
     const w = Math.min(PHOTO_TILE, width - c0),

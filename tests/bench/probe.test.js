@@ -24,11 +24,22 @@ describe('createProbe', () => {
     probe.onPost(1, { id: 2, op: 'buildLodChunk', args: [{ tmpDir: 'build-a' }] })
     probe.onReply(1, { id: 2, ev: 'progress' })
     probe.onReply(1, ok(2, {}))
-    expect(probe.openBuilds()).toBe(1)
+    expect(probe.take().octree).toEqual([])
     probe.onPost(0, { id: 3, op: 'finishLodPool', args: [{ tmpDir: 'build-a' }] })
     probe.onReply(0, ok(3, {}))
-    expect(probe.take().octree).toEqual([{ name: 'a', startEpochMs: 10, endEpochMs: 20, ok: true }])
-    expect(probe.openBuilds()).toBe(0)
+    expect(probe.take().octree).toEqual([{ name: 'a', startEpochMs: 10, endEpochMs: 60, ok: true }])
+    probe.endBuilds()
+    expect(probe.take().octree).toEqual([])
+  })
+
+  it('ends a build the app gave up between two chunks, at its last message', () => {
+    const probe = createProbe({ now: clock() })
+    probe.onPost(0, { id: 1, op: 'buildLod', args: [{ name: 'a', pool: { tmpDir: 'build-a' } }] })
+    probe.onReply(0, ok(1, { pooled: {} }))
+    probe.onPost(1, { id: 2, op: 'buildLodChunk', args: [{ tmpDir: 'build-a' }] })
+    probe.onReply(1, ok(2, {}))
+    probe.endBuilds()
+    expect(probe.take().octree).toEqual([{ name: 'a', startEpochMs: 10, endEpochMs: 40, ok: false }])
   })
 
   it('times a build on one worker, and one that failed', () => {

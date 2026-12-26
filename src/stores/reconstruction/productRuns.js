@@ -7,6 +7,7 @@ import {
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
 } from '../../core/products/dem.js'
+import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
 import { lodWait } from './cloudLod.js'
 import { demGridFor, orthoGridFor, orthoDemSurface } from '../../core/products/rasterSize.js'
 import { gridGeometry } from '../../core/products/surface.js'
@@ -94,10 +95,11 @@ export function createProductRuns({
     return true
   }
   const logLine = log
-  // How a DEM run reads its source cloud. A resident cloud whose full copy would be
-  // large reads its octree too: the grid needs no finer level than half
-  // its cell, and a 95 M-point copy (2.3 GB) failed to allocate next to the cloud itself
-  // (quarry, 2026-10-17). From the octree it reads at most `maxPoints`: three quarters of
+  // How a DEM run reads its source cloud. A resident cloud is copied from memory when the
+  // copy fits what stageDemPoints takes (one buffer, the budget), else read from its
+  // octree: a 95 M-point copy (2.3 GB) failed to allocate next to the cloud itself
+  // (quarry, 2026-10-17), and the grid needs no finer level than half its cell. From the
+  // octree it reads at most `maxPoints`: three quarters of
   // the budget at what a point costs staged and binned by block (a grid past one plane
   // is built a 2048² block at a time, so the rest is ample), in chunks past one buffer's
   // wall. The octree's finest level holds most of a cloud, so a read that cannot take it
@@ -106,18 +108,20 @@ export function createProductRuns({
   // points and left half its cells empty, a 212 M-point one 47 M (2026-11-29).
   // `classified`: the DEM reads chosen classes (Ground only, Classes…), so a cloud
   // without them cannot be read by them. The source follows from the cloud's size and
-  // the budget alone, never from whether its octree is built yet: the read waits for the
-  // build (and starts it), so the same cloud gives the same DEM whenever it is run.
+  // the budget alone, never from whether its octree is built yet, so the same cloud gives
+  // the same DEM whenever it is run: a read of the octree waits for the build (and starts
+  // it), and a cloud that fits in memory needs no build to succeed.
   function demStagePlan(src, settings, classified) {
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const stageBytes = src.count * DEM_STAGE_BYTES_PER_POINT
+    const fitsMemory = src.count <= MAX_FLOAT64_XYZ_POINTS && stageBytes <= budgetBytes
     const fromOctree =
       isStreamed(src) ||
-      (!!extractCloudPoints &&
+      (!fitsMemory &&
+        !!extractCloudPoints &&
         // Only a saved project has where to build an octree.
         isPersisting() &&
         src.kind === 'dense' &&
-        stageBytes > Math.min(budgetBytes / 4, 2 ** 30) &&
         (!classified || !!src.attributes?.classification))
     const perPoint = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
     return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / perPoint) }

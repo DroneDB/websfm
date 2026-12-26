@@ -24,7 +24,7 @@ Notable changes to WebSfM. The format follows
 - **A project open in another tab says so.** Opening it in a second tab asks you to close it in the first one and try again, and changes nothing until then. On start, a last project that another tab has open leaves you at the project list.
 - **A DEM right after a dense cloud.** DEM waits until the index of a large point cloud is built, and cancelling it leaves that work running.
 - **The index of a large point cloud no longer competes with a processing step.** It is not built while a DEM, orthophoto, mesh or texture is made, also between the steps of a workflow; an index being built is stopped and built again afterwards. A DEM that needs the index waits for it.
-- **The same DEM of a large cloud each time.** Whether a DEM is read from the cloud's index now depends on the size of the cloud and the memory budget, not on whether the index happened to be ready.
+- **The same DEM of a large cloud each time.** A DEM reads every point of a cloud that fits in the memory budget, and reads the cloud's index only when the cloud is too large for that, whether or not the index happened to be ready.
 - **More free memory for depth maps.** Workers that are done with the alignment are closed before the depth maps start.
 
 ### Removed

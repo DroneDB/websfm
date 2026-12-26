@@ -273,20 +273,48 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
 })
 
 describe('the source of a DEM', () => {
-  // 1 M points are 24 MB staged; the octree is read above a quarter of the budget.
-  const cloud = { id: 'c', kind: 'dense', count: 1_000_000, pos: new Float32Array(3) }
-  const source = { cloud, kind: 'dense', count: cloud.count }
+  const GiB = 2 ** 30
+  // `pos` is not read to decide. 24 bytes a point staged; one buffer holds 89,391,104 points.
   it.each([
-    ['a large cloud: its octree, built or not', 32e6, true, {}, true],
-    ['a large cloud with its octree built', 32e6, true, { lod: {} }, true],
-    ['a cloud within a quarter of the budget, with an octree', 128e6, true, { lod: {} }, false],
-    ['an unsaved project, which can build none', 32e6, false, {}, false],
-  ])('%s', (_, memBudgetBytes, saved, extra, octree) => {
+    ['53 M points in 4 GiB, no octree yet', 53e6, 4 * GiB, true, {}, false],
+    ['53 M points in 4 GiB, with an octree', 53e6, 4 * GiB, true, { lod: {} }, false],
+    ['a copy of exactly the budget', 1e6, 24e6, true, { lod: {} }, false],
+    ['a copy one byte over the budget', 1e6, 24e6 - 1, true, {}, true],
+    ['the same with its octree built', 1e6, 24e6 - 1, true, { lod: {} }, true],
+    ['the most points one buffer holds', 89_391_104, 4 * GiB, true, { lod: {} }, false],
+    ['one point more, whatever the budget', 89_391_105, 16 * GiB, true, {}, true],
+    ['an unsaved project, which can build no octree', 1e6, 24e6 - 1, false, {}, false],
+  ])('%s', (_, count, memBudgetBytes, saved, extra, octree) => {
+    const cloud = { id: 'c', kind: 'dense', count, pos: new Float32Array(3), ...extra }
     const { runs } = setup({
-      source: { ...source, cloud: { ...cloud, ...extra } },
+      source: { cloud, kind: 'dense', count },
       extract: vi.fn(),
       overrides: { isPersisting: () => saved },
     })
     expect(!!runs.demOctreeCloud({ memBudgetBytes })).toBe(octree)
+  })
+
+  it.each([
+    ['has no octree', {}],
+    ['has one', { lod: {} }],
+  ])('grids every point of a cloud that fits in memory and %s', async (_, extra) => {
+    workerGenerateDem.mockClear()
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const cloud = { id: 'c', kind: 'dense', ...flatCloud(10), ...extra }
+    // As when the octree's build has failed: a DEM that asks for it fails.
+    const extract = vi.fn(async () => {
+      throw new Error('the cloud has no octree')
+    })
+    const putRasterProduct = vi.fn((r) => ({ ...r, name: 'DEM' }))
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count: cloud.count },
+      extract,
+      overrides: { effectiveFrameSpec: vi.fn(async () => local), isPersisting: () => true, putRasterProduct },
+    })
+    // A cell so wide that an octree would give it a coarse level only.
+    await runs.generateDem({ gsd: 1000, memBudgetBytes: 10 * 24 })
+    expect(extract).not.toHaveBeenCalled()
+    expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: cloud.pos, count: 10 })
+    expect(putRasterProduct).toHaveBeenCalled()
   })
 })

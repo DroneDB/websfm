@@ -1,3 +1,4 @@
+import { ledger, pageHeld } from '../memory.js'
 import { describe, it, expect, vi } from 'vitest'
 import { markRaw, ref } from 'vue'
 
@@ -106,8 +107,9 @@ describe('Classify Points of a cloud too large for one worker', () => {
       makeCloudId: () => 'new',
       save: async () => {},
     })
-    // A budget so small that one worker's share of it does not hold these points.
-    const settings = { aboveGround: { buildings: true }, extent: 'all', memBudgetBytes: 1_000_000 }
+    // A budget so small that one worker's share of it does not hold these points, though
+    // three hold a tile each.
+    const settings = { aboveGround: { buildings: true }, extent: 'all', memBudgetBytes: 2_880_000 }
     const run = (more) =>
       editClouds({
         mode: 'classify-ground',
@@ -291,6 +293,14 @@ describe('undo and redo of point edits', () => {
     expect(clouds.value).toHaveLength(1)
     expect(clouds.value[0].pos).toBe(pos)
     expect(labels(edits.cloudHistory.value)).toEqual({ undo: null, redo: 'delete the selected points' })
+    // What only the history holds counts as the project's: the edited points now, and
+    // nothing twice when the cloud and a step share an array.
+    pageHeld()
+    expect(ledger.get('page:history').bytes).toBe(edited.byteLength)
+    clouds.value = [...clouds.value, { id: 'e', kind: 'dense', count: 0, pos: edited }]
+    pageHeld()
+    expect(ledger.get('page:history').bytes).toBe(0)
+    clouds.value = clouds.value.slice(0, 1)
     expect(logs.at(-1)).toEqual([expect.stringMatching(/^Undid: delete the selected points/), 'info', 'cloud undo'])
 
     await edits.redoCloudEdit()

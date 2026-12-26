@@ -14,6 +14,7 @@ import {
   densifyInputBytes,
   formatBytes,
   maxFusionTileCells,
+  DENSIFY_CELL_BYTES,
   DENSIFY_CLOUD_BYTES_PER_CELL,
   MAX_BUDGET_BYTES,
   accumulatorCellLimit,
@@ -1192,6 +1193,16 @@ function* planSteps(maps, opts, onLog, hooks) {
       ? `projected peak ${formatBytes(proj.total)} exceeds the budget ${formatBytes(budget)}`
       : `projected buffer memory ${formatBytes(poolOf(proj))} exceeds the ${formatBytes(poolCap)} the tab's ` +
         'buffer pool may take'
+  // The same in bytes, of the limit that is passed: what the user reads (memoryNotice,
+  // memoryRefusal). The largest array of a cloud too large for the browser is its
+  // positions; of a piece too large for one accumulator, the accumulator.
+  const short = !tooLarge
+    ? budget && proj.total > budget
+      ? { needBytes: proj.total, availableBytes: budget }
+      : { needBytes: poolOf(proj), availableBytes: poolCap }
+    : estCells > maxCloudPoints
+      ? { needBytes: estCells * 12, availableBytes: maxCloudPoints * 12 }
+      : { needBytes: estCells * DENSIFY_CELL_BYTES, availableBytes: maxAccCells * DENSIFY_CELL_BYTES }
   // First, with the automatic merge cell, coarsen the cell 2^¼ at a time: every pixel still
   // counts (averaged into fewer cells), so the cloud stays complete at a wider spacing; a
   // larger step would leave cells empty and its pixels unread. Only where the cells are the
@@ -1214,8 +1225,8 @@ function* planSteps(maps, opts, onLog, hooks) {
       'info',
       'Dense',
     )
-    const firstBytes = opts.firstBytes ?? proj.total
-    return yield* planSteps(maps, { ...opts, firstBytes, cellScale: cellScale * cellStep }, onLog, hooks)
+    const firstShort = opts.firstShort ?? short
+    return yield* planSteps(maps, { ...opts, firstShort, cellScale: cellScale * cellStep }, onLog, hooks)
   }
   const autoStepMax = numOpt(opts.fuseAutoStepMax, DENSE_TUNING.fuseAutoStepMax ?? 4, DENSE_KNOB_RANGES.fuseAutoStepMax)
   if ((overBudget || tooLarge) && opts.autoStep !== false && step * 2 <= autoStepMax) {
@@ -1224,10 +1235,10 @@ function* planSteps(maps, opts, onLog, hooks) {
       'warn',
       'Dense',
     )
-    const firstBytes = opts.firstBytes ?? proj.total
+    const firstShort = opts.firstShort ?? short
     return yield* planSteps(
       maps,
-      { ...opts, firstBytes, askedStep: opts.askedStep ?? step, step: step * 2 },
+      { ...opts, firstShort, askedStep: opts.askedStep ?? step, step: step * 2 },
       onLog,
       hooks,
     )
@@ -1240,7 +1251,7 @@ function* planSteps(maps, opts, onLog, hooks) {
       'error',
       'Dense',
     )
-    return { refused: { ...proj, budget, mergeCell, maxCloudPoints } }
+    return { refused: { ...proj, ...short, budget, mergeCell, maxCloudPoints } }
   }
   if (overBudget) {
     onLog(
@@ -1256,10 +1267,12 @@ function* planSteps(maps, opts, onLog, hooks) {
       'error',
       'Dense',
     )
-    return { refused: { ...proj, budget, mergeCell } }
+    return { refused: { ...proj, ...short, budget, mergeCell } }
   }
-  // A coarser result than asked, said before the consistency pass.
-  const coarser = (change) => hooks.onNotice?.(memoryNotice('dense', change, opts.firstBytes, budget || poolCap))
+  // A coarser result than asked, said before the consistency pass with the figures of the
+  // plan as asked.
+  const coarser = (change) =>
+    hooks.onNotice?.(memoryNotice('dense', change, opts.firstShort.needBytes, opts.firstShort.availableBytes))
   if (opts.askedStep && step > opts.askedStep) coarser(msg('memory.change.fusionStep', { step }))
   else if (cellScale > 1) coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2) }))
   if (cellScale > 1)
@@ -1335,6 +1348,7 @@ function* planSteps(maps, opts, onLog, hooks) {
         const p = projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, tileCells: largest, workers: k })
         if (!fits(p, inp)) continue
         workers = k
+        proj = p
         cropReads = true
         onLog(
           `Fusion: each slab reads only its part of each map (≤ ${formatBytes(inp)} per worker with its cache) — ` +
@@ -1346,6 +1360,7 @@ function* planSteps(maps, opts, onLog, hooks) {
       }
     }
   }
+  hooks.onReserve?.({ step: 'dense', bytes: proj.total })
   return {
     nMaps: nM,
     gates,

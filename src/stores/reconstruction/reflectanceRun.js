@@ -40,10 +40,10 @@ export function createReflectanceRun({ dem, frameModelFor, images, log, mainSpar
   // `settings`: REFLECTANCE_DEFAULTS' fields. `onProgress(done, total, label)`.
   // Returns the new reference raster's record, or null.
   const generateReflectanceMap = (settings = {}, onProgress) =>
-    withMemoryStep('reflectance', settings, { source: 'Products' }, (step) => runReflectance(step.settings, onProgress))
+    withMemoryStep('reflectance', settings, { source: 'Products' }, (step) => runReflectance(step, onProgress))
 
-  async function runReflectance(settings, onProgress) {
-    const s = { ...REFLECTANCE_DEFAULTS, ...settings }
+  async function runReflectance(step, onProgress) {
+    const s = { ...REFLECTANCE_DEFAULTS, ...step.settings }
     const d = dem.value,
       sparse = mainSparseCloud.value
     if (!d?.data) {
@@ -216,6 +216,9 @@ export function createReflectanceRun({ dem, frameModelFor, images, log, mainSpar
       )
       // Contiguous runs of blocks, one per worker: a run's photos carry over from block to block.
       const nRuns = Math.min(shares, plan.blocks)
+      // Each run's photos, and the DEM copied to every worker, the writer's too.
+      const demBytes = d.data.byteLength + (d.mask?.byteLength ?? 0)
+      step.reserve(nRuns * input.cacheBytes + (nRuns + 1) * demBytes)
       const runs = Array.from({ length: nRuns }, (_, k) => {
         const from = Math.floor((k * plan.blocks) / nRuns),
           to = Math.floor(((k + 1) * plan.blocks) / nRuns)

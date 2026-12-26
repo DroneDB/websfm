@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { classifyInTiles, CLASSIFY_STEPS } from './classifyTiled.js'
+import { classifyInTiles, CLASSIFY_STEPS, planClassifyTiles } from './classifyTiled.js'
 import { classifyCloudGround } from './groundFilter.js'
 import { framedChunks } from './frameChunks.js'
 import { frameFromSpec } from './frameSpec.js'
@@ -162,4 +162,16 @@ describe('framedChunks', () => {
     for (const i of [0, 255, 256, 999])
       expect(all.slice(3 * i, 3 * i + 3)).toEqual(frame.fromSfm([...pos.subarray(3 * i, 3 * i + 3)]))
   })
+})
+
+it.each([
+  // points, GB for the step → points a tile, workers
+  ['53 M points, 16 GB', 53e6, 12, 5_752_188, 8],
+  ['a small budget: the smallest tiles, on fewer workers', 53e6, 1.5, 1_000_000, 3],
+  ['too small for one tile: one', 53e6, 1, 1_000_000, 1],
+])('plans the tiles within the memory: %s', (_, count, gb, tilePoints, workers) => {
+  const budgetBytes = gb * 1024 ** 3
+  const plan = planClassifyTiles({ count, budgetBytes, poolSize: 8, copyBytes: count * 15 })
+  expect(plan).toMatchObject({ tilePoints, workers })
+  expect(plan.bytes).toBe(count * 20 + workers * tilePoints * 140)
 })

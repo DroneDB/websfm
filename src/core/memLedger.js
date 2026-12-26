@@ -79,14 +79,16 @@ export const capacityForWorking = (workingBytes, points = MEMORY_TUNING.workingP
  * What a step may use. `settings` carry the budget in one of two meanings:
  *  - `memCapacityBytes`: the tab's total. A step gets what is left beside what the tab
  *    holds (`heldBytes`, the other reservations in `reservedBytes`) and the tab itself,
- *    and no more than the working memory of that total (workingBytesFor): the rest is
- *    room for the project to grow into.
+ *    and no more than the working memory of that total (`memWorkingBytes` where the budget
+ *    names it, else workingBytesFor): the rest is room for the project to grow into.
  *  - without it, `ramBudgetBytes` / `memBudgetBytes` are the working memory of one step
  *    (a budget stored or given with that meaning): the step gets it whole, and the total
- *    is that plus what the tab holds.
- * `vramBytes`: the step's GPU memory, where the GPU shares the computer's.
+ *    is that plus what the tab holds. A step that has always planned beside the open
+ *    project says so (`heldWithin`): what is held then comes off its working memory.
+ * `vramBytes`: the step's GPU memory, where the GPU shares the computer's. It comes out
+ * of the room beside the working memory first.
  * → { ramBytes (all the step may use), poolBytes (of it in ArrayBuffers), capacityBytes,
- *     heldBytes, vramBytes }
+ *     heldBytes, vramBytes, spareBytes (free beside the step under a tab total) }
  */
 export function stepAllowance({
   settings = {},
@@ -94,6 +96,7 @@ export function stepAllowance({
   heldPoolBytes = 0,
   reservedBytes = 0,
   vramBytes = 0,
+  heldWithin = false,
   defaultBytes = 2 * GiB,
   tuning = MEMORY_TUNING,
 }) {
@@ -102,13 +105,16 @@ export function stepAllowance({
   const working = Math.max(amount(settings.ramBudgetBytes), buffers) || defaultBytes
   const total = amount(settings.memCapacityBytes)
   const held = amount(heldBytes) + amount(reservedBytes)
+  const vram = amount(vramBytes)
+  const within = heldWithin && !total
+  const room = total ? total - base - held - vram : Infinity
   const ram = total
-    ? Math.min(workingBytesFor(total, tuning.workingPoints), total - base - held)
-    : working - amount(reservedBytes)
+    ? Math.min(amount(settings.memWorkingBytes) || workingBytesFor(total, tuning.workingPoints), room)
+    : working - vram - (within ? held : amount(reservedBytes))
   // At least one byte: 0 reads as "no budget given" further down, and takes a default.
-  const ramBytes = Math.max(1, Math.round(ram - amount(vramBytes)))
+  const ramBytes = Math.max(1, Math.round(ram))
   const pool = Math.min(
-    buffers || ramBytes,
+    (buffers || ramBytes) - (within ? amount(heldPoolBytes) : 0),
     TAB_BUFFER_POOL_BYTES - tuning.poolMostReservedMiB * MiB,
     TAB_BUFFER_POOL_BYTES - tuning.poolSlackMiB * MiB - amount(heldPoolBytes),
     ramBytes,
@@ -118,7 +124,8 @@ export function stepAllowance({
     poolBytes: Math.max(1, Math.floor(pool)),
     capacityBytes: total || working + held + base,
     heldBytes: held,
-    vramBytes: amount(vramBytes),
+    vramBytes: vram,
+    spareBytes: total ? Math.max(0, Math.round(room) - ramBytes) : 0,
   }
 }
 
@@ -148,13 +155,15 @@ export function planWithReductions(availableBytes, { same = [], blocks = [], red
 }
 
 /** The bytes of the typed arrays of `objects` (not of their children), and of them those
- *  in ArrayBuffers (`isShared` arrays are WebAssembly memory, outside the pool). */
-export function heldArrays(objects, isShared = () => false) {
+ *  in ArrayBuffers (`isShared` arrays are WebAssembly memory, outside the pool). An array
+ *  counts once, and not at all when it is in `seen`, which gets every array counted. */
+export function heldArrays(objects, isShared = () => false, seen = new Set()) {
   let bytes = 0,
     pool = 0
   for (const o of objects) {
     for (const a of Object.values(o ?? {})) {
-      if (!ArrayBuffer.isView(a)) continue
+      if (!ArrayBuffer.isView(a) || seen.has(a)) continue
+      seen.add(a)
       bytes += a.byteLength
       if (!isShared(a)) pool += a.byteLength
     }
@@ -162,10 +171,13 @@ export function heldArrays(objects, isShared = () => false) {
   return { bytes, pool }
 }
 
+/** The settings that carry the memory budget, a property of the computer. */
+export const BUDGET_KEYS = ['memBudgetBytes', 'ramBudgetBytes', 'memCapacityBytes', 'memWorkingBytes']
+
 /** A run's settings as a result keeps them: without the machine's memory budget. */
 export function withoutBudget(settings) {
   const out = { ...settings }
-  for (const key of ['memBudgetBytes', 'ramBudgetBytes', 'memCapacityBytes']) delete out[key]
+  for (const key of BUDGET_KEYS) delete out[key]
   return out
 }
 

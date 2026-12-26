@@ -50,14 +50,46 @@ export function detectionConcurrency(images, settings, poolSize, deviceMemoryGB 
 // batches do: on the 1 GB fallback alone, any scan over ~67 MP ran one at a time
 // however much memory the machine had.
 export function fiducialDetectionConcurrency(images, poolSize, { memBudgetBytes = 0, deviceMemoryGB = null } = {}) {
-  if (!images.length) return 1
   const budget = memBudgetBytes > 0 ? memBudgetBytes : fallbackBudget(deviceMemoryGB)
-  let largest = 1
+  const job = fiducialJobBytes(images)
+  return job ? Math.max(1, Math.min(poolSize, images.length, Math.floor(budget / job))) : 1
+}
+
+/** What one scan being searched holds; 0 when a scan's size is not known. */
+export function fiducialJobBytes(images) {
+  let largest = 0
   for (const image of images) {
     const w = image.meta?.width,
       h = image.meta?.height
-    if (!(w > 0 && h > 0)) return 1
+    if (!(w > 0 && h > 0)) return 0
     largest = Math.max(largest, w * h * 8)
   }
-  return Math.max(1, Math.min(poolSize, images.length, Math.floor(budget / largest)))
+  return largest
+}
+
+// A pair being matched holds both photos' descriptors in a worker: as posted, widened to
+// floats, and copied into the matcher's memory. That is 9 bytes a value for the stored
+// bytes (1 + 4 + 4) and 8 for floats (4 + 4).
+const MATCH_BYTES_PER_VALUE = 9
+
+/**
+ * Brute-force matching within `roomBytes`: the page's descriptor cache (`cacheBytes` at
+ * most, and no more than every photo's descriptors), and beside it as many pairs at once
+ * as fit, up to `wanted`. Pairs are matched apart, so their number changes no result.
+ *   images: records with kpCount, descDim and detector
+ * → { concurrency, bytes }
+ */
+export function matchingConcurrency(images, { wanted, cacheBytes, roomBytes }) {
+  let all = 0
+  const values = images.map((img) => {
+    const n = (img.kpCount ?? 0) * (img.descDim ?? 128)
+    all += n * (isLearnedDetector(img.detector ?? 'sift') ? 4 : 1)
+    return n
+  })
+  values.sort((a, b) => b - a)
+  const pair = ((values[0] ?? 0) + (values[1] ?? 0)) * MATCH_BYTES_PER_VALUE
+  const cache = Math.min(cacheBytes, all)
+  const fit = pair > 0 ? Math.floor((roomBytes - cache) / pair) : wanted
+  const concurrency = Math.max(1, Math.min(wanted, fit))
+  return { concurrency, bytes: cache + concurrency * pair }
 }

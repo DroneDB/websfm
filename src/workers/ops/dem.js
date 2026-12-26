@@ -7,6 +7,9 @@ import { hillshadeRgba } from '../../core/products/colormap.js'
 import { demRenderOptions } from '../../core/products/productStyle.js'
 import { rasterToPng } from '../rasterPreview.js'
 import {
+  DEM_BIN_BYTES_PER_POINT,
+  demBlockBytes,
+  planDemGrid,
   rasterizeDem,
   demGeometry,
   binDemBlocks,
@@ -31,10 +34,17 @@ import { createBlockProgress } from '../../utils/blockProgress.js'
 import { deflateTile } from '../deflateTile.js'
 import { MAX_ORTHO_SIDE, rebuildFrame, frameDescriptor, productBounds } from './productsShared.js'
 import { msg, userError } from '../../core/i18n/msg.js'
-import { memoryNotice } from '../../core/memLedger.js'
+import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
 
 // A DEM past DEM_PLANE_MAX is built in blocks of this side.
 const DEM_BLOCK = 2048
+
+const budgetOf = (settings) => (settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES)
+const bytesOf = (chunks) => chunks.reduce((n, c) => n + c.byteLength, 0)
+// The run's plan, before it grids: what it holds in all, and that the median gives way.
+const sayMean = (emit, askedBytes, settings) =>
+  emit?.('notice', [memoryNotice('dem', msg('memory.change.demMean'), askedBytes, budgetOf(settings))])
+const reserve = (emit, bytes) => emit?.('reserve', [{ step: 'dem', bytes }])
 
 export function makeDemOps() {
   // Colourise + hillshade a DEM height grid to a PNG data URL for the preview.
@@ -97,8 +107,8 @@ export function makeDemOps() {
     emit('progress', [0, 1, msg('progress.label.rasterGrid')])
     // The staged points stay alive through the rasterise, so the grid gets what
     // the budget leaves after them.
-    const posBytes = chunks.reduce((n, c) => n + c.byteLength, 0)
-    const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes - posBytes : undefined
+    const posBytes = bytesOf(chunks)
+    const budget = budgetOf(settings) - posBytes
     const unitName = frameUnitName(frame.unit)
     // A DEM of the ground class alone is the bare-earth DTM; say so in the log.
     const label = settings.points === 'ground' ? 'DTM' : 'DEM'
@@ -123,13 +133,21 @@ export function makeDemOps() {
         chosen,
       })
     }
+    if (full) {
+      const plan = planDemGrid({
+        cells: full.width * full.height,
+        points: full.points.length,
+        budget,
+        aggregate: settings.aggregate,
+        fillHoles: settings.fillHoles,
+      })
+      if (plan.needBytes > budget)
+        throw userError(memoryRefusal('dem', posBytes + plan.needBytes, budgetOf(settings), 'dem'))
+      if (plan.askedBytes > plan.needBytes) sayMean(emit, posBytes + plan.askedBytes, settings)
+      reserve(emit, posBytes + plan.needBytes)
+    }
     const grid = rasterizeDem(framed, { ...settings, bounds, memBudgetBytes: budget })
     if (!grid) throw userError(msg('error.demNoGrid', { label }))
-    if (settings.aggregate && grid.aggregate !== settings.aggregate) {
-      // The median holds 8 B a point and a table of the cells beside the grid's planes.
-      const need = grid.width * grid.height * 28 + view.length * 8
-      emit?.('notice', [memoryNotice('dem', msg('memory.change.demMean'), need, budget)])
-    }
 
     // A rebuild keeps the previous DEM's symbology (an automatic range follows the new
     // heights; a manual one is the user's and stays).
@@ -197,6 +215,14 @@ export function makeDemOps() {
         'Products',
       ])
     }
+    // The points and their block lists, and one block beside them, or there is no DEM.
+    const chunks = Array.isArray(pos) ? pos : [pos]
+    const halo = (settings.fillMethod ?? 'idw') !== 'none' ? Math.max(0, settings.fillRadius ?? 2) : 0
+    const least =
+      bytesOf(chunks) +
+      count * DEM_BIN_BYTES_PER_POINT +
+      demBlockBytes({ blockSize: DEM_BLOCK, halo, aggregate: 'mean' })
+    if (least > budgetOf(settings)) throw userError(memoryRefusal('dem', least, budgetOf(settings), 'dem'))
     const session = startDemSession({ geom, frame, frameSpec, settings, label, unit })
     const opts = {
       aggregate: settings.aggregate,
@@ -208,7 +234,11 @@ export function makeDemOps() {
     // The plan's lists in shared memory where the points are (other workers may read them).
     const plan = binDemBlocks(pos, count, geom, { ...opts, shared: isSharedArray(Array.isArray(pos) ? pos[0] : pos) })
     const nBlocks = plan.nbx * plan.nby
-    const workers = demWorkerCount({ pos, plan, settings, nBlocks })
+    const memory = demBlockPlan({ chunks, plan, settings, nBlocks })
+    const { workers } = memory
+    opts.aggregate = memory.aggregate
+    if (memory.askedBytes > memory.bytes) sayMean(emit, memory.askedBytes, settings)
+    reserve(emit, memory.bytes)
     if (workers > 1) {
       session.workers = workers
       demSession = session
@@ -244,10 +274,11 @@ export function makeDemOps() {
   // out of what the budget leaves beside the points. Points that are not in shared
   // memory (a page that is not cross-origin isolated) would be copied into every worker:
   // those stay on this one, as a pool of two does.
-  function demWorkerCount({ pos, plan, settings, nBlocks }) {
-    const offer = Math.min(settings.demShares ?? 1, nBlocks)
-    const chunks = Array.isArray(pos) ? pos : [pos]
-    if (offer < 2 || !chunks.every(isSharedArray) || !isSharedArray(plan.order)) return 1
+  // Where not even one fits with the median's figure per point, the mean, as in one piece.
+  // → { workers, aggregate, bytes (in all), askedBytes (one worker, as asked) }
+  function demBlockPlan({ chunks, plan, settings, nBlocks }) {
+    const shared = chunks.every(isSharedArray) && isSharedArray(plan.order)
+    const offer = shared ? Math.min(settings.demShares ?? 1, nBlocks) : 1
     const { nbx, nby, blockSize: B, halo, start, edgeStart } = plan
     let maxPts = 0
     for (let k = 0; k < nBlocks; k++) {
@@ -261,16 +292,20 @@ export function makeDemOps() {
         }
       maxPts = Math.max(maxPts, n)
     }
-    // A window's planes as rasterizeDem counts them (24 B a cell), the median's cell table
-    // and one Float64 a point, and the block's core sent back (5 B a cell).
-    const cells = (B + 2 * halo) ** 2
-    const median = (settings.aggregate ?? DEM_DEFAULTS.aggregate) === 'median'
-    const perWorker = cells * 24 + (median ? cells * 4 + maxPts * 8 : 0) + B * B * 5
+    const perWorker = (aggregate) => demBlockBytes({ blockSize: B, halo, points: maxPts, aggregate })
     // The block lists: each point's block (4 B) while they are made, and the points in block order.
     const lists = 2 * plan.order.byteLength + plan.edge.byteLength
-    const held = chunks.reduce((n, c) => n + c.byteLength, 0) + lists
-    const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    return Math.max(1, Math.min(offer, Math.floor((budget - held) / perWorker)))
+    const held = bytesOf(chunks) + lists
+    const room = budgetOf(settings) - held
+    const asked = settings.aggregate ?? DEM_DEFAULTS.aggregate
+    const aggregate = asked === 'median' && perWorker(asked) > room ? 'mean' : asked
+    const workers = Math.max(1, Math.min(offer, Math.floor(room / perWorker(aggregate))))
+    return {
+      workers,
+      aggregate,
+      bytes: held + workers * perWorker(aggregate),
+      askedBytes: held + perWorker(asked),
+    }
   }
 
   // A tiled DEM's writer: the COG, the support overview and the totals of the blocks added.

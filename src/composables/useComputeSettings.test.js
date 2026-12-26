@@ -26,11 +26,12 @@ describe('useComputeSettings hardware budget wiring', () => {
 
     expect(settings.memBudgetAuto.value).toBe(true)
     // Half of the reported memory is the working memory; the budget is the tab's total.
-    expect(settings.memBudgetGb.value).toBe(10)
+    expect(settings.memBudgetGb.value).toBe(7)
     expect(settings.memoryRuntime.value).toEqual({
-      memBudgetBytes: 10 * GiB,
-      ramBudgetBytes: 10 * GiB,
-      memCapacityBytes: 10 * GiB,
+      memBudgetBytes: 7 * GiB,
+      ramBudgetBytes: 7 * GiB,
+      memCapacityBytes: 7 * GiB,
+      memWorkingBytes: 4 * GiB,
     })
     expect(settings.deviceBudgetInfo.source).toBe('navigator.deviceMemory')
     expect(settings.useGpu.value).toBe(false)
@@ -55,8 +56,30 @@ describe('useComputeSettings hardware budget wiring', () => {
 
     settings.resetMemBudgetAuto()
     expect(settings.memBudgetAuto.value).toBe(true)
-    expect(settings.memBudgetGb.value).toBe(10)
+    expect(settings.memBudgetGb.value).toBe(7)
     expect(storage.getItem('websfm.dense.memBudgetGb')).toBeNull()
+  })
+
+  // Reported GB → the automatic total, what a step works with, the most that can be set.
+  it.each([
+    [4, 3.5, 2, 20],
+    [8, 7, 4, 20],
+    [16, 14, 8, 20],
+    [32, 24, 16, 32],
+    [undefined, 5, 2, 20],
+  ])('stays below a reported %s GB: %s GB in all, a step %s', async (deviceMemory, total, working, most) => {
+    vi.stubGlobal('navigator', { hardwareConcurrency: 8, deviceMemory })
+    vi.stubGlobal('performance', { now: () => 0 })
+    const { useComputeSettings } = await import('./useComputeSettings.js')
+    const settings = useComputeSettings()
+    const gb = () => [settings.memBudgetGb.value, settings.memoryRuntime.value.memWorkingBytes / GiB]
+    expect(gb()).toEqual([total, working])
+    expect(settings.MAX_BUDGET_GB).toBe(most)
+    // Raising the budget by hand never gives a step less; lowering it does.
+    settings.setMemBudgetGb(total + 1)
+    expect(gb()[1]).toBeGreaterThanOrEqual(working)
+    settings.setMemBudgetGb(total / 2)
+    expect(gb()[1]).toBeCloseTo(working / 2, 1)
   })
 
   // A value stored before the budget was the tab's total is the working memory of a step,

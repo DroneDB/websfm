@@ -51,13 +51,45 @@ describe('what a step may use', () => {
     expect(a.poolBytes).toBeCloseTo(buffers * GiB, -1)
   })
 
+  // With room, every step gets what it planned with before the tab had one budget: 16 GB,
+  // 12 of them in buffers. The project: its dense cloud at 27 bytes a point, and the
+  // keypoints and matches kept in memory (0.5 GB).
+  it.each([
+    ['77 photos, 10.5 M points', 10.5e6],
+    ['248 photos, 53 M points', 53e6],
+  ])('changes no plan of a project of %s at 16 GB for a step', (_, points) => {
+    const held = (points * 27) / GiB + 0.5
+    for (const memory of [step(16), tab(24)])
+      expect(allowance(memory, held)).toMatchObject({ ramBytes: 16 * GiB, poolBytes: 12 * GiB })
+    // Fusion took the project off both, and still does.
+    const { ramBytes, poolBytes } = allowance(step(16), held, { heldWithin: true })
+    expect([ramBytes, poolBytes]).toEqual([16, 12].map((gb) => Math.round((gb - held) * GiB)))
+  })
+
   it('counts an unmarked value as the working memory: the total is that plus what is held', () => {
     expect(allowance(step(4), 3).capacityBytes).toBe((4 + 3 + 1) * GiB)
   })
 
-  it('takes the planned GPU memory off where the GPU shares it, and never gives 0', () => {
-    expect(allowance(tab(10), 0, { vramBytes: GiB }).ramBytes).toBe(3 * GiB)
-    expect(allowance(tab(5), 30).ramBytes).toBe(1)
+  it.each([
+    // The GPU's part comes out of the room beside the working memory first.
+    ['room for both', tab(10), 0, {}, 4],
+    ['the project fills that room', tab(10), 5, {}, 3],
+    ['a working part of its own', { ...tab(7), memWorkingBytes: 4 * GiB }, 0, {}, 4],
+    ['the same with 1.5 GB held', { ...tab(7), memWorkingBytes: 4 * GiB }, 1.5, {}, 3.5],
+    ['an unmarked value has no room beside it', step(4), 1, {}, 3],
+    ['no memory left: never 0', tab(5), 30, {}, 0],
+  ])('takes 1 GB of GPU memory off: %s', (_, memory, held, more, ram) => {
+    const { ramBytes } = allowance(memory, held, { vramBytes: GiB, ...more })
+    expect(ramBytes).toBe(Math.max(1, ram * GiB))
+  })
+
+  it('takes what is held off an unmarked value for a step that plans beside the project', () => {
+    const within = (memory, held, pool) =>
+      stepAllowance({ settings: memory, heldBytes: held * GiB, heldPoolBytes: pool * GiB, heldWithin: true })
+    expect(within(step(16), 3, 2)).toMatchObject({ ramBytes: 13 * GiB, poolBytes: 10 * GiB })
+    expect(within(step(4), 5, 5)).toMatchObject({ ramBytes: 1, poolBytes: 1 })
+    // A total has them out of it already.
+    expect(within(tab(24), 3, 2)).toMatchObject({ ramBytes: 16 * GiB, poolBytes: 12 * GiB })
   })
 
   it('keeps the budget out of what a result records', () => {

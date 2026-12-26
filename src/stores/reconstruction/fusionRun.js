@@ -227,12 +227,15 @@ export function createFusionRun({
     return kept
   }
 
+  // `heldWithin`: a budget that is one step's working memory has never been fusion's alone.
+  // A cloud past the buffer pool sits in the same memory as the one it replaces, and a
+  // plan with the whole value beside a 95 M-point cloud peaked at 17.7 GB.
   const densify = (settings = {}, onProgress) =>
-    withMemoryStep('dense', settings, { source: 'Dense' }, (step) => runDensify(step, onProgress))
+    withMemoryStep('dense', settings, { source: 'Dense', heldWithin: true }, (step) => runDensify(step, onProgress))
 
   // A plan that does not fit says what it needs (the plan logged the details).
-  function refusedForMemory(step, refused) {
-    if (refused?.total > step.ramBytes) showRefusal(step.refusal(refused.total, 'dense'))
+  function refusedForMemory(step, { needBytes, availableBytes }) {
+    showRefusal(step.refusal(needBytes, 'dense', availableBytes))
     reconStatus.value = 'error'
     return { refused: true }
   }

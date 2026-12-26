@@ -19,6 +19,8 @@ import {
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
 import { createDescriptorCache } from '../../core/features/descriptorCache.js'
+import { matchingConcurrency } from '../../core/features/detectConcurrency.js'
+import { formatBytes } from '../../core/formatBytes.js'
 import { SUBSET_GATE_SIZE_DEFAULTS, subsetGateSceneScale } from '../../core/features/subsetGate.js'
 import {
   preselectPairs,
@@ -595,7 +597,6 @@ export function createMatchAll({
     // The page's descriptor cache takes at most half the allowance: a smaller one reads
     // more from disk and gives the same matches.
     settings = { ...settings, descCacheMiB: descCacheMiBFor(settings.descCacheMiB, step.ramBytes) }
-    step.reserve(Math.min(step.ramBytes, settings.descCacheMiB * 2 ** 20))
     const gateSceneScale = subsetGateSceneScale(settings.sceneType)
     // The rescue's sample, relative to this project's own pre-test sample.
     const rescueScale = (settings.subsetGateRescueScale ?? 4) / gateSceneScale
@@ -1023,6 +1024,21 @@ export function createMatchAll({
         )
         concurrency = inFlight
       }
+    }
+    // A learned matcher's own memory is not known before it runs: it keeps the whole
+    // allowance reserved.
+    if (!lightglue && !flexglue) {
+      const cacheBytes = settings.descCacheMiB * 2 ** 20
+      const plan = matchingConcurrency(ready, { wanted: concurrency, cacheBytes, roomBytes: step.ramBytes })
+      if (plan.concurrency < concurrency)
+        log(
+          `${pluralize(plan.concurrency, 'image pair')} at once instead of ${en(concurrency)}, within the memory ` +
+            `the step may use (${formatBytes(step.ramBytes)}); the matches are the same`,
+          'info',
+          'Matching',
+        )
+      concurrency = plan.concurrency
+      step.reserve(plan.bytes)
     }
     if (!lightglue && !flexglue && !gpuRun) {
       log(

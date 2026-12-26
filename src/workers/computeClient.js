@@ -45,11 +45,13 @@ function handleMessage(e) {
   // Intermediate streaming event (e.g. reconstruct log/progress) — not terminal.
   // A step's reduced result is said the same way from any job (noticeBus.js).
   if (ev === 'notice') return void workerNotices.handler?.(...args)
+  if (ev === 'reserve') return void workerNotices.reserve?.(...args)
   if (ev) {
     entry.onEvent?.(ev, args)
     return
   }
   pending.delete(id)
+  noteWasmMemory(entry.worker, e.data.wasmBytes)
   entry.onTiming?.({
     postMessageMs: entry.postMessageMs,
     workerMs: e.data.workerMs ?? 0,
@@ -63,6 +65,15 @@ function handleMessage(e) {
   }
   if (fatal) retireWorker(entry.worker, error)
   endStoppedWorkers()
+}
+
+// The WebAssembly memory of the pool, from what each worker said last (wasmMeter.js): a
+// step logs the most it saw (stores/memory.js). A worker that ended is not in the sum.
+const wasmBytesOf = new WeakMap()
+function noteWasmMemory(worker, bytes) {
+  if (!(bytes >= 0)) return
+  wasmBytesOf.set(worker, bytes)
+  workerNotices.wasm?.((workers ?? []).reduce((n, w) => n + (wasmBytesOf.get(w) ?? 0), 0))
 }
 
 // A call with a `signal` is work its caller can give up (an octree build that must make

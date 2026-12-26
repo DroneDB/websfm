@@ -269,6 +269,8 @@ export function makeDenseOps({ rasterize }) {
       const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
       throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
+    // One worker's run: a split one is reserved whole where it is split (depthRun.js).
+    emit('reserve', [{ step: 'depth', bytes: proj.total }])
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
     // OWN_SEED_MIN (a range from a handful of points is no range).
@@ -814,6 +816,7 @@ export function makeDenseOps({ rasterize }) {
           loadLight,
           runBatch,
           onNotice: (notice) => emit('notice', [notice]),
+          onReserve: (plan) => emit('reserve', [plan]),
           onPlanProgress: (d, t, lbl, f) => emit('progress', [d, t, lbl, f, 'plan']),
         })
         return {
@@ -858,6 +861,7 @@ export function makeDenseOps({ rasterize }) {
     const share = settings.plan ? 0 : FUSION_PLAN_SHARE
     const flat = await fuse(maps, settings, (m, l, c) => emit('log', [m, l, c]), {
       onNotice: (notice) => emit('notice', [notice]),
+      onReserve: (plan) => emit('reserve', [plan]),
       onPlanProgress: (d, t, lbl, f) => emit('progress', [d, t, lbl, share * f, 'plan']),
       onProgress: (d, t, lbl) => emit('progress', [d, t, lbl, share + (1 - share) * (t > 0 ? d / t : 0), 'fuse']),
       onTile: (p) => parts.push(p),

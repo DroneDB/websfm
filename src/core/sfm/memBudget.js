@@ -131,6 +131,9 @@ export function projectSparsePeakBreakdownBytes(
     // Device-level reporting only. Renderer and worker do NOT share a V8 heap ceiling,
     // so this must never be compared to either isolate's jsHeapSizeLimit.
     totalBytes: rendererHeapBytes + rendererBufferBytes + workerHeapBytes + workerBufferBytes,
+    // What the run holds at once: the renderer's buffers are transferred, so they are in
+    // the worker's from then on.
+    peakBytes: rendererHeapBytes + Math.max(rendererBufferBytes, workerHeapBytes + workerBufferBytes),
   }
 }
 
@@ -227,18 +230,38 @@ export function sparseMemoryDecision({
 }
 
 /**
+ * The first limit a projected sparse run passes, with its own two figures (what a refusal
+ * or a reduced run shows): an isolate's heap, its buffers, the solver's memory, or the
+ * whole step's `roomBytes`. → { needBytes, availableBytes } or null when it fits.
+ */
+export function sparseShortfall({ peak = {}, decisions, roomBytes = Infinity }) {
+  for (const d of [decisions.worker, decisions.renderer]) {
+    if (d.safe !== false) continue
+    // Without a heap reading heap and buffers share one limit.
+    if (d.source === 'device') return { needBytes: d.estimateBytes + d.bufferBytes, availableBytes: d.limitBytes }
+    if (!d.heapSafe) return { needBytes: (d.usedBytes ?? 0) + d.estimateBytes, availableBytes: d.limitBytes }
+    return { needBytes: d.bufferBytes, availableBytes: d.bufferLimitBytes }
+  }
+  if (peak.wasmSolverSafe === false) return { needBytes: peak.solverWasmBytes, availableBytes: WASM_SOLVER_LIMIT_BYTES }
+  if (peak.peakBytes > roomBytes) return { needBytes: peak.peakBytes, availableBytes: roomBytes }
+  return null
+}
+
+/**
  * Decide how a sparse run goes ahead: as asked, without guided track extension (when
  * that alone makes it fit — a run that finishes with a warning beats one that dies in
  * the worker), or not at all.
- * @param {{ guided: boolean, project: (guided: boolean) => object,
+ * `roomBytes`: what the step may use in all (stores/memory.js); its whole peak has to fit.
+ * @param {{ guided: boolean, project: (guided: boolean) => object, roomBytes?: number,
  *   decide: (peak: object) => { renderer: {safe:boolean}, worker: {safe:boolean} } }} o
  * @returns {{ peak: object, decisions: object, guided: boolean, guidedDropped: boolean,
  *   withGuidedPeak: object | null, safe: boolean }}
  */
-export function planSparseRun({ guided, project, decide }) {
+export function planSparseRun({ guided, project, decide, roomBytes = Infinity }) {
   // The solver's wasm memory is a ceiling of its own (wasmSolverSafe), whatever the
   // heap and device say; guided extension does not change it.
-  const ok = (d, p) => d.renderer.safe && d.worker.safe && p.wasmSolverSafe !== false
+  const ok = (d, p) =>
+    d.renderer.safe && d.worker.safe && p.wasmSolverSafe !== false && !((p.peakBytes ?? 0) > roomBytes)
   const peak = project(guided)
   const decisions = decide(peak)
   if (ok(decisions, peak) || !guided) {

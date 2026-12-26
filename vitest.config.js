@@ -42,6 +42,8 @@ export default defineConfig({
       // The bench's campaigns, its headless run and its page: plain Node helpers too.
       'scripts/bench/campaign/**/*.test.{js,mjs}',
       'scripts/bench/websfm/**/*.test.{js,mjs}',
+      // A run on the Windows laptop: what is copied, quoted and recorded.
+      'scripts/bench/laptop/**/*.test.mjs',
       'tests/bench/**/*.test.{js,mjs}',
       // docs/BENCHMARKS.md's tables against docs/benchmarks.json.
       'scripts/bench/lib/bench-tables.test.mjs',

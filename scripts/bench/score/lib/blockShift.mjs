@@ -19,21 +19,27 @@ const listed = (o) =>
     .map(([k, n]) => `${k} ${n}`)
     .join(', ')
 
-/** Two results whose shares differ by more than this many points are not one comparison. */
+/** Two shares of cells or of a surface further apart than this many points are not one comparison. */
 export const MAX_SHARE_DIFFERENCE_PCT = 0.5
 
 /**
  * Whether the results of two runs answer for the same part of the reference: what a run has
  * nothing for is left out of its figures, so a run could gain by missing the hard parts.
- * `shares`: run → { share: points of a hundred, null where the run does not tell }.
+ *   shares  run → { share: points of a hundred, null where the run does not tell }, of cells or
+ *           of a surface: thousands of them, so 0.5 points is a real difference.
+ *   blocks  { total, only: run → how many blocks that run alone matches }. Of two equal runs
+ *           each block that one matches alone is as likely the other's, so the two numbers
+ *           differ by chance by sqrt(a + b): a difference counts from twice that, and from
+ *           0.5 % of the blocks.
  * → {} for one run, else { comparable }, with `reason` and `smaller` (the run or runs that
  *   answer for less) when they do not
  */
-export function comparison(shares) {
+export function comparison(shares, blocks = null) {
   const runs = Object.keys(shares)
   if (runs.length < 2) return {}
   const names = [...new Set(runs.flatMap((r) => Object.keys(shares[r])))]
-  if (!names.length) return { comparable: false, reason: 'the results have no share to compare', smaller: null }
+  if (!names.length && !blocks)
+    return { comparable: false, reason: 'the results have no share to compare', smaller: null }
   const reasons = [],
     smaller = new Set()
   for (const name of names) {
@@ -46,10 +52,23 @@ export function comparison(shares) {
     )
     if (Math.max(...told) > least) smaller.add(runs[told.indexOf(least)])
   }
+  if (blocks) {
+    const [a, b] = runs.map((r) => blocks.only[r])
+    if (Math.abs(a - b) > Math.max((MAX_SHARE_DIFFERENCE_PCT / 100) * blocks.total, 2 * Math.sqrt(a + b))) {
+      reasons.push(`of ${blocks.total} blocks ${a} are matched by ${runs[0]} alone and ${b} by ${runs[1]} alone`)
+      smaller.add(runs[a < b ? 0 : 1])
+    }
+  }
   return reasons.length
     ? { comparable: false, reason: reasons.join('; '), smaller: [...smaller].join(' and ') || null }
     : { comparable: true }
 }
+
+/** How many blocks each run alone matched: run → count. `matched`: a block → run → whether. */
+export const matchedAlone = (runs, matched) =>
+  Object.fromEntries(
+    runs.map((r) => [r, matched.filter((of) => of[r] && runs.every((other) => other === r || !of[other])).length]),
+  )
 
 /** The margin of the test window around a block: the search, the fit's reach, made even. */
 export const blockMargin = (search) => search + 3 + ((search + 3) & 1)
@@ -325,7 +344,7 @@ function assertOverlap(a, b) {
  * that the reference can answer for, and has its own share of matched blocks and the counts
  * of those it failed; the shifts are over the blocks that every test matched, so two tests
  * are compared on the same ground.
- * → { blocks: {size, search, sampled, reference: {usable, rejected}, common},
+ * → { blocks: {size, search, sampled, reference: {usable, rejected}, common, only},
  *     results: name → { p50, p95, … in cells, matchedPct, used, rejected } }
  */
 export async function blockShifts(
@@ -345,7 +364,8 @@ export async function blockShifts(
   const refused = counts(REFERENCE_REASONS)
   const rejected = names.map(() => counts(TEST_REASONS)),
     used = names.map(() => 0),
-    common = names.map(() => [])
+    common = names.map(() => []),
+    matched = []
   for (const { col, row } of picked) {
     const ref = await resample(reference, reference, col, row, size, size, { channel, kind: 'bilinear' })
     const why = unusable(ref, size, minStd)
@@ -353,16 +373,19 @@ export async function blockShifts(
       refused[why]++
       continue
     }
-    const here = []
+    const here = [],
+      answers = names.map(() => false)
     for (const [k, name] of names.entries()) {
       const mov = await resample(tests[name], reference, col - margin, row - margin, m, m, { channel })
       const d = matchBlock(ref, mov, size, search, { minStd, minNcc })
       if (d.why) rejected[k][d.why]++
       else {
         used[k]++
+        answers[k] = true
         here.push(d)
       }
     }
+    matched.push(Object.fromEntries(names.map((n, k) => [n, answers[k]])))
     if (here.length === names.length) here.forEach((d, k) => common[k].push(d))
   }
   const usable = picked.length - refused.noData - refused.flat
@@ -378,6 +401,7 @@ export async function blockShifts(
       sampled: picked.length,
       reference: { usable, rejected: refused },
       common: common[0].length,
+      only: matchedAlone(names, matched),
     },
     results: Object.fromEntries(
       names.map((n, k) => [

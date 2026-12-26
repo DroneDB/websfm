@@ -52,6 +52,10 @@ const cameras = new Map([
   ['d', camera([30, -30, 63], 0.04)],
   // Low over the eastern edge: it sees a few blocks there only.
   ['east', camera([36, -16, 24], 0)],
+  // Lower still: one block fits in it.
+  ['low', camera([36.8, -17.6, 14], 0)],
+  // Seen from the west at 5 to 40 degrees: 30 degrees fall in the middle of the ground.
+  ['slanted', camera([0, -16, 50], 0.4)],
   // From the west at 43 degrees.
   ['oblique', camera([-30, -16, 50], 0.75)],
   // Its shutter rolls while it moves: 3 m on the ground, 30 pixels, from the first row to the last.
@@ -191,7 +195,7 @@ describe('two orthophotos on one reference', () => {
     expect(B.used + B.rejected.noData).toBe(A.used)
     expect(out.blocks.common).toBe(B.used)
     expect(out.comparable).toBe(false)
-    expect(out.reason).toMatch(/coveragePct.*matchedPct/)
+    expect(out.reason).toMatch(/coveragePct.*by A alone and 0 by B alone/)
   })
 
   it('counts the blocks that lie further off than the search', async () => {
@@ -256,6 +260,83 @@ describe('left-out photos of two runs', () => {
     expect(A.matchedPct).toBeGreaterThan(95)
     expect(B.matchedPct).toBeCloseTo(B.photos.find((p) => p.name === 'left').matchedPct / 2, 9)
     expect(out.comparable).toBe(false)
+  })
+
+  it('lists a photo with too few blocks for each group, and counts it when it has them in none', async () => {
+    const left = ['left', 'low']
+    const { steep, oblique } = (await leftOut({ A: runWithout(left) }, { left })).results.A
+    expect(steep.tooFewBlocks).toEqual(['low'])
+    expect(steep.dropped).toEqual(['low'])
+    expect(steep.matchedPct).toBeCloseTo(steep.photos.find((p) => p.name === 'left').matchedPct / 2, 9)
+    expect(oblique.tooFewBlocks).toEqual(left)
+    expect(oblique.dropped).toEqual(['low'])
+  })
+
+  it('leave out of both what one leaves out: spikes in a DEM take no error away', async () => {
+    // Cells of 5 cm, one in a hundred raised by half a metre; the orthophoto is off by a part
+    // of a cell that changes from place to place, so leaving out cells would change the figures.
+    const fine = { width: 768, height: 640 }
+    const small = (f) => (E, N) => f(E / 2, N / 2)
+    const spike = (c, r) => (c % 10 === 3 && r % 10 === 7 ? 0.5 : 0)
+    const raster = (bands) => ({ ...rasterOf(bands.map(small), fine), dx: 0.05, dy: 0.05 })
+    const wavy = colour.map((f) => (E, N) => f(E + 0.06 * terrain(E / 3, N / 3), N))
+    const spiked = (E, N) => ground(E, N) + spike(Math.floor(E / 0.05), Math.floor(-N / 0.05))
+    const run = (dem) => runWithout(['left'], { dem: raster([dem]), ortho: raster(wavy) })
+    const out = await leftOut({ A: run(ground), B: run(spiked) }, { cell: 0.05, blocks: 60 })
+    const [A, B] = ['A', 'B'].map((n) => out.results[n].steep)
+    expect(A.shift.cells.p95).toBeGreaterThan(0.5)
+    expect(B.shift).toEqual(A.shift)
+    expect(B.colour).toEqual(A.colour)
+    expect(A.keptPct).toBe(100)
+    expect(B.keptPct).toBeLessThan(97)
+    expect([out.comparable, out.smaller]).toEqual([false, 'B'])
+    expect(out.reason).toMatch(/keptPct is 100.00 for A/)
+  })
+
+  it('do not gain by a smoother DEM, which leaves out less', async () => {
+    // Blocks 1 m high; B's DEM is their mean over 1.5 m.
+    const box = (E, N) => (((E % 6) + 6) % 6 < 1.5 && ((N % 6) + 6) % 6 < 1.5 ? 1 : 0)
+    const surface = (E, N) => ground(E, N) + box(E, N)
+    const steps = Array.from({ length: 15 }, (_, i) => (i - 7) / 10)
+    const smooth = (E, N) =>
+      ground(E, N) + steps.reduce((s, i) => s + steps.reduce((t, j) => t + box(E + i, N + j), 0), 0) / 225
+    const run = (dem) => runWithout(['left'], { dem: rasterOf([dem], wide) })
+    const photo = async (name) => photoOf(cameras.get(name), surface, 1)
+    const out = await leftOut({ A: run(surface), B: run(smooth) }, { blocks: 200, loadPhoto: photo })
+    const [A, B] = ['A', 'B'].map((n) => out.results[n].steep)
+    expect(B.keptPct).toBeGreaterThan(A.keptPct + 0.5)
+    expect([out.comparable, out.smaller]).toEqual([false, 'A'])
+    expect(B.shift.cells.p95).toBeGreaterThan(A.shift.cells.p95)
+    expect(B.colour.p95).toBeGreaterThan(A.colour.p95)
+  })
+
+  it('read the same whichever is called A', async () => {
+    // One DEM is 1 m too high, so that some blocks are steep in it and oblique in the other.
+    const left = ['slanted']
+    const X = runWithout(left)
+    const Y = runWithout(left, {
+      dem: rasterOf([(E, N) => ground(E, N) + 1], { ...wide, hole: (c, r) => c < 120 && r < 200 }),
+    })
+    const [one, other] = [
+      await leftOut({ A: X, B: Y }, { left, blocks: 200, search: 12 }),
+      await leftOut({ A: Y, B: X }, { left, blocks: 200, search: 12 }),
+    ]
+    expect(one.results.A.steep.commonBlocks).toBeGreaterThan(3)
+    expect(one.results.A.oblique.commonBlocks).toBeGreaterThan(3)
+    expect(other.results.B).toEqual(one.results.A)
+    expect(other.results.A).toEqual(one.results.B)
+    expect([one.comparable, one.smaller, other.comparable, other.smaller]).toEqual([false, 'B', false, 'A'])
+  })
+
+  it('charge a block to the run that leaves too much of it out', async () => {
+    // B has no height in the east: A still answers for the blocks there.
+    const B = runWithout(['left'], { dem: rasterOf([ground], { ...wide, hole: (c) => c >= 270 }) })
+    const out = await leftOut({ A: runWithout(['left']), B }, { blocks: 200 })
+    const [a, b] = ['A', 'B'].map((n) => out.results[n].steep)
+    expect(a.matchedPct).toBeGreaterThan(95)
+    expect(b.matchedPct).toBeLessThan(85)
+    expect(a.commonBlocks).toBe(b.photos[0].blocks.used)
+    expect(out.reason).toMatch(/keptPct.*by A alone and 0 by B alone/)
   })
 
   it('leaves out and counts the ground that a wall hides, and is not moved by it', async () => {
@@ -338,13 +419,27 @@ describe('a block with empty cells', () => {
 describe('the shares of two runs', () => {
   it.each([
     // [name, A, B, comparable, smaller]
-    ['equal within half a point', { matchedPct: 90 }, { matchedPct: 90.4 }, true, undefined],
+    ['equal within half a point', { coveragePct: 90 }, { coveragePct: 90.4 }, true, undefined],
     ['a point apart', { coveragePct: 90 }, { coveragePct: 89 }, false, 'B'],
-    ['each smaller in one', { coveragePct: 90, matchedPct: 70 }, { coveragePct: 80, matchedPct: 80 }, false, 'B and A'],
+    ['each smaller in one', { coveragePct: 90, keptPct: 70 }, { coveragePct: 80, keptPct: 80 }, false, 'B and A'],
     ['one not known', { coveragePct: null }, { coveragePct: 80 }, false, 'A'],
     ['none at all', {}, {}, false, null],
   ])('%s', (_, A, B, comparable, smaller) => {
     const out = comparison({ A, B })
+    expect([out.comparable, out.smaller]).toEqual([comparable, smaller])
+  })
+  it.each([
+    // [blocks, matched by A alone, by B alone, comparable, smaller]
+    [100, 3, 0, true, undefined],
+    [100, 5, 0, false, 'B'],
+    [100, 0, 5, false, 'A'],
+    [1000, 30, 22, true, undefined],
+    [1000, 40, 22, false, 'B'],
+    // Past chance, but less than half a hundredth of the blocks.
+    [3000, 14, 0, true, undefined],
+    [3000, 16, 0, false, 'B'],
+  ])('of %i blocks, %i matched by A alone and %i by B alone: %s', (total, A, B, comparable, smaller) => {
+    const out = comparison({ A: {}, B: {} }, { total, only: { A, B } })
     expect([out.comparable, out.smaller]).toEqual([comparable, smaller])
   })
 })

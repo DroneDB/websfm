@@ -11,13 +11,15 @@
 //   the grid     cells of one size (--cell, else those of the reference run's orthophoto) at
 //                whole multiples in the CRS; both products are read on it;
 //   the blocks   those of the photo that either run sees, chosen by the seed. A run that has
-//                nothing for one, or a poor match, has a smaller share (matchedPct); shift
-//                and colour are over the blocks and cells that both have;
+//                nothing for one, or a poor match, has a smaller share (matchedPct);
+//   the cells    a cell that either run leaves out is left out of both before a block is
+//                matched, so a run cannot drop its own errors; shift and colour are over the
+//                blocks and cells that both have. How much each leaves out counts too (keptPct);
 //   the colour   photo = gain × orthophoto + offset, so the difference is in the photo's own
 //                values and an orthophoto with less contrast gains nothing.
-// A cell that the DEM hides from the camera is left out and counted (hiddenPct), and so is one
-// beside a step of the DEM that the view angle turns into a shift (besideStepPct). The shift
-// is that of the photo's content from the orthophoto's.
+// A run leaves out, and counts, a cell that its DEM hides from the camera (hiddenPct), one
+// beside a step of the DEM that the view angle turns into a shift (besideStepPct) and one with
+// no height (noHeightPct). The shift is that of the photo's content from the orthophoto's.
 //
 // The blocks are scored in two groups by the angle of the view to each from the vertical:
 // `steep`, up to 30 degrees, carries the limit and `comparable`; `oblique` is reported apart,
@@ -38,12 +40,12 @@ import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { applySimilarity, fitSimilarity } from '../../../src/core/products/georef.js'
 import { stem } from '../ref/ref-score.mjs'
 import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { blockMargin, comparison, matchBlock, seededPick, shiftSummary } from './lib/blockShift.mjs'
+import { blockMargin, comparison, matchBlock, matchedAlone, seededPick, shiftSummary } from './lib/blockShift.mjs'
 import { cameraOfReference, inFrame, refinePose, sightOver } from './lib/camera.mjs'
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
 import { leastSquares } from './lib/geometry.mjs'
 import { decodePhoto, photoNames } from './lib/image.mjs'
-import { byStem, fileSha256, lensOf, productFrame, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { byStem, fileSha256, lensOf, productFrame, readCameras, readJson, readRun, wholePoses } from './lib/inputs.mjs'
 import { openGeoTiff, resample, sampleAt } from './lib/raster.mjs'
 import { summary } from './lib/stats.mjs'
 
@@ -51,6 +53,8 @@ import { summary } from './lib/stats.mjs'
 const MIN_VISIBLE = 0.75
 // The groups of blocks by the greatest angle of the view from the vertical, degrees.
 const GROUPS = { steep: 30, oblique: 90 }
+// Why a run leaves a cell out.
+const LEFT_OUT = ['noHeight', 'hidden', 'besideStep']
 // A photo with fewer blocks of a group than this says nothing about its run there.
 const MIN_BLOCKS = 3
 
@@ -183,11 +187,13 @@ async function scorePhoto({ photo, runs, grid, lattice, size, search, blocks, se
       corners.every((i) => corners.every((j) => inFrame(camera.project([...centre(col + i, row + j), z[k]]), photo))),
     ),
   )
-  // The group of a block is one for every run: by the first run's camera and height.
+  // The group of a block is one for every run, whichever comes first: by the mean angle.
   const groupOf = ({ col, row, z }) => {
-    const [E, N] = centre(col + (size >> 1), row + (size >> 1)),
-      eye = runs[0].camera.centre
-    const angle = (Math.atan2(Math.hypot(eye[0] - E, eye[1] - N), eye[2] - z[0]) * 180) / Math.PI
+    const [E, N] = centre(col + (size >> 1), row + (size >> 1))
+    const angles = runs.map(({ camera: { centre: eye } }, k) =>
+      Math.atan2(Math.hypot(eye[0] - E, eye[1] - N), eye[2] - z[k]),
+    )
+    const angle = (angles.reduce((s, a) => s + a, 0) / runs.length / Math.PI) * 180
     return Object.keys(GROUPS).find((g) => angle <= GROUPS[g]) ?? 'oblique'
   }
   const grouped = seen.map((block) => ({ ...block, group: groupOf(block) }))
@@ -205,9 +211,9 @@ async function scorePhoto({ photo, runs, grid, lattice, size, search, blocks, se
     r1: Math.max(...picked.map((b) => b.row)) + size + margin,
   }
 
-  async function blockOf({ camera, ortho, sight }, { col, row }) {
-    const count = { cells: 0, hidden: 0, besideStep: 0 }
-    const bands = await orthoBlock(ortho, grid, col, row, size)
+  // What a run predicts of a block's window, empty where it leaves a cell out, and why.
+  async function predict({ camera, ortho, sight }, { col, row }) {
+    const count = { cells: 0, ...Object.fromEntries(LEFT_OUT.map((why) => [why, 0])) }
     const predicted = [0, 1, 2].map(() => new Float32Array(m * m).fill(NaN))
     let unseen = 0
     for (let j = 0; j < m; j++)
@@ -215,95 +221,122 @@ async function scorePhoto({ photo, runs, grid, lattice, size, search, blocks, se
         const c = col - margin + i,
           r = row - margin + j,
           z = sight.height(c, r)
-        if (Number.isNaN(z)) continue
         const own = i >= margin && j >= margin && i < margin + size && j < margin + size
-        if (own) count.cells++
-        const p = camera.project([...centre(c, r), z])
-        if (!inFrame(p, photo)) continue
-        const eye = camera.eyeAt(p)
-        const why = sight.hidden(c, r, z, eye) ? 'hidden' : sight.besideStep(c, r, z, eye) ? 'besideStep' : null
-        if (why) {
-          unseen++
-          if (own) count[why]++
-          continue
+        let why = 'noHeight',
+          p = null
+        if (!Number.isNaN(z)) {
+          p = camera.project([...centre(c, r), z])
+          if (!inFrame(p, photo)) continue
+          const eye = camera.eyeAt(p)
+          why = sight.hidden(c, r, z, eye) ? 'hidden' : sight.besideStep(c, r, z, eye) ? 'besideStep' : null
+          if (why) unseen++
         }
+        if (own) {
+          count.cells++
+          if (why) count[why]++
+        }
+        if (why) continue
         for (let b = 0; b < 3; b++)
           predicted[b][j * m + i] = sampleAt(planes[b], photo.width, photo.height, p[0], p[1], 'cubic')
       }
+    return { count, predicted, unseen, bands: await orthoBlock(ortho, grid, col, row, size) }
+  }
+
+  const match = ({ bands, predicted, unseen }) => {
     const d = matchBlock(luma(bands), luma(predicted), size, search, { minStd: 3, minShare: MIN_VISIBLE })
-    if (d.why) return { count, why: d.why === 'noData' && unseen > (1 - MIN_VISIBLE) * m * m ? 'hidden' : d.why }
-    // For the diagnostic: the ground at the block's middle and where the photo shows it.
+    return d.why === 'noData' && unseen > (1 - MIN_VISIBLE) * m * m ? { why: 'hidden' } : d
+  }
+
+  // For the diagnostic: the ground at the block's middle and where the photo shows it.
+  const matchOnGround = ({ camera, sight }, { col, row }, d) => {
     const mid = [col + (size >> 1), row + (size >> 1)]
     const [E, N] = centre(...mid),
       z = sight.height(...mid)
     const at = camera.project([E, N, z]),
-      seenAt = camera.project([E + d.dx * grid.dx, N - d.dy * grid.dy, z]),
+      seen = camera.project([E + d.dx * grid.dx, N - d.dy * grid.dy, z]),
       east = camera.project([E + grid.dx, N, z]),
       south = camera.project([E, N - grid.dy, z])
-    return {
-      count,
-      shift: d,
-      match: at && seenAt && east && south ? { ground: [E, N, z], at, seen: seenAt, east, south } : null,
-      // The prediction as it is, with no shift taken out, against the orthophoto.
-      pixels: bands.map((o, b) =>
-        Array.from(o, (v, i) => [v, predicted[b][(Math.floor(i / size) + margin) * m + (i % size) + margin]]),
-      ),
-    }
+    return at && seen && east && south ? { ground: [E, N, z], at, seen, east, south } : null
   }
 
-  const found = []
-  for (const run of runs) {
-    const sight = picked.length ? await sightOver(run.dem, grid, extent, run.camera.centre) : null
-    const results = []
-    for (const block of picked) results.push(await blockOf({ ...run, sight }, block))
-    found.push(results)
-  }
-
-  // One group in every run: the indices of its blocks → one score a run.
-  const groupScores = (ids) => {
-    const used = found.map((results) => ids.filter((i) => !results[i].why).length)
-    const common = ids.filter((i) => found.every((results) => !results[i].why))
-    const compared = common.length >= MIN_BLOCKS && used.every((n) => n >= MIN_BLOCKS)
-    // The colour of the cells that every run predicts.
-    const both = (b, i, c) => found.every((results) => !Number.isNaN(results[i].pixels[b][c][1]))
-    return found.map((results, k) => {
-      const rejected = { noData: 0, hidden: 0, flat: 0, weak: 0, atLimit: 0, diverged: 0 },
-        count = { cells: 0, hidden: 0, besideStep: 0 }
-      for (const i of ids) {
-        if (results[i].why) rejected[results[i].why]++
-        for (const key of Object.keys(count)) count[key] += results[i].count[key]
+  // One block in every run, on the cells that no run leaves out. With too few of them it is no
+  // part of the figures (`apart`), and each run is tried on its own cells for its share alone,
+  // so that the one that leaves them out has the smaller one.
+  async function blockOf(block) {
+    const views = []
+    for (const run of runs) views.push(await predict(run, block))
+    const kept = views[0].predicted[0].map((_, i) => (views.every((v) => !Number.isNaN(v.predicted[0][i])) ? 1 : 0))
+    const apart = kept.reduce((s, v) => s + v, 0) < MIN_VISIBLE * m * m
+    if (!apart)
+      for (const v of views) for (const band of v.predicted) for (let i = 0; i < m * m; i++) if (!kept[i]) band[i] = NaN
+    return views.map((view, k) => {
+      const d = match(view)
+      if (d.why || apart) return { count: view.count, why: d.why, apart }
+      return {
+        count: view.count,
+        shift: d,
+        match: matchOnGround(runs[k], block, d),
+        // The prediction as it is, with no shift taken out, against the orthophoto.
+        pixels: view.bands.map((o, b) =>
+          Array.from(o, (v, i) => [
+            v,
+            view.predicted[b][(Math.floor(i / size) + margin) * m + (i % size) + margin],
+          ]).filter(([, p]) => !Number.isNaN(p)),
+        ),
       }
-      const dropped = used[k] < MIN_BLOCKS
+    })
+  }
+
+  for (const run of runs) run.sight = picked.length ? await sightOver(run.dem, grid, extent, run.camera.centre) : null
+  // Block → one result a run.
+  const found = []
+  for (const block of picked) found.push(await blockOf(block))
+
+  // One group: its blocks → one score a run, and which run matches which block.
+  const groupScores = (blocks) => {
+    const used = runs.map((_, k) => blocks.filter((b) => !b[k].why).length)
+    const dropped = used.map((n) => n < MIN_BLOCKS)
+    const common = blocks.filter((b) => b.every((r) => r.shift))
+    const compared = common.length >= MIN_BLOCKS && !dropped.some(Boolean)
+    const scores = runs.map(({ camera }, k) => {
+      const rejected = { noData: 0, hidden: 0, flat: 0, weak: 0, atLimit: 0, diverged: 0 },
+        count = {}
+      for (const { [k]: r } of blocks) {
+        if (r.why) rejected[r.why]++
+        for (const key of Object.keys(r.count)) count[key] = (count[key] ?? 0) + r.count[key]
+      }
       const score = {
-        blocks: { sampled: ids.length, used: used[k], rejected },
-        matchedPct: dropped ? 0 : (100 * used[k]) / ids.length,
-        dropped,
+        blocks: { sampled: blocks.length, used: used[k], rejected },
+        matchedPct: dropped[k] ? 0 : (100 * used[k]) / blocks.length,
+        dropped: dropped[k],
       }
       if (!compared) return { score, count, shifts: [], difference: [] }
-      const ours = common.map((i) => results[i])
+      const ours = common.map((b) => b[k])
       const shifts = ours.map((r) => r.shift)
-      const { gain, offset, difference } = colourFit(
-        [0, 1, 2].map((b) => common.flatMap((i) => results[i].pixels[b].filter((_, c) => both(b, i, c)))),
-      )
+      const { gain, offset, difference } = colourFit([0, 1, 2].map((b) => ours.flatMap((r) => r.pixels[b])))
       return {
         score: {
           ...score,
           shift: { cells: shiftSummary(shifts) },
           colour: { ...summary(difference), gain, offset },
-          refined: refinePose(runs[k].camera, ours.map((r) => r.match).filter(Boolean)),
+          refined: refinePose(camera, ours.map((r) => r.match).filter(Boolean)),
         },
         count,
         shifts,
         difference,
       }
     })
+    const matched = blocks.map((b) => Object.fromEntries(runs.map(({ name }, k) => [name, !dropped[k] && !b[k].why])))
+    return { scores, matched }
   }
-  // A photo that shows nothing of the products counts as dropped in both groups; one that has
-  // no more than a few blocks of a group says nothing about it.
+  // A photo with too few blocks of a group says nothing about it, and is listed there. One with
+  // too few in every group shows next to nothing of the products: it counts as dropped in each.
+  const groups = Object.keys(GROUPS).map((g) => [g, found.filter((_, i) => picked[i].group === g)])
+  const nothing = groups.every(([, blocks]) => blocks.length < MIN_BLOCKS)
   return Object.fromEntries(
-    Object.keys(GROUPS).map((g) => {
-      const ids = picked.map((_, i) => i).filter((i) => picked[i].group === g)
-      return [g, ids.length >= MIN_BLOCKS || !picked.length ? groupScores(ids) : null]
+    groups.map(([g, blocks]) => {
+      const tooFew = blocks.length < MIN_BLOCKS
+      return [g, { tooFew, ...(tooFew && !nothing ? {} : groupScores(blocks)) }]
     }),
   )
 }
@@ -362,7 +395,7 @@ export async function leftOutScore({
   const aligned = list.map((run) => alignment(run, reference, leftOut))
   const { grid, lattice } = await fixedGrid(list, cell, size)
 
-  // group → [{ name, runs: one score a run }]
+  // group → [{ name, tooFew, scores?: one a run, matched?: block → run → whether }]
   const photos = Object.fromEntries(Object.keys(GROUPS).map((g) => [g, []]))
   for (const name of [...leftOut].sort()) {
     const camera = reference.cameras.get(name),
@@ -377,15 +410,15 @@ export async function leftOutScore({
       blocks,
       seed: (seed ^ hash(name)) >>> 0,
     })
-    for (const [g, scores] of Object.entries(groups)) if (scores) photos[g].push({ name, runs: scores })
+    for (const [g, group] of Object.entries(groups)) photos[g].push({ name, ...group })
   }
-  if (!Object.values(photos).some((list) => list.some((p) => p.runs[0].score.shift)))
+  if (!Object.values(photos).some((list) => list.some((p) => p.scores?.[0].score.shift)))
     throw new Error(
       'no left-out photo can be scored: ' +
         list
           .map(
             (r, k) =>
-              `${r.name} ${JSON.stringify(Object.values(photos).flatMap((l) => l.map((p) => p.runs[k].score.blocks)))}`,
+              `${r.name} ${JSON.stringify(Object.values(photos).flatMap((l) => l.map((p) => p.scores?.[k].score.blocks ?? 'too few blocks')))}`,
           )
           .join('; '),
     )
@@ -399,8 +432,11 @@ export async function leftOutScore({
       },
     ]),
   )
+  const names = list.map((run) => run.name),
+    matched = photos.steep.flatMap((p) => p.matched ?? [])
   const { comparable, reason, smaller } = comparison(
-    Object.fromEntries(list.map(({ name }) => [name, { matchedPct: results[name].steep.matchedPct }])),
+    Object.fromEntries(names.map((name) => [name, { keptPct: results[name].steep.keptPct }])),
+    { total: matched.length, only: matchedAlone(names, matched) },
   )
   return {
     cell,
@@ -412,10 +448,12 @@ export async function leftOutScore({
 }
 
 /** One group of blocks of one run (the k-th), over the photos that have it. */
-function groupTotal(scored, k, cell) {
-  if (!scored.length) return { available: false, reason: 'no left-out photo has blocks at this angle' }
-  const mine = scored.map((p) => ({ name: p.name, ...p.runs[k] }))
-  const sum = (key) => mine.reduce((s, p) => s + p.count[key], 0)
+function groupTotal(photos, k, cell) {
+  const tooFewBlocks = photos.filter((p) => p.tooFew).map((p) => p.name)
+  const mine = photos.filter((p) => p.scores).map((p) => ({ name: p.name, ...p.scores[k] }))
+  if (!mine.length)
+    return { available: false, reason: 'no left-out photo has enough blocks at this angle', tooFewBlocks }
+  const sum = (key) => mine.reduce((s, p) => s + (p.count[key] ?? 0), 0)
   const share = (key) => (sum('cells') ? (100 * sum(key)) / sum('cells') : null)
   const compared = mine.filter((p) => p.score.shift)
   const shifts = mine.flatMap((p) => p.shifts)
@@ -424,10 +462,11 @@ function groupTotal(scored, k, cell) {
     // Every photo weighs the same; one that dropped out counts as nothing matched.
     matchedPct: mine.reduce((s, p) => s + p.score.matchedPct, 0) / mine.length,
     dropped: mine.filter((p) => p.score.dropped).map((p) => p.name),
+    tooFewBlocks,
     photosCompared: compared.length,
     commonBlocks: shifts.length,
-    hiddenPct: share('hidden'),
-    besideStepPct: share('besideStep'),
+    keptPct: sum('cells') ? 100 - LEFT_OUT.reduce((s, why) => s + share(why), 0) : null,
+    ...Object.fromEntries(LEFT_OUT.map((why) => [`${why}Pct`, share(why)])),
     ...(cells
       ? {
           shift: { cells, metres: scaled(cells, cell) },
@@ -463,7 +502,7 @@ async function main(v) {
     if (!crs) throw new Error(`${v[`${x}-cameras`]} names no CRS`)
     const enu = enuFrame(origin)
     const frame = { crs, toCrs: between(enu, crsFrame(crs)), toModel: between(crsFrame(crs), enu) }
-    return [name, { cameras, frame, ...products }]
+    return [name, { cameras: wholePoses(cameras, v[`${x}-cameras`]), frame, ...products }]
   }
   if (!v['reference-run'] === !v['reference-cameras'])
     throw new Error('give one of --reference-run and --reference-cameras')
@@ -477,6 +516,7 @@ async function main(v) {
   leftOut = leftOut.map((n) => stem(n)).sort()
 
   const reference = v['reference-run'] ? await readRun(v['reference-run']) : await readCameras(v['reference-cameras'])
+  wholePoses(reference.cameras, reference.file ?? v['reference-cameras'])
   const referenceFile = reference.file ?? v['reference-cameras']
   const cell = numberArg(v, 'cell', reference.result?.stages?.ortho?.gsd)
   if (!cell) throw new Error('--cell is required: the reference has no orthophoto to take the cell size from')

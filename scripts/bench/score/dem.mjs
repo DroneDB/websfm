@@ -76,19 +76,15 @@ export async function scoreDem(truth, dems, { shift = {} } = {}) {
       },
     ]),
   )
+  const shares = Object.fromEntries(names.map((n) => [n, { coveragePct: results[n].coveragePct }]))
   // Without blocks to match, the cells alone say how much a DEM answers for.
-  const shares = Object.fromEntries(
-    names.map((n) => [
-      n,
-      { coveragePct: results[n].coveragePct, ...(shifts.blocks ? { matchedPct: results[n].shift.matchedPct } : {}) },
-    ]),
-  )
+  const blocks = shifts.blocks && { total: shifts.blocks.reference.usable, only: shifts.blocks.only }
   return {
     cellSize: [truth.dx, truth.dy],
     truthCells,
     commonCells: common,
     shiftBlocks: shifts.blocks ?? { available: false, reason: shifts.reason },
-    ...comparison(shares),
+    ...comparison(shares, blocks),
     results,
   }
 }

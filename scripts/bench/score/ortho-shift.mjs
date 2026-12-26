@@ -26,10 +26,14 @@ export async function orthoShift(reference, tests, options = {}) {
   const results = Object.fromEntries(
     names.map((n, k) => [n, { ...out.results[n], coveragePct: (100 * covered[k]) / cells }]),
   )
-  const shares = Object.fromEntries(
-    names.map((n) => [n, { coveragePct: results[n].coveragePct, matchedPct: results[n].matchedPct }]),
-  )
-  return { cellSize: [reference.dx, reference.dy], blocks: out.blocks, ...comparison(shares), results }
+  const shares = Object.fromEntries(names.map((n) => [n, { coveragePct: results[n].coveragePct }]))
+  const blocks = { total: out.blocks.reference.usable, only: out.blocks.only }
+  return {
+    cellSize: [reference.dx, reference.dy],
+    blocks: out.blocks,
+    ...comparison(shares, blocks),
+    results,
+  }
 }
 
 /** The sharpness and seam figures the app stored with the orthophoto, from a bench result. */

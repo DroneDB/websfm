@@ -22,6 +22,7 @@ import { useQualityReport } from './useQualityReport.js'
 import { useWorkflowRunner } from './useWorkflowRunner.js'
 import { useCloudToolRequests } from './useCloudToolRequests.js'
 import { useAutoMaskRun } from './useAutoMaskRun.js'
+import { workflowGoesOn } from './useRunLock.js'
 import { msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
 import { t, tx } from './useI18n.js'
@@ -33,7 +34,7 @@ import { showToast } from './useToasts.js'
 //
 // Injected: `ready` (useWorkspaceState's readiness flags, and `posedImageCount` for
 // the Match block's automatic pairing), `pipeline` (usePipeline's
-// runners, cancelRun and its progress contract as `progress`), `openInteractive(id)` (the command dispatch — an interactive
+// runners, cancelRun and its progress card as `progress`), `openInteractive(id)` (the command dispatch — an interactive
 // block opens its command's own dialog).
 export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
   const { log } = useLog()
@@ -217,30 +218,30 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     if (!images.value.length) return { ok: false, cancelled: false, reason: 'Image Quality: no photos to score' }
     const ids = images.value.filter((img) => rescore || img.quality?.sharpness == null).map((img) => img.id)
     if (ids.length) {
-      const opened = progress.open(
+      const run = progress.open(
         msg('progress.title.imageQuality'),
         ids.length,
         () => cancelWorkers('image quality cancelled'),
         { unit: 'images', source: 'Images' },
       )
-      if (!opened) return { ok: false, cancelled: false, reason: 'Another run is in progress' }
+      if (!run) return { ok: false, cancelled: false, reason: 'Another run is in progress' }
       let ok = false,
         cancelled
       try {
         await imagesStore.estimateImageQuality(ids, {
-          onProgress: (d, t) => progress.report(d, t, msg('progress.label.scoringImages')),
-          isCancelled: () => progress.aborted.value,
+          onProgress: (d, t) => run.report(d, t, msg('progress.label.scoringImages')),
+          isCancelled: () => run.aborted.value,
         })
-        cancelled = progress.aborted.value
+        cancelled = run.aborted.value
         ok = !cancelled
       } catch (err) {
-        cancelled = progress.aborted.value
+        cancelled = run.aborted.value
         if (!cancelled) {
           log(`Scoring image quality failed: ${err?.message ?? err}`, 'error', 'Images')
           return { ok: false, cancelled: false, reason: `Image Quality: ${err?.message ?? err}` }
         }
       } finally {
-        await progress.close(ok)
+        await run.close(ok)
       }
       if (cancelled) return { ok: false, cancelled: true, reason: 'Cancelled' }
     } else log('Image quality: every photo has its score already; judged on those', 'info', 'Images')
@@ -487,6 +488,11 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     statuses: workflowStatuses,
     currentBlockId: workflowCurrentBlockId,
   } = workflowRunner
+  watch(
+    () => workflowRunning.value && !workflowPause.value,
+    (on) => (workflowGoesOn.value = on),
+    { flush: 'sync' },
+  )
 
   function addNewWorkflow() {
     addWorkflow(createWorkflow('Untitled workflow'))

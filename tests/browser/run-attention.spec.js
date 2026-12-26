@@ -90,13 +90,15 @@ test('a stage that logs an error raises a toast that opens the console', async (
   const base = await page.title()
   // Through the export progress contract: the same modal, lastRun and log sink.
   const progress = `document.querySelector('#app').__vue_app__._instance.setupState.exportProgress`
-  await page.evaluate(`${progress}.open('Exporting Cloud', 4); ${progress}.report(1, 4)`)
+  await page.evaluate(
+    `window.__run = ${progress}.open('Exporting Cloud', 4, null, { source: 'Export' }); window.__run.report(1, 4)`,
+  )
   await expect(page).toHaveTitle(`25% · Exporting Cloud · ${base}`)
-  await page.evaluate(async (p) => {
+  await page.evaluate(async () => {
     const { useLog } = await import('/src/composables/useLog.js')
     useLog().log('Export error: disk full', 'error', 'Export')
-    await new Function(`return ${p}`)().close(false)
-  }, progress)
+    await window.__run.close(false)
+  })
   await expect(page).toHaveTitle(base)
   const toast = page.locator('.toast.error')
   await expect(toast).toContainText('Exporting Cloud: an error')

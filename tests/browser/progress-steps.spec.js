@@ -14,13 +14,13 @@ test('a run in steps lists them, with the running one counted', async ({ page })
       `(() => { const p = document.querySelector('#app').__vue_app__._instance.setupState.exportProgress; ${expr} })()`,
     )
   await progress(`
-    p.open('Building Depth Maps', 12, () => {}, { unit: 'images' })
-    p.report(0, 12, 'Starting', 0, 'pass1', [
+    const run = (window.__run = p.open('Building Depth Maps', 12, () => {}, { unit: 'images', source: 'Dense' }))
+    run.report(0, 12, 'Starting', 0, 'pass1', [
       { id: 'pass1', label: 'PatchMatch, first pass' },
       { id: 'pass2', label: 'PatchMatch, geometric pass' },
       { id: 'filter', label: 'Cross-view filter' },
     ])
-    p.report(5, 12, 'IMG_5.jpg', 0.2, 'pass1')
+    run.report(5, 12, 'IMG_5.jpg', 0.2, 'pass1')
   `)
   const steps = page.getByRole('list', { name: 'Steps' }).locator('li')
   await expect(steps).toHaveCount(3)
@@ -28,11 +28,11 @@ test('a run in steps lists them, with the running one counted', async ({ page })
   await expect(steps.nth(0)).toContainText('5 / 12 images')
   await expect(steps.nth(1)).toHaveClass(/todo/)
   // Straight to the filter: the geometric pass never reported, so it was left out.
-  await progress(`p.report(2, 12, 'Filtering', 0.8, 'filter')`)
+  await progress(`window.__run.report(2, 12, 'Filtering', 0.8, 'filter')`)
   await expect(steps.nth(0)).toHaveClass(/done/)
   await expect(steps.nth(1)).toHaveClass(/skipped/)
   await expect(steps.nth(2)).toHaveClass(/running/)
   await expect(steps.nth(2)).toContainText('2 / 12 images')
-  await progress(`p.close()`)
+  await progress(`window.__run.close()`)
   expect(errors).toEqual([])
 })

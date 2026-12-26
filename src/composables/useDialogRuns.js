@@ -25,7 +25,7 @@ import { qualityToMaxDim } from '../core/dense/depthMap.js'
 // need it, the follow-up (refit the georeference, close retired product tabs,
 // download a section profile).
 //
-// Injected: `pipeline` (usePipeline's runners + its progress contract as
+// Injected: `pipeline` (usePipeline's runners + its progress card as
 // `exportProgress`, and `lastRun`), `openImageTab` (useTabs), `refreshGcpReport` (useGcpEditing),
 // `requestRemoveImages` (useConfirmations), `moveCurrentProjectToFolder` (useProjectLifecycle,
 // offered before a run that will not fit in browser storage).
@@ -245,42 +245,47 @@ export function useDialogRuns({
   async function onMaskFilesImport(req) {
     autoMaskOpen.value = false
     const total = req.pairing === 'all' ? req.imageIds.length : req.files.length
-    exportProgress.open(msg('progress.title.maskImport'), total, null, { unit: 'photos' })
+    const run = exportProgress.open(msg('progress.title.maskImport'), total, null, { unit: 'photos', source: 'Images' })
+    if (!run) return
     let ok = false
     try {
       await imagesStore.importMaskFiles(req.files, {
         existing: req.existing,
         imageIds: req.imageIds,
         pairing: req.pairing,
-        onProgress: (d, n) => exportProgress.report(d, n, msg('progress.label.importingMasks')),
+        onProgress: (d, n) => run.report(d, n, msg('progress.label.importingMasks')),
       })
       ok = true
     } catch (err) {
       log(`Importing the masks failed: ${err?.message ?? err}`, 'error', 'Images')
       showToast(msg('toast.maskImportFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
 
   async function onImageQualityEstimate(ids) {
     const total = ids?.length ?? images.value.length
-    exportProgress.open(msg('progress.title.imageQuality'), total, () => cancelRun('image quality cancelled'), {
-      unit: 'images',
-    })
+    const run = exportProgress.open(
+      msg('progress.title.imageQuality'),
+      total,
+      () => cancelRun('image quality cancelled'),
+      { unit: 'images', source: 'Images' },
+    )
+    if (!run) return
     // The bar fills only for a run that finished (close(ok)); a failure says why.
     let ok = false
     try {
       await imagesStore.estimateImageQuality(ids, {
-        onProgress: (d, t) => exportProgress.report(d, t, msg('progress.label.scoringImages')),
-        isCancelled: () => exportProgress.aborted.value,
+        onProgress: (d, t) => run.report(d, t, msg('progress.label.scoringImages')),
+        isCancelled: () => run.aborted.value,
       })
       ok = true
     } catch (err) {
       log(`Scoring image quality failed: ${err?.message ?? err}`, 'error', 'Images')
       showToast(msg('toast.qualityFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
   function onImageQualityGroup(ids) {
@@ -359,15 +364,16 @@ export function useDialogRuns({
     toolModal.value = null
     let cancelled = false
     // One worker call with no count of its own: the bar is animated, not left at 0 %.
-    exportProgress.open(
+    const run = exportProgress.open(
       title,
       1,
       () => {
         cancelled = true
         cancelRun(`${label.toLowerCase()} cancelled`)
       },
-      { indeterminate: true },
+      { indeterminate: true, source: 'Export' },
     )
+    if (!run) return
     let ok = false
     try {
       await fn(settings)
@@ -383,26 +389,28 @@ export function useDialogRuns({
         })
       }
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
 
   // Products ▸ Reflectance map: behind the progress bar; the map lands in Reference Data.
   async function onReflectanceRun(settings) {
     toolModal.value = null
-    exportProgress.open(msg('progress.title.reflectance'), 1, () => cancelRun('reflectance map cancelled'), {
-      unit: 'blocks',
-    })
+    const run = exportProgress.open(
+      msg('progress.title.reflectance'),
+      1,
+      () => cancelRun('reflectance map cancelled'),
+      { unit: 'blocks', source: 'Products' },
+    )
+    if (!run) return
     let record = null
     try {
-      record = await reconstructionStore.generateReflectanceMap(settings, (d, t, label) =>
-        exportProgress.report(d, t, label),
-      )
+      record = await reconstructionStore.generateReflectanceMap(settings, (d, t, label) => run.report(d, t, label))
     } catch (err) {
       log(`Building the reflectance map failed: ${err?.message ?? err}`, 'error', 'Products')
       showToast(msg('toast.reflectanceFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
     } finally {
-      await exportProgress.close(!!record)
+      await run.close(!!record)
     }
     if (record)
       showToast(msg('toast.added', { name: record.name }), {
@@ -416,7 +424,11 @@ export function useDialogRuns({
     toolModal.value = null
     coregisterInitial.value = null
     // Busy while it runs (it samples the reference on this thread: no Cancel).
-    exportProgress.open(msg('progress.title.coregister'), 1, () => {}, { indeterminate: true })
+    const run = exportProgress.open(msg('progress.title.coregister'), 1, () => {}, {
+      indeterminate: true,
+      source: 'Products',
+    })
+    if (!run) return
     let ok = false
     try {
       const { result, record, unit } = await demCoregistration.run(settings)
@@ -435,7 +447,7 @@ export function useDialogRuns({
       log(`Co-registration failed: ${err?.message ?? err}`, 'error', 'Products')
       showToast(msg('toast.coregFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
 
@@ -444,13 +456,17 @@ export function useDialogRuns({
   async function onImportProject(sourceId, options = {}) {
     importProjectOpen.value = false
     // Cancel stops between batches (no worker to terminate).
-    exportProgress.open(msg('progress.title.importProject'), 0, () => {}, { unit: 'photos' })
+    const run = exportProgress.open(msg('progress.title.importProject'), 0, () => {}, {
+      unit: 'photos',
+      source: 'Import',
+    })
+    if (!run) return
     let ok = false
     try {
-      const r = await importProjectInto(sourceId, exportProgress.report, () => exportProgress.aborted.value, options)
+      const r = await importProjectInto(sourceId, run.report, () => run.aborted.value, options)
       ok = !!r && !r.cancelled
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
 
@@ -459,17 +475,19 @@ export function useDialogRuns({
   async function onDetectTargetsRun({ settings, plan }) {
     toolModal.value = null
     // Cancel stops taking photos and ends the workers' current ones (computeClient cancelRun).
-    exportProgress.open(
+    const run = exportProgress.open(
       msg('progress.title.targets'),
       plan.photos.length,
       () => cancelRun('target detection cancelled'),
       {
         unit: 'photos',
+        source: 'Georeferencing',
       },
     )
+    if (!run) return
     let ok = false
     try {
-      const r = await detectTargets.run(settings, plan, exportProgress.report, () => exportProgress.aborted.value)
+      const r = await detectTargets.run(settings, plan, run.report, () => run.aborted.value)
       if (r.cancelled) return
       ok = r.found > 0
       showToast(r.found ? msg('toast.targetsPlaced', { n: r.found }) : msg('toast.noTarget'), {
@@ -489,7 +507,7 @@ export function useDialogRuns({
         showToast(msg('toast.targetsFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       }
     } finally {
-      await exportProgress.close(ok)
+      await run.close(ok)
     }
   }
 

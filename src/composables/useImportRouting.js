@@ -55,7 +55,8 @@ export function useImportRouting({
   importCloud,
   importStreamedCloud = null,
   importCopcCloud = null,
-  progress = null,
+  // usePipeline's progress card ({ open }).
+  progress,
   importRaster,
   importProjectFile,
   addImages,
@@ -526,6 +527,11 @@ export function useImportRouting({
   async function onVideoImport({ file, times, duration, fps, settings }) {
     importVideoFile.value = null
     if (!file || !times?.length || !addImages) return
+    const run = progress.open(msg('progress.title.videoFrames'), times.length, null, {
+      unit: 'frames',
+      source: 'Import',
+    })
+    if (!run) return
     const how =
       settings.mode === 'auto'
         ? `automatic: ${settings.overlap} % overlap, at most ${settings.maxFrames}, blurry below ${settings.minSharpness} × nearby median`
@@ -537,7 +543,6 @@ export function useImportRouting({
       'info',
       'Import',
     )
-    progress?.open(msg('progress.title.videoFrames'), times.length, null, { unit: 'frames' })
     let result = null
     try {
       result = await extractVideoFrames({
@@ -547,13 +552,13 @@ export function useImportRouting({
         fps,
         settings,
         addImages,
-        onProgress: (done, total, name) => progress?.report(done, total, name),
-        shouldCancel: () => !!progress?.aborted?.value,
+        onProgress: run.report,
+        shouldCancel: () => run.aborted.value,
       })
     } catch (err) {
       readFailed('video', file, err)
     } finally {
-      await progress?.close(!!result && !result.cancelled)
+      await run.close(!!result && !result.cancelled)
     }
     if (!result) return
     log(
@@ -582,9 +587,16 @@ export function useImportRouting({
     const route = importStreamedCloud || importCopcCloud ? await lasRoute(file) : null
     const importer = route === 'copc' ? importCopcCloud : route === 'stream' ? importStreamedCloud : null
     if (importer) {
-      progress?.open(msg('progress.title.importCloud'), 100, () => cancelRun('import cancelled'))
-      const cloud = await importer(file, progress?.report)
-      await progress?.close()
+      const run = progress.open(msg('progress.title.importCloud'), 100, () => cancelRun('import cancelled'), {
+        source: 'Import',
+      })
+      if (!run) return
+      let cloud = null
+      try {
+        cloud = await importer(file, run.report)
+      } finally {
+        await run.close(!!cloud)
+      }
       if (cloud) activateTab('viewer')
       return
     }

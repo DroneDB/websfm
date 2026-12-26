@@ -386,10 +386,14 @@ export function createSfmProjectExports({
     // A rolling-shutter photo is written on its principal row's pose (RSH-4), the pose
     // the PINHOLE model gives it.
     const rsWarps = rollingShutterWarps(cloud.cameras, cloud.points)
-    progress?.open?.(msg('progress.title.undistorted', { n: targets.length }), targets.length, null, { unit: 'images' })
+    const run = progress.open(msg('progress.title.undistorted', { n: targets.length }), targets.length, null, {
+      unit: 'images',
+      source: 'Export',
+    })
+    if (!run) return
     try {
       for (let i = 0; i < targets.length; i++) {
-        if (progress?.aborted?.value) break
+        if (run.aborted.value) break
         const [uuid, cam] = targets[i]
         const im = imgByUuid.get(uuid)
         const sensor = im.sensorId ? sensorById.get(im.sensorId) : null
@@ -401,7 +405,7 @@ export function createSfmProjectExports({
             'warn',
             'Export',
           )
-          progress?.report?.(i + 1, targets.length, im.name)
+          run.report(i + 1, targets.length, im.name)
           continue
         }
         const res = await undistortImage(
@@ -439,7 +443,7 @@ export function createSfmProjectExports({
           outScale: res.outScale,
           rect: res.rect,
         })
-        progress?.report?.(i + 1, targets.length, im.name)
+        run.report(i + 1, targets.length, im.name)
       }
       if (!outImages.length) {
         log('Undistort: nothing exported', 'warn', 'Export')
@@ -510,7 +514,7 @@ export function createSfmProjectExports({
         'Export',
       )
     } finally {
-      await progress?.close?.()
+      await run.close()
     }
   }
 

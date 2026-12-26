@@ -1,5 +1,6 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RUN_SAFE_IDS } from '../core/help/ribbonTabs.js'
+import { msg } from '../core/i18n/msg.js'
 import { t, tx } from './useI18n.js'
 import { showToast } from './useToasts.js'
 
@@ -11,13 +12,17 @@ import { showToast } from './useToasts.js'
 
 // A step is running, and its title. Written by usePipeline alone; off as soon as the step
 // is done, a moment before its card goes.
-export const runLocked = ref(false)
+export const stepRunning = ref(false)
+// A workflow goes on: its next stage starts by itself, so the moment between two of them is
+// part of the run. Off while it waits for the user. Written by useWorkflowWiring alone.
+export const workflowGoesOn = ref(false)
+export const runLocked = computed(() => stepRunning.value || workflowGoesOn.value)
 export const runLockTitle = ref('')
 
 /** → true, and a word to the user, when an edit must wait for the running step. */
 export function waitsForRun() {
   if (!runLocked.value) return false
-  showToast(t('progress.waitEdit', { title: tx(runLockTitle.value) }), {
+  showToast(t('progress.waitEdit', { title: tx(runLockTitle.value || msg('workflowBuilder.palette.workflow')) }), {
     detail: t('progress.waitEditDetail'),
     kind: 'info',
   })

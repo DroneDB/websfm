@@ -121,14 +121,28 @@ it('a job on the bare progress card is refused while another run holds it, and a
   expect(p.progressOpen.value).toBe(true)
   const title = p.progressTitle.value
   // Image quality and masks open the card themselves (progress.open): not over this run.
-  expect(p.progress.open('Image quality', 3, null, { source: 'Images' })).toBe(false)
+  const open = () => p.progress.open('Image quality', 3, null, { source: 'Images' })
+  expect(open()).toBe(null)
   expect(p.progressTitle.value).toBe(title)
   // An error typed beside the run is the console's, not the run's.
   useLog().log('Unknown command: flter.', 'error', 'Console')
   finish({ id: 'c' })
+  // The full bar at the end, the pause between two stages of a workflow, is the run's too.
+  await vi.waitFor(() => expect(p.progressComplete.value).toBe(true))
+  expect(open()).toBe(null)
   expect(await run).toMatchObject({ ok: true })
   expect(p.lastRun.value).toMatchObject({ ok: true })
-  expect(p.progress.open('Image quality', 3, null, { source: 'Images' })).toBe(true)
+  // A run that has ended neither moves nor ends the next one.
+  const first = open()
+  await first.close(false)
+  const second = open()
+  await first.close()
+  first.report(3, 3)
+  expect(p.progressOpen.value).toBe(true)
+  expect(runLocked.value).toBe(true)
+  expect(p.progressPercent.value).toBe(0)
+  await second.close(false)
+  expect(p.progressOpen.value).toBe(false)
 })
 
 const pipelineWith = (generateDem) =>

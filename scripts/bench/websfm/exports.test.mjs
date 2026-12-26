@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cloudPart } from '../../../tests/bench/cloudPart.js'
 import { tempDir } from '../campaign/tempDir.testutil.mjs'
@@ -47,7 +47,7 @@ describe('the exports for scoring', () => {
   it.each([
     ['has no file', () => null],
     ['cannot be read', () => Promise.reject(new Error('Corrupt depth map b'))],
-  ])('fail when a depth map %s, and name its photo', async (why, plane) => {
+  ])('fail when a depth map %s, name its photo and leave no index, of an earlier run neither', async (why, plane) => {
     const maps = [
       { uuid: 'a', name: '1.jpg' },
       { uuid: 'b', name: '2.jpg' },
@@ -56,8 +56,13 @@ describe('the exports for scoring', () => {
       depthMapList: () => JSON.stringify(maps),
       depthMapPlane: (uuid) => (uuid === 'b' ? plane() : 'AAAA'),
     })
-    const written = writeExport(page, 'exportDepthMaps', join(tempDir('maps-'), 'out'))
+    const prefix = join(tempDir('maps-'), 'out')
+    const index = join(`${prefix}.depthmaps`, 'index.json')
+    mkdirSync(`${prefix}.depthmaps`)
+    writeFileSync(index, '{}')
+    const written = writeExport(page, 'exportDepthMaps', prefix)
     await expect(written).rejects.toThrow(new RegExp(`2\\.jpg ${why}`))
+    expect(existsSync(index)).toBe(false)
   })
 
   it.each([

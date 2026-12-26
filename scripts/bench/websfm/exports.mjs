@@ -2,7 +2,7 @@
 // pairs, depth maps and the mesh in the project's CRS (their shapes: ../README.md ▸
 // Exports for scoring). The page reads the products; here they are written.
 
-import { mkdir, open, writeFile } from 'node:fs/promises'
+import { mkdir, open, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /**
@@ -87,9 +87,11 @@ export async function writeExport(page, key, prefix) {
     return { file }
   }
   if (key === 'exportDepthMaps') {
+    const folder = `${prefix}.depthmaps`
+    // An index says that the export is whole: that of an earlier run goes first.
+    await rm(join(folder, 'index.json'), { force: true })
     const maps = JSON.parse(await page.evaluate(() => window.bench.depthMapList()))
     if (!maps.length) return null
-    const folder = `${prefix}.depthmaps`
     await mkdir(folder, { recursive: true })
     const index = []
     for (const { uuid, ...map } of maps) {

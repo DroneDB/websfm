@@ -139,13 +139,10 @@ async function make(set, { build, version, extra, port, dry }) {
       console.log(`   no octree input: the dense cloud is below the size that gets one`)
       continue
     }
-    let archive = archiveOf(stage)
-    if (stage === 'octree') {
-      // The input of the DEM holds the finished octree; this one is that project without it.
-      archive = join(dir, 'octree.websfm')
-      const n = await withoutOctree(archiveOf('dem'), archive)
-      if (!n) throw new Error(`${set.id}: the project after the dense stage has no octree to leave out`)
-    }
+    // The octree's input is the DEM's, which holds the finished octree, without it.
+    const archive = stage === 'octree' ? join(dir, 'octree.websfm') : archiveOf(stage)
+    if (stage === 'octree' && !(await withoutOctree(archiveOf('dem'), archive)))
+      throw new Error(`${set.id}: the project after the dense stage has no octree to leave out`)
     inputs.push({ stage, archive, manifest: manifestOf({ set, stage, reference, build, config, digests }) })
   }
   // Every archive is checked before the first is moved: stripping reads the DEM's.

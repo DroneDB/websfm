@@ -12,7 +12,10 @@ What a run has nothing for is left out of its error figures, so each result also
 much that was: `coveragePct` (cells, surface, pixels), `matchedPct` (blocks), `missing` or
 `dropped` (photos). Read an error together with its share. Where A and B are scored in one
 call their errors are over what both have, and `comparable: false` with a `reason` marks two
-shares more than 2 points apart. `against` is `truth` (exact, `--truth`) or `reference`
+shares more than half a point apart; `smaller` names the run that answers for less. `dense`,
+`depth` and `mesh-distance` score one run a call: `compare.mjs --a <x.json> --b <y.json>`
+says the same of two of their outputs, with their figures side by side, and refuses two that
+were scored against another truth or with other settings (`basis`). `against` is `truth` (exact, `--truth`) or `reference`
 (another run or a survey, `--reference`); options called `--truth-…` go with either.
 `heights` names the vertical datum of the two sides, null where it is not known (a DEM file
 does not say: `dem.mjs --heights`), and whether they are the same.
@@ -22,10 +25,11 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 | `positions.mjs` | camera centres against truth or RTK: after a similarity fit (H and V, dome, rotation) and with no fit; whether the run was held to positions |
 | `dem.mjs` | height differences on common cells (median, NMAD, RMSE), covered cells, sideways shift |
 | `ortho-shift.mjs` | block shift of one or two orthophotos against a reference, covered cells, matched blocks and those beyond the search, with the app's sharpness and seam figures |
-| `mesh-distance.mjs` | distance between two meshes, both ways, with the share within thresholds, inside the outline of the truth |
+| `mesh-distance.mjs` | distance between two meshes, both ways, with the share within thresholds, inside the outline of the truth. The distance is to the nearest point, so a mesh raised by d reads d·cos(slope), and one moved sideways over flat ground reads near 0: `dem.mjs` and `ortho-shift.mjs` measure that |
 | `dense.mjs` | dense cloud against the true surface: bias and NMAD of the signed distance, unsigned median and p95, coverage |
-| `depth.mjs` | share of depth pixels within 1 % of the true or reference depth, coverage; a photo with no map has none of its pixels. `withinOfTruthPct` holds both |
-| `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid |
+| `depth.mjs` | share of depth pixels within 1 % of the true or reference depth, coverage; a photo with no map has none of its pixels. `withinOfTruthPct` holds both and is the figure for a limit |
+| `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid. `steep` (blocks seen up to 30° from the vertical) is the figure for a limit; `oblique` is for the reader: a height error moves the prediction there by more than itself |
+| `compare.mjs` | whether two outputs of `dense`, `depth` or `mesh-distance` can be compared |
 | `warps.mjs`, `repeatability.mjs` | homography warps of photos, and keypoint repeatability on them (3 px) |
 | `camera-check.mjs`, `lidar-score.mjs`, `eth3d*.{mjs,py}`, `classify-score.mjs` | ETH3D cameras, LiDAR, ETH3D clouds, classes |
 
@@ -50,7 +54,8 @@ table), or the GPS tags of a photo folder. Heights are ellipsoidal unless the JS
 otherwise, and are never converted. A run whose solve was held to positions, or that cannot
 tell, is refused against them; `--allow-held` scores it, and the output says
 `solveIndependent: false`. `absoluteIndependent` is false too when the georeference was
-fitted to the camera positions: the error with no fit then leaves out what they share.
+fitted to the camera positions: the error with no fit then leaves out what they share. A
+position or a camera with a number missing is left out and listed (`incomplete`).
 
 **A run** (`--run`, `--a-run`, `--reference-run` …): the bench's cameras export
 (`exportCameras`, [bench README](../README.md#exports-for-scoring)), given as
@@ -63,14 +68,15 @@ cameras of several stages is refused: give the export of one (or `--stage recon:
 - `positionsInSolve` decides whether measured positions may check the run. It is null when
   the run cannot know, which is refused like a held solve.
 - The lens is `K` with `dist` (null: none), needed by `depth`, and by `leftout` for the
-  reference. A camera with `selfCal`, `fiducial` or `refraction` is refused there: those
-  corrections are not applied.
+  reference, with the solved rolling shutter (`rs`) of a camera that moved. A camera with
+  `selfCal`, `fiducial`, `refraction` or any field not known here is refused there: it is not
+  applied. `positions.mjs` takes the centre in the middle of the readout, as the solve does.
 - `leftout` takes the cell of its grid from the reference run's `stages.ortho.gsd`, or
-  `--cell`. Its output names the reference with its SHA-256; to score a run later against
-  the same one, `--same-as <earlier output>` refuses any other reference, grid or photos.
+  `--cell`. Two runs are compared in one call only: a run scored alone has its own blocks.
+  The output names the reference with its SHA-256.
 
-**Rasters** (`exportDem`: `<out>.dem.tif`, `exportOrthoCog`: `<out>.ortho.tif`): north-up GeoTIFF, one band of heights (nodata -9999 or NaN), or RGB with an
-alpha band. An internal mask (a JPEG COG) is refused: give it an alpha band first
+**Rasters** (`exportDem`: `<out>.dem.tif`, `exportOrthoCog`: `<out>.ortho.tif`):
+north-up GeoTIFF, one band of heights (nodata -9999 or NaN), or RGB with an alpha band. An internal mask (a JPEG COG) is refused: give it an alpha band first
 (`gdal_translate -b 1 -b 2 -b 3 -b mask -colorinterp_4 alpha`). Two rasters must be in one
 CRS.
 

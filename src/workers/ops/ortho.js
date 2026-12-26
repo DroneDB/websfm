@@ -952,12 +952,18 @@ export function makeOrthoOps({ rasterize } = {}) {
   // `mosaic`: { labels, users, needs } of all the workers' orthoLabels, or null.
   // The photos are the run's: the page keeps the broker (core/products/orthoPhotos.js), and
   // this side asks it with 'photo' events, answered by orthoReply.
+  // The share ends once its last block is written, or a worker that then takes another one
+  // would have more blocks waiting than that.
   async function orthoShare([input, plan, groupIndices, { claims = null, mosaic = null, token }], { emit }) {
     const ctx = await shareSetup(input, plan, emit)
     const replies = { written: 0, wake: null, asks: new Map() }
     shareReplies.set(token, replies)
     let sent = 0,
       askId = 0
+    // Until at most `waiting` of the blocks sent are not written.
+    const caughtUp = async (waiting) => {
+      while (sent - replies.written > waiting) await new Promise((resolve) => (replies.wake = resolve))
+    }
     const broker = {
       ask: (mi) =>
         new Promise((resolve) => {
@@ -994,13 +1000,13 @@ export function makeOrthoOps({ rasterize } = {}) {
           photos,
           onProgress: (d, t) => emit('progress', [d, t]),
           onBlock: async (b) => {
-            while (sent - replies.written >= RASTER_TUNING.orthoBlocksWaiting)
-              await new Promise((resolve) => (replies.wake = resolve))
+            await caughtUp(RASTER_TUNING.orthoBlocksWaiting - 1)
             sent++
             emit('block', [b], [b.rgba.buffer, ...(b.labels ? [b.labels.buffer] : [])])
           },
         },
       )
+      await caughtUp(0)
       const { stats: _s, ...rest } = res
       const fig = (l) => (l ? { decoded: l.decoded, scaleSum: l.scaleSum, fellBack: l.fellBack } : null)
       // The group size was the plan's choice, and so are its predictions.

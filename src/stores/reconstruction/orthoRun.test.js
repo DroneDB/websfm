@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createProductRuns } from './productRuns.js'
 import { createPool, makeScene, orthoRuns } from './orthoRun.testutil.js'
 import { fakeDisk } from '../../utils/opfs/orthoSpill.testutil.js'
+import { RASTER_TUNING } from '../../core/tuning.js'
 
 const at = vi.hoisted(() => ({ pool: null, disk: null }))
 vi.mock('../../workers/rasterPreview.js', () => ({ rasterToPng: async () => new Blob(['png']) }))
@@ -60,4 +61,15 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     },
     120_000,
   )
+
+  it('has at most two blocks a worker waiting for a slow writer, also when it takes over groups', async () => {
+    // The first photo, for the first worker's first group, takes long: the other worker is done
+    // with its groups meanwhile and takes some of the first one's.
+    at.pool = createPool({ writeMs: 1200, decodeMs: (k) => (k ? 0 : 3500) })
+    const got = await run({ blend: 'best', orthoWorkers: 2, groupBlocks: 1 })
+    expect(got.digest).toBe('d7d48d32221890f3')
+    expect(got.lines.join('\n')).toMatch(/offered to workers that finished early/)
+    expect(at.pool.shares.length).toBeGreaterThan(2)
+    expect(Math.max(...at.pool.waiting.values())).toBe(RASTER_TUNING.orthoBlocksWaiting)
+  }, 60_000)
 })

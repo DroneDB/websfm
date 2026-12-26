@@ -117,7 +117,12 @@ or 2 (`not proved`). It looks at the whole chain: no loss on any dataset, a gain
 A chain that is slower is still accepted when its peak RAM (`peakPssBytes`) or video memory is
 20 % lower or more, the interval excludes 1, and the whole interval of its time is within
 +5 %: memory first. Keep the sum of the time such trades cost. A run of B that crashes, runs out
-of memory or loses the GPU rejects the change when A completes that run, whatever the ratios.
+of memory or leaves the GPU rejects the change when A completes one, whatever the ratios.
+
+A peak shorter than the sampler's interval is seen in some runs and missed in others. On 12
+photos of Aukerman the video memory of matching, still held as the depth maps begin, made the
+chain's `peakVramBytes` 354 to 844 MB for one build: look at the variation of an A/A campaign
+before a campaign that must prove video memory.
 
 ## GPU clock
 

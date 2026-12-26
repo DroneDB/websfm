@@ -19,9 +19,12 @@ export const ORTHO_BLOCK = 2048
 // (orthoMosaic.test.js); a smaller block costs more halo and more map visits. That holds as
 // it is in a frame with an exact affine. In a projected CRS the cells take the affine of
 // their tile of the window, so a run in smaller blocks than its normal ones keeps the tiles
-// of those (`opts.normalBlock`, orthoWindow.js winTiles).
+// of those (`opts.normalBlock`, orthoWindow.js winTiles). For the same reason the normal block
+// side is that of the largest pool (NORMAL_SHARES), whatever the workers of this computer:
+// else the same ortho would differ from one computer to another.
 export const ORTHO_BLOCK_MIN = 1024
-export function orthoBlockSize(width, height, shares = 1) {
+const NORMAL_SHARES = 7 // workers/computeClient.js MAX_POOL_SIZE, less the one that writes
+export function orthoBlockSize(width, height, shares = NORMAL_SHARES) {
   let b = ORTHO_BLOCK
   while (b > ORTHO_BLOCK_MIN && Math.ceil(width / b) * Math.ceil(height / b) < shares) b /= 2
   return b

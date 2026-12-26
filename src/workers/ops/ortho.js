@@ -385,7 +385,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       const surveys = settings.blend === 'mosaic' && (settings.colourBalance || settings.seamline === 'graphcut')
       const step = surveys ? surveyStepCells(width, height, settings) : 0
       const kept = maps.map((m) => 3 * photoSize(photoOf.get(m.uuid), m, pxPerCell(m)).px)
-      const normalBlock = orthoBlockSize(width, height, Math.max(1, split))
+      const normalBlock = orthoBlockSize(width, height)
       const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : Infinity
       const cells = built.grid.width * built.grid.height
       const fit = planOrthoMemory({

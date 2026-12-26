@@ -940,6 +940,8 @@ export const orthoLabels = orthoPart('orthoLabels')
 /** args: [input, plan, groupIndices, { claims, mosaic, token }] */
 export const orthoShare = orthoPart('orthoShare')
 export const orthoReply = (token, reply, worker) => call('orthoReply', [token, reply], { worker })
+/** → the worker's open operations (core/products/orthoWatch.js createOpenWork) */
+export const orthoOpenWork = (worker) => call('orthoOpenWork', [], { worker })
 export const orthoCogAdd = (block, { worker }) =>
   call('orthoCogAdd', [block], {
     worker,

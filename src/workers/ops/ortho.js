@@ -16,6 +16,7 @@ import {
 import { createNeeds, cutBytesExpected, needsBytes, wholeCutBytes } from '../../core/products/orthoCrops.js'
 import { dealGroupRuns } from '../../core/products/orthoPlan.js'
 import { createPhotoClient } from '../../core/products/orthoPhotos.js'
+import { createOpenWork } from '../../core/products/orthoWatch.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
 import { sharedArrays } from '../../core/bigArray.js'
@@ -941,8 +942,18 @@ export function makeOrthoOps({ rasterize } = {}) {
     groupIndices,
     claims,
   })
-  const shareSetup = (input, plan, emit) =>
-    orthoSetup(plan.built ? { ...input, surface: { ...input.surface, built: plan.built } } : input, emit, { plan })
+  // This worker's open operations in a split run, for the page to ask when the run stands
+  // still (core/products/orthoWatch.js).
+  const open = createOpenWork()
+  const orthoOpenWork = async () => ({ result: open.list() })
+  async function shareSetup(input, plan, emit) {
+    const surface = plan.built ? { ...input.surface, built: plan.built } : input.surface
+    const ctx = await orthoSetup({ ...input, surface }, emit, { plan })
+    return {
+      ...ctx,
+      loadMap: (mi, planes) => open.during({ kind: 'readMap', photo: mi }, () => ctx.loadMap(mi, planes)),
+    }
+  }
 
   // One worker's share of a split mosaic's labels: its groups (`claims` as for orthoShare).
   // → { labels: [{ block, runs, users }], needs, … counts } (core/products/ortho.js).
@@ -994,13 +1005,20 @@ export function makeOrthoOps({ rasterize } = {}) {
     let sent = 0,
       askId = 0
     const question = (what, mi, bytes) =>
-      new Promise((resolve) => {
-        replies.asks.set(askId, resolve)
-        emit('photo', [what, mi, askId++, bytes])
-      })
+      open.during(
+        { kind: what === 'ask' ? 'photo' : 'room', photo: mi },
+        () =>
+          new Promise((resolve) => {
+            replies.asks.set(askId, resolve)
+            emit('photo', [what, mi, askId++, bytes])
+          }),
+      )
     // Until at most `waiting` of the blocks sent are not written.
     const caughtUp = async (waiting) => {
-      while (sent - replies.written > waiting) await new Promise((resolve) => (replies.wake = resolve))
+      if (sent - replies.written <= waiting) return
+      await open.during({ kind: 'writer', blocks: () => [sent, replies.written] }, async () => {
+        while (sent - replies.written > waiting) await new Promise((resolve) => (replies.wake = resolve))
+      })
     }
     const broker = {
       ask: (mi) => question('ask', mi),
@@ -1011,11 +1029,16 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
     const photos = createPhotoClient({
       broker,
-      decode: ctx.loadImage ?? (async () => null),
+      decode: ctx.loadImage
+        ? (mi, ...args) => open.during({ kind: 'decode', photo: mi }, () => ctx.loadImage(mi, ...args))
+        : async () => null,
       needs: mosaic ? createNeeds(ctx.maps).merge(mosaic.needs) : null,
       mapOf: ctx.loadImage?.mapOf,
       alloc: canShare() ? sharedBytes : undefined,
-      spill: ctx.spill,
+      spill: ctx.spill && {
+        write: (mi, bytes) => open.during({ kind: 'writeCut', photo: mi }, () => ctx.spill.write(mi, bytes)),
+        read: (file, mi) => open.during({ kind: 'readCut', photo: mi }, () => ctx.spill.read(file)),
+      },
       filesBytes,
       warn: ctx.warn,
     })
@@ -1074,7 +1097,8 @@ export function makeOrthoOps({ rasterize } = {}) {
   // A block of a split ortho, into the planning worker's GeoTIFF.
   async function orthoCogAdd([b]) {
     if (!orthoSession) throw new Error('orthoCogAdd: no ortho in progress on this worker')
-    await addOrthoBlock(orthoSession.builder, orthoSession.ctx.settings, b, orthoSession.index)
+    const { builder, ctx, index } = orthoSession
+    await open.during({ kind: 'writeBlock' }, () => addOrthoBlock(builder, ctx.settings, b, index))
     return { result: true }
   }
 
@@ -1151,6 +1175,7 @@ export function makeOrthoOps({ rasterize } = {}) {
     orthoLabels,
     orthoShare,
     orthoReply,
+    orthoOpenWork,
     orthoCogAdd,
     orthoFinish,
   }

@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setImmediate } from 'node:timers'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createProductRuns } from './productRuns.js'
 import { createPool, makeScene, orthoRuns } from './orthoRun.testutil.js'
@@ -131,6 +132,58 @@ describe('an orthophoto whose photos do not fit in memory', () => {
       expect(new Set(at.pool.shares).size).toBe(2)
       expect(got.record).toBeNull()
       expect(got.lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*QuotaExceededError/)
+    },
+    60_000,
+  )
+})
+
+describe('an orthophoto in which nothing moves', () => {
+  // The clock of the watch alone: it stands until a test moves it.
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] }))
+  afterEach(() => vi.useRealTimers())
+  const said = /nothing has moved/
+  const split = { blend: 'best', orthoWorkers: 2, groupBlocks: 1 }
+
+  it('says who decodes and who waits for whom, and ends as ever when it moves again', async () => {
+    let open
+    const held = new Promise((resolve) => (open = resolve))
+    at.pool = createPool({
+      schedule: { post: (_, fn) => setImmediate(fn), wait: (what) => (what === 'decode' ? held : Promise.resolve()) },
+    })
+    const runs = orthoRuns(createProductRuns, curved)
+    const running = runs.run({ ...split, orthoWorkers: 3 })
+    // Ten seconds at a time, what the workers still have to say in between.
+    for (let i = 0; i < 20 && !runs.lines.some((l) => said.test(l)); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      vi.advanceTimersByTime(10_000)
+    }
+    open()
+    const { digest, lines } = await running
+    expect(digest).toBe('d7d48d32221890f3')
+    const told = lines.filter((l) => said.test(l))
+    expect(told).toHaveLength(1)
+    expect(told[0]).toMatch(/^warn: .*; the longest operation still running is worker \d decoding photo \d+ \(\d+ s\)/)
+    expect(told[0]).toMatch(/worker \d: [^;]*waiting for photo \d+ of worker \d \(\d+ s\)/)
+    expect(told[0]).toMatch(/blocks: 0 of 6 finished, 0 written$/)
+    expect(vi.getTimerCount()).toBe(0)
+  }, 60_000)
+
+  it.each([
+    ['an error', () => new Error('no such file'), /^error: .*no such file/],
+    ['a cancel', () => Object.assign(new Error('cancelled'), { name: 'AbortError' }), /^info: .*cancelled/],
+  ])(
+    'is no longer watched after %s',
+    async (_, why, line) => {
+      const { call } = at.pool
+      let watched = 0
+      at.pool.call = (k, op, ...rest) => {
+        if (op !== 'orthoShare') return call(k, op, ...rest)
+        watched = vi.getTimerCount()
+        return Promise.reject(why())
+      }
+      const got = await run(split)
+      expect(got.lines.at(-1)).toMatch(line)
+      expect([watched, vi.getTimerCount()]).toEqual([1, 0])
     },
     60_000,
   )

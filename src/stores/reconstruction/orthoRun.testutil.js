@@ -277,6 +277,7 @@ export function poolClient(pool) {
     orthoLabels: op('orthoLabels'),
     orthoShare: op('orthoShare'),
     orthoReply: (token, reply, worker) => op('orthoReply')([token, reply], { worker }),
+    orthoOpenWork: (worker) => op('orthoOpenWork')([], { worker }),
     orthoCogAdd: (block, hooks) => op('orthoCogAdd')([block], hooks),
     orthoFinish: op('orthoFinish'),
     releaseIdleWorkers: () => true,
@@ -319,6 +320,7 @@ export function orthoRuns(createProductRuns, scene, overrides = {}) {
     ...overrides,
   })
   return {
+    lines, // of the run under way
     // `pixels`: read the ortho back for its digest.
     async run({ memBudgetBytes = 8 * 2 ** 30, pixels = true, ...settings } = {}) {
       lines.length = 0

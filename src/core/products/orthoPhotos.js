@@ -23,12 +23,14 @@ import { orthoStorageError } from './orthoMemory.js'
  * `ask(mi)` → a promise of { own: true, spill, bytes } (the caller decodes and then calls
  * `put` or `giveUp`; `spill`: its cut goes to a file; `bytes`: what is counted for it in
  * memory), or { value } (what `put` was given; null for a photo that cannot be decoded).
+ * `ask(mi, by)`: `by` names the asker in `state()`, whose times are of the clock `now`.
  */
-export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () => 0 }) {
+export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () => 0, now = () => performance.now() }) {
   const left = new Map(uses)
-  const entries = new Map() // mi → { value, bytes, ready, waiting }
+  const entries = new Map() // mi → { value, bytes, ready, waiting, by, since }
   let held = 0,
-    peakBytes = 0
+    peakBytes = 0,
+    asked = 0
   const count = (bytes) => {
     held += bytes
     peakBytes = Math.max(peakBytes, held)
@@ -41,7 +43,9 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
   }
   // The photo is the asker's to decode; its expected size is taken at once, so that several
   // decodes under way do not all count on the same room.
-  const own = (e, mi) => {
+  const own = (e, mi, by) => {
+    e.by = by
+    e.since = now()
     const bytes = expected(mi)
     const spill = held + bytes > limitBytes
     e.bytes = spill ? 0 : bytes
@@ -49,15 +53,16 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
     return { own: true, spill, bytes: e.bytes }
   }
   return {
-    ask(mi) {
+    ask(mi, by = null) {
       const e = entries.get(mi)
+      asked++
       if (!e) {
-        const fresh = { value: null, bytes: 0, ready: false, waiting: [] }
+        const fresh = { value: null, bytes: 0, ready: false, waiting: [], by, since: 0 }
         entries.set(mi, fresh)
-        return Promise.resolve(own(fresh, mi))
+        return Promise.resolve(own(fresh, mi, by))
       }
       if (e.ready) return Promise.resolve({ value: e.value })
-      return new Promise((resolve) => e.waiting.push(resolve))
+      return new Promise((resolve) => e.waiting.push({ resolve, by }))
     },
     /** Its decoder knows what the photo takes: whether that fits in the memory, and then it
      *  is counted. */
@@ -73,7 +78,7 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
       const e = entries.get(mi)
       count(bytes - e.bytes)
       Object.assign(e, { value, bytes, ready: true })
-      for (const resolve of e.waiting.splice(0)) resolve({ value })
+      for (const { resolve } of e.waiting.splice(0)) resolve({ value })
     },
     /** The decode failed for now (no memory): the next that waits, or asks, tries it. */
     giveUp(mi) {
@@ -81,7 +86,7 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
       count(-e.bytes)
       e.bytes = 0
       const next = e.waiting.shift()
-      if (next) next(own(e, mi))
+      if (next) next.resolve(own(e, mi, next.by))
       else entries.delete(mi)
     },
     /** A group of blocks that read these photos is done. */
@@ -94,6 +99,17 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
     },
     held: () => held,
     peakBytes: () => peakBytes,
+    /** For a run that stands still (orthoWatch.js): how often a photo was asked for, those
+     *  being decoded, those that are there, and the memory they take. */
+    state() {
+      const all = [...entries]
+      return {
+        asked,
+        decoding: all.filter(([, e]) => !e.ready).map(([photo, e]) => ({ photo, worker: e.by, ms: now() - e.since })),
+        ready: all.filter(([, e]) => e.ready).map(([photo]) => photo),
+        bytes: held,
+      }
+    },
   }
 }
 
@@ -110,7 +126,7 @@ export function countUses(groups) {
  * all of it); `mapOf(mi, m, cut)`: the depth-map pixel → photo pixel function of a photo
  * another worker decoded (without it, `cut.map`); `alloc`: the array a cut is made in that
  * stays in memory (shared where other workers read it); `spill`: { write(mi, bytes) → a
- * handle, read(handle) → bytes }, or null; `filesBytes`: what all the files of the run take,
+ * handle, read(handle, mi) → bytes }, or null; `filesBytes`: what all the files of the run take,
  * about, for the error when there is no room for one.
  */
 export function createPhotoClient({
@@ -206,7 +222,7 @@ export function createPhotoClient({
       if (!value) return null
       if (value.file == null) return attach(mi, m, value, value.data, 0)
       counts.spillReads++
-      const data = await spill.read(value.file)
+      const data = await spill.read(value.file, mi)
       return attach(mi, m, value, data, data.byteLength)
     },
     /** A sample fell outside the photo's cut (CutMiss): from now on this worker reads the

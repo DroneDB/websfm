@@ -25,6 +25,7 @@ import {
   orthoLabels as workerOrthoLabels,
   orthoShare as workerOrthoShare,
   orthoReply as workerOrthoReply,
+  orthoOpenWork as workerOrthoOpenWork,
   orthoCogAdd as workerOrthoCogAdd,
   orthoFinish as workerOrthoFinish,
   demBlocks as workerDemBlocks,
@@ -45,6 +46,7 @@ import {
   orthoStorageShortage,
 } from '../../core/products/orthoMemory.js'
 import { dealGroupRuns, unionMaps } from '../../core/products/orthoPlan.js'
+import { createOrthoWatch } from '../../core/products/orthoWatch.js'
 import { orthoSpillFolder } from '../../utils/opfs/orthoSpill.js'
 import { createBlockProgress, createStepProgress, createLogPacer } from '../../utils/blockProgress.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -821,16 +823,18 @@ export function createProductRuns({
   }
 
   // The ortho on the pool, with a folder for the photos its memory does not hold, removed
-  // however the run ends.
+  // however the run ends, as is the watch that says what a run that stands still waits for.
   async function runOrtho(input, step, onProgress) {
     const spill = orthoSpillFolder()
+    const watch = createOrthoWatch({ ask: workerOrthoOpenWork, log: (text) => log(text, 'warn', 'Products') })
     try {
-      return await splitOrtho({ ...input, spillFolder: spill.name }, step, onProgress)
+      return await splitOrtho({ ...input, spillFolder: spill.name }, step, watch, onProgress)
     } catch (err) {
       // The other workers may wait for a photo of the one that failed: they end with it.
       if (!isAbort(err)) cancelRun('the orthophoto failed')
       throw err
     } finally {
+      watch.stop()
       // Not awaited: after a Cancel the files stay locked until the ended workers are gone.
       spill.remove().catch(() => {})
     }
@@ -844,7 +848,7 @@ export function createProductRuns({
   // fewer than asked. Resident maps would be copied into every worker: those run whole on
   // one, as does a pool of two.
   // settings.orthoWorkers: the most workers that take groups (default: the pool less one).
-  async function splitOrtho(input, step, onProgress) {
+  async function splitOrtho(input, step, watch, onProgress) {
     const onLog = (m, l, c) => log(m, l, c ?? 'Products')
     const want = input.streamed ? Math.min(POOL_SIZE - 1, input.settings.orthoWorkers ?? Infinity) : 1
     // The steps; on one worker the worker tags its reports with them and gives each its
@@ -873,6 +877,7 @@ export function createProductRuns({
     const mosaic = !!plan.survey
     const LABELS = mosaic ? PLAN + 0.3 : PLAN // the bar's share up to the last label
     const pacer = createLogPacer()
+    watch.start() // until the last block is written
 
     // The groups of one pass over the pool. Each worker starts on its own run of groups.
     // Where the page can share memory, the groups are claimed from one table (ortho.js
@@ -898,7 +903,8 @@ export function createProductRuns({
         done.push(0)
         totals.push(0)
         taken.push(0)
-        const part = await run(k, list, claims, (d, t) => {
+        const progress = (d, t) => {
+          watch.moved(k + 1)
           done[c] = d
           totals[c] = t
           const all = done.reduce((a, b) => a + b, 0),
@@ -906,7 +912,8 @@ export function createProductRuns({
           report(all, of)
           const line = of > 0 ? heartbeat.step(all, of) : null
           if (line) log(line, 'info', 'Products')
-        })
+        }
+        const part = await watch.job(k + 1, run(k, list, claims, progress))
         parts.push({ ...part, worker: k }) // a worker runs a list of its own, then any it takes
       }
       const steal = () => {
@@ -1034,7 +1041,9 @@ export function createProductRuns({
     const nBlocks = Math.ceil(width / plan.memory.blockSize) * Math.ceil(height / plan.memory.blockSize)
     // Groups finish their blocks in bursts: the map visits give the time left.
     const blockLines = createBlockProgress(nBlocks, { prefix: 'Orthophoto: ', pacer, eta: false })
-    let blocks = 0
+    let blocks = 0,
+      written = 0
+    watch.follow(() => ({ photos: broker.state(), blocks: { sent: blocks, written, of: nBlocks } }))
     const report = () =>
       onProgress?.(
         blocks,
@@ -1056,16 +1065,21 @@ export function createProductRuns({
         onLog,
         onProgress: progress,
         onPhoto: (what, ...args) => {
+          watch.moved(worker)
           if (what !== 'ask' && what !== 'fits') return broker[what](...args)
           const [mi, ask, bytes] = args
-          Promise.resolve(broker[what](mi, bytes)).then((answer) => reply({ ask, answer }))
+          const said = what === 'ask' ? broker.ask(mi, worker) : broker.fits(mi, bytes)
+          Promise.resolve(said).then((answer) => reply({ ask, answer }))
         },
         onBlock: (b) => {
           // The worker goes on once the block is in the GeoTIFF (its back-pressure), or could
           // not be written: that fails the run below.
-          const add = workerOrthoCogAdd(b, { worker: 0 })
-          const written = () => reply({ written: true })
-          add.then(written, written)
+          watch.moved(worker)
+          const add = watch.job(0, workerOrthoCogAdd(b, { worker: 0 }))
+          add
+            .then(() => written++)
+            .catch(() => {})
+            .then(() => reply({ written: true }))
           adds.push(add)
           blocks++
           const line = blockLines.finished()
@@ -1075,6 +1089,7 @@ export function createProductRuns({
       })
     })
     await Promise.all(adds)
+    watch.stop()
     return workerOrthoFinish(
       [
         parts,

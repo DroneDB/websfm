@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { initSync, detect_sift, Detection } from '../../wasm/detection/sift.js'
 import { detectSift, detectSiftSelected } from './sift.js'
@@ -30,6 +31,28 @@ function texture(w, h) {
   return rgba
 }
 
+// Value noise at three sizes, in integers and halves only: keypoints from fine detail up to
+// blobs that only the coarsest octaves find.
+function multiScaleTexture(w, h) {
+  const rgba = new Uint8ClampedArray(w * h * 4)
+  const hash = (x, y) => Math.imul((Math.imul(x, 374761393) + Math.imul(y, 668265263)) ^ x, 1274126177) >>> 24
+  const noise = (x, y, cell) => {
+    const x0 = Math.floor(x / cell),
+      y0 = Math.floor(y / cell),
+      tx = x / cell - x0,
+      ty = y / cell - y0
+    const top = hash(x0, y0) * (1 - tx) + hash(x0 + 1, y0) * tx
+    const bottom = hash(x0, y0 + 1) * (1 - tx) + hash(x0 + 1, y0 + 1) * tx
+    return top * (1 - ty) + bottom * ty
+  }
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const v = Math.floor((noise(x, y, 6) + noise(x, y, 24) + 2 * noise(x, y, 64)) / 4)
+      rgba.set([v, v, v, 255], (y * w + x) * 4)
+    }
+  return rgba
+}
+
 describe('detectSift', () => {
   // First in the file: the direct call runs before the module's warm-up has.
   it('gives the detector’s own output, warm-up or not', async () => {
@@ -42,6 +65,22 @@ describe('detectSift', () => {
     expect(Array.from(flat)).toEqual(Array.from(bare))
     expect(debug).not.toHaveBeenCalled() // no warm-up failure was reported
     debug.mockRestore()
+  })
+
+  // detect_sift and the two-step calls share their code, so comparing them cannot show an
+  // error in both. The hash is of this call's output (keypoints and descriptors, two
+  // orientations) from the module that still described every keypoint while it detected.
+  // A change that is meant to alter SIFT's results replaces it.
+  it('gives the recorded keypoints and descriptors in every octave', async () => {
+    const w = 320,
+      h = 256
+    const { flat } = await detectSift(multiScaleTexture(w, h), w, h, {
+      maxKeypoints: 0,
+      maxOrientations: 2,
+      subpixel: true,
+    })
+    const hash = createHash('sha256').update(new Uint8Array(flat.buffer, flat.byteOffset, flat.byteLength))
+    expect(hash.digest('hex')).toBe('ff48ca26c2443f28d7825c7f884d791ac0e04c72d4c21d8116ced4adee6695c1')
   })
 
   it('reads a view at its byteOffset, as a copy of it', async () => {

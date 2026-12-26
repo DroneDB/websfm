@@ -48,7 +48,6 @@ const NOT_RESULT = new Set([
   'dev',
   'build',
   'profileReopen',
-  'requireGpu',
   'maxOldSpaceMb',
   'unminified',
 ])

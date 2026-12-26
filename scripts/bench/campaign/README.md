@@ -16,6 +16,23 @@ node scripts/bench/campaign/cli.mjs pairs <A/A campaign folder> --limit 0.02
 memory-capped scope as any heavy job (`../CLAUDE.md`). It ends with 0 (done), 1 (failed) or
 2 (not run: the night ended).
 
+`freeze` writes `frozen.json` beside the build: the commit, whether the tree had changes, the
+hash of the WebAssembly modules. `run` refuses a build without it.
+
+The page that a run drives (`tests/bench/`) is part of the build, so an older version is
+frozen with the measurement code of today: the commits that made or changed the bench, its
+digests and the GPU timing, on top of the old commit, and nothing else.
+
+```sh
+git worktree add -b start-measured ../websfm-start <start commit>
+cd ../websfm-start && git cherry-pick <the measurement commits, oldest first> && npm ci
+git diff --stat <start commit> -- src crates   # only measurement code may show here
+cd - && node scripts/bench/campaign/cli.mjs freeze ../websfm-start <build A>
+```
+
+The record then names the commit of that branch: keep the branch. Freeze both builds again when
+the measurement code changes.
+
 ## Plan
 
 ```json
@@ -40,7 +57,7 @@ are overridden.
 |---|---|
 | `mode` | `time`, `memory` or `quality`: measured in separate campaigns |
 | `proof` | `card`, `group`, `baseline`, `capacity` or `release` |
-| `pairs` | even, 6 to 20, fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign |
+| `pairs` | even, 6 to 20, fixed at the start. `"auto"` with `"aa": { "records", "limit", "stage", "metric" }` takes it from an A/A campaign (`total` and `engineSeconds` for the whole chain) |
 | `gpuClockMHz` | the locked graphics clock (default 2100; the card may settle a step below, which each record gives as `gpuClockSeenMHz`) |
 | `night` | `{ "start": "22:00", "end": "07:00" }` (the default), local time |
 | `runMinutes` | how long one run takes, for the first check against the morning limit |
@@ -60,13 +77,13 @@ the next night, after the last complete block. Turn off automatic updates of Chr
 whole campaign: a new browser, driver or kernel stops it.
 
 A run in which the GPU slows down for heat is rejected and its block repeated (three
-attempts). A crash, an out-of-memory stop, a lost GPU or a wrong backend ends the campaign
+attempts); so is a `time` run that cannot say whether it did. A crash, an out-of-memory stop, a lost GPU or a wrong backend ends the campaign
 as `failed`; `ratio` lists these runs also after a later session has completed the block.
 
 ## GPU clock
 
 The campaign locks the clock before its first run and releases it when it ends, also after
-an error or `SIGINT`, `SIGTERM`, `SIGHUP`. A marker in `~/.cache/websfm-bench/` names the
+an error or `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGQUIT`. A marker in `~/.cache/websfm-bench/` names the
 holder: if a campaign was killed outright (`SIGKILL`), the next one releases its lock at the
 start; the bench run it had started goes on until it ends by itself. To release by hand:
 `sudo nvidia-smi -rgc`.
@@ -83,14 +100,20 @@ Under `exp/<date>-campaign-<name>/` of the eval root (`../lib/paths.mjs`):
 | `runs/<n>-<side>/` | `run.json` and `run.log` of the bench, `console.log`, `samples.jsonl` |
 
 `records.mjs` documents the record by building it. A value that cannot be known is `null`,
-never 0. The stages take their values from the sampler's lines between their start and end:
+never 0. The stages take their values from the sampler's lines in the times the app worked on
+them; `total` takes them from the times it worked on any stage, the octree built in the
+background included, a time two stages share once. What the bench does between (hashing,
+garbage collection, files) counts in neither, so it can set no peak. A stage shorter than the
+sampler's interval (0.5 s) may hold no line: its peaks are then `null`.
 
 | field | how |
 |---|---|
-| `wallSeconds`, `engineSeconds` | from the bench |
+| `engineSeconds` | the app's time, from the bench: what `ratio` compares and decides on |
+| `wallSeconds` | from start to end, the bench's own work included (about 5 % of a run): information, without a verdict |
 | `peakPssBytes`, `peakAnonBytes`, `peakVramBytes`, `peakDiskBytes` | largest sample: the browser's processes, their video memory (graphics and compute lists), its profile on disk |
 | `cpuSeconds`, `bytesWritten` | growth of the counters, processes that ended included |
-| `gpuBusySeconds` | NVML's per-process utilization over time |
+| `gpuBusySeconds` | NVML's per-process utilization over time; between two of its samples the last one stands for up to 2 s, then the value is `null` |
+| `gpuPasses`, `gpuIdleMs` | from the bench, with `measureGpu`; the times are `null` when `gpuPassesDropped` (the passes that could not be timed) is not 0 |
 
 A `time` campaign samples only the machine (throttling, temperatures, clocks), so its
 resource fields are `null`: reading a browser's memory takes a lock in the process that is

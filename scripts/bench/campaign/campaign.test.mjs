@@ -1,11 +1,12 @@
 // The course of a campaign with a fake clock, sensors, GPU lock and bench: the order of the
 // runs, the waiting, the resume on the next night, and the clock released whatever happens.
 import { describe, expect, it } from 'vitest'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runCampaign } from './campaign.mjs'
-import { createClockLock } from './gpu-lock.mjs'
+import { createClockLock, END_SIGNALS } from './gpu-lock.mjs'
 import { readPlan } from './plan.mjs'
 import { nightWindow, unmet } from './quiet.mjs'
 import { compare } from './records.mjs'
@@ -141,6 +142,29 @@ describe('runs that fail', () => {
     expect(compare(w.records).pairs).toBe(6)
   })
 
+  it('takes no time from a run whose throttling cannot be read', async () => {
+    const unread = (n) =>
+      n === 4
+        ? {
+            samples: [
+              { t: 0, throttle: 0 },
+              { t: 500, throttle: null },
+            ],
+          }
+        : null
+    const timed = world({ runs: unread })
+    expect(await timed.run()).toMatchObject({ state: 'done' })
+    expect(timed.records[3].result).toMatchObject({
+      state: 'rejected-noise',
+      reason: expect.stringContaining('cannot be read'),
+    })
+    expect(timed.sides).toHaveLength(2 + 2 + 12)
+    // Heat changes no memory figure.
+    const memory = world({ mode: 'memory', runs: unread })
+    await memory.run()
+    expect(memory.records[3].result.state).toBe('ok')
+  })
+
   it('gives up after three rejected attempts', async () => {
     const w = world({ runs: (n) => (n > 2 ? { samples: [] } : null) })
     expect(await w.run()).toMatchObject({ state: 'failed', reason: expect.stringContaining('no readings') })
@@ -210,6 +234,27 @@ describe('GPU clock lock', () => {
     expect(() => live.lock.lock(2100)).toThrow(/another campaign/)
     expect(live.calls).toHaveLength(2)
   })
+
+  it.skipIf(process.platform === 'win32').each(['SIGQUIT', ...END_SIGNALS.filter((s) => s !== 'SIGQUIT')])(
+    'releases when %s ends the campaign',
+    async (signal) => {
+      const dir = mkdtempSync(join(tmpdir(), 'lock-'))
+      const calls = join(dir, 'calls')
+      const campaign = `
+        import { appendFileSync } from 'node:fs'
+        import { createClockLock, releaseAtEnd } from ${JSON.stringify(new URL('./gpu-lock.mjs', import.meta.url).href)}
+        const nvidiaSmi = (args) => (appendFileSync(${JSON.stringify(calls)}, args[0] + '\\n'), { ok: true, output: '' })
+        const lock = createClockLock({ marker: ${JSON.stringify(join(dir, 'lock.json'))}, nvidiaSmi })
+        releaseAtEnd(lock, () => process.exit(7))
+        lock.lock(2100)
+        setInterval(() => {}, 1000)`
+      const child = spawn(process.execPath, ['--input-type=module', '-e', campaign])
+      await new Promise((r) => child.stdout.once('data', r)) // "GPU clock locked"
+      child.kill(signal)
+      expect(await new Promise((r) => child.on('close', r))).toBe(7)
+      expect(readFileSync(calls, 'utf8')).toBe('-lgc\n-rgc\n')
+    },
+  )
 
   it('releases after a failed lock, and keeps the marker after a failed release', () => {
     const noLock = setup({ fail: (arg) => arg === '-lgc' })

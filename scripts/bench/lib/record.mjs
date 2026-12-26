@@ -46,12 +46,12 @@ export function machine() {
 }
 
 /**
- * The photos a run read, as a fingerprint of their names and sizes (not their bytes: a
- * 30 GB set would take minutes). Same fingerprint, same set.
+ * The photos a run read, hashed by their names and sizes (not their bytes: a 30 GB set
+ * would take minutes). Same hash, same set.
  * @param {string | undefined} dir
  * @param {{ include?: string, limit?: number }} [cfg]
  */
-export function datasetFingerprint(dir, cfg = {}) {
+export function photoList(dir, cfg = {}) {
   if (!dir || !existsSync(dir)) return null
   const re = cfg.include ? new RegExp(cfg.include) : null
   let files = readdirSync(dir, { withFileTypes: true })
@@ -66,7 +66,13 @@ export function datasetFingerprint(dir, cfg = {}) {
     bytes += size
     h.update(`${f}\t${size}\n`)
   }
-  return { dir, files: files.length, bytes, sha256: h.digest('hex').slice(0, 16) }
+  return { dir, files: files.length, bytes, sha256: h.digest('hex') }
+}
+
+/** `photoList` as record.json holds it: the hash cut to 16 hex digits. */
+export function datasetFingerprint(dir, cfg = {}) {
+  const list = photoList(dir, cfg)
+  return list && { ...list, sha256: list.sha256.slice(0, 16) }
 }
 
 /** A file's sha256 (first 16 hex digits), or null when it is not there. */

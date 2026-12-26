@@ -102,37 +102,49 @@ The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's 
 | field | holds |
 |---|---|
 | `startEpochMs`, `endEpochMs` | first to last moment the app worked on the stage (its saves included); what a sampler's readings are matched against |
-| `engineSeconds` | the app's time in that interval |
+| `engineSpans`, `engineSeconds` | when the app worked in that interval, and how long in all; null for a stage that does not tell (`ui:findgcps`), empty and 0 for the bench's own checks |
 | `benchSeconds` | the bench's own time for the stage: hashing, checks, waits, files, inside the interval and in the gap after it |
 | `backend` | `webgpu`, `wasm` or `mixed` for the stages with `expect` (below), else null |
 | `units` | match: pairs matched on the GPU and on the CPU |
 | `gpuPasses`, `gpuIdleMs` | with `measureGpu`: per kind of pass its count and GPU ms; the ms between passes (null when more than one worker ran them) |
+| `gpuPassesDropped` | how many passes could not be timed, when any: the times above are then only a part |
 | `digest` | `sha256:…` of what the stage made (below) |
 | `metrics` | the stage's plain numbers |
 
-and for the run `totalSeconds`, `gaps` (the time in no stage, each with the stage it
+and for the run `totalSeconds`, `engineSeconds` (the app's time in all stages, a time that two
+share counted once), `gaps` (the time in no stage, each with the stage it
 follows), `adapter`, `browserVersion`, and `error` when the run stopped. Stages and gaps
 add up to the total within 1 s; the runner fails a run where they do not.
 
 A dense cloud's octree is built in the background (clouds of 4 M points or more). It is a
 stage of its own (`octree`, `octree[2]` …) with the build's real interval; `overlap`,
 `overlapSeconds` and `overlaps` say what ran beside it, and only the rest of it counts
-towards the total. `dem` no longer waits for it (the stage `lod` does, as bench time). The
-run waits for a build still under way before it closes the browser.
+towards the total. The bench waits for the build before it collects garbage, takes its
+inventory or hashes, since the page that would do this also hands out the build's work; the
+wait is in the gap after the stage, so the next stage starts with the octree there.
 
 A digest is equal for two runs exactly when the output is: photos are named, not
-identified by the project's random ids.
+identified by the project's random ids. It covers what the stage stores in the project
+([docs/project-format.md](../../docs/project-format.md)):
 
 | stage | covers |
 |---|---|
-| `detect` | each photo's keypoint positions, scales and descriptors |
-| `match` | every pair's matches and fundamental matrix |
-| `recon` | camera poses and lenses, the points in their order, each track as a set |
-| `depth` | every plane of every map: depth, cost, normals, colours |
-| `dense` | the points (position, colour, normal) as a set, and their count |
-| `dem`, `ortho` | the decoded cells (a DEM's no-data mask included) and the geotransform, not the file's bytes |
-| `mesh`, `decimate` | vertex positions, triangles, colours (and `textureDigest` when the mesh step textured) |
-| `texture` | the decoded atlas pages, UVs, positions, triangles, page groups |
+| `detect` | each photo's keypoints (every column: position, normalised position, scale, response), their colours and descriptors, the detector |
+| `match` | every pair tried, the rejected ones too: matches, fundamental matrix, raw and inlier counts, excluded and weak flags, H/F ratio |
+| `recon` | camera poses, lenses and the precision of their terms; the points in their order with their colours, each track as a set with the pixel of each observation; the check of the pairs; the models that could not be joined to the main one |
+| `depth` | every map's planes (depth, cost, normals, colours), camera and source photos |
+| `dense` | the points (position, colour, normal, attributes) as a set, and their count |
+| `octree` | the points of all nodes as a set; the layout, bounds and statistics |
+| `dem` | the decoded cells, the no-data mask, the measured share of each cell, the geotransform, the CRS |
+| `ortho` | the decoded cells, the photo of each coarse cell, the geotransform, the CRS |
+| `mesh`, `decimate` | the mesh the stage added (null when it added none): vertex positions, triangles, vertex colours (and `textureDigest` when the mesh step textured) |
+| `texture` | the mesh it added, with the decoded atlas pages, UVs and page groups |
+
+Left out, on purpose: names, dates and ids; how long a step took (`kpMs`, the run summaries);
+the settings and the keys made from them (`detectSettings`, `mapsKey`, `cameraKeys`); what is
+computed from digested values (previews, a map's coverage figures, a cloud's box, the
+georeference); the encoded bytes of the JPEG pages and GeoTIFFs, whose pixels count; and which
+octree node holds which point, which depends on the order of the cloud's points.
 
 The shorter digests of older records stay (`kpDigest`, `featureDigest`, `pairDigest`,
 `matchDigest`, `fDigest`, `perMap`); the `digest` a depth or mesh stage had before is
@@ -172,8 +184,10 @@ reaches the real GPU headless too; `"gpu": false` turns it off (and Settings ▸
 Use GPU with it).
 Booleans go in a config file: on the command line `--gpu false` is the string "false".
 
-`expect: { "match": …, "depth": …, "texture": … }` names the backend each stage must use,
-`"webgpu"` or `"wasm"`; a stage left out expects `webgpu`, or `wasm` with `"gpu": false`.
+`expect: { "detect": …, "match": …, "depth": …, "texture": … }` names the backend each stage
+must use, `"webgpu"` or `"wasm"`; a stage left out expects `webgpu`, or `wasm` with
+`"gpu": false`. `detect` counts for the learned detectors only (DISK, which has no WebGPU
+path, expects `wasm`): SIFT is always detected on the processor, and its `backend` is null.
 A stage that uses another one, in whole or from some point on (a pair or a map redone on
 the CPU, a slow GPU the app gave up on, a software adapter), stops the run with **exit
 code 3**, naming the stage and the adapter, and the record holds no times. The check of

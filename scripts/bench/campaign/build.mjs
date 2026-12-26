@@ -24,14 +24,18 @@ export function treeHash(dir, keep = () => true) {
   return hash.digest('hex')
 }
 
-/** What a build folder is: its content now, and what `freeze` wrote about its source. */
+/**
+ * What a build folder is: its content now, and what `freeze` wrote about its source. A build
+ * that does not say which commit it was made from cannot be compared.
+ */
 export function describeBuild(dir) {
   const content = treeHash(dir, (f) => f !== FROZEN)
   if (!content) throw new Error(`no build in ${dir} (make one with "freeze")`)
   const file = join(dir, FROZEN)
   const made = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
+  if (!made.commit) throw new Error(`${dir} does not say which commit it was made from: make it with "freeze"`)
   return {
-    commit: made.commit ?? null,
+    commit: made.commit,
     dirty: made.dirty ?? null,
     wasmSha256: made.wasmSha256 ?? null,
     contentSha256: content,
@@ -48,6 +52,7 @@ export function freeze(tree, out) {
     return r.status === 0 ? r.stdout.trim() : null
   }
   const commit = git('rev-parse', 'HEAD')
+  if (!commit) throw new Error(`${tree} is not a git working tree: a frozen build names its commit`)
   const changes = git('status', '--porcelain', '--untracked-files=no', '--', 'src', 'crates', 'scripts', 'tests')
   const build = spawnSync(
     process.execPath,

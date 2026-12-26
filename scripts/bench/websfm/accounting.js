@@ -20,25 +20,40 @@ export function mergeSpans(spans) {
 
 const covered = (spans) => spans.reduce((a, s) => a + length(s), 0)
 
+/** The seconds disjoint spans cover. */
+export const spansSeconds = (spans) => seconds(covered(spans))
+
 /**
- * A stage's interval and engine time, from the spans the page recorded; without any (a
- * stage the page does not split) the whole call is the app's. `waitOnly`: the stage is
- * the bench waiting, none of it the app's.
+ * A stage's interval, engine time and engine spans, from the spans the page recorded.
+ * `benchOnly`: the stage is the bench's own (a wait, a check), none of it the app's. Any
+ * other stage without spans does not tell what the app did in it: null, not the whole call.
  */
-export function stageTiming(spans, call, { waitOnly = false } = {}) {
-  const merged = waitOnly ? [] : mergeSpans(spans.length ? spans : [call])
-  const from = merged.length ? merged : [call]
+export function stageTiming(spans, call, { benchOnly = false } = {}) {
+  const engineSpans = benchOnly ? [] : mergeSpans(spans)
+  const from = engineSpans.length ? engineSpans : [call]
+  const told = benchOnly || engineSpans.length > 0
   return {
     startEpochMs: from[0].startEpochMs,
     endEpochMs: from[from.length - 1].endEpochMs,
-    engineSeconds: seconds(covered(merged)),
+    engineSeconds: told ? spansSeconds(engineSpans) : null,
+    engineSpans: told ? engineSpans : null,
   }
+}
+
+/**
+ * When the app worked in any of these stages, those in the background included, as
+ * disjoint spans: a time two stages share counts once. Null when a stage does not tell.
+ */
+export function chainSpans(stages) {
+  if (!stages.length || stages.some((s) => !s.engineSpans)) return null
+  return mergeSpans(stages.flatMap((s) => s.engineSpans))
 }
 
 /**
  * The whole run. `stages`: { key: timing } of the stages that run one after another;
  * `background`: the keys that run beside them (the octree build), counted only where no
- * other stage runs. → { totalSeconds, gaps, stages: { key: what to add }, error }.
+ * other stage runs. → { totalSeconds, engineSeconds, gaps, stages: { key: what to add },
+ * error }. `engineSeconds` is the app's time in the whole run (chainSpans).
  * `error` says so when stages and gaps do not add up to the run within 1 s.
  */
 export function accountRun({ startEpochMs, endEpochMs, stages, background = [] }) {
@@ -60,7 +75,8 @@ export function accountRun({ startEpochMs, endEpochMs, stages, background = [] }
   const added = {}
   for (const [key, s] of front) {
     const around = gaps.filter((g) => g.after === key).reduce((a, g) => a + length(g), 0)
-    added[key] = { benchSeconds: seconds(Math.max(0, length(s) - s.engineSeconds * 1000) + around) }
+    const within = s.engineSeconds == null ? null : Math.max(0, length(s) - s.engineSeconds * 1000)
+    added[key] = { benchSeconds: within == null ? null : seconds(within + around) }
   }
   let sum = front.reduce((a, [, s]) => a + length(s), 0) + gaps.reduce((a, g) => a + length(g), 0)
   const frontSpans = mergeSpans(front.map(([, s]) => s))
@@ -83,7 +99,14 @@ export function accountRun({ startEpochMs, endEpochMs, stages, background = [] }
     Math.abs(sum - total) > TOLERANCE_MS
       ? `stages and gaps add up to ${seconds(sum).toFixed(3)} s, the run took ${seconds(total).toFixed(3)} s`
       : null
-  return { totalSeconds: seconds(total), gaps, stages: added, error }
+  const chain = chainSpans(Object.values(stages))
+  return {
+    totalSeconds: seconds(total),
+    engineSeconds: chain && spansSeconds(chain),
+    gaps,
+    stages: added,
+    error,
+  }
 }
 
 /**

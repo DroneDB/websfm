@@ -1,7 +1,7 @@
 // The sampler against real processes: it counts the processes of one browser profile, their
 // children included, and keeps the CPU time of those that have ended.
 import { describe, expect, it } from 'vitest'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -20,7 +20,51 @@ time.sleep(60)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const ended = (child) => new Promise((r) => child.on('close', r))
 
+// The sampler with a GPU that answers what it is told: per step the samples of the
+// processes ([pid, percent], none: NVML has no new one) and the use of the whole GPU.
+const GPU_USE = `import json, sys
+from types import SimpleNamespace
+sys.path.insert(0, sys.argv[1])
+import sampler
+browser, out = sampler.Browser('/none'), []
+for now, samples, whole in json.loads(sys.argv[2]):
+    found = None if samples is None else [SimpleNamespace(pid=p, sm=v) for p, v in samples]
+    gpu = SimpleNamespace(utilization=lambda since: found, busy=lambda: whole)
+    out.append(browser.gpu_use({7: {}}, gpu, 0, now))
+print(json.dumps(out))
+`
+
 describe.skipIf(process.platform !== 'linux')('sampler', () => {
+  it('takes a missing GPU sample for idle only when the whole GPU is', () => {
+    const steps = [
+      [0, [], 40], // busy, but not a sample yet
+      [
+        1,
+        [
+          [7, 60],
+          [8, 30],
+        ],
+        90,
+      ],
+      [1.5, [], 90], // none newer: the last one stands
+      [4, [], 90], // for too long
+      [5, [[8, 30]], 30], // another process alone
+      [6, [], 0],
+      [7, null, 0], // NVML failed
+    ]
+    const args = ['-c', GPU_USE, dirname(SAMPLER), JSON.stringify(steps)]
+    const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+    expect(JSON.parse(execFileSync('python3', args, { encoding: 'utf8', env }))).toEqual([
+      null,
+      60,
+      60,
+      null,
+      0,
+      0,
+      null,
+    ])
+  })
+
   it('counts the browser of its profile alone, and what its ended processes used', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'smp-'))
     const profile = join(dir, 'profile')

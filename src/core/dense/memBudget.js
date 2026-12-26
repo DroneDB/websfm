@@ -15,7 +15,7 @@ import { MAX_BUFFER_BYTES, TAB_BUFFER_POOL_BYTES } from '../bufferLimit.js'
 import { LOCAL_MIN_BYTES, maxLocalArrayBytes, maxShareableArrayBytes } from '../bigArray.js'
 import { clamp } from '../stats.js'
 import { DENSE_TUNING } from '../tuning.js'
-import { capacityForWorking, createMemLedger } from '../memLedger.js'
+import { createMemLedger } from '../memLedger.js'
 
 // Default budget: ~2 GB. Conservative for a browser tab on unified-memory Macs
 // (the GPU competes for the same RAM Safari polices).
@@ -41,22 +41,14 @@ export const cloudPointLimit = (maxArrayBytes = maxShareableArrayBytes()) => Mat
 // A device-derived budget never gates below 1 GB (even a small machine can run a modest
 // dense job, and the per-run pre-flight is the real guard). It has no ceiling of its own:
 // runs held in ArrayBuffers take at most MAX_BUDGET_BYTES of it.
-// This is the working memory of one step; `capacityBytes` is the budget of the whole tab
-// that goes with it. The ceiling was 6 GB
-// while deviceMemory read at most 8; Chrome 156 reads up to 32 (61 GB machine, probed
+// This is the working memory of one step; the budget of the whole tab that goes with it is
+// memLedger.js deviceTotalBytes. The ceiling was 6 GB while deviceMemory read at most 8; Chrome 156 reads up to 32 (61 GB machine, probed
 // 2026-10-23), and the 6 GB clamp had stepped a High run down to Medium on a machine
 // with room for it.
 const MIN_DEVICE_BUDGET_BYTES = 1 * GiB
 const MAX_DEVICE_BUDGET_BYTES = Infinity
 // Fraction of total device memory a single tab may claim for a dense run.
 const DEVICE_MEMORY_FRACTION = 0.5
-// The most of the reported memory the whole tab may claim: the rest is for the browser and
-// GPU processes and the system. The total whose steps work with half of the memory
-// (capacityForWorking) is past it, and past the memory itself, on small computers (10 GB
-// at 8). There the total ends here and a step keeps its half, so what shrinks is the room
-// beside it: 0.5 GB of project at 4 GB, 2 GB at 8, 5 GB at 16. From about 18 GB the table's
-// total is the lower one (24 of 32).
-const DEVICE_TAB_FRACTION = 7 / 8
 // Fraction of the JS-heap ceiling to use when that is the only signal (weaker: it
 // caps the JS heap, not the typed-array/wasm/GPU allocations a dense run dominates with).
 const HEAP_LIMIT_FRACTION = 0.75
@@ -73,8 +65,8 @@ const HEAP_LIMIT_FRACTION = 0.75
  * a dense quality; it is null unless `navigator.deviceMemory` was the source.
  *
  * @param {{ deviceMemoryGB?: number|null, jsHeapLimitBytes?: number|null }} [readings]
- * @returns {{ budgetBytes: number, capacityBytes: number, deviceMemoryGB: number|null, source: string, note: string }}
- *   budgetBytes: the working memory of a step; capacityBytes: the tab's total with it
+ * @returns {{ budgetBytes: number, deviceMemoryGB: number|null, source: string, note: string }}
+ *   budgetBytes: the working memory of a step
  */
 export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } = {}) {
   if (Number.isFinite(deviceMemoryGB) && deviceMemoryGB > 0) {
@@ -85,10 +77,6 @@ export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } 
     )
     return {
       budgetBytes,
-      capacityBytes: Math.min(
-        capacityForWorking(budgetBytes),
-        Math.max(MIN_DEVICE_BUDGET_BYTES, deviceMemoryGB * GiB * DEVICE_TAB_FRACTION),
-      ),
       deviceMemoryGB,
       source: 'navigator.deviceMemory',
       // deviceMemory is rounded down to a power of two and capped (at 32 in Chrome 156,
@@ -101,7 +89,6 @@ export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } 
     const budgetBytes = clamp(jsHeapLimitBytes * HEAP_LIMIT_FRACTION, MIN_DEVICE_BUDGET_BYTES, MAX_BUDGET_BYTES)
     return {
       budgetBytes,
-      capacityBytes: capacityForWorking(budgetBytes),
       deviceMemoryGB: null,
       source: 'performance.memory',
       note: `Device budget ${formatBytes(budgetBytes)} — ${HEAP_LIMIT_FRACTION * 100}% of the ${formatBytes(jsHeapLimitBytes)} JS-heap limit (no deviceMemory available).`,
@@ -109,8 +96,6 @@ export function deviceBudget({ deviceMemoryGB = null, jsHeapLimitBytes = null } 
   }
   return {
     budgetBytes: DEFAULT_BUDGET_BYTES,
-    // Nothing to stay below: the total of the smallest class of computers (8 GB).
-    capacityBytes: capacityForWorking(DEFAULT_BUDGET_BYTES),
     deviceMemoryGB: null,
     source: 'default',
     note: `Device budget ${formatBytes(DEFAULT_BUDGET_BYTES)} — no memory API available (Safari/Firefox); using the conservative default.`,

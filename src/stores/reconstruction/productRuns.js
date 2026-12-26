@@ -22,7 +22,9 @@ import {
   generateOrtho as workerGenerateOrtho,
   releaseIdleWorkers,
   orthoPlan as workerOrthoPlan,
+  orthoLabels as workerOrthoLabels,
   orthoShare as workerOrthoShare,
+  orthoReply as workerOrthoReply,
   orthoCogAdd as workerOrthoCogAdd,
   orthoFinish as workerOrthoFinish,
   demBlocks as workerDemBlocks,
@@ -31,8 +33,13 @@ import {
   POOL_SIZE,
   isAbort,
   throwIfCancelled,
+  cancelRun,
 } from '../../workers/computeClient.js'
-import { ORTHO_BLOCK } from '../../core/products/ortho.js'
+import { countUses, createPhotoBroker } from '../../core/products/orthoPhotos.js'
+import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
+import { orthoPeakBytes } from '../../core/products/orthoMemory.js'
+import { unionMaps } from '../../core/products/orthoPlan.js'
+import { orthoSpillFolder } from '../../utils/opfs/orthoSpill.js'
 import { createBlockProgress, createStepProgress, createLogPacer } from '../../utils/blockProgress.js'
 import { pluralize } from '../../core/textFormat.js'
 import { unitName } from '../../core/products/rasterUnits.js'
@@ -678,7 +685,7 @@ export function createProductRuns({
     const frameModel = frameModelFor.value
     return withLodBuildsHeld(() =>
       buildOrtho(
-        { settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
+        { step, settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
         onProgress,
       ),
     )
@@ -686,7 +693,7 @@ export function createProductRuns({
 
   // generateOrtho's run, on the inputs it read when it was started.
   async function buildOrtho(
-    { settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
+    { step, settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
     onProgress,
   ) {
     reconStatus.value = 'running'
@@ -732,10 +739,9 @@ export function createProductRuns({
           exposure: exposureOf(im.meta),
         })
       }
-      // The machine's memory gate (Settings ▸ Compute): the worker sizes its map/photo
-      // cache from it and refuses, with the figures, a run whose working set exceeds it.
-      // `pageBytes`: what the page itself holds in the tab's one buffer pool, so the cache
-      // also leaves the tab room for it (a 98 M-point dense cloud is ~3 GB of it).
+      // What the step may use beside the open project (stores/memory.js): the worker plans the
+      // run within it (core/products/orthoMemory.js) and refuses, with the figures, one that
+      // does not fit.
       const memBudgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
       const pageBytes = pageHeld().pool
       log(`Orthophoto: the open project holds ${formatBytes(pageBytes)} of buffers in this tab`, 'debug', 'Products')
@@ -745,9 +751,10 @@ export function createProductRuns({
           surface,
           maps: mapsPayload,
           streamed,
-          settings: { ...settings, memBudgetBytes, pageBytes, photoGsd: orthoPhotoGsd(surface) },
+          settings: { ...settings, memBudgetBytes, photoGsd: orthoPhotoGsd(surface) },
           images: photos,
         },
+        step,
         onProgress,
       )
       if (!stillCurrent()) return
@@ -805,14 +812,31 @@ export function createProductRuns({
     }
   }
 
-  // The ortho on the pool. Over saved depth maps it is split: one worker surveys (gains,
-  // seams), plans the groups and writes the GeoTIFF, the others each take a run of the
-  // groups, their blocks passed on to the writer (workers/ops/ortho.js orthoPlan …).
-  // The blocks are the bits one worker builds (core/products/ortho.js). Each worker gets
-  // its share of the memory budget, so the plan may use fewer than asked. Resident maps
-  // would be copied into every worker: those run whole on one, as does a pool of two.
+  // The ortho on the pool, with a folder for the photos its memory does not hold, removed
+  // however the run ends.
+  async function runOrtho(input, step, onProgress) {
+    const spill = orthoSpillFolder()
+    try {
+      return await splitOrtho({ ...input, spillFolder: spill.name }, step, onProgress)
+    } catch (err) {
+      // The other workers may wait for a photo of the one that failed: they end with it.
+      if (!isAbort(err)) cancelRun('the orthophoto failed')
+      throw err
+    } finally {
+      // Not awaited: after a Cancel the files stay locked until the ended workers are gone.
+      spill.remove().catch(() => {})
+    }
+  }
+
+  // Over saved depth maps an ortho is split: one worker surveys (gains, seams), plans the
+  // run and writes the GeoTIFF; the others each take a run of the groups, first to label
+  // the cells of a mosaic, then to colour them, their blocks passed on to the writer
+  // (workers/ops/ortho.js orthoPlan …). The blocks are the bits one worker builds
+  // (core/products/ortho.js). The plan fits the workers in the step's memory, so it may use
+  // fewer than asked. Resident maps would be copied into every worker: those run whole on
+  // one, as does a pool of two.
   // settings.orthoWorkers: the most workers that take groups (default: the pool less one).
-  async function runOrtho(input, onProgress) {
+  async function splitOrtho(input, step, onProgress) {
     const onLog = (m, l, c) => log(m, l, c ?? 'Products')
     const want = input.streamed ? Math.min(POOL_SIZE - 1, input.settings.orthoWorkers ?? Infinity) : 1
     // The steps; on one worker the worker tags its reports with them and gives each its
@@ -826,105 +850,202 @@ export function createProductRuns({
       })
     const PLAN = 0.1 // the bar's share of the survey and plan
     const planProgress = progressShare(onProgress, 0, PLAN, 'orthoPlan')
-    const { plan, shares, workers, width, height } = await workerOrthoPlan(
+    const { plan, shares, width, height } = await workerOrthoPlan(
       { ...input, settings: { ...input.settings, orthoShares: want } },
       // The worker tags the survey as orthorectifying, as on one worker: here it is the plan.
       { onLog, worker: 0, onProgress: (d, t, lbl, f) => planProgress(d, t, lbl, f) },
     )
-    const block = plan.blockSize ?? ORTHO_BLOCK
-    const nBlocks = Math.ceil(width / block) * Math.ceil(height / block)
-    // The log's progress lines, as one worker's run gives them (utils/blockProgress.js).
+    // The workers read the plan's surface, where they can share it: not a copy each.
+    const { grid, pos: _pos, idx: _idx, ...surface } = input.surface
+    const shared = plan.built
+      ? { ...input, surface: { ...surface, ...(grid && { grid: { frame: grid.frame } }) } }
+      : input
+    const mosaic = !!plan.survey
+    const LABELS = mosaic ? PLAN + 0.3 : PLAN // the bar's share up to the last label
     const pacer = createLogPacer()
-    const heartbeat = createStepProgress({ prefix: 'Orthophoto: ', unit: 'map visit', pacer })
+
+    // The groups of one pass over the pool. Each worker starts on its own run of groups.
+    // Where the page can share memory, the groups are claimed from one table (ortho.js
+    // `claims`): a worker that runs out takes the back half of the unclaimed groups of the
+    // longest list, and the list's owner skips what it took. Every group is built once, by
+    // whoever claims it first. `run(k, list, claims, onProgress)`: worker k on a list.
+    const visitsOf = (gi) => plan.groupMaps[gi].length
+    const dealGroups = async (unit, report, run) => {
+      const heartbeat = createStepProgress({ prefix: 'Orthophoto: ', unit, pacer })
+      const claims =
+        typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated
+          ? new Int32Array(new SharedArrayBuffer(4 * plan.groups))
+          : null
+      const lists = [...shares]
+      // Visits done per call, for the heartbeat (less, per call, the visits of the groups
+      // taken off its list).
+      const done = [],
+        totals = [],
+        taken = [],
+        parts = []
+      const runList = async (k, list) => {
+        const c = done.length // = its index in lists
+        done.push(0)
+        totals.push(0)
+        taken.push(0)
+        const part = await run(k, list, claims, (d, t) => {
+          done[c] = d
+          totals[c] = t
+          const all = done.reduce((a, b) => a + b, 0),
+            of = totals.reduce((a, b, i) => a + b - taken[i], 0)
+          report(all, of)
+          const line = of > 0 ? heartbeat.step(all, of) : null
+          if (line) log(line, 'info', 'Products')
+        })
+        parts.push({ ...part, worker: k }) // a worker runs a list of its own, then any it takes
+      }
+      const steal = () => {
+        let best = [],
+          from = -1
+        for (const [c, list] of lists.entries()) {
+          const left = list.filter((gi) => Atomics.load(claims, gi) === 0)
+          if (left.length > best.length) {
+            best = left
+            from = c
+          }
+        }
+        if (!best.length) return null
+        const more = best.slice(Math.floor(best.length / 2))
+        const part =
+          totals[from] /
+          Math.max(
+            1,
+            lists[from].reduce((n, gi) => n + visitsOf(gi), 0),
+          )
+        taken[from] += part * more.reduce((n, gi) => n + visitsOf(gi), 0)
+        return more
+      }
+      let stolen = 0
+      await Promise.all(
+        shares.map(async (list, k) => {
+          await runList(k, list)
+          for (let more = claims && steal(); more; more = steal()) {
+            lists.push(more)
+            stolen += more.length
+            await runList(k, more)
+          }
+        }),
+      )
+      if (stolen)
+        log(`Orthophoto: ${pluralize(stolen, 'group')} offered to workers that finished early`, 'debug', 'Products')
+      return parts
+    }
+
+    // A mosaic's labels, of every block before the first is coloured: then it is known what
+    // is read of each photo, and which groups read it.
+    let labels = [],
+      seen = null,
+      needs = null
+    if (mosaic) {
+      labels = await dealGroups(
+        'label visit',
+        (d, t) =>
+          onProgress?.(
+            d,
+            t,
+            msg('progress.label.orthorectifying'),
+            PLAN + ((LABELS - PLAN) * d) / Math.max(1, t),
+            'orthorectify',
+          ),
+        (k, list, claims, progress) =>
+          workerOrthoLabels([shared, plan, list, claims], { worker: k + 1, onLog, onProgress: progress }),
+      )
+      seen = { labels: [], users: [], needs: [] }
+      needs = createNeeds(input.maps)
+      for (const part of labels) {
+        for (const l of part.labels) {
+          seen.labels[l.block] = l.runs
+          seen.users[l.block] = l.users
+        }
+        needs.merge(part.needs)
+      }
+      seen.needs = needs.pack()
+    }
+    const readers = mosaic
+      ? plan.groupBlockLists.map((blocks) => unionMaps(blocks.map((bi) => ({ maps: seen.users[bi] ?? [] }))))
+      : plan.groupMaps
+    const uses = countUses(readers)
+    const expected = (mi) => {
+      const { bytes, perMapPx } = plan.photoSizes[mi]
+      return Math.min(bytes, cutBytesExpected(needs?.of(mi) ?? null, input.maps[mi], perMapPx))
+    }
+    // The photos in memory reach other workers only through shared memory: without it every
+    // photo goes through a temporary file.
+    const canShare = !!plan.built
+    const photosBytes = [...uses.keys()].reduce((n, mi) => n + expected(mi), 0)
+    const broker = createPhotoBroker({
+      uses,
+      limitBytes: canShare ? plan.memory.photoBytes : 0,
+      expected,
+    })
+    // What the photos take is known now: the run's peak, often below what the plan left them.
+    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0)
+    if (!step.reserve(peak)) throw step.refusal(peak, 'ortho')
+
+    const nBlocks = Math.ceil(width / plan.memory.blockSize) * Math.ceil(height / plan.memory.blockSize)
     // Groups finish their blocks in bursts: the map visits give the time left.
     const blockLines = createBlockProgress(nBlocks, { prefix: 'Orthophoto: ', pacer, eta: false })
-    // Visits done per call, for the heartbeat (less, per call, the visits of the groups
-    // taken off its list); the bar follows the blocks received.
-    const done = [],
-      totals = [],
-      taken = []
     let blocks = 0
-    const report = () => {
+    const report = () =>
       onProgress?.(
         blocks,
         nBlocks,
         `Orthorectifying… ${blocks} of ${pluralize(nBlocks, 'block')} on ${pluralize(shares.length, 'worker')}`,
-        PLAN + ((0.95 - PLAN) * blocks) / nBlocks,
+        LABELS + ((0.95 - LABELS) * blocks) / nBlocks,
         'orthorectify',
       )
-      const d = done.reduce((a, b) => a + b, 0),
-        t = totals.reduce((a, b, c) => a + b - taken[c], 0)
-      const line = t > 0 ? heartbeat.step(d, t) : null
-      if (line) log(line, 'info', 'Products')
-    }
-    // Each worker starts on its own run of groups. Where the page can share memory, the
-    // groups are claimed from one table (ortho.js `claims`): a worker that runs out takes
-    // the back half of the unclaimed groups of the longest list, and the list's owner
-    // skips what it took. Every group is built once, by whoever claims it first.
-    const claims =
-      typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated
-        ? new Int32Array(new SharedArrayBuffer(4 * plan.groups))
-        : null
-    const lists = shares.map((list) => list)
-    const adds = [],
-      parts = []
-    const runList = async (k, groupIndices) => {
-      const c = done.length // = its index in lists
-      done.push(0)
-      totals.push(0)
-      taken.push(0)
-      const part = await workerOrthoShare(input, plan, groupIndices, workers, claims, {
-        worker: k + 1,
+    const adds = []
+    const run = crypto.randomUUID()
+    let lists = 0
+    const parts = await dealGroups('map visit', report, (k, list, claims, progress) => {
+      const token = `${run}:${lists++}`,
+        worker = k + 1
+      // (a reply to a worker that a Cancel ended has nobody to reach)
+      const reply = (r) => workerOrthoReply(token, r, worker).catch(() => {})
+      return workerOrthoShare([shared, plan, list, { claims, mosaic: seen, token }], {
+        worker,
         onLog,
-        onProgress: (d, t) => {
-          done[c] = d
-          totals[c] = t
-          report()
+        onProgress: progress,
+        onPhoto: (what, ...args) => {
+          if (what !== 'ask') return broker[what](...args)
+          const [mi, ask] = args
+          broker.ask(mi).then((answer) => reply({ ask, answer }))
         },
         onBlock: (b) => {
-          adds.push(workerOrthoCogAdd(b, { worker: 0 }))
+          // The worker goes on once the block is in the GeoTIFF (its back-pressure), or could
+          // not be written: that fails the run below.
+          const add = workerOrthoCogAdd(b, { worker: 0 })
+          const written = () => reply({ written: true })
+          add.then(written, written)
+          adds.push(add)
           blocks++
           const line = blockLines.finished()
           if (line) log(line, 'info', 'Products')
           report()
         },
       })
-      parts.push({ ...part, worker: k }) // a worker runs a list of its own, then any it takes
-    }
-    const steal = () => {
-      let best = [],
-        from = -1
-      for (const [c, list] of lists.entries()) {
-        const left = list.filter((gi) => Atomics.load(claims, gi) === 0)
-        if (left.length > best.length) {
-          best = left
-          from = c
-        }
-      }
-      if (!best.length) return null
-      const more = best.slice(Math.floor(best.length / 2))
-      taken[from] += more.reduce((n, gi) => n + plan.groupVisits[gi], 0)
-      return more
-    }
-    let stolen = 0
-    await Promise.all(
-      shares.map(async (list, k) => {
-        await runList(k, list)
-        for (let more = claims && steal(); more; more = steal()) {
-          lists.push(more)
-          stolen += more.length
-          await runList(k, more)
-        }
-      }),
-    )
-    if (stolen)
-      log(`Orthophoto: ${pluralize(stolen, 'group')} offered to workers that finished early`, 'debug', 'Products')
-    await Promise.all(adds)
-    return workerOrthoFinish(parts, {
-      onLog,
-      worker: 0,
-      onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, 0.95 + 0.05 * (f ?? 0), 'write'),
     })
+    await Promise.all(adds)
+    return workerOrthoFinish(
+      [
+        parts,
+        {
+          labels: labels.map(({ mapLoads, cacheHits, timings }) => ({ mapLoads, cacheHits, timings })),
+          colourMaps: [...uses.keys()],
+          photosPeakBytes: broker.peakBytes(),
+        },
+      ],
+      {
+        onLog,
+        worker: 0,
+        onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, 0.95 + 0.05 * (f ?? 0), 'write'),
+      },
+    )
   }
 
   // ── Size before the run (the DEM / Orthophoto dialogs' readout) ───────────────

@@ -110,10 +110,14 @@ The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's 
 | `gpuPassesDropped` | how many passes could not be timed, when any: the times above are then only a part |
 | `digest` | `sha256:…` of what the stage made (below) |
 | `metrics` | the stage's plain numbers |
+| `content` | what a product shows, for the gate to compare: DEM heights and orthophoto and texture colours on a coarse grid of the ground, small grey patches of the orthophoto (`tests/bench/content.js`) |
+| `ok`, `error` | `ok: false` for a stage that ended and says it failed: an octree build, an import, an export without its file |
 
 and for the run `totalSeconds`, `engineSeconds` (the app's time in all stages, a time that two
 share counted once), `gaps` (the time in no stage, each with the stage it
-follows), `adapter`, `browserVersion`, and `error` when the run stopped. Stages and gaps
+follows), `adapter`, `browserVersion`, `loggedErrors` (each line the app logged as an error,
+and each exception in the page, with the stage: the run goes on, but the gate and a campaign
+take it for a failed one), and `error` when the run stopped. Stages and gaps
 add up to the total within 1 s; the runner fails a run where they do not.
 
 A dense cloud's octree is built in the background (clouds of 4 M points or more). It is a
@@ -121,7 +125,16 @@ stage of its own (`octree`, `octree[2]` …) with the build's real interval; `ov
 `overlapSeconds` and `overlaps` say what ran beside it, and only the rest of it counts
 towards the total. The bench waits for the build before it collects garbage, takes its
 inventory or hashes, since the page that would do this also hands out the build's work; the
-wait is in the gap after the stage, so the next stage starts with the octree there.
+wait is in the gap after the stage, so the next stage starts with the octree there. A cloud
+that is left without an octree is an `octree` stage with `ok: false`; a build that something
+stopped and the app began again is `octree-stopped`.
+
+In the app the next step of a workflow does not wait for the octree. `followApp: true` (or
+`--followApp`) runs the stages as the app does, each at once after the one before, and does
+all of the bench's own work after the last one: the peaks of memory are then the app's, with
+the octree beside the DEM. The products and their digests are the same. Each stage may run
+once, and a stage that replaces a product (`pruneclouds`, `ingestRest`, variants) is refused.
+A campaign that measures memory uses it by itself ([campaign/](campaign/README.md)).
 
 A digest is equal for two runs exactly when the output is: photos are named, not
 identified by the project's random ids. It covers what the stage stores in the project
@@ -643,31 +656,84 @@ release run uses it; the other tools run once (their versions are pinned).
 
 ## The regression gate (`gate.mjs`, `npm run gate`)
 
-One block of each kind (`gate.json`: the six ETH3D scenes, South Building, the example
-drone set, Casa Grande film scans) through detection, matching and the sparse model, held
-to `gate-baseline.json`. Run it for every change to detection, matching, verification or
-SfM, and quote its table in the commit; about 15 minutes on the GPU.
+A drone block (`gate.json`: Aukerman, 77 photos) through every stage, detection, matching,
+sparse model, depth maps, dense cloud and its octree, DEM, orthophoto, mesh and texture, held to
+`gate-baseline.json`. Run it for every change to a processing step and quote its lines in
+the commit; about 5 minutes on a workstation GPU. The photos are at `{data}/aukerman/images`:
+set the data root in `paths.local.json` (`"data"`) or `$WEBSFM_DATA`.
 
 ```sh
-npm run gate                                  # every set; exit 1 on a failure
-node scripts/bench/suites/gate.mjs --only eth3d-office,south-building
-node scripts/bench/suites/gate.mjs --write-baseline --dump   # new baseline + fresh SfM inputs
-npm run gate:sfm                              # SfM only, on the CPU, from the saved inputs
+npm run gate                                     # exit 1 on a failure
+npm run gate -- --changed depth                  # depth and the later stages are meant to change
+npm run gate -- --with '{"depth":{"maxSources":9}}'   # try a setting against the baseline
+npm run gate -- --write-baseline                 # this run becomes the baseline
+npm run gate -- --add-environment                # add this machine's digests to it
+npm run gate -- --build <dir>                    # serve a build made with campaign ▸ freeze
 ```
 
-- **Fails** on a camera lost, more cameras off the reference, a median camera error over
-  1.25× the baseline, or a different photo count. **Warns** on points seen in three or more
-  photos under 0.9× the baseline, a run over 1.5× as long, or more photos registered near
-  the correspondence floor.
-- A full run records `<sha> clean|dirty pass|FAIL` in `.git/websfm-gate.log`; the
-  pre-push hook (`npm run hooks` enables `.githooks/`) warns when a push carries changes to
-  the gated folders that no clean passing run covers. It never blocks.
-- `gate:sfm` replays each set's saved SfM input (`--dump` writes them to `dumpDir`) in Node:
-  a change under `src/core/sfm` is judged in minutes without the GPU. It replays each input
-  a second time with the pairs in reverse order and warns (KNIFE EDGE) when the camera
-  count changes: a set where any small change can cost cameras.
-- A new baseline (`--write-baseline`) needs a clean tree and every set, and goes with
-  `--dump` so the CPU gate's inputs match it. Say in the commit why the numbers moved.
+The verdict is one line per stage. A stage **fails** when:
+
+- its output's digest differs from the baseline's, on the same GPU (vendor and
+  architecture), driver and Chrome major version (two runs there give the same bytes);
+- one of its numbers, or what its product shows, is outside the tolerance the baseline holds
+  beside it;
+- it ran on another backend than it expects, did not finish, says it failed (`ok: false`),
+  logged an error, or reports no digest or number.
+
+With `--changed <stage>`, that stage and all later ones are judged by their numbers alone,
+the earlier ones still by their digests. In an environment the baseline has no digests for
+(a driver or Chrome update too), every stage is judged by its numbers, and the lines and the
+closing line say so (`ANOTHER ENVIRONMENT`); `--add-environment` records its digests after a
+run that passes. Digests are compared only where the driver is known (`nvidia-smi`), and no
+baseline is written where it is not. The photo list (names and sizes) must be the
+baseline's. The exit code is 1 for a failed stage and 2 when the gate could not run.
+
+The numbers and their tolerances (`RULES` in `gate-verdict.mjs`, written into the baseline):
+
+| stage | numbers |
+|---|---|
+| detect | keypoints |
+| match | accepted pairs, inliers |
+| recon | cameras, points, points in 3+ photos, mean reprojection error, error of the camera positions against the photos' GPS |
+| depth | maps, share of all pixels with a depth |
+| dense | points |
+| octree | points in its nodes |
+| dem | cells with a height; mean height, median distance to the median height; heights on a coarse grid of the ground |
+| ortho | covered pixels, sharpness; mean colours on the coarse grid; the place of small patches |
+| mesh | vertices, triangles, surface area |
+| texture | share of triangles seen by a photo, sharpness on the mesh; mean colours on the coarse grid |
+
+Cameras and depth maps allow no change; a measure of extent (a coverage, cells, pixels,
+area) 0.5 %; a count (keypoints, pairs, inliers, points, vertices, triangles) 1 %; the
+reprojection error, the sharpness and the spread of the heights 2 %; the camera positions
+3 % and 2 mm more. What a product shows is compared by place, whatever its extent: the mean
+height within half a DEM cell and 95 % of the grid's heights within one, 95 % of the grid's
+colours within 6 grey levels, the patches of the orthophoto within a quarter of a cell
+(their median), and not more than 5 % of the grid or 10 % of the patches gone. Two runs on one machine give the same numbers, so
+these are not noise bounds: they are how far a number may move on another GPU, or with an
+intended change, before the gate fails. They are not measured across GPUs.
+
+A set with reference cameras also has the cameras off (no more) and the median camera error
+(up to 1.25×).
+
+- The default set is one kind of block. `--sets scripts/bench/suites/gate-extra-sets.json`
+  adds close range (ETH3D, South Building), the example drone set and Casa Grande film
+  scans, through detection, matching and the sparse model, where their photos are; they need
+  a baseline of their own (`--baseline <file> --write-baseline`, then `--baseline <file>`).
+  Another manifest of the same form adds other sets.
+- A new baseline needs a clean tree and every set of the run. It drops the digests of other
+  environments, which older code made. Say in the commit why the numbers moved.
+- A full run of this tree (no `--only` or `--with`, and no `--build` but one frozen from HEAD)
+  records `<sha> clean|dirty pass|FAIL <time> <folder> <how>` in `.git/websfm-gate.log`. With
+  `--changed` or `--baseline` a pass is `pass-in-part` there, and `<how>` says which: it is not
+  the full pass that the hook looks for. The pre-push hook (`npm run hooks`
+  enables `.githooks/`) warns when a push carries changes to a processing step that no clean
+  passing run covers. It never blocks.
+- `npm run gate:sfm` replays each set's saved SfM input (`--dump` writes them to the eval
+  root's `shared/sfm-dumps`) in Node: a change under `src/core/sfm` is judged in minutes
+  without the GPU. A set without a saved input fails. It replays each input a second time with the pairs in reverse order and
+  warns (KNIFE EDGE) when the camera count changes: a set where any small change can cost
+  cameras. `WEBSFM_SFM_GATE_SETS` names a manifest of more sets.
 - The held-out sets (the scoreboard's `heldout` tables) are never in the gate.
 
 ## Historical blocks (`hist`)

@@ -46,7 +46,7 @@ npm run test:browser:webkit   # and in WebKit, Safari's engine (~15 min)
 cargo test --manifest-path crates/Cargo.toml --workspace --release
 npm run test:mutation   # how many deliberate bugs the tests catch (Stryker, by hand)
 npm run gate:sfm        # regression gate, sparse model only, recorded matches (CPU, ~10 min)
-npm run gate            # regression gate from the photos on, one block of each kind (GPU, ~15 min);
+npm run gate            # regression gate, photos to textured mesh on a drone block (GPU, ~5 min);
                         # both need the bench datasets (scripts/bench/README.md)
 ```
 

@@ -59,6 +59,29 @@ describe('a step’s memory', () => {
     outer.release()
   })
 
+  it('reaches all that is free where the step takes it for its result', () => {
+    registerHolder('test', () => ({ bytes: 2 * GiB }))
+    pageHeld()
+    const before = ledger.used()
+    const step = openStep('mesh', budget, { takesFree: true })
+    // What it works with stays the share of the budget: the rest is for a better result only.
+    expect([step.ramBytes, step.freeBytes]).toEqual([4 * GiB, 7 * GiB])
+    expect([step.reserve(6 * GiB), step.reserve(7.5 * GiB)]).toEqual([true, false])
+    expect(ledger.used() - before).toBe(6 * GiB)
+    step.release()
+    expect(useLog().entries.value.at(-1).message).toContain('Mesh reserved 6.0 GB of the 7.0 GB it may use')
+  })
+
+  it('has no limit for such a step under a budget that is one step’s working memory', () => {
+    registerHolder('test', () => ({ bytes: 3 * GiB }))
+    const unmarked = { memBudgetBytes: 2 * GiB, ramBudgetBytes: 2 * GiB }
+    const step = openStep('mesh', unmarked, { heldWithin: true, takesFree: true })
+    expect(step.ramBytes).toBe(1)
+    expect(step.reserve(9 * GiB)).toBe(true)
+    step.release()
+    expect(useLog().entries.value.at(-1).message).toContain('Mesh reserved 9.0 GB; ')
+  })
+
   it('is raised to the peak of a step inside it, and to what a worker reports', () => {
     const outer = openStep('match', budget)
     const before = ledger.used() - outer.ramBytes
@@ -204,6 +227,14 @@ describe('the WebAssembly memory of the workers', () => {
     const said = useLog().entries.value.slice(lines)
     expect(said.map((e) => e.level)).toEqual(busy ? [] : ['debug'])
     if (!busy) expect(said[0].message).toMatch(ended ? /; ended, as Match Features would have / : /; kept, as /)
+    step.release()
+  })
+
+  it('is ended for a step that takes all that is free, though its working memory has room beside it', () => {
+    const pool = poolHolding(6)
+    const step = openStep('mesh', tab(24), { takesFree: true })
+    expect(step.freeBytes).toBeCloseTo(23 * GiB, -1)
+    expect(pool.every((w) => w.dead)).toBe(true)
     step.release()
   })
 

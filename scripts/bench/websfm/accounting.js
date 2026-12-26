@@ -110,6 +110,36 @@ export function accountRun({ startEpochMs, endEpochMs, stages, background = [] }
 }
 
 /**
+ * The octree builds of a run as stages: `octree`, `octree[2]` …, in the order they began.
+ * @param {{ name: string | null, startEpochMs: number, endEpochMs: number, ok: boolean }[]} builds
+ * @param {string[]} [lacking] the ids of the clouds that should have an octree and have none;
+ * a build is named `<cloud id>-<time>`. A build that ended without a result is a failure
+ * (`ok: false`) when its cloud lacks one. Else something stopped it and the app built again:
+ * a stage `octree-stopped`.
+ */
+export function octreeStages(builds, lacking = []) {
+  const stages = {}
+  const count = {}
+  const add = (base, stage) => {
+    const n = (count[base] = (count[base] ?? 0) + 1)
+    stages[n > 1 ? `${base}[${n}]` : base] = { backend: null, digest: null, ...stage }
+  }
+  const lacks = (b) => lacking.find((id) => b.name == null || b.name.startsWith(`${id}-`))
+  for (const b of [...builds].sort((x, y) => x.startEpochMs - y.startEpochMs)) {
+    const { startEpochMs, endEpochMs, name: _n, ok, ...rest } = b
+    const span = { startEpochMs, endEpochMs }
+    const stage = { ...stageTiming([span], span), ...rest }
+    if (ok) add('octree', { ...stage, ok })
+    else if (lacks(b)) add('octree', { ...stage, ok, error: 'the octree build failed' })
+    else add('octree-stopped', stage)
+  }
+  for (const id of lacking)
+    if (!builds.some((b) => !b.ok && lacks(b) === id))
+      add('octree', { ok: false, error: `the cloud ${id} has no octree` })
+  return stages
+}
+
+/**
  * The GPU times of a stage, from what each worker reported (gpuTiming.js). The time
  * between passes is told only for a stage on one device: between two workers' passes the
  * GPU may be busy, and their clocks need not agree. → { gpuPasses, gpuIdleMs,

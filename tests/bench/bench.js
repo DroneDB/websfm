@@ -72,6 +72,7 @@ import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
 import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
+import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
   addedTo,
   bytesDigest,
@@ -191,13 +192,14 @@ const editClouds = (...args) => engine(() => recon.editClouds(...args))
 
 // The mesh the last mesh, decimate or texture stage added, which its digest covers: null
 // when it added none, however many the project held before.
-let addedMesh = null
-async function withAddedMesh(work, wanted = () => true) {
-  addedMesh = null
+const addedMeshes = { mesh: null, decimate: null, texture: null }
+async function withAddedMesh(stage, work, wanted = () => true) {
+  addedMeshes[stage] = null
   const before = recon.clouds.map(toRaw)
   const run = await work()
-  addedMesh = addedTo(before, recon.clouds.map(toRaw), (c) => c.kind === 'mesh' && wanted(c))
-  return { run, mesh: addedMesh }
+  const mesh = addedTo(before, recon.clouds.map(toRaw), (c) => c.kind === 'mesh' && wanted(c))
+  addedMeshes[stage] = mesh
+  return { run, mesh }
 }
 
 // A stage's keys that are no dialog setting but an internal tuning value (`sfm.secondaryMinImages`,
@@ -237,8 +239,12 @@ function setCompute({ memBudgetBytes, useGpu } = {}) {
   if (memBudgetBytes > 0) c.setMemBudgetGb(memBudgetBytes / 1024 ** 3)
   if (useGpu != null) c.setUseGpu(useGpu)
   return () => {
-    if (was.auto) c.resetMemBudgetAuto()
-    else c.setMemBudgetGb(was.gb)
+    // Only a budget that this stage set: setting it again would make a stored budget of the
+    // older kind (what one step may use) the total of the tab.
+    if (memBudgetBytes > 0) {
+      if (was.auto) c.resetMemBudgetAuto()
+      else c.setMemBudgetGb(was.gb)
+    }
     c.setUseGpu(was.gpu)
   }
 }
@@ -646,18 +652,26 @@ async function denseDigest() {
   })
 }
 
-// An octree in the project's lod/ folder, named as its build named it: the points of all
-// its nodes as a set, and what the cloud's record says of them. Which node holds a point
-// (the file's bytes) depends on the order of the cloud's points, which is no result.
-async function octreeDigest(name) {
-  const lod = recon.clouds.find((c) => c.lod?.dataFile === `${name}.lod`)?.lod
+const octreeNamed = (name) => recon.clouds.find((c) => c.lod?.dataFile === `${name}.lod`)?.lod ?? null
+
+async function octreeReader(name) {
+  const lod = octreeNamed(name)
   if (!lod?.hierarchyFile) return null
   const id = projects.currentProjectId
   const [data, hierarchy] = await Promise.all([
     opfs.loadLodFile(id, lod.dataFile),
     opfs.loadLodFile(id, lod.hierarchyFile),
   ])
-  const reader = await openLodReader(lod, { data, hierarchy })
+  return openLodReader(lod, { data, hierarchy })
+}
+
+// An octree in the project's lod/ folder, named as its build named it: the points of all
+// its nodes as a set, and what the cloud's record says of them. Which node holds a point
+// (the file's bytes) depends on the order of the cloud's points, which is no result.
+async function octreeDigest(name) {
+  const reader = await octreeReader(name)
+  if (!reader) return null
+  const lod = octreeNamed(name)
   const set = createPointSet()
   for (const node of reader.nodes.values()) set.add(await reader.read(node, { as: 'absolute' }))
   const { root, layout, spacing, bounds, stats, points } = lod
@@ -705,43 +719,122 @@ async function orthoDigest() {
   return partsDigest({ transform, sources, labels, cells: await rasterCells(o.cog) }, byName())
 }
 
-// The DEM cells that hold a height: from its plane, or from its GeoTIFF when it is in blocks.
-async function demCovered(d) {
-  const count = (cells, noData) => {
-    let n = 0
-    for (let i = 0; i < cells.length; i++) if (Number.isFinite(cells[i]) && cells[i] !== noData) n++
-    return n
+// Rows of a stored raster, as many as the bench reads at a time.
+const ROWS = 512
+
+// What the DEM's cells hold: from its plane, or from its GeoTIFF when it is in blocks.
+async function demNumbers() {
+  const d = recon.dem
+  if (!d) return { covered: 0 }
+  const { originX, originY } = d
+  if (!d.cog) {
+    const content = createHeightContent({ width: d.width, height: d.height, gsd: d.gsd, originX, originY })
+    content.addRows(0, toRaw(d.data))
+    return content.finish()
   }
-  if (!d.cog) return count(toRaw(d.data), null)
   const image = await openRaster(d.cog)
   const width = image.getWidth(),
-    height = image.getHeight(),
-    noData = image.getGDALNoData()
-  let n = 0
-  for (let y = 0; y < height; y += 512)
-    n += count(await image.readRasters({ window: [0, y, width, Math.min(height, y + 512)], interleave: true }), noData)
-  return n
+    height = image.getHeight()
+  const gsd = d.fullGsd ?? d.gsd
+  const content = createHeightContent({ width, height, gsd, originX, originY, noData: image.getGDALNoData() })
+  for (let y = 0; y < height; y += ROWS)
+    content.addRows(y, await image.readRasters({ window: [0, y, width, Math.min(height, y + ROWS)], interleave: true }))
+  return content.finish()
 }
 
-const meshGeometryDigest = () => (addedMesh ? meshContentDigest(addedMesh) : null)
+async function orthoNumbers() {
+  const o = recon.ortho
+  if (!o?.cog) return {}
+  const image = await openRaster(o.cog)
+  const { width, height, gsd, originX, originY } = o
+  const content = createOrthoContent({ width, height, gsd, originX, originY, samples: image.getSamplesPerPixel() })
+  for (let y = 0; y < height; y += ROWS)
+    content.addRows(y, await readWindowBytes(image, 0, y, width, Math.min(height, y + ROWS)))
+  return content.finish()
+}
 
-// The texture's pages are decoded: the same pixels, not the same JPEG bytes.
-async function textureDigest() {
-  const c = addedMesh
-  if (!c?.texture) return null
-  const pages = []
-  for (const p of c.texture.pages) {
-    const blob = new Blob([c.texture.data.subarray(p.offset, p.offset + p.length)], { type: p.type })
+// Every saved depth map: the share of all pixels that hold a depth, after the checks across
+// views, a digest of every plane (FNV-1a over the bytes, in image-name order), and one per
+// map: two runs' maps compare at a glance (the GPU path's banding must not change a byte).
+// By name, not uuid: a fresh project gives its images new uuids, so uuid order changed the
+// digest of identical maps.
+async function depthNumbers() {
+  const names = byName()
+  const name = (m) => names.get(m.uuid) ?? m.uuid
+  const metas = [...recon.depthMapsMeta].sort((a, b) => (name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0))
+  const perMap = {}
+  let h = 2166136261,
+    pixels = 0,
+    withDepth = 0
+  for (const e of await opfs.loadDepthFiles(projects.currentProjectId, metas)) {
+    const bytes = new Uint8Array(await e.files.depth.arrayBuffer())
+    let m = 2166136261
+    for (let i = 0; i < bytes.length; i++) {
+      h = Math.imul(h ^ bytes[i], 16777619) >>> 0
+      m = Math.imul(m ^ bytes[i], 16777619) >>> 0
+    }
+    perMap[name(e)] = m.toString(16)
+    const depth = new Float32Array(bytes.buffer)
+    pixels += depth.length
+    for (let i = 0; i < depth.length; i++) if (depth[i] > 0) withDepth++
+  }
+  return { depthCoverage: pixels ? withDepth / pixels : null, fnvDigest: h.toString(16), perMap }
+}
+
+// The surface area in the mesh's own units, and its short digest.
+function meshNumbers() {
+  const m = addedMeshes.mesh
+  const area = m ? meshMeasure({ pos: toRaw(m.pos), idx: toRaw(m.idx) }, { weld: false }).area : null
+  return { area, fnvDigest: meshDigest(m) }
+}
+
+const meshGeometryDigest = (stage) => (addedMeshes[stage] ? meshContentDigest(addedMeshes[stage]) : null)
+
+// The pages of a texture, decoded one at a time: { width, height, data: RGBA }.
+async function* texturePagesOf(texture) {
+  for (const p of texture.pages) {
+    const blob = new Blob([texture.data.subarray(p.offset, p.offset + p.length)], { type: p.type })
     const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
     // CPU-backed: a GPU canvas reads back black in headed Chrome with Vulkan.
     const g = canvas.getContext('2d', { willReadFrequently: true })
     g.drawImage(bitmap, 0, 0)
     bitmap.close()
-    const { data } = g.getImageData(0, 0, canvas.width, canvas.height)
-    pages.push({ width: canvas.width, height: canvas.height, pixels: await bytesDigest(data) })
+    yield g.getImageData(0, 0, canvas.width, canvas.height)
   }
+}
+
+// The same pixels, not the same JPEG bytes. `of`: the stage that made the textured mesh.
+async function textureDigest(of) {
+  const c = addedMeshes[of ?? 'texture']
+  if (!c?.texture) return null
+  const pages = []
+  for await (const { width, height, data } of texturePagesOf(c.texture))
+    pages.push({ width, height, pixels: await bytesDigest(data) })
   return meshContentDigest({ ...c, groups: c.texture.groups }, pages)
+}
+
+// The texture as it lies on the mesh, in the project's CRS where the model has a place in it.
+async function textureNumbers() {
+  const c = addedMeshes.texture
+  if (!c?.texture) return {}
+  const sim = recon.georef?.sim ?? null
+  const content = createTextureContent(
+    { pos: toRaw(c.pos).subarray(0, 3 * c.nVerts), idx: toRaw(c.idx), uv: toRaw(c.uv), groups: c.texture.groups },
+    sim ? (p) => applySimilarity(sim, p) : undefined,
+  )
+  let page = 0
+  for await (const pixels of texturePagesOf(c.texture)) content.addPage(page++, pixels)
+  return content.finish()
+}
+
+// How many points the nodes of an octree hold.
+async function octreeNumbers(name) {
+  const reader = await octreeReader(name)
+  if (!reader) return {}
+  let points = 0
+  for (const node of reader.nodes.values()) points += node.count
+  return { points }
 }
 
 const STAGE_DIGESTS = {
@@ -752,19 +845,34 @@ const STAGE_DIGESTS = {
   dense: denseDigest,
   dem: demDigest,
   ortho: orthoDigest,
-  mesh: meshGeometryDigest,
-  decimate: meshGeometryDigest,
+  mesh: () => meshGeometryDigest('mesh'),
+  decimate: () => meshGeometryDigest('decimate'),
   texture: textureDigest,
   octree: octreeDigest,
+}
+
+// The numbers of a product that are read from the product itself, apart from the run that
+// made it: the bench's own work, which must not count in the stage or run beside the next.
+const STAGE_NUMBERS = {
+  depth: depthNumbers,
+  octree: octreeNumbers,
+  dem: demNumbers,
+  ortho: orthoNumbers,
+  mesh: meshNumbers,
+  decimate: () => ({ fnvDigest: meshDigest(addedMeshes.decimate) }),
+  texture: textureNumbers,
 }
 
 // A dense cloud that gets an octree in the background and has none yet.
 const withoutOctree = (c) => c.kind === 'dense' && c.pos && !c.lod && c.count >= LOD_MIN_POINTS
 
 window.bench = {
-  // `name`: which octree.
+  // `name`: which octree, or the stage that made the textured mesh.
   stageDigest(stage, name = null) {
     return STAGE_DIGESTS[stage]?.(name) ?? null
+  },
+  stageNumbers(stage, name = null) {
+    return STAGE_NUMBERS[stage]?.(name) ?? {}
   },
   // The bench's own garbage collected: the next stage's memory starts without it.
   async collect() {
@@ -772,6 +880,7 @@ window.bench = {
   },
   // Until no octree is being built in the background, and what it made is saved. A build
   // that failed leaves its cloud without one: two seconds without a build end the wait.
+  // → the ids of the clouds that should have an octree and have none.
   async octreesIdle() {
     let busyAt = performance.now()
     for (;;) {
@@ -780,6 +889,7 @@ window.bench = {
       await new Promise((r) => setTimeout(r, 50))
     }
     await flushPersistence().catch(() => {})
+    return recon.clouds.filter(withoutOctree).map((c) => c.id)
   },
   // What the probe saw since the last call, and the last match run's backend record.
   takeMeasured() {
@@ -1353,46 +1463,7 @@ window.bench = {
   // step-down); other keys that are no setting are `depth.…` flags (setFlags).
   async depth(opts = {}) {
     const run = await runStage('run_depth', 'compute-depth', 'depth', opts)
-    // A digest of every saved depth plane (FNV-1a over the bytes, in image-name order), and
-    // one per map: two runs' maps compare at a glance (the GPU path's banding must not
-    // change a byte). By name, not uuid: a fresh project gives its images new uuids, so
-    // uuid order changed the digest of identical maps (ETH3D office, 11-14).
-    let digest = null
-    const perMap = {}
-    // The share of all pixels of all maps that hold a depth, after the checks across views.
-    let pixels = 0,
-      withDepth = 0
-    try {
-      const opfs = await import('/src/utils/opfs.js')
-      const { useImagesStore } = await import('/src/stores/useImagesStore.js')
-      const nameOf = new Map(useImagesStore().images.map((im) => [im.uuid, im.name]))
-      const name = (m) => nameOf.get(m.uuid) ?? m.uuid
-      const metas = [...recon.depthMapsMeta].sort((a, b) => (name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0))
-      const entries = await opfs.loadDepthFiles(useProjectsStore().currentProjectId, metas)
-      let h = 2166136261
-      for (const e of entries) {
-        const bytes = new Uint8Array(await e.files.depth.arrayBuffer())
-        let m = 2166136261
-        for (let i = 0; i < bytes.length; i++) {
-          h = Math.imul(h ^ bytes[i], 16777619) >>> 0
-          m = Math.imul(m ^ bytes[i], 16777619) >>> 0
-        }
-        perMap[name(e)] = m.toString(16)
-        const depth = new Float32Array(bytes.buffer)
-        pixels += depth.length
-        for (let i = 0; i < depth.length; i++) if (depth[i] > 0) withDepth++
-      }
-      digest = h.toString(16)
-    } catch {
-      // no saved maps (a project that cannot save): no digest
-    }
-    return {
-      ...run,
-      depthMaps: recon.depthMapCount,
-      depthCoverage: pixels ? withDepth / pixels : null,
-      digest,
-      perMap,
-    }
+    return { ...run, depthMaps: recon.depthMapCount }
   },
 
   // Tools ▸ Images ▾ ▸ Reduce overlap, as ReduceOverlapModal runs it: every posed image
@@ -1449,6 +1520,8 @@ window.bench = {
     const main = all ? null : recon.mainDenseCloud?.id
     const drop = recon.clouds.filter((c) => (c.kind === 'dense' && c.id !== main) || (c.kind === 'mesh' && !meshes))
     await engine(() => drop.forEach((c) => recon.removeCloud(c.id)))
+    for (const stage of Object.keys(addedMeshes))
+      if (drop.some((c) => c.id === addedMeshes[stage]?.id)) addedMeshes[stage] = null
     await new Promise((r) => setTimeout(r, 3000)) // the save it schedules
     return { removed: drop.map((c) => c.name), kept: recon.clouds.map((c) => `${c.kind}:${c.name}`) }
   },
@@ -1461,7 +1534,8 @@ window.bench = {
     const t0 = performance.now()
     const before = need()
     while (need().length && performance.now() - t0 < minutes * 60e3) await new Promise((r) => setTimeout(r, 2000))
-    return { seconds: (performance.now() - t0) / 1000, waitedFor: before, missing: need() }
+    const missing = need()
+    return { ok: !missing.length, seconds: (performance.now() - t0) / 1000, waitedFor: before, missing }
   },
 
   // Build DEM (`run dem`). Build DEM takes no flags. A dense cloud's octree may still be
@@ -1476,7 +1550,6 @@ window.bench = {
       width: d?.fullWidth ?? d?.width ?? 0,
       height: d?.fullHeight ?? d?.height ?? 0,
       gsd: d?.fullGsd ?? d?.gsd ?? null,
-      covered: d ? await demCovered(d) : 0,
     }
   },
 
@@ -1485,10 +1558,8 @@ window.bench = {
   // vertex colours).
   async mesh(opts = {}) {
     // The mesh this run added (a reopened project already holds earlier ones).
-    const { run, mesh: m } = await withAddedMesh(() => runStage('run_mesh', 'gen-mesh', 'mesh', opts))
-    // Surface area in the mesh's own units.
-    const area = m ? meshMeasure({ pos: toRaw(m.pos), idx: toRaw(m.idx) }, { weld: false }).area : null
-    return { ...run, triangles: m?.count ?? 0, vertices: m?.nVerts ?? 0, area, digest: meshDigest(m) }
+    const { run, mesh: m } = await withAddedMesh('mesh', () => runStage('run_mesh', 'gen-mesh', 'mesh', opts))
+    return { ...run, triangles: m?.count ?? 0, vertices: m?.nVerts ?? 0 }
   },
 
   // Decimate Mesh (`run decimate`) on the main mesh. `targetTriangles` alone means Reduce to ▸
@@ -1496,8 +1567,8 @@ window.bench = {
   async decimate(opts = {}) {
     const o = opts.targetTriangles > 0 && opts.targetMode == null ? { ...opts, targetMode: 'count' } : opts
     // None when the mesh is already at or below the target (the run keeps it).
-    const { run, mesh: m } = await withAddedMesh(() => runStage('run_decimate', 'decimate-mesh', null, o))
-    return { ...run, triangles: m?.count ?? null, digest: meshDigest(m) }
+    const { run, mesh: m } = await withAddedMesh('decimate', () => runStage('run_decimate', 'decimate-mesh', null, o))
+    return { ...run, triangles: m?.count ?? null }
   },
 
   // Texture Mesh (`run texture`): the main mesh (else the newest untextured one), decimated
@@ -1505,6 +1576,7 @@ window.bench = {
   // `decimate` stage before it does not chain: the main mesh is textured. Takes no flags.
   async texture(opts = {}) {
     const { run, mesh: cloud } = await withAddedMesh(
+      'texture',
       () => runStage('run_texture', 'texture-mesh', null, opts),
       (c) => !!c.texture,
     )
@@ -3463,6 +3535,7 @@ window.bench = {
       // whether the declared accuracies (marks, GCPs, positions) fit the block.
       precision: s?.precision ? { ...s.precision, cameras: undefined } : null,
       positionCheck,
+      positionRms3d: positionCheck?.rms3d ?? null,
       appCameraCheck,
       demCheck: demCheckResult,
       checkpointCheck,

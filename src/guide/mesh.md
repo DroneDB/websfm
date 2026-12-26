@@ -24,8 +24,9 @@ detail its points carry, a large one stops at a mesh size a browser tab holds. T
 quality cards set how far Auto goes: Coarse for a preview, Balanced for most work, Fine
 for detail where you have the memory. A depth set by hand is used as is, lowered only
 when the cloud is too sparse for it.
-A solve that doesn't fit the memory budget is made at the highest depth below that does,
-with a notice before it starts; when none does, the mesh does not start.
+A solve may use all that the memory budget has free. One that doesn't fit is made in tiles,
+else at the highest depth below that fits, with a notice before it starts; when neither
+helps, the mesh does not start.
 
 ## Leaf size
 <!-- param: leafSpacings default: 8 -->
@@ -47,10 +48,10 @@ reproduces noise, too little rounds edges.
 
 ## Tiles
 <!-- param: tiles default: Auto -->
-A scene too large to solve at once is solved in overlapping tiles on several workers
-and welded at the seams, without cracks in continuous surface. Where a hole crosses a
-seam, short open edges can remain; the log counts them. **Off** always solves in one
-piece.
+A scene too large to solve at once, or for the free memory, is solved in overlapping
+tiles and welded at the seams, without cracks in continuous surface. Where a hole
+crosses a seam, short open edges can remain; the log counts them. **Off** always solves
+in one piece, at a lower octree depth where the memory asks for it.
 
 ## Surface trimming
 <!-- param: trim default: Gentle -->

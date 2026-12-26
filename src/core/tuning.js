@@ -1664,6 +1664,11 @@ export const MESH_TUNING = {
   // +1.7 % open seam-band edges at 8 leaves, +0.6 % at 12; none without holes).
   tileHeapBytes: 3 * 2 ** 30,
   tileOverlapCells: 12,
+  // The narrowest a tile may be without its overlap, in overlaps. Higher keeps the seams
+  // apart, and builds the mesh at a lower octree depth sooner where memory is short.
+  //
+  // At 4 the overlaps, on both sides, are just over half of the work; at 2, three quarters.
+  tileMinCoreOverlaps: 4,
   oneSolveBytes: 3.5 * 2 ** 30,
   grayFallback: [180, 180, 180], // colour for a vertex with no dense point nearby
   // Input thinning: a cloud denser than the octree's finest cells is thinned to about one
@@ -1730,10 +1735,16 @@ export const RASTER_TUNING = {
   orthoAutoMaxSide: 16384,
   // Photos an orthophoto worker decodes ahead of the one it paints, so decoding overlaps
   // painting. More can be faster on many cores; each one in flight holds a photo in memory,
-  // which comes off the photo cache.
+  // and a small memory budget lowers the number.
   //
-  // workers/ops/ortho.js (its cache plan), core/products/orthoVisits.js.
+  // core/products/orthoMemory.js (what it takes), core/products/orthoVisits.js.
   orthoPhotoPrefetch: 4,
+  // Finished blocks each orthophoto worker may have waiting to be written before it stops
+  // to let the writer catch up. More keeps the workers busy behind a slow disk; each one
+  // holds up to 25 MB.
+  //
+  // workers/ops/ortho.js orthoShare; without a limit up to 24 blocks waited on a large grid.
+  orthoBlocksWaiting: 2,
   // Spacing, in output pixels, of the grid a photo's lens and film frame are worked out on
   // when its pixels are moved into the pinhole frame (depth maps, undistorted exports);
   // pixels between the grid points are interpolated. Smaller is closer to working out
@@ -1847,6 +1858,23 @@ export const MEMORY_TUNING = {
     [10, 4],
     [24, 16],
   ],
+  // The automatic budget, as [memory the computer reports in GB, budget in GB] points. What is
+  // left of the memory is for the browser and GPU processes and the system. Higher gives
+  // larger projects room, at the risk of the browser ending the tab.
+  //
+  // The totals of the computer classes: at least 3 GB stay free from 8 GB up. A step works
+  // with half of the reported memory (memBudget.js deviceBudget) where the total leaves it
+  // that beside the project. With 4 GB only 1 stays free, and with 2 none: the tab itself
+  // takes 1 GB, and a step that gets less than its half would no longer run what it did.
+  deviceTotals: [
+    [2, 2],
+    [4, 3],
+    [8, 5],
+    [16, 10],
+    [32, 24],
+  ],
+  // The automatic budget, in GB, where the browser does not report the computer's memory.
+  unknownDeviceTotalGB: 5,
   // The part of the budget kept for the tab itself (the app and its workers, without their
   // WebAssembly memories) before the open project.
   tabBaseMiB: 1024,

@@ -8,12 +8,12 @@ import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'
 import { orthoRunSettings } from '../runSettings.js'
 import {
   NO_LABEL,
-  WIN_TILE,
   boxReachesMap,
   cameraCentre,
   cellToSfm,
   forTilesReaching,
   samplePhoto,
+  tileAffine,
   winCellToSfm,
 } from './orthoWindow.js'
 
@@ -236,7 +236,7 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
   const { gsd, originX, originY } = grid
   const tiles = win.tiles
   forTilesReaching(win, grid, m, gp.affine, 0, 0, w, win.h, (tc0, tr0, tc1, tr1) => {
-    const aff = gp.affine ?? tiles.cellAff?.[Math.floor(tr0 / WIN_TILE) * tiles.nx + Math.floor(tc0 / WIN_TILE)] ?? null
+    const aff = gp.affine ?? tileAffine(tiles, tc0, tr0)
     for (let r = tr0; r < tr1; r++)
       for (let c = tc0; c < tc1; c++) {
         const idx = r * w + c
@@ -491,11 +491,24 @@ export function finishMosaicWindow(win) {
 //     SURVEY_TILE² coarse cells by the same exact box test as the blocks.
 const SURVEY_TILE = 32
 
+// The survey's lattice for the gains: every k-th cell.
+const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
+
+/** Whether the survey takes a map's colour from its own colour plane, not from its photo:
+ *  where a step of the finer of its two samplings spans at least 2 map pixels (`per`: the
+ *  map's pixels per cell). `stepCells`: that step, in cells. */
+export const surveyOwnColour = (per, stepCells) => per > 0 && per * stepCells >= 2
+export const surveyStepCells = (W, H, { colourBalance, seamline, seamCutCells = SEAM_CUT_CELLS }) =>
+  Math.min(
+    colourBalance ? gainStep(W, H) : Infinity,
+    seamline === 'graphcut' ? seamGrid(W, H, seamCutCells).f : Infinity,
+  )
+
 export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toSfm, gp, opts, tick, { gainsOn, cut }) {
   const { width: W, height: H } = geom,
     n = metas.length
   const { depthTolRel = 0.02, maxCost = Infinity } = opts
-  const k = Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
+  const k = gainStep(W, H)
   const pts = growable(Float64Array)
   const rowData = new Float32Array(W),
     rowMask = new Uint8Array(W),
@@ -582,24 +595,30 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
     fromMapRgb = 0
   const t0 = performance.now()
   // Photo decode: ~2 px per step of the finer of the two samplings.
-  const stepCells = Math.min(gainsOn ? k : Infinity, cut ? sg.f : Infinity)
+  const stepCells = surveyStepCells(W, H, opts)
   // Each map with its photo where one is needed, `opts.photoPrefetch` maps ahead (the
   // decodes overlap, as in the block passes).
   const ahead = Math.max(0, opts.photoPrefetch ?? 0)
   const loads = new Map()
+  const reads = { maps: 0, colours: 0, photos: 0 } // depth planes, own colour planes, decodes
   const startLoad = (i) => {
     if (i >= n || loads.has(i)) return
     loads.set(
       i,
       (async () => {
-        const m = await loadMap(i)
-        const per = gp.mapPxPerCell(m)
+        const per = gp.mapPxPerCell(metas[i])
         // The map's own colour plane is its photo resampled to the depth map's scale. Where a
         // survey step spans ≥ 2 map px, that is as fine as the decode would be (≈ 2 photo px
         // per step), so the photo is not decoded at all: on quarry-347 the survey decoded
         // every photo at ~8 % of native, ~0.3 s each, for colour the map already had at 25 %.
-        const ownColour = !!m.rgb && per > 0 && per * stepCells >= 2
+        const fine = surveyOwnColour(per, stepCells)
+        let m = await loadMap(i, { rgb: fine || !loadImage })
+        const ownColour = fine && !!m.rgb
         const photo = loadImage && !ownColour ? await loadImage(i, m, per > 0 ? per * stepCells : null) : null
+        if (!photo && !m.rgb) m = { ...m, rgb: (await loadMap(i, { rgb: true, depth: false })).rgb }
+        reads.maps++
+        if (photo) reads.photos++
+        else reads.colours++
         return { m, ownColour, photo }
       })(),
     )
@@ -690,5 +709,5 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       ms: { read: Math.round(readMs), sample: Math.round(t1 - t0 - readMs), solve: Math.round(performance.now() - t1) },
     }
   }
-  return { balance, seams, fromMapRgb }
+  return { balance, seams, fromMapRgb, reads }
 }

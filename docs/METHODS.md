@@ -2409,19 +2409,32 @@ cleanup below is part of the method.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
 - **Colour**: from the nearest dense-cloud voxel, then a leaf-sized grid, else gray.
-- **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve would not fit
-  one heap (projected 768 MB + 10 KB a sample; ~12 GiB with Memory64) is solved in tiles on
-  a 2-D grid over its two longest axes, each ≤ 3 GiB of samples plus ≥ 12 leaves of overlap
-  (the trim's support cell is 4 leaves and reaches 2 cells, plus a cell of rounding). Every
+- **Memory of a solve** (`core/products/meshMemory.js`): the peak heap follows the octree,
+  not the samples, so the nodes n of the finest level and the entries m of its matrix (a row
+  of up to 125 neighbours per node) are counted exactly from the samples' cells before the
+  solve (`octreeLoad`). The matrix is two arrays that grow by doubling, so the heap is at most
+  64 MiB + a·n + 1.25·b·2^⌈log₂ m⌉, with a = 1,900 bytes and b = 12 in the 32-bit build and
+  2,200 and 16 in the 64-bit one. The 32-bit build solves what surely fits its 4 GiB (and
+  2²⁷ entries), the Memory64 build the rest.
+- **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
+  12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
+  project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most
+  3 GiB with at least 12 leaves of overlap (the trim's support cell is 4 leaves and reaches 2
+  cells, plus a cell of rounding). The nodes and entries of each tile are counted too. A tile
+  is at least four overlaps wide without its own: where the memory asks for narrower ones, the
+  octree is a level lower instead. Every
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
   vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
   its core, and seam vertices are welded by lattice edge. Tiles trim against the scene's
   median support; floating pieces are judged on the stitched mesh. Hole refill is decided
   per tile, so a hole crossing a seam can stay open there. The tiles run on as many pool
-  workers as the memory budget holds solves of the largest tile, after what the open
-  project and worker 0's copy of the input take; each gets only its tile's samples
-  (`tileTask`) and a fresh worker per tile (a reused wasm heap grows past the next solve's
-  estimate), and the tile workers are released before worker 0 joins the tiles.
+  workers as a step's working memory holds solves of the largest tile beside the input, at
+  least one; each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
+  reused wasm heap grows past the next solve's estimate), and the tile workers are released
+  before worker 0 joins the tiles. A solve that runs out of its 32-bit heap all the same goes
+  again on the 64-bit build once its worker has ended and the larger heap is reserved, with
+  fewer tiles beside it; when the budget has no room for that, the mesh is planned again in
+  solves of half the size.
 - **Depth Auto** (`depth: 0`, `autoMeshDepth`): the depth whose leaf `E / 2^d` (E the
   longest extent) is nearest `leafSpacings` sample spacings in octaves, then lowered while
   the predicted mesh passes `maxTriangles`. The prediction counts the leaves the surface

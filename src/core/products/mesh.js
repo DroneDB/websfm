@@ -6,10 +6,10 @@
 
 import { MESH_DEFAULTS } from '../defaults.user.js'
 import { MESH_TUNING } from '../tuning.js'
-import { removeIsolated } from './cloudEdit.js'
 import { createCellIndex } from './cellIndex.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
+import { octreeLoad, poissonHeapBytes, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -46,7 +46,8 @@ export function parseMeshBuffer(bytes) {
 // key. `packed` is false when the cell count product would exceed float64's exact
 // integer range (an enormous extent against a tiny cell) — the callers then fall back
 // to string keys, since a silently-colliding key is worse than a slow one.
-function packingFor(pos, cell) {
+// With `keep`, the points it marks are the cloud.
+function packingFor(pos, cell, keep = null) {
   const inv = 1 / cell
   const n = pos.length / 3
   if (!(n > 0)) return { bx: 0, by: 0, bz: 0, nx: 1, ny: 1, nz: 1, packed: true }
@@ -57,6 +58,7 @@ function packingFor(pos, cell) {
     iy1 = -Infinity,
     iz1 = -Infinity
   for (let i = 0; i < n; i++) {
+    if (keep && !keep[i]) continue
     const kx = Math.floor(pos[i * 3] * inv)
     const ky = Math.floor(pos[i * 3 + 1] * inv)
     const kz = Math.floor(pos[i * 3 + 2] * inv)
@@ -228,37 +230,31 @@ export function transferVertexColors(meshPos, dense, cell, opts = {}) {
   return { col, misses, missed }
 }
 
-// Bounding-box max extent of a flat position buffer (world units). 0 for an empty/flat
-// cloud. Used to size the octree leaf cell and the input downsample.
-function maxExtent(pos) {
-  const n = pos.length / 3
-  if (n === 0) return 0
-  let minx = Infinity,
-    miny = Infinity,
-    minz = Infinity
-  let maxx = -Infinity,
-    maxy = -Infinity,
-    maxz = -Infinity
+// Bounding box of a flat position buffer, of the points `keep` marks when it is given.
+function boxOf(pos, keep = null) {
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity]
+  const n = keep ? keep.length : pos.length / 3
   for (let i = 0; i < n; i++) {
-    const x = pos[i * 3],
-      y = pos[i * 3 + 1],
-      z = pos[i * 3 + 2]
-    if (x < minx) minx = x
-    if (x > maxx) maxx = x
-    if (y < miny) miny = y
-    if (y > maxy) maxy = y
-    if (z < minz) minz = z
-    if (z > maxz) maxz = z
+    if (keep && !keep[i]) continue
+    for (let d = 0; d < 3; d++) {
+      const v = pos[i * 3 + d]
+      if (v < min[d]) min[d] = v
+      if (v > max[d]) max[d] = v
+    }
   }
-  return Math.max(maxx - minx, maxy - miny, maxz - minz)
+  return { min, max }
 }
+// Its longest side (world units); 0 for an empty cloud. Sizes the octree leaf cell and the
+// input downsample.
+const extentOf = ({ min, max }) => Math.max(0, max[0] - min[0], max[1] - min[1], max[2] - min[2])
 
 // World-unit voxel cell for the Poisson INPUT downsample at a given octree `depth`. A
 // depth-D octree resolves nothing finer than one leaf cell (extent / 2^D), so we thin the
 // input to ≈ `leafCellsPerPoint` leaf cells per point. Returns 0 (⇒ no downsample) for a
 // degenerate cloud or non-positive depth.
-export function meshInputCell(pos, depth, leafCellsPerPoint = 1) {
-  const extent = maxExtent(pos)
+export function meshInputCell(pos, depth, leafCellsPerPoint = 1, keep = null) {
+  const extent = extentOf(boxOf(pos, keep))
   if (!(extent > 0) || !(depth > 0)) return 0
   const leaf = extent / Math.pow(2, depth)
   return leaf * Math.max(1, leafCellsPerPoint)
@@ -273,26 +269,34 @@ export function meshInputCell(pos, depth, leafCellsPerPoint = 1) {
 // `origin` (Float32 — an imported cloud's absolute projected coordinates would lose
 // decimetres in f32), accumulated in doubles. Returns { pos, nrm, wgt } (Float32Array).
 // `cell <= 0` keeps every point (wgt all 1), still re-expressed relative to `origin`.
-export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0]) {
+// `keep` (a byte per point) leaves out the points it does not mark.
+export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null) {
   const n = pos.length / 3
   const [ox, oy, oz] = origin
   if (!(cell > 0)) {
-    const rel = localArray(Float32Array, n * 3)
-    for (let i = 0; i < n; i++) {
-      rel[i * 3] = pos[i * 3] - ox
-      rel[i * 3 + 1] = pos[i * 3 + 1] - oy
-      rel[i * 3 + 2] = pos[i * 3 + 2] - oz
+    let kept = n
+    if (keep) for (let i = 0; i < n; i++) if (!keep[i]) kept--
+    const rel = localArray(Float32Array, kept * 3)
+    const relNrm = kept < n ? localArray(Float32Array, kept * 3) : nrm
+    for (let i = 0, o = 0; i < n; i++) {
+      if (keep && !keep[i]) continue
+      rel[o * 3] = pos[i * 3] - ox
+      rel[o * 3 + 1] = pos[i * 3 + 1] - oy
+      rel[o * 3 + 2] = pos[i * 3 + 2] - oz
+      if (kept < n) for (let d = 0; d < 3; d++) relNrm[o * 3 + d] = nrm[i * 3 + d]
+      o++
     }
-    return { pos: rel, nrm, wgt: new Float32Array(n).fill(1) }
+    return { pos: rel, nrm: relNrm, wgt: new Float32Array(kept).fill(1) }
   }
   const inv = 1 / cell
   // Numeric packed cell keys, as in the fusion accumulator — this runs over the whole
   // dense cloud (millions of points), where a template-string key allocates a string
   // per point.
-  const pack = packingFor(pos, cell)
+  const pack = packingFor(pos, cell, keep)
   const { bx, by, bz } = pack
   const cells = new Map()
   for (let i = 0; i < n; i++) {
+    if (keep && !keep[i]) continue
     const x = pos[i * 3],
       y = pos[i * 3 + 1],
       z = pos[i * 3 + 2]
@@ -335,6 +339,47 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0]) {
     j++
   }
   return { pos: outPos, nrm: outNrm, wgt }
+}
+
+// Unmark in `keep` the points in sparsely occupied cells of size `cell`: a cell of at most
+// two points with fewer than two of its 26 neighbours occupied, as cloudEdit.js
+// removeIsolated judges them. A mask, not a new cloud: only the occupied cells take
+// memory, where the clouds of a large project would be copied once more. Leaves `keep` as
+// it is when no point would stay. → the points unmarked.
+const LONE_MAX_POINTS = 2
+const LONE_MIN_NEIGHBOURS = 2
+export function maskIsolated(pos, keep, cell) {
+  const pack = packingFor(pos, cell, keep)
+  const { bx, by, bz } = pack
+  const inv = 1 / cell
+  const counts = pack.packed ? createCellIndex() : mapIndex()
+  const at = (i, d, base) => Math.floor(pos[i * 3 + d] * inv) - base
+  let points = 0,
+    lone = 0
+  for (let i = 0; i < keep.length; i++) {
+    if (!keep[i]) continue
+    points++
+    const key = cellKey(pack, at(i, 0, bx), at(i, 1, by), at(i, 2, bz))
+    counts.set(key, Math.min(LONE_MAX_POINTS + 1, counts.get(key, 0) + 1))
+  }
+  const isLone = (i) => {
+    const [cx, cy, cz] = [at(i, 0, bx), at(i, 1, by), at(i, 2, bz)]
+    if (counts.get(cellKey(pack, cx, cy, cz), 0) > LONE_MAX_POINTS) return false
+    let occupied = -1 // its own cell
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) if (counts.get(cellKey(pack, cx + dx, cy + dy, cz + dz), 0) > 0) occupied++
+    return occupied < LONE_MIN_NEIGHBOURS
+  }
+  const LONE = 2
+  for (let i = 0; i < keep.length; i++)
+    if (keep[i] && isLone(i)) {
+      keep[i] = LONE
+      lone++
+    }
+  const mark = lone < points ? 0 : 1
+  if (lone) for (let i = 0; i < keep.length; i++) if (keep[i] === LONE) keep[i] = mark
+  return mark ? 0 : lone
 }
 
 // The box the solve spans: the per-axis `[lo, hi]` quantile range of a strided position
@@ -542,20 +587,6 @@ export function meshDepthBasis(sample, { count, spacing = 0 } = {}) {
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 const fmt = (v) => (Math.abs(v) >= 1e-2 && Math.abs(v) < 1e4 ? v.toFixed(3) : v.toExponential(2))
 
-// The Poisson solver's peak heap (crates/mesh) for `points` input samples at `depth`: a
-// fixed part and a share per leaf the surface covers. generateMesh sends about one sample
-// per covered leaf, so it is charged per sample, at most 2·4^depth of them. A smooth
-// terrain spanning the box needs ~4 KB a sample (32-bit build, Chrome 156: 980 MB at
-// depth 8, 1,742 MB at depth 9, 2,860 MB for ~550 k samples at depth 10); a real scene
-// with walls and overhangs more octree per sample: the quarry's 1,477,940 samples at
-// depth 10 peaked at 14.5 GB (the same solve natively). Charged at the real scene's rate,
-// so a smooth one is over-counted. It decides which build runs (workers/ops/mesh.js); the
-// 32-bit one running out still falls back to the 64-bit one.
-export const POISSON_BASE_BYTES = 768 * 2 ** 20
-export const POISSON_BYTES_PER_SAMPLE = 10 * 1024
-export const poissonHeapBytes = (points, depth) =>
-  POISSON_BASE_BYTES + POISSON_BYTES_PER_SAMPLE * Math.min(points, 2 * 4 ** depth)
-
 // The solve in tiles (meshTiles.js), in three steps so the tiles can run on several
 // workers (workers/ops/mesh.js meshPrepare / meshTile / meshFinish): tileShare (what a tile
 // worker needs: the samples, the grid and the plan, the solve's arguments and the scene's
@@ -568,7 +599,7 @@ export function tileShare(ctx, onLog = () => {}) {
   const { sub, grid, tiling, solveArgs } = ctx
   onLog(
     `Mesh: one solve over ${(sub.pos.length / 3).toLocaleString('en')} samples would need ≈ ` +
-      `${(poissonHeapBytes(sub.pos.length / 3, solveArgs.depth) / 2 ** 30).toFixed(1)} GB — solving in ` +
+      `${(ctx.wholeBytes / 2 ** 30).toFixed(1)} GB — solving in ` +
       `${tiling.tiles.length} tiles (up to ${Math.max(...tiling.tiles.map((t) => t.samples)).toLocaleString('en')} ` +
       `samples each, ${tiling.overlap} leaves of overlap, along ${'xyz'[tiling.axes[0]]}/${'xyz'[tiling.axes[1]]})`,
     'info',
@@ -589,8 +620,20 @@ export function tileTask(share, i) {
   return { index: i, input: tileInput(sub, tiling, tiling.tiles[i], grid), grid, tiling, solveArgs, medianSupport }
 }
 
-// A tile task solved: { part: its cut mesh, stats: the solver's stats }.
-export function solveTileTask(task, poissonFn) {
+// The one solve over all of prepareMesh's samples as such a task.
+export const wholeTask = ({ sub, solveArgs }) => ({
+  whole: true,
+  input: { pos: sub.pos, nrm: sub.nrm, wgt: sub.wgt },
+  solveArgs,
+})
+
+// A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
+// whole (parseMeshBuffer's shape with the stats).
+export function solveTask(task, poissonFn) {
+  if (task.whole) {
+    const out = poissonFn({ ...task.input, ...task.solveArgs })
+    return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
+  }
   const { index: i, input, grid, tiling, solveArgs, medianSupport } = task
   const tile = tiling.tiles[i]
   const out = poissonFn({
@@ -606,7 +649,7 @@ export function solveTileTask(task, poissonFn) {
 
 // Tile `i` of `share`: { part: its cut mesh, stats: the solver's stats }.
 export function solveMeshTile(share, i, poissonFn) {
-  return solveTileTask(tileTask(share, i), poissonFn)
+  return solveTask(tileTask(share, i), poissonFn)
 }
 
 // The tiles' results, in tile order, joined into one mesh.
@@ -695,13 +738,15 @@ export function generateMesh(dense, poissonFn, settings = {}, onLog = () => {}) 
 // generateMesh after prepareMesh: the solve (tiled where the plan says) and the mesh.
 export function solveMesh(dense, ctx, poissonFn, onLog = () => {}) {
   const tSolve = now()
-  const solved = ctx.tiling ? solveTiled(ctx, poissonFn, onLog) : solveWhole(ctx, poissonFn)
+  const solved = ctx.tiling ? solveTiled(ctx, poissonFn, onLog) : solveTask(wholeTask(ctx), poissonFn).solved
   return completeMesh(dense, ctx, solved, now() - tSolve, onLog)
 }
 
 // generateMesh's input conditioning (steps 1–5 above) and its plan: the solve's arguments,
-// the scene's leaf grid and, when one solve would not fit, the tiles. Returns the context
-// solveWhole / tileShare and completeMesh read.
+// the scene's leaf grid and, when one solve would not fit, the tiles. "Fit" is by
+// `settings.oneSolveBytes` and by all the step may take, `stepBytes`, of which the input
+// takes `inputBytes`; `memory64`: there is a 64-bit solver. Returns the context wholeTask /
+// tileShare and completeMesh read.
 export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   if (!dense || !dense.pos || !(dense.count > 0)) throw new Error('generateMesh: empty dense cloud')
   if (!dense.nrm || dense.nrm.length < dense.count * 3) {
@@ -736,10 +781,12 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     margin: cfg.robustMargin,
     sampleMax: cfg.robustSampleMax,
   })
-  let src = { count: n0, pos: dense.pos, nrm: dense.nrm }
+  // The points the solve reads, by a mark each: a copy of what stays would be a second
+  // cloud beside the one kept for the colours.
+  const { pos: srcPos, nrm: srcNrm } = dense
+  const keep = new Uint8Array(n0)
+  let srcCount = 0
   {
-    const keep = new Uint8Array(n0)
-    let kept = 0
     for (let i = 0; i < n0; i++) {
       const x = dense.pos[i * 3],
         y = dense.pos[i * 3 + 1],
@@ -753,35 +800,23 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
         z <= box.max[2]
       ) {
         keep[i] = 1
-        kept++
+        srcCount++
       }
     }
-    if (kept < n0) {
-      // Local arrays (core/bigArray.js): a cloud past 178 M points makes these over 2 GiB.
-      const pos = localArray(dense.pos.constructor, kept * 3)
-      const nrm = localArray(Float32Array, kept * 3)
-      for (let i = 0, o = 0; i < n0; i++) {
-        if (!keep[i]) continue
-        for (let d = 0; d < 3; d++) {
-          pos[o * 3 + d] = dense.pos[i * 3 + d]
-          nrm[o * 3 + d] = dense.nrm[i * 3 + d]
-        }
-        o++
-      }
-      src = { count: kept, pos, nrm }
+    if (srcCount < n0) {
       onLog(
-        `Mesh: left ${(n0 - kept).toLocaleString('en')} far stragglers out of the solve — outside the ` +
+        `Mesh: left ${(n0 - srcCount).toLocaleString('en')} far stragglers out of the solve — outside the ` +
           `${cfg.robustQuantiles.map((q) => `${q * 100}`).join('–')} % box grown by ${cfg.robustMargin * 100} %`,
         'info',
         'Products',
       )
     }
   }
-  const extent = maxExtent(src.pos)
+  const extent = extentOf(boxOf(srcPos, keep))
 
   // 3. Depth: Auto from the cloud (autoMeshDepth), or the one set.
   const fixed = cfg.depth > 0 ? cfg.depth >>> 0 : 0
-  const auto = fixed ? null : autoMeshDepth({ count: src.count, spacing, extent }, cfg)
+  const auto = fixed ? null : autoMeshDepth({ count: srcCount, spacing, extent }, cfg)
   const requested = fixed || auto.depth
   const { depth, needed } = resolveMeshDepth(requested, extent, spacing, cfg)
   if (auto) {
@@ -808,7 +843,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       'Products',
     )
   }
-  const predicted = predictMeshTriangles(depth, { count: src.count, spacing, extent })
+  const predicted = predictMeshTriangles(depth, { count: srcCount, spacing, extent })
   if (fixed && predicted > MESH_TUNING.warnTriangles) {
     onLog(
       `Mesh: depth ${depth} makes ≈ ${predicted.toLocaleString('en')} triangles from this cloud — more than a ` +
@@ -820,13 +855,12 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const leaf = extent > 0 ? extent / Math.pow(2, depth) : 0
 
   // 4. Stray-point pre-filter.
-  if (cfg.isolatedCellLeaves > 0 && leaf > 0 && src.count > 0) {
-    const before = src.count
-    const f = removeIsolated(src, { cell: leaf * cfg.isolatedCellLeaves })
-    if (f.count < before && f.count > 0) {
-      src = { count: f.count, pos: f.pos, nrm: f.nrm }
+  if (cfg.isolatedCellLeaves > 0 && leaf > 0 && srcCount > 0) {
+    const lone = maskIsolated(srcPos, keep, leaf * cfg.isolatedCellLeaves)
+    srcCount -= lone
+    if (lone) {
       onLog(
-        `Mesh: removed ${(before - f.count).toLocaleString('en')} isolated points before the solve ` +
+        `Mesh: removed ${lone.toLocaleString('en')} isolated points before the solve ` +
           `(cells of ${cfg.isolatedCellLeaves} leaves, ${fmt(leaf * cfg.isolatedCellLeaves)})`,
         'info',
         'Products',
@@ -835,26 +869,15 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   }
 
   // 5. Subsample with support weights, relative to a local origin.
-  const origin = [0, 0, 0]
-  {
-    const mn = [Infinity, Infinity, Infinity],
-      mx = [-Infinity, -Infinity, -Infinity]
-    for (let i = 0; i < src.count; i++) {
-      for (let d = 0; d < 3; d++) {
-        const v = src.pos[i * 3 + d]
-        if (v < mn[d]) mn[d] = v
-        if (v > mx[d]) mx[d] = v
-      }
-    }
-    for (let d = 0; d < 3; d++) origin[d] = (mn[d] + mx[d]) / 2
-  }
-  const inCell = meshInputCell(src.pos, depth, cfg.inputLeafCellsPerPoint)
+  const kept = boxOf(srcPos, keep)
+  const origin = kept.min.map((v, d) => (v + kept.max[d]) / 2)
+  const inCell = meshInputCell(srcPos, depth, cfg.inputLeafCellsPerPoint, keep)
   const thin = inCell > spacing * 1.01
-  const sub = subsampleForMesh(src.pos, src.nrm, thin ? inCell : 0, origin)
+  const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep)
   const inCount = sub.pos.length / 3
-  if (thin && inCount < src.count) {
+  if (thin && inCount < srcCount) {
     onLog(
-      `Mesh: subsampled input ${src.count.toLocaleString('en')} → ${inCount.toLocaleString('en')} points ` +
+      `Mesh: subsampled input ${srcCount.toLocaleString('en')} → ${inCount.toLocaleString('en')} points ` +
         `(≈1 per leaf cell, ${fmt(inCell)}; each carries its point count as support) — colour still from the ` +
         'full cloud',
       'info',
@@ -881,14 +904,23 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
 
   const solveArgs = { depth, screening: cfg.screening, trimDist, densityRatio, holeAreaRatio, minComponentShare }
   const grid = poissonGrid(sub.pos, depth)
+  // What the step holds beside the solves: the input it was handed, and the samples here
+  // and on their way to the solver. The rest of its memory is for the solves.
+  const load = octreeLoad(sub.pos, grid)
+  const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
+  const roomBytes = Math.max(1, (cfg.stepBytes ?? Infinity) - heldBytes)
+  const bytesFor = (l) => solverFor(l, cfg.memory64).bytes
+  const oneBytes = bytesFor(load)
+  const oneSolveBytes = Math.min(cfg.oneSolveBytes, roomBytes)
   const tiling =
     cfg.tiles === 'off'
       ? null
-      : planMeshTiles(sub.pos, depth, grid, {
-          heapFor: poissonHeapBytes,
-          oneSolveBytes: cfg.oneSolveBytes,
-          heapTarget: cfg.tileHeapBytes,
+      : planMeshTiles(sub.pos, grid, load, {
+          bytesFor,
+          oneSolveBytes,
+          heapTarget: Math.min(cfg.tileHeapBytes, roomBytes),
           overlapCells: cfg.tileOverlapCells,
+          minCoreOverlaps: cfg.tileMinCoreOverlaps,
         })
   return {
     cfg,
@@ -909,14 +941,15 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     solveArgs,
     grid,
     tiling,
+    // The memory plan: the largest solve and whether the step holds it, what one solve over
+    // the whole would take, and whether only the step's memory made it tiles.
+    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes,
+    fits: !!tiling || oneBytes <= oneSolveBytes,
+    wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32),
+    tiledForMemory: !!tiling && oneBytes <= cfg.oneSolveBytes,
+    heldBytes,
+    roomBytes,
   }
-}
-
-// One solve over all of prepareMesh's samples.
-function solveWhole(ctx, poissonFn) {
-  const { sub, solveArgs } = ctx
-  const out = poissonFn({ pos: sub.pos, nrm: sub.nrm, wgt: sub.wgt, ...solveArgs })
-  return { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) }
 }
 
 // The solved surface ({ nVerts, nTris, pos, idx, stats, summary? }, relative to the

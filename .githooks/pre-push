@@ -1,9 +1,12 @@
 #!/bin/sh
-# Warns (never blocks) when a push carries changes to detection, matching or SfM that no
-# passing regression gate has covered: a full `node scripts/bench/suites/gate.mjs` run on a clean
-# tree at that commit or a later one records "<sha> clean pass" in .git/websfm-gate.log.
+# Warns (never blocks) when a push carries changes to a processing step (detection to
+# texture) that no passing regression gate has covered: a full
+# `node scripts/bench/suites/gate.mjs` run on a clean tree at that commit or a later one
+# records "<sha> clean pass" in .git/websfm-gate.log (a run with --changed or --baseline
+# records "pass-in-part", which is not enough).
 # Enable once per clone: npm run hooks (git config core.hooksPath .githooks).
-GATED="crates/sift crates/matching crates/reconstruction src/core/sfm src/core/features src/stores/matching"
+GATED="crates/sift crates/matching crates/reconstruction crates/mesh crates/imagecodec src/core/features src/core/sfm
+  src/core/dense src/core/products src/stores/matching src/stores/reconstruction src/workers/ops src/workers/gpu"
 # Tests and notes there cannot change a result.
 SKIP=":(exclude)*.test.js :(exclude)*.md"
 ledger="$(git rev-parse --git-common-dir)/websfm-gate.log"
@@ -26,12 +29,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   fi
   if [ "$covered" = 0 ]; then
     warned=1
-    echo "pre-push: $remote_ref gets changes to detection, matching or SfM with no passing gate run:" >&2
+    echo "pre-push: $remote_ref gets changes to a processing step with no passing gate run:" >&2
     git log --format='  %h %s' "$range" -- $GATED $SKIP >&2
   fi
 done
 if [ "$warned" = 1 ]; then
-  echo "pre-push: run 'node scripts/bench/suites/gate.mjs' (about 15 min, GPU) and give its table in the commit." >&2
+  echo "pre-push: run 'node scripts/bench/suites/gate.mjs' (about 5 min, GPU) and give its lines in the commit." >&2
   echo "pre-push: pushing anyway (this hook only warns)." >&2
 fi
 exit 0

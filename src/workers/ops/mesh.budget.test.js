@@ -1,71 +1,103 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeMeshOps } from './mesh.js'
-import { poissonHeapBytes, prepareMesh } from '../../core/products/mesh.js'
+import { HEAP32_BYTES } from '../../core/products/meshMemory.js'
+import { render } from '../../core/i18n/index.js'
 
-// The solver stands in: what is tested is decided before it runs.
-vi.mock('../../wasm/mesh/mesh.js', () => ({
-  default: async () => {},
-  last_panic: () => '',
-  PoissonMesher: {
-    build: () => {
-      throw new Error('solve')
-    },
-    build_on_grid: () => {
-      throw new Error('solve')
-    },
-  },
-}))
-vi.mock('../../wasm/mesh-64/mesh.js', () => {
-  throw new Error('no Memory64 here')
-})
+// What is planned before any solve: the solver never runs.
+vi.mock('../../wasm/mesh/mesh.js', () => ({ default: async () => {} }))
+vi.mock('../../wasm/mesh-64/mesh.js', () => ({ default: async () => {} }))
+const caps = vi.hoisted(() => ({ memory64: true }))
+vi.mock('../../core/bigArray.js', async (real) => ({ ...(await real()), bigArrayCaps: () => caps }))
+beforeEach(() => (caps.memory64 = true))
 
-// A square of 200 × 200 points, one apart, facing up.
-const cloud = () => {
-  const side = 200
-  const pos = new Float32Array(3 * side * side),
-    nrm = new Float32Array(3 * side * side)
-  for (let i = 0; i < side * side; i++) {
-    pos.set([i % side, Math.floor(i / side), 0], 3 * i)
+const GiB = 2 ** 30
+const DEPTH = 9
+// A rough ground of 512 × 512 cells: at depth 9 one solve takes about 8 GB, as that of a
+// village from the air.
+const SIDE = 512
+const ground = (() => {
+  const pos = new Float32Array(3 * SIDE * SIDE),
+    nrm = new Float32Array(3 * SIDE * SIDE)
+  for (let i = 0; i < SIDE * SIDE; i++) {
+    const [x, y] = [i % SIDE, Math.floor(i / SIDE)]
+    pos.set([x, y, 3 * Math.sin(x / 3) * Math.cos(y / 4)], 3 * i)
     nrm[3 * i + 2] = 1
   }
-  return { count: side * side, pos, nrm }
-}
-const run = async (maxSolveBytes) => {
+  return { count: SIDE * SIDE, pos, nrm }
+})()
+
+const prepare = async (settings, more = {}) => {
   const notices = []
   const emit = (ev, [a]) => ev === 'notice' && notices.push(a)
-  const input = { dense: cloud(), settings: { depth: 8, mergeCell: 1, maxSolveBytes }, runId: 'r' }
-  const error = await makeMeshOps()
+  const input = {
+    dense: ground,
+    settings: { depth: DEPTH, mergeCell: 1, inputBytes: 0.25 * GiB, ...settings },
+    runId: 'r',
+    ...more,
+  }
+  const { result: plan, error } = await makeMeshOps()
     .meshPrepare([input], { emit })
-    .then(
-      () => null,
-      (e) => e,
-    )
-  return { error, notices }
-}
-const solveBytes = (depth) => {
-  const ctx = prepareMesh(cloud(), { depth, mergeCell: 1, tiles: 'off' })
-  return poissonHeapBytes(ctx.sub.pos.length / 3, ctx.solveArgs.depth)
+    .catch((e) => ({ error: e }))
+  return { plan, error, changes: notices.map((n) => n.change) }
 }
 
-describe('a mesh whose solve does not fit the step', () => {
-  it('is built at the highest depth that fits, said before the solve', async () => {
-    expect(solveBytes(7)).toBeLessThan(solveBytes(8))
-    const { error, notices } = await run(solveBytes(7))
-    expect(error.message).toBe('solve')
-    expect(notices).toMatchObject([
-      { step: 'mesh', change: { key: 'memory.change.meshDepth', params: { depth: 7, asked: 8 } } },
-    ])
+describe('the memory plan of a mesh', () => {
+  it('is one solve where the step holds it, with nothing said', async () => {
+    const { plan, changes } = await prepare({ stepBytes: 16 * GiB })
+    expect(plan.task.whole).toBe(true)
+    expect(plan.heldBytes + plan.solveBytes).toBeLessThan(12.5 * GiB)
+    expect(changes).toEqual([])
   })
 
-  it('does not start when no depth fits', async () => {
-    const { error, notices } = await run(1)
-    expect(error.msg).toMatchObject({ key: 'memory.refused' })
-    expect(notices).toEqual([])
+  it.each([2, 4])('is tiles at the same depth in a step of %i GiB, said before the solve', async (gib) => {
+    const { plan, changes } = await prepare({ stepBytes: gib * GiB })
+    expect(plan.depth).toBe(DEPTH)
+    expect(plan.heldBytes + plan.solveBytes).toBeLessThanOrEqual(gib * GiB)
+    const n = plan.share.tiling.tiles.length
+    expect(n).toBeGreaterThan(1)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshTiles', params: { n } }])
+    expect(render(changes[0])).toContain(`${n} tiles`)
   })
 
-  it('is left as asked when it fits', async () => {
-    const { error, notices } = await run(solveBytes(8))
-    expect(error.message).toBe('solve')
-    expect(notices).toEqual([])
+  it('is one solve without a limit of the step, as a budget of the old meaning gives none', async () => {
+    const { plan, changes } = await prepare({ stepBytes: Infinity })
+    expect(plan.task.whole).toBe(true)
+    expect(changes).toEqual([])
+  })
+
+  it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {
+    const { plan, changes } = await prepare({ stepBytes: Infinity }, { maxSolveBytes: 2 * GiB })
+    expect(plan.depth).toBe(DEPTH)
+    expect(plan.solveBytes).toBeLessThanOrEqual(2 * GiB)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])
+  })
+
+  it('is a lower depth rather than tiles that solve little but their overlaps', async () => {
+    const { plan, changes } = await prepare({ stepBytes: 0.5 * GiB })
+    expect(plan.depth).toBeLessThan(DEPTH)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshDepth' }])
+  })
+
+  it('is a lower depth where the tiles are off, said before the solve', async () => {
+    const { plan, changes } = await prepare({ stepBytes: 4 * GiB, tiles: 'off' })
+    expect(plan).toMatchObject({ depth: DEPTH - 1, task: { whole: true } })
+    expect(changes).toMatchObject([{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 1, asked: DEPTH } }])
+  })
+
+  it('is refused, with the memory needed and available, when no depth fits', async () => {
+    const { error, changes } = await prepare({ stepBytes: 0.3 * GiB })
+    expect(error.msg).toMatchObject({ key: 'memory.refused', params: { available: '307 MB' } })
+    expect(changes).toEqual([])
+  })
+
+  it.each([
+    ['tiles, with nothing said', 'auto', DEPTH, []],
+    ['a lower depth where the tiles are off', 'off', DEPTH - 1, [{ key: 'memory.change.meshDepth' }]],
+  ])('without Memory64 is %s', async (_name, tiles, depth, said) => {
+    caps.memory64 = false
+    const { plan, changes } = await prepare({ stepBytes: 16 * GiB, tiles })
+    expect(plan.depth).toBe(depth)
+    expect(plan.solveBytes).toBeLessThanOrEqual(HEAP32_BYTES)
+    expect(changes).toMatchObject(said)
   })
 })

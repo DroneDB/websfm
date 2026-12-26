@@ -365,6 +365,7 @@ def sample_forever(args):
             cpuMHz=cpu_mhz(),
             throttle=gpu.throttle(),
             gpuMHz=gpu.clock_mhz(),
+            gpuBusy=gpu.busy(),
         )
         out.write(json.dumps(line) + '\n')
         out.flush()

@@ -1,6 +1,7 @@
-// The course of a campaign: one warm-up pair, then blocks of four runs, each block inside one
-// night when times are measured. Everything it touches (clock, sensors, GPU lock, the run
-// itself) comes from outside, and what is done already is read from the records.
+// The course of a campaign: in each session (one night when times are measured) a warm-up
+// pair, then blocks of four runs, each block inside one session. Everything it touches
+// (clock, sensors, GPU lock, the run itself) comes from outside, and what is done already is
+// read from the records.
 
 import { blockRuns, warmupRuns } from './plan.mjs'
 import { completeBlocks, machineReadings, outcomeOf, SCHEMA, stagesOf } from './records.mjs'
@@ -30,7 +31,7 @@ const longestRun = (records, plan) => {
  * @param {object} o
  * @param {object} o.plan readPlan's result, `pairs` fixed
  * @param {object} o.about what every record of the campaign shares:
- *   { campaign, config, dataset, input, builds: { A, B }, environment }
+ *   { campaign, driver, followApp, config, dataset, input, builds: { A, B }, environment }
  * @param {object[]} o.records those of earlier sessions
  * @param {(record: object) => void} o.append
  * @param {{ now: () => number, sleep: (ms: number) => Promise<void> }} o.clock
@@ -38,10 +39,23 @@ const longestRun = (records, plan) => {
  * @param {{ lock: (mhz: number) => void, release: () => void }} o.lock
  * @param {(run: object) => Promise<object>} o.execute runs the bench once: { exit, signal,
  *   result, samples, logTail, folder, startedAtMs, finishedAtMs }
+ * @param {() => string | null} [o.driver] the hash of the code that measures, as it is now
  * @param {() => boolean} [o.aborted] a signal asked to stop
  * @returns {Promise<{ state: 'done' | 'not run' | 'failed', reason: string | null }>}
  */
-export async function runCampaign({ plan, about, records, append, clock, sensors, lock, execute, log, aborted }) {
+export async function runCampaign({
+  plan,
+  about,
+  records,
+  append,
+  clock,
+  sensors,
+  lock,
+  execute,
+  log,
+  driver,
+  aborted,
+}) {
   const all = [...records]
   const timed = plan.mode === 'time'
   const night = timed ? nightWindow(clock.now(), plan.night) : null
@@ -49,7 +63,12 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
   const stopIfAborted = () => {
     if (aborted?.()) throw new Error('interrupted')
   }
-  const blockMs = () => 4 * (longestRun(all, plan) + SETTLE_MS) * MARGIN
+  // The code that measures is part of the measurement: a change of it ends the campaign.
+  const stopIfChanged = () => {
+    if (driver && driver() !== about.driver)
+      throw new Error('the code that measures (scripts/bench) changed during the campaign: start a new one')
+  }
+  const blockMs = (runs = 4) => runs * (longestRun(all, plan) + SETTLE_MS) * MARGIN
   const notRun = () => ({
     state: 'not run',
     reason:
@@ -65,11 +84,12 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
       if (!reading) return null
     } else reading = await sensors.read()
     stopIfAborted()
+    stopIfChanged()
     lock.lock(plan.gpuClockMHz)
     log(`run ${run.side}: ${run.warmup ? 'warm-up' : `block ${run.block + 1} of ${blocks}, pair ${run.pair}`}`)
     const out = await execute(run)
     stopIfAborted()
-    const machine = machineReadings(out.samples)
+    const machine = machineReadings(out.samples, plan.gpuClockMHz)
     const record = {
       schema: SCHEMA,
       campaign: about.campaign,
@@ -82,6 +102,8 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
       folder: out.folder ?? null,
       startedAt: new Date(out.startedAtMs).toISOString(),
       finishedAt: new Date(out.finishedAtMs).toISOString(),
+      driver: about.driver ?? null,
+      followApp: about.followApp ?? null,
       build: about.builds[run.side],
       config: about.config,
       dataset: about.dataset,
@@ -112,6 +134,12 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
       } else if (plan.mode !== 'quality' && !out.samples.length) reject('the sampler gave no readings')
       else if (machine.gpuThrottled) reject('thermal throttling of the GPU')
       else if (timed && machine.gpuThrottled == null) reject('whether the GPU slowed down for heat cannot be read')
+      else if (timed && machine.gpuClockHeld == null) reject('the clock of the GPU cannot be read')
+      else if (timed && machine.gpuClockHeld === false)
+        reject(
+          `the GPU ran at another clock than ${plan.gpuClockMHz} MHz while it worked ` +
+            `(${machine.gpuClockSeenMHz.min} to ${machine.gpuClockSeenMHz.max} MHz)`,
+        )
       else if (timed && out.finishedAtMs > night.endMs) reject('ended after the morning limit')
     }
     all.push(record)
@@ -141,8 +169,9 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
 
   try {
     const done = completeBlocks(all)
-    const warm = new Set(all.filter((r) => r.warmup && r.result.state === 'ok').map((r) => r.side))
-    if (warm.size < 2 && done.size < blocks) {
+    if (done.size < blocks) {
+      // Every session warms the machine up again; not for a block that would not fit after it.
+      if (timed && Math.max(clock.now(), night.startMs) + blockMs(6) >= night.endMs) return notRun()
       const end = await group(warmupRuns(), (r) => r.warmup)
       if (end) return end
     }

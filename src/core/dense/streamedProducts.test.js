@@ -6,7 +6,14 @@ import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../produc
 import { resampleSurface, resampledGeometry } from '../products/surface.js'
 import { orthoStats } from '../eval/orthoStats.js'
 import { serializeDepthMap } from './depthMapCodec.js'
-import { readDepthFiles, readDepthOnly, readDepthCostMap, readDepthCrop, cropMapPlanes } from './depthFileReader.js'
+import {
+  readDepthFiles,
+  readDepthPlanes,
+  readDepthOnly,
+  readDepthCostMap,
+  readDepthCrop,
+  cropMapPlanes,
+} from './depthFileReader.js'
 import { fusionPrepassSteps, planReadBytes } from './fusionPlan.js'
 import { checkBands } from './fusion.js'
 import { joinCloudParts } from './cloudParts.js'
@@ -924,23 +931,24 @@ describe('bounded map loading', () => {
     entry.files.depth = new Blob([new Uint8Array(8)])
     await expect(readDepthOnly(entry)).rejects.toThrow('Corrupt depth map')
   })
-  it('a load without normals leaves their plane unread and keeps the rest', async () => {
+  it.each([
+    ['its depth', {}, ['depth']],
+    ['its depth and cost', { cost: true }, ['depth', 'cost']],
+    ['its own colour alone', { depth: false, rgb: true }, ['rgb']],
+  ])('an orthophoto reads of a map only %s', async (_, want, planes) => {
     const entry = files(maps())[0]
-    let nrmRead = false
-    const nrm = entry.files.nrm
-    entry.files.nrm = {
-      arrayBuffer: () => {
-        nrmRead = true
-        return nrm.arrayBuffer()
-      },
+    const read = []
+    for (const [key, file] of Object.entries(entry.files)) {
+      if (!file) continue
+      entry.files[key] = { size: file.size, arrayBuffer: () => (read.push(key), file.arrayBuffer()) }
     }
-    const m = await readDepthFiles(entry, { normals: false }),
+    const m = await readDepthPlanes(entry, want),
       full = await readDepthFiles(files(maps())[0])
-    expect(nrmRead).toBe(false)
-    expect(m.normals).toBeNull()
-    expect([...m.depth]).toEqual([...full.depth])
-    expect([...m.cost]).toEqual([...full.cost])
-    expect([...m.rgb]).toEqual([...full.rgb])
+    expect(read).toEqual(planes)
+    expect(m).toMatchObject({ uuid: full.uuid, width: full.width, K: full.K, R: full.R, t: full.t })
+    for (const key of ['depth', 'cost', 'rgb']) expect(m[key]).toEqual(planes.includes(key) ? full[key] : null)
+    entry.files.depth = new Blob([new Uint8Array(4)])
+    await expect(readDepthPlanes(entry)).rejects.toThrow('Corrupt depth map')
   })
   it.each(['best', 'average'])('orthorectification agrees including gap filling: %s', async (blend) => {
     const ms = maps(),

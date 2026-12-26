@@ -19,14 +19,15 @@
 //
 // Beside this file: orthoColour.js colours a window from one map (the run defaults and
 // the grid's projection quantities too), orthoBlocks.js sizes the tiled run's blocks and
-// its memory and lays them out (heights, windows, buffers), orthoVisits.js keeps the maps
-// and photos the tiled run's visits read; orthoWindow.js, orthoMosaic.js and orthoPlan.js
-// as before.
+// its memory and lays them out (heights, windows, buffers), orthoMemory.js fits a run to a
+// memory budget, orthoVisits.js keeps the maps the tiled run's visits read, orthoPhotos.js
+// has each photo decoded once and orthoCrops.js cuts it to what the run reads of it;
+// orthoWindow.js, orthoMosaic.js and orthoPlan.js as before.
 import { srgbToLinear, linearToSrgb } from './colourGains.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { createOrthoStats } from '../eval/orthoStats.js'
 import { multibandReach, multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
-import { NO_LABEL, forTilesReaching, newLabels, projectInto, winCellToSfm, winTiles } from './orthoWindow.js'
+import { CutMiss, NO_LABEL, forTilesReaching, newLabels, projectInto, winCellToSfm, winTiles } from './orthoWindow.js'
 import {
   MOSAIC_SMOOTH_PASSES,
   blendFromMap,
@@ -43,8 +44,10 @@ import {
 } from './orthoMosaic.js'
 import { blockGroups, chooseGroupSize, ownersFromCut, unionMaps, visitSequence } from './orthoPlan.js'
 import { fillArray } from '../bigArray.js'
-import { ORTHO_BLOCK, surveyHeights, blockWindows, windowStates } from './orthoBlocks.js'
+import { ORTHO_BLOCK, surveyHeights, blockWindows, partsOfNormal, windowStates } from './orthoBlocks.js'
 import { createVisits } from './orthoVisits.js'
+import { createNeeds, collectNeeds, decodeRuns, encodeRuns } from './orthoCrops.js'
+import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
 import { RUN_DEFAULTS, colourFromMap, countColoured, finishWindow, gridProjection } from './orthoColour.js'
 
 // The highest matching cost left in the depth maps, given the settings of the run that
@@ -304,37 +307,61 @@ export async function orthorectifyStreamed(
 //     colour no cell of the window;
 //   - stats sums are integers (orthoStats.js), so block order cannot move them.
 //
-// Reads. A map visits every block it can see; its planes and its decoded source photo
-// are cached across blocks in a byte-bounded cache that evicts by Belady's MIN — the
-// whole visit sequence is known after the cull, so it drops the entry wanted furthest
-// ahead (the streamed-fusion precedent). Only the policy may change; the visit order
-// may not, or 'average' sums would add in another order.
+// Reads. A map visits every block it can see; its planes are cached across blocks in a
+// byte-bounded cache that evicts by Belady's MIN — the whole visit sequence is known after
+// the cull, so it drops the entry wanted furthest ahead (the streamed-fusion precedent).
+// Only the policy may change; the visit order may not, or 'average' sums would add in
+// another order.
+//
+// Photos. A photo is decoded at most once in a run (orthoPhotos.js), all workers together.
+// A mosaic therefore labels every block before it colours the first (`opts.stage`): then it
+// is known which pixels of each photo the run reads, and the decoded photo is cut to them
+// (orthoCrops.js) and kept until its last group of blocks is done. 'best' and 'average' read
+// every view of a cell, so they keep their photos whole. The passes run on what is kept as
+// they would on the photo, in the same order, so the ortho is the same bits.
 // surface: the height grid ({ width, height, gsd, originX, originY, data, mask });
 // geom: the ortho grid over it (surface.js resampledGeometry — any size).
 // metas[i]: each map's geometry { width, height, K, R, t } (no planes needed);
-// loadMap(i) → the map with planes. toSfm, opts: as orthorectifyStreamed, plus
+// loadMap(i, { rgb, depth }) → the map with planes: its depth (and cost where the run reads
+//   it, needsCost below); `rgb`: also its own colour, `depth: false`: that alone. More
+//   planes than asked do no harm.
+// toSfm, opts: as orthorectifyStreamed, plus
 //   opts.blend 'mosaic' with opts.colourBalance (O3 gains), opts.seamline ('nadir' |
 //   'graphcut', O5), opts.seamBlend ('feather' | 'multiband', O4b) and opts.seamWidth
 //   (% of the short side, O4a feathering; 0 = hard seams), opts.blockSize (default ORTHO_BLOCK),
-//   opts.cacheBytes (map + photo cache budget, default 1 GiB), opts.mapsResident (the
-//   maps are already in memory, so only decoded photos count against the cache).
+//   opts.normalBlock (the block side of the same run with memory to spare, a multiple of
+//   blockSize: the ortho is then that run's bits in every frame), opts.cacheBytes (map cache
+//   budget, default 1 GiB), opts.photoBytes (memory for the photos kept, default no limit),
+//   opts.mapsResident (the maps are already in memory).
 // hooks: { loadImage (as orthorectifyStreamed's), loadStatsImage (the gain pass's
-//   photos; default loadImage), onProgress(done, total, survey) — `survey` is the survey's
-//   own view count while it runs (its visits cost more than a block's, so a time left
-//   counts it alone), else null,
+//   photos; default loadImage), spill (files for the photos past opts.photoBytes:
+//   orthoPhotos.js createPhotoClient), onPhotos(bytes) (what the run keeps of its photos, once
+//   known, with opts.photoExpected), warn(text), onProgress(done, total, survey) —
+//   `survey` is the survey's own view count while it runs (its visits cost more than a
+//   block's, so a time left counts it alone), else null,
 //   onBlocksStart(blockCount) — once, after the mosaic survey, before the first block,
 //   onBlock({ col0, row0, width, height, rgba, labels }) — awaited, the core cells of
 //   one block in row-major order, fresh arrays the hook may keep }.
 // → { width, height, covered, sampled, filled, surfaceCells, labelled, stats, statsState,
-//     blocks, visits, mapLoads, photoLoads, cacheHits, mosaic?, gains? }
+//     blocks, visits, mapLoads, rgbLoads, photoLoads (decodes), colourMaps (the maps that
+//     gave colour), cacheHits, photos, mosaic?, gains? }
 //
 // Split over workers (workers/ops/ortho.js): `opts.planOnly` stops after the survey
-// and the grouping and returns { plan: { survey, groupBlocks, groups, predicted,
-// shareModel, groupVisits } }; a worker then runs with `opts.survey` (the plan's, instead
-// of surveying again), `groupBlocks` (the plan's size), `opts.groupIndices` (its share of
-// the groups, in order) and `opts.claims` (shared: a group goes to whichever worker
-// claims it first). Every block computes what it computes in one run, so the blocks of
-// all the shares are the single run's; their `statsState`s merge (core/eval/orthoStats.js).
+// and the grouping and returns { plan: { survey, heights, groupBlocks, groups, groupMaps,
+// groupBlockLists, predicted } }; a worker then runs with `opts.survey` and `opts.heights` (the plan's,
+// instead of making them again), `groupBlocks` (the plan's size), `opts.groupIndices` (its
+// share of the groups, in order) and `opts.claims` (shared: a group goes to whichever worker
+// claims it first). A mosaic's workers first run with `opts.stage` 'labels', which returns
+// { labels: [{ block, runs, users }], needs } for their groups, and once all groups are
+// labelled with 'colour', given `opts.labels` (each block's `runs`, by block) and
+// `opts.users` (by block, the maps that colour part of it); other blends run 'colour' alone.
+// There `hooks.photos` (createPhotoClient) stands for the photos of all the workers. Without
+// a stage a run does both on its own groups. Every block computes what it computes in one
+// run, so the blocks of all the shares are the single run's; their `statsState`s merge
+// (core/eval/orthoStats.js).
+export const needsCost = ({ blend = RUN_DEFAULTS.blend, maxCost = RUN_DEFAULTS.maxCost }) =>
+  blend !== 'mosaic' || maxCost < Infinity
+
 export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, opts = {}, hooks = {}) {
   const { onProgress = () => {}, onBlock = null, loadImage = null } = hooks
   const { width: W, height: H } = geom
@@ -361,12 +388,16 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     nby = Math.ceil(H / B)
 
   // Pre-pass (orthoBlocks.js surveyHeights): the heights, and each block core's range.
-  const { blockLo, blockHi, zLo, zHi, zMid, surfaceCells } = surveyHeights(surface, geom, B, nbx, nby)
+  const heights = opts.heights ?? surveyHeights(surface, geom, B, nbx, nby)
+  const { blockLo, blockHi, zLo, zHi, zMid, surfaceCells } = heights
   const gp = gridProjection(geom, toSfm, zLo, zHi, zMid)
   const { affine, mapPxPerCell } = gp
 
   // Block windows and the maps that can see each (orthoBlocks.js blockWindows).
-  const blocks = blockWindows({ geom, B, nbx, nby, halo, align, blockLo, blockHi, gp, metas })
+  const layout = { geom, B, nbx, nby, halo, align, blockLo, blockHi, gp, metas }
+  const blocks = blockWindows(layout)
+  const normal = opts.normalBlock ?? B
+  if (normal !== B) partsOfNormal(blocks, { ...layout, normal })
 
   // O3 + O5: the gains and the graph-cut labels, once for the whole grid, before any
   // block — and before the visits are planned, since the cut says which maps own a part
@@ -386,12 +417,14 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   let balance = null,
     seams = null,
     surveyFromMapRgb = 0
+  let surveyReads = null
   if (opts.survey) ({ balance, seams, fromMapRgb: surveyFromMapRgb } = opts.survey)
   else if (survey) {
     ;({
       balance,
       seams,
       fromMapRgb: surveyFromMapRgb,
+      reads: surveyReads,
     } = await mosaicSurvey(surface, geom, metas, loadMap, hooks.loadStatsImage ?? loadImage, toSfm, gp, opts, tick, {
       gainsOn: !!opts.colourBalance,
       cut: graphcut,
@@ -401,81 +434,86 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // The visit sequence, and for each visit when its map is wanted next (Belady). A
   // mosaic visits a block's maps twice — labels, then colour — and a multiband one a
   // third time for the corrections; the colour passes skip the maps that own no cells
-  // there, which only makes the plan pessimistic. Successive passes alternate their
-  // order (ascending, descending, ascending), so each starts on the maps the last one
-  // left in the cache.
+  // there, which only makes the plan pessimistic. The passes of a group's colour alternate
+  // their order (descending, ascending), so each starts on the maps the last one left in
+  // the cache.
   //
   // Blocks are taken in groups (`opts.groupBlocks`, a rectangle of neighbouring blocks,
   // P6): each pass of a group visits every map its blocks see ONCE, map-major, and each
-  // block of the group takes from that visit. With many blocks a photo is then read once
+  // block of the group takes from that visit. With many blocks a map is then read once
   // per pass per group rather than per block. Within one block every map keeps its
   // per-pass order, so a block computes exactly what it computes alone.
   // `groupBlocks: 'auto'` picks the size (chooseGroupSize) from the cache it leaves:
   // each block of a group holds `opts.blockBytes` of working planes, taken from the cache.
-  const owners = seams ? blocks.map((b) => ownersFromCut(seams, b)) : null
-  const groupingFor = (cacheBytes) =>
+  const cacheTotal = opts.cacheBytes ?? 1024 ** 3
+  const grouping =
     opts.groupBlocks === 'auto'
       ? chooseGroupSize(nbx, nby, blocks, passes, mosaic, {
-          cacheBytes,
+          cacheBytes: cacheTotal,
           blockBytes: opts.blockBytes ?? 0,
           entryBytes: opts.entryBytes ?? 0,
           mapsResident: !!opts.mapsResident,
           entrySizes: opts.entrySizes ?? null,
-          owners,
+          owners: seams ? blocks.map((b) => ownersFromCut(seams, b)) : null,
         })
       : { size: Math.max(1, Math.floor(opts.groupBlocks ?? 1)) }
-  // Planning a split (`opts.planShares`: [{ k, cacheBytes }], a worker count and each
-  // worker's cache): the count whose predicted time is least, each worker doing 1/k of the
-  // visits' work and of the reads its cache size predicts (chooseGroupSize's replay).
-  // More workers split the work but each holds a smaller cache and decodes more.
-  let grouping,
-    shareModel = null
-  if (opts.planOnly && opts.planShares?.length) {
-    const visits = blocks.reduce((n, b) => n + b.maps.length, 0)
-    shareModel = opts.planShares.map(({ k, cacheBytes }) => {
-      const g = groupingFor(cacheBytes),
-        reads = g.predicted?.[g.size] ?? 0
-      return { k, cacheBytes, grouping: g, reads, seconds: (ORTHO_VISIT_S * visits + ORTHO_READ_S * reads) / k }
-    })
-    const best = shareModel.reduce((a, b) => (b.seconds < a.seconds ? b : a))
-    grouping = best.grouping
-    shareModel = { workers: best.k, candidates: shareModel.map(({ grouping: _g, ...c }) => c) }
-  } else grouping = groupingFor(opts.cacheBytes ?? 1024 ** 3)
   const groups = blockGroups(nbx, nby, grouping.size)
+  const mapsOf = (gi) => unionMaps(groups[gi].map((bi) => blocks[bi]))
   if (opts.planOnly) {
-    // groupVisits: each group's map visits, the work a split deals out.
     return {
       plan: {
         survey: mosaic ? { balance, seams, fromMapRgb: surveyFromMapRgb } : null,
+        surveyReads,
+        heights,
         groupBlocks: grouping.size,
         groups: groups.length,
         predicted: grouping.predicted ?? null,
-        shareModel,
-        groupVisits: groups.map((g) => unionMaps(g.map((bi) => blocks[bi])).length * passes),
+        // Each group's maps, whose visits are the work a split deals out.
+        groupMaps: groups.map((_, gi) => mapsOf(gi)),
+        groupBlockLists: groups,
       },
     }
   }
   // This run's share of the groups (all of them unless the work is split), in order.
   const runGroups = opts.groupIndices ?? groups.map((_, gi) => gi)
-  const groupMaps = runGroups.map((gi) => unionMaps(groups[gi].map((bi) => blocks[bi])))
-  const sequence = visitSequence(groupMaps, passes)
-  const cacheBytes = (opts.cacheBytes ?? 1024 ** 3) - (grouping.size - 1) * (opts.blockBytes ?? 0)
-  // The visit cache (orthoVisits.js): the maps and photos each visit reads, kept
-  // while a later visit wants them (Belady), and the photos loaded ahead.
-  const visits = createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPerCell, opts, tick })
+  const groupMaps = runGroups.map(mapsOf)
+  const stage = opts.stage ?? null
+  const labelling = mosaic && stage !== 'colour',
+    colouring = stage !== 'labels'
+  const colourFrom = mosaic ? 1 : 0
+  const sequence = [
+    ...(labelling ? visitSequence(groupMaps, 0, 1) : []),
+    ...(colouring ? visitSequence(groupMaps, colourFrom, passes) : []),
+  ]
+  const cacheBytes = cacheTotal - (grouping.size - 1) * (opts.blockBytes ?? 0)
+  // The photos of the colour passes: of all the workers (hooks.photos), else this run's own,
+  // made once it is known what is read of them.
+  let photos = hooks.photos ?? null
+  const hasPhotos = !!(photos || loadImage)
+  // The visit cache (orthoVisits.js): the maps each visit reads, kept while a later visit
+  // wants them (Belady), and the photos loaded ahead.
+  const visits = createVisits({
+    sequence,
+    cacheBytes,
+    loadMap,
+    loadImage: hasPhotos ? (mi, m, per, o) => photos.get(mi, m, per, o) : null,
+    loadRgb: async (mi) => (await loadMap(mi, { rgb: true, depth: false })).rgb,
+    mapPxPerCell,
+    opts,
+    tick,
+  })
   const { fetch, planPhotos, visited, clock, ms } = visits
   total = (survey ? metas.length : 0) + sequence.length
 
   // Window buffers (orthoBlocks.js windowStates): one set per block of a group.
-  const states = windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode })
+  const states = windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage })
   const labelled = !!states[0]?.buf.labels
   const stats = createOrthoStats(W, H, labelled)
   const scratch = { P: [0, 0, 0], px: new Float32Array(4), g: {} }
   let sampled = 0,
     covered = 0
 
-  // `maxMaps`: the most maps one block sees, which the cache must hold for a block's
-  // passes to read each map once; `groups` / `groupMaps`: the same for a group.
+  // `maxMaps`: the most maps one block sees; `groups` / `groupMaps`: the same for a group.
   const runBlocks = runGroups.reduce((n, gi) => n + groups[gi].length, 0)
   hooks.onBlocksStart?.(runBlocks, {
     maxMaps: blocks.reduce((n, b) => Math.max(n, b.maps.length), 0),
@@ -490,18 +528,21 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // its visits are passed over in the plan, so the cache's view of what comes next stays
   // in step.
   const claims = opts.claims ?? null
+  const taken = new Map() // this run's groups so far → whether it claimed them
+  const mine = (gi) => {
+    if (!taken.has(gi)) taken.set(gi, !claims || Atomics.compareExchange(claims, gi, 0, 1) === 0)
+    return taken.get(gi)
+  }
   const ran = { groups: 0, blocks: 0, visits: 0 } // what this run did (not what others claimed)
-  for (const [k, gi] of runGroups.entries()) {
-    if (claims && Atomics.compareExchange(claims, gi, 0, 1) !== 0) {
-      visits.skip(groupMaps[k].length * passes)
-      continue
-    }
-    const group = groups[gi]
+  const count = (group) => {
     ran.groups++
     ran.blocks += group.length
     ran.visits += group.reduce((n, bi) => n + blocks[bi].maps.length, 0)
-    hooks.onGroup?.(gi, groups.length, group.length)
-    // The group's blocks with a surface, each in its own window buffers.
+  }
+  // Surface heights for the tiles of a normal block (orthoWindow.js winTiles).
+  const heightsAt = (x0, y0, w, h, data, mask) => sampleSurfaceWindow(surface, geom, x0, y0, w, h, data, mask)
+  // The group's blocks with a surface, each in its own window buffers.
+  const openWindows = (group) => {
     const active = []
     group.forEach((bi, si) => {
       const b = blocks[bi]
@@ -516,7 +557,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
         h: eh,
         data: buf.data.subarray(0, n),
         mask: buf.mask.subarray(0, n),
-        rgba: buf.rgba.subarray(0, n * 4).fill(0),
+        rgba: buf.rgba?.subarray(0, n * 4).fill(0) ?? null,
         scores: buf.scores?.subarray(0, n).fill(Infinity) ?? null,
         sums: buf.sums?.subarray(0, n * 4).fill(0) ?? null,
         labels: buf.labels?.subarray(0, n).fill(NO_LABEL) ?? null,
@@ -526,39 +567,123 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
       b.maps.forEach((mi, j) => {
         st.slot[mi] = j
       })
-      active.push({ b, win, n, st })
+      const of = b.of
+      winTiles(win, geom, gp, of && { x0: of.ex0, y0: of.ey0, w: of.ew, h: of.eh, heights: heightsAt })
+      active.push({ bi, b, win, n, st })
     })
-    for (const a of active) winTiles(a.win, geom, gp)
-    if (mosaic) {
-      await mosaicGroup(active, {
-        geom,
-        gp,
-        toSfm,
-        opts,
-        scratch,
-        fetch,
-        visited,
-        clock,
-        planPhotos,
-        balance,
-        seams,
-        seamCells,
-        multiband,
-        mode,
-        align,
-      })
-    } else {
-      const union = unionMaps(active.map((a) => a.b))
-      planPhotos(union)
-      for (const mi of union) {
-        const e = await fetch(mi, true)
-        const t = performance.now()
-        for (const a of active)
-          if (a.st.slot[mi] >= 0) colourFromMap(a.win, geom, e.m, e.photo, mi, affine, toSfm, opts, scratch)
-        clock('colour', t)
-        visited(mi, e)
+    return active
+  }
+  const closeWindows = (active) => {
+    for (const { b, st } of active) for (const mi of b.maps) st.slot[mi] = -1
+  }
+  const passCtx = {
+    geom,
+    gp,
+    metas,
+    toSfm,
+    opts,
+    scratch,
+    fetch,
+    visited,
+    clock,
+    planPhotos,
+    balance,
+    seams,
+    seamCells,
+    multiband,
+    mode,
+    align,
+  }
+
+  // A mosaic's labels, for all the groups before the first is coloured.
+  const labels = opts.labels ?? new Array(blocks.length).fill(null)
+  const users = opts.users ?? new Array(blocks.length).fill(null)
+  const needs = labelling && hasPhotos ? createNeeds(metas) : null
+  if (labelling) {
+    for (const [k, gi] of runGroups.entries()) {
+      if (!mine(gi)) {
+        visits.skip(groupMaps[k].length)
+        continue
+      }
+      if (!colouring) count(groups[gi])
+      const active = openWindows(groups[gi])
+      await labelGroup(active, passCtx)
+      const t = performance.now()
+      for (const a of active) {
+        users[a.bi] = collectNeeds(a.win, geom, gp, toSfm, metas, reachOf(a, passCtx), needs)
+        labels[a.bi] = encodeRuns(a.win.raw)
+      }
+      clock('needs', t)
+      closeWindows(active)
+    }
+    if (!colouring) {
+      visits.clear()
+      const { mapLoads, cacheHits } = visits.counts()
+      return {
+        labels: labels.flatMap((runs, block) => (runs ? [{ block, runs, users: users[block] }] : [])),
+        needs: needs?.pack() ?? [],
+        ...ran,
+        mapLoads,
+        cacheHits,
+        timings: roundAll(ms),
       }
     }
+  }
+
+  // Which maps give a group colour.
+  const groupUsers = (gi, k) =>
+    mosaic ? unionMaps(groups[gi].map((bi) => ({ maps: users[bi] ?? [] }))) : (groupMaps[k] ?? mapsOf(gi))
+  const uses = countUses(runGroups.flatMap((gi, k) => (taken.get(gi) === false ? [] : [groupUsers(gi, k)])))
+  let broker = null
+  if (!photos && loadImage) {
+    broker = createPhotoBroker({
+      uses,
+      limitBytes: opts.photoBytes ?? Infinity,
+      expected: opts.photoExpected ? (mi) => opts.photoExpected(mi, needs?.of(mi) ?? null) : undefined,
+    })
+    if (opts.photoExpected)
+      hooks.onPhotos?.([...uses.keys()].reduce((n, mi) => n + opts.photoExpected(mi, needs?.of(mi) ?? null), 0))
+    photos = createPhotoClient({ broker, decode: loadImage, needs, spill: hooks.spill ?? null, warn: hooks.warn })
+  }
+  for (const [k, gi] of runGroups.entries()) {
+    if (!mine(gi)) {
+      visits.skip(groupMaps[k].length * (passes - colourFrom))
+      continue
+    }
+    const group = groups[gi]
+    count(group)
+    hooks.onGroup?.(gi, groups.length, group.length)
+    const from = visits.at()
+    let active
+    for (;;) {
+      active = openWindows(group)
+      try {
+        if (mosaic) {
+          for (const a of active) decodeRuns(labels[a.bi], a.st.mb.raw.subarray(0, a.n))
+          await colourGroup(active, passCtx)
+        } else {
+          const union = unionMaps(active.map((a) => a.b))
+          planPhotos(union)
+          for (const mi of union) {
+            const e = await fetch(mi, true)
+            const t = performance.now()
+            for (const a of active)
+              if (a.st.slot[mi] >= 0) colourFromMap(a.win, geom, e.m, e.photo, mi, affine, toSfm, opts, scratch)
+            clock('colour', t)
+            visited(mi, e)
+          }
+        }
+        break
+      } catch (err) {
+        // A sample outside what was kept of a photo: that photo is read whole and the group
+        // starts over. It cannot happen while a lens is smooth over a few pixels.
+        if (!(err instanceof CutMiss)) throw err
+        closeWindows(active)
+        await visits.rewind(from)
+        await photos.widen(err.mi, metas[err.mi], mapPxPerCell(metas[err.mi]))
+      }
+    }
+    await photos?.used(groupUsers(gi, k))
     // Finish and hand on every block of the group, in block order.
     for (const bi of group) {
       const b = blocks[bi],
@@ -592,13 +717,13 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
           coreRgba.set(win.rgba.subarray(src * 4, (src + bw) * 4), r * bw * 4)
           if (coreLabels) coreLabels.set(win.labels.subarray(src, src + bw), r * bw)
         }
-        for (const mi of b.maps) a.st.slot[mi] = -1
       }
       if (onBlock) await onBlock({ col0, row0, width: bw, height: bh, rgba: coreRgba, labels: coreLabels })
     }
+    closeWindows(active)
   }
   visits.clear()
-  const { mapLoads, photoLoads, cacheHits, shrinks, cacheLimit } = visits.counts()
+  const { mapLoads, rgbLoads, cacheHits, shrinks, cacheLimit } = visits.counts()
   return {
     width: W,
     height: H,
@@ -614,12 +739,15 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     grouping: { size: grouping.size, groups: groups.length, cacheBytes, predicted: grouping.predicted ?? null },
     cacheShrinks: shrinks,
     cacheLimit,
-    ...(survey ? { surveyFromMapRgb } : {}),
+    ...(survey ? { surveyFromMapRgb, surveyReads } : {}),
     visits: ran.visits,
     mapLoads,
-    photoLoads,
+    rgbLoads,
+    photoLoads: photos?.counts.decoded ?? 0,
+    colourMaps: [...uses.keys()],
+    photos: photos ? { ...photos.counts, peakBytes: broker?.peakBytes() ?? null } : null,
     cacheHits,
-    timings: Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)])),
+    timings: roundAll(ms),
     ...(mosaic
       ? {
           mosaic: {
@@ -640,56 +768,84 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   }
 }
 
-// The mosaic's passes over a group's block windows (orthorectifyTiled's visits):
-// each pass visits each map once, and every block that sees it takes its share.
-async function mosaicGroup(active, ctx) {
-  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock, planPhotos } = ctx
-  const { balance, seams, seamCells, multiband } = ctx
-  for (const a of active) {
-    const { win, n, st } = a,
-      mbs = st.mb
-    Object.assign(win, {
-      raw: mbs.raw.subarray(0, n).fill(NO_LABEL),
-      score: mbs.score.subarray(0, n).fill(Infinity),
-      label: mbs.label.subarray(0, n),
-      sums: null,
-      msums: mbs.sums.subarray(0, n * 4).fill(0),
-      fallback: mbs.fallback.subarray(0, n * 3),
-      flags: mbs.flags.subarray(0, n).fill(0),
-      dist: mbs.dist.subarray(0, n),
-    })
+const roundAll = (ms) => Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)]))
+
+// The cells around those a map owns or stands in for that its colour passes read.
+const reachOf = ({ b, st }, { multiband, mode, seamCells }) => ({
+  maps: b.maps,
+  slot: st.slot,
+  reach: multiband ? multibandReach(mode.levels).ring : seamCells,
+})
+
+// A mosaic's pass 1 over a group's block windows: each map once, every block that sees it
+// takes its share (no photo). Leaves each window's `raw` and `label`.
+async function labelGroup(active, ctx) {
+  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock } = ctx
+  for (const { win, n, st } of active) {
+    win.raw = st.mb.raw.subarray(0, n).fill(NO_LABEL)
+    win.score = st.mb.score.subarray(0, n).fill(Infinity)
   }
-  const union = unionMaps(active.map((a) => a.b))
-  // Pass 1: labels (no photo).
-  for (const mi of union) {
+  for (const mi of unionMaps(active.map((a) => a.b))) {
     const e = await fetch(mi, false)
     const t = performance.now()
     for (const a of active) if (a.st.slot[mi] >= 0) labelFromMap(a.win, geom, e.m, mi, gp, toSfm, opts, scratch)
     clock('label', t)
     visited(mi, e)
   }
+  for (const a of active) settleLabels(a, ctx.seams)
+}
+
+// Each cell's label from the pass-1 labels: the graph cut's (O5), else those smoothed.
+function settleLabels({ b, win, n, st }, seams) {
+  const { ew, eh } = b
+  win.label = st.mb.label.subarray(0, n)
+  if (!seams) {
+    smoothLabels(win.raw, win.label, st.mb.tmp.subarray(0, n), ew, eh)
+    return
+  }
+  // O5: the coarse graph-cut label of each cell; its pass-1 label where the coarse
+  // cell has none, or names a map that sees nothing of this window (culled). The window is
+  // the normal block's: a part of it may see fewer maps, and a cell given to its pass-1
+  // label there would widen that photo's seam band.
+  const {
+    labels: cut,
+    grid: { f, cw },
+  } = seams
+  const seen = b.of ? new Set(b.of.maps) : null
+  const sees = seen ? (l) => seen.has(l) : (l) => st.slot[l] >= 0
+  for (let r = 0, i = 0; r < eh; r++) {
+    const crow = Math.floor((b.ey0 + r) / f) * cw
+    for (let c = 0; c < ew; c++, i++) {
+      const l = cut[crow + Math.floor((b.ex0 + c) / f)]
+      win.label[i] = l !== NO_LABEL && sees(l) ? l : win.raw[i]
+    }
+  }
+}
+
+// A mosaic's colour passes over a group's block windows, whose `raw` labels are in the
+// blocks' buffers: each pass visits each map once, and every block that sees it takes its
+// share.
+async function colourGroup(active, ctx) {
+  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock, planPhotos } = ctx
+  const { balance, seams, seamCells, multiband } = ctx
+  const union = unionMaps(active.map((a) => a.b))
   const band = multiband ? 0 : seamCells,
     seam3 = 3 * band
   const gains = balance?.gains ?? null
   for (const a of active) {
     const { b, win, n, st } = a,
+      mbs = st.mb,
       { ew, eh } = b,
       k = b.maps.length
-    if (seams) {
-      // O5: the coarse graph-cut label of each cell; its pass-1 label where the coarse
-      // cell has none, or names a map that sees nothing of this window (culled).
-      const {
-        labels: cut,
-        grid: { f, cw },
-      } = seams
-      for (let r = 0, i = 0; r < eh; r++) {
-        const crow = Math.floor((b.ey0 + r) / f) * cw
-        for (let c = 0; c < ew; c++, i++) {
-          const l = cut[crow + Math.floor((b.ex0 + c) / f)]
-          win.label[i] = l !== NO_LABEL && st.slot[l] >= 0 ? l : win.raw[i]
-        }
-      }
-    } else smoothLabels(win.raw, win.label, st.mb.tmp.subarray(0, n), ew, eh)
+    Object.assign(win, {
+      raw: mbs.raw.subarray(0, n),
+      sums: null,
+      msums: mbs.sums.subarray(0, n * 4).fill(0),
+      fallback: mbs.fallback.subarray(0, n * 3),
+      flags: mbs.flags.subarray(0, n).fill(0),
+      dist: mbs.dist.subarray(0, n),
+    })
+    settleLabels(a, seams)
     // Each map's box: its region grown by the seam band, joined with the cells it
     // holds as the pass-1 fallback.
     const own = new Int32Array(4 * k),
@@ -698,7 +854,10 @@ async function mosaicGroup(active, ctx) {
       own.set([ew, eh, -1, -1], 4 * j)
       fb.set([ew, eh, -1, -1], 4 * j)
     }
-    const grow = (arr, o, c, r) => {
+    const grow = (arr, l, c, r) => {
+      const j = st.slot[l]
+      if (j < 0) return // seen from the normal block, not from this part of it
+      const o = 4 * j
       if (c < arr[o]) arr[o] = c
       if (r < arr[o + 1]) arr[o + 1] = r
       if (c > arr[o + 2]) arr[o + 2] = c
@@ -708,8 +867,8 @@ async function mosaicGroup(active, ctx) {
       for (let c = 0; c < ew; c++, i++) {
         const l = win.label[i],
           rl = win.raw[i]
-        if (l !== NO_LABEL) grow(own, 4 * st.slot[l], c, r)
-        if (rl !== NO_LABEL && rl !== l) grow(fb, 4 * st.slot[rl], c, r)
+        if (l !== NO_LABEL) grow(own, l, c, r)
+        if (rl !== NO_LABEL && rl !== l) grow(fb, rl, c, r)
       }
     a.own = own
     a.fb = fb
@@ -895,12 +1054,6 @@ async function multibandGroup(active, union, gains, ctx) {
     }
   }
 }
-
-// The split's time model (opts.planShares), measured on quarry-347 at long side 12,000
-// (2026-10-21, six workers): a map visit's work (labels, colour, seams; a 2048² block)
-// ~0.17 s, and a unit of predicted reads (a map read 1, a photo decode 3) ~0.08 s.
-const ORTHO_VISIT_S = 0.17,
-  ORTHO_READ_S = 0.08
 
 export { affineToSfm, orthoMapPxPerCell } from './orthoColour.js'
 export {

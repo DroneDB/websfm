@@ -15,12 +15,6 @@ export default {
   },
   useDetail: 'Use {detail} detail',
   remakeDepth: 'Make depth maps at {detail}',
-  mesh: {
-    title: 'The mesh does not fit in memory',
-    quality: 'This browser cannot solve a mesh this fine. Build it again at {quality} quality?',
-    depth: 'This browser cannot solve a mesh this fine. Build it again with the octree depth lowered by one?',
-    run: 'Build again',
-  },
   gcp: {
     title: 'GCP accuracy',
     lede: '{n, plural, one {# point has} other {# points have}} no accuracy. Points without an accuracy have no effect on the adjustment.',

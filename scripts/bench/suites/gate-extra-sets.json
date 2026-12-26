@@ -1,0 +1,152 @@
+{
+  "about": "More sets for the regression gate, run with `gate.mjs --sets scripts/bench/suites/gate-extra-sets.json` where their photos are: close range, the example drone set (public/examples, `npm run fetch:examples`) and film scans, through detection, matching and the sparse model. Never a held-out set (the scoreboard's `heldout` tables): the gate is run during development.",
+  "sets": [
+    {
+      "id": "eth3d-courtyard",
+      "kind": "close range, outdoor",
+      "truth": "{data}/eth3d-full/courtyard",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/courtyard/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "eth3d-delivery_area",
+      "kind": "close range, outdoor",
+      "truth": "{data}/eth3d-full/delivery_area",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/delivery_area/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "eth3d-office",
+      "kind": "close range, indoor, low texture",
+      "truth": "{data}/eth3d-full/office",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/office/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "eth3d-pipes",
+      "kind": "close range, indoor, low texture",
+      "truth": "{data}/eth3d-full/pipes",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/pipes/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "eth3d-playground",
+      "kind": "close range, outdoor",
+      "truth": "{data}/eth3d-full/playground",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/playground/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "eth3d-terrace",
+      "kind": "close range, outdoor",
+      "truth": "{data}/eth3d-full/terrace",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/eth3d-full/terrace/images/dslr_images_undistorted",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "south-building",
+      "kind": "close range, repetitive facades, 128 photos",
+      "truth": "{data}/south-building-full/south-building/sparse/images.txt",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/south-building-full/south-building/images",
+        "sceneType": "object",
+        "match": {
+          "strategy": "exhaustive"
+        },
+        "recon": {
+          "posePriors": false
+        }
+      }
+    },
+    {
+      "id": "example-aukerman",
+      "kind": "drone, nadir, GPS",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "public/examples/aukerman",
+        "sceneType": "aerial",
+        "crs": "EPSG:32617",
+        "match": {
+          "strategy": "exhaustive"
+        }
+      }
+    },
+    {
+      "id": "film-casa-grande",
+      "kind": "historical aerial film scans",
+      "stages": ["detect", "match", "recon"],
+      "config": {
+        "images": "{data}/casa_grande/aerial/preproc/preprocessed_images",
+        "sceneType": "aerial",
+        "crs": "EPSG:6341",
+        "hist": {
+          "intrinsics": "{data}/casa_grande/aerial/preproc/camera_model_intrinsics.csv",
+          "mask": "{data}/casa_grande/aerial/preproc/image_mask.tif",
+          "maskPng": "{eval}/shared/masks/cg_aerial.png",
+          "gcps": "{data}/casa_grande/aerial/preproc/gcp.csv",
+          "checkEvery": 4
+        },
+        "headed": true,
+        "chromeArgs": ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--ignore-gpu-blocklist"],
+        "match": {
+          "strategy": "exhaustive"
+        }
+      }
+    }
+  ]
+}

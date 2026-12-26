@@ -37,28 +37,42 @@ export function poissonGrid(pos, depth) {
 const cellOf = (v, o, leaf) => Math.floor((v - o) / leaf)
 
 // Cut points along one axis that split `cells` (sorted cell indices) into `k` parts of
-// about equal count, as cell boundaries (a part is [cut[i], cut[i+1])).
-function quantileCuts(cells, k) {
+// about equal count, as cell boundaries (a part is [cut[i], cut[i+1])). No part is narrower
+// than `least` cells, so there may be fewer.
+function quantileCuts(cells, k, least) {
+  if (!cells.length) return [-Infinity, Infinity]
+  const end = cells[cells.length - 1] + 1
+  const parts = Math.max(1, Math.min(k, Math.floor((end - cells[0]) / least)))
   const cuts = []
-  for (let i = 1; i < k; i++) {
-    const c = cells[Math.floor((i * cells.length) / k)]
-    if (cuts.length === 0 || c > cuts[cuts.length - 1]) cuts.push(c)
+  let from = cells[0]
+  for (let i = 1; i < parts; i++) {
+    const even = cells[Math.floor((i * cells.length) / parts)]
+    from = Math.max(from + least, Math.min(even, end - (parts - i) * least))
+    cuts.push(from)
   }
   return [-Infinity, ...cuts, Infinity]
 }
 
 /**
- * The tiles for `pos` (samples, relative coordinates) at `depth` on `grid`, or null when
- * one solve fits: `heapFor(samples, depth)` (bytes) above `oneSolveBytes` tiles, each tile
- * planned to `heapTarget` with its overlap. `overlapCells` is the least overlap.
- * Returns { axes: [a, b], overlap, tiles: [{ core: { a0, a1, b0, b1 }, samples }] }.
+ * The tiles for `pos` (samples, relative coordinates) on `grid`, of the octree `load`
+ * (meshMemory.js octreeLoad), or null when one solve fits, or when no tile does.
+ * `bytesFor({ samples, nodes, entries })`: the bytes of a solve. Over `oneSolveBytes` it
+ * tiles, each tile with its overlap planned to `heapTarget`. `overlapCells` is the least
+ * overlap, and a tile without it at least `minCoreOverlaps` as wide: narrower ones would
+ * solve little but overlaps, and leave a seam every few cells.
+ * Returns { axes: [a, b], overlap, tiles: [{ core: { a0, a1, b0, b1 }, samples, bytes }] }.
  */
-export function planMeshTiles(pos, depth, grid, { heapFor, oneSolveBytes, heapTarget, overlapCells = 8 }) {
+export function planMeshTiles(
+  pos,
+  grid,
+  load,
+  { bytesFor, oneSolveBytes, heapTarget, overlapCells = 8, minCoreOverlaps = 4 },
+) {
   const n = pos.length / 3
-  if (!(n > 0) || heapFor(n, depth) <= oneSolveBytes) return null
+  const whole = bytesFor(load)
+  if (!(n > 0) || whole <= oneSolveBytes) return null
+  const [a, b] = load.axes
   const ext = [0, 1, 2].map((k) => grid.hi[k] - grid.lo[k])
-  const order = [0, 1, 2].sort((p, q) => ext[q] - ext[p])
-  const [a, b] = [order[0], order[1]]
   const { origin, leaf } = grid
   const ca = new Int32Array(n),
     cb = new Int32Array(n)
@@ -67,12 +81,17 @@ export function planMeshTiles(pos, depth, grid, { heapFor, oneSolveBytes, heapTa
     cb[i] = cellOf(pos[3 * i + b], origin[b], leaf)
   }
   const sortedA = Int32Array.from(ca).sort()
-  for (let tiles = Math.ceil(heapFor(n, depth) / heapTarget); tiles <= 4096; tiles = Math.ceil(tiles * 1.5)) {
+  const cellsA = sortedA[n - 1] - sortedA[0] + 1
+  const minCore = minCoreOverlaps * overlapCells
+  const first = Number.isFinite(whole) ? Math.max(2, Math.ceil(whole / heapTarget)) : 2
+  for (let tiles = first; tiles <= 4096; tiles = Math.ceil(tiles * 1.5)) {
     const na = Math.max(1, Math.round(Math.sqrt((tiles * ext[a]) / Math.max(ext[b], 1e-12))))
     const nb = Math.max(1, Math.ceil(tiles / na))
-    const cutsA = quantileCuts(sortedA, na)
+    if (na > 1 && cellsA / na < minCore) return null
+    const cutsA = quantileCuts(sortedA, na, minCore)
+    // The overlap from each tile's own span (in cells), at least `overlapCells`.
+    const ov = Math.max(overlapCells, Math.ceil(0.05 * (cellsA / na)))
     const out = []
-    const overlap = (span) => Math.max(overlapCells, Math.ceil(0.05 * span))
     let fits = true
     for (let i = 0; i + 1 < cutsA.length && fits; i++) {
       const [a0, a1] = [cutsA[i], cutsA[i + 1]]
@@ -81,22 +100,21 @@ export function planMeshTiles(pos, depth, grid, { heapFor, oneSolveBytes, heapTa
       const cutsB = quantileCuts(
         inStrip.sort((p, q) => p - q),
         nb,
+        minCore,
       )
-      for (let j = 0; j + 1 < cutsB.length; j++) {
-        const core = { a0, a1, b0: cutsB[j], b1: cutsB[j + 1] }
-        out.push({ core, samples: 0 })
+      for (let j = 0; j + 1 < cutsB.length && fits; j++) {
+        const [b0, b1] = [cutsB[j], cutsB[j + 1]]
+        let samples = 0
+        for (let s = 0; s < n; s++)
+          if (ca[s] >= a0 - ov && ca[s] < a1 + ov && cb[s] >= b0 - ov && cb[s] < b1 + ov) samples++
+        if (!samples) continue
+        // Its nodes reach two cells past its samples.
+        const bytes = bytesFor({ samples, ...load.loadIn(a0 - ov - 2, a1 + ov + 2, b0 - ov - 2, b1 + ov + 2) })
+        if (bytes > heapTarget) fits = false
+        out.push({ core: { a0, a1, b0, b1 }, samples, bytes })
       }
     }
-    // The overlap from each tile's own span (in cells), at least `overlapCells`.
-    const spanA = (sortedA[n - 1] - sortedA[0] + 1) / na
-    const ov = overlap(spanA)
-    for (const t of out) {
-      const { a0, a1, b0, b1 } = t.core
-      for (let s = 0; s < n; s++)
-        if (ca[s] >= a0 - ov && ca[s] < a1 + ov && cb[s] >= b0 - ov && cb[s] < b1 + ov) t.samples++
-      if (heapFor(t.samples, depth) > heapTarget) fits = false
-    }
-    if (fits) return { axes: [a, b], overlap: ov, tiles: out.filter((t) => t.samples > 0) }
+    if (fits) return { axes: [a, b], overlap: ov, tiles: out }
   }
   return null
 }

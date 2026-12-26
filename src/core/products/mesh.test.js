@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  poissonHeapBytes,
+  maskIsolated,
   parseMeshBuffer,
   transferVertexColors,
   generateMesh,
@@ -14,6 +14,8 @@ import {
   estimatePointSpacing,
   parseMeshStats,
 } from './mesh.js'
+import { octreeLoad, poissonHeapBytes, solverFor } from './meshMemory.js'
+import { removeIsolated } from './cloudEdit.js'
 import { MESH_TUNING } from '../tuning.js'
 import { MESH_DEFAULTS } from '../defaults.user.js'
 
@@ -565,23 +567,103 @@ describe('meshDepthBasis', () => {
   })
 })
 
-describe('poissonHeapBytes', () => {
-  it('covers the measured heaps, the real scene within a fifth', () => {
-    // Peak heaps (MB) for the samples generateMesh sends (about one per covered leaf):
-    // smooth synthetic terrains on the 32-bit build (Chrome 156), and the quarry's dense
-    // cloud at depth 10 (the same solve run natively).
-    for (const [samples, depth, mb] of [
-      [4 ** 8, 8, 980],
-      [4 ** 9, 9, 1742],
-      [550000, 10, 2860],
-      [1477940, 10, 14117],
-    ])
-      expect(poissonHeapBytes(samples, depth)).toBeGreaterThan(mb * 2 ** 20)
-    expect(poissonHeapBytes(1477940, 10)).toBeLessThan(1.2 * 14117 * 2 ** 20)
+// `n` points over a box, from a fixed seed.
+function scatter(n, size, seed = 1) {
+  let s = seed
+  const rnd = () => (s = (Math.imul(s, 48271) >>> 0) % 2147483647) / 2147483647
+  return Float32Array.from({ length: 3 * n }, (_, i) => rnd() * size[i % 3])
+}
+
+describe('maskIsolated', () => {
+  it('leaves out the points removeIsolated does', () => {
+    const pos = scatter(1200, [60, 60, 20])
+    const cloud = { count: 1200, pos }
+    const keep = new Uint8Array(1200).fill(1)
+    const lone = maskIsolated(pos, keep, 2)
+    const kept = pos.filter((_, i) => keep[Math.floor(i / 3)])
+    const expected = removeIsolated(cloud, { cell: 2 })
+    expect(lone).toBeGreaterThan(100)
+    expect(lone).toBe(1200 - expected.count)
+    expect(kept).toEqual(expected.pos)
   })
 
-  it('grows with the samples, up to what the depth can hold', () => {
-    expect(poissonHeapBytes(2e5, 9)).toBeGreaterThan(poissonHeapBytes(1e5, 9))
-    expect(poissonHeapBytes(1e9, 8)).toBe(poissonHeapBytes(2 * 4 ** 8, 8))
+  it('leaves the cloud as it is when no point would stay', () => {
+    const keep = new Uint8Array(2).fill(1)
+    expect(maskIsolated(Float32Array.of(0, 0, 0, 50, 50, 50), keep, 1)).toBe(0)
+    expect([...keep]).toEqual([1, 1])
   })
+})
+
+describe('octreeLoad', () => {
+  it.each([
+    ['flat', [30, 40, 3]],
+    ['upright', [2, 25, 45]],
+    ['a cube', [12, 12, 12]],
+    ['one point', [0, 0, 0]],
+  ])('counts the nodes and the matrix entries of %s', (_name, size) => {
+    const pos = scatter(size[0] ? 150 : 1, size)
+    const load = octreeLoad(pos, { origin: [-1, -1, -1], leaf: 1 })
+    const nodes = new Map()
+    const around = (p, visit) => {
+      for (let x = -2; x <= 2; x++)
+        for (let y = -2; y <= 2; y++) for (let z = -2; z <= 2; z++) visit([p[0] + x, p[1] + y, p[2] + z])
+    }
+    for (let i = 0; i < pos.length; i += 3)
+      around(
+        [0, 1, 2].map((k) => Math.floor(pos[i + k] + 1)),
+        (c) => nodes.set(c.join(), c),
+      )
+    let entries = 0
+    for (const c of nodes.values()) around(c, (o) => (entries += nodes.has(o.join()) ? 1 : 0))
+    expect(load).toMatchObject({ samples: pos.length / 3, nodes: nodes.size, entries })
+    // The columns of a region, along the two longest axes.
+    const [a, b] = load.axes
+    const within = new Map([...nodes].filter(([, c]) => c[a] >= 5 && c[a] < 20 && c[b] < 12))
+    let inside = 0
+    for (const c of within.values()) around(c, (o) => (inside += within.has(o.join()) ? 1 : 0))
+    const part = load.loadIn(5, 20, -Infinity, 12)
+    expect(part.nodes).toBe(within.size)
+    // Those that reach over the border count too: never fewer than there are.
+    expect(part.entries).toBeGreaterThanOrEqual(inside)
+    expect(part.entries).toBeLessThan(1.3 * inside + 1)
+    expect(load.loadIn(-Infinity, Infinity, -Infinity, Infinity)).toEqual({ nodes: nodes.size, entries })
+  })
+})
+
+describe('the memory of a solve', () => {
+  // Peak heaps (MB) of the two builds in Chrome 159, whole clouds and parts of them, at
+  // depths 7 to 9. null: the 32-bit build ran out of memory.
+  const MEASURED = [
+    [93_086, 9_556_152, 445, 403],
+    [309_434, 32_899_432, 1_064, 1_085],
+    [390_638, 40_165_508, 1_750, 1_787],
+    [805_249, 81_063_553, 3_556, 3_608],
+    [869_002, 100_584_052, 3_458, 3_264],
+    [1_092_209, 110_452_837, 3_650, 5_081],
+    [1_396_849, 147_971_533, null, 7_342],
+    [1_607_646, 162_822_862, null, 7_236],
+    [1_779_185, 172_695_395, null, 7_425],
+  ]
+
+  it.each(MEASURED)('covers %i nodes and %i entries, never by twice', (nodes, entries, mb32, mb64) => {
+    for (const [bits, mb] of [
+      [32, mb32],
+      [64, mb64],
+    ]) {
+      if (mb == null) continue
+      const share = (mb * 1e6) / poissonHeapBytes({ nodes, entries }, bits)
+      expect(share).toBeLessThan(1)
+      expect(share).toBeGreaterThan(0.6)
+    }
+  })
+
+  it.each(MEASURED)(
+    'gives %i nodes and %i entries to the 32-bit solver only where it holds them',
+    (nodes, entries, mb32) => {
+      const { bits, bytes } = solverFor({ nodes, entries }, true)
+      if (mb32 == null) expect(bits).toBe(64)
+      expect(bytes).toBe(poissonHeapBytes({ nodes, entries }, bits))
+      expect(solverFor({ nodes, entries }, false).bytes).toBe(bits === 32 ? bytes : Infinity)
+    },
+  )
 })

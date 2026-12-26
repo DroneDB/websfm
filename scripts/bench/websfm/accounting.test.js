@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { accountRun, mergeGpuTimes, stageTiming } from './accounting.js'
+import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
 
 const span = (s, e) => ({ startEpochMs: s * 1000, endEpochMs: e * 1000 })
 
@@ -17,6 +17,33 @@ describe('stageTiming', () => {
       engineSeconds: 0,
       engineSpans: [],
     })
+  })
+})
+
+describe('octreeStages', () => {
+  const build = (name, s, ok) => ({ name, ...span(s, s + 1), ok })
+
+  it('numbers the builds in time order, with the interval of each', () => {
+    const stages = octreeStages([{ ...build('c2-y', 5, true), digest: 'd2' }, build('c1-x', 1, true)])
+    expect(Object.keys(stages)).toEqual(['octree', 'octree[2]'])
+    expect(stages.octree).toMatchObject({ ...span(1, 2), engineSeconds: 1, ok: true, digest: null })
+    expect(stages['octree[2]'].digest).toBe('d2')
+  })
+
+  it('is a failure when the cloud is left without an octree, built or not', () => {
+    expect(octreeStages([build('c1-x', 1, false)], ['c1']).octree).toMatchObject({
+      ok: false,
+      error: 'the octree build failed',
+    })
+    expect(octreeStages([build(null, 1, false)], ['c1'])).toMatchObject({ octree: { ok: false } })
+    expect(octreeStages([build('c1-x', 1, true)], ['c2'])['octree[2]']).toMatchObject({
+      ok: false,
+      error: 'the cloud c2 has no octree',
+    })
+    // Stopped, and built again.
+    const again = octreeStages([build('c1-x', 1, false), build('c1-y', 3, true)])
+    expect(again.octree).toMatchObject({ ...span(3, 4), ok: true })
+    expect(again['octree-stopped']).not.toHaveProperty('ok')
   })
 })
 

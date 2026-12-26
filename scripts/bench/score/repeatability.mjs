@@ -87,6 +87,8 @@ runScorer(import.meta.url, {
   async run(v) {
     required(v, 'warps', 'keypoints')
     const { warps } = await readJson(v.warps)
-    return repeatability(warps, await readKeypoints(v.keypoints), { tolerance: numberArg(v, 'tolerance', 3) })
+    const keypoints = await readKeypoints(v.keypoints)
+    // The homographies are known exactly.
+    return { against: 'truth', ...repeatability(warps, keypoints, { tolerance: numberArg(v, 'tolerance', 3) }) }
   },
 })

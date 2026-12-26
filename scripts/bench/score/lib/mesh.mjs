@@ -6,6 +6,7 @@ import { createReadStream } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { convexHull } from '../../../../src/core/ocr/quad.js'
+import { meshTopology, triangleComponents } from '../../../../src/core/products/meshTopology.js'
 
 const SIZES = { char: 1, uchar: 1, short: 2, ushort: 2, int: 4, uint: 4, float: 4, double: 8 }
 const ALIASES = { int8: 'char', uint8: 'uchar', int16: 'short', uint16: 'ushort', int32: 'int', uint32: 'uint' }
@@ -161,4 +162,41 @@ export function cropPoints(pos, hulls) {
     out[n++] = pos[i + 2]
   }
   return out.subarray(0, n)
+}
+
+// The share of a surface's edges, and of its area seen from above, that may face the other
+// way: a few folded triangles of a real mesh do not turn a median.
+const MAX_FACING_AWAY = 0.01
+
+/**
+ * The mesh with its faces turned upwards, so that a signed distance is positive above it.
+ * Throws when they do not all face one side: the sign would then mean nothing.
+ */
+export function facingUp(mesh) {
+  const { inconsistentEdges, edges } = meshTopology(mesh)
+  const { compOfTri, nComp } = triangleComponents(mesh)
+  // The area of each piece on the ground plane, positive where it faces up.
+  const plan = new Float64Array(nComp)
+  const { pos, idx } = mesh
+  for (let t = 0; t < compOfTri.length; t++) {
+    if (compOfTri[t] < 0) continue
+    const [a, b, c] = [3 * idx[3 * t], 3 * idx[3 * t + 1], 3 * idx[3 * t + 2]]
+    plan[compOfTri[t]] +=
+      ((pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[b + 1] - pos[a + 1]) * (pos[c] - pos[a])) / 2
+  }
+  let up = 0,
+    down = 0
+  for (const v of plan) {
+    if (v > 0) up += v
+    else down -= v
+  }
+  if (inconsistentEdges > MAX_FACING_AWAY * edges || !(Math.min(up, down) <= MAX_FACING_AWAY * (up + down)))
+    throw new Error(
+      `the faces of the surface do not all face one side (${inconsistentEdges} of ${edges} edges join opposite faces, ` +
+        `${up.toFixed(1)} of ${(up + down).toFixed(1)} units² face up): no signed distance to it`,
+    )
+  if (up > down) return mesh
+  const turned = idx.slice()
+  for (let i = 0; i < turned.length; i += 3) [turned[i + 1], turned[i + 2]] = [idx[i + 2], idx[i + 1]]
+  return { pos, idx: turned }
 }

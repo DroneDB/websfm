@@ -2,39 +2,37 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { writeCog, writeGeoTiff, geoKeysForEpsg } from '../../../src/core/products/geotiff.js'
 import { distortPixel } from '../../../src/core/sfm/distortion.js'
-import { denseScore } from './dense.mjs'
+import { cloudExport, denseScore } from './dense.mjs'
 import { depthScore, rawPixel } from './depth.mjs'
 import { meshDistance } from './mesh-distance.mjs'
 import { resultJson } from './lib/cli.mjs'
 import { readMesh } from './lib/mesh.mjs'
 import { openGeoTiff, plane } from './lib/raster.mjs'
-import { gridMesh } from './lib/testScenes.mjs'
+import { exportedCamera, gridMesh } from './lib/testScenes.mjs'
 
 const options = { samples: 20_000, thresholds: [0.05, 0.25, 0.5] }
 const flat = gridMesh({})
 
 describe('mesh distance', () => {
-  // [name, test mesh, testToTruth mean, truthToTest share within 0.05, truth samples cropped %]
+  // [name, test mesh, testToTruth mean, truthToTest share within 0.05, test samples cropped %, crop]
   it.each([
     ['truth against truth', flat, 0, 100, 0],
     ['a parallel plane', gridMesh({ z: () => 0.3 }), 0.3, 0, 0],
     // A 4 × 4 hole of a 10 × 10 plane: 16 % of the surface, less the 5 cm at its rim.
     ['a hole in the middle', gridMesh({ hole: (x, y) => Math.abs(x - 5) < 2 && Math.abs(y - 5) < 2 }), 0, 84.8, 0],
-    ['a missing half is cropped and reported', gridMesh({ x1: 5, n: 40 }), 0, 100, 50],
-  ])('%s', (_, test, mean, completeness, cropped) => {
-    const out = meshDistance(flat, test, options)
+    // Half of the surface, and the 5 cm beside it.
+    ['a missing half is incomplete', gridMesh({ x1: 5 }), 0, 50.5, 0],
+    ['a missing half, on the common footprint only', gridMesh({ x1: 5 }), 0, 100, 0, 'common'],
+    ['a surface twice as wide', gridMesh({ x1: 20 }), 0, 100, 50],
+  ])('%s', (_, test, mean, completeness, cropped, crop) => {
+    const out = meshDistance(flat, test, { ...options, crop })
     expect(out.testToTruth.mean).toBeCloseTo(mean, 5)
     expect(out.testToTruth.p95).toBeCloseTo(mean, 5)
     expect(Math.abs(out.truthToTest.withinPct[0.05] - completeness)).toBeLessThan(1)
-    expect(Math.abs(out.truthToTest.outsideCropPct - cropped)).toBeLessThan(1)
-  })
-
-  it('counts a missing part as incomplete when nothing is cropped', () => {
-    const out = meshDistance(flat, gridMesh({ x1: 5 }), { ...options, crop: 'none' })
-    expect(Math.abs(out.truthToTest.withinPct[0.5] - 55)).toBeLessThan(1.5)
-    expect(out.testToTruth.withinPct[0.05]).toBe(100)
+    expect(Math.abs(out.testToTruth.outsideCropPct - cropped)).toBeLessThan(1)
   })
 
   it.each([
@@ -45,25 +43,61 @@ describe('mesh distance', () => {
   })
 })
 
-// Points every 4 cm over the plane, `z` above it.
-function cloudOn(z, hole = () => false) {
+// Points every 4 cm over the plane, `z` above it (give or take up to `noise`).
+function cloudOn(z, hole = () => false, noise = 0) {
+  const rand = seededRandom(3)
   const out = []
-  for (let x = 0; x <= 10; x += 0.04) for (let y = 0; y <= 10; y += 0.04) if (!hole(x, y)) out.push(x, y, z)
+  for (let x = 0; x <= 10; x += 0.04)
+    for (let y = 0; y <= 10; y += 0.04) if (!hole(x, y)) out.push(x, y, z + (2 * rand() - 1) * noise)
   return Float64Array.from(out)
 }
+const none = () => false
 
 describe('dense cloud', () => {
-  const dense = (cloud) => denseScore(cloud, flat, { thresholds: [0.05, 0.1], samples: 20_000 })
+  const dense = (cloud, surface = flat, exported) =>
+    denseScore(cloud, surface, { thresholds: [0.05, 0.1], samples: 20_000, exported })
+  const turned = { pos: flat.pos, idx: flat.idx.map((_, i) => flat.idx[i - (i % 3) + [0, 2, 1][i % 3]]) }
   it.each([
-    // [name, cloud, median and NMAD, coverage within 0.1]
-    ['truth against truth', cloudOn(0), 0, 100],
-    ['2 cm above', cloudOn(0.02), 0.02, 100],
-    ['a quarter missing', cloudOn(0, (x, y) => x > 5 && y > 5), 0, 75.8],
-  ])('%s', (_, cloud, distance, coverage) => {
-    const out = dense(cloud)
-    expect(out.median).toBeCloseTo(distance, 5)
-    expect(out.nmad).toBeCloseTo(1.4826 * distance, 5)
+    // [name, cloud, surface, bias, NMAD (of even noise ±n: 1.4826 n/2), coverage within 0.1]
+    ['truth against truth', cloudOn(0), flat, 0, 0, 100],
+    ['2 cm above', cloudOn(0.02), flat, 0.02, 0, 100],
+    ['2 cm below', cloudOn(-0.02), flat, -0.02, 0, 100],
+    ['2 cm above a surface wound the other way', cloudOn(0.02), turned, 0.02, 0, 100],
+    ['2 cm above with 1 cm of noise', cloudOn(0.02, none, 0.01), flat, 0.02, 1.4826 * 0.005, 100],
+    ['no bias with 1 cm of noise', cloudOn(0, none, 0.01), flat, 0, 1.4826 * 0.005, 100],
+    ['a quarter missing', cloudOn(0, (x, y) => x > 5 && y > 5), flat, 0, 0, 75.8],
+  ])('%s', (_, cloud, surface, bias, nmad, coverage) => {
+    const out = dense(cloud, surface)
+    expect(Math.abs(out.bias - bias)).toBeLessThan(2e-4)
+    expect(Math.abs(out.nmad - nmad)).toBeLessThan(2e-4)
+    expect(Math.abs(out.unsigned.median - Math.max(Math.abs(bias), nmad / 1.4826))).toBeLessThan(2e-4)
     expect(Math.abs(out.coveragePct[0.1] - coverage)).toBeLessThan(1)
+  })
+  it('refuses the coverage of a part of the points, and tells how many the run has', () => {
+    const cloud = cloudOn(0),
+      count = cloud.length / 3
+    const stage = { file: '/runs/x.dense.project.bin', points: 4 * count - 1, stride: 4 }
+    const exported = cloudExport({ stages: { 'export:dense': stage } }, 'copy/x.dense.project.bin', count)
+    const out = dense(cloud, flat, exported)
+    expect(out.coveragePct.available).toBe(false)
+    expect([out.points, out.exportedPoints]).toEqual([4 * count - 1, count])
+    // Without the run nothing says that the file is complete.
+    expect(dense(cloud, flat, cloudExport(null, 'x.dense.project.bin', count)).coveragePct.available).toBe(false)
+    expect(() => cloudExport({ stages: { e: { ...stage, points: 7 } } }, 'x.dense.project.bin', count)).toThrow(
+      /another run/,
+    )
+  })
+  it.each([
+    ['half its faces turned', { pos: flat.pos, idx: flat.idx.map((v, i) => (i % 6 < 3 ? v : turned.idx[i])) }],
+    [
+      'a piece turned over',
+      {
+        pos: Float64Array.from([...flat.pos, ...gridMesh({ x0: 20, x1: 30 }).pos]),
+        idx: Uint32Array.from([...flat.idx, ...turned.idx.map((v) => v + flat.pos.length / 3)]),
+      },
+    ],
+  ])('refuses a surface with %s', (_, surface) => {
+    expect(() => dense(cloudOn(0), surface)).toThrow(/do not all face one side/)
   })
   it('refuses an empty cloud', () => {
     expect(() => dense(new Float64Array(0))).toThrow(/no points/)
@@ -94,10 +128,11 @@ describe('depth maps', () => {
   ]
   const truth = {
     cameras: new Map(centres.map((C, i) => [`p${i}`, { C }])),
+    names: ['p0'],
     map: async () => ({ width: 200, height: 150, depth: truthDepth, pixel: rawPixel }),
   }
   // A run in units twice as long, with a map of its own size and pinhole K.
-  const cameras = new Map(centres.map((C, i) => [`p${i}`, { C: C.map((v) => v / 2), lens }]))
+  const cameras = new Map(centres.map((C, i) => [`p${i}`, { C: C.map((v) => v / 2), ...exportedCamera({}, lens) }]))
   const K = { fx: 80, fy: 80, cx: 49.5, cy: 36.5 }
   const map = (factor, keep = () => true) => {
     const depth = new Float32Array(100 * 74)
@@ -110,17 +145,19 @@ describe('depth maps', () => {
     ['truth against truth', map(1), 100, 100],
     ['2 % too far', map(1.02), 0, 100],
     ['half the pixels', map(1, (u) => u < 50), 100, 50],
-  ])('%s', async (_, maps, within, coverage) => {
-    const out = await depthScore({ maps, cameras, truth })
+    ['an empty map', map(1, () => false), 0, 0],
+    ['a photo with no map', map(1), 100, 50, ['p0', 'p1']],
+  ])('%s', async (_, maps, within, coverage, names = ['p0']) => {
+    const out = await depthScore({ maps, cameras, truth: { ...truth, names } })
+    expect(out.missing).toEqual(names.filter((n) => !maps.has(n)))
     expect(out.scale).toBeCloseTo(2, 6)
     expect(out.withinPct).toBeCloseTo(within, 0)
     expect(Math.abs(out.coveragePct - coverage)).toBeLessThan(1)
   })
 
   it.each([
-    ['no lens per camera', map(1), new Map([...cameras].map(([n, c]) => [n, { C: c.C }])), /no lens/],
-    ['an empty map', map(1, () => false), cameras, /no pixel has a depth/],
-    ['no camera in common', map(1), new Map([['x', { C: [0, 0, 0], lens }]]), /only 0 cameras/],
+    ['a camera with no size', map(1), new Map([...cameras].map(([n, c]) => [n, { ...c, width: null }])), /no lens/],
+    ['no camera in common', map(1), new Map([['x', cameras.get('p0')]]), /only 0 cameras/],
   ])('refuses %s', async (_, maps, run, message) => {
     await expect(depthScore({ maps, cameras: run, truth })).rejects.toThrow(message)
   })

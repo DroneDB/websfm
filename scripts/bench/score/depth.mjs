@@ -1,5 +1,6 @@
 // The depth maps of a run against true depth (the synthetic survey) or a reference run's:
-// the share of pixels within 1 % of it, and the coverage. A pixel of a map is a pixel of its
+// the share of pixels within 1 % of it, and the coverage. A photo that the run has no map for
+// counts as one with no depth estimated, and is listed. A pixel of a map is a pixel of its
 // photo, so its true depth is read at the pixel of the raw photo that the run's lens sends
 // it to, whatever pose the run gave the photo. The run's depths are brought to the truth's
 // units by the similarity between the two sets of camera centres.
@@ -14,9 +15,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fromFile } from 'geotiff'
 import { fitSimilarity } from '../../../src/core/products/georef.js'
 import { distortPixel, undistortPixel } from '../../../src/core/sfm/distortion.js'
-import { stem } from '../ref/ref-score.mjs'
 import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { byStem, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { byStem, lensOf, readCameras, readJson, readRun } from './lib/inputs.mjs'
 
 const NEEDED =
   'a depth export is needed: a folder with index.json {maps: [{name, file, width, height, K}]} and each file the ' +
@@ -83,15 +83,12 @@ export function compareDepth(map, lens, truth, scale, tolerance = 0.01) {
   return { known, estimated, within }
 }
 
-const shares = ({ known, estimated, within }) => {
-  if (!known) throw new Error('no pixel has a true depth')
-  if (!estimated) throw new Error('no pixel has a depth where the truth has one')
-  return {
-    withinPct: (100 * within) / estimated,
-    coveragePct: (100 * estimated) / known,
-    withinOfTruthPct: (100 * within) / known,
-  }
-}
+// Of nothing estimated, nothing is right: 0, so that the worst map does not stop the score.
+const shares = ({ known, estimated, within }) => ({
+  withinPct: estimated ? (100 * within) / estimated : 0,
+  coveragePct: known ? (100 * estimated) / known : null,
+  withinOfTruthPct: known ? (100 * within) / known : null,
+})
 
 /** The raw photo pixel of a run's normalised pinhole point, through its own lens. */
 export function rawPixel(xn, yn, lens) {
@@ -101,8 +98,9 @@ export function rawPixel(xn, yn, lens) {
 
 /**
  * @param maps  Map stem → {width, height, K, load()}
- * @param cameras  Map stem → {C, lens} of the run
- * @param truth  {cameras: Map stem → {C}, map(stem, lens) → {width, height, depth, pixel}}
+ * @param cameras  Map stem → {C, lens or K and dist} of the run
+ * @param truth  {cameras: Map stem → {C}, names: the stems it has a depth for,
+ *   map(stem) → {width, height, depth, pixel}}
  */
 export async function depthScore({ maps, cameras, truth, tolerance = 0.01 }) {
   const common = [...cameras.keys()].filter((n) => truth.cameras.has(n)).sort()
@@ -110,23 +108,41 @@ export async function depthScore({ maps, cameras, truth, tolerance = 0.01 }) {
   if (!sim) throw new Error(`only ${common.length} cameras match the truth by name: no scale between the two`)
   const total = { known: 0, estimated: 0, within: 0 },
     perMap = {}
-  for (const name of [...maps.keys()].sort()) {
-    const map = maps.get(name),
-      camera = cameras.get(name)
-    if (!camera) throw new Error(`the run has no camera for the depth map "${name}"`)
-    if (!camera.lens)
-      throw new Error('the run output has no lens per camera (stages.recon.model[name].lens), so no raw pixel is known')
+  const names = [...truth.names].sort()
+  const lenses = new Map(
+    [...maps.keys()].map((name) => {
+      if (!cameras.has(name)) throw new Error(`the run has no camera for the depth map "${name}"`)
+      return [name, lensOf(cameras.get(name), name)]
+    }),
+  )
+  const [likeMap] = maps.values(),
+    [likeLens] = lenses.values()
+  const missing = names.filter((n) => !maps.has(n))
+  for (const name of names) {
+    // A photo with no map has the pixels that a map like the others would have, all empty.
+    const map = maps.get(name) ?? { ...likeMap, load: async () => new Float32Array(likeMap.width * likeMap.height) }
     const counts = compareDepth(
       { ...map, depth: await map.load() },
-      camera.lens,
-      await truth.map(name, camera.lens),
+      lenses.get(name) ?? likeLens,
+      await truth.map(name),
       sim.scale,
       tolerance,
     )
     perMap[name] = shares(counts)
     for (const k of Object.keys(total)) total[k] += counts[k]
   }
-  return { maps: maps.size, tolerance, scale: sim.scale, ...shares(total), perMap }
+  if (!total.known) throw new Error('no pixel has a true depth')
+  return {
+    photos: names.length,
+    maps: names.length - missing.length,
+    missing,
+    // Maps that nothing can be said of.
+    withoutTruth: [...maps.keys()].filter((n) => !names.includes(n)).sort(),
+    tolerance,
+    scale: sim.scale,
+    ...shares(total),
+    perMap,
+  }
 }
 
 runScorer(import.meta.url, {
@@ -147,8 +163,8 @@ runScorer(import.meta.url, {
       const files = await truthDepthFiles(v['truth-depth'])
       truth = {
         cameras: file.cameras,
+        names: files.keys(),
         async map(name) {
-          if (!files.has(name)) throw new Error(`no true depth for "${name}" in ${v['truth-depth']}`)
           return {
             width: file.lens.width,
             height: file.lens.height,
@@ -163,17 +179,16 @@ runScorer(import.meta.url, {
       const refRun = await readRun(v['reference-run'])
       truth = {
         cameras: refRun.cameras,
+        names: reference.keys(),
         async map(name) {
-          const m = reference.get(stem(name))
-          if (!m) throw new Error(`the reference has no depth map "${name}"`)
+          const m = reference.get(name)
+          const to = lensOf(refRun.cameras.get(name) ?? {}, name)
           return {
             width: m.width,
             height: m.height,
             depth: await m.load(),
             // Through the raw photo, where the two runs' lenses meet.
             pixel: (xn, yn, lens) => {
-              const to = refRun.cameras.get(name)?.lens
-              if (!to) throw new Error(`the reference run has no lens for "${name}"`)
               const [u, w] = rawPixel(xn, yn, lens)
               const p = undistortPixel(u, w, to, to)
               return [m.K.fx * ((p.x - to.cx) / to.fx) + m.K.cx, m.K.fy * ((p.y - to.cy) / to.fy) + m.K.cy]
@@ -182,6 +197,9 @@ runScorer(import.meta.url, {
         },
       }
     }
-    return depthScore({ maps, cameras: run.cameras, truth, tolerance: numberArg(v, 'tolerance', 0.01) })
+    return {
+      against: synthetic ? 'truth' : 'reference',
+      ...(await depthScore({ maps, cameras: run.cameras, truth, tolerance: numberArg(v, 'tolerance', 0.01) })),
+    }
   },
 })

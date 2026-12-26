@@ -21,6 +21,7 @@
 
 import { ensureDevice, lossDetailSoon } from './device.js'
 import { GPU_UPLOAD_CHUNK_BYTES, writeBufferChunked } from './upload.js'
+import { passTimer, takeGpuTimesNow } from './gpuTiming.js'
 import shaderSrc from './match.wgsl?raw'
 import { descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
 import { descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
@@ -83,6 +84,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   const err = await device.popErrorScope()
   if (err) return { ok: false, reason: `shader/pipeline: ${err.message}` }
   if (run) releaseEntries(run)
+  takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
   const budgetBytes = Math.max(16 * 2 ** 20, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
   run = {
@@ -113,7 +115,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
 /** End a run: free every cached buffer, return the run's counters. */
 export function endGpuMatchRun({ runId }) {
   if (!run || run.runId !== runId) return null
-  const stats = { ...run.stats, cachedAtEnd: run.entries.size }
+  const gpuTimes = takeGpuTimesNow() // each call waited for its own
+  const stats = { ...run.stats, cachedAtEnd: run.entries.size, ...(gpuTimes && { gpuTimes }) }
   releaseEntries(run)
   run = null
   return stats
@@ -363,6 +366,10 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   device.queue.writeBuffer(paramBuf, 0, params)
   r.stagedBytes += params.byteLength
 
+  // A subset-gate call matches per-image samples (`<uuid>@gate<size>`) or unnamed ones.
+  const timer = passTimer(device)
+  const passType = idA == null || idA.includes('@gate') ? 'match.gate' : 'match.full'
+  const passTimes = []
   const t0 = performance.now()
   for (let c = 0; c < nChunks; c++) {
     const nBlocks = Math.min(blocksPerChunk, totalBlocks - c * blocksPerChunk)
@@ -380,7 +387,8 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
       ],
     })
     const enc = device.createCommandEncoder()
-    const pass = enc.beginComputePass()
+    const timed = timer?.begin(passType)
+    const pass = enc.beginComputePass(timed?.descriptor)
     pass.setPipeline(nn2)
     pass.setBindGroup(0, bgTile)
     pass.dispatchWorkgroups(nBlocks)
@@ -398,12 +406,14 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
       pass.dispatchWorkgroups(Math.ceil(nB / 64))
     }
     pass.end()
+    timed?.resolve(enc)
     if (c === nChunks - 1) {
       enc.copyBufferToBuffer(rowOut, 0, readBuf, 0, rowBytes)
       if (doCols) enc.copyBufferToBuffer(colOut, 0, readBuf, rowBytes, colBytes)
     }
     // One submit per chunk: the watchdog bound is per submission on some drivers.
     device.queue.submit([enc.finish()])
+    if (timed) passTimes.push(timed.read())
     r.seq++
   }
   const callSeq = r.seq
@@ -441,6 +451,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   if (callSeq > r.settledSeq) r.settledSeq = callSeq
   if (r.settledSeq === r.seq) r.stagedBytes = 0
   const gpuMs = performance.now() - t0
+  if (passTimes.length) await Promise.all(passTimes)
   const raw = readBuf.getMappedRange().slice(0)
   readBuf.unmap()
   const normsA = A.norms

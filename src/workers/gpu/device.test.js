@@ -81,3 +81,42 @@ describe('a failed acquisition', () => {
     expect(adapters).toBe(2) // a device in hand is kept
   })
 })
+
+describe('timestamp-query', () => {
+  // The features each requestDevice asked for, on an adapter that has `features`.
+  async function acquire({ measure, features = ['timestamp-query'], refuse = false }) {
+    vi.resetModules()
+    const asked = []
+    vi.stubGlobal('navigator', {
+      gpu: {
+        requestAdapter: async () => ({
+          limits: {},
+          info: {},
+          features: new Set(features),
+          requestDevice: async ({ requiredFeatures = [] }) => {
+            asked.push(requiredFeatures)
+            if (refuse && requiredFeatures.length) throw new Error('no such feature')
+            return { limits: {}, lost: new Promise(() => {}) }
+          },
+        }),
+      },
+    })
+    const timing = await import('./gpuTiming.js')
+    const device = await import('./device.js')
+    timing.setGpuMeasurement(measure)
+    expect(await device.ensureDevice()).not.toBeNull()
+    return asked
+  }
+
+  it('is asked for only while measuring, and only of an adapter that has it', async () => {
+    expect(await acquire({ measure: false })).toEqual([[]])
+    expect(await acquire({ measure: true, features: [] })).toEqual([[]])
+    expect(await acquire({ measure: true })).toEqual([['timestamp-query']])
+  })
+
+  it('is left out when the device is refused with it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    expect(await acquire({ measure: true, refuse: true })).toEqual([['timestamp-query'], []])
+    vi.restoreAllMocks()
+  })
+})

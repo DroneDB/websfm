@@ -16,6 +16,7 @@ import { TEXTURE_TUNING } from '../../core/tuning.js'
 import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
 import { createTextureDepthGpu, compareDepth } from '../gpu/textureDepthGpu.js'
+import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { formatBytes } from '../../core/dense/memBudget.js'
 
 // GPU vs CPU depth on the first view the mesh covers enough of to judge
@@ -106,6 +107,7 @@ export function makeTextureOps({ rasterize } = {}) {
     const log = (m, level = 'info') => emit('log', [m, level, 'Products'])
     const hooks = viewHooks(views, settings, rasterize, log, { quietGpu: true })
     const o = { ...TEXTURE_TUNING, ...TEXTURE_DEFAULTS, ...settings }
+    takeGpuTimesNow() // passes of an earlier job are not this share's
     try {
       const part = await faceCandidatesPart(meshGeometry(pos, idx), idx, coreViewsOf(views), viewList, o, {
         validLut: hooks.validLut,
@@ -113,7 +115,8 @@ export function makeTextureOps({ rasterize } = {}) {
         viewImage: o.photoConsistency ? hooks.viewImage : undefined,
         onProgress: (d, t) => emit('progress', [d, t]),
       })
-      return { result: { part, gpu: hooks.gpuStatus() }, transfer: partBuffers(part) }
+      const gpuTimes = await takeGpuTimes() // a measurement run's pass times, else null
+      return { result: { part, gpu: hooks.gpuStatus(), ...(gpuTimes && { gpuTimes }) }, transfer: partBuffers(part) }
     } finally {
       hooks.destroy()
     }

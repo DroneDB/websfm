@@ -2,9 +2,9 @@
 // scheduled tasks and the processes of the bench. Nothing here reads localized text.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   BALANCED,
@@ -20,7 +20,10 @@ import {
   rootsOf,
 } from './shared.mjs'
 
-export const ROOT = join(dirname(import.meta.filename), '..')
+// This folder is agent\<hash of its content>\: code that a run uses is never written over.
+export const AGENT = dirname(import.meta.filename)
+const AGENTS = dirname(AGENT)
+export const ROOT = dirname(AGENTS)
 export const RUNS = join(ROOT, 'runs')
 export const TMP = join(ROOT, 'tmp')
 export const LOCK = join(ROOT, 'state', 'run.lock')
@@ -30,25 +33,58 @@ const MARKER = join(ROOT, 'state', 'power.json')
 // put their temporary files in the bench's own folder.
 process.env.TEMP = process.env.TMP = TMP
 
-const run = (exe, args) =>
-  execFileSync(exe, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+// Each program has a time limit: one that hangs must not hold up what comes after it.
+const run = (exe, args, timeout = 10_000) =>
+  execFileSync(exe, args, { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout })
 
-export function powershell(script) {
+export function powershell(script, timeout = 60_000) {
   mkdirSync(TMP, { recursive: true })
   const all = `$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; ${script}`
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShell(all)])
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodePowerShell(all)], timeout)
 }
 
 /** The objects a PowerShell expression gives, as an array. */
 const objects = (expression) =>
   JSON.parse(powershell(`ConvertTo-Json -Compress -InputObject @(${expression})`).trim() || '[]')
 
-/** Write a file so that a reader, or a crash, sees the old content or the whole new one. */
+// Another program (a reader, a virus scanner) has the file open: over in a moment.
+const IN_USE = ['EPERM', 'EACCES', 'EBUSY']
+const TRIES = 50
+// Without giving way, so that it also works on the way out of a process.
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/**
+ * Write a file so that a reader, or a crash, sees the old content or the whole new one. A file
+ * that is in use is tried again for 5 s.
+ */
 export function writeAtomic(file, text) {
   mkdirSync(dirname(file), { recursive: true })
-  writeFileSync(`${file}.new`, text)
-  renameSync(`${file}.new`, file)
+  for (let left = TRIES; ; left--) {
+    try {
+      writeFileSync(`${file}.new`, text)
+      renameSync(`${file}.new`, file)
+      return
+    } catch (e) {
+      if (!IN_USE.includes(e.code) || left <= 1) throw e
+      pause(100)
+    }
+  }
 }
+
+/** Write the time in place: for a file whose presence or age is all that is read. */
+export const stamp = (file) => writeFileSync(file, String(Date.now()))
+
+/** A sign of life. One that cannot be written is left out: the next one follows. */
+export function beat(file) {
+  try {
+    stamp(file)
+  } catch {
+    /* in use */
+  }
+}
+
+/** How long ago a file was written, in ms; Infinity without one. */
+export const age = (file) => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? -Infinity)
 
 /** Delete a file or folder; one that a program still closes is tried again for a while. */
 export const remove = (path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
@@ -57,10 +93,11 @@ export const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(fi
 
 export const activeScheme = () => parseSchemeGuid(run('powercfg.exe', ['/getactivescheme']))
 
-/** Whether the laptop is on mains power. */
+/** Whether the laptop is on mains power. Its agent asks it while it gives no sign of life: 10 s at most. */
 export const acPower = () =>
   powershell(
     'Add-Type -AssemblyName System.Windows.Forms; [string][System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus',
+    10_000,
   ).trim() === 'Online'
 
 /** The temperature the first NVIDIA GPU is held at (the one the sampler reads), or null. */
@@ -83,16 +120,17 @@ export function setBalanced() {
   return marker
 }
 
-/** Put the noted scheme back. → { former, active } or null when nothing was noted. */
+/** Put the noted scheme back. → { former, found: the one before, active }, or null when nothing was noted. */
 export function restoreScheme() {
   const marker = readMarker()
-  const action = restoreAction(marker, marker && activeScheme())
-  if (!action) return null
+  if (!marker) return null
+  const found = activeScheme()
+  const action = restoreAction(marker, found)
   if (action.setTo) run('powercfg.exe', ['/setactive', action.setTo])
   const active = activeScheme()
   if (action.setTo && active !== action.setTo) throw new Error(`the power scheme ${action.setTo} did not come back`)
   rmSync(MARKER)
-  return { former: marker.former, active }
+  return { former: marker.former, found, active }
 }
 
 export const tasks = () =>
@@ -186,3 +224,17 @@ export const benchProcesses = () =>
   programs()
     .filter((p) => namesBelow(p.commandLine, ROOT))
     .map(({ pid, name }) => ({ pid, name }))
+
+/**
+ * Remove the agent folders beside this one, but for those of `kept` (their names) and those a
+ * program runs from. Only for the holder of the lock.
+ */
+export async function removeOldAgents(kept) {
+  const others = readdirSync(AGENTS).filter((name) => name !== basename(AGENT) && !kept.includes(name))
+  if (!others.length) return
+  const running = programs().map((p) => (p.commandLine ?? '').replaceAll('/', '\\').toLowerCase())
+  for (const name of others) {
+    const path = join(AGENTS, name)
+    if (!running.some((line) => line.includes(path.replaceAll('/', '\\').toLowerCase()))) await remove(path)
+  }
+}

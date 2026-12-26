@@ -1,0 +1,153 @@
+// cli.mjs against a laptop played on this computer (fakeWindows.mjs): what the workstation
+// brings back and leaves behind when the terminal, a connection or the agent goes.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { existsSync, readdirSync, readFileSync, utimesSync } from 'node:fs'
+import { join } from 'node:path'
+import { fakeLaptop } from './fakeWindows.mjs'
+
+const BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
+const QUIET = '64a64f24-65b9-4b56-befd-5ec1eaced9b3'
+
+let laptop, out
+beforeEach(() => {
+  laptop = fakeLaptop()
+  laptop.windows({ scheme: QUIET })
+  out = join(laptop.top, 'out')
+})
+afterEach(() => laptop.remove())
+
+const until = async (what) => {
+  while (!what()) await new Promise((r) => setTimeout(r, 20))
+}
+
+/** `run` with a config, a build and a photo of a few bytes. */
+function startRun() {
+  laptop.write('../in/photos/a.jpg', 'x')
+  laptop.write('../in/build/index.html', 'x')
+  laptop.write('../in/build/frozen.json', { commit: 'c' })
+  laptop.write('../in/config.json', { name: 'a', images: join(laptop.top, 'in/photos'), stages: 'detect' })
+  const of = (name) => join(laptop.top, 'in', name)
+  return laptop.cli('run', '--config', of('config.json'), '--build', of('build'), '--gpu', 'nvidia', '--out', out)
+}
+const going = async (cli) => {
+  await until(() => cli.text().includes('== gpu:') || cli.child.exitCode !== null)
+  expect(cli.text()).toContain('== gpu:')
+}
+const interrupt = (cli) => process.kill(-cli.child.pid, 'SIGINT') // the terminal's Ctrl+C: its whole group
+const record = (folder = out) => JSON.parse(readFileSync(join(folder, 'records.jsonl'), 'utf8'))
+const runs = () => readdirSync(laptop.at('runs'))
+/** The laptop as a run found it. */
+function untouched() {
+  expect(laptop.says('scheme')).toBe(QUIET)
+  expect(JSON.parse(laptop.says('tasks') ?? '[]')).toEqual([])
+  expect(existsSync(laptop.at('state')) ? readdirSync(laptop.at('state')) : []).toEqual([])
+}
+
+describe.skipIf(process.platform === 'win32')('a run from the workstation', () => {
+  it('runs the agent from a folder named by its content, and records it', async () => {
+    const cli = startRun()
+    await going(cli)
+    expect(laptop.says('scheme')).toBe(BALANCED)
+    laptop.windows({ 'bench-ends': '' })
+    expect(await cli.ended, cli.text()).toBe(0)
+    const { agent, result, environment } = record()
+    expect(result.state).toBe('ok')
+    expect(environment).toMatchObject({ powerModeAtEnd: BALANCED, acPowerAtEnd: true, powerChanged: false })
+    expect(agent).toMatch(/^[0-9a-f]{16}$/)
+    // The one it ran from; the one that was there before is gone.
+    expect(readdirSync(laptop.at('agent'))).toEqual([agent])
+    expect(runs()).toEqual([])
+    untouched()
+  })
+
+  it('is ended by Ctrl+C, and collected although it comes again', async () => {
+    const cli = startRun()
+    await going(cli)
+    laptop.windows({ hang: ['sftp get'] })
+    interrupt(cli)
+    await new Promise((r) => setTimeout(r, 1000))
+    interrupt(cli) // while the run is being cancelled
+    await until(() => laptop.says('sftp-waits') !== null || cli.child.exitCode !== null)
+    interrupt(cli) // while its files come back
+    laptop.windows({ hang: [] })
+    expect(await cli.ended, cli.text()).toBe(1)
+    expect(record().result).toMatchObject({ state: 'crash', reason: 'cancelled from the workstation' })
+    expect(runs()).toEqual([])
+    untouched()
+  })
+
+  it('collects what there is when the agent was killed, and removes the run', async () => {
+    const cli = startRun()
+    await going(cli)
+    process.kill(Number(laptop.says('agent-pid')), 'SIGKILL')
+    const long = new Date(Date.now() - 60_000)
+    utimesSync(laptop.at('runs', runs()[0], 'agent.alive'), long, long)
+    expect(await cli.ended, cli.text()).toBe(1)
+    expect(record()).toMatchObject({
+      result: { state: 'crash', reason: 'the agent on the laptop ended without a result' },
+      environment: { gpu: 'nvidia', gpuMaxTempC: 40 },
+    })
+    expect(readFileSync(join(out, 'console.log'), 'utf8')).toContain('== gpu:')
+    expect(runs()).toEqual([])
+    untouched()
+  })
+
+  it('names a run it could not collect, which "collect" brings back and "clean" does not delete', async () => {
+    const cli = startRun()
+    await going(cli)
+    laptop.windows({ 'fail': ['sftp get'], 'bench-ends': '' })
+    expect(await cli.ended).toBe(1)
+    const [id] = runs()
+    expect(cli.text()).toContain(`C:\\websfm-bench\\runs\\${id}`)
+    untouched()
+
+    const refused = laptop.cli('clean')
+    expect(await refused.ended).toBe(1)
+    expect(refused.text()).toContain(id)
+    expect(runs()).toEqual([id])
+
+    laptop.windows({ fail: [] })
+    const later = join(laptop.top, 'later')
+    const collected = laptop.cli('collect', id, '--out', later)
+    expect(await collected.ended, collected.text()).toBe(0)
+    expect(record(later).result.state).toBe('ok')
+    expect(runs()).toEqual([])
+    const missing = laptop.cli('collect', id, '--out', join(laptop.top, 'none'))
+    expect(await missing.ended).toBe(1)
+    untouched()
+  })
+
+  it('is stopped when the connection that keeps the lock ends during a copy', async () => {
+    laptop.windows({ hang: ['sftp put'] })
+    // The agent is sent before there is a lock.
+    const cli = startRun()
+    await until(() => laptop.says('sftp-waits') !== null)
+    laptop.windows({ hang: [] })
+    await until(() => existsSync(laptop.at('state/run.lock')))
+    laptop.windows({ hang: ['sftp put'] })
+    process.kill(JSON.parse(laptop.read('state/run.lock')).pid, 'SIGKILL')
+    expect(await cli.ended).toBe(1)
+    expect(cli.text()).toContain("the connection that keeps the laptop's lock ended")
+    expect(laptop.says('agent-pid')).toBeNull()
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('repair and clean', () => {
+  it('end with 1 when something is left', async () => {
+    expect(await laptop.cli('repair').ended).toBe(0)
+    laptop.windows({ fail: ['Win32_Process'] })
+    expect(await laptop.cli('repair').ended).toBe(1)
+    expect(await laptop.cli('clean').ended).toBe(1)
+    laptop.windows({ fail: ['cmd.exe'] })
+    expect(await laptop.cli('clean').ended).toBe(1)
+    expect(existsSync(laptop.root)).toBe(true)
+  })
+
+  it('clean removes a run that was not collected only by --force', async () => {
+    laptop.write('runs/1/done.json', {})
+    expect(await laptop.cli('clean').ended).toBe(1)
+    expect(existsSync(laptop.at('runs/1/done.json'))).toBe(true)
+    expect(await laptop.cli('clean', '--force').ended).toBe(0)
+    expect(existsSync(laptop.root)).toBe(false)
+  })
+})

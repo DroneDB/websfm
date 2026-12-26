@@ -7,6 +7,7 @@ record brought back. Made for a Windows 11 laptop with an NVIDIA and an AMD GPU.
 export WEBSFM_LAPTOP=user@host        # or "laptop": { "host": "user@host" } in ../paths.local.json
 node scripts/bench/laptop/cli.mjs run --config <json> --build <frozen build> \
      --gpu nvidia|amd --out <folder>
+node scripts/bench/laptop/cli.mjs collect <run id> --out <folder>   # a run left on the laptop
 node scripts/bench/laptop/cli.mjs state    # power scheme, tasks, processes, disk use
 node scripts/bench/laptop/cli.mjs repair   # undo what a run that did not end left
 node scripts/bench/laptop/cli.mjs clean    # repair, then remove C:\websfm-bench
@@ -19,7 +20,14 @@ ends a run that takes longer (360). `--headed` shows the browser's window.
 The build is one made by `../campaign/cli.mjs freeze`. `--out` must be empty. The exit code is
 that of `run-bench.mjs`: 0 done, 3 wrong backend or adapter, 1 anything else, a cancelled run
 or one that was not cleaned up after included (its record is still collected). `repair` and
-`clean` end with 1 when they left something.
+`clean` end with 1 when they left something. `clean` refuses, naming them, while finished runs
+were not collected; `clean --force` deletes them too.
+
+The files of a run are always brought back, also when it was cancelled or its agent was killed
+(the record then says `crash`), and its folder is removed only after that. Ctrl+C cancels a run
+that goes on; while it is being ended and collected, a further Ctrl+C changes nothing. When it
+could not be collected, the message names its folder: `collect` brings it back and writes its
+record.
 
 ## The laptop needs
 
@@ -32,7 +40,7 @@ Nothing is installed on it. Everything is in `C:\websfm-bench`:
 
 | folder | contents | stays |
 |---|---|---|
-| `agent\` | `agent/` of this folder | yes |
+| `agent\<hash>\` | `agent/` of this folder, named by its content | until a run with another one |
 | `tree\` | the files the runner imports, and `node_modules` (`npm ci`, no install scripts) | yes |
 | `builds\<hash>\`, `data\<set>\` | frozen builds and photos | yes |
 | `runs\<id>\` | one run: config, console, results, samples, browser profile | until collected |
@@ -48,7 +56,12 @@ after it came back.
 One run at a time: a run takes the lock before it repairs or copies anything but the agent,
 and keeps it by a connection of its own; another run, `repair` or `clean` is refused
 meanwhile, and as long as a run goes on without its workstation. The lock of an owner that has
-ended, or was silent for 5 minutes, is taken over.
+ended, or was silent for 5 minutes, is taken over. When the connection that keeps the lock ends
+before the run has begun, the command stops.
+
+Every command runs from the agent folder of its own code, whose hash is `agent` in the record: a
+changed agent goes to a new folder and never into a run that goes on. Old folders are removed
+under the lock, but not one that a program runs from or a run still to be collected was made with.
 
 It adds the task `websfm-bench-<id>`, sets the power scheme Balanced, asks Windows to stay
 awake for as long as the sampler runs, and starts headless Chrome with a new profile. When it
@@ -57,8 +70,8 @@ beside the scheme, and closes only browsers whose `--user-data-dir` is under `ru
 
 The workstation sends a sign of life every 5 s. Without one for 45 s, or after Ctrl+C here,
 the run ends and cleans up as above; so it does when the sampler ends before the bench, and
-such a run is not `ok`. When the laptop itself could not (switched off, the task
-killed), the next `run`, `repair` or `clean` does. A scheme that someone chose since, neither
+such a run is not `ok`. The power scheme goes back first, before anything that waits or can
+fail. When the laptop itself could not (switched off, the task killed), the next `run`, `repair` or `clean` does. A scheme that someone chose since, neither
 the noted one nor Balanced, is left as it is.
 
 ## The GPU

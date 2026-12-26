@@ -6,15 +6,26 @@
 // restores the scheme, deletes the browser's profile and its own task, and writes done.json.
 
 import { spawn } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync, statSync, existsSync, appendFileSync } from 'node:fs'
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  statSync,
+  existsSync,
+  appendFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { adapterCheck, stepper } from './shared.mjs'
 import {
+  AGENT,
   ROOT,
   TMP,
   acPower,
-  activeScheme,
+  age,
+  beat,
   endRunBrowsers,
   gpuTargetTemp,
   killTree,
@@ -22,6 +33,7 @@ import {
   removeTask,
   restoreScheme,
   setBalanced,
+  stamp,
   writeAtomic,
 } from './win.mjs'
 
@@ -31,11 +43,16 @@ const dir = dirname(jobFile)
 const file = (name) => join(dir, name)
 // A wait that does not keep the process alive once nothing else does.
 const sleep = (ms) => setTimeout(ms, null, { ref: false })
-const age = (path) => (existsSync(path) ? Date.now() - statSync(path).mtimeMs : Infinity)
 
-const alive = () => writeAtomic(file('agent.alive'), String(Date.now()))
 const consoleFile = file('console.log')
-const say = (text) => appendFileSync(consoleFile, `== laptop: ${text}\n`)
+/** A line in the run's console; one that cannot be written must not end the run. */
+function say(text) {
+  try {
+    appendFileSync(consoleFile, `== laptop: ${text}\n`)
+  } catch {
+    /* in use */
+  }
+}
 
 const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
 
@@ -60,9 +77,57 @@ const done = {
   power: null,
   gpuTargetTempC: null,
   end: null,
+  restored: null,
 }
+
+function writeDone() {
+  if (done.reason) done.exit ||= 1
+  done.finishedAtMs = Date.now()
+  try {
+    writeAtomic(file('done.json'), JSON.stringify(done))
+  } catch (e) {
+    say(`done.json was not renamed into place: ${e.message}`)
+    try {
+      writeFileSync(file('done.json'), JSON.stringify(done))
+    } catch (e2) {
+      say(`done.json was not written: ${e2.message}`)
+    }
+  }
+}
+
+function removeOwnTask() {
+  try {
+    // Without stopping it: that would end this process.
+    removeTask(job.task, { stop: false })
+  } catch (e) {
+    say(`the task ${job.task} was not removed: ${e.message}`)
+  }
+}
+
+// An error that no step caught would end this process here, with the owner's scheme still
+// changed. It gives the scheme back at once, and the run ends as any other; when the run does
+// not get there, this does it.
+function onUncaught(e) {
+  done.reason ??= `an error in the agent: ${e?.message ?? e}`
+  say(done.reason)
+  try {
+    done.restored = restoreScheme() ?? done.restored
+  } catch (e2) {
+    say(`restoring the power scheme failed: ${e2.message}`)
+  }
+  const giveUp = () => {
+    writeDone()
+    removeOwnTask()
+    process.exit(1)
+  }
+  globalThis.setTimeout(giveUp, 120_000).unref()
+}
+process.on('uncaughtException', onUncaught)
+process.on('unhandledRejection', onUncaught)
+
+const alive = () => beat(file('agent.alive'))
 alive()
-const beat = setInterval(alive, 1000)
+const beating = setInterval(alive, 1000)
 let log = null,
   sampler = null,
   bench = null
@@ -76,7 +141,7 @@ try {
   sampler = start(
     job.python,
     [
-      join(ROOT, 'agent', 'sampler.py'),
+      join(AGENT, 'sampler.py'),
       ...['--profile', file('profile'), '--out', samples, '--stop-file', file('sampler.stop')],
       ...['--keep-awake', '--gpu', job.gpu],
       ...(job.mode === 'time' ? ['--sensors-only'] : []),
@@ -101,10 +166,11 @@ try {
     const end = await within(bench.ended, 1000)
     if (!done.adapter) done.adapter = adapterCheck(readFileSync(consoleFile, 'utf8'), job.gpu)
     if (end) {
-      Object.assign(done, { exit: end.exit ?? 1, signal: end.signal, reason: end.error ?? null })
+      Object.assign(done, { exit: end.exit ?? 1, signal: end.signal, reason: done.reason ?? end.error ?? null })
       if (samplerEnd) done.reason ??= samplerEnded()
       break
     }
+    if (done.reason) break
     if (existsSync(file('cancel'))) done.reason = 'cancelled from the workstation'
     else if (age(file('heartbeat')) > job.heartbeatSeconds * 1000)
       done.reason = `no sign of the workstation for ${job.heartbeatSeconds} s`
@@ -118,44 +184,40 @@ try {
   }
   if (done.adapter && !done.adapter.ok) done.exit = 3
 } catch (e) {
-  done.reason = e.message
+  done.reason ??= e.message
 } finally {
-  if (done.reason) say(done.reason)
-  if (bench && bench.child.exitCode === null && bench.child.signalCode === null) {
-    killTree(bench.child.pid)
-    await within(bench.ended, 10_000)
-  }
-  if (sampler) {
-    writeAtomic(file('sampler.stop'), '')
-    if (!(await within(sampler.ended, 10_000))) killTree(sampler.child.pid)
-  }
-  // As the run leaves it, before the scheme goes back: a time counts only on the power it began on.
-  const look = stepper(say)
-  done.end = {
-    powerScheme: await look('reading the power scheme', activeScheme),
-    acPower: await look('reading the mains power', acPower),
-  }
-  // A failure of one step must not leave the rest undone. The scheme is the owner's: first.
+  // A failure of one step must not leave the rest undone.
   const step = stepper((text) => {
     say(text)
     done.reason ??= text
   })
+  // The scheme is the owner's: before anything that waits or can fail.
   await step('restoring the power scheme', () => {
-    done.restored = restoreScheme()
-    say(`power scheme restored: ${done.restored?.active ?? 'nothing was noted'}`)
+    done.restored = restoreScheme() ?? done.restored
   })
+  say(`power scheme restored: ${done.restored?.active ?? 'nothing was noted'}`)
+  if (done.reason) say(done.reason)
+  if (bench && bench.child.exitCode === null && bench.child.signalCode === null)
+    await step('ending the bench', async () => {
+      killTree(bench.child.pid)
+      await within(bench.ended, 10_000)
+    })
+  if (sampler) {
+    await step('stopping the sampler', () => stamp(file('sampler.stop')))
+    await step('ending the sampler', async () => {
+      if (!(await within(sampler.ended, 10_000))) killTree(sampler.child.pid)
+    })
+  }
+  // A time counts only on the power the run began on.
+  done.end = {
+    powerScheme: done.restored?.found ?? null,
+    acPower: await stepper(say)('reading the mains power', acPower),
+  }
   done.leftBrowsers = await step('closing the browser', () => endRunBrowsers(dir))
   await step('removing the profile', () => remove(file('profile')))
   await step('removing the temporary files', () => remove(TMP))
-  if (done.reason) done.exit ||= 1
-  if (log !== null) closeSync(log)
-  done.finishedAtMs = Date.now()
-  clearInterval(beat)
-  writeAtomic(file('done.json'), JSON.stringify(done))
-  // Without stopping it: that would end this process.
-  try {
-    removeTask(job.task, { stop: false })
-  } catch (e) {
-    appendFileSync(consoleFile, `== laptop: the task ${job.task} was not removed: ${e.message}\n`)
-  }
+  if (log !== null) await step('closing the console', () => closeSync(log))
+  clearInterval(beating)
+  writeDone()
+  removeOwnTask()
 }

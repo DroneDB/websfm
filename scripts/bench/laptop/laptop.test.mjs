@@ -1,9 +1,7 @@
 // The parts of a run on the laptop that need no laptop: what is copied, what goes into a
 // command line, the power marker, and how the record is read from what a run left.
 import { describe, expect, it } from 'vitest'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import {
   adapterCheck,
@@ -229,41 +227,6 @@ describe('the machine of a run', () => {
     expect(runExit({ done: { ...good, adapter: null }, errors: [] })).toBe(1)
     expect(runExit({ done: { ...good, exit: 3 }, errors: ['x'] })).toBe(3)
     expect(runExit({ done: good, errors: [], interrupted: 'SIGINT' })).toBe(1)
-  })
-})
-
-// An ssh whose laptop has this agent folder already, and answers a command with $ANSWER.
-const FAKE_SSH = (agent) => `#!${process.execPath}
-const { execFileSync } = require('node:child_process')
-if (!process.argv.at(-1).includes('--input-type')) console.log('@@ ' + process.env.ANSWER)
-else {
-  const script = require('node:fs').readFileSync(0, 'utf8')
-  const input = script.replace(${JSON.stringify(JSON.stringify('C:\\websfm-bench\\agent'))}, ${JSON.stringify(JSON.stringify(agent))})
-  process.stdout.write(execFileSync(process.execPath, ['--input-type=module', '-'], { input }))
-}
-`
-
-describe.skipIf(process.platform === 'win32')('repair and clean', () => {
-  it('end with 1 when something is left', () => {
-    const bin = mkdtempSync(join(tmpdir(), 'websfm-ssh-'))
-    try {
-      writeFileSync(join(bin, 'ssh'), FAKE_SSH(join(import.meta.dirname, 'agent')), { mode: 0o755 })
-      const exit = (command, answer) =>
-        spawnSync(process.execPath, [join(import.meta.dirname, 'cli.mjs'), command], {
-          env: {
-            ...process.env,
-            PATH: `${bin}:${process.env.PATH}`,
-            WEBSFM_LAPTOP: 'x@y',
-            ANSWER: JSON.stringify(answer),
-          },
-        }).status
-      expect(exit('clean', { errors: [], left: null })).toBe(0)
-      expect(exit('clean', { errors: [], left: ['runs'] })).toBe(1)
-      expect(exit('repair', { errors: [] })).toBe(0)
-      expect(exit('repair', { errors: ['closing the browser failed: x'] })).toBe(1)
-    } finally {
-      rmSync(bin, { recursive: true, force: true })
-    }
   })
 })
 

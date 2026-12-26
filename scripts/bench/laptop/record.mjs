@@ -1,6 +1,7 @@
 // The run record of a run on the laptop: the campaign's record (../campaign/records.mjs),
 // from the files the run left, with what Windows gives beside it.
 
+import { adapterCheck } from './agent/shared.mjs'
 import { machineReadings, outcomeOf, SCHEMA, stagesOf } from '../campaign/records.mjs'
 
 /** The largest value of `key` among the samples taken while the app worked on a stage. */
@@ -77,8 +78,22 @@ const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i }
  * @param {object | null} o.result the bench's <out>.json
  * @param {object[]} o.samples the sampler's lines
  * @param {object} o.state the laptop's state before the run
+ * @param {string} o.agent the hash that names the agent's code on the laptop
  */
-export function laptopRecord({ done, result, samples, config, build, dataset, state, gpu, mode, driver, logTail }) {
+export function laptopRecord({
+  done,
+  result,
+  samples,
+  config,
+  build,
+  dataset,
+  state,
+  gpu,
+  mode,
+  driver,
+  agent,
+  logTail,
+}) {
   const ended = done.reason ? { ...result, error: done.reason } : result
   return {
     schema: SCHEMA,
@@ -88,6 +103,7 @@ export function laptopRecord({ done, result, samples, config, build, dataset, st
     startedAt: new Date(done.startedAtMs).toISOString(),
     finishedAt: new Date(done.finishedAtMs).toISOString(),
     driver,
+    agent,
     followApp: String(config.followApp) === 'true',
     build,
     config,
@@ -121,6 +137,12 @@ export function laptopRecord({ done, result, samples, config, build, dataset, st
     quality: result?.quality ?? null,
     result: outcomeOf({ exit: done.exit, signal: done.signal, result: ended, logTail }),
   }
+}
+
+/** What stands for done.json when the agent was ended before it could write one. */
+export function lostRun({ startedAtMs, gpu }, samples, console, reason) {
+  const finishedAtMs = Math.max(startedAtMs, samples.at(-1)?.t ?? 0)
+  return { startedAtMs, finishedAtMs, exit: 1, signal: null, reason, adapter: adapterCheck(console, gpu) }
 }
 
 /**

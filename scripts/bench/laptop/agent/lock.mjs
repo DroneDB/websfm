@@ -69,10 +69,14 @@ export function takeLock(file, id) {
   const own = () => textOf(file) === mine
   return {
     touch() {
-      if (own()) utimesSync(file, new Date(), new Date())
+      try {
+        if (own()) utimesSync(file, new Date(), new Date())
+      } catch {
+        /* in use: the next touch follows */
+      }
     },
     release() {
-      if (own()) rmSync(file)
+      if (own()) rmSync(file, { force: true, maxRetries: 10, retryDelay: 100 })
     },
   }
 }

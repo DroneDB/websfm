@@ -1,44 +1,7 @@
 // How a tiled orthophoto visits its maps: block groups, the visit sequence, the
-// replayed MIN cache that prices a grouping, and the cache log. ortho.js
-// orthorectifyTiled plans with these. Pure: no Vue/Pinia/OPFS/DOM.
-import { formatBytes } from '../formatBytes.js'
+// replayed MIN cache that prices a grouping. ortho.js orthorectifyTiled plans with these.
+// Pure: no Vue/Pinia/OPFS/DOM.
 import { NO_LABEL } from './orthoWindow.js'
-
-// What the ortho's map/photo cache can hold against what one block needs, as a log
-// entry. Fewer entries than a block's maps re-read (and re-decode) every map of that
-// block on each pass, which is most of the run time when it happens.
-// `streamed`: an entry is a depth map's planes and its photo, else the photo alone.
-export function orthoCacheLog(cacheBytes, entryBytes, maxMaps, { mosaic = false, streamed = true } = {}) {
-  const fit = Math.floor(cacheBytes / entryBytes)
-  const head =
-    `Ortho: the map/photo cache (${formatBytes(cacheBytes)}) holds about ${fit} ` +
-    `${streamed ? 'depth maps with their photos' : 'decoded photos'} (up to ${formatBytes(entryBytes)} each); ` +
-    `one block sees up to ${maxMaps} maps`
-  if (fit >= maxMaps) return [head, 'info', 'Products']
-  return [
-    `${head}, so ${mosaic ? 'its passes re-read and re-decode' : 'it re-reads and re-decodes'} the photos ` +
-      'of the busiest blocks. A coarser GSD (smaller photo decodes) or a higher memory budget ' +
-      '(Settings ▸ Compute) avoids it',
-    'warn',
-    'Products',
-  ]
-}
-
-// The worker counts a split ortho's time model may weigh (ortho.js planShares): 1, and
-// every count up to `most` whose per-worker cache (`cacheFor(k).bytes`) holds at least
-// `minEntries` map/photo entries of `entryBytes`, so the replay does not price a cache
-// that re-reads its maps on every pass. `entryBytes` is the largest entry as the model
-// replays it (the expected decode), not the bound the memory plan reserves: the bound
-// allows a pyramid read one level finer and RGBA, up to ~5× a photo's expected size,
-// which left large film scans on one worker. → [{ k, cacheBytes }]
-export function orthoShareCandidates(most, cacheFor, entryBytes, minEntries) {
-  const out = []
-  for (let k = 1; k <= Math.max(1, most); k++) {
-    const { bytes } = cacheFor(k)
-    if (k === 1 || bytes >= minEntries * entryBytes) out.push({ k, cacheBytes: bytes })
-  }
-  return out
-}
 
 // Blocks in groups of about `size`: a rectangle of neighbouring blocks (squarer is
 // better — fewer maps on its rim), the groups in serpentine row order so the next group
@@ -63,34 +26,26 @@ export function blockGroups(nbx, nby, size) {
   return groups
 }
 
-// The order a run visits maps: per group, per pass, the group's maps — ascending on
-// even passes, descending on odd ones (each pass starts on what the last left cached).
+// The order passes `from` … `to` − 1 visit maps: per group, per pass, the group's maps,
+// ascending on even passes, descending on odd ones (each pass starts on what the last left
+// cached). A mosaic labels every group first (pass 0), then colours group by group.
 const passOrder = (maps, k) => (k % 2 ? [...maps].reverse() : maps)
 
-export function visitSequence(groupMaps, passes) {
+export function visitSequence(groupMaps, from, to) {
   const seq = []
-  for (const maps of groupMaps) for (let k = 0; k < passes; k++) for (const mi of passOrder(maps, k)) seq.push(mi)
+  for (const maps of groupMaps) for (let k = from; k < to; k++) for (const mi of passOrder(maps, k)) seq.push(mi)
   return seq
 }
 
-// Relative cost of a cache miss: a photo read and decode against a map's planes read
-// (quarry-347, 2026-10-20: ~0.2–0.3 s against ~0.07 s).
-const PHOTO_COST = 3,
-  MAP_COST = 1
-
-// P6: the group size that costs the fewest reads — each candidate's visit sequence
-// replayed through a farthest-next-use cache (the run's own policy) of what the cache
-// keeps after the group's working planes. With `entrySizes` ([{ map, photo }] per map, the
-// EXPECTED bytes: planes, and the photo at its decode size) the replay counts bytes as the
-// run does; without, every entry is `entryBytes`. The worst-case entry made a big cache
-// look far worse than it is (quarry-347 at long side 12,000: block by block predicted
-// 16,539, ran at ~4,000), so the run passes expected sizes. A mosaic's first pass needs
-// no photo. A larger group must save ≥ 3 %: it holds more memory for less cache.
-// → { size, predicted: { [size]: cost } }
+// P6: the group size that reads the fewest depth maps (a photo is decoded once whatever the
+// groups: orthoPhotos.js), each candidate's visit sequence replayed through a
+// farthest-next-use cache (the run's own policy) of what the cache keeps after the group's
+// working planes. `entrySizes`: each map's bytes as the run reads it; without, every entry is
+// `entryBytes`. A larger group must save ≥ 3 %: it holds more memory for less cache.
+// → { size, predicted: { [size]: map reads } }
 // `owners` (per block, the Set of maps the graph cut gives part of it): a mosaic's colour
-// passes decode only those maps' photos — of the 238 maps that see a quarry block at long
-// side 12,000 a few dozen own any of it — so without them every visible map would count
-// as a decode, which overrated both plans (10,302 predicted against ~4,000 run).
+// passes read only those maps — of the 238 that see a quarry block at long side 12,000 a
+// few dozen own any of it.
 export function chooseGroupSize(
   nbx,
   nby,
@@ -102,87 +57,72 @@ export function chooseGroupSize(
   const nBlocks = nbx * nby
   const predicted = {}
   let best = { size: 1, cost: Infinity }
-  if (!(entryBytes > 0)) return { size: 1, predicted }
+  if (!(entryBytes > 0) || mapsResident) return { size: 1, predicted }
   for (const size of [1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 49, 64]) {
     if (size > 1 && size > nBlocks) break
     const room = cacheBytes - (size - 1) * blockBytes
-    const cap = Math.floor(room / entryBytes)
-    if (cap < 1) break
+    if (room < entryBytes) break
     const groupList = blockGroups(nbx, nby, size)
     const groupMaps = groupList.map((g) => unionMaps(g.map((bi) => blocks[bi])))
-    const seq = visitSequence(groupMaps, passes)
-    // Per visit: 1 = the map's planes (a label pass), 2 = also its photo, 0 = a colour pass
-    // skipping a map that owns nothing of the group (only its next use moves).
-    const kinds = []
-    for (let gi = 0; gi < groupMaps.length; gi++) {
-      const own = owners ? new Set(groupList[gi].flatMap((bi) => [...owners[bi]])) : null
-      for (let k = 0; k < passes; k++) {
-        for (const mi of passOrder(groupMaps[gi], k))
-          kinds.push(!mosaic ? 2 : k === 0 ? 1 : own && !own.has(mi) ? 0 : 2)
+    const stages = mosaic
+      ? [
+          [0, 1],
+          [1, passes],
+        ]
+      : [[0, passes]]
+    const seq = [],
+      reads = [] // whether the visit reads its map, or only moves its next use
+    for (const [from, to] of stages) {
+      seq.push(...visitSequence(groupMaps, from, to))
+      for (let gi = 0; gi < groupMaps.length; gi++) {
+        const own = owners && from > 0 ? new Set(groupList[gi].flatMap((bi) => [...owners[bi]])) : null
+        for (let k = from; k < to; k++) for (const mi of passOrder(groupMaps[gi], k)) reads.push(!own || own.has(mi))
       }
     }
-    const cost = replayCache(seq, kinds, entrySizes ? room : cap, mapsResident ? 0 : MAP_COST, entrySizes)
+    const cost = replayCache(seq, reads, room, (mi) => entrySizes?.[mi] ?? entryBytes)
     predicted[size] = cost
     if (cost < best.cost * 0.97) best = { size, cost }
   }
   return { size: best.size, predicted }
 }
 
-// The cost of a visit sequence through a cache that evicts the entry wanted farthest
-// ahead: a miss reads the map (`mapCost`), a visit that needs the photo decodes it unless
-// the cached entry already has it. The cache holds `cap` entries, or with `sizes`
-// (per map { map, photo } bytes) `cap` bytes.
-function replayCache(seq, kinds, cap, mapCost, sizes = null) {
+// The map reads of a visit sequence through a cache of `cap` bytes that evicts the entry
+// wanted farthest ahead. `bytesOf(mi)`: a map's size.
+function replayCache(seq, reads, cap, bytesOf) {
   const next = new Float64Array(seq.length),
     seen = new Map()
   for (let p = seq.length - 1; p >= 0; p--) {
     next[p] = seen.get(seq[p]) ?? Infinity
     seen.set(seq[p], p)
   }
-  const cache = new Map() // mi → { next, photo, bytes }
-  let cost = 0,
+  const cache = new Map() // mi → its next visit
+  let count = 0,
     held = 0
-  const over = () => (sizes ? held > cap : cache.size > cap)
+  const drop = (mi) => {
+    cache.delete(mi)
+    held -= bytesOf(mi)
+  }
   for (let p = 0; p < seq.length; p++) {
     const mi = seq[p]
-    let e = cache.get(mi)
-    if (kinds[p] === 0) {
-      if (e) e.next = next[p]
-      continue
+    if (!cache.has(mi)) {
+      if (!reads[p]) continue
+      count++
+      held += bytesOf(mi)
     }
-    if (!e) {
-      cost += mapCost
-      e = { next: 0, photo: false, bytes: sizes ? sizes[mi].map : 1 }
-      cache.set(mi, e)
-      held += e.bytes
-    }
-    if (kinds[p] === 2 && !e.photo) {
-      cost += PHOTO_COST
-      e.photo = true
-      if (sizes) {
-        e.bytes += sizes[mi].photo
-        held += sizes[mi].photo
-      }
-    }
-    e.next = next[p]
-    for (const [k, v] of cache)
-      if (v.next === Infinity) {
-        cache.delete(k)
-        held -= v.bytes
-      }
-    while (over() && cache.size) {
+    cache.set(mi, next[p])
+    if (next[p] === Infinity) drop(mi)
+    while (held > cap && cache.size) {
       let worst = -1,
         far = -Infinity
-      for (const [k, v] of cache)
-        if (v.next > far) {
-          far = v.next
+      for (const [k, at] of cache)
+        if (at > far) {
+          far = at
           worst = k
         }
-      held -= cache.get(worst).bytes
-      cache.delete(worst)
+      drop(worst)
     }
   }
-  return cost
+  return count
 }
 
 // The maps the graph cut (its coarse label grid) gives a part of block b's window, of

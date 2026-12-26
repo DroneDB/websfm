@@ -69,6 +69,26 @@ export async function readDepthOnly(entry, { local = false } = {}) {
   }
 }
 
+// A map for the orthophoto: its camera and only the planes asked for. Its passes test
+// visibility against the depth, read the cost for the blends and the gate that use it, and
+// the map's own colour only where a photo is missing or the survey samples it.
+export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false } = {}) {
+  const want = planeBytes(entry.width, entry.height)
+  const read = async (key, T) => {
+    const buffer = entry.files?.[key] ? await readWhole(entry.files[key]) : null
+    if (!buffer || buffer.byteLength !== want[key])
+      throw new Error(`Corrupt depth map ${entry.uuid}; recompute depth maps`)
+    return viewAs(T, buffer)
+  }
+  const { uuid, name, width, height, K, R, t } = entry
+  return {
+    ...{ uuid, name, width, height, K, R, t },
+    depth: depth ? await read('depth', Float32Array) : null,
+    cost: cost ? await read('cost', Float32Array) : null,
+    rgb: rgb ? await read('rgb', Uint8Array) : null,
+  }
+}
+
 // A reference map in the streamed cross-view filter needs its depth and cost — never
 // its rgb or normals.
 export async function readDepthAndCost(entry, { local = false } = {}) {

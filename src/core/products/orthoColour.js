@@ -3,7 +3,7 @@
 // toSfm, each map's footprint per cell), the per-cell visibility test and colour
 // sample, and finishing a window. Pure; the map shape and conventions are ortho.js's.
 
-import { WIN_TILE, projectInto, samplePhoto } from './orthoWindow.js'
+import { projectInto, samplePhoto, tileAffine } from './orthoWindow.js'
 import { orthoRunSettings } from '../runSettings.js'
 
 // What an option left out means: the user defaults in run units (core/runSettings.js),
@@ -135,8 +135,7 @@ export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scra
         y = originY - (row + 0.5) * gsd,
         z = data[idx]
       // The frame's affine, else the cell's tile's (winTiles), else the exact frame.
-      const aff =
-        affine ?? win.tiles?.cellAff?.[Math.floor(r / WIN_TILE) * win.tiles.nx + Math.floor(c / WIN_TILE)] ?? null
+      const aff = affine ?? tileAffine(win.tiles, c, r)
       if (aff) {
         const { c0, P0, A } = aff,
           dx = x - c0[0],

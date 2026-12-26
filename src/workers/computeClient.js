@@ -875,31 +875,35 @@ export const demFinish = ({ onLog, onProgress, worker } = {}) =>
 // See core/products/ortho.js orthorectifyTiled and workers/ops/ortho.js.
 export const generateOrtho = streamingOp('generateOrtho')
 // An ortho split over the pool (workers/ops/ortho.js, reconstruction/productRuns.js):
-// the plan and the GeoTIFF writer on one worker, the shares on the others. A share's
-// finished blocks arrive as `onBlock(block)`, their arrays transferred.
+// the plan and the GeoTIFF writer on one worker, on the others the labels of a mosaic and
+// then the shares. A share's finished blocks arrive as `onBlock(block)`, their arrays
+// transferred, and its questions about photos as `onPhoto(what, …)`; both are answered
+// with orthoReply, by the share's `token`.
 export const orthoPlan = streamingOp('orthoPlan')
-export const orthoShare = (input, plan, groupIndices, workers, claims, { onLog, onProgress, onBlock, worker } = {}) =>
-  call('orthoShare', [input, plan, groupIndices, workers, claims], {
-    worker,
-    onEvent: (ev, args) => {
-      if (ev === 'log') onLog?.(...args)
-      else if (ev === 'progress') onProgress?.(...args)
-      else if (ev === 'block') onBlock?.(args[0])
-    },
-  })
+const orthoPart =
+  (op) =>
+  (args, { onLog, onProgress, onBlock, onPhoto, worker } = {}) =>
+    call(op, args, {
+      worker,
+      onEvent: (ev, evArgs) => {
+        if (ev === 'log') onLog?.(...evArgs)
+        else if (ev === 'progress') onProgress?.(...evArgs)
+        else if (ev === 'block') onBlock?.(evArgs[0])
+        else if (ev === 'photo') onPhoto?.(...evArgs)
+      },
+    })
+/** args: [input, plan, groupIndices, claims] */
+export const orthoLabels = orthoPart('orthoLabels')
+/** args: [input, plan, groupIndices, { claims, mosaic, token }] */
+export const orthoShare = orthoPart('orthoShare')
+export const orthoReply = (token, reply, worker) => call('orthoReply', [token, reply], { worker })
 export const orthoCogAdd = (block, { worker }) =>
   call('orthoCogAdd', [block], {
     worker,
     transfer: [block.rgba.buffer, ...(block.labels ? [block.labels.buffer] : [])],
   })
-export const orthoFinish = (parts, { onLog, onProgress, worker } = {}) =>
-  call('orthoFinish', [parts], {
-    worker,
-    onEvent: (ev, args) => {
-      if (ev === 'log') onLog?.(...args)
-      else if (ev === 'progress') onProgress?.(...args)
-    },
-  })
+/** args: [parts, { labels, colourMaps, photosPeakBytes }] */
+export const orthoFinish = orthoPart('orthoFinish')
 
 // Reflectance map (workers/ops/reflectance.js): the panels' radiance, then the map split
 // over the pool like the orthophoto: the writer on one worker (begin / add / finish),

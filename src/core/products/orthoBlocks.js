@@ -16,7 +16,10 @@ export const ORTHO_BLOCK = 2048
 // ORTHO_BLOCK_MIN. The workers share out blocks, so a small ortho in one 2,048² block ran
 // on one of them. Every block computes the cells it would in a larger one (its halo
 // holds what its seams and fills read), so the ortho is the same bits at any block size
-// (orthoMosaic.test.js); a smaller block costs more halo and more map visits.
+// (orthoMosaic.test.js); a smaller block costs more halo and more map visits. That holds as
+// it is in a frame with an exact affine. In a projected CRS the cells take the affine of
+// their tile of the window, so a run in smaller blocks than its normal ones keeps the tiles
+// of those (`opts.normalBlock`, orthoWindow.js winTiles).
 export const ORTHO_BLOCK_MIN = 1024
 export function orthoBlockSize(width, height, shares = 1) {
   let b = ORTHO_BLOCK
@@ -36,10 +39,25 @@ export function maxWindow(W, H, B, halo, align) {
 // flags 1 + the stats' luma 4, plus the blend's state: 8 'best' / 32 'average' / for
 // 'mosaic' raw + smoothing labels 4, score 8, sums 16, fallback 12, flags 1, distance 2,
 // and for multiband its pyramids (multiband.js). Per core cell the handed-out copies,
-// rgba 4 + label 2. A graph-cut mosaic holds its coarse labels (2 B per coarse cell)
-// throughout, and before the blocks its survey of the candidates (orthoSeamSurveyBytes),
-// whichever is larger.
-export function orthoTiledWorkingBytes({
+// rgba 4 + label 2. `stage`: of a mosaic split over workers, 'labels' is the label pass
+// alone (no colour, pyramids or core copies) and 'colour' the passes after it (no score).
+// A graph-cut mosaic holds its coarse labels (2 B per coarse cell) throughout, and before
+// the blocks its survey of the candidates (orthoSeamSurveyBytes): orthoTiledWorkingBytes is
+// whichever is larger, orthoBlockBytes one block alone.
+export function orthoTiledWorkingBytes(options) {
+  const block = orthoBlockBytes(options)
+  const { width, height, blend = RUN_DEFAULTS.blend, seamline = 'nadir' } = options
+  if (!mosaicMode({ blend, seamline }).graphcut) return block
+  return Math.max(block + orthoCutBytes(width, height), orthoSeamSurveyBytes(width, height))
+}
+
+/** The graph cut's coarse labels. */
+export const orthoCutBytes = (width, height) => {
+  const { cw, ch } = seamGrid(width, height)
+  return 2 * cw * ch
+}
+
+export function orthoBlockBytes({
   width,
   height,
   blend = RUN_DEFAULTS.blend,
@@ -49,18 +67,21 @@ export function orthoTiledWorkingBytes({
   seamBlend = 'feather',
   blendLevels = MULTIBAND_LEVELS,
   blockSize = ORTHO_BLOCK,
+  stage = null,
 }) {
   const mode = mosaicMode({ blend, seamline, seamBlend, blendLevels })
   const halo = orthoHalo({ width, height, blend, fillRadius, seamWidth, seamline, seamBlend, blendLevels })
   const { ew, eh } = maxWindow(width, height, blockSize, halo, mode.align)
-  const core = Math.min(width, blockSize) * Math.min(height, blockSize)
-  const state = blend === 'average' ? 32 : blend === 'mosaic' ? 4 + 8 + 16 + 12 + 1 + 2 : 8
+  // height 4 + mask 1 + raw, label and smoothing labels 6 + score 8
+  if (stage === 'labels') return ew * eh * 19
+  const state = blend === 'average' ? 32 : blend === 'mosaic' ? 4 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
   const pyramids = mode.multiband ? MULTIBAND_BYTES_PER_CELL : 0
-  const block = ew * eh * (4 + 1 + 4 + state + pyramids + 2 + 1 + 4) + core * 6
-  if (!mode.graphcut) return block
-  const { cw, ch } = seamGrid(width, height)
-  return Math.max(block + 2 * cw * ch, orthoSeamSurveyBytes(width, height))
+  return ew * eh * (4 + 1 + 4 + state + pyramids + 2 + 1 + 4) + orthoCoreBytes({ width, height, blockSize })
 }
+
+/** A finished block as it is handed out: rgba 4 + label 2 per core cell. */
+export const orthoCoreBytes = ({ width, height, blockSize = ORTHO_BLOCK }) =>
+  6 * Math.min(width, blockSize) * Math.min(height, blockSize)
 
 // The graph-cut survey before the blocks: per coarse cell its height + mask, the
 // candidates (image 2, footprint 4, colour 3, data cost 4 each) and the solver's labels
@@ -144,33 +165,55 @@ export function blockWindows({ geom, B, nbx, nby, halo, align, blockLo, blockHi,
   return blocks
 }
 
+// The blocks of `blockWindows` as parts of the run's normal blocks, of `normal` cells a side
+// (a multiple of B): each gets `of`, the normal block that holds it, with that one's window
+// and maps. A normal block's heights range over its parts'.
+export function partsOfNormal(blocks, { normal, B, nbx, nby, blockLo, blockHi, ...rest }) {
+  const f = normal / B
+  if (!Number.isInteger(f)) throw new Error(`orthorectifyTiled: blocks of ${B} are no part of blocks of ${normal}`)
+  const nx = Math.ceil(nbx / f),
+    ny = Math.ceil(nby / f)
+  const lo = new Float64Array(nx * ny).fill(Infinity),
+    hi = new Float64Array(nx * ny).fill(-Infinity)
+  const at = (bi) => Math.floor(Math.floor(bi / nbx) / f) * nx + Math.floor((bi % nbx) / f)
+  for (let bi = 0; bi < blocks.length; bi++) {
+    lo[at(bi)] = Math.min(lo[at(bi)], blockLo[bi])
+    hi[at(bi)] = Math.max(hi[at(bi)], blockHi[bi])
+  }
+  const whole = blockWindows({ ...rest, B: normal, nbx: nx, nby: ny, blockLo: lo, blockHi: hi })
+  blocks.forEach((b, bi) => (b.of = whole[at(bi)]))
+}
+
 // A tiled run's window buffers, sized once for the largest window: one set per block of
-// a group (`groups`, lists of block indices).
-export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode }) {
+// a group (`groups`, lists of block indices). `stage` 'labels': what the label pass uses.
+export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage }) {
   const win0 = maxWindow(W, H, B, halo, align),
     maxCells = win0.ew * win0.eh
-  const average = opts.blend === 'average'
+  const average = opts.blend === 'average',
+    colour = stage !== 'labels'
   const groupSize = groups.reduce((n, g) => Math.max(n, g.length), 0)
   return Array.from({ length: groupSize }, () => ({
     buf: {
       data: new Float32Array(maxCells),
       mask: new Uint8Array(maxCells),
-      rgba: new Uint8ClampedArray(maxCells * 4),
+      rgba: colour ? new Uint8ClampedArray(maxCells * 4) : null,
       scores: average || mosaic ? null : new Float64Array(maxCells),
       sums: average ? new Float64Array(maxCells * 4) : null,
-      labels: newLabels(maxCells, opts, metas.length),
+      labels: colour ? newLabels(maxCells, opts, metas.length) : null,
     },
     mb: mosaic
       ? {
           raw: new Uint16Array(maxCells),
           label: new Uint16Array(maxCells),
           tmp: new Uint16Array(maxCells),
-          score: new Float64Array(maxCells),
-          sums: new Float32Array(maxCells * 4),
-          fallback: new Float32Array(maxCells * 3),
-          flags: new Uint8Array(maxCells),
-          dist: new Uint16Array(maxCells),
-          pyr: multiband ? createMultiband(win0.ew, win0.eh, mode.levels) : null,
+          score: stage === 'colour' ? null : new Float64Array(maxCells),
+          ...(colour && {
+            sums: new Float32Array(maxCells * 4),
+            fallback: new Float32Array(maxCells * 3),
+            flags: new Uint8Array(maxCells),
+            dist: new Uint16Array(maxCells),
+            pyr: multiband ? createMultiband(win0.ew, win0.eh, mode.levels) : null,
+          }),
         }
       : null,
     // map index → its position in the block's map list, -1 for a map the block does not see

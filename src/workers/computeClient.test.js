@@ -58,6 +58,56 @@ describe('releaseIdleWorkers', () => {
   })
 })
 
+// The workers of a pool that has a job on the slots named (pinned calls), and no other.
+function poolWithJobs(slots) {
+  client.terminateAll('reset for this test')
+  const before = made.length
+  const jobs = slots.map(({ worker, signal }) => client.buildLod({}, { worker, signal }).catch((e) => e))
+  return { pool: made.slice(before), jobs }
+}
+const reply = (w, k = 0) => w.onmessage({ data: { id: w.sent[k].id, ok: true, result: 'done' } })
+
+describe('endIdleWorkers', () => {
+  it('ends every slot with no job while another works, and a later call gets a fresh one', async () => {
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+    expect(client.endIdleWorkers()).toBe(client.POOL_SIZE - 1)
+    pool.forEach((w, i) => expect(w.dead).toBe(i !== 0))
+    const n = made.length
+    client.buildLod({}, { worker: 1 }).catch(() => {})
+    if (client.POOL_SIZE > 1) expect(made.length).toBe(n + 1)
+    reply(pool[0])
+    expect(await jobs[0]).toBe('done')
+  })
+})
+
+describe('a call given up by its signal', () => {
+  it('ends its worker at once when the worker holds nothing else', async () => {
+    const stop = new AbortController()
+    const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
+    stop.abort()
+    expect(pool[0].dead).toBe(true)
+    expect((await jobs[0]).name).toBe('AbortError')
+  })
+
+  it('waits for the other jobs of its worker, which are never rejected', async () => {
+    const stop = new AbortController()
+    const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }, { worker: 0 }])
+    stop.abort()
+    expect(pool[0].dead).toBe(false)
+    reply(pool[0], 1)
+    expect(await jobs[1]).toBe('done')
+    expect(pool[0].dead).toBe(true)
+    expect((await jobs[0]).name).toBe('AbortError')
+  })
+
+  it('posts nothing once given up', async () => {
+    const stop = new AbortController()
+    stop.abort()
+    const { jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
+    expect((await jobs[0]).name).toBe('AbortError')
+  })
+})
+
 describe('a worker whose WebAssembly trapped', () => {
   it('is replaced, its other jobs fail, and the next call goes to a fresh worker', async () => {
     client.terminateAll('reset for this test')

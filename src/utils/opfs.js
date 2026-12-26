@@ -136,6 +136,7 @@ export {
   lodBuildLock,
   lodDir,
   pruneLodFiles,
+  removeLodBuildFiles,
   saveReconstruction,
 } from './opfs/reconstruction.js'
 export { deleteProduct, deleteProducts, loadProduct, loadProducts, saveProduct } from './opfs/products.js'

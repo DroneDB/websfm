@@ -24,6 +24,9 @@ Notable changes to WebSfM. The format follows
 - **Ground control in degrees keeps its accuracy.** In a project whose coordinates are longitude and latitude, an accuracy of centimetres no longer counts as no accuracy.
 - **A project open in another tab says so.** Opening it in a second tab asks you to close it in the first one and try again, and changes nothing until then. On start, a last project that another tab has open leaves you at the project list.
 - **A DEM right after a dense cloud.** DEM waits until the index of a large point cloud is built, and cancelling it leaves that work running.
+- **The index of a large point cloud no longer competes with a processing step.** It is not built while a DEM, orthophoto, mesh or texture is made, also between the steps of a workflow; an index being built is stopped and built again afterwards. A DEM that needs the index waits for it.
+- **The same DEM of a large cloud each time.** A DEM reads every point of a cloud that fits in the memory budget, and reads the cloud's index only when the cloud is too large for that, whether or not the index happened to be ready.
+- **More free memory for depth maps.** Workers that are done with the alignment are closed before the depth maps start.
 
 ### Removed
 - **Not in the DroneDB build.** The build that DroneDB hosts has no assistant, no functions that need learned models, no example projects, no place search, no satellite or Copernicus catalogues, no tile servers of your own, no What's New and no offline install. Report a problem saves a text file for you to send, and About shows the DroneDB build number and links the source of the build.

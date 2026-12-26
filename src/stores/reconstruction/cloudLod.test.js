@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 
 const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true }))
 vi.mock('../../utils/opfs.js', () => ({
@@ -12,6 +12,7 @@ vi.mock('../../utils/opfs.js', () => ({
   lodDir: async () => ({}),
   lodBuildLock: (name) => name,
   pruneLodFiles: async () => 0,
+  removeLodBuildFiles: vi.fn(async () => true),
 }))
 vi.mock('../../workers/computeClient.js', () => ({
   POOL_SIZE: 1,
@@ -22,7 +23,11 @@ vi.mock('../../workers/computeClient.js', () => ({
 }))
 const abort = () => Object.assign(new Error('cancelled'), { name: 'AbortError' })
 
-const { createCloudLod, lodWait } = await import('./cloudLod.js')
+const { createCloudLod, holdLodBuilds, lodWait } = await import('./cloudLod.js')
+const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
+const { removeLodBuildFiles } = await import('../../utils/opfs.js')
+const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
+const { createWorkflow } = await import('../../core/workflow.js')
 
 const lod = { dataFile: 'c-a.lod', hierarchyFile: 'c-a.hier', points: 2 }
 function setup(cloud) {
@@ -121,5 +126,162 @@ describe('a read of the octree of a cloud that has none yet', () => {
     expect(worker.buildLod).toHaveBeenCalledTimes(2)
     expect(clouds.value[0].lod?.points).toBe(2)
     expect(log.mock.calls.filter(([, level]) => level === 'error')).toEqual([])
+  })
+})
+
+describe('a hold on octree builds', () => {
+  // A cloud big enough for the background build (its arrays are only copied, never read).
+  const cloudOf = (id) => ({ id, name: id, kind: 'dense', count: LOD_MIN_POINTS, pos: new Float32Array(6) })
+  // Builds that end when the test says so, or when their signal gives them up; `events`
+  // is what happened in order.
+  function fakeBuilds() {
+    const events = []
+    const open = new Map() // cloud id → finish
+    worker.buildLod = vi.fn(({ name }, { signal }) => {
+      const id = name.slice(0, name.lastIndexOf('-'))
+      events.push(`build ${id}`)
+      return new Promise((resolve, reject) => {
+        open.set(id, () => resolve(lod))
+        signal.addEventListener('abort', () => {
+          events.push(`stop ${id}`)
+          reject(signal.reason)
+        })
+      })
+    })
+    worker.extractLod = vi.fn(async () => ({ cloud: { count: 2 } }))
+    worker.filesMissing = false
+    worker.run = new AbortController()
+    removeLodBuildFiles.mockClear()
+    const finish = async (id) => {
+      await vi.waitFor(() => expect(open.has(id)).toBe(true))
+      open.get(id)()
+      open.delete(id)
+    }
+    return { events, finish }
+  }
+  async function add(clouds, ...ids) {
+    for (const id of ids) clouds.value.push(cloudOf(id))
+    await nextTick()
+  }
+  const built = (clouds, id) => vi.waitFor(() => expect(clouds.value.find((c) => c.id === id).lod?.points).toBe(2))
+  // A step that stands until the test ends it.
+  function step(events, name) {
+    let done, fail
+    const run = () => {
+      events.push(name)
+      return new Promise((resolve, reject) => ((done = resolve), (fail = reject)))
+    }
+    return { run, done: () => done(name), fail: () => fail(new Error(name)) }
+  }
+
+  it.each([
+    ['ends', (s) => s.done()],
+    ['throws', (s) => s.fail()],
+  ])('keeps a build that has not started waiting until the step %s', async (_, end) => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const dem = step(events, 'step')
+    const running = store.withLodBuildsHeld(dem.run).catch(() => 'threw')
+    await add(clouds, 'a')
+    expect(events).toEqual(['step'])
+    end(dem)
+    await running
+    await finish('a')
+    await built(clouds, 'a')
+    expect(events).toEqual(['step', 'build a'])
+  })
+
+  it('stops a running build, removes its files before the step, and builds it again after', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, log, store } = setup({ id: 'none', kind: 'mesh' })
+    await add(clouds, 'a')
+    const dem = step(events, 'step')
+    const running = store.withLodBuildsHeld(dem.run)
+    await vi.waitFor(() => expect(events).toContain('step'))
+    expect(events).toEqual(['build a', 'stop a', 'step'])
+    expect(removeLodBuildFiles).toHaveBeenCalledWith('p1', expect.stringMatching(/^a-/))
+    dem.done()
+    expect(await running).toBe('step')
+    await finish('a')
+    await built(clouds, 'a')
+    expect(log.mock.calls.filter(([, level]) => level === 'error')).toEqual([])
+  })
+
+  it.each([
+    ['is running', false],
+    ['has not started', true],
+  ])('builds the cloud a step reads when its build %s, and no other', async (_, heldFirst) => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const release = heldFirst ? holdLodBuilds() : null
+    await add(clouds, 'a', 'b')
+    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')), {
+      reads: heldFirst ? null : 'a',
+    })
+    await finish('a')
+    expect(await read).toEqual({ cloud: { count: 2 } })
+    expect(events).toEqual(['build a'])
+    release?.()
+    await finish('b')
+    await built(clouds, 'b')
+  })
+
+  it('lets the build of a cancelled read go on, and holds nothing afterwards', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const release = holdLodBuilds()
+    await add(clouds, 'a')
+    const read = store.withLodBuildsHeld(() => store.extractCloudPoints(clouds.value.find((c) => c.id === 'a')))
+    await vi.waitFor(() => expect(events).toEqual(['build a']))
+    worker.run.abort(abort())
+    await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+    await finish('a')
+    await built(clouds, 'a')
+    release()
+    await add(clouds, 'b')
+    await finish('b')
+    expect(events).toEqual(['build a', 'build b'])
+  })
+
+  it('waits for every hold: a second step started at once', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const first = step(events, 'first'),
+      second = step(events, 'second')
+    const one = store.withLodBuildsHeld(first.run)
+    const two = store.withLodBuildsHeld(second.run)
+    await add(clouds, 'a')
+    first.done()
+    await one
+    expect(events).toEqual(['first', 'second'])
+    second.done()
+    await two
+    await finish('a')
+    await built(clouds, 'a')
+  })
+
+  it('leaves no build between the stages of a workflow, and one after it', async () => {
+    const { events, finish } = fakeBuilds()
+    const { clouds, store } = setup({ id: 'none', kind: 'mesh' })
+    const state = ref({ cloud: true, dense: true, depthMaps: true })
+    const runner = useWorkflowRunner({
+      state,
+      runAutomated: (type) =>
+        store.withLodBuildsHeld(async () => {
+          events.push(type)
+          // The dense cloud arrives while the workflow runs: its build waits.
+          if (type === 'gen-dem') await add(clouds, 'a')
+          state.value = { ...state.value, dem: true, ortho: true, mesh: true }
+        }),
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+    })
+    const workflow = createWorkflow('Products', ['gen-dem', 'gen-ortho', 'gen-mesh'])
+    workflow.defaults.warningPolicy = 'continue'
+    workflow.defaults.reusePolicy = 'rerun'
+    expect(await runner.start(workflow)).toBe(true)
+    await finish('a')
+    await built(clouds, 'a')
+    expect(events).toEqual(['gen-dem', 'gen-ortho', 'gen-mesh', 'build a'])
   })
 })

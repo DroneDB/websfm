@@ -8,13 +8,19 @@ import {
 } from '../core/workflow.js'
 import { evaluateGate } from '../core/workflowGate.js'
 import { msg, render } from '../core/i18n/index.js'
+import { holdLodBuilds } from '../stores/reconstruction/cloudLod.js'
+
+// The stages no octree build runs beside (cloudLod.js).
+const HOLDING_BLOCKS = new Set(['gen-dem', 'gen-ortho', 'gen-mesh', 'texture-mesh'])
 
 // Executes a workflow block by block. Injected: `state` (the semantic readiness the
 // preflight checks), `runAutomated(type, settings, context)` (one stage; `context` is
 // per run, so a cleanup chain can hand its newest cloud to the next tool), `measure(metric)`
 // (a Quality Gate's value, with the same context), `openInteractive(type)` and `recordRun(snapshot)`.
 // Optional `checkSources()` → a warning message or null: whether every image can still
-// be read, asked once before a run that has a block reading pixels.
+// be read, asked once before a run that has a block reading pixels. `holdBuilds()` → the
+// function that lets the hold go: keeps octree builds from starting while a run that has
+// a DEM, orthophoto, mesh or texture stage lasts, so none starts between two stages.
 export function useWorkflowRunner({
   state,
   runAutomated,
@@ -24,6 +30,7 @@ export function useWorkflowRunner({
   onLog = () => {},
   measure = async () => null,
   checkSources = null,
+  holdBuilds = holdLodBuilds,
 }) {
   const running = ref(false)
   const currentBlockId = ref(null)
@@ -139,6 +146,7 @@ export function useWorkflowRunner({
       return nextActive(to)
     }
     let jumpTo
+    const releaseBuilds = blocks.some((b, i) => active[i] && HOLDING_BLOCKS.has(b.type)) ? holdBuilds() : null
     try {
       for (let index = nextActive(fromIndex); index < blocks.length; index = jumpTo ?? nextActive(index + 1)) {
         jumpTo = null
@@ -281,6 +289,7 @@ export function useWorkflowRunner({
       if (currentBlockId.value) setStatus(currentBlockId.value, 'failed', error)
       onLog(`Workflow failed: ${error}`, 'error', 'Workflow')
     } finally {
+      releaseBuilds?.()
       const finishedAt = new Date().toISOString()
       recordRun({
         workflow: JSON.parse(JSON.stringify(workflow)),

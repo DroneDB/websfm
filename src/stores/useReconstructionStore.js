@@ -703,6 +703,7 @@ export const useReconstructionStore = registerProjectStore(
       exportCloudTiles,
       editStreamedCloud,
       pruneLod,
+      withLodBuildsHeld,
     } = createCloudLod({
       clouds,
       log,
@@ -845,7 +846,7 @@ export const useReconstructionStore = registerProjectStore(
     })
 
     // DEM and orthophoto generation (reconstruction/productRuns.js).
-    const { generateDem, generateOrtho, estimateRasterSize } = createProductRuns({
+    const { generateDem, demOctreeCloud, generateOrtho, estimateRasterSize } = createProductRuns({
       activeRegion,
       putRasterProduct,
       dem,
@@ -882,6 +883,13 @@ export const useReconstructionStore = registerProjectStore(
       projects,
       reconStatus,
     })
+
+    // A step no octree build runs beside (cloudLod.js). `reads` gives the cloud whose
+    // octree a call reads, if any.
+    const withoutLodBuilds =
+      (step, reads) =>
+      (...args) =>
+        withLodBuildsHeld(() => step(...args), { reads: reads?.(...args)?.id })
 
     // Anything built from the main model's cameras: what Add to the model ▸ Existing
     // cameras ▸ Auto keeps fixed (core/sfm/extendModel.js resolveExistingCameras).
@@ -1001,11 +1009,11 @@ export const useReconstructionStore = registerProjectStore(
       poseResidualReport,
       gcpGuides,
       gcpEstimate,
-      generateDem,
-      generateOrtho,
+      generateDem: withoutLodBuilds(generateDem, demOctreeCloud),
+      generateOrtho: withoutLodBuilds(generateOrtho),
       generateReflectanceMap,
       estimateRasterSize,
-      generateMesh,
+      generateMesh: withoutLodBuilds(generateMesh),
       meshDepthInputs,
       reconstruct,
       hasSparseProducts,
@@ -1022,7 +1030,7 @@ export const useReconstructionStore = registerProjectStore(
       cloudEditsRunning,
       undoCloudEdit,
       redoCloudEdit,
-      textureMesh,
+      textureMesh: withoutLodBuilds(textureMesh),
       buildCloudLod,
       openCloudLod,
       importStreamedCloud,

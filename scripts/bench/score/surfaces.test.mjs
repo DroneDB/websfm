@@ -1,6 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { writeCog, writeGeoTiff, geoKeysForEpsg } from '../../../src/core/products/geotiff.js'
@@ -15,7 +18,7 @@ import { readMesh } from './lib/mesh.mjs'
 import { openGeoTiff, plane } from './lib/raster.mjs'
 import { benchPage, exportedCamera, gridMesh } from './lib/testScenes.mjs'
 import { cloudPart } from '../../../tests/bench/cloudPart.js'
-import { PROJECT_CLOUD_POINTS, writeExport, writeProjectCloud } from '../websfm/exports.mjs'
+import { PROJECT_CLOUD_POINTS, meshPly, writeExport, writeProjectCloud } from '../websfm/exports.mjs'
 
 const options = { samples: 20_000, thresholds: [0.05, 0.25, 0.5] }
 const flat = gridMesh({})
@@ -213,6 +216,31 @@ describe('two outputs', () => {
     const out = compareOutputs(a, b)
     expect([out.comparable, out.smaller]).toEqual([comparable, smaller])
     expect(Object.values(out.figures).every((f) => Number.isFinite(f.A) && Number.isFinite(f.B))).toBe(true)
+  })
+  it('of meshes brought into the frame in other ways are refused', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'score-mesh-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const bytes = (a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength)
+    const file = join(dir, 'mesh.ply'),
+      cameras = join(dir, 'cameras.json')
+    await writeFile(file, meshPly(bytes(flat.pos), bytes(flat.idx)))
+    await writeFile(cameras, JSON.stringify({ origin: { lat: 0, lon: 9, h: 0 }, cameras: {} }))
+    // The command itself, whose arguments are the settings.
+    const score = async (name, ...more) => {
+      const out = join(dir, `${name}.json`)
+      const script = fileURLToPath(new URL('mesh-distance.mjs', import.meta.url))
+      const args = [script, '--truth', file, '--test', file, '--crop', 'none', '--samples', '100', '--out', out]
+      await promisify(execFile)(process.execPath, [...args, ...more])
+      return JSON.parse(await readFile(out, 'utf8'))
+    }
+    const plain = await score('plain')
+    expect(compareOutputs(plain, await score('same')).comparable).toBe(true)
+    const moved = await score('moved', '--test-offset', '0,0,0.01')
+    expect(() => compareOutputs(plain, moved)).toThrow(/another testOffset$/)
+    const [a, b] = await Promise.all(
+      ['EPSG:32632', 'EPSG:32633'].map((crs) => score(crs.slice(5), '--test-crs', crs, '--origin', cameras)),
+    )
+    expect(() => compareOutputs(a, b)).toThrow(/another testCrs$/)
   })
   it('of another truth or other settings are refused', () => {
     const b = output(meshDistance(flat, flat, options), { scorer: 'x', against: 'truth', seed: 2 })

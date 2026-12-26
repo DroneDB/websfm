@@ -155,6 +155,8 @@ runScorer(import.meta.url, {
         originSha256: v.origin ? await fileSha256(v.origin) : null,
         truthCrs: v['truth-crs'] ?? null,
         truthOffset: offsetArg(v, 'truth-offset'),
+        testCrs: v['test-crs'] ?? null,
+        testOffset: offsetArg(v, 'test-offset'),
         crop: v.crop ?? 'truth',
         ...options,
       },

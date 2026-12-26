@@ -200,6 +200,12 @@ const ORIENTATION_NUMBER = {
 }
 export const orientationNumber = (o) => (typeof o === 'number' ? o : (ORIENTATION_NUMBER[o] ?? 1))
 
+// EXIF FocalPlaneResolutionUnit → millimetres. exifr writes inches and centimetres in words
+// ('Inch', 'Centimeter') and leaves 4 (mm) and 5 (µm) as numbers, and a saved project holds
+// whichever it got. Inches are the tag's default: no unit and any other value count as them.
+const FOCAL_PLANE_UNIT_MM = { 3: 10, Centimeter: 10, 4: 1, 5: 0.001 }
+export const focalPlaneUnitMm = (unit) => FOCAL_PLANE_UNIT_MM[unit] ?? 25.4
+
 // Omega/phi/kappa of the stored sensor frame in the decoded (displayed) photo's frame: a
 // photo turned 90° clockwise to display (Orientation 6) has its x axis along the
 // sensor's up, so kappa + 90°; 8: − 90°; 3: 180°. A mirrored orientation is no rotation,

@@ -29,13 +29,11 @@ export async function readWhole(
 
 // File/Blob handles are structured-cloned without materializing their bytes.
 // Each call owns one map; callers release it before requesting its replacement.
-// `normals: false` leaves the normal plane unread (4 B/px, 12 in maps saved before): the
-// orthophoto never uses it.
 // `local`: see readWhole (also for the readers below).
-export async function readDepthFiles(entry, { normals = true, local = false } = {}) {
+export async function readDepthFiles(entry, { local = false } = {}) {
   const buffers = {}
   for (const [key, file] of Object.entries(entry.files)) {
-    buffers[key] = file && (normals || key !== 'nrm') ? await readWhole(file, { local }) : null
+    buffers[key] = file ? await readWhole(file, { local }) : null
   }
   const map = deserializeDepthMap(entry, buffers)
   if (!map) throw new Error(`Corrupt depth map ${entry.uuid}; recompute depth maps`)
@@ -66,6 +64,26 @@ export async function readDepthOnly(entry, { local = false } = {}) {
     R: entry.R,
     t: entry.t,
     depth: viewAs(Float32Array, buffer),
+  }
+}
+
+// A map for the orthophoto: its camera and only the planes asked for. Its passes test
+// visibility against the depth, read the cost for the blends and the gate that use it, and
+// the map's own colour only where a photo is missing or the survey samples it.
+export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false } = {}) {
+  const want = planeBytes(entry.width, entry.height)
+  const read = async (key, T) => {
+    const buffer = entry.files?.[key] ? await readWhole(entry.files[key]) : null
+    if (!buffer || buffer.byteLength !== want[key])
+      throw new Error(`Corrupt depth map ${entry.uuid}; recompute depth maps`)
+    return viewAs(T, buffer)
+  }
+  const { uuid, name, width, height, K, R, t } = entry
+  return {
+    ...{ uuid, name, width, height, K, R, t },
+    depth: depth ? await read('depth', Float32Array) : null,
+    cost: cost ? await read('cost', Float32Array) : null,
+    rgb: rgb ? await read('rgb', Uint8Array) : null,
   }
 }
 

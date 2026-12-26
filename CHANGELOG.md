@@ -14,6 +14,7 @@ Notable changes to WebSfM. The format follows
 
 ### Changed
 - **One memory budget for the whole tab.** The memory budget now covers the open project as well as the computing, and every step plans for what is left of it. A step that does not fit splits its work, says before it starts when only a reduced result fits, and does not start when nothing does, with the memory needed and available. The automatic budget stays below the memory the computer reports, and leaves room for the browser and the system. A budget set earlier keeps its old meaning until you set it again.
+- **An orthophoto reads each photo once.** It is faster, and completes with much less memory: a small memory budget makes it use fewer workers and temporary files for the photos instead of reading them again and again, with the same result. The log says how many photos and depth maps were read, and how the memory is planned.
 - **Adding many photos needs less memory.** WebSfM reads the size of a JPEG from its header instead of loading the whole photo, and reads and copies at most eight photos at a time.
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
@@ -30,6 +31,7 @@ Notable changes to WebSfM. The format follows
 - **An import or tool waits for the running step.** Importing a very large cloud or a video, scoring image quality, or another tool with its own progress no longer starts beside a running step or closes that step's progress; the log says to wait. The short pause between two steps of a workflow counts as running.
 - **Smart Select works again after a processing step.** A click on a photo that was read before the step reads the photo again instead of failing.
 - **The same DEM of a large cloud each time.** A DEM reads every point of a cloud that fits in the memory budget, and reads the cloud's index only when the cloud is too large for that, whether or not the index happened to be ready.
+- **An orthophoto stays within the memory budget.** The plan now counts the DEM, everything that reading a photo takes and the finished parts that wait to be written, so a large orthophoto no longer takes more than the budget allows.
 - **More free memory for depth maps.** Workers that are done with the alignment are closed before the depth maps start.
 - **Memory that an earlier step left behind counts.** The memory budget now includes what idle workers keep after a step, and a step that needs that memory closes those workers before it starts, with the same result. With enough memory they stay, so nothing gets slower.
 

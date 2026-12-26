@@ -1,16 +1,18 @@
 // A tiled orthophoto's visit cache (core/products/ortho.js orthorectifyTiled): the run
 // visits each group's maps once per pass, in a sequence known in advance, so a map's
-// planes and photo stay while a later visit wants them and the one wanted furthest
-// ahead goes first (Belady). A pass that needs photos names them first and the next few
-// load ahead. A photo decode that runs out of memory shrinks the cache. Pure.
+// planes, and what this worker holds of its photo, stay while a later visit wants them and
+// the one wanted furthest ahead goes first (Belady). A pass that needs photos names them
+// first and the next few load ahead. A photo decode that runs out of memory shrinks the
+// cache. Pure.
 
 import { viewBytes } from './orthoPlan.js'
 
 // `sequence`: the map of every visit, in order; `cacheBytes`: the cache's budget;
-// `loadMap(mi)` / `loadImage(mi, m, pxPerCell, opts)` read a map and its photo;
+// `loadMap(mi)` / `loadImage(mi, m, pxPerCell, opts)` read a map and its photo (orthoPhotos.js;
+// null: no photos); `loadRgb(mi)` the map's own colour, for a map without a photo;
 // `mapPxPerCell(m)` the photo resolution a map needs; `tick()` counts a visit.
-// → { fetch, planPhotos, visited, clock, ms, skip, clear, counts }
-export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPerCell, opts, tick }) {
+// → { fetch, planPhotos, visited, clock, ms, skip, at, rewind, clear, counts }
+export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb, mapPxPerCell, opts, tick }) {
   const nextUse = new Float64Array(sequence.length)
   {
     const seen = new Map()
@@ -22,7 +24,7 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPe
   const cache = new Map() // mi → { m, photo, hasPhoto, bytes, next }
   let cached = 0,
     mapLoads = 0,
-    photoLoads = 0,
+    rgbLoads = 0,
     cacheHits = 0
   // The cache's limit: `cacheBytes`, until a photo decode runs out of memory (below).
   let cacheLimit = cacheBytes,
@@ -67,8 +69,8 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPe
   // A map's planes, and its photo once a pass needs colour (the mosaic's label pass
   // does not), loaded on a miss.
   // Where the time goes (ms), for the caller's debug log: map reads + photo decodes,
-  // the label pass, the colour pass, and a multiband blend's ring samples and pyramids.
-  const ms = { read: 0, label: 0, colour: 0, ring: 0, pyramid: 0 }
+  // the label pass, what it leaves to read of the photos, the colour pass, and a multiband blend's ring samples and pyramids.
+  const ms = { read: 0, label: 0, needs: 0, colour: 0, ring: 0, pyramid: 0 }
   const clock = (key, t) => {
     ms[key] += performance.now() - t
   }
@@ -132,15 +134,26 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPe
       e.photoLoad = loadImage ? loadPhoto(mi, e) : Promise.resolve(null)
       e.photo = await e.photoLoad
       if (e.photo) {
-        photoLoads++
-        const b = e.photo.data?.byteLength ?? 0
+        const b = e.photo.ownBytes ?? e.photo.data?.byteLength ?? 0
         e.bytes += b
         cached += b
       }
     } else if (wantPhoto && e.photoLoad) await e.photoLoad
+    // No photo: the map's own colour, read only now.
+    if (wantPhoto && !e.photo && !e.m.rgb) {
+      e.rgbLoad ??= loadRgb(mi).then((rgb) => {
+        rgbLoads++
+        e.m = { ...e.m, rgb }
+        const b = opts.mapsResident ? 0 : (rgb?.byteLength ?? 0)
+        e.bytes += b
+        cached += b
+      })
+      await e.rgbLoad
+    }
     return e
   }
-  let pos = 0
+  let pos = 0,
+    ticked = 0
   const visited = (mi, e) => {
     const p = pos++
     if (e) e.next = nextUse[p]
@@ -149,7 +162,11 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPe
       if (c) c.next = nextUse[p]
     }
     evict()
-    tick()
+    // (a group that starts over counts its visits once)
+    if (pos > ticked) {
+      ticked = pos
+      tick()
+    }
   }
   return {
     fetch,
@@ -161,8 +178,20 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, mapPxPe
     // Visits another worker made (a group it claimed): passed over, so what comes next stays in step.
     skip: (n) => {
       pos += n
+      ticked = Math.max(ticked, pos)
+    },
+    // Where the run stands in the sequence, and back to it for a group that starts over: its
+    // entries are dropped, as some hold a photo whose cut was too small.
+    at: () => pos,
+    rewind: async (p) => {
+      plan = []
+      await Promise.all(pending.values())
+      pending.clear()
+      cache.clear()
+      cached = 0
+      pos = p
     },
     clear: () => cache.clear(),
-    counts: () => ({ mapLoads, photoLoads, cacheHits, shrinks, cacheLimit }),
+    counts: () => ({ mapLoads, rgbLoads, cacheHits, shrinks, cacheLimit }),
   }
 }

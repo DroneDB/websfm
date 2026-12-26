@@ -1730,10 +1730,16 @@ export const RASTER_TUNING = {
   orthoAutoMaxSide: 16384,
   // Photos an orthophoto worker decodes ahead of the one it paints, so decoding overlaps
   // painting. More can be faster on many cores; each one in flight holds a photo in memory,
-  // which comes off the photo cache.
+  // and a small memory budget lowers the number.
   //
-  // workers/ops/ortho.js (its cache plan), core/products/orthoVisits.js.
+  // core/products/orthoMemory.js (what it takes), core/products/orthoVisits.js.
   orthoPhotoPrefetch: 4,
+  // Finished blocks each orthophoto worker may have waiting to be written before it stops
+  // to let the writer catch up. More keeps the workers busy behind a slow disk; each one
+  // holds up to 25 MB.
+  //
+  // workers/ops/ortho.js orthoShare; without a limit up to 24 blocks waited on a large grid.
+  orthoBlocksWaiting: 2,
   // Spacing, in output pixels, of the grid a photo's lens and film frame are worked out on
   // when its pixels are moved into the pinhole frame (depth maps, undistorted exports);
   // pixels between the grid points are interpolated. Smaller is closer to working out

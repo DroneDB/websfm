@@ -24,9 +24,66 @@ export const NO_LABEL = 0xffff
 export const newLabels = (n, opts, nMaps) =>
   opts.blend !== 'average' && nMaps < NO_LABEL ? new Uint16Array(n).fill(NO_LABEL) : null
 
-// A decoded photo: RGBA, or packed RGB with `channels: 3` (the products worker's loader).
+// A decoded photo: RGBA, or packed RGB with `channels: 3` (the products worker's loader),
+// whole or cut to some of its tiles (orthoCrops.js).
 export const samplePhoto = (photo, x, y, px) =>
-  (photo.channels === 3 ? sampleRgbBilinear : sampleRgbaBilinear)(photo.data, photo.width, photo.height, x, y, px, 0)
+  photo.tiles
+    ? sampleCut(photo, x, y, px)
+    : (photo.channels === 3 ? sampleRgbBilinear : sampleRgbaBilinear)(
+        photo.data,
+        photo.width,
+        photo.height,
+        x,
+        y,
+        px,
+        0,
+      )
+
+/** The side of the tiles a photo's cut is kept in (orthoCrops.js cutPhoto). */
+export const PHOTO_TILE = 32
+const TILE_SHIFT = 5, // PHOTO_TILE as a shift
+  TILE_MASK = PHOTO_TILE - 1
+
+/** A sample outside the part of photo `mi` that was kept: the caller reads it whole. */
+export class CutMiss extends Error {
+  constructor(mi) {
+    super(`photo ${mi}: a sample outside its cut`)
+    this.mi = mi
+  }
+}
+
+// undistort.js sampleRgbBilinear on a photo's cut: the same pixels, clamped to the edges
+// of the whole photo, and the same arithmetic. Only the place of a pixel differs.
+function sampleCut(photo, x, y, out) {
+  const { data, width: w, height: h, tiles } = photo
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(x)))
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(y)))
+  const x1 = Math.min(w - 1, x0 + 1),
+    y1 = Math.min(h - 1, y0 + 1)
+  const fx = x - x0,
+    fy = y - y0
+  const nx = Math.ceil(w / PHOTO_TILE)
+  const tx0 = x0 >> TILE_SHIFT,
+    tx1 = x1 >> TILE_SHIFT,
+    row0 = (y0 >> TILE_SHIFT) * nx,
+    row1 = (y1 >> TILE_SHIFT) * nx
+  const t00 = tiles[row0 + tx0],
+    t10 = tiles[row0 + tx1],
+    t01 = tiles[row1 + tx0],
+    t11 = tiles[row1 + tx1]
+  if (t00 < 0 || t10 < 0 || t01 < 0 || t11 < 0) throw new CutMiss(photo.mi)
+  const in0 = (y0 & TILE_MASK) << TILE_SHIFT,
+    in1 = (y1 & TILE_MASK) << TILE_SHIFT
+  const i00 = t00 + 3 * (in0 + (x0 & TILE_MASK)),
+    i10 = t10 + 3 * (in0 + (x1 & TILE_MASK)),
+    i01 = t01 + 3 * (in1 + (x0 & TILE_MASK)),
+    i11 = t11 + 3 * (in1 + (x1 & TILE_MASK))
+  for (let c = 0; c < 3; c++) {
+    const top = data[i00 + c] * (1 - fx) + data[i10 + c] * fx
+    const bot = data[i01 + c] * (1 - fx) + data[i11 + c] * fx
+    out[c] = top * (1 - fy) + bot * fy
+  }
+}
 
 export const cameraCentre = ({ R, t }) => [
   -(R[0][0] * t[0] + R[1][0] * t[1] + R[2][0] * t[2]),
@@ -64,9 +121,17 @@ export const WIN_TILE = 64
 // for its cells when it misses by under CELL_AFFINE_TOL of a cell (else the cells take
 // the exact frame). The transform does not depend on the map, so a window's tiles are
 // fitted once for all the maps that visit it.
+//
+// An affine depends on the tile it is fitted to, so the tiles must not depend on how the
+// grid is cut into blocks. `lattice` (a run in smaller blocks than its normal ones):
+// { x0, y0, w, h, heights(x0, y0, w, h, data, mask) }, the window of the normal block
+// this one is part of and the surface's heights. The tiles are then that window's, whole,
+// so a cell gets the affine, and the bits, it has in the normal block.
+// `win.tiles`: nx × ny tiles, the first starting `sx`, `sy` cells before the window.
 const CELL_AFFINE_TOL = 1e-3
 
-export function winTiles(win, grid = null, gp = null) {
+export function winTiles(win, grid = null, gp = null, lattice = null) {
+  if (lattice && gp && !gp.affine && gp.local) return latticeTiles(win, grid, gp, lattice)
   const { w, h, data, mask } = win,
     nx = Math.ceil(w / WIN_TILE),
     ny = Math.ceil(h / WIN_TILE)
@@ -88,51 +153,86 @@ export function winTiles(win, grid = null, gp = null) {
   if (gp && !gp.affine && gp.local) {
     near = new Array(nx * ny).fill(null)
     cellAff = new Array(nx * ny).fill(null)
-    const { gsd, originX, originY } = grid
     for (let t = 0; t < nx * ny; t++) {
       if (!(lo[t] <= hi[t])) continue
-      const tx = t % nx,
-        ty = Math.floor(t / nx)
-      const c0 = tx * WIN_TILE,
-        r0 = ty * WIN_TILE,
-        c1 = Math.min(w, c0 + WIN_TILE),
-        r1 = Math.min(h, r0 + WIN_TILE)
-      const fit = gp.local([
-        originX + (win.x0 + c0 + 0.5) * gsd,
-        originX + (win.x0 + c1 - 0.5) * gsd,
-        originY - (win.y0 + r1 - 0.5) * gsd,
-        originY - (win.y0 + r0 + 0.5) * gsd,
-        lo[t],
-        hi[t],
-      ])
-      near[t] = fit
-      if (fit.err <= CELL_AFFINE_TOL * gsd * fit.stretch) cellAff[t] = fit
+      const c0 = (t % nx) * WIN_TILE,
+        r0 = Math.floor(t / nx) * WIN_TILE
+      const box = [win.x0 + c0, win.y0 + r0, win.x0 + Math.min(w, c0 + WIN_TILE), win.y0 + Math.min(h, r0 + WIN_TILE)]
+      fitTile(t, box, lo[t], hi[t], grid, gp, near, cellAff)
     }
   }
-  win.tiles = { nx, ny, lo, hi, near, cellAff }
+  win.tiles = { nx, ny, sx: 0, sy: 0, lo, hi, near, cellAff }
+}
+
+// The affine of tile `t`, over grid cells [x0, x1) × [y0, y1) with heights lo to hi.
+function fitTile(t, [x0, y0, x1, y1], lo, hi, { gsd, originX, originY }, gp, near, cellAff) {
+  const fit = gp.local([
+    originX + (x0 + 0.5) * gsd,
+    originX + (x1 - 0.5) * gsd,
+    originY - (y1 - 0.5) * gsd,
+    originY - (y0 + 0.5) * gsd,
+    lo,
+    hi,
+  ])
+  near[t] = fit
+  if (fit.err <= CELL_AFFINE_TOL * gsd * fit.stretch) cellAff[t] = fit
+}
+
+// winTiles on the tiles of another window that holds this one.
+function latticeTiles(win, grid, gp, { x0: lx, y0: ly, w: lw, h: lh, heights }) {
+  const tx0 = Math.floor((win.x0 - lx) / WIN_TILE),
+    ty0 = Math.floor((win.y0 - ly) / WIN_TILE)
+  const nx = Math.ceil((win.x0 + win.w - lx) / WIN_TILE) - tx0,
+    ny = Math.ceil((win.y0 + win.h - ly) / WIN_TILE) - ty0
+  const lo = fillArray(new Float64Array(nx * ny), Infinity),
+    hi = fillArray(new Float64Array(nx * ny), -Infinity)
+  const near = new Array(nx * ny).fill(null),
+    cellAff = new Array(nx * ny).fill(null)
+  const data = new Float32Array(WIN_TILE * WIN_TILE),
+    mask = new Uint8Array(WIN_TILE * WIN_TILE)
+  for (let t = 0; t < nx * ny; t++) {
+    const x0 = lx + (tx0 + (t % nx)) * WIN_TILE,
+      y0 = ly + (ty0 + Math.floor(t / nx)) * WIN_TILE
+    const x1 = Math.min(lx + lw, x0 + WIN_TILE),
+      y1 = Math.min(ly + lh, y0 + WIN_TILE)
+    const n = (x1 - x0) * (y1 - y0)
+    heights(x0, y0, x1 - x0, y1 - y0, data, mask)
+    for (let i = 0; i < n; i++) {
+      if (!mask[i]) continue
+      if (data[i] < lo[t]) lo[t] = data[i]
+      if (data[i] > hi[t]) hi[t] = data[i]
+    }
+    if (lo[t] <= hi[t]) fitTile(t, [x0, y0, x1, y1], lo[t], hi[t], grid, gp, near, cellAff)
+  }
+  win.tiles = { nx, ny, sx: win.x0 - lx - tx0 * WIN_TILE, sy: win.y0 - ly - ty0 * WIN_TILE, lo, hi, near, cellAff }
+}
+
+/** The affine of the tile that window cell (c, r) is in, or null (the exact frame). */
+export function tileAffine(tiles, c, r) {
+  if (!tiles?.cellAff) return null
+  return tiles.cellAff[Math.floor((r + tiles.sy) / WIN_TILE) * tiles.nx + Math.floor((c + tiles.sx) / WIN_TILE)] ?? null
 }
 
 // A window cell (c, r) into SfM: the frame's exact affine, else its tile's (winTiles),
 // else the exact frame.
 export function winCellToSfm(win, grid, gp, toSfm, c, r, z, P) {
-  const aff =
-    gp.affine ?? win.tiles?.cellAff?.[Math.floor(r / WIN_TILE) * win.tiles.nx + Math.floor(c / WIN_TILE)] ?? null
+  const aff = gp.affine ?? tileAffine(win.tiles, c, r)
   cellToSfm(grid, aff, toSfm, win.x0 + c, win.y0 + r, z, P)
 }
 
 // Call fn(c0, r0, c1, r1) for the part of window box [bx0, bx1) × [by0, by1) in each tile
 // that map m can see (every tile when the frame is not affine).
 export function forTilesReaching(win, grid, m, affine, bx0, by0, bx1, by1, fn) {
-  const { nx, lo, hi } = win.tiles,
+  const { nx, sx, sy, lo, hi } = win.tiles,
     { gsd, originX, originY } = grid
-  for (let ty = Math.floor(by0 / WIN_TILE); ty * WIN_TILE < by1; ty++)
-    for (let tx = Math.floor(bx0 / WIN_TILE); tx * WIN_TILE < bx1; tx++) {
+  for (let ty = Math.floor((by0 + sy) / WIN_TILE); ty * WIN_TILE - sy < by1; ty++)
+    for (let tx = Math.floor((bx0 + sx) / WIN_TILE); tx * WIN_TILE - sx < bx1; tx++) {
       const t = ty * nx + tx
       if (!(lo[t] <= hi[t])) continue
-      const c0 = Math.max(bx0, tx * WIN_TILE),
-        r0 = Math.max(by0, ty * WIN_TILE)
-      const c1 = Math.min(bx1, (tx + 1) * WIN_TILE, win.w),
-        r1 = Math.min(by1, (ty + 1) * WIN_TILE, win.h)
+      const c0 = Math.max(bx0, tx * WIN_TILE - sx),
+        r0 = Math.max(by0, ty * WIN_TILE - sy)
+      const c1 = Math.min(bx1, (tx + 1) * WIN_TILE - sx, win.w),
+        r1 = Math.min(by1, (ty + 1) * WIN_TILE - sy, win.h)
       if (affine) {
         const box = [
           originX + (win.x0 + c0 + 0.5) * gsd,

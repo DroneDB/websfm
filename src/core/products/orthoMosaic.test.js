@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled, orthoTiledWorkingBytes } from './ortho.js'
 import { smoothLabels, chamferTo, mosaicSeamCells, orthoHalo } from './orthoMosaic.js'
-import { orthoCacheLog, chooseGroupSize, orthoShareCandidates } from './orthoPlan.js'
+import { chooseGroupSize } from './orthoPlan.js'
 import { NO_LABEL } from './orthoWindow.js'
 import { srgbToLinear, linearToSrgb } from './colourGains.js'
 import { resampledGeometry } from './surface.js'
@@ -411,7 +411,7 @@ describe('graph-cut seamlines and multiband blending', () => {
   })
 })
 
-describe('the map/photo cache against one block', () => {
+describe('the blocks of a run', () => {
   it('reports the most maps one block sees', async () => {
     let seen = null
     await run(
@@ -426,23 +426,6 @@ describe('the map/photo cache against one block', () => {
     )
     expect(seen).toMatchObject({ n: 1, maxMaps: 2, groups: 1, groupMaps: 2 })
   })
-
-  it('warns when fewer entries fit than one block needs, and says what helps', () => {
-    const MB = 1024 ** 2
-    const ok = orthoCacheLog(4000 * MB, 100 * MB, 30, { mosaic: true })
-    expect(ok[1]).toBe('info')
-    expect(ok[0]).toMatch(
-      /holds about 40 depth maps with their photos \(up to 100 MB each\); one block sees up to 30 maps$/,
-    )
-    const tight = orthoCacheLog(1000 * MB, 100 * MB, 30, { mosaic: true })
-    expect(tight[1]).toBe('warn')
-    expect(tight[0]).toMatch(
-      /holds about 10 .* its passes re-read and re-decode the photos .* coarser GSD .* higher memory budget/,
-    )
-    expect(orthoCacheLog(1000 * MB, 100 * MB, 30, { streamed: false })[0]).toMatch(
-      /about 10 decoded photos .* it re-reads/,
-    )
-  })
 })
 
 describe('blocks in groups (P6)', () => {
@@ -454,10 +437,13 @@ describe('blocks in groups (P6)', () => {
     nadirMap(1, [40, 40, 200]),
     nadirMap(3, [200, 200, 40], { cost: (i) => (i % 7) / 20 }),
   ]
-  // A photo per map: its own rgb plane as RGBA, counted.
+  // A photo per map: its own rgb plane as RGBA, counted. Whatever the layout of a run, each
+  // is decoded once.
   const photos = (maps) => {
     const load = async (mi) => {
       load.calls++
+      expect(load.of.has(mi)).toBe(false)
+      load.of.add(mi)
       const m = maps[mi],
         data = new Uint8ClampedArray(m.width * m.height * 4)
       for (let i = 0; i < m.width * m.height; i++)
@@ -465,6 +451,7 @@ describe('blocks in groups (P6)', () => {
       return { data, width: m.width, height: m.height, map: null }
     }
     load.calls = 0
+    load.of = new Set()
     return load
   }
   const variants = [
@@ -562,7 +549,7 @@ describe('blocks in groups (P6)', () => {
         const b = await run(surface, views(), { ...opts, photoPrefetch: 3 }, { loadImage: ahead })
         expect(Buffer.from(b.rgba).equals(Buffer.from(a.rgba))).toBe(true)
         expect(Buffer.from(b.labels).equals(Buffer.from(a.labels))).toBe(true)
-        expect(ahead.calls).toBeLessThanOrEqual(plain.calls + 3)
+        expect(ahead.calls).toBe(plain.calls)
       }
     })
   }
@@ -711,7 +698,7 @@ describe('blocks in groups (P6)', () => {
     expect(parts[0].covered + parts[1].covered).toBe(one.covered)
   })
 
-  it('reads each photo once per pass of a group instead of once per block, when the cache holds none', async () => {
+  it('reads a map once per pass of a group instead of once per block, when the cache holds none', async () => {
     const surface = plane(40, 24),
       v = {
         blend: 'mosaic',
@@ -721,13 +708,13 @@ describe('blocks in groups (P6)', () => {
         cacheBytes: 1,
         mapsResident: false,
       }
-    const byBlock = photos(views()),
-      byGroup = photos(views())
-    const a = await run(surface, views(), { ...v, groupBlocks: 1 }, { loadImage: byBlock })
-    const b = await run(surface, views(), { ...v, groupBlocks: 15 }, { loadImage: byGroup })
-    // One group of all 15 blocks: two photo passes × 4 maps.
-    expect(byGroup.calls).toBe(8)
-    expect(byBlock.calls).toBeGreaterThan(4 * byGroup.calls)
+    const a = await run(surface, views(), { ...v, groupBlocks: 1 }, { loadImage: photos(views()) })
+    const b = await run(surface, views(), { ...v, groupBlocks: 15 }, { loadImage: photos(views()) })
+    // One group of all 15 blocks: the labels, the colour and the corrections of 4 maps, the
+    // last of one pass being the first of the next.
+    expect(b.mapLoads).toBeLessThanOrEqual(3 * 4)
+    expect(a.mapLoads).toBeGreaterThan(4 * b.mapLoads)
+    expect([a.photoLoads, b.photoLoads]).toEqual([4, 4])
     expect(Buffer.from(b.rgba).equals(Buffer.from(a.rgba))).toBe(true)
   })
 })
@@ -763,17 +750,17 @@ describe('choosing the group size (P6)', () => {
     })
     expect(r.size).toBe(1)
   })
-  it('replays expected bytes: small real entries make block by block cheap, as the run finds', () => {
+  it("replays each map's own size: one large map among small ones leaves block by block cheap", () => {
     const budget = { cacheBytes: 5 * 100 * MB + 8 * 10 * MB, blockBytes: 10 * MB, entryBytes: 100 * MB }
     const worst = chooseGroupSize(nbx, nby, blocks, 3, true, budget)
-    // Planes 10 MB, photos 20 MB at their decode size: ~19 entries fit, more than a block's 9 maps.
-    const sizes = blocks.map(() => ({ map: 10 * MB, photo: 20 * MB }))
+    // ~19 maps of 30 MB fit, more than a block's 9.
+    const sizes = blocks.map((_, i) => (i ? 30 : 100) * MB)
     const real = chooseGroupSize(nbx, nby, blocks, 3, true, { ...budget, entrySizes: sizes })
     expect(real.predicted[1]).toBeLessThan(0.6 * worst.predicted[1])
     expect(real.size).toBeLessThanOrEqual(worst.size)
   })
 
-  it('counts a colour pass as decoding only the maps that own part of a block', () => {
+  it('counts a colour pass as reading only the maps that own part of a block', () => {
     const budget = { cacheBytes: 5 * 100 * MB + 8 * 10 * MB, blockBytes: 10 * MB, entryBytes: 100 * MB }
     const all = chooseGroupSize(nbx, nby, blocks, 3, true, budget)
     // The cut gives each block to its centre map alone.
@@ -818,7 +805,7 @@ describe('the mosaic survey without photo decodes (P6)', () => {
 })
 
 describe('a photo decode the browser refuses memory for', () => {
-  it('halves the cache and decodes the photo again, so the ortho is unchanged', async () => {
+  it('gives up part of the cache and tries the photo again, so the ortho is unchanged', async () => {
     const views = () => [nadirMap(-2, [200, 40, 40]), nadirMap(2, [40, 40, 200])]
     const photo = (maps) => async (mi) => {
       const m = maps[mi],
@@ -889,29 +876,4 @@ describe('a frame with no exact affine (a projected CRS, the curvature restored)
       expect(tiled.visits).toBe(15 * 3)
     })
   }
-})
-
-// The worker counts a split ortho weighs: each worker's share of a fixed pool, less what
-// it reserves; a count is weighed only while its cache holds the minimum entries.
-describe('orthoShareCandidates', () => {
-  const GB = 1e9
-  // 12 GB shared, each worker reserving 1.5 GB (its block planes and photos in flight).
-  const cacheFor = (k) => ({ bytes: (12 * GB) / k - 1.5 * GB })
-
-  it('always offers one worker, and more while each cache holds the minimum', () => {
-    // 0.3 GB entries, six of them: 1.8 GB. k = 4 leaves 1.5 GB, k = 3 2.5 GB.
-    expect(orthoShareCandidates(8, cacheFor, 0.3 * GB, 6).map((c) => c.k)).toEqual([1, 2, 3])
-    expect(orthoShareCandidates(8, cacheFor, 0.3 * GB, 6)[1].cacheBytes).toBe(4.5 * GB)
-  })
-
-  it('counts the entries at the size it is given, so a smaller expected entry admits more workers', () => {
-    // A large scan's bound (~5× its expected decode) leaves the model one worker to weigh.
-    expect(orthoShareCandidates(8, cacheFor, 1.5 * GB, 6).map((c) => c.k)).toEqual([1])
-    expect(orthoShareCandidates(8, cacheFor, 0.3 * GB, 6).length).toBeGreaterThan(1)
-  })
-
-  it('offers one worker when the pool has one', () => {
-    expect(orthoShareCandidates(1, cacheFor, 0, 6).map((c) => c.k)).toEqual([1])
-    expect(orthoShareCandidates(0, cacheFor, 0, 6).map((c) => c.k)).toEqual([1])
-  })
 })

@@ -118,13 +118,10 @@ describe.skipIf(process.platform === 'win32')('a run from the workstation', () =
   })
 
   it('is stopped when the connection that keeps the lock ends during a copy', async () => {
-    laptop.windows({ hang: ['sftp put'] })
-    // The agent is sent before there is a lock.
+    // The agent is sent before there is a lock, the tree after it.
+    laptop.windows({ hang: ['sftp put tree'] })
     const cli = startRun()
     await until(() => laptop.says('sftp-waits') !== null)
-    laptop.windows({ hang: [] })
-    await until(() => existsSync(laptop.at('state/run.lock')))
-    laptop.windows({ hang: ['sftp put'] })
     process.kill(JSON.parse(laptop.read('state/run.lock')).pid, 'SIGKILL')
     expect(await cli.ended).toBe(1)
     expect(cli.text()).toContain("the connection that keeps the laptop's lock ended")

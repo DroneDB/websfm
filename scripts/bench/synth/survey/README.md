@@ -26,7 +26,7 @@ bytes whatever the number of workers. What is flown, with which lens and noise, 
 | `photos/gps/syn_NNNN.jpg` | blurred and noisy, EXIF positions with a seeded error of 1.5 m per axis, no accuracy tags |
 | `photos/rtk/syn_NNNN.jpg` | the same pixels, positions with a seeded error of 1 cm per axis across and 2 cm up, tagged as a fixed RTK solution of that accuracy |
 | `photos/clean/syn_NNNN.jpg` | no blur and no noise, 4:4:4, exact positions with the same RTK tags |
-| `truth/cameras.json` | `{origin, crs, cameras: {<file name>: {R, C}}, lens}` |
+| `<set>/truth/cameras.json` | `{origin, crs, cameras: {<file name>: {R, C}}, lens}` |
 | `truth/depth/syn_NNNN.f32` | Float32, little-endian, width × height, row by row; −9999 = sky |
 | `truth/dsm.tif` | height of the first surface under each cell centre; Float32, −9999 = none |
 | `truth/ortho.tif` | its colour, 3 Float32 bands of whole numbers 0..255 (sRGB), −9999 = none |

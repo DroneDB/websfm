@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   FIELD_DEFS,
   bandMetadata,
   droneYprToOpk,
+  extractMetadata,
   formatExposure,
   normalizeExifMetadata,
   tagNumber,
@@ -275,5 +276,37 @@ describe('FIELD_DEFS', () => {
     expect(field('focalLength', meta, 'de')).toBe('8,8 mm')
     expect(field('video', meta)).toBe('a.mp4 at 2.000 s')
     expect(field('scan', { scan: { device: 'Epson' } })).toBe('Epson')
+  })
+})
+
+describe('extractMetadata size', () => {
+  afterEach(() => vi.unstubAllGlobals())
+  // A stand-in <img> that "decodes" every URL at one size, and records that it was asked.
+  function stubImage() {
+    const decoded = []
+    vi.stubGlobal(
+      'Image',
+      class {
+        naturalWidth = 7
+        naturalHeight = 5
+        set src(url) {
+          decoded.push(url)
+          queueMicrotask(() => this.onload())
+        }
+      },
+    )
+    return decoded
+  }
+  // SOI, a 80×48 frame header and the start of a scan.
+  const header = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 48, 0, 80, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2]
+
+  it.each([
+    ['takes a JPEG header over a decode', header, { width: 80, height: 48 }, []],
+    ['decodes what the header cannot say', [0x89, 0x50, 0x4e, 0x47], { width: 7, height: 5 }, ['blob:x']],
+  ])('%s', async (_name, content, size, asked) => {
+    const decoded = stubImage()
+    const meta = await extractMetadata(new File([new Uint8Array(content)], 'a.jpg'), 'blob:x')
+    expect(meta).toMatchObject(size)
+    expect(decoded).toEqual(asked)
   })
 })

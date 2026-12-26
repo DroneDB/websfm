@@ -2047,6 +2047,12 @@ export const PROJECT_IMPORT_TUNING = {
 // Adding photos, masks and reference rasters (stores/images/ingest.js, maskImport.js,
 // thumbnails.js; workers/ops/io.js).
 export const IMPORT_TUNING = {
+  // Photos being added at a time: size and metadata read, and copy into the project.
+  // Raise it if adding photos is slower than the disk allows; each one more costs memory.
+  //
+  // stores/images/ingest.js: one queue for every import under way. TIFF transcodes are
+  // bounded by tiffTranscodePixels instead.
+  photosInFlight: 8,
   // Photos whose stored copies are looked up at a time after an import: the lookups are
   // storage round trips (~5 ms each, measured on 300 images).
   readBackConcurrency: 16,

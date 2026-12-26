@@ -1,6 +1,7 @@
 import exifr from 'exifr'
 import { filmScannerOf } from './scanners.js'
 import { exifLonLat } from './gpsTag.js'
+import { readJpegSize } from './jpegHeader.js'
 import { scoped } from '../i18n/msg.js'
 
 const normalizedTag = (key) =>
@@ -324,7 +325,7 @@ function scalarTag(v) {
   return v
 }
 
-function loadDimensions(url) {
+function decodeDimensions(url) {
   return new Promise((resolve) => {
     const img = new Image()
     img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
@@ -333,18 +334,22 @@ function loadDimensions(url) {
   })
 }
 
+// A JPEG's size comes from its header, without loading the file; anything the header
+// reader cannot answer is decoded.
+const loadDimensions = async (file, url) => (await readJpegSize(file).catch(() => null)) ?? decodeDimensions(url)
+
 const isTiffFile = (file) => /tiff/i.test(file?.type ?? '') || /\.tiff?$/i.test(file?.name ?? '')
 
 /**
  * Parse EXIF + basic dimensions for an image file.
  * Returns a flat, normalized metadata object (null fields when absent).
- * `presetDims` skips the `<img>`-based probe (used for a TIFF whose `url` isn't
+ * `presetDims` skips the size probe (used for a TIFF whose `url` isn't
  * browser-decodable yet — the caller reads dimensions from the TIFF header
  * instead, which doesn't need to wait for the full transcode).
  */
 export async function extractMetadata(file, url, presetDims = null) {
   const [dims, exif] = await Promise.all([
-    presetDims ? Promise.resolve(presetDims) : loadDimensions(url),
+    presetDims ? Promise.resolve(presetDims) : loadDimensions(file, url),
     // XMP carries drone gimbal attitude and vendor GNSS/RTK uncertainties; TIFF,
     // EXIF and GPS remain enabled by default and merge into the same output.
     // A TIFF is read whole: exifr's chunked reader of a File stops at the first chunks,

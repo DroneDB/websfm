@@ -1,6 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as opfs from '../utils/opfs.js'
+import { IMPORT_TUNING } from '../core/tuning.js'
+import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
 import { useImagesStore } from './useImagesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 
@@ -114,5 +116,81 @@ describe('addImages with extras and fromStorage', () => {
       datasetPath: 'f1/photo.jpg',
       hash: 'h',
     })
+  })
+})
+
+describe('addImages with many photos', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.restoreAllMocks()
+  })
+
+  // JPEGs as far as their size goes: SOI, a 80×48 frame header and the start of a scan.
+  const header = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 48, 0, 80, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2])
+  const photos = (n) => Array.from({ length: n }, (_, i) => new File([header], `p${i}.jpg`, { lastModified: i }))
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  // A persisting project whose copies go through `save`. → the names of the copied
+  // photos in the order their copies began, and the most copies under way at once.
+  function project(save = async () => {}) {
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.projects = [{ id: 'p1', name: 'test', sceneType: 'object' }]
+    projects.currentProjectId = 'p1'
+    const copies = { begun: [], inFlight: 0, peak: 0 }
+    vi.spyOn(opfs, 'saveImage').mockImplementation(async (_pid, _uuid, file) => {
+      copies.begun.push(file.name)
+      copies.peak = Math.max(copies.peak, ++copies.inFlight)
+      await tick()
+      try {
+        await save(file)
+      } finally {
+        copies.inFlight--
+      }
+    })
+    vi.spyOn(opfs, 'writeProject').mockResolvedValue()
+    vi.spyOn(opfs, 'writeImageIndex').mockResolvedValue()
+    vi.spyOn(opfs, 'loadImageBlob').mockRejectedValue(new Error('not stored'))
+    return copies
+  }
+
+  it('copies a few at a time, in order, and a failed one holds none back', async () => {
+    const copies = project(async (file) => {
+      if (file.name === 'p3.jpg') throw new Error('disk error')
+    })
+    const store = useImagesStore()
+    const files = photos(100)
+    // Two imports under way share the limit.
+    await Promise.all([store.addImages(files.slice(0, 60)), store.addImages(files.slice(60))])
+    expect(copies.peak).toBe(IMPORT_TUNING.photosInFlight)
+    expect(copies.begun).toEqual(files.map((f) => f.name))
+    expect(store.images.map((img) => img.name)).toEqual(files.map((f) => f.name))
+    expect(store.images.every((img) => !img.loading && img.meta?.width === 80)).toBe(true)
+    expect(opfs.loadImageBlob).toHaveBeenCalledTimes(99)
+  })
+
+  it('reads and stores nothing of a photo removed while it waits', async () => {
+    const copies = project()
+    const store = useImagesStore()
+    const done = store.addImages(photos(20))
+    store.removeImage(store.images[19].id)
+    await done
+    expect(copies.begun).toHaveLength(19)
+    expect(copies.begun).not.toContain('p19.jpg')
+  })
+
+  it('begins no copy while the storage-full question is open', async () => {
+    const copies = project()
+    let answer
+    setStorageFullHandler(() => new Promise((resolve) => (answer = resolve)))
+    const asked = askToMove()
+    const store = useImagesStore()
+    const done = store.addImages(photos(3))
+    await vi.waitFor(() => expect(store.images.every((img) => img.meta)).toBe(true))
+    expect(copies.begun).toEqual([])
+    answer(true)
+    await Promise.all([asked, done])
+    expect(copies.begun).toHaveLength(3)
+    setStorageFullHandler(null)
   })
 })

@@ -5,13 +5,15 @@ import { isTiff, readTiffDimensions, canUseNativeTiff } from '../../utils/tiff.j
 import { transcodeTiff, buildPyramid } from '../../workers/computeClient.js'
 import { needsPyramid } from '../../core/io/rasterPyramid.js'
 import { pyramidSource } from '../../utils/image.js'
-import { markRaw } from 'vue'
+import { markRaw, toRaw } from 'vue'
 import { pluralize } from '../../core/textFormat.js'
 import { uniqueImageLabel } from '../../core/io/imageDuplicates.js'
 import { basename } from '../../core/io/nameMatch.js'
 import { IMPORT_TUNING } from '../../core/tuning.js'
 import { announceImport } from '../../composables/useImportSummary.js'
 import { photosLocation } from '../../core/places.js'
+import { createKeyedQueue } from '../../utils/keyedQueue.js'
+import { askToMove, isAsking } from '../../utils/storageFull.js'
 
 const READ_BACK_CONCURRENCY = IMPORT_TUNING.readBackConcurrency
 
@@ -42,6 +44,11 @@ function createPixelBudget(cap) {
   }
 }
 const tiffBudget = createPixelBudget(TIFF_TRANSCODE_PIXEL_BUDGET)
+
+// The size, metadata and copy of a photo, a few photos at a time across every import
+// under way. A waiting photo is only its File handle: nothing of it is read yet. No task
+// here may wait on the TIFF budget or on another queued photo.
+const photoQueue = createKeyedQueue({ concurrency: IMPORT_TUNING.photosInFlight })
 
 // Adding images, split out of useImagesStore: dedupe against the session, write
 // the originals and derived display/compute copies, read EXIF in the workers, and
@@ -108,6 +115,35 @@ export function createIngest({
       })
   }
 
+  async function storeOriginal(projectId, uuid, file, stored) {
+    // A write begun while the storage-full question is open fails instead of waiting for
+    // the answer (utils/persistence.js), so a photo whose turn comes then waits here.
+    while (isAsking()) await askToMove().catch(() => {})
+    await trackWrite(
+      opfs
+        .saveImage(projectId, uuid, file)
+        .then(() => stored.push(uuid))
+        .catch((err) =>
+          log(`Saving ${file.name} to project storage failed: ${err?.message ?? err}`, 'error', 'Images'),
+        ),
+    )
+  }
+
+  // One photo's turn in the queue. `url` is the one made from the File: a TIFF's preview
+  // may replace the record's before the turn comes.
+  async function importPhoto({ uuid, url, file, projectId, stored, copy, dims, meta }) {
+    const removed = projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
+    if (removed) return
+    const source = { uuid, url }
+    // A TIFF's header gives its real size without the slow pixel decode (readTiffDimensions),
+    // so its metadata does not wait for the transcode.
+    const readMetadata = async () =>
+      isTiff(file)
+        ? extractMetadataFor(source, file, projectId, await readTiffDimensions(file).catch(() => null))
+        : extractMetadataFor(source, file, projectId, dims, meta)
+    await Promise.all([copy ? storeOriginal(projectId, uuid, file, stored) : null, readMetadata()])
+  }
+
   // `options` (both optional), for files made in the browser rather than picked:
   //   extras: Map<File, { meta, dims, thumb }> — metadata to merge over EXIF, the
   //     known pixel size (skips the <img> probe) and a ready list thumbnail;
@@ -150,7 +186,7 @@ export function createIngest({
     const addedUuids = []
     let addedBytes = 0
     const tiffItems = []
-    const metadataTasks = []
+    const photoTasks = []
     const batchWrites = []
     // One id set for the whole batch: a per-file scan of the (growing, reactive)
     // list was O(N²) on a multi-thousand-image drop.
@@ -204,19 +240,18 @@ export function createIngest({
       addedBytes += file.size || 0
       log(`Added image: ${file.name} (${(file.size / 1024).toFixed(0)} KB)`, 'debug', 'Images')
 
-      if (persistImport) {
-        originalUrls.set(item.uuid, item.url)
-        batchWrites.push(
-          trackWrite(
-            opfs
-              .saveImage(projectId, item.uuid, file)
-              .then(() => stored.push(item.uuid))
-              .catch((err) =>
-                log(`Saving ${file.name} to project storage failed: ${err?.message ?? err}`, 'error', 'Images'),
-              ),
-          ),
-        )
+      if (persistImport) originalUrls.set(item.uuid, item.url)
+      const photo = {
+        uuid: item.uuid,
+        url: item.url,
+        file,
+        projectId,
+        stored,
+        copy: persistImport,
+        dims: given?.dims ?? null,
+        meta: given?.meta ?? null,
       }
+      photoTasks.push(photoQueue.request(photo, () => importPhoto(photo)))
 
       // Browsers (bar Safari) can't decode TIFF natively, so createImage's blob
       // URL renders blank until transcoded. Batch the transcode below — off the
@@ -229,16 +264,7 @@ export function createIngest({
         // native-decode probe passes) — gate compute consumers until then.
         markComputePending(item.uuid)
         tiffItems.push({ item, file })
-        // EXIF + dimensions don't need the slow full pixel decode — the TIFF
-        // header gives real width/height near-instantly (readTiffDimensions),
-        // so metadata shows up right away instead of waiting on the transcode.
-        metadataTasks.push(
-          readTiffDimensions(file)
-            .then((dims) => extractMetadataFor(item, file, projectId, dims))
-            .catch(() => extractMetadataFor(item, file, projectId)),
-        )
       } else {
-        metadataTasks.push(extractMetadataFor(item, file, projectId, given?.dims ?? null, given?.meta ?? null))
         // The list thumbnail, from the File itself — background, behind any row in
         // view. Not awaited: a 5,000-image drop must not wait on 5,000 decodes.
         thumbnails.requestThumbnail(item, { source: given?.thumb ?? file })
@@ -415,7 +441,7 @@ export function createIngest({
       )
     }
 
-    await Promise.allSettled(metadataTasks)
+    await Promise.allSettled(photoTasks)
     await Promise.allSettled(batchWrites)
     if (stored.length) await readBackFromStorage(projectId, stored, originalUrls, { release: fromStorage })
     if (added > 1) log(`Added ${added} images`, 'success', 'Images')
@@ -490,7 +516,7 @@ export function createIngest({
 
   // Point the records at their stored copies (File-backed, read on demand — what a
   // restore gives them). After the metadata read, which still decodes the original's
-  // `url` when it has no dims. Only a URL still made from the original moves: a TIFF's
+  // `url` when the header gives no size. Only a URL still made from the original moves: a TIFF's
   // transcoded display / compute blobs are already in memory. `getFile()` reads no
   // bytes, so this costs a handle per image.
   // `release`: the originals are in-memory Blobs; revoke their URLs so they can be

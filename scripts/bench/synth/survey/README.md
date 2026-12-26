@@ -13,8 +13,8 @@ node scripts/bench/synth/survey/render-survey.mjs zoo --out <folder> --photos 25
 
 `--data <root>` gives the folder that holds `wietrznia/` and `odm_data_zoo-master/` (default:
 the bench's data root), `--workers` the threads (8), `--no-rasters` leaves out the surface
-and orthophoto. A full survey is 76 photos of 4000 × 3000 (60 nadir, 16 oblique at 35°); it
-takes about 10 GB of RAM and 7 GB of disk. It needs Python with PIL and GDAL, and exiftool.
+and orthophoto. A full survey is 76 photos of 4000 × 3000 (60 nadir, 16 oblique at 35°); on 8
+threads it takes about 10 minutes, 6 GB of RAM and 4.5 GB of disk. It needs Python with PIL and GDAL, and exiftool.
 The survey goes to `<folder>/<name>/`; keep it out of Git. The same inputs give the same
 bytes whatever the number of workers. What is flown, with which lens and noise, is in
 `surveys.mjs`.
@@ -60,8 +60,8 @@ centimetres a few hundred metres from the origin (scale, convergence and the cur
 earth). Compare positions in ENU, rasters on their UTM grid.
 
 Checked on the real models: the rendered orthophoto and the published one of the same survey
-have a median offset of 0 cm (wietrznia) and 2 cm (zoo), and the surface lies 1 to 2 cm
-(median) from the published point cloud.
+have a median offset of under 4 cm (less than one of its 5 cm cells), and the surface lies
+1 to 2 cm (median) from the published point cloud.
 
 ## Limits
 

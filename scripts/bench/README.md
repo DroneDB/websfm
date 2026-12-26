@@ -49,7 +49,7 @@ eval root (below; `bench-out/` on a machine without one):
 | file | contents |
 |---|---|
 | `<name>-<time>.log` | every log line, debug included, in the dev console's export format |
-| `<name>-<time>.json` | resolved settings and per-stage numbers: keypoints, pairs, accepted, inliers, cameras, points ≥3 views, seconds, and `positionCheck` (below) |
+| `<name>-<time>.json` | resolved settings and per-stage numbers: keypoints, pairs, accepted, inliers, cameras, points ≥3 views, seconds, `positionCheck` (below), and times, backend and digest ([The run record](#the-run-record)) |
 | `<name>-<time>.build/` | the frozen app build the run used (deleted when it ends, unless `keepBuild`) |
 
 ## Where runs go: `npm run bench`
@@ -95,6 +95,49 @@ The eval root is `$WEBSFM_EVAL`, else `"eval"` in `scripts/bench/paths.local.jso
   finished run's workspace (profiles, builds, photos, rasters, clouds, tool projects) and
   keeps its summaries, logs and notes.
 
+## The run record
+
+The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's own numbers:
+
+| field | holds |
+|---|---|
+| `startEpochMs`, `endEpochMs` | first to last moment the app worked on the stage (its saves included); what a sampler's readings are matched against |
+| `engineSeconds` | the app's time in that interval |
+| `benchSeconds` | the bench's own time for the stage: hashing, checks, waits, files, inside the interval and in the gap after it |
+| `backend` | `webgpu`, `wasm` or `mixed` for the stages with `expect` (below), else null |
+| `units` | match: pairs matched on the GPU and on the CPU |
+| `gpuPasses`, `gpuIdleMs` | with `measureGpu`: per kind of pass its count and GPU ms; the ms between passes (null when more than one worker ran them) |
+| `digest` | `sha256:…` of what the stage made (below) |
+| `metrics` | the stage's plain numbers |
+
+and for the run `totalSeconds`, `gaps` (the time in no stage, each with the stage it
+follows), `adapter`, `browserVersion`, and `error` when the run stopped. Stages and gaps
+add up to the total within 1 s; the runner fails a run where they do not.
+
+A dense cloud's octree is built in the background (clouds of 4 M points or more). It is a
+stage of its own (`octree`, `octree[2]` …) with the build's real interval; `overlap`,
+`overlapSeconds` and `overlaps` say what ran beside it, and only the rest of it counts
+towards the total. `dem` no longer waits for it (the stage `lod` does, as bench time). The
+run waits for a build still under way before it closes the browser.
+
+A digest is equal for two runs exactly when the output is: photos are named, not
+identified by the project's random ids.
+
+| stage | covers |
+|---|---|
+| `detect` | each photo's keypoint positions, scales and descriptors |
+| `match` | every pair's matches and fundamental matrix |
+| `recon` | camera poses and lenses, the points in their order, each track as a set |
+| `depth` | every plane of every map: depth, cost, normals, colours |
+| `dense` | the points (position, colour, normal) as a set, and their count |
+| `dem`, `ortho` | the decoded cells (a DEM's no-data mask included) and the geotransform, not the file's bytes |
+| `mesh`, `decimate` | vertex positions, triangles, colours (and `textureDigest` when the mesh step textured) |
+| `texture` | the decoded atlas pages, UVs, positions, triangles, page groups |
+
+The shorter digests of older records stay (`kpDigest`, `featureDigest`, `pairDigest`,
+`matchDigest`, `fDigest`, `perMap`); the `digest` a depth or mesh stage had before is
+`fnvDigest`.
+
 ## Config
 
 A JSON file (`--config`), and/or flags with the same names. Flags win.
@@ -125,8 +168,24 @@ project:
 
 `"browser": "firefox"` runs the same pipeline in Playwright's Firefox (headless, none of
 Chrome's memory probes): the way to compare a stage's time between the two. Its WebGPU
-reaches the real GPU headless too; `"gpu": false` turns it off.
+reaches the real GPU headless too; `"gpu": false` turns it off (and Settings ▸ Compute ▸
+Use GPU with it).
 Booleans go in a config file: on the command line `--gpu false` is the string "false".
+
+`expect: { "match": …, "depth": …, "texture": … }` names the backend each stage must use,
+`"webgpu"` or `"wasm"`; a stage left out expects `webgpu`, or `wasm` with `"gpu": false`.
+A stage that uses another one, in whole or from some point on (a pair or a map redone on
+the CPU, a slow GPU the app gave up on, a software adapter), stops the run with **exit
+code 3**, naming the stage and the adapter, and the record holds no times. The check of
+the first pair or map against the CPU is not a fallback. Headed and headless alike; `mesh`
+falls under `texture`. Other failures exit 1.
+
+`measureGpu: true` (or `--measureGpu`) times the GPU passes with timestamp queries, where
+the adapter has `timestamp-query`: `depth.<first|prior|geom>.<init|sweep|final>`,
+`match.gate`, `match.full`, `texture.render`. It starts Chrome with
+`--enable-webgpu-developer-features`, without which the timestamps are rounded to 100 µs.
+It changes no shader, input or result, but it does add work: compare times of runs with
+the same setting.
 
 `reference` fields: see `reference.mjs`. `importPoses` imports the camera file as poses
 (with its standard deviations), which preselection needs. The run then reports
@@ -171,8 +230,7 @@ Booleans go in a config file: on the command line `--gpu false` is the string "f
   Auto does (Preselect with camera positions, Sequential for video frames, Similar images
   above 200 photos, else Exhaustive): a config that compares runs names its `strategy`.
 - `stages`: default `detect,match,recon`. Also `depth`, `dense`, `dem`, `ortho` and `mesh`
-  (above; config keys of the same names; `mesh` reports a `digest` of its vertices and
-  triangles, `depth` one of its maps). The ortho
+  (above; config keys of the same names; their digests: [The run record](#the-run-record)). The ortho
   stage reports the ortho's quality figures (`stats`: sharpness in grey levels per cell,
   and the seam step between source images vs the step inside one image) and writes the
   ortho as `<out>.ortho.png` for side-by-sides. And `reopen`:
@@ -351,7 +409,8 @@ node scripts/bench/score/classify-score.mjs --ply site.ply --label label --map '
   real peak. Users cannot do this; use it only to measure.
 - `dumpSfmInput: true`: save each recon's exact SfM worker payload as
   `<out>.<stage>.sfminput` (`tests/bench/sfmInputDump.js`). Node replays it bit for bit
-  as a real-data golden scene (`WEBSFM_SFM_GOLDEN_INPUTS`, `src/core/sfm/sfmGolden.test.js`).
+  as a real-data golden scene (`WEBSFM_SFM_GOLDEN_INPUTS`, `src/core/sfm/sfmGolden.test.js`,
+  with its own reference file in `WEBSFM_SFM_GOLDEN_FILE`).
   The page writes it straight into a Blob, part by part, so it needs no second copy in
   the page heap (whose usage the sparse watchdog reads) and may pass 2 GB (PUTI at
   5,000 px: 2.3 GB). Node's `readFileSync` stops at 2 GiB: read a larger dump in chunks.
@@ -447,15 +506,15 @@ Headless Chrome on Linux offers no WebGPU adapter, or only SwiftShader (software
 with `--enable-features=Vulkan`. Matching and depth maps then fall back to WASM with
 one `GPU requested but … no adapter` warning, and a dense stage takes hours. So
 `run-bench.mjs` runs headed with Vulkan on whenever there is a display (a desktop or
-remote-desktop session), and stops if Chrome still comes up without the GPU. It is the
+remote-desktop session), and stops if a stage does not get the GPU it expects. It is the
 same as writing:
 
 ```json
 { "headed": true, "chromeArgs": ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--ignore-gpu-blocklist"] }
 ```
 
-`"gpu": false` runs headless on the CPU (a CPU timing, or no display). Without a
-display the run says so at the start and matches on the CPU.
+`"gpu": false` runs headless on the CPU (a CPU timing). Without a display and without the
+flags above, a run that expects WebGPU stops with exit code 3.
 
 Measured 2026-10-14 on the NVIDIA Turing box (driver on Chrome's GPU blocklist):
 headless → SwiftShader whatever the flags; headed without `--ignore-gpu-blocklist` →

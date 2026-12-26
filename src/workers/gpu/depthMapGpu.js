@@ -10,6 +10,7 @@
 
 import { ensureDevice, lossDetail, lossDetailSoon } from './device.js'
 import { writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
+import { passTimer } from './gpuTiming.js'
 import { refineScale } from '../../core/dense/refineSchedule.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 
@@ -414,6 +415,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   workCost.set(device, costs)
   // One workgroup row's work in the cost unit: its workgroups times the sources it reads.
   const rowUnits = gx * Math.max(1, nSrc)
+  // A measurement run's pass types: depth.<first|prior|geom>.<init|sweep|final>.
+  const timer = passTimer(device)
+  const run = geomOn ? 'geom' : hasPrior ? 'prior' : 'first'
   const targetMs = DENSE_TUNING.gpuBandMs
   // Work queued before a wait: a band's worth, or four times the browser's fixed wait
   // where that is longer (Firefox's 100 ms), in bands of targetMs each, so the wait is
@@ -468,14 +472,17 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       const rows = Math.max(1, Math.min(gy - row, perRow ? Math.floor(targetMs / perRow) : Math.ceil(gy / 8)))
       writeCtrl(mode, parity, iter, row * 8)
       const enc = device.createCommandEncoder()
-      const pass = enc.beginComputePass()
+      const timed = timer?.begin(`depth.${run}.${['init', 'sweep', 'final'][mode]}`)
+      const pass = enc.beginComputePass(timed?.descriptor)
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, bindGroup)
       // A sweep runs one checkerboard colour: half the columns (patchmatch.wgsl main).
       pass.dispatchWorkgroups(mode === 1 ? gxSweep : gx, rows)
       pass.end()
+      timed?.resolve(enc)
       if (!batchRows) batchStart = performance.now()
       device.queue.submit([enc.finish()])
+      timed?.read()
       batchRows += rows
       batch.set(mode, (batch.get(mode) ?? 0) + rows)
       queuedMs += perRow ? perRow * rows : Infinity

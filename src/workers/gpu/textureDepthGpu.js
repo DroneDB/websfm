@@ -12,6 +12,7 @@
 
 import { ensureDevice } from './device.js'
 import { writeBufferChunked } from './upload.js'
+import { passTimer } from './gpuTiming.js'
 
 const SHADER = /* wgsl */ `
 struct View {
@@ -141,7 +142,9 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     device.queue.writeBuffer(ubuf, 0, u)
     const tg = targetsFor(W, H)
     const enc = device.createCommandEncoder()
+    const timed = passTimer(device)?.begin('texture.render')
     const pass = enc.beginRenderPass({
+      ...timed?.descriptor,
       colorAttachments: [
         { view: tg.color.createView(), clearValue: { r: FAR, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' },
       ],
@@ -161,8 +164,10 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     pass.setBindGroup(0, bindPts)
     pass.draw(nVerts)
     pass.end()
+    timed?.resolve(enc)
     enc.copyTextureToBuffer({ texture: tg.color }, { buffer: tg.read, bytesPerRow: tg.bytesPerRow }, [W, H])
     device.queue.submit([enc.finish()])
+    timed?.read()
     await tg.read.mapAsync(GPUMapMode.READ)
     const rows = new Float32Array(tg.read.getMappedRange())
     const out = new Float32Array(W * H)

@@ -254,8 +254,8 @@ export function showRefusal(err) {
 // A worker's notices (computeClient.js).
 workerNotices.handler = (notice) => showReduced(notice, NOTICE_SOURCES[notice.step] ?? 'Products')
 workerNotices.reserve = reserveFor
-workerNotices.wasm = (bytes) => {
-  for (const step of running) step.wasm = Math.max(step.wasm, bytes)
+workerNotices.wasm = (bytesSince) => {
+  for (const step of running) step.wasm = Math.max(step.wasm, bytesSince(step.since))
 }
 const NOTICE_SOURCES = { depth: 'Dense', dense: 'Dense', sparse: 'Sparse' }
 
@@ -296,7 +296,7 @@ export function openStep(
       sync()
     }
   }
-  const entry = { id, reserve: null, wasm: 0 }
+  const entry = { id, reserve: null, wasm: 0, since: workerPool.clock() }
   running.push(entry)
   const step = {
     settings: a.settings,

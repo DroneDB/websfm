@@ -70,12 +70,25 @@ function handleMessage(e) {
 }
 
 // The WebAssembly memory of the pool, from what each worker said last (wasmMeter.js): a
-// step logs the most it saw (stores/memory.js). A worker that ended is not in the sum.
+// step logs the most it saw (stores/memory.js). A worker that ended during the step stays in
+// its sum with what it said last, until another one answers in its slot: a run that ends its
+// workers one by one would else show the last one alone, and one that puts fresh workers in a
+// slot counts it once.
 const wasmBytesOf = new WeakMap()
+const answeredLast = [] // slot → the worker that answered in it last
 function noteWasmMemory(worker, bytes) {
   if (!(bytes >= 0)) return
   wasmBytesOf.set(worker, bytes)
-  workerNotices.wasm?.((workers ?? []).reduce((n, w) => n + (wasmBytesOf.get(w) ?? 0), 0))
+  const slot = workers?.indexOf(worker) ?? -1
+  if (slot >= 0) answeredLast[slot] = worker
+  workerNotices.wasm?.(wasmSaidSince)
+}
+function wasmSaidSince(since) {
+  let n = 0
+  answeredLast.forEach((w, slot) => {
+    if (workers?.[slot] === w || workedSince(w, since)) n += wasmBytesOf.get(w)
+  })
+  return n
 }
 
 // The same figures split for the memory ledger (noticeBus.js workerPool), summed when it

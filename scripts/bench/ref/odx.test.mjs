@@ -1,8 +1,13 @@
 // The pure parts of the ODX reference runner: the options it asks for, the stages it reads
-// from the program's log, the record, and the cameras it hands to the scorers.
+// from the program's log, the record, and the cameras it hands to the scorers; and its sampler
+// against processes that end.
+import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import proj4 from 'proj4'
 import { describe, expect, it } from 'vitest'
 import { cameraCenter } from '../../../src/core/sfm/geometry.js'
+import { tempDir } from '../campaign/tempDir.testutil.mjs'
 import { runModel } from '../score/lib/inputs.mjs'
 import { crsDefinition } from '../score/lib/frames.mjs'
 import { camerasExport, cellsOfRun, cpusetFor, parseBytes, recordOf, stagesFromLog, taskOptions } from './odxRecord.mjs'
@@ -69,6 +74,31 @@ describe('the record of an ODX run', () => {
     const killed = recordOf({ facts, log: LOG.slice(0, 4), samples: [{ t: 0, oomKills: 1 }] })
     expect(killed.result.state).toBe('oom')
     expect(killed.stages.opensfm.ok).toBe(false)
+  })
+})
+
+const SAMPLER = join(dirname(fileURLToPath(import.meta.url)), 'container_sampler.py')
+const PYTHON = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+
+// A cgroup folder with other processes at each sample, and a GPU that tells of both.
+const GPU_USE = `import json, os, sys
+from types import SimpleNamespace as Of
+sys.path.insert(0, sys.argv[1])
+import container_sampler
+folder, out = sys.argv[2], []
+cgroup = container_sampler.Cgroup(folder)
+gpu = Of(memory_by_pid=lambda: {}, busy=lambda: 50, utilization=lambda since: [Of(pid=7, sm=60), Of(pid=9, sm=30)])
+for pids in ('7 8', '8', '8', ''):
+    with open(os.path.join(folder, 'cgroup.procs'), 'w') as f:
+        f.write(pids)
+    out.append(cgroup.sample(gpu, 0)['gpuUtil'])
+print(json.dumps(out))
+`
+
+describe.skipIf(process.platform !== 'linux')('the sampler of an ODX run', () => {
+  it('counts the GPU use of a process that has ended since the sample before', () => {
+    const args = ['-c', GPU_USE, dirname(SAMPLER), tempDir('odx-cgroup-')]
+    expect(JSON.parse(execFileSync('python3', args, { encoding: 'utf8', env: PYTHON }))).toEqual([60, 60, 0, 0])
   })
 })
 

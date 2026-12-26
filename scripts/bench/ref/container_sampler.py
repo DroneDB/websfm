@@ -95,6 +95,7 @@ class Cgroup:
     def __init__(self, folder):
         self.folder = folder
         self.gpu_use = sampler.Browser('/none')
+        self.before = {}  # the processes at the sample before
 
     def sample(self, gpu, since_us):
         mine = pids_of(self.folder)
@@ -105,7 +106,11 @@ class Cgroup:
             if memory is not None:
                 held = [memory[p] for p in mine if p in memory]
                 vram = None if None in held else sum(held)
-            util = self.gpu_use.gpu_use(mine, gpu, since_us, time.time())
+        # One that has ended since the sample before used the GPU in the time between too.
+        used = {**self.before, **mine}
+        if used:
+            util = self.gpu_use.gpu_use(used, gpu, since_us, time.time())
+        self.before = mine
         return {
             'cpuS': None if usec is None else round(usec / 1e6, 2),
             'vramBytes': vram,

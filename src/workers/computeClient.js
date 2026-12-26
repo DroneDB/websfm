@@ -65,6 +65,7 @@ function handleMessage(e) {
   }
   if (fatal) retireWorker(entry.worker, error)
   endStoppedWorkers()
+  endLeavingWorkers()
 }
 
 // The WebAssembly memory of the pool, from what each worker said last (wasmMeter.js): a
@@ -113,9 +114,7 @@ workerPool.endIdle = (since) => endIdleWorkers({ since })
 // then it takes no new unpinned call (leastLoadedSlot), and a job that finishes first
 // resolves as usual.
 function endStoppedWorkers() {
-  if (!workers) return
-  for (let i = 0; i < workers.length; i++) {
-    const w = workers[i]
+  for (const w of [...(workers ?? []), ...leaving]) {
     let stopped = 0,
       others = 0
     for (const entry of pending.values()) {
@@ -130,7 +129,19 @@ function endStoppedWorkers() {
       entry.reject(entry.signal.reason)
     }
     w.terminate()
-    workers[i] = spawn(i)
+    if (!leaving.delete(w)) workers[workers.indexOf(w)] = spawn(workers.indexOf(w))
+  }
+}
+
+// Workers that are no longer in the pool and end with their last job (endIdleWorkers).
+const leaving = new Set()
+function endLeavingWorkers() {
+  if (!leaving.size) return
+  const busy = busyWorkers()
+  for (const w of leaving) {
+    if (busy.has(w)) continue
+    leaving.delete(w)
+    w.terminate()
   }
 }
 
@@ -144,6 +155,7 @@ function retireWorker(w, error) {
     entry.reject(err)
   }
   const index = workers?.indexOf(w) ?? -1
+  leaving.delete(w)
   w.terminate()
   if (index >= 0) workers[index] = spawn(index)
 }
@@ -164,6 +176,7 @@ function failWorkerJobs(w, err) {
     pending.delete(id)
     entry.reject(err)
   }
+  endLeavingWorkers()
 }
 
 // Worker-level errors per slot since its last answered job. A slot whose worker errors
@@ -258,6 +271,7 @@ export function terminateAll(reason = 'cancelled') {
     pending.delete(id)
     entry.reject(abortError(reason))
   }
+  endLeavingWorkers()
 }
 
 // Cancel the running operation: terminate the workers that hold a job of it (any job not
@@ -278,6 +292,7 @@ export function cancelRun(reason = 'cancelled') {
     w.terminate()
     return spawn(i)
   })
+  endLeavingWorkers()
   return hit.size
 }
 
@@ -362,16 +377,19 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
 // sessions) goes back, and its slot gets a new worker on its next call. → the number ended.
 // `since` (workerPool.clock): leaves a worker that took a job from then on, which may hold
 // the state of a run between two of its calls.
-export function endIdleWorkers({ since = Infinity } = {}) {
+// `busyToo`: a worker with a job leaves the pool as well, and ends once its last job settles:
+// after a run whose workers all hold a part of it, also one that background work keeps busy.
+export function endIdleWorkers({ since = Infinity, busyToo = false } = {}) {
   if (!workers) return 0
   const busy = busyWorkers()
   let ended = 0
   workers.forEach((w, i) => {
-    if (!w || busy.has(w) || workedSince(w, since)) return
-    w.terminate()
+    if (!w || (busy.has(w) && !busyToo) || workedSince(w, since)) return
     workers[i] = null
+    leaving.add(w)
     ended++
   })
+  endLeavingWorkers()
   return ended
 }
 

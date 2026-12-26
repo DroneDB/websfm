@@ -88,6 +88,39 @@ describe('endIdleWorkers', () => {
   })
 })
 
+describe('endIdleWorkers of a run that is over', () => {
+  it('takes a worker that is still at a job out of the pool, and ends it once its last one settles', async () => {
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }, { worker: 0 }])
+    expect(client.endIdleWorkers({ busyToo: true })).toBe(client.POOL_SIZE)
+    pool.forEach((w, i) => expect(w.dead).toBe(i !== 0))
+    // The slot has a new worker for what comes next.
+    client.buildLod({}, { worker: 0 }).catch(() => {})
+    expect(pool[0].sent).toHaveLength(2)
+    expect(made.at(-1).sent).toHaveLength(1)
+    reply(pool[0], 0)
+    expect(await jobs[0]).toBe('done')
+    expect(pool[0].dead).toBe(false)
+    reply(pool[0], 1)
+    expect(await jobs[1]).toBe('done')
+    expect(pool[0].dead).toBe(true)
+    expect(made.at(-1).dead).toBe(false)
+  })
+
+  it('ends such a worker with a cancel, or with the signal its job is given up by', async () => {
+    for (const end of ['cancel', 'signal', 'reset']) {
+      const stop = new AbortController()
+      const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
+      client.endIdleWorkers({ busyToo: true })
+      expect(pool[0].dead).toBe(false)
+      if (end === 'cancel') client.cancelRun()
+      else if (end === 'signal') stop.abort()
+      else client.terminateAll()
+      expect([end, pool[0].dead]).toEqual([end, true])
+      expect((await jobs[0]).name).toBe('AbortError')
+    }
+  })
+})
+
 describe('a call given up by its signal', () => {
   it('ends its worker at once when the worker holds nothing else', async () => {
     const stop = new AbortController()

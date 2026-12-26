@@ -183,20 +183,6 @@ function createRunGuards({ interactive }) {
       const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits, scale) : null
       return stop(step, { reason: 'memory', suggestedDetail })
     },
-    offerMesh({ suggestedQuality, suggestedSettings }, rerun) {
-      if (!interactive()) return
-      const projectId = projects.currentProjectId
-      confirmDialog({
-        title: t('capacity.mesh.title'),
-        message: suggestedQuality
-          ? t('capacity.mesh.quality', { quality: tx(msg(`mesh.preset.${suggestedQuality}.label`)) })
-          : t('capacity.mesh.depth'),
-        confirmLabel: t('capacity.mesh.run'),
-        danger: false,
-      }).then((ok) => {
-        if (ok && projects.currentProjectId === projectId) rerun(suggestedSettings)
-      })
-    },
     confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),
   }
 }

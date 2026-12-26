@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
-import { POISSON_BASE_BYTES, POISSON_BYTES_PER_SAMPLE, generateMesh, parseMeshBuffer } from './mesh.js'
+import { generateMesh, parseMeshBuffer } from './mesh.js'
+import { octreeLoad, poissonHeapBytes } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -114,8 +115,8 @@ describe('tiled Poisson', () => {
     const grid = poissonGrid(sub.pos, DEPTH)
     const g = [...grid.origin, grid.leaf]
     // A heap model of one byte a sample: force four tiles.
-    const plan = planMeshTiles(sub.pos, DEPTH, grid, {
-      heapFor: (n) => n,
+    const plan = planMeshTiles(sub.pos, grid, octreeLoad(sub.pos, grid), {
+      bytesFor: ({ samples }) => samples,
       oneSolveBytes: sub.pos.length / 3 - 1,
       heapTarget: Math.ceil(sub.pos.length / 3 / 3),
       overlapCells: 8,
@@ -233,7 +234,7 @@ describe('generateMesh in tiles', () => {
     const tiled = generateMesh(dense, poissonFn, {
       ...base,
       oneSolveBytes: 1,
-      tileHeapBytes: POISSON_BASE_BYTES + POISSON_BYTES_PER_SAMPLE * 1200,
+      tileHeapBytes: poissonHeapBytes({ nodes: 46_000, entries: 2 ** 22 }, 32),
     })
     const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
     expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)

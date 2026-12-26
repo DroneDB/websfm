@@ -14,12 +14,6 @@ export default {
   },
   useDetail: 'Detail {detail} verwenden',
   remakeDepth: 'Tiefenkarten mit Detail {detail} erstellen',
-  mesh: {
-    title: 'Das Mesh passt nicht in den Speicher',
-    quality: 'Dieser Browser kann ein so feines Mesh nicht lösen. Mit Qualität {quality} neu erstellen?',
-    depth: 'Dieser Browser kann ein so feines Mesh nicht lösen. Mit um eins verringerter Octree-Tiefe neu erstellen?',
-    run: 'Neu erstellen',
-  },
   gcp: {
     title: 'GCP-Genauigkeit',
     lede: '{n, plural, one {# Punkt hat} other {# Punkte haben}} keine Genauigkeit. Punkte ohne Genauigkeit haben keine Wirkung auf die Ausgleichung.',

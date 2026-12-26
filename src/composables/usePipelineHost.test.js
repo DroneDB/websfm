@@ -88,17 +88,6 @@ describe('a step that does not fit', () => {
   })
 })
 
-it('offers the lower quality of a mesh that did not fit, and builds it with that', async () => {
-  const { pipeline, runs } = open(10)
-  runs.mesh.mockResolvedValueOnce({
-    error: { code: 'mesh-needs-lower-quality', suggestedQuality: null, suggestedSettings: { depth: 8 } },
-  })
-  confirmDialog.mockResolvedValueOnce(true)
-  expect(await pipeline.runGenerateMesh({ depth: 9, fillHoles: true })).toMatchObject({ ok: false })
-  await vi.waitFor(() => expect(runs.mesh).toHaveBeenCalledTimes(2))
-  expect(runs.mesh.mock.calls[1][0]).toEqual({ depth: 8, fillHoles: true })
-})
-
 it('says that the run waits for the point cloud index', async () => {
   const { pipeline, runs } = open(10)
   let release

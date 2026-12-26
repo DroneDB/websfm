@@ -30,6 +30,7 @@ export default {
     demMean: 'Jede Zelle erhält den Mittelwert ihrer Punkte, nicht den Median',
     demPoints: 'Nur ein Teil der Punkte der Wolke wird gelesen',
     demSurface: 'Das Orthofoto liest eine gröbere Fassung des DEM',
+    meshTiles: 'Das Mesh wird in {n, number} Kacheln berechnet, an deren Grenzen kurze offene Kanten bleiben können',
     meshDepth: 'Das Mesh wird in geringerer Qualität gebaut, Octree-Tiefe {depth, number} statt {asked, number}',
     texturePages: 'Die Textur verwendet {pages, plural, one {# Seite} other {# Seiten}} statt {asked, number}',
     sparseGuided: 'Die geführte Track-Verlängerung entfällt',

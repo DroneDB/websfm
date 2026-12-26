@@ -26,8 +26,8 @@ import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { MESH_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { isSharedArray, postableCopy, transferList } from '../../core/bigArray.js'
-import { withMemoryStep, budgetWithin, pageHeld, showReduced, showRefusal } from '../memory.js'
-import { memoryNotice, withoutBudget } from '../../core/memLedger.js'
+import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memory.js'
+import { withoutBudget } from '../../core/memLedger.js'
 
 // The bar's share of the surface when the run textures the mesh too; the texture takes
 // the rest. The two take about as long (an object of 6,000 triangles: 2.2 s and 2.0 s).
@@ -91,15 +91,16 @@ export function createMeshRun({
   // authoritative arrays here costs one temporary copy, but makes cancellation
   // genuinely non-destructive: terminating a worker cannot strand detached
   // source buffers. Upserts a single kind:'mesh' cloud.
-  const generateMesh = (settings = {}, onProgress) =>
-    withMemoryStep('mesh', settings, { source: 'Products' }, (step) =>
-      runMesh(step, perStepBudget(settings), onProgress),
+  // `heldWithin`: a budget that is one step's working memory has never been the tiles' alone.
+  // The texture's it has been, so that keeps what a run of its own would get.
+  const generateMesh = (settings = {}, onProgress) => {
+    const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
+    return withMemoryStep('mesh', settings, { source: 'Products', heldWithin: true }, (step) =>
+      runMesh(step, { memBudgetBytes, ramBudgetBytes }, onProgress),
     )
-  // A budget with the meaning it had before it covered the whole tab: the working memory of
-  // one step, given whole, so nothing in it stands for what the open project holds.
-  const perStepBudget = (s) => (s.ramBudgetBytes > 0 || s.memBudgetBytes > 0) && !(s.memCapacityBytes > 0)
+  }
 
-  async function runMesh(step, perStep, onProgress) {
+  async function runMesh(step, textureBudget, onProgress) {
     const tRun = performance.now()
     // replaceMain: Mesh ▸ Replace the main mesh (where the mesh goes, not how it is built).
     // texture: Texture Mesh's run settings (Build Mesh ▸ Texture), or null for vertex
@@ -107,8 +108,7 @@ export function createMeshRun({
     const { sourceId, replaceMain, texture: textureAsked = null, ...given } = step.settings
     // The budget is this run's alone: the mesh's record keeps the settings without it.
     const meshSettings = withoutBudget(given)
-    // The texture step inside this one keeps its allowance.
-    const texture = textureAsked && { ...textureAsked, ...budgetWithin(step.settings) }
+    const texture = textureAsked && { ...textureAsked, ...budgetWithin(step.settings), ...textureBudget }
     const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
     const dense = pick ? clouds.value.find((c) => c.id === pick.id) : null
     if (!dense?.count) {
@@ -146,16 +146,13 @@ export function createMeshRun({
     }
     const photos = mainSparseCloud?.value?.cameras?.size ?? 0
     return withLodBuildsHeld(() =>
-      buildMesh(
-        { step, perStep, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
-        onProgress,
-      ),
+      buildMesh({ step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
     )
   }
 
   // generateMesh's run, on the inputs it read when it was started.
   async function buildMesh(
-    { step, perStep, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+    { step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
     onProgress,
   ) {
     // A shared cloud (core/bigArray.js, past 178 M points) goes as a view of itself:
@@ -196,7 +193,7 @@ export function createMeshRun({
       try {
         ;({ mesh } =
           POOL_SIZE > 1
-            ? await meshOnPool(step, input, transfer, surfaceProgress, { perStep, tiled })
+            ? await meshOnPool(step, input, transfer, surfaceProgress, { tiled })
             : await workerMeshify(input, { onLog, onProgress: surfaceProgress, transfer }))
       } finally {
         // The workers of the surface go with their memory, however it ends: the solver's
@@ -294,7 +291,7 @@ export function createMeshRun({
   // Build Mesh over the pool (workers/ops/mesh.js meshPrepare / meshTile / meshFinish):
   // worker 0 conditions the input and plans, other workers solve, one solve or the tiles,
   // and worker 0 makes the mesh of what they return. Resolves to { mesh }.
-  async function meshOnPool(step, input, transfer, onProgress, { perStep, tiled }) {
+  async function meshOnPool(step, input, transfer, onProgress, { tiled }) {
     const runId = `mesh-${Date.now().toString(36)}`
     const stage = tiled ? 'prepare' : 'surface' // of all but the tiles and their join
     const prepare = (request, handOver) =>
@@ -306,7 +303,7 @@ export function createMeshRun({
     let results
     while (!results) {
       try {
-        results = await solveOnPool(step, prep, onProgress, { perStep, stage })
+        results = await solveOnPool(step, prep, onProgress, { stage })
       } catch (err) {
         // A solve that ran out of memory against its plan, with no larger solver: the mesh
         // is built one octree depth lower, which takes about a quarter.
@@ -314,7 +311,7 @@ export function createMeshRun({
         if (!need || need.depth <= MESH_TUNING.autoDepthRange[0]) throw err
         const depth = need.depth - 1
         const change = msg('memory.change.meshDepth', { depth, asked: need.depth })
-        showReduced(memoryNotice('mesh', change, need.needBytes, need.availableBytes), 'Products')
+        step.reduced(change, need.needBytes, need.availableBytes)
         prep = await prepare({ depth }, [])
       }
     }
@@ -332,22 +329,19 @@ export function createMeshRun({
   // The solves of a prepared mesh, on as many workers as the step's memory holds the
   // largest of them (each a wasm heap that keeps its high-water mark), never on worker 0,
   // which holds the run. → their results, in order.
-  async function solveOnPool(step, prep, onProgress, { perStep, stage }) {
+  async function solveOnPool(step, prep, onProgress, { stage }) {
     const { share, task: whole, solveBytes, heldBytes } = prep
     const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
     const n = tiles.length
     const room = step.ramBytes - heldBytes
-    // A step's working memory given whole does not count the open project: the workers
-    // leave room for it.
-    const projectBytes = perStep ? pageHeld().bytes : 0
-    const spare = room - projectBytes
-    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor(spare / solveBytes)))
-    step.reserve(heldBytes + workers * solveBytes)
+    const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor(room / solveBytes)))
+    const peak = heldBytes + workers * solveBytes
+    if (!step.reserve(peak)) throw step.refusal(peak, 'mesh')
     if (share)
       log(
         `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, memory of the ` +
           `step ${formatBytes(step.ramBytes)}, of which the input holds ${formatBytes(heldBytes)}` +
-          `${projectBytes ? ` and the open project ${formatBytes(projectBytes)}` : ''})`,
+          `)`,
         'info',
         'Products',
       )

@@ -206,6 +206,7 @@ export function makeMeshOps() {
     if (ctx !== asked.ctx) change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: asked.ctx.depth })
     else if (ctx.tiledForMemory) change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
     if (change) emit('notice', [memoryNotice('mesh', change, need[0], available)])
+    emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + ctx.solveBytes }]) // one solve at a time
     return ctx
   }
 

@@ -67,14 +67,19 @@ beforeEach(() => {
 
 describe('Build Mesh over the pool', () => {
   it('ends the solver before the mesh is made, and every worker of it before the texture', async () => {
+    registerHolder('project', () => ({ bytes: 2 * GiB, pool: 0 }))
+    let textured
     const { run } = setup({
       mainSparseCloud: ref({ cameras: new Map([[1, {}]]) }),
-      textureForMesh: async () => {
+      textureForMesh: async (_mesh, settings) => {
+        textured = settings
         pool.calls.push(['texture'])
         throw new Error('no photo')
       },
     })
     await run.generateMesh({ ...budget(12), texture: {} })
+    // The texture plans with what a run of its own gets.
+    expect(textured).toMatchObject({ ramBudgetBytes: 12 * GiB })
     expect(pool.calls).toEqual([
       ['end all but'],
       ['prepare', 0],

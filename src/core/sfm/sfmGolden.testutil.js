@@ -1,6 +1,7 @@
 // Golden-output runner for sfmGolden.test.js (see there). Kept free of vitest so a
 // plain node script can drive the same scenes (timing, heap probes).
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { basename } from 'node:path'
@@ -38,7 +39,6 @@ export const GOLDEN_SCENES = {
   film: () => aerialBlock({ seed: 45, rows: 3, cols: 4, nPoints: 2000, film: true, prefix: 'fm' }),
 }
 
-// Wall-clock lines, and the bench's memory marks (they add no information to compare).
 // Real-data scenes: SfM worker inputs captured by the bench (`dumpSfmInput`), listed in
 // WEBSFM_SFM_GOLDEN_INPUTS (comma-separated paths). Replayed with their own settings,
 // exactly as the worker op would run them.
@@ -59,47 +59,78 @@ export function goldenScenes() {
   }
 }
 
-const DROP_LOG = [/took \d+ms/, /total time \d/, / solver — /, /memory mark "/]
+// Log lines that differ from run to run (wall-clock times), and the bench's memory marks
+// (they add no information to compare).
+const DROP_LOG = [
+  /scored in \d+ ms/i,
+  /took \d+ms/i,
+  /total time \d/i,
+  / solver — /i,
+  /memory mark "/i,
+  /^Epipolar-guided matching .* in \d+\.\d s$/,
+]
+const CLOCK_KEYS = new Set(['date', 'timings', 'ms'])
 
-function digestTyped(arr) {
-  return arr ? Array.from(arr, (v) => (Number.isNaN(v) ? 'NaN' : v)) : null
-}
-
-// Drop wall-clock fields recursively; everything else must match exactly.
-function scrub(value) {
-  if (Array.isArray(value)) return value.map(scrub)
-  if (value && typeof value === 'object' && !ArrayBuffer.isView(value)) {
-    const out = {}
-    for (const [k, v] of Object.entries(value)) {
-      if (k === 'date' || k === 'timings' || k === 'ms') continue
-      out[k] = scrub(v)
-    }
-    return out
+// One spelling for a value, so that equal output is equal JSON: keys sorted, wall-clock
+// fields dropped, Maps, Sets and typed arrays as arrays, and the numbers JSON cannot
+// hold (NaN, ±Infinity, −0) as strings.
+function canonical(value) {
+  if (typeof value === 'number') {
+    if (Object.is(value, -0)) return '-0'
+    return Number.isFinite(value) ? value : String(value)
   }
-  return value
+  if (!value || typeof value !== 'object') return value
+  if (Array.isArray(value) || ArrayBuffer.isView(value) || value instanceof Map || value instanceof Set) {
+    return Array.from(value, canonical)
+  }
+  const keys = Object.keys(value)
+    .filter((k) => !CLOCK_KEYS.has(k))
+    .sort()
+  return Object.fromEntries(keys.map((k) => [k, canonical(value[k])]))
 }
 
 function digestModel(m) {
   const b = m.buffers || {}
-  return scrub({
-    status: m.status,
-    cameras: m.cameras,
-    summary: m.summary,
-    viewUuids: m.viewUuids,
-    pointCount: m.pointCount,
-    hasColor: m.hasColor,
-    name: m.name ?? null,
-    componentImageUuids: m.componentImageUuids ?? null,
-    alignment: m.alignment ?? null,
-    pos: digestTyped(b.pos && new Float64Array(b.pos)),
-    col: digestTyped(b.col && new Uint8Array(b.col)),
-    colorMask: digestTyped(b.colorMask && new Uint8Array(b.colorMask)),
-    vcount: digestTyped(b.vcount && new Uint32Array(b.vcount)),
-    vcam: digestTyped(b.vcam && new Uint32Array(b.vcam)),
-    vkp: digestTyped(b.vkp && new Uint32Array(b.vkp)),
-    vx: digestTyped(b.vx && new Float32Array(b.vx)),
-    vy: digestTyped(b.vy && new Float32Array(b.vy)),
+  const view = (buffer, Type) => (buffer ? new Type(buffer) : null)
+  return canonical({
+    cameras: m.cameras ?? [],
+    points: {
+      pointCount: m.pointCount,
+      hasColor: m.hasColor,
+      viewUuids: m.viewUuids,
+      pos: view(b.pos, Float64Array),
+      col: view(b.col, Uint8Array),
+      colorMask: view(b.colorMask, Uint8Array),
+      vcount: view(b.vcount, Uint32Array),
+      vcam: view(b.vcam, Uint32Array),
+      vkp: view(b.vkp, Uint32Array),
+      vx: view(b.vx, Float32Array),
+      vy: view(b.vy, Float32Array),
+    },
+    summary: {
+      status: m.status,
+      summary: m.summary,
+      name: m.name ?? null,
+      componentImageUuids: m.componentImageUuids ?? null,
+      alignment: m.alignment ?? null,
+    },
   })
+}
+
+// What the reference file keeps of a digest: per part, how many items it has and a hash
+// of them, so that a mismatch names the part that changed.
+export function hashScene({ model, secondary, logs }) {
+  const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
+  const parts = (m) => ({
+    cameras: `${m.cameras.length} #${hash(m.cameras)}`,
+    points: `${m.points.pointCount} #${hash(m.points)}`,
+    summary: `#${hash(m.summary)}`,
+  })
+  return {
+    ...parts(model),
+    logs: `${logs.length} #${hash(logs)}`,
+    ...(secondary.length ? { secondary: secondary.map(parts) } : {}),
+  }
 }
 
 export async function runGoldenScene(name, { prepare = (scene) => scene } = {}) {

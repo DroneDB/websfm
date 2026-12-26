@@ -1,11 +1,14 @@
-import { it, expect, vi } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useReconstructionStore } from './useReconstructionStore.js'
+import { useImagesStore } from './useImagesStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
 import { isSharedArray } from '../core/bigArray.js'
+import { packReconstructionResult } from '../core/sfm/resultCodec.js'
+import { SparsePoints } from '../core/sfm/sparsePoints.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -214,7 +217,6 @@ it('saves nothing while a rerun has released the model, and reads the saved one 
   projects.persistenceAvailable = true
   projects.currentProjectId = 'big'
   const store = useReconstructionStore()
-  const { SparsePoints } = await import('../core/sfm/sparsePoints.js')
   const points = SparsePoints.fromRecords([
     {
       x: 0,
@@ -281,6 +283,96 @@ it('saves nothing while a rerun has released the model, and reads the saved one 
   store.setCloudVisible('s1', false)
   await vi.waitFor(() => expect(save).toHaveBeenCalled())
   for (const spy of [...spies, save]) spy.mockRestore()
+})
+
+describe('the idle workers a run ends', () => {
+  // Two photos and the model of them.
+  const uuids = ['a', 'b']
+  const photos = () =>
+    uuids.map((uuid) => ({
+      id: uuid,
+      uuid,
+      name: `${uuid}.jpg`,
+      kpStatus: 'done',
+      kpCount: 1,
+      detector: 'other',
+      meta: { width: 1000, height: 1000 },
+    }))
+  const camera = (i) => ({
+    R: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    t: [i, 0, 0],
+    K: { fx: 1000, fy: 1000, cx: 500, cy: 500 },
+  })
+  const points = () => SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: uuids.map((uuid) => [uuid, 0]) }])
+
+  it('go once the sparse model is in the project and saved, not before', async () => {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'sparse'
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    images.images = photos()
+    let saved = 0
+    const at = []
+    const spies = [
+      vi.spyOn(images, 'readKeypoints').mockResolvedValue([{ x: 500, y: 500 }]),
+      vi.spyOn(workers, 'reconstruct').mockImplementation(async () => {
+        const cameras = uuids.map((uuid, i) => ({ uuid, ...camera(i) }))
+        return packReconstructionResult({ status: 'done', cameras, points: points(), summary: { nCameras: 2 } }).result
+      }),
+      vi.spyOn(opfs, 'saveReconstruction').mockImplementation(async (_id, doc) => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        saved = doc.clouds.find((c) => c.kind === 'sparse')?.cameras.length ?? 0
+        return { ok: true, files: {} }
+      }),
+      vi.spyOn(workers, 'endIdleWorkers').mockImplementation(() => {
+        at.push({ model: store.mainSparseCloud?.cameras.size, saved })
+        return 0
+      }),
+    ]
+    await store.reconstruct({ guidedTrackExtension: false })
+    expect(store.reconStatus).toBe('done')
+    expect(at).toEqual([{ model: 2, saved: 2 }])
+    for (const spy of spies) spy.mockRestore()
+  })
+
+  it('go before the depth maps prepare the GPU, whose device lives in its worker', async () => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    images.images = photos()
+    store.clouds = [
+      {
+        id: 's1',
+        kind: 'sparse',
+        name: 'Sparse cloud',
+        createdAt: 1,
+        cameras: new Map(uuids.map((uuid, i) => [uuid, camera(i)])),
+        points: points(),
+      },
+    ]
+    store.mainSparseId = 's1'
+    const order = []
+    const spies = [
+      vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
+      vi.spyOn(workers, 'endIdleWorkers').mockImplementation(() => order.push('idle workers ended')),
+      // The run stops here: nothing after the backend matters to the order.
+      vi.spyOn(workers, 'depthBackend').mockImplementation(async () => {
+        order.push('GPU prepared')
+        throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      }),
+    ]
+    await store.computeDepthMaps({ useGpu: true })
+    expect(order).toEqual(['idle workers ended', 'GPU prepared'])
+    expect(store.reconStatus).toBe('idle')
+    for (const spy of spies) spy.mockRestore()
+  })
 })
 
 it('holds saves while switching projects, until the old project is cleared', async () => {

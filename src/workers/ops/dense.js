@@ -25,6 +25,7 @@ import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPl
 import { hasDistortion } from '../../core/sfm/distortion.js'
 import { fisheyeCanvas } from '../../core/products/undistort.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
+import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import {
   projectDensePeakBytes,
   workingPixels,
@@ -90,6 +91,7 @@ export function makeDenseOps({ rasterize }) {
     }
   }
   async function runDepthMaps([input], { emit }) {
+    takeGpuTimesNow() // passes of an earlier job are not this run's
     // `sparse`: the packed sparse model (core/dense/sparseInput.js), transferred.
     // `refs`: the indices of `images` this call computes (default all). A run split over
     // the pool (core/dense/depthSplit.js) gives each worker every image, so source views
@@ -630,7 +632,9 @@ export function makeDenseOps({ rasterize }) {
     }
     // Streaming: the bar share the cross-view filter pass should take over from.
     if (geomConsistency && streamMaps) updateLoopShare(total)
-    return { result: { maps, summary, perImage, loopShare: streamMaps && geomConsistency ? loopShare : 1 }, transfer }
+    const gpuTimes = await takeGpuTimes() // a measurement run's pass times, else null
+    const loop = streamMaps && geomConsistency ? loopShare : 1
+    return { result: { maps, summary, perImage, loopShare: loop, ...(gpuTimes && { gpuTimes }) }, transfer }
   }
 
   // The cross-view consistency filter over SAVED depth maps: file handles in, read on

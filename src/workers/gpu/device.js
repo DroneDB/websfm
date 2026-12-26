@@ -5,6 +5,8 @@
 // pure/DOM-free). Returns null whenever GPU is unavailable so callers can fall
 // back to the WASM path.
 
+import { gpuMeasurement } from './gpuTiming.js'
+
 let devicePromise = null
 // The browser's reason for the last device it lost ({ reason, message }), kept after the
 // device itself is dropped, so a later error can say why the GPU went away.
@@ -56,7 +58,8 @@ export function ensureDevice({ now = Date.now } = {}) {
 
 async function initDevice() {
   try {
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    const request = () => navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+    let adapter = await request()
     if (!adapter) return null
 
     // Ask for the adapter's *maximum* buffer limits. The defaults (128 MiB
@@ -74,7 +77,19 @@ async function initDevice() {
       const v = adapter.limits?.[k]
       if (typeof v === 'number') requiredLimits[k] = v
     }
-    const device = await adapter.requestDevice({ requiredLimits })
+    // A measurement run times its passes (gpuTiming.js). A device refused with that
+    // feature is asked for again without it, from a new adapter.
+    let device = null
+    if (gpuMeasurement() && adapter.features?.has('timestamp-query')) {
+      try {
+        device = await adapter.requestDevice({ requiredLimits, requiredFeatures: ['timestamp-query'] })
+      } catch (err) {
+        console.warn?.('WebGPU device refused with timestamp-query; asking without it', err)
+        adapter = await request()
+        if (!adapter) return null
+      }
+    }
+    device ??= await adapter.requestDevice({ requiredLimits })
     lastLoss = null // a new device: an earlier loss no longer explains its errors
 
     // Drop the cached promise if this device is lost, so ensureDevice() re-inits.

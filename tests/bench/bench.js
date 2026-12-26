@@ -11,7 +11,7 @@
 // app resolves and checks their settings; only a sparse stage held to a reference DEM
 // (`demHold`, a dialog of its own) still calls the store.
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, h } from 'vue'
+import { createApp, h, toRaw } from 'vue'
 import FindGcpsModal from '/src/components/modals/georef/FindGcpsModal.vue'
 import '/src/style.css'
 import { useLog } from '/src/composables/useLog.js'
@@ -65,6 +65,19 @@ import { FIDUCIAL_SPOT_DEFAULTS, VIDEO_IMPORT_DEFAULTS } from '/src/core/default
 import { analysisTimes, intervalTimes, selectKeyframes } from '/src/core/io/videoFrames.js'
 import { openVideoSource, analyzeVideo, extractVideoFrames } from '/src/utils/videoSource.js'
 import { installBrowserCoreIo } from '/src/utils/installCoreIo.js'
+import { adapterFields, isSoftwareAdapter } from '/src/workers/gpu/softwareAdapter.js'
+import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
+import { KP_STRIDE } from '/src/core/features/keypoints.js'
+import { createProbe } from './probe.js'
+import {
+  bytesDigest,
+  keyedDigest,
+  keypointsDigest,
+  pairDigest,
+  partsDigest,
+  pointSetDigest,
+  sparseDigest,
+} from './digest.js'
 import { usePipelineHost } from '/src/composables/usePipelineHost.js'
 import { bindConsole } from '/src/composables/useCommands.js'
 import { installScriptApi } from '/src/composables/useOperations.js'
@@ -106,8 +119,19 @@ function positionCheckOf(cloud) {
       )
   return cameraPositionCheck(cloud.cameras, positions, { leverArm: reference?.leverArm ?? null })
 }
+// What the run does, seen from the messages to and from the workers (probe.js). The
+// runner sets __benchMeasureGpu before the page loads, for a measurement run.
+const probe = createProbe({ measureGpu: !!window.__benchMeasureGpu })
+const workerNumbers = new WeakMap()
+let workersSeen = 0
 const postMessage = Worker.prototype.postMessage
 Worker.prototype.postMessage = function (message, ...rest) {
+  let worker = workerNumbers.get(this)
+  if (worker === undefined) {
+    workerNumbers.set(this, (worker = workersSeen++))
+    this.addEventListener('message', (e) => probe.onReply(worker, e.data))
+  }
+  probe.onPost(worker, message)
   if (sfmCaptureArmed && message?.op === 'reconstruct') {
     sfmCaptureArmed = false
     // Straight into a Blob from views of the payload (before its buffers are transferred):
@@ -145,6 +169,16 @@ async function runOperation(id, input) {
   if (!r.ok) throw new Error(`${r.console ?? id}: ${r.reason ?? (r.cancelled ? 'cancelled' : 'failed')}`)
   return r
 }
+
+// The app's work, its saves included, told apart from the bench's own (hashing, checks,
+// waits): the runner times a stage by these spans.
+const engine = (work) =>
+  probe.engine(async () => {
+    const out = await work()
+    // A save that failed is reported by the app itself; the stage goes on as it would.
+    await flushPersistence().catch(() => {})
+    return out
+  })
 
 // A stage's keys that are no dialog setting but an internal tuning value (`sfm.secondaryMinImages`,
 // `sfm.baSolver.direct`) are set as Debug ▸ Flags sets them, checked as the console's `set`
@@ -206,7 +240,7 @@ async function runStage(id, block, group, { memBudgetBytes, useGpu, ...overrides
   try {
     const restoreFlags = group ? setFlags(group, flags) : () => {}
     try {
-      run = await runOperation(id, input)
+      run = await engine(() => runOperation(id, input))
     } finally {
       restoreFlags()
     }
@@ -499,7 +533,182 @@ function gaussians(key) {
   return [0, 1, 2].map(() => Math.sqrt(-2 * Math.log(rnd())) * Math.cos(2 * Math.PI * rnd()))
 }
 
+// ── Output digests (digest.js): what each stage made, by photo name, never by id ──
+const byName = () => new Map(images.images.map((i) => [i.uuid, i.name]))
+
+async function detectDigest() {
+  const entries = []
+  for (const img of images.images.filter((i) => i.kpStatus === 'done')) {
+    const kps = await images.readKeypoints(img)
+    const descriptors = await opfs.loadDescriptors(projects.currentProjectId, img.uuid)
+    entries.push([img.name, await keypointsDigest({ data: kps?.data, stride: KP_STRIDE, descriptors })])
+  }
+  return keyedDigest(entries)
+}
+
+async function matchDigest() {
+  const names = byName()
+  const entries = []
+  for (const [id, e] of matches.matchStore) {
+    if (!(e.nMatches > 0)) continue
+    const [nameA, nameB] = id.split('--').map((u) => names.get(u) ?? u)
+    const pair = { nameA, nameB, matches: await matches.readPairMatches(id), F: e.F ? toRaw(e.F) : null }
+    entries.push(await pairDigest(pair))
+  }
+  return keyedDigest(entries)
+}
+
+async function reconDigest() {
+  const cloud = recon.mainSparseCloud
+  if (!cloud?.points) return null
+  const names = byName()
+  const imageOf = new Map(images.images.map((i) => [i.uuid, i]))
+  const lensOf = makeFrameModelResolver({
+    calibration: cloud.calibration ?? null,
+    summary: toRaw(recon.summary),
+    sensors: sensorsStore.sensors,
+  })
+  const cameras = [...cloud.cameras].map(([uuid, c]) => {
+    const { dist, selfCal, fiducial } = lensOf(imageOf.get(uuid) ?? { uuid })
+    return { name: names.get(uuid) ?? uuid, R: c.R, t: c.t, K: c.K, dist, selfCal, fiducial }
+  })
+  const points = toRaw(cloud.points)
+  const viewNames = points.viewUuids.map((u) => names.get(u) ?? u)
+  return sparseDigest({ cameras, points, viewNames }, names)
+}
+
+// Every plane of every saved map: depth, cost, normals and colours.
+async function depthDigest() {
+  const names = byName()
+  const maps = await opfs.loadDepthFiles(projects.currentProjectId, [...recon.depthMapsMeta])
+  const entries = []
+  for (const m of maps) {
+    const planes = {}
+    for (const [plane, file] of Object.entries(m.files))
+      planes[plane] = file ? await bytesDigest(await file.arrayBuffer()) : null
+    const name = names.get(m.uuid) ?? m.uuid
+    entries.push([name, await partsDigest({ width: m.width, height: m.height, ...planes })])
+  }
+  return keyedDigest(entries)
+}
+
+async function denseDigest() {
+  const c = recon.mainDenseCloud
+  if (!c?.pos) return null // streamed from its octree: no points in memory
+  return pointSetDigest({
+    count: c.count,
+    pos: toRaw(c.pos),
+    col: c.col ? toRaw(c.col) : null,
+    nrm: c.nrm ? toRaw(c.nrm) : null,
+  })
+}
+
+// The decoded cells of a stored raster, a fixed number of rows at a time.
+async function rasterCells(cog) {
+  const image = await openRaster(cog)
+  const width = image.getWidth(),
+    height = image.getHeight()
+  const rows = []
+  for (let y = 0; y < height; y += 512)
+    rows.push(await bytesDigest(await readWindowBytes(image, 0, y, width, Math.min(height, y + 512))))
+  return { width, height, samples: image.getSamplesPerPixel(), rows }
+}
+
+async function demDigest() {
+  const d = recon.dem
+  if (!d) return null
+  const transform = {
+    width: d.fullWidth ?? d.width,
+    height: d.fullHeight ?? d.height,
+    gsd: d.fullGsd ?? d.gsd,
+    originX: d.originX,
+    originY: d.originY,
+  }
+  // A DEM in blocks is its GeoTIFF (its no-data cells are the mask); else the plane.
+  if (d.cog) return partsDigest({ transform, cells: await rasterCells(d.cog) })
+  return partsDigest({ transform, data: toRaw(d.data), mask: d.mask ? toRaw(d.mask) : null })
+}
+
+async function orthoDigest() {
+  const o = recon.ortho
+  if (!o?.cog) return null
+  const transform = { width: o.width, height: o.height, gsd: o.gsd, originX: o.originX, originY: o.originY }
+  return partsDigest({ transform, cells: await rasterCells(o.cog) })
+}
+
+const newestMesh = (textured) => recon.clouds.filter((c) => c.kind === 'mesh' && !!c.texture === textured).pop()
+
+async function meshGeometryDigest() {
+  const m = newestMesh(false) ?? newestMesh(true)
+  if (!m) return null
+  const raw = (a) => (a ? toRaw(a) : null)
+  return partsDigest({ pos: raw(m.pos), idx: raw(m.idx), col: raw(m.col), nrm: raw(m.nrm) })
+}
+
+async function textureDigest() {
+  const c = newestMesh(true)
+  if (!c) return null
+  const pages = []
+  for (const p of c.texture.pages) {
+    const blob = new Blob([c.texture.data.subarray(p.offset, p.offset + p.length)], { type: p.type })
+    const bitmap = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' })
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    // CPU-backed: a GPU canvas reads back black in headed Chrome with Vulkan.
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    g.drawImage(bitmap, 0, 0)
+    bitmap.close()
+    const { data } = g.getImageData(0, 0, canvas.width, canvas.height)
+    pages.push({ width: canvas.width, height: canvas.height, pixels: await bytesDigest(data) })
+  }
+  return partsDigest({
+    pages,
+    groups: c.texture.groups,
+    uv: toRaw(c.uv),
+    pos: toRaw(c.pos),
+    idx: toRaw(c.idx),
+  })
+}
+
+const STAGE_DIGESTS = {
+  detect: detectDigest,
+  match: matchDigest,
+  recon: reconDigest,
+  depth: depthDigest,
+  dense: denseDigest,
+  dem: demDigest,
+  ortho: orthoDigest,
+  mesh: meshGeometryDigest,
+  decimate: meshGeometryDigest,
+  texture: textureDigest,
+}
+
 window.bench = {
+  stageDigest(stage) {
+    return STAGE_DIGESTS[stage]?.() ?? null
+  },
+  // What the probe saw since the last call, and the last match run's backend record.
+  takeMeasured() {
+    const record = matches.matchRun?.backend
+    return { ...probe.take(), match: record ? { ...toRaw(record), cache: undefined, validation: undefined } : null }
+  },
+  octreeBuilds() {
+    return probe.openBuilds()
+  },
+  // The page's WebGPU adapter, or null. Asked a few times: a first request can come back
+  // empty while the GPU process starts.
+  async adapter() {
+    let a = null
+    for (let i = 0; i < 3 && !a; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 1000))
+      a = (await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })) ?? null
+    }
+    if (!a) return null
+    return {
+      ...adapterFields(a.info),
+      software: isSoftwareAdapter(a.info),
+      timestampQuery: a.features.has('timestamp-query'),
+    }
+  },
   // What the page holds per item, after a GC: the counts that scale the renderer's
   // V8 heap (TODO ▸ MEM). Counts, not estimates — compare with heapBytes. Keypoints and
   // matches load on demand (TODO ▸ SC-2/SC-3): `keypoints`/`matchTuples` are what the
@@ -1150,25 +1359,10 @@ window.bench = {
     return { seconds: (performance.now() - t0) / 1000, waitedFor: before, missing: need() }
   },
 
-  // Build DEM (`run dem`). Build DEM takes no flags.
+  // Build DEM (`run dem`). Build DEM takes no flags. A dense cloud's octree may still be
+  // building in the background (cloudLod.js buildMissing): the run is timed as a user who
+  // opens Build DEM at once would find it, and the build is a stage of its own.
   async dem(opts = {}) {
-    // A dense cloud's octree is built in the background after fusion (cloudLod.js
-    // buildMissing), and a cloud too large to copy builds its DEM from it. A user opens
-    // Build DEM after that; the bench waits for it the same way (up to an hour).
-    const needsLod = () => {
-      const c = recon.demSource?.cloud
-      return c?.kind === 'dense' && !c.lod && c.count >= LOD_MIN_POINTS
-    }
-    if (needsLod()) {
-      const w0 = performance.now()
-      while (needsLod() && performance.now() - w0 < 3600e3) await new Promise((r) => setTimeout(r, 2000))
-      log(
-        `Bench: waited ${((performance.now() - w0) / 1000).toFixed(0)} s for the dense cloud's octree` +
-          (needsLod() ? ' (still missing — the DEM runs without it)' : ''),
-        'info',
-        'Products',
-      )
-    }
     const run = await runStage('run_dem', 'gen-dem', null, opts)
     const d = recon.dem
     return {
@@ -2646,18 +2840,25 @@ window.bench = {
     // ingest that the app itself does in 20.
     const blobs = await Promise.all(files.map((f) => fetchRetry(f.url)))
     const objs = files.map((f, i) => new File([blobs[i]], f.name, { type: blobs[i].type, lastModified: 0 }))
-    await images.addImages(objs)
-    await until(
-      () => images.images.length >= before + objs.length && images.images.every((i) => i.meta || i.previewFailed),
-    )
+    await engine(async () => {
+      await images.addImages(objs)
+      await until(
+        () => images.images.length >= before + objs.length && images.images.every((i) => i.meta || i.previewFailed),
+      )
+    })
     return images.images.length
   },
 
   // Config `video`: the frames of one video, planned and extracted exactly as
   // Import ▸ Video does (the dialog's plan, then the importer's extraction), with
   // `settings` over VIDEO_IMPORT_DEFAULTS.
-  async addVideo({ url, name, settings = {} }) {
-    const blob = await fetchRetry(url)
+  async addVideo(input) {
+    // The one video file is fetched first, and is not the app's time.
+    const blob = await fetchRetry(input.url)
+    return engine(() => this.importVideo(blob, input))
+  },
+
+  async importVideo(blob, { name, settings = {} }) {
     const file = new File([blob], name, { type: blob.type, lastModified: 0 })
     const s = { ...VIDEO_IMPORT_DEFAULTS, ...settings }
     const src = await openVideoSource(file)
@@ -2725,7 +2926,7 @@ window.bench = {
     const spec = learnedDetector(detector)
     if (spec) await provideModels([spec.modelId])
     const t0 = performance.now()
-    const run = await runOperation('run_detect', settings)
+    const run = await engine(() => runOperation('run_detect', settings))
     const done = images.images.filter((i) => i.kpStatus === 'done')
     // Per-image keypoint counts by name, hashed: two runs' detections compare at a glance.
     let h = 2166136261
@@ -2780,7 +2981,7 @@ window.bench = {
     const restoreFlags = setFlags('match', flags)
     let run
     try {
-      run = await runOperation('run_match', settings)
+      run = await engine(() => runOperation('run_match', settings))
     } finally {
       restoreFlags()
     }
@@ -3034,11 +3235,11 @@ window.bench = {
       demCheckResult = null
     try {
       let run = null
-      if (settings.demHold) await recon.reconstruct(settings, report)
+      if (settings.demHold) await engine(() => recon.reconstruct(settings, report))
       else {
         const restoreFlags = setFlags('sfm', flags)
         try {
-          run = await runOperation('run_sparse', input)
+          run = await engine(() => runOperation('run_sparse', input))
         } finally {
           restoreFlags()
         }

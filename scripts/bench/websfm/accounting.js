@@ -1,0 +1,113 @@
+// The time of a bench run, stage by stage. A stage lasts from the first to the last span
+// in which the app worked on it; the bench's own work (hashing products, checks, waits,
+// writing files) falls between stages, in the gaps, or inside a stage between two spans.
+// Stages and gaps add up to the run. Plain Node.
+
+const TOLERANCE_MS = 1000
+const seconds = (ms) => ms / 1000
+const length = (s) => s.endEpochMs - s.startEpochMs
+
+/** Spans as disjoint ones, in time order. */
+export function mergeSpans(spans) {
+  const out = []
+  for (const s of [...spans].sort((a, b) => a.startEpochMs - b.startEpochMs)) {
+    const last = out[out.length - 1]
+    if (last && s.startEpochMs <= last.endEpochMs) last.endEpochMs = Math.max(last.endEpochMs, s.endEpochMs)
+    else out.push({ startEpochMs: s.startEpochMs, endEpochMs: s.endEpochMs })
+  }
+  return out
+}
+
+const covered = (spans) => spans.reduce((a, s) => a + length(s), 0)
+
+/**
+ * A stage's interval and engine time, from the spans the page recorded; without any (a
+ * stage the page does not split) the whole call is the app's. `waitOnly`: the stage is
+ * the bench waiting, none of it the app's.
+ */
+export function stageTiming(spans, call, { waitOnly = false } = {}) {
+  const merged = waitOnly ? [] : mergeSpans(spans.length ? spans : [call])
+  const from = merged.length ? merged : [call]
+  return {
+    startEpochMs: from[0].startEpochMs,
+    endEpochMs: from[from.length - 1].endEpochMs,
+    engineSeconds: seconds(covered(merged)),
+  }
+}
+
+/**
+ * The whole run. `stages`: { key: timing } of the stages that run one after another;
+ * `background`: the keys that run beside them (the octree build), counted only where no
+ * other stage runs. → { totalSeconds, gaps, stages: { key: what to add }, error }.
+ * `error` says so when stages and gaps do not add up to the run within 1 s.
+ */
+export function accountRun({ startEpochMs, endEpochMs, stages, background = [] }) {
+  const beside = new Set(background)
+  const front = Object.entries(stages)
+    .filter(([key]) => !beside.has(key))
+    .sort((a, b) => a[1].startEpochMs - b[1].startEpochMs || a[1].endEpochMs - b[1].endEpochMs)
+  const all = mergeSpans(Object.values(stages))
+  const gaps = []
+  let at = startEpochMs
+  for (const s of [...all, { startEpochMs: endEpochMs, endEpochMs }]) {
+    if (s.startEpochMs > at) {
+      // The bench's work after a stage is that stage's.
+      const after = front.filter(([, f]) => f.endEpochMs <= at).pop()?.[0] ?? null
+      gaps.push({ startEpochMs: at, endEpochMs: s.startEpochMs, seconds: seconds(s.startEpochMs - at), after })
+    }
+    at = Math.max(at, s.endEpochMs)
+  }
+  const added = {}
+  for (const [key, s] of front) {
+    const around = gaps.filter((g) => g.after === key).reduce((a, g) => a + length(g), 0)
+    added[key] = { benchSeconds: seconds(Math.max(0, length(s) - s.engineSeconds * 1000) + around) }
+  }
+  let sum = front.reduce((a, [, s]) => a + length(s), 0) + gaps.reduce((a, g) => a + length(g), 0)
+  const frontSpans = mergeSpans(front.map(([, s]) => s))
+  for (const key of background) {
+    const s = stages[key]
+    const overlaps = []
+    let overlapMs = 0
+    for (const [other, o] of front) {
+      const ms = Math.min(s.endEpochMs, o.endEpochMs) - Math.max(s.startEpochMs, o.startEpochMs)
+      if (ms > 0) overlaps.push(other)
+    }
+    for (const o of frontSpans)
+      overlapMs += Math.max(0, Math.min(s.endEpochMs, o.endEpochMs) - Math.max(s.startEpochMs, o.startEpochMs))
+    added[key] = { benchSeconds: 0, overlap: overlapMs > 0, overlapSeconds: seconds(overlapMs), overlaps }
+    // Two background stages at once would be counted twice, and fail the check below.
+    sum += length(s) - overlapMs
+  }
+  const total = endEpochMs - startEpochMs
+  const error =
+    Math.abs(sum - total) > TOLERANCE_MS
+      ? `stages and gaps add up to ${seconds(sum).toFixed(3)} s, the run took ${seconds(total).toFixed(3)} s`
+      : null
+  return { totalSeconds: seconds(total), gaps, stages: added, error }
+}
+
+/**
+ * The GPU times of a stage, from what each worker reported (gpuTiming.js). The time
+ * between passes is told only for a stage on one device: between two workers' passes the
+ * GPU may be busy, and their clocks need not agree. → { gpuPasses, gpuIdleMs,
+ * gpuPassesDropped } or {} when nothing was timed.
+ */
+export function mergeGpuTimes(reports) {
+  if (!reports.length) return {}
+  const passes = {}
+  let dropped = 0
+  for (const r of reports) {
+    dropped += r.dropped ?? 0
+    for (const [type, p] of Object.entries(r.passes)) {
+      const sum = (passes[type] ??= { count: 0, ms: 0 })
+      sum.count += p.count
+      sum.ms += p.ms
+    }
+  }
+  let idle = null
+  if (reports.every((r) => r.worker === reports[0].worker)) {
+    const timed = reports.filter((r) => r.firstMs != null).sort((a, b) => a.firstMs - b.firstMs)
+    idle = timed.reduce((a, r, i) => a + r.idleMs + (i ? Math.max(0, r.firstMs - timed[i - 1].lastMs) : 0), 0)
+  }
+  return { gpuPasses: passes, gpuIdleMs: idle, ...(dropped && { gpuPassesDropped: dropped }) }
+}

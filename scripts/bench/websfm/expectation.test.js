@@ -1,0 +1,75 @@
+import { describe, it, expect } from 'vitest'
+import { isSoftwareAdapter } from '../../../src/workers/gpu/softwareAdapter.js'
+import { expectedBackends, fallbackInLine, stageFamily, usedBackend, wrongBackend } from './expectation.js'
+
+describe('expectedBackends', () => {
+  it('is WebGPU unless the config turns the GPU off or names a stage', () => {
+    expect(expectedBackends({})).toEqual({ match: 'webgpu', depth: 'webgpu', texture: 'webgpu' })
+    expect(expectedBackends({ gpu: false, expect: { depth: 'webgpu' } })).toEqual({
+      match: 'wasm',
+      depth: 'webgpu',
+      texture: 'wasm',
+    })
+    expect(() => expectedBackends({ expect: { dense: 'webgpu' } })).toThrow(/no such stage/)
+    expect(() => expectedBackends({ expect: { match: 'gpu' } })).toThrow(/not one of/)
+    expect([stageFamily('mesh'), stageFamily('match'), stageFamily('dense')]).toEqual(['texture', 'match', null])
+  })
+})
+
+describe('fallbackInLine', () => {
+  it.each([
+    ['depth', 'Depth maps: backend = WASM (CPU)'],
+    ['depth', 'Depth maps: GPU requested but no adapter — using WASM (CPU)'],
+    ['depth', 'Depth maps: GPU error on a.jpg (lost) — this map on the CPU (WASM); the next tries the GPU again'],
+    ['depth', 'Depth maps: the GPU took 9.0 s per megapixel, the CPU 1.0 s — the rest run on the CPU'],
+    ['match', 'GPU matching failed on a pair: lost; the pair is matched on the CPU (WASM), later failures are counted'],
+    ['match', 'The GPU is not available (no WebGPU adapter): nearest neighbours are matched on the CPU (WASM)'],
+    ['texture', 'Texture: WebGPU unavailable, depth pass on the CPU'],
+    ['texture', 'Texture: GPU depth pass failed (lost); using the CPU'],
+  ])('sees a %s stage leave the GPU: %s', (family, message) => {
+    expect(fallbackInLine(message, isSoftwareAdapter)).toEqual({ family })
+  })
+
+  it('sees a software adapter behind a GPU backend', () => {
+    const line = 'Depth maps: backend = WebGPU (google swiftshader) — multi-source PatchMatch (experimental)'
+    expect(fallbackInLine(line, isSoftwareAdapter)).toMatchObject({ family: 'depth', software: 'google swiftshader' })
+    expect(fallbackInLine('GPU matching: backend = WebGPU (mesa llvmpipe) — …', isSoftwareAdapter)).toMatchObject({
+      family: 'match',
+    })
+  })
+
+  it.each([
+    'Depth maps: backend = WebGPU (nvidia blackwell) — multi-source PatchMatch (experimental)',
+    'Depth maps: a map took 9.0 s on the GPU — the next is computed on the CPU to compare',
+    'Depth maps: the CPU was on course to take 90 s for this map, the GPU 9.0 s — the rest stay on the GPU',
+    'GPU validate (full match, 9×9 kp): WASM 1 / GPU 1 matches — PASS; GPU 1.0 ms vs WASM 2 ms',
+    'Texture: GPU validate ok — 99.00 % of covered pixels agree with the CPU pass',
+  ])('lets the checks against the processor be: %s', (message) => {
+    expect(fallbackInLine(message, isSoftwareAdapter)).toBeNull()
+  })
+})
+
+describe('the backend a stage used', () => {
+  it.each([
+    ['match', { match: { backend: 'gpu' } }, 'webgpu'],
+    ['match', { match: { backend: 'gpu→wasm' } }, 'mixed'],
+    ['match', { learned: true }, 'webgpu'],
+    ['depth', { depth: [{ backend: 'gpu' }, { backend: 'gpu' }] }, 'webgpu'],
+    ['depth', { depth: [{ backend: 'gpu' }, { backend: 'wasm' }] }, 'mixed'],
+    ['depth', { depth: [] }, null],
+    ['texture', { texture: ['on', 'check'] }, 'webgpu'],
+    ['texture', { texture: ['on', 'off'] }, 'mixed'],
+    ['texture', { texture: ['check'] }, 'wasm'],
+  ])('%s with %o is %s', (family, evidence, used) => {
+    expect(usedBackend(family, evidence)).toBe(used)
+  })
+
+  it('passes only what was expected, or a mesh with nothing to show', () => {
+    expect(wrongBackend('depth', 'webgpu', 'webgpu')).toBeNull()
+    expect(wrongBackend('depth', 'webgpu', 'mixed')).toMatch(/used mixed/)
+    expect(wrongBackend('match', 'wasm', 'webgpu')).toMatch(/used webgpu/)
+    expect(wrongBackend('depth', 'webgpu', null)).toMatch(/nothing shows/)
+    expect(wrongBackend('mesh', 'webgpu', null)).toBeNull()
+    expect(wrongBackend('texture', 'wasm', null)).toBeNull()
+  })
+})

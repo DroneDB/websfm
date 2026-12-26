@@ -109,8 +109,9 @@ export async function runCampaign({ plan, about, records, append, clock, sensors
       if (changed.length) {
         reject(`changed during the campaign: ${changed.join(', ')}`)
         record.result.fatal = true
-      } else if (machine.gpuThrottled) reject('thermal throttling of the GPU')
-      else if (plan.mode !== 'quality' && !out.samples.length) reject('the sampler gave no readings')
+      } else if (plan.mode !== 'quality' && !out.samples.length) reject('the sampler gave no readings')
+      else if (machine.gpuThrottled) reject('thermal throttling of the GPU')
+      else if (timed && machine.gpuThrottled == null) reject('whether the GPU slowed down for heat cannot be read')
       else if (timed && out.finishedAtMs > night.endMs) reject('ended after the morning limit')
     }
     all.push(record)

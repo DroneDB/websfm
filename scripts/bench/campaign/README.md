@@ -77,7 +77,7 @@ the next night, after the last complete block. Turn off automatic updates of Chr
 whole campaign: a new browser, driver or kernel stops it.
 
 A run in which the GPU slows down for heat is rejected and its block repeated (three
-attempts). A crash, an out-of-memory stop, a lost GPU or a wrong backend ends the campaign
+attempts); so is a `time` run that cannot say whether it did. A crash, an out-of-memory stop, a lost GPU or a wrong backend ends the campaign
 as `failed`; `ratio` lists these runs also after a later session has completed the block.
 
 ## GPU clock

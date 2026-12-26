@@ -141,6 +141,29 @@ describe('runs that fail', () => {
     expect(compare(w.records).pairs).toBe(6)
   })
 
+  it('takes no time from a run whose throttling cannot be read', async () => {
+    const unread = (n) =>
+      n === 4
+        ? {
+            samples: [
+              { t: 0, throttle: 0 },
+              { t: 500, throttle: null },
+            ],
+          }
+        : null
+    const timed = world({ runs: unread })
+    expect(await timed.run()).toMatchObject({ state: 'done' })
+    expect(timed.records[3].result).toMatchObject({
+      state: 'rejected-noise',
+      reason: expect.stringContaining('cannot be read'),
+    })
+    expect(timed.sides).toHaveLength(2 + 2 + 12)
+    // Heat changes no memory figure.
+    const memory = world({ mode: 'memory', runs: unread })
+    await memory.run()
+    expect(memory.records[3].result.state).toBe('ok')
+  })
+
   it('gives up after three rejected attempts', async () => {
     const w = world({ runs: (n) => (n > 2 ? { samples: [] } : null) })
     expect(await w.run()).toMatchObject({ state: 'failed', reason: expect.stringContaining('no readings') })

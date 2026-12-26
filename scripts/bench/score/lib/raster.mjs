@@ -239,3 +239,20 @@ export async function resample(source, grid, col, row, w, h, { channel = 'luma',
   }
   return out
 }
+
+/**
+ * Visits every window of the reference's grid that has data: its plane and each test's on
+ * the same cells (bilinear, NaN where empty).
+ */
+export async function forEachWindow(reference, tests, visit, { channel = 'luma', side = 1024 } = {}) {
+  for (let row = 0; row < reference.height; row += side)
+    for (let col = 0; col < reference.width; col += side) {
+      const w = Math.min(side, reference.width - col),
+        h = Math.min(side, reference.height - row)
+      const r = plane(await reference.read(col, row, w, h), channel)
+      if (r.every(Number.isNaN)) continue
+      const t = []
+      for (const test of tests) t.push(await resample(test, reference, col, row, w, h, { channel, kind: 'bilinear' }))
+      visit(r, t)
+    }
+}

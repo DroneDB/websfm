@@ -1,18 +1,32 @@
 // How far an orthophoto's content lies from the same content in a reference orthophoto,
-// in cells of the reference (block matching; see lib/blockShift.mjs). With two runs, A and
-// B are measured on the same blocks.
+// in cells of the reference (block matching; see lib/blockShift.mjs), and how much of the
+// reference it covers. With two runs, the shifts of A and B are those of the blocks that
+// both can answer.
 //
-//   node scripts/bench/score/ortho-shift.mjs --reference <ortho.tif> --a <ortho.tif> [--b <ortho.tif>]
+//   node scripts/bench/score/ortho-shift.mjs (--truth <ortho.tif> | --reference <ortho.tif>) --a <ortho.tif> [--b <ortho.tif>]
 //     [--a-run <out.json>] [--b-run <out.json>] [--block 64] [--search 16] [--blocks 3000] [--seed 1] [--out x.json]
 
-import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { blockShifts } from './lib/blockShift.mjs'
+import { againstArg, numberArg, required, runScorer } from './lib/cli.mjs'
+import { blockShifts, comparison } from './lib/blockShift.mjs'
 import { readJson } from './lib/inputs.mjs'
-import { openGeoTiff } from './lib/raster.mjs'
+import { forEachWindow, openGeoTiff } from './lib/raster.mjs'
 
 export async function orthoShift(reference, tests, options = {}) {
   const out = await blockShifts(reference, tests, { minStd: 3, channel: 'luma', ...options })
-  return { cellSize: [reference.dx, reference.dy], ...out }
+  const names = Object.keys(tests)
+  let cells = 0
+  const covered = names.map(() => 0)
+  await forEachWindow(reference, Object.values(tests), (r, planes) => {
+    for (let i = 0; i < r.length; i++) {
+      if (Number.isNaN(r[i])) continue
+      cells++
+      for (let k = 0; k < planes.length; k++) if (!Number.isNaN(planes[k][i])) covered[k]++
+    }
+  })
+  const results = Object.fromEntries(
+    names.map((n, k) => [n, { ...out.results[n], coveragePct: (100 * covered[k]) / cells }]),
+  )
+  return { cellSize: [reference.dx, reference.dy], blocks: out.blocks, ...comparison(results), results }
 }
 
 /** The sharpness and seam figures the app stored with the orthophoto, from a bench result. */
@@ -25,11 +39,13 @@ export function orthoRunStats(result) {
 
 runScorer(import.meta.url, {
   usage:
-    'ortho-shift.mjs --reference ref.tif --a a.tif [--b b.tif] [--a-run out.json] [--b-run out.json] [--out x.json]',
-  options: ['reference', 'a', 'b', 'a-run', 'b-run', 'block', 'search', 'blocks', 'seed'],
+    'ortho-shift.mjs (--truth ref.tif | --reference ref.tif) --a a.tif [--b b.tif] [--a-run out.json] ' +
+    '[--b-run out.json] [--out x.json]',
+  options: ['truth', 'reference', 'a', 'b', 'a-run', 'b-run', 'block', 'search', 'blocks', 'seed'],
   async run(v) {
-    required(v, 'reference', 'a')
-    const reference = await openGeoTiff(v.reference)
+    required(v, 'a')
+    const { against, path } = againstArg(v)
+    const reference = await openGeoTiff(path)
     const tests = { A: await openGeoTiff(v.a) }
     if (v.b) tests.B = await openGeoTiff(v.b)
     const out = await orthoShift(reference, tests, {
@@ -43,6 +59,6 @@ runScorer(import.meta.url, {
       ['B', 'b-run'],
     ])
       if (out.results[name]) out.results[name].run = orthoRunStats(v[key] ? await readJson(v[key]) : null)
-    return out
+    return { against, ...out }
   },
 })

@@ -3,15 +3,17 @@
 // the cells that the truth and every DEM hold. Also how much of the truth each DEM covers,
 // and how far its content lies sideways (block matching on the heights).
 //
-//   node scripts/bench/score/dem.mjs --truth <dsm.tif> --a <dem.tif> [--b <dem.tif>]
+//   node scripts/bench/score/dem.mjs (--truth <dsm.tif> | --reference <dem.tif>) --a <dem.tif> [--b <dem.tif>]
+//     [--a-run <out.json>] [--b-run <out.json>] [--heights ellipsoidal]
 //     [--block 64] [--search 16] [--blocks 3000] [--seed 1] [--out x.json]
+// Nothing in a DEM file says which zero its heights count from: --heights states it for the
+// truth, the run's result for each DEM, and the output has both.
 
-import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { blockShifts } from './lib/blockShift.mjs'
-import { assertSameCrs, openGeoTiff, plane, resample } from './lib/raster.mjs'
+import { againstArg, numberArg, required, runScorer } from './lib/cli.mjs'
+import { blockShifts, comparison } from './lib/blockShift.mjs'
+import { heightDatums, readRun } from './lib/inputs.mjs'
+import { assertSameCrs, forEachWindow, openGeoTiff } from './lib/raster.mjs'
 import { createHistogram, NMAD } from './lib/stats.mjs'
-
-const SIDE = 1024
 
 export async function scoreDem(truth, dems, { shift = {} } = {}) {
   const names = Object.keys(dems)
@@ -23,20 +25,7 @@ export async function scoreDem(truth, dems, { shift = {} } = {}) {
   let truthCells = 0,
     common = 0
 
-  // Every block of the truth that has data: its heights and each DEM's on the same cells.
-  async function forEachBlock(visit) {
-    for (let row = 0; row < truth.height; row += SIDE)
-      for (let col = 0; col < truth.width; col += SIDE) {
-        const w = Math.min(SIDE, truth.width - col),
-          h = Math.min(SIDE, truth.height - row)
-        const t = plane(await truth.read(col, row, w, h), 0)
-        if (t.every(Number.isNaN)) continue
-        const d = []
-        for (const n of names) d.push(await resample(dems[n], truth, col, row, w, h, { channel: 0, kind: 'bilinear' }))
-        visit(t, d)
-      }
-  }
-
+  const forEachBlock = (visit) => forEachWindow(truth, Object.values(dems), visit, { channel: 0 })
   await forEachBlock((t, d) => {
     for (let i = 0; i < t.length; i++) {
       if (Number.isNaN(t[i])) continue
@@ -74,36 +63,41 @@ export async function scoreDem(truth, dems, { shift = {} } = {}) {
   } catch (e) {
     shifts = { available: false, reason: e.message }
   }
+  const results = Object.fromEntries(
+    names.map((n, k) => [
+      n,
+      {
+        coveragePct: (100 * covered[k]) / truthCells,
+        median: medians[k],
+        nmad: NMAD * spread[k].quantile(0.5),
+        rmse: Math.sqrt(squares[k] / common),
+        mean: sum[k] / common,
+        shift: shifts.results?.[n] ?? { available: false, reason: shifts.reason },
+      },
+    ]),
+  )
   return {
     cellSize: [truth.dx, truth.dy],
     truthCells,
     commonCells: common,
     shiftBlocks: shifts.blocks ?? { available: false, reason: shifts.reason },
-    results: Object.fromEntries(
-      names.map((n, k) => [
-        n,
-        {
-          coveragePct: (100 * covered[k]) / truthCells,
-          median: medians[k],
-          nmad: NMAD * spread[k].quantile(0.5),
-          rmse: Math.sqrt(squares[k] / common),
-          mean: sum[k] / common,
-          shift: shifts.results?.[n] ?? { available: false, reason: shifts.reason },
-        },
-      ]),
-    ),
+    ...comparison(results),
+    results,
   }
 }
 
 runScorer(import.meta.url, {
-  usage: 'dem.mjs --truth truth.tif --a a.tif [--b b.tif] [--block 64] [--search 16] [--blocks 3000] [--out x.json]',
-  options: ['truth', 'a', 'b', 'block', 'search', 'blocks', 'seed'],
+  usage:
+    'dem.mjs (--truth dsm.tif | --reference dem.tif) --a a.tif [--b b.tif] [--a-run out.json] [--b-run out.json] ' +
+    '[--heights ellipsoidal] [--block 64] [--search 16] [--blocks 3000] [--out x.json]',
+  options: ['truth', 'reference', 'a', 'b', 'a-run', 'b-run', 'heights', 'block', 'search', 'blocks', 'seed'],
   async run(v) {
-    required(v, 'truth', 'a')
-    const truth = await openGeoTiff(v.truth)
+    required(v, 'a')
+    const { against, path } = againstArg(v)
+    const truth = await openGeoTiff(path)
     const dems = { A: await openGeoTiff(v.a) }
     if (v.b) dems.B = await openGeoTiff(v.b)
-    return scoreDem(truth, dems, {
+    const out = await scoreDem(truth, dems, {
       shift: {
         size: numberArg(v, 'block', 64),
         search: numberArg(v, 'search', 16),
@@ -111,5 +105,15 @@ runScorer(import.meta.url, {
         seed: numberArg(v, 'seed', 1),
       },
     })
+    for (const [name, key] of [
+      ['A', 'a-run'],
+      ['B', 'b-run'],
+    ])
+      if (out.results[name])
+        out.results[name].heights = heightDatums(
+          v.heights,
+          v[key] ? (await readRun(v[key])).georef?.verticalDatum : null,
+        )
+    return { against, ...out }
   },
 })

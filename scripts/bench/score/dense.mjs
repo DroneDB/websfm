@@ -21,7 +21,7 @@ import { buildKnnIndex, nearestNeighbors } from '../../../src/core/products/knn.
 import { sampleMesh } from '../../../src/core/products/meshSample.js'
 import { againstArg, listArg, numberArg, required, runScorer } from './lib/cli.mjs'
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
-import { heightDatums, productFrame, readCameras, readRun } from './lib/inputs.mjs'
+import { fileSha256, heightDatums, productFrame, readCameras, readRun } from './lib/inputs.mjs'
 import { cropPoints, facingUp, inside, mapVertices, outline } from './lib/mesh.mjs'
 import { NMAD, summary } from './lib/stats.mjs'
 import { distanceSummary, loadMesh, offsetArg } from './mesh-distance.mjs'
@@ -72,25 +72,31 @@ export function denseScore(
 
   let outside = 0
   for (let i = 0; i < some.length; i += 3) if (!hulls.every((h) => inside(h, some[i], some[i + 1]))) outside++
+  const outsideCropPct = (100 * outside) / (some.length / 3)
+  const coveragePct =
+    exported.stride === 1
+      ? coverage()
+      : {
+          available: false,
+          reason:
+            exported.stride > 1
+              ? `the cloud holds every ${exported.stride}-th point of the run's: export it with exportCloudsProject: "all"`
+              : 'whether the cloud holds every point of the run is not known: give --run',
+        }
   return {
+    // What compare.mjs reads: how much of the surface has points, by the widest threshold,
+    // which the accuracy moves least, and how much of the cloud lies in the scored area.
+    shares: { coveragePct: coveragePct[Math.max(...thresholds)] ?? null, insidePct: 100 - outsideCropPct },
+    figures: ['bias', 'nmad', 'unsigned.p95'],
     points: exported.totalPoints ?? count,
     exportedPoints: count,
     exportStride: exported.stride,
     measured: kept.length / 3,
-    outsideCropPct: (100 * outside) / (some.length / 3),
+    outsideCropPct,
     bias,
     nmad: NMAD * summary(distance.map((d) => Math.abs(d - bias))).p50,
     unsigned: distanceSummary(distance.map(Math.abs), thresholds),
-    coveragePct:
-      exported.stride === 1
-        ? coverage()
-        : {
-            available: false,
-            reason:
-              exported.stride > 1
-                ? `the cloud holds every ${exported.stride}-th point of the run's: export it with exportCloudsProject: "all"`
-                : 'whether the cloud holds every point of the run is not known: give --run',
-          },
+    coveragePct,
   }
 }
 
@@ -174,15 +180,28 @@ runScorer(import.meta.url, {
     const cloud = sfm
       ? await readCloud(v.cloud, Float32Array, 3, (p) => about(frame.toCrs(p)))
       : await readCloud(v.cloud, Float64Array, numberArg(v, 'width', 3), about)
+    const options = {
+      thresholds: listArg(v, 'thresholds', THRESHOLDS),
+      samples: numberArg(v, 'samples', 500_000),
+      seed: numberArg(v, 'seed', 1),
+    }
     return {
       against,
-      crop,
+      basis: {
+        scorer: 'dense',
+        against,
+        truthSha256: await fileSha256(path),
+        originSha256: await fileSha256(v.origin),
+        crs,
+        truthCrs: v['truth-crs'] ?? null,
+        truthOffset: offsetArg(v, 'truth-offset'),
+        crop,
+        ...options,
+      },
       // The synthetic truth's heights are ellipsoidal; a reference does not say.
       heights: heightDatums(against === 'truth' ? 'ellipsoidal' : null, run?.georef?.verticalDatum),
       ...denseScore(cloud, truth, {
-        thresholds: listArg(v, 'thresholds', THRESHOLDS),
-        samples: numberArg(v, 'samples', 500_000),
-        seed: numberArg(v, 'seed', 1),
+        ...options,
         area,
         exported: cloudExport(run?.result, v.cloud, cloud.length / 3),
       }),

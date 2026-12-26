@@ -15,7 +15,7 @@ import { sampleMesh } from '../../../src/core/products/meshSample.js'
 import { quantileSorted } from '../../../src/core/stats.js'
 import { againstArg, listArg, numberArg, required, runScorer } from './lib/cli.mjs'
 import { between, crsFrame, enuFrame } from './lib/frames.mjs'
-import { heightDatums, readCameras, readRun } from './lib/inputs.mjs'
+import { fileSha256, heightDatums, readCameras, readRun } from './lib/inputs.mjs'
 import { cropPoints, mapVertices, outline, readMesh } from './lib/mesh.mjs'
 
 const THRESHOLDS = [0.05, 0.1, 0.25]
@@ -70,7 +70,19 @@ export function meshDistance(
       ...distanceSummary(distance, thresholds),
     }
   }
-  return { testToTruth: direction(test, truth), truthToTest: direction(truth, test) }
+  const testToTruth = direction(test, truth),
+    truthToTest = direction(truth, test)
+  return {
+    // What compare.mjs reads: how much of the truth the run has, by the widest threshold,
+    // which the accuracy moves least, and how much of the run lies in the scored area.
+    shares: {
+      coveragePct: truthToTest.withinPct[Math.max(...thresholds)],
+      insidePct: 100 - testToTruth.outsideCropPct,
+    },
+    figures: ['testToTruth.median', 'testToTruth.p95', 'truthToTest.p95'],
+    testToTruth,
+    truthToTest,
+  }
 }
 
 /**
@@ -129,17 +141,26 @@ runScorer(import.meta.url, {
     const truth = await load(path, 'truth'),
       test = await load(v.test, 'test')
     const run = v['test-run'] ? await readRun(v['test-run']) : null
+    const options = {
+      samples: numberArg(v, 'samples', 200_000),
+      seed: numberArg(v, 'seed', 1),
+      thresholds: listArg(v, 'thresholds', THRESHOLDS),
+    }
     return {
       against,
-      crop: v.crop ?? 'truth',
+      basis: {
+        scorer: 'mesh-distance',
+        against,
+        truthSha256: await fileSha256(path),
+        originSha256: v.origin ? await fileSha256(v.origin) : null,
+        truthCrs: v['truth-crs'] ?? null,
+        truthOffset: offsetArg(v, 'truth-offset'),
+        crop: v.crop ?? 'truth',
+        ...options,
+      },
       // The synthetic truth's heights are ellipsoidal; a reference does not say.
       heights: heightDatums(against === 'truth' ? 'ellipsoidal' : null, run?.georef?.verticalDatum),
-      ...meshDistance(truth, test, {
-        samples: numberArg(v, 'samples', 200_000),
-        seed: numberArg(v, 'seed', 1),
-        thresholds: listArg(v, 'thresholds', THRESHOLDS),
-        crop,
-      }),
+      ...meshDistance(truth, test, { ...options, crop }),
     }
   },
 })

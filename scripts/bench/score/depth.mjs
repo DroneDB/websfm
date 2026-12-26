@@ -2,21 +2,23 @@
 // the share of pixels within 1 % of it, and the coverage. A photo that the run has no map for
 // counts as one with no depth estimated, and is listed. A pixel of a map is a pixel of its
 // photo, so its true depth is read at the pixel of the raw photo that the run's lens sends
-// it to, whatever pose the run gave the photo. The run's depths are brought to the truth's
+// it to, whatever pose the run gave the photo (and its rolling shutter, by the pixel's depth,
+// or by the map's median where it has none). The run's depths are brought to the truth's
 // units by the similarity between the two sets of camera centres.
 //
 //   node scripts/bench/score/depth.mjs --maps <dir/index.json> --run <out.json>
 //     (--truth <cameras.json> --truth-depth <dir> | --reference-maps <dir/index.json> --reference-run <out.json>)
 //     [--tolerance 0.01] [--out x.json]
 
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fromFile } from 'geotiff'
 import { fitSimilarity } from '../../../src/core/products/georef.js'
-import { distortPixel, undistortPixel } from '../../../src/core/sfm/distortion.js'
 import { numberArg, required, runScorer } from './lib/cli.mjs'
-import { byStem, lensOf, readCameras, readJson, readRun } from './lib/inputs.mjs'
+import { photoPixel, pointAt } from './lib/camera.mjs'
+import { byStem, fileSha256, lensOf, readCameras, readJson, readRun } from './lib/inputs.mjs'
 
 const NEEDED =
   'a depth export is needed: a folder with index.json {maps: [{name, file, width, height, K}]} and each file the ' +
@@ -60,22 +62,24 @@ async function truthDepth(path, lens) {
 
 /**
  * One map: `map` {width, height, K, depth}; `lens` the run's raw photo camera; `truth`
- * {width, height, depth, pixel(xn, yn) → [u, v]}; `scale` truth units per run unit.
+ * {width, height, depth, pixel(xn, yn, lens, z, scale) → [u, v]}; `scale` truth units per run unit.
  */
 export function compareDepth(map, lens, truth, scale, tolerance = 0.01) {
   let known = 0,
     estimated = 0,
     within = 0
+  const depths = map.depth.filter((z) => z > 0)
+  const middle = depths.length ? depths.sort()[depths.length >> 1] : null
   for (let v = 0; v < map.height; v++)
     for (let u = 0; u < map.width; u++) {
-      const [tu, tv] = truth.pixel((u - map.K.cx) / map.K.fx, (v - map.K.cy) / map.K.fy, lens)
-      const x = Math.round(tu),
-        y = Math.round(tv)
-      if (x < 0 || y < 0 || x >= truth.width || y >= truth.height) continue
+      const z = map.depth[v * map.width + u]
+      const p = truth.pixel((u - map.K.cx) / map.K.fx, (v - map.K.cy) / map.K.fy, lens, z > 0 ? z : middle, scale)
+      const x = Math.round(p[0]),
+        y = Math.round(p[1])
+      if (!(x >= 0 && y >= 0 && x < truth.width && y < truth.height)) continue
       const t = truth.depth[y * truth.width + x]
       if (!(t > 0)) continue
       known++
-      const z = map.depth[v * map.width + u]
       if (!(z > 0)) continue
       estimated++
       if (Math.abs(z * scale - t) <= tolerance * t) within++
@@ -90,15 +94,16 @@ const shares = ({ known, estimated, within }) => ({
   withinOfTruthPct: known ? (100 * within) / known : null,
 })
 
-/** The raw photo pixel of a run's normalised pinhole point, through its own lens. */
-export function rawPixel(xn, yn, lens) {
-  const p = distortPixel(lens.fx * xn + lens.cx, lens.fy * yn + lens.cy, lens, lens)
-  return [p.x, p.y]
-}
+/**
+ * The raw photo pixel of a run's normalised pinhole point at depth z (any, null too, when the
+ * shutter does not roll), through its own lens. NaN where the photo cannot show it.
+ */
+export const rawPixel = (xn, yn, lens, z = null) =>
+  (z > 0 ? photoPixel(lens, [xn * z, yn * z, z]) : photoPixel({ ...lens, shutter: null }, [xn, yn, 1])) ?? [NaN, NaN]
 
 /**
  * @param maps  Map stem → {width, height, K, load()}
- * @param cameras  Map stem → {C, lens or K and dist} of the run
+ * @param cameras  Map stem → {C, lens, or K, dist and rs} of the run
  * @param truth  {cameras: Map stem → {C}, names: the stems it has a depth for,
  *   map(stem) → {width, height, depth, pixel}}
  */
@@ -140,6 +145,10 @@ export async function depthScore({ maps, cameras, truth, tolerance = 0.01 }) {
     withoutTruth: [...maps.keys()].filter((n) => !names.includes(n)).sort(),
     tolerance,
     scale: sim.scale,
+    // What compare.mjs reads. The limit is on withinOfTruthPct: a pixel left empty counts in it
+    // as one that is wrong, so a map cannot gain by leaving out what is hard.
+    shares: { coveragePct: shares(total).coveragePct },
+    figures: ['withinOfTruthPct'],
     ...shares(total),
     perMap,
   }
@@ -157,6 +166,12 @@ runScorer(import.meta.url, {
       throw new Error('give --truth with --truth-depth, or --reference-maps with --reference-run')
     const maps = await depthExport(v.maps)
     const run = await readRun(v.run)
+    // The depths scored against, as they are read, in the order of their names.
+    const digest = createHash('sha256')
+    const seen = (name, depth) => {
+      digest.update(name).update(new Uint8Array(depth.buffer, depth.byteOffset, depth.byteLength))
+      return depth
+    }
     let truth
     if (synthetic) {
       const file = await readCameras(v.truth)
@@ -168,7 +183,7 @@ runScorer(import.meta.url, {
           return {
             width: file.lens.width,
             height: file.lens.height,
-            depth: await truthDepth(files.get(name), file.lens),
+            depth: seen(name, await truthDepth(files.get(name), file.lens)),
             // The truth's maps are on the raw photo's pixels.
             pixel: rawPixel,
           }
@@ -179,6 +194,7 @@ runScorer(import.meta.url, {
       const refRun = await readRun(v['reference-run'])
       truth = {
         cameras: refRun.cameras,
+        file: refRun.file,
         names: reference.keys(),
         async map(name) {
           const m = reference.get(name)
@@ -186,20 +202,30 @@ runScorer(import.meta.url, {
           return {
             width: m.width,
             height: m.height,
-            depth: await m.load(),
+            depth: seen(name, await m.load()),
             // Through the raw photo, where the two runs' lenses meet.
-            pixel: (xn, yn, lens) => {
-              const [u, w] = rawPixel(xn, yn, lens)
-              const p = undistortPixel(u, w, to, to)
-              return [m.K.fx * ((p.x - to.cx) / to.fx) + m.K.cx, m.K.fy * ((p.y - to.cy) / to.fy) + m.K.cy]
+            pixel: (xn, yn, lens, z, scale) => {
+              const [u, w] = rawPixel(xn, yn, lens, z)
+              const [x, y, depth] = pointAt(z > 0 ? to : { ...to, shutter: null }, u, w, z > 0 ? z * scale : 1)
+              return [m.K.fx * (x / depth) + m.K.cx, m.K.fy * (y / depth) + m.K.cy]
             },
           }
         },
       }
     }
+    const against = synthetic ? 'truth' : 'reference',
+      tolerance = numberArg(v, 'tolerance', 0.01)
+    const score = await depthScore({ maps, cameras: run.cameras, truth, tolerance })
     return {
-      against: synthetic ? 'truth' : 'reference',
-      ...(await depthScore({ maps, cameras: run.cameras, truth, tolerance: numberArg(v, 'tolerance', 0.01) })),
+      against,
+      basis: {
+        scorer: 'depth',
+        against,
+        camerasSha256: await fileSha256(synthetic ? v.truth : truth.file),
+        depthSha256: digest.digest('hex'),
+        tolerance,
+      },
+      ...score,
     }
   },
 })

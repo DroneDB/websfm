@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 import { seededRandom } from '../../../src/core/features/retrieval.js'
 import { writeCog, writeGeoTiff, geoKeysForEpsg } from '../../../src/core/products/geotiff.js'
-import { distortPixel } from '../../../src/core/sfm/distortion.js'
+import { distortPixel, undistortPixel } from '../../../src/core/sfm/distortion.js'
+import { readoutFraction } from '../../../src/core/sfm/geometry.js'
+import { compareOutputs } from './compare.mjs'
 import { cloudExport, denseScore, readCloud } from './dense.mjs'
 import { depthExport, depthScore, rawPixel } from './depth.mjs'
 import { meshDistance } from './mesh-distance.mjs'
@@ -164,9 +166,29 @@ describe('depth maps', () => {
   ])('%s', async (_, maps, within, coverage, names = ['p0']) => {
     const out = await depthScore({ maps, cameras, truth: { ...truth, names } })
     expect(out.missing).toEqual(names.filter((n) => !maps.has(n)))
+    expect(out.withinOfTruthPct).toBeCloseTo((within * coverage) / 100, 0)
+    expect(out.figures).toEqual(['withinOfTruthPct'])
     expect(out.scale).toBeCloseTo(2, 6)
     expect(out.withinPct).toBeCloseTo(within, 0)
     expect(Math.abs(out.coveragePct - coverage)).toBeLessThan(1)
+  })
+
+  it('follows a rolling shutter by the depth of each pixel', async () => {
+    // 5 m along x from the first row to the last, 16 pixels, in the units of the truth.
+    const rs = { v: [10, 0, 0], h: 150, tau: 0.5 }
+    const depth = Float32Array.from({ length: 200 * 150 }, (_, i) => {
+      const [u, v] = [i % 200, Math.floor(i / 200)]
+      const p = undistortPixel(u, v, lens, lens)
+      const moved = rs.tau * readoutFraction(rs, u, v) * rs.v[0]
+      return (50 + 0.3 * moved) / (1 - 0.3 * ((p.x - lens.cx) / lens.fx))
+    })
+    const flat = { ...cameras.get('p0'), R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] } // prettier-ignore
+    const run = (more) => new Map(cameras).set('p0', { ...flat, ...more })
+    const rolled = { ...truth, map: async () => ({ width: 200, height: 150, depth, pixel: rawPixel }) }
+    const score = (more) => depthScore({ maps: map(1), cameras: run(more), truth: rolled })
+    // The run's units are twice as long.
+    expect((await score({ rs: { ...rs, v: [5, 0, 0] } })).withinPct).toBeGreaterThan(99.5)
+    expect((await score({})).withinPct).toBeLessThan(90)
   })
 
   it.each([
@@ -174,6 +196,28 @@ describe('depth maps', () => {
     ['no camera in common', map(1), new Map([['x', cameras.get('p0')]]), /only 0 cameras/],
   ])('refuses %s', async (_, maps, run, message) => {
     await expect(depthScore({ maps, cameras: run, truth })).rejects.toThrow(message)
+  })
+})
+
+describe('two outputs', () => {
+  const output = (score, basis = { scorer: 'x', against: 'truth', seed: 1 }) => ({ basis, ...score })
+  const mesh = (test) => output(meshDistance(flat, test, options))
+  const cloud = (points, exported) => output(denseScore(points, flat, { samples: 20_000, exported }))
+  it.each([
+    // [name, A, B, comparable, smaller]
+    ['meshes of one extent', mesh(flat), mesh(gridMesh({ z: () => 0.1 })), true, undefined],
+    ['a mesh with a hole', mesh(flat), mesh(gridMesh({ hole: (x) => Math.abs(x - 5) < 1 })), false, 'B'],
+    ['a cloud with a gap', cloud(cloudOn(0, (x) => x > 8)), cloud(cloudOn(0.02)), false, 'A'],
+    ['a cloud in part', cloud(cloudOn(0)), cloud(cloudOn(0), { stride: 2, totalPoints: 9 }), false, 'B'],
+  ])('%s', (_, a, b, comparable, smaller) => {
+    const out = compareOutputs(a, b)
+    expect([out.comparable, out.smaller]).toEqual([comparable, smaller])
+    expect(Object.values(out.figures).every((f) => Number.isFinite(f.A) && Number.isFinite(f.B))).toBe(true)
+  })
+  it('of another truth or other settings are refused', () => {
+    const b = output(meshDistance(flat, flat, options), { scorer: 'x', against: 'truth', seed: 2 })
+    expect(() => compareOutputs(mesh(flat), b)).toThrow(/another seed/)
+    expect(() => compareOutputs(mesh(flat), {})).toThrow(/not an output/)
   })
 })
 

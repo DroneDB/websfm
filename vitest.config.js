@@ -44,6 +44,8 @@ export default defineConfig({
       'scripts/bench/websfm/**/*.test.{js,mjs}',
       // The bench's quality scorers: plain Node helpers.
       'scripts/bench/score/**/*.test.mjs',
+      // The bench's frozen stage inputs.
+      'scripts/bench/inputs/**/*.test.mjs',
       'tests/bench/**/*.test.{js,mjs}',
       // docs/BENCHMARKS.md's tables against docs/benchmarks.json.
       'scripts/bench/lib/bench-tables.test.mjs',

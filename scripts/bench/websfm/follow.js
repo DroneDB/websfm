@@ -15,7 +15,7 @@ export function checkFollowApp(stages, { variants } = {}) {
   const seen = new Set()
   for (const [i, entry] of stages.entries()) {
     const stage = entry.split(':')[0]
-    if (stage === 'export' || (stage === 'reopen' && i === 0)) continue
+    if (stage === 'export' || ((stage === 'reopen' || stage === 'openproject') && i === 0)) continue
     if (!KEPT.has(stage)) throw new Error(`followApp: the stage ${entry} cannot run in it`)
     if (seen.has(stage)) throw new Error(`followApp: the stage ${stage} runs twice, and the first result would be lost`)
     seen.add(stage)

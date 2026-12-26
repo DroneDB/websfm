@@ -1,0 +1,149 @@
+// The bench runs that make and check frozen inputs: which stages each runs, how it is
+// started, and what of its result is compared.
+
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+import { outcomeOf } from '../campaign/records.mjs'
+import { DATA, EVAL, EXP, checkOut, expDir, repo } from '../lib/paths.mjs'
+import { withRoots } from '../suites/gate-sets.mjs'
+import { CHAIN, MIN_FREE_BYTES, STAGES } from './inputs.mjs'
+
+const RUN_BENCH = join(repo, 'scripts/bench/websfm/run-bench.mjs')
+const SETS = join(repo, 'scripts/bench/inputs/sets.json')
+
+export const readSets = () => JSON.parse(readFileSync(SETS, 'utf8'))
+
+/** The sets a command names (`all`: the file's list), their roots filled in. */
+export function chooseSets(names, sets = readSets(), roots = { data: DATA, eval: EVAL }) {
+  const wanted = names.flatMap((n) => (n === 'all' ? sets.all : [n]))
+  return wanted.map((id) => {
+    const set = sets.sets[id]
+    if (!set) throw new Error(`no set "${id}" (${Object.keys(sets.sets).join(', ')}, all)`)
+    return { id, ...withRoots(set, roots) }
+  })
+}
+
+/** The options both commands have. */
+export function commandLine(argv, extra = {}) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      ...Object.fromEntries(
+        ['build', 'version', 'extra', 'port', ...Object.keys(extra)].map((k) => [k, { type: 'string' }]),
+      ),
+      dry: { type: 'boolean' },
+    },
+  })
+  const version = values.version == null ? null : Number(values.version)
+  if (version != null && !(Number.isInteger(version) && version >= 1)) throw new Error('--version is a number from 1')
+  return { sets: positionals, flags: { ...values, version } }
+}
+
+/** The bench config of a set's runs: the set's keys, the mesh left for the texture stage. */
+export const setConfig = (set, extra = {}) => ({
+  name: `inputs-${set.id}`,
+  images: set.images,
+  ...set.config,
+  mesh: { ...set.config.mesh, texture: false },
+  ...extra,
+  // The stages end one by one, the octree before the DEM.
+  followApp: false,
+})
+
+/** The stage a set's inputs are made for. */
+export const inputStages = (set) => (set.keep ? ['depth'] : STAGES)
+
+/**
+ * The runs that make a set's inputs: `{ label, stages, config }`. A set is exported by one
+ * run, a project file before each stage, and the same stages run a second time without any
+ * export, to compare. A `keep` set has the exporting run alone.
+ */
+export function makingRuns(set, config) {
+  const file = { kind: 'project', settings: { includeDerived: true }, minFreeBytes: MIN_FREE_BYTES }
+  const exporting = (stages) => Object.fromEntries(stages.map((s) => [`export:${s}`, file]))
+  if (set.keep) {
+    const { every } = set.keep
+    const stages = ['detect', 'match', 'recon', 'enable:off', 'depth', 'enable:on', 'export:depth']
+    return [
+      {
+        label: 'export',
+        stages,
+        config: {
+          ...config,
+          ...exporting(['depth']),
+          'enable:off': { every, enabled: false },
+          'enable:on': { every, enabled: true },
+        },
+      },
+    ]
+  }
+  return [
+    { label: 'complete', stages: CHAIN, config },
+    {
+      label: 'export',
+      stages: CHAIN.flatMap((s) => [`export:${s}`, s]),
+      config: { ...config, ...exporting(CHAIN) },
+    },
+  ]
+}
+
+/** A new folder for one command's runs, in today's experiment of the set. */
+export function runFolder(set, label) {
+  const list = existsSync(EXP) ? readdirSync(EXP) : []
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(11, 19)
+  return checkOut(join(expDir(`inputs-${set}`, { list }), `${label}-${stamp}`), 'the run folder')
+}
+
+/**
+ * One bench run in `dir`, with its own browser profile, deleted afterwards. Throws when
+ * the run, a stage of it or the app failed. → the run's JSON
+ */
+export async function runBench({ dir, label, config, stages, build, port, args = [] }) {
+  await mkdir(dir, { recursive: true })
+  const configFile = join(dir, `${label}.config.json`)
+  const out = join(dir, label)
+  const profile = `${out}.profile`
+  await writeFile(
+    configFile,
+    JSON.stringify({ ...config, ...(stages && { stages: stages.join(',') }) }, null, 2) + '\n',
+  )
+  console.log(`== run ${label}: ${out}.log`)
+  const run = spawnSync(
+    process.execPath,
+    [
+      RUN_BENCH,
+      ...['--config', configFile, '--build', build, '--out', out, '--profile', profile],
+      ...(port ? ['--port', port] : []),
+      ...args,
+    ],
+    { cwd: repo, stdio: 'inherit' },
+  )
+  await rm(profile, { recursive: true, force: true })
+  const file = `${out}.json`
+  const result = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null
+  const { state, reason } = outcomeOf({ exit: run.status, signal: run.signal, result, logTail: '' })
+  if (state !== 'ok') throw new Error(`the run ${label} failed (${state}): ${reason}`)
+  return result
+}
+
+/** The digest a run gave for each stage that has one. */
+export const stageDigests = (result) =>
+  Object.fromEntries(STAGES.flatMap((s) => (result.stages[s]?.digest ? [[s, result.stages[s].digest]] : [])))
+
+/**
+ * How the exporting run differs from the uninterrupted one: one line a stage. A stage
+ * without a digest in either run is a difference; only the octree may be absent from both
+ * (a cloud too small to get one).
+ */
+export function differences(complete, exported) {
+  const [a, b] = [stageDigests(complete), stageDigests(exported)]
+  return STAGES.flatMap((stage) => {
+    if (stage === 'octree' && !complete.stages.octree && !exported.stages.octree) return []
+    if (a[stage] && a[stage] === b[stage]) return []
+    return [`${stage}: ${a[stage] ?? 'no digest'} in the uninterrupted run, ${b[stage] ?? 'no digest'} while exporting`]
+  })
+}

@@ -32,7 +32,10 @@
 // detected on the processor: a stage that uses another backend stops the run with exit
 // code 3, and no time is reported), measureGpu (GPU time per kind of pass, by timestamp
 // queries), followApp (each stage starts at once after the one before, as in the app, beside
-// a build of the octree; the bench's own work waits for the end).
+// a build of the octree; the bench's own work waits for the end), openProject (the .websfm
+// that a first stage `openproject` opens; no photo is then added), input ({ set, stage,
+// version, … }: the frozen input that file is, ../inputs/), photoVariant ({ include, exclude, reversePairs }), exportCameras,
+// exportPairs, exportDepthMaps, exportMesh (files for the scorers).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
@@ -47,12 +50,17 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  keptMapsInLine,
+  missedWork,
   stageExpectation,
   usedBackend,
   wrongBackend,
 } from './expectation.js'
 import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
 import { checkFollowApp, followsApp } from './follow.js'
+import { applyPhotoVariant } from './variant.js'
+import { EXPORTS, exportsAfter, writeExport, writeProjectCloud } from './exports.mjs'
+import { MANIFEST, freeBytes, inputName, refuseStageBudgets, upstreamOf } from '../inputs/inputs.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { readFile, readdir, writeFile, mkdir, rm, stat } from 'node:fs/promises'
 import { createWriteStream, createReadStream } from 'node:fs'
@@ -133,8 +141,12 @@ for (const k of [
   'holdBack',
   'measureGpu',
   'followApp',
+  ...Object.keys(EXPORTS),
 ])
   if (args[k] !== undefined) cfg[k] = args[k]
+// `input`: the frozen input this run opens (../inputs/); `photoVariant`: a campaign's
+// variant of the photo set.
+for (const k of ['input', 'photoVariant']) if (args[k] !== undefined) cfg[k] = json(args[k])
 for (const k of ['detect', 'match', 'recon', 'videoImport'])
   cfg[k] = { ...(cfg[k] ?? {}), ...(args[k] ? json(args[k]) : {}) }
 // A video is served from its folder like a dataset of one file.
@@ -144,6 +156,15 @@ const name = cfg.name ?? 'bench'
 const stages = String(cfg.stages ?? 'detect,match,recon')
   .split(',')
   .map((s) => s.trim())
+// A run whose first stage opens a project file has nothing to add first.
+const opened = stages[0] === 'openproject'
+if (cfg.input) {
+  if (!opened) throw new Error('input: the first stage of a run from a frozen input is openproject')
+  // The octree is built by itself while the project opens; every other stage is run.
+  if (cfg.input.stage !== 'octree' && !stages.includes(cfg.input.stage))
+    throw new Error(`input: the run of the input of ${cfg.input.stage} has no ${cfg.input.stage} stage`)
+  refuseStageBudgets(cfg)
+}
 const followApp = followsApp(cfg)
 if (followApp) checkFollowApp(stages, cfg)
 const port = Number(cfg.port ?? 4180)
@@ -193,6 +214,7 @@ if (cfg.minGpsAlt != null) {
   files = kept
 }
 if (cfg.limit) files = files.slice(0, Number(cfg.limit))
+if (cfg.photoVariant) files = applyPhotoVariant(files, cfg.photoVariant, baseName)
 if (!files.length && stages.includes('detect')) throw new Error(`no images in ${cfg.images}`) // open / import runs need none
 
 // ── app server ──
@@ -382,7 +404,7 @@ const result = {
 // The stages that are the bench's own checks, waits and set-up: none of it the app's work.
 const BENCH_ONLY = new Set([
   ...['lod', 'pool', 'sensor', 'stats', 'radial', 'region', 'regioncheck', 'georefkey'],
-  ...['gcpreport', 'togglepair', 'tietracks', 'texturedump'],
+  ...['gcpreport', 'togglepair', 'tietracks', 'texturedump', 'enable'],
 ])
 // The stage under way (with the family and backend it is held to), the page's adapter as
 // text, and a backend failure seen in a log line, which closes the browser: the stage would
@@ -533,6 +555,9 @@ try {
       logOut.write(fmt(e) + '\n')
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
       if (e.level === 'error') logError(e.message)
+      // Which saved depth maps the stage keeps, for its record.
+      const maps = currentStage?.stage === 'depth' && keptMapsInLine(e.message)
+      if (maps) currentStage.maps = maps
       // What a learned matcher says it runs on (its sessions last the whole run).
       if (/^(LightGlue: .*backend webgpu|FlexGlue: .* on WebGPU)/.test(e.message)) learnedOnGpu = true
       const detector = detectorInLine(e.message)
@@ -573,6 +598,9 @@ try {
   await page.waitForFunction(() => window.benchReady === true, null, { timeout: 120_000 })
   if (!(await page.evaluate(() => typeof window.bench.stageNumbers === 'function')))
     throw new Error('the bench page of this build is older than this runner: make the build again')
+  const wantsExports = Object.keys(EXPORTS).some((k) => cfg[k])
+  if ((cfg.input || wantsExports) && !(await page.evaluate(() => typeof window.bench.cameraData === 'function')))
+    throw new Error('the bench page of this build has no frozen inputs or exports: make the build again')
   // The adapter the run has. A stage of this run that expects WebGPU needs a hardware one.
   const adapter = await page.evaluate(() => window.bench.adapter())
   result.adapter = adapter
@@ -646,7 +674,8 @@ try {
   }
 
   const t0 = Date.now()
-  const reuse = !!cfg.profile && stages[0] === 'reopen'
+  // The project is there already: a kept profile's, or the file the first stage opens.
+  const reuse = opened || (!!cfg.profile && stages[0] === 'reopen')
   if (!reuse)
     await page.evaluate((o) => window.bench.start(o), { name, sceneType: cfg.sceneType ?? 'object', crs: cfg.crs })
   if (cfg.reference)
@@ -750,9 +779,9 @@ try {
   }
   // `sensor`: one calibration for the whole block, set before detection, so matching
   // already verifies through it (a fisheye's putatives in its pinhole frame).
-  if (cfg.sensor)
+  if (cfg.sensor && !opened)
     console.log(`== sensor: ${JSON.stringify(await page.evaluate((f) => window.bench.setSensor(f), cfg.sensor))}`)
-  if (cfg.reference?.importPoses)
+  if (cfg.reference?.importPoses && !opened)
     console.log(`== imported ${await page.evaluate(() => window.bench.importReferencePoses())} reference pose(s)`)
   console.log(`== ingest: ${added} images in ${result.stages.ingest.seconds.toFixed(1)} s`)
   // Renderer heap after each stage, before and after a forced GC: the sparse memory
@@ -794,6 +823,7 @@ try {
     mergeproject: 'mergeProject',
     georefkey: 'georefKey',
     scalebar: 'scaleBar',
+    enable: 'setEnabled',
     stats: 'modelStats',
     radial: 'radial',
     region: 'setRegion',
@@ -869,13 +899,27 @@ try {
   const exportStage = async (entry) => {
     const spec = cfg[entry]
     if (!spec?.kind) throw new Error(`${entry}: config needs { kind, settings }`)
+    // `minFreeBytes`: a project file is written only when the disk stays that free after it.
+    // The browser's download and the copy saved from it are on the disk at once.
+    if (spec.minFreeBytes) {
+      const need = 2 * (await page.evaluate(() => navigator.storage.estimate())).usage
+      const free = freeBytes(dirname(outPrefix))
+      if (free - need < spec.minFreeBytes)
+        throw new Error(
+          `${entry}: ${(free / 1e9).toFixed(0)} GB free, and the export takes up to ${(need / 1e9).toFixed(0)} GB: ` +
+            `less than ${(spec.minFreeBytes / 1e9).toFixed(0)} GB would stay free`,
+        )
+    }
     const tag = entry.slice(7),
       saves = []
     const onDownload = (d) => {
       const f = `${outPrefix}.${tag}.${saves.length ? `${saves.length}.` : ''}${d.suggestedFilename()}`
       saves.push(
         d.saveAs(f).then(
-          async () => ({ file: f, bytes: (await stat(f)).size }),
+          async () => {
+            await d.delete()
+            return { file: f, bytes: (await stat(f)).size }
+          },
           (err) => ({ file: f, error: String(err?.message ?? err) }),
         ),
       )
@@ -926,6 +970,29 @@ try {
     console.log(`== inventory openproject: ${invLine(inv)}`)
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
   }
+  // A run from a frozen input measures the stages after this one only: the restore has ended
+  // (bench.reopen waits for it), its octrees too, and what it left is collected.
+  const afterOpeningInput = async () => {
+    const numbers = result.stages.openproject
+    const { set, stage, version, sha256, dir, check } = cfg.input
+    result.input = { name: inputName({ set, stage }), version, sha256 }
+    const manifest = JSON.parse(await readFile(join(dir, MANIFEST), 'utf8'))
+    // What the stages before made, by their digests: from the page, when the run checks its
+    // input, else (and for a mesh, which the page cannot tell apart again) from the manifest.
+    const upstream = {}
+    for (const name of upstreamOf(stage)) {
+      const read = check && !['mesh', 'texture'].includes(name)
+      upstream[name] = read
+        ? { ...(await digestOf(name)), from: 'page' }
+        : { digest: manifest.digests[name] ?? null, from: 'manifest' }
+    }
+    numbers.upstream = upstream
+    await waitForOctrees()
+    if (stage !== 'octree' && octreeBuilds.length)
+      throw new Error('the project of the input got a new octree while it opened: the input is not whole')
+    await page.evaluate(() => window.bench.collect())
+    await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+  }
   const importColmap = async () => {
     const files = Object.fromEntries(
       await Promise.all(
@@ -960,17 +1027,19 @@ try {
     result.stages[tag ? `exportDense:${tag}` : 'exportDense'] = { points: info.count, file }
   }
   // `exportCloudsProject: true`: after recon (sparse, with view counts) and dense, the
-  // points in the project CRS as raw Float64 (x, y, z[, views]) to <out>.<kind>.project.bin.
+  // points in the project CRS as raw Float64 (x, y, z[, views]) to <out>.<kind>.project.bin:
+  // every n-th so that at most 2 M are written, or each one with `"all"`.
   const exportCloudProject = async (kind, tag) => {
-    const d = await page.evaluate((kind) => window.bench.cloudPointsProject({ kind }), kind)
+    const file = `${outPrefix}${tag ? `.${tag}` : ''}.${kind}.project.bin`
+    const d = await writeProjectCloud(page, kind, file, cfg.exportCloudsProject)
     if (!d) {
       console.log(`== exportCloudsProject: no ${kind} cloud or no georeference`)
       return
     }
-    const file = `${outPrefix}${tag ? `.${tag}` : ''}.${kind}.project.bin`
-    await writeFile(file, Buffer.from(d.b64, 'base64'))
-    console.log(`== exportCloudsProject: ${kind} ${d.count} points (stride ${d.stride}, ${d.width} values) → ${file}`)
-    result.stages[`export:${kind}${tag ? `:${tag}` : ''}`] = { points: d.count, stride: d.stride, width: d.width, file }
+    console.log(
+      `== exportCloudsProject: ${kind} ${d.points} of ${d.totalPoints} points (stride ${d.stride}, ${d.width} values) → ${file}`,
+    )
+    result.stages[`export:${kind}${tag ? `:${tag}` : ''}`] = d
   }
   // With `reference.lidar`: score the fused cloud (a ≤1 M-point stride sample, in the
   // reconstruction's camera-GPS ENU frame) against the LiDAR surface, like the sparse
@@ -1203,7 +1272,8 @@ try {
   }
   const runStageInner = async (stage, settings, key) => {
     const prof = profileDuring(key)
-    const s = stage === 'recon' && lidarCfg ? { ...settings, exportPoints: true } : settings
+    let s = stage === 'recon' && lidarCfg ? { ...settings, exportPoints: true } : settings
+    if (stage === 'match' && cfg.photoVariant?.reversePairs) s = { ...s, reversePairs: true }
     lastLogAt = Date.now()
     heap.mark('(before stage)')
     heap.take()
@@ -1231,7 +1301,13 @@ try {
     }
     if (backendFailure) throw backendFailure
     const measured = await takeMeasured()
+    Object.assign(r, currentStage.maps)
     currentStage = null
+    // A frozen input that fixes the stage's work: a run that did other work has failed.
+    const missed = cfg.input?.stage === stage ? missedWork(r, cfg.input.expect) : null
+    if (missed) Object.assign(r, { ok: false, error: missed })
+    // Where the DEM's points came from (an older page does not tell).
+    if (stage === 'dem' && measured.extracts != null) r.demSource = measured.extracts ? 'octree' : 'memory'
     Object.assign(r, stageTiming(measured.spans, call, { benchOnly: BENCH_ONLY.has(stage) }), { backend: null })
     Object.assign(r, mergeGpuTimes(measured.gpu))
     if (expectation) {
@@ -1377,6 +1453,12 @@ try {
       }
     }
     if (stage === 'dem' && (cfg.exportDem || cfg.hist?.refDem)) await exportDem(tag)
+    for (const key of exportsAfter(cfg, stage)) {
+      const written = await writeExport(page, key, `${outPrefix}${tag ? `.${tag}` : ''}`)
+      console.log(`== ${key}: ${written ? written.file : 'nothing to export'}`)
+      if (written) result.stages[entry][key] = written
+      await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
+    }
   }
   // A stage the loop runs without runStage (reopen, an export, an import) is timed here.
   let entryUnderWay = null
@@ -1440,6 +1522,11 @@ try {
       }
       if (entry === 'openproject') {
         await openProject()
+        if (cfg.input) {
+          // The opening is timed before the bench does anything of its own.
+          await closeEntry()
+          await afterOpeningInput()
+        }
         continue
       }
       if (entry === 'colmapfiles') {
@@ -1615,6 +1702,8 @@ try {
   }
   await closeEntry()
   const background = await addOctreeStages()
+  if (cfg.input?.stage === 'octree' && !result.stages.octree)
+    throw new Error('the project of the input got no octree while it opened')
   for (const work of later.splice(0)) await work()
   // Stages and gaps must add up to the run (accounting.js).
   const timed = Object.fromEntries(

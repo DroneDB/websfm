@@ -1,0 +1,23 @@
+{
+  "about": "The photo sets that have frozen inputs (make.mjs, verify.mjs). `{data}` is the data root (scripts/bench/paths.local.json or $WEBSFM_DATA). `config`: bench config keys on top of the defaults. `keep`: a set that makes the input of the depth stage alone, with the maps of every n-th photo missing, for measuring a few maps without a GPU; it is for A/B comparisons only.",
+  "all": ["aukerman", "waterbury", "wietrznia", "conch", "zoo"],
+  "sets": {
+    "aukerman": { "images": "{data}/aukerman/images", "config": { "sceneType": "aerial", "crs": "EPSG:32617" } },
+    "waterbury": { "images": "{data}/waterbury/images", "config": { "sceneType": "aerial", "crs": "EPSG:32618" } },
+    "wietrznia": { "images": "{data}/wietrznia/images", "config": { "sceneType": "aerial", "crs": "EPSG:32634" } },
+    "conch": { "images": "{data}/conch/images", "config": { "sceneType": "object" } },
+    "zoo": { "images": "{data}/odm_data_zoo-master/images", "config": { "sceneType": "aerial", "crs": "EPSG:32617" } },
+    "aukerman50-keep10": {
+      "images": "{data}/aukerman/images",
+      "config": {
+        "sceneType": "aerial",
+        "crs": "EPSG:32617",
+        "limit": 50,
+        "gpu": false,
+        "memBudgetGb": 5,
+        "memBudgetScope": "tab"
+      },
+      "keep": { "every": 5 }
+    }
+  }
+}

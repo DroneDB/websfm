@@ -1,7 +1,7 @@
 // The bench's folders, records and slimming (paths.mjs, record.mjs, slim.mjs).
 import { describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tempDir } from '../campaign/tempDir.testutil.mjs'
+import { mkdirSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 // A fixed eval root, whatever this machine's paths.local.json says.
@@ -49,7 +49,7 @@ describe('record', () => {
   })
 
   it('fingerprints a photo set by names and sizes, with include and limit', () => {
-    const d = mkdtempSync(join(tmpdir(), 'fp-'))
+    const d = tempDir('fp-')
     writeFileSync(join(d, 'a.jpg'), 'aa')
     writeFileSync(join(d, 'b.jpg'), 'bbb')
     writeFileSync(join(d, 'c.png'), 'c')
@@ -75,7 +75,7 @@ describe('slim', () => {
   })
 
   it('removes workspace folders whole and counts what it frees', async () => {
-    const d = mkdtempSync(join(tmpdir(), 'slim-'))
+    const d = tempDir('slim-')
     mkdirSync(join(d, 'job/run.build/assets'), { recursive: true })
     mkdirSync(join(d, 'job/project.files'), { recursive: true })
     mkdirSync(join(d, 'job/tiles'), { recursive: true })

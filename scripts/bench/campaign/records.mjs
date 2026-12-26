@@ -4,7 +4,7 @@
 
 import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { chainSpans, spansSeconds } from '../websfm/accounting.js'
+import { chainSpans, mergeSpans, spansSeconds } from '../websfm/accounting.js'
 
 export const SCHEMA = 2
 export const RECORDS = 'records.jsonl'
@@ -202,6 +202,8 @@ function stageRecord(s, samples) {
     wallSeconds: start != null && end != null ? seconds(end - start) : (s.seconds ?? null),
     engineSeconds: s.engineSeconds ?? null,
     benchSeconds: s.benchSeconds ?? null,
+    // Of a stage in the background: how long another one ran beside it.
+    overlapSeconds: s.overlapSeconds ?? null,
     ...resources(samples, s.engineSpans),
     ...gpuTimes(s),
     digest: s.digest ?? null,
@@ -211,19 +213,28 @@ function stageRecord(s, samples) {
   }
 }
 
+// The stages of a run from a frozen input that only bring the project back: they are not
+// measured. Its own stages, and the octree built by itself, are.
+const OPENING = ['ingest', 'openproject']
+
 /**
  * The stages and the whole chain of one run.
  * @param {object | null} result the bench's <out>.json
  * @param {object[]} samples the sampler's lines
  */
 export function stagesOf(result, samples) {
-  const entries = Object.entries(result?.stages ?? {})
+  const fromInput = !!result?.config?.input
+  const entries = Object.entries(result?.stages ?? {}).filter(([key]) => !fromInput || !OPENING.includes(key))
   // The chain is the time the app worked on any stage, the octree in the background included.
-  const chain = chainSpans(entries.map(([, s]) => s).filter((s) => s?.startEpochMs != null))
+  const timed = entries.map(([, s]) => s).filter((s) => s?.startEpochMs != null)
+  const chain = chainSpans(timed)
+  // From a frozen input, the run's time is that of its stages: the opening is no part of it.
+  const stagesWall = timed.length ? spansSeconds(mergeSpans(timed)) : null
+  const wall = fromInput ? stagesWall : (result?.totalSeconds ?? null)
   return {
     stages: Object.fromEntries(entries.map(([key, s]) => [key, stageRecord(s, samples)])),
     total: {
-      wallSeconds: result?.totalSeconds ?? null,
+      wallSeconds: wall,
       engineSeconds: chain && spansSeconds(chain),
       ...resources(samples, chain),
     },
@@ -236,8 +247,9 @@ export function stagesOf(result, samples) {
 export const ok = (r) => r.result.state === 'ok'
 
 /**
- * The blocks that count: of each block, the last attempt that has four good runs in one night.
- * @returns {Map<number, object[]>} block → its four records
+ * The blocks that count: of each block, the last attempt that has all its good runs in one
+ * night (four; a variant's block has two).
+ * @returns {Map<number, object[]>} block → its records
  */
 export function completeBlocks(records) {
   const attempts = new Map()
@@ -249,7 +261,7 @@ export function completeBlocks(records) {
   }
   const blocks = new Map()
   for (const runs of attempts.values()) {
-    if (runs.length !== 4 || new Set(runs.map((r) => r.night)).size > 1) continue
+    if (runs.length !== (runs[0].blockSize ?? 4) || new Set(runs.map((r) => r.night)).size > 1) continue
     const { block, attempt } = runs[0]
     if (!(blocks.get(block)?.[0].attempt > attempt)) blocks.set(block, runs)
   }

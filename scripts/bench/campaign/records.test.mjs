@@ -87,6 +87,22 @@ describe('stages', () => {
     })
   })
 
+  it('counts, from a frozen input, the stages that run from it and none of the opening', () => {
+    const stages = {
+      ingest: timing([1000, 1100]),
+      openproject: timing([1100, 1900]),
+      dense: timing([2000, 2600]),
+      octree: { ...timing([2500, 3000]), overlapSeconds: 0.1 },
+    }
+    const from = stagesOf({ totalSeconds: 9, config: { input: {} }, stages }, samples)
+    expect(Object.keys(from.stages)).toEqual(['dense', 'octree'])
+    expect(from.total.wallSeconds).toBe(1) // the two overlap
+    expect(from.stages).toMatchObject({ dense: { overlapSeconds: null }, octree: { overlapSeconds: 0.1 } })
+    expect(from.total.engineSeconds).toBeCloseTo(1, 10)
+    // A project opened by a run of its own is a stage of it like any other.
+    expect(Object.keys(stagesOf({ totalSeconds: 9, config: {}, stages }, samples).stages)).toHaveLength(4)
+  })
+
   it('gives no GPU time when passes went untimed', () => {
     const gpuPasses = { 'match.full': { count: 4, ms: 8 } }
     const gpu = (more) => stagesOf({ stages: { match: { ...timing([1750, 2750]), ...more } } }, []).stages.match

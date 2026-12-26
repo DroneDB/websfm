@@ -4,6 +4,8 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  keptMapsInLine,
+  missedWork,
   stageExpectation,
   stageFamily,
   usedBackend,
@@ -39,6 +41,27 @@ describe('stageExpectation', () => {
       family: 'texture',
       backend: 'wasm',
     })
+  })
+})
+
+describe('keptMapsInLine', () => {
+  it.each([
+    ['40 depth maps of 50 kept (cameras and settings unchanged); computing 10 maps', 40, 10],
+    ['1 depth map of 2 kept (cameras and settings unchanged); computing 1 map', 1, 1],
+    ['All 50 depth maps kept — their cameras and settings are unchanged, so there is nothing to compute', 50, 0],
+  ])('%s', (line, keptMaps, computedMaps) => {
+    expect(keptMapsInLine(line)).toEqual({ keptMaps, computedMaps })
+  })
+
+  it('reads nothing in another line', () => {
+    expect(keptMapsInLine('Depth maps: 50 images — working ≤1224px')).toBeNull()
+  })
+
+  it('holds a stage to the maps its input is made for', () => {
+    const want = { keptMaps: 40, computedMaps: 10 }
+    expect(missedWork({ keptMaps: 40, computedMaps: 10 }, want)).toBeNull()
+    expect(missedWork({ keptMaps: 40, computedMaps: 10 }, undefined)).toBeNull()
+    expect(missedWork({ computedMaps: 50 }, want)).toBe('keptMaps is not logged, not 40, computedMaps is 50, not 10')
   })
 })
 

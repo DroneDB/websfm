@@ -86,6 +86,21 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     expect(at.pool.labelled.reduce((a, b) => a + b, 0)).toBe(6) // each block's labels once
   }, 60_000)
 
+  it.each([
+    ['three workers', 3, curved.maps.map((_, i) => i)],
+    ['one worker, which keeps them to itself', 1, []],
+  ])(
+    'lets go of its photos: none reaches the page, whose memory waits for a collection, and the workers end: %s',
+    async (_, orthoWorkers, dropped) => {
+      const got = await run({ ...graphcut, orthoWorkers }, flat)
+      expect(got.digest).toBe('337fe6ab3d934119')
+      expect(at.pool.photosAtPage).toBe(0)
+      expect([...at.pool.dropped].sort((a, b) => a - b)).toEqual(dropped)
+      expect(at.pool.ended).toEqual(['']) // once, with no job under way
+    },
+    60_000,
+  )
+
   it('has at most two blocks a worker waiting for a slow writer, also when it takes over groups', async () => {
     // The first photo, for the first worker's first group, takes long: the other worker is done
     // with its groups meanwhile and takes some of the first one's.
@@ -172,7 +187,7 @@ describe('an orthophoto in which nothing moves', () => {
     ['an error', () => new Error('no such file'), /^error: .*no such file/],
     ['a cancel', () => Object.assign(new Error('cancelled'), { name: 'AbortError' }), /^info: .*cancelled/],
   ])(
-    'is no longer watched after %s',
+    'is no longer watched after %s, and its idle workers end',
     async (_, why, line) => {
       const { call } = at.pool
       let watched = 0
@@ -184,6 +199,7 @@ describe('an orthophoto in which nothing moves', () => {
       const got = await run(split)
       expect(got.lines.at(-1)).toMatch(line)
       expect([watched, vi.getTimerCount()]).toEqual([1, 0])
+      expect(at.pool.ended).toHaveLength(1)
     },
     60_000,
   )

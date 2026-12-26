@@ -15,7 +15,7 @@ import {
 } from '../../core/products/orthoMemory.js'
 import { createNeeds, cutBytesExpected, needsBytes, wholeCutBytes } from '../../core/products/orthoCrops.js'
 import { dealGroupRuns } from '../../core/products/orthoPlan.js'
-import { createPhotoClient } from '../../core/products/orthoPhotos.js'
+import { createCutExchange, createPhotoClient } from '../../core/products/orthoPhotos.js'
 import { createOpenWork } from '../../core/products/orthoWatch.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
@@ -982,6 +982,9 @@ export function makeOrthoOps({ rasterize } = {}) {
 
   // What the page answers a running share (orthoReply), by the share's token.
   const shareReplies = new Map() // token → { written, wake, asks: Map(id → resolve) }
+  // The photos of the run in shared memory, for all the shares this worker takes of it. They
+  // go with the worker, which the page ends after the run.
+  let cuts = null
 
   // One worker's share of a split ortho: its groups, the plan's survey; each finished block
   // goes out as a 'block' event (its arrays transferred), at most
@@ -992,16 +995,18 @@ export function makeOrthoOps({ rasterize } = {}) {
   // `mosaic`: { labels, users, needs } of all the workers' orthoLabels, or null.
   // The photos are the run's: the page keeps the broker (core/products/orthoPhotos.js), and
   // this side asks it with 'photo' events, answered by orthoReply. `filesBytes`: what the
-  // run's temporary files take, about.
+  // run's temporary files take, about. `links`: in the first share of a worker, its ports to
+  // the others (linkWorkers), over which the photos in shared memory go.
   // The share ends once its last block is written, or a worker that then takes another one
   // would have more blocks waiting than that.
   async function orthoShare(
-    [input, plan, groupIndices, { claims = null, mosaic = null, token, filesBytes = 0 }],
+    [input, plan, groupIndices, { claims = null, mosaic = null, token, filesBytes = 0, links = null }],
     { emit },
   ) {
     const ctx = await shareSetup(input, plan, emit)
     const replies = { written: 0, wake: null, asks: new Map() }
     shareReplies.set(token, replies)
+    if (links) cuts = createCutExchange(links)
     let sent = 0,
       askId = 0
     const question = (what, mi, bytes) =>
@@ -1035,6 +1040,10 @@ export function makeOrthoOps({ rasterize } = {}) {
       needs: mosaic ? createNeeds(ctx.maps).merge(mosaic.needs) : null,
       mapOf: ctx.loadImage?.mapOf,
       alloc: canShare() ? sharedBytes : undefined,
+      cuts: cuts && {
+        put: cuts.put,
+        get: (mi) => open.during({ kind: 'photo', photo: mi }, () => cuts.get(mi)),
+      },
       spill: ctx.spill && {
         write: (mi, bytes) => open.during({ kind: 'writeCut', photo: mi }, () => ctx.spill.write(mi, bytes)),
         read: (file, mi) => open.during({ kind: 'readCut', photo: mi }, () => ctx.spill.read(file)),
@@ -1079,8 +1088,13 @@ export function makeOrthoOps({ rasterize } = {}) {
 
   // The page to a running share: a block of it is written (`written`), or the answer to a
   // question about a photo (`ask`, the question's id): it is there, or is its to decode, or
-  // it fits in the memory.
-  async function orthoReply([token, { ask = null, answer = null, written = false }]) {
+  // it fits in the memory. Or, for no share in particular, a photo of this worker that none
+  // reads any more (`dropped`).
+  async function orthoReply([token, { ask = null, answer = null, written = false, dropped = null }]) {
+    if (dropped != null) {
+      cuts?.drop(dropped)
+      return { result: true }
+    }
     const r = shareReplies.get(token)
     if (!r) return { result: false }
     if (written) {

@@ -4,7 +4,7 @@ import { orthorectifyTiled } from './ortho.js'
 import { resampledGeometry } from './surface.js'
 import { packRgb } from './undistort.js'
 import { createNeeds } from './orthoCrops.js'
-import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
+import { countUses, createCutExchange, createPhotoBroker, createPhotoClient, linkWorkers } from './orthoPhotos.js'
 import { unionMaps } from './orthoPlan.js'
 import { collectGarbage } from './liveBuffers.testutil.js'
 
@@ -416,6 +416,36 @@ describe('the photo broker', () => {
     const other = createPhotoClient({ broker, decode: null, spill: full })
     expect((await other.get(0, maps[0])).data).toBe(p.data)
     expect(client.counts).toMatchObject({ decoded: 2, spilled: 0, fellBack: 0 })
+  })
+
+  it('hands a photo in shared memory from worker to worker, also to one that asks before it is there', async () => {
+    const ports = linkWorkers(2)
+    const [mine, theirs] = ports.map(createCutExchange)
+    const data = shared(8),
+      early = theirs.get(4)
+    mine.put(4, data)
+    expect(await mine.get(4)).toBe(data)
+    expect((await early).buffer).toBeInstanceOf(SharedArrayBuffer)
+    data[3] = 7
+    expect((await early)[3]).toBe(7) // the same memory
+    // Once dropped it is at neither: a later one of that number is waited for.
+    mine.drop(4)
+    mine.put(5, shared(1))
+    await theirs.get(5) // (what was sent before it is there too)
+    let there = false
+    for (const side of [mine, theirs]) side.get(4).then(() => (there = true))
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(there).toBe(false)
+    for (const port of ports.flat()) port.close()
+  })
+
+  it('fails those who wait for a photo that cannot be read from another worker', async () => {
+    const port = { postMessage: () => {} }
+    const cuts = createCutExchange([port])
+    const waits = cuts.get(1)
+    port.onmessageerror()
+    await expect(waits).rejects.toThrow(/could not be read/)
+    await expect(cuts.get(2)).rejects.toThrow(/could not be read/)
   })
 
   it('stops with what the files need when a photo fits neither in memory nor in a file', async () => {

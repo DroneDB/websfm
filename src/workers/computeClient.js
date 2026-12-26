@@ -925,9 +925,10 @@ export const generateOrtho = streamingOp('generateOrtho')
 export const orthoPlan = streamingOp('orthoPlan')
 const orthoPart =
   (op) =>
-  (args, { onLog, onProgress, onBlock, onPhoto, worker } = {}) =>
+  (args, { onLog, onProgress, onBlock, onPhoto, worker, transfer } = {}) =>
     call(op, args, {
       worker,
+      transfer,
       onEvent: (ev, evArgs) => {
         if (ev === 'log') onLog?.(...evArgs)
         else if (ev === 'progress') onProgress?.(...evArgs)
@@ -937,7 +938,8 @@ const orthoPart =
     })
 /** args: [input, plan, groupIndices, claims] */
 export const orthoLabels = orthoPart('orthoLabels')
-/** args: [input, plan, groupIndices, { claims, mosaic, token }] */
+/** args: [input, plan, groupIndices, { claims, mosaic, token, filesBytes, links }]; the
+ *  ports of `links` go in `transfer` */
 export const orthoShare = orthoPart('orthoShare')
 export const orthoReply = (token, reply, worker) => call('orthoReply', [token, reply], { worker })
 /** → the worker's open operations (core/products/orthoWatch.js createOpenWork) */

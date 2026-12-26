@@ -11,7 +11,9 @@
 // it is there and its last group is done, so none is freed under a reader or decoded twice.
 //
 // One broker serves the run: in the worker for a run of one worker, on the page for a
-// split one (stores/reconstruction/productRuns.js). Each worker has a client. Pure.
+// split one (stores/reconstruction/productRuns.js). Each worker has a client. Of a cut in
+// shared memory the page's broker knows the size alone: the workers hand it to each other
+// (createCutExchange). Pure.
 
 import { isBufferAllocationFailure } from '../bufferLimit.js'
 import { cutLayout, cutPhoto } from './orthoCrops.js'
@@ -24,8 +26,15 @@ import { orthoStorageError } from './orthoMemory.js'
  * `put` or `giveUp`; `spill`: its cut goes to a file; `bytes`: what is counted for it in
  * memory), or { value } (what `put` was given; null for a photo that cannot be decoded).
  * `ask(mi, by)`: `by` names the asker in `state()`, whose times are of the clock `now`.
+ * `onDrop(mi, by)`: no group reads the photo any more, which `by` decoded and kept in memory.
  */
-export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () => 0, now = () => performance.now() }) {
+export function createPhotoBroker({
+  uses,
+  limitBytes = Infinity,
+  expected = () => 0,
+  now = () => performance.now(),
+  onDrop = () => {},
+}) {
   const left = new Map(uses)
   const entries = new Map() // mi → { value, bytes, ready, waiting, by, since }
   let held = 0,
@@ -40,6 +49,7 @@ export function createPhotoBroker({ uses, limitBytes = Infinity, expected = () =
     if (!e?.ready) return
     entries.delete(mi)
     count(-e.bytes)
+    if (e.value && e.value.file == null) onDrop(mi, e.by)
   }
   // The photo is the asker's to decode; its expected size is taken at once, so that several
   // decodes under way do not all count on the same room.
@@ -120,12 +130,73 @@ export function countUses(groups) {
   return uses
 }
 
+/** A channel between every two of `n` workers. → per worker, its ports to the others */
+export function linkWorkers(n) {
+  const ports = Array.from({ length: n }, () => [])
+  for (let a = 0; a < n; a++)
+    for (let b = a + 1; b < n; b++) {
+      const { port1, port2 } = new MessageChannel()
+      ports[a].push(port1)
+      ports[b].push(port2)
+    }
+  return ports
+}
+
+/**
+ * The cuts in shared memory at one worker of a split run: its own and those of the others,
+ * which come over `ports` (linkWorkers). They never pass the page. A page that was handed one
+ * holds its memory until a collection, long after the last reference to it is gone, and shared
+ * memory does not bring a collection nearer (V8 leaves it out of what it counts): every photo
+ * of the run stood beside the next step. A worker's go when it ends, with the run.
+ */
+export function createCutExchange(ports) {
+  const cuts = new Map(), // mi → its bytes
+    waiting = new Map() // mi → { resolve, reject }[]
+  let failure = null
+  const arrived = (mi, data) => {
+    cuts.set(mi, data)
+    for (const { resolve } of waiting.get(mi) ?? []) resolve(data)
+    waiting.delete(mi)
+  }
+  const send = (message) => {
+    for (const port of ports) port.postMessage(message)
+  }
+  for (const port of ports) {
+    port.onmessage = ({ data: { put, drop, data } }) => (put == null ? cuts.delete(drop) : arrived(put, data))
+    // Which photo it was is not known: whoever waits, now or later, would wait for ever.
+    port.onmessageerror = () => {
+      failure = new Error('a photo from another compute worker could not be read')
+      for (const list of waiting.values()) for (const { reject } of list) reject(failure)
+      waiting.clear()
+    }
+  }
+  return {
+    /** This worker's cut of photo `mi`, for all of them. */
+    put(mi, data) {
+      arrived(mi, data)
+      send({ put: mi, data })
+    },
+    /** The cut of a photo the broker says is there. It may still be on its way here. */
+    async get(mi) {
+      if (cuts.has(mi)) return cuts.get(mi)
+      if (failure) throw failure
+      return new Promise((resolve, reject) => waiting.set(mi, [...(waiting.get(mi) ?? []), { resolve, reject }]))
+    },
+    /** No worker reads it any more. Told by the one that put it, so it comes after the cut. */
+    drop(mi) {
+      cuts.delete(mi)
+      send({ drop: mi })
+    },
+  }
+}
+
 /**
  * A worker's side. `decode(mi, m, mapPxPerCell, opts)` → the decoded photo or null (the
  * depth map's own colour stands in); `needs`: what is read of each photo (createNeeds; null:
  * all of it); `mapOf(mi, m, cut)`: the depth-map pixel → photo pixel function of a photo
  * another worker decoded (without it, `cut.map`); `alloc`: the array a cut is made in that
- * stays in memory (shared where other workers read it); `spill`: { write(mi, bytes) → a
+ * stays in memory (shared where other workers read it); `cuts`: how those reach the other
+ * workers (createCutExchange; null: through the broker); `spill`: { write(mi, bytes) → a
  * handle, read(handle, mi) → bytes }, or null; `filesBytes`: what all the files of the run take,
  * about, for the error when there is no room for one.
  */
@@ -135,6 +206,7 @@ export function createPhotoClient({
   needs = null,
   mapOf = null,
   alloc,
+  cuts = null,
   spill = null,
   filesBytes = 0,
   warn = () => {},
@@ -199,7 +271,10 @@ export function createPhotoClient({
         }
       }
     }
-    if (value.file == null) value.data = data
+    if (value.file == null) {
+      if (cuts) cuts.put(mi, data)
+      else value.data = data
+    }
     await broker.put(mi, value, value.file == null ? data.byteLength : 0)
     return attach(mi, m, value, data, value.file == null ? 0 : data.byteLength)
   }
@@ -220,7 +295,7 @@ export function createPhotoClient({
       }
       const { value } = ticket
       if (!value) return null
-      if (value.file == null) return attach(mi, m, value, value.data, 0)
+      if (value.file == null) return attach(mi, m, value, cuts ? await cuts.get(mi) : value.data, 0)
       counts.spillReads++
       const data = await spill.read(value.file, mi)
       return attach(mi, m, value, data, data.byteLength)

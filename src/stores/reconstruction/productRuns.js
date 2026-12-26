@@ -21,6 +21,7 @@ import {
   generateDem as workerGenerateDem,
   generateOrtho as workerGenerateOrtho,
   releaseIdleWorkers,
+  endIdleWorkers,
   orthoPlan as workerOrthoPlan,
   orthoLabels as workerOrthoLabels,
   orthoShare as workerOrthoShare,
@@ -36,7 +37,7 @@ import {
   throwIfCancelled,
   cancelRun,
 } from '../../workers/computeClient.js'
-import { countUses, createPhotoBroker } from '../../core/products/orthoPhotos.js'
+import { countUses, createPhotoBroker, linkWorkers } from '../../core/products/orthoPhotos.js'
 import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
 import {
   describeLabelFit,
@@ -824,6 +825,8 @@ export function createProductRuns({
 
   // The ortho on the pool, with a folder for the photos its memory does not hold, removed
   // however the run ends, as is the watch that says what a run that stands still waits for.
+  // Its workers end with it too: they hold the photos, their depth maps and the heaps of the
+  // run, which would stand beside the next step.
   async function runOrtho(input, step, onProgress) {
     const spill = orthoSpillFolder()
     const watch = createOrthoWatch({ ask: workerOrthoOpenWork, log: (text) => log(text, 'warn', 'Products') })
@@ -835,6 +838,7 @@ export function createProductRuns({
       throw err
     } finally {
       watch.stop()
+      endIdleWorkers()
       // Not awaited: after a Cancel the files stay locked until the ended workers are gone.
       spill.remove().catch(() => {})
     }
@@ -1012,7 +1016,13 @@ export function createProductRuns({
       plan = { ...plan, memory }
     }
     const room = canShare ? plan.memory.photoBytes : 0
-    const broker = createPhotoBroker({ uses, limitBytes: room, expected })
+    const told = [] // what the workers are told of blocks and photos, each until it is done
+    const broker = createPhotoBroker({
+      uses,
+      limitBytes: room,
+      expected,
+      onDrop: (mi, worker) => told.push(workerOrthoReply(null, { dropped: mi }, worker).catch(() => {})),
+    })
     // What the photos take is known now: the run's peak, often below what the plan left them,
     // and its temporary files.
     const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0)
@@ -1052,16 +1062,21 @@ export function createProductRuns({
         LABELS + ((0.95 - LABELS) * blocks) / nBlocks,
         'orthorectify',
       )
-    const adds = []
     const run = crypto.randomUUID()
+    const links = canShare ? linkWorkers(shares.length) : []
     let lists = 0
     const parts = await dealGroups('map visit', report, (k, list, claims, progress) => {
       const token = `${run}:${lists++}`,
         worker = k + 1
       // (a reply to a worker that a Cancel ended has nobody to reach)
       const reply = (r) => workerOrthoReply(token, r, worker).catch(() => {})
-      return workerOrthoShare([shared, plan, list, { claims, mosaic: labelsFor(list), token, filesBytes }], {
+      // (the first list of each worker brings its ports to the others)
+      const ports = links[k]
+      links[k] = null
+      const share = { claims, mosaic: labelsFor(list), token, filesBytes, links: ports }
+      return workerOrthoShare([shared, plan, list, share], {
         worker,
+        transfer: ports ?? [],
         onLog,
         onProgress: progress,
         onPhoto: (what, ...args) => {
@@ -1080,7 +1095,7 @@ export function createProductRuns({
             .then(() => written++)
             .catch(() => {})
             .then(() => reply({ written: true }))
-          adds.push(add)
+          told.push(add)
           blocks++
           const line = blockLines.finished()
           if (line) log(line, 'info', 'Products')
@@ -1088,7 +1103,7 @@ export function createProductRuns({
         },
       })
     })
-    await Promise.all(adds)
+    await Promise.all(told)
     watch.stop()
     return workerOrthoFinish(
       [

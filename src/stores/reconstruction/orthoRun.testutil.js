@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { setImmediate } from 'node:timers'
 import { fromArrayBuffer } from 'geotiff'
+import { vi } from 'vitest'
 import { makeOrthoOps } from '../../workers/ops/ortho.js'
 
 // ── The scene ──────────────────────────────────────────────────────────────────
@@ -129,7 +130,7 @@ const isShared = (a) => typeof SharedArrayBuffer !== 'undefined' && a.buffer ins
 /** A message's copy: shared memory and files are passed on, everything else is copied. */
 export function posted(v) {
   if (typeof v === 'function') throw new Error('a function cannot be posted')
-  if (v === null || typeof v !== 'object' || v instanceof Blob) return v
+  if (v === null || typeof v !== 'object' || v instanceof Blob || v instanceof Port) return v
   if (ArrayBuffer.isView(v)) return isShared(v) ? v : v.slice()
   if (Array.isArray(v)) {
     const out = new Array(v.length)
@@ -139,6 +140,44 @@ export function posted(v) {
   if (v instanceof Map) return new Map([...v].map(([k, x]) => [k, posted(x)]))
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, posted(x)]))
 }
+// The bytes of the shared memory in a message: what its receiver then holds.
+function sharedBytesIn(v) {
+  if (ArrayBuffer.isView(v)) return isShared(v) ? v.byteLength : 0
+  return v && typeof v === 'object' ? Object.values(v).reduce((n, x) => n + sharedBytesIn(x), 0) : 0
+}
+
+/** A MessagePort whose messages arrive when `schedule` comes to them. */
+class Port {
+  #handler = null
+  #early = [] // (a port keeps what comes before it has a handler)
+  constructor(channel, schedule) {
+    Object.assign(this, { channel, schedule, peer: null })
+  }
+  postMessage(message) {
+    const data = posted(message)
+    this.schedule.post(this.channel, () => this.peer.#receive(data))
+  }
+  #receive(data) {
+    if (this.#handler) this.#handler({ data })
+    else this.#early.push(data)
+  }
+  set onmessage(handler) {
+    this.#handler = handler
+    for (const data of this.#early.splice(0)) handler({ data })
+  }
+}
+let channels = 0
+const channelsOf = (schedule) =>
+  class {
+    constructor() {
+      const name = `link ${channels++}`
+      this.port1 = new Port(`${name} a`, schedule)
+      this.port2 = new Port(`${name} b`, schedule)
+      this.port1.peer = this.port2
+      this.port2.peer = this.port1
+    }
+  }
+
 const timers = {
   post: (_, fn) => setImmediate(fn),
   wait: (_, ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -187,11 +226,24 @@ export function randomSchedule(seed) {
  * → { call(worker, op, args, onEvent), decodes, waiting (per worker, the most of its blocks
  *     that were sent and not yet written), reserved (the run's projected peaks), shares (per
  *     share of the colour: its worker), labelled (per share: the blocks it got labels of),
+ *     photosAtPage (the bytes of photos in shared memory that the page was handed), dropped
+ *     (the photos the page said no worker reads any more), ended (each time the idle workers
+ *     were ended: the jobs under way),
  *     busy() (what the jobs under way wait for) }
  */
 export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedule = timers, replan, refuse } = {}) {
   const ops = new Map()
-  const pool = { decodes: [], waiting: new Map(), reserved: [], shares: [], labelled: [] }
+  const pool = {
+    decodes: [],
+    waiting: new Map(),
+    reserved: [],
+    shares: [],
+    labelled: [],
+    photosAtPage: 0,
+    dropped: [],
+    ended: [],
+  }
+  vi.stubGlobal('MessageChannel', channelsOf(schedule))
   const jobs = new Map() // each job under way, by its message → the photos it asked for
   const open = new Map() // worker → its blocks not written
   const workerAt = (k) => {
@@ -225,6 +277,7 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
     const emit = (ev, evArgs) => {
       const copy = posted(evArgs)
       if (ev === 'block') count(k, 1)
+      if (ev === 'photo') pool.photosAtPage += sharedBytesIn(copy)
       if (ev === 'photo' && evArgs[0] === 'ask') job.asks.set(evArgs[2], evArgs[1])
       schedule.post(`from ${k}`, () => {
         if (ev === 'reserve') pool.reserved.push(copy[0].bytes)
@@ -241,6 +294,7 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
         if (op === 'orthoCogAdd' && writeMs) await schedule.wait('write', writeMs)
         if (op === 'orthoReply') {
           if (args[1].written) count(k, -1)
+          if (args[1].dropped != null) pool.dropped.push(args[1].dropped)
           for (const j of jobs.values()) if (j.token === args[0]) j.asks.delete(args[1].ask)
         }
         if (op === 'orthoShare') {
@@ -281,6 +335,7 @@ export function poolClient(pool) {
     orthoCogAdd: (block, hooks) => op('orthoCogAdd')([block], hooks),
     orthoFinish: op('orthoFinish'),
     releaseIdleWorkers: () => true,
+    endIdleWorkers: () => pool().ended.push(pool().busy()),
     isAbort: (err) => err?.name === 'AbortError',
     cancelRun: () => {},
     throwIfCancelled: () => {},

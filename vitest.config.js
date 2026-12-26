@@ -48,6 +48,8 @@ export default defineConfig({
       'scripts/bench/inputs/**/*.test.mjs',
       // The synthetic surveys' renderer, on scenes whose answers are known.
       'scripts/bench/synth/**/*.test.{js,mjs}',
+      // The reference tools: the pure parts of their records.
+      'scripts/bench/ref/**/*.test.mjs',
       // A run on the Windows laptop: what is copied, quoted and recorded.
       'scripts/bench/laptop/**/*.test.mjs',
       'tests/bench/**/*.test.{js,mjs}',

@@ -20,7 +20,7 @@ are the disk's.
 | `cli.mjs` | `npm run bench`: the way to start any run ([Where runs go](#where-runs-go-npm-run-bench)) |
 | `lib/` | what the runners share: the folders (`paths.mjs`), run records (`record.mjs`), how each tool runs a job (`jobs.mjs`), reference data (`reference.mjs`), slimming, the worker heap sampler |
 | `websfm/` | the headless WebSfM run (`run-bench.mjs`) and its build config |
-| `ref/` | the reference tools on a bench config: COLMAP, Metashape (and its Python), ODM |
+| `ref/` | the reference tools on a bench config: COLMAP, Metashape (and its Python), ODM; [ODX beside a WebSfM run](#odx-beside-a-websfm-run) |
 | `score/` | scorers: cameras against a reference, ETH3D dense (ours and ETH3D's own evaluator), LiDAR, point classes |
 | `prep/` | turning a downloaded dataset into bench reference data (EuroSDR, quarry, Mill19, Strecha) |
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
@@ -553,6 +553,44 @@ setting than it was made with: such a file does not say whether positions took p
 A depth map that cannot be read ends the run with an error that names the photo, and the
 folder has no `index.json`. No mesh or depth map file is written without one of its products, and no mesh file without a
 georeference.
+
+## ODX beside a WebSfM run
+
+`ref/odx.mjs` runs ODX as a black box (a local Docker image of NodeODX, never pulled) on the
+photos of a WebSfM run, by its HTTP API: the cell sizes of that run's DEM and orthophoto, a
+DSM, and otherwise the program's defaults. Its server is told to skip its own map and point
+tiles, which are no part of the pipeline.
+
+```bash
+node scripts/bench/ref/odx.mjs --run <websfm run.json> --out <new folder> \
+  [--limit 12] [--threads 8] [--memory 16g] [--no-gpu] [--mode time]
+node scripts/bench/ref/odx.mjs --rebuild <folder>   # record and products again; nothing runs
+```
+
+`--threads` is the run's own, else all the machine's (a run's JSON has it only when its config
+set it): give it for a limited profile. The container gets that many CPUs, whole cores, and is
+on an internal Docker network of its own, so it cannot leave the computer and publishes no
+port. The runner needs a Docker daemon whose container addresses the host can reach (rootful).
+Do not run it beside a timed run.
+
+The folder gets `records.jsonl`, one record in the shape of a
+[campaign's](campaign/README.md) (`proof: "baseline"`, `engine: "odx"`). Its stages are those
+the program's log names, timed from when each line was read (every 0.5 s, so a stage shorter
+than that has no resources); `reportedSeconds` is what the program says in `benchmark.txt`.
+`ref/container_sampler.py` gives the fields of the campaign's sampler: CPU time from the
+container's cgroup; PSS, anonymous memory, bytes written and the data folder's size (photos
+included) from a second container in the same PID namespace; video memory and GPU use from
+NVML. `--mode time` starts no second container: those four are null.
+
+`products/` holds what the scorers read:
+
+| file | scorer |
+|---|---|
+| `dsm.tif` | `dem.mjs --a` or `--reference`, as it is |
+| `odm_orthophoto.tif` | `ortho-shift.mjs --a` or `--reference`, as it is |
+| `odx.cameras.json` (made from `shots.geojson`) | `positions.mjs --run`, with `--allow-held`: the program takes the photos' GPS into its solve. It has poses only, no lens, so `leftout.mjs` cannot use it |
+| `textured/*.obj` | `mesh-distance.mjs`, with the record's `products.texturedModel.offset` as `--test-offset` (or `--truth-offset`) |
+| `odm_georeferenced_model.laz` | none as it is: `dense.mjs` would need an adapter that unpacks it |
 
 ## Frozen stage inputs
 

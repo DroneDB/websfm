@@ -271,3 +271,22 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
     expect(reconStatus.value).toBe('idle')
   })
 })
+
+describe('the source of a DEM', () => {
+  // 1 M points are 24 MB staged; the octree is read above a quarter of the budget.
+  const cloud = { id: 'c', kind: 'dense', count: 1_000_000, pos: new Float32Array(3) }
+  const source = { cloud, kind: 'dense', count: cloud.count }
+  it.each([
+    ['a large cloud: its octree, built or not', 32e6, true, {}, true],
+    ['a large cloud with its octree built', 32e6, true, { lod: {} }, true],
+    ['a cloud within a quarter of the budget, with an octree', 128e6, true, { lod: {} }, false],
+    ['an unsaved project, which can build none', 32e6, false, {}, false],
+  ])('%s', (_, memBudgetBytes, saved, extra, octree) => {
+    const { runs } = setup({
+      source: { ...source, cloud: { ...cloud, ...extra } },
+      extract: vi.fn(),
+      overrides: { isPersisting: () => saved },
+    })
+    expect(!!runs.demOctreeCloud({ memBudgetBytes })).toBe(octree)
+  })
+})

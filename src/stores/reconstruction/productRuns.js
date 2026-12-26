@@ -7,7 +7,6 @@ import {
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
 } from '../../core/products/dem.js'
-import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
 import { lodWait } from './cloudLod.js'
 import { demGridFor, orthoGridFor, orthoDemSurface } from '../../core/products/rasterSize.js'
 import { gridGeometry } from '../../core/products/surface.js'
@@ -96,7 +95,7 @@ export function createProductRuns({
   }
   const logLine = log
   // How a DEM run reads its source cloud. A resident cloud whose full copy would be
-  // large reads its octree too, when it has one: the grid needs no finer level than half
+  // large reads its octree too: the grid needs no finer level than half
   // its cell, and a 95 M-point copy (2.3 GB) failed to allocate next to the cloud itself
   // (quarry, 2026-10-17). From the octree it reads at most `maxPoints`: three quarters of
   // the budget at what a point costs staged and binned by block (a grid past one plane
@@ -105,26 +104,30 @@ export function createProductRuns({
   // stops a level up at a quarter or an eighth of the points: with one Float64 buffer
   // (89 M points) and half the budget, a 242 M-point cloud gave its 2 m DEM 31 M
   // points and left half its cells empty, a 212 M-point one 47 M (2026-11-29).
-  // `classified`: the DEM reads chosen classes (Ground only, Classes…), so an octree
-  // without them cannot serve it. A cloud too large to stage from memory reads its
-  // octree even while that is still being built: the read waits for it.
+  // `classified`: the DEM reads chosen classes (Ground only, Classes…), so a cloud
+  // without them cannot be read by them. The source follows from the cloud's size and
+  // the budget alone, never from whether its octree is built yet: the read waits for the
+  // build (and starts it), so the same cloud gives the same DEM whenever it is run.
   function demStagePlan(src, settings, classified) {
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const stageBytes = src.count * DEM_STAGE_BYTES_PER_POINT
-    const needsOctree = src.count > MAX_FLOAT64_XYZ_POINTS || stageBytes > budgetBytes
-    const octree = !!src.lod || (needsOctree && isPersisting())
-    const octreeHasClasses = src.lod
-      ? src.lod.layout?.attributes?.some((a) => a.name === 'classification')
-      : !!src.attributes?.classification
     const fromOctree =
       isStreamed(src) ||
-      (octree &&
-        !!extractCloudPoints &&
+      (!!extractCloudPoints &&
+        // Only a saved project has where to build an octree.
+        isPersisting() &&
         src.kind === 'dense' &&
         stageBytes > Math.min(budgetBytes / 4, 2 ** 30) &&
-        (!classified || octreeHasClasses))
+        (!classified || !!src.attributes?.classification))
     const perPoint = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
     return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / perPoint) }
+  }
+
+  // The cloud whose octree a DEM with these settings reads, or null.
+  function demOctreeCloud(settings = {}) {
+    const classes = demPointClasses(settings)
+    const src = (classes ? groundSource.value : demSource.value)?.cloud
+    return src && demStagePlan(src, settings, !!classes).fromOctree ? src : null
   }
 
   // Build a DEM from the densest available cloud, in the requested frame
@@ -1081,6 +1084,7 @@ export function createProductRuns({
 
   return {
     generateDem,
+    demOctreeCloud,
     orthoSurfacePayload,
     generateOrtho,
     estimateRasterSize,

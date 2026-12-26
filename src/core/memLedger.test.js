@@ -92,6 +92,12 @@ describe('what a step may use', () => {
     expect(within(tab(24), 3, 2)).toMatchObject({ ramBytes: 16 * GiB, poolBytes: 12 * GiB })
   })
 
+  it('has all that is free for a step whose result needs it, without a limit under an unmarked value', () => {
+    expect(allowance(tab(10), 1.5)).toMatchObject({ ramBytes: 4 * GiB, freeBytes: 7.5 * GiB })
+    expect(allowance(tab(5), 30).freeBytes).toBe(1)
+    expect(allowance(step(2), 3, { heldWithin: true })).toMatchObject({ ramBytes: 1, freeBytes: Infinity })
+  })
+
   it('keeps the budget out of what a result records', () => {
     expect(withoutBudget({ ...tab(5), depth: 9 })).toEqual({ depth: 9 })
   })

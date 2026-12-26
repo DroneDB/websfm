@@ -124,7 +124,7 @@ function allowanceOf(given, gpu, { heldWithin = false, withoutIdle = false } = {
     const spare = Math.max(0, free - extra)
     const inStep = { ...outer, vram: outer.vram || extra, spare }
     const settings = { ...given, memBudgetBytes: poolBytes, ramBudgetBytes: ramBytes, [IN_STEP]: inStep }
-    return { settings, ramBytes, poolBytes, vramBytes: extra }
+    return { settings, ramBytes, poolBytes, freeBytes: ramBytes + spare, vramBytes: extra }
   }
   const settings = hasBudget(given) ? given : { ...given, ...runtime() }
   const heaps = syncHolds()
@@ -179,15 +179,16 @@ export const stepSettings = (settings = {}, { gpu = false } = {}) =>
  * a new GPU device. A worker with a job, or one that a running step used and may keep its
  * state in between two calls, is never ended.
  */
-function roomForStep(id, given, gpu, heldWithin, source) {
+function roomForStep(id, given, gpu, { heldWithin, takesFree, source }) {
   const kept = allowanceOf(given, gpu, { heldWithin })
   const { idle, workers } = workerHeaps()
   if (!idle) return kept
-  const { ramBytes } = allowanceOf(given, gpu, { heldWithin, withoutIdle: true })
+  const most = takesFree ? 'freeBytes' : 'ramBytes'
+  const without = allowanceOf(given, gpu, { heldWithin, withoutIdle: true })[most]
   const heaps = `idle workers (${workers}) hold ${formatBytes(idle)} of WebAssembly memory`
   const say = (text) => useLog().log(`Memory: ${heaps}; ${text}`, 'debug', source)
-  if (ramBytes <= kept.ramBytes) {
-    say(`kept, as ${stepName(id)} has its ${formatBytes(ramBytes)} beside them`)
+  if (without <= kept[most]) {
+    say(`kept, as ${stepName(id)} has its ${formatBytes(kept.ramBytes)} beside them`)
     return kept
   }
   const outer = given[IN_STEP]
@@ -197,9 +198,7 @@ function roomForStep(id, given, gpu, heldWithin, source) {
     outer.idle -= freed
   }
   workerPool.endIdle(stepsSince)
-  say(
-    `ended, as ${stepName(id)} would have ${formatBytes(kept.ramBytes)} instead of ${formatBytes(ramBytes)} beside them`,
-  )
+  say(`ended, as ${stepName(id)} would have ${formatBytes(kept[most])} instead of ${formatBytes(without)} beside them`)
   return allowanceOf(given, gpu, { heldWithin })
 }
 
@@ -262,10 +261,17 @@ const NOTICE_SOURCES = { depth: 'Dense', dense: 'Dense', sparse: 'Sparse' }
  * was reserved and what is known of its use. `gpu`: the step holds a GPU device. `source`: the log area.
  * `heldWithin`: under a budget that is one step's working memory (core/memLedger.js
  * stepAllowance), what the open project holds comes out of it.
+ * `takesFree`: the step may reserve all that is free (`freeBytes`), for a plan whose result
+ * would be worse within its working memory (`ramBytes`).
  */
-export function openStep(id, settings = {}, { gpu = false, source = 'System', heldWithin = false } = {}) {
+export function openStep(
+  id,
+  settings = {},
+  { gpu = false, source = 'System', heldWithin = false, takesFree = false } = {},
+) {
   const outer = settings[IN_STEP]
-  const a = roomForStep(id, settings, gpu, heldWithin, source)
+  const a = roomForStep(id, settings, gpu, { heldWithin, takesFree, source })
+  const most = takesFree ? a.freeBytes : a.ramBytes
   const tag = `step:${id}:${++seq}`
   let planned = null, // this step's projected peak, once it has one
     inside = 0, // the largest peak of a step inside it
@@ -293,20 +299,21 @@ export function openStep(id, settings = {}, { gpu = false, source = 'System', he
     settings: a.settings,
     ramBytes: a.ramBytes,
     poolBytes: a.poolBytes,
+    freeBytes: a.freeBytes,
     /** The step's projected peak, once it has one: false when it passes the allowance, and
      *  then nothing changes. A step whose parts plan one after another keeps the largest. */
     reserve(bytes) {
-      if (!(bytes <= a.ramBytes)) return false
+      if (!(bytes <= most)) return false
       planned = Math.max(planned ?? 0, bytes)
       outer?.raise?.(planned, a.vramBytes)
       sync()
       return true
     },
     /** A reduced result, said before it starts, with the figures of the limit it passed. */
-    reduced: (change, needBytes, availableBytes = a.ramBytes) =>
+    reduced: (change, needBytes, availableBytes = most) =>
       showReduced(memoryNotice(id, change, needBytes, availableBytes), source),
     /** The error of a step that does not fit (`remedy`: a key of memory.remedy). */
-    refusal: (needBytes, remedy, availableBytes = a.ramBytes) =>
+    refusal: (needBytes, remedy, availableBytes = most) =>
       userError(memoryRefusal(id, needBytes, availableBytes, remedy)),
     release() {
       if (!open) return
@@ -316,13 +323,14 @@ export function openStep(id, settings = {}, { gpu = false, source = 'System', he
       ledger.release(tag)
       const bytes = planned == null ? a.ramBytes : Math.max(planned, inside)
       const reserved = formatBytes(bytes)
+      const planOf = most < Infinity ? `${reserved} of the ${formatBytes(most)} it may use` : reserved
       // No browser gives a figure for the tab that can be used (workers/wasmMeter.js). The
       // workers' WebAssembly memories are named as what they are, and only where they are
       // the larger part of what was planned: beside a GPU kernel's buffers or plain
       // arrays they would read as a step that took next to nothing.
       useLog().log(
         `Memory: ${stepName(id)} reserved ` +
-          `${planned == null ? `at most ${reserved}` : `${reserved} of the ${formatBytes(a.ramBytes)} it may use`}; ` +
+          `${planned == null ? `at most ${reserved}` : planOf}; ` +
           `the browser gives no measured peak for the tab` +
           (entry.wasm >= bytes / 2 ? `, the workers' WebAssembly memories alone took ${formatBytes(entry.wasm)}` : '') +
           (a.vramBytes ? `; planned GPU memory ${formatBytes(a.vramBytes)}, counted against the budget` : ''),

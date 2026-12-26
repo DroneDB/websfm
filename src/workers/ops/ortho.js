@@ -6,12 +6,15 @@ import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
 import {
+  describeLabelFit,
+  fitOrthoLabels,
   orthoFilesBytes,
   orthoPeakBytes,
   orthoStorageShortage,
   planOrthoMemory,
 } from '../../core/products/orthoMemory.js'
 import { createNeeds, cutBytesExpected, needsBytes, wholeCutBytes } from '../../core/products/orthoCrops.js'
+import { dealGroupRuns } from '../../core/products/orthoPlan.js'
 import { createPhotoClient } from '../../core/products/orthoPhotos.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
@@ -142,10 +145,8 @@ function spillFiles(folder) {
 }
 
 // The run's projected peak, told to the page: its plan with `photos` bytes kept of the
-// photos and `labels` bytes of labels, which are known only once a mosaic's cells are
-// labelled.
-const reserve = (emit, memory, photos, labels = 0) =>
-  emit('reserve', [{ step: 'ortho', bytes: orthoPeakBytes(memory, photos, labels) }])
+// photos, which are known only once a mosaic's cells are labelled.
+const reserve = (emit, memory, photos) => emit('reserve', [{ step: 'ortho', bytes: orthoPeakBytes(memory, photos) }])
 
 // The ortho's preview is at most 2,048 px a side (the viewers draw the tiles for detail).
 const PREVIEW_MAX = 2048
@@ -530,7 +531,6 @@ export function makeOrthoOps({ rasterize } = {}) {
     normalBlock: ctx.memory.normalBlock,
     cacheBytes: ctx.memory.cacheBytes,
     photoBytes: ctx.memory.photoBytes,
-    labelBytes: ctx.memory.labelBytes,
     photoExpected: (mi, need) => photoCutBytes(ctx, mi, need),
     mapsResident: !ctx.streamed,
     photoPrefetch: ctx.memory.photoPrefetch,
@@ -837,9 +837,16 @@ export function makeOrthoOps({ rasterize } = {}) {
         loadStatsImage: ctx.loadStatsImage,
         spill: ctx.spill,
         warn: ctx.warn,
-        onPhotos: (bytes, labels) => {
-          reserve(emit, ctx.memory, bytes, labels)
-          return checkStorage(orthoFilesBytes(ctx.memory, bytes, labels))
+        onLabels: (bytes, groupBlocks) => {
+          const before = ctx.memory
+          ctx.memory = fitOrthoLabels(before, bytes, groupBlocks)
+          const changed = describeLabelFit(before, ctx.memory)
+          if (changed) emit('log', [`Orthophoto: ${changed}`, 'info', 'Products'])
+          return ctx.memory
+        },
+        onPhotos: (bytes) => {
+          reserve(emit, ctx.memory, bytes)
+          return checkStorage(orthoFilesBytes(ctx.memory, bytes))
         },
         onProgress: (d, t, survey) => prog.progress(d, t, survey),
         onGroup: (gi, n, size) => prog.group(gi, n, size),
@@ -887,7 +894,6 @@ export function makeOrthoOps({ rasterize } = {}) {
         onProgress: (d, t, survey) => prog.progress(d, t, survey),
       },
     )
-    const want = ctx.memory.workers
     orthoSession = {
       ctx,
       builder: orthoBuilder(ctx),
@@ -895,22 +901,10 @@ export function makeOrthoOps({ rasterize } = {}) {
       t0,
       surveyReads: plan.surveyReads,
     }
-    // Contiguous runs (neighbouring groups share maps, so each worker's cache carries
-    // over), cut where the visit count reaches each share's part.
-    const work = plan.groupMaps.map((maps) => maps.length)
-    const total = work.reduce((a, b) => a + b, 0)
-    const shares = []
-    let cur = [],
-      acc = 0
-    for (let gi = 0; gi < work.length; gi++) {
-      cur.push(gi)
-      acc += work[gi]
-      if (shares.length < want - 1 && acc >= (total * (shares.length + 1)) / want) {
-        shares.push(cur)
-        cur = []
-      }
-    }
-    if (cur.length) shares.push(cur)
+    const shares = dealGroupRuns(
+      plan.groupMaps.map((maps) => maps.length),
+      ctx.memory.workers,
+    )
     emit('log', [
       `Orthophoto: ${pluralize(plan.groups, 'group')} of up to ${pluralize(plan.groupBlocks, 'block')} dealt to ` +
         `${pluralize(shares.length, 'worker')}, ${formatBytes(ctx.memory.cacheBytes)} for the depth maps of each`,

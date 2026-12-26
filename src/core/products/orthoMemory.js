@@ -11,8 +11,9 @@
 //   the survey           (1 + a) maps of 7 B (11 with their cost) × m, a decodes, 203 B a
 //                        cell of the seams' grid (at most 2²⁰), 64 B a sighting of the
 //                        colour balance
-//   the labels           4 B a run, guessed at W·H / 2; twice while they are handed over, or
-//                        throughout without shared memory
+//   the labels           4 B a run, guessed at a run every dozen cells of the blocks'
+//                        windows; twice while they are handed over, or throughout without
+//                        shared memory
 //   which pixels are read  m / 64 B a photo, on the page and twice at each worker
 //   a block's window     w · (B + the halo)² · 19 B (labels), 24 (best), 48 (average), 53
 //                        (mosaic) or 98 (multiband)
@@ -25,7 +26,8 @@
 //                        that at the end
 
 import { formatBytes } from '../formatBytes.js'
-import { planWithReductions } from '../memLedger.js'
+import { msg, userError } from '../i18n/msg.js'
+import { memoryRefusal, planWithReductions } from '../memLedger.js'
 import { storageShortfall } from '../storageForecast.js'
 import {
   ORTHO_BLOCK_MIN,
@@ -35,41 +37,34 @@ import {
   orthoCutBytes,
   orthoOverviewBytes,
   orthoSeamSurveyBytes,
+  orthoWindowCells,
   orthoWriterBytes,
 } from './orthoBlocks.js'
 import { mosaicMode, orthoGainSurveyBytes, orthoHalo } from './orthoMosaic.js'
 
-// What the labels of a mosaic take past the plan's guess, in all their copies.
-const labelsOver = ({ labelBytes, labelCopies = 1 }, actual) => labelCopies * Math.max(0, actual - labelBytes)
-
-/** What a run on plan `memory` has for its photos: the plan's share, less what the labels
- *  (`labelBytes`, known once every block is labelled) take past the plan's guess. */
-export const orthoPhotoRoom = (memory, labelBytes = 0) =>
-  Math.max(0, memory.photoBytes - labelsOver(memory, labelBytes))
-
 /** The peak of a run on plan `memory` that keeps `photos` bytes of its photos: those past
  *  what it has for them go to files. */
-export const orthoPeakBytes = (memory, photos, labelBytes = 0) =>
-  Math.ceil(
-    memory.bytes -
-      memory.photoBytes +
-      labelsOver(memory, labelBytes) +
-      Math.min(orthoPhotoRoom(memory, labelBytes), photos),
-  )
+export const orthoPeakBytes = (memory, photos) =>
+  Math.ceil(memory.bytes - memory.photoBytes + Math.min(memory.photoBytes, photos))
 
 /** What the temporary files of such a run take, about. */
-export const orthoFilesBytes = (memory, photos, labelBytes = 0) =>
-  Math.max(0, photos - orthoPhotoRoom(memory, labelBytes))
+export const orthoFilesBytes = (memory, photos) => Math.max(0, photos - memory.photoBytes)
 
 /** The error of a run whose photos fit neither in memory nor in files that take `bytes`. */
-export const orthoStorageError = (bytes, { freeBytes = null, cause } = {}) =>
-  new Error(
-    `the photos that do not fit in memory need about ${formatBytes(bytes)} of browser storage for temporary files, ` +
-      (freeBytes == null ? 'and it is full' : `and ${formatBytes(freeBytes)} of it is free`) +
-      (cause ? ` (${cause.message ?? cause})` : '') +
-      '. Free storage, for example by deleting a project, or raise the memory budget (Settings ▸ Compute)',
-    { cause },
+export function orthoStorageError(bytes, { freeBytes = null, cause = null } = {}) {
+  const err = userError(
+    msg('memory.filesFull', {
+      step: msg('memory.step.ortho'),
+      need: formatBytes(bytes),
+      full: freeBytes == null ? 'yes' : 'no',
+      free: formatBytes(freeBytes ?? 0),
+      why: cause ? `${cause.message ?? cause}` : 'none',
+      remedy: msg('memory.remedy.storage'),
+    }),
   )
+  err.cause = cause
+  return err
+}
 
 /** That error before the run, where the browser's `estimate` (navigator.storage) says that
  *  files of `bytes` do not fit; else null. */
@@ -79,10 +74,9 @@ export function orthoStorageShortage(bytes, estimate) {
   return short ? orthoStorageError(bytes, { freeBytes }) : null
 }
 
-// Run-length labels (orthoCrops.js encodeRuns), bytes per ortho cell: 4 B a run, and runs of
-// a dozen cells or more; the windows overlap. A guess: what they take past it comes off the
-// photos (orthoPhotoRoom).
-const LABEL_BYTES_PER_CELL = 0.5
+// Run-length labels (orthoCrops.js encodeRuns), bytes per cell of the blocks' windows: 4 B a
+// run, and runs of a dozen cells or more. A guess: fitOrthoLabels takes what they are.
+const LABEL_BYTES_PER_CELL = 1 / 3
 // What a run gives up in time when it decodes one photo at a time instead of the usual few.
 const ONE_AHEAD_SLOWER = 0.3
 
@@ -100,24 +94,34 @@ const ONE_AHEAD_SLOWER = 0.3
  * buffers of one photo's decode; `photo` / `photos`: the most that is kept of one photo /
  * of all; `prefetch`: photos decoded ahead; `waiting`: finished blocks a worker may have
  * waiting for the writer.
+ * For a run whose cells are labelled (fitOrthoLabels): `labelBytes`, what the labels take,
+ * and `blockSize`, the blocks they are of; `groupBytes`: what each worker's cache gives to the
+ * other blocks of a group.
  * → { ok: true, plan: { bytes (the peak), workers, blockSize, blockBytes, photoPrefetch,
- *     cacheBytes (a worker's depth maps), photoBytes (the photos in memory), labelBytes (a
- *     guess of the labels), labelCopies, parts } } or { ok: false, needBytes }
+ *     cacheBytes (a worker's depth maps), least (the least of it), photoBytes (the photos in
+ *     memory), labelBytes (the labels, a guess unless given), labelCopies, parts, asked
+ *     (this call's sizes) } } or { ok: false, needBytes }
  */
 export function planOrthoMemory(o) {
   const { budget, most, split, shared, width, height, settings, normalBlock, prefetch } = o
   const mode = mosaicMode(settings)
   const area = { width, height, ...settings, stage: undefined }
   const aheads = [...new Set([prefetch, Math.max(1, prefetch >> 1), 1])]
-  const labels = mode.mosaic ? LABEL_BYTES_PER_CELL * width * height : 0
+  const halo = orthoHalo(area)
+  const labelled = o.labelBytes != null
   // Without shared memory the page has the labels and each worker those of its groups.
   const labelCopies = split && !shared ? 2 : 1
   // The surface is made by one worker, then copied into shared memory for all.
   const setup = o.surface * (split && shared ? 2 : 1) + o.setup + o.fixed
   const plans = []
-  for (let blockSize = normalBlock; blockSize >= Math.min(normalBlock, ORTHO_BLOCK_MIN); blockSize /= 2) {
+  const largest = o.blockSize ?? normalBlock,
+    smallest = o.blockSize ?? Math.min(normalBlock, ORTHO_BLOCK_MIN)
+  for (let blockSize = largest; blockSize >= smallest; blockSize /= 2) {
     const block = { width, height, blockSize }
-    const { ew, eh } = maxWindow(width, height, blockSize, orthoHalo(area), mode.align)
+    const { ew, eh } = maxWindow(width, height, blockSize, halo, mode.align)
+    const labels = !mode.mosaic
+      ? 0
+      : (o.labelBytes ?? Math.ceil(LABEL_BYTES_PER_CELL * orthoWindowCells({ ...block, halo, align: mode.align })))
     const blocks = Math.ceil(width / blockSize) * Math.ceil(height / blockSize)
     const bytesOf = (stage) => orthoBlockBytes({ ...area, blockSize, stage })
     const colour = bytesOf(split ? 'colour' : null),
@@ -132,7 +136,7 @@ export function planOrthoMemory(o) {
       for (const ahead of aheads) {
         const readers = split ? workers : 0 // beside the page and the worker that plans
         // The entries a worker cannot do without: the map it is on, and those ahead.
-        const least = (1 + ahead) * (o.map + o.photo)
+        const least = (1 + ahead) * (o.map + o.photo) + (o.groupBytes ?? 0)
         const surfaces = o.surface * (shared || !split ? 1 : 1 + workers)
         const throughout =
           surfaces +
@@ -148,7 +152,9 @@ export function planOrthoMemory(o) {
           (mode.graphcut ? orthoSeamSurveyBytes(width, height) : 0)
         const labelling = 2 * labels + workers * (label + least)
         const colouring = labelCopies * labels + workers * (colour + ahead * o.decode + written + least) + finish
-        const bytes = Math.ceil(Math.max(setup, throughout + Math.max(survey, labelling, colouring)))
+        const bytes = Math.ceil(
+          labelled ? throughout + colouring : Math.max(setup, throughout + Math.max(survey, labelling, colouring)),
+        )
         // Rounds of blocks, each as long as a window is large. Blocks differ, so a worker more
         // helps even where it does not save a whole round.
         const rounds = (Math.ceil(blocks / workers) + Math.max(1, blocks / workers)) / 2
@@ -175,7 +181,8 @@ export function planOrthoMemory(o) {
   if (!fit.ok) return fit
   // What is left: two parts in five for more depth maps at each worker, the rest for the
   // photos, neither more than there is to keep.
-  const { least, time: _time, ...plan } = fit.plan
+  const { time: _time, ...plan } = fit.plan
+  const { least } = plan
   const spare = budget - plan.bytes
   const more = Math.min(Math.max(0, o.maps - least), (0.4 * spare) / plan.workers)
   const photoBytes = Math.min(o.photos, spare - plan.workers * more)
@@ -185,6 +192,7 @@ export function planOrthoMemory(o) {
     ok: true,
     plan: {
       ...plan,
+      asked: o,
       bytes: Math.ceil(plan.bytes + plan.workers * more + photoBytes),
       cacheBytes: Math.floor(least + more),
       photoBytes: Math.floor(photoBytes),
@@ -196,4 +204,50 @@ export function planOrthoMemory(o) {
       },
     },
   }
+}
+
+/**
+ * Plan `memory` once every cell is labelled and the labels take `labelBytes`: what they take
+ * past the guess comes off what the budget has left, then off the workers' caches down to
+ * their least, then off the photos in memory (more of them go to files), and only then are
+ * there fewer workers, or fewer photos ahead. The ortho is the same. `groupBlocks`: the
+ * blocks of a group, whose windows the caches make room for. Throws the refusal of a run
+ * that fits no such plan.
+ */
+export function fitOrthoLabels(memory, labelBytes, groupBlocks = 1) {
+  const { asked, workers, blockSize, least } = memory
+  const over = memory.labelCopies * (labelBytes - memory.labelBytes)
+  if (!(over > 0)) return memory
+  const groupBytes = (groupBlocks - 1) * memory.blockBytes
+  const unused = Math.min(over, Math.max(0, asked.budget - memory.bytes))
+  const fromCache = Math.min(Math.max(0, memory.cacheBytes - least - groupBytes), (over - unused) / workers)
+  const fromPhotos = over - unused - workers * fromCache
+  if (fromPhotos <= memory.photoBytes)
+    return {
+      ...memory,
+      labelBytes,
+      bytes: Math.ceil(memory.bytes + unused),
+      cacheBytes: Math.floor(memory.cacheBytes - fromCache),
+      photoBytes: Math.floor(memory.photoBytes - fromPhotos),
+    }
+  const fit = planOrthoMemory({ ...asked, most: workers, blockSize, labelBytes, groupBytes })
+  if (!fit.ok) throw userError(memoryRefusal('ortho', fit.needBytes, asked.budget, 'ortho', { started: true }))
+  return fit.plan
+}
+
+/** What fitOrthoLabels changed of plan `before`, for the log; null: nothing. */
+export function describeLabelFit(before, after) {
+  if (after === before) return null
+  const from = (what, key, text = formatBytes) =>
+    before[key] === after[key] ? [] : [`${what} ${text(before[key])} → ${text(after[key])}`]
+  return (
+    `the labels take ${formatBytes(after.labelBytes)}, ${formatBytes(before.labelBytes)} was planned: ` +
+    [
+      ...from('depth maps of each worker', 'cacheBytes'),
+      ...from('photos in memory', 'photoBytes'),
+      ...from('workers', 'workers', String),
+      ...from('photos decoded ahead', 'photoPrefetch', String),
+      ...from('peak', 'bytes'),
+    ].join(', ')
+  )
 }

@@ -11,7 +11,7 @@ import { viewBytes } from './orthoPlan.js'
 // `loadMap(mi)` / `loadImage(mi, m, pxPerCell, opts)` read a map and its photo (orthoPhotos.js;
 // null: no photos); `loadRgb(mi)` the map's own colour, for a map without a photo;
 // `mapPxPerCell(m)` the photo resolution a map needs; `tick()` counts a visit.
-// → { fetch, planPhotos, visited, clock, ms, skip, at, rewind, releasePhotos, clear, counts }
+// → { fetch, planPhotos, visited, clock, ms, skip, at, rewind, releasePhotos, resize, clear, counts }
 export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb, mapPxPerCell, opts, tick }) {
   const nextUse = new Float64Array(sequence.length)
   {
@@ -79,7 +79,7 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
   // worker's thread (createImageBitmap), so several decodes then run while this one
   // computes, where one at a time they ran end to end. The photos are the same either
   // way; the caller leaves room in the cache budget for the extra entries.
-  const prefetchDepth = loadImage ? Math.max(0, opts.photoPrefetch ?? 0) : 0
+  let prefetchDepth = loadImage ? Math.max(0, opts.photoPrefetch ?? 0) : 0
   let plan = [],
     planPos = 0
   const pending = new Map() // mi → its entry's load
@@ -202,6 +202,12 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
           e.photoLoad = null
           e.hasPhoto = false
         }
+    },
+    // Less memory from here on, or fewer photos ahead: between two groups.
+    resize({ cacheBytes: bytes = cacheLimit, photoPrefetch = prefetchDepth }) {
+      cacheLimit = Math.max(1, Math.min(cacheLimit, bytes))
+      prefetchDepth = Math.min(prefetchDepth, photoPrefetch)
+      evict()
     },
     clear: () => cache.clear(),
     counts: () => ({ mapLoads, rgbLoads, cacheHits, shrinks, cacheLimit }),

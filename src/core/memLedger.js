@@ -206,10 +206,10 @@ const figures = (needBytes, availableBytes) => ({
   available: formatBytes(availableBytes),
 })
 
-/** A step does not start: what it needs, what there is and what the user can change
- *  (`remedy`, a key of memory.remedy). A message (core/i18n). */
-export const memoryRefusal = (step, needBytes, availableBytes, remedy) =>
-  msg('memory.refused', {
+/** A step does not start, or cannot go on (`started`): what it needs, what there is and what
+ *  the user can change (`remedy`, a key of memory.remedy). A message (core/i18n). */
+export const memoryRefusal = (step, needBytes, availableBytes, remedy, { started = false } = {}) =>
+  msg(started ? 'memory.stopped' : 'memory.refused', {
     step: msg(`memory.step.${step}`),
     remedy: msg(`memory.remedy.${remedy}`),
     ...figures(needBytes, availableBytes),

@@ -142,6 +142,25 @@ export function ownersFromCut({ labels, grid: { f, cw } }, b) {
   return own
 }
 
+/** The groups dealt out in at most `workers` contiguous runs of about equal `work` (per
+ *  group): neighbouring groups share maps, so each worker's cache carries over. */
+export function dealGroupRuns(work, workers) {
+  const total = work.reduce((a, b) => a + b, 0)
+  const runs = []
+  let run = [],
+    sum = 0
+  for (let gi = 0; gi < work.length; gi++) {
+    run.push(gi)
+    sum += work[gi]
+    if (runs.length < workers - 1 && sum >= (total * (runs.length + 1)) / workers) {
+      runs.push(run)
+      run = []
+    }
+  }
+  if (run.length) runs.push(run)
+  return runs
+}
+
 // The maps any of these blocks sees, ascending.
 export function unionMaps(blocks) {
   const set = new Set()

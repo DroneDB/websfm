@@ -236,12 +236,15 @@ export function showReduced(notice, source = 'System') {
   })
 }
 
-/** A failed run's error, if it is a memory refusal: also shown as a notice. */
+/** A failed run's error, if it is a refusal for want of memory or of storage for the files
+ *  that stand in for it: also shown as a notice. */
 export function showRefusal(err) {
-  if (err?.msg?.key !== 'memory.refused') return false
-  const { step, need, available, remedy } = err.msg.params
-  showToast(msg('memory.toast.refused', { step }), {
-    detail: msg('memory.refusedOver', { need, available, remedy }),
+  const { key, params } = err?.msg ?? {}
+  const files = key === 'memory.filesFull'
+  if (!files && key !== 'memory.refused' && key !== 'memory.stopped') return false
+  const { step, need, available, remedy } = params
+  showToast(msg(files ? 'memory.toast.filesFull' : 'memory.toast.refused', { step }), {
+    detail: files ? err.msg : msg('memory.refusedOver', { need, available, remedy }),
     kind: 'error',
     ms: 15_000,
   })

@@ -11,7 +11,7 @@ import { viewBytes } from './orthoPlan.js'
 // `loadMap(mi)` / `loadImage(mi, m, pxPerCell, opts)` read a map and its photo (orthoPhotos.js;
 // null: no photos); `loadRgb(mi)` the map's own colour, for a map without a photo;
 // `mapPxPerCell(m)` the photo resolution a map needs; `tick()` counts a visit.
-// → { fetch, planPhotos, visited, clock, ms, skip, at, rewind, clear, counts }
+// → { fetch, planPhotos, visited, clock, ms, skip, at, rewind, releasePhotos, clear, counts }
 export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb, mapPxPerCell, opts, tick }) {
   const nextUse = new Float64Array(sequence.length)
   {
@@ -21,7 +21,7 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
       seen.set(sequence[p], p)
     }
   }
-  const cache = new Map() // mi → { m, photo, hasPhoto, bytes, next }
+  const cache = new Map() // mi → { m, photo, hasPhoto, own, bytes, next }
   let cached = 0,
     mapLoads = 0,
     rgbLoads = 0,
@@ -115,7 +115,7 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
     let e = cache.get(mi)
     if (e && (!wantPhoto || e.hasPhoto) && !prefetch) cacheHits++
     if (!e) {
-      const entry = { m: null, photo: null, hasPhoto: false, bytes: 0, next: Infinity, pinned: prefetch }
+      const entry = { m: null, photo: null, hasPhoto: false, own: 0, bytes: 0, next: Infinity, pinned: prefetch }
       e = entry
       cache.set(mi, e)
       e.mapLoad = loadMap(mi).then((m) => {
@@ -134,9 +134,9 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
       e.photoLoad = loadImage ? loadPhoto(mi, e) : Promise.resolve(null)
       e.photo = await e.photoLoad
       if (e.photo) {
-        const b = e.photo.ownBytes ?? e.photo.data?.byteLength ?? 0
-        e.bytes += b
-        cached += b
+        e.own = e.photo.ownBytes ?? e.photo.data?.byteLength ?? 0
+        e.bytes += e.own
+        cached += e.own
       }
     } else if (wantPhoto && e.photoLoad) await e.photoLoad
     // No photo: the map's own colour, read only now.
@@ -190,6 +190,18 @@ export function createVisits({ sequence, cacheBytes, loadMap, loadImage, loadRgb
       cache.clear()
       cached = 0
       pos = p
+    },
+    // A group is done with its photos: those that count for all the workers together (the
+    // broker, orthoPhotos.js) are let go here before they are there, or they would stay in
+    // memory, counted nowhere, until this worker drops their maps. A copy of its own counts
+    // in this cache and stays.
+    releasePhotos: () => {
+      for (const e of cache.values())
+        if (e.photo && !e.own) {
+          e.photo = null
+          e.photoLoad = null
+          e.hasPhoto = false
+        }
     },
     clear: () => cache.clear(),
     counts: () => ({ mapLoads, rgbLoads, cacheHits, shrinks, cacheLimit }),

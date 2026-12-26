@@ -62,6 +62,16 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     120_000,
   )
 
+  it('is the same without shared memory: the photos go through files, and each worker gets the labels of its groups', async () => {
+    vi.stubGlobal('crossOriginIsolated', false)
+    const got = await run({ ...graphcut, orthoWorkers: 3 }, flat)
+    expect(got.digest).toBe('337fe6ab3d934119')
+    once()
+    expect(at.disk.files.size).toBe(0) // (removed at the end)
+    expect(at.disk.written).toBe(10)
+    expect(at.pool.labelled.reduce((a, b) => a + b, 0)).toBe(6) // each block's labels once
+  }, 60_000)
+
   it('has at most two blocks a worker waiting for a slow writer, also when it takes over groups', async () => {
     // The first photo, for the first worker's first group, takes long: the other worker is done
     // with its groups meanwhile and takes some of the first one's.
@@ -72,4 +82,43 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     expect(at.pool.shares.length).toBeGreaterThan(2)
     expect(Math.max(...at.pool.waiting.values())).toBe(RASTER_TUNING.orthoBlocksWaiting)
   }, 60_000)
+})
+
+describe('an orthophoto whose photos do not fit in memory', () => {
+  // Room for two workers and less than half of the photos.
+  const tight = { blend: 'best', orthoWorkers: 2, memBudgetBytes: 180 * 2 ** 20 }
+
+  it('keeps the rest in temporary files, with the same result', async () => {
+    const got = await run(tight)
+    expect(got.digest).toBe('d7d48d32221890f3')
+    once()
+    expect(new Set(at.pool.shares).size).toBe(2)
+    expect(at.disk.written).toBeGreaterThan(3)
+  }, 60_000)
+
+  it('does not start when the browser has no storage for them, and says what they need', async () => {
+    vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 5 * 2 ** 20, usage: 2 ** 20 }) } })
+    const got = await run(tight)
+    expect(got.record).toBeNull()
+    expect(got.lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*4\.0 MB of it is free/)
+    expect(at.pool.decodes).toEqual([])
+    // On one worker too.
+    const alone = await run({ ...tight, orthoWorkers: 1, memBudgetBytes: 110 * 2 ** 20 })
+    expect(alone.lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*4\.0 MB of it is free/)
+  }, 60_000)
+
+  it.each([
+    ['is full from the start', 0],
+    ['fills up during the run', 5e6],
+  ])(
+    'stops when the disk %s, with two workers at work, and says what the files need',
+    async (_, free) => {
+      at.disk = fakeDisk({ free })
+      const got = await run(tight)
+      expect(new Set(at.pool.shares).size).toBe(2)
+      expect(got.record).toBeNull()
+      expect(got.lines.at(-1)).toMatch(/^error: .*need about [\d.]+ MB of browser storage.*QuotaExceededError/)
+    },
+    60_000,
+  )
 })

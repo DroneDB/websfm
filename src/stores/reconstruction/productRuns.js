@@ -37,7 +37,12 @@ import {
 } from '../../workers/computeClient.js'
 import { countUses, createPhotoBroker } from '../../core/products/orthoPhotos.js'
 import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
-import { orthoPeakBytes } from '../../core/products/orthoMemory.js'
+import {
+  orthoFilesBytes,
+  orthoPeakBytes,
+  orthoPhotoRoom,
+  orthoStorageShortage,
+} from '../../core/products/orthoMemory.js'
 import { unionMaps } from '../../core/products/orthoPlan.js'
 import { orthoSpillFolder } from '../../utils/opfs/orthoSpill.js'
 import { createBlockProgress, createStepProgress, createLogPacer } from '../../utils/blockProgress.js'
@@ -730,6 +735,8 @@ export function createProductRuns({
           uuid: m.uuid,
           name: im.name,
           url: computeSourceOf(im),
+          width: im.meta?.width ?? null,
+          height: im.meta?.height ?? null,
           K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },
           dist,
           selfCal,
@@ -978,14 +985,34 @@ export function createProductRuns({
     // photo goes through a temporary file.
     const canShare = !!plan.built
     const photosBytes = [...uses.keys()].reduce((n, mi) => n + expected(mi), 0)
-    const broker = createPhotoBroker({
-      uses,
-      limitBytes: canShare ? plan.memory.photoBytes : 0,
-      expected,
-    })
-    // What the photos take is known now: the run's peak, often below what the plan left them.
-    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0)
+    const labelBytes = (seen?.labels ?? []).reduce((n, runs) => n + runs.byteLength, 0)
+    const room = canShare ? orthoPhotoRoom(plan.memory, labelBytes) : 0
+    const broker = createPhotoBroker({ uses, limitBytes: room, expected })
+    // What the photos and the labels take is known now: the run's peak, often below what the
+    // plan left them, and its temporary files.
+    const peak = orthoPeakBytes(plan.memory, canShare ? photosBytes : 0, labelBytes)
     if (!step.reserve(peak)) throw step.refusal(peak, 'ortho')
+    const filesBytes = canShare ? orthoFilesBytes(plan.memory, photosBytes, labelBytes) : photosBytes
+    log(
+      `Orthophoto: ${formatBytes(photosBytes)} of the photos is read, ${formatBytes(room)} may stay in memory` +
+        (filesBytes ? `, about ${formatBytes(filesBytes)} goes to temporary files` : '') +
+        (mosaic ? `; the labels take ${formatBytes(labelBytes)} (planned ${formatBytes(plan.memory.labelBytes)})` : ''),
+      'debug',
+      'Products',
+    )
+    const short = filesBytes ? orthoStorageShortage(filesBytes, await navigator.storage?.estimate?.()) : null
+    if (short) throw short
+    // Where the workers share memory they all have the labels, as a group may change hands;
+    // else each gets those of its own groups.
+    const labelsFor = (list) => {
+      if (!mosaic || canShare) return seen
+      const own = { ...seen, labels: [], users: [] }
+      for (const bi of list.flatMap((gi) => plan.groupBlockLists[gi])) {
+        own.labels[bi] = seen.labels[bi]
+        own.users[bi] = seen.users[bi]
+      }
+      return own
+    }
 
     const nBlocks = Math.ceil(width / plan.memory.blockSize) * Math.ceil(height / plan.memory.blockSize)
     // Groups finish their blocks in bursts: the map visits give the time left.
@@ -1007,14 +1034,14 @@ export function createProductRuns({
         worker = k + 1
       // (a reply to a worker that a Cancel ended has nobody to reach)
       const reply = (r) => workerOrthoReply(token, r, worker).catch(() => {})
-      return workerOrthoShare([shared, plan, list, { claims, mosaic: seen, token }], {
+      return workerOrthoShare([shared, plan, list, { claims, mosaic: labelsFor(list), token, filesBytes }], {
         worker,
         onLog,
         onProgress: progress,
         onPhoto: (what, ...args) => {
-          if (what !== 'ask') return broker[what](...args)
-          const [mi, ask] = args
-          broker.ask(mi).then((answer) => reply({ ask, answer }))
+          if (what !== 'ask' && what !== 'fits') return broker[what](...args)
+          const [mi, ask, bytes] = args
+          Promise.resolve(broker[what](mi, bytes)).then((answer) => reply({ ask, answer }))
         },
         onBlock: (b) => {
           // The worker goes on once the block is in the GeoTIFF (its back-pressure), or could

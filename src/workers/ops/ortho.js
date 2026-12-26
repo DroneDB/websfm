@@ -5,14 +5,19 @@
 import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
-import { orthoPeakBytes, planOrthoMemory } from '../../core/products/orthoMemory.js'
-import { createNeeds, cutBytesExpected } from '../../core/products/orthoCrops.js'
+import {
+  orthoFilesBytes,
+  orthoPeakBytes,
+  orthoStorageShortage,
+  planOrthoMemory,
+} from '../../core/products/orthoMemory.js'
+import { createNeeds, cutBytesExpected, needsBytes, wholeCutBytes } from '../../core/products/orthoCrops.js'
 import { createPhotoClient } from '../../core/products/orthoPhotos.js'
 import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
 import { sharedArrays } from '../../core/bigArray.js'
 import { RASTER_TUNING } from '../../core/tuning.js'
-import { MAX_SEAM_CELLS, surveyOwnColour, surveyStepCells } from '../../core/products/orthoMosaic.js'
+import { MAX_SEAM_CELLS, gainStep, surveyOwnColour, surveyStepCells } from '../../core/products/orthoMosaic.js'
 import { makeSampleMap } from '../../core/sfm/displayFrame.js'
 import { packRgb } from '../../core/products/undistort.js'
 import { describeOrthoStats, createOrthoStats } from '../../core/eval/orthoStats.js'
@@ -118,6 +123,7 @@ function makePhotoLoader(images, rasterize, emit) {
 // Workers can read each other's memory only on a cross-origin isolated page.
 const canShare = () => typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated !== false
 const sharedBytes = (n) => new Uint8Array(new SharedArrayBuffer(n))
+const bytesOf = (a) => a?.byteLength ?? 0
 
 // The run's temporary files for photos (utils/opfs/orthoSpill.js), a read the browser
 // refuses memory for told apart as the loader tells a decode.
@@ -136,8 +142,10 @@ function spillFiles(folder) {
 }
 
 // The run's projected peak, told to the page: its plan with `photos` bytes kept of the
-// photos, which are known only once a mosaic's cells are labelled.
-const reserve = (emit, memory, photos) => emit('reserve', [{ step: 'ortho', bytes: orthoPeakBytes(memory, photos) }])
+// photos and `labels` bytes of labels, which are known only once a mosaic's cells are
+// labelled.
+const reserve = (emit, memory, photos, labels = 0) =>
+  emit('reserve', [{ step: 'ortho', bytes: orthoPeakBytes(memory, photos, labels) }])
 
 // The ortho's preview is at most 2,048 px a side (the viewers draw the tiles for detail).
 const PREVIEW_MAX = 2048
@@ -156,15 +164,19 @@ function paintSeams(rgba, labels, w, h) {
 }
 
 // A photo's size at the scale the loader decodes it for a map with `mapPxPerCell` (about 2
-// photo px per ortho cell, makePhotoLoader): its full-resolution K puts the principal point
-// near the centre, so 2·cx × 2·cy is about the native size.
-// → { native, px, perMapPx } (pixels, and decoded pixels per depth-map pixel along a side)
+// photo px per ortho cell, makePhotoLoader). Without its size in the image, its
+// full-resolution K puts the principal point near the centre: 2·cx × 2·cy is about it.
+// → { native, px, perMapPx, bytes } (pixels, decoded pixels, the same per depth-map pixel
+//   along a side, and the most that is kept of the decoded photo)
 function photoSize(im, m, mapPxPerCell) {
-  if (!im?.K) return { native: 0, px: 0, perMapPx: 0 }
-  const native = Math.ceil(2 * im.K.cx) * Math.ceil(2 * im.K.cy)
+  if (!im?.K) return { native: 0, px: 0, perMapPx: 0, bytes: 0 }
+  const w = im.width > 0 ? im.width : Math.ceil(2 * im.K.cx),
+    h = im.height > 0 ? im.height : Math.ceil(2 * im.K.cy)
   const s = m.K.fx / im.K.fx
   const scale = mapPxPerCell > 0 ? Math.min(1, (2 * s) / mapPxPerCell) : 1
-  return { native, px: Math.ceil(native * scale * scale), perMapPx: scale / s }
+  const sw = Math.min(w, Math.ceil(w * scale) + 1),
+    sh = Math.min(h, Math.ceil(h * scale) + 1)
+  return { native: w * h, px: sw * sh, perMapPx: scale / s, bytes: wholeCutBytes(sw, sh) }
 }
 // What one decode holds at its peak (compute.worker.js rasterize): the file, the whole
 // photo as a bitmap, and at the decode's scale a canvas and the pixels read back from it,
@@ -175,6 +187,27 @@ function decodeBytes(im, m, mapPxPerCell) {
   const { native, px } = photoSize(im, m, mapPxPerCell)
   if (isPyramid(im?.url)) return 4 * Math.min(native, 4 * px) + 4 * px
   return native * (4 + FILE_BYTES_PER_PX) + 8 * px
+}
+
+// The error of a run whose files do not fit in the browser's storage, before it needs them.
+async function checkStorage(bytes) {
+  const estimate = bytes > 0 ? await globalThis.navigator?.storage?.estimate?.() : null
+  const short = orthoStorageShortage(bytes, estimate)
+  if (short) throw short
+}
+
+// The planning worker's surface as all the workers read it: in shared memory, where they can.
+function shareGrid({ data, mask, ...grid }) {
+  const [sharedData, sharedMask] = sharedArrays(
+    [
+      [Float32Array, data.length],
+      [Uint8Array, mask.length],
+    ],
+    { minBytes: 0 },
+  )
+  sharedData.set(data)
+  sharedMask.set(mask)
+  return { ...grid, data: sharedData, mask: sharedMask }
 }
 
 // Ortho ops over the injected photo decoder.
@@ -332,6 +365,14 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
     const built = buildSurfaceGrid(surface, quiet ? () => {} : emit)
     const { frame, label } = built
+    // What the surface was made of goes, and with a shared copy the grid it was made as, or
+    // the run would hold both.
+    const setup = quiet ? 0 : 3 * bytesOf(surface.pos) + bytesOf(surface.idx) + bytesOf(surface.framePoints)
+    if (split && canShare()) {
+      built.grid = shareGrid(built.grid)
+      if (surface.grid) surface.grid = { frame: surface.grid.frame }
+    }
+    if (surface.kind !== 'dem') surface.pos = surface.idx = surface.framePoints = null
     const unit = frameUnitName(frame.unit)
     // The ortho's own GSD is independent of the surface's: a coarse surface is
     // plenty for reprojection while the ortho wants image resolution. Its heights are
@@ -384,8 +425,9 @@ export function makeOrthoOps({ rasterize } = {}) {
         most = (list) => list.reduce((n, v) => Math.max(n, v), 0)
       const surveys = settings.blend === 'mosaic' && (settings.colourBalance || settings.seamline === 'graphcut')
       const step = surveys ? surveyStepCells(width, height, settings) : 0
-      const kept = maps.map((m) => 3 * photoSize(photoOf.get(m.uuid), m, pxPerCell(m)).px)
+      const kept = maps.map((m) => photoSize(photoOf.get(m.uuid), m, pxPerCell(m)).bytes)
       const normalBlock = orthoBlockSize(width, height)
+      const perPoint = gainStep(width, height) ** 2 // cells
       const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : Infinity
       const cells = built.grid.width * built.grid.height
       const fit = planOrthoMemory({
@@ -396,14 +438,13 @@ export function makeOrthoOps({ rasterize } = {}) {
         height,
         settings,
         normalBlock,
+        shared: canShare(),
         surface: cells * 5,
-        sharedSurface: canShare(),
-        // The overviews of the GeoTIFF and its preview, and the maps of a project whose depth
-        // maps are not saved: this worker got a copy of them.
-        fixed:
-          Math.ceil(width / 8) * Math.ceil(height / 8) * 4 +
-          PREVIEW_MAX * PREVIEW_MAX * 4 +
-          (streamed ? 0 : sum(maps.map((m) => m.width * m.height * 11))),
+        setup,
+        // The maps of a project whose depth maps are not saved: this worker got a copy of them.
+        fixed: streamed ? 0 : sum(maps.map((m) => m.width * m.height * 11)),
+        preview: Math.min(width, PREVIEW_MAX) * Math.min(height, PREVIEW_MAX) * 4,
+        marks: needsBytes(maps),
         map: streamed ? most(maps.map(mapBytes)) : 0,
         maps: streamed ? sum(maps.map(mapBytes)) : 0,
         surveyMap: streamed && surveys ? most(maps.map((m) => m.width * m.height * (cost ? 11 : 7))) : 0,
@@ -415,6 +456,10 @@ export function makeOrthoOps({ rasterize } = {}) {
               }),
             )
           : 0,
+        // The lattice cells a map covers: its pixels, at its pixels a cell.
+        sightings: sum(
+          maps.map((m) => Math.min(width * height, (m.width * m.height) / (pxPerCell(m) || 1) ** 2) / perPoint),
+        ),
         decode: most(maps.map((m) => decodeBytes(photoOf.get(m.uuid), m, pxPerCell(m)))),
         photo: most(kept),
         photos: sum(kept),
@@ -431,7 +476,7 @@ export function makeOrthoOps({ rasterize } = {}) {
             'photo decodes': parts.decodes,
             'depth maps': parts.maps,
             'decoded photos': parts.photos,
-            'the rest': parts.fixed + parts.labels,
+            'the rest': parts.rest,
           })
             .map(([k, v]) => `${k} ${formatBytes(v)}`)
             .join(', ') +
@@ -485,6 +530,7 @@ export function makeOrthoOps({ rasterize } = {}) {
     normalBlock: ctx.memory.normalBlock,
     cacheBytes: ctx.memory.cacheBytes,
     photoBytes: ctx.memory.photoBytes,
+    labelBytes: ctx.memory.labelBytes,
     photoExpected: (mi, need) => photoCutBytes(ctx, mi, need),
     mapsResident: !ctx.streamed,
     photoPrefetch: ctx.memory.photoPrefetch,
@@ -498,8 +544,8 @@ export function makeOrthoOps({ rasterize } = {}) {
   // What is kept of map mi's photo for what the blocks read of it (null: all of it).
   function photoCutBytes(ctx, mi, need) {
     const m = ctx.maps[mi]
-    const { px, perMapPx } = photoSize(ctx.photoOf.get(m.uuid), m, ctx.pxPerCell(m))
-    return Math.min(3 * px, cutBytesExpected(need, m, perMapPx))
+    const { bytes, perMapPx } = photoSize(ctx.photoOf.get(m.uuid), m, ctx.pxPerCell(m))
+    return Math.min(bytes, cutBytesExpected(need, m, perMapPx))
   }
 
   // The GeoTIFF the blocks are written into.
@@ -560,12 +606,13 @@ export function makeOrthoOps({ rasterize } = {}) {
     if (decode) {
       const meanScale = decode.decoded ? decode.scaleSum / decode.decoded : 0
       const { photos } = res
+      const fellBack = decode.fellBack + (photos?.fellBack ?? 0)
       const photosUsed = res.colourMaps.filter((mi) => photoOf.has(maps[mi].uuid)).length
       emit('log', [
         `Orthophoto: colour from the source photos: ${pluralize(decode.decoded, 'photo decode')} for ` +
           `${pluralize(photosUsed, 'photo')} used (at least ${photosUsed} needed), at ` +
           `${(100 * meanScale).toFixed(0)}% of native on average (≈ 2 photo px per ortho cell, at most native)` +
-          `${decode.fellBack ? `, ${decode.fellBack} from depth-map colour (photo unavailable)` : ''}` +
+          `${fellBack ? `, ${fellBack} from depth-map colour (photo unavailable)` : ''}` +
           (photos?.spilled
             ? `; ${photos.spilled} kept in temporary files (${formatBytes(photos.spilledBytes)}, ${pluralize(photos.spillReads, 'read')})`
             : '') +
@@ -790,7 +837,10 @@ export function makeOrthoOps({ rasterize } = {}) {
         loadStatsImage: ctx.loadStatsImage,
         spill: ctx.spill,
         warn: ctx.warn,
-        onPhotos: (bytes) => reserve(emit, ctx.memory, bytes),
+        onPhotos: (bytes, labels) => {
+          reserve(emit, ctx.memory, bytes, labels)
+          return checkStorage(orthoFilesBytes(ctx.memory, bytes, labels))
+        },
         onProgress: (d, t, survey) => prog.progress(d, t, survey),
         onGroup: (gi, n, size) => prog.group(gi, n, size),
         onBlocksStart: (count) => prog.blocksStart(count),
@@ -838,22 +888,6 @@ export function makeOrthoOps({ rasterize } = {}) {
       },
     )
     const want = ctx.memory.workers
-    // The surface for all the workers to read, where they can: else each makes its own.
-    const { data, mask, ...grid } = ctx.built.grid
-    let built = null
-    if (canShare()) {
-      const [sharedData, sharedMask] = sharedArrays(
-        [
-          [Float32Array, data.length],
-          [Uint8Array, mask.length],
-        ],
-        { minBytes: 0 },
-      )
-      sharedData.set(data)
-      sharedMask.set(mask)
-      built = { ...grid, data: sharedData, mask: sharedMask }
-      ctx.built = { ...ctx.built, grid: built }
-    }
     orthoSession = {
       ctx,
       builder: orthoBuilder(ctx),
@@ -889,12 +923,13 @@ export function makeOrthoOps({ rasterize } = {}) {
         plan: {
           ...plan,
           memory: ctx.memory,
-          built,
+          // The surface for all the workers to read, where they can: else each makes its own.
+          built: canShare() ? ctx.built.grid : null,
           // What is kept of each photo when nothing says which part is read (bytes), and per
           // depth-map pixel along a side (photo px).
           photoSizes: ctx.maps.map((m) => {
-            const { px, perMapPx } = photoSize(ctx.photoOf.get(m.uuid), m, ctx.pxPerCell(m))
-            return { bytes: 3 * px, perMapPx }
+            const { bytes, perMapPx } = photoSize(ctx.photoOf.get(m.uuid), m, ctx.pxPerCell(m))
+            return { bytes, perMapPx }
           }),
         },
         shares,
@@ -951,25 +986,31 @@ export function makeOrthoOps({ rasterize } = {}) {
   // can share memory: a group of this list that another worker claimed first is skipped.
   // `mosaic`: { labels, users, needs } of all the workers' orthoLabels, or null.
   // The photos are the run's: the page keeps the broker (core/products/orthoPhotos.js), and
-  // this side asks it with 'photo' events, answered by orthoReply.
+  // this side asks it with 'photo' events, answered by orthoReply. `filesBytes`: what the
+  // run's temporary files take, about.
   // The share ends once its last block is written, or a worker that then takes another one
   // would have more blocks waiting than that.
-  async function orthoShare([input, plan, groupIndices, { claims = null, mosaic = null, token }], { emit }) {
+  async function orthoShare(
+    [input, plan, groupIndices, { claims = null, mosaic = null, token, filesBytes = 0 }],
+    { emit },
+  ) {
     const ctx = await shareSetup(input, plan, emit)
     const replies = { written: 0, wake: null, asks: new Map() }
     shareReplies.set(token, replies)
     let sent = 0,
       askId = 0
+    const question = (what, mi, bytes) =>
+      new Promise((resolve) => {
+        replies.asks.set(askId, resolve)
+        emit('photo', [what, mi, askId++, bytes])
+      })
     // Until at most `waiting` of the blocks sent are not written.
     const caughtUp = async (waiting) => {
       while (sent - replies.written > waiting) await new Promise((resolve) => (replies.wake = resolve))
     }
     const broker = {
-      ask: (mi) =>
-        new Promise((resolve) => {
-          replies.asks.set(askId, resolve)
-          emit('photo', ['ask', mi, askId++])
-        }),
+      ask: (mi) => question('ask', mi),
+      fits: (mi, bytes) => question('fits', mi, bytes),
       put: (mi, value, bytes) => emit('photo', ['put', mi, value, bytes]),
       giveUp: (mi) => emit('photo', ['giveUp', mi]),
       used: (list) => emit('photo', ['used', list]),
@@ -981,6 +1022,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       mapOf: ctx.loadImage?.mapOf,
       alloc: canShare() ? sharedBytes : undefined,
       spill: ctx.spill,
+      filesBytes,
       warn: ctx.warn,
     })
     try {
@@ -1018,8 +1060,9 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
   }
 
-  // The page to a running share: a block of it is written (`written`), or a photo it asked
-  // for (`ask`, the id of its question) is there, or is its to decode.
+  // The page to a running share: a block of it is written (`written`), or the answer to a
+  // question about a photo (`ask`, the question's id): it is there, or is its to decode, or
+  // it fits in the memory.
   async function orthoReply([token, { ask = null, answer = null, written = false }]) {
     const r = shareReplies.get(token)
     if (!r) return { result: false }
@@ -1076,7 +1119,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       photos: {
         peakBytes: run.photosPeakBytes,
         ...Object.fromEntries(
-          ['again', 'spilled', 'spilledBytes', 'spillReads'].map((k) => [
+          ['again', 'spilled', 'spilledBytes', 'spillReads', 'fellBack'].map((k) => [
             k,
             sum(
               k,

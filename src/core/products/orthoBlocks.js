@@ -9,6 +9,7 @@ import { sampleSurfaceWindow } from './surface.js'
 import { boxReachesMap, newLabels } from './orthoWindow.js'
 import { createMultiband } from './multiband.js'
 import { fillArray } from '../bigArray.js'
+import { ORTHO_TILE } from './rasterSize.js'
 
 export const ORTHO_BLOCK = 2048
 // A split ortho's block side (workers/ops/ortho.js orthoPlan): ORTHO_BLOCK, halved
@@ -40,7 +41,7 @@ export function maxWindow(W, H, B, halo, align) {
 // The block layout and per-cell working bytes of a tiled run, for the caller's preflight.
 // Per extended-window cell: height 4 + mask 1 + rgba 4 + label 2 + the gap fill's sample
 // flags 1 + the stats' luma 4, plus the blend's state: 8 'best' / 32 'average' / for
-// 'mosaic' raw + smoothing labels 4, score 8, sums 16, fallback 12, flags 1, distance 2,
+// 'mosaic' raw, final + smoothing labels 6, score 8, sums 16, fallback 12, flags 1, distance 2,
 // and for multiband its pyramids (multiband.js). Per core cell the handed-out copies,
 // rgba 4 + label 2. `stage`: of a mosaic split over workers, 'labels' is the label pass
 // alone (no colour, pyramids or core copies) and 'colour' the passes after it (no score).
@@ -77,7 +78,7 @@ export function orthoBlockBytes({
   const { ew, eh } = maxWindow(width, height, blockSize, halo, mode.align)
   // height 4 + mask 1 + raw, label and smoothing labels 6 + score 8
   if (stage === 'labels') return ew * eh * 19
-  const state = blend === 'average' ? 32 : blend === 'mosaic' ? 4 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
+  const state = blend === 'average' ? 32 : blend === 'mosaic' ? 6 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
   const pyramids = mode.multiband ? MULTIBAND_BYTES_PER_CELL : 0
   return ew * eh * (4 + 1 + 4 + state + pyramids + 2 + 1 + 4) + orthoCoreBytes({ width, height, blockSize })
 }
@@ -86,12 +87,27 @@ export function orthoBlockBytes({
 export const orthoCoreBytes = ({ width, height, blockSize = ORTHO_BLOCK }) =>
   6 * Math.min(width, blockSize) * Math.min(height, blockSize)
 
+/** What the writer makes of a finished block before its tiles are compressed: the tiles of
+ *  the levels cut from it and the block halved for each (geotiff.js createCogBuilder). */
+export function orthoWriterBytes({ width, height, blockSize = ORTHO_BLOCK }) {
+  const side = (v) => Math.ceil(Math.min(v, blockSize) / ORTHO_TILE) * ORTHO_TILE
+  return Math.ceil((4 * side(width) * side(height) * 5) / 3)
+}
+
+/** The first level of the GeoTIFF whose tiles span several blocks: the writer keeps it whole. */
+export function orthoOverviewBytes({ width, height, blockSize = ORTHO_BLOCK }) {
+  let f = 1
+  while ((blockSize / f) % ORTHO_TILE === 0) f *= 2
+  return 4 * Math.ceil(width / f) * Math.ceil(height / f)
+}
+
 // The graph-cut survey before the blocks: per coarse cell its height + mask, the
-// candidates (image 2, footprint 4, colour 3, data cost 4 each) and the solver's labels
-// and flags (~8), plus a min-cut graph over at most the whole coarse grid (~60 B/node).
+// candidates (their count 1; image 2, footprint 4, colour 3, data cost 4 each) and the
+// solver's labels, slots, edges and flags (35), plus a min-cut graph over at most the whole
+// coarse grid (58 B/node).
 export function orthoSeamSurveyBytes(width, height) {
   const { cw, ch } = seamGrid(width, height)
-  return cw * ch * (5 + SEAM_CANDIDATES * 13 + 8 + 60)
+  return cw * ch * (5 + 1 + SEAM_CANDIDATES * 13 + 35) + (cw + 2) * (ch + 2) * 58
 }
 
 // A tiled run's pre-pass (orthorectifyTiled): the grid's height range and mean (row-major,

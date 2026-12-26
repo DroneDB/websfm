@@ -1,0 +1,109 @@
+import { deflateSync } from 'node:zlib'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createProductRuns } from './productRuns.js'
+import { createPool, makeScene, orthoRuns, pixelDigest, randomSchedule } from './orthoRun.testutil.js'
+import { fakeDisk } from '../../utils/opfs/orthoSpill.testutil.js'
+
+const at = vi.hoisted(() => ({ pool: null, disk: null }))
+// Blocks of 32 cells, in tiles of 16: many groups of blocks over a small ortho.
+vi.mock('../../core/products/rasterSize.js', async (original) => ({ ...(await original()), ORTHO_TILE: 16 }))
+vi.mock('../../core/products/orthoBlocks.js', async (original) => ({
+  ...(await original()),
+  ORTHO_BLOCK_MIN: 32,
+  orthoBlockSize: () => 32,
+}))
+vi.mock('../../workers/rasterPreview.js', () => ({ rasterToPng: async () => new Blob(['png']) }))
+vi.mock('../../workers/deflateTile.js', () => ({
+  deflateTile: async (bytes) => deflateSync(bytes),
+}))
+vi.mock('../../workers/computeClient.js', async () =>
+  (await import('./orthoRun.testutil.js')).poolClient(() => at.pool),
+)
+vi.mock('../../utils/opfs/orthoSpill.js', async () =>
+  (await import('../../utils/opfs/orthoSpill.testutil.js')).diskFiles(() => at.disk),
+)
+
+// A depth map's file, read when the schedule comes to it.
+class ScheduledFile extends Blob {
+  constructor(blob, bytes, schedule) {
+    super([])
+    Object.assign(this, { bytes, schedule })
+    Object.defineProperty(this, 'size', { value: blob.size })
+  }
+  async arrayBuffer() {
+    await this.schedule.wait('read a map')
+    return this.bytes.slice(0)
+  }
+}
+
+const scene = makeScene()
+beforeAll(async () => {
+  setActivePinia(createPinia())
+  vi.stubGlobal('ImageData', class {})
+  vi.stubGlobal('crossOriginIsolated', true)
+  vi.stubGlobal('navigator', { storage: { estimate: async () => ({ quota: 1e12, usage: 0 }) } })
+  for (const m of scene.maps) for (const f of Object.values(m.files)) f.bytes = await f.arrayBuffer()
+})
+afterAll(() => vi.unstubAllGlobals())
+
+const filesOn = (schedule) =>
+  scene.maps.map((m) => ({
+    ...m,
+    files: Object.fromEntries(Object.entries(m.files).map(([k, f]) => [k, new ScheduledFile(f, f.bytes, schedule)])),
+  }))
+
+// The plan gives way to the seed's: how many workers, how much memory for the photos (none, a
+// few, most, all) and for the depth maps of each worker, how many photos ahead. Each photo is
+// refused once by a third of the seeds, as by a browser that is short of memory.
+async function runOnce(seed, settings) {
+  const schedule = randomSchedule(seed)
+  const pick = (list) => list[Math.floor(schedule.random() * list.length)]
+  const orthoWorkers = pick([2, 3, 4, 5, 6, 7])
+  const memory = {
+    photoBytes: pick([0, 60e3, 200e3, 1e9]),
+    cacheBytes: pick([1, 2e6, 1e9]),
+    photoPrefetch: pick([1, 2, 4]),
+  }
+  const refusals = new Set(pick([true, false, false]) ? scene.maps.keys() : [])
+  at.disk = fakeDisk({ schedule })
+  at.pool = createPool({
+    writeMs: 1,
+    schedule,
+    replan: (plan) => Object.assign(plan.memory, memory),
+    refuse: (k) => refusals.delete(k),
+  })
+  const runs = orthoRuns(createProductRuns, { ...scene, maps: filesOn(schedule) })
+  const { record, lines } = await schedule.run(
+    () => runs.run({ gsd: 1, groupBlocks: 1, ...settings, orthoWorkers, pixels: false }),
+    () => at.pool.busy(),
+  )
+  if (!record) throw new Error(lines.at(-1))
+  return { digest: await pixelDigest(record.cog), log: lines.join('\n'), spilled: at.disk.written }
+}
+
+describe('an orthophoto whose messages, decodes, reads and writes come in any order', () => {
+  // Nothing in a run waits for another photo, block or worker in a circle: whoever is to
+  // decode a photo waits for no other (orthoPhotos.js). A run that stops says who waits.
+  it.each([
+    ['the best view', 200, { blend: 'best' }],
+    ['a multiband mosaic', 60, { blend: 'mosaic', seamline: 'nadir', seamBlend: 'multiband', blendLevels: 2 }],
+  ])(
+    'ends, with each photo decoded once and the same pixels: %s',
+    async (_, seeds, settings) => {
+      let first = null,
+        stolen = 0,
+        spilled = 0
+      for (let seed = 1; seed <= seeds; seed++) {
+        const got = await runOnce(seed, settings)
+        first ??= got.digest
+        expect([seed, got.digest]).toEqual([seed, first])
+        expect(got.log).toMatch(/ 10 photo decodes for 10 photos used/)
+        stolen += /offered to workers that finished early/.test(got.log)
+        spilled += got.spilled > 0
+      }
+      expect(Math.min(stolen, spilled)).toBeGreaterThan(seeds / 8)
+    },
+    240_000,
+  )
+})

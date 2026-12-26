@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 
 import initMatching, { match_descriptors } from '../../wasm/matching/matching.js'
 import { matchDescriptors } from './bruteforce.js'
@@ -36,9 +36,12 @@ describe('matchDescriptors (SIMD wasm)', () => {
   it('gives the matcher’s own output, warm-up or not', async () => {
     const A = pack([oneHot(0), oneHot(40), oneHot(127)])
     const B = pack([oneHot(0, 101), oneHot(40, 99), oneHot(127, 100)])
+    const debug = vi.spyOn(console, 'debug')
     const bare = match_descriptors(A, B, DESC, 0.75, true)
     const { matches } = await matchDescriptors(A, B, { ratioThreshold: 0.75, crossCheck: true })
     expect(matches.flatMap((m) => [m.ia, m.ib, m.dist])).toEqual(Array.from(bare))
+    expect(debug).not.toHaveBeenCalled() // no warm-up failure was reported
+    debug.mockRestore()
   })
 
   it('matches each descriptor to its near-identical counterpart', async () => {

@@ -1,29 +1,18 @@
 import init, { verify_matches_hf } from '../../wasm/matching/matching.js'
-import { initAndWarmUp } from '../wasmWarmUp.js'
 
 // Geometric verification gate shared by BOTH matcher paths — brute-force
 // (bruteforce.js) and learned LightGlue (lightglue.js) output both flow through
 // verifyMatches (F-RANSAC) + inlierSpread before a pair counts as verified.
 
+let initPromise = null
+
 // verify_matches_hf's `verifier` argument.
 const VERIFIER_CODE = { ransac: 0, magsac: 1 }
 
-// The warm-up (core/wasmWarmUp.js) of the verifier the first call asks for: 64 made-up
-// points of two views of a scene with depth, every fourth one an outlier.
-const ensureWasm = initAndWarmUp(init, (verifier) => {
-  const n = 64
-  const ptsA = new Float32Array(n * 2),
-    ptsB = new Float32Array(n * 2)
-  for (let i = 0; i < n; i++) {
-    const x = ((i * 37) % 64) - 32,
-      y = ((i * 23) % 64) - 32,
-      z = 100 + ((i * 11) % 64)
-    ptsA.set([500 + (1000 * x) / z, 500 + (1000 * y) / z], i * 2)
-    ptsB.set([500 + (1000 * (x - 8)) / z, 500 + (1000 * y) / z + (i % 4 === 0 ? 40 + i : 0)], i * 2)
-  }
-  const order = Uint32Array.from({ length: n }, (_, i) => i)
-  verify_matches_hf(ptsA, ptsB, 2, 1000, 0, verifier, order)
-})
+function ensureWasm() {
+  if (!initPromise) initPromise = init()
+  return initPromise
+}
 
 /**
  * Fundamental matrix estimation (RANSAC or MAGSAC++, `options.verifier`) on a set
@@ -95,8 +84,7 @@ export async function verifyPointPairs(ptsA, ptsB, options = {}) {
   // inliers taken within ransacThreshPx of the model either way.
   // order: the rows best first (qualityOrder), for PROSAC sampling; null ⇒ uniform.
   const { ransacThreshPx = 2.0, maxIters = 10000, hSkipBelow = 0, verifier = 'ransac', order = null } = options
-  const verifierCode = VERIFIER_CODE[verifier] ?? VERIFIER_CODE.ransac
-  await ensureWasm(verifierCode)
+  await ensureWasm()
 
   if (ptsA.length / 2 < 8) return null
 
@@ -107,7 +95,7 @@ export async function verifyPointPairs(ptsA, ptsB, options = {}) {
     ransacThreshPx,
     maxIters,
     hSkipBelow,
-    verifierCode,
+    VERIFIER_CODE[verifier] ?? 0,
     order ?? new Uint32Array(0),
   )
   if (raw.length === 0) return null

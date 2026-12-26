@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { initSync, detect_sift } from '../../wasm/detection/sift.js'
@@ -36,9 +36,12 @@ describe('detectSift', () => {
     const w = 96,
       h = 80,
       img = texture(w, h)
+    const debug = vi.spyOn(console, 'debug')
     const bare = detect_sift(new Uint8Array(img.buffer), w, h, 0.01, 200, 1, true)
     const { flat } = await detectSift(img, w, h, { maxKeypoints: 200, subpixel: true })
     expect(Array.from(flat)).toEqual(Array.from(bare))
+    expect(debug).not.toHaveBeenCalled() // no warm-up failure was reported
+    debug.mockRestore()
   })
 
   it('reads a view at its byteOffset, as a copy of it', async () => {

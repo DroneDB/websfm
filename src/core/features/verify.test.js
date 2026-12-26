@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, it, expect } from 'vitest'
 
-import initMatching, { verify_matches_hf } from '../../wasm/matching/matching.js'
+import initMatching from '../../wasm/matching/matching.js'
 import { verifyMatches, verifyPointPairs, packMatchedPoints, inlierSpread } from './verify.js'
 import { keypointsFromObjects as K } from './keypoints.js'
 
@@ -46,18 +46,6 @@ describe('verifyMatches (F + H-vs-F degeneracy)', () => {
     }
     return { kpsA, kpsB, matches }
   }
-
-  // Before any other verification of the file: the direct calls run before the module's
-  // warm-up has.
-  it('gives the verifier’s own output, warm-up or not', async () => {
-    const { kpsA, kpsB, matches } = scene(false)
-    const { ptsA, ptsB } = packMatchedPoints(K(kpsA), K(kpsB), matches)
-    for (const [verifier, code] of Object.entries({ ransac: 0, magsac: 1 })) {
-      const bare = verify_matches_hf(ptsA, ptsB, 2, 2000, 0, code, new Uint32Array(0))
-      const res = await verifyPointPairs(ptsA, ptsB, { ransacThreshPx: 2, maxIters: 2000, verifier })
-      expect([...res.F.flat(), res.hInlierCount, ...res.inlierMask]).toEqual(Array.from(bare))
-    }
-  })
 
   it('reports a homography inlier count alongside the fundamental inliers', async () => {
     const { kpsA, kpsB, matches } = scene(false)

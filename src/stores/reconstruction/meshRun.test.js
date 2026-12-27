@@ -30,7 +30,7 @@ vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => noti
 
 const { createMeshRun } = await import('./meshRun.js')
 const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js')
-const { markSolveMemory } = await import('../../core/products/meshQuality.js')
+const { THREADS_FAILED, markSolveMemory } = await import('../../core/products/meshQuality.js')
 
 const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
 const share = (n) => {
@@ -155,6 +155,22 @@ describe('Build Mesh over the pool', () => {
     expect(asked).toEqual([
       [32, 5, 6, 0],
       [64, 8, 9, 1],
+    ])
+    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+
+  it('solves again on a fresh worker without threads after the threaded solver failed', async () => {
+    const asked = []
+    pool.solve = (input) => {
+      asked.push([input.threads ?? true, pool.calls.filter(([c]) => c === 'fresh').length])
+      if (asked.length === 1) throw Object.assign(new Error('a thread of it stopped'), { code: THREADS_FAILED })
+      return { solved: {} }
+    }
+    const { deps, run } = setup()
+    await run.generateMesh(budget(12))
+    expect(asked).toEqual([
+      [true, 0],
+      [false, 1],
     ])
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })

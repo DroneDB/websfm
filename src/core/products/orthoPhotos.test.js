@@ -254,12 +254,20 @@ const inShared = (n) => new Uint8Array(new SharedArrayBuffer(n))
 
 // As the store and the workers' ops do it: a plan, the labels of every group, then the
 // colour, two workers on opposite ends of the groups (or taking them in turn) with one claim table
-// and one broker.
+// and one broker. `last`: this worker gives its first block back only when the other one has
+// done all the other groups, however fast the two are.
 async function split(
   frame,
   opts,
   load,
-  { slow = [0, 0], spill = fakeSpill(), limitBytes = Infinity, channel = () => (fn) => fn(), sameEnd = false } = {},
+  {
+    slow = [0, 0],
+    last = null,
+    spill = fakeSpill(),
+    limitBytes = Infinity,
+    channel = () => (fn) => fn(),
+    sameEnd = false,
+  } = {},
 ) {
   const stats = decoder()
   const { plan } = structuredClone(
@@ -323,16 +331,19 @@ async function split(
       spill,
     })
   const out = canvas()
+  let otherDone
+  const other = new Promise((resolve) => (otherDone = resolve))
   const parts = await both((k, groupIndices, claims) =>
     build(
       frame,
       { ...shared, groupIndices, claims, stage: 'colour', labels, users },
       { photos: photosOf(k) },
       async (b) => {
+        if (k === last) await other
         await new Promise((resolve) => setTimeout(resolve, slow[k]))
         out.onBlock(b)
       },
-    ),
+    ).finally(() => k !== last && otherDone()),
   )
   for (const port of links.flat()) port.close()
   return { parts, digest: digest(out), broker, made, written, groups: plan.groups }
@@ -357,9 +368,9 @@ describe('an orthophoto split over workers decodes each photo once', () => {
 
   it('makes no more memory for the photos than was held at once, also with one worker done early', async () => {
     const [, v, digestOf] = variants[2]
-    const got = await split(flat, { ...v, blockSize: 64, normalBlock: 128 }, decoder(), { slow: [60, 0] })
+    const got = await split(flat, { ...v, blockSize: 64, normalBlock: 128 }, decoder(), { last: 0 })
     expect(got.digest).toBe(digestOf)
-    expect(got.parts[1].groups).toBeGreaterThan(got.parts[0].groups)
+    expect(got.parts.map((p) => p.groups)).toEqual([1, got.groups - 1])
     expect(got.made).toBe(got.broker.madeBytes())
     expect(got.made).toBeLessThanOrEqual(got.broker.peakBytes())
     expect(got.made).toBeLessThan(got.written) // later photos went where earlier ones were

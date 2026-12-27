@@ -3,22 +3,31 @@
 // tolerate it, while real folder-backed projects often serialize internally and
 // pay extra contention/context-switch overhead. `mapper(item, index, lane)`: the lane, 0 to
 // limit − 1, runs one operation at a time (a worker of the pool).
+// When one fails no other is begun, and the first error is thrown only once those in
+// flight have ended: a caller that is told of it can rely on nothing going on behind it
+// (it lets a lock go, or starts the next step on the same files or workers).
 export async function mapConcurrent(items, limit, mapper) {
   const list = Array.from(items || [])
   if (list.length === 0) return []
   const width = Math.max(1, Math.min(list.length, Math.floor(limit) || 1))
   const results = new Array(list.length)
   let next = 0
+  let failure = null
 
   async function worker(lane) {
-    while (true) {
+    while (!failure) {
       const index = next++
       if (index >= list.length) return
-      results[index] = await mapper(list[index], index, lane)
+      try {
+        results[index] = await mapper(list[index], index, lane)
+      } catch (error) {
+        failure ??= { error }
+      }
     }
   }
 
   await Promise.all(Array.from({ length: width }, (_, lane) => worker(lane)))
+  if (failure) throw failure.error
   return results
 }
 

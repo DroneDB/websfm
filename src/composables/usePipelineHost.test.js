@@ -15,7 +15,7 @@ import { confirmDialog } from './useConfirmations.js'
 import { useComputeSettings } from './useComputeSettings.js'
 import { useDialogSettings } from './useDialogSettings.js'
 import { usePipelineHost } from './usePipelineHost.js'
-import { runLocked } from './useRunLock.js'
+import { runLocked, withoutRuns } from './useRunLock.js'
 
 vi.mock('./useConfirmations.js', async (original) => ({ ...(await original()), confirmDialog: vi.fn() }))
 
@@ -112,9 +112,14 @@ describe('a workflow', () => {
     expect(pipeline.progress.open('Importing Cloud', 1, null, { source: 'Import' })).toBe(null)
     await vi.waitFor(() => expect(workflow.workflowRunner.pause.value?.kind).toBe('interactive'))
     expect(runLocked.value).toBe(false)
+    // Its next steps may read what a deletion would take.
+    const work = vi.fn(async () => 'done')
+    expect(await withoutRuns('Deleting', work)).toBeUndefined()
     workflow.workflowRunner.respond('stop')
     await run
     expect(runLocked.value).toBe(false)
+    expect(work).not.toHaveBeenCalled()
+    expect(await withoutRuns('Deleting', work)).toBe('done')
   })
 })
 

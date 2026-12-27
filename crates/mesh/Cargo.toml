@@ -8,13 +8,22 @@ license = "MIT"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The threaded build (src/wasm/mesh-mt, scripts/build-wasm-mt.mjs): the solve on a rayon
+# pool whose threads JS runs on workers. Needs nightly (build-std), as reconstruction's does.
+threads = ["poisson_reconstruction/threads", "dep:rayon"]
+
 [dependencies]
 wasm-bindgen = "0.2"
 nalgebra = "0.33"
 poisson_reconstruction = { path = "vendor/poisson_reconstruction" }
+rayon = { version = "1.10", optional = true }
 # NOTE: the optimized release profile (opt-level 3 / fat LTO / codegen-units 1) lives in
 # the workspace root manifest (crates/Cargo.toml) — Cargo ignores [profile.*] in member
 # crates. It already applies to this crate and the vendored solver.
+
+[dev-dependencies]
+rayon = "1.10"
 
 [lints]
 workspace = true

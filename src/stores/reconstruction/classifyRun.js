@@ -4,7 +4,13 @@ import {
   releaseIdleWorkers,
   throwIfCancelled,
 } from '../../workers/computeClient.js'
-import { classifyInTiles, planClassifyTiles, CLASSIFY_BYTES_PER_POINT } from '../../core/products/classifyTiled.js'
+import {
+  classifyInTiles,
+  planClassifyTiles,
+  CLASSIFY_BYTES_PER_POINT,
+  CLASSIFY_COPY_BYTES,
+} from '../../core/products/classifyTiled.js'
+import { classifiesAboveGround } from '../../core/products/groundFilter.js'
 import { reserveFor } from '../memory.js'
 import { bigArrayCaps, isSharedArray, sharedArrays } from '../../core/bigArray.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -43,21 +49,43 @@ function sharedPoints({ count, pos, col }) {
   return { count, pos: p, col: col ? c : null }
 }
 
+/** The classified cloud as a flat cloud: the source's own points, colours and normals,
+ *  not copies (a cloud's arrays are replaced, never written), and the new classes. */
+export const classifiedCloud = (source, classification, heightAboveGround) => ({
+  count: source.count,
+  pos: source.pos,
+  col: source.col ?? null,
+  nrm: source.nrm ?? null,
+  attributes: { ...source.attributes, classification, heightAboveGround },
+})
+
+/** What a run reads of a cloud: its positions, and its colours for the classes above the
+ *  ground. Nothing else of it is copied. */
+export const classifyReads = ({ count, pos, col = null }, settings) => ({
+  count,
+  pos,
+  col: classifiesAboveGround(settings.aboveGround) ? col : null,
+})
+
 /**
- * → the classified cloud as a flat cloud, or undefined where one worker does it
- * (`settings.split === false`, a small cloud, no shared memory). It holds the source's own
- * points, colours and normals, not copies: a cloud's arrays are replaced, never written.
+ * → the classified cloud (classifiedCloud), or undefined where one worker does it
+ * (`settings.split === false`, a small cloud, no shared memory).
  */
 export async function classifyOnPool(source, settings, { log, onProgress }) {
-  // The run's copy of the points, where they are not shared already.
-  const copyBytes = [source.pos, source.col].filter((a) => a && !isSharedArray(a)).reduce((n, a) => n + a.byteLength, 0)
-  if (settings.split === false || !splitsClassify(source.count, settings)) {
-    reserveFor({ step: 'classify', bytes: copyBytes + source.count * CLASSIFY_BYTES_PER_POINT })
-    return undefined
-  }
-  const t0 = performance.now()
   if (source.attributes?.classification)
     log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
+  const reads = classifyReads(source, settings)
+  const arrays = [reads.pos, reads.col].filter(Boolean)
+  const bytesOf = (list) => list.reduce((n, a) => n + a.byteLength, 0)
+  if (settings.split === false || !splitsClassify(source.count, settings)) {
+    // The one worker is sent a copy of what is read, which takes the place of the largest.
+    const beside = source.count * (CLASSIFY_BYTES_PER_POINT - CLASSIFY_COPY_BYTES)
+    reserveFor({ step: 'classify', bytes: bytesOf(arrays) + beside })
+    return undefined
+  }
+  // The run's copy of the points, where they are not shared already.
+  const copyBytes = bytesOf(arrays.filter((a) => !isSharedArray(a)))
+  const t0 = performance.now()
   // Fresh workers: idle ones keep their last run's garbage charged to the tab's buffers.
   releaseIdleWorkers()
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
@@ -65,7 +93,7 @@ export async function classifyOnPool(source, settings, { log, onProgress }) {
   const { workers, tilePoints } = plan
   reserveFor({ step: 'classify', bytes: plan.bytes })
   // Plain settings: the frame and the cameras may be reactive, which a post refuses.
-  const result = await classifyInTiles(sharedPoints(source), JSON.parse(JSON.stringify(settings)), {
+  const result = await classifyInTiles(sharedPoints(reads), JSON.parse(JSON.stringify(settings)), {
     workers,
     tilePoints,
     onLog: (m, l = 'info') => log(m, l, 'Products'),
@@ -86,15 +114,5 @@ export async function classifyOnPool(source, settings, { log, onProgress }) {
     'info',
     'Products',
   )
-  return {
-    count: source.count,
-    pos: source.pos,
-    col: source.col ?? null,
-    nrm: source.nrm ?? null,
-    attributes: {
-      ...source.attributes,
-      classification: result.classes,
-      heightAboveGround: result.heightAboveGround,
-    },
-  }
+  return classifiedCloud(source, result.classes, result.heightAboveGround)
 }

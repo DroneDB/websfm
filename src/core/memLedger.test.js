@@ -154,4 +154,13 @@ describe('the ledger', () => {
     const held = heldArrays([{ pos: new Float32Array(3), name: 'x' }, { col: shared }, null], (a) => a === shared)
     expect(held).toEqual({ bytes: 20, pool: 12 })
   })
+
+  it('counts a buffer once and whole, whatever arrays are over it', () => {
+    const file = new ArrayBuffer(64)
+    const source = { pos: new Float32Array(file, 0, 3) }
+    const copy = { pos: new Float32Array(file, 0, 3), classification: new Uint8Array(file, 16, 4) }
+    const seen = new Set()
+    expect(heldArrays([source, copy], undefined, seen)).toEqual({ bytes: 64, pool: 64 })
+    expect(heldArrays([copy], undefined, seen)).toEqual({ bytes: 0, pool: 0 })
+  })
 })

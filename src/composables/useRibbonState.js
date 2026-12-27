@@ -30,6 +30,7 @@ export function useRibbonState({
   activeImageGcps,
   mapMode,
   mapMeasureTargets,
+  running,
 }) {
   const { activeTab, activeView } = tabs
   const {
@@ -78,6 +79,7 @@ export function useRibbonState({
     projectReady: !!currentProjectId.value,
     imageCount: images.value.length,
     imagesLoading: imagesLoading.value,
+    running: running(),
     hasSelection: !!selected.value,
     kpImageCount: kpImageCount.value,
     matchCount: usableMatchCount.value,

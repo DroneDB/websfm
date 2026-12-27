@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
@@ -6,11 +6,13 @@ import { useReconstructionStore } from './useReconstructionStore.js'
 import { useImagesStore } from './useImagesStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
+import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
 import { toasts } from '../composables/useToasts.js'
+import { useLog } from '../composables/useLog.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -343,6 +345,57 @@ describe('the idle workers a run ends', () => {
     for (const spy of spies) spy.mockRestore()
   })
 
+  it('are not solved without the descriptors the guided extension needs', async () => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    images.images = photos()
+    const spies = [
+      vi.spyOn(images, 'restoreDescriptors').mockResolvedValue({ made: 0, failed: ['a.jpg'], cancelled: false }),
+      vi.spyOn(workers, 'reconstruct'),
+    ]
+    await store.reconstruct({ guidedTrackExtension: true })
+    expect(spies[0]).toHaveBeenCalledOnce()
+    expect(spies[1]).not.toHaveBeenCalled()
+    expect(store.reconStatus).toBe('error')
+    for (const spy of spies) spy.mockRestore()
+  })
+
+  it('are not detected again to the end after a Cancel, which is no failure', async () => {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'cancel'
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    images.images = photos().map((im) => ({
+      ...im,
+      detector: 'sift',
+      detectScale: 1,
+      detectSettings: { maxDim: 1000 },
+      url: `blob:${im.uuid}`,
+    }))
+    const { entries } = useLog()
+    const before = entries.value.length
+    workers.resetRun()
+    const spies = [
+      vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set()),
+      vi.spyOn(workers, 'reconstruct'),
+      // The user presses Cancel while the photos are detected: their jobs end.
+      vi.spyOn(workers, 'detectKeypoints').mockImplementation(async () => {
+        workers.stopRun('reconstruction cancelled')
+        throw workers.abortError('reconstruction cancelled')
+      }),
+    ]
+    await store.reconstruct({ guidedTrackExtension: true })
+    expect(store.reconStatus).toBe('idle')
+    expect(spies[1]).not.toHaveBeenCalled()
+    expect(entries.value.slice(before).filter((e) => e.level === 'error')).toEqual([])
+    workers.resetRun()
+    for (const spy of spies) spy.mockRestore()
+  })
+
   it('go before the depth maps prepare the GPU, whose device lives in its worker', async () => {
     setActivePinia(createPinia())
     useProjectsStore().persistenceAvailable = false
@@ -623,5 +676,100 @@ describe('a step that waits for an octree build to stop', () => {
     await running
     await vi.waitFor(() => expect(store.clouds.find((c) => c.id === 'built').lod).toBeTruthy())
     for (const spy of [...spies, worker]) spy.mockRestore()
+  })
+})
+
+// A depth run over storage in memory, its maps made by a stand-in for the worker.
+describe('saved depth maps whose files are gone', () => {
+  const uuids = ['a', 'b', 'c']
+  const pose = {
+    R: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    t: [0, 0, 0],
+    K: { fx: 1, fy: 1, cx: 0, cy: 0 },
+  }
+  const settings = { method: 'fast', useGpu: false, geomConsistency: false, maxDim: 100 }
+  let store, spies, computed, journals
+
+  beforeEach(() => {
+    vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'depth'
+    const images = useImagesStore()
+    images.images = uuids.map((uuid) => ({
+      id: uuid,
+      uuid,
+      name: `${uuid}.jpg`,
+      url: `blob:${uuid}`,
+      meta: { width: 100, height: 100 },
+    }))
+    store = useReconstructionStore()
+    store.clouds = [
+      {
+        id: 's1',
+        kind: 'sparse',
+        name: 'Sparse cloud',
+        createdAt: 1,
+        cameras: new Map(uuids.map((uuid) => [uuid, structuredClone(pose)])),
+        points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: uuids.map((uuid) => [uuid, 0]) }]),
+      },
+    ]
+    store.mainSparseId = 's1'
+    computed = []
+    journals = []
+    const save = opfs.saveRunJournal
+    spies = [
+      vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
+      vi.spyOn(workers, 'depthAck').mockResolvedValue(),
+      vi.spyOn(opfs, 'saveRunJournal').mockImplementation((id, journal) => {
+        journals.push(structuredClone(journal))
+        return save(id, journal)
+      }),
+      vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
+        const wanted = (input.refs ?? input.images.map((_, i) => i)).map((i) => input.images[i].uuid)
+        computed.push(wanted)
+        for (const uuid of wanted) {
+          const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+          onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(pose), ...planes }])
+        }
+        return { maps: [], summary: null, loopShare: 0 }
+      }),
+    ]
+  })
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore()
+    vi.unstubAllGlobals()
+  })
+  const removeMap = async (uuid) => {
+    for (const key of ['depth', 'cost', 'rgb']) await opfs.removeProjectFile('depth', `depthmaps/${uuid}.${key}.bin`)
+  }
+
+  it('fail the step that reads them, and the next depth run makes them again', async () => {
+    await store.computeDepthMaps(settings)
+    expect(store.depthMapCount).toBe(3)
+    await removeMap('b')
+    await expect(opfs.loadDepthFiles('depth', store.depthMapsMeta)).rejects.toThrow(/1 of 3 depth maps are gone/)
+    await store.computeDepthMaps(settings)
+    expect(computed).toEqual([uuids, ['b']])
+    expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
+  })
+
+  it.each([
+    ['in the first pass, are computed again', 'pass1', ['b']],
+    ['in a later pass, start the run again', 'filter', uuids],
+  ])('of a stopped run continued %s', async (_, phase, expected) => {
+    await store.computeDepthMaps(settings)
+    const metas = structuredClone(store.depthMapsMeta)
+    const stopped = { ...journals[0], phase, done: phase === 'pass1' ? metas : [], metas }
+    await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+    await removeMap('b')
+    await store.computeDepthMaps(settings, () => {}, { resume: stopped })
+    expect(computed).toEqual([uuids, expected])
+    expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
   })
 })

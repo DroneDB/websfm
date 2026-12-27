@@ -59,6 +59,10 @@ export default {
     descPartial:
       'Partly translated: what is not translated yet shows in English. Logs and console commands stay in English.',
   },
+  intermediates: {
+    label: 'Delete intermediate files after a workflow',
+    desc: 'After a complete workflow, delete the depth maps and descriptors. Photos, models and every product stay; a later step makes them again. Off: WebSfM asks once instead.',
+  },
   openLast: {
     label: 'Open the last project on start',
     desc: 'Open the project you worked on last when WebSfM starts, with the tabs it had open, instead of the project list. A project that did not finish opening the last time is not opened again.',

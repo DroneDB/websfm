@@ -2,9 +2,10 @@
 // depthHelper.worker.js). Worker-only: OffscreenCanvas and createImageBitmap.
 
 import { resizeScale } from '../core/sfm/geometry.js'
+import { photoBlob } from '../utils/photoSource.js'
 import { isPyramid, openPyramid, rasterizePyramid } from './rasterSource.js'
 
-// Decode an image URL (blob: URLs work in a worker) and draw it into an
+// Decode an image (its file, or a URL: blob: URLs work in a worker) and draw it into an
 // OffscreenCanvas, downscaled so the longest side is ≤ maxDim. Returns RGBA
 // pixels, the working dimensions, the nominal scale, the per-axis factors the
 // rounded size actually applied (`scaleXY`, for K and sample maps — they differ
@@ -14,7 +15,7 @@ import { isPyramid, openPyramid, rasterizePyramid } from './rasterSource.js'
 // an undecodable payload — are indistinguishable in that message. Keep the URL
 // (blob:/http: are short; a data: URL is truncated) attached to every failure.
 function describeUrl(url) {
-  if (typeof url !== 'string') return String(url)
+  if (typeof url !== 'string') return url?.name ?? String(url)
   return url.length > 120 ? `${url.slice(0, 120)}… (${url.length} chars)` : url
 }
 
@@ -23,14 +24,12 @@ export async function rasterize(url, maxDim, { channel = false } = {}) {
   // level the request needs; same result shape. `channel`: a grey pyramid comes back as
   // its one channel (`channel`, no `data`); a decoded file is always RGBA.
   if (isPyramid(url)) return rasterizePyramid(await openPyramid(url), maxDim, { channel })
-  let resp
+  let blob
   try {
-    resp = await fetch(url)
+    blob = await photoBlob(url)
   } catch (err) {
     throw new Error(`rasterize: fetch failed for ${describeUrl(url)} — ${err?.message ?? err}`, { cause: err })
   }
-  if (!resp.ok) throw new Error(`rasterize: HTTP ${resp.status} for ${describeUrl(url)}`)
-  const blob = await resp.blob()
   let bmp
   try {
     bmp = await createImageBitmap(blob)

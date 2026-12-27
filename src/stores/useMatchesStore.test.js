@@ -2,8 +2,11 @@ import { beforeEach, it, expect, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
+import { useImagesStore } from './useImagesStore.js'
 import * as opfs from '../utils/opfs.js'
 import { useLog } from '../composables/useLog.js'
+import { useModelsStore } from './useModelsStore.js'
+import * as ort from '../core/features/ort.js'
 import * as workers from '../workers/computeClient.js'
 import { packMatchDocument, toMatchArray } from '../core/features/matchStorage.js'
 import { keypointsFromObjects as K } from '../core/features/keypoints.js'
@@ -489,4 +492,71 @@ it('Continue matches a pair that errored before the stop', async () => {
   )
   expect(match).toHaveBeenCalledTimes(1)
   expect(store.getMatch('a', 'c')?.status).toBe('done')
+})
+
+it('matches nothing while deleted descriptors cannot be made again', async () => {
+  const restore = vi
+    .spyOn(useImagesStore(), 'restoreDescriptors')
+    .mockResolvedValue({ made: 0, failed: ['a'], cancelled: false })
+  const match = vi.spyOn(workers, 'matchDescriptors')
+  await useMatchesStore().matchAll(
+    [image('a'), image('b')],
+    { subsetGate: false },
+    () => {},
+    () => false,
+  )
+  expect(restore).toHaveBeenCalledOnce()
+  expect(match).not.toHaveBeenCalled()
+})
+
+// Photos that WebSfM detected and whose descriptors were deleted, with one stored pair a–b.
+async function withoutDescriptors() {
+  vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+  vi.spyOn(opfs, 'saveRunJournal').mockResolvedValue()
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set())
+  const pair = { idA: 'a', idB: 'b', rawCount: 1, inlierCount: 1, matches: toMatchArray([[0, 0]]), F: null }
+  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue(asIndex(commit(new Map([['a--b', { ...pair, status: 'done' }]]))))
+  const store = useMatchesStore()
+  await store.restore({ projectId: 'match-test' })
+  const detected = { detectScale: 1, detectSettings: { maxDim: 100 }, meta: { width: 100, height: 100 } }
+  return { store, imgs: ['a', 'b', 'c'].map((uuid) => ({ ...image(uuid), id: uuid, ...detected })) }
+}
+const never = () => false
+
+it('stops before it replaces a stored pair when a photo cannot be detected again', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  imgs[1].sourceMissing = true
+  const { entries } = useLog()
+  const before = entries.value.length
+  await store.matchAll(imgs, { subsetGate: false }, () => {}, never)
+  expect(store.getMatch('a', 'b')).toMatchObject({ status: 'done', inlierCount: 1 })
+  expect(store.matchStore.size).toBe(1)
+  expect(entries.value.slice(before).some((e) => e.level === 'error' && /\bb\b/.test(e.message))).toBe(true)
+})
+
+it('makes the descriptors of the photos to match again only', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  const restore = vi
+    .spyOn(useImagesStore(), 'restoreDescriptors')
+    .mockResolvedValue({ made: 0, failed: ['stop here'], cancelled: false })
+  const settings = {
+    subsetGate: false,
+    onlyNewPairs: true,
+    strategy: 'sequential',
+    sequentialOverlap: 1,
+    sequentialLoopClosure: false,
+    sequentialRevisits: false,
+  }
+  await store.matchAll(imgs, settings, () => {}, never)
+  expect(restore.mock.calls[0][0].map((img) => img.uuid)).toEqual(['b', 'c'])
+})
+
+it('asks FlexGlue for no descriptors, which it does not read', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  imgs[1].sourceMissing = true
+  vi.spyOn(ort, 'resolveBackend').mockResolvedValue('webgpu')
+  vi.spyOn(useModelsStore(), 'ensureReady').mockResolvedValue(true)
+  const match = vi.spyOn(workers, 'matchFlexGlue').mockResolvedValue({ matches: [] })
+  await store.matchAll(imgs, { matcher: 'flexglue', repairSplits: false }, () => {}, never)
+  expect(match).toHaveBeenCalledTimes(3)
 })

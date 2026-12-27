@@ -117,6 +117,11 @@ than writing them where you choose. **Safari**
 passes the browser tests but hasn't been tried on real data. **Other ▸ System info ▸
 Browser support** shows what this browser offers.
 
+On Windows, when the browser computes on integrated graphics, a notice at the bottom right
+says how to give it a separate graphics card, if the computer has one: in the Windows
+settings for graphics, set the browser to high performance and restart it. Hide the notice
+once you have read it.
+
 ## If something goes wrong
 A red note at the bottom right opens the console on an error. Read the log first: it
 records skipped images, thresholds, memory decisions and the failing stage. Then check

@@ -700,9 +700,10 @@ describe('the cross-view filter beside the geometric pass', () => {
   )
 
   it.each([
-    ['judges a map once its views are saved, and the filter step applies the masks', false],
-    ['leaves every map to the filter step once a job beside the pass fails', true],
-  ])('%s', async (_, fails) => {
+    ['judges a map once its views are saved, and the filter step applies the masks', 'runs'],
+    ['leaves every map to the filter step once a job beside the pass fails', 'fails'],
+    ['starts no job beside the pass after a Cancel', 'cancelled'],
+  ])('%s', async (_, course) => {
     const navigator = storageNavigator(memoryDirectory())
     vi.stubGlobal('navigator', Object.assign(navigator, { hardwareConcurrency: 16 }))
     setActivePinia(createPinia())
@@ -730,6 +731,9 @@ describe('the cross-view filter beside the geometric pass', () => {
     ]
     store.mainSparseId = 's1'
 
+    let acks = 0,
+      allSaved
+    const saved = new Promise((resolve) => (allSaved = resolve))
     let next
     const call = () => new Promise((resolve) => (next = resolve))
     const calls = [] // every filter job: what it judged or applied, and on which files
@@ -739,7 +743,10 @@ describe('the cross-view filter beside the geometric pass', () => {
     }
     const spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
-      vi.spyOn(workers, 'depthAck').mockResolvedValue(),
+      // Both passes' maps are acknowledged once saved.
+      vi.spyOn(workers, 'depthAck').mockImplementation(async () => {
+        if (++acks === 2 * uuids.length) allSaved()
+      }),
       vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, maxTextureDim: 16384 }),
       vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
         if (!input.geomFrom) for (const uuid of uuids) emit(onEvent, uuid)
@@ -749,9 +756,16 @@ describe('the cross-view filter beside the geometric pass', () => {
           emit(onEvent, 'c')
           await judged
           judged = call()
+          if (course === 'cancelled') workers.stopRun()
           emit(onEvent, 'a')
           emit(onEvent, 'b')
-          if (!fails) await judged
+          if (course === 'runs') await judged
+          if (course === 'cancelled') {
+            // Whatever the saves would start has started once nothing is left to run.
+            await saved
+            await new Promise((resolve) => setImmediate(resolve))
+            throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+          }
         }
         return { maps: [], summary: null, loopShare: 0 }
       }),
@@ -761,7 +775,7 @@ describe('the cross-view filter beside the geometric pass', () => {
         calls.push(apply ? { apply: apply.refs, files } : { judge: refs, files })
         if (apply) return { written: apply.refs.length }
         next?.()
-        if (fails && calls.length === 1) throw new Error('no memory')
+        if (course === 'fails' && calls.length === 1) throw new Error('no memory')
         const stats = []
         for (const i of refs) stats[i] = { uuid: maps[i].uuid, considered: 2, kept: 2 }
         const totals = emptyFilterTotals()
@@ -772,13 +786,18 @@ describe('the cross-view filter beside the geometric pass', () => {
     try {
       await store.computeDepthMaps({ method: 'full', useGpu: true, maxDim: 100 })
     } finally {
+      workers.resetRun() // the Cancel, as the pipeline clears it when the run ends
       for (const spy of spies) spy.mockRestore()
       vi.unstubAllGlobals()
     }
 
     const judging = calls.filter((c) => c.judge)
+    if (course === 'cancelled') {
+      expect(calls.map((c) => c.judge)).toEqual([[2]])
+      return
+    }
     expect(store.depthMapCount).toBe(3)
-    if (fails) {
+    if (course === 'fails') {
       expect(judging.map((c) => c.judge)).toEqual([[2], [0, 1, 2]])
       expect(judging[1].files).toEqual(uuids.map((uuid) => `${uuid}.depth.bin`))
       return

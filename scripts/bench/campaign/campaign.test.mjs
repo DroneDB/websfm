@@ -148,17 +148,15 @@ describe('waiting', () => {
     await w.run()
     expect(w.records[0].startedAt).toBe(new Date(at(10, 23) + 1.5 * MINUTE).toISOString())
     expect(w.log.filter((l) => l.startsWith('waiting'))).toEqual([
-      'waiting: 1-minute load 4.2, not below 2; GPU used by blender (pid 7)',
+      'waiting: 1-minute load 4.2, not below 3; GPU used by blender (pid 7)',
     ])
   })
 
   it('counts a value that cannot be read as not met', () => {
     expect(unmet(QUIET)).toEqual([])
-    expect(unmet({ ...QUIET, cpuTempC: null, gpuBusy: null, gpuTempC: 45 }).map((w) => w.key)).toEqual([
-      'cpuTempC',
-      'gpuTempC',
-      'gpuBusy',
-    ])
+    expect(
+      unmet({ ...QUIET, cpuTempC: 95, psiCpuSome10: null, gpuBusy: null, gpuTempC: 45 }).map((w) => w.key),
+    ).toEqual(['psiCpuSome10', 'gpuTempC', 'gpuBusy'])
   })
 
   it('knows the night around a time', () => {

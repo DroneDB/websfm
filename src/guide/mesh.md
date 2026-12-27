@@ -125,7 +125,8 @@ and lighter to export; Texture Mesh has the finer settings.
 ## Replace the main mesh
 <!-- param: replaceMain default: Off -->
 Off, the new mesh is added beside the others ("Mesh 2") and becomes the
-[main mesh](help:main-product). On, it takes the main mesh's place and name; edited and
+[main mesh](help:main-product). On, it takes the main mesh's place, and its name when both are of
+one [mesh type](help:mesh); edited and
 imported meshes are never replaced. Products built on the old mesh are kept and marked
 outdated.
 

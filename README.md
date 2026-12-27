@@ -106,7 +106,7 @@ methods behind each stage.
 | **Masks** | By rule (the photo's edges, printed text, a colour, flat areas such as sky or water, everything but the object), from mask files, or painted by hand with Smart Select's help |
 | **Georeferencing** | GCPs marked in the photos or on the map, or found automatically against a reference orthophoto or a free Sentinel-2 image; RTK and EXIF camera positions; scale bars; any CRS (proj4), with datum grids you load for centimetre-level shifts; camera positions that disagree with the rest found and left out; DEM co-registration |
 | **Dense** | PatchMatch depth maps on the graphics card (WebGPU) or the CPU, fused into a dense point cloud |
-| **Products** | DSM and bare-earth DTM, true orthophoto, screened-Poisson mesh with texture, reflectance maps from multispectral cameras, contours, slope, aspect and hillshade |
+| **Products** | DSM and bare-earth DTM, true orthophoto, screened-Poisson mesh with texture (or a 2.5D terrain mesh of the DEM), reflectance maps from multispectral cameras, contours, slope, aspect and hillshade |
 | **Clouds and meshes** | Filter, remove outliers, subsample, crop, merge, transform, align by point pairs or ICP, classify ground, estimate normals; clean, smooth, decimate and texture meshes |
 | **Measure** | Distances, areas, profiles and volumes on the map and in 3D, DEM of difference, cloud-to-reference distances, sections |
 | **Historical imagery** | Film scans: fiducial detection and calibration, reseau grids, half-frame scans, panoramic satellite strips |

@@ -219,20 +219,17 @@ test('a depth-map run whose worker crashes continues by itself', async ({ browse
   await context.close()
 })
 
-// Every pair's outcome, as the match store holds it after the run.
+// Every pair's outcome, in the order the match store holds them after the run.
 const matchOutcomes = (page) =>
   page.evaluate(async () => {
     const { useMatchesStore } = await import('/src/stores/useMatchesStore.js')
-    const out = {}
-    for (const [id, e] of useMatchesStore().matchStore) {
-      out[id] = {
-        status: e.status,
-        inliers: e.inlierCount ?? 0,
-        raw: e.rawCount ?? 0,
-        F: e.F ? [e.F].flat(2).map((v) => +Number(v).toFixed(9)) : null,
-      }
-    }
-    return out
+    return [...useMatchesStore().matchStore].map(([id, e]) => ({
+      id,
+      status: e.status,
+      inliers: e.inlierCount ?? 0,
+      raw: e.rawCount ?? 0,
+      F: e.F ? [e.F].flat(2).map((v) => +Number(v).toFixed(9)) : null,
+    }))
   })
 
 test('a matching run killed in the pair loop continues where it stopped', async ({ browser, browserName }) => {
@@ -263,8 +260,8 @@ test('a matching run killed in the pair loop continues where it stopped', async 
   await startMatch()
   await page.evaluate(() => window.__matchRun)
   const reference = await matchOutcomes(page)
-  expect(Object.values(reference).filter((e) => e.status === 'done' && e.inliers > 0).length).toBeGreaterThan(5)
-  expect(Object.keys(reference)).toHaveLength(10)
+  expect(reference.filter((e) => e.status === 'done' && e.inliers > 0).length).toBeGreaterThan(5)
+  expect(reference).toHaveLength(10)
   expect(await matchJournal()).toBeNull()
 
   // Held once its journal lists three pairs (a save may cover a few more), then killed.

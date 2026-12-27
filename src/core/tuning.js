@@ -1715,6 +1715,13 @@ export const MESH_TUNING = {
   // Spacing estimate for a cloud without a fusion merge cell (an imported cloud): median
   // nearest-neighbour distance over this many sampled points.
   spacingSampleMax: 20000,
+  // Terrain mesh: the largest hole of the DEM, in its cells, that is closed by
+  // interpolation for the mesh. Higher closes larger ones and leaves more triangles for the
+  // surface; 0 keeps every hole.
+  //
+  // On survey DEMs most of the outline triangles are of holes of at most 1,024 cells
+  // (about 10 to 25 m² there). core/products/terrainHoles.js.
+  terrainHoleCells: 1024,
 }
 
 // Mesh texture internals (core/products/texture/). User-facing knobs are

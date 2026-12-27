@@ -18,7 +18,7 @@ describe('terrainMesh', () => {
     const cloud = { pos: Float32Array.of(12, 20, 30), col: Uint8Array.of(9, 8, 7) }
     const plane = dem()
     const mesh = await run({ dem: plane, cloud, spacing: 10, settings })
-    expect(mesh.summary).toMatchObject({ method: 'terrain', factor: 1, cell: 0.5, maxError: 0.5 })
+    expect(mesh.summary).toMatchObject({ method: 'terrain', factor: 1, cell: 0.5, askedError: 0.5, maxError: 0 })
     const vertex = (v) => [...mesh.pos.subarray(3 * v, 3 * v + 3)]
     for (let v = 0; v < mesh.nVerts; v++) {
       const [x, y, z] = vertex(v)

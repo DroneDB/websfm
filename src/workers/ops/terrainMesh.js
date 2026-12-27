@@ -5,6 +5,8 @@ import {
   terrainGridOf,
   triangulateTerrain,
 } from '../../core/products/terrainMesh.js'
+import { closeSmallHoles } from '../../core/products/terrainHoles.js'
+import { MESH_TUNING } from '../../core/tuning.js'
 import { transferVertexColors } from '../../core/products/mesh.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { msg, userError } from '../../core/i18n/msg.js'
@@ -57,16 +59,32 @@ export function makeTerrainMeshOps() {
     const { toSfm } = frameFromSpec(dem.frame)
     const grid = terrainGridOf(dem)
     const cellHeight = cellInHeightUnits(toSfm, grid)
-    const read = await rowReader(dem)
+    const unit = dem.unit === 'm' ? 'm' : 'units'
+    // The small holes are closed for this mesh; the outlines of the others may move as far,
+    // in cells, as the heights may.
+    const closed = await closeSmallHoles(
+      { width: grid.width, height: grid.height, read: await rowReader(dem) },
+      settings.terrainHoleCells ?? MESH_TUNING.terrainHoleCells,
+    )
+    const closedArea = closed.cells * cellHeight ** 2
+    if (closed.holes)
+      log(
+        `Terrain mesh: closed ${closed.holes.toLocaleString('en')} small holes of the DEM ` +
+          `(${Number(closedArea.toPrecision(3)).toLocaleString('en')} ${unit}² in all) for this mesh; the DEM is ` +
+          'unchanged, and larger holes stay open',
+        'info',
+      )
+    const tolerance = Math.round(settings.terrainError)
 
     let made = null,
       used = factor
     for (const f of TERRAIN_FACTORS.filter((k) => k >= factor)) {
       used = f
       made = await triangulateTerrain(
-        { width: grid.width, height: grid.height, read },
+        { width: grid.width, height: grid.height, read: closed.read },
         {
           factor: f,
+          tolerance,
           maxError: settings.terrainError * cellHeight * f,
           maxTriangles: settings.maxTriangles,
           onProgress: progress,
@@ -107,30 +125,36 @@ export function makeTerrainMeshOps() {
       )
     }
 
-    const unit = dem.unit === 'm' ? 'm' : 'units'
+    const askedError = settings.terrainError * cellHeight * used
     const summary = {
       method: 'terrain',
       factor: used,
       cell: coarse.gsd,
       unit: dem.unit ?? null,
-      maxError: made.maxError,
-      askedError: settings.terrainError * cellHeight * used,
+      askedError,
+      maxError: made.error.max,
+      p95Error: made.error.p95,
+      withinError: made.error.within,
+      closedHoles: closed.holes,
+      closedArea,
       totalMs: Math.round(performance.now() - t0),
     }
+    const to3 = (v) => `${v.toPrecision(3)} ${unit}`
     log(
       `Terrain mesh: ${n.toLocaleString('en')} vertices / ${made.count.toLocaleString('en')} triangles from the ` +
         `${grid.width.toLocaleString('en')} × ${grid.height.toLocaleString('en')} DEM` +
         (used > 1 ? ` at ${used} cells a side` : '') +
-        `, at most ${made.maxError.toPrecision(3)} ${unit} from its heights, in ${(summary.totalMs / 1000).toFixed(1)}s`,
+        `; its cells are at most ${to3(made.error.max)} from the mesh, 95 % within ${to3(made.error.p95)}, ` +
+        `in ${(summary.totalMs / 1000).toFixed(1)}s`,
       'info',
     )
-    // Null where the bound asked was kept.
+    // Null where every cell is within the error asked.
     if (made.leastTriangles != null)
       log(
-        `Terrain mesh: the height error was raised from ${summary.askedError.toPrecision(3)} ${unit} to stay within ` +
-          `${settings.maxTriangles.toLocaleString('en')} triangles, of which the outlines of the DEM's holes alone ` +
-          `take ${made.leastTriangles.toLocaleString('en')}. For a closer surface, raise the triangle limit, or ` +
-          'fill the holes when building the DEM',
+        `Terrain mesh: within ${settings.maxTriangles.toLocaleString('en')} triangles, ` +
+          `${(100 * made.error.within).toFixed(1)} % of the cells are within the ${to3(askedError)} asked ` +
+          `(the outlines of the holes take ${made.leastTriangles.toLocaleString('en')}). For more, raise the ` +
+          'triangle limit',
         'warn',
       )
     const mesh = { nVerts: n, count: made.count, pos, idx: made.idx, col, summary }

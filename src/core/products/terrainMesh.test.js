@@ -39,6 +39,7 @@ function measure(dem, mesh) {
         const z = data[y * width + x]
         if (Number.isNaN(z)) {
           holeCovered++
+          covered[y * width + x] = 1
           continue
         }
         covered[y * width + x] = 1
@@ -121,23 +122,41 @@ describe('triangulateTerrain', () => {
     )
     // 4 × 2 blocks of 16 cells, two triangles each.
     expect(mesh.count).toBe(16)
-    expect(mesh.maxError).toBe(0)
+    expect(mesh.error).toMatchObject({ max: 0, within: 1 })
   })
 
-  it('raises the bound to stay within the triangle limit', async () => {
+  it('stays within the triangle limit, and says how far the cells then are', async () => {
     const dem = plane(65, 49, rough)
     const mesh = await build(dem, { maxError: 0.01, maxTriangles: 500 })
     expect(mesh.count).toBeLessThanOrEqual(500)
     expect(mesh.count).toBeGreaterThan(450)
-    expect(mesh.maxError).toBeGreaterThan(0.01)
-    expect(measure(dem, mesh).error).toBeLessThanOrEqual(mesh.maxError + 1e-6)
+    // With no hole and whole root squares, their halves are the least.
+    expect(mesh.leastTriangles).toBe(2 * 4 * 3)
+    const { max, p95, within } = mesh.error
+    expect(max).toBeCloseTo(measure(dem, mesh).error, 5)
+    expect(max).toBeGreaterThan(0.01)
+    expect(p95).toBeLessThanOrEqual(max)
+    expect(within).toBeLessThan(0.5)
+    expect((await build(dem, { maxError: 5 })).leastTriangles).toBeNull()
   })
 
-  it('tells how many triangles the holes take where it raised the bound', async () => {
-    // A grid of whole root squares, so no edge of it needs triangles of its own.
-    const whole = plane(65, 49, rough)
-    expect((await build(whole, { maxError: 0.01, maxTriangles: 500 })).leastTriangles).toBe(2 * 4 * 3)
-    expect((await build(whole, { maxError: 5 })).leastTriangles).toBeNull()
+  it('ends the mesh within the position tolerance of the outlines of holes', async () => {
+    const dem = plane(75, 58, holed)
+    const exact = await build(dem, { maxError: 1 })
+    const mesh = await build(dem, { maxError: 1, tolerance: 1 })
+    expect(mesh.count).toBeLessThan(exact.count)
+    const { error, covered } = measure(dem, mesh)
+    expect(error).toBeLessThanOrEqual(1 + 1e-6)
+    const near = (i, hole) =>
+      [-1, 0, 1].some((dy) =>
+        [-1, 0, 1].some((dx) => Number.isNaN(holed((i % 75) + dx, Math.floor(i / 75) + dy)) === hole),
+      )
+    for (let i = 0; i < covered.length; i++) {
+      const isHole = Number.isNaN(dem.data[i])
+      // A cell is left out only beside a hole, and a hole covered only beside a cell.
+      if (!isHole && !covered[i]) expect(near(i, true)).toBe(true)
+      if (isHole && covered[i]) expect(near(i, false)).toBe(true)
+    }
   })
 
   it('says when the outlines of the holes would leave the surface few of the limit', async () => {

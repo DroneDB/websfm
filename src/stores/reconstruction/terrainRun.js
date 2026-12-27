@@ -8,6 +8,8 @@ import { postableCopy, transferList } from '../../core/bigArray.js'
 import { meshSteps, progressShare } from '../../core/runSteps.js'
 import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memory.js'
 import { withoutBudget } from '../../core/memLedger.js'
+import { MESH_TUNING } from '../../core/tuning.js'
+import { applyTuningOverrides } from '../tuningOverrides.js'
 
 export function createTerrainRun({
   cancelled,
@@ -47,7 +49,8 @@ export function createTerrainRun({
   async function run(step, textureBudget, onProgress) {
     const tRun = performance.now()
     const { replaceMain, texture: textureAsked = null, sourceId: _source, ...given } = step.settings
-    const settings = withoutBudget(given)
+    // Debug ▸ Flags / `set mesh.…` (stores/tuningOverrides.js).
+    const settings = applyTuningOverrides('mesh', withoutBudget(given), (m) => log(m, 'warn', 'Products'))
     const dem = mainDem.value
     if (!dem) {
       log('Terrain mesh: build a DEM first (Reconstruct ▸ DEM)', 'warn', 'Products')
@@ -70,6 +73,7 @@ export function createTerrainRun({
           cloudPoints: cloud?.count ?? 0,
           pointBytes: cloud ? 3 * cloud.pos.BYTES_PER_ELEMENT + 3 : 0,
           copied: !dem.cog,
+          holeCells: settings.terrainHoleCells ?? MESH_TUNING.terrainHoleCells,
         }
         const planned = planTerrainMesh(grid, step.freeBytes, options)
         if (!planned.ok) throw step.refusal(planned.needBytes, 'terrain')

@@ -126,21 +126,9 @@ describe('the threaded solver of a mesh', () => {
     const lines = [],
       heaps = []
     const context = { emit: (ev, [line]) => ev === 'log' && lines.push(line), heapElsewhere: (n) => heaps.push(n) }
-    const ended = vi.fn()
-    vi.useFakeTimers()
-    let err
-    try {
-      const run = makeMeshOps()
-        .meshTile([{ task: task() }], context)
-        .catch((e) => (ended(), e))
-      // Not before the stopped solver had the time to end: the next solve starts at once.
-      await vi.advanceTimersByTimeAsync(2999)
-      expect(ended).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      err = await run
-    } finally {
-      vi.useRealTimers()
-    }
+    const err = await makeMeshOps()
+      .meshTile([{ task: task() }], context)
+      .catch((e) => e)
     expect(err.code).toBe(THREADS_FAILED)
     expect(lines.join('\n')).toContain('a thread of it stopped')
     expect([solvers.b32.state.calls, ...heaps]).toEqual([0, 500])

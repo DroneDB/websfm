@@ -3,7 +3,8 @@
 
 /**
  * Memory for the caller's arrays: one block a worker, in which the caller lays them out,
- * grown by `release` and `alloc`. → null where there is none of that size.
+ * grown by `release` and `alloc`. → 16-byte aligned, or null where there is none of that
+ * size (`bytes` is not 0).
  */
 export function alloc(bytes: number): number;
 

@@ -15,19 +15,21 @@ mod lanes;
 mod paint;
 mod pyramid;
 
+use std::alloc::Layout;
 use wasm_bindgen::prelude::wasm_bindgen;
 
+const ALIGN: usize = 16;
+
 /// Memory for the caller's arrays: one block a worker, in which the caller lays them out,
-/// grown by `release` and `alloc`. → null where there is none of that size.
+/// grown by `release` and `alloc`. → 16-byte aligned, or null where there is none of that
+/// size (`bytes` is not 0).
 #[wasm_bindgen]
 pub fn alloc(bytes: usize) -> *mut u8 {
-    let mut block: Vec<u64> = Vec::new();
-    if block.try_reserve_exact(bytes / 8 + 2).is_err() {
-        return core::ptr::null_mut();
+    match Layout::from_size_align(bytes, ALIGN) {
+        // SAFETY: the layout has a size, as the caller never asks for none
+        Ok(layout) if bytes > 0 => unsafe { std::alloc::alloc(layout) },
+        _ => core::ptr::null_mut(),
     }
-    let at = block.as_mut_ptr() as *mut u8;
-    core::mem::forget(block);
-    at
 }
 
 /// Give the block of `alloc(bytes)` back.
@@ -37,5 +39,5 @@ pub fn alloc(bytes: usize) -> *mut u8 {
 /// `at` and `bytes` must be those of an `alloc` not yet released.
 #[wasm_bindgen]
 pub unsafe fn release(at: *mut u8, bytes: usize) {
-    drop(Vec::from_raw_parts(at as *mut u64, 0, bytes / 8 + 2));
+    std::alloc::dealloc(at, Layout::from_size_align_unchecked(bytes, ALIGN));
 }

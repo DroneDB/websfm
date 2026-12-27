@@ -21,7 +21,7 @@ import {
 } from './memBudget.js'
 import { formatBytes } from '../formatBytes.js'
 import { filterSettings } from './geomFilter.js'
-import { buildPlanarPrior, planarSupport, drawPlanarPrior } from './planarPrior.js'
+import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } from './planarPrior.js'
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
@@ -156,6 +156,15 @@ function downsampleGray2x(gray, w, h) {
     }
   }
   return { gray: out, w: nw, h: nh }
+}
+
+// A photo's coarser grey plane, kept with its plane: built once, and the same array for
+// every map that reads the photo, so that the GPU can keep it too (depthMapGpu.js).
+const halfGrays = new WeakMap()
+function halfGray(gray, w, h) {
+  let half = halfGrays.get(gray)
+  if (!half) halfGrays.set(gray, (half = downsampleGray2x(gray, w, h)))
+  return half
 }
 
 // A source's coarser mask, kept with its mask: a source serves the maps of several
@@ -422,14 +431,14 @@ export async function depthMapForImage(
   const levels = [finest]
   for (let l = 1; l < nLevels; l++) {
     const cur = levels[0]
-    const dr = downsampleGray2x(cur.gray, cur.w, cur.h)
+    const dr = halfGray(cur.gray, cur.w, cur.h)
     const level = {
       gray: dr.gray,
       w: dr.w,
       h: dr.h,
       K: scaleKxy(cur.K, halfScale(cur.w), halfScale(cur.h)),
       srcs: cur.srcs.map((s) => {
-        const ds = downsampleGray2x(s.gray, s.w, s.h)
+        const ds = halfGray(s.gray, s.w, s.h)
         return {
           gray: ds.gray,
           w: ds.w,
@@ -520,20 +529,11 @@ export async function depthMapForImage(
     // A tiled level triangulates the support points of the whole map once and draws the
     // prior (16 B a pixel) tile by tile, so each tile gets the prior the whole map would.
     const pt = { support: 0, triangles: 0, covered: 0 }
-    const pack = (pp) => {
+    const count = (pp) => {
       pt.support = pp.support
       pt.triangles += pp.triangles
       pt.covered += pp.covered
-      if (!(pp.covered > 0)) return null
-      const npix = pp.depth.length
-      const prior = new Float32Array(4 * npix)
-      for (let i = 0; i < npix; i++) {
-        prior[4 * i] = pp.depth[i]
-        prior[4 * i + 1] = pp.normal[3 * i]
-        prior[4 * i + 2] = pp.normal[3 * i + 1]
-        prior[4 * i + 3] = pp.normal[3 * i + 2]
-      }
-      return prior
+      return pp
     }
     const kopts = {
       depthMin,
@@ -561,12 +561,14 @@ export async function depthMapForImage(
       next = await kernelOnLevel(computeDepthMapFn, L, kopts, tiling, {
         keep: dm,
         perTile: (T) => {
-          const prior = pack(drawPlanarPrior(sup, T))
+          const prior = packPlanarPrior(count(drawPlanarPrior(sup, T)))
           return prior ? { prior } : null
         },
       })
     } else {
-      const prior = pack(buildPlanarPrior({ depth: dm.depth, cost: dm.cost, width: L.w, height: L.h }, L.K, ppOpts))
+      // `hooks.buildPrior` (packedPlanarPrior's arguments and result) builds it elsewhere.
+      const build = hooks.buildPrior ?? packedPlanarPrior
+      const { prior } = count(await build({ depth: dm.depth, cost: dm.cost, width: L.w, height: L.h }, L.K, ppOpts))
       if (prior) next = await computeDepthMapFn(L.gray, L.w, L.h, L.K, L.srcs, { ...kopts, prior })
     }
     hooks.onLog?.(
@@ -680,6 +682,8 @@ export async function geomDepthMapForImage(
       seedDepth: photo.depth,
       seedNormals: photo.normals ?? null,
       srcDepth,
+      // Told once the kernel has all its GPU work queued (depthMapGpu.js).
+      onQueued: settings.onQueued,
       geomWeight: numOpt(settings.geomWeight, DENSE_TUNING.geomWeight, { min: 0 }),
       geomMax: numOpt(settings.geomMax, DENSE_TUNING.geomMaxPx, { positive: true }),
       window,

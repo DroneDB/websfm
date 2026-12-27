@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { makeNameResolver } from '../../core/io/nameMatch.js'
 import { observationsToDetections } from '../../core/sfm/fiducialModel.js'
 import {
@@ -228,7 +228,7 @@ export function createImageFiducials({
         const img = targets[i]
         try {
           await whenComputeReady(img)
-          const out = await detectFiducialsAuto(computeSourceOf(img), positions)
+          const out = await detectFiducialsAuto(photoSourceOf(img), positions)
           Object.assign(rows[i].out, out)
           log(
             `${img.name}: first pass ${Object.keys(out.marks).length}/${slots.length} marks in ${(out.ms / 1000).toFixed(1)} s`,
@@ -253,10 +253,10 @@ export function createImageFiducials({
       concurrency: concurrency.workers,
       cancelled,
       onLog: (m, l) => log(m, l, 'Fiducials'),
-      readPatches: (i, pts, h) => fiducialPatches(computeSourceOf(targets[i]), pts, h),
+      readPatches: (i, pts, h) => fiducialPatches(photoSourceOf(targets[i]), pts, h),
       search: async (i, items) => {
         if (cancelled()) return []
-        const hits = await fiducialSearch(computeSourceOf(targets[i]), items)
+        const hits = await fiducialSearch(photoSourceOf(targets[i]), items)
         onProgress?.(targets.length + Math.min(targets.length, ++searched), 2 * targets.length)
         return hits
       },
@@ -326,7 +326,7 @@ export function createImageFiducials({
           const img = targets[i]
           try {
             await whenComputeReady(img)
-            const out = await detectFiducialSpotsWorker(computeSourceOf(img), settings, {
+            const out = await detectFiducialSpotsWorker(photoSourceOf(img), settings, {
               onLog: (m, l = 'info') => log(`${img.name}: ${m}`, l, 'Fiducials'),
             })
             buffered.push({ id: img.id, name: img.name, out })
@@ -360,7 +360,7 @@ export function createImageFiducials({
         cropTemplates: async (row, d) => {
           const img = imageById(row.id)
           if (!img) return []
-          const p = await prepareFiducialTemplates(computeSourceOf(img), [{ fidId: d.slot, px: d.px, py: d.py }], {
+          const p = await prepareFiducialTemplates(photoSourceOf(img), [{ fidId: d.slot, px: d.px, py: d.py }], {
             templateHalf: FIDUCIAL_DETECT_TUNING.templateHalf,
           })
           return p.templates
@@ -368,7 +368,7 @@ export function createImageFiducials({
         retry: async (row, templates, predictions) => {
           const img = imageById(row.id)
           if (!img) return []
-          const out = await detectFiducials(computeSourceOf(img), templates, predictions, {
+          const out = await detectFiducials(photoSourceOf(img), templates, predictions, {
             ...FIDUCIAL_DETECT_TUNING,
             tryRotations: false,
           })
@@ -515,7 +515,7 @@ export function createImageFiducials({
       onProgress?.(k, targets.length, img.name)
       try {
         await whenComputeReady(img)
-        const out = await detectReseau(computeSourceOf(img), opts, { onLog: (m, l, c) => log(m, l, c ?? 'Fiducials') })
+        const out = await detectReseau(photoSourceOf(img), opts, { onLog: (m, l, c) => log(m, l, c ?? 'Fiducials') })
         img.fiducialDetections = [
           ...(img.fiducialDetections || []).filter((d) => d.source !== 'reseau'),
           ...out.detections.map((d) => ({
@@ -615,7 +615,7 @@ export function createImageFiducials({
       onProgress?.(k, pairs.length, stem)
       try {
         await Promise.all([whenComputeReady(a), whenComputeReady(b)])
-        const [ga, gb] = await Promise.all([growReseau(computeSourceOf(a), opts), growReseau(computeSourceOf(b), opts)])
+        const [ga, gb] = await Promise.all([growReseau(photoSourceOf(a), opts), growReseau(photoSourceOf(b), opts)])
         const span = (f) => {
           let i0 = Infinity,
             i1 = -Infinity,
@@ -665,7 +665,7 @@ export function createImageFiducials({
           pitchMm,
           marginMm: spacingMm / 2,
         })
-        const { scores } = await reseauOverlapScore(computeSourceOf(a), computeSourceOf(b), {
+        const { scores } = await reseauOverlapScore(photoSourceOf(a), photoSourceOf(b), {
           candidates: candidates.map((c) => ({ fitA: c.fitA, fitB: c.fitB })),
           geometry: geometry0,
           // The film both halves certainly show: a cell either side of the centre.
@@ -691,8 +691,8 @@ export function createImageFiducials({
         // Seam in the middle of the shared columns: between b's leftmost and a's rightmost.
         const seamXMm = ((best.ni - sb.cols + 1 + (-best.ni + sa.cols - 1)) / 2) * spacingMm
         const blob = await stitchReseauFrame(
-          computeSourceOf(a),
-          computeSourceOf(b),
+          photoSourceOf(a),
+          photoSourceOf(b),
           { fitA: best.fitA, fitB: best.fitB, geometry, seamXMm: Number.isFinite(seamXMm) ? seamXMm : 0 },
           {
             onLog: (m, l, c) => log(m, l, c ?? 'Fiducials'),
@@ -834,7 +834,7 @@ export function createImageFiducials({
       onProgress?.(k, plans.length, img.name)
       try {
         const blobs = await splitPanoramicStrip(
-          computeSourceOf(img),
+          photoSourceOf(img),
           { strip, layout },
           {
             onLog: (m, l, c) => log(m, l, c ?? 'Fiducials'),

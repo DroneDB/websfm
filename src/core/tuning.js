@@ -1542,11 +1542,9 @@ export const DENSE_TUNING = {
   freeSpaceRelTol: 0.02,
   // The cross-view filter over saved maps takes at most one worker per this many maps
   // (and no more than the pool or the memory budget holds): contiguous chunks keep each
-  // worker's candidate planes warm.
-  //
-  // It hardly matters on the sets where it binds: 48 quarry
-  // maps at Medium, 3 workers, filter 16.8 s of a 1,872 s depth run (2026-10-24).
-  filterMapsPerWorker: 16,
+  // worker's candidate planes warm, but reading a plane again costs little beside judging,
+  // so a small block gets more workers rather than warmer ones.
+  filterMapsPerWorker: 8,
   // Fusion's consistency check, likewise: at most this many overlapping views per map,
   // those with enough parallax first (0 = all).
   //
@@ -1617,6 +1615,17 @@ export const DENSE_TUNING = {
   // rendered at most this many pixels on its long side: a full 27 MP PNG per map was
   // seconds of encode each for a picture nobody sees at that size.
   depthPreviewMaxDim: 2048,
+  // Workers that decode and warp the photos, build the planar priors and finish the maps
+  // of a GPU depth run, so that the thread that feeds the GPU does none of it; no more
+  // than the machine's cores less two. 0 keeps that work on that thread.
+  depthHelperWorkers: 3,
+  // A helper worker that has not answered after this long (ms) counts as hung, and its
+  // work is done again on the depth worker. One that ends is noticed at once.
+  depthHelperTimeoutMs: 120_000,
+  // Photos, masks and first-pass depths a GPU depth run keeps on the GPU between its
+  // calls, so each is uploaded once: at most this many bytes, and no more than the memory
+  // budget leaves beside the run's own plan. 0 uploads them in every call.
+  depthGpuCacheBytes: 128 * 1024 ** 2,
   // A worker streaming depth maps waits while more than this many of its maps are not
   // saved yet (each is ~15 B/px held on the page until its write lands).
   depthMapsUnsaved: 2,
@@ -1833,9 +1842,9 @@ export const TEXTURE_TUNING = {
   // face its own corners) and welded first; without shared vertices every face would
   // be a chart of its own.
   weldOpenShare: 0.5,
-  // GPU against CPU visibility on the first view the mesh covers enough of to judge (at
-  // least gpuCheckCoverage of its grid): below gpuAgreeMin of the covered pixels agreeing,
-  // the run falls back to the CPU.
+  // GPU against CPU visibility on the first view, in each part of the run, that the mesh
+  // covers enough of to judge (at least gpuCheckCoverage of its grid): below gpuAgreeMin of
+  // the covered pixels agreeing, that part falls back to the CPU.
   //
   // workers/ops/texture.js. Rasterisers differ by a
   // pixel along occluder edges, which weigh more among covered pixels than among all of
@@ -1889,6 +1898,28 @@ export const MEMORY_TUNING = {
   //
   // A fixed figure until the steps can state their own.
   sharedGpuBytes: 0,
+}
+
+// ── Processor of a step ────────────────────────────────────────
+// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+export const COMPUTE_TUNING = {
+  // Both processors run a step when that is at least this share faster than the faster one
+  // alone.
+  splitGain: 0.05,
+  // How long one measurement of a processor's speed may take (seconds). A processor that
+  // does not finish its unit in it takes no part in a split.
+  measureLimitS: 10,
+  // A measured speed is used again for work up to this many times larger or smaller than
+  // the work it was measured on, with the same number of workers. Beyond that the new size
+  // is measured too, which costs a few seconds; a larger value measures less often.
+  remeasureFactor: 2,
+  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
+  // fixed share. For comparing them.
+  force: {
+    texture: 'auto',
+  },
+  // The GPU's share of the units (0 to 1) where a step is forced to use both.
+  forceGpuShare: 0.5,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

@@ -26,6 +26,7 @@ import {
   streamedEligible,
   requiredConsistentViews,
 } from './mvs.js'
+import { fartherThan, nearSquare } from './geomFilter.js'
 import { packSparseForDense } from './sparseInput.js'
 import { SparsePoints } from '../sfm/sparsePoints.js'
 import { DENSE_TUNING } from '../tuning.js'
@@ -884,6 +885,24 @@ describe('fusion pre-flight (measured cell count)', () => {
     const fixed = fuseDepthMaps(maps(), { ...o, mergeCell: 0.01, memBudgetBytes: budget }, () => {})
     expect(fixed.summary.mergeCell).toBe(0.01)
     expect(fixed.length).toBeLessThan(auto.length)
+  })
+})
+
+describe('fartherThan', () => {
+  it('answers as Math.hypot does, also within an ulp of the limit', () => {
+    for (const limit of [0.5, 1, 2.75]) {
+      const near = nearSquare(limit)
+      for (let k = 0; k < 2000; k++) {
+        const a = k * 0.0137
+        // A point on the circle of the limit, moved in or out by a few ulps and by more.
+        for (const r of [1 - 1e-9, 1 - 4e-16, 1, 1 + 4e-16, 1 + 1e-9, 0.2, 3]) {
+          const x = limit * r * Math.cos(a),
+            y = limit * r * Math.sin(a)
+          expect(fartherThan(x, y, limit, near)).toBe(Math.hypot(x, y) > limit)
+        }
+      }
+    }
+    expect(fartherThan(Infinity, NaN, 1, nearSquare(1))).toBe(true)
   })
 })
 

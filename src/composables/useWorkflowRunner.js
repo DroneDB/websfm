@@ -22,6 +22,7 @@ const HOLDING_BLOCKS = new Set(['gen-dem', 'gen-ortho', 'gen-mesh', 'texture-mes
 // the function that lets the hold go: keeps octree builds from starting (`stop`: and stops
 // one that runs) up to the end of the run's last DEM, orthophoto, mesh or texture stage, so
 // none starts between two stages. They run while the workflow waits for the user.
+// `afterRun(lastOutcome)`: what follows the end of a run; `start` waits for it.
 export function useWorkflowRunner({
   state,
   runAutomated,
@@ -32,6 +33,7 @@ export function useWorkflowRunner({
   measure = async () => null,
   checkSources = null,
   holdBuilds = holdLodBuilds,
+  afterRun = async () => {},
 }) {
   const running = ref(false)
   const currentBlockId = ref(null)
@@ -39,7 +41,7 @@ export function useWorkflowRunner({
   const pause = ref(null)
   const startedAt = ref(null)
   // How the last run ended — { name, outcome: 'completed'|'stopped'|'failed', error,
-  // startedAt, finishedAt } — set once it has, for whoever reports it.
+  // startedAt, finishedAt, blocks, selection } — set once it has, for whoever reports it.
   const lastOutcome = ref(null)
   let decide = null
   let stopRequested = false
@@ -88,6 +90,19 @@ export function useWorkflowRunner({
     const nextActive = (i) => {
       while (i < blocks.length && !active[i]) i++
       return i
+    }
+    const reuseOf = (block) => (block.reusePolicy === 'inherit' ? workflow.defaults.reusePolicy : block.reusePolicy)
+    // Depth maps that are not there (deleted with the intermediate files) are not made
+    // again where every later block that reads them keeps the output it has.
+    const mapsNotNeeded = (index, live) => {
+      const readers = blocks.filter(
+        (b, k) => k > index && active[k] && WORKFLOW_BLOCK_BY_ID.get(b.type)?.needs?.includes('depthMaps'),
+      )
+      return (
+        readers.length > 0 &&
+        [blocks[index], ...readers].every((b) => reuseOf(b) === 'valid') &&
+        readers.every((b) => blockOutputValid(b.type, live))
+      )
     }
     const checks = workflowPreflight(workflow, initial, { fromIndex, onlyIds })
     const errors = checks.filter((x) => x.level === 'error')
@@ -241,7 +256,7 @@ export function useWorkflowRunner({
         }
 
         const live = state.value ?? state()
-        const reuse = block.reusePolicy === 'inherit' ? workflow.defaults.reusePolicy : block.reusePolicy
+        const reuse = reuseOf(block)
         if (blockOutputValid(block.type, live)) {
           if (reuse === 'valid') {
             setStatus(block.id, 'reused', 'Valid existing output')
@@ -264,6 +279,10 @@ export function useWorkflowRunner({
             }
             holdBuildsAt(index)
           }
+        } else if (block.type === 'compute-depth' && mapsNotNeeded(index, live)) {
+          setStatus(block.id, 'reused', 'Not needed: what is made from the depth maps is reused')
+          onLog(`${spec.label} left out: every later step that reads them reuses its output`, 'info', 'Workflow')
+          continue
         }
 
         if (!spec.automated) {
@@ -318,12 +337,25 @@ export function useWorkflowRunner({
         statuses: statuses.value,
         gates,
       })
-      lastOutcome.value = { name: workflow.name, outcome, error, startedAt: startedAt.value, finishedAt }
+      lastOutcome.value = {
+        name: workflow.name,
+        outcome,
+        error,
+        startedAt: startedAt.value,
+        finishedAt,
+        // What ran or was reused, and whether only chosen blocks did (core/intermediates.js).
+        blocks: blocks.flatMap((b) => {
+          const status = statuses.value[b.id]?.status
+          return status === 'completed' || status === 'reused' ? [{ type: b.type, status }] : []
+        }),
+        selection: !!onlyIds,
+      }
       currentBlockId.value = null
       running.value = false
       pause.value = null
       decide = null
       if (outcome === 'completed') onLog(`Workflow complete: ${workflow.name}`, 'success', 'Workflow')
+      await afterRun(lastOutcome.value)
     }
     return outcome === 'completed'
   }

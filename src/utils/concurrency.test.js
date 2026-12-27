@@ -37,4 +37,19 @@ describe('mapConcurrent', () => {
       }),
     ).rejects.toThrow('failed')
   })
+
+  it('rejects with the first error once what is in flight has ended, and begins nothing more', async () => {
+    const begun = [],
+      ended = []
+    const run = mapConcurrent(['slow', 'first', 'second', 'never'], 3, async (value, i) => {
+      begun.push(i)
+      // Long after the first error could have reached the caller.
+      if (value === 'slow') for (let turn = 0; turn < 50; turn++) await null
+      ended.push(i)
+      if (value !== 'slow') throw new Error(value)
+    })
+    await expect(run.finally(() => ended.push('told'))).rejects.toThrow('first')
+    expect(begun).toEqual([0, 1, 2])
+    expect(ended).toEqual([1, 2, 0, 'told'])
+  })
 })

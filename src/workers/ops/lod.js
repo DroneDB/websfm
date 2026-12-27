@@ -32,6 +32,23 @@ import {
 const OPEN_HANDLES = 48 // chunk files open at once (each holds a descriptor)
 const WRITE_BUFFER = 16 << 20 // data file bytes gathered per write
 
+// A build's `checkpoint` (core/lod/build.js). For a job that can be given up (`signal`,
+// compute.worker.js) it is one turn of the worker's event loop, in which it hears of that,
+// and the build stops there; for any other (an import, an edit) it does nothing.
+function checkpointOf(signal) {
+  if (!signal) return async () => {}
+  const { port1, port2 } = new MessageChannel()
+  let turn = null
+  port2.onmessage = () => turn()
+  return async () => {
+    await new Promise((resolve) => {
+      turn = resolve
+      port1.postMessage(null)
+    })
+    signal.throwIfAborted()
+  }
+}
+
 async function tmpStore(dirName) {
   const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('websfm', { create: true })
   const tmpRoot = await root.getDirectoryHandle('tmp', { create: true })
@@ -183,12 +200,13 @@ export function makeLodOps({ lazCodec = null } = {}) {
   // into chunk files (kept in OPFS tmp/<tmpDir>) and returns { pooled: state }: the store
   // builds the chunks over the pool (buildLodChunk) and joins them (finishLodPool).
   // → { res } (core/lod/build.js finishLod's result) or { pooled }
-  async function writeOctree(source, { dir, name, layout, pool = null, onProgress }) {
+  async function writeOctree(source, { dir, name, layout, pool = null, onProgress, signal }) {
+    const checkpoint = checkpointOf(signal)
     const tmp = await tmpStore(pool?.tmpDir ?? `lod-${name}`)
     let keep = false
     try {
-      const state = await distributeLod(source, tmp, { layout, onProgress }).catch((err) => {
-        throw new Error(`sorting points into chunks: ${err?.message ?? err}`)
+      const state = await distributeLod(source, tmp, { layout, onProgress, checkpoint }).catch((err) => {
+        throw new Error(`sorting points into chunks: ${err?.message ?? err}`, { cause: err })
       })
       if (pool && state.chunks.length > 1) {
         keep = true
@@ -197,8 +215,8 @@ export function makeLodOps({ lazCodec = null } = {}) {
       const dataFile = `${name}.lod`
       const out = await dataWriter(dir, dataFile)
       try {
-        const part = await buildChunks(state.chunks, tmp, out, state, { onProgress })
-        const res = await finishLod(state, [part], out)
+        const part = await buildChunks(state.chunks, tmp, out, state, { onProgress, checkpoint })
+        const res = await finishLod(state, [part], out, { checkpoint })
         await out.close()
         await writeHierarchy(dir, name, res.hierarchy)
         return { res }
@@ -261,19 +279,19 @@ export function makeLodOps({ lazCodec = null } = {}) {
   // One chunk of a pooled build (writeOctree ▸ pooled): its subtree into the part file
   // `part-<index>.bin` beside the chunk files. input { tmpDir, state, chunk, index }
   // → { entries (offsets in the part), roots } (the chunk root's points transferred)
-  async function buildLodChunk([input]) {
+  async function buildLodChunk([input], { signal } = {}) {
     const { tmpDir, state, chunk, index } = input
     const tmp = await tmpStore(tmpDir)
     const part = `part-${index}.bin`
     try {
-      return await buildOneChunk(tmp, part, chunk, state)
+      return await buildOneChunk(tmp, part, chunk, state, signal)
     } catch (err) {
       throw new Error(`octree chunk ${chunk.key.join('-')}: ${err?.message ?? err}`, { cause: err })
     } finally {
       tmp.closeAll()
     }
   }
-  async function buildOneChunk(tmp, part, chunk, state) {
+  async function buildOneChunk(tmp, part, chunk, state, signal) {
     const out = {
       async write(u8) {
         const at = await tmp.size(part)
@@ -281,7 +299,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         return at
       },
     }
-    const r = await buildChunks([chunk], tmp, out, state)
+    const r = await buildChunks([chunk], tmp, out, state, { checkpoint: checkpointOf(signal) })
     const transfer = []
     for (const root of r.roots) {
       const p = root.points
@@ -294,7 +312,8 @@ export function makeLodOps({ lazCodec = null } = {}) {
   // chunks lifted, the hierarchy written, the temporary folder removed.
   // input { tmpDir, state, parts: [{ index, entries, roots }], dir, name, extra, report }
   // → the octree's metadata (as buildLod's)
-  async function finishLodPool([input], { emit }) {
+  async function finishLodPool([input], { emit, signal }) {
+    const checkpoint = checkpointOf(signal)
     const { tmpDir, state, parts, dir, name, extra = {}, report = null } = input
     const dataFile = `${name}.lod`
     const out = await dataWriter(dir, dataFile)
@@ -303,6 +322,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
       const placed = []
       let done = 0
       for (const p of parts) {
+        await checkpoint()
         // A chunk that is its own root only (a few points) wrote no node: no part file.
         if (!p.entries.length) {
           placed.push({ ...p, base: 0 })
@@ -317,7 +337,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         placed.push({ ...p, base: base ?? 0 })
         emit('progress', [++done, parts.length, msg('progress.label.joiningOctree'), done / parts.length])
       }
-      const res = await finishLod(state, placed, out)
+      const res = await finishLod(state, placed, out, { checkpoint })
       await out.close()
       await writeHierarchy(dir, name, res.hierarchy)
       const meta = octreeMeta(res, name, extra)
@@ -399,7 +419,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
   //         streamed: never held whole), dir: FileSystemDirectoryHandle, name }
   // → { name, dataFile, hierarchyFile, root, layout, spacing, nodeCount, dataBytes, points,
   //     levels, bounds, stats, file?: { version, format, laz } }
-  async function buildLod([input], { emit }) {
+  async function buildLod([input], { emit, signal }) {
     const { cloud, file, dir, name } = input
     const t0 = performance.now()
     const log = (m, l, c) => emit('log', [m, l, c])
@@ -429,6 +449,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
       layout,
       pool: input.pool ?? null,
       onProgress: (done, total, label) => emit('progress', [done, total, label, done / total]),
+      signal,
     })
     const extra = fileInfo ? { file: fileInfo } : {}
     if (r.pooled) return { result: { pooled: r.pooled, extra } }

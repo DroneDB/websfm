@@ -57,3 +57,7 @@ export function fmtCoord(v) {
   if (v == null || Number.isNaN(v)) return '—'
   return Math.abs(v) >= 1000 ? v.toFixed(2) : v.toFixed(6)
 }
+
+/** The first names of a list, for a log line: "a.jpg, b.jpg, +3 more". */
+export const nameList = (names, max = 5) =>
+  names.slice(0, max).join(', ') + (names.length > max ? `, +${(names.length - max).toLocaleString('en')} more` : '')

@@ -318,6 +318,7 @@ export const useReconstructionStore = registerProjectStore(
       recoverReleasedModel,
       clear,
       clearDerived,
+      deleteDepthMaps,
       restore,
     } = createPersistence({
       clearDepthMaps,
@@ -1077,6 +1078,7 @@ export const useReconstructionStore = registerProjectStore(
       recoverReleasedModel,
       clear,
       clearDerived,
+      deleteDepthMaps,
       selectCloud,
       setCloudStyle,
       setCloudVisible,

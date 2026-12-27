@@ -1909,6 +1909,23 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   charges the most held at once, not every photo of the run.
   `depthRasters.liveset.test.js` drives the cache as the loop does and holds the replay to
   its ledger.
+- **Feeding the GPU** (`workers/ops/depthHelpers.js`): a GPU run of whole maps gives each
+  photo's preparation, each map's planar prior, the decoding of a first-pass map's normals
+  and each map's finishing to up to `depthHelperWorkers` helper workers; a job that a helper
+  fails at, or dies with, is done on the depth worker. While a map's prior is built (first
+  pass), or once a map's GPU work is queued (geometric pass), the next map starts matching:
+  two maps at once at most, their GPU work one call at a time. Photos, masks and first-pass
+  depths stay on the GPU between the calls (`workers/gpu/planeCache.js`, at most
+  `depthGpuCacheBytes`), and the first pass keeps each photo's grey plane and mask for the
+  geometric pass, which then decodes none, and reads first-pass planes before a map's turn.
+  All of it comes out of what the memory budget
+  leaves beside the run's plan (`memBudget.js` `depthRunExtras`), in this order when that is
+  small: the planes kept go first, then the helpers, then the second map in flight. A map
+  does not depend on any of this. A GPU call that fails with another under way, or with
+  planes kept, is made once more alone, on a new device after a loss, and the pass then
+  goes on one map at a time, as a run without helpers would; where the browser
+  reports finished work late (Firefox), a call keeps the device to its end, so that no
+  upload queues behind running passes.
 - **Run order** (`core/dense/depthOrder.js` `depthRunOrder`): which photos are held at once
   depends on the order the maps run in. In file order a flight strip's photos wait for the
   next strip's maps, which read them as sources, and on a block whose sources reach far

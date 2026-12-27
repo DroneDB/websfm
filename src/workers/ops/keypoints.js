@@ -2,7 +2,13 @@
 // `rasterize` (OffscreenCanvas pixel decode) stays in the worker and is injected; the
 // STRIDE parse + shared feature-bundle shape live here next to the two detector runners.
 
-import { detectSift, detectSiftSelected, SIFT_DESC_LEN, SIFT_POINT_STRIDE } from '../../core/features/sift.js'
+import {
+  beginSift,
+  detectSift,
+  detectSiftSelected,
+  SIFT_DESC_LEN,
+  SIFT_POINT_STRIDE,
+} from '../../core/features/sift.js'
 import { SIFT_TUNING } from '../../core/tuning.js'
 import { detectLearned, rgbaToPlanar } from '../../core/features/learnedDetect.js'
 import { learnedDetector, detectorLabel } from '../../core/features/learnedDetectors.js'
@@ -22,7 +28,7 @@ import { analyzeImageQuality } from '../../core/features/imageQuality.js'
 import { fromScaledPx } from '../../core/sfm/geometry.js'
 import { KP_STRIDE } from '../../core/features/keypoints.js'
 import { turnRaster, unturnPoint } from '../../core/features/turn.js'
-import { matchDescriptors } from '../../core/features/bruteforce.js'
+import { beginMatcher, matchDescriptors } from '../../core/features/bruteforce.js'
 import { estimateHomographyRansac } from '../../core/features/guidedTiles.js'
 import { homographyRotation } from '../../core/sfm/referenceLook.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -378,6 +384,12 @@ export function makeKeypointOps({ rasterize }) {
     } = options
     // The run a learned detector works for, and its backend (computeClient.js).
     const run = { runId: options.runId ?? 0, runBackend: options.runBackend }
+    // While the photo is read: what this worker computes next, and the matcher, which after
+    // the detection has no such time of its own (core/wasmWarmUp.js).
+    if (detector === 'sift') {
+      beginSift()
+      beginMatcher()
+    }
     const read = await rasterize(url, maxDim)
     // The resize's actual per-axis factors (the raster size is rounded), unturned.
     const { width: uw, height: uh, scale, natW, natH } = read

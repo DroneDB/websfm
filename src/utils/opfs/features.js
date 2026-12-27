@@ -106,6 +106,18 @@ export async function saveDescriptors(projectId, uuid, descriptors) {
   })
 }
 
+// The uuids that have a descriptor file: one directory listing, no file opened.
+export async function listDescriptorFiles(projectId) {
+  const uuids = new Set()
+  try {
+    const dir = await getSubDir(projectId, 'descriptors')
+    for await (const name of dir.keys()) uuids.add(name.replace(/\.(u8|bin)$/, ''))
+  } catch {
+    /* no directory ⇒ none */
+  }
+  return uuids
+}
+
 async function descriptorFile(dir, name) {
   try {
     return await (await dir.getFileHandle(name)).getFile()

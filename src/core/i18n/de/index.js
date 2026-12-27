@@ -2,6 +2,7 @@
 // Argumenten; was fehlt, zeigt die App englisch.
 import attention from './attention.js'
 import importSummary from './importSummary.js'
+import intermediates from './intermediates.js'
 import places from './places.js'
 import runTime from './runTime.js'
 import shareCard from './shareCard.js'
@@ -124,6 +125,7 @@ import shortcuts from './shortcuts.js'
 export default {
   attention,
   importSummary,
+  intermediates,
   places,
   runTime,
   shareCard,

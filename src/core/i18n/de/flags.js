@@ -19,6 +19,7 @@ export default {
       depth: 'Tiefenkarten',
       fuse: 'Dichte Punktwolke',
       memory: 'Speicher',
+      compute: 'GPU und CPU',
     },
     other: 'Sonstige',
     changedTip: '{n, plural, one {# Flag geändert} other {# Flags geändert}}',

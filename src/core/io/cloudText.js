@@ -6,7 +6,7 @@
 
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { maxShareableArrayBytes, shareableArray } from '../bigArray.js'
-import { flatAxes } from '../products/flatAxes.js'
+import { flatAxes, isFlatCloud } from '../products/flatAxes.js'
 import { sniffDelimiter, splitRow, cellNumber } from './gcp.js'
 import { PART_CHARS, lineParts } from './parts.js'
 import { pluralize } from '../textFormat.js'
@@ -15,7 +15,7 @@ import { pluralize } from '../textFormat.js'
 // Same dual input as cloudToPlyParts / cloudToLasParts: sparse [{ x, y, z, color? }]
 // or flat { count, pos, col? }. Colors are 0–255 integers. Yields string parts.
 export function* cloudToXyzParts(points, { color = true, partChars = PART_CHARS } = {}) {
-  const flat = points && points.pos ? points : null
+  const flat = isFlatCloud(points) ? points : null
   const n = flat ? (flat.count ?? flat.pos.length / 3) : points.length
   const [getX, getY, getZ] = flat ? flatAxes(flat) : [(i) => points[i].x, (i) => points[i].y, (i) => points[i].z]
   const getC = flat

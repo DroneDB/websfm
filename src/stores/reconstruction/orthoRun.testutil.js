@@ -359,6 +359,7 @@ export function poolClient(pool) {
     orthoFinish: op('orthoFinish'),
     releaseIdleWorkers: () => true,
     endIdleWorkers: () => pool().ended.push(pool().busy()),
+    endWorkersAfter: () => () => {},
     isAbort: (err) => err?.name === 'AbortError',
     cancelRun: () => {},
     throwIfCancelled: () => {},

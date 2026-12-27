@@ -56,6 +56,17 @@ export default {
     otherBrowser:
       'Chrome and Edge have all of these (WebGPU where the graphics driver allows it). <strong>Other ▸ System info</strong> shows what this browser offers.',
   },
+  // Windows with an integrated GPU (components/layout/BrowserWarning.vue).
+  gpuHint: {
+    title: 'Integrated graphics in use',
+    intro:
+      'The browser computes on the graphics built into the processor. If this computer also has a separate graphics card, Windows can give it to the browser:',
+    open: 'Open Windows Settings, then System, Display and Graphics.',
+    add: 'Choose this browser in the list, or add its program (chrome.exe for Chrome, msedge.exe for Edge).',
+    choose: 'Set it to High performance.',
+    restart: 'Close every window of the browser, then open it again.',
+    hide: 'Hide this message',
+  },
   // Closing a dialog with edits not yet applied (a click beside it is easily made).
   discard: {
     title: 'Discard your changes?',

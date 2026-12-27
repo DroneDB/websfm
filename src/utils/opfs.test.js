@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import * as opfs from './opfs.js'
+import { fakeLocks } from './webLocks.testutil.js'
+import { orthoSpill, orthoSpillFolder } from './opfs/orthoSpill.js'
 import { shouldArchivePath } from '../core/io/projectArchive.js'
 
 // Small log segments, so a roll-over and the retention run on a few lines.
@@ -313,27 +315,6 @@ describe('a document there but unreadable', () => {
 })
 
 describe('octree temporary files', () => {
-  // Web Locks as the browser grants them: one holder per name, `ifAvailable` refused
-  // while it is held.
-  function fakeLocks() {
-    const held = new Set()
-    return {
-      async request(name, opts, work) {
-        if (typeof opts === 'function') [work, opts] = [opts, {}]
-        if (held.has(name)) {
-          if (opts.ifAvailable) return work(null)
-          throw new Error('fake locks: a waiting request is not modelled')
-        }
-        held.add(name)
-        try {
-          return await work({ name })
-        } finally {
-          held.delete(name)
-        }
-      },
-    }
-  }
-
   it("removes the folders of builds no tab runs, and leaves another tab's alone", async () => {
     const { holdLock } = await import('./heldLock.js')
     vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: fakeLocks() })
@@ -349,6 +330,42 @@ describe('octree temporary files', () => {
     await tick()
     await opfs.pruneLodFiles('t1', new Set())
     expect([...tmp.dirs.keys()]).toEqual([])
+  })
+
+  it('lets the last photo of an orthophoto be written, and no other, before its folder goes', async () => {
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: fakeLocks() })
+    const spill = orthoSpillFolder('run')
+    const photos = orthoSpill(spill.name)
+    const tmp = await (
+      await root.getDirectoryHandle('websfm', { create: true })
+    ).getDirectoryHandle('tmp', { create: true })
+    const dir = await tmp.getDirectoryHandle(spill.name, { create: true })
+    const asked = []
+    let open = 0
+    dir.getFileHandle = async (file) => ({
+      createSyncAccessHandle: () =>
+        new Promise((opened) => {
+          open++
+          const handle = { truncate: () => {}, write: (bytes) => bytes.length, close: () => open-- }
+          asked.push({ file, open: () => opened(handle) })
+        }),
+    })
+    const writing = photos.write(3, new Uint8Array(8))
+    await vi.waitFor(() => expect(asked).toHaveLength(1))
+    const closed = spill.close().then(() => open)
+    const late = photos.write(4, new Uint8Array(8)).catch(() => 'refused')
+    asked[0].open()
+    expect(await writing).toBe('3.rgb')
+    expect(await closed).toBe(0)
+    const removed = vi.spyOn(tmp, 'removeEntry')
+    dir.getFileHandle = async () => {
+      expect(removed).toHaveBeenCalledOnce()
+      throw new Error('its folder is gone')
+    }
+    expect(await spill.remove()).toBe(true)
+    expect([...tmp.dirs.keys()]).toEqual([])
+    expect(await late).toBe('refused')
+    expect(asked).toHaveLength(1)
   })
 })
 

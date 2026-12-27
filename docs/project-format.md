@@ -102,6 +102,10 @@ cannot be recomputed at all.
 | `internal/backups/<path>.v<n>.bak`, `internal/format-migration.json` | format migration | the copies a migration kept, and its progress while it runs; never archived | — |
 | `data/<name>.unreadable.json`, `<path>.unreadable.json` | opening or migrating a project | a document that was there but could not be read or parsed, set aside before the project went on without it ([`base.js`](../src/utils/opfs/base.js) `readJsonDocument`); one whose bytes could not even be copied is not written over in that session, and a migration stops before it | user data |
 
+The descriptors and the depth maps (planes and index) are intermediate files: a user can
+delete them ([`intermediates.js`](../src/core/intermediates.js)), so their absence is no
+damage. A step that needs descriptors detects the photos again, and Depth Maps makes the maps.
+
 ### Two clouds can name the same file
 
 `reconstruction/reconstruction.json` maps each array of each cloud (`<cloud id>.<array>`)

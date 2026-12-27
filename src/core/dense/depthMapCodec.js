@@ -30,7 +30,7 @@ export const DEPTH_BIN_KEYS = ['depth', 'cost', 'nrm', 'rgb']
 const RANGE_BYTES = 8
 const TOP_CODE = 65535
 // The least a range spans, as far/near − 1: below it the step in inverse depth would be
-// finer than a Float32 depth tells apart, and a plane written again would change its codes.
+// finer than a Float32 depth tells apart, so two codes would read as one depth.
 const MIN_SPAN = 1 / 64
 const COST_PER_UNIT = 100
 const NORMAL_HALF = 2047 // 12 bits: 0 … 4094, the middle is 0
@@ -63,9 +63,8 @@ function spanOf(depth) {
   return rangeOf(min, max)
 }
 
-/** The stored depth plane. `range` is the plane's own unless an earlier one is kept (a
- *  plane written again with pixels taken out then keeps every code). A depth outside it is
- *  an error of the caller: it is never clipped. */
+/** The stored depth plane. `range` is the plane's own when the caller has already measured
+ *  it. A depth outside it is an error of the caller: it is never clipped. */
 export function encodeDepth(depth, range = spanOf(depth)) {
   const n = depth.length
   const out = bytesFor(RANGE_BYTES + 2 * n)
@@ -83,6 +82,9 @@ export function encodeDepth(depth, range = spanOf(depth)) {
   }
   return out
 }
+
+/** The codes of a stored depth plane (its whole ArrayBuffer), as a view: 0 is no value. */
+export const depthCodes = (stored) => new Uint16Array(stored, RANGE_BYTES)
 
 /** [near, far] from the first bytes (an ArrayBuffer) of a stored depth plane. */
 export function storedRange(head) {
@@ -286,8 +288,10 @@ function depthMapMeta(m) {
 // Split one in-memory depth map into { meta, buffers } for the writer. The
 // display PNG (`displayBlob`) is deliberately dropped: the images store
 // already persists it per image, and it is display-only. Normals are optional (a run that
-// produced none); the other three planes are not.
+// produced none); the other three planes are not. A map that comes `stored` was serialized
+// where it was finished, off the page's thread (workers/ops/depthMapFinish.js).
 export function serializeDepthMap(m) {
+  if (m.stored) return m.stored
   const px = m.width * m.height
   if (m.rgb?.length !== 3 * px) throw new Error(`the depth map of ${m.name ?? m.uuid} has no colour plane`)
   const meta = depthMapMeta(m)

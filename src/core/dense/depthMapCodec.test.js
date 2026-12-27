@@ -114,7 +114,7 @@ describe('stored depth', () => {
     [99.99, 100.01],
     [40, 170],
     [1, 1e6],
-  ])('keeps every code of a plane written again, range %f to %f', (near, far) => {
+  ])('reads every code as its own depth, which encodes to it, range %f to %f', (near, far) => {
     const head = serializeDepthMap(makeMap({ depth: Float32Array.of(near, far, 0, 0, 0, 0) })).buffers.depth
     const range = storedRange(head)
     const all = new Uint8Array(8 + 2 * 65536)

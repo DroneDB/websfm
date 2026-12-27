@@ -1951,8 +1951,8 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   than the near end. A cost is read as the middle of its step, so a gate at a multiple of
   0.01 (fusion, filter, orthophoto) decides as on the cost itself. A plane is decoded as it
   is read into the Float32 and Int16 arrays the stages work on, so only the files are
-  smaller, not the memory. The filter writes a depth plane again with the range it had, so
-  the pixels it keeps have the same codes. A depth outside its range is an error, never
+  smaller, not the memory. The filter only takes pixels out, so it writes a depth plane back
+  with their codes set to "no value". A depth outside its range is an error, never
   clipped.
 - **Planes outside the buffer pool**: when a streamed, tiled run would not fit the buffer
   share (`MAX_BUDGET_BYTES`) in plain arrays but the memory limit is larger, `planDepthRun`

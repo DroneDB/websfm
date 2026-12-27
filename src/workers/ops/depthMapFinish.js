@@ -6,6 +6,7 @@ import { filterDepthMapChunked } from '../../core/dense/mvs.js'
 import { isOct, encodeOctNormals } from '../../core/dense/octNormals.js'
 import { FISHEYE_DENSE_MAX_DEG } from '../../core/products/undistort.js'
 import { costStats } from '../../core/dense/costStats.js'
+import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { rgbFromChannel, rgbFromRgba, depthToPng } from './depthRasters.js'
 import { sharedArrays, transferList } from '../../core/bigArray.js'
 
@@ -46,11 +47,13 @@ export async function finishDepthMapJob({ dm, of, opts }, pause = async () => {}
 // its source views, `imgBestK` and `imgMs` for the log. `yieldNow` pauses between the
 // steps so the next map's GPU work keeps being submitted.
 // `wasmPlanes`: the map's planes are made in shared memory (sharedPlanes).
+// `store`: the map is only to be saved, so it leaves as `stored` (serializeDepthMap), with
+// its preview, in place of its planes.
 // → { map, planes (its transferable buffers), cs (costStats over its depth) }
 export async function finishDepthMap(
   dm,
   { img, rRef, refMask, ref, srcUuids, imgBestK, imgMs },
-  { speckleFilter, filterRadius, filterRelTol, emit, yieldNow, wasmPlanes = false },
+  { speckleFilter, filterRadius, filterRelTol, emit, yieldNow, wasmPlanes = false, store = false },
 ) {
   const out = wasmPlanes ? sharedPlanes(dm.depth.length, !!dm.normals) : null
   // P2.1: invalidate "no measurement" pixels before filtering. A pixel no source
@@ -178,6 +181,11 @@ export async function finishDepthMap(
     normals,
     rgb,
     displayBlob,
+  }
+  if (store) {
+    const stored = serializeDepthMap(map)
+    const { depth: _depth, cost: _cost, normals: _normals, rgb: _rgb, ...kept } = map
+    return { map: { ...kept, stored }, planes: transferList(Object.values(stored.buffers)), cs }
   }
   // Shared planes are posted uncopied and never transferred (transferList leaves them out).
   const planes = transferList([dm.depth, dm.cost, rgb, normals])

@@ -121,6 +121,7 @@ describe('computeDepthMaps, a geometric pass after the first one', () => {
     expect([decoded(second), decoded(fresh)]).toEqual(['0', '4'])
     expect(second.reserved - fresh.reserved).toBe(4 * keptPhotoBytes(W * H, false))
     for (const [i, map] of second.maps.entries())
-      for (const plane of ['depth', 'cost', 'rgb', 'normals']) expect(map[plane], plane).toEqual(fresh.maps[i][plane])
+      for (const [plane, bytes] of Object.entries(map.stored.buffers))
+        expect(new Uint8Array(bytes), plane).toEqual(new Uint8Array(fresh.maps[i].stored.buffers[plane]))
   })
 })

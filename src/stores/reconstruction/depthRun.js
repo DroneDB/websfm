@@ -43,7 +43,7 @@ import {
   throwIfCancelled,
 } from '../../workers/computeClient.js'
 import * as opfs from '../../utils/opfs.js'
-import { encodeDepth, serializeDepthMap, storedRange } from '../../core/dense/depthMapCodec.js'
+import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import {
   DEFAULT_BUDGET_BYTES,
@@ -952,7 +952,6 @@ export function createDepthRun({
       ...e,
       name: nameByUuid.get(e.uuid),
     }))
-    const fileByUuid = new Map(entries.map((e) => [e.uuid, e.files.depth]))
     // Each rewrite is handled as it is queued (see beginStreamedDepthMaps): the first
     // that fails (storage full) stops the workers and fails the stage with its message.
     const writes = []
@@ -961,15 +960,9 @@ export function createDepthRun({
       if (ev !== 'filtered') return
       const meta = metaByUuid.get(f.uuid)
       if (meta) Object.assign(meta, f.coverage)
-      // The filter only takes pixels out: the plane keeps its range, so each code of a
-      // pixel that stays is the same.
-      const stored = fileByUuid.get(f.uuid).slice(0, 8).arrayBuffer()
       writes.push(
-        stored
-          .then((head) => {
-            const depth = encodeDepth(f.depth, storedRange(head))
-            return run.saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, f.uuid, { depth }, 'f'))
-          })
+        run
+          .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, f.uuid, { depth: f.depth }, 'f'))
           .catch((err) => {
             if (writeFailure) return
             writeFailure = err

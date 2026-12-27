@@ -20,7 +20,7 @@ import {
   filterSettings,
   depthMapSettings,
 } from '../../core/dense/mvs.js'
-import { depthCoverage } from '../../core/dense/depthMapCodec.js'
+import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
 import { hasDistortion } from '../../core/sfm/distortion.js'
 import { fisheyeCanvas } from '../../core/products/undistort.js'
@@ -647,7 +647,9 @@ export function makeDenseOps({ rasterize }) {
                 imgBestK,
                 imgMs,
               },
-              opts: { speckleFilter, filterRadius, filterRelTol, wasmPlanes },
+              // A streamed map is only saved: it is serialized where it is finished.
+              // Shared planes are written from where they are, by the page.
+              opts: { speckleFilter, filterRadius, filterRelTol, wasmPlanes, store: streamMaps && !wasmPlanes },
             },
             pause,
           )
@@ -842,15 +844,17 @@ export function makeDenseOps({ rasterize }) {
   // caller sends the masks back (`apply`: { refs, masks }) to be applied and emitted.
   async function filterDepthMaps([input], { emit }) {
     const { maps: entries, settings = {}, from = 0, refs = null, workers = 1, apply = null, byView = false } = input
+    // A map's filtered depth plane, as it is stored. The filter only takes pixels out, so
+    // their codes are set to "no value": the range and every other code stay.
+    const filtered = async (entry, mask) => {
+      const depth = await entry.files.depth.arrayBuffer()
+      applyPackedMask(depthCodes(depth), mask)
+      return { uuid: entry.uuid, depth, coverage: depthCoverage(decodePlane('depth', depth)) }
+    }
     if (apply) {
       for (let k = 0; k < apply.refs.length; k++) {
-        const i = apply.refs[k]
-        const depth = applyPackedMask((await readDepthOnly(entries[i])).depth, apply.masks[k])
-        emit(
-          'filtered',
-          [{ uuid: entries[i].uuid, depth, coverage: depthCoverage(depth), filterStats: apply.stats?.[k] }],
-          [depth.buffer],
-        )
+        const map = await filtered(entries[apply.refs[k]], apply.masks[k])
+        emit('filtered', [{ ...map, filterStats: apply.stats?.[k] }], [map.depth])
         emit('progress', [k + 1, apply.refs.length, msg('progress.label.writingFiltered')])
       }
       return { result: { written: apply.refs.length }, transfer: [] }
@@ -912,13 +916,9 @@ export function makeDenseOps({ rasterize }) {
     }
     for (let k = 0; k < own.length; k++) {
       const i = own[k]
-      const depth = applyPackedMask((await readDepthOnly(entries[i])).depth, masks[i])
+      const map = await filtered(entries[i], masks[i])
       masks[i] = null
-      emit(
-        'filtered',
-        [{ uuid: entries[i].uuid, depth, coverage: depthCoverage(depth), filterStats: stats[i] }],
-        [depth.buffer],
-      )
+      emit('filtered', [{ ...map, filterStats: stats[i] }], [map.depth])
       emit('progress', [
         k + 1,
         own.length,

@@ -133,6 +133,13 @@ describe('triangulateTerrain', () => {
     expect(measure(dem, mesh).error).toBeLessThanOrEqual(mesh.maxError + 1e-6)
   })
 
+  it('tells how many triangles the holes take where it raised the bound', async () => {
+    // A grid of whole root squares, so no edge of it needs triangles of its own.
+    const whole = plane(65, 49, rough)
+    expect((await build(whole, { maxError: 0.01, maxTriangles: 500 })).leastTriangles).toBe(2 * 4 * 3)
+    expect((await build(whole, { maxError: 5 })).leastTriangles).toBeNull()
+  })
+
   it('says when the outlines of the holes alone pass the limit', async () => {
     const dem = plane(75, 58, holed)
     expect(await build(dem, { maxTriangles: 20 })).toEqual({ tooMany: true })

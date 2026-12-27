@@ -31,17 +31,18 @@ async function rowReader(dem) {
   }
 }
 
-// The colour of the nearest point of the cloud, sought one cell around, then four.
+// The colour of the nearest point of the cloud, sought one cell around, then four for the
+// vertices that found none.
 function vertexColours(pos, cloud, cell) {
   const near = transferVertexColors(pos, cloud, cell)
   if (near.misses) {
-    const far = transferVertexColors(pos, cloud, 4 * cell)
-    near.misses = 0
-    for (let v = 0; v < near.missed.length; v++) {
-      if (!near.missed[v]) continue
-      if (far.missed[v]) near.misses++
-      else near.col.set(far.col.subarray(3 * v, 3 * v + 3), 3 * v)
-    }
+    const at = []
+    for (let v = 0; v < near.missed.length; v++) if (near.missed[v]) at.push(v)
+    const rest = new pos.constructor(3 * at.length)
+    at.forEach((v, i) => rest.set(pos.subarray(3 * v, 3 * v + 3), 3 * i))
+    const far = transferVertexColors(rest, cloud, 4 * cell)
+    at.forEach((v, i) => near.col.set(far.col.subarray(3 * i, 3 * i + 3), 3 * v))
+    near.misses = far.misses
   }
   return near
 }
@@ -118,13 +119,18 @@ export function makeTerrainMeshOps() {
       `Terrain mesh: ${n.toLocaleString('en')} vertices / ${made.count.toLocaleString('en')} triangles from the ` +
         `${grid.width.toLocaleString('en')} × ${grid.height.toLocaleString('en')} DEM` +
         (used > 1 ? ` at ${used} cells a side` : '') +
-        `, within ${made.maxError.toPrecision(3)} of its heights` +
-        (made.maxError > summary.askedError * 1.001
-          ? ` (raised from ${summary.askedError.toPrecision(3)} to stay within the triangle limit)`
-          : '') +
-        ` in ${(summary.totalMs / 1000).toFixed(1)}s`,
+        `, within ${made.maxError.toPrecision(3)} of its heights in ${(summary.totalMs / 1000).toFixed(1)}s`,
       'info',
     )
+    // Null where the bound asked was kept.
+    if (made.leastTriangles != null)
+      log(
+        `Terrain mesh: the height error was raised from ${summary.askedError.toPrecision(3)} to stay within ` +
+          `${settings.maxTriangles.toLocaleString('en')} triangles, of which the outlines of the DEM's holes alone ` +
+          `take ${made.leastTriangles.toLocaleString('en')}. For a closer surface, raise the triangle limit, or ` +
+          'fill the holes when building the DEM',
+        'warn',
+      )
     const mesh = { nVerts: n, count: made.count, pos, idx: made.idx, col, summary }
     return { result: { mesh }, transfer: [pos.buffer, made.idx.buffer, ...(col ? [col.buffer] : [])] }
   }

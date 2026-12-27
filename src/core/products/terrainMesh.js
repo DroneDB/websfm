@@ -286,13 +286,14 @@ function countTriangles(mesh, bound, limit) {
 }
 
 // The smallest bound, from `asked`, whose mesh has at most `limit` triangles, or null when
-// the outlines of the holes alone have more. → { bound, count }
+// the outlines of the holes alone have more. → { bound, count, least }: `least`, where the
+// bound was raised, the triangles no bound goes below.
 function boundWithin(mesh, asked, range, limit) {
   let count = countTriangles(mesh, asked, limit)
-  if (count <= limit) return { bound: asked, count }
+  if (count <= limit) return { bound: asked, count, least: null }
   let lo = asked,
     hi = Math.max(range, asked) * 2 + 1
-  count = countTriangles(mesh, hi, limit)
+  const least = (count = countTriangles(mesh, hi, limit))
   if (count > limit) return null
   while (hi - lo > 1e-3 * hi) {
     const mid = (lo + hi) / 2
@@ -302,7 +303,7 @@ function boundWithin(mesh, asked, range, limit) {
       count = n
     } else lo = mid
   }
-  return { bound: hi, count }
+  return { bound: hi, count, least }
 }
 
 /**
@@ -316,10 +317,12 @@ function boundWithin(mesh, asked, range, limit) {
  * @param {number} options.maxTriangles the error is raised until the mesh has no more
  * @param {number} [options.factor] DEM cells a side of one cell of the mesh
  * @returns {Promise<{ tooMany: true } | { vertices: Float64Array, idx: Uint32Array,
- *   nVerts: number, count: number, maxError: number }>} `vertices`: (column, row, height)
+ *   nVerts: number, count: number, maxError: number, leastTriangles: number | null }>}
+ *   `vertices`: (column, row, height)
  *   on the grid of cells `factor` DEM cells a side; triangles turn counter-clockwise seen
- *   from above (rows run south). `maxError`: the bound used. `tooMany`: the outlines of the
- *   holes alone pass `maxTriangles`.
+ *   from above (rows run south). `maxError`: the bound used. `leastTriangles`: where it was
+ *   raised, how many triangles the outlines of the holes take whatever the bound. `tooMany`:
+ *   they alone pass `maxTriangles`.
  */
 export async function triangulateTerrain(
   dem,
@@ -351,7 +354,7 @@ export async function triangulateTerrain(
   const mesh = { errors, valid, layout }
   const within = boundWithin(mesh, maxError, zMax >= zMin ? zMax - zMin : 0, maxTriangles)
   if (!within) return { tooMany: true }
-  const { bound, count } = within
+  const { bound, count, least } = within
 
   const idx = new Uint32Array(3 * count)
   const ids = createCellIndex(count)
@@ -377,5 +380,6 @@ export async function triangulateTerrain(
       })
     onProgress(0.8 + (0.2 * (ty + 1)) / ny)
   }
-  return { vertices: Float64Array.from(vertices), idx, nVerts: vertices.length / 3, count, maxError: bound }
+  const nVerts = vertices.length / 3
+  return { vertices: Float64Array.from(vertices), idx, nVerts, count, maxError: bound, leastTriangles: least }
 }

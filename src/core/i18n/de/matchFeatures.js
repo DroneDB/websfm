@@ -65,7 +65,7 @@ export default {
     },
     onlyNewPairs: {
       label: 'Nur neue Paare matchen',
-      hint: 'Paare, die schon ein Ergebnis haben, behalten es, und nur die übrigen werden gematcht: für Fotos, die seit dem letzten Lauf hinzukamen. Aus matcht jedes Paar neu, wie die Einstellungen oben sagen.',
+      hint: 'Paare, die schon ein Ergebnis haben, behalten es, und nur die übrigen werden gematcht: für Fotos, die seit dem letzten Lauf hinzukamen. Ein Paar, das nur der schnelle Vortest gestoppt hat, kann noch einmal getestet werden. Aus matcht jedes Paar neu, wie die Einstellungen oben sagen.',
     },
     matcher: {
       label: 'Matcher',

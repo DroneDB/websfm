@@ -34,6 +34,23 @@ export async function timeUnit(unit, { clock = () => performance.now(), limitMs,
 }
 
 /**
+ * Runs `unit` again and again until `minMs` have passed, so that a short one is not timed by
+ * its overhead. → timeUnit's result over all of them, with how many ended (`units`).
+ */
+export async function timeRepeated(unit, { minMs = 0, ...options } = {}) {
+  const limitMs = limitOf(options.limitMs)
+  let ms = 0,
+    units = 0
+  for (;;) {
+    const last = await timeUnit(unit, { ...options, limitMs: limitMs - ms })
+    ms += last.ms
+    if (!last.done) return { ...last, ms, units }
+    units++
+    if (ms >= minMs) return { ...last, ms, units }
+  }
+}
+
+/**
  * Runs the unit of growing sizes while a run of it takes less than `minMs`, so a small
  * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending.
  * → timeUnit's result, with the `size` it is for.

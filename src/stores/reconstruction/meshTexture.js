@@ -4,6 +4,7 @@ import { isImageEnabled } from '../../core/imageEnabled.js'
 import {
   POOL_SIZE,
   textureBegin,
+  textureMeasure,
   textureVisibility,
   textureLayout,
   textureBake,
@@ -217,7 +218,7 @@ export function createMeshTexture({
     let begun = false
     try {
       const begin = await textureBegin(
-        { runId, ...input, settings: { ...settings, shares: want } },
+        { runId, ...input, settings: { ...settings, shares: want, parts: VISIBILITY_PARTS } },
         { worker: 0, onLog, transfer },
       )
       begun = true
@@ -350,39 +351,39 @@ export function createMeshTexture({
   // Where the z-buffers of the visibility run. GPU and CPU do not give the same ones (the
   // rasterisers differ along edges), so the run is never split by its own speed. The CPU's
   // share of a split would also take the workers that feed the GPU, so no split is chosen.
-  const planTexture = (input, viewShares, engine, onLog) =>
-    planStep(
-      'texture',
-      {
-        units: input.views.length,
-        workers: viewShares.length,
-        tilePx: input.settings.bufferSide ?? TEXTURE_TUNING.bufferSide,
-        equalResults: false,
-        split: false,
-      },
-      {
-        engine,
-        useGpu: !!input.settings.useGpu,
-        log,
-        source: 'Products',
-        // One z-buffer in every share at once, so a rate is what the workers reach together.
-        measure: async ({ limitMs }) => {
-          const times = await Promise.all(
-            viewShares.map((viewLists, k) =>
-              textureVisibility({ ...input, viewLists, measure: { limitMs } }, { worker: k, onLog }),
-            ),
-          )
-          const rate = (side) =>
-            rateOf(
-              times.map((t) => t[side]),
-              { limitMs },
-            )
-          const gpu = rate('gpu'),
-            cpu = rate('cpu')
-          return gpu && cpu && rateEntry({ gpu, cpu })
-        },
-      },
-    )
+  function planTexture({ pos, idx, views, settings }, viewShares, engine, onLog) {
+    const tilePx = settings.bufferSide ?? TEXTURE_TUNING.bufferSide
+    const work = {
+      units: views.length,
+      // Most of a GPU pass is reading its pixels back; the CPU's time follows the faces.
+      unitCost: { gpu: tilePx ** 2, cpu: idx.length / 3 },
+      workers: viewShares.length,
+      tilePx,
+      equalResults: false,
+      split: false,
+    }
+    // All workers at once in every phase, each with the middle view of its share.
+    const measure = async ({ limitMs }) => {
+      const all = (args) =>
+        Promise.all(viewShares.map((lists, k) => textureMeasure(args(lists.flat()), { worker: k, onLog })))
+      const rate = async (side) => {
+        let times = await all(() => ({ phase: 'start', side, limitMs }))
+        const from = performance.now()
+        if (times.every((t) => t.done)) times = await all(() => ({ phase: 'run', side }))
+        const wallMs = performance.now() - from
+        return rateOf(times, { units: times.reduce((n, t) => n + Math.max(1, t.units ?? 1), 0), wallMs, limitMs })
+      }
+      try {
+        await all((list) => ({ phase: 'load', pos, idx, view: views[list[list.length >> 1]], settings }))
+        const cpu = await rate('cpu'),
+          gpu = await rate('gpu')
+        return gpu && cpu && rateEntry({ gpu, cpu })
+      } finally {
+        all(() => ({ phase: 'end' })).catch(() => {})
+      }
+    }
+    return planStep('texture', work, { engine, useGpu: !!settings.useGpu, log, source: 'Products', measure })
+  }
 
   return { textureMesh, textureGeometry }
 }

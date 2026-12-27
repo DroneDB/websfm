@@ -172,10 +172,26 @@ describe('decide', () => {
 
 describe('decideAfterCheck', () => {
   it.each([
-    ['equal results: the rest move to the faster', { equalResults: true, split: false }, CPU, REASONS.cpuFaster],
-    ['different results: the run stays where it started', { split: false }, GPU, REASONS.resultsDiffer],
-  ])('%s', (_, work, backend, reason) => {
-    expect(decideAfterCheck('texture', { ...WORK, ...work }, rates(4, 100), {}, GPU)).toMatchObject({ backend, reason })
+    [
+      'equal results: the rest move to the faster',
+      { equalResults: true, split: false },
+      rates(4, 100),
+      { backend: CPU, reason: REASONS.cpuFaster },
+    ],
+    [
+      'different results: the run stays where it started',
+      { split: false },
+      rates(4, 100),
+      { backend: GPU, reason: REASONS.resultsDiffer, estimateS: 25 },
+    ],
+    [
+      'different results, but no unit in the time limit: the run leaves it',
+      { split: false },
+      rates(null, 100, { atMost: { gpu: 0.1 } }),
+      { backend: CPU, reason: REASONS.onlyRate, estimateS: 1 },
+    ],
+  ])('%s', (_, work, profile, expected) => {
+    expect(decideAfterCheck('texture', { ...WORK, ...work }, profile, {}, GPU)).toMatchObject(expected)
   })
 })
 

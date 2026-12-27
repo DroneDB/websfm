@@ -1092,6 +1092,7 @@ export const meshFinish = streamingOp('meshFinish')
 // holds the run (pinned), the visibility and the bake in shares of the views.
 export const textureBegin = streamingOp('textureBegin')
 export const textureVisibility = streamingOp('textureVisibility')
+export const textureMeasure = streamingOp('textureMeasure')
 export const textureLayout = streamingOp('textureLayout')
 export const textureBake = streamingOp('textureBake')
 export const textureBakeAdd = (input, { worker, transfer = [] } = {}) =>

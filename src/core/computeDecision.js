@@ -168,18 +168,19 @@ export function decide(step, work, profile, budget = {}) {
  * the processor it began on. Where both processors give the same bytes, decide() says.
  * Where they do not, the run stays where it started: moving by what it has just timed
  * would let the speed of a run change its result. The next run has the rates from the
- * start.
+ * start. A processor that did not end one unit in the time limit counts as one that failed:
+ * the run leaves it.
  */
 export function decideAfterCheck(step, work, profile, budget, started) {
   const next = decide(step, work, profile, budget)
   if (work.equalResults || next.backend === started || next.reason === REASONS.forced) return next
-  const entry = ratesFor(step, work, profile)
-  const rate = entry?.[started === GPU ? 'gpu' : 'cpu'] ?? null
+  const rate = ratesFor(step, work, profile)?.[started === GPU ? 'gpu' : 'cpu']
+  if (!(rate > 0)) return next
   return {
     ...next,
     backend: started,
     gpuShare: null,
-    estimateS: rate > 0 ? work.units / rate : null,
+    estimateS: work.units / rate,
     atLeast: false,
     reason: REASONS.resultsDiffer,
   }

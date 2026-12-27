@@ -40,28 +40,33 @@ const OCT16 = 32767
 // outside the tab's buffer pool, as the planes of a very large map are.
 const bytesFor = (n) => localArray(Uint8Array, n)
 
-/** [near, far] of a depth plane's values, as the codes are scaled; [0, 0] without any. */
-export function depthRange(depth) {
-  let near = Infinity,
-    far = 0
+// The range a plane whose depths span min…max is stored with: [near, far], [0, 0] without
+// any depth.
+function rangeOf(min, max) {
+  if (!(max > 0)) return [0, 0]
+  const near = Math.fround(min)
+  const far = Math.max(Math.fround(max), Math.fround(near * (1 + MIN_SPAN)))
+  if (!(near > 0 && far < Infinity)) throw new RangeError('a depth map holds a depth past the range of a number')
+  return [near, far]
+}
+
+function spanOf(depth) {
+  let min = Infinity,
+    max = 0
   for (let i = 0; i < depth.length; i++) {
     const d = depth[i]
     if (d > 0) {
-      if (d < near) near = d
-      if (d > far) far = d
+      if (d < min) min = d
+      if (d > max) max = d
     }
   }
-  if (!far) return [0, 0]
-  near = Math.fround(near)
-  far = Math.max(Math.fround(far), Math.fround(near * (1 + MIN_SPAN)))
-  if (!(near > 0 && far < Infinity)) throw new RangeError('a depth map holds a depth past the range of a number')
-  return [near, far]
+  return rangeOf(min, max)
 }
 
 /** The stored depth plane. `range` is the plane's own unless an earlier one is kept (a
  *  plane written again with pixels taken out then keeps every code). A depth outside it is
  *  an error of the caller: it is never clipped. */
-export function encodeDepth(depth, range = depthRange(depth)) {
+export function encodeDepth(depth, range = spanOf(depth)) {
   const n = depth.length
   const out = bytesFor(RANGE_BYTES + 2 * n)
   const head = new Float32Array(out.buffer, out.byteOffset, 2)
@@ -74,7 +79,7 @@ export function encodeDepth(depth, range = depthRange(depth)) {
     const d = depth[i]
     if (!(d > 0)) continue
     if (!(d >= near && d <= far)) throw new RangeError(`depth ${d} is outside its map's range ${near}–${far}`)
-    codes[i] = 1 + Math.round((1 / d - inverseFar) * scale)
+    codes[i] = (1 / d - inverseFar) * scale + 1.5 // the array truncates: 1 + the nearest step
   }
   return out
 }
@@ -113,8 +118,9 @@ export function encodeNormals(normals) {
   const out = bytesFor(3 * n)
   const scale = NORMAL_HALF / OCT16
   for (let i = 0; i < n; i++) {
-    const x = Math.round(oct[2 * i] * scale) + NORMAL_HALF,
-      y = Math.round(oct[2 * i + 1] * scale) + NORMAL_HALF
+    // Truncated after adding a half: the nearest of the 4095 values, faster than Math.round.
+    const x = (oct[2 * i] * scale + NORMAL_HALF + 0.5) | 0,
+      y = (oct[2 * i + 1] * scale + NORMAL_HALF + 0.5) | 0
     out[3 * i] = x & 255
     out[3 * i + 1] = (x >> 8) | ((y & 15) << 4)
     out[3 * i + 2] = y >> 4
@@ -258,31 +264,37 @@ function sortedMedian(depth, n) {
   return vals.sort()[n >> 1]
 }
 
+// A map's entry in the index: everything but its planes.
+function depthMapMeta(m) {
+  const cov = depthCoverage(m.depth)
+  return {
+    uuid: m.uuid,
+    width: m.width,
+    height: m.height,
+    K: { fx: m.K.fx, fy: m.K.fy, cx: m.K.cx, cy: m.K.cy },
+    R: m.R.map((row) => [...row]),
+    t: [...m.t],
+    ...(m.sources ? { sources: [...m.sources] } : {}),
+    hasNormals: !!m.normals,
+    validPx: cov.validPx,
+    depthMin: cov.depthMin,
+    depthMax: cov.depthMax,
+    depthMedian: cov.depthMedian,
+  }
+}
+
 // Split one in-memory depth map into { meta, buffers } for the writer. The
 // display PNG (`displayBlob`) is deliberately dropped: the images store
 // already persists it per image, and it is display-only. Normals are optional (a run that
 // produced none); the other three planes are not.
 export function serializeDepthMap(m) {
-  const cov = depthCoverage(m.depth)
   const px = m.width * m.height
   if (m.rgb?.length !== 3 * px) throw new Error(`the depth map of ${m.name ?? m.uuid} has no colour plane`)
+  const meta = depthMapMeta(m)
   return {
-    meta: {
-      uuid: m.uuid,
-      width: m.width,
-      height: m.height,
-      K: { fx: m.K.fx, fy: m.K.fy, cx: m.K.cx, cy: m.K.cy },
-      R: m.R.map((row) => [...row]),
-      t: [...m.t],
-      ...(m.sources ? { sources: [...m.sources] } : {}),
-      hasNormals: !!m.normals,
-      validPx: cov.validPx,
-      depthMin: cov.depthMin,
-      depthMax: cov.depthMax,
-      depthMedian: cov.depthMedian,
-    },
+    meta,
     buffers: {
-      depth: ownedBytes(encodeDepth(m.depth)),
+      depth: ownedBytes(encodeDepth(m.depth, rangeOf(meta.depthMin, meta.depthMax))),
       cost: ownedBytes(encodeCost(m.cost)),
       nrm: m.normals ? ownedBytes(encodeNormals(m.normals)) : null,
       rgb: bufferOf(m.rgb),
@@ -310,7 +322,7 @@ export function buildDepthIndex(maps, { sparseCloud, settings } = {}) {
     sparseCloudId: sparseCloud?.id ?? null,
     sparseCreatedAt: sparseCloud?.createdAt ?? null,
     settings: settings ?? null,
-    maps: maps.map((m) => serializeDepthMap(m).meta),
+    maps: maps.map(depthMapMeta),
   }
 }
 

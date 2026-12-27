@@ -57,6 +57,8 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 // sum of 128 products of two bytes, twice, is below 2²⁴.
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
+// Descriptors keep at least this much of the budget, however much the working buffers take.
+const MIN_CACHE_BYTES = 16 * 2 ** 20
 
 // The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
 // squared norm as normA / normB hold it: the bits of the float, or the integer.
@@ -147,7 +149,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   if (run) releaseEntries(run)
   takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
-  const budgetBytes = Math.max(16 * 2 ** 20, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
+  const budgetBytes = Math.max(MIN_CACHE_BYTES, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
   run = {
     runId,
     device,
@@ -217,10 +219,11 @@ function workingBuffer(r, name, size, usage) {
   return buf
 }
 
-// Drop cached entries until `incoming` bytes more fit the budget beside the working
-// buffers, never one of `keep` (the pair at hand).
+// Drop cached entries until `incoming` bytes more fit what the working buffers leave of
+// the budget, never one of `keep` (the pair at hand).
 function makeRoom(r, incoming, { keep, nextUse }) {
-  while (r.bytes + r.workingBytes + incoming > r.budgetBytes) {
+  const room = Math.max(MIN_CACHE_BYTES, r.budgetBytes - r.workingBytes)
+  while (r.bytes + incoming > room) {
     const victim = evictionVictim(r.entries, nextUse, (key) => keep.has(key))
     if (victim === undefined) return
     evict(r, victim)

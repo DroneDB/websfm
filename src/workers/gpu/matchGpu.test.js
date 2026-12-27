@@ -324,11 +324,10 @@ describe('matchGpu BAR1 staging discipline', () => {
   })
 
   it('drops what the pair list uses furthest ahead when the cache is full', async () => {
-    // Room for three images of 40,000 keypoints (5.3 MB each as bytes) beside the 18 MB of
-    // working buffers their pairs take.
+    // Room for three images (40,000 keypoints are 5.3 MB as bytes, the floor is 16 MiB).
     // At (x, c) it holds x, a, b: a is next used at (y, a), b only at (y, b), so b goes,
     // where least recently used would drop a.
-    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 35e6 })
+    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 0 })
     const image = new Uint8Array(40_000 * 128)
     const order = [
       ['x', 'a'],
@@ -342,9 +341,7 @@ describe('matchGpu BAR1 staging discipline', () => {
     await pairOf('r-order', 'x', 'c', null, image)
     expect(await pairOf('r-order', 'x', 'a', null, null)).not.toHaveProperty('needs')
     expect(await pairOf('r-order', 'x', 'b', null, null)).toEqual({ needs: ['b'] })
-    const stats = endGpuMatchRun({ runId: 'r-order' })
-    expect(stats.evictions).toBe(1)
-    expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
+    expect(endGpuMatchRun({ runId: 'r-order' }).evictions).toBe(1)
   })
 
   it('drops samples that no pair needs before a full set that one does', async () => {
@@ -374,6 +371,17 @@ describe('matchGpu BAR1 staging discipline', () => {
     expect(await pairOf('r-pass', 'a', 'b', null, null)).not.toHaveProperty('needs')
     expect(await pairOf('r-pass', 'a@gate', 'b@gate', null, null)).toEqual({ needs: ['a@gate', 'b@gate'] })
     endGpuMatchRun({ runId: 'r-pass' })
+  })
+
+  it('counts the working buffers against the budget of the cache', async () => {
+    // 35 MB less the 18 MB these pairs work in leaves room for three of the images.
+    await beginGpuMatchRun({ runId: 'r-budget', cacheBudgetBytes: 35e6 })
+    const image = new Uint8Array(40_000 * 128)
+    await pairOf('r-budget', 'a', 'b', image, image)
+    await pairOf('r-budget', 'c', 'd', image, image)
+    const stats = endGpuMatchRun({ runId: 'r-budget' })
+    expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
+    expect(stats.evictions).toBe(1)
   })
 
   it('makes no working buffer for a later pair that fits the ones of the run', async () => {

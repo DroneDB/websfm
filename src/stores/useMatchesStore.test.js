@@ -2,6 +2,7 @@ import { beforeEach, it, expect, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
+import { useImagesStore } from './useImagesStore.js'
 import * as opfs from '../utils/opfs.js'
 import { useLog } from '../composables/useLog.js'
 import * as workers from '../workers/computeClient.js'
@@ -489,4 +490,19 @@ it('Continue matches a pair that errored before the stop', async () => {
   )
   expect(match).toHaveBeenCalledTimes(1)
   expect(store.getMatch('a', 'c')?.status).toBe('done')
+})
+
+it('matches nothing while deleted descriptors cannot be made again', async () => {
+  const restore = vi
+    .spyOn(useImagesStore(), 'restoreDescriptors')
+    .mockResolvedValue({ made: 0, failed: ['a'], cancelled: false })
+  const match = vi.spyOn(workers, 'matchDescriptors')
+  await useMatchesStore().matchAll(
+    [image('a'), image('b')],
+    { subsetGate: false },
+    () => {},
+    () => false,
+  )
+  expect(restore).toHaveBeenCalledOnce()
+  expect(match).not.toHaveBeenCalled()
 })

@@ -50,6 +50,7 @@ export default {
     demHold: 'Modell wird am Referenz-DEM gehalten…',
     finalising: 'Modell wird abgeschlossen…',
     gapDetect: '{name} wird in voller Größe neu erkannt',
+    descriptorsAgain: 'Die Deskriptoren von {name} werden neu berechnet',
     retrievalPct: 'Ähnliche Bilder werden gesucht ({f, number, ::percent})',
     gateRescue: 'Rettung: vom Schnelltest übersprungene Paare werden neu geprüft',
     turnProbeImage: 'Suche nach gedrehten Fotos: {name}',

@@ -206,7 +206,9 @@ export function createSfmProjectExports({
       const imageIdByUuid = new Map(model.images.map((im, i) => [exportImages[i].uuid, im.imageId]))
       // COLMAP stores RootSIFT ×512 as uint8. A saved project keeps descriptors only
       // in OPFS (detection drops the in-memory copy), so read them from there; legacy
-      // L2 detections convert exactly as matching does.
+      // L2 detections convert exactly as matching does. Deleted ones are made again first;
+      // what cannot be is logged, and the export says how many have none.
+      await imagesStore.restoreDescriptors(exportImages.map((im) => imgByUuid.get(im.uuid)).filter(Boolean))
       const features = await Promise.all(
         exportImages.map(async (im, i) => {
           const source = imgByUuid.get(im.uuid)

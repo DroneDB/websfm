@@ -39,7 +39,7 @@ export function useWorkflowRunner({
   const pause = ref(null)
   const startedAt = ref(null)
   // How the last run ended — { name, outcome: 'completed'|'stopped'|'failed', error,
-  // startedAt, finishedAt } — set once it has, for whoever reports it.
+  // startedAt, finishedAt, blocks, selection } — set once it has, for whoever reports it.
   const lastOutcome = ref(null)
   let decide = null
   let stopRequested = false
@@ -318,7 +318,19 @@ export function useWorkflowRunner({
         statuses: statuses.value,
         gates,
       })
-      lastOutcome.value = { name: workflow.name, outcome, error, startedAt: startedAt.value, finishedAt }
+      lastOutcome.value = {
+        name: workflow.name,
+        outcome,
+        error,
+        startedAt: startedAt.value,
+        finishedAt,
+        // What ran or was reused, and whether only chosen blocks did (core/intermediates.js).
+        blocks: blocks.flatMap((b) => {
+          const status = statuses.value[b.id]?.status
+          return status === 'completed' || status === 'reused' ? [{ type: b.type, status }] : []
+        }),
+        selection: !!onlyIds,
+      }
       currentBlockId.value = null
       running.value = false
       pause.value = null

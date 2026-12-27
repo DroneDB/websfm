@@ -11,6 +11,7 @@ import { msg } from '../../../core/i18n/index.js'
 import * as opfs from '../../../utils/opfs.js'
 import { confirmDialog } from '../../../composables/useConfirmations.js'
 import { useI18n, txError, fmtBytes } from '../../../composables/useI18n.js'
+import { useIntermediateFiles } from '../../../composables/useIntermediateFiles.js'
 import { version as appVersion } from '../../../../package.json'
 
 const props = defineProps({
@@ -64,6 +65,8 @@ const lastExported = computed(() => {
 
 const name = ref(props.project.name || '')
 const measuring = ref(true)
+const intermediates = useIntermediateFiles()
+const intermediateBytes = ref(0)
 const clearing = ref(false)
 // The last failure, a message; null when there is none.
 const error = ref(null)
@@ -103,6 +106,7 @@ async function measure() {
       totals.set(id, (totals.get(id) || 0) + file.size)
     }
     sections.value = [...totals.entries()].map(([id, bytes]) => ({ id, bytes })).sort((a, b) => b.bytes - a.bytes)
+    intermediateBytes.value = (await intermediates.measure(props.project.id)).bytes
   } catch (err) {
     error.value = msg('projectSettings.storage.measureFailed', { error: errorText(err) })
   } finally {
@@ -138,6 +142,16 @@ async function onClearDerived() {
     error.value = msg('projectSettings.storage.clearFailed', { error: errorText(err) })
   } finally {
     clearing.value = false
+  }
+}
+
+// The command's own question and deletion (useIntermediateFiles).
+async function onDeleteIntermediates() {
+  error.value = null
+  try {
+    if (await intermediates.requestDeletion()) await measure()
+  } catch (err) {
+    error.value = msg('intermediates.failed', { error: errorText(err) })
   }
 }
 
@@ -255,6 +269,34 @@ onMounted(measure)
             <span>{{ fmtBytes(row.bytes) }}</span>
           </div>
           <div v-if="!sections.length" class="muted">{{ t('projectSettings.storage.none') }}</div>
+        </div>
+        <div class="clear-row">
+          <div>
+            <span>{{ t('projectSettings.storage.intermediates') }}</span>
+            <small>{{ t('projectSettings.storage.intermediatesDesc') }}</small>
+          </div>
+          <button
+            class="btn"
+            :disabled="busy || clearing || measuring || !intermediateBytes"
+            :title="
+              busy
+                ? t('projectSettings.capture.busy')
+                : clearing
+                  ? t('projectSettings.storage.clearing')
+                  : measuring
+                    ? t('projectSettings.storage.measuring')
+                    : !intermediateBytes
+                      ? t('intermediates.none')
+                      : null
+            "
+            @click="onDeleteIntermediates"
+          >
+            {{
+              intermediateBytes
+                ? t('projectSettings.storage.deleteIntermediates', { size: fmtBytes(intermediateBytes) })
+                : t('intermediates.confirm')
+            }}
+          </button>
         </div>
         <div class="clear-row">
           <div>

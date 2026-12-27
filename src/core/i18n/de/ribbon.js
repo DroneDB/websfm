@@ -79,6 +79,7 @@ export default {
     project: 'Zuerst ein Projekt öffnen',
     images: 'Zuerst Bilder importieren',
     imagesReady: 'Bilder werden noch geladen…',
+    idle: 'Bitte das Ende des Laufs abwarten',
     keypoints: 'Zuerst Keypoints erkennen',
     matches: 'Zuerst das Feature-Matching ausführen',
     sparse: 'Zuerst das Sparse-Modell erstellen',
@@ -520,6 +521,10 @@ export default {
     'save-project-file': {
       label: 'Projekt\nexportieren',
       tip: 'Das ganze Projekt als eine .websfm-Datei speichern, zum Sichern oder Umziehen',
+    },
+    'delete-intermediate-files': {
+      label: 'Zwischen-\ndateien löschen',
+      tip: 'Die Tiefenkarten und Deskriptoren löschen, um Platz zu schaffen. Fotos, Modelle und alle Produkte bleiben',
     },
     'toggle-console': { label: 'Konsole', tip: 'Das Protokoll jedes Laufs und eine Befehlszeile' },
     'toggle-assistant': {

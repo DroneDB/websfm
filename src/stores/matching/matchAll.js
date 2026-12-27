@@ -680,6 +680,14 @@ export function createMatchAll({
       }
     }
 
+    const remade = await useImagesStore().restoreDescriptors(ready, {
+      budget: budgetWithin(settings),
+      shouldCancel,
+      onProgress: (k, n, label) => onProgress?.(k, n, label, 0, 'retrieval'),
+    })
+    if (remade.cancelled) return { cancelled: true }
+    if (remade.failed.length) return
+
     // Each image with the `k` that look most like it (stores/matching/retrievalRun.js),
     // before any pair is matched: Similar images, and Sequential ▸ Find revisits.
     let retrievalRan = false // the step list names the search when it ran

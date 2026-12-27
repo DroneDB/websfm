@@ -22,6 +22,7 @@ export const STORED_KEYS = {
   'websfm.ui.chimeWhenDone': 'portable',
   'websfm.ui.showBugButton': 'portable',
   'websfm.ui.openLastProject': 'portable',
+  'websfm.ui.deleteIntermediates': 'portable',
   'browserWarningDismissed': 'portable',
   'browserWarningDismissedFor': 'portable',
   // The pinned versions (/v/<version>/) whose "newer version" notice is hidden.

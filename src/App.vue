@@ -51,6 +51,7 @@ import { useFiducialTools } from './composables/useFiducialTools.js'
 import { useRasterTabs } from './composables/useRasterTabs.js'
 import { useDialogRuns } from './composables/useDialogRuns.js'
 import { dialogRunTitle } from './composables/useDialogBusy.js'
+import { useIntermediateFiles } from './composables/useIntermediateFiles.js'
 import { useViewState } from './composables/useViewState.js'
 import { useCommandDispatch } from './composables/useCommandDispatch.js'
 import { bindConsole } from './composables/useCommands.js'
@@ -922,6 +923,10 @@ const workInFlightReason = computed(() => {
   if (persistenceFailures.value.length > 0) return 'saveFailed'
   return ''
 })
+
+// After a complete workflow: the intermediate files are offered for deletion, or
+// deleted where the setting says so.
+useIntermediateFiles().watchWorkflows(workflowRunner.lastOutcome)
 
 // A run left alone: wake lock, progress in the tab title, a notification when it ends
 // in a hidden tab, and a toast when a stage logged errors.

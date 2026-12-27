@@ -60,6 +60,35 @@ anyway** starts it in the browser, **Cancel** leaves it. The estimate leans high
 Chrome reports only part of the disk as free, so the question comes only when space is
 really short.
 
+## Intermediate files
+Depth maps and descriptors are working files: a later step makes them again. Deleting
+them often frees a large part of a project.
+
+- **After a complete workflow** WebSfM offers it once, with the space it frees and what
+  then has to be calculated again. Nothing is deleted without your answer. With
+  **Settings ▸ Storage ▸ Delete intermediate files after a workflow** on, it deletes them
+  without asking. A failed or cancelled run deletes nothing.
+- **At any time:** **Other ▸ Delete Intermediates**, the button in **Project settings ▸
+  Project storage**, or `delete intermediates` in the console. It waits while a run goes.
+
+What stays: photos, keypoints, matches, the sparse model, control points, masks,
+measurements, imported and edited clouds, and every cloud, DEM, orthophoto, mesh, texture
+and classification. Imported features keep their descriptors, as they cannot be made
+again.
+
+What is calculated again, and when:
+
+- A new dense cloud or orthophoto needs **Depth Maps** first. It takes as long as before,
+  so keep the maps while you still try settings of these two.
+- New matching, a new sparse model (its guided track extension reads descriptors) and the
+  COLMAP database export first detect the photos again by themselves, with the settings
+  each was detected with. When that does not give the same keypoints (a mask changed since,
+  or another version detected them), the step stops and says so: run **Detect Features** and
+  **Match Features** again.
+
+**Clear derived data** in the same dialog is more: it also deletes the DEMs and
+orthophotos.
+
 ## Check the project's files
 **Other ▸ Project Settings ▸ Project storage ▸ Check files** looks for two things, and
 changes nothing by itself:

@@ -32,6 +32,7 @@ import {
   reconstruct as workerReconstruct,
 } from '../../workers/computeClient.js'
 import { keypointSetFrom, keypointSetTransfer } from '../../core/sfm/keypointSet.js'
+import { useImagesStore } from '../useImagesStore.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { packMatchPairs, inNameOrder } from '../../core/sfm/matchCodec.js'
 import { createTrackCensus } from '../../core/sfm/trackCensus.js'
@@ -61,7 +62,7 @@ import { demLayerTest } from '../../composables/demLayerTest.js'
 import { demHoldExtent, buildDemHoldGrid } from '../../core/sfm/demHoldGrid.js'
 import { localToGrid, gridToLocal, NON_CONFORMAL_LIMIT } from '../../core/products/localFrame.js'
 import { datumLabel, isConvertible, heightShifter, shiftRange } from '../../core/verticalDatum.js'
-import { withMemoryStep, showRefusal } from '../memory.js'
+import { withMemoryStep, showRefusal, budgetWithin } from '../memory.js'
 import { withoutBudget } from '../../core/memLedger.js'
 import { msg } from '../../core/i18n/msg.js'
 
@@ -438,6 +439,25 @@ export function createSparseRun({
     const runProjectId = projects.currentProjectId
 
     try {
+      // The guided track extension reads descriptors: without the ones that were
+      // deleted it would leave their photos out and give another model.
+      if (settings.guidedTrackExtension ?? SFM_TUNING.guidedTrackExtension) {
+        const remade = await useImagesStore().restoreDescriptors(images.value.filter(isImageEnabled), {
+          budget: budgetWithin(step.settings),
+          onProgress,
+        })
+        if (remade.failed.length) {
+          log(
+            'Sparse Model stopped: detect and match those photos again, or turn off Guided track extension ' +
+              'to run without them',
+            'error',
+            'Sparse',
+          )
+          reconStatus.value = 'error'
+          return
+        }
+        throwIfCancelled()
+      }
       // Descriptors are required for matching, never for SfM. In a persistent
       // project they are already in OPFS and can be loaded on demand if matching
       // is run again. Keeping 127 × 25k × 128 float SIFT descriptors resident could

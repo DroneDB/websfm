@@ -343,6 +343,23 @@ describe('the idle workers a run ends', () => {
     for (const spy of spies) spy.mockRestore()
   })
 
+  it('are not solved without the descriptors the guided extension needs', async () => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const images = useImagesStore()
+    images.images = photos()
+    const spies = [
+      vi.spyOn(images, 'restoreDescriptors').mockResolvedValue({ made: 0, failed: ['a.jpg'], cancelled: false }),
+      vi.spyOn(workers, 'reconstruct'),
+    ]
+    await store.reconstruct({ guidedTrackExtension: true })
+    expect(spies[0]).toHaveBeenCalledOnce()
+    expect(spies[1]).not.toHaveBeenCalled()
+    expect(store.reconStatus).toBe('error')
+    for (const spy of spies) spy.mockRestore()
+  })
+
   it('go before the depth maps prepare the GPU, whose device lives in its worker', async () => {
     setActivePinia(createPinia())
     useProjectsStore().persistenceAvailable = false

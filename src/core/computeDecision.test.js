@@ -41,9 +41,9 @@ describe('decide', () => {
       { backend: GPU, reason: REASONS.gpuFaster },
     ],
     [
-      'rates of a smaller mesh and pool, near this one: converted',
+      'rates of a smaller mesh, near this one: converted',
       { unitCost: { gpu: 1, cpu: 1e6 }, workers: 8 },
-      rates(100, 150, { unitCost: { gpu: 1, cpu: 5e5 }, workers: 5 }),
+      rates(100, 150, { unitCost: { gpu: 1, cpu: 5e5 }, workers: 8 }),
       {},
       { backend: BOTH, probe: false, gpuShare: 100 / 175 },
     ],
@@ -55,8 +55,28 @@ describe('decide', () => {
       { backend: GPU, probe: true, estimateS: null, reason: REASONS.noProfile },
     ],
     [
-      'rates of a much larger pool: measured again',
-      { workers: 1 },
+      'the entry of the mesh nearest to this one',
+      { unitCost: { gpu: 1, cpu: 1e6 }, split: false },
+      rates(9, 1, {
+        unitCost: { gpu: 1, cpu: 1.9e6 },
+        others: [
+          { gpu: 5, cpu: 50, unitCost: { gpu: 1, cpu: 1e6 } },
+          { gpu: 9, cpu: 1, unitCost: { gpu: 1, cpu: 6e5 } },
+        ],
+      }),
+      {},
+      { backend: CPU, estimateS: 2 },
+    ],
+    [
+      'a GPU that failed when it was measured',
+      {},
+      rates(null, null, { failed: { gpu: 'no memory' } }),
+      {},
+      { backend: CPU, probe: false, estimateS: null, reason: REASONS.gpuFailed },
+    ],
+    [
+      'rates of another number of workers: measured again',
+      { workers: 7 },
       rates(4, 100, { workers: 8 }),
       {},
       { backend: GPU, probe: true, reason: REASONS.noProfile },
@@ -223,13 +243,25 @@ describe('chooseDepthMethod', () => {
       CPU,
       REASONS.gpuTooSmall,
     ],
+    [
+      'auto, Fast measured on photos far from these: still to be measured',
+      'auto',
+      { full: WORK, fast: { ...WORK, unitCost: { cpu: 9 } } },
+      { rates: { 'depth-full': { gpu: 1, cpu: 100 }, 'depth-fast': { gpu: 1, cpu: 1, unitCost: { cpu: 1 } } } },
+      {},
+      'fast',
+      CPU,
+      REASONS.cpuFaster,
+      true,
+    ],
     ['Full as selected, on the CPU', 'full', work, depth(1, 100), {}, 'full', CPU, null],
     ['Fast as selected, on the GPU', 'fast', work, depth(100, 0.1), {}, 'fast', GPU, null],
     ['the forced processor of the method', 'full', work, depth(100, 1), { full: { forced: CPU } }, 'full', CPU, null],
-  ])('%s', (_, selected, w, profile, budgets, method, backend, cause) => {
+  ])('%s', (_, selected, w, profile, budgets, method, backend, cause, probe) => {
     const got = chooseDepthMethod(selected, w, profile, budgets)
     expect(got).toMatchObject({ method, cause })
     expect(got.decision.backend).toBe(backend)
+    if (probe != null) expect(got.decision.probe).toBe(probe)
   })
 })
 

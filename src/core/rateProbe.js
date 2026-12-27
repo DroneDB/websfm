@@ -82,8 +82,9 @@ export function rateOf(times, { units = times.length, parallel = 1, wallMs, limi
   return { rate: perS(Math.max(wallMs ?? Math.max(...times.map((t) => t.ms)), 0.1)), atMost: null }
 }
 
-/** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. */
-export function rateEntry({ gpu, cpu, both = null }) {
+/** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. `failed` = { gpu }:
+ *  why the GPU could not do its unit. */
+export function rateEntry({ gpu, cpu, both = null, failed = null }) {
   const atMost = {}
   if (gpu?.atMost) atMost.gpu = gpu.atMost
   if (cpu?.atMost) atMost.cpu = cpu.atMost
@@ -92,6 +93,7 @@ export function rateEntry({ gpu, cpu, both = null }) {
     cpu: cpu?.rate ?? null,
     ...(both && { both: { gpu: both.gpu?.rate ?? null, cpu: both.cpu?.rate ?? null } }),
     ...(Object.keys(atMost).length && { atMost }),
+    ...(failed && { failed }),
   }
 }
 

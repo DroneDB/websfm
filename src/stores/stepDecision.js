@@ -2,7 +2,7 @@
 // profile this browser keeps (core/machineProfile.js), the debug flags, and the measuring
 // of rates the profile lacks. The profile stays in this browser's storage.
 
-import { BOTH, CPU, GPU, decide, decideAfterCheck } from '../core/computeDecision.js'
+import { BOTH, CPU, GPU, decide } from '../core/computeDecision.js'
 import { profileKey, readProfile, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
@@ -15,6 +15,10 @@ const PROFILE_KEY = 'websfm.compute.machineProfile'
 
 // The values of the `compute.force.<step>` flags.
 const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
+
+// What this session measured and does not keep, in the shape of a profile: a processor that
+// passed its time limit or failed may have been held up by something else.
+let session = null
 
 /** The kept profile when it is one for `key`, else null. One that cannot be read goes. */
 export function loadProfile(key) {
@@ -51,8 +55,9 @@ async function browserVersion() {
 /**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs })` → the
- * profile entry of this step, or null when it could not be measured; called when the
- * profile has none, and the units of the run then follow decideAfterCheck.
+ * profile entry of this step, or null when it could not be measured; called, before any unit
+ * of the run starts, when the profile has none for work like this. The decision then follows
+ * from it, and it is kept: for this session only where a processor passed its limit or failed.
  * → the decision, with `adapter` (the GPU's name, or null) and `measured` (the rates
  * just measured, or null).
  */
@@ -78,10 +83,15 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   let decision = decide(step, stepWork, profile, budget)
   let measured = null
   if (decision.probe && key) {
-    measured = await measure({ limitMs: flags.measureLimitS * 1000 })
+    if (session?.key !== key) session = null
+    decision = decide(step, stepWork, { ...profile, rates: session?.rates }, budget)
+    if (decision.probe) measured = await measure({ limitMs: flags.measureLimitS * 1000 })
     if (measured) {
-      profile = saveRates(key, step, measured, work)
-      decision = decideAfterCheck(step, stepWork, profile, budget, decision.backend)
+      if (measured.atMost || measured.failed) {
+        session = withRates(session, key, step, measured, new Date().toISOString(), work)
+        profile = { ...profile, rates: session.rates }
+      } else profile = saveRates(key, step, measured, work)
+      decision = decide(step, stepWork, profile, budget)
     }
   }
   return { ...decision, adapter: name, measured }

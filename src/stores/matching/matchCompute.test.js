@@ -109,9 +109,9 @@ describe('createMatchCompute, with no rates kept', () => {
     run.gpuPairs(600)
     expect(run.compute.backend).toBe(backend)
     expect(run.compute.lanes()).toEqual({ gpu: IN_FLIGHT - cpuLanes, cpu: cpuLanes })
-    // Nothing is kept of a CPU that was not timed; of a GPU that stays alone, the batch's
-    // rate and the most the CPU could have done.
-    if (backend === GPU) {
+    // Nothing is kept yet where the CPU is to be timed, nor of one that passed the time
+    // limit; of a GPU that stays alone, the batch's rate.
+    if (backend === GPU && computer.cpuMs < 10_000) {
       expect(keptRates().gpu).toBeCloseTo(1000 / computer.gpuMs, 6)
       expect(keptRates().cpu).toBeNull()
       expect(run.compute.summary()).not.toContain(REASONS.noProfile)
@@ -143,6 +143,16 @@ describe('createMatchCompute, with no rates kept', () => {
     await cpuPairs(run, 40, { ms: 1000 })
     expect(run.compute.backend).toBe(CPU)
     expect(keptRates().cpu).toBe(40)
+  })
+
+  it('drops a CPU that ends no pair within the time limit, and keeps nothing of it', () => {
+    const run = setup({ gpuMs: 10, cpuMs: 200 })
+    firstBatch(run, 10)
+    // Every lane takes a pair, and none ends.
+    for (let i = 0; i < 7; i++) run.compute.route(CPU)
+    run.gpuPairs(1100)
+    expect(run.compute.backend).toBe(GPU)
+    expect(kept.profile).toBeNull()
   })
 
   it('keeps no rate of a phase that the last pairs gave nothing to time', () => {

@@ -68,13 +68,14 @@ export function createMatchCompute({
     split,
     splitGain: flags.splitGain,
   })
-  // The one place that writes this step's rates to the machine profile. Each is a rate or
-  // null; `cpuAtMost`: what the CPU stayed under, where it has no rate.
-  function keepRates({ gpu, cpu = null, cpuAtMost = null, both = null }) {
+  // The one place that writes this step's rates to the machine profile. Each is a rate, or
+  // null for a CPU that no phase timed, as it could not have helped. A processor that did
+  // not end a pair within the time limit is kept nowhere: something else may have held it.
+  function keepRates({ gpu, cpu = null, both = null }) {
     const rate = (r) => ({ rate: r > 0 ? r : null })
     const entry = rateEntry({
       gpu: rate(gpu),
-      cpu: { ...rate(cpu), atMost: cpuAtMost },
+      cpu: rate(cpu),
       both: both && { gpu: rate(both.gpu), cpu: rate(both.cpu) },
     })
     profile = saveRates(machine.key, 'match', entry, work())
@@ -211,7 +212,8 @@ export function createMatchCompute({
     const could = decide('match', work(splitLanes > 0), best, budget)
     if (could.backend === GPU) {
       decision = could
-      return keepRates({ gpu: rate, cpuAtMost: most })
+      if (check.cpuMs <= limitMs) keepRates({ gpu: rate })
+      return
     }
     // The CPU may help: try it, and time what it does.
     running = splitLanes > 0 ? BOTH : CPU
@@ -231,6 +233,8 @@ export function createMatchCompute({
     const { phase } = window
     window = null
     log(`Matching rates of the ${phase} phase: GPU ${pps(gpu)}, CPU ${pps(cpu)}`, 'info')
+    if (!(cpu > 0))
+      return apply({ ...decision, backend: GPU, gpuShare: null, reason: REASONS.onlyRate }, { gpu: gpuAlone, cpu })
     if (phase === 'both') {
       if (!(gpu > 0)) return
       keepRates({ gpu: gpuAlone, cpu, both: { gpu, cpu } })

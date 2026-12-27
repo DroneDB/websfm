@@ -471,6 +471,12 @@ function referencePlan(ref, mi, others, centres, cfg, checkViews) {
   return { cand: culled, lists: blockCandidates(ref, others, culled), need }
 }
 
+// Math.hypot(x, y) > limit, asked of it only where the sum of the squares, which is within a
+// few ulps of the true one and many times faster, does not settle it. `limit` > 0 and
+// `near` = limit²·(1 − 1e-12).
+export const fartherThan = (x, y, limit, near) => !(x * x + y * y < near) && Math.hypot(x, y) > limit
+export const nearSquare = (limit) => limit * limit * (1 - 1e-12)
+
 // The per-pixel verdict for one reference map (the filter's whole kernel, shared by
 // the in-memory and the streamed filter). `depths[ci]` is candidate ci's UNFILTERED
 // depth plane; `others[ci]` its camera and size. Writes 1 = drop into `mask`,
@@ -488,6 +494,7 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
   const bw = plan ? plan.bw : 1
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
+  const near = nearSquare(maxGeomCost)
   const [agree, flat, seen, free] = localArrays([
     [Uint8Array, w * h],
     [Uint8Array, w * h],
@@ -587,7 +594,7 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
               if (!(qz > 1e-9)) continue
               const qx = mR00 * Qx + mR01 * Qy + mR02 * Qz + mt0
               const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
-              if (Math.hypot(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v) > maxGeomCost) {
+              if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, maxGeomCost, near)) {
                 if (freeSpace && od > zc * freeSpaceRatio && free[idx] < 255) free[idx]++
                 continue
               }
@@ -668,6 +675,7 @@ function judgeReference(
   const bw = plan ? plan.bw : 1
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
+  const near = nearSquare(maxGeomCost)
   // This map's camera, unpacked once (see camParams).
   const pm = params[mi]
   const mR00 = pm[0],
@@ -815,7 +823,7 @@ function judgeReference(
         if (!(qz > 1e-9)) continue
         const qx = mR00 * Qx + mR01 * Qy + mR02 * Qz + mt0
         const qy = mR10 * Qx + mR11 * Qy + mR12 * Qz + mt1
-        if (Math.hypot(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v) > maxGeomCost) {
+        if (fartherThan(mfx * (qx / qz) + mcx - u, mfy * (qy / qz) + mcy - v, maxGeomCost, near)) {
           if (freeSpace && od > zc * freeSpaceRatio) free++
           continue
         }

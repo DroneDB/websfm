@@ -13,7 +13,7 @@ import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
 
 const PROJECT = 'p1'
-const KEYPOINTS = 200
+const KEYPOINTS = 700 // more than the subset gate samples
 const DIM = 128
 const F = [
   [0, -0.3, 0.2],
@@ -31,8 +31,8 @@ const verdictOf = (raw) => {
     ? { F, inlierCount: inliers, hInlierCount: 0, inlierMask: Float32Array.from({ length: raw }, (_, i) => +(i < inliers)) } // prettier-ignore
     : null
 }
-const answer = (a, b, more = 0) => {
-  const raw = rawOf(a, b) + more
+const answer = (a, b, more = 0) => matchesOf(rawOf(a, b) + more)
+const matchesOf = (raw) => {
   return { matches: Array.from({ length: raw }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: raw, ms: 1 }
 }
 
@@ -40,12 +40,15 @@ const answer = (a, b, more = 0) => {
 const photoOf = (desc) => (desc instanceof Uint8Array ? desc[0] : Math.round(desc[0] * 256))
 
 // The pairs end one after another, in the order their matching started: a pair is answered
-// once the one before it has ended and its checkpoint is saved.
+// once the one before it has ended and its checkpoint is saved. The passes after the pairs
+// save none, so there every pair is answered at once.
 function inTurns() {
   const waiting = new Map() // pair → { promise, go }
+  let inPairs = true
   const next = () => waiting.values().next().value?.go()
   return {
     turn(pair) {
+      if (!inPairs) return
       if (!waiting.has(pair)) {
         let go
         waiting.set(pair, { promise: new Promise((resolve) => (go = resolve)), go })
@@ -53,14 +56,17 @@ function inTurns() {
       }
       return waiting.get(pair).promise
     },
-    ended() {
+    saved({ phase }) {
+      inPairs = phase === 'pairs'
       waiting.delete(waiting.keys().next().value)
       next()
     },
   }
 }
 
-let gpuCalls, gpuFails, cpuFinds, stopAfter, stopped, turns
+// `found(pair, inFull)`: what the CPU finds in a pair (the photos' letters), of the gate's
+// samples or in full, in the place of the pair's own number.
+let gpuCalls, gpuFails, cpuFinds, found, stopAfter, stopped, turns
 const open = async () => {
   setActivePinia(createPinia())
   const projects = useProjectsStore()
@@ -76,13 +82,14 @@ beforeEach(() => {
   gpuCalls = 0
   gpuFails = () => false
   cpuFinds = 0
+  found = null
   stopAfter = Infinity
   stopped = false
   turns = inTurns()
   const saveJournal = opfs.saveRunJournal
-  vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (...args) => {
-    await saveJournal(...args)
-    turns.ended()
+  vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (project, journal) => {
+    await saveJournal(project, journal)
+    turns.saved(journal)
   })
   const orCancelled = (value) => {
     if (stopped) throw new Error('matching cancelled')
@@ -106,7 +113,13 @@ beforeEach(() => {
     const all = uuidsOf(8)
     return { ...(await matched(all.indexOf(idA), all.indexOf(idB))), nA: KEYPOINTS, nB: KEYPOINTS }
   })
-  vi.spyOn(workers, 'matchDescriptors').mockImplementation((dA, dB) => matched(photoOf(dA), photoOf(dB), cpuFinds))
+  vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB) => {
+    const [a, b] = [photoOf(dA), photoOf(dB)]
+    if (!found) return matched(a, b, cpuFinds)
+    const inFull = dA.length === KEYPOINTS * DIM
+    if (inFull) await turns.turn(`${a} ${b}`)
+    return matchesOf(found(uuidsOf(8)[a] + uuidsOf(8)[b], inFull))
+  })
   vi.spyOn(workers, 'verifyPointPairs').mockImplementation(async (ptsA) => orCancelled(verdictOf(ptsA.length / 2)))
 })
 afterEach(() => {
@@ -118,7 +131,7 @@ afterEach(() => {
 // The records of `n` photos, their features saved with `floats` or stored-byte descriptors.
 async function photos(n, { floats = false, ...record } = {}) {
   const kps = keypointsFromObjects(
-    Array.from({ length: KEYPOINTS }, (_, i) => ({ x: (i % 20) * 50, y: Math.floor(i / 20) * 50, nx: 0, ny: 0 })),
+    Array.from({ length: KEYPOINTS }, (_, i) => ({ x: (i % 35) * 50, y: Math.floor(i / 35) * 50, nx: 0, ny: 0 })),
   )
   for (const [i, uuid] of uuidsOf(n).entries()) {
     await opfs.saveKeypoints(PROJECT, uuid, kps)
@@ -153,9 +166,12 @@ const run = (store, imgs, { resume = null, ...settings } = {}) =>
 const contents = async (store) => {
   const out = []
   for (const [pid, e] of store.matchStore) {
-    const { status, rawCount, inlierCount, enabled, weak, hfRatio } = e
+    const { status, rawCount, inlierCount, enabled, weak, hfRatio = null, gated = false } = e
     const matches = [...(await store.readPairMatches(pid))]
-    out.push([pid, { status, rawCount, inlierCount, enabled, weak, hfRatio, hasF: !!e.F, matches: matches.length / 2 }])
+    out.push([
+      pid,
+      { status, rawCount, inlierCount, enabled, weak, hfRatio, gated, hasF: !!e.F, matches: matches.length / 2 },
+    ])
   }
   return out
 }
@@ -252,4 +268,49 @@ it('matches the photos detected again after bridge repair on the GPU too', async
   await run(store, imgs, { repairSplits: true })
   expect(detect).toHaveBeenCalledOnce()
   expect(gpuCalls).toBeGreaterThan(before)
+})
+
+const GATED = { subsetGate: true, subsetGateMinPairs: 0, useGpu: false }
+
+it.each([
+  // [what ends the last pair, its matches in the gate's samples and in full]
+  ['the subset gate', 0, 0],
+  ['too few raw matches', 150, 5],
+])('a reopened project holds every pair when %s ends the last one after a checkpoint', async (_name, gate, full) => {
+  const imgs = await photos(3)
+  found = (pair, inFull) => (pair === 'bc' ? (inFull ? full : gate) : 150)
+  const store = await open()
+  await run(store, imgs, { ...GATED, subsetGateRescueDegree: 0, subsetGateNearMiss: 0 })
+  const matched = await contents(store)
+  expect(matched).toHaveLength(3)
+  expect(new Map(matched).get('b--c').inlierCount).toBe(0)
+  expect(await contents(await open())).toEqual(matched)
+})
+
+it('a gated run killed after its pairs rescues the same pairs when it is continued', async () => {
+  const imgs = await photos(4)
+  // The gate stops each pair of photo d, whose full match is good.
+  found = (pair, inFull) => (!inFull && pair.includes('d') ? 1 : 150)
+  const whole = await open()
+  await run(whole, imgs, GATED)
+  const expected = await contents(whole)
+  expect(new Map(expected).get('a--d')).toMatchObject({ gated: false, inlierCount: 150 })
+
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  await photos(4)
+  const killed = await open()
+  const save = opfs.saveRunJournal.getMockImplementation()
+  await new Promise((afterPairs) => {
+    opfs.saveRunJournal.mockImplementation(async (project, journal) => {
+      await save(project, journal)
+      // The tab dies here: this write never comes back to the run.
+      if (journal.phase === 'post') await new Promise(() => afterPairs())
+    })
+    run(killed, imgs, GATED)
+  })
+  opfs.saveRunJournal.mockImplementation(save)
+  const store = await open()
+  expect(new Map(await contents(store)).get('a--d')).toMatchObject({ gated: true, inlierCount: 0 })
+  await run(store, imgs, { ...GATED, resume: await opfs.loadRunJournal(PROJECT, 'match') })
+  expect(await contents(store)).toEqual(expected)
 })

@@ -6,8 +6,8 @@ import { createPairMatcher } from './matching/pairMatch.js'
 import { createMatchAll } from './matching/matchAll.js'
 import {
   packMatchDocument,
-  packMatchFlags,
-  packMatchHf,
+  packMatchMarks,
+  mendMatchMarks,
   unpackMatchIndex,
   toMatchArray,
   MATCH_HEAVY_KEYS,
@@ -254,12 +254,14 @@ export const useMatchesStore = registerProjectStore(
     // coalesced: one in flight, one trailing re-run that picks up whatever changed
     // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, a
     // pair is added or removed, or the order of the pairs changes (placePairs); a save at
-    // the version of the last commit (excluding a pair) rewrites only the flags and reuses
-    // that commit's other buffers. Inside
-    // matchAll (`batchDepth` > 0) pairs save periodically and once at the end; a lone
-    // matchPair saves before it returns, so a superseded result never resurrects.
+    // the version of the last commit (excluding a pair) rewrites only the marks of the pairs
+    // (their flags) and reuses that commit's other buffers. The marks stand row by row beside those buffers, so they are only
+    // reused for the very pairs they were written for, in the same order, whatever the
+    // version says. Inside matchAll (`batchDepth` > 0) pairs save periodically and once at
+    // the end; a lone matchPair saves before it returns, so a superseded result never
+    // resurrects.
     let heavyVersion = 0
-    let committed = null // { projectId, heavyVersion, meta, files }
+    let committed = null // { projectId, heavyVersion, meta, files, pairs: the entries it holds }
     let saving = null,
       savingProjectId = null,
       saveAgain = false,
@@ -316,14 +318,18 @@ export const useMatchesStore = registerProjectStore(
           saveAgain = false
           if (projectId !== projects.currentProjectId) return
           const version = heavyVersion
-          const reuse = committed?.projectId === projectId && committed.heavyVersion === version
+          const pairs = [...matchStore.value.values()].filter(persistable)
+          const reuse =
+            committed?.projectId === projectId &&
+            committed.heavyVersion === version &&
+            committed.pairs.length === pairs.length &&
+            committed.pairs.every((e, p) => e === pairs[p])
           let meta,
             buffers,
             layout = null
           if (reuse) {
             meta = committed.meta
-            const kept = [...matchStore.value.values()].filter(persistable)
-            buffers = { flags: packMatchFlags(kept), hf: packMatchHf(kept) }
+            buffers = packMatchMarks(pairs)
             for (const key of MATCH_HEAVY_KEYS) buffers[key] = { reuse: committed.files[key] }
           } else {
             const packed = packMatchDocument(matchStore.value, { matchesOf: documentPart })
@@ -340,7 +346,7 @@ export const useMatchesStore = registerProjectStore(
             continue
           } // a reused file went: write in full
           if (res?.files) {
-            committed = { projectId, heavyVersion: version, meta, files: res.files }
+            committed = { projectId, heavyVersion: version, meta, files: res.files, pairs }
             await adoptCommit(projectId, res.files, layout)
           }
         } while (saveAgain)
@@ -580,7 +586,8 @@ export const useMatchesStore = registerProjectStore(
         doc = null
       }
       if (!doc) return 0
-      const entries = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+      const { buffers } = mendMatchMarks(doc.meta, doc.buffers)
+      const entries = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
       let adopted = 0
       for (const [pid, e] of entries) {
         if (!keep(e.idA, e.idB) || matchStore.value.has(pid)) {
@@ -650,12 +657,22 @@ export const useMatchesStore = registerProjectStore(
       if (doc || unreadable) {
         try {
           if (unreadable) throw unreadable
-          restored = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+          const { buffers, lost } = mendMatchMarks(doc.meta, doc.buffers)
+          restored = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
           for (const [, e] of restored) {
             e.src = doc.matchesFile ? { file: doc.matchesFile, off: e.off } : null
             delete e.off
           }
-          committed = { projectId, heavyVersion, meta: doc.meta, files: doc.files }
+          // A mended document is written whole by the next save.
+          if (!lost)
+            committed = { projectId, heavyVersion, meta: doc.meta, files: doc.files, pairs: restored.map(([, e]) => e) }
+          else
+            log(
+              `The saved matches were incomplete and have been mended: ${pluralize(lost, 'pair')} without matches ` +
+                `left out, ${pluralize(restored.length, 'pair')} complete. Match only new pairs in Match Features tries the others again`,
+              'warn',
+              'Matching',
+            )
           matchesFile = doc.matchesFile
         } catch (err) {
           restored = []

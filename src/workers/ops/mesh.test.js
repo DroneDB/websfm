@@ -26,14 +26,14 @@ const solvers = vi.hoisted(() => {
 })
 
 // The threaded build's solve: a mesh of 7 vertices, or the failure set for it.
-const threaded = vi.hoisted(() => ({ count: 0, failure: null, calls: 0 }))
+const threaded = vi.hoisted(() => ({ count: 0, failure: null, standing: false, calls: 0 }))
 vi.mock('./meshThreads.js', () => ({
-  END_MS: 3000,
   THREADS_BYTES: 2 ** 28,
   threadCount: () => threaded.count,
   solveOnThreads: async () => {
     threaded.calls++
-    if (threaded.failure) throw Object.assign(new Error(threaded.failure), { heapBytes: 500 })
+    if (threaded.failure)
+      throw Object.assign(new Error(threaded.failure), { heapBytes: 500, standing: threaded.standing })
     const bytes = new Uint8Array(new Uint32Array([7, 0, ...new Array(21).fill(0)]).buffer)
     return { bytes, stats: null, heapBytes: 1000 }
   },
@@ -84,7 +84,7 @@ const solve = async (more) => {
 beforeEach(() => {
   for (const s of [solvers.b32.state, solvers.b64.state]) Object.assign(s, { panic: undefined, calls: 0 })
   solvers.memory64 = true
-  Object.assign(threaded, { count: 0, failure: null, calls: 0 })
+  Object.assign(threaded, { count: 0, failure: null, standing: false, calls: 0 })
   Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
 })
 
@@ -144,20 +144,14 @@ describe('the threaded solver of a mesh', () => {
     expect(heapElsewhere).toHaveBeenCalledWith(1000)
   })
 
-  // The only worker: it goes on itself, once the stopped solver had the time to end.
-  it('goes on without threads in the only worker after they failed, but not at once', async () => {
+  it('goes on without threads in the only worker after they failed, but not beside their heap', async () => {
     Object.assign(threaded, { count: 4, failure: 'its threads did not start within 30 s' })
-    vi.useFakeTimers()
-    try {
-      const run = makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
-      await vi.advanceTimersByTimeAsync(2999)
-      expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
-      await vi.advanceTimersByTimeAsync(1)
-      await run
-      expect(solvers.b32.state.calls).toBe(1)
-    } finally {
-      vi.useRealTimers()
-    }
+    const run = () => makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
+    await run()
+    expect(solvers.b32.state.calls).toBe(1)
+    threaded.standing = true
+    await expect(run()).rejects.toThrow('did not start')
+    expect(solvers.b32.state.calls).toBe(1)
   })
 })
 

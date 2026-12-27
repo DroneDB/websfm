@@ -105,6 +105,9 @@ the **same bytes** as the plain build for any thread count: every output has one
 every sum keeps the order of the plain loop
 (`mesh/vendor/poisson_reconstruction/src/par.rs`). A cargo test with the feature compares 1,
 2, 4 and 8 threads, and `tests/browser/browser-memory.spec.js` the shipped modules.
+The pool is the module's own (`pool_new`, `pool_end`), as rayon's global one never ends: its
+threads return with the solve, and none of their workers is left blocked in a wait, which
+Chrome ends only after 2 s, with the heap standing until then.
 The mesh op runs it for a 32-bit solve over the whole cloud, in a worker of its own that
 ends with the solve (`workers/ops/meshThreads.js`): a thread that traps, or a pool that
 does not start, ends those workers, and the plain build solves in a fresh worker

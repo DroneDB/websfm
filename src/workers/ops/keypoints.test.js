@@ -7,10 +7,13 @@ import { capOrder } from '../../core/features/keypointCap.js'
 import { planTiles, tileOwns, sliceRaster, SIFT_TILE_ALIGN } from '../../core/features/tiling.js'
 import { rootSiftInPlace, rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import { KP_STRIDE } from '../../core/features/keypoints.js'
+import { beginMatcher } from '../../core/features/bruteforce.js'
 import { makeKeypointOps } from './keypoints.js'
 
 // A mask here is a function (w, h) → lookup, so no canvas is needed.
 vi.mock('../../utils/maskCanvas.js', () => ({ buildMaskLookup: async (mask, w, h) => mask(w, h) }))
+
+vi.mock('../../core/features/bruteforce.js', async (real) => ({ ...(await real()), beginMatcher: vi.fn() }))
 
 beforeAll(async () => {
   const url = new URL('../../wasm/detection/sift_bg.wasm', import.meta.url)
@@ -104,5 +107,15 @@ describe('SIFT detection', () => {
       const kept = capOrder(usable, c.maxKeypoints, 'coarse-first').map((i) => usable[i].key)
       expect(got.map((k) => k.key)).toEqual(kept)
     }
+  })
+  it('gets the matcher ready while the photo is read', async () => {
+    let readAfter = null
+    const rasterize = async () => {
+      readAfter = beginMatcher.mock.calls.length
+      return { ...raster }
+    }
+    beginMatcher.mockClear()
+    await makeKeypointOps({ rasterize }).detect(['photo', { faintRetry: false }])
+    expect(readAfter).toBe(1)
   })
 })

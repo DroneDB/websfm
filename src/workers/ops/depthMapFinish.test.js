@@ -75,4 +75,16 @@ describe('finishDepthMap', () => {
     expect(wasm.planes).toEqual([])
     expect(wasm.cs).toEqual(plain.cs)
   })
+
+  it('a photo kept without its colours takes those of its first-pass map', async () => {
+    const dm = computedMap()
+    const { width, height } = dm
+    const rgb = new Uint8Array(3 * width * height).map((_, i) => i % 239)
+    const rRef = { data: null, rgb, width, height }
+    for (const wasmPlanes of [false, true]) {
+      const { map } = await finishDepthMap(computedMap(), { ...ctx(dm), rRef }, opts(wasmPlanes))
+      expect([...map.rgb]).toEqual([...rgb])
+      expect(isSharedArray(map.rgb)).toBe(wasmPlanes)
+    }
+  })
 })

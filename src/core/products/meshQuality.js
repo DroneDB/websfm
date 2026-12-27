@@ -9,8 +9,8 @@ const MARK = 'mesh-solve-memory'
 export const solverOutOfMemory = (panic) => !panic || /capacity overflow/i.test(panic)
 
 // The code of a solve's error where the threaded solver failed: the store sends it again,
-// without threads, to a fresh worker (stores/reconstruction/meshRun.js), which ends the
-// stopped solver and its heap with the old one.
+// without threads (stores/reconstruction/meshRun.js). The stopped solver and its heap are
+// gone by then (workers/ops/meshThreads.js).
 export const THREADS_FAILED = 'mesh-threads'
 
 // A worker's error crosses to the page as its text alone, so the text carries the octree

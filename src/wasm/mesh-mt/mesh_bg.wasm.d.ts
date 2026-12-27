@@ -9,6 +9,7 @@ export const poissonmesher_finish: (a: number, b: number, c: number, d: number, 
 export const poissonmesher_num_layers: (a: number) => number;
 export const poissonmesher_solve_step: (a: number) => number;
 export const poissonmesher_stats: (a: number) => [number, number];
+export const pool_end: () => void;
 export const pool_new: (a: number) => void;
 export const pool_thread: () => void;
 export const memory: WebAssembly.Memory;

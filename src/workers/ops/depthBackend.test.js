@@ -2,11 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The kernels are stand-ins: a map on the "GPU" fails where the test says so.
 const calls = []
+// false, true (an error of its own) or the error the GPU map fails with.
 let gpuFails = () => false
 vi.mock('../../core/dense/mvs.js', () => ({
   depthMapForImage: vi.fn(async (ref, _s, _p, _ds, backend) => {
     calls.push({ img: ref.name, gpu: !!backend })
-    if (backend && gpuFails(ref.name)) throw new Error('device hiccup')
+    const failure = backend && gpuFails(ref.name)
+    if (failure) throw failure === true ? new Error('device hiccup') : failure
     return { ok: true }
   }),
   geomDepthMapForImage: vi.fn(),
@@ -51,6 +53,21 @@ describe('depthMapOnBackend after a GPU error', () => {
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'dG'])
     expect(bk.backend).toBe('gpu')
     expect(lines.some((l) => /the next tries the GPU again/.test(l))).toBe(true)
+  })
+
+  // Two maps under way when the device is lost: the second may fail with anything, the
+  // loss itself, a readback or no new device. A map started after that counts again.
+  it.each([
+    ['the loss', Object.assign(new Error('device lost'), { deviceLost: true })],
+    ['an error of its own', new Error('unmapped')],
+  ])('counts a lost device once for the maps under way, the second failing with %s', async (_, second) => {
+    const lost = Object.assign(new Error('device lost'), { deviceLost: true })
+    gpuFails = (n) => (n === 'a' ? lost : n === 'b' ? second : n === 'd')
+    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    await Promise.all([runMaps(['a'], bk), runMaps(['b'], bk)])
+    expect([bk.backend, bk.gpuErrorsInRow, bk.losses]).toEqual(['gpu', 1, 1])
+    await runMaps(['d'], bk)
+    expect(bk.backend).toBeUndefined()
   })
 
   it('keeps the rest on the CPU after two maps in a row fail on the GPU', async () => {

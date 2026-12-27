@@ -31,3 +31,37 @@ test('the WebGPU depth-map kernel reaches the Rust kernel’s bounds', async ({ 
     await browser.close()
   }
 })
+
+// The depth worker's op, Full method, both passes: what a helper worker does, the second map
+// in flight and the planes kept on the GPU change no byte of depth, cost, colour or normal.
+test('a Full depth run makes the same maps with helpers and kept planes as without', async ({
+  browserName,
+  playwright,
+  baseURL,
+}) => {
+  test.skip(browserName !== 'chromium', 'WebGPU on a software adapter is a Chromium flag')
+  test.setTimeout(600_000)
+  const browser = await playwright.chromium.launch({
+    args: ['--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader'],
+  })
+  try {
+    const page = await browser.newPage({ baseURL })
+    await page.goto('/tests/bench/gpuDepthRun.html')
+    await page.waitForFunction(() => window.runReady === true, null, { timeout: 60_000 })
+    const run = (variant) => page.evaluate((v) => window.run(v), variant)
+    const plain = await run({ helpers: 0, gpuCacheBytes: 0 })
+    expect(plain, 'a WebGPU adapter').toBeTruthy()
+    expect(plain.digests).toHaveLength(2 * 6 * 4)
+    // No plane kept, a few (so that planes are dropped as the run goes), and all of them.
+    for (const gpuCacheBytes of [0, 150_000, 512 * 1024 ** 2]) {
+      const r = await run({ helpers: 3, gpuCacheBytes })
+      const said = r.log.join('\n')
+      expect(said, 'helpers that loaded').toMatch(/maps finished on 3 helper workers/)
+      expect(said).toMatch(/two maps in flight/)
+      expect(said).not.toMatch(/did not load|stopped|done on the depth worker|GPU error/)
+      expect(r.digests, `with ${gpuCacheBytes} bytes of planes on the GPU`).toEqual(plain.digests)
+    }
+  } finally {
+    await browser.close()
+  }
+})

@@ -24,6 +24,29 @@ export function buildPlanarPrior(dm, K, opts = {}) {
   return drawPlanarPrior(planarSupport(dm, K, opts), { x0: 0, y0: 0, x1: dm.width, y1: dm.height })
 }
 
+// A drawn prior as the kernels read it: 4 floats a pixel (depth, normal), or null when it
+// covers nothing.
+export function packPlanarPrior(pp) {
+  if (!(pp.covered > 0)) return null
+  const npix = pp.depth.length
+  const prior = new Float32Array(4 * npix)
+  for (let i = 0; i < npix; i++) {
+    prior[4 * i] = pp.depth[i]
+    prior[4 * i + 1] = pp.normal[3 * i]
+    prior[4 * i + 2] = pp.normal[3 * i + 1]
+    prior[4 * i + 3] = pp.normal[3 * i + 2]
+  }
+  return prior
+}
+
+// The whole map's packed prior and its counts, for a map run whole (depthMap.js, or a
+// helper worker of the depth run).
+export function packedPlanarPrior(dm, K, opts = {}) {
+  const pp = buildPlanarPrior(dm, K, opts)
+  const { support, triangles, covered } = pp
+  return { prior: packPlanarPrior(pp), support, triangles, covered }
+}
+
 // Steps 1 and 2 over the whole map: the support points and their triangulation, a few
 // bytes per grid cell. A tiled depth map (depthMap.js) draws the prior tile by tile from
 // them (drawPlanarPrior), so a textureless area cut by a tile's edge is still spanned from

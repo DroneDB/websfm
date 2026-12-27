@@ -16,6 +16,7 @@ Notable changes to WebSfM. The format follows
 - **Ground control lists of ODM.** Import reads a `gcp_list.txt` with its coordinate system, photo marks and check points (names that start with `CHK-`). Save to DroneDB and Publish to DroneDB can write one from the marks of the project.
 
 ### Changed
+- **Depth maps are faster on a graphics card.** Depth Maps now prepares and finishes the photos beside the graphics card instead of between its work, with the same results. Photos stay on the card while it needs them again, and the second pass of the Full method reads no photo a second time.
 - **A mesh needs less memory for its surface**, about half for aerial blocks, which at Medium quality now fit the 32-bit solver and its threads. A mesh that was built in tiles or at a lower octree depth for lack of memory may now be built whole or at the depth asked, and then differs from before.
 - **Smaller meshes are solved on several threads.** Where the surface solve fits the 32-bit solver, as at Low mesh quality, it runs on up to 8 threads with the same mesh. A page that is not cross-origin isolated, or a solve whose threads fail, uses one thread.
 - **Matching SIFT on the GPU needs a quarter of the GPU memory.** Descriptors stay bytes on the GPU and are compared with integer arithmetic, with the same matches; where the memory is full, what is needed furthest ahead is dropped first. The working memory of the GPU matcher no longer grows with the number of image pairs in flight.

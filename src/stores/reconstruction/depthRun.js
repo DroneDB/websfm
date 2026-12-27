@@ -6,7 +6,7 @@
 import { msg } from '../../core/i18n/msg.js'
 import { toRaw } from 'vue'
 import { depthMapSteps } from '../../core/runSteps.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { isImageEnabled } from '../../core/imageEnabled.js'
 import { maskKeyOf } from '../../core/maskKey.js'
 import { expectsFilmFrame, makeFrameModelResolver } from '../../core/sfm/displayFrame.js'
@@ -265,7 +265,7 @@ export function createDepthRun({
         inputImages.push({
           uuid,
           name: im.name,
-          url: computeSourceOf(im),
+          url: photoSourceOf(im),
           // Per-image mask (if any) so masked regions are excluded from the dense cloud.
           mask: im.mask?.blob ?? null,
           // Pose, K, the lens (the sensor's, or the run's self-calibrated fisheye), the
@@ -990,7 +990,7 @@ export function createDepthRun({
       planeBytes,
       budget,
       poolSize: POOL_SIZE,
-      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker ?? 16,
+      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
     })
     log(
       `Depth filter: ${pluralize(workers, 'worker')} (up to ${formatBytes(perWorker)} each, budget ${formatBytes(budget)})` +

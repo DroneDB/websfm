@@ -114,8 +114,6 @@ export function makeCloudOps() {
             pointView(c),
           )
         : null
-      if (c.attributes?.classification)
-        log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
       const result = classifyCloudGround(c, frame, {
         ...s,
         budgetBytes: s.memBudgetBytes > 0 ? s.memBudgetBytes : Infinity,

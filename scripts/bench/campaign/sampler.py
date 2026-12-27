@@ -379,9 +379,28 @@ def sample_forever(args):
         stop.wait(max(0, next_at - time.time()))
 
 
+# The mean load over the window from which a process counts as using the GPU, in percent: a
+# desktop that redraws a clock or a terminal stays below 1, and goes on during a run anyway.
+GPU_USE = 5
+
+
+def gpu_users(readings):
+    """{pid: name} of the processes whose load, as a mean over `readings`, is GPU_USE or more.
+    A reading is {pid: percent}, the largest of its units in one interval."""
+    total = {}
+    for reading in readings:
+        for pid, percent in reading.items():
+            total[pid] = total.get(pid, 0) + percent
+    return {
+        pid: (read(f'/proc/{pid}/comm') or '?').strip()
+        for pid, t in total.items()
+        if t / len(readings) >= GPU_USE
+    }
+
+
 def probe(args):
     gpu = Gpu(args.gpu)
-    busy = {}
+    readings = []
     readable = True
     since = int((time.time() - INTERVAL) * 1e6)
     end = time.time() + args.window
@@ -391,9 +410,10 @@ def probe(args):
         if samples is None:
             readable = False
             break
+        reading = {}
         for u in samples:
-            if u.sm or u.mem or u.enc or u.dec:
-                busy[u.pid] = (read(f'/proc/{u.pid}/comm') or '?').strip()
+            reading[u.pid] = max(reading.get(u.pid, 0), u.sm, u.mem, u.enc, u.dec)
+        readings.append(reading)
         if time.time() >= end:
             break
         time.sleep(INTERVAL)
@@ -404,7 +424,7 @@ def probe(args):
         'psiCpuSome10': float(pressure['avg10']) if 'avg10' in pressure else None,
         'cpuTempC': cpu_temperature(),
         'gpuTempC': gpu.temperature(),
-        'gpuBusy': [{'pid': p, 'name': n} for p, n in sorted(busy.items())] if readable else None,
+        'gpuBusy': [{'pid': p, 'name': n} for p, n in sorted(gpu_users(readings).items())] if readable else None,
     }))
 
 

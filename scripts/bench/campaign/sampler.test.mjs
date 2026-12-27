@@ -35,6 +35,20 @@ print(json.dumps(out))
 `
 
 describe.skipIf(process.platform !== 'linux')('sampler', () => {
+  it.each([
+    ['one redraw of a desktop', [3, 0, 0, 0], false],
+    ['a steady small load', [4, 4, 4, 4], false],
+    ['a burst', [40, 0, 0, 0], true],
+    ['a steady load', [5, 5, 5, 5], true],
+  ])('names a process that uses the GPU by its mean load: %s', (_name, percents, named) => {
+    const code = `import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import sampler
+print(len(sampler.gpu_users([{os.getpid(): p} if p else {} for p in json.loads(sys.argv[2])])))`
+    const args = ['-B', '-c', code, dirname(SAMPLER), JSON.stringify(percents)]
+    expect(execFileSync('python3', args, { encoding: 'utf8' }).trim()).toBe(named ? '1' : '0')
+  })
+
   it('takes a missing GPU sample for idle only when the whole GPU is', () => {
     const steps = [
       [0, [], 40], // busy, but not a sample yet

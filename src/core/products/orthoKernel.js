@@ -140,11 +140,12 @@ function createKernel(memory) {
       block = at ? { at, bytes: bytes + 16 } : null
       if (!block) return null
     }
-    // From here on nothing allocates, so the views stay on the module's memory.
+    // From here on nothing allocates, so the views stay on the module's memory. They are
+    // not cleared: a run reuses its buffers from group to group, so it writes what it reads,
+    // and a page it never writes takes no memory.
     let next = round(block.at)
     const take = (Type, n) => {
       const view = new Type(memory.buffer, next, n)
-      view.fill(0)
       next += round(Type.BYTES_PER_ELEMENT * n)
       return view
     }

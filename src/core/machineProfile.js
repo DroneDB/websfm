@@ -4,13 +4,14 @@
 //
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
 //     rates: { <step>: { gpu, cpu, both?: { gpu, cpu }, atMost?: { gpu, cpu },
-//                        workers?, unitCost?: { gpu, cpu }, others?: [entry, …] } } }
+//                        workers?, unitCost?: { gpu, cpu }, kind?, others?: [entry, …] } } }
 //
 // A rate is in units each second, with the threads the step really uses; null for a
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
 // rate it stayed under. `workers` and `unitCost` say what it was measured with: how many
 // workers, and what one unit costs each processor, in numbers that only compare with those
-// of other work of the step. An entry holds for work near that (workDistance); `others` are
+// of other work of the step. `kind` names work of the step that no cost compares: a rate of
+// one kind says nothing of another. An entry holds for work near that (workDistance); `others` are
 // the entries of other work, the newest first, so that projects of two sizes in turn are
 // each measured once. `failed` ({ gpu }: the cause) is only in what a session remembers.
 
@@ -33,6 +34,7 @@ const isEntry = (e) =>
   isPair(e.atMost) &&
   isCount(e.workers) &&
   isPair(e.unitCost) &&
+  (e.kind === undefined || typeof e.kind === 'string') &&
   (e.others === undefined || (Array.isArray(e.others) && e.others.every(isEntry)))
 
 const isProfile = (p) =>
@@ -45,8 +47,10 @@ const MAX_ENTRIES = 8
 export const entriesOf = (entry) => (entry ? [entry, ...(entry.others ?? [])] : [])
 
 /** How much more, or less, one work's unit costs than another's: the larger ratio of the two
- *  processors, 1 where they are alike or do not say, Infinity for another number of workers. */
+ *  processors, 1 where they are alike or do not say, Infinity for another number of workers
+ *  or another kind of work. */
 export function workDistance(a, b) {
+  if (a.kind !== b.kind) return Infinity
   if (a.workers > 0 && b.workers > 0 && a.workers !== b.workers) return Infinity
   const ratio = (side) => {
     const x = a.unitCost?.[side],
@@ -74,12 +78,12 @@ export function readProfile(text, key) {
 
 /**
  * `profile` (or a new one for `key`) with the measured rates of `step`. `work` = { workers,
- * unitCost }: what they were measured with, where the step says it. They take the place of
+ * unitCost, kind }: what they were measured with, where the step says it. They take the place of
  * the entry of work like it; the entries of other work stay.
  */
-export function withRates(profile, key, step, rates, measuredAt, { workers, unitCost } = {}) {
+export function withRates(profile, key, step, rates, measuredAt, { workers, unitCost, kind } = {}) {
   const kept = profile?.key === key ? profile : null
-  const entry = { ...rates, ...(workers && { workers }), ...(unitCost && { unitCost }) }
+  const entry = { ...rates, ...(workers && { workers }), ...(unitCost && { unitCost }), ...(kind && { kind }) }
   const others = entriesOf(kept?.rates?.[step])
     .filter((e) => workDistance(e, entry) > COMPUTE_TUNING.remeasureFactor)
     .map(({ others: _, ...e }) => e)

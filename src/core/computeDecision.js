@@ -34,6 +34,7 @@ export const STEPS = ['match', 'depth-full', 'depth-fast', 'ortho', 'texture', '
 export const REASONS = Object.freeze({
   forced: 'forced',
   forcedUnavailable: 'forced-unavailable', // the forced processor cannot run the step
+  continued: 'continued', // as the stopped run had it
   noGpu: 'no-gpu',
   noCpu: 'no-cpu',
   gpuTooSmall: 'gpu-too-small',

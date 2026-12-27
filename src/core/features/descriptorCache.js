@@ -5,12 +5,13 @@
 //
 // Two releases keep it bounded:
 //   • reference counts: an image's entries are dropped after its last pair, known up
-//     front from the run's pair list (`release(uuid)` after each pair);
+//     front from the run's pair list (`take(i)` as pair i starts, `release(i)` after it);
 //   • a byte budget: over it, the resolved entry whose next pair is furthest ahead goes
-//     first (Belady's MIN, as the dense fusion and orthophoto caches evict). The pair
-//     list is the order the run takes its pairs in, so the next use of every image is
-//     known. Least recently used was the old rule, and an exhaustive pair list sweeps
-//     the block row by row: once its descriptors outgrew the budget, every pair missed.
+//     first (Belady's MIN, as the dense fusion and orthophoto caches evict). The run
+//     takes its pairs from the front of the list, or from both ends when the CPU helps the
+//     GPU (stores/matching/pairQueue.js), so the next use of every image is known. Least
+//     recently used was the old rule, and an exhaustive pair list sweeps the block row by
+//     row: once its descriptors outgrew the budget, every pair missed.
 //     PUTI at 4,000 px (444 photos, 4.4 GB of descriptors, 2 GiB) loaded them 71,313
 //     times for 98,346 pairs, and the loads were most of matching's time.
 //
@@ -101,10 +102,24 @@ export function evictionVictim(entries, nextUse, skip) {
 }
 
 export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = {}) {
-  // `done` counts the pairs of an image that were released.
-  const uses = pairPositions(pairs.flatMap(([a, b]) => [a.uuid, b.uuid]))
-  const done = new Map()
-  const nextUse = (uuid) => uses.get(uuid)?.[done.get(uuid) ?? 0] ?? Infinity
+  // Each image's pairs that are not released yet lie between its `lo` and its `hi`.
+  const uses = new Map()
+  for (const [uuid, at] of pairPositions(pairs.flatMap(([a, b]) => [a.uuid, b.uuid])))
+    uses.set(uuid, { at, lo: 0, hi: at.length - 1 })
+  const taken = new Uint8Array(pairs.length)
+  const released = new Uint8Array(pairs.length)
+  // The first and the last pair nobody has taken. The last one of the list stays free until
+  // the end where the pairs go from the front alone.
+  let front = 0,
+    back = pairs.length - 1
+  const nextUse = (uuid) => {
+    const u = uses.get(uuid)
+    if (!u || u.lo > u.hi) return Infinity
+    const fromFront = u.at[u.lo]
+    if (back === pairs.length - 1 || back < front) return fromFront
+    // As far from the back as this position is from the front.
+    return Math.max(0, Math.min(fromFront, front + back - u.at[u.hi]))
+  }
 
   const entries = new Map() // key → { promise, bytes, owner, derived } in use order (LRU first)
   let bytes = 0,
@@ -163,12 +178,22 @@ export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = 
         },
       )
     },
-    // One of `uuid`'s pairs finished: drop its entries once no pair needs them any more.
-    release(uuid) {
-      const n = (done.get(uuid) ?? 0) + 1
-      done.set(uuid, n)
-      if (n < (uses.get(uuid)?.length ?? 1)) return
-      for (const [key, e] of entries) if (e.owner === uuid) drop(key, e)
+    // Pair `i` of the list starts.
+    take(i) {
+      taken[i] = 1
+      while (front < pairs.length && taken[front]) front++
+      while (back >= 0 && taken[back]) back--
+    },
+    // Pair `i` finished: drop the entries of its images that no pair needs any more.
+    release(i) {
+      released[i] = 1
+      for (const { uuid } of pairs[i]) {
+        const u = uses.get(uuid)
+        while (u.lo <= u.hi && released[u.at[u.lo]]) u.lo++
+        while (u.lo <= u.hi && released[u.at[u.hi]]) u.hi--
+        if (u.lo <= u.hi) continue
+        for (const [key, e] of entries) if (e.owner === uuid) drop(key, e)
+      }
     },
     // Where a load's time went (pairMatch loadDesc): the storage read, the conversion.
     noteLoad(t) {

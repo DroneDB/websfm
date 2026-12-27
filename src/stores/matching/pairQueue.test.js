@@ -7,7 +7,7 @@ afterEach(() => vi.useRealTimers())
 
 // Drain `count` pairs with a pair taking `ms[side]`. → who took which, in the order the
 // pairs were taken. `after(taken)` is called as each pair starts.
-async function drain(count, { ms = { [GPU]: 10, [CPU]: 100 }, after, fail, ...options }) {
+async function drain(count, { ms = { [GPU]: 10, [CPU]: 100 }, after, ended, fail, ...options }) {
   const taken = []
   const done = drainPairs(
     count,
@@ -15,6 +15,7 @@ async function drain(count, { ms = { [GPU]: 10, [CPU]: 100 }, after, fail, ...op
       taken.push([side, i])
       after?.(taken)
       await new Promise((r) => setTimeout(r, ms[side]))
+      ended?.()
       if (fail?.(i, side)) throw new Error(`pair ${i} failed`)
     },
     options,
@@ -68,6 +69,37 @@ describe('drainPairs', () => {
     const { taken } = await drain(count, { lanes: () => ({ gpu: 2, cpu: 2 }), gpuShare: () => share })
     expect(of(taken, GPU)).toEqual(upTo(count).filter((i) => onGpuUnit(i, share)))
     expect(of(taken, CPU)).toEqual(upTo(count).filter((i) => !onGpuUnit(i, share)))
+  })
+
+  it('splits the rest of a list as the whole list was split', async () => {
+    const rest = [3, 4, 6, 7, 9]
+    const { taken } = await drain(5, {
+      lanes: () => ({ gpu: 1, cpu: 1 }),
+      gpuShare: () => 0.5,
+      unitOf: (i) => rest[i],
+    })
+    expect(of(taken, GPU).map((i) => rest[i])).toEqual(rest.filter((i) => onGpuUnit(i, 0.5)))
+  })
+
+  it.each([
+    ['to the CPU', { gpu: 0, cpu: 4 }],
+    ['to both', { gpu: 2, cpu: 2 }],
+  ])('has no more pairs in flight than the run may hold when the pairs go %s', async (_name, after) => {
+    let lanes = { gpu: 4, cpu: 0 }
+    let running = 0,
+      most = 0
+    const { taken } = await drain(40, {
+      inFlight: 4,
+      lanes: () => lanes,
+      after: (t) => {
+        most = Math.max(most, ++running)
+        if (t.length === 6) lanes = after
+      },
+      ended: () => running--,
+    })
+    expect(all(taken)).toEqual(upTo(40))
+    expect(of(taken, CPU).length).toBeGreaterThan(0)
+    expect(most).toBe(4)
   })
 
   it("gives the CPU the GPU's pairs of a fixed split once the GPU has no lane left", async () => {

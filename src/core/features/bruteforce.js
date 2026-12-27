@@ -24,16 +24,18 @@ const ensureWasm = initAndWarmUp(init, () => {
  * @param {number} [options.dim=128] - descriptor width (128 SIFT, 256 SuperPoint).
  *   Wrong dim mis-slices the buffer into 2× phantom rows whose indices overflow the
  *   keypoint arrays downstream (the `reading 'x'` crash in verify).
- * @returns {Promise<{ matches: Array<{ia,ib,dist}>, count: number }>}
+ * @returns {Promise<{ matches: Array<{ia,ib,dist}>, count: number, ms: number }>} `ms`: the
+ *   time of this match alone, without the start of the WASM module
  */
 export async function matchDescriptors(descA, descB, options = {}) {
   const { ratioThreshold = 0.75, crossCheck = false, dim = 128 } = options
   await ensureWasm()
+  const started = performance.now()
   const raw = match_descriptors(descriptorsAsFloat(descA), descriptorsAsFloat(descB), dim, ratioThreshold, crossCheck)
   const count = raw.length / 3
   const matches = []
   for (let i = 0; i < count; i++) {
     matches.push({ ia: raw[i * 3], ib: raw[i * 3 + 1], dist: raw[i * 3 + 2] })
   }
-  return { matches, count }
+  return { matches, count, ms: performance.now() - started }
 }

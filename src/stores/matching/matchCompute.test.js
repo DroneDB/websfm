@@ -1,13 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createMatchCompute } from './matchCompute.js'
 import { BOTH, CPU, GPU, REASONS } from '../../core/computeDecision.js'
+import { withRates } from '../../core/machineProfile.js'
 import { COMPUTE_TUNING } from '../../core/tuning.js'
 
 const kept = vi.hoisted(() => ({ profile: null }))
 vi.mock('../stepDecision.js', () => ({
   loadProfile: () => kept.profile,
-  saveRates: (key, step, rates, { workers, unitCost }) =>
-    (kept.profile = { key, rates: { ...kept.profile?.rates, [step]: { ...rates, workers, unitCost } } }),
+  saveRates: (key, step, rates, work) => (kept.profile = withRates(kept.profile, key, step, rates, '', work)),
 }))
 beforeEach(() => {
   kept.profile = null
@@ -27,6 +27,8 @@ function setup({
   share = 0.5,
   entry,
   resumed,
+  equalResults,
+  gated,
   verificationMs = 0,
   pairCost = PAIR,
 } = {}) {
@@ -47,6 +49,8 @@ function setup({
     pairCount: 1000,
     comparisons: 1000 * pairCost,
     resumed,
+    equalResults,
+    gated,
     poolSize: 8,
     cores: 8,
     log,
@@ -59,7 +63,7 @@ function setup({
       clock.t += ms
       gpu.compared += size * PAIR
       gpu.matched++
-      compute.pairDone(GPU, { verificationMs })
+      compute.pairDone(GPU, { verificationMs, matchedOn: GPU })
     }
   }
   return { compute, gpu, clock, log, gpuPairs }
@@ -74,7 +78,7 @@ const cpuPairs = async (run, n, { ms = 0, gpu = 0 } = {}) => {
   for (const route of routes) await route.match(CPU_DESC, CPU_DESC, { dim: 128 }, {})
   clock.t += ms
   run.gpu.compared += gpu * PAIR
-  for (let i = 0; i < n; i++) compute.pairDone(CPU, {})
+  for (let i = 0; i < n; i++) compute.pairDone(CPU, { matchedOn: CPU })
 }
 // The first batch: its window starts at the first pair after the check, and takes a second
 // and as many pairs as are in flight, ten seconds at most.
@@ -88,6 +92,7 @@ describe('createMatchCompute, with no rates kept', () => {
     ['a GPU far faster stays alone', { gpuMs: 2, cpuMs: 1000 }, GPU, 0],
     ['a CPU far faster is tried beside the GPU', { gpuMs: 500, cpuMs: 10 }, BOTH, 7],
     ['a CPU that could help is tried on the workers the GPU leaves free', { gpuMs: 10, cpuMs: 200 }, BOTH, 7],
+    ['the same in a run of the subset gate', { gpuMs: 10, cpuMs: 200, gated: true }, BOTH, 7],
     [
       'verification that keeps workers busy leaves the CPU fewer',
       { gpuMs: 10, cpuMs: 200, verificationMs: 25 },
@@ -126,9 +131,11 @@ describe('createMatchCompute, with no rates kept', () => {
   ])('%s, by what all lanes did in the time', async (_name, gpu, cpu, backend) => {
     const run = setup({ gpuMs: 10, cpuMs: 200 })
     firstBatch(run, 10)
-    expect(run.compute.split()).toEqual({ gpuShare: null })
+    // Only tried so far: a journal has no split to go on with.
+    expect(run.compute.journal()).toEqual({})
     await cpuPairs(run, cpu, { ms: 2000, gpu })
     expect(run.compute.backend).toBe(backend)
+    expect(run.compute.journal()).toEqual(backend === BOTH ? { split: { gpuShare: null } } : {})
     const both = { gpu: gpu / 2, cpu: cpu / 2 }
     expect(keptRates()).toMatchObject({ gpu: 100, cpu: both.cpu, both, workers: 8 })
     // The next run starts with that.
@@ -188,8 +195,11 @@ describe('createMatchCompute, with no rates kept', () => {
     const run = setup({ gpuMs: 10, cpuMs: 200 })
     firstBatch(run, 10)
     await cpuPairs(run, 14, { ms: 2000, gpu: 200 })
-    expect(run.compute.units()).toEqual({ gpu: 101, cpu: 14 })
-    expect(run.compute.summary()).toContain('101 pairs on the GPU, 14 on the CPU; adapter test gpu, 8 workers')
+    // A pair of the GPU's lanes that the CPU had to match, and one that failed.
+    run.compute.pairDone(GPU, { matchedOn: CPU })
+    run.compute.pairDone(GPU, {})
+    expect(run.compute.units()).toEqual({ gpu: 101, cpu: 15 })
+    expect(run.compute.summary()).toContain('101 pairs on the GPU, 15 on the CPU; adapter test gpu, 8 workers')
     expect(run.compute.summary()).toContain(`(reason ${REASONS.splitFaster})`)
   })
 
@@ -217,12 +227,23 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     ['a split starts once the free workers are known', { entry: { gpu: 100, cpu: 50 } }, GPU, BOTH],
     ['a forced CPU', { forced: CPU, entry: { gpu: 100, cpu: 1 } }, CPU, CPU],
     ['a forced GPU', { forced: GPU, entry: { gpu: 1, cpu: 100 } }, GPU, GPU],
-    ['a continued run keeps its split', { resumed: { gpuShare: null }, entry: { gpu: 100, cpu: 1 } }, GPU, BOTH],
+    [
+      'a continued run keeps its split',
+      { resumed: { split: { gpuShare: null } }, entry: { gpu: 100, cpu: 1 } },
+      GPU,
+      BOTH,
+    ],
+    [
+      'a continued run keeps its fixed share from its first pair',
+      { resumed: { split: { gpuShare: 0.25 } }, entry: { gpu: 100, cpu: 1 } },
+      BOTH,
+      BOTH,
+    ],
   ])('%s', (_name, computer, start, after) => {
     const before = computer.entry
     const { compute, gpuPairs } = setup({ gpuMs: 10, ...computer })
     expect(compute.backend).toBe(start)
-    if (computer.resumed) expect(compute.split()).toEqual(computer.resumed)
+    if (computer.resumed) expect(compute.journal()).toEqual(computer.resumed)
     if (start !== CPU) gpuPairs(150)
     expect(compute.backend).toBe(after)
     expect(kept.profile.rates.match.gpu).toBe(before.gpu)
@@ -237,6 +258,39 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     // Every GPU pair of this run does as many comparisons as its size says.
     far.gpuPairs(101, 10, 4)
     expect(keptRates()).toMatchObject({ gpu: 100, unitCost: { gpu: 4 * PAIR } })
+  })
+
+  it.each([
+    // [name, the kept rates, the stopped run's journal, the one processor]
+    ['nothing kept', undefined, null, GPU],
+    ['a split would be faster', { gpu: 100, cpu: 50 }, null, GPU],
+    ['the CPU is faster', { gpu: 1, cpu: 100 }, null, CPU],
+    ['the stopped run was on the GPU', { gpu: 1, cpu: 100 }, { processor: GPU }, GPU],
+    ['the stopped run was on the CPU', { gpu: 100, cpu: 1 }, { processor: CPU }, CPU],
+  ])('stays on one processor where the two can differ: %s', (_name, entry, resumed, backend) => {
+    const { compute, gpuPairs } = setup({ entry, resumed, equalResults: false, gpuMs: 500, cpuMs: 10 })
+    const before = kept.profile
+    expect(compute.backend).toBe(backend)
+    if (backend === GPU) gpuPairs(200)
+    expect(compute.backend).toBe(backend)
+    expect(compute.journal()).toEqual({ processor: backend })
+    expect(kept.profile).toBe(before)
+  })
+
+  it('measures again after a run of the other kind, gated or in full, and keeps the rates of both', () => {
+    // The GPU does a gate's samples five times slower, by what they compare.
+    const gated = setup({ gated: true, gpuMs: 10, cpuMs: 9000 })
+    gated.gpuPairs(150, 10, 0.2)
+    expect(keptRates().gpu).toBeCloseTo(20)
+    const full = setup({ gpuMs: 10, cpuMs: 9000 })
+    full.gpuPairs(150)
+    expect(keptRates().gpu).toBeCloseTo(100)
+    expect(keptRates().others.map((e) => e.gpu)).toEqual([expect.closeTo(20)])
+    // The repair passes of a gated run match in full: its timing has ended with its pairs.
+    const last = setup({ gated: true, gpuMs: 10, cpuMs: 9000, pairCost: 10 * PAIR })
+    last.compute.stopTiming()
+    last.gpuPairs(150)
+    expect(keptRates().gpu).toBeCloseTo(100)
   })
 
   it('splits by the forced share from the start, and measures nothing', () => {

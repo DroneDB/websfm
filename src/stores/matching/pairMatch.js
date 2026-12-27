@@ -28,6 +28,7 @@ import { canonicalizeMatches } from '../../core/features/orientationSiblings.js'
 import { toMatchSpace } from '../../core/features/siftDescriptors.js'
 import { swapMatchRoles, transposeF } from '../../core/sfm/matchCodec.js'
 import { learnedDetector, lightGlueModelIdFor } from '../../core/features/learnedDetectors.js'
+import { CPU } from '../../core/computeDecision.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -140,10 +141,14 @@ export function createPairMatcher({
     // caches descriptors by image id and falls back to WASM per pair), else WASM.
     // While a GPU run is active, WASM work keeps off the GPU-pinned worker.
     const avoidWorker = gpuRun ? GPU_MATCH_WORKER : undefined
-    const bruteForce = (dA, dB, opts, kind, ids = [null, null]) =>
-      gpuRun
-        ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
-        : matchDescriptors(dA, dB, opts, timing('matchingMs'))
+    const bruteForce = async (dA, dB, opts, kind, ids = [null, null]) => {
+      const res = gpuRun
+        ? await gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
+        : await matchDescriptors(dA, dB, opts, timing('matchingMs'))
+      // The processor that gave the pair its matches, for the run's counts.
+      entry.matchedOn = res.backend ?? CPU
+      return res
+    }
     // Supersedes the old result before any early exit (gated, failed or cancelled):
     // the next save writes this entry, never the old one — nor keeps its matches.
     matchStore.value.set(pid, entry)

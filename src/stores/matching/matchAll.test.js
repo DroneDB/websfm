@@ -1,0 +1,255 @@
+// A matching run over the real stores and an in-memory storage, saved and reopened. The
+// matchers are fakes that answer by the pair: each pair has its own number of matches, and
+// is accepted, weak or rejected by it.
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import * as opfs from '../../utils/opfs.js'
+import * as workers from '../../workers/computeClient.js'
+import { keypointsFromObjects } from '../../core/features/keypoints.js'
+import { memoryDirectory, storageNavigator } from '../testOpfs.js'
+import { setTuningOverride } from '../tuningOverrides.js'
+import { useImagesStore } from '../useImagesStore.js'
+import { useMatchesStore } from '../useMatchesStore.js'
+import { useProjectsStore } from '../useProjectsStore.js'
+
+const PROJECT = 'p1'
+const KEYPOINTS = 200
+const DIM = 128
+const F = [
+  [0, -0.3, 0.2],
+  [0.4, 0, -1.1],
+  [-0.25, 0.9, 0.05],
+]
+const uuidsOf = (n) => [...'abcdefgh'.slice(0, n)]
+const idsOf = (n) => uuidsOf(n).flatMap((a, i) => uuidsOf(n).slice(i + 1).map((b) => `${a}--${b}`)) // prettier-ignore
+
+// What the matcher finds in a pair (0 and 1: its photos' places) and what RANSAC keeps of it.
+const rawOf = (a, b) => 150 + 7 * Math.min(a, b) + Math.max(a, b)
+const verdictOf = (raw) => {
+  const inliers = [raw, 20, 0][raw % 3] // accepted, weak, rejected
+  return inliers
+    ? { F, inlierCount: inliers, hInlierCount: 0, inlierMask: Float32Array.from({ length: raw }, (_, i) => +(i < inliers)) } // prettier-ignore
+    : null
+}
+const answer = (a, b, more = 0) => {
+  const raw = rawOf(a, b) + more
+  return { matches: Array.from({ length: raw }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: raw, ms: 1 }
+}
+
+// The photo a descriptor buffer is of: its first value.
+const photoOf = (desc) => (desc instanceof Uint8Array ? desc[0] : Math.round(desc[0] * 256))
+
+// The pairs end one after another, in the order their matching started: a pair is answered
+// once the one before it has ended and its checkpoint is saved.
+function inTurns() {
+  const waiting = new Map() // pair → { promise, go }
+  const next = () => waiting.values().next().value?.go()
+  return {
+    turn(pair) {
+      if (!waiting.has(pair)) {
+        let go
+        waiting.set(pair, { promise: new Promise((resolve) => (go = resolve)), go })
+        if (waiting.size === 1) next()
+      }
+      return waiting.get(pair).promise
+    },
+    ended() {
+      waiting.delete(waiting.keys().next().value)
+      next()
+    },
+  }
+}
+
+let gpuCalls, gpuFails, cpuFinds, stopAfter, stopped, turns
+const open = async () => {
+  setActivePinia(createPinia())
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.currentProjectId = PROJECT
+  const store = useMatchesStore()
+  await store.restore({ projectId: PROJECT })
+  return store
+}
+
+beforeEach(() => {
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  gpuCalls = 0
+  gpuFails = () => false
+  cpuFinds = 0
+  stopAfter = Infinity
+  stopped = false
+  turns = inTurns()
+  const saveJournal = opfs.saveRunJournal
+  vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (...args) => {
+    await saveJournal(...args)
+    turns.ended()
+  })
+  const orCancelled = (value) => {
+    if (stopped) throw new Error('matching cancelled')
+    return value
+  }
+  const matched = async (a, b, more = 0) => {
+    await turns.turn(`${a} ${b}`)
+    if (stopAfter === 0) stopped = true
+    return orCancelled(answer(a, b, more))
+  }
+  vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue({
+    ok: true,
+    adapter: 'test gpu',
+    budgetBytes: 2 ** 30,
+    macPerDispatch: 2 ** 33,
+    geometry: {},
+  })
+  vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
+  vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async ({ idA, idB }) => {
+    if (gpuFails(++gpuCalls)) throw new Error('device lost')
+    const all = uuidsOf(8)
+    return { ...(await matched(all.indexOf(idA), all.indexOf(idB))), nA: KEYPOINTS, nB: KEYPOINTS }
+  })
+  vi.spyOn(workers, 'matchDescriptors').mockImplementation((dA, dB) => matched(photoOf(dA), photoOf(dB), cpuFinds))
+  vi.spyOn(workers, 'verifyPointPairs').mockImplementation(async (ptsA) => orCancelled(verdictOf(ptsA.length / 2)))
+})
+afterEach(() => {
+  setTuningOverride('compute', ['force', 'match'], undefined)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+// The records of `n` photos, their features saved with `floats` or stored-byte descriptors.
+async function photos(n, { floats = false, ...record } = {}) {
+  const kps = keypointsFromObjects(
+    Array.from({ length: KEYPOINTS }, (_, i) => ({ x: (i % 20) * 50, y: Math.floor(i / 20) * 50, nx: 0, ny: 0 })),
+  )
+  for (const [i, uuid] of uuidsOf(n).entries()) {
+    await opfs.saveKeypoints(PROJECT, uuid, kps)
+    const values = new (floats ? Float32Array : Uint8Array)(KEYPOINTS * DIM).fill(floats ? i / 256 : i)
+    await opfs.saveDescriptors(PROJECT, uuid, values)
+  }
+  return uuidsOf(n).map((uuid) => ({
+    id: `id-${uuid}`,
+    uuid,
+    name: `${uuid}.jpg`,
+    kpStatus: 'done',
+    kpCount: KEYPOINTS,
+    descDim: DIM,
+    descNorm: 'root',
+    ...record,
+  }))
+}
+
+const SETTINGS = { strategy: 'exhaustive', subsetGate: false, repairSplits: false, useGpu: true, _journalMs: 0 }
+const run = (store, imgs, { resume = null, ...settings } = {}) =>
+  store.matchAll(
+    imgs,
+    { ...SETTINGS, ...settings },
+    (done) => {
+      if (done >= stopAfter) stopped = true
+    },
+    () => stopped,
+    { resume },
+  )
+
+// The pairs in the order of the store, each with all that a project keeps of it.
+const contents = async (store) => {
+  const out = []
+  for (const [pid, e] of store.matchStore) {
+    const { status, rawCount, inlierCount, enabled, weak, hfRatio } = e
+    const matches = [...(await store.readPairMatches(pid))]
+    out.push([pid, { status, rawCount, inlierCount, enabled, weak, hfRatio, hasF: !!e.F, matches: matches.length / 2 }])
+  }
+  return out
+}
+const force = (side) => setTuningOverride('compute', ['force', 'match'], side)
+
+describe('the place of a pair in the store', () => {
+  it.each([
+    // [name, the forced processor, what fails on the GPU, the pairs of the GPU and the CPU]
+    ['of a split', 'both', () => false, { gpu: 10, cpu: 11 }],
+    ['of a GPU', 'gpu', () => false, { gpu: 21, cpu: 0 }],
+    // Every pair is the CPU's, also those in the lanes of the GPU: it is lost before its
+    // first pair has been checked.
+    ['of a GPU lost after its first call', null, (call) => call > 1, { gpu: 0, cpu: 21 }],
+  ])('is that of the list in a run %s, and a reopened project holds the same', async (_name, side, fails, units) => {
+    const imgs = await photos(7)
+    if (side) force(side)
+    gpuFails = fails
+    const store = await open()
+    await run(store, imgs)
+    expect(store.matchRun.backend.units).toEqual(units)
+    const matched = await contents(store)
+    expect(matched.map(([pid]) => pid)).toEqual(idsOf(7))
+    // The saved columns stand in one order: a checkpoint wrote some, the end of the run others.
+    expect(await contents(await open())).toEqual(matched)
+  })
+
+  it.each([
+    ['a split', 'both', {}],
+    ['a split of descriptors in floats, which each processor matches its own way', 'both', {}, { floats: true }],
+    ['a run on the GPU', 'gpu', {}],
+    ['a run of the pairs of one photo, beside those in the store', 'gpu', { onlyIds: ['id-c'] }],
+  ])('is the same after a stop and Continue, as is the pair: %s', async (_name, side, settings, how) => {
+    if (how) cpuFinds = 1
+    const imgs = await photos(6, how)
+    force(side)
+    // The selection's pairs are matched into a store that holds all pairs.
+    const start = async () => {
+      vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+      await photos(6, how)
+      const store = await open()
+      if (settings.onlyIds) await run(store, imgs)
+      return store
+    }
+    const whole = await start()
+    await run(whole, imgs, settings)
+    const expected = await contents(whole)
+
+    // What is in flight at the stop is lost, as a Cancel ends the workers.
+    for (const pairs of [0, 1, 4]) {
+      const stopping = await start()
+      stopAfter = pairs
+      await run(stopping, imgs, settings)
+      stopAfter = Infinity
+      stopped = false
+      const resume = await opfs.loadRunJournal(PROJECT, 'match')
+      const store = await open()
+      expect(resume).toMatchObject({ phase: 'pairs', total: settings.onlyIds ? 5 : 15 })
+      await run(store, imgs, { ...settings, resume })
+      expect(await contents(store)).toEqual(expected)
+      expect(await contents(await open())).toEqual(expected)
+    }
+  })
+})
+
+it('keeps the processor of descriptors in floats in the journal, and no share of stored bytes', async () => {
+  const journals = vi.spyOn(opfs, 'saveRunJournal')
+  for (const floats of [true, false]) {
+    journals.mockClear()
+    vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+    await run(await open(), await photos(4, { floats }))
+    const last = journals.mock.calls.at(-1)[1]
+    expect([last.processor, last.split]).toEqual([floats ? 'webgpu' : undefined, undefined])
+  }
+})
+
+it('matches the photos detected again after bridge repair on the GPU too', async () => {
+  // a–d hold together, e–f stand apart.
+  const small = { detectScale: 0.4, detectSettings: { maxDim: 400 }, meta: { width: 1000, height: 1000 } }
+  const imgs = await photos(6, small)
+  const apart = (p) => p >= 4
+  const found = (a, b) => (apart(a) === apart(b) ? 150 : 0)
+  const matches = (n) => ({ ...answer(0, 0), matches: answer(0, 0).matches.slice(0, n) })
+  workers.matchDescriptorsGpu.mockImplementation(async ({ idA, idB }) => {
+    gpuCalls++
+    const all = uuidsOf(6)
+    return { ...matches(found(all.indexOf(idA), all.indexOf(idB))), nA: KEYPOINTS, nB: KEYPOINTS }
+  })
+  workers.matchDescriptors.mockImplementation(async (dA, dB) => matches(found(photoOf(dA), photoOf(dB))))
+  let before = 0
+  const store = await open()
+  const detect = vi.spyOn(useImagesStore(), 'detectAll').mockImplementation(async () => {
+    before = gpuCalls
+  })
+  await run(store, imgs, { repairSplits: true })
+  expect(detect).toHaveBeenCalledOnce()
+  expect(gpuCalls).toBeGreaterThan(before)
+})

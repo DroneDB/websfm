@@ -35,7 +35,7 @@ function fakeClient({ init = INIT, gpu, cpu } = {}) {
     cpuMatch: vi.fn(async (a, b, o, hooks) => {
       cpuCalls.push({ o, hooks })
       if (cpu) return cpu(cpuCalls.length)
-      return { matches: AGREE, count: AGREE.length, cpu: true }
+      return { matches: AGREE, count: AGREE.length, cpu: true, ms: 40 }
     }),
     gpuMatch: vi.fn(async (args) => {
       calls.push(args)
@@ -73,8 +73,10 @@ describe('createGpuMatchRun', () => {
     // One WASM match, the check's.
     expect(client.cpuMatch).toHaveBeenCalledTimes(1)
     expect(log.mock.calls.some(([m]) => /GPU validate \(full match.*PASS/.test(m))).toBe(true)
-    // What the run's split is timed by: the three pairs' comparisons and the check's pair.
-    expect(run.stats()).toMatchObject({ compared: 300, matched: 3, check: { nA: 10, nB: 10, full: true } })
+    // What the run's split is timed by: the three pairs' comparisons and the check's pair,
+    // with the time its worker gives for the match, not what the page waited for it.
+    const check = { nA: 10, nB: 10, full: true, cpuMs: 40 }
+    expect(run.stats()).toMatchObject({ compared: 300, matched: 3, check })
     expect(run.lost()).toBe(false)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0, gpuMatches: { full: 3, gate: 0 } })
@@ -98,7 +100,7 @@ describe('createGpuMatchRun', () => {
     finishCheck()
     await Promise.all(pairs)
     expect(done).toHaveLength(3)
-    expect(done.every((r) => !r.cpu)).toBe(true)
+    expect(done.every((r) => !r.cpu && r.backend === 'webgpu')).toBe(true)
   })
 
   it('sends a pair list with the one next GPU call', async () => {
@@ -180,7 +182,7 @@ describe('createGpuMatchRun', () => {
     await run.match(D, D, opts())
     const r2 = await run.match(D, D, opts())
     const r3 = await run.match(D, D, opts())
-    expect(r2.cpu && r3.cpu).toBe(true)
+    expect([r2, r3]).toMatchObject([{ cpu: true, backend: 'wasm' }, { cpu: true, backend: 'wasm' }]) // prettier-ignore
     expect(log.mock.calls.filter(([m]) => /GPU matching failed on a pair: device lost/.test(m))).toHaveLength(1)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu→wasm', fallbacks: 2, disabledReason: null, firstError: 'device lost' })

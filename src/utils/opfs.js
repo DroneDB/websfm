@@ -66,6 +66,7 @@ export {
   loadColors,
   loadDescriptors,
   listDescriptorFiles,
+  listDescriptorKinds,
   loadKeypoints,
   loadMatchIndex,
   loadMatchesFile,

@@ -106,17 +106,25 @@ export async function saveDescriptors(projectId, uuid, descriptors) {
   })
 }
 
-// The uuids that have a descriptor file: one directory listing, no file opened.
-export async function listDescriptorFiles(projectId) {
-  const uuids = new Set()
+// uuid → whether its descriptors are stored as bytes, for each image that has a file: one
+// directory listing, no file opened. An image with both files (see saveDescriptors) counts
+// as floats, as only their times say which one is read.
+export async function listDescriptorKinds(projectId) {
+  const kinds = new Map()
   try {
     const dir = await getSubDir(projectId, 'descriptors')
-    for await (const name of dir.keys()) uuids.add(name.replace(/\.(u8|bin)$/, ''))
+    for await (const name of dir.keys()) {
+      const uuid = name.replace(/\.(u8|bin)$/, '')
+      kinds.set(uuid, name.endsWith(DESC_FILES.u8) && kinds.get(uuid) !== false)
+    }
   } catch {
     /* no directory ⇒ none */
   }
-  return uuids
+  return kinds
 }
+
+// The uuids that have a descriptor file.
+export const listDescriptorFiles = async (projectId) => new Set((await listDescriptorKinds(projectId)).keys())
 
 async function descriptorFile(dir, name) {
   try {

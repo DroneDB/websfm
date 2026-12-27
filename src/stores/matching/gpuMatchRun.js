@@ -1,6 +1,7 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
+import { CPU, GPU } from '../../core/computeDecision.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
 // run, created only when the user enabled the GPU (Settings ▸ Compute) and the
@@ -132,18 +133,17 @@ export async function createGpuMatchRun({
   const passed = { full: false, gate: false }
 
   // The check's WASM half, on a pool worker beside the GPU call (cpuMatch keeps off the
-  // GPU worker), so the GPU goes on matching the pairs after it meanwhile. Timed, and it
-  // never rejects: a failure comes back as { error }, for the validator to raise.
-  const startCheck = (descA, descB, o) => {
-    const t0 = performance.now()
-    return Promise.resolve()
+  // GPU worker), so the GPU goes on matching the pairs after it meanwhile. It never
+  // rejects: a failure comes back as { error }, for the validator to raise.
+  const startCheck = (descA, descB, o) =>
+    Promise.resolve()
       .then(() => client.cpuMatch(descA, descB, o))
       .then(
-        (res) => ({ res, ms: performance.now() - t0 }),
+        (res) => ({ res: { ...res, backend: CPU } }),
         (error) => ({ error }),
       )
-  }
 
+  // → the matcher's result, with the `backend` it is from (GPU or CPU).
   async function match(
     descA,
     descB,
@@ -151,9 +151,9 @@ export async function createGpuMatchRun({
     hooks,
   ) {
     const o = { dim, ratioThreshold, crossCheck }
-    const cpu = () => {
+    const cpu = async () => {
       checkCancel()
-      return client.cpuMatch(descA, descB, o, hooks)
+      return { ...(await client.cpuMatch(descA, descB, o, hooks)), backend: CPU }
     }
     checkCancel()
     if (disabledReason) return await cpu()
@@ -217,7 +217,7 @@ export async function createGpuMatchRun({
       for (;;) {
         if (passed[kind]) {
           counts[kind]++
-          return res
+          return { ...res, backend: GPU }
         }
         // A check that failed sends every later answer to WASM, whatever else happened.
         if (disabledReason || (validated[kind] && !passed[kind])) return await cpu()
@@ -233,7 +233,8 @@ export async function createGpuMatchRun({
           const v = {
             ...compareMatchSets(checked.res.matches, res.matches),
             gpuMs: res.gpuMs,
-            cpuMs: checked.ms,
+            // The worker's own time of the match: not its queue, nor the start of its WASM.
+            cpuMs: checked.res.ms,
             nA: res.nA,
             nB: res.nB,
           }
@@ -251,9 +252,9 @@ export async function createGpuMatchRun({
             log(describeValidation(kind, v), v.pass ? 'info' : 'error')
             if (!v.pass) disable(`GPU/WASM disagreement on the first ${kind === 'gate' ? 'subset-gate' : 'full'} match`)
           }
-          if (!v.pass) return { ...checked.res, validation: v, backend: 'wasm' }
+          if (!v.pass) return { ...checked.res, validation: v }
           counts[kind]++
-          return { ...res, validation: v }
+          return { ...res, validation: v, backend: GPU }
         }
         await gates[kind]
         checkCancel()

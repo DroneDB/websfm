@@ -6,17 +6,17 @@ const desc = (n) => new Float32Array(n)
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 // Run the pairs one at a time through the cache as matchAll does (load on a miss, then
-// release both images) and count the loads.
+// release the pair) and count the loads.
 async function drive(pairs, budgetBytes, bytesEach = 16) {
   const cache = createDescriptorCache({ pairs, budgetBytes })
-  for (const [a, b] of pairs) {
+  for (const [i, [a, b]] of pairs.entries()) {
+    cache.take(i)
     for (const u of [a.uuid, b.uuid]) {
       if (cache.has(u)) cache.get(u)
       else cache.set(u, Promise.resolve(desc(bytesEach / 4)))
     }
     await settle()
-    cache.release(a.uuid)
-    cache.release(b.uuid)
+    cache.release(i)
   }
   return cache.stats()
 }
@@ -41,11 +41,10 @@ it('drops an image after its last pair', async () => {
   cache.set('a', Promise.resolve(desc(4)))
   cache.set('b', Promise.resolve(desc(4)))
   await settle()
-  cache.release('a')
-  cache.release('b')
+  cache.release(0)
   expect(cache.has('a')).toBe(true) // a still has the (a, c) pair
   expect(cache.has('b')).toBe(false) // b is done
-  cache.release('a')
+  cache.release(1)
   expect(cache.has('a')).toBe(false)
   expect(cache.stats().residentBytes).toBe(0)
 })
@@ -132,9 +131,29 @@ it('keeps derived entries (gate samples) over full descriptors, and releases the
   expect(cache.has('c2')).toBe(true)
   expect(cache.has('b') && cache.has('c')).toBe(false)
   expect(cache.stats().loads).toBe(3) // b, c, d: derived entries are not loads
-  cache.release('a')
-  cache.release('a')
+  cache.release(0)
+  cache.release(2)
   expect(cache.has('a@gate')).toBe(false)
+})
+
+it.each([
+  // [who takes the last pair first, what goes when the row of g needs room for its next image]
+  ['the pairs go from both ends: the image the back needs next stays', true, 'g3'],
+  ['the pairs go from the front alone: the image used furthest ahead goes', false, 'c'],
+])('%s', async (_name, fromBack, gone) => {
+  const [g, c] = ['g', 'c'].map(img)
+  const row = (a, names) => names.map((u) => [a, img(u)])
+  const pairs = [...row(g, ['g1', 'g2', 'g3', 'g4']), ...row(c, ['c1', 'c2', 'c3'])]
+  const cache = createDescriptorCache({ pairs, budgetBytes: 3 * 16 })
+  cache.take(0)
+  if (fromBack) {
+    cache.take(6)
+    cache.release(6)
+  }
+  cache.release(0)
+  for (const u of ['g', 'c', 'g3', 'g2']) cache.set(u, Promise.resolve(desc(4)))
+  await settle()
+  expect(['g', 'c', 'g3', 'g2'].filter((u) => !cache.has(u))).toEqual([gone])
 })
 
 it('never evicts an entry still loading', async () => {

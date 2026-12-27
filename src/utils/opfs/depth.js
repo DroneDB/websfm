@@ -1,5 +1,6 @@
 // Depth-map planes (Stage A) and their index.
 import { trackPersistence, ignoreMissing } from '../persistence.js'
+import { pluralize } from '../../core/textFormat.js'
 import { DEPTH_BIN_KEYS, planeBytes } from '../../core/dense/depthMapCodec.js'
 import { getSubDir, moveFile, readJson, removeFileIn, writeBin, writeJson } from './base.js'
 
@@ -122,10 +123,33 @@ export async function loadDepthIndex(projectId) {
   }
 }
 
-// Read handles, not planes. Validate every required sidecar before computation.
+const REQUIRED_KEYS = ['depth', 'cost', 'rgb']
+
+/**
+ * Which maps have their files: → (uuid, tag?) => boolean, from one directory listing.
+ * `tag` ('g' or 'f'): a staged plane counts for the one it replaces, as while a promotion
+ * is under way. `<uuid>.g` asks for a staged map alone.
+ */
+export async function depthFilesPresent(projectId) {
+  const names = new Set()
+  try {
+    for await (const name of (await getSubDir(projectId, 'depthmaps')).keys()) names.add(name)
+  } catch (error) {
+    ignoreMissing(error)
+  }
+  const has = (stem) => REQUIRED_KEYS.map((key) => names.has(`${stem}.${key}.bin`))
+  return (uuid, tag = null) => {
+    const staged = tag ? has(`${uuid}.${tag}`) : []
+    return has(uuid).every((there, k) => there || !!staged[k])
+  }
+}
+
+// Read handles, not planes. Validate every required sidecar before computation. A map
+// without files is an error, never left out: its product would lack the photo.
 export async function loadDepthFiles(projectId, metas) {
   const dir = await getSubDir(projectId, 'depthmaps'),
     out = []
+  let gone = 0
   for (const meta of metas) {
     const files = {}
     for (const key of DEPTH_BIN_KEYS) {
@@ -136,7 +160,10 @@ export async function loadDepthFiles(projectId, metas) {
         files[key] = null
       }
     }
-    if (['depth', 'cost', 'rgb'].every((k) => !files[k]?.size)) continue
+    if (REQUIRED_KEYS.every((k) => !files[k]?.size)) {
+      gone++
+      continue
+    }
     const want = planeBytes(meta.width, meta.height)
     for (const key of DEPTH_BIN_KEYS) {
       // Normals are optional, octahedral or (in maps saved before) Float32.
@@ -146,6 +173,10 @@ export async function loadDepthFiles(projectId, metas) {
     }
     out.push({ ...meta, files })
   }
+  if (gone)
+    throw new Error(
+      `The files of ${gone.toLocaleString('en')} of ${pluralize(metas.length, 'depth map')} are gone; run Depth Maps again`,
+    )
   return out
 }
 

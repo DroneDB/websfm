@@ -815,7 +815,7 @@ export const useImagesStore = defineStore('images', () => {
   const { planMaskImport, importMaskFiles } = createMaskImport({ imageById, images, log, updateMask, maskBaseOf })
 
   // Keypoint detection and feature import (images/detection.js).
-  const { detectOne, detectAll, importFeatures, clearKeypoints } = createDetection({
+  const { detectOne, detectAll, importFeatures, clearKeypoints, restoreDescriptors } = createDetection({
     detectRun,
     holdKeypoints,
     imageById,
@@ -824,6 +824,7 @@ export const useImagesStore = defineStore('images', () => {
     keypointCache,
     log,
     projects,
+    readKeypoints,
     save,
     whenComputeReady,
   })
@@ -1215,6 +1216,7 @@ export const useImagesStore = defineStore('images', () => {
     splitPanoramicForSensor,
     detectOne,
     detectAll,
+    restoreDescriptors,
     importFeatures,
     whenComputeReady,
     flushPendingWork,

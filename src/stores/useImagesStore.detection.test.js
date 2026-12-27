@@ -148,3 +148,77 @@ it('keeps a fresh detection resident and pinned until both keypoint sidecars are
   await vi.waitFor(() => expect(store.keypointCacheStats().pinned).toBe(0))
   expect(store.residentKeypoints(img).length).toBe(2) // still resident, now evictable
 })
+
+// Descriptors deleted with the intermediate files, on a photo detected by WebSfM.
+function deleted(store) {
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.currentProjectId = 'p1'
+  for (const img of store.images)
+    Object.assign(img, {
+      kpStatus: 'done',
+      kpCount: 1,
+      detectScale: 0.5,
+      detectSettings: { maxDim: 600, maxKeypointsEffective: 700, maxOrientations: 2, contrastThreshold: 0.01 },
+    })
+}
+
+it('makes deleted descriptors again, and writes them only for the same keypoints', async () => {
+  const opfs = await import('../utils/opfs.js')
+  const store = setup(3)
+  deleted(store)
+  const stored = new Float32Array([1, 2, 0.1, 0.2, 3, 4])
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set(['u2']))
+  vi.spyOn(opfs, 'loadKeypoints').mockResolvedValue(stored)
+  vi.spyOn(opfs, 'loadColors').mockResolvedValue(null)
+  const save = vi.spyOn(opfs, 'saveDescriptors').mockResolvedValue()
+  const descriptors = new Uint8Array(128)
+  detectKeypoints.mockImplementation(async (url) => ({
+    // The second photo detects another keypoint than the one on record.
+    keypoints: { data: url === 'blob:1' ? stored.map((v) => v + 1) : stored.slice() },
+    descriptors,
+  }))
+  const result = await store.restoreDescriptors(store.images)
+  expect(result).toEqual({ made: 1, failed: ['1.png'], cancelled: false })
+  expect(save.mock.calls).toEqual([['p1', 'u0', descriptors]])
+  expect(detectKeypoints).toHaveBeenCalledTimes(2)
+  expect(detectKeypoints.mock.calls[0][1]).toMatchObject({ maxDim: 600, maxKeypoints: 700, maxOrientations: 2 })
+})
+
+it.each([
+  ['its original is not here', { sourceMissing: true }],
+  ['it can no longer be read', { previewFailReason: 'source-lost' }],
+])('names a photo without descriptors when %s, and detects none', async (_, patch) => {
+  const opfs = await import('../utils/opfs.js')
+  const store = setup(2)
+  deleted(store)
+  Object.assign(store.images[1], patch)
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set())
+  expect(await store.restoreDescriptors(store.images)).toEqual({ made: 0, failed: ['1.png'], cancelled: false })
+  expect(detectKeypoints).not.toHaveBeenCalled()
+  // An export takes those there are.
+  detectKeypoints.mockResolvedValue({ keypoints: { data: new Float32Array(6) }, descriptors: new Uint8Array(128) })
+  vi.spyOn(opfs, 'loadKeypoints').mockResolvedValue(new Float32Array(6))
+  vi.spyOn(opfs, 'loadColors').mockResolvedValue(null)
+  vi.spyOn(opfs, 'saveDescriptors').mockResolvedValue()
+  expect(await store.restoreDescriptors(store.images, { evenSome: true })).toMatchObject({ made: 1, failed: ['1.png'] })
+})
+
+it('records the mask a photo was detected under', async () => {
+  const store = setup(2)
+  Object.assign(store.images[0], { mask: { blob: new Blob() }, maskHash: 'm1' })
+  detectKeypoints.mockResolvedValue(result())
+  await store.detectAll({ maxDim: 1200 })
+  expect(store.images[0].detectSettings.maskKey).toBe('m1')
+  expect(store.images[1].detectSettings.maskKey).toBeNull()
+})
+
+it('detects nothing when no descriptors are missing', async () => {
+  const opfs = await import('../utils/opfs.js')
+  const store = setup(2)
+  deleted(store)
+  store.images[1].detectSettings = { source: 'colmap' }
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set(['u0']))
+  expect(await store.restoreDescriptors(store.images)).toEqual({ made: 0, failed: [], cancelled: false })
+  expect(detectKeypoints).not.toHaveBeenCalled()
+})

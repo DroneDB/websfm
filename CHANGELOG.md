@@ -6,6 +6,8 @@ Notable changes to WebSfM. The format follows
 ## [Unreleased]
 
 ### Added
+- **A hint for computers with two graphics processors.** On Windows, when the browser computes on integrated graphics, a notice says once how to give the browser a separate graphics card, if the computer has one.
+- **Delete the intermediate files.** After a complete workflow WebSfM offers to delete the depth maps and descriptors, shows the space this frees and what is then calculated again, and keeps every result. **Other ▸ Delete Intermediates** does the same at any time, and **Settings ▸ Storage** can delete them after each workflow without asking. A later matching or sparse model detects the photos again by itself to get the descriptors back, and stops with the names of photos that cannot be detected again. No run starts during the deletion, and a step started alone never deletes anything.
 - **The log says when a step has been silent for a long time.** After five minutes without a sign of life from a computing job, a line names the operation, and another one says when it answered. Long computing is silent too, so the line can be normal.
 - **Process the photos of a DroneDB dataset.** In DroneDB, **Process locally** (Beta) opens the selected photos as a new project, and the photos and results stay on your computer until you save or publish them. A download that stops continues where it was, the sign-in is renewed while the tab is open, a large set can go in a folder on your disk, and each user of a browser sees only their own local projects.
 - **Keep a project in its dataset.** **Export ▸ Save to DroneDB** writes the project as one `.websfm` file in the dataset, and **Open project** in DroneDB brings it back on any computer. Photos that the dataset has are not copied into the file, depth maps are left out unless you include them, and a file that someone else changed in the meantime is never written over.
@@ -29,6 +31,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **An SfM project export says when something is missing.** The COLMAP, NVM and OpenMVG exports show their progress and can be cancelled, no run or other project starts while they read the project, and a file without some photos, keypoints, descriptors or matches ends with a warning that names them. A cancelled export of undistorted images writes no file.
 
 - **A step no longer stands still for ever.** An orthophoto on a small memory budget, or the level-of-detail octree of a point cloud, could stop without an error while it opened a temporary file, because Chrome can lose its answer. It now always gets one.
 - **Depth Maps with nothing to compute completes in a workflow.** When every depth map is still valid and kept, the step, also as `run depth` in the console, no longer fails for not having replaced them, and the workflow goes on with the next step.

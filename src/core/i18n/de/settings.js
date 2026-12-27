@@ -56,6 +56,10 @@ export default {
     descPartial:
       'Teilweise übersetzt: Was noch nicht übersetzt ist, erscheint englisch. Protokoll und Konsolenbefehle bleiben englisch.',
   },
+  intermediates: {
+    label: 'Zwischendateien nach einem Workflow löschen',
+    desc: 'Nach einem vollständigen Workflow die Tiefenkarten und Deskriptoren löschen. Fotos, Modelle und alle Produkte bleiben; ein späterer Schritt berechnet sie neu. Aus: WebSfM fragt stattdessen einmal.',
+  },
   openLast: {
     label: 'Beim Start das letzte Projekt öffnen',
     desc: 'Beim Start von WebSfM das zuletzt bearbeitete Projekt mit seinen offenen Tabs öffnen statt der Projektliste. Ein Projekt, das beim letzten Mal nicht fertig geöffnet wurde, wird nicht erneut geöffnet.',

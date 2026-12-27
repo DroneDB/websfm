@@ -73,9 +73,18 @@ const showBugButton = ref(prefGet(BUG_BUTTON_KEY) !== 'false')
 const OPEN_LAST_KEY = 'websfm.ui.openLastProject'
 const openLastProject = ref(prefGet(OPEN_LAST_KEY) !== 'false')
 
+// deleteIntermediates: delete the depth maps and descriptors after a complete workflow
+// (useIntermediateFiles). Default off: WebSfM asks once then.
+const DELETE_INTERMEDIATES_KEY = 'websfm.ui.deleteIntermediates'
+const deleteIntermediates = ref(prefGet(DELETE_INTERMEDIATES_KEY) === 'true')
+
 applyUiPreferences()
 
 export function useUiSettings() {
+  function setDeleteIntermediates(v) {
+    deleteIntermediates.value = !!v
+    prefSet(DELETE_INTERMEDIATES_KEY, String(!!v))
+  }
   function setAdvancedExpanded(v) {
     advancedExpanded.value = !!v
     prefSet(STORAGE_KEY, String(!!v))
@@ -153,5 +162,7 @@ export function useUiSettings() {
     setShowBugButton,
     openLastProject,
     setOpenLastProject,
+    deleteIntermediates,
+    setDeleteIntermediates,
   }
 }

@@ -15,6 +15,7 @@ import { assistantOpen } from './useAssistant.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { downloadBlob } from '../utils/download.js'
 import { useSummaryImage } from './useSummaryImage.js'
+import { useIntermediateFiles } from './useIntermediateFiles.js'
 import { fileSafe } from '../core/exportNames.js'
 import { render } from '../core/i18n/index.js'
 
@@ -41,6 +42,7 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
   const { log } = useLog()
   const projects = useProjectsStore()
   const { saveSummaryImage } = useSummaryImage()
+  const { requestDeletion } = useIntermediateFiles()
 
   // View ▸ Present ▸ Save Image: the 3D view as a PNG, at the canvas's pixel size.
   async function saveViewImage() {
@@ -385,6 +387,9 @@ export function useCommandDispatch({ tabs, viewers, view, map, tools, exports, r
     }
 
     switch (id) {
+      case 'delete-intermediate-files':
+        requestDeletion()
+        break
       case 'import-images':
         pickFiles(FILE_PICKERS.images, onRibbonPick)
         break

@@ -29,7 +29,7 @@
   "crates/ortho/src/lanes.rs": "676d980d70b19f7caf627365d89086efc7e505fca85793fbfb23282425581e2a",
   "crates/ortho/src/lib.rs": "f25a478704052b5e33aa002f981bac132b1912f386dec986ba758dd414f07e7d",
   "crates/ortho/src/paint.rs": "c243b36cbeb9f47a2b021929e19c2687d6cad83ec1225d09792d57745b891b36",
-  "crates/ortho/src/pyramid.rs": "4b011198dcd889c5d491b4b9f5a098d8a442ccffb353920c7ca2eabc22f7c9df",
+  "crates/ortho/src/pyramid.rs": "96e2dfbcb704f077aaf79eced5f35451b75f85c3e2a93be2fb450703f296a7f7",
   "crates/reconstruction/Cargo.toml": "7f0c4b26fda6d8e8dcf042627c0c36f739addcf715b35bd21d5db46e644211fc",
   "crates/reconstruction/examples/bal.rs": "e1646058f274b4c0ab809c52ec02216b9a96c99dd45ce395571fa6633d2a7e0d",
   "crates/reconstruction/src/bundle.rs": "4d1c8130873a2cacce3464287f97e13f11efbf717ce4a69c3cb21c3fd6ea8cbc",

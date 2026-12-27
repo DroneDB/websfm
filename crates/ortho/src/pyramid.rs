@@ -337,3 +337,49 @@ pub unsafe fn blend_finish(buffers: *const u32, base: *mut f32, ew: usize, eh: u
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::combine;
+
+    // Run as wasm too (crates/README.md): only there are the pairs SIMD lanes.
+    #[test]
+    fn the_paired_vertical_pass_gives_the_bits_of_one_cell_at_a_time() {
+        let n = 9;
+        let row = |k: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| match (i + k) % 5 {
+                    0 => -0.0,
+                    1 => 1.0 / 3.0 * (k as f32 + 1.0),
+                    _ => ((i * 7 + k * 13) as f32 * 0.37).sin() * 1e3,
+                })
+                .collect()
+        };
+        let (a, b, c) = (row(0), row(1), row(2));
+        for zeros in [false, true] {
+            for missing in [false, true] {
+                let second = if missing { core::ptr::null() } else { b.as_ptr() };
+                let mut out = vec![0f32; n];
+                unsafe {
+                    combine(
+                        out.as_mut_ptr(),
+                        n,
+                        (0.375, a.as_ptr()),
+                        &[(0.25, second), (0.0625, c.as_ptr())],
+                        zeros,
+                    )
+                };
+                for i in 0..n {
+                    let mut s = 0.375 * a[i] as f64;
+                    if !missing {
+                        s += 0.25 * b[i] as f64;
+                    } else if zeros {
+                        s += 0.0;
+                    }
+                    s += 0.0625 * c[i] as f64;
+                    assert_eq!(out[i].to_bits(), (s as f32).to_bits(), "cell {i}");
+                }
+            }
+        }
+    }
+}

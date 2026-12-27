@@ -32,9 +32,9 @@ function setup({
 } = {}) {
   if (entry) kept.profile = { key: 'k', rates: { match: entry } }
   const clock = { t: 0 }
-  const gpu = { compared: 0, lost: false }
+  const gpu = { compared: 0, matched: 0, lost: false }
   const gpuRun = {
-    stats: () => ({ compared: gpu.compared, check: { nA: 1000, nB: 1000, cpuMs, full: true } }),
+    stats: () => ({ compared: gpu.compared, matched: gpu.matched, check: { nA: 1000, nB: 1000, cpuMs, full: true } }),
     lost: () => gpu.lost,
   }
   const log = vi.fn()
@@ -58,6 +58,7 @@ function setup({
     for (let i = 0; i < n; i++) {
       clock.t += ms
       gpu.compared += size * PAIR
+      gpu.matched++
       compute.pairDone(GPU, { verificationMs })
     }
   }
@@ -143,6 +144,16 @@ describe('createMatchCompute, with no rates kept', () => {
     await cpuPairs(run, 40, { ms: 1000 })
     expect(run.compute.backend).toBe(CPU)
     expect(keptRates().cpu).toBe(40)
+  })
+
+  it('takes no rate from CPU pairs unlike those the GPU was timed on', async () => {
+    // The batch's pairs compare ten times what the CPU's pairs at the list's other end do.
+    const run = setup({ gpuMs: 10, cpuMs: 100, pairCost: 10 * PAIR })
+    run.gpuPairs(101, 10, 10)
+    expect(run.compute.backend).toBe(BOTH)
+    await cpuPairs(run, 14, { ms: 2000, gpu: 2000 })
+    expect(run.compute.backend).toBe(GPU)
+    expect(kept.profile).toBeNull()
   })
 
   it('drops a CPU that ends no pair within the time limit, and keeps nothing of it', () => {

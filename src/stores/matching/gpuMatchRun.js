@@ -94,8 +94,10 @@ export async function createGpuMatchRun({
   const validation = { full: null, gate: null }
   const counts = { full: 0, gate: 0 }
   let fallbacks = 0
-  // Descriptor comparisons (rows of A × rows of B) the GPU has done, for its rate.
-  let compared = 0
+  // Descriptor comparisons (rows of A × rows of B) the GPU has done, for its rate, and in
+  // how many matches.
+  let compared = 0,
+    matched = 0
   // GPU errors since its last success (GPU_ERRORS_TO_DISABLE moves the run to WASM).
   let errorsInARow = 0
   let resends = 0
@@ -188,6 +190,7 @@ export async function createGpuMatchRun({
         if (idB != null) sent.add(idB)
         errorsInARow = 0
         compared += (res.nA ?? 0) * (res.nB ?? 0)
+        matched++
       } catch (err) {
         checkCancel()
         fallbacks++
@@ -264,7 +267,7 @@ export async function createGpuMatchRun({
   // check's pair with its WASM time (the full match's where there is one, the gate's else).
   const stats = () => {
     const check = validation.full ?? validation.gate
-    return { compared, check: check && { ...check, full: !!validation.full } }
+    return { compared, matched, check: check && { ...check, full: !!validation.full } }
   }
   // Whether the run no longer uses the GPU.
   const lost = () => !!disabledReason

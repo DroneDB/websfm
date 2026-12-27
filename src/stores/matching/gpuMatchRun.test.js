@@ -74,7 +74,7 @@ describe('createGpuMatchRun', () => {
     expect(client.cpuMatch).toHaveBeenCalledTimes(1)
     expect(log.mock.calls.some(([m]) => /GPU validate \(full match.*PASS/.test(m))).toBe(true)
     // What the run's split is timed by: the three pairs' comparisons and the check's pair.
-    expect(run.stats()).toMatchObject({ compared: 300, check: { nA: 10, nB: 10, full: true } })
+    expect(run.stats()).toMatchObject({ compared: 300, matched: 3, check: { nA: 10, nB: 10, full: true } })
     expect(run.lost()).toBe(false)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0, gpuMatches: { full: 3, gate: 0 } })

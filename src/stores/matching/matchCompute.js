@@ -102,10 +102,13 @@ export function createMatchCompute({
 
   let inFlight = 1
   let splitLanes = 0
-  // The GPU's rate alone, from this run's first batch, until both are kept.
-  let gpuAlone = 0
+  // The GPU's rate alone, from this run's first batch, until both are kept, and the
+  // comparisons of one match of that batch (of the gate or in full).
+  let gpuAlone = 0,
+    batchMatch = 0
   const pairs = { [GPU]: 0, [CPU]: 0 }
   let cpuCompared = 0,
+    cpuMatched = 0,
     cpuTaken = 0, // pairs the CPU has started in a split or a timed phase
     verifyMs = 0
   // What the CPU's last pairs go by (cpuTakes).
@@ -116,6 +119,7 @@ export function createMatchCompute({
     async match(descA, descB, { dim, ratioThreshold, crossCheck }, hooks) {
       const res = await cpuMatch(descA, descB, { dim, ratioThreshold, crossCheck }, hooks)
       cpuCompared += (descA.length / dim) * (descB.length / dim)
+      cpuMatched++
       return res
     },
   }
@@ -161,7 +165,9 @@ export function createMatchCompute({
     phase,
     from: now(),
     compared: gpuRun.stats().compared,
+    matched: gpuRun.stats().matched,
     cpuCompared,
+    cpuMatched,
     cpuTaken,
     verifyMs,
     gpuPairs: pairs[GPU],
@@ -169,8 +175,10 @@ export function createMatchCompute({
   })
 
   // The GPU alone has been timed: what the rest of the run does.
-  function afterGpu(ms, { compared, check }) {
-    const rate = perSecond(compared - window.compared, ms)
+  function afterGpu(ms, { compared, matched, check }) {
+    const batch = compared - window.compared
+    const rate = perSecond(batch, ms)
+    batchMatch = batch / (matched - window.matched)
     const verifyBusy = (verifyMs - window.verifyMs) / ms
     // The GPU's worker and the ones that verify stay free; the CPU's pairs take the places
     // in flight of as many GPU pairs.
@@ -230,11 +238,24 @@ export function createMatchCompute({
   function afterCpu(ms, { compared }) {
     const gpu = perSecond(compared - window.compared, ms)
     const cpu = perSecond(cpuCompared - window.cpuCompared, ms)
+    // The CPU takes the other end of the list: where its pairs were not like the batch's
+    // (the gate's samples beside full matches), its rate is of other work.
+    const its = (cpuCompared - window.cpuCompared) / (cpuMatched - window.cpuMatched)
+    const unlike = Math.max(its / batchMatch, batchMatch / its) > flags.remeasureFactor
     const { phase } = window
     window = null
-    log(`Matching rates of the ${phase} phase: GPU ${pps(gpu)}, CPU ${pps(cpu)}`, 'info')
-    if (!(cpu > 0))
-      return apply({ ...decision, backend: GPU, gpuShare: null, reason: REASONS.onlyRate }, { gpu: gpuAlone, cpu })
+    log(
+      `Matching rates of the ${phase} phase: GPU ${pps(gpu)}, CPU ${pps(cpu)}` +
+        (unlike && cpu > 0 ? `, on pairs unlike the GPU's, which says nothing` : ''),
+      'info',
+    )
+    // No pair in the time limit, or none to compare with: the run goes on without the CPU,
+    // and nothing is kept.
+    if (!(cpu > 0) || unlike)
+      return apply(
+        { ...decision, backend: GPU, gpuShare: null, reason: REASONS.onlyRate },
+        { gpu: gpuAlone, cpu: null },
+      )
     if (phase === 'both') {
       if (!(gpu > 0)) return
       keepRates({ gpu: gpuAlone, cpu, both: { gpu, cpu } })

@@ -111,7 +111,7 @@ export function meshToLocalFrame(mesh, { unitScale = 1, offset: given = null } =
 // observation nobody made.
 /**
  * @param {*} points
- * @param {{ sim?: *, cell?: number, onLog?: (msg: string, level?: string, source?: string) => void }} [opts]
+ * @param {{ sim?: *, cell?: number, lazy?: boolean, onLog?: (msg: string, level?: string, source?: string) => void }} [opts]
  */
 export function prepareCloudForExport(points, { sim = null, cell = 0, lazy = false, onLog } = {}) {
   const down = cell > 0

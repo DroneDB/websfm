@@ -62,6 +62,7 @@ export default {
     planningFusion: 'Fusion wird geplant…',
     packing: 'Punkte werden gepackt…',
     joiningTiles: 'Kacheln werden zusammengefügt…',
+    timingDepth: 'Die Geschwindigkeit von Grafikkarte und Prozessor wird gemessen…',
     facePhotos: 'Es wird ermittelt, welche Fotos jede Fläche sehen…',
     facePick: 'Ein Foto je Fläche wird gewählt…',
     decimating: 'Dezimierung',

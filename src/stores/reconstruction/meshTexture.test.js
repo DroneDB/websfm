@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMeshTexture } from './meshTexture.js'
+import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { photoDecoder, posted } from './orthoRun.testutil.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
 
@@ -42,7 +43,7 @@ vi.mock('../../workers/gpu/deviceAdapter.js', async (original) => ({
 }))
 vi.mock('../../workers/gpu/textureDepthGpu.js', async (original) => ({
   ...(await original()),
-  createTextureDepthGpu: async (P, idx) => at.gpu(P, idx),
+  createTextureDepthGpu: async (...args) => at.gpu(...args),
 }))
 const { makeTextureOps } = await import('../../workers/ops/texture.js')
 
@@ -53,7 +54,8 @@ const N = 16, // quads to a side
   FAR_VIEW = 4, // sees a corner of the mesh, too little to check the GPU on
   PHOTO = [160, 120]
 
-function bumpyMesh() {
+const bumpyMesh = () => gridMesh(N)
+function gridMesh(N) {
   const pos = [],
     idx = []
   for (let r = 0; r <= N; r++)
@@ -84,12 +86,14 @@ const cameraOf = (k) => {
 
 // A GPU pass as a sound driver gives it: about one pixel in a hundred is not the CPU's.
 // `broken`: a view that it draws wrong all over, and the other from that place. `loses`: the
-// number of renders after which the device is lost.
+// number of renders after which the device is lost. `slow`: render number → its extra ms.
 const gpuPass =
-  ({ broken = null, loses = Infinity }) =>
+  ({ broken = null, loses = Infinity, slow = () => 0, renders = 0 }) =>
   (P, idx) => ({
     async render(cam, grid) {
       if (loses-- <= 0) throw new Error('device lost')
+      const ms = slow(++renders)
+      if (ms) await new Promise((done) => setTimeout(done, ms))
       const depth = rasterizeDepth(projectVertices(P, cam, grid), idx, grid.width, grid.height)
       const wrong = broken != null && [0, 1].every((i) => cam.t[i] === cameraOf(broken).t[i])
       return depth.map((z, i) => (wrong || Math.imul(i + 1, 0x9e3779b1) >>> 0 < 0.01 * 2 ** 32 ? 0.8 * z : z))
@@ -98,23 +102,29 @@ const gpuPass =
   })
 
 /** The texture of the scene with `workers` in the pool. `plan`: null for the real one;
- *  `fails(name, input)`: an op that is cancelled. → { digest, lines,
+ *  `fails(name, input)`: an op that is cancelled; `missing`: the device that is not to be had; `room`: the
+ *  workers that the budget is said to have room for. → { digest, lines,
  *  asked: the ops in the order they were asked for, devices: how many GPU passes were made } */
-async function texture(workers, { backend = 'webgpu', gpuShare = null, plan, fails = () => false, ...gpu } = {}) {
+async function texture(
+  workers,
+  { backend = 'webgpu', gpuShare = null, plan, fails = () => false, missing = 0, room = null, ...gpu } = {},
+) {
   const asked = []
   let devices = 0
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize: photoDecoder([], async () => {}) }))
   at.workers = workers
   at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1 }
-  at.gpu = (...args) => {
-    devices++
-    return gpuPass(gpu)(...args)
+  at.gpu = (P, idx, { onNull }) => {
+    if (++devices !== missing) return gpuPass(gpu)(P, idx)
+    onNull('no device')
+    return null
   }
   at.call = async (name, input, { worker = 0, onLog, onProgress } = {}) => {
     asked.push([name, input.phase, input.side].filter(Boolean).join(' '))
     if (fails(name, input)) throw new Error('cancelled')
     const emit = (ev, args) => ({ log: onLog, progress: onProgress })[ev]?.(...args)
-    return posted((await pool[worker][name]([posted(input)], { emit })).result)
+    const { result } = await pool[worker][name]([posted(input)], { emit })
+    return posted(name === 'textureBegin' ? { ...result, ...room } : result)
   }
   const images = Array.from({ length: VIEWS }, (_, k) => ({
     uuid: `photo-${k}`,
@@ -170,34 +180,104 @@ describe('a mesh texture over the pool', () => {
     for (const workers of [2, 3, 8]) expect((await texture(workers, how)).digest, `${workers} workers`).toBe(one.digest)
   })
 
-  it("asks a worker's GPU no more once it failed", async () => {
-    const { devices, lines } = await texture(2, { loses: 1 })
-    expect(devices).toBe(2)
-    expect(lines.filter((l) => /device lost/.test(l))).toHaveLength(2)
+  it.each([
+    ['fails in all of them', { loses: 1 }],
+    ['is missing in one of them', { missing: 2 }],
+  ])('leaves the GPU with the whole run where it %s', async (_, how) => {
+    const cpu = await texture(1, { backend: 'wasm' })
+    for (const workers of [2, 8]) {
+      const { digest, devices } = await texture(workers, how)
+      expect(digest, `${workers} workers`).toBe(cpu.digest)
+      expect(devices).toBe(workers)
+    }
+  })
+
+  it('plans the parts of the visibility and the pages of the bake each beside its own workers', async () => {
+    const plan = async (pages, memBudgetBytes) => {
+      const views = Array.from({ length: 24 }, (_, k) => ({ ...cameraOf(k), width: 160, height: 120 }))
+      const settings = { shares: 8, parts: 8, pageSize: 1024, maxPages: pages, bufferSide: 160, memBudgetBytes }
+      let reserved = 0
+      const emit = (ev, [given]) => ev === 'reserve' && (reserved = given.bytes)
+      const { result } = await makeTextureOps().textureBegin([{ runId: 'r', mesh: gridMesh(120), views, settings }], {
+        emit,
+      })
+      return { ...result, reserved }
+    }
+    const MB = 2 ** 20
+    const F = 2 * 120 * 120
+    // (each of 24 views may put every face in a list: 6 bytes, and 10 for the lists of a part)
+    const partsBytes = F * (24 * 6 + 8 * 10)
+    const all = await plan(1, 1024 * MB)
+    expect([all.shares, all.bakeShares]).toEqual([8, 8])
+    expect(all.reserved).toBe(partsBytes + 8 * all.perShare)
+    // Room for four workers beside the parts, and for more beside one page.
+    const few = await plan(1, partsBytes + 4.5 * all.perShare)
+    expect(few.shares).toBe(4)
+    expect(few.bakeShares).toBe(Math.min(8, Math.floor((partsBytes + 4.5 * all.perShare - 4 * MB) / all.perShare)))
+    // Many pages: they leave the visibility its workers.
+    const paged = await plan(16, 64 * MB + 2.5 * all.perShare)
+    expect(paged.bakeShares).toBe(2)
+    expect(paged.shares).toBeGreaterThan(2)
+    for (const p of [few, paged]) expect(p.reserved).toBeGreaterThan(0)
+    expect(few.reserved).toBeLessThanOrEqual(partsBytes + 4.5 * all.perShare)
+    expect(paged.reserved).toBeLessThanOrEqual(64 * MB + 2.5 * all.perShare)
+  })
+
+  it('gives the bake the workers that the pages leave room for, however few saw the faces', async () => {
+    const { asked, digest } = await texture(8, { room: { shares: 2, bakeShares: 6 } })
+    const count = (op) => asked.filter((a) => a === op).length
+    expect([count('textureVisibility'), count('textureBake')]).toEqual([2, 5])
+    expect(digest).toBe((await texture(8)).digest)
   })
 
   describe('with no speed of this computer kept', () => {
     const KEY = 'websfm.compute.machineProfile'
     const keptRates = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
-    beforeEach(() => at.kept.clear())
+    beforeEach(() => {
+      at.kept.clear()
+      _resetFlagsForTests()
+    })
 
-    it('times each processor on all workers at once, keeps the rates, and stays on the GPU', async () => {
+    it('times each processor on all workers at once, keeps the rates, and follows them', async () => {
       const { digest, asked } = await texture(3, { plan: null })
+      const phases = ['load', 'start gpu', 'run gpu', 'start cpu', 'run cpu', 'end']
       expect(asked.filter((op) => op.startsWith('textureMeasure'))).toEqual(
-        ['load', 'start cpu', 'run cpu', 'start gpu', 'run gpu', 'end'].flatMap((p) =>
-          Array(3).fill(`textureMeasure ${p}`),
-        ),
+        phases.flatMap((p) => Array(3).fill(`textureMeasure ${p}`)),
       )
-      expect(keptRates()).toMatchObject({ workers: 3, unitCost: { cpu: 2 * N * N } })
-      expect(keptRates().gpu).toBeGreaterThan(0)
-      expect(keptRates().cpu).toBeGreaterThan(0)
-      // (whichever of the two was the faster)
-      expect(digest).toBe((await texture(3)).digest)
+      const { gpu, cpu, workers, unitCost } = keptRates()
+      expect(workers).toBe(3)
+      expect(unitCost.cpu).toBe(2 * N * N)
+      expect(digest).toBe((await texture(3, { backend: gpu > cpu ? 'webgpu' : 'wasm' })).digest)
+    })
+
+    // (other numbers of workers than above: what a session found holds for its own)
+    it('goes to the CPU with a GPU over the time limit, and keeps no rate of it', async () => {
+      setTuningOverride('compute', ['measureLimitS'], 0.2)
+      const { digest, lines } = await texture(2, { plan: null, slow: () => 400 })
+      expect(digest).toBe((await texture(2, { backend: 'wasm' })).digest)
+      expect(lines.some((l) => /GPU none in the time limit/.test(l))).toBe(true)
+      expect(keptRates()).toBe(null)
+    })
+
+    it('takes the time of the start where the timed run passes the limit', async () => {
+      setTuningOverride('compute', ['measureLimitS'], 1)
+      await texture(4, { plan: null, slow: (n) => (n === 1 ? 100 : n === 2 ? 1500 : 0) })
+      const { gpu, atMost } = keptRates()
+      expect(atMost).toBeUndefined()
+      expect(gpu).toBeGreaterThan(4 / 1)
+      expect(gpu).toBeLessThan(4 / 0.1)
+    })
+
+    it('goes to the CPU with a GPU that fails when it is timed, and says why', async () => {
+      const { digest, lines, asked } = await texture(5, { plan: null, missing: 3 })
+      expect(digest).toBe((await texture(5, { backend: 'wasm' })).digest)
+      expect(lines.some((l) => /could not be timed \(no device\)/.test(l))).toBe(true)
+      expect(asked.some((op) => /cpu/.test(op))).toBe(false)
     })
 
     it('keeps nothing of a measurement that is cancelled', async () => {
-      const fails = (_, { phase, side }) => phase === 'run' && side === 'gpu'
-      await expect(texture(3, { plan: null, fails })).rejects.toThrow('cancelled')
+      const fails = (_, { phase, side }) => phase === 'run' && side === 'cpu'
+      await expect(texture(6, { plan: null, fails })).rejects.toThrow('cancelled')
       expect(keptRates()).toBe(null)
     })
   })

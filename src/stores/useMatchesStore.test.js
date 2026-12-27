@@ -438,6 +438,11 @@ it('re-points at the copy when the file it read from went away (a storage move)'
   expect([...(await store.readPairMatches('a--b'))]).toEqual([1, 2, 3, 4])
   expect(refetch).toHaveBeenCalledWith('match-test', { name: 'm', bytes: blob.size })
   expect(store.getMatch('a', 'b').src.column.file).toBe(blob)
+  // A save that takes its matches from a file that is gone opens it again too.
+  await store.restore({ projectId: 'match-test' })
+  const save = vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+  await store.importMatches([{ uuidA: 'a', uuidB: 'c', matches: [[5, 6]] }])
+  expect(await u32(save.mock.calls[0][2].matches)).toEqual([1, 2, 3, 4, 5, 6])
 })
 
 it('reads no other pair in the place of its own when a saved file could not be opened', async () => {

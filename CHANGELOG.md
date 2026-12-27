@@ -37,6 +37,7 @@ Notable changes to WebSfM. The format follows
 ### Fixed
 - **Matches are never lost when a project is opened again.** When the last image pairs of a matching run had too few matches, the saved matches could not be read afterwards, and the project opened without any.
 - **An image pair always keeps its own matches.** When a saved file could not be opened for a moment, a pair could take the matches of another one, and keep them at the next save.
+- **Matches that could not be saved are not taken for saved ones.** When the storage was full, a stopped matching run could continue with the results of an earlier run, and **Retry** could leave the project unable to save its matches until it was opened again.
 - **A stopped matching run continues with every pair.** Image pairs that only the quick first test had rejected are now tested again also when the run was continued after it stopped, wherever that was, as in a run that never stopped.
 - **An SfM project export says when something is missing.** The COLMAP, NVM and OpenMVG exports show their progress and can be cancelled, no run or other project starts while they read the project, and a file without some photos, keypoints, descriptors or matches ends with a warning that names them. A cancelled export of undistorted images writes no file.
 

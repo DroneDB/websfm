@@ -27,6 +27,7 @@ import { useImagesStore } from './useImagesStore.js'
 import { pluralize } from '../core/textFormat.js'
 import { editCommand } from '../core/help/consoleEdits.js'
 import { registerHolder } from './memory.js'
+import { trackPersistence } from '../utils/persistence.js'
 
 const EMPTY_MATCHES = new Uint32Array(0)
 
@@ -110,6 +111,15 @@ export const useMatchesStore = registerProjectStore(
         })
       return c.opening
     }
+    const isReadable = ({ file }) =>
+      !!file &&
+      file
+        .slice(0, 1)
+        .arrayBuffer()
+        .then(
+          () => true,
+          () => false,
+        )
     const rebindMatchesFile = () => (column ? openColumn(column) : Promise.resolve(false))
     // One pair from the committed document. A save commits a new generation and then
     // collects the old one, so a read that loses that race retries once on the entry's
@@ -124,7 +134,7 @@ export const useMatchesStore = registerProjectStore(
           return new Uint32Array(await src.column.file.slice(start, end).arrayBuffer())
         } catch (err) {
           if (attempt > 0) throw err
-          if (saving) await saving.catch(() => {})
+          if (writing) await writing.catch(() => {})
           if (entry.src === src && !(await openColumn(src.column))) throw err
         }
       }
@@ -259,7 +269,9 @@ export const useMatchesStore = registerProjectStore(
     // resurrects.
     let heavyVersion = 0
     let committed = null // { projectId, heavyVersion, meta, files, pairs: the entries it holds }
-    let saving = null,
+    let saving = null, // a save asked for, with the question of a full storage
+      writing = null, // the write under way
+      starting = false, // the save asked for has not begun its write
       savingProjectId = null,
       saveAgain = false,
       saveTimer = null,
@@ -294,8 +306,9 @@ export const useMatchesStore = registerProjectStore(
         if (v?.entry === entry) matchCache.unpin(pairId, v)
       }
     }
+    // → whether all that the store held when it was asked for is on disk.
     function save() {
-      if (!isPersisting()) return Promise.resolve()
+      if (!isPersisting()) return Promise.resolve(false)
       if (saveTimer != null) {
         clearTimeout(saveTimer)
         saveTimer = null
@@ -305,15 +318,42 @@ export const useMatchesStore = registerProjectStore(
       // request from the next project waits for the old save, then runs its own.
       if (saving) {
         if (savingProjectId !== projects.currentProjectId) return saving.then(() => save())
-        saveAgain = true
+        if (writing) saveAgain = true
+        // Neither about to begin nor writing: it is over, or waits for the user's answer.
+        else if (!starting) return saving.then(() => save())
         return saving
       }
       const projectId = (savingProjectId = projects.currentProjectId)
-      saving = (async () => {
+      starting = true
+      saving = trackPersistence(`matches:${projectId}`, () => writeStore(projectId))
+        .catch((err) => {
+          log(`Saving the matches failed: ${err?.message ?? err}`, 'warn', 'Matching')
+          return false
+        })
+        .finally(() => {
+          saving = null
+        })
+      return saving
+    }
+    // The write behind a save. A failed one is done again by Retry and after a move to a
+    // folder, from the store as it is then: the buffers of the failed one can name files
+    // that a later save deleted.
+    function writeStore(projectId) {
+      starting = false
+      if (writing) {
+        saveAgain = true
+        return writing
+      }
+      writing = Promise.resolve().then(() => writeAll(projectId))
+      return writing
+    }
+    async function writeAll(projectId) {
+      try {
         do {
           saveAgain = false
-          if (column && !column.file) await openColumn(column) // a full rewrite takes slices of it
-          if (projectId !== projects.currentProjectId) return
+          // A full rewrite takes slices of the column, whose file can have gone since.
+          if (column && !(await isReadable(column))) await openColumn(column)
+          if (projectId !== projects.currentProjectId) return false
           const version = heavyVersion
           const pairs = [...matchStore.value.values()].filter(persistable)
           const reuse =
@@ -347,14 +387,10 @@ export const useMatchesStore = registerProjectStore(
             await adoptCommit(projectId, res.files, layout)
           }
         } while (saveAgain)
-      })()
-        .catch((err) => {
-          log(`Saving the matches failed: ${err?.message ?? err}`, 'warn', 'Matching')
-        })
-        .finally(() => {
-          saving = null
-        })
-      return saving
+        return true
+      } finally {
+        writing = null // with the last look at saveAgain: a save asked for now is a new one
+      }
     }
     // During a run: a save at most every 60 s, so a crash loses at most a minute of
     // matching without rewriting the document per pair.

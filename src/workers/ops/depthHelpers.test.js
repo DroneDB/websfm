@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createDepthHelpers } from './depthHelpers.js'
 
 // A photo of 4×2 grey pixels, for the jobs that run without a helper.
@@ -57,8 +57,13 @@ describe('createDepthHelpers', () => {
     ['answers with an error', { answer: (w, { id }) => w.onmessage({ data: { id, ok: false, error: 'gone' } }) }, {}],
     ['never answers', { answer: () => {} }, { timeoutMs: 20 }],
   ])('does a job itself when its helper %s', async (_, helper, options) => {
+    vi.useFakeTimers()
     const { helpers, said } = await helpersOf([helper], options)
-    expect((await helpers.prepare(job)).gray).toHaveLength(8)
+    const first = helpers.prepare(job)
+    // The only wait that needs the clock: the one for a helper that never answers.
+    await vi.advanceTimersByTimeAsync(options.timeoutMs ?? 0)
+    vi.useRealTimers()
+    expect((await first).gray).toHaveLength(8)
     expect(said.at(-1)).toMatch(/^prepare is done on the depth worker instead/)
     // And the next, whether the helper lives or not.
     expect((await helpers.prepare(job)).gray).toHaveLength(8)

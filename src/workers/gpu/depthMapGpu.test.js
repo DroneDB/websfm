@@ -22,29 +22,37 @@ describe('computeDepthMapGPU called again before it is done', () => {
     const gray = new Uint8Array(16)
     const K = { fx: 4, fy: 4, cx: 2, cy: 2 }
     const call = () => computeDepthMapGPU(gray, 4, 4, K, [{ gray, w: 4, h: 4, K }], {})
-    let lose
-    ensureDevice.mockClear()
-    ensureDevice.mockImplementationOnce(() => new Promise((resolve) => (lose = () => resolve(null))))
+    let lose,
+      lost = false
+    const asked = new Promise((told) => {
+      ensureDevice.mockImplementationOnce(() => {
+        told()
+        return new Promise((resolve) => (lose = () => resolve(null)))
+      })
+    })
+    ensureDevice.mockImplementationOnce(async () => {
+      expect(lost, 'the second call asks after the first has failed').toBe(true)
+      return null
+    })
     const first = call()
     const second = call()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(ensureDevice).toHaveBeenCalledTimes(1)
+    await asked
+    lost = true
     lose()
     await expect(first).rejects.toThrow(/lost/)
     await expect(second).rejects.toThrow(/lost/)
-    expect(ensureDevice).toHaveBeenCalledTimes(2)
   })
 })
 
 // A device that runs a whole call. Passes are under way until something waits for the
 // queue; `staged` counts the bytes uploaded meanwhile (upload.js). Readbacks answer at
-// once, or with `hold` when `answer()` says so. `slow` is the browser's wait for finished
-// work in ms: Firefox answers late.
+// once, or with `hold` when `answer()` says so. `slow` is the ms the clock moves in a wait for finished work, the browser's
+// fixed wait: Firefox answers late.
 function fakeState({ slow = 0 } = {}) {
   const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0 }
   const pending = [] // the readbacks not answered
-  // A timer takes a millisecond at least, which already counts as late.
-  const tick = () => (slow ? new Promise((resolve) => setTimeout(resolve, slow)) : Promise.resolve())
+  let clock = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
   const upload = (bytes) => {
     if (fake.busy && bytes > 1000) fake.staged += bytes
   }
@@ -69,8 +77,8 @@ function fakeState({ slow = 0 } = {}) {
       getMappedRange: () => new ArrayBuffer(size),
       mapAsync: () =>
         new Promise((resolve, reject) => {
-          if (fake.hold) pending.push({ resolve, reject })
-          else setTimeout(() => answerMap({ resolve, reject }), 0)
+          if (!fake.hold) return queueMicrotask(() => answerMap({ resolve, reject }))
+          pending.push({ resolve, reject })
         }),
     }),
     createCommandEncoder: () => {
@@ -94,7 +102,7 @@ function fakeState({ slow = 0 } = {}) {
         if (buffers.some((b) => b.compute)) fake.busy = true
       },
       onSubmittedWorkDone: async () => {
-        await tick()
+        clock += slow
         fake.busy = false
       },
     },
@@ -119,10 +127,11 @@ const source = {
   ],
   t: [0.1, 0, 0],
 }
+// The fake's promises are all settled from the microtask queue, so once that is drained,
+// which is when this runs, every call stands where it waits for the test.
+const drained = () => new Promise((resolve) => setImmediate(resolve))
+
 const call = () => computeDepthMapGPU(gray, 64, 64, K, [source], { depthMin: 1, depthMax: 2, iterations: 1 })
-const until = async (done) => {
-  while (!done()) await new Promise((resolve) => setTimeout(resolve, 0))
-}
 
 describe('computeDepthMapGPU with a device that answers', () => {
   beforeEach(() => {
@@ -144,7 +153,8 @@ describe('computeDepthMapGPU with a device that answers', () => {
     ensureDevice.mockImplementation(async () => (old.failing ? next.state : old.state))
     old.hold = true
     const both = Promise.all([call(), call()])
-    await until(() => old.pending() === 4) // both read back: two buffers each
+    await drained()
+    expect(old.pending()).toBe(4) // both read back: two buffers each
     old.failing = 'gone'
     old.state.lossInfo = { reason: 'unknown' }
     old.answer()
@@ -159,7 +169,7 @@ describe('computeDepthMapGPU with a device that answers', () => {
     keepSourcePlanes(1e6)
     fake.hold = true
     const one = call()
-    await until(() => fake.pending() === 2)
+    await drained()
     fake.failing = 'out of memory'
     fake.answer()
     fake.failing = null
@@ -189,13 +199,29 @@ describe('computeDepthMapGPU with a device that answers', () => {
 
   // The next call's uploads may queue behind the passes of the one before only where the
   // browser reports finished work at once.
-  it.each([
-    ['at once', 0, true],
-    ['late', 5, false],
-  ])('uploads behind running passes where finished work is reported %s: %#', async (_, slow, behind) => {
-    const fake = fakeState({ slow })
+  it('runs the next call up to its readback behind the one before, finished work told at once', async () => {
+    const fake = fakeState()
     ensureDevice.mockResolvedValue(fake.state)
-    await Promise.all([call(), call(), call()])
-    expect(fake.staged > 0).toBe(behind)
+    fake.hold = true
+    const all = Promise.all([call(), call(), call()])
+    await drained()
+    expect(fake.pending()).toBe(6) // all three read back at once: two buffers each
+    expect(fake.staged).toBeGreaterThan(0)
+    fake.answer()
+    await all
+  })
+
+  it('keeps the device to the end of a call, finished work told late', async () => {
+    const fake = fakeState({ slow: 100 })
+    ensureDevice.mockResolvedValue(fake.state)
+    fake.hold = true
+    const all = Promise.all([call(), call(), call()])
+    for (let done = 0; done < 3; done++) {
+      await drained()
+      expect(fake.pending()).toBe(2) // one call at a time
+      fake.answer()
+    }
+    await all
+    expect(fake.staged).toBe(0)
   })
 })

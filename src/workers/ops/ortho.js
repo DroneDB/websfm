@@ -489,6 +489,11 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
       })
       if (!fit.ok) throw userError(memoryRefusal('ortho', fit.needBytes, budget, 'ortho'))
       const { parts, ...rest } = fit.plan
+      // Without copies planned the run opens no kernel (openKernel), and says why.
+      if (loadKernel && settings.blend === 'mosaic' && !rest.scratch)
+        say(
+          `Orthophoto: computing in JavaScript, ${cost ? 'for a limit on the matching cost' : "as the memory budget has no room for the WebAssembly kernels' copies"}`,
+        )
       say(
         `Orthophoto: planned peak ${formatBytes(rest.bytes)}${budget < Infinity ? ` of the ${formatBytes(budget)} it may use` : ''}: ` +
           Object.entries({
@@ -846,7 +851,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
   // The kernel for a run's tiled passes, or null: then they run in JavaScript, with the
   // same result.
   async function openKernel(ctx) {
-    if (!loadKernel) return null
+    if (!loadKernel || !(ctx.memory.scratch > 0)) return null
     const kernel = await loadKernel()
     if (!kernel) ctx.warn('the WebAssembly kernels could not be loaded; computing in JavaScript')
     return kernel
@@ -861,7 +866,6 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     'whole photo': ['info', 'a photo read whole'],
     'size': ['warn', 'a photo cut or a depth map larger than the run planned'],
     'memory': ['warn', 'no memory in the module for the window buffers'],
-    'cost': ['info', 'a limit on the matching cost'],
     'arrays': ['warn', 'window buffers outside the module'],
   }
   function logFallbacks({ kernelFallbacks = {} }, emit) {

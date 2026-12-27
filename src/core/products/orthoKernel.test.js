@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { lensBlock, loadOrthoKernel } from './orthoKernel.js'
+import { arenaFits, arenaLayout, kernelGroupMost, lensBlock, loadOrthoKernel } from './orthoKernel.js'
+import { maxWindow, orthoBlockBytes, windowStates } from './orthoBlocks.js'
+import { mosaicMode, orthoHalo } from './orthoMosaic.js'
 import { orthorectifyTiled } from './ortho.js'
 import { resampledGeometry } from './surface.js'
 import { makeSampleMap } from '../sfm/displayFrame.js'
@@ -216,5 +218,43 @@ describe('the orthophoto kernels', () => {
     const answers = await same({ ...multiband, photoMost: 1024 }, LENSES['the scales alone'])
     expect([...answers.ring]).toEqual([false])
     expect(Object.keys(answers.handedBack)).toEqual(['size'])
+  })
+})
+
+describe('the most blocks of a group', () => {
+  // The bytes the plan counts a block by, against what the arena lays out for as many.
+  const options = { width: 30000, height: 20000, ...multiband, blendLevels: 5 }
+  const mode = mosaicMode(options),
+    halo = orthoHalo(options)
+  it.each([
+    [1024, null],
+    [2048, null],
+    [2048, 'colour'],
+  ])('fit the module when laid out, and twice as many would not: blocks of %i, stage %s', (B, stage) => {
+    const scratch = 100 * 2 ** 20
+    const most = kernelGroupMost(orthoBlockBytes({ ...options, blockSize: B, stage }), scratch)
+    const { ew, eh } = maxWindow(options.width, options.height, B, halo, mode.align)
+    const laid = (n) =>
+      arenaLayout(
+        (take) =>
+          windowStates({
+            W: options.width,
+            H: options.height,
+            B,
+            halo,
+            align: mode.align,
+            groups: [new Array(n)],
+            opts: options,
+            metas: [{}],
+            mosaic: true,
+            multiband: true,
+            mode,
+            stage,
+            take,
+          }),
+        { depth: 0, photo: scratch, width: ew, height: eh, marks: 0 },
+      ).bytes
+    expect(arenaFits(laid(most))).toBe(true)
+    expect(arenaFits(laid(2 * most))).toBe(false)
   })
 })

@@ -98,6 +98,49 @@ export async function createOrthoKernel(source, glue = moduleGlue) {
   return createKernel(glue, memory)
 }
 
+// The bytes of an array in the arena, each aligned for the SIMD loads.
+const round = (n) => Math.ceil(n / 16) * 16
+
+/**
+ * What the arena of a run holds. `build(take)` makes the window buffers; `largest`: { depth
+ * (values), photo (bytes of a cut), width, height (of a window, in cells), marks (bytes) };
+ * `later`: a build that the same worker is to lay out after this one, and the block is made
+ * large enough for it too, as a block given back for a larger one stays in the module's
+ * memory. → { bytes, sizes (the copies and tables beside the buffers) }
+ */
+export function arenaLayout(build, { depth, photo, width, height, marks }, later = null) {
+  const tiles = (Math.ceil(width / 64) + 2) * (Math.ceil(height / 64) + 2)
+  const sizes = [
+    ['params', Float64Array, MAP_SLOTS + WIN_SLOTS + LENS_SLOTS + PHOTO_SLOTS],
+    ['pointers', Uint32Array, 9],
+    ['affines', Float64Array, tiles * AFFINE_SLOTS],
+    ['rects', Int32Array, 4 * tiles],
+    ['spans', Int32Array, 3 * height],
+    ['linear', Float64Array, srgbTables.linear.length],
+    ['encoded', Uint8Array, srgbTables.encoded.length],
+    ['depth', Float32Array, depth],
+    ['photo', Uint8Array, photo],
+    // the tile table: a tile of the cut takes 3 KiB
+    ['table', Int32Array, Math.ceil(photo / 3072) * 2 + 1024],
+    ['marked', Uint8Array, marks],
+  ]
+  let bytes = 0
+  const measure = (Type, n) => {
+    bytes += round(Type.BYTES_PER_ELEMENT * n)
+    return new Type(0)
+  }
+  build(measure)
+  const now = bytes
+  bytes = 0
+  later?.(measure)
+  bytes = Math.max(now, bytes)
+  for (const [, Type, n] of sizes) measure(Type, n)
+  return { bytes, sizes }
+}
+
+/** Whether the module's memory is asked for an arena of `bytes`. */
+export const arenaFits = (bytes) => bytes + 16 <= ARENA_MOST
+
 function createKernel(glue, memory) {
   const { alloc, release } = glue
   // What the run's passes handed back to the JavaScript, by cause.
@@ -112,42 +155,13 @@ function createKernel(glue, memory) {
 
   /**
    * The arrays of a run. `build(take)` makes the window buffers with `take(Type, n)`; it is
-   * called twice, once to measure them. `largest`: { depth (values), photo (bytes of a cut),
-   * width, height (of a window, in cells), marks (bytes) }. `later`: a build that this
-   * worker is to lay out after this one; the block is made large enough for it too, as a
-   * block given back for a larger one stays in the module's memory. → what `build` returned,
-   * or null where the module has no such memory (the caller then makes its arrays in
-   * JavaScript).
+   * called twice, once to measure them. `largest` and `later` as arenaLayout's. → what
+   * `build` returned, or null where the module has no such memory (the caller then makes its
+   * arrays in JavaScript).
    */
-  function arena(build, { depth, photo, width, height, marks }, later = null) {
-    const tiles = (Math.ceil(width / 64) + 2) * (Math.ceil(height / 64) + 2)
-    const sizes = [
-      ['params', Float64Array, MAP_SLOTS + WIN_SLOTS + LENS_SLOTS + PHOTO_SLOTS],
-      ['pointers', Uint32Array, 9],
-      ['affines', Float64Array, tiles * AFFINE_SLOTS],
-      ['rects', Int32Array, 4 * tiles],
-      ['spans', Int32Array, 3 * height],
-      ['linear', Float64Array, srgbTables.linear.length],
-      ['encoded', Uint8Array, srgbTables.encoded.length],
-      ['depth', Float32Array, depth],
-      ['photo', Uint8Array, photo],
-      // the tile table: a tile of the cut takes 3 KiB
-      ['table', Int32Array, Math.ceil(photo / 3072) * 2 + 1024],
-      ['marked', Uint8Array, marks],
-    ]
-    const round = (n) => Math.ceil(n / 16) * 16
-    let bytes = 0
-    const measure = (Type, n) => {
-      bytes += round(Type.BYTES_PER_ELEMENT * n)
-      return new Type(0)
-    }
-    build(measure)
-    const now = bytes
-    bytes = 0
-    later?.(measure)
-    bytes = Math.max(now, bytes)
-    for (const [, Type, n] of sizes) measure(Type, n)
-    if (bytes + 16 > ARENA_MOST) return null
+  function arena(build, largest, later = null) {
+    const { sizes, bytes } = arenaLayout(build, largest, later)
+    if (!arenaFits(bytes)) return null
     if (!block || block.bytes < bytes + 16) {
       if (block) release(block.at, block.bytes)
       const at = alloc(bytes + 16)

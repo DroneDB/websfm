@@ -97,6 +97,8 @@ const ONE_AHEAD_SLOWER = 0.3
  * For a run whose cells are labelled (fitOrthoLabels): `labelBytes`, what the labels take,
  * and `blockSize`, the blocks they are of; `groupBytes`: what each worker's cache gives to the
  * other blocks of a group.
+ * `scratch`: what a worker's kernel copies beside its blocks; given up, and 0 in the plan,
+ * rather than refuse a run that fits without it.
  * → { ok: true, plan: { bytes (the peak), workers, blockSize, normalBlock, blockBytes,
  *     photoPrefetch, cacheBytes (a worker's depth maps), least (the least of it), photoBytes
  *     (the photos in memory), photoMost (the largest photo kept), scratch (what a kernel
@@ -184,6 +186,9 @@ export function planOrthoMemory(o) {
   // (as many workers as blocks at most: more only hold memory)
   plans.sort((a, b) => a.time - b.time || a.bytes - b.bytes)
   const fit = planWithReductions(budget, { same: plans })
+  // A kernel only makes a run faster: where its copies are what does not fit, the run goes
+  // without them (and then without the kernel).
+  if (!fit.ok && o.scratch > 0) return planOrthoMemory({ ...o, scratch: 0 })
   if (!fit.ok) return fit
   // What is left: two parts in five for more depth maps at each worker, the rest for the
   // photos, neither more than there is to keep.
@@ -258,6 +263,9 @@ export function describeLabelFit(before, after) {
       ...from('workers', 'workers', String),
       ...from('photos decoded ahead', 'photoPrefetch', String),
       ...from('peak', 'bytes'),
+      ...(before.scratch > after.scratch
+        ? ["no room for the WebAssembly kernels' copies: computing in JavaScript"]
+        : []),
     ].join(', ')
   )
 }

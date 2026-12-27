@@ -13,6 +13,7 @@ import { vi } from 'vitest'
 import { makeOrthoOps } from '../../workers/ops/ortho.js'
 import { CHUNK_BYTES } from '../../core/products/orthoWindow.js'
 import { createOrthoKernel } from '../../core/products/orthoKernel.js'
+import { photoUrl } from '../../utils/photoSource.js'
 
 // ── The scene ──────────────────────────────────────────────────────────────────
 
@@ -68,7 +69,10 @@ export function makeScene({ curved = true, strip = false, width = 60 } = {}) {
     const t = [-at[0], at[1], at[2]]
     // A readout of 30 ms at 12 m/s: up to 1.8 photo pixels.
     cameras.set(uuid, { R, t, K, rs: { v: [12, 0.5, 0], h, tau: 0.03 } })
-    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url: `photo:${k}:${w}:${h}`, meta: { width: w, height: h } })
+    // The stored file, as the app keeps it behind a photo's URL; its name says what the
+    // decoder below is to make of it.
+    const url = photoUrl(new File([], `photo:${k}:${w}:${h}`))
+    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url, meta: { width: w, height: h } })
     const mw = w * HALF,
       mh = h * HALF
     const depth = new Float32Array(mw * mh),
@@ -113,8 +117,8 @@ export function makeScene({ curved = true, strip = false, width = 60 } = {}) {
  *  beside the pixels meanwhile (the file, the bitmap, the canvas). `log`: the photos decoded
  *  at full size, as the blocks read them (the survey reads them coarse); `wait(k)`: until
  *  photo k is decoded. */
-export const photoDecoder = (log, wait) => async (url, maxDim) => {
-  const [k, natW, natH] = url.split(':').slice(1).map(Number)
+export const photoDecoder = (log, wait) => async (file, maxDim) => {
+  const [k, natW, natH] = file.name.split(':').slice(1).map(Number)
   const scale = Math.min(1, maxDim / Math.max(natW, natH))
   const w = Math.round(natW * scale),
     h = Math.round(natH * scale)

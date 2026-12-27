@@ -113,8 +113,7 @@ async function texture(
   const asked = []
   let devices = 0
   // The decoder gets the stored file of a photo, not its URL.
-  const decode = photoDecoder([], async () => {})
-  const rasterize = (file, maxDim) => decode(file.name, maxDim)
+  const rasterize = photoDecoder([], async () => {})
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
   at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1 }

@@ -52,6 +52,8 @@ export const STORED_KEYS = {
   'websfm.dense.memBudgetGb': 'machine',
   'websfm.dense.memBudgetScope': 'machine',
   'websfm.compute.useGpu': 'machine',
+  // The notice about an integrated GPU, hidden: it is about this computer.
+  'websfm.gpuHint.hidden': 'machine',
   'websfm.compute.workerCount': 'machine',
   // Debug ▸ Flags kept after reload: an experiment in this browser, so reset with the
   // settings and never carried to another computer.

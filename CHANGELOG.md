@@ -6,6 +6,7 @@ Notable changes to WebSfM. The format follows
 ## [Unreleased]
 
 ### Added
+- **A hint for computers with two graphics processors.** On Windows, when the browser computes on integrated graphics, a notice says once how to give the browser a separate graphics card, if the computer has one.
 - **Delete the intermediate files.** After a complete workflow WebSfM offers to delete the depth maps and descriptors, shows the space this frees and what is then calculated again, and keeps every result. **Other ▸ Delete Intermediates** does the same at any time, and **Settings ▸ Storage** can delete them after each workflow without asking. A later matching or sparse model detects the photos again by itself to get the descriptors back.
 - **The log says when a step has been silent for a long time.** After five minutes without a sign of life from a computing job, a line names the operation, and another one says when it answered. Long computing is silent too, so the line can be normal.
 - **Process the photos of a DroneDB dataset.** In DroneDB, **Process locally** (Beta) opens the selected photos as a new project, and the photos and results stay on your computer until you save or publish them. A download that stops continues where it was, the sign-in is renewed while the tab is open, a large set can go in a folder on your disk, and each user of a browser sees only their own local projects.

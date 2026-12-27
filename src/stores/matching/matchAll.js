@@ -1116,7 +1116,8 @@ export function createMatchAll({
         list.length,
         async (i, side) => {
           await onPair(list[i], compute?.route(side) ?? null, i)
-          compute?.pairDone(side, matchStore.value.get(ids[i])?.timing)
+          // A cancelled run's pairs say nothing of a processor's speed.
+          if (!shouldCancel?.()) compute?.pairDone(side, matchStore.value.get(ids[i])?.timing)
         },
         {
           lanes: compute?.lanes ?? (() => ({ gpu: 0, cpu: concurrency })),

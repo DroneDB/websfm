@@ -69,6 +69,9 @@ export function createMatchCompute({
   // The measuring under way: 'gpu' (the GPU alone) or 'both'.
   let window = running !== CPU && !forced && (decision.probe || decision.backend === BOTH) ? { phase: 'gpu' } : null
 
+  if (gpuRun && running === CPU)
+    log(`Matching: the pairs go to the CPU on this computer (reason ${decision.reason})`, 'info')
+
   let inFlight = 1
   let splitLanes = 0
   const pairs = { [GPU]: 0, [CPU]: 0 }

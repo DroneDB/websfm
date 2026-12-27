@@ -20,6 +20,9 @@ import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryNotice, memoryRefusal, planWithReductions } from '../../core/memLedger.js'
 import { MESH_TUNING } from '../../core/tuning.js'
 
+// Gives a stopped threaded solver the time to end, with its heap (meshThreads.js END_MS).
+const stoppedSolverEnds = () => new Promise((resolve) => setTimeout(resolve, END_MS))
+
 const STOPPED_32 = 'the 32-bit solver stopped, most likely out of its 4 GB heap: solving again on the 64-bit one'
 const outOfMemory = (err, wasm) => err instanceof WebAssembly.RuntimeError && solverOutOfMemory(wasm.last_panic())
 
@@ -203,7 +206,7 @@ export function makeMeshOps() {
       ? { solved: null }
       : await solveThreaded({ emit, heapElsewhere }, wholeArgs(wholeTask(ctx)), wasm64, { roomBytes: ctx.roomBytes })
     // The solve goes on in this worker: the stopped solver and its heap end first.
-    if (failed) await new Promise((resolve) => setTimeout(resolve, END_MS))
+    if (failed) await stoppedSolverEnds()
     const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
@@ -264,8 +267,12 @@ export function makeMeshOps() {
         ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits })
         : null
     // Not solved here: the stopped solver's heap would stand beside the next one's while
-    // this worker is busy (core/products/meshQuality.js THREADS_FAILED).
-    if (threaded?.failed) throw Object.assign(threaded.failed, { code: THREADS_FAILED })
+    // this worker is busy (core/products/meshQuality.js THREADS_FAILED). It ends first: the
+    // next solve may start at once, and in this worker when another job keeps it.
+    if (threaded?.failed) {
+      await stoppedSolverEnds()
+      throw Object.assign(threaded.failed, { code: THREADS_FAILED })
+    }
     const solve = threaded?.solved ? () => threaded.solved : poissonFor(emit, wasm64, { roomBytes, bits })
     const r = solveTask(task, solve)
     const { pos, idx } = r.part ?? r.solved

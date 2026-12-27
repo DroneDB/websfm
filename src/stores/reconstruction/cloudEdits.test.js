@@ -19,7 +19,17 @@ vi.mock('../../workers/computeClient.js', () => ({
     const src = input.clouds[0]
     return {
       // (a slab's "normals" are its positions, so a test sees where each one went)
-      cloud: { count: src.count, pos: src.pos, ...(input.mode === 'part-normals' && { nrm: src.pos }) },
+      cloud: {
+        count: src.count,
+        pos: src.pos,
+        ...(input.mode === 'part-normals' && { nrm: src.pos }),
+        ...(input.mode === 'classify-ground' && {
+          attributes: {
+            classification: new Uint8Array(src.count).fill(2),
+            heightAboveGround: new Float32Array(src.count),
+          },
+        }),
+      },
       extra: {
         rms: 0,
         transform: {
@@ -145,6 +155,19 @@ describe('Classify Points of a cloud too large for one worker', () => {
     editCalls.length = 0
     return { source, clouds, reconStatus, log, run }
   }
+
+  it("sends one worker what it reads, and adds its classes to the source's own points", async () => {
+    const { source, run } = setup()
+    const cloud = await run({ split: false })
+    const [{ clouds: sent }] = editCalls
+    expect(sent[0].nrm).toBe(null)
+    expect(Object.keys(sent[0].attributes)).toEqual(['classification'])
+    expect(cloud.pos).toBe(source.pos)
+    expect(cloud.nrm).toBe(source.nrm)
+    expect(cloud.attributes.intensity).toBe(source.attributes.intensity)
+    expect(cloud.attributes.classification.every((c) => c === 2)).toBe(true)
+    expect(source.attributes.classification.every((c) => c === 5)).toBe(true)
+  })
 
   it("adds the classes to the source's own points, and leaves the source's classes", async () => {
     const { source, clouds, reconStatus, run } = setup()

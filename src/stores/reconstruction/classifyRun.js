@@ -43,10 +43,19 @@ function sharedPoints({ count, pos, col }) {
   return { count, pos: p, col: col ? c : null }
 }
 
+/** The classified cloud as a flat cloud: the source's own points, colours and normals,
+ *  not copies (a cloud's arrays are replaced, never written), and the new classes. */
+export const classifiedCloud = (source, classification, heightAboveGround) => ({
+  count: source.count,
+  pos: source.pos,
+  col: source.col ?? null,
+  nrm: source.nrm ?? null,
+  attributes: { ...source.attributes, classification, heightAboveGround },
+})
+
 /**
- * → the classified cloud as a flat cloud, or undefined where one worker does it
- * (`settings.split === false`, a small cloud, no shared memory). It holds the source's own
- * points, colours and normals, not copies: a cloud's arrays are replaced, never written.
+ * → the classified cloud (classifiedCloud), or undefined where one worker does it
+ * (`settings.split === false`, a small cloud, no shared memory).
  */
 export async function classifyOnPool(source, settings, { log, onProgress }) {
   // The run's copy of the points, where they are not shared already.
@@ -86,15 +95,5 @@ export async function classifyOnPool(source, settings, { log, onProgress }) {
     'info',
     'Products',
   )
-  return {
-    count: source.count,
-    pos: source.pos,
-    col: source.col ?? null,
-    nrm: source.nrm ?? null,
-    attributes: {
-      ...source.attributes,
-      classification: result.classes,
-      heightAboveGround: result.heightAboveGround,
-    },
-  }
+  return classifiedCloud(source, result.classes, result.heightAboveGround)
 }

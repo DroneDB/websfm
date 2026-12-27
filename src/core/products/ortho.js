@@ -512,7 +512,8 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // Window buffers (orthoBlocks.js windowStates): one set per block of a group.
   // A mosaic with no cost limit runs its per-cell work in the hook's kernel
   // (orthoKernel.js), whose memory its window buffers are then made in.
-  const offered = mosaic && !needsCost(opts) ? (hooks.kernel ?? null) : null
+  const limited = mosaic && needsCost(opts) // the kernels read no matching cost
+  const offered = mosaic && !limited ? (hooks.kernel ?? null) : null
   offered?.takeFallbacks()
   const windowsOf = (of) => (take) =>
     windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage: of, take })
@@ -523,7 +524,10 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   const states = inModule ?? windows()
   const kernel = inModule ? offered : null
   // What the run computed in JavaScript although it has a kernel, by cause.
-  const fallbacks = () => (offered && !kernel ? { memory: 1 } : (kernel?.takeFallbacks() ?? {}))
+  const fallbacks = () => {
+    if (limited && hooks.kernel) return { cost: 1 }
+    return offered && !kernel ? { memory: 1 } : (kernel?.takeFallbacks() ?? {})
+  }
   const labelled = !!states[0]?.buf.labels
   const stats = createOrthoStats(W, H, labelled)
   const scratch = { P: [0, 0, 0], px: new Float32Array(4), g: {} }

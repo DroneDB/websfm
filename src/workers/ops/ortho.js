@@ -861,6 +861,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     'whole photo': ['info', 'a photo read whole'],
     'size': ['warn', 'a photo cut or a depth map larger than the run planned'],
     'memory': ['warn', 'no memory in the module for the window buffers'],
+    'cost': ['info', 'a limit on the matching cost'],
     'arrays': ['warn', 'window buffers outside the module'],
   }
   function logFallbacks({ kernelFallbacks = {} }, emit) {

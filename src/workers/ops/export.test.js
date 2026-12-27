@@ -10,6 +10,18 @@ import { makeExportOps } from './export.js'
 // One buffer of positions holds two points here, so three are past the wall.
 vi.mock('../../core/bufferLimit.js', async (original) => ({ ...(await original()), MAX_FLOAT64_XYZ_POINTS: 2 }))
 
+// What the worker's writers were handed.
+const prepared = []
+vi.mock('../../core/products/exporters.js', async (original) => {
+  const exporters = await original()
+  const prepareCloudForExport = (...args) => {
+    const out = exporters.prepareCloudForExport(...args)
+    prepared.push(out)
+    return out
+  }
+  return { ...exporters, prepareCloudForExport }
+})
+
 let ops
 beforeAll(async () => {
   const wasm = new URL('../../wasm/lazcodec/lazcodec_bg.wasm', import.meta.url)
@@ -41,3 +53,14 @@ describe('a georeferenced cloud past one plane of positions', () => {
     expect(header.bounds.max).toEqual([500010, 7100020, 804])
   })
 })
+
+it.each(['ply', 'ply-ascii', 'las', 'las14', 'laz', 'xyz', 'e57'])(
+  'makes no array of georeferenced positions for %s',
+  async (format) => {
+    prepared.length = 0
+    await write(format)
+    expect(prepared).toHaveLength(1)
+    expect(prepared[0].pos).toBeUndefined()
+    expect(prepared[0].count).toBe(3)
+  },
+)

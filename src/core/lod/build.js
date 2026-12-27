@@ -16,6 +16,8 @@
 //           cloud's frame), col?: Uint8Array 3n, attributes?: { name: TypedArray } } }
 // tmp     { append(name, u8), size(name), read(name, offset, length) → u8, remove(name) }
 // out     { write(u8) → byte offset }  (sequential: the data file)
+// opts.checkpoint  awaited between the parts of the work: a caller that has to stop the
+//           build throws there, and the storage is closed on the way out
 
 import { msg } from '../i18n/msg.js'
 import { rootCube, buildSubtree, liftLevels, keyString, GRID } from './octree.js'
@@ -52,6 +54,8 @@ export function chooseLayout({ bounds, colour, attributes = [], offset, scale })
 export function chunkLevelFor(count, chunkMax = CHUNK_MAX) {
   return Math.min(7, Math.max(0, Math.ceil(Math.log((2 * count) / chunkMax) / Math.log(4))))
 }
+
+const goOn = async () => {}
 
 const chunkName = ([l, x, y, z]) => `c${l}-${x}-${y}-${z}`
 
@@ -166,7 +170,8 @@ function groupByCube(pts, root, level) {
  * Build the octree of `source` into `out` (data) using `tmp` (chunk files): the three
  * phases below one after another. The store can run the middle one on the pool instead
  * (each worker a share of the chunks, into a part file of its own: finishLod joins them).
- * opts { chunkMax, leafMax, grid, layout: { offset, scale } (LAS), onProgress(done, total, label) }
+ * opts { chunkMax, leafMax, grid, layout: { offset, scale } (LAS), onProgress(done, total, label),
+ *   checkpoint() }
  * → { root, layout, spacing, hierarchy: Uint8Array, bounds (of the points written), stats: {
  *   ranges: { attribute: { min, max } }, classes: { value: count } }, nodeCount, dataBytes,
  *   points, levels, outside? (points beyond `source.bounds`' cube, kept in its edge nodes) }
@@ -184,7 +189,7 @@ export async function buildLod(source, tmp, out, opts = {}) {
  *   classes, lo, hi, outside, total }
  */
 export async function distributeLod(source, tmp, opts = {}) {
-  const { chunkMax = CHUNK_MAX, onProgress = () => {} } = opts
+  const { chunkMax = CHUNK_MAX, onProgress = () => {}, checkpoint = goOn } = opts
   const layout = chooseLayout({ ...source, ...(opts.layout ?? {}) })
   const [ox, oy, oz] = layout.offset,
     [sx, sy, sz] = layout.scale
@@ -212,6 +217,7 @@ export async function distributeLod(source, tmp, opts = {}) {
   let outside = 0
   let done = 0
   for await (const b of source.batches()) {
+    await checkpoint()
     for (const [name, r] of Object.entries(ranges)) {
       const arr = b.attributes?.[name]
       if (!arr) continue
@@ -258,6 +264,7 @@ export async function distributeLod(source, tmp, opts = {}) {
     const name = chunkName(chunk.key)
     const children = new Map()
     for await (const pts of readBlocks(tmp, name, layout)) {
+      await checkpoint()
       for (const g of groupByCube(pts, root, chunk.key[0] + 1)) {
         const cn = chunkName(g.key)
         await tmp.append(cn, block(encodeNode(pts, g.idx, layout), g.idx.length))
@@ -280,7 +287,7 @@ export async function distributeLod(source, tmp, opts = {}) {
  *   points: { count, pos, col, attributes } (the chunk root's: a grid subsample) }] }
  */
 export async function buildChunks(chunks, tmp, out, state, opts = {}) {
-  const { grid = GRID, onProgress = () => {} } = opts
+  const { grid = GRID, onProgress = () => {}, checkpoint = goOn } = opts
   const { layout, root } = state
   const entries = [],
     roots = []
@@ -289,11 +296,15 @@ export async function buildChunks(chunks, tmp, out, state, opts = {}) {
   for (const chunk of chunks) {
     const name = chunkName(chunk.key)
     const pts = columns(layout, chunk.count)
-    for await (const part of readBlocks(tmp, name, layout)) pts.push(part)
+    for await (const part of readBlocks(tmp, name, layout)) {
+      await checkpoint()
+      pts.push(part)
+    }
     await tmp.remove(name)
     const all = Uint32Array.from({ length: pts.count }, (_, i) => i)
     const sub = buildSubtree(pts, all, root, chunk.key, { leafMax: opts.leafMax, grid })
     for (let k = 1; k < sub.length; k++) {
+      await checkpoint()
       const n = sub[k]
       const bytes = encodeNode(pts, n.idx, layout)
       entries.push({ key: n.key, count: n.idx.length, offset: await out.write(bytes), length: bytes.length })
@@ -318,7 +329,7 @@ export async function buildChunks(chunks, tmp, out, state, opts = {}) {
  * written to `out`; then the hierarchy. → buildLod's result
  */
 export async function finishLod(state, parts, out, opts = {}) {
-  const { grid = GRID } = opts
+  const { grid = GRID, checkpoint = goOn } = opts
   const { layout, root, ranges, classes, lo, hi, outside } = state
   const entries = []
   const kept = columns(layout, 1 << 16)
@@ -339,6 +350,7 @@ export async function finishLod(state, parts, out, opts = {}) {
   const keptPts = { count: kept.count, pos: kept.pos, col: kept.col, attributes: kept.attributes }
   liftLevels(keptPts, roots, root, { grid })
   for (const n of roots.values()) {
+    await checkpoint()
     const childOf = n.hasChildren ?? true // lifted parents always have children
     if (!n.idx.length && !childOf) continue
     const bytes = n.idx.length ? encodeNode(keptPts, n.idx, layout) : new Uint8Array(0)

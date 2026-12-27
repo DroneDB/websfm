@@ -69,6 +69,7 @@ function handleMessage(e) {
     return
   }
   pending.delete(id)
+  if (entry.signal?.aborted) stopped.add(entry.worker)
   noteWasmMemory(entry.worker, e.data.wasmBytes)
   entry.onTiming?.({
     postMessageMs: entry.postMessageMs,
@@ -76,6 +77,7 @@ function handleMessage(e) {
     roundTripMs: performance.now() - entry.started,
   })
   if (ok) entry.resolve(result)
+  else if (entry.signal?.aborted && !fatal) entry.reject(entry.signal.reason)
   else {
     const err = e.data.errorMsg ? userError(e.data.errorMsg) : new Error(error)
     if (e.data.errorCode != null) err.code = e.data.errorCode
@@ -139,28 +141,39 @@ workerPool.heaps = (since) => {
 workerPool.endIdle = (since) => endIdleWorkers({ since })
 
 // A call with a `signal` is work its caller can give up (an octree build that must make
-// room for a step). A job cannot be interrupted, only its worker ended, and that would
-// take the other jobs on it: so once the signal aborts, the worker is ended as soon as
-// it holds nothing but given-up jobs, which then reject with the signal's reason. Until
-// then it takes no new unpinned call (leastLoadedSlot), and a job that finishes first
-// resolves as usual.
+// room for a step). Once the signal aborts, the worker is told: the op, which has to look at
+// its own signal (compute.worker.js), stops at its next part, closes its files and answers,
+// and only then does the call reject, with the signal's reason. So whoever waits for the
+// call finds no file of it in use. The worker is ended as soon as it holds no other job, for
+// the memory it keeps; until then it takes no new unpinned call (leastLoadedSlot). A job
+// that finishes first resolves as usual.
+const stopped = new Set()
+// Against a hang only: a given-up job that has not answered after this, on a worker that does
+// nothing else, is ended with its worker, as after a crash. Its files then go with the next
+// prune. Between two looks at its signal a build works on one chunk, about 2 s on a desktop
+// processor.
+const STOP_LIMIT_MS = 60_000
+function giveUp(id) {
+  const entry = pending.get(id)
+  if (!entry) return
+  entry.worker.postMessage({ stop: id })
+  const endHanging = () => {
+    const others = [...pending.values()].some((e) => e.worker === entry.worker && !e.signal?.aborted)
+    if (others) entry.stopLimit = setTimeout(endHanging, STOP_LIMIT_MS)
+    else retireWorker(entry.worker, 'a job that was given up did not stop')
+  }
+  entry.stopLimit = setTimeout(endHanging, STOP_LIMIT_MS)
+}
 function endStoppedWorkers() {
-  for (const w of [...(workers ?? []), ...leaving]) {
-    let stopped = 0,
-      others = 0
-    for (const entry of pending.values()) {
-      if (entry.worker !== w) continue
-      if (entry.signal?.aborted) stopped++
-      else others++
-    }
-    if (!stopped || others) continue
-    for (const [id, entry] of pending) {
-      if (entry.worker !== w) continue
-      pending.delete(id)
-      entry.reject(entry.signal.reason)
-    }
+  if (!stopped.size) return
+  const busy = busyWorkers()
+  for (const w of stopped) {
+    if (busy.has(w)) continue
+    stopped.delete(w)
+    const slot = workers?.indexOf(w) ?? -1
+    if (slot < 0) continue // left the pool: endLeavingWorkers, or ended by a cancel
     w.terminate()
-    if (!leaving.delete(w)) workers[workers.indexOf(w)] = spawn(workers.indexOf(w))
+    workers[slot] = spawn(slot)
   }
 }
 
@@ -289,6 +302,20 @@ const BACKGROUND_OPS = new Set([
 // `background: true` on a call says the same of one job whose operation runs in the
 // foreground too: the octree of a new cloud is built beside whatever the user does.
 
+// What a cancel waits for before it ends the workers of a run that writes files: a file is
+// closed by its worker, never by the worker's end. `ready()` → a promise that settles once no
+// file is open; the jobs are rejected at once all the same. → a function that takes it back
+const beforeEnd = new Set()
+export function endWorkersAfter(ready) {
+  beforeEnd.add(ready)
+  return () => beforeEnd.delete(ready)
+}
+function endWorkers(ended) {
+  const end = () => ended.forEach((w) => w.terminate())
+  if (!beforeEnd.size) return end()
+  Promise.allSettled([...beforeEnd].map((ready) => ready())).then(end)
+}
+
 // Hard-cancel: terminate every worker and reject all in-flight requests. The
 // pool respawns lazily on the next call. For a reset of everything (a project switch);
 // a run's Cancel is cancelRun.
@@ -297,7 +324,7 @@ export function terminateAll(reason = 'cancelled') {
   workers = null
   // A fresh pool: the slots' start failures are forgotten too.
   startFailures.length = 0
-  if (oldWorkers) for (const w of oldWorkers) w?.terminate()
+  endWorkers((oldWorkers ?? []).filter(Boolean))
   for (const [id, entry] of pending) {
     pending.delete(id)
     entry.reject(abortError(reason))
@@ -318,11 +345,8 @@ export function cancelRun(reason = 'cancelled') {
     pending.delete(id)
     entry.reject(abortError(reason))
   }
-  workers = workers.map((w, i) => {
-    if (!hit.has(w)) return w
-    w.terminate()
-    return spawn(i)
-  })
+  endWorkers(workers.filter((w) => hit.has(w)))
+  workers = workers.map((w, i) => (hit.has(w) ? spawn(i) : w))
   endLeavingWorkers()
   return hit.size
 }
@@ -477,7 +501,7 @@ export function configureWorkerPoolSize(value) {
 // so it would look the least loaded and take every call; it is skipped while any slot lives.
 function leastLoadedSlot(pool, avoid) {
   const inFlight = new Map(pool.map((w) => [w, 0]))
-  // A worker waiting to be ended (endStoppedWorkers) comes last.
+  // A worker that waits for a given-up job, and is ended then (endStoppedWorkers), comes last.
   for (const { worker, signal } of pending.values())
     if (inFlight.has(worker)) inFlight.set(worker, inFlight.get(worker) + (signal?.aborted ? Infinity : 1))
   const skip = avoid != null && pool.length > 1 ? avoid % pool.length : -1
@@ -524,10 +548,12 @@ function call(
       watch,
       resolve: (result) => {
         watch?.end()
+        clearTimeout(entry.stopLimit)
         resolve(result)
       },
       reject: (err) => {
         watch?.end()
+        clearTimeout(entry.stopLimit)
         reject(err)
       },
       onEvent,
@@ -540,11 +566,10 @@ function call(
     }
     pending.set(id, entry)
     if (!background) lastJobOf.set(worker, id)
-    // (one listener a signal, however many of its jobs: the same function is added once)
-    signal?.addEventListener('abort', endStoppedWorkers, { once: true })
+    signal?.addEventListener('abort', () => giveUp(id), { once: true })
     try {
       // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
-      worker.postMessage({ id, op, args }, postableTransfer(transfer))
+      worker.postMessage({ id, op, args, ...(signal && { stoppable: true }) }, postableTransfer(transfer))
       entry.postMessageMs = performance.now() - entry.started
     } catch (err) {
       pending.delete(id)

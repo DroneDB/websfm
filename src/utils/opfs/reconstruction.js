@@ -243,35 +243,21 @@ export const lodBuildLock = (name) => `lod-build:${name}`
 const tmpOctree = (entry) => entry.replace(/^(build|edit|lod)-/, '')
 
 /**
- * Remove the files of the octree build `name` whose worker was ended: its data and
- * hierarchy in lod/, its chunk folder in tmp/. terminate() returns before the worker is
- * gone (Chromium lets a busy one run on for about two seconds), its files stay locked
- * until it is, and no event says when: a locked entry is tried again until it goes, one
- * still locked after `timeoutMs` is left to pruneLodFiles. So when this returns true, the
- * worker no longer runs. → whether all are gone.
+ * Remove the files of the octree build `name` that was stopped: its data and hierarchy in
+ * lod/, its chunk folder in tmp/. Its jobs have answered by then, and closed their files
+ * before (computeClient.js, a call with a `signal`). A file that is in use all the same (its
+ * worker crashed or was cancelled meanwhile) is left to pruneLodFiles.
  */
-export async function removeLodBuildFiles(projectId, name, { timeoutMs = 5000 } = {}) {
+export async function removeLodBuildFiles(projectId, name) {
   const lod = await getSubDir(projectId, 'lod')
   const tmp = await (await getRoot()).getDirectoryHandle('tmp', { create: true })
-  let left = [
+  const files = [
     [lod, `${name}.lod`],
     [lod, `${name}.hier`],
     [tmp, `build-${name}`],
     [tmp, `lod-${name}`],
   ]
-  const until = Date.now() + timeoutMs
-  for (let wait = 5; left.length; wait = Math.min(200, 2 * wait)) {
-    const locked = []
-    for (const [dir, entry] of left)
-      await dir.removeEntry(entry, { recursive: true }).catch((error) => {
-        if (error?.name === 'NoModificationAllowedError') locked.push([dir, entry])
-        else ignoreMissing(error)
-      })
-    left = locked
-    if (!left.length || Date.now() >= until) break
-    await new Promise((resolve) => setTimeout(resolve, wait))
-  }
-  return !left.length
+  await Promise.all(files.map(([dir, entry]) => dir.removeEntry(entry, { recursive: true }).catch(() => {})))
 }
 
 // Remove every octree file not named in `keepNames`, and the temporary folders (tmp/,

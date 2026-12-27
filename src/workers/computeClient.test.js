@@ -66,7 +66,10 @@ function poolWithJobs(slots) {
   const jobs = slots.map(({ worker, signal }) => client.buildLod({}, { worker, signal }).catch((e) => e))
   return { pool: made.slice(before), jobs }
 }
-const reply = (w, k = 0) => w.onmessage({ data: { id: w.sent[k].id, ok: true, result: 'done' } })
+const reply = (w, k = 0, answer = { ok: true, result: 'done' }) =>
+  w.onmessage({ data: { id: w.sent[k].id, ...answer } })
+// A given-up job's answer, its files closed.
+const stopped = { ok: false, error: 'sorting points into chunks: aborted' }
 
 it('passes on the code of the error a job failed with', async () => {
   const { pool, jobs } = poolWithJobs([{ worker: 0 }])
@@ -216,8 +219,11 @@ describe('endIdleWorkers of a run that is over', () => {
       client.endIdleWorkers({ busyToo: true })
       expect(pool[0].dead).toBe(false)
       if (end === 'cancel') client.cancelRun()
-      else if (end === 'signal') stop.abort()
-      else client.terminateAll()
+      else if (end === 'signal') {
+        stop.abort()
+        expect(pool[0].dead).toBe(false)
+        reply(pool[0], 0, stopped)
+      } else client.terminateAll()
       expect([end, pool[0].dead]).toEqual([end, true])
       expect((await jobs[0]).name).toBe('AbortError')
     }
@@ -225,23 +231,48 @@ describe('endIdleWorkers of a run that is over', () => {
 })
 
 describe('a call given up by its signal', () => {
-  it('ends its worker at once when the worker holds nothing else', async () => {
+  // The files of the job are closed when it answers, and not before.
+  it('rejects with the answer of its worker, told to stop it, which then ends', async () => {
     const stop = new AbortController()
     const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
+    const settled = vi.fn()
+    jobs[0].then(settled)
     stop.abort()
-    expect(pool[0].dead).toBe(true)
+    await Promise.resolve()
+    expect(pool[0].sent.at(-1)).toEqual({ stop: pool[0].sent[0].id })
+    expect([pool[0].dead, settled.mock.calls.length]).toEqual([false, 0])
+    reply(pool[0], 0, stopped)
     expect((await jobs[0]).name).toBe('AbortError')
+    expect(pool[0].dead).toBe(true)
   })
 
-  it('waits for the other jobs of its worker, which are never rejected', async () => {
+  it('leaves the other jobs of its worker alone, which ends after them', async () => {
     const stop = new AbortController()
     const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }, { worker: 0 }])
     stop.abort()
+    reply(pool[0], 0, stopped)
+    expect((await jobs[0]).name).toBe('AbortError')
     expect(pool[0].dead).toBe(false)
     reply(pool[0], 1)
     expect(await jobs[1]).toBe('done')
     expect(pool[0].dead).toBe(true)
-    expect((await jobs[0]).name).toBe('AbortError')
+  })
+
+  it('is ended with its worker when it never answers, but not while another job runs there', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const stop = new AbortController()
+      const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }, { worker: 0 }])
+      stop.abort()
+      vi.runOnlyPendingTimers()
+      expect(pool[0].dead).toBe(false)
+      reply(pool[0], 1)
+      vi.runOnlyPendingTimers()
+      expect(pool[0].dead).toBe(true)
+      expect(client.isWorkerCrash(await jobs[0])).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('posts nothing once given up', async () => {
@@ -295,6 +326,21 @@ describe('cancelRun', () => {
     expect(bgWorker.dead).toBe(false)
     await Promise.resolve()
     expect(bgDone).toBe(false)
+  })
+
+  it('ends them only once the files a run writes are closed, but gives its jobs up at once', async () => {
+    for (const end of [client.cancelRun, client.terminateAll]) {
+      const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+      let close
+      const files = new Promise((resolve) => (close = resolve))
+      const settled = client.endWorkersAfter(() => files)
+      end()
+      expect((await jobs[0]).name).toBe('AbortError')
+      expect(pool[0].dead).toBe(false)
+      close()
+      await vi.waitFor(() => expect(pool[0].dead).toBe(true))
+      settled()
+    }
   })
 
   it('leaves alone a job that is called as background work, and lets the next one of it through', async () => {

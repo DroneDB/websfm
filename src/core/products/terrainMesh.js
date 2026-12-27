@@ -74,7 +74,8 @@ export function terrainMeshBytes(
   const coarse = coarseGrid(grid, factor)
   const { gw, gh } = layoutOf(coarse.width, coarse.height, block)
   const read = copied ? 5 * grid.width * grid.height : 8 * (block * factor + 1) * grid.width
-  const triangles = Math.min(maxTriangles, 2 * gw * gh)
+  // No more than two a cell of the DEM.
+  const triangles = Math.min(maxTriangles, 2 * coarse.width * coarse.height)
   return BYTES_PER_VERTEX * gw * gh + read + 4 * (block + 1) * gw + BYTES_PER_TRIANGLE * triangles + colourBytes
 }
 

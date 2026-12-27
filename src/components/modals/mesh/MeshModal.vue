@@ -188,7 +188,7 @@ provideStepLayout('mesh')
       <SettingsField
         label-for="mesh-maxtri"
         :unit="t('mesh.field.maxTriangles.unit')"
-        :hint="t('mesh.field.maxTriangles.hint')"
+        :hint="t('mesh.field.maxTriangles.terrainHint')"
       >
         <template #label
           ><FieldHelp

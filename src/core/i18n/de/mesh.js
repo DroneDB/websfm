@@ -60,6 +60,7 @@ export default {
       label: 'Dreieckslimit',
       unit: 'Dreiecke',
       hint: 'Auto senkt die Tiefe, bis das Mesh innerhalb dieser Größe bleibt.',
+      terrainHint: 'Der Höhenfehler wird erhöht, bis das Mesh innerhalb dieser Größe bleibt.',
     },
     screening: {
       label: 'Screening-Gewicht',
@@ -112,7 +113,7 @@ export default {
   effect: {
     terrain: {
       none: 'Noch kein DEM: zuerst eines rechnen (Rekonstruktion ▸ DEM).',
-      on: 'Dreiecke werden an „{dem}“ angepasst, auf {n, number} DEM-Zellen genau in der Höhe und höchstens {max} Dreiecke: Flaches Gelände bekommt große, Löcher bleiben offen. Eine Höhe je Ort: Wände, Überhänge und was darunter liegt, gehen verloren.',
+      on: 'Dreiecke werden an „{dem}“ angepasst, auf {n, number} {n, plural, one {DEM-Zelle} other {DEM-Zellen}} genau in der Höhe und höchstens {max} Dreiecke: Flaches Gelände bekommt große, Löcher bleiben offen. Eine Höhe je Ort: Wände, Überhänge und was darunter liegt, gehen verloren.',
     },
     leaves: 'Blätter von {n, number} Punktabständen',
     about: 'etwa {tri} Dreiecke',
@@ -177,7 +178,7 @@ export default {
   },
   short: {
     noDem: 'kein DEM',
-    terrain: '≤ {n, number} Zellen · ≤ {max} Dreiecke',
+    terrain: '≤ {n, number} {n, plural, one {Zelle} other {Zellen}} · ≤ {max} Dreiecke',
     noSource: 'keine dichte Punktwolke',
     autoDepth: 'Tiefe auto · ≤ {max} Dreiecke',
     depth: 'Tiefe {depth, number}{auto, select, yes { (auto)} other {}} · ≈ {tri} Dreiecke',

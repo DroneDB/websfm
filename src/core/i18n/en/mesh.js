@@ -60,6 +60,7 @@ export default {
       label: 'Triangle limit',
       unit: 'triangles',
       hint: 'Auto lowers the depth until the mesh stays within this size.',
+      terrainHint: 'The height error is raised until the mesh stays within this size.',
     },
     screening: {
       label: 'Screening weight',
@@ -113,7 +114,7 @@ export default {
   effect: {
     terrain: {
       none: 'No DEM yet: build one first (Reconstruct ▸ DEM).',
-      on: 'Triangles are fitted to "{dem}", within {n, number} DEM cells of its heights and at most {max} triangles: flat ground gets large ones, and holes stay open. One height per place, so walls, overhangs and what is under them are lost.',
+      on: 'Triangles are fitted to "{dem}", within {n, number} {n, plural, one {DEM cell} other {DEM cells}} of its heights and at most {max} triangles: flat ground gets large ones, and holes stay open. One height per place, so walls, overhangs and what is under them are lost.',
     },
     leaves: 'leaves of {n, number} point spacings',
     about: 'about {tri} triangles',
@@ -177,7 +178,7 @@ export default {
   },
   short: {
     noDem: 'no DEM',
-    terrain: '≤ {n, number} cells · ≤ {max} triangles',
+    terrain: '≤ {n, number} {n, plural, one {cell} other {cells}} · ≤ {max} triangles',
     noSource: 'no dense cloud',
     autoDepth: 'auto depth · ≤ {max} triangles',
     depth: 'depth {depth, number}{auto, select, yes { (auto)} other {}} · ≈ {tri} triangles',

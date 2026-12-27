@@ -10,6 +10,7 @@ const install = async (page) => {
   await expect(page.locator('.loading-overlay')).toHaveCount(0)
   await page.evaluate(async () => {
     const { createProductRuns } = await import('/src/stores/reconstruction/productRuns.js')
+    const { encodeCost, encodeDepth } = await import('/src/core/dense/depthMapCodec.js')
     const client = await import('/src/workers/computeClient.js')
     const opfs = await import('/src/utils/opfs.js')
     const { orthoSpillFolder } = await import('/src/utils/opfs/orthoSpill.js')
@@ -57,8 +58,8 @@ const install = async (page) => {
         K: { fx: F * SCALE, fy: F * SCALE, cx: w / 2 - 0.5, cy: h / 2 - 0.5 },
         ...pose,
         files: {
-          depth: new Blob([new Float32Array(n).fill(UP)]),
-          cost: new Blob([new Float32Array(n)]),
+          depth: new Blob([encodeDepth(new Float32Array(n).fill(UP))]),
+          cost: new Blob([encodeCost(new Float32Array(n))]),
           rgb: new Blob([new Uint8Array(3 * n).fill(120)]),
         },
       })

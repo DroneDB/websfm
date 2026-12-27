@@ -1923,10 +1923,20 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   order changes the memory and nothing the run makes.
 - **Normals** of a finished map are kept octahedral (`core/dense/octNormals.js`; Cigolle et
   al. 2014): two Int16 per pixel instead of three Float32, within 0.01° of the kernel's
-  unit normal, so a map's planes are 15 B/px instead of 23 and a tiled map's largest plane
-  is 4 B/px. The kernels still take and return Float32 normals (a tile's seed normals are
-  decoded from its crop); maps saved with Float32 normals read as they are (told apart by
-  the plane's length).
+  unit normal, so a map's planes in memory are 15 B/px instead of 23 and a tiled map's
+  largest plane is 4 B/px. The kernels still take and return Float32 normals (a tile's seed
+  normals are decoded from its crop).
+- **Stored maps** (`core/dense/depthMapCodec.js`) take 9 B/px: depth in 16 bits, linear in
+  inverse depth between the nearest and farthest depth of the map (code 0: no value; the
+  range is the first 8 bytes of the file), the cost in one byte in steps of 0.01, the
+  normal octahedral in 2 × 12 bits, the colour in 3 bytes. Inverse depth spreads the steps
+  as a pixel of disparity does, so the far end of a map loses no more pixels of accuracy
+  than the near end. A cost is read as the middle of its step, so a gate at a multiple of
+  0.01 (fusion, filter, orthophoto) decides as on the cost itself. A plane is decoded as it
+  is read into the Float32 and Int16 arrays the stages work on, so only the files are
+  smaller, not the memory. The filter writes a depth plane again with the range it had, so
+  the pixels it keeps have the same codes. A depth outside its range is an error, never
+  clipped.
 - **Planes outside the buffer pool**: when a streamed, tiled run would not fit the buffer
   share (`MAX_BUDGET_BYTES`) in plain arrays but the memory limit is larger, `planDepthRun`
   plans against the limit with `wasmPlanes`. The tiled level's planes and the upsampled seed

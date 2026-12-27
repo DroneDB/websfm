@@ -139,8 +139,7 @@ export async function loadDepthFiles(projectId, metas) {
     if (['depth', 'cost', 'rgb'].every((k) => !files[k]?.size)) continue
     const want = planeBytes(meta.width, meta.height)
     for (const key of DEPTH_BIN_KEYS) {
-      // Normals are optional, octahedral or (in maps saved before) Float32.
-      if (key === 'nrm' && (!files.nrm?.size || files.nrm.size === want.nrmF32)) continue
+      if (key === 'nrm' && !files.nrm?.size) continue // normals are optional
       if (files[key]?.size !== want[key])
         throw new Error(`Corrupt depth map ${meta.uuid} (${key}); recompute depth maps`)
     }

@@ -7,20 +7,182 @@
 // but nothing about OPFS or the store; `utils/opfs.js` does the I/O and
 // `useReconstructionStore` decides when.
 //
-// Layout, per map, mirroring the reconstruction cloud sidecars:
+// A plane is stored compactly and read back into the array the pipeline works on, so
+// only this module knows the stored form. Layout, per map:
 //   meta    → an entry in depthmaps/index.json
-//   depth   Float32  W·H     metres along the camera ray; <= 0 means "no data"
-//   cost    Float32  W·H     ZNCC matching cost (fusion's maxCost gate reads it)
-//   nrm     Int16    2·W·H   camera-frame unit plane normals, octahedral (octNormals.js;
-//                            meta normalsOct). Maps saved before hold Float32 3·W·H here;
-//                            both read, told apart by length. Absent on runs that
-//                            produced none — do NOT heal.
-//   rgb     Uint8    3·W·H   working-resolution colour (ortho reads it)
+//   depth   Float32 near, far, then Uint16 W·H: linear in inverse depth between them
+//           (code 1 = far, 65535 = near), 0 = no value. Read as Float32 metres along the
+//           camera ray; 0 means "no data". The range travels with its codes, so a plane
+//           staged beside another one decodes by itself.
+//   cost    Uint8 W·H: the ZNCC matching cost in steps of 0.01, read as the middle of its
+//           step, so a gate at a multiple of 0.01 (fusion, filter, ortho) decides as on
+//           the cost itself. From 2.55 it saturates, past every gate. Read as Float32.
+//   nrm     3 B·W·H: camera-frame unit plane normals, octahedral in 12 bits a component.
+//           Read as the Int16 octahedral plane of octNormals.js. Absent on runs that
+//           produced none — do NOT heal.
+//   rgb     Uint8 3·W·H working-resolution colour (ortho reads it)
 
-import { isSharedArray, viewAs } from '../bigArray.js'
-import { isOct } from './octNormals.js'
+import { isSharedArray, localArray, viewAs } from '../bigArray.js'
+import { encodeOctNormals, isOct } from './octNormals.js'
 
 export const DEPTH_BIN_KEYS = ['depth', 'cost', 'nrm', 'rgb']
+
+const RANGE_BYTES = 8
+const TOP_CODE = 65535
+// The least a range spans, as far/near − 1: below it the step in inverse depth would be
+// finer than a Float32 depth tells apart, and a plane written again would change its codes.
+const MIN_SPAN = 1 / 64
+const COST_PER_UNIT = 100
+const NORMAL_HALF = 2047 // 12 bits: 0 … 4094, the middle is 0
+const OCT16 = 32767
+
+// The bytes of one stored plane: a large one in WebAssembly memory (core/bigArray.js),
+// outside the tab's buffer pool, as the planes of a very large map are.
+const bytesFor = (n) => localArray(Uint8Array, n)
+
+/** [near, far] of a depth plane's values, as the codes are scaled; [0, 0] without any. */
+export function depthRange(depth) {
+  let near = Infinity,
+    far = 0
+  for (let i = 0; i < depth.length; i++) {
+    const d = depth[i]
+    if (d > 0) {
+      if (d < near) near = d
+      if (d > far) far = d
+    }
+  }
+  if (!far) return [0, 0]
+  near = Math.fround(near)
+  far = Math.max(Math.fround(far), Math.fround(near * (1 + MIN_SPAN)))
+  if (!(near > 0 && far < Infinity)) throw new RangeError('a depth map holds a depth past the range of a number')
+  return [near, far]
+}
+
+/** The stored depth plane. `range` is the plane's own unless an earlier one is kept (a
+ *  plane written again with pixels taken out then keeps every code). A depth outside it is
+ *  an error of the caller: it is never clipped. */
+export function encodeDepth(depth, range = depthRange(depth)) {
+  const n = depth.length
+  const out = bytesFor(RANGE_BYTES + 2 * n)
+  const head = new Float32Array(out.buffer, out.byteOffset, 2)
+  head.set(range)
+  const [near, far] = head
+  const codes = new Uint16Array(out.buffer, out.byteOffset + RANGE_BYTES, n)
+  const inverseFar = 1 / far,
+    scale = (TOP_CODE - 1) / (1 / near - inverseFar)
+  for (let i = 0; i < n; i++) {
+    const d = depth[i]
+    if (!(d > 0)) continue
+    if (!(d >= near && d <= far)) throw new RangeError(`depth ${d} is outside its map's range ${near}–${far}`)
+    codes[i] = 1 + Math.round((1 / d - inverseFar) * scale)
+  }
+  return out
+}
+
+/** [near, far] from the first bytes (an ArrayBuffer) of a stored depth plane. */
+export function storedRange(head) {
+  return Array.from(new Float32Array(head.slice(0, RANGE_BYTES)))
+}
+
+// code → depth, held inside the range: rounding to Float32 must not take an end past it.
+function depthTable([near, far]) {
+  const table = new Float32Array(TOP_CODE + 1)
+  if (!(far > 0)) return table
+  const inverseFar = 1 / far,
+    step = (1 / near - inverseFar) / (TOP_CODE - 1)
+  for (let c = 2; c < TOP_CODE; c++) table[c] = Math.min(far, Math.max(near, 1 / (inverseFar + (c - 1) * step)))
+  table[1] = far
+  table[TOP_CODE] = near
+  return table
+}
+
+export function encodeCost(cost) {
+  const n = cost.length
+  const out = bytesFor(n)
+  for (let i = 0; i < n; i++) {
+    const c = cost[i] * COST_PER_UNIT
+    out[i] = c < 255 ? c : 255 // the store truncates; NaN (no measurement) saturates too
+  }
+  return out
+}
+
+/** The stored normals of a plane of either form (octNormals.js). */
+export function encodeNormals(normals) {
+  const oct = isOct(normals) ? normals : encodeOctNormals(normals)
+  const n = oct.length >> 1
+  const out = bytesFor(3 * n)
+  const scale = NORMAL_HALF / OCT16
+  for (let i = 0; i < n; i++) {
+    const x = Math.round(oct[2 * i] * scale) + NORMAL_HALF,
+      y = Math.round(oct[2 * i + 1] * scale) + NORMAL_HALF
+    out[3 * i] = x & 255
+    out[3 * i + 1] = (x >> 8) | ((y & 15) << 4)
+    out[3 * i + 2] = y >> 4
+  }
+  return out
+}
+
+let costTable = null
+const costValues = () => (costTable ??= Float32Array.from({ length: 256 }, (_, c) => (c + 0.5) / COST_PER_UNIT))
+
+let normalTable = null
+const normalValues = () =>
+  (normalTable ??= Int16Array.from({ length: 4096 }, (_, c) =>
+    Math.round(((Math.min(c, 2 * NORMAL_HALF) - NORMAL_HALF) * OCT16) / NORMAL_HALF),
+  ))
+
+// How each stored plane is read: the array it gives and its values a pixel; its bytes a
+// pixel, after `head` bytes; and `decoder(head)` → (src, out, at), which takes the stored
+// bytes of whole pixels and writes their values into `out` from index `at`.
+export const DEPTH_PLANES = {
+  depth: {
+    T: Float32Array,
+    per: 1,
+    bytes: 2,
+    head: RANGE_BYTES,
+    decoder: (head) => {
+      const table = depthTable(storedRange(head))
+      return (src, out, at) => {
+        const codes = new Uint16Array(src.buffer, src.byteOffset, src.byteLength >> 1)
+        for (let i = 0; i < codes.length; i++) out[at + i] = table[codes[i]]
+      }
+    },
+  },
+  cost: {
+    T: Float32Array,
+    per: 1,
+    bytes: 1,
+    head: 0,
+    decoder: () => {
+      const table = costValues()
+      return (src, out, at) => {
+        for (let i = 0; i < src.length; i++) out[at + i] = table[src[i]]
+      }
+    },
+  },
+  nrm: {
+    T: Int16Array,
+    per: 2,
+    bytes: 3,
+    head: 0,
+    decoder: () => {
+      const table = normalValues()
+      return (src, out, at) => {
+        for (let i = 0, o = at; i < src.length; i += 3, o += 2) {
+          out[o] = table[src[i] | ((src[i + 1] & 15) << 8)]
+          out[o + 1] = table[(src[i + 1] >> 4) | (src[i + 2] << 4)]
+        }
+      }
+    },
+  },
+  rgb: { T: Uint8Array, per: 3, bytes: 3, head: 0, decoder: () => (src, out, at) => out.set(src, at) },
+}
+
+// Stored byte length of each plane at these dimensions.
+export function planeBytes(width, height) {
+  const px = width * height
+  return Object.fromEntries(DEPTH_BIN_KEYS.map((k) => [k, DEPTH_PLANES[k].head + px * DEPTH_PLANES[k].bytes]))
+}
 
 // Hand back a typed array's bytes as a standalone ArrayBuffer. Planes arriving
 // from the worker own their buffers, but a view onto a larger buffer would
@@ -29,12 +191,15 @@ export const DEPTH_BIN_KEYS = ['depth', 'cost', 'nrm', 'rgb']
 // memory (a run with wasm planes, core/bigArray.js) as the view itself, which the file
 // writer takes in chunks (its buffer is the whole shared group, and a slice would copy it).
 function bufferOf(ta) {
-  if (!ta) return null
   if (isSharedArray(ta)) return ta
   return ta.byteOffset === 0 && ta.byteLength === ta.buffer.byteLength
     ? ta.buffer
     : ta.buffer.slice(ta.byteOffset, ta.byteOffset + ta.byteLength)
 }
+
+// An encoded plane owns its bytes: its ArrayBuffer, or the view of its wasm memory (whose
+// buffer is whole 64 KiB pages).
+const ownedBytes = (bytes) => (bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes)
 
 // Coverage summary of a depth plane, computed once at write time (when the plane is
 // already in hand) so the Quality Report ▸ Coverage view can read it from the tiny
@@ -95,9 +260,12 @@ function sortedMedian(depth, n) {
 
 // Split one in-memory depth map into { meta, buffers } for the writer. The
 // display PNG (`displayBlob`) is deliberately dropped: the images store
-// already persists it per image, and it is display-only.
+// already persists it per image, and it is display-only. Normals are optional (a run that
+// produced none); the other three planes are not.
 export function serializeDepthMap(m) {
   const cov = depthCoverage(m.depth)
+  const px = m.width * m.height
+  if (m.rgb?.length !== 3 * px) throw new Error(`the depth map of ${m.name ?? m.uuid} has no colour plane`)
   return {
     meta: {
       uuid: m.uuid,
@@ -108,68 +276,34 @@ export function serializeDepthMap(m) {
       t: [...m.t],
       ...(m.sources ? { sources: [...m.sources] } : {}),
       hasNormals: !!m.normals,
-      ...(m.normals && isOct(m.normals) ? { normalsOct: true } : {}),
       validPx: cov.validPx,
       depthMin: cov.depthMin,
       depthMax: cov.depthMax,
       depthMedian: cov.depthMedian,
     },
     buffers: {
-      depth: bufferOf(m.depth),
-      cost: bufferOf(m.cost),
-      nrm: bufferOf(m.normals),
+      depth: ownedBytes(encodeDepth(m.depth)),
+      cost: ownedBytes(encodeCost(m.cost)),
+      nrm: m.normals ? ownedBytes(encodeNormals(m.normals)) : null,
       rgb: bufferOf(m.rgb),
     },
   }
 }
 
-// Expected byte length of each plane at these dimensions: `nrm` the octahedral normals
-// maps are written with, `nrmF32` the Float32 ones of maps saved before.
-export function planeBytes(width, height) {
-  const px = width * height
-  return { depth: px * 4, cost: px * 4, nrm: px * 4, nrmF32: px * 3 * 4, rgb: px * 3 }
-}
-
-// Rebuild one depth map from its metadata + sidecar buffers. Returns null when a
-// required plane is missing or the wrong size for the recorded dimensions —
-// a truncated write / half-deleted project must surface as "recompute the depth
-// maps", never as planes that fuse into a silently wrong dense cloud.
-export function deserializeDepthMap(meta, buffers) {
-  if (!meta || !buffers) return null
-  const { width, height } = meta
-  if (!(width > 0) || !(height > 0)) return null
-  const want = planeBytes(width, height)
-  for (const key of ['depth', 'cost', 'rgb']) {
-    if (!buffers[key] || buffers[key].byteLength !== want[key]) return null
-  }
-  // Normals are optional, but a present-and-wrong-sized one is still corruption.
-  const hasNrm = !!buffers.nrm && buffers.nrm.byteLength > 0
-  const nrmOct = hasNrm && buffers.nrm.byteLength === want.nrm
-  if (hasNrm && !nrmOct && buffers.nrm.byteLength !== want.nrmF32) return null
-  return {
-    uuid: meta.uuid,
-    width,
-    height,
-    K: meta.K,
-    R: meta.R,
-    t: meta.t,
-    // An ArrayBuffer, or a view (a plane read into WebAssembly memory: depthFileReader.js).
-    depth: viewAs(Float32Array, buffers.depth),
-    cost: viewAs(Float32Array, buffers.cost),
-    rgb: viewAs(Uint8Array, buffers.rgb),
-    normals: hasNrm ? (nrmOct ? viewAs(Int16Array, buffers.nrm) : viewAs(Float32Array, buffers.nrm)) : null,
-  }
+/** A whole stored plane in hand (an ArrayBuffer or view) as the array the pipeline reads. */
+export function decodePlane(key, stored) {
+  const plane = DEPTH_PLANES[key]
+  const bytes = viewAs(Uint8Array, stored)
+  const out = new plane.T(((bytes.length - plane.head) / plane.bytes) * plane.per)
+  const head = plane.head ? bytes.slice(0, plane.head).buffer : null
+  plane.decoder(head)(bytes.subarray(plane.head), out, 0)
+  return out
 }
 
 // Depth maps live in the main sparse cloud's coordinate frame, so a re-run of the
 // sparse reconstruction invalidates them. The cloud id is NOT enough on its own:
 // `upsertSparseCloud` carries the previous id forward on a rebuild. Its
 // `createdAt` is refreshed by every upsert, so id+createdAt is the fingerprint.
-// version 2 added validPx/depthMin/depthMax to each map's meta; version 3 adds
-// depthMedian (the real GSD basis). A v1/v2 index simply lacks the newer fields —
-// the coverage view falls back (midpoint for GSD, "—" for the rest) rather than
-// refusing or re-hydrating; a missing field must never trip the staleness path
-// (isDepthIndexStale is about the sparse-cloud stamp only).
 export function buildDepthIndex(maps, { sparseCloud, settings } = {}) {
   return {
     version: 3,
@@ -181,7 +315,7 @@ export function buildDepthIndex(maps, { sparseCloud, settings } = {}) {
 }
 
 // True when persisted maps cannot be trusted against the current sparse cloud.
-// A missing stamp (hand-edited / future legacy index) counts as stale: refusing
+// A missing stamp (hand-edited index) counts as stale: refusing
 // costs a recompute, accepting risks a wrong cloud.
 export function isDepthIndexStale(index, sparseCloud) {
   if (!index || !Array.isArray(index.maps) || !index.maps.length) return false
@@ -190,13 +324,13 @@ export function isDepthIndexStale(index, sparseCloud) {
   return index.sparseCloudId !== sparseCloud.id || index.sparseCreatedAt !== sparseCloud.createdAt
 }
 
-// Total bytes of the per-pixel planes across maps — for the "persisted N MB" log
+// Total stored bytes of the per-pixel planes across maps — for the "persisted N MB" log
 // line, computed from metadata alone so a restore can report before loading.
 export function depthMapBytes(metas) {
   let total = 0
   for (const m of metas) {
     const want = planeBytes(m.width, m.height)
-    total += want.depth + want.cost + want.rgb + (m.hasNormals ? (m.normalsOct ? want.nrm : want.nrmF32) : 0)
+    total += want.depth + want.cost + want.rgb + (m.hasNormals ? want.nrm : 0)
   }
   return total
 }

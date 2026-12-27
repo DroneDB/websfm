@@ -1,12 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import {
   serializeDepthMap,
-  deserializeDepthMap,
+  decodePlane,
+  encodeDepth,
+  encodeNormals,
+  storedRange,
   buildDepthIndex,
   isDepthIndexStale,
   depthMapBytes,
   depthCoverage,
 } from './depthMapCodec.js'
+import { normalAt } from './octNormals.js'
 
 // A 2×3 depth map with distinct values per plane so a mix-up is visible.
 function makeMap(overrides = {}) {
@@ -31,84 +35,184 @@ function makeMap(overrides = {}) {
   }
 }
 
-// Round-trip through the on-disk shape: serialize → (bytes) → deserialize.
-function roundTrip(m) {
-  const { meta, buffers } = serializeDepthMap(m)
-  return deserializeDepthMap(JSON.parse(JSON.stringify(meta)), buffers)
+// A one-row map of these costs.
+const planeOf = (cost) => {
+  const n = cost.length
+  return makeMap({ width: n, height: 1, cost, depth: new Float32Array(n), rgb: new Uint8Array(3 * n), normals: null })
 }
 
-describe('serialize/deserializeDepthMap', () => {
-  it('round-trips planes and metadata', () => {
+// Round-trip through the on-disk shape: serialize → (bytes) → decode.
+function roundTrip(m) {
+  const { meta, buffers } = serializeDepthMap(m)
+  const read = (key) => (buffers[key] ? decodePlane(key, buffers[key]) : null)
+  return { meta, buffers, depth: read('depth'), cost: read('cost'), normals: read('nrm'), rgb: read('rgb') }
+}
+
+const codesOf = (stored) => new Uint16Array(stored.buffer, stored.byteOffset + 8, (stored.byteLength - 8) / 2)
+
+describe('serializeDepthMap', () => {
+  it('stores 9 B a pixel and reads each plane back as the pipeline holds it', () => {
     const m = makeMap()
     const back = roundTrip(m)
-    expect(back.uuid).toBe('img-a')
-    expect(back.width).toBe(2)
-    expect(back.height).toBe(3)
-    expect(back.K).toEqual({ fx: 100, fy: 101, cx: 1, cy: 1.5 })
-    expect(back.R).toEqual([
-      [1, 0, 0],
-      [0, 1, 0],
-      [0, 0, 1],
-    ])
-    expect(back.t).toEqual([1, 2, 3])
-    expect(Array.from(back.depth)).toEqual(Array.from(m.depth))
-    expect(Array.from(back.cost)).toEqual(Array.from(m.cost))
+    expect(back.meta).toMatchObject({ uuid: 'img-a', width: 2, height: 3, t: [1, 2, 3], hasNormals: true })
+    expect(back.meta.K).toEqual({ fx: 100, fy: 101, cx: 1, cy: 1.5 })
+    expect(Object.values(back.buffers).map((b) => b.byteLength)).toEqual([8 + 12, 6, 18, 18])
+    expect(back.depth).toBeInstanceOf(Float32Array)
+    back.depth.forEach((d, i) => expect(Math.abs(d / m.depth[i] - 1)).toBeLessThan(2e-4))
+    expect(back.cost).toBeInstanceOf(Float32Array)
+    back.cost.forEach((c, i) => expect(Math.abs(c - m.cost[i])).toBeLessThanOrEqual(0.005 + 1e-6))
     expect(Array.from(back.rgb)).toEqual(Array.from(m.rgb))
-    expect(Array.from(back.normals)).toEqual(Array.from(m.normals))
-  })
-
-  it('round-trips octahedral normals (4 B/px) and marks them in the meta', () => {
-    const oct = Int16Array.from({ length: 12 }, (_, i) => (i - 6) * 1000)
-    const { meta, buffers } = serializeDepthMap(makeMap({ normals: oct }))
-    expect(meta.normalsOct).toBe(true)
-    expect(buffers.nrm.byteLength).toBe(6 * 4)
-    const back = deserializeDepthMap(meta, buffers)
     expect(back.normals).toBeInstanceOf(Int16Array)
-    expect(Array.from(back.normals)).toEqual(Array.from(oct))
-  })
-
-  it('reads a map saved with Float32 normals (12 B/px) as it was', () => {
-    const { meta, buffers } = serializeDepthMap(makeMap())
-    expect(meta.normalsOct).toBeUndefined()
-    const back = deserializeDepthMap(meta, buffers)
-    expect(back.normals).toBeInstanceOf(Float32Array)
-    expect(back.normals.length).toBe(18)
+    expect(back.normals.length).toBe(12)
   })
 
   it('drops the display PNG (the images store owns it)', () => {
     const { meta, buffers } = serializeDepthMap(makeMap())
     expect(meta.displayBlob).toBeUndefined()
     expect(buffers.displayBlob).toBeUndefined()
-    expect(roundTrip(makeMap()).displayBlob).toBeUndefined()
   })
 
-  it('round-trips a map without normals', () => {
-    const { meta, buffers } = serializeDepthMap(makeMap({ normals: null }))
-    expect(meta.hasNormals).toBe(false)
-    expect(buffers.nrm).toBeNull()
-    expect(deserializeDepthMap(meta, buffers).normals).toBeNull()
+  it('stores a map without normals', () => {
+    const back = roundTrip(makeMap({ normals: null }))
+    expect(back.meta.hasNormals).toBe(false)
+    expect(back.buffers.nrm).toBeNull()
+    expect(back.normals).toBeNull()
   })
 
-  it('copies a plane that is a view onto a larger buffer', () => {
+  it('refuses a map without its colour plane', () => {
+    expect(() => serializeDepthMap(makeMap({ rgb: null }))).toThrow(/colour/)
+    expect(() => serializeDepthMap(makeMap({ rgb: new Uint8Array(4) }))).toThrow(/colour/)
+  })
+
+  it('writes only its part of a plane that is a view onto a larger buffer', () => {
     // Persisting `ta.buffer` wholesale would write the neighbouring bytes too.
-    const backing = new Float32Array([99, 99, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5])
-    const m = makeMap({ depth: backing.subarray(2) })
-    const { buffers } = serializeDepthMap(m)
-    expect(buffers.depth.byteLength).toBe(6 * 4)
-    expect(Array.from(new Float32Array(buffers.depth))).toEqual([0.5, 1.5, 2.5, 3.5, 4.5, 5.5])
+    const backing = Uint8Array.from({ length: 20 }, (_, i) => i)
+    const { buffers } = serializeDepthMap(makeMap({ rgb: backing.subarray(2) }))
+    expect(Array.from(new Uint8Array(buffers.rgb))).toEqual(Array.from(backing.subarray(2)))
   })
 
-  it('rejects a map whose planes are missing or the wrong size', () => {
-    const { meta, buffers } = serializeDepthMap(makeMap())
-    expect(deserializeDepthMap(meta, { ...buffers, depth: null })).toBeNull()
-    expect(deserializeDepthMap(meta, { ...buffers, rgb: new ArrayBuffer(4) })).toBeNull()
-    // A truncated write must not fuse as a partial plane.
-    expect(deserializeDepthMap(meta, { ...buffers, cost: new ArrayBuffer(8) })).toBeNull()
-    // Present-but-wrong-sized normals are corruption, not "no normals".
-    expect(deserializeDepthMap(meta, { ...buffers, nrm: new ArrayBuffer(12) })).toBeNull()
-    expect(deserializeDepthMap(meta, { ...buffers, nrm: new ArrayBuffer(6 * 8) })).toBeNull()
-    expect(deserializeDepthMap({ ...meta, width: 0 }, buffers)).toBeNull()
-    expect(deserializeDepthMap(null, buffers)).toBeNull()
+  it('stores a map of one pixel', () => {
+    const one = makeMap({
+      width: 1,
+      height: 1,
+      depth: Float32Array.of(12.5),
+      cost: Float32Array.of(2),
+      rgb: Uint8Array.of(1, 2, 3),
+      normals: Float32Array.of(0, 0, -1),
+    })
+    const back = roundTrip(one)
+    expect(Array.from(back.depth)).toEqual([12.5])
+    expect(back.cost[0]).toBeCloseTo(2.005, 6)
+    expect(Array.from(back.rgb)).toEqual([1, 2, 3])
+  })
+})
+
+describe('stored depth', () => {
+  // Flat ground seen from above, an ordinary photo, and a range with a horizon in it.
+  it.each([
+    [100, 100],
+    [99.99, 100.01],
+    [40, 170],
+    [1, 1e6],
+  ])('keeps every code of a plane written again, range %f to %f', (near, far) => {
+    const head = serializeDepthMap(makeMap({ depth: Float32Array.of(near, far, 0, 0, 0, 0) })).buffers.depth
+    const range = storedRange(head)
+    const all = new Uint8Array(8 + 2 * 65536)
+    all.set(new Uint8Array(head, 0, 8))
+    codesOf(all).forEach((_, i, codes) => (codes[i] = i))
+    const depth = decodePlane('depth', all)
+    expect(depth[0]).toBe(0)
+    expect(depth[1]).toBe(range[1]) // code 1: the far end
+    expect(depth[65535]).toBe(range[0])
+    const again = codesOf(encodeDepth(depth, range))
+    let changed = 0,
+      rising = 0
+    for (let c = 0; c < 65536; c++) {
+      if (again[c] !== c) changed++
+      if (c > 1 && depth[c] > depth[c - 1]) rising++
+    }
+    expect(changed).toBe(0)
+    expect(rising).toBe(0) // a higher code is never farther
+  })
+
+  it('is linear in inverse depth: its error there is at most half a step', () => {
+    const depth = Float32Array.from({ length: 5000 }, (_, i) => 40 + (i * 130) / 4999)
+    const back = decodePlane('depth', encodeDepth(depth))
+    const step = (1 / 40 - 1 / 170) / 65534
+    let worst = 0
+    for (let i = 0; i < depth.length; i++) worst = Math.max(worst, Math.abs(1 / back[i] - 1 / depth[i]))
+    expect(worst).toBeLessThan(0.51 * step + 1e-9)
+  })
+
+  it('reads no value where there was none, and a plane without any depth', () => {
+    const back = decodePlane('depth', encodeDepth(Float32Array.of(0, -3, NaN, 7)))
+    expect(Array.from(back)).toEqual([0, 0, 0, 7])
+    const empty = encodeDepth(new Float32Array(4))
+    expect(storedRange(empty.buffer)).toEqual([0, 0])
+    expect(Array.from(decodePlane('depth', empty))).toEqual([0, 0, 0, 0])
+  })
+
+  it('refuses a depth outside the range instead of clipping it', () => {
+    expect(() => encodeDepth(Float32Array.of(10, 20, 30), [10, 25])).toThrow(/outside/)
+    expect(() => encodeDepth(Float32Array.of(9.999, 20), [10, 25])).toThrow(/outside/)
+    expect(() => encodeDepth(Float32Array.of(20, Infinity))).toThrow(RangeError)
+    expect(() => encodeDepth(Float32Array.of(10, 25), [10, 25])).not.toThrow()
+  })
+})
+
+describe('stored cost', () => {
+  it('decides each gate at a multiple of 0.01 as the cost itself does', () => {
+    const cost = Float32Array.from({ length: 4001 }, (_, i) => i / 2000)
+    const back = decodePlane('cost', serializeDepthMap(planeOf(cost)).buffers.cost)
+    for (const gate of [0.1, 0.79, 0.8, 0.9, 1.99]) {
+      let other = 0
+      // A cost exactly on a gate (0.5, 1, …) is the one value a step cannot keep.
+      for (let i = 0; i < cost.length; i++) if (cost[i] !== gate && back[i] > gate !== cost[i] > gate) other++
+      expect(other).toBe(0)
+    }
+  })
+
+  it('saturates past every gate, a cost that is no number too', () => {
+    const back = decodePlane('cost', serializeDepthMap(planeOf(Float32Array.of(0, 2.6, 7, NaN))).buffers.cost)
+    expect(back[0]).toBeCloseTo(0.005, 6)
+    for (const i of [1, 2, 3]) expect(back[i]).toBeCloseTo(2.555, 6)
+  })
+})
+
+describe('stored normals', () => {
+  const unit = (v) => v.map((x) => x / Math.hypot(...v))
+  const angle = (a, b) => (Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * 180) / Math.PI
+  // The poles, the axes and the folds of the octahedron, then directions all over.
+  const poles = [
+    [0, 0, 1],
+    [0, 0, -1],
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+  ]
+  const dirs = [...poles, unit([1, 1, 0]), unit([1e-4, -1e-4, -1])]
+  let s = 7
+  const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 2 ** 32) * 2 - 1
+  while (dirs.length < 20000) dirs.push(unit([rnd(), rnd(), rnd()]))
+
+  it('keeps every direction within 0.1° in 3 bytes, the poles and axes exactly', () => {
+    const stored = encodeNormals(Float32Array.from(dirs.flat()))
+    expect(stored.byteLength).toBe(3 * dirs.length)
+    const oct = decodePlane('nrm', stored)
+    const out = [0, 0, 0]
+    let worst = 0
+    dirs.forEach((d, i) => (worst = Math.max(worst, angle(normalAt(oct, i, out), d))))
+    expect(worst).toBeLessThan(0.1)
+    poles.forEach((d, i) => expect(normalAt(oct, i, out).map((x) => Math.round(x * 1e6) / 1e6)).toEqual(d))
+    // Written again from what was read, the bytes are the same.
+    expect(Array.from(encodeNormals(oct))).toEqual(Array.from(stored))
+  })
+
+  it('reads a pixel without a normal as a unit vector', () => {
+    const oct = decodePlane('nrm', encodeNormals(new Float32Array([0, 0, 0, NaN, 0, 0])))
+    expect(normalAt(oct, 0, [0, 0, 0])).toEqual([0, 0, 1])
+    expect(normalAt(oct, 1, [0, 0, 0]).every(Number.isFinite)).toBe(true)
   })
 })
 
@@ -164,23 +268,13 @@ describe('isDepthIndexStale', () => {
 })
 
 describe('depthMapBytes', () => {
-  it('sums the planes from metadata alone', () => {
-    const index = buildDepthIndex([makeMap()], { sparseCloud: { id: 'c', createdAt: 1 } })
-    // 6 px: depth 24 + cost 24 + rgb 18 + nrm 72
-    expect(depthMapBytes(index.maps)).toBe(138)
-  })
-
-  it('counts octahedral normals at 4 B/px', () => {
-    const index = buildDepthIndex([makeMap({ normals: new Int16Array(12) })], {
-      sparseCloud: { id: 'c', createdAt: 1 },
-    })
-    // 6 px: depth 24 + cost 24 + rgb 18 + nrm 24
-    expect(depthMapBytes(index.maps)).toBe(90)
-  })
-
-  it('excludes normals when the run produced none', () => {
-    const index = buildDepthIndex([makeMap({ normals: null })], { sparseCloud: { id: 'c', createdAt: 1 } })
-    expect(depthMapBytes(index.maps)).toBe(66)
+  // 6 px: depth 8 + 12, cost 6, colour 18, and normals 18 where the run made them.
+  it.each([
+    [{}, 62],
+    [{ normals: null }, 44],
+  ])('sums the stored planes from metadata alone: %j', (overrides, bytes) => {
+    const index = buildDepthIndex([makeMap(overrides)], { sparseCloud: { id: 'c', createdAt: 1 } })
+    expect(depthMapBytes(index.maps)).toBe(bytes)
   })
 })
 

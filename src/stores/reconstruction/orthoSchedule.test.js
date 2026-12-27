@@ -27,10 +27,13 @@ vi.mock('../../utils/opfs/orthoSpill.js', async () =>
 
 // A depth map's file, read when the schedule comes to it.
 class ScheduledFile extends Blob {
-  constructor(blob, bytes, schedule) {
+  constructor(bytes, schedule) {
     super([])
     Object.assign(this, { bytes, schedule })
-    Object.defineProperty(this, 'size', { value: blob.size })
+    Object.defineProperty(this, 'size', { value: bytes.byteLength })
+  }
+  slice(from, to) {
+    return new ScheduledFile(this.bytes.slice(from, to), this.schedule)
   }
   async arrayBuffer() {
     await this.schedule.wait('read a map')
@@ -53,7 +56,7 @@ afterAll(() => vi.unstubAllGlobals())
 const filesOn = (scene, schedule) =>
   scene.maps.map((m) => ({
     ...m,
-    files: Object.fromEntries(Object.entries(m.files).map(([k, f]) => [k, new ScheduledFile(f, f.bytes, schedule)])),
+    files: Object.fromEntries(Object.entries(m.files).map(([k, f]) => [k, new ScheduledFile(f.bytes, schedule)])),
   }))
 
 // The plan gives way to the seed's: how many workers, how much memory for the photos (none, a

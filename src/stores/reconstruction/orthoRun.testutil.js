@@ -21,9 +21,10 @@ const random = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647
 
 /** `curved`: a projected CRS whose curvature is restored, so that no affine is exact.
  *  `strip`: a strip of ten photos in the order of the blocks, each over two or three others
- *  at most, so that the first are done before the last are read; in three widths. */
-export function makeScene({ curved = true, strip = false } = {}) {
-  const [W, H] = strip ? [60, 530] : [210, 106]
+ *  at most, so that the first are done before the last are read; in three widths.
+ *  `width`: the strip's, in DEM cells. */
+export function makeScene({ curved = true, strip = false, width = 60 } = {}) {
+  const [W, H] = strip ? [width, 530] : [210, 106]
   const h = PHOTO[1]
   const rnd = random(11)
   const data = new Float32Array(W * H),

@@ -504,7 +504,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
           `; ${pluralize(rest.workers, 'worker')}, blocks of ${rest.blockSize}², ` +
           `${pluralize(rest.photoPrefetch, 'photo')} decoded ahead`,
       )
-      return { ...rest, normalBlock, photoMost: most(kept) }
+      return { ...rest, photoMost: most(kept) }
     }
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed

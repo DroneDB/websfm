@@ -97,10 +97,11 @@ const ONE_AHEAD_SLOWER = 0.3
  * For a run whose cells are labelled (fitOrthoLabels): `labelBytes`, what the labels take,
  * and `blockSize`, the blocks they are of; `groupBytes`: what each worker's cache gives to the
  * other blocks of a group.
- * → { ok: true, plan: { bytes (the peak), workers, blockSize, blockBytes, photoPrefetch,
- *     cacheBytes (a worker's depth maps), least (the least of it), photoBytes (the photos in
- *     memory), labelBytes (the labels, a guess unless given), labelCopies, parts, asked
- *     (this call's sizes) } } or { ok: false, needBytes }
+ * → { ok: true, plan: { bytes (the peak), workers, blockSize, normalBlock, blockBytes,
+ *     photoPrefetch, cacheBytes (a worker's depth maps), least (the least of it), photoBytes
+ *     (the photos in memory), labelBytes (the labels, a guess unless given), labelCopies,
+ *     parts, asked (this call's sizes) } } or { ok: false, needBytes }. The plan is all a
+ * run needs: a later plan of the same run (fitOrthoLabels) replaces it whole.
  */
 export function planOrthoMemory(o) {
   const { budget, most, split, shared, width, height, settings, normalBlock, prefetch } = o
@@ -194,6 +195,8 @@ export function planOrthoMemory(o) {
     ok: true,
     plan: {
       ...plan,
+      // the run's picture is that of these blocks whatever its own are (orthoWindow.js)
+      normalBlock,
       asked: o,
       bytes: Math.ceil(plan.bytes + plan.workers * more + photoBytes),
       cacheBytes: Math.floor(least + more),

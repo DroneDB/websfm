@@ -325,3 +325,23 @@ describe('an orthophoto whose labels take far more than planned', () => {
     60_000,
   )
 })
+
+describe('an orthophoto whose labels take more than the plan guessed', () => {
+  // A strip narrow enough to be cheap and long enough for seven blocks of 2,048 cells; the
+  // tight budget plans blocks of 1,024, and labels in runs of one cell make it plan again.
+  it('is the same as with memory to spare, in a frame with no exact affine', async () => {
+    const long = makeScene({ strip: true, width: 12 })
+    const on = async (memBudgetBytes, longestRun) => {
+      at.pool = createPool()
+      at.longestRun = longestRun
+      const settings = { ...graphcut, orthoWorkers: 2, gsd: 0.04, memBudgetBytes }
+      return orthoRuns(createProductRuns, long).run(settings)
+    }
+    const spare = await on(8 * 2 ** 30, Infinity)
+    const tight = await on(300 * 2 ** 20, 1)
+    expect(spare.lines.join('\n')).toMatch(/blocks of 2048²/)
+    expect(tight.lines.join('\n')).toMatch(/blocks of 1024²/)
+    expect(tight.lines.join('\n')).toMatch(/the labels take .* was planned/)
+    expect(tight.digest).toBe(spare.digest)
+  }, 600_000)
+})

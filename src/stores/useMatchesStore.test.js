@@ -437,7 +437,48 @@ it('re-points at the copy when the file it read from went away (a storage move)'
   await store.restore({ projectId: 'match-test' })
   expect([...(await store.readPairMatches('a--b'))]).toEqual([1, 2, 3, 4])
   expect(refetch).toHaveBeenCalledWith('match-test', { name: 'm', bytes: blob.size })
-  expect(store.getMatch('a', 'b').src.file).toBe(blob)
+  expect(store.getMatch('a', 'b').src.column.file).toBe(blob)
+})
+
+it('reads no other pair in the place of its own when a saved file could not be opened', async () => {
+  const pair = (idB, k) => [
+    `a--${idB}`,
+    { idA: 'a', idB, rawCount: 1, inlierCount: 1, F: null, matches: toMatchArray([[k, k]]), status: 'done' },
+  ]
+  const disk = commit(new Map([pair('b', 1), pair('c', 2), pair('d', 3)]))
+  // Each generation's matches; a save deletes the file of the one before it.
+  const saves = [disk.buffers.matches]
+  const fileOf = (n) => ({
+    size: saves[n].size,
+    slice: (s, e) =>
+      n === saves.length - 1 ? saves[n].slice(s, e) : { arrayBuffer: () => Promise.reject(new Error('NotFoundError')) },
+  })
+  const nameOf = (n) => ({ name: String(n), bytes: saves[n].size })
+  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue({
+    ...asIndex(disk),
+    files: { matches: nameOf(0) },
+    matchesFile: fileOf(0),
+  })
+  vi.spyOn(opfs, 'saveMatchDocument').mockImplementation(async (_p, _meta, { matches }) => {
+    saves.push(matches)
+    return { files: { matches: nameOf(saves.length - 1) } }
+  })
+  const load = vi.spyOn(opfs, 'loadMatchesFile').mockImplementation(async (_p, { name }) => {
+    if (Number(name) < saves.length - 1) throw new Error('NotFoundError')
+    return fileOf(Number(name))
+  })
+  const store = useMatchesStore()
+  await store.restore({ projectId: 'match-test' })
+  load.mockRejectedValueOnce(new Error('the disk is busy'))
+  store.removeMatchesForImage('b') // the other pairs move to the front of the next file
+  // The read finds the old file gone, waits for the save, and opens the new one itself.
+  expect([...(await store.readPairMatches('a--c'))]).toEqual([2, 2])
+  expect([...(await store.readPairMatches('a--d'))]).toEqual([3, 3])
+  // Nor does a later save keep another pair's, when the file cannot be opened again.
+  load.mockRejectedValueOnce(new Error('the disk is busy'))
+  await store.importMatches([{ uuidA: 'a', uuidB: 'e', matches: [[4, 4]] }])
+  await store.importMatches([{ uuidA: 'a', uuidB: 'f', matches: [[5, 5]] }])
+  expect(await u32(saves.at(-1))).toEqual([2, 2, 3, 3, 4, 4, 5, 5])
 })
 
 it('Continue matches a pair that errored before the stop', async () => {

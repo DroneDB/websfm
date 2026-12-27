@@ -77,6 +77,33 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     120_000,
   )
 
+  // The same digests with the workers' per-cell work in WebAssembly: split into labels and
+  // colour, in groups, with photos in several chunks and each worker's memory used again. The
+  // flat scene: in the curved one above every block has a tile that takes the exact frame,
+  // which the JavaScript computes (tile affines in the kernels: the strip below).
+  it.each([
+    ['a graph cut, multiband and colour balance', graphcut, '337fe6ab3d934119', 3],
+    ['the same on one worker', graphcut, '337fe6ab3d934119', 1],
+    ['in groups of two blocks', { ...graphcut, groupBlocks: 2 }, '337fe6ab3d934119', 3],
+    [
+      'feathered seams',
+      { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 1 },
+      '147d353670e9f7b1',
+      7,
+    ],
+  ])(
+    'gives the same bits in the WebAssembly kernels: %s',
+    async (_, settings, digest, orthoWorkers) => {
+      at.pool = createPool({ kernel: true })
+      const got = await run({ ...settings, orthoWorkers }, flat)
+      // (nothing handed back to JavaScript, which the run would say)
+      expect(got.lines.filter((l) => /^(warn|error)|in JavaScript/.test(l))).toEqual([])
+      expect(got.digest).toBe(digest)
+      expect(at.pool.kernelPasses).toBeGreaterThan(0)
+    },
+    120_000,
+  )
+
   it('is the same without shared memory: the photos go through files, and each worker gets the labels of its groups', async () => {
     vi.stubGlobal('crossOriginIsolated', false)
     const got = await run({ ...graphcut, orthoWorkers: 3 }, flat)
@@ -324,4 +351,25 @@ describe('an orthophoto whose labels take far more than planned', () => {
     },
     60_000,
   )
+})
+
+describe('an orthophoto whose labels take more than the plan guessed', () => {
+  // A strip narrow enough to be cheap and long enough for seven blocks of 2,048 cells; the
+  // tight budget plans blocks of 1,024, and labels in runs of one cell make it plan again.
+  it('is the same as with memory to spare, in a frame with no exact affine', async () => {
+    const long = makeScene({ strip: true, width: 12 })
+    const on = async (memBudgetBytes, longestRun) => {
+      at.pool = createPool({ kernel: true })
+      at.longestRun = longestRun
+      const settings = { ...graphcut, orthoWorkers: 2, gsd: 0.04, memBudgetBytes }
+      return orthoRuns(createProductRuns, long).run(settings)
+    }
+    const spare = await on(8 * 2 ** 30, Infinity)
+    const tight = await on(300 * 2 ** 20, 1)
+    expect(spare.lines.join('\n')).toMatch(/blocks of 2048²/)
+    expect(tight.lines.join('\n')).toMatch(/blocks of 1024²/)
+    expect(tight.lines.join('\n')).toMatch(/the labels take .* was planned/)
+    expect([...spare.lines, ...tight.lines].filter((l) => /in JavaScript/.test(l))).toEqual([])
+    expect(tight.digest).toBe(spare.digest)
+  }, 600_000)
 })

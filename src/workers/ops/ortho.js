@@ -5,6 +5,7 @@
 import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
+import { kernelGroupMost, lensBlock } from '../../core/products/orthoKernel.js'
 import {
   describeLabelFit,
   fitOrthoLabels,
@@ -58,7 +59,7 @@ const isOutOfMemory = (err) =>
 // depth map's own colour for that map, logged.
 function photoMap(im, m, srcScale) {
   const outScale = [m.K.fx / im.K.fx, m.K.fy / im.K.fy]
-  const base = makeSampleMap({
+  const params = {
     K: im.K,
     dist: im.dist,
     selfCal: im.selfCal,
@@ -67,12 +68,16 @@ function photoMap(im, m, srcScale) {
     refraction: im.refraction ?? null,
     outScale,
     srcScale,
-  })
+  }
+  const base = makeSampleMap(params)
   // A fisheye's depth map sits on a widened canvas (dense undistortRaster): its
   // principal point is shifted by the pad, so shift its pixels back first.
   const ox = im.dist?.fisheye ? m.K.cx - ((im.K.cx + 0.5) * outScale[0] - 0.5) : 0
   const oy = im.dist?.fisheye ? m.K.cy - ((im.K.cy + 0.5) * outScale[1] - 0.5) : 0
-  return ox || oy ? (u, v) => base(u - ox, v - oy) : base
+  if (ox || oy) return (u, v) => base(u - ox, v - oy)
+  // The same chain as the mosaic's kernel reads it (null: it samples in JavaScript).
+  if (base) base.lens = lensBlock(params)
+  return base
 }
 // `during(what, work)`: createOpenWork's, for a run that stands still.
 function makePhotoLoader(images, rasterize, emit, during) {
@@ -221,7 +226,9 @@ function shareGrid({ data, mask, ...grid }) {
 // most of an ortho's time).
 const ORTHO_SURFACE_SHARE = 0.1
 
-export function makeOrthoOps({ rasterize } = {}) {
+// `loadKernel` (injected): → the mosaic's WebAssembly kernel, or null where it cannot be
+// loaded (core/products/orthoKernel.js loadOrthoKernel).
+export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
   // This worker's open operations, for the page to ask when the run stands still
   // (core/products/orthoWatch.js): every wait for the browser, the page or another worker.
   const open = createOpenWork()
@@ -466,6 +473,11 @@ export function makeOrthoOps({ rasterize } = {}) {
             )
           : 0,
         // The lattice cells a map covers: its pixels, at its pixels a cell.
+        // The depth map and the photo's cut that a visit copies into the kernel.
+        scratch:
+          loadKernel && settings.blend === 'mosaic' && !cost
+            ? most(maps.map((m) => m.width * m.height * 4)) + most(kept)
+            : 0,
         sightings: sum(
           maps.map((m) => Math.min(width * height, (m.width * m.height) / (pxPerCell(m) || 1) ** 2) / perPoint),
         ),
@@ -477,6 +489,11 @@ export function makeOrthoOps({ rasterize } = {}) {
       })
       if (!fit.ok) throw userError(memoryRefusal('ortho', fit.needBytes, budget, 'ortho'))
       const { parts, ...rest } = fit.plan
+      // Without copies planned the run opens no kernel (openKernel), and says why.
+      if (loadKernel && settings.blend === 'mosaic' && !rest.scratch)
+        say(
+          `Orthophoto: computing in JavaScript, ${cost ? 'for a limit on the matching cost' : "as the memory budget has no room for the WebAssembly kernels' copies"}`,
+        )
       say(
         `Orthophoto: planned peak ${formatBytes(rest.bytes)}${budget < Infinity ? ` of the ${formatBytes(budget)} it may use` : ''}: ` +
           Object.entries({
@@ -492,7 +509,7 @@ export function makeOrthoOps({ rasterize } = {}) {
           `; ${pluralize(rest.workers, 'worker')}, blocks of ${rest.blockSize}², ` +
           `${pluralize(rest.photoPrefetch, 'photo')} decoded ahead`,
       )
-      return { ...rest, normalBlock }
+      return rest
     }
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
@@ -541,11 +558,13 @@ export function makeOrthoOps({ rasterize } = {}) {
     blockSize: ctx.memory.blockSize,
     normalBlock: ctx.memory.normalBlock,
     cacheBytes: ctx.memory.cacheBytes,
+    photoMost: ctx.memory.photoMost,
     photoBytes: ctx.memory.photoBytes,
     photoExpected: (mi, need) => photoCutBytes(ctx, mi, need),
     mapsResident: !ctx.streamed,
     photoPrefetch: ctx.memory.photoPrefetch,
     groupBlocks: ctx.settings.groupBlocks ?? 'auto',
+    groupMost: ctx.memory.scratch ? kernelGroupMost(ctx.memory.blockBytes, ctx.memory.scratch) : undefined,
     blockBytes: ctx.memory.blockBytes,
     entryBytes: ctx.maps.reduce((n, m) => Math.max(n, ctx.mapBytes(m)), 0),
     // Each photo's EXIF exposure, which the colour balance centres its gains on.
@@ -829,6 +848,33 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
   }
 
+  // The kernel for a run's tiled passes, or null: then they run in JavaScript, with the
+  // same result.
+  async function openKernel(ctx) {
+    if (!loadKernel || !(ctx.memory.scratch > 0)) return null
+    const kernel = await loadKernel()
+    if (!kernel) ctx.warn('the WebAssembly kernels could not be loaded; computing in JavaScript')
+    return kernel
+  }
+
+  // Why a run with a kernel computed in JavaScript, and how loudly to say so: the picture is
+  // the same, only slower, and the last causes should not happen.
+  const HANDED_BACK = {
+    'lens': ['info', 'a lens the kernels do not have (fisheye, refraction, a film transform that is not affine)'],
+    'frame': ['info', 'a block whose frame needs the exact transform'],
+    'colour': ['info', 'a photo that cannot be read, so that its depth map gives the colour'],
+    'whole photo': ['info', 'a photo read whole'],
+    'size': ['warn', 'a photo cut or a depth map larger than the run planned'],
+    'memory': ['warn', 'no memory in the module for the window buffers'],
+    'arrays': ['warn', 'window buffers outside the module'],
+  }
+  function logFallbacks({ kernelFallbacks = {} }, emit) {
+    for (const [cause, times] of Object.entries(kernelFallbacks)) {
+      const [level, why] = HANDED_BACK[cause]
+      emit('log', [`Orthophoto: computing in JavaScript for ${why} (${times}×)`, level, 'Products'])
+    }
+  }
+
   async function generateOrtho([input], { emit }) {
     const ctx = await orthoSetup(input, emit)
     reserve(emit, ctx.memory, 0)
@@ -846,6 +892,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       ctx.frame.toSfm,
       orthoTiledOpts(ctx),
       {
+        kernel: await openKernel(ctx),
         loadImage: ctx.loadImage,
         loadStatsImage: ctx.loadStatsImage,
         spill: ctx.spill,
@@ -870,6 +917,7 @@ export function makeOrthoOps({ rasterize } = {}) {
         },
       },
     )
+    logFallbacks(res, emit)
     const result = await orthoSummary(
       ctx,
       builder,
@@ -971,8 +1019,9 @@ export function makeOrthoOps({ rasterize } = {}) {
       ctx.loadMap,
       ctx.frame.toSfm,
       { ...sharedRunOpts(ctx, plan, groupIndices, claims), stage: 'labels' },
-      { loadImage: ctx.loadImage, onProgress: (d, t) => emit('progress', [d, t]) },
+      { kernel: await openKernel(ctx), loadImage: ctx.loadImage, onProgress: (d, t) => emit('progress', [d, t]) },
     )
+    logFallbacks(res, emit)
     // Every worker reads the labels: in shared memory they are there once.
     if (canShare()) {
       const all = new Uint32Array(new SharedArrayBuffer(4 * res.labels.reduce((n, l) => n + l.runs.length, 0)))
@@ -1066,6 +1115,7 @@ export function makeOrthoOps({ rasterize } = {}) {
           users: mosaic?.users,
         },
         {
+          kernel: await openKernel(ctx),
           photos,
           onProgress: (d, t) => emit('progress', [d, t]),
           onBlock: async (b) => {
@@ -1076,6 +1126,7 @@ export function makeOrthoOps({ rasterize } = {}) {
         },
       )
       await caughtUp(0)
+      logFallbacks(res, emit)
       const { stats: _s, ...rest } = res
       const fig = (l) => (l ? { decoded: l.decoded, scaleSum: l.scaleSum, fellBack: l.fellBack } : null)
       // The group size was the plan's choice, and so are its predictions.

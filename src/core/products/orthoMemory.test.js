@@ -90,6 +90,23 @@ describe('planOrthoMemory', () => {
     expect(need(more) - need({})).toBeCloseTo(bytes, -1)
   })
 
+  // (once a worker: the groups of blocks are sized by the blocks alone)
+  it("counts a kernel's copies at each worker, apart from the bytes of a block", () => {
+    const scratch = 200 * MB
+    const without = plan(Infinity).plan,
+      with_ = plan(Infinity, { scratch }).plan
+    expect(with_.bytes - without.bytes).toBe(with_.workers * scratch)
+    expect(with_.blockBytes).toBe(without.blockBytes)
+  })
+
+  it('gives up the copies before it refuses a run that fits without them', () => {
+    const scratch = 200 * MB,
+      need = plan(1).needBytes
+    expect(plan(need + scratch / 2, { scratch }).plan).toMatchObject({ scratch: 0 })
+    expect(plan(need + 2 * scratch, { scratch }).plan).toMatchObject({ scratch })
+    expect(plan(need - 1, { scratch })).toMatchObject({ ok: false, needBytes: need })
+  })
+
   it('keeps the block side it was given when that is the smallest', () => {
     expect(plan(300 * MB, { normalBlock: 1024 }).needBytes).toBe(plan(300 * MB).needBytes)
   })
@@ -138,7 +155,11 @@ describe('fitOrthoLabels', () => {
       labelBytes: memory.labelBytes + caches + memory.photoBytes + 100 * MB,
     })
     expect(describeLabelFit(memory, most)).toMatch(/was planned: .*workers \d → \d/)
-    for (const p of [some, more, most]) expect(p.bytes).toBeLessThanOrEqual(6 * GB)
+    for (const p of [some, more, most]) {
+      expect(p.bytes).toBeLessThanOrEqual(6 * GB)
+      // (a plan is all a run needs: the one made again carries all of it too)
+      expect(p).toMatchObject({ normalBlock: 2048, photoMost: block.photo, scratch: 0 })
+    }
   })
 
   it('takes what the budget has left first', () => {
@@ -154,6 +175,17 @@ describe('fitOrthoLabels', () => {
     const other = (memory.cacheBytes - memory.least) / 2
     const m = { ...memory, blockBytes: other }
     expect(past(caches, m, 2).cacheBytes).toBeGreaterThanOrEqual(Math.floor(memory.least + other))
+  })
+
+  it("gives up a kernel's copies where the labels leave no room for them", () => {
+    const scratch = 200 * MB
+    const tight = plan(plan(1).needBytes + 2 * scratch, { scratch }).plan
+    // labels with which the smallest plan fits the budget without the copies, not with them
+    const { asked, blockSize, labelCopies } = tight
+    const none = planOrthoMemory({ ...asked, budget: 1, blockSize, labelBytes: 1, scratch: 0 }).needBytes - labelCopies
+    const after = fitOrthoLabels(tight, Math.floor((asked.budget - scratch / 2 - none) / labelCopies))
+    expect(after.scratch).toBe(0)
+    expect(describeLabelFit(tight, after)).toMatch(/computing in JavaScript/)
   })
 
   it('refuses only what no plan with the same result holds, with what that takes', () => {

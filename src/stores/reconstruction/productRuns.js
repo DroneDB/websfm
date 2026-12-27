@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { disabledUuids } from '../../core/imageEnabled.js'
 import {
@@ -739,7 +739,7 @@ export function createProductRuns({
         photos.push({
           uuid: m.uuid,
           name: im.name,
-          url: computeSourceOf(im),
+          url: photoSourceOf(im),
           width: im.meta?.width ?? null,
           height: im.meta?.height ?? null,
           K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },
@@ -1027,13 +1027,14 @@ export function createProductRuns({
       const memory = fitOrthoLabels(plan.memory, labelBytes, plan.groupBlocks)
       const changed = describeLabelFit(plan.memory, memory)
       if (changed) log(`Orthophoto: ${changed}`, 'info', 'Products')
-      if (memory.workers < shares.length) {
+      // With fewer workers, or where the kernels' copies no longer fit: the workers that
+      // labelled go, with what their label pass left behind (a kernel's memory, which it
+      // never gives back); the first holds the GeoTIFF.
+      if (memory.workers < shares.length || memory.scratch < plan.memory.scratch) {
         shares = dealGroupRuns(
           plan.groupMaps.map((maps) => maps.length),
           memory.workers,
         )
-        // The workers left out go, with what their label pass left behind; the first holds
-        // the GeoTIFF.
         releaseIdleWorkers({ keep: [0] })
       }
       plan = { ...plan, memory }

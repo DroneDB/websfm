@@ -34,7 +34,9 @@ describe('addImages with extras and fromStorage', () => {
     projects.projects = [{ id: 'p1', name: 'test', sceneType: 'object' }]
     projects.currentProjectId = 'p1'
     const saved = new Map()
+    const originAtCopy = []
     vi.spyOn(opfs, 'saveImage').mockImplementation(async (_pid, uuid, file) => {
+      originAtCopy.push(useImagesStore().images[0].datasetPath)
       saved.set(uuid, file)
     })
     vi.spyOn(opfs, 'saveImageDerived').mockResolvedValue()
@@ -56,6 +58,7 @@ describe('addImages with extras and fromStorage', () => {
             meta: { videoSource: 'walk.mp4', videoTime: 1.5 },
             dims: { width: 640, height: 360 },
             thumb: new Blob(['t']),
+            origin: { datasetPath: 'v/walk.jpg' },
           },
         ],
       ]),
@@ -65,6 +68,8 @@ describe('addImages with extras and fromStorage', () => {
     const img = store.images[0]
     expect(img.meta).toMatchObject({ width: 640, height: 360, videoSource: 'walk.mp4', videoTime: 1.5 })
     expect(saved.get(img.uuid)).toBe(frame)
+    // Where it came from is on the record before the copy is written.
+    expect(originAtCopy).toEqual(['v/walk.jpg'])
     // The record now reads the project's copy, under the frame's name, and the
     // in-memory frame's URL is revoked so it can be freed.
     expect(opfs.loadImageBlob).toHaveBeenCalledWith('p1', img.uuid)

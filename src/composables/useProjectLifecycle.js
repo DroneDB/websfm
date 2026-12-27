@@ -35,7 +35,8 @@ import { closedElsewhere, isOpenElsewhere } from './projectElsewhere.js'
 import { guardAccess } from './dronedb/guardAccess.js'
 import { importedProjectName } from '../core/io/projectArchive.js'
 import { confirmProjectDeletion } from './confirmProjectDeletion.js'
-import { carryOrigin } from './useProjectMerge.js'
+import { originOf } from './useProjectMerge.js'
+import { linkForNewProject } from '../stores/useProjectsStore.dataset.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
 import { startupChoice } from '../core/startupMemory.js'
@@ -596,24 +597,30 @@ export function useProjectLifecycle({
 
   // Only the photos are read from the project: its project.json names them, and no later
   // format can be assumed to hold anything else where this version looks for it. A photo
-  // that is not there is named and left out. A project of a dataset stays linked to it,
-  // and its photos keep their entries there, so that the ones left out can still come.
+  // of a dataset that is not here keeps its entry and is downloaded; any other photo
+  // that cannot be read is named and left out.
   async function startAgainFromPhotos(id) {
     const entry = visibleProjects.value.find((p) => p.id === id)
     if (!entry) return
+    // First: the picker needs the click that was just made.
+    const folder = await folderForCopy(entry)
+    if (!folder) return
     const data = await opfs.readProject(id)
     const photos = [],
+      absent = [],
       missing = []
     for (const record of data?.images ?? []) {
       const blob = await opfs.loadImageBlob(id, record.uuid).catch(() => null)
-      if (!blob) {
+      if (blob) {
+        const name = record.sourceName ?? record.name
+        photos.push({ record, file: new File([blob], name, { type: blob.type, lastModified: blob.lastModified }) })
+      } else if (entry.dataset && record.datasetPath && record.hash) {
+        absent.push(record)
+      } else {
         missing.push(record.name)
-        continue
       }
-      const name = record.sourceName ?? record.name
-      photos.push({ record, file: new File([blob], name, { type: blob.type, lastModified: blob.lastModified }) })
     }
-    if (!photos.length) {
+    if (!photos.length && !absent.length) {
       showToast(msg('toast.openFailed'), { detail: msg('projectFormat.noPhotos'), kind: 'error', ms: 6000 })
       return
     }
@@ -623,36 +630,49 @@ export function useProjectLifecycle({
       name: importedProjectName(entry.name, names),
       sceneType: data.sceneType ?? entry.sceneType,
       crs: data.crs ?? entry.crs,
+      dirHandle: folder.dirHandle,
       reopen: false,
     })
-    if (!created) return
-    if (entry.dataset) {
-      // The revision of the other copy's files says nothing of this one.
-      const { savedRevision: _revision, conflict: _conflict, ...link } = entry.dataset
-      await setDatasetLink(currentProjectId.value, link)
+    if (!created) {
+      if (!currentProjectId.value) projectPickerOpen.value = true
+      return
     }
+    const newId = currentProjectId.value
+    if (entry.dataset) await setDatasetLink(newId, linkForNewProject(entry.dataset))
+    // Before the copies, so that no save on the way is without them.
+    imagesStore.addAbsentPhotos(absent)
     await imagesStore.addImages(
       photos.map((p) => p.file),
       null,
       {
-        extras: new Map(photos.map(({ record, file }) => [file, { uuid: record.uuid, name: record.name }])),
+        extras: new Map(
+          photos.map(({ record, file }) => [
+            file,
+            { uuid: record.uuid, name: record.name, origin: originOf(record, true) },
+          ]),
+        ),
         allowDuplicates: true,
       },
     )
-    carryOrigin(
-      imagesStore.images,
-      photos.map((p) => p.record),
-      true,
-    )
+    if (currentProjectId.value !== newId) return
+    const order = new Map(data.images.map((record, i) => [record.uuid, i]))
+    imagesStore.images.sort((a, b) => order.get(a.uuid) - order.get(b.uuid))
     await imagesStore.save()
-    if (missing.length) {
-      log(
-        `${pluralize(missing.length, 'photo')} of "${entry.name}" could not be read and ${missing.length === 1 ? 'was' : 'were'} left out: ${missing.join(', ')}`,
-        'warn',
-        'Project',
-      )
-      showToast(msg('projectFormat.photosLeftOut', { n: missing.length }), { kind: 'info', ms: 8000 })
+
+    const uncopied = []
+    for (const { record, file } of photos) {
+      const copy = await opfs.loadImageBlob(newId, record.uuid).catch(() => null)
+      if (copy?.size !== file.size) uncopied.push(record.name)
     }
+    const tell = (list, what, key) => {
+      if (!list.length) return
+      log(`${pluralize(list.length, 'photo')} of "${entry.name}" ${what}: ${list.join(', ')}`, 'warn', 'Project')
+      showToast(msg(key, { n: list.length }), { kind: 'info', ms: 8000 })
+    }
+    tell(missing, 'could not be read and left out', 'projectFormat.photosLeftOut')
+    tell(uncopied, 'could not be copied into the new project', 'projectFormat.photosNotCopied')
+    // Opening it is what finds the originals that are not here and fetches them.
+    if (absent.length) await reopenCurrentProject()
   }
 
   // ── Folder-backed projects ──────────────────────────────────────────────────
@@ -840,15 +860,23 @@ export function useProjectLifecycle({
       log('The project stayed in browser storage; adding the photos there', 'info', 'Project')
   }
 
-  // Duplicate: a browser project's copy goes into browser storage, a folder project's
-  // into a folder the user picks (its data is on disk, often more than the browser
-  // holds). The open project stays open; the copy is in the project list.
+  // Where a project made from `entry` goes: browser storage for a browser project, a
+  // folder the user picks for a folder project (its data is on disk, often more than the
+  // browser holds). → { dirHandle }, or null when none was picked.
+  async function folderForCopy(entry) {
+    if (!isFolderProject(entry)) return { dirHandle: null }
+    const dirHandle = await pickDirectory()
+    return dirHandle && { dirHandle }
+  }
+
+  // Duplicate: the open project stays open; the copy is in the project list.
   async function duplicateProjectById(id) {
     const entry = visibleProjects.value.find((p) => p.id === id)
     if (!entry || refuseWhileBusy('duplicate')) return
     if (id === currentProjectId.value && !(await flushBeforeLeaving('duplicate'))) return
-    const dirHandle = isFolderProject(entry) ? await pickDirectory() : null
-    if (isFolderProject(entry) && !dirHandle) return
+    const folder = await folderForCopy(entry)
+    if (!folder) return
+    const { dirHandle } = folder
     const attempt = (confirmed) =>
       withLoadingOverlay(msg('loading.duplicating'), () =>
         duplicateProject(id, { dirHandle, confirmed, onProgress: fileProgress }),

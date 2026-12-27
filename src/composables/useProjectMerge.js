@@ -22,6 +22,13 @@ import { useGcpsStore } from '../stores/useGcpsStore.js'
 import { usePosesStore } from '../stores/usePosesStore.js'
 import { useLog } from './useLog.js'
 
+/** What a photo of another project keeps of where it came from: the name it had in its
+ *  folder, which ground control files use, and, within one dataset, its entry there. */
+export const originOf = (record, sameDataset) => ({
+  ...(record.originalName ? { originalName: record.originalName } : {}),
+  ...(sameDataset && record.datasetPath ? { datasetPath: record.datasetPath, hash: record.hash } : {}),
+})
+
 // Import ▸ Project into this project: another project's photos, sensors, features,
 // matches, masks, GCP marks and imported camera positions join the open one (the plan:
 // core/io/projectMerge.js). Its products stay behind. Its model either stays behind too
@@ -32,16 +39,11 @@ import { useLog } from './useLog.js'
 // Where photos taken from another project came from, on the records `images` that have
 // their uuids: the name they had in their folder, which ground control files use, and,
 // within one dataset, their entry there.
-export function carryOrigin(images, records, sameDataset) {
+function carryOrigin(images, records, sameDataset) {
   const byUuid = new Map(images.map((im) => [im.uuid, im]))
   for (const record of records) {
     const here = byUuid.get(record.uuid)
-    if (!here) continue
-    if (record.originalName) here.originalName = record.originalName
-    if (sameDataset && record.datasetPath) {
-      here.datasetPath = record.datasetPath
-      here.hash = record.hash
-    }
+    if (here) Object.assign(here, originOf(record, sameDataset))
   }
 }
 

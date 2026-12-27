@@ -150,8 +150,9 @@ export function createIngest({
   }
 
   // `options` (both optional), for files made in the browser rather than picked:
-  //   extras: Map<File, { meta, dims, thumb }> — metadata to merge over EXIF, the
-  //     known pixel size (skips the <img> probe) and a ready list thumbnail;
+  //   extras: Map<File, { meta, dims, thumb, origin }> — metadata to merge over EXIF,
+  //     the known pixel size (skips the <img> probe), a ready list thumbnail and the
+  //     record fields that say where the photo came from;
   //   fromStorage: the originals are in memory (video frames), so once the copy is
   //     read back their URLs are revoked to free them: a long video must not hold
   //     every extracted frame in memory.
@@ -216,6 +217,9 @@ export function createIngest({
       // uuid, sensor and label from the other project, so its features, matches and
       // marks need no renumbering.
       if (given?.uuid) item.uuid = given.uuid
+      // Where it came from, set before anything is saved (composables/useProjectMerge.js
+      // originOf).
+      if (given?.origin) Object.assign(item, given.origin)
       // Keep the immutable source filename separate from the user-editable label.
       // TIFF decoding must not depend on whether a user keeps the .tif extension
       // in the label they choose later.

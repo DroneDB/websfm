@@ -27,7 +27,7 @@ import {
 } from '../core/io/folderProject.js'
 import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
-import { createDatasetProjects } from './useProjectsStore.dataset.js'
+import { createDatasetProjects, linkForNewProject } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { projectRevision } from '../utils/projectFile.js'
 import { DATASET_DOCUMENT_PATH } from '../core/dronedb/projectSummary.js'
@@ -866,17 +866,7 @@ export const useProjectsStore = defineStore('projects', () => {
         createdWithVersion: entry.createdWithVersion ?? null,
         ...(dirHandle ? { storage: STORAGE_FOLDER, folderName: dirHandle.name } : {}),
         ...ownerFields(),
-        // A new project: it belongs to the same dataset, but is saved there as a new file.
-        ...(entry.dataset
-          ? {
-              dataset: {
-                org: entry.dataset.org,
-                ds: entry.dataset.ds,
-                limits: entry.dataset.limits,
-                limitsScope: entry.dataset.limitsScope ?? null,
-              },
-            }
-          : {}),
+        ...(entry.dataset ? { dataset: linkForNewProject(entry.dataset) } : {}),
       }
       await opfs.updateProject(newId, (data) => ({ ...data, ...withoutLocalFields(copy) }))
       projects.value.push(copy)

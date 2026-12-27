@@ -16,4 +16,6 @@ export default {
   noPhotos: 'The project has no photos to start again from',
   photosLeftOut:
     '{n, plural, one {# photo could not be read and was left out} other {# photos could not be read and were left out}}',
+  photosNotCopied:
+    '{n, plural, one {# photo could not be copied into the new project: free storage and start again} other {# photos could not be copied into the new project: free storage and start again}}',
 }

@@ -21,6 +21,10 @@ import { version as appVersion } from '../../package.json'
 // Only what is given: an omitted field keeps its value in the link.
 const defined = (object) => Object.fromEntries(Object.entries(object).filter(([, v]) => v !== undefined))
 
+/** What a new project made from one of a dataset takes of its link: the same dataset,
+ *  where it is saved as a new file. */
+export const linkForNewProject = ({ org, ds, limits, limitsScope = null }) => ({ org, ds, limits, limitsScope })
+
 export function createDatasetProjects({
   projects,
   visibleProjects,

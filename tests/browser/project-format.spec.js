@@ -141,8 +141,8 @@ for (const [format, openBeside] of [
   }) => {
     await page.goto('/')
     await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
-    // A project of that format in the project list, of a dataset, with two photos of which
-    // one is not there.
+    // A project of that format in the project list, saved to a dataset, with three photos
+    // of which two are not there: one has its entry in the dataset.
     const id = await page.evaluate(
       async ([format, openBeside]) => {
         const opfs = await import('/src/utils/opfs.js')
@@ -160,9 +160,10 @@ for (const [format, openBeside] of [
           images: [
             { id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg', datasetPath: 'f/IMG_1.jpg', hash: 'h1' },
             { id: 'b', uuid: 'photo-2', name: 'IMG_2.jpg', datasetPath: 'f/IMG_2.jpg', hash: 'h2' },
+            { id: 'c', uuid: 'photo-3', name: 'IMG_3.jpg' },
           ],
         }))
-        await projects.setDatasetLink(id, { org: 'acme', ds: 'quarry', path: 'p/Old.websfm' })
+        await projects.setDatasetLink(id, { org: 'acme', ds: 'quarry', path: 'p/Old.websfm', savedHash: 's' })
         const current = await projects.createProject('Current', 'aerial', 'EPSG:32617')
         projects.endSwitch()
         if (!openBeside) await projects.deleteProjectById(current)
@@ -186,18 +187,102 @@ for (const [format, openBeside] of [
     expect(await filesOf(page, id)).toEqual(before)
 
     await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
+    // The photo of the dataset that is not here is waited for, not dropped. The new project
+    // is saved to the dataset as a file of its own, beside the old one.
     await expect
       .poll(() =>
-        page.evaluate(async () => {
+        page.evaluate(async (old) => {
+          const opfs = await import('/src/utils/opfs.js')
           const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
           const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+          const { defaultSaveTarget } = await import('/src/core/dronedb/saveTarget.js')
           const projects = useProjectsStore()
-          const images = useImagesStore().images.map((im) => [im.name, im.datasetPath, im.hash])
-          return [projects.currentProjectName, projects.currentProject?.dataset?.ds, images]
-        }),
+          const { currentProject } = projects
+          const images = useImagesStore().images
+          const stored = currentProject && (await opfs.readProject(currentProject.id))
+          return {
+            name: currentProject?.name,
+            link: currentProject?.dataset,
+            target: defaultSaveTarget(currentProject?.name, currentProject?.dataset).name,
+            images: images.map((im) => [im.name, im.datasetPath, im.hash, im.sourceMissing]),
+            stored: stored?.images.map((im) => [im.name, im.datasetPath]),
+            old: projects.projects.find((p) => p.id === old).dataset.savedHash,
+          }
+        }, id),
       )
-      .toEqual(['Old block (imported)', 'quarry', [['IMG_1.jpg', 'f/IMG_1.jpg', 'h1']]])
+      .toEqual({
+        name: 'Old block (imported)',
+        link: { org: 'acme', ds: 'quarry', limitsScope: null },
+        target: 'Old block (imported).websfm',
+        images: [
+          ['IMG_1.jpg', 'f/IMG_1.jpg', 'h1', false],
+          ['IMG_2.jpg', 'f/IMG_2.jpg', 'h2', true],
+        ],
+        stored: [
+          ['IMG_1.jpg', 'f/IMG_1.jpg'],
+          ['IMG_2.jpg', 'f/IMG_2.jpg'],
+        ],
+        old: 's',
+      })
     await expect(page.locator('.toast', { hasText: '1 photo could not be read' })).toBeVisible()
     expect(await filesOf(page, id)).toEqual(before)
   })
 }
+
+test('a project of another format in a folder starts again into another folder', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
+  // The folders are directories of this origin's storage, which the picker hands out: the
+  // one that holds the old project first, then an empty one.
+  const id = await page.evaluate(async () => {
+    const opfs = await import('/src/utils/opfs.js')
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const projects = useProjectsStore()
+    const root = await navigator.storage.getDirectory()
+    const old = await root.getDirectoryHandle('old', { create: true })
+    const { id } = await projects.createFolderProject('Old block', 'aerial', 'EPSG:32617', old)
+    projects.endSwitch()
+    const canvas = new OffscreenCanvas(64, 48)
+    canvas.getContext('2d').fillRect(8, 8, 20, 20)
+    await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
+    const data = await opfs.readProject(id)
+    await opfs.updateProject(id, () => ({
+      ...data,
+      formatVersion: 5,
+      images: [{ id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg' }],
+    }))
+    const current = await projects.createProject('Current', 'aerial', 'EPSG:32617')
+    projects.endSwitch()
+    await projects.deleteProjectById(current)
+    const picks = [old, await root.getDirectoryHandle('new', { create: true })]
+    window.showDirectoryPicker = async () => picks.shift()
+    return id
+  })
+  const before = await filesOf(page, id)
+  const open = () =>
+    page.evaluate((id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id), id)
+  const dialog = page.getByRole('dialog', { name: 'Project from another version' })
+  const state = () =>
+    page.evaluate(async () => {
+      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+      const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+      const { useModalsStore } = await import('/src/stores/useModalsStore.js')
+      const { currentProject } = useProjectsStore()
+      return {
+        folder: currentProject?.folderName ?? null,
+        images: useImagesStore().images.map((im) => im.name),
+        list: useModalsStore().projectPickerOpen,
+      }
+    })
+
+  // The old project's own folder is refused, and the list is there again.
+  await open()
+  await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
+  await expect(page.locator('.toast', { hasText: 'already' })).toBeVisible()
+  await expect.poll(state).toEqual({ folder: null, images: [], list: true })
+
+  await open()
+  await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
+  await expect.poll(state).toEqual({ folder: 'new', images: ['IMG_1.jpg'], list: false })
+  expect(await filesOf(page, id)).toEqual(before)
+})

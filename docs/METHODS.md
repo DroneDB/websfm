@@ -575,15 +575,19 @@ loose fit can sit far off and pass both: only part of its matches, spread over m
 disagrees. So after them the check reads, over all of a camera's verified pairs, the share
 of matches within the pair check's epipolar tolerance of the two solved poses. A camera
 below 75 % (`minSupport`; taken one at a time, least first, so that a good neighbour is not
-named for the pairs it has with a misplaced one) is resected once more (P3P + MSAC) from the
-points that two or more other cameras hold on their own. It takes the new pose only when at
-least 75 % of its matches fit with it; then the points it saw are filtered, completed and
-triangulated, and the model is adjusted. Otherwise it stays where it is, and a warning names
-it. No camera is left out for this test: well placed photos stay below the share where the
-model around them is wrong or the scene repeats. On 30 subsets of Waterbury without camera
-positions (5 % of the photos left out), two had cameras 32 to 113 m from their place; with
-this step none of the two has. It does not repair a model that is wrong as a whole, which
-two other subsets had.
+named for the pairs it has with a misplaced one), or one the two tests above flag in the
+model as it is after the re-registration, is in doubt. It is resected once more (P3P + MSAC)
+from the points that two or more cameras not in doubt hold on their own; cameras in doubt
+give no points and no votes to each other. It takes the new pose only when it was below the
+share and at least 75 % of the same matches fit with it; then the points it saw are
+filtered, completed and triangulated, the model is adjusted, and the check runs again, as a
+move changes what the neighbours are judged by (a camera moves once at most). When the new
+pose sees those points where the old one does, within the epipolar tolerance, the place is
+confirmed, which the log says at info level: photos taken while the camera turned, or beside
+repeated structure, can stay below the share where they belong. Only a camera whose
+resection disagrees or fails is named in a warning. No camera is left out for this test. The
+photos of a camera rig get no second look, as they share one pose per capture. It does not
+repair a model that is wrong as a whole.
 
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while
 images still link to the model usually means a slightly wrong focal plus a structure gap,

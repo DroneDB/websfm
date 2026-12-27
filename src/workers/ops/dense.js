@@ -390,19 +390,40 @@ export function makeDenseOps({ rasterize }) {
     // Neighbours' first-pass depth planes, read on demand; neighbouring captures share most
     // sources, so the most recent DENSE_TUNING.geomDepthCache are kept.
     const srcDepthCache = new Map()
-    const firstPassDepth = async (uuid) => {
+    const firstPassDepth = (uuid) => {
       const entry = geomFrom.get(uuid)
       if (!entry) return null
+      // The promise is kept, so that two maps that ask at once read a plane once.
       let d = srcDepthCache.get(uuid)
       if (d) {
         srcDepthCache.delete(uuid)
       } else {
-        d = (await readDepthOnly(entry)).depth
+        d = readDepthOnly(entry).then((m) => m.depth)
         while (srcDepthCache.size >= DENSE_TUNING.geomDepthCache)
           srcDepthCache.delete(srcDepthCache.keys().next().value)
       }
       srcDepthCache.set(uuid, d)
       return d
+    }
+    // What the geometric pass reads of map `i`: its first-pass planes and its sources'
+    // depths. The next maps' are read while this one matches.
+    const readGeomInputs = async (i) => {
+      const entry = geomFrom.get(images[i].uuid)
+      const [ph, srcDepth] = await Promise.all([
+        entry ? readDepthFiles(entry) : null,
+        Promise.all(srcUuidsByImg.get(i).map(firstPassDepth)),
+      ])
+      return { ph, srcDepth }
+    }
+    const geomAhead = new Map() // image index → the promise of its inputs
+    const geomInputsOf = (i) => {
+      let p = geomAhead.get(i)
+      if (!p) {
+        p = readGeomInputs(i)
+        p.catch(() => {}) // awaited by its map
+        geomAhead.set(i, p)
+      }
+      return p
     }
     {
       // A slow GPU (an integrated one): its second map (the first pays the shader's
@@ -477,8 +498,10 @@ export function makeDenseOps({ rasterize }) {
           })
         }
 
-        // The next map's images decode and warp while this one matches.
+        // The next map's images decode and warp while this one matches, and the geometric
+        // pass reads the planes of the next two.
         prefetch(k + 1)
+        if (geomFrom) for (const j of order.slice(k, k + 3)) if (srcUuidsByImg.get(j).length) geomInputsOf(j)
         // Always stream depthMapForImage's own log (coarse-to-fine plan, debug level).
         const logHooks = {
           onLog: (m, l, c) => emit('log', [`${img.name}: ${m}`, l, c]),
@@ -532,11 +555,10 @@ export function makeDenseOps({ rasterize }) {
             logHooks,
             geomInputs: geomFrom
               ? async () => {
-                  const entry = geomFrom.get(img.uuid)
-                  const ph = entry ? await readDepthFiles(entry) : null
-                  firstRgb = ph?.rgb ?? null
-                  const srcDepth = await Promise.all(srcUuids.map(firstPassDepth))
-                  return { ph, srcDepth }
+                  const inputs = await geomInputsOf(i)
+                  geomAhead.delete(i)
+                  firstRgb = inputs.ph?.rgb ?? null
+                  return inputs
                 }
               : null,
             canProbe,

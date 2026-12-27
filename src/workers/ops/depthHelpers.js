@@ -20,6 +20,11 @@ const spawnHelper = () =>
 // while it loads) counts as dead; each message of it starts the wait again, so that a slow
 // computer does not end a helper that works through its queue. `onFailure(reason)` is told
 // when a loaded helper dies.
+// The limit (DENSE_TUNING.depthHelperTimeoutMs, 120 s) is against a job that never ends,
+// and against a helper that ends without a sign. The slowest job measured is the finishing
+// of a map: 0.34 s for 1.1 megapixels on a loaded workstation, so about 5 s for the largest
+// a helper gets (16 megapixels; larger ones run in tiles, without helpers). 120 s is over
+// twenty times that.
 function startHelper(spawn, timeoutMs, onFailure) {
   return new Promise((resolve) => {
     let worker

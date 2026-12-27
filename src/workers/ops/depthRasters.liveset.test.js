@@ -5,10 +5,11 @@ import { peakLiveRasterBytes } from '../../core/dense/memBudget.js'
 // The memory plan replays the depth loop's raster cache (memBudget.js peakLiveRasterBytes):
 // it must charge at least what the cache itself holds at its peak, its own ledger, when
 // driven the way workers/ops/dense.js drives it (each map's rasters awaited, the next
-// map's prefetched, each map finished, its rasters released, behind the loop).
+// map's prefetched, each map finished, its rasters released, behind the loop, `lag` of
+// them waiting at most).
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-async function driveLoop({ n, views, sizes, seed }) {
+async function driveLoop({ n, views, sizes, seed, lag }) {
   let s = seed
   const rnd = () => (s = (s * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
   const images = sizes.map(([w, h], i) => ({
@@ -34,10 +35,10 @@ async function driveLoop({ n, views, sizes, seed }) {
     srcUuidsByImg,
     maxDim: 1e9,
   })
-  let postChain = Promise.resolve(),
-    postBehind = Promise.resolve()
+  let postChain = Promise.resolve()
+  const handingOver = []
   for (let k = 0; k < n; k++) {
-    await postBehind
+    while (handingOver.length > lag) await handingOver.shift()
     const i = order[k]
     const srcUuids = srcUuidsByImg.get(i)
     if (srcUuids.length === 0) {
@@ -52,13 +53,13 @@ async function driveLoop({ n, views, sizes, seed }) {
       await delay(rnd() * 6) // filtering and the page's save, sometimes slower than a map
       releaseAfter(i)
     }
-    postBehind = postChain
     postChain = postChain.then(finishMap)
+    handingOver.push(postChain)
   }
   await postChain
   const uses = order.map((i) => [i, ...views[i]])
   const bytes = sizes.map(([w, h]) => 5 * w * h)
-  return { measured: ledger.peak(), planned: peakLiveRasterBytes(bytes, uses) }
+  return { measured: ledger.peak(), planned: peakLiveRasterBytes(bytes, uses, lag) }
 }
 
 describe('the planned raster peak against the raster cache', () => {
@@ -78,8 +79,10 @@ describe('the planned raster peak against the raster cache', () => {
         }
         return [...set]
       })
-      const { measured, planned } = await driveLoop({ n, views, sizes, seed: 1 + trial })
-      expect(planned, `trial ${trial}`).toBeGreaterThanOrEqual(measured)
+      for (const lag of [1, 2]) {
+        const { measured, planned } = await driveLoop({ n, views, sizes, seed: 1 + trial, lag })
+        expect(planned, `trial ${trial}, lag ${lag}`).toBeGreaterThanOrEqual(measured)
+      }
     }
   })
 })

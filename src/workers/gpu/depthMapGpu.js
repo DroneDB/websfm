@@ -135,9 +135,16 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 //
 // A call that fails with another on the device, or with planes kept on it, is made once
 // more alone: the other is waited for and the kept planes are given up first. A lost device
-// is then a new one.
+// is then a new one. The run is told (watchRetries), and goes on with one map at a time and
+// nothing kept, so that whatever failed cannot come back with every pair of maps.
 let gpuTurn = Promise.resolve()
 const running = new Set() // the calls from their turn to their end: { shared, done }
+let onRetry = null // the run's listener of calls made again
+
+/** Tell `listener(error)` of each call that is made once more (null: nobody). */
+export function watchRetries(listener) {
+  onRetry = listener
+}
 
 export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
   const args = [refGray, refW, refH, refK, sources, opts]
@@ -146,6 +153,7 @@ export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opt
   } catch (err) {
     if (!err?.tryAlone) throw err
     console.warn?.('depth maps: GPU error; trying the call once more, alone', err)
+    onRetry?.(err)
     return inTurn(args, true)
   }
 }
@@ -184,7 +192,11 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) 
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
   // would be skipped; an error computes it on the CPU (workers/ops/depthBackend.js).
-  if (!state) throw new Error(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
+  if (!state) {
+    const gone = new Error(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
+    gone.deviceLost = true
+    throw gone
+  }
   // Every buffer and texture the map makes is destroyed however the run ends: a failed
   // GPU run falls back to the CPU (workers/ops/dense.js), and its state and cost buffers
   // (20 bytes a pixel) would otherwise hold GPU memory until a garbage collection. An
@@ -215,7 +227,7 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) 
         ? new Error(err.message + lost, { cause: err })
         : err
     // For the count of GPU errors (workers/ops/depthBackend.js): one loss is one error.
-    if (state.lossInfo && said instanceof Object) said.lostDevice = state.device
+    if (state.lossInfo && said instanceof Object) said.deviceLost = true
     throw said
   } finally {
     for (const r of owned) r.destroy()

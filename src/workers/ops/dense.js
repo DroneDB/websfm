@@ -26,7 +26,7 @@ import { hasDistortion } from '../../core/sfm/distortion.js'
 import { fisheyeCanvas } from '../../core/products/undistort.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
-import { keepSourcePlanes } from '../gpu/depthMapGpu.js'
+import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
 import {
   projectDensePeakBytes,
   workingPixels,
@@ -309,9 +309,17 @@ export function makeDenseOps({ rasterize }) {
     const used = [...new Set(rasterUses.flat())]
     // The halvings and kernel masks beside the rasters held at once, which the plan's
     // raster figure leaves out; and, in the geometric pass, the photos kept for it.
-    const derivedBytes = peakLiveRasterBytes(
-      workPixels.map((px, i) => keptPhotoBytes(px, masked[i]) - px * (masked[i] ? 2 : 1)),
-      rasterUses,
+    const derived = workPixels.map((px, i) => keptPhotoBytes(px, masked[i]) - px * (masked[i] ? 2 : 1))
+    const derivedBytes = peakLiveRasterBytes(derived, rasterUses)
+    // What a second finished map waiting holds longer, of rasters and of what is beside them.
+    const rasters = depthRasterBytes(
+      workPixels,
+      images.map((im) => !!im.grey),
+      masked,
+    )
+    const heldLonger = [rasters, derived].reduce(
+      (a, bytes) => a + peakLiveRasterBytes(bytes, rasterUses, 2) - peakLiveRasterBytes(bytes, rasterUses),
+      0,
     )
     const heldBytes = input.geomFrom ? keptRasters.bytes : 0
     const keptWanted = keepFor ? used.reduce((a, i) => a + keptPhotoBytes(workPixels[i], masked[i]), 0) : 0
@@ -329,13 +337,19 @@ export function makeDenseOps({ rasterize }) {
       secondCallBytes: proj.gpu + 4 * largest * ((settings.planarPrior ? 8 : 0) + (settings.geomPass ? maxSources : 0)),
       // A map's planes, the copy a helper finishes and the finished one.
       mapBytes: 60 * largest,
+      lagBytes: 60 * largest + heldLonger,
       keptWanted,
+      // The geometric pass of a GPU run reads a map's first-pass planes (depth, cost,
+      // colours and its normals decoded, 23 B/px) and its sources' depths before its turn.
+      maxAhead: input.geomFrom && onGpu ? 2 : 0,
+      aheadBytes: (23 + 4 * maxSources) * largest,
       gpuWanted: onGpu ? Math.min(DENSE_TUNING.depthGpuCacheBytes, gpuWanted) : 0,
     })
     emit('log', [
       `Depth maps: beside the plan, ${pluralize(extras.helpers, 'helper')}, ` +
         `${extras.overlap ? 'two maps' : 'one map'} in flight, ` +
         (keepFor ? `${formatBytes(extras.keptBytes)} of ${formatBytes(keptWanted)} of photos kept, ` : '') +
+        (input.geomFrom ? `${pluralize(extras.ahead, 'map')} read ahead, ` : '') +
         `${formatBytes(extras.gpuBytes)} of planes on the GPU`,
       extras.keptBytes < keptWanted ? 'info' : 'debug',
       'Dense',
@@ -352,6 +366,19 @@ export function makeDenseOps({ rasterize }) {
     else keptRasters.start(extras.keptBytes)
     keepSourcePlanes(extras.gpuBytes)
     cleanups.push(() => keepSourcePlanes(0))
+    // A GPU call made again (depthMapGpu.js): one map at a time for the rest of this pass.
+    let callsAlone = false
+    watchRetries((err) => {
+      if (!callsAlone)
+        emit('log', [
+          `Depth maps: a GPU call failed and was made again (${err?.message ?? err}) — ` +
+            'one map at a time for the rest of this pass',
+          'warn',
+          'Dense',
+        ])
+      callsAlone = true
+    })
+    cleanups.push(() => watchRetries(null))
     if (helpers.count)
       emit('log', [
         `Depth maps: photos prepared, priors built and maps finished on ${helpers.count} helper workers`,
@@ -467,9 +494,15 @@ export function makeDenseOps({ rasterize }) {
       // it reads back. Two maps at once at most, their GPU work one call at a time
       // (depthMapGpu.js), and only where the budget holds both (`extras.overlap`). Not
       // before the GPU is settled on (its check and the slow-GPU probe, on the first maps)
-      // and not after a GPU error.
+      // and not after a GPU error or a call made again.
       const mayOverlap = () =>
-        extras.overlap && helpers.count > 0 && bk.backend && !bk.probe && bk.gpuMaps >= 2 && !bk.gpuFallbacks
+        extras.overlap &&
+        helpers.count > 0 &&
+        bk.backend &&
+        !bk.probe &&
+        bk.gpuMaps >= 2 &&
+        !bk.gpuFallbacks &&
+        !callsAlone
       const matching = [] // the maps matching, the older first
       let matchedAt = 0
       let postChain = Promise.resolve(),
@@ -524,9 +557,10 @@ export function makeDenseOps({ rasterize }) {
         }
 
         // The next map's images decode and warp while this one matches, and the geometric
-        // pass reads the planes of the next two.
+        // pass reads the planes of as many maps ahead as the plan has room for.
         prefetch(k + 1)
-        if (geomFrom) for (const j of order.slice(k, k + 3)) if (srcUuidsByImg.get(j).length) geomInputsOf(j)
+        if (geomFrom)
+          for (const j of order.slice(k, k + 1 + extras.ahead)) if (srcUuidsByImg.get(j).length) geomInputsOf(j)
         // Always stream depthMapForImage's own log (coarse-to-fine plan, debug level).
         const logHooks = {
           onLog: (m, l, c) => emit('log', [`${img.name}: ${m}`, l, c]),

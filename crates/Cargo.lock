@@ -324,6 +324,7 @@ version = "0.1.0"
 dependencies = [
  "nalgebra",
  "poisson_reconstruction",
+ "rayon",
  "wasm-bindgen",
 ]
 
@@ -501,6 +502,7 @@ dependencies = [
  "nalgebra",
  "nalgebra-sparse",
  "parry3d-f64",
+ "rayon",
 ]
 
 [[package]]

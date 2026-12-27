@@ -1,5 +1,6 @@
 use crate::hgrid::HGrid;
 use crate::marching_cubes::{march_cube_idx, MeshBuffers};
+use crate::par;
 use crate::poisson_layer::PoissonLayer;
 use crate::poisson_vector_field::PoissonVectorField;
 use crate::polynomial::{eval_bspline, eval_bspline_diff};
@@ -200,19 +201,18 @@ impl PoissonReconstruction {
         if let Some(last_layer) = self.layers.last() {
             let grid_origin = *last_layer.grid.origin();
             let leaf_width = last_layer.grid.cell_width();
+            if par::threads() > 1 {
+                self.eval_leaf_corners(last_layer, &mut corners);
+            }
             // Check all the existing leaves.
             let mut eval_cell = |key: Point3<i64>,
                                  visited: &mut FastMap<Point3<i64>, bool>,
                                  corners: &mut FastMap<Point3<i64>, Real>| {
-                let cell_center = last_layer.grid.cell_center(&key);
-                let cell_width = Vector3::repeat(last_layer.grid.cell_width() / 2.0);
-                let aabb = Aabb::from_half_extents(cell_center, cell_width);
+                let aabb = cell_box(last_layer, &key);
                 let mut vertex_values = [0.0; 8];
 
                 for (pt, val) in aabb.vertices().iter().zip(vertex_values.iter_mut()) {
-                    let corner_key = Point3::from(
-                        (pt - grid_origin).map(|e| (e / leaf_width).round() as i64),
-                    );
+                    let corner_key = corner_key(pt, &grid_origin, leaf_width);
                     *val = *corners.entry(corner_key).or_insert_with(|| self.eval(pt));
                 }
 
@@ -274,9 +274,41 @@ impl PoissonReconstruction {
     }
 }
 
+/// The box of a cell of a layer.
+fn cell_box(layer: &PoissonLayer, key: &Point3<i64>) -> Aabb {
+    let half_width = Vector3::repeat(layer.grid.cell_width() / 2.0);
+    Aabb::from_half_extents(layer.grid.cell_center(key), half_width)
+}
+
+/// The lattice point a cell corner lies on, the key of the corner cache.
+fn corner_key(corner: &Point3<Real>, origin: &Point3<Real>, width: Real) -> Point3<i64> {
+    Point3::from((corner - origin).map(|e| (e / width).round() as i64))
+}
+
+impl PoissonReconstruction {
+    /// Evaluates the corners of the leaf cells together, before the walk reads them one
+    /// by one. (Vendored patch.) Cells that share a corner can name it by points that
+    /// differ in the last bit, so each is evaluated at the point of the first cell that
+    /// has it, in the order of the walk: the values the walk would have cached.
+    fn eval_leaf_corners(&self, leaves: &PoissonLayer, corners: &mut FastMap<Point3<i64>, Real>) {
+        let (origin, width) = (*leaves.grid.origin(), leaves.grid.cell_width());
+        let mut open: Vec<(Point3<i64>, Point3<Real>, Real)> = Vec::new();
+        for cell in leaves.cells_qbvh.raw_proxies() {
+            for pt in cell_box(leaves, &cell.data.cell).vertices() {
+                let key = corner_key(&pt, &origin, width);
+                if corners.insert(key, 0.0).is_none() {
+                    open.push((key, pt, 0.0));
+                }
+            }
+        }
+        par::for_each_mut(&mut open, |_, (_, pt, value)| *value = self.eval(pt));
+        corners.extend(open.iter().map(|&(key, _, value)| (key, value)));
+    }
+}
+
 /// Staged driver for the Screened Poisson solve. [`PoissonReconstruction::from_points_and_normals`]
 /// runs build → per-layer solve → finish in one call; this type exposes those phases
-/// separately so a caller that cannot use threads (the wasm build strips rayon) can
+/// separately so a caller that cannot use threads (the plain wasm build) can
 /// report progress between multigrid levels and keep the largest uninterruptible unit
 /// of work down to a single layer solve.
 pub struct PoissonBuilder {
@@ -406,9 +438,10 @@ impl PoissonBuilder {
         // Only the screening term reads it, and only for a layer still to come.
         if self.screening != 0.0 && self.next_layer < self.layers.len() {
             let layer = &self.layers[i];
-            for (acc, pt) in self.coarse_at_points.iter_mut().zip(&self.points) {
-                *acc += layer.eval_triquadratic(pt);
-            }
+            let points = &self.points;
+            par::for_each_mut(&mut self.coarse_at_points, |i, acc| {
+                *acc += layer.eval_triquadratic(&points[i]);
+            });
         }
         if self.next_layer < self.layers.len() {
             self.prolonged =
@@ -452,15 +485,20 @@ impl PoissonBuilder {
         let mut total_weight = 0.0;
         let mut support_sum = 0.0;
         let mut support_total = 0.0;
-        for (i, (pt, w)) in self.points.iter().zip(self.vector_field.densities.iter()).enumerate() {
-            // `isovalue` is still 0 here, so this is the raw implicit function.
-            let value = result.eval(pt);
-            isovalue += value / *w;
-            total_weight += 1.0 / *w;
-            let s = weights.get(i).copied().unwrap_or(1.0);
-            support_sum += value * s;
-            support_total += s;
-        }
+        // `isovalue` is still 0 here, so these are the raw implicit function.
+        par::in_order(
+            self.points.len(),
+            || 0.0,
+            |i, value| *value = result.eval(&self.points[i]),
+            |i, &mut value| {
+                let w = self.vector_field.densities[i];
+                isovalue += value / w;
+                total_weight += 1.0 / w;
+                let s = weights.get(i).copied().unwrap_or(1.0);
+                support_sum += value * s;
+                support_total += s;
+            },
+        );
         result.isovalue = if total_weight != 0.0 {
             isovalue / total_weight
         } else {

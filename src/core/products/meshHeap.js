@@ -1,11 +1,9 @@
 // The heap of a screened Poisson solve (crates/mesh), by a replay of what it allocates. Pure.
 //
 // A WebAssembly heap never shrinks, and it grows by each block that fits in no gap. Most of
-// a solve's is the matrix of the finest level: two arrays that double as they fill, each
-// time in a new block while the old one still stands. Whether an array of 2 GiB then falls
-// in the gap of the smaller ones or on top of the heap depends on where a few MB of other
-// blocks lie, so two octrees with the same counts can differ by a fifth. The replay tries
-// several such arrangements, and the plan takes the largest.
+// a solve's is the matrix of the finest level: two arrays, made at their size. Where they fall
+// depends on where a few MB of other blocks lie, so two octrees with the same counts can
+// differ. The replay tries several such arrangements, and the plan takes the largest.
 
 const pow2 = (n) => 2 ** Math.ceil(Math.log2(n))
 
@@ -77,7 +75,7 @@ class Heap {
 
 /** The heap of one solve in one arrangement (`samples`, `levels`: meshMemory.js octreeLoad).
  *  The bytes are those of the structures of crates/mesh, in its order. */
-function replay({ samples, levels }, bits, open, { gridFirst, pinned = 0, beside = 0, halved = false }) {
+function replay({ samples, levels }, bits, open, { gridFirst, pinned = 0, beside = 0, halved = false, full = false }) {
   const word = bits / 8
   const heap = new Heap(2 ** 20)
   const free = (...blocks) => blocks.forEach((b) => heap.give(b))
@@ -129,14 +127,12 @@ function replay({ samples, levels }, bits, open, { gridFirst, pinned = 0, beside
     if (halved && l === 0) heap.halve()
     if (beside && l < 2) heap.take(beside * levels[0].nodes)
     const rows = heap.take(word * nodes)
+    // The matrix is made at its size, which the solver counts before. A block that the room
+    // at the end of the heap misses by a little grows the heap by the whole block.
+    if (full && l === 0) heap.top = heap.bytes
+    const index = heap.take(word * entries),
+      values = heap.take(8 * entries)
     const near = array(Math.min(samples, crowd), 128) // the samples around a node
-    let index = null,
-      values = null
-    for (let room = 4; ; room *= 2) {
-      index = heap.resize(index, room * word)
-      values = heap.resize(values, room * 8)
-      if (room >= entries) break
-    }
     const [solution, ...vectors] = [0, 1, 2, 3].map(() => heap.take(8 * nodes))
     free(...vectors, rows, near, index, values, weights[l])
     weights[l] = solution
@@ -194,17 +190,18 @@ const OPEN_CELLS = 400
 // The arrangements: the order in which two tables grow, which follows the samples, and small
 // blocks that stay, in bytes per node of the finest level: `pinned` between the octree and
 // the matrices, `beside` before each of the two largest matrices, `halved` in the middle of
-// the gap that the last matrix finds.
+// the gap that the last matrix finds; `full`: the heap ends at its last block when the last
+// matrix is made.
 const ARRANGEMENTS = [false, true].flatMap((gridFirst) => [
   ...[0, 2, 4, 6, 8, 12, 16, 20, 24, 28].map((pinned) => ({ gridFirst, pinned })),
   ...[1, 2, 3, 4, 5, 6].map((beside) => ({ gridFirst, beside })),
   { gridFirst, halved: true },
+  { gridFirst, full: true },
 ])
-// For what no arrangement has. 51 solves of three aerial scenes, a close-range one and three
-// made ones, whole and in parts, from 70 thousand to 4.3 million nodes in both builds
-// (Chrome 159), peaked at 0.69 to 0.99 of the figure with it. Of 59 random clouds solved
-// after it was set none passed it; of 58 before the last arrangements two did, by up to a tenth.
-// A solve of a few MB can.
+// For what no arrangement has. 195 solves in Chrome 159, in both builds: three aerial scenes and
+// an object at two qualities, parts of their clouds, surfaces that nothing ends, three made
+// clouds and 72 random ones, from 17 thousand to 4.3 million nodes. None
+// passed the figure with it; the scenes and their parts peaked at 0.92 to 0.98 of it.
 const MARGIN = 1.02
 
 /** Whether the surface of a solve with these arguments goes on past the samples: the support

@@ -2,8 +2,11 @@
 // `sftp` that reach a folder instead of C:\websfm-bench, and what the agent asks of Windows
 // (powercfg, taskkill, PowerShell, nvidia-smi, npm, Python), answered from files.
 //   node fakeWindows.mjs <program> <arguments>     in the state folder $FAKE_WINDOWS
+//   node --import fakeWindows.mjs <program of the agent folder>     which gets the answers of
+//   Windows in its own process: a run asks some forty times, and starting Node for each took
+//   most of a test's time.
 
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import childProcess, { execFile, execFileSync, spawn } from 'node:child_process'
 import {
   appendFileSync,
   chmodSync,
@@ -16,8 +19,10 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { answerOf } from './ssh.mjs'
 
 const PROGRAMS = [
@@ -32,6 +37,8 @@ const PROGRAMS = [
   'python',
 ]
 const CLI = join(import.meta.dirname, 'cli.mjs')
+// Before a program of the agent folder: Windows is played for it.
+const ON_WINDOWS = ['--import', import.meta.filename]
 
 /**
  * Loaded into a program of the agent that `start` runs: the calls of node:fs named in
@@ -97,14 +104,17 @@ export function fakeLaptop() {
     /** One command of ctl.mjs → its answer. */
     ctl: (...words) =>
       new Promise((done) => {
-        const child = execFile(process.execPath, [at('agent/test/ctl.mjs'), ...words], { env }, (_, out) =>
-          done(answerOf(out)),
+        const child = execFile(
+          process.execPath,
+          [...ON_WINDOWS, at('agent/test/ctl.mjs'), ...words],
+          { env },
+          (_, out) => done(answerOf(out)),
         )
         child.stdin.end()
       }),
     /** A program of the agent folder that goes on beside the test, with `trouble` in its environment. */
     start: (file, words, trouble = {}) =>
-      spawn(process.execPath, ['--import', join(top, 'trouble.mjs'), at('agent/test', file), ...words], {
+      spawn(process.execPath, [...ON_WINDOWS, '--import', join(top, 'trouble.mjs'), at('agent/test', file), ...words], {
         env: { ...env, ...trouble },
         stdio: 'pipe',
       }),
@@ -142,26 +152,26 @@ setInterval(() => {
 }, 50)
 `
 
-/** `ssh host "node C:\\websfm-bench\\… …"`: the same program on this computer. */
-function playSsh(words) {
-  const script = words.includes('--input-type')
-  // In a process group of its own: the laptop is another computer.
-  const child = spawn(process.execPath, script ? ['--input-type=module', '-'] : words.split(' ').slice(1).map(here), {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    detached: true,
-  })
-  child.stdout.pipe(process.stdout)
-  child.stdin.on('error', () => {})
-  if (script) {
+/**
+ * `ssh host "node C:\\websfm-bench\\… …"`: the same program on this computer, in this process.
+ * What must outlive a Ctrl+C of the workstation is started in a process group of its own there.
+ */
+async function playSsh(words) {
+  if (words.includes('--input-type')) {
     const text = readFileSync(0, 'utf8').replace(/"C:\\\\websfm-bench[^"]*"/g, (path) =>
       JSON.stringify(here(JSON.parse(path))),
     )
-    child.stdin.end(text)
-  } else process.stdin.pipe(child.stdin)
-  child.on('close', (code) => process.exit(code ?? 255))
+    await import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`)
+    return 0
+  }
+  const [program, ...rest] = words.split(' ').slice(1).map(here)
+  process.argv = [process.execPath, program, ...rest]
+  answerHere()
+  await import(pathToFileURL(program))
+  return process.exitCode
 }
 
-async function playSftp(file, get) {
+async function playSftp() {
   const unquoted = (line) => [...line.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, '$1'))
   for (const line of readFileSync(0, 'utf8').split('\n').filter(Boolean)) {
     const [from, to] = unquoted(line)
@@ -191,19 +201,22 @@ async function playSampler(args) {
   return 0
 }
 
-async function play(program, args) {
-  const file = (name) => join(process.env.FAKE_WINDOWS, name)
-  const get = (name, otherwise) => (existsSync(file(name)) ? readFileSync(file(name), 'utf8') : otherwise)
-  const list = (name) => JSON.parse(get(name, '[]'))
-  if (program === 'ssh') return playSsh(args.at(-1))
-  if (program === 'sftp') return playSftp(file, get)
-  if (program === 'python') return playSampler(args)
-  const put = (name, value) => writeFileSync(file(name), typeof value === 'string' ? value : JSON.stringify(value))
-  const script = program === 'powershell.exe' ? Buffer.from(args.at(-1), 'base64').toString('utf16le') : args.join(' ')
-  appendFileSync(file('calls'), `${program} ${script}\n`)
-  if (list('fail').some((text) => `${program} ${script}`.includes(text))) return 1
-  if (list('hang').some((text) => `${program} ${script}`.includes(text)))
-    await new Promise((r) => setTimeout(r, 60_000))
+const file = (name) => join(process.env.FAKE_WINDOWS, name)
+const get = (name, otherwise) => (existsSync(file(name)) ? readFileSync(file(name), 'utf8') : otherwise)
+const list = (name) => JSON.parse(get(name, '[]'))
+const put = (name, value) => writeFileSync(file(name), typeof value === 'string' ? value : JSON.stringify(value))
+
+/** What a program of Windows was asked: its name and its script or arguments. */
+const asked = (program, args) =>
+  `${program} ${program === 'powershell.exe' ? Buffer.from(args.at(-1), 'base64').toString('utf16le') : args.join(' ')}`
+const hangs = (program, args) => list('hang').some((text) => asked(program, args).includes(text))
+const note = (question) => appendFileSync(file('calls'), `${question}\n`)
+
+/** A program of Windows. → what it prints, or null when it fails */
+function answer(program, args) {
+  const question = asked(program, args)
+  note(question)
+  if (list('fail').some((text) => question.includes(text))) return null
 
   if (program === 'npm') {
     put('npm-temp', `${process.env.TEMP} ${process.env.TMP}`)
@@ -211,10 +224,10 @@ async function play(program, args) {
     mkdirSync('scripts/bench/websfm', { recursive: true })
     writeFileSync('scripts/bench/websfm/run-bench.mjs', BENCH)
   } else if (program === 'cmd.exe') rmSync(args.at(-1), { recursive: true, force: true })
-  else if (program === 'nvidia-smi') console.log('        GPU Target Temperature Specification           : 87 C')
+  else if (program === 'nvidia-smi') return '        GPU Target Temperature Specification           : 87 C'
   else if (program === 'powercfg.exe') {
-    if (args[0] === '/setactive') put('scheme', args[1])
-    else console.log(`GUID: ${get('scheme')}  (x)`)
+    if (args[0] !== '/setactive') return `GUID: ${get('scheme')}  (x)`
+    put('scheme', args[1])
   } else if (program === 'taskkill.exe') {
     const pid = Number(args.at(-1))
     const all = list('processes')
@@ -226,28 +239,57 @@ async function play(program, args) {
       'processes',
       all.filter((p) => !gone.has(p.pid)),
     )
-  } else if (script.includes('Win32_Process')) {
-    const names = [...script.matchAll(/Name=''([\w.]+)''/g)].map((m) => m[1])
-    console.log(JSON.stringify(list('processes').filter((p) => names.includes(p.name))))
-  } else if (script.includes(' Register-ScheduledTask')) {
-    const [, name] = /Start-ScheduledTask -TaskName '([^']*)'/.exec(script)
-    const words = [...script.match(/-Argument '([^']*)'/)[1].matchAll(/"([^"]*)"/g)].map((m) => m[1])
-    const child = spawn(words[0], words.slice(1), { detached: true, stdio: 'ignore' })
+  } else if (question.includes('Win32_Process')) {
+    const names = [...question.matchAll(/Name=''([\w.]+)''/g)].map((m) => m[1])
+    return JSON.stringify(list('processes').filter((p) => names.includes(p.name)))
+  } else if (question.includes(' Register-ScheduledTask')) {
+    const [, name] = /Start-ScheduledTask -TaskName '([^']*)'/.exec(question)
+    const words = [...question.match(/-Argument '([^']*)'/)[1].matchAll(/"([^"]*)"/g)].map((m) => m[1])
+    const child = spawn(words[0], [...ON_WINDOWS, ...words.slice(1)], { detached: true, stdio: 'ignore' })
     child.unref()
     put('tasks', [...list('tasks'), { name, state: 'Running' }])
     put('agent-pid', String(child.pid))
-  } else if (script.includes('Unregister-ScheduledTask'))
+  } else if (question.includes('Unregister-ScheduledTask'))
     put(
       'tasks',
-      list('tasks').filter((t) => !script.includes(`'${t.name}'`)),
+      list('tasks').filter((t) => !question.includes(`'${t.name}'`)),
     )
-  else if (script.includes('Get-ScheduledTask')) console.log(JSON.stringify(list('tasks')))
-  else if (script.includes('PowerLineStatus')) console.log(get('ac', 'Online'))
-  else if (script.includes('Get-Command python')) console.log(execFileSync('which', ['python'], { encoding: 'utf8' }))
-  else if (script.includes('chrome.exe')) console.log('1.0')
-  else if (script.includes('Win32_VideoController')) console.log('[]')
-  else throw new Error(`not played: ${program} ${script}`)
-  return 0
+  else if (question.includes('Get-ScheduledTask')) return JSON.stringify(list('tasks'))
+  else if (question.includes('PowerLineStatus')) return get('ac', 'Online')
+  else if (question.includes('Get-Command python')) return execFileSync('which', ['python'], { encoding: 'utf8' })
+  else if (question.includes('chrome.exe')) return '1.0'
+  else if (question.includes('Win32_VideoController')) return '[]'
+  else throw new Error(`not played: ${question}`)
+  return ''
+}
+
+/** The answers of Windows for the program in this process, which asks with execFileSync. */
+function answerHere() {
+  const start = childProcess.execFileSync
+  childProcess.execFileSync = (program, args, options) => {
+    // One that hangs is a process, for the time limit that ends it.
+    if (!PROGRAMS.includes(program) || hangs(program, args)) return start(program, args, options)
+    const text = answer(program, args)
+    if (text === null) throw new Error(`Command failed: ${program}`)
+    return `${text}\n`
+  }
+  syncBuiltinESMExports()
+}
+
+/** A program started as a process. → its exit code */
+async function play(program, args) {
+  if (program === 'ssh') return playSsh(args.at(-1))
+  if (program === 'sftp') return playSftp()
+  if (program === 'python') return playSampler(args)
+  if (hangs(program, args)) {
+    note(asked(program, args))
+    await new Promise((r) => setTimeout(r, 60_000))
+    return 1
+  }
+  const text = answer(program, args)
+  if (text) console.log(text)
+  return text === null ? 1 : 0
 }
 
 if (process.argv[1] === import.meta.filename) process.exitCode = await play(process.argv[2], process.argv.slice(3))
+else if (process.env.FAKE_WINDOWS) answerHere()

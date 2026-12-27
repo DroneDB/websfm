@@ -18,6 +18,7 @@ mod conjugate_gradient;
 mod fast_hash;
 mod hgrid;
 pub mod marching_cubes;
+mod par;
 mod poisson;
 mod poisson_layer;
 mod poisson_vector_field;

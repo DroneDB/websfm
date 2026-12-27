@@ -13,6 +13,7 @@
 // createImageBitmap instead of the DOM <canvas>/<img> path — hence rasterize here.
 
 import { installBrowserCoreIo } from '../utils/installCoreIo.js'
+import { photoBlob } from '../utils/photoSource.js'
 import { transferList } from '../core/bigArray.js'
 import { makeDetectOps } from './ops/detect.js'
 import { makeMatchOps } from './ops/match.js'
@@ -45,7 +46,7 @@ const wasmMeter = meterWasmMemory()
 // The network and app storage for the core modules that need them (core/coreIo.js).
 installBrowserCoreIo()
 
-// Decode an image URL (blob: URLs work in a worker) and draw it into an
+// Decode an image (its file, or a URL: blob: URLs work in a worker) and draw it into an
 // OffscreenCanvas, downscaled so the longest side is ≤ maxDim. Returns RGBA
 // pixels, the working dimensions, the nominal scale, the per-axis factors the
 // rounded size actually applied (`scaleXY`, for K and sample maps — they differ
@@ -55,7 +56,7 @@ installBrowserCoreIo()
 // an undecodable payload — are indistinguishable in that message. Keep the URL
 // (blob:/http: are short; a data: URL is truncated) attached to every failure.
 function describeUrl(url) {
-  if (typeof url !== 'string') return String(url)
+  if (typeof url !== 'string') return url?.name ?? String(url)
   return url.length > 120 ? `${url.slice(0, 120)}… (${url.length} chars)` : url
 }
 
@@ -64,14 +65,12 @@ async function rasterize(url, maxDim, { channel = false } = {}) {
   // level the request needs; same result shape. `channel`: a grey pyramid comes back as
   // its one channel (`channel`, no `data`); a decoded file is always RGBA.
   if (isPyramid(url)) return rasterizePyramid(await openPyramid(url), maxDim, { channel })
-  let resp
+  let blob
   try {
-    resp = await fetch(url)
+    blob = await photoBlob(url)
   } catch (err) {
     throw new Error(`rasterize: fetch failed for ${describeUrl(url)} — ${err?.message ?? err}`, { cause: err })
   }
-  if (!resp.ok) throw new Error(`rasterize: HTTP ${resp.status} for ${describeUrl(url)}`)
-  const blob = await resp.blob()
   let bmp
   try {
     bmp = await createImageBitmap(blob)
@@ -140,7 +139,7 @@ self.onmessage = async (e) => {
   const emit = (ev, evArgs, transfer) => self.postMessage({ id, ev, args: evArgs }, transferList(transfer))
   try {
     const started = performance.now()
-    const { result, transfer } = await handler(args, { emit })
+    const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere })
     self.postMessage(
       { id, ok: true, result, workerMs: performance.now() - started, wasmBytes: wasmMeter.takePeak() },
       transferList(transfer),

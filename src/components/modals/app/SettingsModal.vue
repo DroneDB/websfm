@@ -81,6 +81,8 @@ const {
   setShowBugButton,
   openLastProject,
   setOpenLastProject,
+  deleteIntermediates,
+  setDeleteIntermediates,
 } = useUiSettings()
 const wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator
 // Why the notification switch stayed off, when the browser said no.
@@ -918,6 +920,22 @@ function keepValid(e, set, stored, key) {
           >
             {{ t('settings.grids.clear') }}
           </button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <span class="setting-label">{{ t('settings.intermediates.label') }}</span>
+            <span class="setting-desc">{{ t('settings.intermediates.desc') }}</span>
+          </div>
+          <label class="switch">
+            <input
+              type="checkbox"
+              :checked="deleteIntermediates"
+              :aria-label="t('settings.intermediates.label')"
+              @change="setDeleteIntermediates($event.target.checked)"
+            />
+            <span class="slider"></span>
+          </label>
         </div>
 
         <h3 class="group-head">{{ t('settings.group.settings') }}</h3>

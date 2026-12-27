@@ -22,7 +22,7 @@ import { useQualityReport } from './useQualityReport.js'
 import { useWorkflowRunner } from './useWorkflowRunner.js'
 import { useCloudToolRequests } from './useCloudToolRequests.js'
 import { useAutoMaskRun } from './useAutoMaskRun.js'
-import { workflowGoesOn } from './useRunLock.js'
+import { workflowGoesOn, workflowUnderWay } from './useRunLock.js'
 import { msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
 import { t, tx } from './useI18n.js'
@@ -35,8 +35,8 @@ import { showToast } from './useToasts.js'
 // Injected: `ready` (useWorkspaceState's readiness flags, and `posedImageCount` for
 // the Match block's automatic pairing), `pipeline` (usePipeline's
 // runners, cancelRun and its progress card as `progress`), `openInteractive(id)` (the command dispatch — an interactive
-// block opens its command's own dialog).
-export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
+// block opens its command's own dialog), `afterRun` (useWorkflowRunner's, optional).
+export function useWorkflowWiring({ ready, pipeline, openInteractive, afterRun }) {
   const { log } = useLog()
   const cloudToolRequests = useCloudToolRequests()
   const { kpImageCount, sparseReady, cloudReady, denseReady, meshReady, demReady, orthoReady, posedImageCount } = ready
@@ -476,6 +476,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     recordRun: recordWorkflowRun,
     onLog: log,
     checkSources: checkImageSources,
+    afterRun,
   })
   const {
     running: workflowRunning,
@@ -488,6 +489,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     (on) => (workflowGoesOn.value = on),
     { flush: 'sync' },
   )
+  watch(workflowRunning, (on) => (workflowUnderWay.value = on), { flush: 'sync' })
 
   function addNewWorkflow() {
     addWorkflow(createWorkflow('Untitled workflow'))

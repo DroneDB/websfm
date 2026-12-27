@@ -319,7 +319,8 @@ export function usePipeline({
     const cancelled = aborted.value
     // The stores catch their own failures and log them: a run that logged an error did
     // not (wholly) succeed, and its bar is not filled. (What the run returns is unchanged:
-    // the workflow judges a block by its output.)
+    // the workflow judges a block by its output, unless the run says `unchanged`: what
+    // there was is still valid, so it rightly made nothing.)
     await closeProgress(ok && useLog().errorCount() <= errorsAtStart)
     return cancelled ? refused('Cancelled', true) : { ok, cancelled: false, ...(reason ? { reason } : {}) }
   }
@@ -374,11 +375,12 @@ export function usePipeline({
   // `opts.resume`: continue a run a dead tab stopped (useStoppedRuns).
   async function runDetect(settings, opts = {}) {
     const only = settings.onlyIds?.length ? new Set(settings.onlyIds) : null
-    const pending = only
-      ? images.value.filter((img) => only.has(img.id))
-      : settings.overwrite
-        ? images.value
-        : images.value.filter((img) => img.kpStatus !== 'done')
+    const asked = only ? images.value.filter((img) => only.has(img.id)) : images.value
+    if (asked.length === 0) {
+      useLog().log('No photo to detect features in', 'warn', 'Detection')
+      return refused('No photo to detect features in')
+    }
+    const pending = only || settings.overwrite ? asked : asked.filter((img) => img.kpStatus !== 'done')
     if (pending.length === 0) {
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }
@@ -478,8 +480,9 @@ export function usePipeline({
       () => cancelWorkers('depth maps cancelled'),
       { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
       async () => {
-        await computeDepthMaps(settings, report, opts)
-        return finishRun()
+        const result = await computeDepthMaps(settings, report, opts)
+        const done = await finishRun()
+        return done.ok && result?.unchanged ? { ...done, unchanged: true } : done
       },
     )
   }

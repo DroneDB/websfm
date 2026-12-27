@@ -65,7 +65,7 @@ describe.skipIf(process.platform === 'win32')('a run from the workstation', () =
     await going(cli)
     laptop.windows({ hang: ['sftp get'] })
     interrupt(cli)
-    await new Promise((r) => setTimeout(r, 1000))
+    await until(() => existsSync(laptop.at('runs', runs()[0], 'cancel')) || cli.child.exitCode !== null)
     interrupt(cli) // while the run is being cancelled
     await until(() => laptop.says('sftp-waits') !== null || cli.child.exitCode !== null)
     interrupt(cli) // while its files come back

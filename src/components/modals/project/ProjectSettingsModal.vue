@@ -11,6 +11,8 @@ import { msg } from '../../../core/i18n/index.js'
 import * as opfs from '../../../utils/opfs.js'
 import { confirmDialog } from '../../../composables/useConfirmations.js'
 import { useI18n, txError, fmtBytes } from '../../../composables/useI18n.js'
+import { useIntermediateFiles } from '../../../composables/useIntermediateFiles.js'
+import { withoutRuns } from '../../../composables/useRunLock.js'
 import { version as appVersion } from '../../../../package.json'
 
 const props = defineProps({
@@ -64,6 +66,8 @@ const lastExported = computed(() => {
 
 const name = ref(props.project.name || '')
 const measuring = ref(true)
+const intermediates = useIntermediateFiles()
+const intermediateBytes = ref(0)
 const clearing = ref(false)
 // The last failure, a message; null when there is none.
 const error = ref(null)
@@ -97,12 +101,15 @@ async function measure() {
   error.value = null
   try {
     const totals = new Map()
+    const files = []
     for await (const { relPath, file } of opfs.walkProjectFiles(props.project.id)) {
+      files.push({ relPath, bytes: file.size })
       const parts = relPath.split('/')
       const id = parts.length > 1 ? parts[0] : 'project'
       totals.set(id, (totals.get(id) || 0) + file.size)
     }
     sections.value = [...totals.entries()].map(([id, bytes]) => ({ id, bytes })).sort((a, b) => b.bytes - a.bytes)
+    intermediateBytes.value = intermediates.select(files).bytes
   } catch (err) {
     error.value = msg('projectSettings.storage.measureFailed', { error: errorText(err) })
   } finally {
@@ -132,12 +139,22 @@ async function onClearDerived() {
   clearing.value = true
   error.value = null
   try {
-    await props.clearDerived()
+    await withoutRuns(msg('projectSettings.storage.clearRun'), () => props.clearDerived())
     await measure()
   } catch (err) {
     error.value = msg('projectSettings.storage.clearFailed', { error: errorText(err) })
   } finally {
     clearing.value = false
+  }
+}
+
+// The command's own question and deletion (useIntermediateFiles).
+async function onDeleteIntermediates() {
+  error.value = null
+  try {
+    if (await intermediates.requestDeletion()) await measure()
+  } catch (err) {
+    error.value = msg('intermediates.failed', { error: errorText(err) })
   }
 }
 
@@ -258,20 +275,50 @@ onMounted(measure)
         </div>
         <div class="clear-row">
           <div>
+            <span>{{ t('projectSettings.storage.intermediates') }}</span>
+            <small>{{ t('projectSettings.storage.intermediatesDesc') }}</small>
+          </div>
+          <button
+            class="btn"
+            :disabled="busy || clearing || measuring || !intermediateBytes"
+            :title="
+              busy
+                ? t('projectSettings.capture.busy')
+                : clearing
+                  ? t('projectSettings.storage.clearing')
+                  : measuring
+                    ? t('projectSettings.storage.measuring')
+                    : !intermediateBytes
+                      ? t('intermediates.none')
+                      : null
+            "
+            @click="onDeleteIntermediates"
+          >
+            {{
+              intermediateBytes
+                ? t('projectSettings.storage.deleteIntermediates', { size: fmtBytes(intermediateBytes) })
+                : t('intermediates.confirm')
+            }}
+          </button>
+        </div>
+        <div class="clear-row">
+          <div>
             <span>{{ t('projectSettings.storage.recomputable') }}</span>
             <small>{{ t('projectSettings.storage.recomputableDesc') }}</small>
           </div>
           <button
             class="btn danger"
-            :disabled="clearing || measuring || !derivedBytes"
+            :disabled="busy || clearing || measuring || !derivedBytes"
             :title="
-              clearing
-                ? t('projectSettings.storage.clearing')
-                : measuring
-                  ? t('projectSettings.storage.measuring')
-                  : !derivedBytes
-                    ? t('projectSettings.storage.nothing')
-                    : null
+              busy
+                ? t('projectSettings.capture.busy')
+                : clearing
+                  ? t('projectSettings.storage.clearing')
+                  : measuring
+                    ? t('projectSettings.storage.measuring')
+                    : !derivedBytes
+                      ? t('projectSettings.storage.nothing')
+                      : null
             "
             @click="onClearDerived"
           >

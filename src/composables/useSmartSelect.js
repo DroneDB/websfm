@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
 import { ref, shallowRef } from 'vue'
 import { logitsToBinaryMask, NO_EMBEDDING } from '../core/segment/sam2.js'
 import { segmentEncode, segmentDecode, segmentForget } from '../workers/computeClient.js'
@@ -92,7 +92,7 @@ export function useSmartSelect({ image, nativeSize, drawOverlay }) {
     }
     smartStatus.value = 'encoding'
     try {
-      const r = await segmentEncode(img.uuid, computeSourceOf(img))
+      const r = await segmentEncode(img.uuid, photoSourceOf(img))
       if (!encodeRev.isCurrent(rev)) {
         // Reset mid-encode (image switch): resetSmart already asked the worker to
         // forget this uuid, but the encode cached it afterwards — free it again.

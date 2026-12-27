@@ -47,6 +47,16 @@ export default {
     otherBrowser:
       'Chrome und Edge bieten all das (WebGPU, wo der Grafiktreiber es zulässt). <strong>Weiteres ▸ Systeminfo</strong> zeigt, was dieser Browser bietet.',
   },
+  gpuHint: {
+    title: 'Integrierte Grafik in Verwendung',
+    intro:
+      'Der Browser rechnet auf der im Prozessor eingebauten Grafik. Falls dieser Computer auch eine eigene Grafikkarte hat, kann Windows sie dem Browser zuweisen:',
+    open: 'Die Windows-Einstellungen öffnen, dann System, Bildschirm und Grafik.',
+    add: 'Diesen Browser in der Liste wählen oder sein Programm hinzufügen (chrome.exe für Chrome, msedge.exe für Edge).',
+    choose: 'Auf Hohe Leistung stellen.',
+    restart: 'Alle Fenster des Browsers schließen und ihn neu öffnen.',
+    hide: 'Diesen Hinweis ausblenden',
+  },
   discard: {
     title: 'Änderungen verwerfen?',
     message: 'Die Änderungen in diesem Dialog wurden noch nicht übernommen.',

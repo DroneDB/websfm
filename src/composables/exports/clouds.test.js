@@ -1,13 +1,14 @@
 import { ref } from 'vue'
 import { expect, it, vi } from 'vitest'
-import { createCloudExports } from './clouds.js'
+import { cloudFileBlob, createCloudExports } from './clouds.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
 
 const store = vi.hoisted(() => ({ buildCloudLod: null, exportCloudTiles: null, whenLodMayBuild: null }))
-const worker = vi.hoisted(() => ({ exportPointTiles: null }))
+const worker = vi.hoisted(() => ({ exportPointTiles: null, exportCloudFile: null }))
 vi.mock('../../workers/computeClient.js', async (original) => ({
   ...(await original()),
   exportPointTiles: (...args) => worker.exportPointTiles(...args),
+  exportCloudFile: (...args) => worker.exportCloudFile(...args),
 }))
 vi.mock('../../stores/useReconstructionStore.js', () => ({ useReconstructionStore: () => store }))
 vi.mock('../../utils/download.js', () => ({ downloadBlob: vi.fn(), pickSaveTarget: vi.fn() }))
@@ -53,4 +54,25 @@ it('builds the octree of a cloud without one for its 3D Tiles once the running s
   end()
   await done
   expect(worker.exportPointTiles).toHaveBeenCalledOnce()
+})
+
+// Only a PLY in the cloud's own coordinates holds normals: no other export copies them.
+it.each([
+  ['ply', false, true],
+  ['ply', true, false],
+  ['las', false, false],
+  ['xyz', false, false],
+])('copies the normals of a cloud for a %s (georeferenced: %s): %s', async (format, applyGeoref, copied) => {
+  const nrm = new Float32Array([0, 0, 1])
+  const cloud = { id: 'c', name: 'Dense', kind: 'dense', count: 1, pos: new Float32Array(3), col: null, nrm }
+  worker.exportCloudFile = vi.fn(async () => ({ blob: new Blob() }))
+  const sim = { scale: 1, R: null, t: [0, 0, 0] }
+  await cloudFileBlob(
+    cloud,
+    { format, includeColor: true, applyGeoref },
+    { exportSimilarity: async () => ({ sim, unit: 'm', crs: null, source: 'scalebars' }), log: vi.fn() },
+  )
+  const [{ cloud: sent }] = worker.exportCloudFile.mock.calls[0]
+  expect([...(sent.nrm ?? [])]).toEqual(copied ? [...nrm] : [])
+  expect(!!sent.normalsLeftOut).toBe(!copied)
 })

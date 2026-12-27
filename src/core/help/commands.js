@@ -33,6 +33,8 @@ export const NEED_CHECKS = {
   project: { ok: (s) => !!s.projectReady, reason: 'Open a project first' },
   images: { ok: (s) => s.imageCount > 0, reason: 'Import images first' },
   imagesReady: { ok: (s) => !s.imagesLoading, reason: 'Images still loading…' },
+  // For what must not happen beside a run, also between a workflow's stages.
+  idle: { ok: (s) => !s.running, reason: 'Wait for the run to finish' },
   keypoints: { ok: (s) => s.kpImageCount > 0, reason: 'Detect keypoints first' },
   matches: { ok: (s) => s.matchCount > 0, reason: 'Run feature matching first' },
   sparse: { ok: (s) => s.sparseReady, reason: 'Build the sparse model first' },
@@ -238,6 +240,7 @@ export const CONSOLE_NAMES = {
   'eval-overview': ['report', 'quality'],
   'open-project-settings': ['project settings', 'project properties'],
   'save-project-file': ['export project', 'project file', 'save copy'],
+  'delete-intermediate-files': ['delete intermediates', 'free space'],
   'toggle-console': ['console'],
   'toggle-assistant': ['assistant'],
   'open-settings': ['settings'],

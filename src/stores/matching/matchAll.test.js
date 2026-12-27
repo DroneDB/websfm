@@ -6,6 +6,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as opfs from '../../utils/opfs.js'
 import * as workers from '../../workers/computeClient.js'
 import { keypointsFromObjects } from '../../core/features/keypoints.js'
+import { packMatchDocument } from '../../core/features/matchStorage.js'
+import { getSubDir, writeBin } from '../../utils/opfs/base.js'
 import { memoryDirectory, storageNavigator } from '../testOpfs.js'
 import { setTuningOverride } from '../tuningOverrides.js'
 import { useImagesStore } from '../useImagesStore.js'
@@ -234,6 +236,98 @@ describe('the place of a pair in the store', () => {
       expect(await contents(await open())).toEqual(expected)
     }
   })
+})
+
+// The last journal that a run of three photos saves, after `change` of what is stored of them.
+async function journalAfter(change, settings) {
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  const imgs = await photos(3)
+  const store = await open()
+  await change(imgs, store)
+  opfs.saveRunJournal.mockClear()
+  await run(store, imgs, settings)
+  return opfs.saveRunJournal.mock.calls.at(-1)[1]
+}
+it.each([
+  // [name, what is stored of the photos, the processor the run stays on]
+  ['bytes of every photo', () => {}, undefined],
+  [
+    'both files of a photo, as a tab that died left them',
+    async () => {
+      const dir = await getSubDir(PROJECT, 'descriptors')
+      await writeBin(dir, 'b.bin', new Float32Array(KEYPOINTS * DIM).fill(1 / 256))
+      await writeBin(dir, 'b.u8', new Uint8Array(KEYPOINTS * DIM).fill(1))
+    },
+    'webgpu',
+  ],
+  [
+    'no file of a photo, floats in memory',
+    async (imgs) => {
+      await opfs.deleteDescriptors(PROJECT, 'b')
+      imgs[1].descriptors = new Float32Array(KEYPOINTS * DIM).fill(1 / 256)
+    },
+    'webgpu',
+  ],
+  [
+    'no file of a photo, bytes in memory',
+    async (imgs) => {
+      await opfs.deleteDescriptors(PROJECT, 'b')
+      imgs[1].descriptors = new Uint8Array(KEYPOINTS * DIM).fill(1)
+    },
+    undefined,
+  ],
+])('takes both processors for equal only with stored bytes: %s', async (_name, change, processor) => {
+  expect((await journalAfter(change)).processor).toBe(processor)
+})
+
+it('asks nothing of the descriptors of a photo with no pair to match', async () => {
+  const last = await journalAfter(
+    async (imgs, store) => {
+      await run(store, imgs)
+      store.matchStore.delete('a--b')
+      await opfs.deleteDescriptors(PROJECT, 'c')
+    },
+    { onlyNewPairs: true },
+  )
+  expect(last.processor).toBeUndefined()
+})
+
+it('a run of floats that lost its GPU goes back to it when it is continued', async () => {
+  const imgs = await photos(5, { floats: true })
+  const store = await open()
+  // The first pair is the GPU's, and every later call fails.
+  gpuFails = (call) => call > 1
+  stopAfter = 5
+  await run(store, imgs)
+  const resume = await opfs.loadRunJournal(PROJECT, 'match')
+  expect(resume.processor).toBe('webgpu')
+  gpuFails = () => false
+  stopAfter = Infinity
+  stopped = false
+  const again = await open()
+  await run(again, imgs, { resume })
+  expect(again.matchRun.backend.units.gpu).toBeGreaterThan(0)
+  expect(again.matchRun.backend.units.cpu).toBe(0)
+})
+
+it('a continued run with no pair left puts a store of another order in the order of its list', async () => {
+  const imgs = await photos(4)
+  const store = await open()
+  await run(store, imgs)
+  const expected = await contents(store)
+  const journal = opfs.saveRunJournal.mock.calls.at(-1)[1]
+  expect(journal.phase).toBe('post')
+  // As a version that kept the pairs in the order they were taken saved them.
+  const pairs = [...store.matchStore].reverse()
+  const matches = new Map()
+  for (const [pid] of pairs) matches.set(pid, await store.readPairMatches(pid))
+  const doc = packMatchDocument(pairs, { matchesOf: (pid) => matches.get(pid) })
+  await opfs.saveMatchDocument(PROJECT, doc.meta, { ...doc.buffers, matches: new Blob(doc.matchParts) })
+  const again = await open()
+  expect([...again.matchStore.keys()]).toEqual(idsOf(4).reverse())
+  await run(again, imgs, { resume: journal })
+  expect(await contents(again)).toEqual(expected)
+  expect(await contents(await open())).toEqual(expected)
 })
 
 it('keeps the processor of descriptors in floats in the journal, and no share of stored bytes', async () => {

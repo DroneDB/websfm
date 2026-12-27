@@ -4,7 +4,8 @@
 // (core/features/siftDescriptors.js), so there a split is one shared queue (pairQueue.js)
 // and the run may change its processor between two pairs. Descriptors in floats can differ
 // in a tie at the ratio test: such a run stays on the processor it starts with, also when it
-// is stopped and continued, and measures nothing.
+// is stopped and continued, and measures nothing. One that lost its GPU ends on the CPU, and
+// goes back to the GPU when it is continued.
 //
 // A unit is a pair of the run's mean size, and what it costs either processor is its
 // descriptor comparisons (keypoints of A × keypoints of B): a rate is the comparisons done
@@ -43,7 +44,7 @@ const pps = (rate) => (rate > 0 ? `${figure(rate)} pairs/s` : 'no rate')
  * @param {{flags: object, budget: object}} a.setup  stepDecision.js stepFlags
  * @param {{split?: {gpuShare: number|null}, processor?: string}} [a.resumed]  what the
  *   journal of a stopped run holds (`journal` below)
- * @param {boolean} [a.equalResults]  every descriptor of the run is stored bytes
+ * @param {boolean} [a.equalResults]  every descriptor of the pairs to match is stored bytes
  * @param {boolean} [a.gated]  the subset gate tests the pairs of the run first
  * @param {number} a.pairCount  the pairs of the run
  * @param {number} a.comparisons  what they compare at most: keypoints × keypoints, summed
@@ -74,13 +75,17 @@ export function createMatchCompute({
       ? null
       : resumed?.split?.gpuShare != null
         ? { forced: BOTH, gpuShare: resumed.split.gpuShare }
-        : !equalResults && resumed?.processor
+        : resumed?.processor
           ? { forced: resumed.processor }
           : null
   const budget = { ...given, ...fixed }
   const forced = budget.forced
   // A split from a shared queue starts once the workers it leaves free are known.
   const sharedSplit = !forced && gpuRun && equalResults && resumed?.split ? resumed.split : null
+  // The processor, or the share, of descriptors in floats is the run's own from its first
+  // pair on: what is left of a continued run may be stored bytes alone.
+  const own = !given.forced && (resumed?.processor || resumed?.split?.gpuShare != null) ? resumed : null
+  const oneWay = !equalResults || !!own?.processor
   let profile = machine.key ? loadProfile(machine.key) : null
   const pairCost = comparisons / pairCount
   const kind = gated ? { kind: 'gated' } : {}
@@ -126,11 +131,17 @@ export function createMatchCompute({
   // The phase being timed: 'gpu' (the GPU alone), 'both' or 'cpu' (the CPU alone). `from`
   // is null until it starts.
   let window =
-    running !== CPU && !forced && equalResults && (decision.probe || decision.backend === BOTH)
+    running !== CPU && !forced && !oneWay && (decision.probe || decision.backend === BOTH)
       ? { phase: 'gpu', from: null }
       : null
   // Whether what runs now is only tried: no decision until it has been timed.
   let trial = false
+  // What a run of descriptors in floats journals: the same from its first pair to its last,
+  // also when it loses the GPU, so that a continued one asks for it again.
+  const share = running === BOTH ? decision.gpuShare : own?.split?.gpuShare
+  const atStart = share != null ? { split: { gpuShare: share } } : { processor: own?.processor ?? running }
+  // A pass whose pairs have descriptors in floats, in a run whose own have none.
+  let apart = false
 
   if (gpuRun && running === CPU)
     log(`The pairs go to the CPU on this computer (reason ${decision.reason})`, 'info', 'Matching')
@@ -175,6 +186,7 @@ export function createMatchCompute({
   /** How many pairs each processor may have in flight now. */
   function lanes() {
     if (gpuRun && running !== CPU && gpuRun.lost()) toCpu()
+    if (apart && !gpuRun.lost()) return { gpu: inFlight, cpu: 0 }
     if (running === CPU) return { gpu: 0, cpu: gpuRun ? cpuAloneLanes() : inFlight }
     if (running !== BOTH) return { gpu: inFlight, cpu: 0 }
     // A forced split leaves one worker to the GPU and one to the verification.
@@ -358,7 +370,7 @@ export function createMatchCompute({
       return cpuRoute
     },
     /** The GPU's share of a fixed split, or null. */
-    gpuShare: () => (running === BOTH ? decision.gpuShare : null),
+    gpuShare: () => (running === BOTH && !apart ? decision.gpuShare : null),
     /**
      * A pair ended in a lane of `side`, `left` not taken yet; `matchedOn`: the processor its
      * matches are from (none: it failed), `verificationMs`: what its verification took on a
@@ -370,17 +382,24 @@ export function createMatchCompute({
       verifyMs += verificationMs
       if (window && gpuRun && !gpuRun.lost()) measure(left)
     },
-    /** The pairs from here on are not like the run's: no rate is taken from them. */
-    stopTiming() {
-      window = null
+    /**
+     * A pass over a list of pairs starts. `equalResults`: their descriptors are all stored
+     * bytes; else the pass is not split by who is free, whatever the run's own pairs allow:
+     * the GPU matches it. `like`: its pairs are matched as the run's own are; else no rate
+     * is taken from it or from a later one.
+     */
+    startPass({ equalResults: equal, like }) {
+      apart = !equal && !oneWay && !forced && !!gpuRun
+      if (apart || !like) window = null
     },
     /**
      * What a journal keeps of the decision: the split, once it is decided, and the one
      * processor of a run whose results are not equal on the two.
      */
     journal() {
+      if (oneWay) return { split: undefined, processor: undefined, ...atStart }
       const split = running === BOTH ? !trial && { gpuShare: decision.gpuShare } : window && sharedSplit
-      return { split: split || undefined, processor: equalResults || running === BOTH ? undefined : running }
+      return { split: split || undefined, processor: undefined }
     },
     /** The pairs each processor has matched. */
     units: () => ({ gpu: matched[GPU], cpu: matched[CPU] }),

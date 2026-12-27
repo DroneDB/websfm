@@ -277,6 +277,29 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     expect(kept.profile).toBe(before)
   })
 
+  it('journals the processor of floats also after it is lost, and keeps it for what is left', () => {
+    const lost = setup({ equalResults: false })
+    lost.gpu.lost = true
+    expect(lost.compute.lanes()).toEqual({ gpu: 0, cpu: 8 })
+    expect(lost.compute.journal()).toEqual({ processor: GPU })
+    // What is left may be stored bytes alone: the run is still one of floats.
+    for (const processor of [GPU, CPU]) {
+      const { compute } = setup({ resumed: { processor }, entry: { gpu: 100, cpu: 50 } })
+      expect(compute.backend).toBe(processor)
+      expect(compute.journal()).toEqual({ processor })
+    }
+  })
+
+  it('matches a pass of floats on the GPU alone, in a run that is split', () => {
+    const { compute, gpuPairs } = setup({ gpuMs: 10, entry: { gpu: 100, cpu: 50 } })
+    gpuPairs(150)
+    expect(compute.backend).toBe(BOTH)
+    compute.startPass({ equalResults: false, like: true })
+    expect(compute.lanes()).toEqual({ gpu: IN_FLIGHT, cpu: 0 })
+    compute.startPass({ equalResults: true, like: true })
+    expect(compute.lanes()).toEqual({ gpu: IN_FLIGHT - 7, cpu: 7 })
+  })
+
   it('measures again after a run of the other kind, gated or in full, and keeps the rates of both', () => {
     // The GPU does a gate's samples five times slower, by what they compare.
     const gated = setup({ gated: true, gpuMs: 10, cpuMs: 9000 })
@@ -288,7 +311,7 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     expect(keptRates().others.map((e) => e.gpu)).toEqual([expect.closeTo(20)])
     // The repair passes of a gated run match in full: its timing has ended with its pairs.
     const last = setup({ gated: true, gpuMs: 10, cpuMs: 9000, pairCost: 10 * PAIR })
-    last.compute.stopTiming()
+    last.compute.startPass({ equalResults: true, like: false })
     last.gpuPairs(150)
     expect(keptRates().gpu).toBeCloseTo(100)
   })

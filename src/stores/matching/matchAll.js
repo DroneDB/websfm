@@ -1048,6 +1048,31 @@ export function createMatchAll({
       if (verdict.ok) journal = structuredClone(resume)
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
+    // Pairs a continued run keeps: those its last save held, or all once the loop was done.
+    // Only those with a stored result: a pair that errored or was cancelled in flight
+    // has none, whatever an older journal listed, and is matched again.
+    const isDone = (i) => matchStore.value.get(pairId(pairs[i][0].uuid, pairs[i][1].uuid))?.status === 'done'
+    const kept = new Set(
+      (journal ? (journal.phase === 'pairs' ? journal.done : pairs.map((_, i) => i)) : []).filter(isDone),
+    )
+    // Match only new pairs: a pair with a result keeps it (re-detecting an image removes
+    // its pairs' results, so a kept one belongs to the current features).
+    let keptAsMatched = 0
+    if (settings.onlyNewPairs) {
+      pairs.forEach(([a, b], i) => {
+        if (!kept.has(i) && keepsResult([a, b])) {
+          kept.add(i)
+          keptAsMatched++
+        }
+      })
+      log(
+        `Only new pairs — ${pluralize(keptAsMatched, 'pair')} already matched keep their result, ` +
+          `${pluralize(pairs.length - kept.size, 'pair')} to match`,
+        'info',
+        'Matching',
+      )
+    }
+    const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
@@ -1072,9 +1097,9 @@ export function createMatchAll({
         : null
     // Whether the two processors give the same matches: from stored bytes they do, from
     // floats (a learned detector, SIFT of an older project) not always (matchCompute.js).
-    const storedAsBytes = async () => {
+    const storedAsBytes = async (list) => {
       const kinds = projects.isPersisting ? await opfs.listDescriptorKinds(projectId) : new Map()
-      return ready.every((im) => kinds.get(im.uuid) ?? im.descriptors instanceof Uint8Array)
+      return list.flat().every((im) => kinds.get(im.uuid) ?? im.descriptors instanceof Uint8Array)
     }
     const gated = gateApplies && !skipSubsetGate
     // Which processor matches the pairs (matchCompute.js): decided here from this
@@ -1087,7 +1112,7 @@ export function createMatchAll({
           machine: gpuRun ? await machineOf(await requestGpuAdapter(), gpuRun.engine) : { name: null, key: null },
           setup,
           resumed: journal,
-          equalResults: await storedAsBytes(),
+          equalResults: await storedAsBytes(todo.map((i) => pairs[i])),
           gated,
           pairCount: pairs.length,
           comparisons: pairs.reduce((n, [a, b]) => n + a.kpCount * b.kpCount, 0),
@@ -1144,9 +1169,11 @@ export function createMatchAll({
     // One pass over a list of pairs, each on the processor that takes it (pairQueue.js), with
     // their descriptors from `cache`. Every pair has its place in the store before the first
     // is taken, so which one ends first moves nothing. `unitOf`: where pair i of the list
-    // stands among the run's pairs, when the list is a part of them.
-    const runPass = async (list, cache, onPair, unitOf = (i) => i) => {
+    // stands among the run's pairs, when the list is a part of them. `like`: the pass
+    // matches as the run's pairs were, not in full after the gate's samples.
+    const runPass = async (list, cache, onPair, { unitOf = (i) => i, like = !gated } = {}) => {
       const ids = list.map(([a, b]) => pairId(a.uuid, b.uuid))
+      compute?.startPass({ equalResults: await storedAsBytes(list), like })
       const share = compute?.gpuShare() ?? null
       gpuRun?.setPairOrder(share == null ? list : list.filter((_, i) => onGpuUnit(unitOf(i), share)))
       addPlaces(ids)
@@ -1176,30 +1203,6 @@ export function createMatchAll({
       }
     }
 
-    // Pairs a continued run keeps: those its last save held, or all once the loop was done.
-    // Only those with a stored result: a pair that errored or was cancelled in flight
-    // has none, whatever an older journal listed, and is matched again.
-    const isDone = (i) => matchStore.value.get(pairId(pairs[i][0].uuid, pairs[i][1].uuid))?.status === 'done'
-    const kept = new Set(
-      (journal ? (journal.phase === 'pairs' ? journal.done : pairs.map((_, i) => i)) : []).filter(isDone),
-    )
-    // Match only new pairs: a pair with a result keeps it (re-detecting an image removes
-    // its pairs' results, so a kept one belongs to the current features).
-    let keptAsMatched = 0
-    if (settings.onlyNewPairs) {
-      pairs.forEach(([a, b], i) => {
-        if (!kept.has(i) && keepsResult([a, b])) {
-          kept.add(i)
-          keptAsMatched++
-        }
-      })
-      log(
-        `Only new pairs — ${pluralize(keptAsMatched, 'pair')} already matched keep their result, ` +
-          `${pluralize(pairs.length - kept.size, 'pair')} to match`,
-        'info',
-        'Matching',
-      )
-    }
     // The run's pairs in the order of its list, behind the ones that were in front of them
     // when it first started: a continued run leaves the store in the order of one that never
     // stopped.
@@ -1227,7 +1230,6 @@ export function createMatchAll({
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
     }
-    const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
     const finished = [...kept]
     let lastSaveAt = performance.now(),
       saveMs = 0,
@@ -1282,7 +1284,7 @@ export function createMatchAll({
           progress(done, pairs.length, pairSpan, undefined, 'pairs')
           checkpoint()
         },
-        (k) => todo[k],
+        { unitOf: (k) => todo[k], like: true },
       )
     const runStarted = performance.now()
     const kpStats = () => useImagesStore().keypointCacheStats()
@@ -1292,8 +1294,6 @@ export function createMatchAll({
     try {
       await matchTodo()
       if (shouldCancel?.()) cancelled = true
-      // The passes below match other work than the gate's samples.
-      if (gated) compute?.stopTiming()
       // The pair loop is done: save it, so a run that stops in the passes below continues
       // from here (they work on the loop's result, which is now on disk).
       if (journal && !cancelled && !shouldCancel?.() && journal.phase === 'pairs') {

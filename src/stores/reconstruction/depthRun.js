@@ -952,22 +952,24 @@ export function createDepthRun({
   }
 
   // The filter's judging beside the geometric pass, on a GPU run (earlyFilter.js).
-  // → { filter (null: none), bytes: what its workers hold beside the pass }.
+  // → { filter (null: none), bytes: what it holds beside the pass }.
   async function filterBesidePass(run, settings, kept, done) {
     const none = { filter: null, bytes: 0 }
     if (settings.geomConsistency === false || !settings.useGpu || !(await workerDepthBackend(0)).gpu) return none
     const nameByUuid = new Map(images.value.map((im) => [im.uuid, im.name]))
     const metas = run.metas.map((m) => ({ ...m, name: nameByUuid.get(m.uuid) }))
+    const planeBytes = metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0)
+    const judge = new Set(metas.filter((m) => !kept.has(m.uuid)).map((m) => m.uuid))
     const plan = workersBeside({
       maps: metas.length,
-      planeBytes: metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0),
+      planeBytes,
       budget: settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES,
     })
     const filter = await startEarlyFilter({
       run,
       metas,
       settings,
-      judge: new Set(metas.filter((m) => !kept.has(m.uuid)).map((m) => m.uuid)),
+      judge,
       kept: [...kept],
       staged: done.map((m) => m.uuid),
       ...plan,
@@ -978,7 +980,8 @@ export function createDepthRun({
           log(`Depth filter: judging beside the second pass failed (${err.message}); done after it`, 'warn', 'Dense')
       },
     })
-    return filter ? { filter, bytes: plan.workers * plan.perWorker } : none
+    // The workers, and on the page a bit a pixel for each map's mask until it is applied.
+    return filter ? { filter, bytes: plan.workers * plan.perWorker + (judge.size * planeBytes) / 32 } : none
   }
 
   // The cross-view filter over a streamed run's saved maps: the worker reads them on

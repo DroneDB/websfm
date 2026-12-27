@@ -1831,9 +1831,9 @@ export const TEXTURE_TUNING = {
   // face its own corners) and welded first; without shared vertices every face would
   // be a chart of its own.
   weldOpenShare: 0.5,
-  // GPU against CPU visibility on the first view the mesh covers enough of to judge (at
-  // least gpuCheckCoverage of its grid): below gpuAgreeMin of the covered pixels agreeing,
-  // the run falls back to the CPU.
+  // GPU against CPU visibility on the first view, in each part of the run, that the mesh
+  // covers enough of to judge (at least gpuCheckCoverage of its grid): below gpuAgreeMin of
+  // the covered pixels agreeing, that part falls back to the CPU.
   //
   // workers/ops/texture.js. Rasterisers differ by a
   // pixel along occluder edges, which weigh more among covered pixels than among all of

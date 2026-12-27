@@ -370,7 +370,11 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   // Capture the run: a later begin/end must not redirect this call's bookkeeping.
   const r = run
   if (!r || r.runId !== runId) throw new Error('GPU match run not started (call beginGpuMatchRun)')
-  if (order) r.order = pairOrder(order)
+  if (order) {
+    r.order = pairOrder(order)
+    // A new list is a new pass, whose samples have other sizes and keys.
+    for (const [id, e] of r.entries) if (e.derived) evict(r, id)
+  }
   if (!(dim > 0) || dim % KCHUNK !== 0) {
     throw new Error(`descriptor width ${dim} is not a multiple of ${KCHUNK} — GPU kernel needs it`)
   }

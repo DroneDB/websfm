@@ -347,6 +347,35 @@ describe('matchGpu BAR1 staging discipline', () => {
     expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
   })
 
+  it('drops samples that no pair needs before a full set that one does', async () => {
+    // The floor of 16 MiB holds both 30,000-row samples and one set of 40,000 rows, or
+    // three sets. After (x, y) the samples are dead: they go, and (b, c) finds b and c.
+    await beginGpuMatchRun({ runId: 'r-dead', cacheBudgetBytes: 0 })
+    const sample = new Uint8Array(30_000 * 128)
+    const image = new Uint8Array(40_000 * 128)
+    const order = [
+      ['x', 'y'],
+      ['a', 'b'],
+      ['a', 'c'],
+      ['b', 'c'],
+    ]
+    await pairOf('r-dead', 'x@gate', 'y@gate', sample, sample, { order })
+    await pairOf('r-dead', 'a', 'b', image, image)
+    await pairOf('r-dead', 'a', 'c', null, image)
+    expect(await pairOf('r-dead', 'b', 'c', null, null)).not.toHaveProperty('needs')
+    endGpuMatchRun({ runId: 'r-dead' })
+  })
+
+  it('keeps no sample of an earlier pair list when a new one arrives', async () => {
+    await beginGpuMatchRun({ runId: 'r-pass', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    await pairOf('r-pass', 'a@gate', 'b@gate', bytes, bytes, { order: [['a', 'b']] })
+    await pairOf('r-pass', 'a', 'b', bytes, bytes, { order: [['a', 'b']] })
+    expect(await pairOf('r-pass', 'a', 'b', null, null)).not.toHaveProperty('needs')
+    expect(await pairOf('r-pass', 'a@gate', 'b@gate', null, null)).toEqual({ needs: ['a@gate', 'b@gate'] })
+    endGpuMatchRun({ runId: 'r-pass' })
+  })
+
   it('makes no working buffer for a later pair that fits the ones of the run', async () => {
     await beginGpuMatchRun({ runId: 'r-work', cacheBudgetBytes: 128 * 2 ** 20 })
     const bytes = new Uint8Array(200 * 128)

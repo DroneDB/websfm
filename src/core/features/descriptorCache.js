@@ -17,9 +17,10 @@
 // An entry is an image's descriptors (key = its uuid) or something derived from them
 // that is worth keeping on its own, such as its subset-gate sample (key = anything,
 // `owner` = the image's uuid): it lives and is released with its owner, and counts
-// toward the same budget, but goes only after every full descriptor set has gone,
-// because it is small and saves the full load. Entries with no pair left (or not in
-// the pair list) go first; a tie goes least recently used first.
+// toward the same budget, but goes only after every full descriptor set that has a pair
+// left, because it is small and saves the full load. Entries with no pair left (or not in
+// the pair list) go first, full sets before derived ones; a tie goes least recently used
+// first.
 //
 // The GPU worker's cache of the same descriptors (workers/gpu/matchGpu.js) drops by the
 // same rule (`evictionVictim`, over the same pair list).
@@ -44,11 +45,17 @@ export function pairPositions(pairs) {
   return uses
 }
 
+// Ranks of `evictionVictim`, above any position in a pair list: a full set goes before a
+// derived entry, and one with no next use before every one that has.
+const FULL_RANK = 2 ** 40
+const UNUSED_RANK = 2 ** 41
+
 /**
- * The key of the entry a cache over its budget drops first: full descriptors before
- * entries derived from them, then the one used furthest ahead, then the first in the map
- * (the least recently used, where the map is kept in use order). Undefined when `skip`
- * holds every entry.
+ * The key of the entry a cache over its budget drops first: one with no next use (full
+ * descriptors before entries derived from them), else full descriptors before derived
+ * entries and then the one used furthest ahead. A tie goes to the first in the map (the
+ * least recently used, where the map is kept in use order). Undefined when `skip` holds
+ * every entry.
  * @param {Map<string, {owner: string, derived: boolean}>} entries
  * @param {(owner: string) => number} nextUse  Infinity: no use left, or none known
  * @param {(key: string, entry: object) => boolean} skip  entries that must stay
@@ -58,7 +65,9 @@ export function evictionVictim(entries, nextUse, skip) {
     victimRank = -1
   for (const [key, e] of entries) {
     if (skip(key, e)) continue
-    const rank = (e.derived ? 0 : 2 ** 52) + Math.min(nextUse(e.owner), 2 ** 51)
+    const next = nextUse(e.owner)
+    const full = e.derived ? 0 : 1
+    const rank = next === Infinity ? UNUSED_RANK + full : full * FULL_RANK + next
     if (rank > victimRank) {
       victim = key
       victimRank = rank

@@ -331,6 +331,23 @@ describe("stopRun (a run's Cancel button)", () => {
     client.terminateAll('reset for this test')
   })
 
+  it('ends a GPU match run after a Cancel without taking the refusal of the next job', async () => {
+    client.terminateAll('reset for this test')
+    client.resetRun()
+    const before = made.length
+    // No pool, so nothing is held: none is started for it.
+    expect(await client.matchGpuEnd({}, { cancelled: true })).toBeNull()
+    expect(made.length).toBe(before)
+    client.matchGpuBegin({}).catch(() => {})
+    const w = made.at(-client.POOL_SIZE + client.GPU_MATCH_WORKER)
+    reply(w)
+    expect(client.stopRun('matching cancelled')).toBe(0)
+    client.matchGpuEnd({}, { cancelled: true }).catch(() => {})
+    expect(w.sent.at(-1).op).toBe('matchGpuEnd')
+    expect(client.isAbort(await client.matchGpuBegin({}).catch((e) => e))).toBe(true)
+    client.terminateAll('reset for this test')
+  })
+
   it('does not refuse background work, nor anything after the run ended', async () => {
     client.terminateAll('reset for this test')
     client.resetRun()

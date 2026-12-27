@@ -34,11 +34,14 @@ describe('matchingConcurrency', () => {
     ['more descriptors than the cache keeps', 2000, 16_384, 8, 2048 * MiB + 8 * pair],
     ['room for three pairs beside the cache', 77, 330, 3, 77 * 2_560_000 + 3 * pair],
     ['room for none: one', 77, 100, 1, 77 * 2_560_000 + pair],
-  ])('%s', (_, photos, roomMiB, concurrency, bytes) => {
+    // A GPU run's worker keeps the order of the pairs, here 16 MB beside the cache.
+    ['the pair order takes room of its own', 77, 330, 2, 77 * 2_560_000 + 500_000 * 32 + 2 * pair, 500_000],
+  ])('%s', (_, photos, roomMiB, concurrency, bytes, orderPairs) => {
     const plan = matchingConcurrency(block(photos), {
       wanted: 8,
       cacheBytes: 2048 * MiB,
       roomBytes: roomMiB * MiB,
+      orderPairs,
     })
     expect(plan).toEqual({ concurrency, bytes })
   })

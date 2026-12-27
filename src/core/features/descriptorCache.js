@@ -17,22 +17,92 @@
 // An entry is an image's descriptors (key = its uuid) or something derived from them
 // that is worth keeping on its own, such as its subset-gate sample (key = anything,
 // `owner` = the image's uuid): it lives and is released with its owner, and counts
-// toward the same budget, but goes only after every full descriptor set has gone,
-// because it is small and saves the full load. Entries with no pair left (or not in
-// the pair list) go first; a tie goes least recently used first.
+// toward the same budget, but goes only after every full descriptor set that has a pair
+// left, because it is small and saves the full load. Entries with no pair left (or not in
+// the pair list) go first, full sets before derived ones; a tie goes least recently used
+// first.
+//
+// The GPU worker's cache of the same descriptors (workers/gpu/matchGpu.js) drops by the
+// same rule (`evictionVictim`, over the same pair list).
 //
 // It stores PROMISES (concurrent pairs sharing an image must share one load), so an
 // entry's bytes count once it resolves: `byteLength` of the value.
-export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = {}) {
-  // uuid → the positions of its pairs, ascending; `done` counts the ones released.
+/**
+ * The positions of each image's pairs in a run's pair list, ascending: what says when an
+ * image is used next.
+ * @param {ArrayLike<string|number>} ends  the list flat, two images (uuids, or indices)
+ *   a pair, in the order the run takes the pairs
+ * @returns {Map<string|number, number[]>}
+ */
+export function pairPositions(ends) {
   const uses = new Map()
+  for (let i = 0; i < ends.length; i++) {
+    let list = uses.get(ends[i])
+    if (!list) uses.set(ends[i], (list = []))
+    list.push(i >> 1)
+  }
+  return uses
+}
+
+/**
+ * A pair list as the GPU worker takes it, without a string or an array for each pair:
+ * every image's uuid once, and two indices into them a pair.
+ * @param {Array<[{uuid: string}, {uuid: string}]>} pairs
+ * @returns {{ids: string[], pairs: Uint32Array}}
+ */
+export function indexPairs(pairs) {
+  const index = new Map()
+  const of = ({ uuid }) => {
+    let i = index.get(uuid)
+    if (i === undefined) index.set(uuid, (i = index.size))
+    return i
+  }
+  const ends = new Uint32Array(pairs.length * 2)
   pairs.forEach(([a, b], p) => {
-    for (const u of [a.uuid, b.uuid]) {
-      let list = uses.get(u)
-      if (!list) uses.set(u, (list = []))
-      list.push(p)
-    }
+    ends[2 * p] = of(a)
+    ends[2 * p + 1] = of(b)
   })
+  return { ids: [...index.keys()], pairs: ends }
+}
+
+// What the worker holds of such a list for each pair: its two indices and its position in
+// two images' lists (32 B measured in V8 without pointer compression, less in a browser).
+export const PAIR_ORDER_BYTES = 32
+
+// Ranks of `evictionVictim`, above any position in a pair list: a full set goes before a
+// derived entry, and one with no next use before every one that has.
+const FULL_RANK = 2 ** 40
+const UNUSED_RANK = 2 ** 41
+
+/**
+ * The key of the entry a cache over its budget drops first: one with no next use (full
+ * descriptors before entries derived from them), else full descriptors before derived
+ * entries and then the one used furthest ahead. A tie goes to the first in the map (the
+ * least recently used, where the map is kept in use order). Undefined when `skip` holds
+ * every entry.
+ * @param {Map<string, {owner: string, derived: boolean}>} entries
+ * @param {(owner: string) => number} nextUse  Infinity: no use left, or none known
+ * @param {(key: string, entry: object) => boolean} skip  entries that must stay
+ */
+export function evictionVictim(entries, nextUse, skip) {
+  let victim,
+    victimRank = -1
+  for (const [key, e] of entries) {
+    if (skip(key, e)) continue
+    const next = nextUse(e.owner)
+    const full = e.derived ? 0 : 1
+    const rank = next === Infinity ? UNUSED_RANK + full : full * FULL_RANK + next
+    if (rank > victimRank) {
+      victim = key
+      victimRank = rank
+    }
+  }
+  return victim
+}
+
+export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = {}) {
+  // `done` counts the pairs of an image that were released.
+  const uses = pairPositions(pairs.flatMap(([a, b]) => [a.uuid, b.uuid]))
   const done = new Map()
   const nextUse = (uuid) => uses.get(uuid)?.[done.get(uuid) ?? 0] ?? Infinity
 
@@ -51,28 +121,12 @@ export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = 
     entries.delete(key)
     if (e.bytes != null) bytes -= e.bytes
   }
-  // The resolved entry to drop: full descriptors before derived entries, then the one
-  // used furthest ahead, then the least recently used.
-  const victim = () => {
-    let best = null,
-      bestKey = null,
-      bestRank = -1
-    for (const [key, e] of entries) {
-      if (e.bytes == null) continue // still loading
-      const rank = (e.derived ? 0 : 2 ** 52) + Math.min(nextUse(e.owner), 2 ** 51)
-      if (rank > bestRank) {
-        best = e
-        bestKey = key
-        bestRank = rank
-      }
-    }
-    return best ? [bestKey, best] : null
-  }
+  const loading = (key, e) => e.bytes == null
   const evict = () => {
     while (bytes > budgetBytes) {
-      const v = victim()
-      if (!v) return
-      drop(...v)
+      const key = evictionVictim(entries, nextUse, loading)
+      if (key === undefined) return
+      drop(key, entries.get(key))
       evictions++
     }
   }

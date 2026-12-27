@@ -22,10 +22,11 @@
 // none clamped), so the rounding error is 5.6e-4 RMS per value, ~0.3 % of a typical
 // nearest-neighbour distance; on adjacent PUTI photos 0.06 % of the ratio-test
 // putatives changed. A Uint8Array is always RootSIFT (nothing writes L2 as bytes);
-// a Float32Array is an older project's, stamped as above. Matching widens the bytes
-// (`descriptorsAsFloat`, ÷ 512, exact in a float): every dot product of two widened
-// rows is then a multiple of 2⁻¹⁸ below 2⁶, so it is exact in Float32 whatever the
-// summation order, and the WebGPU and WASM matchers agree bit for bit.
+// a Float32Array is an older project's, stamped as above. The WASM matcher widens the
+// bytes (`descriptorsAsFloat`, ÷ 512, exact in a float): every dot product of two
+// widened rows is then a multiple of 2⁻¹⁸ below 2⁶, so it is exact in Float32 whatever
+// the summation order. The WebGPU matcher takes integer dot products of the bytes, the
+// same numbers × 2¹⁸, so the two agree bit for bit.
 
 /** Normalisation stamps for SIFT descriptors. */
 export const SIFT_DESC_NORM = Object.freeze({ L2: 'l2', ROOT: 'root' })

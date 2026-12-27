@@ -5,17 +5,28 @@
 //
 // Descriptor buffers are cached on the GPU per matching run, keyed by image uuid:
 // exhaustive matching touches each image N−1 times, and re-uploading (and, before
-// that, structured-cloning to the worker) ~4 MB per side per pair would dominate a
-// ~10 ms kernel. The cache is an LRU under a byte budget; a miss is reported back
-// as `{ needs: [ids] }` so the caller resends — eviction can never corrupt a match.
-// Subset-gate calls pass `id: null` and use throw-away buffers.
+// that, structured-cloning to the worker) ~1.3 MB per side per pair would cost more than
+// the kernel. The cache and the kernel's working buffers share a byte budget; over it the
+// cache drops what the run's pair list uses
+// furthest ahead (core/features/descriptorCache.js `evictionVictim`; least recently used
+// where no pair list says); a miss is reported back as `{ needs: [ids] }` so the caller
+// resends — eviction can never corrupt a match. Calls with `id: null` use throw-away
+// buffers.
+//
+// Stored SIFT (bytes) stays bytes on the GPU, 132 per keypoint with its norm, and its dot
+// products are integers. Float descriptors (learned ones, an older project's SIFT) stay
+// floats; so does a pair with one side of each.
 //
 // Concurrency: several calls may be in flight on this worker at once. Cached calls
 // (and small subset-gate uploads within GPU_UPLOAD_CHUNK_BYTES) enter the synchronous
 // resolve → encode → submit section without awaiting so they pipeline onto the GPU
 // queue together; a call whose uncached descriptor upload would push live BAR1 staging
 // past GPU_UPLOAD_CHUNK_BYTES drains the queue first and uploads in 4 MiB slices
-// (upload.js). Every per-call scratch buffer is private to that call.
+// (upload.js). A call's parameters and readback are its own. The kernel's working buffers
+// (row and column results, column partials) are one of each for the run: a call submits
+// all its chunks and the copy of its results without an await, the queue runs submits in
+// the order given and each dispatch sees the writes of the ones before it, so no call
+// reads what another wrote.
 //
 // Worker-only (touches navigator.gpu) — never import from core/*.
 
@@ -23,8 +34,9 @@ import { ensureDevice, lossDetailSoon } from './device.js'
 import { GPU_UPLOAD_CHUNK_BYTES, writeBufferChunked } from './upload.js'
 import { passTimer, takeGpuTimesNow } from './gpuTiming.js'
 import shaderSrc from './match.wgsl?raw'
-import { descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
-import { descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
+import { S_SENTINEL, descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
+import { SIFT_U8_SCALE, descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
+import { evictionVictim, pairPositions } from '../../core/features/descriptorCache.js'
 
 // Kernel geometry — must agree with the constants in match.wgsl.
 export const MATCH_GPU_GEOMETRY = Object.freeze({
@@ -32,7 +44,7 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   tileB: 64,
   workgroup: '16×16',
   microTile: '4×4',
-  kChunk: 16,
+  kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
 // Upper bound on multiply-adds per dispatch. A pair is split into row-block chunks
 // so no single dispatch approaches the OS GPU watchdog (Windows TDR ≈ 2 s): 2³³
@@ -41,17 +53,69 @@ const MAC_PER_DISPATCH = 2 ** 33
 const KCHUNK = 16
 const RECORD = 16 // bytes per vec4<u32> top-2 record
 const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
+// The widest row whose byte distances the float kernel computes exactly as well: every
+// sum of 128 products of two bytes, twice, is below 2²⁴.
+const MAX_PACKED_DIM = 128
+const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
+const FAILED = Symbol('failed') // a first try that a GPU error ended
+// Descriptors keep at least this much of the budget, however much the working buffers take.
+const MIN_CACHE_BYTES = 16 * 2 ** 20
+
+// The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
+// squared norm as normA / normB hold it: the bits of the float, or the integer.
+const F32_ELEMENTS = `
+alias Dot = f32;
+alias Score = f32;
+const SENT: Score = 0x1.fffffep+127f; // f32::MAX, the crate's sentinel
+fn dot16(a: vec4<u32>, b: vec4<u32>) -> Dot { return dot(bitcast<vec4<f32>>(a), bitcast<vec4<f32>>(b)); }
+fn score(norm: u32, d: Dot) -> Score { return bitcast<f32>(norm) - 2.0 * d; }
+`
+const U8_ELEMENTS = `
+alias Dot = u32;
+alias Score = i32;
+const SENT: Score = 0x7fffffffi;
+fn score(norm: u32, d: Dot) -> Score { return i32(norm) - 2i * i32(d); }
+`
+// The dot product of 16 packed bytes, by WGSL's packed_4x8_integer_dot_product, or by
+// shifts in a browser without that language feature: the same integers.
+const U8_DOT_PACKED = `
+fn dot16(a: vec4<u32>, b: vec4<u32>) -> Dot {
+  return dot4U8Packed(a.x, b.x) + dot4U8Packed(a.y, b.y) + dot4U8Packed(a.z, b.z) + dot4U8Packed(a.w, b.w);
+}
+`
+const U8_DOT_SHIFT = `
+fn dot16(a: vec4<u32>, b: vec4<u32>) -> Dot {
+  let m = vec4<u32>(0xffu);
+  var s = (a & m) * (b & m);
+  s += ((a >> vec4<u32>(8u)) & m) * ((b >> vec4<u32>(8u)) & m);
+  s += ((a >> vec4<u32>(16u)) & m) * ((b >> vec4<u32>(16u)) & m);
+  s += (a >> vec4<u32>(24u)) * (b >> vec4<u32>(24u));
+  return s.x + s.y + s.z + s.w;
+}
+`
+
+/** The WGSL of one kernel: 'f32', 'u8' (packed dot product) or 'u8shift' (its fallback). */
+export function matchShaderSource(kind) {
+  if (kind === 'f32') return F32_ELEMENTS + shaderSrc
+  return U8_ELEMENTS + (kind === 'u8' ? U8_DOT_PACKED : U8_DOT_SHIFT) + shaderSrc
+}
 
 const pipelineCache = new WeakMap()
 
+const hasPackedDot = () => !!globalThis.navigator?.gpu?.wgslLanguageFeatures?.has('packed_4x8_integer_dot_product')
+
+// { f32, u8 }, each { nn2, reduce }.
 function getPipelines(device) {
   let cached = pipelineCache.get(device)
   if (cached) return cached
-  const module = device.createShaderModule({ code: shaderSrc })
-  cached = {
-    nn2: device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'nn2Tile' } }),
-    reduce: device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'colReduce' } }),
+  const build = (kind) => {
+    const module = device.createShaderModule({ code: matchShaderSource(kind) })
+    return {
+      nn2: device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'nn2Tile' } }),
+      reduce: device.createComputePipeline({ layout: 'auto', compute: { module, entryPoint: 'colReduce' } }),
+    }
   }
+  cached = { f32: build('f32'), u8: build(hasPackedDot() ? 'u8' : 'u8shift') }
   pipelineCache.set(device, cached)
   return cached
 }
@@ -61,7 +125,18 @@ function getPipelines(device) {
 let run = null
 
 function freshStats() {
-  return { calls: 0, uploads: 0, uploadBytes: 0, hits: 0, misses: 0, evictions: 0, peakBytes: 0, gpuMs: 0, selectMs: 0 }
+  return {
+    calls: 0,
+    uploads: 0,
+    uploadBytes: 0,
+    hits: 0,
+    misses: 0,
+    evictions: 0,
+    retries: 0,
+    peakBytes: 0,
+    gpuMs: 0,
+    selectMs: 0,
+  }
 }
 
 function adapterLabel(state) {
@@ -86,12 +161,16 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   if (run) releaseEntries(run)
   takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
-  const budgetBytes = Math.max(16 * 2 ** 20, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
+  const budgetBytes = Math.max(MIN_CACHE_BYTES, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
   run = {
     runId,
     device,
+    order: null,
+    inFlight: new Set(), // the calls not yet answered, each { position } in the pair list
     entries: new Map(),
     bytes: 0,
+    working: new Map(), // name → the one working buffer of that name
+    workingBytes: 0,
     budgetBytes,
     stats: freshStats(),
     seq: 0,
@@ -103,6 +182,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
     ok: true,
     adapter: adapterLabel(state),
     budgetBytes,
+    byteDot: hasPackedDot() ? 'dot4U8Packed' : 'shifts',
     geometry: MATCH_GPU_GEOMETRY,
     macPerDispatch: MAC_PER_DISPATCH,
     limits: {
@@ -116,7 +196,12 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
 export function endGpuMatchRun({ runId }) {
   if (!run || run.runId !== runId) return null
   const gpuTimes = takeGpuTimesNow() // each call waited for its own
-  const stats = { ...run.stats, cachedAtEnd: run.entries.size, ...(gpuTimes && { gpuTimes }) }
+  const stats = {
+    ...run.stats,
+    workingBytes: run.workingBytes, // they only grow: the run's peak
+    cachedAtEnd: run.entries.size,
+    ...(gpuTimes && { gpuTimes }),
+  }
   releaseEntries(run)
   run = null
   return stats
@@ -126,6 +211,37 @@ function releaseEntries(r) {
   for (const e of r.entries.values()) destroyEntry(e)
   r.entries.clear()
   r.bytes = 0
+  releaseWorking(r)
+}
+
+function releaseWorking(r) {
+  for (const buf of r.working.values()) buf.destroy()
+  r.working.clear()
+  r.workingBytes = 0
+}
+
+// The run's working buffer of that name, made again where a pair needs a larger one (the
+// work already submitted on the old one still runs).
+function workingBuffer(r, name, size, usage) {
+  const held = r.working.get(name)
+  if (held?.size >= size) return held
+  held?.destroy()
+  r.workingBytes += size - (held?.size ?? 0)
+  const buf = r.device.createBuffer({ size, usage })
+  r.working.set(name, buf)
+  return buf
+}
+
+// Drop cached entries until `incoming` bytes more fit what the working buffers leave of
+// the budget, never one of `keep` (the pair at hand).
+function makeRoom(r, incoming, { keep, nextUse }) {
+  const room = Math.max(MIN_CACHE_BYTES, r.budgetBytes - r.workingBytes)
+  while (r.bytes + incoming > room) {
+    const victim = evictionVictim(r.entries, nextUse, (key) => keep.has(key))
+    if (victim === undefined) return
+    evict(r, victim)
+    r.stats.evictions++
+  }
 }
 
 function destroyEntry(e) {
@@ -133,90 +249,137 @@ function destroyEntry(e) {
   e.normBuf.destroy()
 }
 
-// Stored uint8 RootSIFT is widened here, once per image per run (the bytes travel from
-// the page, a quarter of the floats): the kernel then sees the same floats as the WASM
-// matcher, whose dot products on them are exact (core/features/siftDescriptors.js).
-function createEntry(r, stored, dim) {
+// An entry's owner is its image: `<uuid>` itself, or `<uuid>@gate…`, the sample derived
+// from it.
+const ownerOf = (id) => id.split('@', 1)[0]
+
+// The run's pair list (`indexPairs`, in the order the run takes the pairs), and each
+// image's positions in it.
+function pairOrder({ ids, pairs }) {
+  return { index: new Map(ids.map((id, i) => [id, i])), pairs, uses: pairPositions(pairs) }
+}
+
+// The position of the pair of two images, found among the first one's pairs: at most one
+// look per other image, and no table of every pair.
+function positionOf({ index, pairs, uses }, a, b) {
+  const i = index.get(a)
+  const j = index.get(b)
+  return uses.get(i)?.find((p) => pairs[2 * p] === j || pairs[2 * p + 1] === j)
+}
+
+// Where a call's pair stands in the list; undefined without a list, or for a pair that is
+// not in it.
+function pairPosition(order, idA, idB) {
+  return order && idA != null && idB != null ? positionOf(order, ownerOf(idA), ownerOf(idB)) : undefined
+}
+
+// The position the uses are counted from: the lowest of the calls in flight, since calls
+// overtake each other and a pair below the one at hand may still need its images.
+function lowestPosition(r, own) {
+  let low = own
+  for (const { position } of r.inFlight) if (position < low) low = position
+  return low
+}
+
+// When each image is next used from position `now` on; no position: unknown for all, which
+// leaves the least recently used to go.
+function nextUseFrom(order, now) {
+  return (owner) => {
+    const list = now === undefined ? undefined : order.uses.get(order.index.get(owner))
+    if (!list) return Infinity
+    let lo = 0,
+      hi = list.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (list[mid] < now) lo = mid + 1
+      else hi = mid
+    }
+    return list[lo] ?? Infinity
+  }
+}
+
+const isPackable = (desc, dim) => desc instanceof Uint8Array && dim % 64 === 0 && dim <= MAX_PACKED_DIM
+
+// Whether the pair goes through the byte kernel: both sides are stored bytes, as given
+// now or as cached.
+function isPackedPair(r, idA, descA, idB, descB, dim) {
+  const bytes = (id, desc) => (desc ? isPackable(desc, dim) : (r.entries.get(id)?.packed ?? true))
+  return bytes(idA, descA) && bytes(idB, descB)
+}
+
+// The bytes one side's descriptors take on the GPU.
+const sideBytes = (desc, dim, packed) => Math.floor(desc.length / dim) * dim * (packed ? 1 : 4)
+
+// One image's descriptors and squared norms on the GPU. Packed: the stored bytes and
+// their integer norms. Else floats, widened from stored bytes where the other side of the
+// pair has floats. `norms` (for the ratio test) are the float norms either way.
+function createEntry(r, stored, dim, packed) {
   const { device } = r
-  const desc = descriptorsAsFloat(stored)
+  const desc = packed ? stored : descriptorsAsFloat(stored)
   const n = Math.floor(desc.length / dim)
-  const descBytes = Math.max(RECORD, n * dim * 4)
-  const buf = device.createBuffer({ size: descBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
-  if (n) {
-    r.seq += writeBufferChunked(device, buf, desc.subarray(0, n * dim))
-    r.stagedBytes += n * dim * 4
+  const upload = (data) => {
+    const size = Math.max(RECORD, data.byteLength)
+    const buf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    if (data.byteLength) {
+      r.seq += writeBufferChunked(device, buf, data)
+      r.stagedBytes += data.byteLength
+    }
+    return { buf, size }
   }
-  const norms = descriptorNorms(desc, dim)
-  const normBytes = Math.max(RECORD, n * 4)
-  const normBuf = device.createBuffer({
-    size: normBytes,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  })
-  if (n) {
-    r.seq += writeBufferChunked(device, normBuf, norms)
-    r.stagedBytes += norms.byteLength
-  }
-  return { buf, normBuf, norms, n, dim, bytes: descBytes + normBytes }
+  const { buf, size } = upload(desc.subarray(0, n * dim))
+  // Exact from bytes too: a row's sum of squares is an integer below 2²⁴.
+  const sums = descriptorNorms(desc, dim)
+  const { buf: normBuf, size: normSize } = upload(packed ? Uint32Array.from(sums) : sums)
+  const norms = packed ? sums.map((s) => s / SIFT_U8_SCALE ** 2) : sums
+  return { buf, normBuf, norms, n, dim, packed, bytes: size + normSize }
 }
 
-function isCached(r, id, dim) {
-  return id != null && r.entries.get(id)?.dim === dim
+function isCached(r, id, dim, packed) {
+  const e = id != null ? r.entries.get(id) : null
+  return !!e && e.dim === dim && e.packed === packed
 }
 
-function willMiss(r, id, desc, dim) {
-  return !isCached(r, id, dim) && !desc
+function willMiss(r, id, desc, dim, packed) {
+  return !isCached(r, id, dim, packed) && !desc
 }
 
 function neededUploadBytes(r, idA, descA, idB, descB, dim) {
-  if (willMiss(r, idA, descA, dim) || willMiss(r, idB, descB, dim)) return 0
-  let bytes = 0
-  if (!isCached(r, idA, dim) && descA) {
-    const n = Math.floor(descA.length / dim)
-    bytes += n * (dim + 1) * 4
-  }
-  if (!(idA != null && idB === idA && descA) && !isCached(r, idB, dim) && descB) {
-    const n = Math.floor(descB.length / dim)
-    bytes += n * (dim + 1) * 4
-  }
-  return bytes
+  const packed = isPackedPair(r, idA, descA, idB, descB, dim)
+  if (willMiss(r, idA, descA, dim, packed) || willMiss(r, idB, descB, dim, packed)) return 0
+  const bytes = (desc) => sideBytes(desc, dim, packed) + Math.floor(desc.length / dim) * 4
+  let total = 0
+  if (!isCached(r, idA, dim, packed) && descA) total += bytes(descA)
+  if (!(idA != null && idB === idA && descA) && !isCached(r, idB, dim, packed) && descB) total += bytes(descB)
+  return total
 }
 
 // Resolve one side to a GPU entry: cached (LRU touch), uploaded now (cached when it
 // has an id), or a miss the caller must resend. Synchronous.
-function resolveSide(r, id, desc, dim, keep) {
+function resolveSide(r, id, desc, room) {
+  const { dim, packed } = room
   if (id != null && r.entries.has(id)) {
     const e = r.entries.get(id)
-    if (e.dim === dim) {
+    if (isCached(r, id, dim, packed)) {
       r.entries.delete(id)
       r.entries.set(id, e) // LRU touch
       r.stats.hits++
       return { entry: e, ephemeral: false }
     }
-    r.entries.delete(id)
-    r.bytes -= e.bytes
-    destroyEntry(e) // re-detected at another width
+    evict(r, id) // re-detected at another width, or wanted in the other form
   }
   if (!desc) {
     r.stats.misses++
     return { miss: true }
   }
-  const e = createEntry(r, desc, dim)
+  const e = createEntry(r, desc, dim, packed)
   r.stats.uploads++
   r.stats.uploadBytes += e.bytes
   if (id == null) return { entry: e, ephemeral: true }
-  // Evict least-recently-used entries (never the other side of this pair).
-  for (const [oid, oe] of r.entries) {
-    if (r.bytes + e.bytes <= r.budgetBytes) break
-    if (keep.has(oid)) continue
-    r.entries.delete(oid)
-    r.bytes -= oe.bytes
-    destroyEntry(oe)
-    r.stats.evictions++
-  }
-  r.entries.set(id, e)
+  makeRoom(r, e.bytes, room)
+  r.entries.set(id, Object.assign(e, { owner: ownerOf(id), derived: ownerOf(id) !== id }))
   r.bytes += e.bytes
   r.stats.peakBytes = Math.max(r.stats.peakBytes, r.bytes)
-  return { entry: e, ephemeral: false }
+  return { entry: e, ephemeral: false, fresh: true }
 }
 
 function evict(r, id) {
@@ -233,21 +396,49 @@ function evict(r, id) {
  * @param {string} a.runId
  * @param {string|null} a.idA, a.idB  cache keys (image uuids); null ⇒ throw-away buffers
  * @param {Float32Array|Uint8Array|null} a.descA, a.descB  required on a cache miss (uint8:
- *   stored RootSIFT, widened on upload)
+ *   stored RootSIFT)
  * @param {number} a.dim  descriptor width (128 SIFT / 256 SuperPoint)
+ * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
+ *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
+ *   until another is sent
  * @returns {Promise<{needs:string[]} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
  */
-export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, ratioThreshold, crossCheck }) {
+export async function matchDescriptorsGpu(pair) {
+  const { runId, idA, idB, order } = pair
   // Capture the run: a later begin/end must not redirect this call's bookkeeping.
   const r = run
   if (!r || r.runId !== runId) throw new Error('GPU match run not started (call beginGpuMatchRun)')
+  if (order) {
+    r.order = null // the old list goes before the new one is built
+    r.order = pairOrder(order)
+    // A new list is a new pass, whose samples have other sizes and keys.
+    for (const [id, e] of r.entries) if (e.derived) evict(r, id)
+  }
+  const call = { position: pairPosition(r.order, idA, idB) }
+  r.inFlight.add(call)
+  try {
+    const res = await tryPair(r, call, pair, false)
+    if (res !== FAILED) return res
+    // One failed allocation fails every pair encoded with that buffer before the error is
+    // known, and a few errors in a row move the run to the CPU: each is tried once more.
+    r.stats.retries++
+    return await tryPair(r, call, pair, true)
+  } finally {
+    r.inFlight.delete(call)
+  }
+}
+
+// One try at a pair. A GPU error ends a first try with FAILED, and the last one throws it.
+async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last) {
+  if (run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
   if (!(dim > 0) || dim % KCHUNK !== 0) {
     throw new Error(`descriptor width ${dim} is not a multiple of ${KCHUNK} — GPU kernel needs it`)
   }
   const { device } = r
   const lim = device.limits
   const bindCap = Math.min(lim.maxStorageBufferBindingSize ?? Infinity, lim.maxBufferSize ?? Infinity)
-  const pre = [descA, descB].map((d) => (d ? Math.floor(d.length / dim) * dim * 4 : 0))
+  const asked = isPackedPair(r, idA, descA, idB, descB, dim)
+  const pre = [descA, descB].map((d) => (d ? sideBytes(d, dim, asked) : 0))
   if (Math.max(...pre) > bindCap) {
     throw new Error(
       `descriptor buffer ${Math.round(Math.max(...pre) / 2 ** 20)} MB exceeds GPU binding limit ` +
@@ -285,15 +476,16 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   }
 
   // ── Synchronous section: resolve → allocate → encode → submit ─────────────
-  if (willMiss(r, idA, descA, dim) || willMiss(r, idB, descB, dim)) {
-    const missA = willMiss(r, idA, descA, dim)
-    const missB = willMiss(r, idB, descB, dim)
+  const packed = isPackedPair(r, idA, descA, idB, descB, dim)
+  const missA = willMiss(r, idA, descA, dim, packed)
+  const missB = willMiss(r, idB, descB, dim, packed)
+  if (missA || missB) {
     for (const [miss, id] of [
       [missA, idA],
       [missB, idB],
     ]) {
       if (miss) r.stats.misses++
-      else if (isCached(r, id, dim)) {
+      else if (isCached(r, id, dim, packed)) {
         const e = r.entries.get(id)
         r.entries.delete(id)
         r.entries.set(id, e)
@@ -303,8 +495,9 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     return { needs: [missA ? idA : null, missB ? idB : null].filter((x) => x != null) }
   }
   const keep = new Set([idA, idB].filter((x) => x != null))
-  const sa = resolveSide(r, idA, descA, dim, keep)
-  const sb = resolveSide(r, idB, descB, dim, keep)
+  const side = { dim, packed, keep, nextUse: nextUseFrom(r.order, lowestPosition(r, call.position)) }
+  const sa = resolveSide(r, idA, descA, side)
+  const sb = resolveSide(r, idB, descB, side)
   const A = sa.entry
   const B = sb.entry
   const nA = A.n
@@ -318,7 +511,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   }
 
   const doCols = !!crossCheck
-  const dim4 = dim / 4
+  const rowVecs = dim / (packed ? 16 : 4) // vec4<u32> per row
   const totalBlocks = Math.ceil(nA / 64)
   const macPerBlock = 64 * nB * dim
   let blocksPerChunk = Math.max(
@@ -337,14 +530,15 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     throw new Error(`top-2 buffers exceed GPU binding limit (${nA}×${nB} kp)`)
   }
 
-  const { nn2, reduce } = getPipelines(device)
+  const { nn2, reduce } = getPipelines(device)[packed ? 'u8' : 'f32']
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')
 
   const S = GPUBufferUsage
-  const rowOut = device.createBuffer({ size: rowBytes, usage: S.STORAGE | S.COPY_SRC })
-  const colPart = device.createBuffer({ size: partBytes, usage: S.STORAGE })
-  const colOut = device.createBuffer({ size: colBytes, usage: S.STORAGE | S.COPY_SRC })
+  const rowOut = workingBuffer(r, 'rowOut', rowBytes, S.STORAGE | S.COPY_SRC)
+  const colPart = workingBuffer(r, 'colPart', partBytes, S.STORAGE)
+  const colOut = workingBuffer(r, 'colOut', colBytes, S.STORAGE | S.COPY_SRC)
+  makeRoom(r, 0, side)
   const readBytes = rowBytes + (doCols ? colBytes : 0)
   const readBuf = device.createBuffer({ size: readBytes, usage: S.COPY_DST | S.MAP_READ })
 
@@ -356,7 +550,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     const rowBlock0 = c * blocksPerChunk
     pv.setUint32(o + 0, nA, true)
     pv.setUint32(o + 4, nB, true)
-    pv.setUint32(o + 8, dim4, true)
+    pv.setUint32(o + 8, rowVecs, true)
     pv.setUint32(o + 12, rowBlock0, true)
     pv.setUint32(o + 16, Math.min(blocksPerChunk, totalBlocks - rowBlock0), true)
     pv.setUint32(o + 20, doCols ? 1 : 0, true)
@@ -422,7 +616,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   // ── End of synchronous section ─────────────────────────────────────────────
 
   const destroyScratch = () => {
-    for (const b of [rowOut, colPart, colOut, paramBuf, readBuf]) b.destroy()
+    for (const b of [paramBuf, readBuf]) b.destroy()
     cleanupInputs()
   }
   let gpuErr
@@ -434,10 +628,13 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   }
   if (gpuErr) {
     destroyScratch()
-    // A failed upload may have left an invalid cached buffer — drop both sides so a
-    // later pair re-uploads rather than failing on the same broken entry forever.
-    evict(r, idA)
-    evict(r, idB)
+    // A failed upload or allocation may have left an invalid buffer: what this try made
+    // goes, and the working buffers, so they are made again. After the last try both sides
+    // go, rather than failing on the same broken one forever.
+    if (last || sa.fresh) evict(r, idA)
+    if (last || sb.fresh) evict(r, idB)
+    releaseWorking(r)
+    if (!last) return FAILED
     throw new Error(`GPU match failed: ${gpuErr.message ?? gpuErr}${await lossDetailSoon()}`)
   }
   try {
@@ -446,6 +643,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     destroyScratch()
     evict(r, idA)
     evict(r, idB)
+    releaseWorking(r)
     throw new Error(`GPU match readback failed: ${err?.message ?? err}${await lossDetailSoon()}`, { cause: err })
   }
   if (callSeq > r.settledSeq) r.settledSeq = callSeq
@@ -460,14 +658,17 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
 
   const t1 = performance.now()
   const u = new Uint32Array(raw)
-  const fl = new Float32Array(raw)
+  // The records' scores as the float kernel states them: its floats, or the byte kernel's
+  // integers × 2⁻¹⁸.
+  const stated = packed ? new Int32Array(raw) : new Float32Array(raw)
+  const score = packed ? (v) => (v === INT_SENTINEL ? S_SENTINEL : v / SIFT_U8_SCALE ** 2) : (v) => v
   const top2 = (n, rec0) => {
     const t = { best: new Uint32Array(n), s1: new Float32Array(n), s2: new Float32Array(n) }
     for (let i = 0; i < n; i++) {
       const o = (rec0 + i) * 4
       t.best[i] = u[o]
-      t.s1[i] = fl[o + 1]
-      t.s2[i] = fl[o + 2]
+      t.s1[i] = score(stated[o + 1])
+      t.s2[i] = score(stated[o + 2])
     }
     return t
   }

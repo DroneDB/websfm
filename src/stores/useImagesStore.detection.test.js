@@ -180,6 +180,27 @@ it('makes deleted descriptors again, and writes them only for the same keypoints
   expect(detectKeypoints.mock.calls[0][1]).toMatchObject({ maxDim: 600, maxKeypoints: 700, maxOrientations: 2 })
 })
 
+it.each([
+  ['its original is not here', { sourceMissing: true }],
+  ['its mask changed since', { mask: {}, maskHash: 'new' }],
+])('names a photo without descriptors when %s, and detects none', async (_, patch) => {
+  const opfs = await import('../utils/opfs.js')
+  const store = setup(2)
+  deleted(store)
+  Object.assign(store.images[1], patch)
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set())
+  expect(await store.restoreDescriptors(store.images)).toEqual({ made: 0, failed: ['1.png'], cancelled: false })
+  expect(detectKeypoints).not.toHaveBeenCalled()
+})
+
+it('records the mask a photo was detected under', async () => {
+  const store = setup(1)
+  Object.assign(store.images[0], { mask: { blob: new Blob() }, maskHash: 'm1' })
+  detectKeypoints.mockResolvedValue(result())
+  await store.detectAll({ maxDim: 1200 })
+  expect(store.images[0].detectSettings.maskKey).toBe('m1')
+})
+
 it('detects nothing when no descriptors are missing', async () => {
   const opfs = await import('../utils/opfs.js')
   const store = setup(2)

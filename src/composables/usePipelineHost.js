@@ -200,9 +200,10 @@ const headlessUi = () => ({
 /**
  * `ui`: the window's state the ribbon guards read (App's tabs, film tools, map), or none
  * for a page without a window. `dispatch(id, value)`: a ribbon command (an interactive
- * workflow block opens its dialog through it); without one, refused.
+ * workflow block opens its dialog through it); without one, refused. `afterWorkflow`: what
+ * follows the end of a workflow (useIntermediateFiles), or nothing.
  */
-export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
+export function usePipelineHost({ ui = headlessUi(), dispatch = null, afterWorkflow } = {}) {
   const imagesStore = useImagesStore()
   const { images } = storeToRefs(imagesStore)
   const recon = useReconstructionStore()
@@ -300,6 +301,7 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
       progress: pipeline.progress,
     },
     openInteractive: (...args) => send(...args),
+    afterRun: afterWorkflow,
   })
 
   workflowRunning.value = workflow.workflowRunning

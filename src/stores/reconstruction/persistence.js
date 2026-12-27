@@ -255,14 +255,14 @@ export function createPersistence({
   }
 
   // The depth maps, from the session and from storage, and the journal of a stopped
-  // depth run, which would continue from them: the clouds and products made from them
-  // stay. Depth Maps makes them again.
+  // depth run: the clouds and products made from them stay. Depth Maps makes them again.
+  // The journal goes first: a deletion cut short leaves no run that continues from maps
+  // that are gone.
   async function deleteDepthMaps() {
     const projectId = projects.currentProjectId
+    if (isPersisting()) await opfs.deleteRunJournal(projectId, 'depth')
     clearDepthMaps()
-    if (!isPersisting()) return
-    await opfs.deleteDepthPlanes(projectId)
-    await opfs.deleteRunJournal(projectId, 'depth')
+    if (isPersisting()) await opfs.deleteDepthPlanes(projectId)
   }
 
   // Project Settings cleanup: retain reconstruction/clouds while dropping the

@@ -65,6 +65,7 @@ export default {
     recomputableDesc: 'Bildumwandlungen und Tiefenkarten, außerdem die DEMs und Orthofotos.',
     clear: '{size} löschen',
     clearing: 'Wird gelöscht…',
+    clearRun: 'Abgeleitete Daten löschen',
     measuring: 'Der Speicher wird noch gemessen',
     nothing: 'Nichts zu löschen',
     confirmTitle: 'Abgeleitete Daten löschen?',

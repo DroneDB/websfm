@@ -65,6 +65,7 @@ export default {
     recomputableDesc: 'Image transcodes and depth maps, and also the DEMs and orthophotos.',
     clear: 'Clear {size}',
     clearing: 'Clearing…',
+    clearRun: 'Clearing the derived data',
     measuring: 'Still measuring the storage',
     nothing: 'Nothing to clear',
     confirmTitle: 'Clear derived data?',

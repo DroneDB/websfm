@@ -4,27 +4,36 @@
 // the depth previews of the photo view). Temporary files of a run are removed by the run
 // itself. Pure: which files, which photos, and after which workflow.
 import { siftNeedsTiles } from './features/detectPlan.js'
+import { maskKeyOf } from './maskKey.js'
 
 // The planes (also those a stopped pass staged beside them) and their index.
 const DEPTH_FILE = /^depthmaps\/(?:index\.json|(.+)\.(?:depth|cost|nrm|rgb)\.bin)$/
 const DESCRIPTOR_FILE = /^descriptors\/(.+)\.(?:u8|bin)$/
 
 /**
- * Whether a photo's descriptors can be made again as they were: SIFT features that
- * WebSfM itself detected (the detector gives the same result each time), with the
- * detection settings on record and the original at hand. Imported features cannot.
+ * Whether a photo has SIFT features that WebSfM itself detected, so it had descriptors:
+ * without a file they were deleted. Imported features may never have had any.
  */
-export function canMakeDescriptorsAgain(img) {
+export function hadDescriptors(img) {
   const detected = img?.detectSettings
   return (
-    img?.kpStatus === 'done' &&
-    img.kpCount > 0 &&
-    (img.detector ?? 'sift') === 'sift' &&
-    !!detected &&
-    !detected.source &&
+    img?.kpStatus === 'done' && img.kpCount > 0 && (img.detector ?? 'sift') === 'sift' && !!detected && !detected.source
+  )
+}
+
+/**
+ * Whether those descriptors can be made again as they were (the detector gives the same
+ * result each time): the settings on record, the original at hand, and the mask the one
+ * they were detected under.
+ */
+export function canMakeDescriptorsAgain(img) {
+  return (
+    hadDescriptors(img) &&
     img.detectScale > 0 &&
     Math.max(img.meta?.width || 0, img.meta?.height || 0) > 0 &&
-    !img.sourceMissing
+    !img.sourceMissing &&
+    img.previewFailReason !== 'source-lost' &&
+    (img.detectSettings.maskKey ?? null) === maskKeyOf(img)
   )
 }
 
@@ -96,20 +105,21 @@ export function intermediateFiles(files, remakeable) {
   }
 }
 
+// The workflow blocks that make a product from the depth maps.
 const DEPTH_MAP_USERS = ['dense', 'gen-ortho']
-const PRODUCT_BLOCKS = [...DEPTH_MAP_USERS, 'gen-dem', 'gen-mesh', 'texture-mesh']
 
 /**
  * Whether a workflow run was a complete one, after which the intermediate files have
- * done their work: it completed, all of it (not a chosen selection of blocks), it has a
- * product, and depth maps it computed were used by a later block (else they are what the
- * run was for). `run`: useWorkflowRunner's lastOutcome.
+ * done their work: it completed, all of it (not a chosen selection of blocks), and a
+ * later block of the same run read the depth maps it made or found. So a step started
+ * alone never counts: the next one may need the maps. `run`: useWorkflowRunner's
+ * lastOutcome.
  */
 export function completesWorkflow(run) {
   if (run?.outcome !== 'completed' || run.selection) return false
   const blocks = run.blocks ?? []
-  const lastProduct = blocks.findLastIndex((b) => PRODUCT_BLOCKS.includes(b.type))
-  const lastDepth = blocks.findLastIndex((b) => b.type === 'compute-depth' && b.status === 'completed')
-  const lastUse = blocks.findLastIndex((b) => DEPTH_MAP_USERS.includes(b.type))
-  return lastProduct >= 0 && (lastDepth < 0 || lastUse > lastDepth)
+  const lastDepth = blocks.findLastIndex((b) => b.type === 'compute-depth')
+  // A reused product read nothing.
+  const lastUse = blocks.findLastIndex((b) => DEPTH_MAP_USERS.includes(b.type) && b.status === 'completed')
+  return lastDepth >= 0 && lastUse > lastDepth
 }

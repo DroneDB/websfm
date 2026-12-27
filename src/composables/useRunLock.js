@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { RUN_SAFE_IDS } from '../core/help/ribbonTabs.js'
 import { msg } from '../core/i18n/msg.js'
+import { dialogRunTitle, holdDialogRun } from './useDialogBusy.js'
 import { t, tx } from './useI18n.js'
 import { showToast } from './useToasts.js'
 
@@ -19,14 +20,30 @@ export const workflowGoesOn = ref(false)
 export const runLocked = computed(() => stepRunning.value || workflowGoesOn.value)
 export const runLockTitle = ref('')
 
+function sayWait(title) {
+  showToast(t('progress.waitEdit', { title: tx(title) }), { detail: t('progress.waitEditDetail'), kind: 'info' })
+  return true
+}
+
 /** → true, and a word to the user, when an edit must wait for the running step. */
 export function waitsForRun() {
-  if (!runLocked.value) return false
-  showToast(t('progress.waitEdit', { title: tx(runLockTitle.value || msg('workflowBuilder.palette.workflow')) }), {
-    detail: t('progress.waitEditDetail'),
-    kind: 'info',
-  })
-  return true
+  return runLocked.value && sayWait(runLockTitle.value || msg('workflowBuilder.palette.workflow'))
+}
+
+/**
+ * Run `body` with every run shut out, for work on files that a run reads or writes: none
+ * can start until it ends (useDialogBusy.js), and it does not start while one runs, which
+ * the user is told. `title` (a msg) names it to a run that is refused. The lock is taken
+ * at once, before anything is awaited. → body's result, or undefined when refused.
+ */
+export async function withoutRuns(title, body) {
+  if (waitsForRun() || (dialogRunTitle.value && sayWait(dialogRunTitle.value))) return undefined
+  const release = holdDialogRun(title)
+  try {
+    return await body()
+  } finally {
+    release()
+  }
 }
 
 /** `fn`, but during a run it says to wait instead. */

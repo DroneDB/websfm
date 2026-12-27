@@ -8,6 +8,7 @@ import { toRaw } from 'vue'
 import { depthMapSteps } from '../../core/runSteps.js'
 import { computeSourceOf } from '../../utils/image.js'
 import { isImageEnabled } from '../../core/imageEnabled.js'
+import { maskKeyOf } from '../../core/maskKey.js'
 import { expectsFilmFrame, makeFrameModelResolver } from '../../core/sfm/displayFrame.js'
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import {
@@ -130,7 +131,7 @@ export function createDepthRun({
       // Keep valid depth maps compares the mask too (core/dense/depthReuse.js): its content
       // hash, known from the image record before the mask loads; a mask from before the
       // hash existed keys as present until it is next set.
-      maskKey: im.maskHash ?? (im.mask || im.hasMaskRecord ? 'mask' : null),
+      maskKey: maskKeyOf(im),
     }
   }
   // uuid → depthCameraKey of every image of the main model: what Keep valid depth maps
@@ -146,6 +147,28 @@ export function createDepthRun({
       if (im && isImageEnabled(im)) out[uuid] = depthCameraKey(depthCamera(uuid, cam, im, frames))
     }
     return out
+  }
+
+  // A stopped run's journal, held against the files it continues from (they can be deleted
+  // meanwhile): in the first pass a map that is gone is computed again; in a later one the
+  // whole set is needed, and without it the run starts again (→ null).
+  async function journalWithFiles(journal) {
+    const present = await opfs.depthFilesPresent(projects.currentProjectId)
+    if (journal.phase === 'pass1') {
+      const n = journal.done.length
+      journal.done = journal.done.filter((m) => present(m.uuid))
+      if (journal.kept) journal.kept = journal.kept.filter((uuid) => present(uuid))
+      if (journal.done.length < n)
+        log(`${pluralize(n - journal.done.length, 'saved depth map')} gone: computed again`, 'warn', 'Dense')
+      return journal
+    }
+    const promoting = { promote: 'g', promoteFilter: 'f' }[journal.phase]
+    const whole =
+      journal.metas?.every((m) => present(m.uuid, promoting)) &&
+      (journal.phase !== 'pass2' || journal.done.every((m) => present(`${m.uuid}.g`)))
+    if (whole) return journal
+    log('The stopped depth-map run cannot continue (saved depth maps are gone); starting again', 'warn', 'Dense')
+    return null
   }
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
@@ -321,7 +344,7 @@ export function createDepthRun({
       let journal = null
       if (resume && isPersisting()) {
         const verdict = canContinue(resume, key)
-        if (verdict.ok) journal = structuredClone(resume)
+        if (verdict.ok) journal = await journalWithFiles(structuredClone(resume))
         else log(`The stopped depth-map run cannot continue (${verdict.why}); starting again`, 'warn', 'Dense')
       }
       // Resolve a quality preset → working maxDim from the largest native image
@@ -500,7 +523,9 @@ export function createDepthRun({
       let savedIndex = null
       if (!journal && settings.keepMaps !== false && isPersisting()) {
         savedIndex = await opfs.loadDepthIndex(projects.currentProjectId).catch(() => null)
-        kept = reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey, cameraKeys })
+        // Only maps whose files are there: an index can outlive them.
+        const present = await opfs.depthFilesPresent(projects.currentProjectId)
+        kept = reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey, cameraKeys }).filter((m) => present(m.uuid))
         if (kept.length === inputImages.length) {
           log(
             `All ${pluralize(kept.length, 'depth map')} kept — their cameras and settings are unchanged, so there is nothing to compute`,

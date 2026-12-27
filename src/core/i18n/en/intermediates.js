@@ -10,6 +10,7 @@ export default {
   descriptorsKept:
     '{n, plural, one {# photo keeps its descriptors: they cannot be made again.} other {# photos keep their descriptors: they cannot be made again.}}',
   stays: 'Photos, keypoints, matches, models, control points, masks, measurements and all clouds and products stay.',
+  running: 'Deleting the intermediate files',
   confirm: 'Delete',
   keep: 'Keep',
   done: '{size} of intermediate files deleted',

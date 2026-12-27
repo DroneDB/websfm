@@ -79,6 +79,7 @@ export {
   commitDepthIndex,
   deleteDepthPlanes,
   loadDepthFiles,
+  depthFilesPresent,
   loadDepthIndex,
   saveDepthPlane,
   saveDepthPlanes,

@@ -323,6 +323,8 @@ const host = usePipelineHost({
     mapMeasureTargets,
   },
   dispatch: (...args) => handleCommand(...args),
+  // The intermediate files: offered for deletion, or deleted where the setting says so.
+  afterWorkflow: useIntermediateFiles().afterWorkflow,
 })
 const {
   progressOpen,
@@ -923,10 +925,6 @@ const workInFlightReason = computed(() => {
   if (persistenceFailures.value.length > 0) return 'saveFailed'
   return ''
 })
-
-// After a complete workflow: the intermediate files are offered for deletion, or
-// deleted where the setting says so.
-useIntermediateFiles().watchWorkflows(workflowRunner.lastOutcome)
 
 // A run left alone: wake lock, progress in the tab title, a notification when it ends
 // in a hidden tab, and a toast when a stage logged errors.

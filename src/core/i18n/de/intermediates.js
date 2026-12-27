@@ -9,6 +9,7 @@ export default {
     '{n, plural, one {# Foto behält seine Deskriptoren: sie lassen sich nicht erneut berechnen.} other {# Fotos behalten ihre Deskriptoren: sie lassen sich nicht erneut berechnen.}}',
   stays:
     'Fotos, Schlüsselpunkte, Matches, Modelle, Passpunkte, Masken, Messungen sowie alle Punktwolken und Produkte bleiben.',
+  running: 'Zwischendateien löschen',
   confirm: 'Löschen',
   keep: 'Behalten',
   done: '{size} an Zwischendateien gelöscht',

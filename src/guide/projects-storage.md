@@ -65,25 +65,32 @@ Depth maps and descriptors are working files: a later step makes them again. Del
 them often frees a large part of a project.
 
 - **After a complete workflow** WebSfM offers it once, with the space it frees and what
-  then has to be calculated again. Nothing is deleted without your answer. With
+  then has to be calculated again. Nothing is deleted without your answer, and a run that
+  starts meanwhile takes the offer away. Complete means that the workflow made or reused
+  the depth maps and then built a dense cloud or orthophoto from them; a step started
+  alone deletes and offers nothing, as the next one may need the maps. With
   **Settings ▸ Storage ▸ Delete intermediate files after a workflow** on, it deletes them
   without asking. A failed or cancelled run deletes nothing.
 - **At any time:** **Other ▸ Delete Intermediates**, the button in **Project settings ▸
-  Project storage**, or `delete intermediates` in the console. It waits while a run goes.
+  Project storage**, or `delete intermediates` in the console. It waits while a run goes,
+  and no run starts until you have answered and the files are gone.
 
 What stays: photos, keypoints, matches, the sparse model, control points, masks,
 measurements, imported and edited clouds, and every cloud, DEM, orthophoto, mesh, texture
-and classification. The depth previews of the photo view stay too. Imported features keep their descriptors, as they cannot be made
-again.
+and classification. The depth previews of the photo view stay too. Descriptors that
+cannot be made again stay: those of imported features, of a photo whose original is not
+here, and of one whose mask changed since detection.
 
 What is calculated again, and when:
 
 - A new dense cloud or orthophoto needs **Depth Maps** first. It takes as long as before,
-  so keep the maps while you still try settings of these two.
+  so keep the maps while you still try settings of these two. A workflow that reuses its
+  dense cloud and orthophoto leaves them out.
 - New matching, a new sparse model (its guided track extension reads descriptors) and the
   COLMAP database export first detect the photos again by themselves, with the settings
-  each was detected with. When that does not give the same keypoints (a mask changed since,
-  or another version detected them), the step stops and says so: run **Detect Features** and
+  each was detected with. When a photo cannot be detected again as before (its original is
+  gone, its mask changed since, or another version detected it), the step names it and
+  stops before it changes anything: bring the original back, or run **Detect Features** and
   **Match Features** again.
 
 **Clear derived data** in the same dialog is more: it also deletes the DEMs and

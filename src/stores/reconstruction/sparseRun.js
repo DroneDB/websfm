@@ -26,6 +26,7 @@ import {
   cancelRun,
   commitRun,
   isAbort,
+  runSignal,
   throwIfCancelled,
   releaseIdleWorkers,
   endIdleWorkers,
@@ -444,8 +445,10 @@ export function createSparseRun({
       if (settings.guidedTrackExtension ?? SFM_TUNING.guidedTrackExtension) {
         const remade = await useImagesStore().restoreDescriptors(images.value.filter(isImageEnabled), {
           budget: budgetWithin(step.settings),
+          shouldCancel: () => runSignal().aborted,
           onProgress,
         })
+        throwIfCancelled()
         if (remade.failed.length) {
           log(
             'Sparse Model stopped: detect and match those photos again, or turn off Guided track extension ' +
@@ -456,7 +459,6 @@ export function createSparseRun({
           reconStatus.value = 'error'
           return
         }
-        throwIfCancelled()
       }
       // Descriptors are required for matching, never for SfM. In a persistent
       // project they are already in OPFS and can be loaded on demand if matching

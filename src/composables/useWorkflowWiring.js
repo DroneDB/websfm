@@ -35,8 +35,8 @@ import { showToast } from './useToasts.js'
 // Injected: `ready` (useWorkspaceState's readiness flags, and `posedImageCount` for
 // the Match block's automatic pairing), `pipeline` (usePipeline's
 // runners, cancelRun and its progress card as `progress`), `openInteractive(id)` (the command dispatch — an interactive
-// block opens its command's own dialog).
-export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
+// block opens its command's own dialog), `afterRun` (useWorkflowRunner's, optional).
+export function useWorkflowWiring({ ready, pipeline, openInteractive, afterRun }) {
   const { log } = useLog()
   const cloudToolRequests = useCloudToolRequests()
   const { kpImageCount, sparseReady, cloudReady, denseReady, meshReady, demReady, orthoReady, posedImageCount } = ready
@@ -476,6 +476,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive }) {
     recordRun: recordWorkflowRun,
     onLog: log,
     checkSources: checkImageSources,
+    afterRun,
   })
   const {
     running: workflowRunning,

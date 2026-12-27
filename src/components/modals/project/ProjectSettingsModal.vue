@@ -12,6 +12,7 @@ import * as opfs from '../../../utils/opfs.js'
 import { confirmDialog } from '../../../composables/useConfirmations.js'
 import { useI18n, txError, fmtBytes } from '../../../composables/useI18n.js'
 import { useIntermediateFiles } from '../../../composables/useIntermediateFiles.js'
+import { withoutRuns } from '../../../composables/useRunLock.js'
 import { version as appVersion } from '../../../../package.json'
 
 const props = defineProps({
@@ -138,7 +139,7 @@ async function onClearDerived() {
   clearing.value = true
   error.value = null
   try {
-    await props.clearDerived()
+    await withoutRuns(msg('projectSettings.storage.clearRun'), () => props.clearDerived())
     await measure()
   } catch (err) {
     error.value = msg('projectSettings.storage.clearFailed', { error: errorText(err) })

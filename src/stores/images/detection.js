@@ -19,7 +19,8 @@ import { useMatchesStore } from '../useMatchesStore.js'
 import { detectionConcurrency, detectionJobBytes } from '../../core/features/detectConcurrency.js'
 import { isLearnedDetector } from '../../core/features/learnedDetectors.js'
 import { siftNeedsTiles } from '../../core/features/detectPlan.js'
-import { canMakeDescriptorsAgain, replayDetectSettings } from '../../core/intermediates.js'
+import { canMakeDescriptorsAgain, hadDescriptors, replayDetectSettings } from '../../core/intermediates.js'
+import { maskKeyOf } from '../../core/maskKey.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { msg } from '../../core/i18n/msg.js'
 import { formatBytes } from '../../core/formatBytes.js'
@@ -110,6 +111,7 @@ export function createDetection({
       // dialog asks for Tiling): detect this image in tiles rather than fail.
       const tiles = siftNeedsTiles(img.meta?.width, img.meta?.height, settings)
       if (tiles) log(`${tag} ${img.name}: detected in tiles (too large for one pass)`, 'debug', 'Detection')
+      const maskKey = maskKeyOf(img)
       const res = await detectKeypoints(
         computeSourceOf(img),
         {
@@ -201,6 +203,8 @@ export function createDetection({
             ? { overlap: settings.overlap }
             : {}),
           ...(settings.faintRetry === false ? { faintRetry: false } : {}),
+          // The mask it was detected under (core/maskKey.js). Absent ⇒ none.
+          ...(maskKey ? { maskKey } : {}),
           // Clockwise quarter turns the raster was detected at (core/features/turn.js):
           // LightGlue reads this photo's keypoints turned. Absent ⇒ 0.
           turn: settings.turn || 0,
@@ -536,18 +540,32 @@ export function createDetection({
   // made again by detecting each of those photos as it was detected. Only descriptors
   // are written, and only where the detection gives the stored keypoints again, so the
   // matches and the model keep their indices. Every step that reads descriptors calls
-  // this first, and stops when `failed` is not empty (logged here).
+  // this first, and stops when `failed` is not empty (logged here). A photo that cannot
+  // be detected again now (its original is not here, its mask changed) is among those,
+  // and then none is detected: the step could not run anyway.
   // `budget`: the calling step's allowance (memory.js budgetWithin), when inside one.
   // → { made, failed: [photo names], cancelled }
   async function restoreDescriptors(list, { budget = {}, shouldCancel, onProgress } = {}) {
     const result = { made: 0, failed: [], cancelled: false }
     if (!isPersisting()) return result
-    const candidates = list.filter((img) => canMakeDescriptorsAgain(img) && !img.descriptors)
+    const candidates = list.filter((img) => hadDescriptors(img) && !img.descriptors)
     if (!candidates.length) return result
     const projectId = projects.currentProjectId
     const stored = await opfs.listDescriptorFiles(projectId)
     const missing = candidates.filter((img) => !stored.has(img.uuid))
     if (!missing.length) return result
+    const without = missing.filter((img) => !canMakeDescriptorsAgain(img))
+    if (without.length) {
+      result.failed = without.map((img) => img.name)
+      log(
+        `The descriptors of ${pluralize(missing.length, 'photo')} were deleted, and ${namesOf(result.failed)} cannot ` +
+          'be detected again as before: the original is not here, or the mask or the record of the detection changed. ' +
+          'Bring the originals back, or run Detect Features on those photos again, then Match Features',
+        'error',
+        'Detection',
+      )
+      return result
+    }
     log(
       `The descriptors of ${pluralize(missing.length, 'photo')} were deleted: detecting them again as before`,
       'info',
@@ -586,17 +604,22 @@ export function createDetection({
         onProgress?.(++done, missing.length, msg('progress.label.descriptorsAgain', { name: img.name }))
       })
     })
-    if (result.failed.length) {
-      const shown = result.failed.slice(0, 5).join(', ')
-      const more = result.failed.length > 5 ? `, +${result.failed.length - 5} more` : ''
+    if (result.cancelled) {
+      log(
+        `Detecting photos again cancelled: descriptors of ${result.made.toLocaleString('en')} of ` +
+          `${pluralize(missing.length, 'photo')} made and kept`,
+        'info',
+        'Detection',
+      )
+    } else if (result.failed.length) {
       log(
         `The descriptors of ${pluralize(result.failed.length, 'photo')} could not be made again as they were ` +
-          `(${shown}${more}; a mask changed since detection, or another version detected them). ` +
+          `(${namesOf(result.failed)}; another version may have detected them). ` +
           'Run Detect Features on them again, then Match Features',
         'error',
         'Detection',
       )
-    } else if (!result.cancelled) {
+    } else {
       log(
         `Descriptors of ${pluralize(result.made, 'photo')} made again in ` +
           `${((performance.now() - started) / 1000).toFixed(1)} s (${pluralize(workers, 'worker')})`,
@@ -615,6 +638,10 @@ export function createDetection({
     restoreDescriptors,
   }
 }
+
+// The first photos of a list by name, for a log line.
+const namesOf = (names) =>
+  names.slice(0, 5).join(', ') + (names.length > 5 ? `, +${(names.length - 5).toLocaleString('en')} more` : '')
 
 // Bit for bit: the detector is deterministic, so anything else is another detection.
 function sameBytes(a, b) {

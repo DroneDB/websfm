@@ -7,19 +7,24 @@ import * as opfs from '../utils/opfs.js'
 import { mapConcurrent } from '../utils/concurrency.js'
 import { canMakeDescriptorsAgain, completesWorkflow, intermediateFiles } from '../core/intermediates.js'
 import { pluralize } from '../core/textFormat.js'
-import { confirmDialog } from './useConfirmations.js'
-import { waitsForRun } from './useRunLock.js'
+import { msg } from '../core/i18n/msg.js'
+import { cancelPendingConfirm, confirmDialog } from './useConfirmations.js'
+import { dialogRunTitle } from './useDialogBusy.js'
+import { runLocked, withoutRuns } from './useRunLock.js'
 import { showToast } from './useToasts.js'
 import { useUiSettings } from './useUiSettings.js'
 import { useLog } from './useLog.js'
 import { t, fmtBytes } from './useI18n.js'
+
+const TITLE = msg('intermediates.running')
 
 // Deleting a project's intermediate files (core/intermediates.js): asked for by the
 // command and by Project Settings, offered or done after a complete workflow. Nothing
 // goes without a click unless the setting says so.
 export function useIntermediateFiles() {
   const projects = useProjectsStore()
-  const { images } = storeToRefs(useImagesStore())
+  const imagesStore = useImagesStore()
+  const { images } = storeToRefs(imagesStore)
   const recon = useReconstructionStore()
   const { deleteIntermediates } = useUiSettings()
   const { log } = useLog()
@@ -30,8 +35,11 @@ export function useIntermediateFiles() {
 
   async function measure(projectId) {
     const files = []
-    if (projectId && projects.isPersisting)
+    if (projectId && projects.isPersisting) {
+      // A photo that cannot be read any more is marked so here, and keeps its descriptors.
+      await imagesStore.probeImageSources()
       for await (const { relPath, file } of opfs.walkProjectFiles(projectId)) files.push({ relPath, bytes: file.size })
+    }
     return select(files)
   }
 
@@ -69,52 +77,75 @@ export function useIntermediateFiles() {
       .join('\n\n')
   }
 
-  // Ask, then delete. → true when something was deleted.
-  async function ask(projectId, found) {
-    const yes = await confirmDialog({
+  const ask = (found) =>
+    confirmDialog({
       title: t('intermediates.title'),
       message: question(found),
       confirmLabel: t('intermediates.confirm'),
       cancelLabel: t('intermediates.keep'),
       danger: true,
     })
-    // The project was switched, or a run started, while the question stood open.
-    if (!yes || projects.currentProjectId !== projectId || waitsForRun()) return false
-    await remove(projectId, found)
-    return true
-  }
 
-  // The command (ribbon, console, Project Settings).
-  async function requestDeletion() {
-    if (waitsForRun()) return false
+  // The command (ribbon, console, Project Settings): no run starts from the measuring to
+  // the last file. → true when something was deleted.
+  const requestDeletion = () =>
+    withoutRuns(TITLE, async () => {
+      const projectId = projects.currentProjectId
+      const found = await measure(projectId)
+      if (!found.bytes) {
+        log('There are no intermediate files to delete', 'info', 'Project')
+        showToast(t('intermediates.none'), { kind: 'info' })
+        return false
+      }
+      if (!(await ask(found))) return false
+      await remove(projectId, found)
+      return true
+    })
+
+  // The offer after a workflow may stand for hours with nobody there, so it shuts no run
+  // out: a run that starts (or another project) withdraws it, as what it says is then no
+  // longer true.
+  async function offer() {
     const projectId = projects.currentProjectId
-    const found = await measure(projectId)
-    if (!found.bytes) {
-      log('There are no intermediate files to delete', 'info', 'Project')
-      showToast(t('intermediates.none'), { kind: 'info' })
-      return false
-    }
-    return ask(projectId, found)
-  }
-
-  // `run`: how a workflow ended (useWorkflowRunner's lastOutcome).
-  async function afterWorkflow(run) {
-    if (!completesWorkflow(run)) return false
-    const projectId = projects.currentProjectId
-    const found = await measure(projectId)
-    if (!found.bytes || projects.currentProjectId !== projectId) return false
-    if (!deleteIntermediates.value) return ask(projectId, found)
-    await remove(projectId, found)
-    return true
-  }
-
-  // App.vue: offer, or delete by the setting, when a workflow ends.
-  const watchWorkflows = (lastOutcome) =>
-    watch(lastOutcome, (run) =>
-      afterWorkflow(run).catch((err) =>
-        log(`Deleting the intermediate files failed: ${err?.message ?? err}`, 'error', 'Project'),
-      ),
+    let asking = false,
+      withdrawn = false
+    const unwatch = watch(
+      () => [runLocked.value, dialogRunTitle.value, projects.currentProjectId],
+      () => {
+        withdrawn = true
+        if (asking) cancelPendingConfirm()
+      },
+      { flush: 'sync' },
     )
+    let found, yes
+    try {
+      found = await measure(projectId)
+      if (withdrawn || !found.bytes) return
+      asking = true
+      yes = await ask(found)
+    } finally {
+      unwatch()
+    }
+    if (yes && !withdrawn) await withoutRuns(TITLE, () => remove(projectId, found))
+  }
 
-  return { select, requestDeletion, afterWorkflow, watchWorkflows }
+  const logged = (work) =>
+    work.catch((err) => log(`Deleting the intermediate files failed: ${err?.message ?? err}`, 'error', 'Project'))
+
+  // A workflow's end (useWorkflowRunner's afterRun, `run` its lastOutcome). By the setting
+  // the deletion is the workflow's last part: the runner waits for it, and whoever waits
+  // for the workflow starts the next one after it. The offer is not waited for.
+  async function afterWorkflow(run) {
+    if (!completesWorkflow(run)) return
+    if (!deleteIntermediates.value) return void logged(offer())
+    await logged(
+      withoutRuns(TITLE, async () => {
+        const projectId = projects.currentProjectId
+        const found = await measure(projectId)
+        if (found.bytes) await remove(projectId, found)
+      }),
+    )
+  }
+
+  return { select, requestDeletion, afterWorkflow }
 }

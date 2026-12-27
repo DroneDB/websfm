@@ -55,6 +55,14 @@ describe('canMakeDescriptorsAgain', () => {
     ['a record with no settings', { detectSettings: null }, false],
     ['a learned detector', { detector: 'superpoint' }, false],
     ['a photo whose original is not here', { sourceMissing: true }, false],
+    ['a photo that can no longer be read', { previewFailReason: 'source-lost' }, false],
+    ['a mask set since', { mask: {}, maskHash: 'b' }, false],
+    ['a mask removed since', { detectSettings: { ...detected.detectSettings, maskKey: 'a' } }, false],
+    [
+      'the mask it was detected under',
+      { mask: {}, maskHash: 'a', detectSettings: { ...detected.detectSettings, maskKey: 'a' } },
+      true,
+    ],
     ['a photo of unknown size', { meta: null }, false],
     ['a photo that is not detected', { kpStatus: null }, false],
   ])('%s', (_, patch, expected) => {
@@ -92,8 +100,11 @@ describe('completesWorkflow', () => {
   })
   it.each([
     ['a whole chain', run(['reconstruct', 'compute-depth', 'dense', 'gen-dem', 'gen-ortho']), true],
-    ['reused products', run(['reconstruct*', 'compute-depth*', 'dense*']), true],
-    ['a mesh from an earlier cloud', run(['gen-mesh', 'texture-mesh']), true],
+    ['a new product from reused maps', run(['reconstruct*', 'compute-depth*', 'dense*', 'gen-ortho']), true],
+    ['maps that only reused products follow', run(['reconstruct*', 'compute-depth*', 'dense*']), false],
+    ['one step alone', run(['dense']), false],
+    ['steps without the maps they read', run(['dense', 'gen-dem']), false],
+    ['a mesh from an earlier cloud', run(['gen-mesh', 'texture-mesh']), false],
     ['a failed run', run(['compute-depth', 'dense'], { outcome: 'failed' }), false],
     ['a stopped run', run(['compute-depth', 'dense'], { outcome: 'stopped' }), false],
     ['chosen blocks only', run(['dense'], { selection: true }), false],

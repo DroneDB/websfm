@@ -1641,7 +1641,6 @@ mod tests {
         assert!(ties_seen > 0, "quantised cases never produced a surviving match");
     }
 
-    // Reported distances are the true L2 (√ of squared) to each matched row.
     // Compares the SIMD tile with the scalar one; a native build has no SIMD path, so it
     // means something only as wasm (crates/wasm-test.mjs).
     #[test]
@@ -1689,6 +1688,7 @@ mod tests {
         }
     }
 
+    // Reported distances are the true L2 (√ of squared) to each matched row.
     #[test]
     fn match_descriptors_reports_l2_distance() {
         let dim = 16;

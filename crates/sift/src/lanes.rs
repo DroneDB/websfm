@@ -3,7 +3,14 @@
 //! depends on the order of the samples (the histogram sums) stays scalar.
 //!
 //! `atan2` and `exp` are the libm routines that Rust links into wasm, with their branches
-//! as selects. A lane outside the ranges written here goes to the scalar routine.
+//! as selects. A lane outside the ranges written here goes to the scalar routine. Those
+//! routines come from FreeBSD's msun (e_atan2f.c, s_atanf.c, e_expf.c), and so do the
+//! constants and steps of the two here:
+//!
+//!   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//!   Developed at SunPro, a Sun Microsystems, Inc. business.
+//!   Permission to use, copy, modify, and distribute this software is freely granted,
+//!   provided that this notice is preserved.
 
 use core::arch::wasm32::*;
 

@@ -22,7 +22,7 @@ const run = async (settings) => {
 
 describe('local bundle adjustment (localBaWindow)', () => {
   it("refines each new camera's window with its neighbours fixed and keeps the model", async () => {
-    const base = await run({})
+    const base = await run({ localBaWindow: 0 })
     const local = await run({ localBaWindow: 8, interimBaGrowth: 2 })
     expect(local.logs.some((m) => /^Local BA \(.*free \+ \d+ fixed cameras/.test(m))).toBe(true)
     expect(base.logs.some((m) => m.startsWith('Local BA ('))).toBe(false)

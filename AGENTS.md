@@ -68,12 +68,19 @@ Rules that are easy to miss:
   in the commit message, docs/BENCHMARKS.md and, for the maintainer, under the same headline
   in `dev/changelog-evidence.md` (private, not in the repo). Never edit a released section or the version
   by hand; `npm run release` cuts a release.
-- A saved project opens in every later version ([docs/project-format.md](docs/project-format.md)).
-  A field added with a safe default changes nothing. Any other change to a saved
-  document raises `PROJECT_FORMAT_VERSION` (`src/core/projectFormat.js`), adds its step
-  to `FORMAT_MIGRATIONS` (`src/core/formatMigrations.js`) with a unit test, and commits
-  a new fixture (`node scripts/fixtures/make-project-fixture.mjs <dir>`), all in one
-  commit. `PROJECT_FORMAT_MIN` rises only at a release.
+- Until the first public release, only the current project format opens: there are no
+  migration steps, no readers of older layouts and no fixtures of them
+  ([docs/project-format.md](docs/project-format.md)). A field added with a safe default
+  changes nothing. Any other change to a saved document or file raises
+  `PROJECT_FORMAT_VERSION` (`src/core/projectFormat.js`, `PROJECT_FORMAT_MIN` with it) and
+  makes the test project again (`node scripts/fixtures/make-project-fixture.mjs <dir>`, the
+  old one deleted), all in one commit. From the first public release on, a project of each
+  public release must open: its core data (photos, alignment, settings and the user's own
+  data, an imported or edited cloud, mesh or raster included) are migrated or read as they
+  were, and what a step can make again (depth maps, keypoints, descriptors, matches, the
+  clouds and products of a step) is not converted: when its layout changed it is removed
+  and made again, after a message that says so and waits for the user. Project files kept
+  in a dataset follow the same rule.
 - A change to a processing step, from detection to texture (`crates/`, `src/core/features/`,
   `src/core/sfm/`, `src/core/dense/`, `src/core/products/`, `src/stores/matching/`,
   `src/stores/reconstruction/`, `src/workers/ops/`, `src/workers/gpu/`, or their sections of

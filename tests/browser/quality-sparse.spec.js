@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 // Quality Report ▸ Sparse on a saved project with a sparse model: its labels come from
 // the catalogue (core/i18n/<lang>/quality.js), in English and, with `lang de`, German.
-const fixture = readFileSync(new URL('../fixtures/projects/v1/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
 
 test('Quality Report ▸ Sparse shows the model in the words of the catalogue', async ({ page }, info) => {
   const errors = []

@@ -1,5 +1,5 @@
 {
-  "formatVersion": 3,
+  "formatVersion": 1000,
   "appVersion": "0.6.1",
   "crs": "EPSG:32617",
   "images": 5,

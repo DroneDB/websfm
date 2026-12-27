@@ -56,6 +56,7 @@ import {
 } from '../core/dronedb/projectSummary.js'
 import { REVISION_SKIP_DIRS, revisionOf, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { createWorkflow, normalizeWorkflow } from '../core/workflow.js'
+import { userError } from '../core/i18n/msg.js'
 import { projectFormatOf, projectFormatProblem, PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { pluralize } from '../core/textFormat.js'
 import { MOVED_DOCUMENTS } from '../core/projectLayout.js'
@@ -524,7 +525,8 @@ async function checkProjectFile(file, app) {
   const problem = projectFormatProblem(project, app)
   if (problem) {
     const newer = projectFormatOf(project) >= PROJECT_FORMAT_VERSION
-    throw new ProjectFileError(newer ? 'newer-format' : 'invalid', problem)
+    // A ProjectFileError whose text is translated where it is shown.
+    throw Object.assign(userError(problem), { name: 'ProjectFileError', code: newer ? 'newer-format' : 'other-format' })
   }
   const projectId = dataset?.projectId ?? (isSafeId(project.id) ? project.id : null)
   return { manifest, dataset, projectId, bytes: file.size, expandedBytes: total }

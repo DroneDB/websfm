@@ -1,4 +1,4 @@
-import { msg } from '../core/i18n/msg.js'
+import { msg, userError } from '../core/i18n/msg.js'
 import { toRaw } from 'vue'
 import * as opfs from '../utils/opfs.js'
 import { planProjectMerge } from '../core/io/projectMerge.js'
@@ -53,7 +53,7 @@ export function useProjectMerge() {
     let data = await opfs.readProject(sourceId)
     if (!data) throw new Error('it could not be read')
     const problem = projectFormatProblem(data, APP_BUILD)
-    if (problem) throw new Error(problem)
+    if (problem) throw userError(problem)
     if (projectFormatOf(data) < PROJECT_FORMAT_VERSION) data = (await opfs.migrateProjectFormat(sourceId, data)).data
     return data
   }

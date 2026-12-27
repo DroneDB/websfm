@@ -45,7 +45,7 @@ import {
 } from '../core/projectFormat.js'
 import { APP_BUILD, APP_VERSION } from '../utils/appBuild.js'
 import { rememberCrsDefs, setFetchedDefListener } from '../core/crs.js'
-import { msg } from '../core/i18n/msg.js'
+import { msg, userError } from '../core/i18n/msg.js'
 
 // The project index: which projects exist, which one is open, and its metadata
 // (name, scene type, working CRS). Foundational store — most other stores read
@@ -330,9 +330,10 @@ export const useProjectsStore = defineStore('projects', () => {
     let data
     try {
       data = await opfs.readProject(id)
-      // A project in a format this version cannot read fails here, with the reason.
+      // A project in a format this version cannot read fails here, with the reason, before
+      // anything of it is written.
       const problem = data && projectFormatProblem(data, APP_BUILD)
-      if (problem) throw new Error(problem)
+      if (problem) throw userError(problem)
       // An older format is brought up to this one before any store reads it. Its notes
       // wait for the open sequence (takeFormatNotes), which logs them into this
       // project's console rather than the one being left.
@@ -955,10 +956,10 @@ export const useProjectsStore = defineStore('projects', () => {
     }
 
     const data = await opfs.readProject(id)
-    const problem = data ? projectFormatProblem(data, APP_BUILD) : 'project file is missing project.json'
-    if (problem) {
+    const problem = data && projectFormatProblem(data, APP_BUILD)
+    if (!data || problem) {
       await discard()
-      throw new Error(problem)
+      throw problem ? userError(problem) : new Error('project file is missing project.json')
     }
 
     const name = importedProjectName(

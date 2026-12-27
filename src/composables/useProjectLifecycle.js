@@ -33,6 +33,7 @@ import { useGuideStore } from '../stores/useGuideStore.js'
 import { applyProjectCrs } from './applyProjectCrs.js'
 import { closedElsewhere, isOpenElsewhere } from './projectElsewhere.js'
 import { guardAccess } from './dronedb/guardAccess.js'
+import { importedProjectName } from '../core/io/projectArchive.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
 import { startupChoice } from '../core/startupMemory.js'
@@ -306,7 +307,9 @@ export function useProjectLifecycle({
     } catch (err) {
       const detail = String(err?.message ?? err)
       log(`Could not open project: ${detail}`, 'error', 'Project')
-      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      // Not awaited: the open is over, and either answer is a new action of its own.
+      if (err?.msg?.key === 'projectFormat.unknown') void offerForUnknownFormat(id, err.msg.params.format)
+      else showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       return false
     }
     if (!projectData) {
@@ -556,6 +559,66 @@ export function useProjectLifecycle({
     if (!currentProjectId.value && visibleProjects.value.length > 0) {
       projectPickerOpen.value = true
     }
+  }
+
+  // ── A project of another format ─────────────────────────────────────────────
+  // It is not opened and nothing in it is changed (core/projectFormat.js): the user
+  // starts a new project from its photos, deletes it, or leaves it.
+  async function offerForUnknownFormat(id, format) {
+    const choice = await chooseDialog({
+      title: t('projectFormat.dialog.title'),
+      message: t('projectFormat.dialog.message', { format }),
+      confirmLabel: t('projectFormat.dialog.startAgain'),
+      altLabel: t('projectFormat.dialog.delete'),
+      cancelLabel: t('common.close'),
+      danger: false,
+    })
+    if (choice === 'confirm') await startAgainFromPhotos(id)
+    else if (
+      choice === 'alt' &&
+      (await confirmDialog({
+        title: t('projectFormat.dialog.deleteTitle'),
+        message: t('projectFormat.dialog.deleteMessage', { name: nameOf(id) }),
+        confirmLabel: t('projectFormat.dialog.delete'),
+      }))
+    )
+      await handleDeleteProject(id)
+  }
+
+  // Only the photos are read from the project: its project.json names them, and no later
+  // format can be assumed to hold anything else where this version looks for it.
+  async function startAgainFromPhotos(id) {
+    const entry = visibleProjects.value.find((p) => p.id === id)
+    if (!entry) return
+    const files = []
+    let data
+    try {
+      data = await opfs.readProject(id)
+      for (const image of data?.images ?? []) {
+        const blob = await opfs.loadImageBlob(id, image.uuid)
+        const name = image.sourceName ?? image.name
+        files.push(new File([blob], name, { type: blob.type, lastModified: blob.lastModified }))
+      }
+    } catch (err) {
+      log(`Could not read the project's photos: ${err?.message ?? err}`, 'error', 'Project')
+      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      return
+    }
+    if (!files.length) {
+      showToast(msg('toast.openFailed'), { detail: msg('projectFormat.noPhotos'), kind: 'error', ms: 6000 })
+      return
+    }
+    projectPickerOpen.value = false
+    const created = await handleCreateProject({
+      name: importedProjectName(
+        entry.name,
+        visibleProjects.value.map((p) => p.name),
+      ),
+      sceneType: data.sceneType ?? entry.sceneType,
+      crs: data.crs ?? entry.crs,
+      reopen: false,
+    })
+    if (created) await imagesStore.addImages(files)
   }
 
   // ── Folder-backed projects ──────────────────────────────────────────────────

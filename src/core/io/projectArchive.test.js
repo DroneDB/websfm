@@ -81,8 +81,8 @@ describe('shouldSaveToDataset', () => {
 })
 
 describe('isProjectFile', () => {
-  it.each(['v1', 'v2', 'v3', 'v4', 'v5'])('knows every file of a project saved in format %s', async (version) => {
-    const url = new URL(`../../../tests/fixtures/projects/${version}/aukerman-5.websfm`, import.meta.url)
+  it('knows every file of a saved project', async () => {
+    const url = new URL('../../../tests/fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
     const names = (await readZipIndex(new Blob([await readFile(url)]))).map((e) => e.name)
     const photos = new Set(names.map((n) => /^images\/([^.]+)$/.exec(n)?.[1]).filter(Boolean))
     expect(photos.size).toBe(5)

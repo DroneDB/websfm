@@ -1,5 +1,5 @@
-// A saved project of this format version, for tests/browser/project-format.spec.js:
-// every later version must still open it (core/formatMigrations.js).
+// A saved project of this format version, for tests/browser/project-format.spec.js: the
+// version that writes this format opens it with everything it held.
 //
 //   npm run fetch:examples                       # the Aukerman photos (CC0)
 //   node scripts/fixtures/make-project-fixture.mjs <work dir>

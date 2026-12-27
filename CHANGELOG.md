@@ -14,6 +14,7 @@ Notable changes to WebSfM. The format follows
 - **Ground control lists of ODM.** Import reads a `gcp_list.txt` with its coordinate system, photo marks and check points (names that start with `CHK-`). Save to DroneDB and Publish to DroneDB can write one from the marks of the project.
 
 ### Changed
+- **A project from another version is not opened.** This build has a project format of its own: a project saved by the original WebSfM or by an earlier test build is left unchanged, and you can start again from the same photos or delete it.
 - **Depth maps take much less disk space.** A saved depth map takes 9 bytes a pixel in place of 15, and Build Depth Maps, Dense Cloud and Orthophoto write and read that much less.
 - **Matching SIFT on the GPU needs a quarter of the GPU memory.** Descriptors stay bytes on the GPU and are compared with integer arithmetic, with the same matches; where the memory is full, what is needed furthest ahead is dropped first. The working memory of the GPU matcher no longer grows with the number of image pairs in flight.
 - **Detection and matching start faster.** Detect Features and brute-force matching on the processor no longer spend their first seconds in slow code, with the same results.

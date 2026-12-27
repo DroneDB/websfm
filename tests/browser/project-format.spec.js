@@ -1,11 +1,10 @@
 import { test, expect } from './fixtures.js'
 import { readdirSync, readFileSync } from 'node:fs'
 
-// Every committed saved project (tests/fixtures/projects/v<n>/, made by
-// scripts/fixtures/make-project-fixture.mjs) still opens in this version with everything
-// it held: the promise the format migrations keep (core/formatMigrations.js). A change
-// that older projects cannot satisfy fails here until it raises PROJECT_FORMAT_VERSION
-// with a migration.
+// The committed saved project of each format this version opens
+// (tests/fixtures/projects/v<n>/, made by scripts/fixtures/make-project-fixture.mjs) opens
+// with everything it held, and a project of another format is refused with nothing of it
+// changed (core/projectFormat.js).
 const root = new URL('../fixtures/projects/', import.meta.url)
 const versions = readdirSync(root).filter((d) => /^v\d+$/.test(d))
 
@@ -72,13 +71,12 @@ for (const version of versions) {
         markers: useGcpsStore().gcps.filter((g) => g.role === 'marker').length,
         scaleBars: useScaleBarsStore().bars.length,
         poses: usePosesStore().poses.length,
-        // Format 4: the model keeps its own lens (displayFrame.js calibrationSnapshot).
+        // The model keeps its own lens (displayFrame.js calibrationSnapshot).
         lens: sparse?.calibration
           ? { source: sparse.calibration.source, groups: sparse.calibration.groups?.length ?? 0 }
           : null,
       }
     })
-    // Opened means brought up to this version.
     expect(got.savedAs).toBe(got.current)
     expect(got).toMatchObject({
       crs: expected.crs,
@@ -94,37 +92,75 @@ for (const version of versions) {
       scaleBars: expected.scaleBars,
       poses: expected.poses,
     })
-    // Every opened project's model carries its own lens: a run's (format 4), or the one
-    // the migration gave it from the run summary and sensors (formats 1–3).
-    expect(got.lens).toEqual({ source: expected.formatVersion >= 4 ? 'run' : 'migrated', groups: 1 })
-    if (expected.formatVersion < got.current) {
-      await expect(page.locator('body')).toContainText(/./) // the page is up; the log line below says why
-      const logged = await page.evaluate(async () => {
-        const { useLogStore } = await import('/src/stores/useLogStore.js')
-        return (await useLogStore().readAll()).map((e) => e.message ?? e.msg ?? String(e))
-      })
-      expect(logged.some((m) => /Project upgraded: format/.test(m))).toBe(true)
-    }
-    // The folder's top holds project.json and folders only (core/projectLayout.js), once
-    // the opened project has saved its model: an older project's binary files move into
-    // reconstruction/ as it is read, or with its next save.
-    await page.evaluate(async () => {
-      const store = (await import('/src/stores/useReconstructionStore.js')).useReconstructionStore()
-      const cloud = store.clouds[0]
-      store.setCloudVisible(cloud.id, cloud.visible !== false) // a change that saves the model
-      const { flushPersistence } = await import('/src/utils/persistence.js')
-      await flushPersistence()
-    })
-    const top = await page.evaluate(async () => {
-      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
-      const { getProjectDir } = await import('/src/utils/opfs/base.js')
-      const dir = await getProjectDir(useProjectsStore().currentProjectId)
-      const out = []
-      for await (const [name, handle] of dir.entries()) out.push(handle.kind === 'directory' ? `${name}/` : name)
-      return out.sort()
-    })
-    expect(top.filter((n) => !n.endsWith('/'))).toEqual(['project.json'])
-    expect(top).toEqual(expect.arrayContaining(['data/', 'reconstruction/', 'images/']))
+    expect(got.lens?.groups).toBe(1)
     expect(errors).toEqual([])
   })
 }
+
+// Every file of a project's folder: its path, size and a digest of its bytes.
+const filesOf = (page, id) =>
+  page.evaluate(async (id) => {
+    const { getProjectDir } = await import('/src/utils/opfs/base.js')
+    const out = {}
+    const walk = async (dir, prefix) => {
+      for await (const [name, handle] of dir.entries()) {
+        if (handle.kind === 'directory') await walk(handle, `${prefix}${name}/`)
+        else {
+          const bytes = await (await handle.getFile()).arrayBuffer()
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+          out[prefix + name] = `${bytes.byteLength}:${digest.join()}`
+        }
+      }
+    }
+    await walk(await getProjectDir(id), '')
+    return out
+  }, id)
+
+test('a project of another format is not opened and not changed, and can start again from its photos', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
+  // A project as upstream saves it (format 5), with one photo, in the project list.
+  const id = await page.evaluate(async () => {
+    const opfs = await import('/src/utils/opfs.js')
+    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+    const projects = useProjectsStore()
+    const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
+    projects.endSwitch()
+    const canvas = new OffscreenCanvas(64, 48)
+    canvas.getContext('2d').fillRect(8, 8, 20, 20)
+    await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
+    const old = await opfs.readProject(id)
+    await opfs.updateProject(id, () => ({
+      ...old,
+      formatVersion: 5,
+      images: [{ id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg' }],
+    }))
+    await projects.createProject('Current', 'aerial', 'EPSG:32617')
+    projects.endSwitch()
+    return id
+  })
+  const before = await filesOf(page, id)
+  await page.evaluate(
+    (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
+    id,
+  )
+  const dialog = page.getByRole('dialog', { name: 'Project from another version' })
+  await expect(dialog).toContainText('project format 5')
+  await expect(dialog).toContainText('It was not changed.')
+  await expect(dialog.getByRole('button', { name: 'Delete project' })).toBeVisible()
+  expect(await filesOf(page, id)).toEqual(before)
+
+  await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+        const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+        return [useProjectsStore().currentProjectName, useImagesStore().images.map((im) => im.name)]
+      }),
+    )
+    .toEqual(['Old block (imported)', ['IMG_1.jpg']])
+  expect(await filesOf(page, id)).toEqual(before)
+})

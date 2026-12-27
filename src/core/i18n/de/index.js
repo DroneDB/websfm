@@ -117,6 +117,7 @@ import modelDownload from './modelDownload.js'
 import metadataTable from './metadataTable.js'
 import toast from './toast.js'
 import error from './error.js'
+import projectFormat from './projectFormat.js'
 import ask from './ask.js'
 import shortcuts from './shortcuts.js'
 
@@ -154,6 +155,7 @@ export default {
   console: consolePanel,
   dialog,
   error,
+  projectFormat,
   ask,
   shortcuts,
   evalAccuracy,

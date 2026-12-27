@@ -212,27 +212,6 @@ describe('migrateProjectFormat', () => {
     clearProjectRoot('p1')
   })
 
-  it("continues an older version's interrupted run from the copies it left beside the documents", async () => {
-    const root = makeProject()
-    setProjectRoot('p1', root)
-    try {
-      // The older run had copied gcps.json, then rewritten it, then died.
-      put(root, 'format-migration.json', {
-        from: 1,
-        to: 2,
-        present: ['project.json', 'gcps.json', 'products/dem.json', 'products/old.json'],
-      })
-      put(root, 'gcps.json.v1.bak', { gcps: [{ id: 'a', xyz: [1, 2, 3] }] })
-      put(root, 'gcps.json', { gcps: [{ id: 'a', coordinates: [1, 2, 3] }] })
-      await openProject(root)
-      // Migrated once, from the copy, not twice.
-      expect(get(root, 'gcps.json').gcps[0]).toEqual({ id: 'a', coordinates: [1, 2, 3] })
-      expect(root.files.has('format-migration.json')).toBe(false)
-    } finally {
-      clearProjectRoot('p1')
-    }
-  })
-
   it('refuses a version it has no step from', async () => {
     const root = makeProject()
     setProjectRoot('p1', root)

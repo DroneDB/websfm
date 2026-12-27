@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // Cloud → DEM, each started from its dialog's Run button with one setting changed, and
 // that value checked in the store call the run makes (Pinia $onAction), then the run's
 // success line. The project is the format fixture (five Aukerman photos).
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

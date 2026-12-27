@@ -106,26 +106,44 @@ describe('registrationCheck', () => {
     expect(r.flagged.map((f) => [f.uuid, f.reason])).toEqual([['c4', 'epipolar']])
   })
 
+  it('flags a camera whose matches partly fit every pair, and not the partners it has them with', () => {
+    for (const [share, flagged] of [
+      [0.6, [['c2', 'unsupported']]],
+      [0.9, []],
+    ]) {
+      const s = scene()
+      // The rest of c2's keypoints sit far off their epipolar lines: every pair of c2 keeps
+      // its median and more than half of its matches.
+      const { xy } = s.kp.get('c2')
+      for (let k = Math.round(share * 300); k < 300; k++) xy[2 * k + 1] += 40
+      const r = registrationOutliers({ ...base(s), agreement: agreement() })
+      expect(r.flagged.map((f) => [f.uuid, f.reason])).toEqual(flagged)
+      if (flagged.length) expect(r.flagged[0].support).toBeCloseTo(share, 2)
+    }
+  })
+
   it('without the pair check, flags only by the epipolar error', () => {
     const s = scene()
     expect(registrationOutliers(base(s)).flagged).toEqual([])
   })
 
-  it('after re-placing: keeps an overruled camera wherever it lands, leaves out one still off or not placed', () => {
+  it('after re-placing: keeps an overruled or unsupported camera wherever it lands, leaves out one still off or not placed', () => {
     const first = [
       { uuid: 'a', reason: 'overruled' },
       { uuid: 'b', reason: 'epipolar' },
       { uuid: 'c', reason: 'epipolar' },
       { uuid: 'd', reason: 'overruled' },
       { uuid: 'e', reason: 'overruled' },
+      { uuid: 'f', reason: 'unsupported' },
     ]
     const second = [
       { uuid: 'a', reason: 'overruled' }, // still overruled: stays
       { uuid: 'b', reason: 'epipolar' }, // still off: out
       { uuid: 'd', reason: 'epipolar' }, // now off: out
+      { uuid: 'f', reason: 'unsupported' }, // still unsupported: stays
     ]
     const v = recheckVerdicts(first, second, (u) => u !== 'e')
-    expect(v.readmitted).toEqual(['a', 'c'])
+    expect(v.readmitted).toEqual(['a', 'c', 'f'])
     expect(v.dropped).toEqual(['b', 'd', 'e'])
   })
 

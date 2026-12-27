@@ -28,6 +28,15 @@
 // pairs, so this test only re-places: a camera it flags stays in where it lands again,
 // and is left out only if the epipolar test then flags it.
 //
+// Both tests read a camera's strongest pairs. A camera resected from few correspondences
+// while the focal was still a guess can sit wrong where those read low: only part of its
+// matches, spread over many pairs, disagrees (Waterbury subsets: tens of metres off, 52 to
+// 69 % of the matches agreeing, against 99 % or more for nearly every camera). So the share
+// of all its matches that fit the two poses is read too, and a camera below `minSupport`
+// is placed again from the finished points: it is left out when it cannot be, and stays
+// where it lands when it can, since a well placed photo can stay below (a model that is
+// wrong around it, repeated structure).
+//
 // Pure apart from `deregisterCamera`, which edits the track store in place.
 
 import { asPairList } from './matchCodec.js'
@@ -40,6 +49,7 @@ export const REGISTRATION_CHECK_DEFAULTS = {
   factor: 10, // flagged above factor × the model's median score …
   minPx: 5, // … and above this floor (detection px, × the run's scale factor)
   overruledMinScored: 3, // of the strongest pairs, at least this many scored to judge "overruled"
+  minSupport: 0.75, // flagged below this share of its matches fitting the two poses
 }
 
 const tr3 = (A) => [0, 1, 2].map((i) => [0, 1, 2].map((j) => A[j][i]))
@@ -94,17 +104,21 @@ export function pairSampsonMedianPx(F, kpA, kpB, matches, samples = REGISTRATION
 }
 
 // Score every registered camera; flag the ones far off the model's norm, and (with
-// `agreement`) the ones most of whose strongest pairs the model overrules.
+// `agreement`) the ones most of whose strongest pairs the model overrules and the ones
+// whose matches, over all their pairs, mostly do not fit it.
 //   cameras      Map uuid → { R, t, K }        pairs  [{ idA, idB, matches, inlierCount, weak? }]
 //   keypointsAt  img index → KeypointSet       ids    { img(uuid) }
 //   scale        the run's detection-scale factor (px gates follow detection resolution)
 //   agreement    { pointsOf, epiTolPx, agreeFrac, minSplit, minMatches }: the pair check's
 //                inputs (pairAgreement.js scorePairAgreement); without it only the
 //                epipolar test runs
-// Returns { scores: Map uuid → px, median, limit, flagged: [{ uuid, px, reason, overruled?, scored? }] }
-// (epipolar outliers first, worst first; then the overruled, most overruled first).
+// Returns { scores: Map uuid → px, median, limit,
+//   flagged: [{ uuid, px, reason, overruled?, scored?, support? }] }
+// (epipolar outliers first, worst first; then the overruled, most overruled first; then the
+// unsupported, least supported first).
 // reason 'epipolar': its median Sampson error is over the limit; 'overruled': more than
-// half of its scored strongest pairs disagree with the model, the error under the limit.
+// half of its scored strongest pairs disagree with the model, the error under the limit;
+// 'unsupported': neither, but under `minSupport` of its matches fit the two poses.
 export function registrationOutliers({ cameras, pairs, keypointsAt, ids, scale = 1, cfg = {}, agreement = null }) {
   const c = { ...REGISTRATION_CHECK_DEFAULTS, ...cfg }
   const byCam = new Map()
@@ -144,30 +158,31 @@ export function registrationOutliers({ cameras, pairs, keypointsAt, ids, scale =
     .map(([uuid, px]) => ({ uuid, px, reason: 'epipolar' }))
     .sort((p, q) => q.px - p.px)
   if (agreement) {
-    const status = pairStatuses([...tops.values()].flat(), cameras, ids, keypointsAt, agreement)
+    const scored = scorePairs([...byCam.values()].flat(), cameras, ids, keypointsAt, agreement)
     const over = []
     for (const [u, top] of tops) {
       if (!scores.has(u) || scores.get(u) > limit) continue
-      let scored = 0,
+      let judged = 0,
         overruled = 0
       for (const e of top) {
-        const st = status.get(e)
+        const st = scored.get(e).status
         if (st === PAIR_UNSCORED) continue
-        scored++
+        judged++
         if (st === PAIR_CONFLICTS) overruled++
       }
-      if (scored >= c.overruledMinScored && 2 * overruled > scored)
-        over.push({ uuid: u, px: scores.get(u), reason: 'overruled', overruled, scored })
+      if (judged >= c.overruledMinScored && 2 * overruled > judged)
+        over.push({ uuid: u, px: scores.get(u), reason: 'overruled', overruled, scored: judged })
     }
     over.sort((p, q) => q.overruled / q.scored - p.overruled / p.scored || q.px - p.px)
     flagged.push(...over)
+    flagged.push(...unsupported(byCam, scored, scores, new Set(flagged.map((f) => f.uuid)), c.minSupport))
   }
   return { scores, median, limit, flagged }
 }
 
-// Each pair (once, however many cameras list it among their strongest) scored against the
-// model as the pair check scores it. → Map pair → PAIR_* status.
-function pairStatuses(pairs, cameras, ids, keypointsAt, { pointsOf, epiTolPx, agreeFrac, minSplit, minMatches }) {
+// Each pair (once, though both its cameras list it) scored against the model as the pair
+// check scores it. → Map pair → its score (pairAgreement.js).
+function scorePairs(pairs, cameras, ids, keypointsAt, { pointsOf, epiTolPx, agreeFrac, minSplit, minMatches }) {
   const unique = [...new Set(pairs)]
   const scored = scorePairAgreement({
     pairs: unique,
@@ -179,14 +194,41 @@ function pairStatuses(pairs, cameras, ids, keypointsAt, { pointsOf, epiTolPx, ag
     minSplit,
     minMatches,
   })
-  return new Map(unique.map((e, i) => [e, scored[i].status]))
+  return new Map(unique.map((e, i) => [e, scored[i]]))
+}
+
+// The cameras under `minSupport`, worst first. Each one taken stops counting against the
+// others, as do those already flagged (`out`), so a good neighbour of a misplaced camera
+// is not flagged for the pairs it has with it.
+function unsupported(byCam, scored, scores, out, minSupport) {
+  const found = []
+  for (;;) {
+    let worst = null
+    for (const [u, pairs] of byCam) {
+      if (out.has(u) || !scores.has(u)) continue
+      let matches = 0,
+        fit = 0
+      for (const e of pairs) {
+        const s = scored.get(e)
+        if (s.epiAgreeFrac == null || out.has(e.idA === u ? e.idB : e.idA)) continue
+        matches += s.n
+        fit += s.n * s.epiAgreeFrac
+      }
+      const support = matches ? fit / matches : 1
+      if (support < minSupport && !(worst?.support <= support)) worst = { uuid: u, support }
+    }
+    if (!worst) return found
+    out.add(worst.uuid)
+    found.push({ ...worst, px: scores.get(worst.uuid), reason: 'unsupported' })
+  }
 }
 
 // After the flagged cameras were taken out and placed again: which stay and which are
 // left out. A camera that did not register again is left out; one the epipolar test
 // flags again is left out (an unregistered camera is better than a misplaced one); one
-// flagged only as overruled stays where it landed, whatever the second check says of its
-// pairs (a correctly placed photo can have strong false pairs; see the top of the file).
+// flagged only as overruled or unsupported stays where it landed, whatever the second
+// check says of its pairs (a correctly placed photo can have strong false pairs; see the
+// top of the file).
 //   first   the flagged list that took them out    second  registrationOutliers after
 // → { readmitted: [uuid], dropped: [uuid] }
 export function recheckVerdicts(first, second, isRegistered) {

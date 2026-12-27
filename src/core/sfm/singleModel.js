@@ -71,7 +71,7 @@ function projDepth(P, x, y, z) {
 }
 
 // Score, take out, re-register, re-check (see the call site). Returns the run record:
-// { median, limit, flagged: [{ name, px, overruled?, scored? }], readmitted: [name], dropped: [name] }.
+// { median, limit, flagged: [{ name, px, overruled?, scored?, support? }], readmitted: [name], dropped: [name] }.
 async function recheckRegistrations({
   protect = null,
   cfg,
@@ -119,16 +119,20 @@ async function recheckRegistrations({
       name: nameOf(f.uuid),
       px: f.px,
       ...(f.reason === 'overruled' ? { overruled: f.overruled, scored: f.scored } : {}),
+      ...(f.reason === 'unsupported' ? { support: f.support } : {}),
     })),
     readmitted: [],
     dropped: [],
   }
-  const off = first.flagged.filter((f) => f.reason === 'epipolar').length
-  const overruled = first.flagged.length - off
+  const count = (reason) => first.flagged.filter((f) => f.reason === reason).length
+  const off = count('epipolar')
+  const overruled = count('overruled')
+  const weak = count('unsupported')
   log(
     `Registration check — ${pluralize(first.scores.size, 'camera')} against their strongest verified pairs: median ` +
       `${first.median.toFixed(2)}px, limit ${first.limit.toFixed(1)}px, ${pluralize(off, 'outlier')}` +
-      (overruled ? `, ${pluralize(overruled, 'camera')} whose strongest pairs the model overrules` : ''),
+      (overruled ? `, ${pluralize(overruled, 'camera')} whose strongest pairs the model overrules` : '') +
+      (weak ? `, ${pluralize(weak, 'camera')} whose matches mostly do not fit it` : ''),
     first.flagged.length ? 'warn' : 'info',
     'Sparse',
   )
@@ -138,7 +142,9 @@ async function recheckRegistrations({
     const why =
       f.reason === 'overruled'
         ? `${f.overruled} of its ${f.scored} strongest pairs disagree with the model`
-        : `disagrees with its pairs by ${f.px.toFixed(1)}px`
+        : f.reason === 'unsupported'
+          ? `only ${(100 * f.support).toFixed(0)} % of its matches fit the model`
+          : `disagrees with its pairs by ${f.px.toFixed(1)}px`
     log(
       `  ${nameOf(f.uuid)} ${why} — taken out of the model ` +
         `(${pluralize(gone, 'point')} only it supported) for re-registration`,
@@ -157,7 +163,16 @@ async function recheckRegistrations({
     warm: true,
     lensSigma: calMode !== 'none',
   })
-  const verdicts = recheckVerdicts(first.flagged, check().flagged, (u) => cameras.has(u))
+  const second = check().flagged
+  const verdicts = recheckVerdicts(first.flagged, second, (u) => cameras.has(u))
+  for (const f of second)
+    if (f.reason === 'unsupported' && verdicts.readmitted.includes(f.uuid))
+      log(
+        `  ${nameOf(f.uuid)} was placed again and still only ${(100 * f.support).toFixed(0)} % of its matches fit ` +
+          'the model — check its position',
+        'warn',
+        'Sparse',
+      )
   for (const uuid of verdicts.dropped)
     if (cameras.has(uuid)) deregisterCamera({ uuid, cameras, registeredUuids, tracks, ids })
   record.readmitted = verdicts.readmitted.map(nameOf)

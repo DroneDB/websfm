@@ -568,6 +568,18 @@ pairs, and placing it again puts it back where it was. The bundle adjustment aft
 check frees the calibration terms the last solve freed, since the calibration was solved
 with those cameras where they sat.
 
+Both tests read a camera's strongest pairs. A photo resected from few correspondences, while
+the focal is still a guess, can sit far off and pass both: only part of its matches, spread
+over many pairs, disagrees. So the check also reads, over all of a camera's verified pairs,
+the share of matches within the pair check's epipolar tolerance of the two solved poses. A
+camera below 75 % (`minSupport`) is taken out and placed again against the finished model,
+one at a time, worst first, so that a good neighbour is not flagged for the pairs it has
+with a misplaced one. It is left out, with a warning, when it cannot be placed again; when
+it can, it stays, and a warning names it if it is still below the share. Of 30 subsets of
+Waterbury without camera positions (5 % of the photos left out), two had cameras 32 to 113 m
+from their place; with this test none of the two has. It does not repair a model that is
+wrong as a whole, which two other subsets had.
+
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while
 images still link to the model usually means a slightly wrong focal plus a structure gap,
 or a **distortion deadlock at the seed** (a 2-view model absorbs radial distortion into its

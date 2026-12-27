@@ -8,7 +8,7 @@
 // depth attachment only orders them. A second draw of the vertices as points stands in
 // for the CPU pass's centroid splat: a triangle smaller than a pixel covers no pixel
 // centre, and on a mesh finer than the grid the vertices keep the z-buffer closed.
-// The worker A/B-checks this against the CPU pass on the first view of every run.
+// The worker A/B-checks this against the CPU pass on the first view of every part of a run.
 
 import { ensureDevice } from './device.js'
 import { writeBufferChunked } from './upload.js'

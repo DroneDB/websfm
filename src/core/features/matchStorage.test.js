@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   matchByteRange,
+  mendMatchMarks,
   packMatchDocument,
   packMatchMarks,
   planMatchReads,
@@ -145,6 +146,31 @@ describe('match document', () => {
     const { gate: _gate, ...older } = doc.buffers
     expect(new Map(unpackMatchIndex(doc.meta, older)).get('b--c').gated).toBeUndefined()
     expect(() => unpackMatchIndex(doc.meta, { ...doc.buffers, gate: new Uint16Array(2) })).toThrow(/Incomplete/)
+  })
+
+  it('mends marks saved with rows of pairs without a result, and only when it is certain', () => {
+    const doc = packMatchDocument(entries())
+    // As a store with two more pairs, one in front of a kept one, wrote them.
+    const none = { idA: 'x', idB: 'y', status: 'done', rawCount: 0, inlierCount: 0, F: null }
+    const [ab, ac, bc] = entries().values()
+    const damaged = (list) => {
+      const { flags, hf } = packMatchMarks(list)
+      const { gate: _gate, ...rest } = doc.buffers
+      return { ...rest, flags: flags.buffer, hf: hf.buffer }
+    }
+    const excluded = { ...ab, enabled: false }
+    // a–c is weak without an F here (an unverified import): nothing says which row is its.
+    const { lost } = mendMatchMarks(doc.meta, damaged([none, excluded, ac, bc, none]))
+    expect(lost).toBe(0)
+    const noFlags = { ...ac, enabled: true, weak: false }
+    const mended = mendMatchMarks(doc.meta, damaged([none, excluded, noFlags, bc, none]))
+    expect(mended.lost).toBe(2)
+    const back = new Map(unpackMatchIndex(doc.meta, mended.buffers))
+    expect([...back.keys()]).toEqual(['a--b', 'a--c', 'b--c'])
+    expect(back.get('a--b')).toMatchObject({ enabled: false, hfRatio: 0.875, F })
+    expect(back.get('a--c')).toMatchObject({ enabled: true, weak: false, F: null, inlierCount: 1 })
+    // Nothing to mend.
+    expect(mendMatchMarks(doc.meta, doc.buffers)).toEqual({ buffers: doc.buffers, lost: 0 })
   })
 
   it('refuses a document whose sizes disagree', () => {

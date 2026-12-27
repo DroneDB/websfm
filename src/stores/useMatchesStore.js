@@ -7,6 +7,7 @@ import { createMatchAll } from './matching/matchAll.js'
 import {
   packMatchDocument,
   packMatchMarks,
+  mendMatchMarks,
   unpackMatchIndex,
   toMatchArray,
   MATCH_HEAVY_KEYS,
@@ -561,7 +562,8 @@ export const useMatchesStore = registerProjectStore(
         doc = null
       }
       if (!doc) return 0
-      const entries = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+      const { buffers } = mendMatchMarks(doc.meta, doc.buffers)
+      const entries = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
       let adopted = 0
       for (const [pid, e] of entries) {
         if (!keep(e.idA, e.idB) || matchStore.value.has(pid)) {
@@ -631,18 +633,22 @@ export const useMatchesStore = registerProjectStore(
       if (doc || unreadable) {
         try {
           if (unreadable) throw unreadable
-          restored = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+          const { buffers, lost } = mendMatchMarks(doc.meta, doc.buffers)
+          restored = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
           for (const [, e] of restored) {
             e.src = doc.matchesFile ? { file: doc.matchesFile, off: e.off } : null
             delete e.off
           }
-          committed = {
-            projectId,
-            heavyVersion,
-            meta: doc.meta,
-            files: doc.files,
-            pairs: restored.map(([, e]) => e),
-          }
+          // A mended document is written whole by the next save.
+          if (!lost)
+            committed = { projectId, heavyVersion, meta: doc.meta, files: doc.files, pairs: restored.map(([, e]) => e) }
+          else
+            log(
+              `The saved matches were incomplete and have been mended: ${pluralize(lost, 'pair')} without matches ` +
+                `left out, ${pluralize(restored.length, 'pair')} complete. Match only new pairs in Match Features tries the others again`,
+              'warn',
+              'Matching',
+            )
           matchesFile = doc.matchesFile
         } catch (err) {
           restored = []

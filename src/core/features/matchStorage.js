@@ -158,6 +158,36 @@ function packMatchGate(keptEntries) {
 }
 
 /**
+ * The index buffers of a document whose marks have more rows than it has pairs, mended: an
+ * earlier version saved the marks of `lost` pairs without their other columns. Those pairs
+ * had no result (no matches, no F, no flag), but their rows can stand anywhere, so the rows
+ * with an F are put beside the pairs with an F, in order. → { buffers, lost }: as given and
+ * 0 when there is nothing to mend or it is not certain (unpackMatchIndex then refuses it).
+ */
+export function mendMatchMarks(meta, buffers) {
+  const asGiven = { buffers, lost: 0 }
+  const P = meta?.count
+  if (!buffers.flags || !buffers.F || buffers.gate) return asGiven
+  const flags = new Uint8Array(buffers.flags),
+    F = new Float64Array(buffers.F)
+  const hf = buffers.hf ? new Float32Array(buffers.hf) : null
+  if (!(flags.length > P) || F.length !== 9 * P || (hf && hf.length !== flags.length)) return asGiven
+  const rows = [],
+    pairs = []
+  for (let r = 0; r < flags.length; r++)
+    if (flags[r] & FLAG_HAS_F) rows.push(r)
+    else if (flags[r]) return asGiven
+  for (let p = 0; p < P; p++) if (F.subarray(9 * p, 9 * p + 9).some((v) => v !== 0)) pairs.push(p)
+  if (rows.length !== pairs.length) return asGiven
+  const mended = { flags: new Uint8Array(P), hf: new Float32Array(P).fill(NaN) }
+  pairs.forEach((p, k) => {
+    mended.flags[p] = flags[rows[k]]
+    if (hf) mended.hf[p] = hf[rows[k]]
+  })
+  return { buffers: { ...buffers, flags: mended.flags.buffer, hf: mended.hf.buffer }, lost: flags.length - P }
+}
+
+/**
  * The entries a document's INDEX describes, as [pairId, entry] with `nMatches` (the
  * match count) and `off` (the pair's first element in the matches column) instead of
  * the matches themselves. `matchBytes` (the matches file's size) is checked against

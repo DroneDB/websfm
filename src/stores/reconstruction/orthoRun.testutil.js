@@ -348,6 +348,7 @@ export function poolClient(pool) {
       pool().call(hooks.worker ?? 0, name, args, events(hooks))
   return {
     POOL_SIZE: 8,
+    MAX_POOL_SIZE: 8,
     generateOrtho: (input, hooks) => op('generateOrtho')([input], hooks),
     orthoPlan: (input, hooks) => op('orthoPlan')([input], hooks),
     orthoLabels: op('orthoLabels'),

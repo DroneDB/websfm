@@ -441,10 +441,13 @@ export function makeOrthoOps({ rasterize, openBlend = null } = {}) {
     // The blend may run on the GPU: a multiband mosaic that reads no matching cost. Its
     // blocks are then painted one at a time, by no more workers than the GPU's memory holds.
     const wantsGpu = !plan && !!openBlend && !!settings.useGpu && mosaicMode(settings).multiband && !needsCost(settings)
-    const gpu = wantsGpu && (await gpuAnswers())
+    const memory = plan?.memory ?? planMemory(wantsGpu && (await gpuAnswers()))
     if (wantsGpu)
-      say(gpu ? 'Orthophoto: colours are blended on the GPU' : 'Orthophoto: no GPU; colours are blended on the CPU')
-    const memory = plan?.memory ?? planMemory(gpu)
+      say(
+        memory.gpu
+          ? 'Orthophoto: colours are blended on the GPU'
+          : 'Orthophoto: no GPU, or no memory beside it; colours are blended on the CPU',
+      )
     function planMemory(gpu) {
       const sum = (list) => list.reduce((n, v) => n + v, 0),
         most = (list) => list.reduce((n, v) => Math.max(n, v), 0)

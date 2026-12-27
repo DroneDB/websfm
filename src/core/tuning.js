@@ -434,7 +434,7 @@ export const SFM_TUNING = {
   // 2 since 2026-10-11 (HANDOVER ▸ B-parity, interim-BA spacing): against 1.2, SfM −25…33 %
   // on PUTI, quarry, South Building and St Nazaire with every camera kept and camera /
   // checkpoint accuracy unchanged, and the hard sets (building's weak bridge, eagle) lose
-  // nothing either. Local BA between the solves bought nothing on top.
+  // nothing either. Local BA between the solves bought nothing on top on those sets.
   interimBaGrowth: 2,
   // Iterations of each bundle adjustment during registration, fewer than the final one
   // runs. More settles each step better at more time.
@@ -442,14 +442,13 @@ export const SFM_TUNING = {
   // fewer iters for the interim solves than the final BA
   interimBaIterations: 12,
   // Local bundle adjustment after each registration: the new photo and this many − 1 of
-  // its most co-visible photos are refined, their neighbours held. 0 = off; try it on a
-  // project of thousands of photos, where the gaps between global solves grow long.
+  // its most co-visible photos are refined, their neighbours held. It keeps a model from
+  // bending between two global solves, which lie far apart (interimBaGrowth). 0 = off.
   //
-  // sfm.js runLocalBundleAdjust: the new camera + its localBaWindow − 1 most co-visible
-  // cameras free, their neighbours fixed. 0 = off: on six bench sets it only added 5–10 %
-  // time at growth 2 (B-parity); kept opt-in for a thousands-of-cameras set, where the gaps
-  // between global solves get long.
-  localBaWindow: 0,
+  // bundleSession.js runLocalBundleAdjust. On since a flight line resected one photo from
+  // the next, between the solves at 56 and 112 cameras, bent Waterbury subsets by 3–11 m.
+  // Off before: on six sets it added 5–10 % SfM time and nothing measurable.
+  localBaWindow: 10,
   // Iterations of each local bundle adjustment (localBaWindow).
   //
   // See localBaWindow.

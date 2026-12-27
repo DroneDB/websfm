@@ -953,7 +953,9 @@ what changes is mostly that split tracks become one. On Waterbury (248 photos, R
 kept out of the solve; eight subsets with 5 % of the photos left out) the height error of the
 camera centres fell by 5 % (95 % interval 1–9 %) and the dome, the height error that grows
 with the distance from the centre, from 0.22 m to 0.09 m (mean magnitude); the horizontal
-error did not change, and the step takes about 1 s of 60 s.
+error did not change. On two synthetic surveys with exact truth the RMS camera errors changed by
+less than 0.1 mm. The reprojection residual of the model rises a little (95th percentile
+3.7 → 3.9 px on Waterbury), since one point now answers for the views two points shared.
 
 **Two-view points at output**: they are kept while the incremental solve needs them, but
 omitted from the final model when it has a healthy core of ≥3-view tracks. This removes

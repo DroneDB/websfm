@@ -19,6 +19,9 @@ for (let i = 0; i <= LIN_STEPS; i++) {
   const l = i / LIN_STEPS
   LIN_SRGB[i] = Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055))
 }
+/** The two tables, for a kernel that reads them (orthoKernel.js). */
+export const srgbTables = { linear: SRGB_LIN, encoded: LIN_SRGB }
+
 export function srgbToLinear(v) {
   if (!(v > 0)) return 0
   if (v >= 255) return 1

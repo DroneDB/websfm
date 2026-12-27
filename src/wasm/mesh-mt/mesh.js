@@ -174,6 +174,13 @@ export function poisson_mesh(pos, nrm, max_depth, screening, trim_dist) {
 }
 
 /**
+ * Tell the threads to end. It does not wait for them.
+ */
+export function pool_end() {
+    wasm.pool_end();
+}
+
+/**
  * A pool of `n` threads, on which the solves after this run.
  * @param {number} n
  */
@@ -182,7 +189,7 @@ export function pool_new(n) {
 }
 
 /**
- * Run one thread of the pool on the calling worker, for as long as the pool lives.
+ * Run one thread of the pool on the calling worker, until `pool_end`.
  */
 export function pool_thread() {
     wasm.pool_thread();

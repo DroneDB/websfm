@@ -1,6 +1,6 @@
 import init, { detect, detect_sift } from '../../wasm/detection/sift.js'
 import { SIFT_TUNING } from '../tuning.js'
-import { initAndWarmUp } from '../wasmWarmUp.js'
+import { beginWarmUp, initAndWarmUp } from '../wasmWarmUp.js'
 
 // SIFT detector wasm wrapper — the classic counterpart of learnedDetect.js. Pure:
 // takes an RGBA raster (pixel decoding is the caller's job — OffscreenCanvas in
@@ -39,6 +39,8 @@ const ensureWasm = initAndWarmUp(init, () => {
     Array.from({ length: (points.length - 2) / SIFT_POINT_STRIDE }, (_, i) => i),
   )
 })
+
+export const beginSift = () => beginWarmUp(ensureWasm)
 
 // The crate's two calls, and the release of what it keeps between them.
 function describeSelected(args, choose) {

@@ -8,12 +8,10 @@
 // code for the whole call and also contend on those counters. A tiny run beforehand gets
 // the optimised code asked for while a run costs next to nothing.
 
-// How long the first job waits after the warm-up: the optimised code is built in the
-// background and nothing says when it is there, and a real call made at once would start
-// ahead of it. A few ms are enough on a desktop processor. Where the compile takes longer
-// than this, only the gain is lost, never a result. The wait is part of the first job's
-// time (`workerMs`), not of the `ms` of detectSift, whose clock starts after it.
-const COMPILE_WAIT_MS = 50
+// The optimised code is built in the background and nothing says when it is there, so a real
+// call made at once starts ahead of it. The warm-up therefore belongs where a worker waits
+// for something else: detection starts its own and the matcher's while its first photo is
+// read (workers/ops/keypoints.js). Where a call comes sooner, only the gain is lost.
 
 // → a function that does all of it once (per worker: a module's state is its worker's) and
 // resolves to what `init` resolved to. `warmUp` is synchronous. A trap in it is passed on:
@@ -25,7 +23,6 @@ export function initAndWarmUp(init, warmUp) {
     const wasm = await init()
     try {
       warmUp()
-      await new Promise((resolve) => setTimeout(resolve, COMPILE_WAIT_MS))
     } catch (err) {
       if (err instanceof WebAssembly.RuntimeError) throw err
       console.debug(`WebAssembly warm-up failed (${err?.message ?? err}); going on without it`)
@@ -34,3 +31,6 @@ export function initAndWarmUp(init, warmUp) {
   }
   return () => (ready ??= start())
 }
+
+// Starts that work without waiting for it. A failure is told to the first real call.
+export const beginWarmUp = (ready) => void ready().catch(() => {})

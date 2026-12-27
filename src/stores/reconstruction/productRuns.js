@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { disabledUuids } from '../../core/imageEnabled.js'
 import {
@@ -22,6 +22,7 @@ import {
   generateOrtho as workerGenerateOrtho,
   releaseIdleWorkers,
   endIdleWorkers,
+  endWorkersAfter,
   orthoPlan as workerOrthoPlan,
   orthoLabels as workerOrthoLabels,
   orthoShare as workerOrthoShare,
@@ -738,7 +739,7 @@ export function createProductRuns({
         photos.push({
           uuid: m.uuid,
           name: im.name,
-          url: computeSourceOf(im),
+          url: photoSourceOf(im),
           width: im.meta?.width ?? null,
           height: im.meta?.height ?? null,
           K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },
@@ -829,6 +830,7 @@ export function createProductRuns({
   // photos, their depth maps and the heaps of the run, which would stand beside the next step.
   async function runOrtho(input, step, onProgress) {
     const spill = orthoSpillFolder()
+    const settled = endWorkersAfter(spill.close)
     const watch = createOrthoWatch({ ask: workerOrthoOpenWork, log: (text) => log(text, 'warn', 'Products') })
     watch.start()
     try {
@@ -839,9 +841,9 @@ export function createProductRuns({
       throw err
     } finally {
       watch.stop()
+      settled()
       endIdleWorkers({ busyToo: true })
-      // Not awaited: after a Cancel the files stay locked until the ended workers are gone.
-      spill.remove().catch(() => {})
+      spill.remove() // not awaited: nothing of the run needs it
     }
   }
 

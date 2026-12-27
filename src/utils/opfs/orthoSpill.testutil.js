@@ -10,7 +10,7 @@ export const fakeDisk = ({ free = Infinity, schedule = timers } = {}) => ({
 })
 /** utils/opfs/orthoSpill.js over `disk()`. */
 export const diskFiles = (disk) => ({
-  orthoSpillFolder: () => ({ name: 'run', remove: async () => disk().files.clear() }),
+  orthoSpillFolder: () => ({ name: 'run', close: async () => {}, remove: async () => disk().files.clear() }),
   orthoSpill: () => ({
     async write(mi, bytes) {
       const d = disk()

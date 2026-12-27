@@ -7,34 +7,50 @@
 
 import { getRoot } from './base.js'
 import { lodBuildLock } from './reconstruction.js'
-import { holdLock } from '../heldLock.js'
+import { holdLock, whenLockFree, whileSharingLock } from '../heldLock.js'
+import { ignoreMissing } from '../persistence.js'
 import { openSyncAccess } from './syncAccess.js'
 
 const tmpRoot = async () => (await getRoot()).getDirectoryHandle('tmp', { create: true })
 
-/** On the page: → { name, remove() } for one run. */
+// Shared by every write of the run, from before its file is open until it is closed. Held
+// alone, no file is open and none can be.
+const writing = (name) => `ortho-write:${name}`
+// Against a hang only: a write is one photo, well under a second on a slow disk. The folder
+// of one that never ends waits for the next prune.
+const WRITE_LIMIT_MS = 10_000
+
+/** On the page: → { name, close(), remove() } for one run. */
 export function orthoSpillFolder(id = crypto.randomUUID()) {
   const name = `ortho-${id}`
-  const release = holdLock(lodBuildLock(name))
+  const releaseFolder = holdLock(lodBuildLock(name))
+  let closed = null
+  let releaseWrites = () => {}
   return {
     name,
-    // A worker that was ended keeps its files locked until it is gone, a moment later: then
-    // the folder is tried again. One still locked after `timeoutMs` waits for the next open.
-    async remove({ timeoutMs = 5000 } = {}) {
-      const until = Date.now() + timeoutMs
-      try {
-        for (let wait = 5; ; wait = Math.min(200, 2 * wait)) {
-          try {
-            await (await tmpRoot()).removeEntry(name, { recursive: true })
-            return true
-          } catch (err) {
-            if (err?.name === 'NotFoundError') return true
-            if (Date.now() >= until) return false
-          }
-          await new Promise((resolve) => setTimeout(resolve, wait))
+    // No write starts from now on. → once the last one has closed its file. A worker is ended
+    // after that and not before: the browser lets go of the files of an ended worker at a time
+    // that nothing tells, in Firefox also after it has let go of the worker's locks.
+    close: () =>
+      (closed ??= new Promise((resolve, reject) => {
+        const signal = AbortSignal.timeout(WRITE_LIMIT_MS)
+        const hold = () => {
+          resolve()
+          return new Promise((release) => (releaseWrites = release))
         }
+        whenLockFree(writing(name), hold, { signal }).catch(reject)
+      })),
+    // → whether the folder is gone.
+    async remove() {
+      try {
+        await this.close()
+        await (await tmpRoot()).removeEntry(name, { recursive: true }).catch(ignoreMissing)
+        return true
+      } catch {
+        return false
       } finally {
-        release()
+        releaseWrites()
+        releaseFolder()
       }
     },
   }
@@ -46,17 +62,18 @@ export function orthoSpill(name) {
   let dir = null
   const folder = () => (dir ??= tmpRoot().then((tmp) => tmp.getDirectoryHandle(name, { create: true })))
   return {
-    async write(mi, bytes) {
-      const file = `${mi}.rgb`
-      const handle = await openSyncAccess(await (await folder()).getFileHandle(file, { create: true }))
-      try {
-        handle.truncate(0)
-        if (handle.write(bytes, { at: 0 }) !== bytes.byteLength) throw new Error('the file is not complete')
-      } finally {
-        handle.close()
-      }
-      return file
-    },
+    write: (mi, bytes) =>
+      whileSharingLock(writing(name), async () => {
+        const file = `${mi}.rgb`
+        const handle = await openSyncAccess(await (await folder()).getFileHandle(file, { create: true }))
+        try {
+          handle.truncate(0)
+          if (handle.write(bytes, { at: 0 }) !== bytes.byteLength) throw new Error('the file is not complete')
+        } finally {
+          handle.close()
+        }
+        return file
+      }),
     async read(file) {
       const handle = await (await folder()).getFileHandle(file)
       return new Uint8Array(await (await handle.getFile()).arrayBuffer())

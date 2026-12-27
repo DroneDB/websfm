@@ -124,8 +124,10 @@ export function planOrthoMemory(o) {
       : (o.labelBytes ?? Math.ceil(LABEL_BYTES_PER_CELL * orthoWindowCells({ ...block, halo, align: mode.align })))
     const blocks = Math.ceil(width / blockSize) * Math.ceil(height / blockSize)
     const bytesOf = (stage) => orthoBlockBytes({ ...area, blockSize, stage })
-    const colour = bytesOf(split ? 'colour' : null),
-      label = mode.mosaic ? bytesOf(split ? 'labels' : null) : 0
+    // `scratch`: what a worker's kernel copies beside its window buffers (orthoKernel.js).
+    const scratch = o.scratch ?? 0
+    const colour = bytesOf(split ? 'colour' : null) + scratch,
+      label = mode.mosaic ? bytesOf(split ? 'labels' : null) + scratch : 0
     const overview = orthoOverviewBytes(block),
       writer = orthoWriterBytes(block)
     // Finished blocks on their way into the file, and the file's coarse levels and preview

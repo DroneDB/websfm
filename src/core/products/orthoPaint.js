@@ -26,7 +26,11 @@ export class PaintFailed extends Error {
 /** The map's colour gains, R, G, B. */
 export const gainsOf = (gains, mi) => (gains ? [gains[mi * 3], gains[mi * 3 + 1], gains[mi * 3 + 2]] : [1, 1, 1])
 
-export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, depthTolRel, maxCost, clock }) {
+// `kernel` (orthoKernel.js, or null): does the per-cell work where it can, with the same bits.
+export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, depthTolRel, maxCost, clock, kernel }) {
+  const chamfer = (labels, w, x0, y0, x1, y1, mi, dist) => {
+    if (!kernel?.chamfer(labels, w, x0, y0, x1, y1, mi, dist)) chamferTo(labels, w, x0, y0, x1, y1, mi, dist)
+  }
   return {
     open(a) {
       const { win, n, st } = a,
@@ -45,9 +49,10 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
       const { win } = a,
         ew = a.b.ew
       const [x0, y0, x1, y1] = box
-      if (seam3 && hasOwn) chamferTo(win.label, ew, x0, y0, x1, y1, mi, win.dist)
+      if (seam3 && hasOwn) chamfer(win.label, ew, x0, y0, x1, y1, mi, win.dist)
       else if (seam3) for (let r = y0; r < y1; r++) win.dist.fill(0xffff, r * ew + x0, r * ew + x1)
-      blendFromMap(a.viewWin, geom, e.m, e.photo, mi, gp, toSfm, opts, a.step, box, seam3, gains)
+      const painted = kernel?.colour(a.viewWin, geom, gp, e.m, e.photo, mi, depthTolRel, box, seam3, gainsOf(gains, mi))
+      if (!painted) blendFromMap(a.viewWin, geom, e.m, e.photo, mi, gp, toSfm, opts, a.step, box, seam3, gains)
     },
     // The effective label and its colour: the label where it saw the cell, else the
     // pass-1 fallback (as finishMosaicWindow), in linear light, gains applied.
@@ -72,7 +77,8 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
     },
     begin(a) {
       const t = performance.now()
-      multibandBegin(a.st.mb.pyr, a.b.ew, a.b.eh, a.eff, NO_LABEL)
+      const { pyr } = a.st.mb
+      if (!kernel?.blendBegin(pyr, a.eff, a.b.ew, a.b.eh)) multibandBegin(pyr, a.b.ew, a.b.eh, a.eff, NO_LABEL)
       clock('pyramid', t)
     },
     // The photo's colour difference to the base over the ring around its cells, then its
@@ -89,10 +95,12 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
       const { P, g, px } = step
       const { msums } = win
       let t = performance.now()
-      chamferTo(eff, ew, x0, y0, x1, y1, mi, win.dist)
+      chamfer(eff, ew, x0, y0, x1, y1, mi, win.dist)
       const d = win.fallback // free now: the box's colour differences, 3 per cell
       d.fill(0, 0, 3 * bw * bh)
-      forTilesReaching(win, geom, m, gp.affine, x0, y0, x1, y1, (c0, r0, c1, r1) => {
+      const gainsAt = [g0, g1, g2]
+      const sampled = kernel?.ring(win, geom, gp, m, e.photo, mi, depthTolRel, box, ring3, gainsAt, eff, d)
+      const tileRings = (c0, r0, c1, r1) => {
         for (let wr = r0; wr < r1; wr++)
           for (let wc = c0; wc < c1; wc++) {
             const wi = wr * ew + wc,
@@ -106,18 +114,22 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
             d[q + 1] = g1 * srgbToLinear(px[1]) - msums[wo + 1]
             d[q + 2] = g2 * srgbToLinear(px[2]) - msums[wo + 2]
           }
-      })
+      }
+      if (!sampled) forTilesReaching(win, geom, m, gp.affine, x0, y0, x1, y1, tileRings)
       clock('ring', t)
       t = performance.now()
-      multibandAdd(a.st.mb.pyr, x0, y0, bw, bh, d, eff, mi)
+      const { pyr } = a.st.mb,
+        eh = a.b.eh
+      if (!kernel?.blendAdd(pyr, x0, y0, bw, bh, d, eff, ew, eh, mi)) multibandAdd(pyr, x0, y0, bw, bh, d, eff, mi)
       clock('pyramid', t)
     },
     finish(a) {
       const { win, eff, n, st } = a
       const t = performance.now()
-      multibandFinish(st.mb.pyr, win.msums)
+      if (!kernel?.blendFinish(st.mb.pyr, win.msums, a.b.ew, a.b.eh)) multibandFinish(st.mb.pyr, win.msums)
       clock('pyramid', t)
       const { rgba, labels, msums } = win
+      if (kernel?.compose(eff, msums, labels, rgba)) return
       for (let i = 0; i < n; i++) {
         const l = eff[i],
           o = 4 * i

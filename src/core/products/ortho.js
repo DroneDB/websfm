@@ -41,9 +41,9 @@ import {
 } from './orthoMosaic.js'
 import { blockGroups, chooseGroupSize, ownersFromCut, unionMaps, visitSequence } from './orthoPlan.js'
 import { fillArray } from '../bigArray.js'
-import { ORTHO_BLOCK, surveyHeights, blockWindows, partsOfNormal, windowStates } from './orthoBlocks.js'
+import { ORTHO_BLOCK, surveyHeights, blockWindows, maxWindow, partsOfNormal, windowStates } from './orthoBlocks.js'
 import { createVisits } from './orthoVisits.js'
-import { createNeeds, collectNeeds, decodeRuns, encodeRuns } from './orthoCrops.js'
+import { createNeeds, collectNeeds, decodeRuns, encodeRuns, needsBytes } from './orthoCrops.js'
 import { countUses, createPhotoBroker, createPhotoClient } from './orthoPhotos.js'
 import { orthoFilesBytes } from './orthoMemory.js'
 import { RUN_DEFAULTS, colourFromMap, countColoured, finishWindow, gridProjection } from './orthoColour.js'
@@ -509,7 +509,12 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   total = (survey ? metas.length : 0) + sequence.length
 
   // Window buffers (orthoBlocks.js windowStates): one set per block of a group.
-  const states = windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage })
+  // A mosaic with no cost limit runs its per-cell work in the hook's kernel
+  // (orthoKernel.js), whose memory its window buffers are then made in.
+  const kernel = mosaic && !needsCost(opts) ? (hooks.kernel ?? null) : null
+  const windows = (take) =>
+    windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage, take })
+  const states = kernel?.arena(windows, largestVisit(W, H, B, halo, align, metas, opts)) ?? windows()
   const labelled = !!states[0]?.buf.labels
   const stats = createOrthoStats(W, H, labelled)
   const scratch = { P: [0, 0, 0], px: new Float32Array(4), g: {} }
@@ -595,6 +600,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     multiband,
     mode,
     align,
+    kernel,
   }
   // Who paints a mosaic's windows (orthoPaint.js): the CPU, or for a multiband blend that
   // reads no cost the hook's painter (the GPU's), which hands a group it cannot paint back.
@@ -611,6 +617,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     depthTolRel,
     maxCost,
     clock,
+    kernel,
   }
   const cpuPainter = createCpuPainter(painting)
   let painter = mosaic && multiband && !needsCost(opts) ? (hooks.painter?.paint(painting) ?? null) : null
@@ -631,7 +638,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
       await labelGroup(active, passCtx)
       const t = performance.now()
       for (const a of active) {
-        users[a.bi] = collectNeeds(a.win, geom, gp, toSfm, metas, reachOf(a, passCtx), needs)
+        users[a.bi] = collectNeeds(a.win, geom, gp, toSfm, metas, reachOf(a, passCtx), needs, kernel)
         labels[a.bi] = encodeRuns(a.win.raw)
       }
       clock('needs', t)
@@ -812,6 +819,20 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
 
 const roundAll = (ms) => Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)]))
 
+// The most one visit hands the kernel (orthoKernel.js arena): a map's depth, a photo's
+// cut (opts.photoMost, the caller's bound; a larger one is sampled in JavaScript), the
+// sides of a window and a map's marked tiles.
+function largestVisit(W, H, B, halo, align, metas, opts) {
+  const { ew, eh } = maxWindow(W, H, B, halo, align)
+  return {
+    depth: metas.reduce((n, m) => Math.max(n, m.width * m.height), 0),
+    photo: opts.photoMost ?? 0,
+    width: ew,
+    height: eh,
+    marks: needsBytes(metas),
+  }
+}
+
 // The cells around those a map owns or stands in for that its colour passes read.
 const reachOf = ({ b, st }, { multiband, mode, seamCells }) => ({
   maps: b.maps,
@@ -822,7 +843,8 @@ const reachOf = ({ b, st }, { multiband, mode, seamCells }) => ({
 // A mosaic's pass 1 over a group's block windows: each map once, every block that sees it
 // takes its share (no photo). Leaves each window's `raw` and `label`.
 async function labelGroup(active, ctx) {
-  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock } = ctx
+  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock, kernel } = ctx
+  const tol = opts.depthTolRel ?? RUN_DEFAULTS.depthTolRel
   for (const { win, n, st } of active) {
     win.raw = st.mb.raw.subarray(0, n).fill(NO_LABEL)
     win.score = st.mb.score.subarray(0, n).fill(Infinity)
@@ -830,7 +852,9 @@ async function labelGroup(active, ctx) {
   for (const mi of unionMaps(active.map((a) => a.b))) {
     const e = await fetch(mi, false)
     const t = performance.now()
-    for (const a of active) if (a.st.slot[mi] >= 0) labelFromMap(a.win, geom, e.m, mi, gp, toSfm, opts, scratch)
+    for (const a of active)
+      if (a.st.slot[mi] >= 0 && !kernel?.label(a.win, geom, gp, e.m, mi, tol))
+        labelFromMap(a.win, geom, e.m, mi, gp, toSfm, opts, scratch)
     clock('label', t)
     visited(mi, e)
   }

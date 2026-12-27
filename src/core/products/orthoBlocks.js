@@ -223,7 +223,8 @@ export function partsOfNormal(blocks, { normal, B, nbx, nby, blockLo, blockHi, .
 
 // A tiled run's window buffers, sized once for the largest window: one set per block of
 // a group (`groups`, lists of block indices). `stage` 'labels': what the label pass uses.
-export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage }) {
+export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage, take }) {
+  take ??= (Type, n) => new Type(n)
   const win0 = maxWindow(W, H, B, halo, align),
     maxCells = win0.ew * win0.eh
   const average = opts.blend === 'average',
@@ -231,25 +232,25 @@ export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic
   const groupSize = groups.reduce((n, g) => Math.max(n, g.length), 0)
   return Array.from({ length: groupSize }, () => ({
     buf: {
-      data: new Float32Array(maxCells),
-      mask: new Uint8Array(maxCells),
-      rgba: colour ? new Uint8ClampedArray(maxCells * 4) : null,
-      scores: average || mosaic ? null : new Float64Array(maxCells),
-      sums: average ? new Float64Array(maxCells * 4) : null,
-      labels: colour ? newLabels(maxCells, opts, metas.length) : null,
+      data: take(Float32Array, maxCells),
+      mask: take(Uint8Array, maxCells),
+      rgba: colour ? take(Uint8ClampedArray, maxCells * 4) : null,
+      scores: average || mosaic ? null : take(Float64Array, maxCells),
+      sums: average ? take(Float64Array, maxCells * 4) : null,
+      labels: colour ? newLabels(maxCells, opts, metas.length, take) : null,
     },
     mb: mosaic
       ? {
-          raw: new Uint16Array(maxCells),
-          label: new Uint16Array(maxCells),
-          tmp: new Uint16Array(maxCells),
-          score: stage === 'colour' ? null : new Float64Array(maxCells),
+          raw: take(Uint16Array, maxCells),
+          label: take(Uint16Array, maxCells),
+          tmp: take(Uint16Array, maxCells),
+          score: stage === 'colour' ? null : take(Float64Array, maxCells),
           ...(colour && {
-            sums: new Float32Array(maxCells * 4),
-            fallback: new Float32Array(maxCells * 3),
-            flags: new Uint8Array(maxCells),
-            dist: new Uint16Array(maxCells),
-            pyr: multiband ? createMultiband(win0.ew, win0.eh, mode.levels) : null,
+            sums: take(Float32Array, maxCells * 4),
+            fallback: take(Float32Array, maxCells * 3),
+            flags: take(Uint8Array, maxCells),
+            dist: take(Uint16Array, maxCells),
+            pyr: multiband ? createMultiband(win0.ew, win0.eh, mode.levels, take) : null,
           }),
         }
       : null,

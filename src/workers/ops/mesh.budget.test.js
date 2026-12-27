@@ -6,9 +6,10 @@ import { render } from '../../core/i18n/index.js'
 // What is planned before any solve: the solver never runs.
 vi.mock('../../wasm/mesh/mesh.js', () => ({ default: async () => {} }))
 vi.mock('../../wasm/mesh-64/mesh.js', () => ({ default: async () => {} }))
-const caps = vi.hoisted(() => ({ memory64: true }))
+const caps = vi.hoisted(() => ({ memory64: true, threads: 0 }))
+vi.mock('./meshThreads.js', () => ({ THREADS_BYTES: 2 ** 28, threadCount: () => caps.threads }))
 vi.mock('../../core/bigArray.js', async (real) => ({ ...(await real()), bigArrayCaps: () => caps }))
-beforeEach(() => (caps.memory64 = true))
+beforeEach(() => Object.assign(caps, { memory64: true, threads: 0 }))
 
 const GiB = 2 ** 30
 const DEPTH = 9
@@ -55,6 +56,18 @@ describe('the memory plan of a mesh', () => {
     expect(n).toBeGreaterThan(1)
     expect(changes).toMatchObject([{ key: 'memory.change.meshTiles', params: { n } }])
     expect(render(changes[0])).toContain(`${n} tiles`)
+  })
+
+  it('reserves what the threads take beside a solve of the 32-bit build, where the step has room', async () => {
+    const step = { stepBytes: 16 * GiB, depth: DEPTH - 1 }
+    const alone = (await prepare(step)).plan
+    expect(alone.solveBytes).toBeLessThan(HEAP32_BYTES)
+    caps.threads = 4
+    expect((await prepare(step)).plan.solveBytes).toBe(alone.solveBytes + 2 ** 28)
+    // A step that holds the solve and no more keeps its plan.
+    const tight = await prepare({ ...step, stepBytes: alone.heldBytes + alone.solveBytes })
+    expect(tight.plan).toMatchObject({ depth: DEPTH - 1, solveBytes: alone.solveBytes, task: { whole: true } })
+    expect(tight.changes).toEqual([])
   })
 
   it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {

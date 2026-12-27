@@ -148,6 +148,7 @@ export function makeMeshOps() {
         ...settings,
         memory64,
         oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
+        threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
         worstCase: worstCase || !!depth,
         ...(depth ? { depth } : {}),

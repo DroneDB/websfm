@@ -10,7 +10,7 @@ import { createCellIndex } from './cellIndex.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
-import { MOST64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { HEAP32_BYTES, MOST64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -931,6 +931,16 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
           overlapCells: cfg.tileOverlapCells,
           minCoreOverlaps: cfg.tileMinCoreOverlaps,
         })
+  // What the threaded solver takes beside the heap of a solve over the whole cloud
+  // (`settings.threadBytes`, workers/ops/meshThreads.js). It is reserved where the step and a
+  // 32-bit heap have room for it, and changes nothing else of the plan.
+  const threadBytes =
+    !tiling &&
+    !tried &&
+    solverFor(load, cfg.memory64, trims).bits === 32 &&
+    oneBytes + (cfg.threadBytes ?? 0) <= Math.min(oneSolveBytes, HEAP32_BYTES)
+      ? (cfg.threadBytes ?? 0)
+      : 0
   return {
     cfg,
     t0,

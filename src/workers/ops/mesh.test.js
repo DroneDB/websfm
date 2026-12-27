@@ -47,6 +47,11 @@ const octree = vi.hoisted(() => (samples, nodes, entries, above) => {
   const level = ([n, e]) => ({ nodes: n, entries: e, places: 1.7 * n, ids: 0, crowd: 200 })
   return { samples, nodes, entries, levels: [level([nodes, entries]), level(above)] }
 })
+// Aerial and object scenes at the Low and Medium quality, and one past what one array of the
+// 32-bit build holds.
+const SMALL = octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])
+const MEDIUM = octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])
+const LARGE = octree(644_398, 4_290_873, 460_118_607, [945_180, 111_457_816])
 const load = vi.hoisted(() => ({}))
 const octreeLoad = vi.hoisted(() => vi.fn(() => load))
 vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad }))
@@ -82,8 +87,6 @@ beforeEach(() => {
 })
 
 describe('the threaded solver of a mesh', () => {
-  const SMALL = octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])
-  const LARGE = octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])
   // A tile of a tiled solve, as tileTask gives it.
   const tile = () => ({
     index: 0,
@@ -134,10 +137,11 @@ describe('the threaded solver of a mesh', () => {
 
 describe('the solver of a mesh', () => {
   it.each([
-    ['the 32-bit one for a small octree', octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000]), 32],
-    // More than 2^27 entries: an array of the 32-bit build stops there.
-    ['the 64-bit one for a large matrix', octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]), 64],
-    ['the 64-bit one for a heap near 4 GB', octree(240_000, 1_330_000, 134_000_000, [400_000, 42_000_000]), 64],
+    ['the 32-bit one for a small octree', SMALL, 32],
+    ['the 32-bit one for a matrix of 1.3 GB, which is made at its size', MEDIUM, 32],
+    // 2^28 entries or more: one array of the 32-bit build does not hold them.
+    ['the 64-bit one for a matrix past one array', LARGE, 64],
+    ['the 64-bit one for a heap near 4 GB', octree(240_000, 1_850_000, 196_000_000, [460_000, 55_000_000]), 64],
   ])('is %s, in one solve', async (_name, size, bits) => {
     Object.assign(load, size)
     expect(await solve()).toBe(bits)
@@ -145,7 +149,7 @@ describe('the solver of a mesh', () => {
   })
 
   it('is chosen from the octree the plan counted, not counted again, a second time too', async () => {
-    Object.assign(load, octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]))
+    Object.assign(load, LARGE)
     const plan = await makeMeshOps().meshPrepare([{ runId: 'r', dense: cloud(), settings }], { emit: () => {} })
     const planned = structuredClone(plan.result.task)
     Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
@@ -160,8 +164,8 @@ describe('the solver of a mesh', () => {
 
 describe('a mesh solve above the memory reserved for it', () => {
   it.each([
-    [32, octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])],
-    [64, octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])],
+    [32, SMALL],
+    [64, LARGE],
   ])('is not started, and says what the %i-bit solver needs', async (bits, size) => {
     Object.assign(load, size)
     const needBytes = poissonHeapBytes(size, bits)

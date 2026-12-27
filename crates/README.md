@@ -109,8 +109,10 @@ them for `+atomics`, and wasm-bindgen refuses the module without them.
 `mesh` is also built for `wasm64-unknown-unknown` (`scripts/build-wasm64.mjs`, run by
 `build:wasm`) into `src/wasm/mesh-64`: the same solver with a heap of up to 16 GiB instead
 of 4. A Poisson solve's heap follows the nodes and the matrix entries of its octree, about
-four times as many a level: 1 to 2 GB at depth 8 over a terrain, 7 to 8 GB at depth 9, which
-the 32-bit build does not hold. wasm64 has no prebuilt standard library, so this too needs
+four times as many a level: under 1 GB at depth 8 over a terrain and 3 to 4 GB at depth 9,
+which the 32-bit build can just hold; an object or a depth-10 solve takes far more. The matrix
+is allocated once, at its size, which the solver counts first
+(`poisson_layer.rs` `matrix_entries`). wasm64 has no prebuilt standard library, so this too needs
 nightly with `rust-src` (`-Z build-std`), and wasm-pack does not take the target, so the
 script runs cargo and the `wasm-bindgen` CLI of the `Cargo.lock` version (on `PATH`, or the
 copy wasm-pack downloaded). It is built without `simd128`: `wide` 0.7 (under nalgebra)

@@ -78,7 +78,7 @@ describe('the memory plan of a mesh', () => {
   })
 
   it('is a lower depth rather than tiles that solve little but their overlaps', async () => {
-    const { plan, changes } = await prepare({ stepBytes: 0.4 * GiB })
+    const { plan, changes } = await prepare({ stepBytes: 0.36 * GiB })
     expect(plan.depth).toBeLessThan(DEPTH)
     expect(changes).toMatchObject([{ key: 'memory.change.meshDepth' }])
   })

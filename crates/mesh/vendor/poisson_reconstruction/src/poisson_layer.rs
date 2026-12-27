@@ -172,6 +172,34 @@ impl PoissonLayer {
         }
     }
 
+    /// The entries of this layer's matrix: of every node, the nodes within two cells of it
+    /// along each axis, itself among them. (Vendored patch.) Counted before the assembly, so
+    /// that the matrix is allocated once, at its size: grown as it filled, its two arrays
+    /// took up to twice that, each old block beside the new one.
+    fn matrix_entries(&self) -> usize {
+        // The nodes as bits, 64 cells along z a word.
+        let mut words: FastMap<Point3<i64>, u64> = FastMap::default();
+        for node in &self.ordered_nodes {
+            *words.entry(Point3::new(node.x, node.y, node.z >> 6)).or_insert(0) |= 1 << (node.z & 63);
+        }
+        let mut entries = 0;
+        for (at, &mine) in &words {
+            for dx in -2..=2 {
+                for dy in -2..=2 {
+                    let word = |dz| words.get(&(at + vector![dx, dy, dz])).copied().unwrap_or(0);
+                    let (below, here, above) = (word(-1), word(0), word(1));
+                    entries += (mine & here).count_ones() as usize;
+                    for d in 1..=2 {
+                        // Of each of this word's cells, the other column's d above and below.
+                        entries += (mine & (here >> d | above << (64 - d))).count_ones() as usize;
+                        entries += (mine & (here << d | below >> (64 - d))).count_ones() as usize;
+                    }
+                }
+            }
+        }
+        entries
+    }
+
     pub(crate) fn solve(
         layers: &[Self],
         curr_layer: usize,
@@ -199,9 +227,10 @@ impl PoissonLayer {
         // node `nid` is also its column, in node order. Upstream pushed every entry into a
         // COO triplet list and converted: at depth 8 that was 51 M triplets (~1.2 GB)
         // plus a full CSC copy, the solve's peak memory, and ~3 s of sorting.
+        let entries = my_layer.matrix_entries();
         let mut col_offsets: Vec<usize> = Vec::with_capacity(num_nodes + 1);
-        let mut row_indices: Vec<usize> = Vec::new();
-        let mut values: Vec<Real> = Vec::new();
+        let mut row_indices: Vec<usize> = Vec::with_capacity(entries);
+        let mut values: Vec<Real> = Vec::with_capacity(entries);
         col_offsets.push(0);
         let screen_factor =
             (2.0 as Real).powi(curr_layer as i32) * screening * vector_field.area_approximation()
@@ -339,6 +368,8 @@ impl PoissonLayer {
                 col_offsets.push(row_indices.len());
             },
         );
+
+        debug_assert_eq!(values.len(), entries, "the matrix has the entries counted");
 
         // Build rhs
         let mut rhs = DVector::zeros(my_layer.ordered_nodes.len());

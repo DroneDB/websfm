@@ -239,20 +239,27 @@ function destroyEntry(e) {
 // An entry's owner is its image: `<uuid>` itself, or `<uuid>@gate…`, the sample derived
 // from it.
 const ownerOf = (id) => id.split('@', 1)[0]
-const pairKey = (a, b) => (a < b ? `${a} ${b}` : `${b} ${a}`)
 
-// The run's pair list (uuids, in the order the run takes them): each image's positions in
-// it, and each pair's own.
-function pairOrder(pairs) {
-  return { uses: pairPositions(pairs), at: new Map(pairs.map(([a, b], p) => [pairKey(a, b), p])) }
+// The run's pair list (`indexPairs`, in the order the run takes the pairs), and each
+// image's positions in it.
+function pairOrder({ ids, pairs }) {
+  return { index: new Map(ids.map((id, i) => [id, i])), pairs, uses: pairPositions(pairs) }
+}
+
+// The position of the pair of two images, found among the first one's pairs: at most one
+// look per other image, and no table of every pair.
+function positionOf({ index, pairs, uses }, a, b) {
+  const i = index.get(a)
+  const j = index.get(b)
+  return uses.get(i)?.find((p) => pairs[2 * p] === j || pairs[2 * p + 1] === j)
 }
 
 // When each image is next used, seen from this call's pair; no pair list, or a pair that
 // is not in it: unknown for all, which leaves the least recently used to go.
 function nextUseFrom(order, idA, idB) {
-  const now = idA != null && idB != null ? order?.at.get(pairKey(ownerOf(idA), ownerOf(idB))) : undefined
+  const now = order && idA != null && idB != null ? positionOf(order, ownerOf(idA), ownerOf(idB)) : undefined
   return (owner) => {
-    const list = now === undefined ? undefined : order.uses.get(owner)
+    const list = now === undefined ? undefined : order.uses.get(order.index.get(owner))
     if (!list) return Infinity
     let lo = 0,
       hi = list.length
@@ -365,8 +372,9 @@ function evict(r, id) {
  * @param {Float32Array|Uint8Array|null} a.descA, a.descB  required on a cache miss (uint8:
  *   stored RootSIFT)
  * @param {number} a.dim  descriptor width (128 SIFT / 256 SuperPoint)
- * @param {Array<[string, string]>} [a.order]  the pair list the calls from this one on
- *   follow (uuids), for the cache; kept until another is sent
+ * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
+ *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
+ *   until another is sent
  * @returns {Promise<{needs:string[]} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
  */
 export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, ratioThreshold, crossCheck, order }) {

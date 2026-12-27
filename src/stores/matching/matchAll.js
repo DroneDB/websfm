@@ -56,9 +56,6 @@ import { withMemoryStep, budgetWithin } from '../memory.js'
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
 const en = (n) => n.toLocaleString('en')
 
-// A pair list as the GPU worker's cache takes it.
-const uuidPairs = (pairs) => pairs.map(([a, b]) => [a.uuid, b.uuid])
-
 export const descCacheMiBFor = (wantedMiB, allowanceBytes) =>
   Math.min(wantedMiB, Math.max(256, Math.floor(allowanceBytes / 2 / 2 ** 20)))
 
@@ -238,7 +235,7 @@ export function createMatchAll({
       touch()
     }
     const cache = createDescriptorCache({ pairs: work, budgetBytes: settings.descCacheMiB * 2 ** 20 })
-    gpuRun?.setPairOrder(uuidPairs(work))
+    gpuRun?.setPairOrder(work)
     let cursor = 0
     let joined = 0,
       finished = 0
@@ -1037,7 +1034,13 @@ export function createMatchAll({
     // allowance reserved.
     if (!lightglue && !flexglue) {
       const cacheBytes = settings.descCacheMiB * 2 ** 20
-      const plan = matchingConcurrency(ready, { wanted: concurrency, cacheBytes, roomBytes: step.ramBytes })
+      const orderPairs = gpuRun ? pairs.length : 0
+      const plan = matchingConcurrency(ready, {
+        wanted: concurrency,
+        cacheBytes,
+        roomBytes: step.ramBytes,
+        orderPairs,
+      })
       if (plan.concurrency < concurrency)
         log(
           `${pluralize(plan.concurrency, 'image pair')} at once instead of ${en(concurrency)}, within the memory ` +
@@ -1163,7 +1166,7 @@ export function createMatchAll({
       budgetBytes: settings.descCacheMiB * 2 ** 20,
     })
     // The GPU's own descriptor cache follows the same order (workers/gpu/matchGpu.js).
-    gpuRun?.setPairOrder(uuidPairs(todo.map((i) => pairs[i])))
+    gpuRun?.setPairOrder(todo.map((i) => pairs[i]))
     // Concurrency-limited dispatch: `concurrency` drain loops pull from a shared
     // cursor so up to POOL_SIZE pairs (gpuPairsInFlight with the GPU) are matched at
     // once (each matchPair issues its own pool worker calls). Cancellation is cooperative — stop pulling.
@@ -1268,7 +1271,7 @@ export function createMatchAll({
             pairs: rescue,
             budgetBytes: settings.descCacheMiB * 2 ** 20,
           })
-          gpuRun?.setPairOrder(uuidPairs(rescue))
+          gpuRun?.setPairOrder(rescue)
           let rc = 0,
             rescued = 0
           const span = laterPassSpan(barAt, bridgeRounds === 0, 0.8)

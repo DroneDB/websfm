@@ -30,20 +30,44 @@
 /**
  * The positions of each image's pairs in a run's pair list, ascending: what says when an
  * image is used next.
- * @param {Array<[string, string]>} pairs  image uuids, in the order the run takes them
- * @returns {Map<string, number[]>}
+ * @param {ArrayLike<string|number>} ends  the list flat, two images (uuids, or indices)
+ *   a pair, in the order the run takes the pairs
+ * @returns {Map<string|number, number[]>}
  */
-export function pairPositions(pairs) {
+export function pairPositions(ends) {
   const uses = new Map()
-  pairs.forEach((pair, p) => {
-    for (const u of pair) {
-      let list = uses.get(u)
-      if (!list) uses.set(u, (list = []))
-      list.push(p)
-    }
-  })
+  for (let i = 0; i < ends.length; i++) {
+    let list = uses.get(ends[i])
+    if (!list) uses.set(ends[i], (list = []))
+    list.push(i >> 1)
+  }
   return uses
 }
+
+/**
+ * A pair list as the GPU worker takes it, without a string or an array for each pair:
+ * every image's uuid once, and two indices into them a pair.
+ * @param {Array<[{uuid: string}, {uuid: string}]>} pairs
+ * @returns {{ids: string[], pairs: Uint32Array}}
+ */
+export function indexPairs(pairs) {
+  const index = new Map()
+  const of = ({ uuid }) => {
+    let i = index.get(uuid)
+    if (i === undefined) index.set(uuid, (i = index.size))
+    return i
+  }
+  const ends = new Uint32Array(pairs.length * 2)
+  pairs.forEach(([a, b], p) => {
+    ends[2 * p] = of(a)
+    ends[2 * p + 1] = of(b)
+  })
+  return { ids: [...index.keys()], pairs: ends }
+}
+
+// What the worker holds of such a list for each pair: its two indices and its position in
+// two images' lists (32 B measured in V8 without pointer compression, less in a browser).
+export const PAIR_ORDER_BYTES = 32
 
 // Ranks of `evictionVictim`, above any position in a pair list: a full set goes before a
 // derived entry, and one with no next use before every one that has.
@@ -78,7 +102,7 @@ export function evictionVictim(entries, nextUse, skip) {
 
 export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = {}) {
   // `done` counts the pairs of an image that were released.
-  const uses = pairPositions(pairs.map(([a, b]) => [a.uuid, b.uuid]))
+  const uses = pairPositions(pairs.flatMap(([a, b]) => [a.uuid, b.uuid]))
   const done = new Map()
   const nextUse = (uuid) => uses.get(uuid)?.[done.get(uuid) ?? 0] ?? Infinity
 

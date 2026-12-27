@@ -1,5 +1,6 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
+import { indexPairs } from '../../core/features/descriptorCache.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
 // run, created only when the user enabled the GPU (Settings ▸ Compute) and the
@@ -96,8 +97,9 @@ export async function createGpuMatchRun({
   let disabledReason = null
   // A pair list not yet sent: it goes with the next GPU call.
   let order = null
+  // `pairs`: image records, in the order the run takes them.
   const setPairOrder = (pairs) => {
-    order = pairs
+    order = indexPairs(pairs)
   }
 
   const disable = (reason) => {

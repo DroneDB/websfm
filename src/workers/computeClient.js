@@ -715,7 +715,9 @@ export const GPU_MATCH_WORKER = 0
 export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
 export const matchGpuEnd = (opts) => call('matchGpuEnd', [opts], { worker: GPU_MATCH_WORKER })
 export function matchDescriptorsGpu(args, { onTiming } = {}) {
-  return call('matchGpu', [args], { worker: GPU_MATCH_WORKER, onTiming })
+  // A pair list is the caller's own to give away (core/features/descriptorCache.js).
+  const transfer = args.order ? [args.order.pairs.buffer] : []
+  return call('matchGpu', [args], { worker: GPU_MATCH_WORKER, onTiming, transfer })
 }
 
 // LightGlue joint match. Pinned to worker 0 for the same reason SuperPoint is —

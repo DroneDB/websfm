@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { GPU_UPLOAD_CHUNK_BYTES } from './upload.js'
+import { indexPairs } from '../../core/features/descriptorCache.js'
 
 // A fake WebGPU device that models the FIFO queue and BAR1 staging reclamation:
 //   • writeBuffer stages `size` bytes into `liveStaging`;
@@ -293,6 +294,7 @@ describe('matchGpu BAR1 staging discipline', () => {
     expect(stats.misses).toBe(1)
   })
 
+  const listOf = (uuids) => indexPairs(uuids.map((pair) => pair.map((uuid) => ({ uuid }))))
   const pairOf = (runId, idA, idB, descA, descB, extra = {}) =>
     pumpUntilDone(
       matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim: 128, ratioThreshold: 0.8, crossCheck: true, ...extra }),
@@ -336,7 +338,7 @@ describe('matchGpu BAR1 staging discipline', () => {
       ['y', 'a'],
       ['y', 'b'],
     ]
-    await pairOf('r-order', 'x', 'a', image, image, { order })
+    await pairOf('r-order', 'x', 'a', image, image, { order: listOf(order) })
     await pairOf('r-order', 'x', 'b', null, image)
     await pairOf('r-order', 'x', 'c', null, image)
     expect(await pairOf('r-order', 'x', 'a', null, null)).not.toHaveProperty('needs')
@@ -356,7 +358,7 @@ describe('matchGpu BAR1 staging discipline', () => {
       ['a', 'c'],
       ['b', 'c'],
     ]
-    await pairOf('r-dead', 'x@gate', 'y@gate', sample, sample, { order })
+    await pairOf('r-dead', 'x@gate', 'y@gate', sample, sample, { order: listOf(order) })
     await pairOf('r-dead', 'a', 'b', image, image)
     await pairOf('r-dead', 'a', 'c', null, image)
     expect(await pairOf('r-dead', 'b', 'c', null, null)).not.toHaveProperty('needs')
@@ -366,8 +368,8 @@ describe('matchGpu BAR1 staging discipline', () => {
   it('keeps no sample of an earlier pair list when a new one arrives', async () => {
     await beginGpuMatchRun({ runId: 'r-pass', cacheBudgetBytes: 128 * 2 ** 20 })
     const bytes = new Uint8Array(200 * 128)
-    await pairOf('r-pass', 'a@gate', 'b@gate', bytes, bytes, { order: [['a', 'b']] })
-    await pairOf('r-pass', 'a', 'b', bytes, bytes, { order: [['a', 'b']] })
+    await pairOf('r-pass', 'a@gate', 'b@gate', bytes, bytes, { order: listOf([['a', 'b']]) })
+    await pairOf('r-pass', 'a', 'b', bytes, bytes, { order: listOf([['a', 'b']]) })
     expect(await pairOf('r-pass', 'a', 'b', null, null)).not.toHaveProperty('needs')
     expect(await pairOf('r-pass', 'a@gate', 'b@gate', null, null)).toEqual({ needs: ['a@gate', 'b@gate'] })
     endGpuMatchRun({ runId: 'r-pass' })

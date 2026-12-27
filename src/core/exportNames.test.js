@@ -6,6 +6,7 @@ describe('fileSafe', () => {
     expect(fileSafe('Imported (south.laz)')).toBe('Imported_south')
     expect(fileSafe('  Gletscher Süd 2026 ')).toBe('Gletscher_Süd_2026')
     expect(fileSafe('site.tif')).toBe('site')
+    expect(fileSafe('Terrain (2.5D)')).toBe('Terrain_2.5D')
     expect(fileSafe('')).toBe('')
   })
 })

@@ -6,13 +6,14 @@
 
 // A name as a file name: letters (any script), digits, `_ . -`; the rest becomes `_`.
 // A trailing extension is dropped, so "south.laz" or a typed "site.tif" does not read
-// as the export's own format.
+// as the export's own format. One starts with a letter: what follows a decimal point, as
+// in "block 2.5D", stays.
 export function fileSafe(name) {
   return String(name ?? '')
     .trim()
     .replace(/[^\p{L}\p{N}_.-]+/gu, '_')
     .replace(/^_+|_+$/g, '')
-    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/\.[a-z][a-z0-9]{1,3}$/i, '')
     .slice(0, 80)
 }
 

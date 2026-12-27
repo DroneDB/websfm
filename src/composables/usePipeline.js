@@ -375,11 +375,12 @@ export function usePipeline({
   // `opts.resume`: continue a run a dead tab stopped (useStoppedRuns).
   async function runDetect(settings, opts = {}) {
     const only = settings.onlyIds?.length ? new Set(settings.onlyIds) : null
-    const pending = only
-      ? images.value.filter((img) => only.has(img.id))
-      : settings.overwrite
-        ? images.value
-        : images.value.filter((img) => img.kpStatus !== 'done')
+    const asked = only ? images.value.filter((img) => only.has(img.id)) : images.value
+    if (asked.length === 0) {
+      useLog().log('No photo to detect features in', 'warn', 'Detection')
+      return refused('No photo to detect features in')
+    }
+    const pending = only || settings.overwrite ? asked : asked.filter((img) => img.kpStatus !== 'done')
     if (pending.length === 0) {
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }

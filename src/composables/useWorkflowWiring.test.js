@@ -46,8 +46,9 @@ describe('a block run again over the output of an earlier run', () => {
   afterEach(() => vi.restoreAllMocks())
 
   // A project of two photos with their features, a sparse model (`tracks`: with the tie
-  // points that depth maps need) and depth maps that are all still valid.
-  async function rerun(type, { tracks = true } = {}) {
+  // points that depth maps need; `enabled`: whether its photos are) and depth maps that are all
+  // still valid.
+  async function rerun(type, { tracks = true, enabled = true } = {}) {
     setActivePinia(createPinia())
     const projects = useProjectsStore()
     projects.persistenceAvailable = true
@@ -60,6 +61,7 @@ describe('a block run again over the output of an earlier run', () => {
       meta: { width: 100, height: 100 },
       kpStatus: 'done',
       kpCount: 1,
+      enabled,
     }))
     const recon = useReconstructionStore()
     const camera = (x) => ({
@@ -84,7 +86,9 @@ describe('a block run again over the output of an earlier run', () => {
     const maps = uuids.map((uuid) => ({ uuid, width: 1, height: 1 }))
     recon.depthMapsMeta = maps
     vi.spyOn(opfs, 'loadDepthIndex').mockResolvedValue({ maps })
-    vi.spyOn(depthReuse, 'reusableDepthMaps').mockReturnValue(maps)
+    vi.spyOn(depthReuse, 'reusableDepthMaps').mockImplementation(({ cameraKeys }) =>
+      maps.filter((m) => cameraKeys[m.uuid]),
+    )
     vi.spyOn(images, 'whenComputeReady').mockResolvedValue()
     vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: false })
     const compute = [
@@ -106,11 +110,15 @@ describe('a block run again over the output of an earlier run', () => {
     expect(await rerun(type)).toMatchObject({ ok: true, status: 'completed', computed: false })
   })
 
-  it('fails when the run stops for another reason and leaves it as it was', async () => {
-    expect(await rerun('compute-depth', { tracks: false })).toMatchObject({
+  it.each([
+    ['the model has no tie points for it', { tracks: false }],
+    ['every photo of the model is disabled', { enabled: false }],
+  ])('fails when nothing can be made, and leaves it as it was: %s', async (_, project) => {
+    expect(await rerun('compute-depth', project)).toMatchObject({
       ok: false,
       status: 'failed',
       detail: 'Depth Maps did not replace its output',
+      computed: false,
     })
   })
 })

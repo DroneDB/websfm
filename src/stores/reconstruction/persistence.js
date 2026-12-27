@@ -254,18 +254,21 @@ export function createPersistence({
     }
   }
 
-  // The depth maps, from the session and from storage: the clouds and products made
-  // from them stay. Depth Maps makes them again.
+  // The depth maps, from the session and from storage, and the journal of a stopped
+  // depth run, which would continue from them: the clouds and products made from them
+  // stay. Depth Maps makes them again.
   async function deleteDepthMaps() {
     const projectId = projects.currentProjectId
     clearDepthMaps()
-    if (isPersisting()) await opfs.deleteDepthPlanes(projectId)
+    if (!isPersisting()) return
+    await opfs.deleteDepthPlanes(projectId)
+    await opfs.deleteRunJournal(projectId, 'depth')
   }
 
   // Project Settings cleanup: retain reconstruction/clouds while dropping the
   // recomputable depth-map and raster-product caches from memory and storage.
   async function clearDerived() {
-    clearDepthMaps()
+    await deleteDepthMaps()
     rasterProducts.value = []
     const { dem: _dem, ortho: _ortho, ...cloudMains } = mainProductIds.value
     mainProductIds.value = cloudMains

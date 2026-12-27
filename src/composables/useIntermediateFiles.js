@@ -36,11 +36,7 @@ export function useIntermediateFiles() {
   }
 
   async function remove(projectId, found) {
-    if (found.depthBytes) {
-      await recon.deleteDepthMaps()
-      // A stopped depth run would continue from maps that are gone.
-      await opfs.deleteRunJournal(projectId, 'depth')
-    }
+    if (found.depthBytes) await recon.deleteDepthMaps()
     await mapConcurrent(found.descriptorPhotos, 8, (uuid) => opfs.deleteDescriptors(projectId, uuid))
     const gone = new Set(found.descriptorPhotos)
     for (const img of images.value) if (gone.has(img.uuid)) img.descriptors = null

@@ -44,6 +44,23 @@ Clippy runs in CI (▸ `audit`, reported, not gating):
 It is clean. The lints that flag this code's own idioms are allowed once, with the
 reason, in `crates/Cargo.toml` ▸ `[workspace.lints.clippy]`; fix anything else it reports.
 
+## SIMD paths and their tests
+
+`sift` does four samples or columns at a time (`lanes.rs`) and must give the bits of the
+scalar code. A native build has no SIMD path, so `cargo test` compares nothing there; run
+those tests as wasm too:
+
+```
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/crates/wasm-test.mjs" \
+cargo test --manifest-path crates/Cargo.toml -p sift --release --target wasm32-unknown-unknown
+```
+
+`lanes.rs` holds the libm routines of `atan2` and `exp` with selects for branches: after a
+Rust upgrade run the tests once over every float (its test says how). The values that the
+compiler evaluates itself (`powi` and `exp` of the constant blur sigmas) depend on what it
+inlines, to the last bit: after a change to `sift`, compare the output against the build
+before it.
+
 ## Threads
 
 `reconstruction` is built twice. `src/wasm/reconstruction` is the plain build;

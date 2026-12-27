@@ -1,5 +1,8 @@
 use wasm_bindgen::prelude::*;
 
+#[cfg(target_feature = "simd128")]
+mod lanes;
+
 const N_HIST: usize = 4;   // 4×4 spatial grid
 const N_ORI:  usize = 8;   // 8 orientation bins per cell
 const DESC_LEN: usize = N_HIST * N_HIST * N_ORI; // 128
@@ -148,7 +151,7 @@ impl Detection {
         let o = &self.octaves[k.octave as usize];
         // Back to the octave's pixels: exact, the factor is a power of two.
         let f = (1usize << k.octave) as f32;
-        out.extend_from_slice(&compute_descriptor(
+        out.extend_from_slice(&compute_descriptor::<true>(
             &o.layers[k.layer as usize - 1],
             o.w,
             o.h,
@@ -268,38 +271,21 @@ fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     k
 }
 
-/// `acc[i] += src[i] * kv` over all of `acc`. The vertical blur pass's hot loop:
-/// `kv` is loop-invariant and both slices are contiguous, so this is a clean f32x4
-/// multiply-add. (The naive `for y { for x { for ki } }` vertical loop strides by `w`
-/// on its innermost index and LLVM will not vectorise it.)
-#[cfg(target_feature = "simd128")]
-fn fma_scaled(acc: &mut [f32], src: &[f32], kv: f32) {
-    use core::arch::wasm32::*;
-    let n = acc.len().min(src.len());
-    let n4 = n & !3;
-    unsafe {
-        let kvv = f32x4_splat(kv);
-        let pa = acc.as_mut_ptr();
-        let ps = src.as_ptr();
-        let mut i = 0;
-        while i < n4 {
-            let a = v128_load(pa.add(i) as *const v128);
-            let s = v128_load(ps.add(i) as *const v128);
-            v128_store(pa.add(i) as *mut v128, f32x4_add(a, f32x4_mul(s, kvv)));
-            i += 4;
+/// The vertical blur pass of one row: `out[x]` sums `src[rows[i] + x] * k[i]` over the taps.
+/// Contiguous in `x`, so 16 columns at a time stay in registers while the taps run over
+/// them. (The naive `for y { for x { for ki } }` loop strides by `w` on its innermost index
+/// and LLVM will not vectorise it.)
+fn conv_columns(src: &[f32], rows: &[usize], k: &[f32], out: &mut [f32]) {
+    #[cfg(target_feature = "simd128")]
+    let done = lanes::conv_columns16(src, rows, k, out);
+    #[cfg(not(target_feature = "simd128"))]
+    let done = 0;
+    for x in done..out.len() {
+        let mut acc = 0.0f32;
+        for (&row, &kv) in rows.iter().zip(k) {
+            acc += src[row + x] * kv;
         }
-    }
-    for i in n4..n {
-        acc[i] += src[i] * kv;
-    }
-}
-
-/// Scalar fallback (native `cargo test`/`cargo check`; no simd128 feature).
-#[cfg(not(target_feature = "simd128"))]
-fn fma_scaled(acc: &mut [f32], src: &[f32], kv: f32) {
-    let n = acc.len().min(src.len());
-    for i in 0..n {
-        acc[i] += src[i] * kv;
+        out[x] = acc;
     }
 }
 
@@ -326,10 +312,11 @@ fn conv_row_interior(row: &[f32], out: &mut [f32], k: &[f32], radius: usize) {
     }
     let hi = w - radius;
     let n4 = radius + ((hi - radius) & !3);
+    let first = lanes::conv_row16(row, out, k, radius);
     unsafe {
         let ps = row.as_ptr();
         let po = out.as_mut_ptr();
-        let mut x = radius;
+        let mut x = first;
         while x < n4 {
             let base = x - radius;
             let mut acc = f32x4_splat(0.0);
@@ -371,10 +358,9 @@ fn conv_row_interior(row: &[f32], out: &mut [f32], k: &[f32], radius: usize) {
 
 /// Separable Gaussian blur with clamp-to-edge borders.
 ///
-/// Both passes are split into clamped borders (scalar, ≤`radius` rows/columns) and an
-/// unclamped interior (contiguous, vectorised). The vertical pass accumulates into a
-/// single row buffer with the clamp hoisted out of the inner loop, which also keeps
-/// only one source row in flight instead of `2·radius+1` rows strided across the image.
+/// The horizontal pass is split into clamped borders (scalar, ≤`radius` columns) and an
+/// unclamped interior (contiguous, vectorised). The vertical pass hoists the clamp out of
+/// its inner loop by finding each row's source rows first.
 fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     let k = gaussian_kernel(sigma);
     let radius = k.len() / 2;
@@ -391,14 +377,12 @@ fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
     }
 
     let mut out = vec![0f32; w * h];
-    let mut accrow = vec![0f32; w];
+    let mut rows = vec![0usize; k.len()];
     for y in 0..h {
-        accrow.iter_mut().for_each(|v| *v = 0.0);
-        for (ki, &kv) in k.iter().enumerate() {
-            let sy = clampi(y as i32 + ki as i32 - radius as i32, 0, h as i32 - 1) as usize;
-            fma_scaled(&mut accrow, &tmp[sy * w..(sy + 1) * w], kv);
+        for (ki, row) in rows.iter_mut().enumerate() {
+            *row = clampi(y as i32 + ki as i32 - radius as i32, 0, h as i32 - 1) as usize * w;
         }
-        out[y * w..(y + 1) * w].copy_from_slice(&accrow);
+        conv_columns(&tmp, &rows, &k, &mut out[y * w..(y + 1) * w]);
     }
     out
 }
@@ -423,7 +407,7 @@ fn downsample(src: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
 fn compute_orientations(
     gauss: &[f32], w: usize, h: usize, kx: f32, ky: f32, scale: f32, max_n: usize, subpixel: bool,
 ) -> Vec<f32> {
-    orientation_peaks(&orientation_histogram(gauss, w, h, kx, ky, scale, subpixel), max_n)
+    orientation_peaks(&orientation_histogram::<true>(gauss, w, h, kx, ky, scale, subpixel), max_n)
 }
 
 /// Where the orientation and descriptor windows sit for a keypoint at (kx, ky): the pixel
@@ -440,8 +424,45 @@ fn window_anchor(kx: f32, ky: f32, subpixel: bool) -> (i32, i32, f32, f32) {
     }
 }
 
+/// The column offsets from `cx` within `radius` whose pixels have both neighbours in a
+/// row of `w`: empty (first > last) when there are none.
+fn window_columns(cx: i32, radius: i32, w: usize) -> (i32, i32) {
+    ((-radius).max(1 - cx), radius.min(w as i32 - 2 - cx))
+}
+
+/// `orientation_histogram`'s samples of row `py`, four columns at a time from `dx` on; returns
+/// the first column left.
+#[cfg(target_feature = "simd128")]
+#[inline(always)]
+fn orientation_row4(
+    gauss: &[f32], w: usize, py: usize, cx: i32, mut dx: i32, last: i32,
+    (fx, ddy): (f32, f32), sigma_sq: f32, hist: &mut [f32; 36],
+) -> i32 {
+    use core::arch::wasm32::*;
+    use std::f32::consts::PI;
+    let ddy = f32x4_splat(ddy);
+    while dx + 3 <= last {
+        let (gx, gy) = lanes::gradients(gauss, w, py * w + (cx + dx) as usize);
+        let mag = f32x4_sqrt(f32x4_add(f32x4_mul(gx, gx), f32x4_mul(gy, gy)));
+        let ori = lanes::atan2(gy, gx);
+        let ddx = lanes::columns(dx, fx);
+        let dist_sq = f32x4_add(f32x4_mul(ddx, ddx), f32x4_mul(ddy, ddy));
+        let weight = lanes::exp(f32x4_div(f32x4_neg(dist_sq), f32x4_splat(2.0 * sigma_sq)));
+        let bin_f = f32x4_mul(
+            f32x4_div(f32x4_add(ori, f32x4_splat(PI)), f32x4_splat(2.0 * PI)),
+            f32x4_splat(36.0),
+        );
+        let bin = u32x4_min(u32x4_trunc_sat_f32x4(bin_f), u32x4_splat(35));
+        for (b, v) in lanes::to_ints(bin).into_iter().zip(lanes::to_array(f32x4_mul(mag, weight))) {
+            hist[b as usize] += v;
+        }
+        dx += 4;
+    }
+    dx
+}
+
 /// 36-bin, Gaussian-weighted, 6x-smoothed gradient-orientation histogram.
-fn orientation_histogram(gauss: &[f32], w: usize, h: usize, kx: f32, ky: f32, scale: f32, subpixel: bool) -> [f32; 36] {
+fn orientation_histogram<const LANES: bool>(gauss: &[f32], w: usize, h: usize, kx: f32, ky: f32, scale: f32, subpixel: bool) -> [f32; 36] {
     let radius   = (3.0 * scale).round().max(1.0) as i32;
     let sigma_sq = (1.5 * scale) * (1.5 * scale);
     let mut hist = [0.0f32; 36];
@@ -451,9 +472,15 @@ fn orientation_histogram(gauss: &[f32], w: usize, h: usize, kx: f32, ky: f32, sc
     for dy in -radius..=radius {
         let py = cy + dy;
         if py < 1 || py >= h as i32 - 1 { continue; }
-        for dx in -radius..=radius {
+        let (first, last) = window_columns(cx, radius, w);
+        #[cfg(target_feature = "simd128")]
+        let first = if LANES {
+            orientation_row4(gauss, w, py as usize, cx, first, last, (fx, dy as f32 - fy), sigma_sq, &mut hist)
+        } else {
+            first
+        };
+        for dx in first..=last {
             let px = cx + dx;
-            if px < 1 || px >= w as i32 - 1 { continue; }
 
             let gx = gauss[py as usize * w + px as usize + 1]
                    - gauss[py as usize * w + px as usize - 1];
@@ -523,12 +550,103 @@ fn peak_angle(hist: &[f32; 36], bin: usize) -> f32 {
 
 // ── Descriptor ────────────────────────────────────────────────────────────────
 
+/// A keypoint's descriptor window: its rotation, cell width in pixels and weight.
+struct Frame {
+    cos_t: f32,
+    sin_t: f32,
+    angle: f32,
+    hist_width: f32,
+    sigma_sq: f32,
+}
+
+/// One sample's `contrib`, shared between the two histogram rows, columns and orientation
+/// bins around it: each pair is (the lower index, the weight of the upper one).
+#[inline(always)]
+fn spread(
+    hist: &mut [f32; DESC_LEN], contrib: f32,
+    (ryi, ryw): (i32, f32), (rxi, rxw): (i32, f32), (oi, ow): (i32, f32),
+) {
+    for dr in 0..2i32 {
+        let wr = if dr == 0 { 1.0 - ryw } else { ryw };
+        let ri = ryi + dr;
+        if ri < 0 || ri >= N_HIST as i32 { continue; }
+        for dc in 0..2i32 {
+            let wc = if dc == 0 { 1.0 - rxw } else { rxw };
+            let ci = rxi + dc;
+            if ci < 0 || ci >= N_HIST as i32 { continue; }
+            for do_ in 0..2i32 {
+                let wo  = if do_ == 0 { 1.0 - ow } else { ow };
+                let obi = ((oi + do_) as usize).rem_euclid(N_ORI);
+                let idx = (ri as usize * N_HIST + ci as usize) * N_ORI + obi;
+                hist[idx] += contrib * wr * wc * wo;
+            }
+        }
+    }
+}
+
+/// `compute_descriptor`'s samples of row `py`, four columns at a time from `dx` on; returns
+/// the first column left.
+#[cfg(target_feature = "simd128")]
+#[inline(always)]
+fn descriptor_row4(
+    gauss: &[f32], w: usize, py: usize, cx: i32, mut dx: i32, last: i32,
+    (fx, dy_f): (f32, f32), frame: &Frame, hist: &mut [f32; DESC_LEN],
+) -> i32 {
+    use core::arch::wasm32::*;
+    use std::f32::consts::PI;
+    let half = N_HIST as f32 / 2.0;
+    let (lo, hi) = (f32x4_splat(-(half + 1.0)), f32x4_splat(half + 1.0));
+    let (cos_t, sin_t) = (f32x4_splat(frame.cos_t), f32x4_splat(frame.sin_t));
+    let neg_sin_t = f32x4_splat(-frame.sin_t);
+    let cell = f32x4_splat(frame.hist_width);
+    let dy_f = f32x4_splat(dy_f);
+    while dx + 3 <= last {
+        let dx_f = lanes::columns(dx, fx);
+        let rx = f32x4_div(f32x4_add(f32x4_mul(cos_t, dx_f), f32x4_mul(sin_t, dy_f)), cell);
+        let ry = f32x4_div(f32x4_add(f32x4_mul(neg_sin_t, dx_f), f32x4_mul(cos_t, dy_f)), cell);
+        let outside = v128_or(
+            v128_or(f32x4_lt(rx, lo), f32x4_ge(rx, hi)),
+            v128_or(f32x4_lt(ry, lo), f32x4_ge(ry, hi)),
+        );
+        let inside = i32x4_bitmask(v128_not(outside));
+        if inside != 0 {
+            let (gx, gy) = lanes::gradients(gauss, w, py * w + (cx + dx) as usize);
+            let mag = f32x4_sqrt(f32x4_add(f32x4_mul(gx, gx), f32x4_mul(gy, gy)));
+            let turned = f32x4_sub(lanes::atan2(gy, gx), f32x4_splat(frame.angle));
+            let ori = f32x4_mul(
+                f32x4_div(lanes::rem_euclid(turned, 2.0 * PI), f32x4_splat(2.0 * PI)),
+                f32x4_splat(N_ORI as f32),
+            );
+            let dist_sq = f32x4_add(f32x4_mul(dx_f, dx_f), f32x4_mul(dy_f, dy_f));
+            let w_exp = lanes::exp(f32x4_div(f32x4_neg(dist_sq), f32x4_splat(2.0 * frame.sigma_sq)));
+            let contrib = f32x4_mul(mag, w_exp);
+            // The index below a position and the weight of the one above.
+            let split = |v: v128| {
+                let i = i32x4_trunc_sat_f32x4(f32x4_floor(v));
+                (lanes::to_ints(i), lanes::to_array(f32x4_sub(v, f32x4_convert_i32x4(i))))
+            };
+            let shifted = |v: v128| f32x4_sub(f32x4_add(v, f32x4_splat(half)), f32x4_splat(0.5));
+            let (rxi, rxw) = split(shifted(rx));
+            let (ryi, ryw) = split(shifted(ry));
+            let (oi, ow) = split(ori);
+            let contrib = lanes::to_array(contrib);
+            for i in 0..4 {
+                if inside & (1 << i) != 0 {
+                    spread(hist, contrib[i], (ryi[i], ryw[i]), (rxi[i], rxw[i]), (oi[i], ow[i]));
+                }
+            }
+        }
+        dx += 4;
+    }
+    dx
+}
+
 /// Compute the 128-d SIFT descriptor for a keypoint.
 ///
 /// Samples a 4×4 grid of 4×4-pixel cells from `gauss` around (kx, ky),
 /// rotated by `angle`, and builds an 8-bin gradient histogram per cell.
 /// The result is L2-normalised, clamped at 0.2, and re-normalised.
-fn compute_descriptor(
+fn compute_descriptor<const LANES: bool>(
     gauss: &[f32],
     w: usize,
     h: usize,
@@ -541,30 +659,39 @@ fn compute_descriptor(
     let hist_width = 3.0 * scale;           // pixels per histogram cell
     let half       = N_HIST as f32 / 2.0;  // 2.0
 
-    let cos_t = angle.cos();
-    let sin_t = angle.sin();
-
     // Radius of the sampling window (rotate-safe)
     let radius   = (hist_width * (half + 0.5) * std::f32::consts::SQRT_2).ceil() as i32;
-    let sigma_sq = (half * hist_width) * (half * hist_width);
 
     let mut hist = [0.0f32; DESC_LEN];
     // The grid is centred on the keypoint: pixels around the anchor, each placed by its
     // offset from (kx, ky) (window_anchor).
     let (cx, cy, fx, fy) = window_anchor(kx, ky, subpixel);
+    let frame = Frame {
+        cos_t: angle.cos(),
+        sin_t: angle.sin(),
+        angle,
+        hist_width,
+        sigma_sq: (half * hist_width) * (half * hist_width),
+    };
 
     for dy in -radius..=radius {
         let py = cy + dy;
         if py < 1 || py >= h as i32 - 1 { continue; }
-        for dx in -radius..=radius {
+        let dy_f = dy as f32 - fy;
+        let (first, last) = window_columns(cx, radius, w);
+        #[cfg(target_feature = "simd128")]
+        let first = if LANES {
+            descriptor_row4(gauss, w, py as usize, cx, first, last, (fx, dy_f), &frame, &mut hist)
+        } else {
+            first
+        };
+        for dx in first..=last {
             let px = cx + dx;
-            if px < 1 || px >= w as i32 - 1 { continue; }
 
             // Rotate into the keypoint's reference frame, normalise by cell width.
             let dx_f = dx as f32 - fx;
-            let dy_f = dy as f32 - fy;
-            let rx = ( cos_t * dx_f + sin_t * dy_f) / hist_width;
-            let ry = (-sin_t * dx_f + cos_t * dy_f) / hist_width;
+            let rx = ( frame.cos_t * dx_f + frame.sin_t * dy_f) / frame.hist_width;
+            let ry = (-frame.sin_t * dx_f + frame.cos_t * dy_f) / frame.hist_width;
 
             if rx < -(half + 1.0) || rx >= half + 1.0 || ry < -(half + 1.0) || ry >= half + 1.0 {
                 continue;
@@ -577,13 +704,13 @@ fn compute_descriptor(
             let mag = (gx * gx + gy * gy).sqrt();
 
             // Gradient orientation relative to the keypoint's angle.
-            let ori = (gy.atan2(gx) - angle)
+            let ori = (gy.atan2(gx) - frame.angle)
                       .rem_euclid(2.0 * std::f32::consts::PI)
                       / (2.0 * std::f32::consts::PI)
                       * N_ORI as f32;
 
             // Gaussian weight over the whole descriptor window.
-            let w_exp = (-(dx_f * dx_f + dy_f * dy_f) / (2.0 * sigma_sq)).exp();
+            let w_exp = (-(dx_f * dx_f + dy_f * dy_f) / (2.0 * frame.sigma_sq)).exp();
             let contrib = mag * w_exp;
 
             // Trilinear interpolation into the histogram array.
@@ -598,22 +725,7 @@ fn compute_descriptor(
             let ryw = ry0 - ryi as f32;
             let ow  = ori  - oi  as f32;
 
-            for dr in 0..2i32 {
-                let wr = if dr == 0 { 1.0 - ryw } else { ryw };
-                let ri = ryi + dr;
-                if ri < 0 || ri >= N_HIST as i32 { continue; }
-                for dc in 0..2i32 {
-                    let wc = if dc == 0 { 1.0 - rxw } else { rxw };
-                    let ci = rxi + dc;
-                    if ci < 0 || ci >= N_HIST as i32 { continue; }
-                    for do_ in 0..2i32 {
-                        let wo  = if do_ == 0 { 1.0 - ow } else { ow };
-                        let obi = ((oi + do_) as usize).rem_euclid(N_ORI);
-                        let idx = (ri as usize * N_HIST + ci as usize) * N_ORI + obi;
-                        hist[idx] += contrib * wr * wc * wo;
-                    }
-                }
-            }
+            spread(&mut hist, contrib, (ryi, ryw), (rxi, rxw), (oi, ow));
         }
     }
 
@@ -722,6 +834,61 @@ fn refine_extremum(
     None
 }
 
+/// Whether `dog[s]` at (x, y) is not below the threshold and above, or below, all of its
+/// 26 neighbours.
+fn is_extremum(dog: &[Vec<f32>], w: usize, s: usize, y: usize, x: usize, threshold: f32) -> bool {
+    let v = dog[s][y * w + x];
+    if v.abs() < threshold { return false; }
+
+    let mut is_max = true;
+    let mut is_min = true;
+    for ds in -1i32..=1 {
+        let layer = &dog[(s as i32 + ds) as usize];
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                if ds == 0 && dy == 0 && dx == 0 { continue; }
+                let nv = layer[((y as i32 + dy) as usize) * w + (x as i32 + dx) as usize];
+                if nv >= v { is_max = false; }
+                if nv <= v { is_min = false; }
+                if !is_max && !is_min { return false; }
+            }
+        }
+    }
+    true
+}
+
+/// `row_extrema` four columns at a time; returns the first column left.
+#[cfg(target_feature = "simd128")]
+#[inline(always)]
+fn extrema_row4(
+    dog: &[Vec<f32>], w: usize, s: usize, y: usize, threshold: f32, found: &mut Vec<usize>,
+) -> usize {
+    let mut x = 1;
+    while x + 4 < w {
+        let mut bits = lanes::extrema(dog, w, s, y, x, threshold);
+        while bits != 0 {
+            found.push(x + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
+        }
+        x += 4;
+    }
+    x
+}
+
+/// The columns of the extrema in the interior of row `y`, ascending, into `found`. Not
+/// inlined: in the body of `sift_keypoints` it changes what the compiler inlines there, and
+/// with that whether it evaluates the kernels' `powi` and `exp` itself, to the last bit.
+#[inline(never)]
+fn row_extrema<const LANES: bool>(
+    dog: &[Vec<f32>], w: usize, s: usize, y: usize, threshold: f32, found: &mut Vec<usize>,
+) {
+    found.clear();
+    let first = 1;
+    #[cfg(target_feature = "simd128")]
+    let first = if LANES { extrema_row4(dog, w, s, y, threshold, found) } else { first };
+    found.extend((first..w - 1).filter(|&x| is_extremum(dog, w, s, y, x, threshold)));
+}
+
 /// Every extremum's keypoints in scan order, and each octave's layers to describe them from.
 /// Not inlined: `detect_sift` and `detect` share the compiled code.
 #[inline(never)]
@@ -741,6 +908,7 @@ fn sift_keypoints(
     // The samples refinement converged at, per octave: two discrete extrema that walk to
     // the same one would give bit-identical keypoints, which the near-duplicate pass
     // takes for orientation siblings and the ratio test for an ambiguous match.
+    let mut found = Vec::new();
     let mut converged: std::collections::HashSet<(usize, usize, usize)> = std::collections::HashSet::new();
     let mut cur = gray.to_vec();
     let mut w = width;
@@ -774,37 +942,14 @@ fn sift_keypoints(
         // Difference of Gaussians.
         let mut dog: Vec<Vec<f32>> = Vec::with_capacity(num_gauss - 1);
         for i in 0..num_gauss - 1 {
-            let mut d = vec![0f32; w * h];
-            for p in 0..w * h {
-                d[p] = gauss[i + 1][p] - gauss[i][p];
-            }
-            dog.push(d);
+            dog.push(gauss[i + 1].iter().zip(&gauss[i]).map(|(a, b)| a - b).collect());
         }
 
         // Scan interior DoG layers for scale-space extrema.
         for s in 1..dog.len() - 1 {
             for y in 1..h - 1 {
-                for x in 1..w - 1 {
-                    let v = dog[s][y * w + x];
-                    if v.abs() < contrast_threshold { continue; }
-
-                    // 26-neighbour extremum check.
-                    let mut is_max = true;
-                    let mut is_min = true;
-                    'cmp: for ds in -1i32..=1 {
-                        let layer = &dog[(s as i32 + ds) as usize];
-                        for dy in -1i32..=1 {
-                            for dx in -1i32..=1 {
-                                if ds == 0 && dy == 0 && dx == 0 { continue; }
-                                let nv = layer[((y as i32 + dy) as usize) * w
-                                             + (x as i32 + dx) as usize];
-                                if nv >= v { is_max = false; }
-                                if nv <= v { is_min = false; }
-                                if !is_max && !is_min { break 'cmp; }
-                            }
-                        }
-                    }
-                    if !(is_max || is_min) { continue; }
+                row_extrema::<true>(&dog, w, s, y, contrast_threshold, &mut found);
+                for &x in &found {
 
                     // Sub-pixel / sub-scale localization: fit a 3D quadratic to
                     // the DoG around the discrete extremum and solve for the
@@ -879,6 +1024,21 @@ fn sift_keypoints(
 mod tests {
     use super::*;
 
+    /// Run as wasm (crates/wasm-test.mjs), a test says why it failed through this import;
+    /// its own output goes nowhere there.
+    pub(crate) fn report_panics() {
+        #[cfg(target_arch = "wasm32")]
+        std::panic::set_hook(Box::new(|info| {
+            #[link(wasm_import_module = "env")]
+            extern "C" {
+                fn report(at: *const u8, length: usize);
+            }
+            let text = info.to_string();
+            // SAFETY: the runner reads `length` bytes at `at` before it returns.
+            unsafe { report(text.as_ptr(), text.len()) }
+        }));
+    }
+
     #[test]
     fn detects_blobs() {
         let (w, h) = (96usize, 96usize);
@@ -948,15 +1108,15 @@ mod tests {
         let (w, h) = (64usize, 64usize);
         let base = smooth_pattern(w, h, 30.0, 31.0);
         let moved = smooth_pattern(w, h, 30.45, 31.3);
-        let d0 = compute_descriptor(&base, w, h, 30.0, 31.0, 2.0, 0.3, true);
+        let d0 = compute_descriptor::<true>(&base, w, h, 30.0, 31.0, 2.0, 0.3, true);
         let dist = |d: &[f32; DESC_LEN]| d.iter().zip(&d0).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
-        let followed = dist(&compute_descriptor(&moved, w, h, 30.45, 31.3, 2.0, 0.3, true));
-        let on_pixel = dist(&compute_descriptor(&moved, w, h, 30.0, 31.0, 2.0, 0.3, true));
+        let followed = dist(&compute_descriptor::<true>(&moved, w, h, 30.45, 31.3, 2.0, 0.3, true));
+        let on_pixel = dist(&compute_descriptor::<true>(&moved, w, h, 30.0, 31.0, 2.0, 0.3, true));
         assert!(followed < 0.5 * on_pixel, "followed {followed}, on the pixel {on_pixel}");
-        let h0 = orientation_histogram(&base, w, h, 30.0, 31.0, 2.0, true);
+        let h0 = orientation_histogram::<true>(&base, w, h, 30.0, 31.0, 2.0, true);
         let hd = |hh: &[f32; 36]| hh.iter().zip(&h0).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
-        let followed = hd(&orientation_histogram(&moved, w, h, 30.45, 31.3, 2.0, true));
-        let on_pixel = hd(&orientation_histogram(&moved, w, h, 30.0, 31.0, 2.0, true));
+        let followed = hd(&orientation_histogram::<true>(&moved, w, h, 30.45, 31.3, 2.0, true));
+        let on_pixel = hd(&orientation_histogram::<true>(&moved, w, h, 30.0, 31.0, 2.0, true));
         assert!(followed < 0.5 * on_pixel, "orientation: followed {followed}, on the pixel {on_pixel}");
     }
 
@@ -967,16 +1127,16 @@ mod tests {
         let (w, h) = (64usize, 64usize);
         let g = smooth_pattern(w, h, 30.45, 31.3);
         assert_eq!(
-            compute_descriptor(&g, w, h, 30.45, 31.3, 2.0, 0.3, false),
-            compute_descriptor(&g, w, h, 30.0, 31.0, 2.0, 0.3, true),
+            compute_descriptor::<true>(&g, w, h, 30.45, 31.3, 2.0, 0.3, false),
+            compute_descriptor::<true>(&g, w, h, 30.0, 31.0, 2.0, 0.3, true),
         );
         assert_eq!(
-            orientation_histogram(&g, w, h, 30.45, 31.3, 2.0, false),
-            orientation_histogram(&g, w, h, 30.0, 31.0, 2.0, true),
+            orientation_histogram::<true>(&g, w, h, 30.45, 31.3, 2.0, false),
+            orientation_histogram::<true>(&g, w, h, 30.0, 31.0, 2.0, true),
         );
         assert_ne!(
-            compute_descriptor(&g, w, h, 30.45, 31.3, 2.0, 0.3, false),
-            compute_descriptor(&g, w, h, 30.45, 31.3, 2.0, 0.3, true),
+            compute_descriptor::<true>(&g, w, h, 30.45, 31.3, 2.0, 0.3, false),
+            compute_descriptor::<true>(&g, w, h, 30.45, 31.3, 2.0, 0.3, true),
         );
     }
 
@@ -1279,5 +1439,100 @@ mod tests {
         let kept = suppress_duplicate_positions(list, DEDUP_RADIUS_PX);
         let angles: Vec<f32> = kept.iter().map(|k| k.angle).collect();
         assert_eq!(angles, vec![0.1, 1.5, 0.0]);
+    }
+
+    /// Values in [-0.5, 0.5) in steps of 1/64, so that neighbours are often equal; with
+    /// `nans`, some are NaN.
+    fn noise(n: usize, seed: u32, nans: bool) -> Vec<f32> {
+        let mut s = seed;
+        (0..n)
+            .map(|_| {
+                s ^= s << 13;
+                s ^= s >> 17;
+                s ^= s << 5;
+                if nans && s.is_multiple_of(97) { f32::NAN } else { (s >> 26) as f32 / 64.0 - 0.5 }
+            })
+            .collect()
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    // The next tests compare the SIMD paths with the scalar ones; a native build has no
+    // SIMD path, so they mean something only as wasm (crates/wasi-test.mjs).
+
+    #[test]
+    fn windows_read_four_columns_at_a_time_give_the_scalar_bits() {
+        report_panics();
+        for (w, h) in [(16, 16), (17, 23), (30, 19), (45, 41)] {
+            for nans in [false, true] {
+                let img = noise(w * h, 7 + w as u32, nans);
+                for (kx, ky) in [(0.3, 0.6), (1.0, 1.0), (w as f32 / 2.0 + 0.37, h as f32 / 2.0 - 0.21), (w as f32 - 1.2, h as f32 - 1.0)] {
+                    for (scale, angle, subpixel) in [(0.4, 0.0, true), (1.7, -3.1, false), (3.9, 2.2, true)] {
+                        let at = format!("{w}x{h} ({kx}, {ky}) scale {scale} angle {angle}");
+                        assert_eq!(
+                            bits(&orientation_histogram::<true>(&img, w, h, kx, ky, scale, subpixel)),
+                            bits(&orientation_histogram::<false>(&img, w, h, kx, ky, scale, subpixel)),
+                            "orientation {at}"
+                        );
+                        assert_eq!(
+                            bits(&compute_descriptor::<true>(&img, w, h, kx, ky, scale, angle, subpixel)),
+                            bits(&compute_descriptor::<false>(&img, w, h, kx, ky, scale, angle, subpixel)),
+                            "descriptor {at}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_scanned_four_columns_at_a_time_find_the_same_extrema() {
+        report_panics();
+        for w in [16, 17, 18, 19, 33] {
+            for nans in [false, true] {
+                let dog: Vec<Vec<f32>> = (0..3).map(|i| noise(w * 40, 11 * w as u32 + i, nans)).collect();
+                let (mut lanes, mut scalar) = (Vec::new(), Vec::new());
+                for y in 1..39 {
+                    for threshold in [0.0, 0.3, f32::NAN] {
+                        row_extrema::<true>(&dog, w, 1, y, threshold, &mut lanes);
+                        row_extrema::<false>(&dog, w, 1, y, threshold, &mut scalar);
+                        assert_eq!(lanes, scalar, "width {w}, row {y}, threshold {threshold}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blur_sums_its_taps_in_order() {
+        report_panics();
+        for (w, h) in [(1, 1), (5, 3), (16, 16), (19, 17), (64, 9), (101, 33)] {
+            for sigma in [0.5, 1.6, 3.1] {
+                let src = noise(w * h, w as u32 + h as u32, true);
+                let k = gaussian_kernel(sigma);
+                let r = k.len() as i32 / 2;
+                // One pass, tap by tap, along the axis that `step` picks.
+                let pass = |src: &[f32], step: (i32, i32)| -> Vec<f32> {
+                    (0..w * h)
+                        .map(|p| {
+                            let (x, y) = ((p % w) as i32, (p / w) as i32);
+                            k.iter().enumerate().fold(0.0f32, |acc, (i, &kv)| {
+                                let t = i as i32 - r;
+                                let sx = clampi(x + step.0 * t, 0, w as i32 - 1) as usize;
+                                let sy = clampi(y + step.1 * t, 0, h as i32 - 1) as usize;
+                                acc + src[sy * w + sx] * kv
+                            })
+                        })
+                        .collect()
+                };
+                let want = pass(&pass(&src, (1, 0)), (0, 1));
+                let got = blur(&src, w, h, sigma);
+                for (g, v) in got.iter().zip(&want) {
+                    assert!(g.to_bits() == v.to_bits() || g.is_nan() && v.is_nan(), "{w}x{h} sigma {sigma}: {g} and {v}");
+                }
+            }
+        }
     }
 }

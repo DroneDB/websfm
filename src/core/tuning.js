@@ -1833,9 +1833,9 @@ export const TEXTURE_TUNING = {
   // face its own corners) and welded first; without shared vertices every face would
   // be a chart of its own.
   weldOpenShare: 0.5,
-  // GPU against CPU visibility on the first view the mesh covers enough of to judge (at
-  // least gpuCheckCoverage of its grid): below gpuAgreeMin of the covered pixels agreeing,
-  // the run falls back to the CPU.
+  // GPU against CPU visibility on the first view, in each part of the run, that the mesh
+  // covers enough of to judge (at least gpuCheckCoverage of its grid): below gpuAgreeMin of
+  // the covered pixels agreeing, that part falls back to the CPU.
   //
   // workers/ops/texture.js. Rasterisers differ by a
   // pixel along occluder edges, which weigh more among covered pixels than among all of
@@ -1889,6 +1889,28 @@ export const MEMORY_TUNING = {
   //
   // A fixed figure until the steps can state their own.
   sharedGpuBytes: 0,
+}
+
+// ── Processor of a step ────────────────────────────────────────
+// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+export const COMPUTE_TUNING = {
+  // Both processors run a step when that is at least this share faster than the faster one
+  // alone.
+  splitGain: 0.05,
+  // How long one measurement of a processor's speed may take (seconds). A processor that
+  // does not finish its unit in it takes no part in a split.
+  measureLimitS: 10,
+  // A measured speed is used again for work up to this many times larger or smaller than
+  // the work it was measured on, with the same number of workers. Beyond that the new size
+  // is measured too, which costs a few seconds; a larger value measures less often.
+  remeasureFactor: 2,
+  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
+  // fixed share. For comparing them.
+  force: {
+    texture: 'auto',
+  },
+  // The GPU's share of the units (0 to 1) where a step is forced to use both.
+  forceGpuShare: 0.5,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

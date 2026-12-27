@@ -1,0 +1,15 @@
+The atanf, atan2f and expf routines of FreeBSD's msun (lib/msun/src/s_atanf.c,
+e_atan2f.c, e_expf.c), as Rust's standard library links them into WebAssembly. WebSfM
+runs them four values at a time, with their branches as selects
+(crates/sift/src/lanes.rs).
+
+Conversion to float by Ian Lance Taylor, Cygnus Support, ian@cygnus.com.
+
+====================================================
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+====================================================

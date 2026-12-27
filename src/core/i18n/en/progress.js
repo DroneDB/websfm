@@ -68,6 +68,7 @@ export default {
     planningFusion: 'Planning fusion…',
     packing: 'Packing points…',
     joiningTiles: 'Joining the tiles…',
+    timingDepth: 'Timing the graphics card and the processor…',
     facePhotos: 'Finding which photos see each face…',
     facePick: 'Choosing a photo per face…',
     decimating: 'Decimating',

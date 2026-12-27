@@ -116,51 +116,54 @@ const filesOf = (page, id) =>
     return out
   }, id)
 
-test('a project of another format is not opened and not changed, and can start again from its photos', async ({
-  page,
-}) => {
-  await page.goto('/')
-  await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
-  // A project as upstream saves it (format 5), with one photo, in the project list.
-  const id = await page.evaluate(async () => {
-    const opfs = await import('/src/utils/opfs.js')
-    const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
-    const projects = useProjectsStore()
-    const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
-    projects.endSwitch()
-    const canvas = new OffscreenCanvas(64, 48)
-    canvas.getContext('2d').fillRect(8, 8, 20, 20)
-    await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
-    const old = await opfs.readProject(id)
-    await opfs.updateProject(id, () => ({
-      ...old,
-      formatVersion: 5,
-      images: [{ id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg' }],
-    }))
-    await projects.createProject('Current', 'aerial', 'EPSG:32617')
-    projects.endSwitch()
-    return id
-  })
-  const before = await filesOf(page, id)
-  await page.evaluate(
-    (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
-    id,
-  )
-  const dialog = page.getByRole('dialog', { name: 'Project from another version' })
-  await expect(dialog).toContainText('project format 5')
-  await expect(dialog).toContainText('It was not changed.')
-  await expect(dialog.getByRole('button', { name: 'Delete project' })).toBeVisible()
-  expect(await filesOf(page, id)).toEqual(before)
-
-  await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
-        const { useImagesStore } = await import('/src/stores/useImagesStore.js')
-        return [useProjectsStore().currentProjectName, useImagesStore().images.map((im) => im.name)]
-      }),
+// Upstream's (format 5) and a later build's.
+for (const format of [5, 1001]) {
+  test(`a project of format ${format} is not opened and not changed, and can start again from its photos`, async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
+    // A project of that format with one photo, in the project list.
+    const id = await page.evaluate(async (format) => {
+      const opfs = await import('/src/utils/opfs.js')
+      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+      const projects = useProjectsStore()
+      const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
+      projects.endSwitch()
+      const canvas = new OffscreenCanvas(64, 48)
+      canvas.getContext('2d').fillRect(8, 8, 20, 20)
+      await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
+      const old = await opfs.readProject(id)
+      await opfs.updateProject(id, () => ({
+        ...old,
+        formatVersion: format,
+        images: [{ id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg' }],
+      }))
+      await projects.createProject('Current', 'aerial', 'EPSG:32617')
+      projects.endSwitch()
+      return id
+    }, format)
+    const before = await filesOf(page, id)
+    await page.evaluate(
+      (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
+      id,
     )
-    .toEqual(['Old block (imported)', ['IMG_1.jpg']])
-  expect(await filesOf(page, id)).toEqual(before)
-})
+    const dialog = page.getByRole('dialog', { name: 'Project from another version' })
+    await expect(dialog).toContainText(`project format ${format}`)
+    await expect(dialog).toContainText('It was not changed.')
+    await expect(dialog.getByRole('button', { name: 'Delete project' })).toBeVisible()
+    expect(await filesOf(page, id)).toEqual(before)
+
+    await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+          const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+          return [useProjectsStore().currentProjectName, useImagesStore().images.map((im) => im.name)]
+        }),
+      )
+      .toEqual(['Old block (imported)', ['IMG_1.jpg']])
+    expect(await filesOf(page, id)).toEqual(before)
+  })
+}

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { GPU_UPLOAD_CHUNK_BYTES } from './upload.js'
+import { indexPairs } from '../../core/features/descriptorCache.js'
 
 // A fake WebGPU device that models the FIFO queue and BAR1 staging reclamation:
 //   • writeBuffer stages `size` bytes into `liveStaging`;
@@ -14,6 +15,7 @@ function createFakeDevice() {
   let peakStaging = 0
   let waitCalls = 0
   let destroyed = 0
+  const errors = [] // what the next error scopes answer, in order
 
   const bumpStaging = (n) => {
     liveStaging += n
@@ -31,7 +33,8 @@ function createFakeDevice() {
     createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
     createBindGroup: () => ({}),
     pushErrorScope: () => {},
-    popErrorScope: async () => null,
+    popErrorScope: async () => errors.shift() ?? null,
+    report: (...next) => errors.push(...next),
     createBuffer: ({ size }) => {
       const backing = new ArrayBuffer(size)
       return {
@@ -121,6 +124,7 @@ describe('matchGpu BAR1 staging discipline', () => {
     const tracked = promise.finally(() => {
       settled = true
     })
+    tracked.catch(() => {}) // the caller takes a rejection from the return, after the pumping
     for (let guard = 0; !settled && guard < 200; guard++) {
       await new Promise((r) => setTimeout(r, 0))
       if (fakeDevice.hasPendingGpuWork()) fakeDevice.stepGpu()
@@ -291,5 +295,149 @@ describe('matchGpu BAR1 staging discipline', () => {
     const stats = endGpuMatchRun({ runId: 'r-miss' })
     expect(stats.uploads).toBe(0)
     expect(stats.misses).toBe(1)
+  })
+
+  const listOf = (uuids) => indexPairs(uuids.map((pair) => pair.map((uuid) => ({ uuid }))))
+  const pairOf = (runId, idA, idB, descA, descB, extra = {}) =>
+    pumpUntilDone(
+      matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim: 128, ratioThreshold: 0.8, crossCheck: true, ...extra }),
+    )
+
+  it('keeps stored bytes as bytes on the GPU, and floats as floats', async () => {
+    const bytesPerKeypoint = async (make) => {
+      await beginGpuMatchRun({ runId: 'r-size', cacheBudgetBytes: 128 * 2 ** 20 })
+      await pairOf('r-size', 'a', 'b', make(), make())
+      return endGpuMatchRun({ runId: 'r-size' }).peakBytes / 2000
+    }
+    expect(await bytesPerKeypoint(() => new Uint8Array(1000 * 128))).toBeLessThanOrEqual(140)
+    expect(await bytesPerKeypoint(() => new Float32Array(1000 * 128))).toBe(516)
+  })
+
+  it('asks for a cached side again when the other side of the pair needs the other form', async () => {
+    await beginGpuMatchRun({ runId: 'r-mixed', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(100 * 128)
+    const floats = new Float32Array(100 * 128)
+    await pairOf('r-mixed', 'a', 'b', bytes, bytes)
+    expect(await pairOf('r-mixed', 'a', 'old', null, floats)).toEqual({ needs: ['a'] })
+    await pairOf('r-mixed', 'a', 'old', bytes, floats)
+    // `a` is held as floats now, so with `b` alone it asks for floats of `b`; sent with
+    // both, the pair goes as bytes again.
+    expect(await pairOf('r-mixed', 'a', 'b', null, null)).toEqual({ needs: ['b'] })
+    await pairOf('r-mixed', 'a', 'b', bytes, bytes)
+    expect((await pairOf('r-mixed', 'a', 'b', null, null)).nA).toBe(100)
+    endGpuMatchRun({ runId: 'r-mixed' })
+  })
+
+  it('drops what the pair list uses furthest ahead when the cache is full', async () => {
+    // Room for three images (40,000 keypoints are 5.3 MB as bytes, the floor is 16 MiB).
+    // At (x, c) it holds x, a, b: a is next used at (y, a), b only at (y, b), so b goes,
+    // where least recently used would drop a.
+    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 0 })
+    const image = new Uint8Array(40_000 * 128)
+    const order = [
+      ['x', 'a'],
+      ['x', 'b'],
+      ['x', 'c'],
+      ['y', 'a'],
+      ['y', 'b'],
+    ]
+    await pairOf('r-order', 'x', 'a', image, image, { order: listOf(order) })
+    await pairOf('r-order', 'x', 'b', null, image)
+    await pairOf('r-order', 'x', 'c', null, image)
+    expect(await pairOf('r-order', 'x', 'a', null, null)).not.toHaveProperty('needs')
+    expect(await pairOf('r-order', 'x', 'b', null, null)).toEqual({ needs: ['b'] })
+    expect(endGpuMatchRun({ runId: 'r-order' }).evictions).toBe(1)
+  })
+
+  it('drops samples that no pair needs before a full set that one does', async () => {
+    // The floor of 16 MiB holds both 30,000-row samples and one set of 40,000 rows, or
+    // three sets. After (x, y) the samples are dead: they go, and (b, c) finds b and c.
+    await beginGpuMatchRun({ runId: 'r-dead', cacheBudgetBytes: 0 })
+    const sample = new Uint8Array(30_000 * 128)
+    const image = new Uint8Array(40_000 * 128)
+    const order = [
+      ['x', 'y'],
+      ['a', 'b'],
+      ['a', 'c'],
+      ['b', 'c'],
+    ]
+    await pairOf('r-dead', 'x@gate', 'y@gate', sample, sample, { order: listOf(order) })
+    await pairOf('r-dead', 'a', 'b', image, image)
+    await pairOf('r-dead', 'a', 'c', null, image)
+    expect(await pairOf('r-dead', 'b', 'c', null, null)).not.toHaveProperty('needs')
+    endGpuMatchRun({ runId: 'r-dead' })
+  })
+
+  it('keeps no sample of an earlier pair list when a new one arrives', async () => {
+    await beginGpuMatchRun({ runId: 'r-pass', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    await pairOf('r-pass', 'a@gate', 'b@gate', bytes, bytes, { order: listOf([['a', 'b']]) })
+    await pairOf('r-pass', 'a', 'b', bytes, bytes, { order: listOf([['a', 'b']]) })
+    expect(await pairOf('r-pass', 'a', 'b', null, null)).not.toHaveProperty('needs')
+    expect(await pairOf('r-pass', 'a@gate', 'b@gate', null, null)).toEqual({ needs: ['a@gate', 'b@gate'] })
+    endGpuMatchRun({ runId: 'r-pass' })
+  })
+
+  it('counts the working buffers against the budget of the cache', async () => {
+    // 35 MB less the 18 MB these pairs work in leaves room for three of the images.
+    await beginGpuMatchRun({ runId: 'r-budget', cacheBudgetBytes: 35e6 })
+    const image = new Uint8Array(40_000 * 128)
+    await pairOf('r-budget', 'a', 'b', image, image)
+    await pairOf('r-budget', 'c', 'd', image, image)
+    const stats = endGpuMatchRun({ runId: 'r-budget' })
+    expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
+    expect(stats.evictions).toBe(1)
+  })
+
+  it('tries a pair once more after a GPU error, on working buffers made again', async () => {
+    await beginGpuMatchRun({ runId: 'r-retry', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    const oom = { message: 'Out of memory' }
+    fakeDevice.report(oom)
+    expect((await pairOf('r-retry', 'a', 'b', bytes, bytes)).nA).toBe(200)
+    // Sides the cache already had stay, so the second try needs nothing from the caller.
+    fakeDevice.report(oom)
+    expect((await pairOf('r-retry', 'a', 'b', null, null)).nA).toBe(200)
+    // Both tries fail (each asks its two scopes): the error is the caller's, and the sides go.
+    fakeDevice.report(oom, null, oom)
+    await expect(pairOf('r-retry', 'a', 'b', null, null)).rejects.toThrow(/Out of memory/)
+    expect(await pairOf('r-retry', 'a', 'b', null, null)).toEqual({ needs: ['a', 'b'] })
+    expect(endGpuMatchRun({ runId: 'r-retry' }).retries).toBe(3)
+  })
+
+  it('counts uses from the lowest pair still in flight, not from the pair at hand', async () => {
+    // The floor of 16 MiB holds `a` and `e` (7.3 MB each as bytes), not `b` beside them.
+    // (x, y) is unanswered when (b, x) makes room, so (a, x), before it, is still to come:
+    // `e` goes, used last, not `a`.
+    await beginGpuMatchRun({ runId: 'r-flight', cacheBudgetBytes: 0 })
+    const large = new Uint8Array(55_000 * 128)
+    const middle = new Uint8Array(20_000 * 128)
+    const small = new Uint8Array(100 * 128)
+    const order = listOf([
+      ['x', 'y'],
+      ['a', 'x'],
+      ['b', 'x'],
+      ['e', 'x'],
+    ])
+    await pairOf('r-flight', 'a', 'e', large, large, { order })
+    const common = { runId: 'r-flight', dim: 128, ratioThreshold: 0.8, crossCheck: true }
+    const first = matchDescriptorsGpu({ ...common, idA: 'x', idB: 'y', descA: small, descB: small })
+    const later = matchDescriptorsGpu({ ...common, idA: 'b', idB: 'x', descA: middle, descB: null })
+    await pumpUntilDone(Promise.all([first, later]))
+    expect(await pairOf('r-flight', 'a', 'x', null, null)).not.toHaveProperty('needs')
+    endGpuMatchRun({ runId: 'r-flight' })
+  })
+
+  it('makes no working buffer for a later pair that fits the ones of the run', async () => {
+    await beginGpuMatchRun({ runId: 'r-work', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    await pairOf('r-work', 'a', 'b', bytes, bytes)
+    const make = fakeDevice.createBuffer
+    const usages = []
+    fakeDevice.createBuffer = (d) => (usages.push(d.usage), make(d))
+    await Promise.all([pairOf('r-work', 'a', 'b', null, null), pairOf('r-work', 'b', 'a', null, null)])
+    expect(usages.filter((u) => u & GPUBufferUsage.STORAGE)).toEqual([])
+    // Row results, column results and four row blocks of partials, 16 B a record.
+    expect(endGpuMatchRun({ runId: 'r-work' }).workingBytes).toBe((200 + 200 + 4 * 200) * 16)
   })
 })

@@ -586,8 +586,12 @@ pose sees those points where the old one does, within the epipolar tolerance, th
 confirmed, which the log says at info level: photos taken while the camera turned, or beside
 repeated structure, can stay below the share where they belong. Only a camera whose
 resection disagrees or fails is named in a warning. No camera is left out for this test. The
-photos of a camera rig get no second look, as they share one pose per capture. It does not
-repair a model that is wrong as a whole.
+photos of a camera rig get no second look, as they share one pose per capture. On 30 subsets
+of Waterbury (5 % of the photos left out, no camera positions) that played no part in
+choosing the rule, 3 had cameras out of place, 33 in all and up to 76 m; with this step none
+has, no camera in its place was moved and no photo was lost. A rolling shutter in a turn
+leaves many matches off any one pose, so such a photo can still be named where it is in its
+place (one of 225 on Wietrznia). The step does not repair a model that is wrong as a whole.
 
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while
 images still link to the model usually means a slightly wrong focal plus a structure gap,

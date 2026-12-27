@@ -991,20 +991,26 @@ export function createMatchAll({
       siblingAmbiguous: 0,
       stationary: 0,
     }
-    const tally = (_pid, entry) => {
-      if (entry.status !== 'done') return
-      stats.stationary += entry.stationaryDropped ?? 0
-      stats.siblingMerged += entry.siblingMerged ?? 0
-      stats.siblingAmbiguous += entry.siblingAmbiguous ?? 0
+    // Count an outcome in (`by` 1), or out again (-1): a pair matched again leaves the count of
+    // its outcome before.
+    const count = (entry, by) => {
+      if (entry?.status !== 'done') return
+      stats.stationary += by * (entry.stationaryDropped ?? 0)
+      stats.siblingMerged += by * (entry.siblingMerged ?? 0)
+      stats.siblingAmbiguous += by * (entry.siblingAmbiguous ?? 0)
       // Order matters: outcome flags are mutually exclusive but explicit (weak/gated/
       // skipped) so a decoupled raw-skip floor never misclassifies a reject as a skip.
-      if (entry.gated) stats.gated++
-      else if (entry.skipped) stats.skipped++
-      else if (entry.weak) stats.weak++
+      if (entry.gated) stats.gated += by
+      else if (entry.skipped) stats.skipped += by
+      else if (entry.weak) stats.weak += by
       else if (entry.inlierCount > 0) {
-        stats.matched++
-        stats.inliers += entry.inlierCount
-        if (entry.rawCount) stats.ratios.push(entry.inlierCount / entry.rawCount)
+        stats.matched += by
+        stats.inliers += by * entry.inlierCount
+        if (entry.rawCount) {
+          const ratio = entry.inlierCount / entry.rawCount
+          if (by > 0) stats.ratios.push(ratio)
+          else stats.ratios.splice(stats.ratios.indexOf(ratio), 1)
+        }
         // H/F degeneracy is a per-pair label (planar scene / pure rotation) that no
         // count or ratio gate acts on, so it only ever reached the debug log — yet the
         // run-level SHARE is a first-order diagnostic: how much of the graph is planar
@@ -1012,17 +1018,20 @@ export function createMatchAll({
         // pairs only, because that is the exact population where H ran: `hSkipBelow`
         // = minMatches skips H below the accept floor, so any other denominator would
         // dilute the share with pairs that were never evaluated.
-        if (entry.degenerate) stats.degenerate++
-      } else stats.rejected++
+        if (entry.degenerate) stats.degenerate += by
+      } else stats.rejected += by
     }
-
-    // A pair matched again (bridge repair) leaves its first outcome's count first.
-    const untally = (entry) => {
-      if (entry?.status !== 'done') return
-      if (entry.gated) stats.gated--
-      else if (entry.skipped) stats.skipped--
-      else if (entry.weak) stats.weak--
-      else if (!(entry.inlierCount > 0)) stats.rejected--
+    const tally = (_pid, entry) => count(entry, 1)
+    const untally = (entry) => count(entry, -1)
+    // An entry read back from the project: what it does not keep of its outcome follows from
+    // what it does.
+    const tallyKept = (entry) => {
+      entry.skipped ??=
+        !entry.gated &&
+        !(entry.inlierCount > 0) &&
+        entry.rawCount < Math.min(settings.rawSkipFloor, settings.minMatches)
+      entry.degenerate ??= entry.hfRatio != null && entry.hfRatio >= settings.hfDegenerateRatio
+      count(entry, 1)
     }
 
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
@@ -1149,7 +1158,7 @@ export function createMatchAll({
       for (const i of kept) {
         const [a, b] = pairs[i]
         const entry = matchStore.value.get(pairId(a.uuid, b.uuid))
-        if (entry) tally(pairId(a.uuid, b.uuid), entry)
+        if (entry) tallyKept(entry)
       }
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
@@ -1169,9 +1178,12 @@ export function createMatchAll({
       const t0 = performance.now()
       touch()
       checkpointing = save()
-        .then(() => {
+        .then((committed) => {
           saveMs = performance.now() - t0
           lastSaveAt = performance.now()
+          // The journal lists only what is on disk: a pair that was matched before, by other
+          // settings, still has that result there.
+          if (!committed) return
           log(
             `Checkpoint saved ${pluralize(held.length, 'pair')} in ${(saveMs / 1000).toFixed(2)} s`,
             'debug',
@@ -1227,7 +1239,12 @@ export function createMatchAll({
         ? Math.ceil(settings.subsetGateNearMiss * settings.subsetGateThreshold)
         : Infinity
     const entryOf = ([a, b]) => matchStore.value.get(pairId(a.uuid, b.uuid))
-    const isUntested = (pair) => !!entryOf(pair)?.gated && !entryOf(pair).gatedAgain
+    // Whether the gate stopped the pair and the larger test `by` did not see it yet. The
+    // rescue's is the larger of the two, so it is done after the near misses' as well.
+    const isUntested = (pair, by) => {
+      const { gated, gatedAgain } = entryOf(pair) ?? {}
+      return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
+    }
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
@@ -1240,11 +1257,11 @@ export function createMatchAll({
       const plan = { low: [], near: [], photos: 0 }
       const photos = new Set()
       pairs.forEach((pair, i) => {
-        if (!isUntested(pair)) return
+        if (!isUntested(pair, 'low')) return
         const few = pair.filter(isLow)
         for (const im of few) photos.add(im.uuid)
         if (few.length) plan.low.push(i)
-        else if ((entryOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
+        else if (isUntested(pair, 'near') && (entryOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
       })
       plan.photos = photos.size
       return plan
@@ -1261,11 +1278,12 @@ export function createMatchAll({
       if (journal && !cancelled && !shouldCancel?.() && journal.phase === 'pairs') {
         await checkpointing
         touch()
-        await save()
-        journal.phase = 'post'
-        journal.done = []
-        journal.rescue = canRescue ? planRescue() : null
-        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+        if (await save()) {
+          journal.phase = 'post'
+          journal.done = []
+          journal.rescue = canRescue ? planRescue() : null
+          await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+        }
       }
       // Gate rescue. The subset gate's sample count scales with the pair's TRUE match
       // count, so a real pair with a few hundred matches reads as ~0–2 sampled
@@ -1276,19 +1294,23 @@ export function createMatchAll({
       // subsetGateRescueDegree accepted pairs re-test their gated pairs on a
       // subsetGateRescueScale× larger sample; those that pass get the full match. Which
       // pairs these are follows from the pair loop's result, so the journal keeps them: the
-      // pairs a stopped run had recovered already must not leave out the others. A pair is
+      // pairs a stopped run had recovered already must not leave out the others. The result
+      // of today is asked too, as a photo can have been detected again since. A pair is
       // tested again once, also over later runs that keep its result.
-      const plan = !cancelled && !shouldCancel?.() && canRescue ? (journal?.rescue ?? planRescue()) : null
-      const near = new Set(plan?.near.map((i) => pairs[i]))
-      const rescue = (plan ? [...plan.low, ...plan.near].sort((i, j) => i - j) : [])
-        .map((i) => pairs[i])
-        .filter(isUntested)
+      const plans = !cancelled && !shouldCancel?.() && canRescue ? [planRescue(), journal?.rescue].filter(Boolean) : []
+      const low = new Set(plans.flatMap((plan) => plan.low).filter((i) => isUntested(pairs[i], 'low')))
+      const near = new Set(
+        plans.flatMap((plan) => plan.near).filter((i) => !low.has(i) && isUntested(pairs[i], 'near')),
+      )
+      const rescueIds = [...low, ...near].sort((i, j) => i - j)
+      const rescue = rescueIds.map((i) => pairs[i])
       if (rescue.length && (await canMatch(rescue))) {
-        const nNear = rescue.filter((pair) => near.has(pair)).length
+        const nNear = near.size
+        const nLow = Math.max(...plans.map((plan) => plan.photos))
         const before = { matched: stats.matched, weak: stats.weak }
         stats.gated -= rescue.length // re-tallied by the rescue run
         log(
-          `Gate rescue — ${pluralize(plan.photos, 'image')} under ${pluralize(rescueDegree, 'accepted pair')}; re-testing their ` +
+          `Gate rescue — ${pluralize(nLow, 'image')} under ${pluralize(rescueDegree, 'accepted pair')}; re-testing their ` +
             `${pluralize(rescue.length - nNear, 'gated pair')} on a ${rescueScale}× larger sample` +
             (nNear
               ? `, and ${pluralize(nNear, 'near miss', 'near misses')} (≥ ${nearMin()} of ${settings.subsetGateThreshold}) on a ` +
@@ -1297,11 +1319,12 @@ export function createMatchAll({
           'info',
           'Matching',
         )
-        const rescueSettings = { ...settings, _gateScale: rescueScale }
+        const rescueSettings = { ...settings, _gateScale: rescueScale, _gateAgain: 'low' }
         const nearScale = settings.subsetGateNearMissScale ?? 2
         const nearSettings = {
           ...settings,
           _gateScale: nearScale,
+          _gateAgain: 'near',
           _gateThreshold: settings.subsetGateThreshold * nearScale,
         }
         const rescueCache = createDescriptorCache({
@@ -1323,7 +1346,7 @@ export function createMatchAll({
             const i = rc++
             if (i >= rescue.length) return
             const [a, b] = rescue[i]
-            await matchPair(a, b, near.has(rescue[i]) ? nearSettings : rescueSettings, tally, rescueCache, gpuRun)
+            await matchPair(a, b, near.has(rescueIds[i]) ? nearSettings : rescueSettings, tally, rescueCache, gpuRun)
             rescueCache.release(a.uuid)
             rescueCache.release(b.uuid)
             done++
@@ -1358,7 +1381,7 @@ export function createMatchAll({
           canMatch,
           planned: journal?.bridge?.[round - 1],
           onPlan: async (plan) => {
-            if (!journal) return
+            if (journal?.phase !== 'post') return
             journal.bridge = [...(journal.bridge ?? []), plan]
             await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
           },
@@ -1379,9 +1402,11 @@ export function createMatchAll({
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
-      await save()
-      // A finished run leaves no journal; a cancelled one keeps it, to continue later.
-      if (journal && !cancelled && !shouldCancel?.()) await opfs.deleteRunJournal(projectId, 'match').catch(() => {})
+      const committed = await save()
+      // A finished run leaves no journal; one that was cancelled, or could not be saved, keeps
+      // it, to continue later.
+      if (journal && committed && !cancelled && !shouldCancel?.())
+        await opfs.deleteRunJournal(projectId, 'match').catch(() => {})
       const dc = descCache.stats()
       const kpAfter = kpStats()
       log(

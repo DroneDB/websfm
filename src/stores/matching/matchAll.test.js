@@ -10,6 +10,7 @@ import { MATCH_INDEX_KEYS, packMatchMarks } from '../../core/features/matchStora
 import { useLog } from '../../composables/useLog.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
+import { flushPersistence, retryPersistence } from '../../utils/persistence.js'
 
 // Pairs are matched side by side on every computer, also on one with a single core.
 vi.mock('../../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 8 }))
@@ -43,6 +44,9 @@ function inTurns() {
       return waiting.get(pair).promise
     },
     over: () => !inPairs,
+    free() {
+      inPairs = false
+    },
     saved({ phase }) {
       inPairs = phase === 'pairs'
       waiting.delete(waiting.keys().next().value)
@@ -54,13 +58,14 @@ function inTurns() {
 // `found(pair, how)`: what the matcher finds in a pair of photos (by their letters), in the
 // gate's first `sample`, its `larger` one, in `full`, or in full by bridge `repair`.
 // `stopAfter`: the full matches after the pair loop that are answered before a Cancel.
-let found, stopAfter, stopped
+let found, stopAfter, stopped, turns, onProgress
 beforeEach(() => {
   vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
   found = () => 150
   stopAfter = Infinity
   stopped = false
-  const turns = inTurns()
+  onProgress = () => {}
+  turns = inTurns()
   const saveJournal = opfs.saveRunJournal
   vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (project, journal) => {
     await saveJournal(project, journal)
@@ -122,7 +127,7 @@ const run = (store, imgs, { resume = null, ...settings } = {}) =>
       subsetGateMinPairs: 0,
       ...settings,
     },
-    () => {},
+    (...told) => onProgress(...told),
     () => stopped,
     { resume },
   )
@@ -181,52 +186,154 @@ it('a gated run killed after its pairs rescues the same pairs when it is continu
   expect(await contents(store)).toEqual(expected)
 })
 
+const totals = ({ matchRun: r }) =>
+  Object.fromEntries(
+    ['nPairs', 'accepted', 'weak', 'rejected', 'skipped', 'gated', 'inliers', 'meanInlierRatio', 'degenerate'].map(
+      (k) => [k, r[k]],
+    ),
+  )
+const good = (pairs) => Object.values(pairs).filter((e) => e.inlierCount === 150).length
+
 it.each([
+  // [where it stops, photos, settings, what is found, repairs answered, good pairs: then, in the end]
   [
     'the gate rescue: the photo then has enough pairs, but not all of them',
+    5,
     { subsetGateRescueDegree: 2 },
     (pair, how) => (how === 'sample' && pair.includes('e') ? 1 : 150),
-    2,
+    ...[2, 8, 10],
   ],
   [
     'bridge repair: the pieces are joined then, but not by each pair it chose',
+    5,
     { subsetGate: false, repairSplits: true },
     // a–b stand apart from c–e until the repair matches them with looser gates.
     (pair, how) => (how === 'repair' || /ab|[cde]{2}/.test(pair) ? 150 : 10),
-    1,
+    ...[1, 5, 10],
   ],
-])('a run stopped inside %s, gives what an unbroken one gives when it is continued', async (_n, settings, finds, k) => {
-  const imgs = await photos(5)
+  [
+    'the second round of bridge repair',
+    7,
+    { subsetGate: false, repairSplits: true, bridgePerComponent: 1 },
+    // Of the pieces a–c, d–e and f–g the first round joins d–e, and fails with a–f.
+    (pair, how) => (/[abc]{2}|de|fg/.test(pair) || (how === 'repair' && pair !== 'af') ? 150 : 10),
+    ...[2, 6, 7],
+  ],
+])('a run stopped inside %s, gives what an unbroken one gives when it is continued', async (_n, ...row) => {
+  const [n, settings, finds, k, then, end] = row
+  const imgs = await photos(n)
   found = finds
   const whole = await open()
   await run(whole, imgs, settings)
   const expected = await contents(whole)
-  expect(Object.values(expected).every((e) => e.inlierCount === 150)).toBe(true)
+  expect(good(expected)).toBe(end)
 
   vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
-  await photos(5)
+  await photos(n)
   stopAfter = k
   await run(await open(), imgs, settings)
   stopAfter = Infinity
   stopped = false
   const store = await open()
-  expect(Object.values(await contents(store)).filter((e) => e.inlierCount === 150)).toHaveLength(
-    6 - (k === 1 ? 2 : 0) + k,
-  )
+  expect(good(await contents(store))).toBe(then)
   await run(store, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
   expect(await contents(store)).toEqual(expected)
+  expect(totals(store)).toEqual(totals(whole))
+})
+
+it('a tab that dies inside the gate rescue, after a save, leaves out no pair either', async () => {
+  const imgs = await photos(5)
+  const settings = { subsetGateRescueDegree: 2 }
+  found = (pair, how) => (how === 'sample' && pair.includes('e') ? 1 : 150)
+  const whole = await open()
+  await run(whole, imgs, settings)
+  const expected = await contents(whole)
+
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  await photos(5)
+  const store = await open()
+  const verify = workers.verifyPointPairs.getMockImplementation()
+  let calls = 0
+  await new Promise((dead) => {
+    // Two pairs of e are recovered, and a save for another reason writes them; the others
+    // never end, as the tab dies then.
+    onProgress = (k, _n, _label, _f, phase) => {
+      if (phase === 'rescue' && k === 2) store.importMatches([{ uuidA: 'x', uuidB: 'y', matches: [[1, 1]] }]).then(dead)
+    }
+    workers.verifyPointPairs.mockImplementation((...args) =>
+      turns.over() && ++calls > 2 ? new Promise(() => {}) : verify(...args),
+    )
+    run(store, imgs, settings)
+  })
+  onProgress = () => {}
+  workers.verifyPointPairs.mockImplementation(verify)
+  const again = await open()
+  expect(good(await contents(again))).toBe(8)
+  await run(again, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
+  const { 'x--y': _added, ...pairs } = await contents(again)
+  expect(pairs).toEqual(expected)
+})
+
+it.each([
+  ['ends', false],
+  ['is cancelled', true],
+])('a run whose matches could not be saved and that %s matches every pair when it is continued', async (_n, cancel) => {
+  const imgs = await photos(4)
+  await run(await open(), imgs, { subsetGate: false })
+  // Matched again with other settings, and only the small journal finds room on the disk.
+  const settings = { subsetGate: false, minMatches: 20 }
+  const save = opfs.saveMatchDocument
+  const full = vi.spyOn(opfs, 'saveMatchDocument').mockRejectedValue(new Error('disk full'))
+  found = (pair) => {
+    turns.free() // no checkpoint is saved for the next pair to wait for
+    if (cancel && pair === 'cd') stopped = true
+    return 120
+  }
+  await run(await open(), imgs, settings)
+  full.mockImplementation(save)
+  stopped = false
+  found = () => 120
+  const store = await open()
+  expect(good(await contents(store))).toBe(6) // of the first run
+  const resume = await opfs.loadRunJournal(PROJECT, 'match')
+  expect(resume).toMatchObject({ phase: 'pairs', done: [] })
+  await run(store, imgs, { ...settings, resume })
+  expect(Object.values(await contents(store)).map((e) => e.inlierCount)).toEqual(Array(6).fill(120))
+  await retryPersistence()
+})
+
+it('Retry saves the matches as they are then', async () => {
+  const store = await open()
+  const save = opfs.saveMatchDocument
+  const full = vi.spyOn(opfs, 'saveMatchDocument').mockRejectedValue(new Error('disk full'))
+  await store.importMatches([{ uuidA: 'a', uuidB: 'b', matches: [[1, 2]] }])
+  await expect(flushPersistence()).rejects.toThrow('disk full')
+  full.mockImplementation(save)
+  store.getMatch('a', 'b').enabled = false
+  await retryPersistence()
+  expect(await contents(await open())).toEqual(await contents(store))
+  // And the store reads and saves on from what Retry wrote.
+  await store.importMatches([{ uuidA: 'a', uuidB: 'c', matches: [[3, 4]] }])
+  expect(Object.keys(await contents(await open()))).toEqual(['a--b', 'a--c'])
 })
 
 it('tests a pair again once, also over later runs that keep its result', async () => {
   const imgs = await photos(3)
   // b–c comes close to the threshold, in the larger sample too.
-  found = (pair, how) => (pair !== 'bc' ? 150 : how === 'sample' ? 6 : 12)
+  found = (pair, how) => (pair !== 'bc' ? 150 : how === 'sample' ? 6 : 7)
   const near = { subsetGateRescueDegree: 1 }
   await run(await open(), imgs, near)
   expect(workers.matchDescriptors.mock.calls.length).toBe(2 * 2 + 1 + 1)
   workers.matchDescriptors.mockClear()
   await run(await open(), imgs, { ...near, onlyNewPairs: true })
   expect(workers.matchDescriptors).not.toHaveBeenCalled()
+  // It was tested as a near miss: once more when its photos need pairs, by the larger test.
+  const few = { subsetGateRescueDegree: 2, onlyNewPairs: true }
+  for (const calls of [1, 0]) {
+    workers.matchDescriptors.mockClear()
+    await run(await open(), imgs, few)
+    expect(workers.matchDescriptors).toHaveBeenCalledTimes(calls)
+  }
 })
 
 it('opens a project whose marks were saved for more pairs than its matches, and says so', async () => {

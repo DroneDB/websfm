@@ -17,9 +17,10 @@
 //   hf      Float32  P  the H/F inlier ratio (pairGate.js); NaN when not fitted.
 //                       Optional: a document saved without it reads as unknown.
 //   gate    Uint16   P  1 + the matches of the subset gate's sample, for a pair the gate
-//                       stopped, with bit 15 set once it was tested again on a larger one;
-//                       0 for any other. A continued run tests again those that were not.
-//                       Optional: a document saved without it holds no such pair.
+//                       stopped, with bit 15 or 14 set once it was tested again on a larger
+//                       one, as a pair of a photo with too few (`low`) or as a near miss
+//                       (`near`); 0 for any other. A continued run tests again those that
+//                       were not. Optional: a document saved without it holds no such pair.
 //   matches Uint32 2M   every pair's matches, concatenated in pair order
 // `flags` is its own buffer so excluding a pair rewrites P bytes, not the matches;
 // `hf` and `gate` are written with it (6P bytes), so a save that reuses the heavy columns
@@ -38,7 +39,8 @@ export const MATCH_INDEX_KEYS = ['pairs', 'counts', 'flags', 'F', 'hf', 'gate']
 const FLAG_EXCLUDED = 1,
   FLAG_WEAK = 2,
   FLAG_HAS_F = 4
-const GATED_AGAIN = 0x8000
+const GATED_AGAIN = { low: 0x8000, near: 0x4000 }
+const GATE_SCORE = 0x3fff
 
 /** The flat match array of a [[ia, ib], …] list (or an existing Uint32Array). */
 export function toMatchArray(matches) {
@@ -157,7 +159,7 @@ function packMatchHf(keptEntries) {
 // The subset gate column (0: the gate did not stop the pair).
 function packMatchGate(keptEntries) {
   return Uint16Array.from(keptEntries, (e) =>
-    e.gated ? (1 + Math.min(e.gateScore ?? 0, GATED_AGAIN - 2)) | (e.gatedAgain ? GATED_AGAIN : 0) : 0,
+    e.gated ? (1 + Math.min(e.gateScore ?? 0, GATE_SCORE - 1)) | (GATED_AGAIN[e.gatedAgain] ?? 0) : 0,
   )
 }
 
@@ -254,8 +256,8 @@ export function unpackMatchIndex(meta, buffers, { matchBytes } = {}) {
         hfRatio: hf && Number.isFinite(hf[p]) ? hf[p] : null,
         ...(gate?.[p] && {
           gated: true,
-          gateScore: (gate[p] & ~GATED_AGAIN) - 1,
-          ...(gate[p] & GATED_AGAIN && { gatedAgain: true }),
+          gateScore: (gate[p] & GATE_SCORE) - 1,
+          gatedAgain: Object.keys(GATED_AGAIN).find((k) => gate[p] & GATED_AGAIN[k]),
         }),
       },
     ])

@@ -263,7 +263,7 @@ export function createPairMatcher({
         entry.rawCount = 0
         entry.status = 'done'
         entry.gated = true
-        if (settings._gateScale > 1) entry.gatedAgain = true // the rescue's larger sample
+        entry.gatedAgain = settings._gateAgain // which larger sample of matchAll's rescue, if any
         markHeavy()
         // No line per gated pair: on PUTI the 96k of them cost 28 s of main thread.
         // The count goes into the run's summary; the score stays on the entry.

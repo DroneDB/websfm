@@ -143,11 +143,11 @@ describe('match document', () => {
     const back = new Map(unpackMatchIndex(doc.meta, doc.buffers))
     expect(back.get('b--c')).toMatchObject({ gated: true, gateScore: 0 })
     expect(back.get('a--c').gated).toBeUndefined()
-    Object.assign(list.get('b--c'), { gateScore: 40000, gatedAgain: true })
+    Object.assign(list.get('b--c'), { gateScore: 40000, gatedAgain: 'near' })
     const again = packMatchDocument(list)
     expect(new Map(unpackMatchIndex(again.meta, again.buffers)).get('b--c')).toMatchObject({
       gated: true,
-      gatedAgain: true,
+      gatedAgain: 'near',
     })
     const { gate: _gate, ...older } = doc.buffers
     expect(new Map(unpackMatchIndex(doc.meta, older)).get('b--c').gated).toBeUndefined()

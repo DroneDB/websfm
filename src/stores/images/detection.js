@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { learnedDetector, detectorLabel } from '../../core/features/learnedDetectors.js'
 import { useModelsStore } from '../useModelsStore.js'
 import {
@@ -107,7 +107,7 @@ export function createDetection({
       const tiles = siftNeedsTiles(img.meta?.width, img.meta?.height, settings)
       if (tiles) log(`${tag} ${img.name}: detected in tiles (too large for one pass)`, 'debug', 'Detection')
       const res = await detectKeypoints(
-        computeSourceOf(img),
+        photoSourceOf(img),
         {
           ...settings,
           ...(tiles ? { tiling: 'auto' } : {}),

@@ -10,7 +10,7 @@ import {
   GPU_MATCH_WORKER,
 } from '../../workers/computeClient.js'
 import { flexGlueKeypoints, selectQueryKeypoints } from '../../core/features/flexglue.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { computeSourceOf, photoSourceOf } from '../../utils/image.js'
 import { inlierSpread, packMatchedPoints, qualityOrder } from '../../core/features/verify.js'
 import { makeVerifyMapper, mapVerifyPoints, expandInlierMask } from '../../core/features/verifyFrame.js'
 import { distortionOf } from '../../core/sfm/distortion.js'
@@ -423,9 +423,9 @@ export function createPairMatcher({
           const idx = selectQueryKeypoints(kps, { canon: canonFor(kps), max: settings.fgMaxKeypoints })
           const { kpts, size } = flexGlueKeypoints(kps, idx, natW, natH, turn)
           await images.whenComputeReady(src)
-          const source = computeSourceOf(src)
-          const sourceKey = typeof source === 'string' ? source : (source?.key ?? '')
-          return { idx, img: { key: `${src.uuid}|${turn}|${sourceKey}`, source, natW, natH, turn, kpts, size } }
+          const pixels = computeSourceOf(src)
+          const key = `${src.uuid}|${turn}|${typeof pixels === 'string' ? pixels : (pixels?.key ?? '')}`
+          return { idx, img: { key, source: photoSourceOf(src), natW, natH, turn, kpts, size } }
         }
         const [a, b] = await Promise.all([side(srcA, kpsA), side(srcB, kpsB)])
         const res = await matchFlexGlue(

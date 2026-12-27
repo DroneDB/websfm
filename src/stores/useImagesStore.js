@@ -1,4 +1,5 @@
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
+import { blobReadable, photoUrl, releasePhotoUrl } from '../utils/photoSource.js'
 import { photosLocation } from '../core/places.js'
 import { ref, markRaw, computed } from 'vue'
 import { createIngest } from './images/ingest.js'
@@ -32,24 +33,12 @@ import { imageIndexCsv } from '../core/io/imageIndex.js'
 import { editCommand } from '../core/help/consoleEdits.js'
 import { cleanNote, noteGist, noteForCommand } from '../core/notes.js'
 
-// Reading one byte forces the browser to validate the file behind a blob (a File
-// handle is re-checked on every read), so a moved or deleted file shows up here.
-// Chromium does not throw for a deleted file's slice: the read comes back empty,
-// so the byte has to actually arrive.
-async function blobReadable(blob) {
-  if (!blob?.size) return false
-  try {
-    return (await blob.slice(0, 1).arrayBuffer()).byteLength === 1
-  } catch {
-    return false
-  }
-}
-
-// The same for a compute source: a pyramid descriptor's container Blob, or a
-// blob: URL, whose first chunk is read and the rest left unread.
+// Whether a compute source (photoSourceOf) can still be read: a photo's file, a pyramid
+// descriptor's container Blob, or a blob: URL, whose first chunk is read and the rest left
+// unread.
 async function sourceReadable(source) {
   if (!source) return false
-  if (typeof source !== 'string') return blobReadable(source.blob)
+  if (typeof source !== 'string') return blobReadable(source.blob ?? source)
   try {
     const reader = (await fetch(source)).body.getReader()
     await reader.read()
@@ -317,8 +306,8 @@ export const useImagesStore = defineStore('images', () => {
   })
   // Release every per-image object URL (display, compute, overlays, thumbnail).
   function releaseImageUrls(img) {
-    URL.revokeObjectURL(img.url)
-    if (img.computeUrl && img.computeUrl !== img.url) URL.revokeObjectURL(img.computeUrl)
+    releasePhotoUrl(img.url)
+    if (img.computeUrl && img.computeUrl !== img.url) releasePhotoUrl(img.computeUrl)
     releasePreview(img.mask)
     releasePreview(img.depth)
     thumbnails.release(img.thumb)
@@ -502,8 +491,8 @@ export const useImagesStore = defineStore('images', () => {
       // Its compute pixels are the pyramid (a Blob, not a URL); only the display heals.
       displayBlob = await opfs.loadImageDerivedBlob(projectId, img.uuid, 'display')
       if (!(await readable(displayBlob))) return false
-      URL.revokeObjectURL(img.url)
-      img.url = URL.createObjectURL(displayBlob)
+      releasePhotoUrl(img.url)
+      img.url = photoUrl(displayBlob)
       return true
     } else if (
       isTiff(img.sourceName ?? img.name) &&
@@ -524,10 +513,10 @@ export const useImagesStore = defineStore('images', () => {
     }
 
     const hadSeparateCompute = img.computeUrl && img.computeUrl !== img.url
-    URL.revokeObjectURL(img.url)
-    if (hadSeparateCompute) URL.revokeObjectURL(img.computeUrl)
-    img.url = URL.createObjectURL(displayBlob)
-    img.computeUrl = computeBlob === displayBlob ? img.url : URL.createObjectURL(computeBlob)
+    releasePhotoUrl(img.url)
+    if (hadSeparateCompute) releasePhotoUrl(img.computeUrl)
+    img.url = photoUrl(displayBlob)
+    img.computeUrl = computeBlob === displayBlob ? img.url : photoUrl(computeBlob)
     return true
   }
 
@@ -570,7 +559,7 @@ export const useImagesStore = defineStore('images', () => {
         lost.push(img)
         return
       }
-      if (await sourceReadable(computeSourceOf(img))) return
+      if (await sourceReadable(photoSourceOf(img))) return
       if (await reportImageLoadError(img.id)) return
       if (imageById(img.id)?.previewFailReason === 'source-lost') lost.push(img)
     })
@@ -994,8 +983,8 @@ export const useImagesStore = defineStore('images', () => {
             projectId !== projects.currentProjectId ||
             !images.value.includes(img)
           ) {
-            URL.revokeObjectURL(pixels.url)
-            if (pixels.computeUrl && pixels.computeUrl !== pixels.url) URL.revokeObjectURL(pixels.computeUrl)
+            releasePhotoUrl(pixels.url)
+            if (pixels.computeUrl && pixels.computeUrl !== pixels.url) releasePhotoUrl(pixels.computeUrl)
             return
           }
           Object.assign(img, pixels, { previewPending: false })
@@ -1094,7 +1083,7 @@ export const useImagesStore = defineStore('images', () => {
       if (isCancelled()) return
       try {
         await whenComputeReady(img)
-        const q = await imageQualityWorker(computeSourceOf(img), { mask: img.mask?.blob ?? null })
+        const q = await imageQualityWorker(photoSourceOf(img), { mask: img.mask?.blob ?? null })
         img.quality = {
           sharpness: q.sharpness,
           sharpnessP90: q.sharpnessP90,

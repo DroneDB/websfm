@@ -15,7 +15,7 @@ import {
 import { targetPredictions, quadRadiusFor, modelFromProject } from '../core/sfm/targetPredict.js'
 import { tagNumber } from '../core/sfm/tagDetect.js'
 import { detectTargets as workerDetectTargets, detectTagsInPhoto, POOL_SIZE } from '../workers/computeClient.js'
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
 import { mapConcurrent } from '../utils/concurrency.js'
 import { pluralize } from '../core/textFormat.js'
 import { TAG_DETECT_TUNING } from '../core/tuning.js'
@@ -162,7 +162,7 @@ export function useDetectTargets() {
     await mapConcurrent(planned.photos, workers, async ({ img, predicted }) => {
       if (shouldCancel()) return
       await imagesStore.whenComputeReady(img)
-      const { tags } = await detectTagsInPhoto(computeSourceOf(img), dict)
+      const { tags } = await detectTagsInPhoto(photoSourceOf(img), dict)
       // How far a tag may sit from where the model puts its GCP: a window, a solar cell
       // or a misread can decode to a real GCP's number, a placement error cannot be this large.
       const W = img.meta?.width ?? 0,
@@ -230,7 +230,7 @@ export function useDetectTargets() {
       if (shouldCancel()) return
       await imagesStore.whenComputeReady(img)
       const { results } = await workerDetectTargets(
-        computeSourceOf(img),
+        photoSourceOf(img),
         predictions.map((p) => ({
           key: p.gcpId,
           x: p.x,

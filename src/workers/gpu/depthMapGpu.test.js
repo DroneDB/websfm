@@ -32,3 +32,35 @@ describe('computeDepthMapGPU called again before it is done', () => {
     expect(ensureDevice).toHaveBeenCalledTimes(2)
   })
 })
+
+// A device that answers as far as the first texture, where it fails saying `failure`.
+const deviceFailing = (failure) => ({
+  limits: {},
+  queue: { onSubmittedWorkDone: async () => {} },
+  createShaderModule: () => ({}),
+  createComputePipeline: () => ({}),
+  createSampler: () => ({}),
+  pushErrorScope() {},
+  popErrorScope: async () => null,
+  createTexture() {
+    throw new Error(failure)
+  },
+})
+
+describe('computeDepthMapGPU on a device that is lost with two calls on it', () => {
+  it('fails the first and makes the second again on a new device', async () => {
+    vi.stubGlobal('GPUTextureUsage', {})
+    const gray = new Uint8Array(16)
+    const K = { fx: 4, fy: 4, cx: 2, cy: 2 }
+    const call = () => computeDepthMapGPU(gray, 4, 4, K, [{ gray, w: 4, h: 4, K }], { depthMin: 1, depthMax: 2 })
+    const lost = { device: deviceFailing('on the lost one'), lossInfo: { reason: 'unknown' } }
+    ensureDevice.mockReset()
+    ensureDevice.mockResolvedValueOnce(lost).mockResolvedValueOnce(lost)
+    ensureDevice.mockResolvedValue({ device: deviceFailing('on the new one'), lossInfo: null })
+    const [first, second] = await Promise.allSettled([call(), call()])
+    expect(first.reason.message).toBe('on the lost one')
+    expect(second.reason.message).toBe('on the new one')
+    expect(ensureDevice).toHaveBeenCalledTimes(3)
+    vi.unstubAllGlobals()
+  })
+})

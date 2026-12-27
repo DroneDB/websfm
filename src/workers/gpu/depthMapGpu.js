@@ -131,8 +131,21 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 // submitted, so the next one's passes queue behind it while it reads back; `opts.onQueued`
 // is told then.
 let gpuTurn = Promise.resolve()
+// The devices whose loss has failed a call: a lost device fails every call that was on it.
+const lossTaken = new WeakSet()
 
 export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
+  try {
+    return await inTurn(refGray, refW, refH, refK, sources, opts)
+  } catch (err) {
+    // The first call to say so fails, and its map runs on the CPU, as in a run of one map
+    // at a time; another that was on the same device is made again on a new one.
+    if (!err?.lossTaken) throw err
+    return inTurn(refGray, refW, refH, refK, sources, opts)
+  }
+}
+
+async function inTurn(refGray, refW, refH, refK, sources, opts) {
   const before = gpuTurn
   let release
   gpuTurn = new Promise((resolve) => (release = resolve))
@@ -157,8 +170,7 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
   // error scope a pre-flight throw left open is popped too.
   const owned = []
   const scopes = { open: 0 }
-  let retry = false,
-    queued = false
+  let queued = false
   const onQueued = () => {
     queued = true
     release()
@@ -175,16 +187,19 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
     return await depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, given)
   } catch (err) {
     needsDrain.add(state.device)
+    // The browser can reject a readback before it says that the device is lost.
+    const lost = await lossDetailSoon()
     // The planes kept between calls may be what no longer fits: give them up for the rest
     // of the run and try this call again without them, while it still has its turn.
     if (planes.bytes > 0 && !state.lossInfo && !queued) {
       console.warn?.('depth maps: GPU error with photos kept on the GPU; trying without them', err)
       planes.start(0)
-      retry = true
-    }
-    // Name why the browser dropped the device, when it did, in the error the log shows.
-    if (!retry) {
-      const lost = await lossDetailSoon()
+    } else {
+      if (state.lossInfo) {
+        if (lossTaken.has(state.device)) err.lossTaken = true
+        lossTaken.add(state.device)
+      }
+      // Name why the browser dropped the device, when it did, in the error the log shows.
       if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
       throw err
     }
@@ -192,7 +207,8 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
   }
-  return retry ? depthMapNow(refGray, refW, refH, refK, sources, opts, release) : null
+  // Reached only when the call is to be made again without the kept planes.
+  return depthMapNow(refGray, refW, refH, refK, sources, opts, release)
 }
 
 async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, opts) {

@@ -6,6 +6,7 @@ const rasterize = async () => ({ data: null, channel: new Uint8Array(8), width: 
 const job = { url: 'a', maxDim: 4, meta: {}, mask: null }
 
 // A stand-in for a helper worker: `loads` false fails as a script that does not load.
+// `answer(worker, message)` is what it does with a job.
 function fakeWorker({ loads = true, answer } = {}) {
   const worker = {
     terminated: false,
@@ -16,33 +17,50 @@ function fakeWorker({ loads = true, answer } = {}) {
   return worker
 }
 
-describe('createDepthHelpers', () => {
-  it('runs a job itself where no helper loads', async () => {
-    const helpers = await createDepthHelpers({ rasterize, count: 2, spawn: () => fakeWorker({ loads: false }) })
-    expect(helpers.count).toBe(0)
-    expect((await helpers.prepare(job)).gray).toHaveLength(8)
-  })
-
-  it('gives jobs to its helpers, fails the ones of a helper that dies and ends them', async () => {
-    const made = []
-    const spawn = () => {
-      const w = fakeWorker({
-        answer: (self, { id, op }) => {
-          if (made.indexOf(self) === 0) self.onmessage({ data: { id, ok: true, result: op } })
-          else self.onerror({ message: 'gone' })
-        },
-      })
+async function helpersOf(answers, options = {}) {
+  const made = [],
+    said = []
+  const helpers = await createDepthHelpers({
+    rasterize,
+    count: answers.length,
+    spawn: () => {
+      const w = fakeWorker(answers[made.length])
       made.push(w)
       return w
-    }
-    const helpers = await createDepthHelpers({ rasterize, count: 2, spawn })
+    },
+    onFailure: (what) => said.push(what),
+    ...options,
+  })
+  return { helpers, made, said }
+}
+const done = { answer: (w, { id, op }) => w.onmessage({ data: { id, ok: true, result: op } }) }
+
+describe('createDepthHelpers', () => {
+  it('does a job itself where no helper loads', async () => {
+    const { helpers, said } = await helpersOf([{ loads: false }, { loads: false }])
+    expect(helpers.count).toBe(0)
+    expect((await helpers.prepare(job)).gray).toHaveLength(8)
+    expect(said).toEqual(['2 of 2 helper workers did not load'])
+  })
+
+  it('gives jobs to its helpers and ends them', async () => {
+    const { helpers, made } = await helpersOf([done, done])
     expect(helpers.count).toBe(2)
-    const first = helpers.prepare(job)
-    const second = helpers.prepare(job)
-    await expect(first).resolves.toBe('prepare')
-    await expect(second).rejects.toThrow('gone')
     await expect(helpers.prepare(job)).resolves.toBe('prepare')
     helpers.close()
     expect(made.map((w) => w.terminated)).toEqual([true, true])
+  })
+
+  // What a helper does with its job, and how long the run waits for it.
+  it.each([
+    ['dies', { answer: (w) => w.onerror({ message: 'gone' }) }, {}],
+    ['answers with an error', { answer: (w, { id }) => w.onmessage({ data: { id, ok: false, error: 'gone' } }) }, {}],
+    ['never answers', { answer: () => {} }, { timeoutMs: 20 }],
+  ])('does a job itself when its helper %s', async (_, helper, options) => {
+    const { helpers, said } = await helpersOf([helper], options)
+    expect((await helpers.prepare(job)).gray).toHaveLength(8)
+    expect(said.at(-1)).toMatch(/^prepare is done on the depth worker instead/)
+    // And the next, whether the helper lives or not.
+    expect((await helpers.prepare(job)).gray).toHaveLength(8)
   })
 })

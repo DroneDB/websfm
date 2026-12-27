@@ -315,6 +315,7 @@ export function makeDenseOps({ rasterize }) {
         bk.backend && !tilePx && !wasmPlanes
           ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, (globalThis.navigator?.hardwareConcurrency ?? 2) - 2))
           : 0,
+      onFailure: (what) => emit('log', [`Depth maps: ${what}`, 'warn', 'Dense']),
     })
     cleanups.push(helpers.close)
     if (input.geomFrom) cleanups.push(keptRasters.clear)

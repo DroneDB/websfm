@@ -154,11 +154,9 @@ describe('waiting', () => {
 
   it('counts a value that cannot be read as not met', () => {
     expect(unmet(QUIET)).toEqual([])
-    expect(unmet({ ...QUIET, cpuTempC: null, gpuBusy: null, gpuTempC: 45 }).map((w) => w.key)).toEqual([
-      'cpuTempC',
-      'gpuTempC',
-      'gpuBusy',
-    ])
+    expect(
+      unmet({ ...QUIET, cpuTempC: 95, psiCpuSome10: null, gpuBusy: null, gpuTempC: 45 }).map((w) => w.key),
+    ).toEqual(['psiCpuSome10', 'gpuTempC', 'gpuBusy'])
   })
 
   it('knows the night around a time', () => {

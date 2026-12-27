@@ -34,9 +34,6 @@ import { DENSE_TUNING } from '../../core/tuning.js'
 // A working raster's per-axis scale: what the rounded resize applied (rasterize's
 // scaleXY), never the nominal `scale` alone — see geometry.js scaleK.
 export const gridScale = (r) => r.scaleXY ?? r.scale
-// A source's identity for the memory ledger: the URL, or a pyramid's `key`
-// (utils/image.js pyramidSource) — an object would stringify to one shared tag.
-export const srcKey = (u) => (typeof u === 'string' ? u : (u?.key ?? String(u)))
 
 // Any distortion to remove (calibrated OR self-calibrated), a rolling-shutter
 // photo to move onto its principal row's pose (`rs`, RSH-4), or atmospheric refraction
@@ -297,7 +294,9 @@ export async function prepareRaster(rasterize, { url, maxDim, meta, mask }) {
 // reference's colours are in its first-pass map), up to `limit` bytes, the photos that no
 // longer fit left to be decoded again.
 export function createKeptRasters() {
-  const held = new Map() // source → { job, prepared }
+  // Photos are known by their uuid: a source may be any object (a File, a pyramid), and a
+  // copy of it in each call.
+  const held = new Map() // uuid → { signature, prepared }
   let bytes = 0,
     limit = 0
   // What the preparation depends on: a photo is taken back only as it would be made.
@@ -319,14 +318,13 @@ export function createKeptRasters() {
     },
     keep(job, { r, mask, gray }) {
       const size = keptPhotoBytes(gray.length, !!mask)
-      const key = srcKey(job.url)
-      if (held.has(key) || bytes + size > limit) return
+      if (held.has(job.uuid) || bytes + size > limit) return
       bytes += size
-      held.set(key, { signature: signature(job), prepared: { r: { ...r, data: null }, mask, gray, ms: null } })
+      held.set(job.uuid, { signature: signature(job), prepared: { r: { ...r, data: null }, mask, gray, ms: null } })
     },
     // → prepareRaster's result without colours and with `ms` null, or null.
     get(job) {
-      const entry = held.get(srcKey(job.url))
+      const entry = held.get(job.uuid)
       return entry?.signature === signature(job) ? entry.prepared : null
     },
   }
@@ -345,12 +343,11 @@ export function createRasterCache({
   maxDim,
   load = (job) => prepareRaster(rasterize, job),
 }) {
-  const urlByUuid = new Map(images.map((im) => [im.uuid, im.url]))
-  // Per-url intrinsics + distortion, so decodeRaster can undistort each source once
-  // (url↔image is 1:1, and undistortion is independent of ref/source role).
-  const metaByUrl = new Map(
+  // Each photo's intrinsics and distortion, so that it is undistorted once (which does not
+  // depend on whether it is the reference or a source).
+  const metaByUuid = new Map(
     images.map((im) => [
-      im.url,
+      im.uuid,
       {
         K: im.K,
         dist: im.dist || null,
@@ -362,18 +359,12 @@ export function createRasterCache({
       },
     ]),
   )
+  const imageByUuid = new Map(images.map((im) => [im.uuid, im]))
   const usedSets = new Map(
-    order.map((i) => {
-      const set = new Set([images[i].url])
-      for (const u of srcUuidsByImg.get(i)) {
-        const url = urlByUuid.get(u)
-        if (url) set.add(url)
-      }
-      return [i, set]
-    }),
+    order.map((i) => [i, new Set([images[i].uuid, ...srcUuidsByImg.get(i).filter((u) => imageByUuid.has(u))])]),
   )
   const useCount = new Map()
-  for (const set of usedSets.values()) for (const url of set) useCount.set(url, (useCount.get(url) || 0) + 1)
+  for (const set of usedSets.values()) for (const uuid of set) useCount.set(uuid, (useCount.get(uuid) || 0) + 1)
 
   const ledger = createMemLedger()
   // Where the loop's time goes, beside the matching itself (logged at the end): the
@@ -385,11 +376,12 @@ export function createRasterCache({
   // warping it into the film frame, up to seven times per map, was most of the loop's
   // time on the TMA film blocks. A promise, so the next map's images can be prepared
   // while this map matches.
-  const prepared = new Map() // url → Promise<{ r, mask, gray }>
+  const prepared = new Map() // uuid → Promise<{ r, mask, gray }>
   const prepare = (im) => {
-    if (!prepared.has(im.url)) {
+    if (!prepared.has(im.uuid)) {
       const job = (async () => {
-        const { r, mask, gray, ms } = await load({ url: im.url, maxDim, meta: metaByUrl.get(im.url), mask: im.mask })
+        const { uuid, url, mask: file } = im
+        const { r, mask, gray, ms } = await load({ uuid, url, maxDim, meta: metaByUuid.get(uuid), mask: file })
         // `ms` null: taken back from a first pass (createKeptRasters), nothing decoded.
         if (ms) {
           prepMs.decoded++
@@ -398,13 +390,13 @@ export function createRasterCache({
           prepMs.gray += ms.gray
         }
         const perPx = r.channel ? 1 : r.data ? 5 : 1
-        ledger.track(`raster:${srcKey(im.url)}`, r.width * r.height * perPx + (mask ? mask.length : 0))
+        ledger.track(`raster:${uuid}`, r.width * r.height * perPx + (mask ? mask.length : 0))
         return { r, mask, gray }
       })()
       job.catch(() => {}) // a prefetch nobody awaits yet must not be an unhandled rejection
-      prepared.set(im.url, job)
+      prepared.set(im.uuid, job)
     }
-    return prepared.get(im.url)
+    return prepared.get(im.uuid)
   }
   // Waits on a preparation, timing only what the loop could not overlap.
   const ready = async (im) => {
@@ -413,7 +405,6 @@ export function createRasterCache({
     prepMs.waited += performance.now() - t
     return p
   }
-  const imageByUuid = new Map(images.map((im) => [im.uuid, im]))
   // Start preparing map k's reference and sources (not awaited).
   const prefetch = (k) => {
     if (k >= order.length) return
@@ -427,10 +418,10 @@ export function createRasterCache({
   // Drop every raster this image was the last consumer of (decrement its remaining
   // uses; delete + untrack at zero). Runs on every path out of the loop body.
   const releaseAfter = (i) => {
-    for (const url of usedSets.get(i)) {
-      const c = (useCount.get(url) || 0) - 1
-      useCount.set(url, c)
-      if (c <= 0 && prepared.delete(url)) ledger.release(`raster:${srcKey(url)}`)
+    for (const uuid of usedSets.get(i)) {
+      const c = (useCount.get(uuid) || 0) - 1
+      useCount.set(uuid, c)
+      if (c <= 0 && prepared.delete(uuid)) ledger.release(`raster:${uuid}`)
     }
   }
   return { prepare, ready, prefetch, releaseAfter, imageByUuid, ledger, prepMs }

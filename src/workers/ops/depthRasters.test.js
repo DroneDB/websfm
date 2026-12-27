@@ -76,6 +76,7 @@ describe('createRasterCache: a grey raster', () => {
 
 describe('createKeptRasters', () => {
   const job = (url, maskBytes = null) => ({
+    uuid: url,
     url,
     maxDim: 100,
     meta: { K },
@@ -106,5 +107,42 @@ describe('createKeptRasters', () => {
     expect(kept.get(job('b'))).toBe(null)
     kept.start(0)
     expect(kept.get(job('a'))).toBe(null)
+  })
+})
+
+describe('photos given as Files', () => {
+  // Two photos stored under one name, one grey and one colour: nothing of the File tells
+  // them apart, and every File reads as "[object File]" as a key.
+  const files = [new File([], 'photo.jpg'), new File([], 'photo.jpg')]
+  const rasterize = async (file) => fakeRasterize({ a: 'grey', b: 'colour' })(file === files[0] ? 'a' : 'b')
+  const images = files.map((url, i) => ({ uuid: `u${i}`, url, K, width: W, height: H, mask: null }))
+
+  it('each keep their own raster, in the run and for the pass after it', async () => {
+    const kept = createKeptRasters()
+    kept.start(2 * keptPhotoBytes(W * H, false))
+    const cache = createRasterCache({
+      rasterize,
+      images,
+      order: [0, 1],
+      srcUuidsByImg: new Map([
+        [0, ['u1']],
+        [1, ['u0']],
+      ]),
+      maxDim: 100,
+      load: async (job) => {
+        const made = await prepareRaster(rasterize, job)
+        kept.keep(job, made)
+        return made
+      },
+    })
+    const [first, second] = [await cache.prepare(images[0]), await cache.prepare(images[1])]
+    expect(second.gray).not.toEqual(first.gray)
+    // One byte a pixel for the grey one, five for the colour one.
+    expect(cache.ledger.peak()).toBe(6 * W * H)
+    // A later call gets copies of the files, and takes each photo back by its uuid.
+    const again = (i) => ({ uuid: `u${i}`, url: new File([], 'photo.jpg'), maxDim: 100 })
+    const meta = { K, dist: null, selfCal: null, fid: null, rs: null, refraction: null, photo: { width: W, height: H } }
+    expect(kept.get({ ...again(0), meta, mask: null }).gray).toBe(first.gray)
+    expect(kept.get({ ...again(1), meta, mask: null }).gray).toBe(second.gray)
   })
 })

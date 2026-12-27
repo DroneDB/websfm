@@ -28,8 +28,8 @@
 // pairs, so this test only re-places: a camera it flags stays in where it lands again,
 // and is left out only if the epipolar test then flags it.
 //
-// Both tests read a camera's strongest pairs. A camera resected from few correspondences
-// while the focal was still a guess can sit wrong where those read low: only part of its
+// Both tests read a camera's strongest pairs. A camera resected from few correspondences,
+// loosely fitted, can sit wrong where those read low: only part of its
 // matches, spread over many pairs, disagrees (Waterbury subsets: tens of metres off, 50 to
 // 69 % of the matches agreeing, against 99 % or more for nearly every camera). So the share
 // of all its matches that fit the two poses is read too, and a camera below `minSupport`

@@ -3,6 +3,7 @@
 // project opens and when a missing original arrives.
 import { markRaw } from 'vue'
 import { pyramidSource } from '../../utils/image.js'
+import { photoUrl } from '../../utils/photoSource.js'
 import { isTiff, canDecodeTiffNatively, nativeTiffBitsOk, nativeTiffDecodeResult } from '../../utils/tiff.js'
 import { transcodeTiff, buildPyramid } from '../../workers/computeClient.js'
 import { needsPyramid } from '../../core/io/rasterPyramid.js'
@@ -51,7 +52,7 @@ export function createPixelLoader({ isPersisting, log }) {
         log(`Restored tiled pyramid from cache: ${record.name}`, 'info', 'Images')
       }
       return {
-        url: URL.createObjectURL(display),
+        url: photoUrl(display),
         computeUrl: null,
         computePyramid: markRaw(pyramidSource(record.uuid, index, container)),
         pyramidIndex: markRaw(index),
@@ -82,10 +83,10 @@ export function createPixelLoader({ isPersisting, log }) {
             keep('compute', 'working copy', compute)
           }
         }
-        return { url: URL.createObjectURL(display), computeUrl: URL.createObjectURL(compute), computePyramid: null }
+        return { url: photoUrl(display), computeUrl: photoUrl(compute), computePyramid: null }
       }
     }
-    const url = URL.createObjectURL(await loadOriginal())
+    const url = photoUrl(await loadOriginal())
     return { url, computeUrl: url, computePyramid: null }
   }
 }

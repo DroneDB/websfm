@@ -2,6 +2,7 @@ import { markRaw, ref } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import { makeThumbnail } from '../../workers/thumbnailClient.js'
 import { createKeyedQueue, QueueCancelled } from '../../utils/keyedQueue.js'
+import { photoAt } from '../../utils/photoSource.js'
 import { THUMB_MAX_DIM, SOURCE_UNREADABLE } from '../../utils/thumbnail.js'
 import { IMPORT_TUNING } from '../../core/tuning.js'
 
@@ -82,7 +83,7 @@ export function createImageThumbnails({
 
     // A TIFF still transcoding has no displayable URL yet; the row asks again once
     // `img.url` changes. A failed decode will never have one.
-    const from = source ?? (img.previewPending || img.previewFailed ? null : img.url)
+    const from = source ?? (img.previewPending || img.previewFailed ? null : photoAt(img.url))
     if (!from) return null
     const hint = img.meta?.width > 0 && img.meta?.height > 0 ? { width: img.meta.width, height: img.meta.height } : null
     const { blob } = await make(from, { maxDim: THUMB_MAX_DIM, hint })

@@ -31,7 +31,7 @@ import {
 import { planBridgeRepair, bridgeKey, graphPieces, retryIsWorse } from '../../core/features/bridgeRepair.js'
 import { gapDetectSettings, planGapRedetect } from '../../core/features/gapRedetect.js'
 import { decideTurns, planTurnProbes, turnSearchPieces } from '../../core/features/turnSearch.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { laterPassSpan, pairPassEnd, spanFraction } from '../../core/features/matchProgress.js'
 import { matchSteps } from '../../core/runSteps.js'
 import { sequentialPairs } from '../../core/features/sequentialPairs.js'
@@ -435,7 +435,7 @@ export function createMatchAll({
             await imagesStore.whenComputeReady(im)
             looks.set(
               im.uuid,
-              await turnProbeFeatures(computeSourceOf(im), {
+              await turnProbeFeatures(photoSourceOf(im), {
                 maxDim: settings.turnProbeMaxDim,
                 maxKeypoints: settings.turnProbeKeypoints,
                 mask: im.mask?.blob ?? null,

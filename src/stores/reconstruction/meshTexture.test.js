@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMeshTexture } from './meshTexture.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { photoDecoder, posted } from './orthoRun.testutil.js'
+import { photoUrl } from '../../utils/photoSource.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
 
 const at = vi.hoisted(() => ({ workers: 1, call: null, plan: null, gpu: null, kept: new Map() }))
@@ -111,7 +112,10 @@ async function texture(
 ) {
   const asked = []
   let devices = 0
-  const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize: photoDecoder([], async () => {}) }))
+  // The decoder gets the stored file of a photo, not its URL.
+  const decode = photoDecoder([], async () => {})
+  const rasterize = (file, maxDim) => decode(file.name, maxDim)
+  const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
   at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1 }
   at.gpu = (P, idx, { onNull }) => {
@@ -129,7 +133,7 @@ async function texture(
   const images = Array.from({ length: VIEWS }, (_, k) => ({
     uuid: `photo-${k}`,
     name: `photo-${k}.jpg`,
-    url: `photo:${k}:${PHOTO.join(':')}`,
+    url: photoUrl(new File([], `photo:${k}:${PHOTO.join(':')}`)),
     meta: { width: PHOTO[0], height: PHOTO[1] },
   }))
   const lines = []

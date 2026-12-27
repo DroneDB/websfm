@@ -1,7 +1,7 @@
 import { msg } from '../../core/i18n/msg.js'
 import { orientationNumber } from '../../core/io/metadata.js'
 import { toRaw } from 'vue'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { expectsFilmFrame, makeFrameModelResolver, makeScanCentreToPinhole } from '../../core/sfm/displayFrame.js'
 import { distortionOf, hasDistortion } from '../../core/sfm/distortion.js'
 import { Keypoints, KP_STRIDE, asKeypoints } from '../../core/features/keypoints.js'
@@ -410,7 +410,7 @@ export function createSfmProjectExports({
         }
         const res = await undistortImage(
           {
-            url: computeSourceOf(im),
+            url: photoSourceOf(im),
             K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },
             dist: frameModel(im).dist,
             selfCal: frameModel(im).selfCal,

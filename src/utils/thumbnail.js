@@ -5,6 +5,8 @@
 // decode → resize → encode step, which needs only createImageBitmap + OffscreenCanvas
 // (both exist in a worker), no DOM.
 
+import { photoBlob } from './photoSource.js'
+
 export const THUMB_MAX_DIM = 256
 export const THUMB_QUALITY = 0.8
 // Error-message prefix for a source URL that could not be read at all.
@@ -33,18 +35,13 @@ export function decodeResizeOptions(hint, maxDim = THUMB_MAX_DIM) {
 // source: a Blob, or a URL string (blob: URLs resolve in a worker of this origin).
 // → { blob (image/jpeg), width, height, sourceWidth, sourceHeight }
 export async function renderThumbnail(source, { maxDim = THUMB_MAX_DIM, quality = THUMB_QUALITY, hint = null } = {}) {
-  let blob = source
-  if (typeof source === 'string') {
-    // Tagged so the caller can tell "the image's URL is dead" (heal the image) from
-    // "this image will not decode" (give up on its thumbnail).
-    let resp
-    try {
-      resp = await fetch(source)
-    } catch (err) {
-      throw new Error(`${SOURCE_UNREADABLE} ${err?.message ?? err}`, { cause: err })
-    }
-    if (!resp.ok) throw new Error(`${SOURCE_UNREADABLE} HTTP ${resp.status}`)
-    blob = await resp.blob()
+  // Tagged so the caller can tell "the image's file is gone" (heal the image) from
+  // "this image will not decode" (give up on its thumbnail).
+  let blob
+  try {
+    blob = await photoBlob(source)
+  } catch (err) {
+    throw new Error(`${SOURCE_UNREADABLE} ${err?.message ?? err}`, { cause: err })
   }
   let bmp
   try {

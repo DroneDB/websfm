@@ -1,9 +1,11 @@
+import { photoAt, photoUrl } from './photoSource.js'
+
 export function createImage(file) {
   return {
     id: `${file.name}-${file.size}-${file.lastModified}`,
     uuid: crypto.randomUUID(),
     name: file.name,
-    url: URL.createObjectURL(file),
+    url: photoUrl(file),
     // Pixel source for detection/dense MVS when it must differ from `url` (a
     // TIFF's display blob is JPEG for speed; compute needs the lossless PNG
     // sibling instead — see utils/tiff.js). null ⇒ consumers fall back to `url`.
@@ -54,6 +56,11 @@ export function createImage(file) {
 // an image past the canvas limit, else the lossless compute URL, else the original.
 export function computeSourceOf(img) {
   return img?.computePyramid ?? img?.computeUrl ?? img?.url ?? null
+}
+
+// The same as a worker decodes it: the stored file in place of its URL (photoSource.js).
+export function photoSourceOf(img) {
+  return photoAt(computeSourceOf(img))
 }
 
 // A pyramid descriptor for the workers: the persisted index + the container Blob.

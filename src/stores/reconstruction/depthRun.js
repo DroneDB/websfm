@@ -149,7 +149,7 @@ export function createDepthRun({
   }
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
-  // crash ends the run.
+  // crash ends the run. → { unchanged: true } when every saved map is still valid and kept.
   const computeDepthMaps = (settings = {}, onProgress, options = {}) =>
     withMemoryStep('depth', settings, { gpu: !!settings.useGpu, source: 'Dense' }, (step) =>
       runDepthStage(step, onProgress, options),
@@ -260,6 +260,13 @@ export function createDepthRun({
         })
       }
       if (disabled) log(`${pluralize(disabled, 'disabled image')} left out of the depth maps`, 'info', 'Dense')
+      // Nothing possible, which is not the same as nothing to do: the maps there are belong to
+      // photos that the model no longer uses.
+      if (!inputImages.length) {
+        log('Depth maps: none of the photos of the sparse model can be used', 'error', 'Dense')
+        reconStatus.value = 'error'
+        return
+      }
       if (ownLens.length) {
         const terms = (d) =>
           ['k1', 'k2', 'k3', 'k4', 'p1', 'p2', 'b1', 'b2']
@@ -508,7 +515,7 @@ export function createDepthRun({
             'Dense',
           )
           reconStatus.value = 'done'
-          return
+          return { unchanged: true }
         }
         if (kept.length)
           log(

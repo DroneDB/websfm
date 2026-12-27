@@ -47,6 +47,8 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
         const at = r * rowBytes + u0 * plane.bytes
         decode(chunk.subarray(at, at + w * plane.bytes), out, (v - v0 + r) * w * plane.per)
       }
+    // Freed now, not at the next collection: fusion reads thousands of planes.
+    chunk.buffer.transfer?.(0)
   }
   return out
 }

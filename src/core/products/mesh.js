@@ -40,36 +40,45 @@ export function parseMeshBuffer(bytes) {
   return { nVerts, nTris, pos, idx }
 }
 
-// Cell-grid geometry of a flat position buffer at `cell`, for numeric key packing —
-// `{ bx, by, bz, nx, ny, nz, packed }`: the base cell index per axis and the per-axis
-// cell counts the `(dix·ny+diy)·nz+diz` packing multiplies by. One cell of padding each
-// side means a coordinate just past the measured bound still packs to a unique in-range
+// Bounding box of a flat position buffer, of the points `keep` marks when it is given.
+function boxOf(pos, keep = null) {
+  let x0 = Infinity,
+    y0 = Infinity,
+    z0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity,
+    z1 = -Infinity
+  const n = keep ? keep.length : pos.length / 3
+  for (let i = 0; i < n; i++) {
+    if (keep && !keep[i]) continue
+    const x = pos[i * 3],
+      y = pos[i * 3 + 1],
+      z = pos[i * 3 + 2]
+    if (x < x0) x0 = x
+    if (x > x1) x1 = x
+    if (y < y0) y0 = y
+    if (y > y1) y1 = y
+    if (z < z0) z0 = z
+    if (z > z1) z1 = z
+  }
+  return { min: [x0, y0, z0], max: [x1, y1, z1] }
+}
+// Its longest side (world units); 0 for an empty cloud. Sizes the octree leaf cell and the
+// input downsample.
+const extentOf = ({ min, max }) => Math.max(0, max[0] - min[0], max[1] - min[1], max[2] - min[2])
+
+// Cell-grid geometry at `cell` of a cloud with the bounding `box` (boxOf), for numeric key
+// packing — `{ bx, by, bz, nx, ny, nz, packed }`: the base cell index per axis and the
+// per-axis cell counts the `(dix·ny+diy)·nz+diz` packing multiplies by. One cell of padding
+// each side means a coordinate just past the measured bound still packs to a unique in-range
 // key. `packed` is false when the cell count product would exceed float64's exact
 // integer range (an enormous extent against a tiny cell) — the callers then fall back
 // to string keys, since a silently-colliding key is worse than a slow one.
-// With `keep`, the points it marks are the cloud.
-function packingFor(pos, cell, keep = null) {
-  const inv = 1 / cell
-  const n = pos.length / 3
-  if (!(n > 0)) return { bx: 0, by: 0, bz: 0, nx: 1, ny: 1, nz: 1, packed: true }
-  let ix0 = Infinity,
-    iy0 = Infinity,
-    iz0 = Infinity
-  let ix1 = -Infinity,
-    iy1 = -Infinity,
-    iz1 = -Infinity
-  for (let i = 0; i < n; i++) {
-    if (keep && !keep[i]) continue
-    const kx = Math.floor(pos[i * 3] * inv)
-    const ky = Math.floor(pos[i * 3 + 1] * inv)
-    const kz = Math.floor(pos[i * 3 + 2] * inv)
-    if (kx < ix0) ix0 = kx
-    if (kx > ix1) ix1 = kx
-    if (ky < iy0) iy0 = ky
-    if (ky > iy1) iy1 = ky
-    if (kz < iz0) iz0 = kz
-    if (kz > iz1) iz1 = kz
-  }
+function packingOf({ min, max }, cell) {
+  // An endless cell is cell 0, also for an endless side of the box (∞ · 0 is no number).
+  const cellAt = (v) => Math.floor(v * (1 / cell)) || 0
+  const [ix0, iy0, iz0] = min.map(cellAt)
+  const [ix1, iy1, iz1] = max.map(cellAt)
   const nx = ix1 - ix0 + 3,
     ny = iy1 - iy0 + 3,
     nz = iz1 - iz0 + 3
@@ -80,7 +89,8 @@ function packingFor(pos, cell, keep = null) {
     nx,
     ny,
     nz,
-    packed: Number.isFinite(nx * ny * nz) && nx * ny * nz <= Number.MAX_SAFE_INTEGER,
+    // Not for a side without a length: the box of no point, or of one infinite coordinate.
+    packed: nx * ny * nz <= Number.MAX_SAFE_INTEGER && max.every((v, k) => v - min[k] >= 0),
   }
 }
 
@@ -139,7 +149,7 @@ export function transferVertexColors(meshPos, dense, cell, opts = {}) {
     }
     return { col, misses: nVerts, missed: missed.fill(1) }
   }
-  const pack = packingFor(dpos, cell)
+  const pack = packingOf(boxOf(dpos), cell)
   const { bx, by, bz, nx, ny, nz } = pack
   const inv = 1 / cell
   // Every in-range cell of each vertex's (2r+1)³ neighbourhood, in vertex order.
@@ -231,31 +241,11 @@ export function transferVertexColors(meshPos, dense, cell, opts = {}) {
   return { col, misses, missed }
 }
 
-// Bounding box of a flat position buffer, of the points `keep` marks when it is given.
-function boxOf(pos, keep = null) {
-  const min = [Infinity, Infinity, Infinity],
-    max = [-Infinity, -Infinity, -Infinity]
-  const n = keep ? keep.length : pos.length / 3
-  for (let i = 0; i < n; i++) {
-    if (keep && !keep[i]) continue
-    for (let d = 0; d < 3; d++) {
-      const v = pos[i * 3 + d]
-      if (v < min[d]) min[d] = v
-      if (v > max[d]) max[d] = v
-    }
-  }
-  return { min, max }
-}
-// Its longest side (world units); 0 for an empty cloud. Sizes the octree leaf cell and the
-// input downsample.
-const extentOf = ({ min, max }) => Math.max(0, max[0] - min[0], max[1] - min[1], max[2] - min[2])
-
-// World-unit voxel cell for the Poisson INPUT downsample at a given octree `depth`. A
-// depth-D octree resolves nothing finer than one leaf cell (extent / 2^D), so we thin the
-// input to ≈ `leafCellsPerPoint` leaf cells per point. Returns 0 (⇒ no downsample) for a
-// degenerate cloud or non-positive depth.
-export function meshInputCell(pos, depth, leafCellsPerPoint = 1, keep = null) {
-  const extent = extentOf(boxOf(pos, keep))
+// World-unit voxel cell for the Poisson INPUT downsample of a cloud with the longest side
+// `extent` at a given octree `depth`. A depth-D octree resolves nothing finer than one leaf
+// cell (extent / 2^D), so we thin the input to ≈ `leafCellsPerPoint` leaf cells per point.
+// Returns 0 (⇒ no downsample) for a degenerate cloud or non-positive depth.
+export function meshInputCell(extent, depth, leafCellsPerPoint = 1) {
   if (!(extent > 0) || !(depth > 0)) return 0
   const leaf = extent / Math.pow(2, depth)
   return leaf * Math.max(1, leafCellsPerPoint)
@@ -270,8 +260,9 @@ export function meshInputCell(pos, depth, leafCellsPerPoint = 1, keep = null) {
 // `origin` (Float32 — an imported cloud's absolute projected coordinates would lose
 // decimetres in f32), accumulated in doubles. Returns { pos, nrm, wgt } (Float32Array).
 // `cell <= 0` keeps every point (wgt all 1), still re-expressed relative to `origin`.
-// `keep` (a byte per point) leaves out the points it does not mark.
-export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null) {
+// `keep` (a byte per point) leaves out the points it does not mark; `box`: that of the rest,
+// where the caller has it.
+export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null, box = boxOf(pos, keep)) {
   const n = pos.length / 3
   const [ox, oy, oz] = origin
   if (!(cell > 0)) {
@@ -293,9 +284,11 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null
   // Numeric packed cell keys, as in the fusion accumulator — this runs over the whole
   // dense cloud (millions of points), where a template-string key allocates a string
   // per point.
-  const pack = packingFor(pos, cell, keep)
+  const pack = packingOf(box, cell)
   const { bx, by, bz } = pack
   const cells = new Map()
+  // Points come in runs of one cell.
+  let last, a
   for (let i = 0; i < n; i++) {
     if (keep && !keep[i]) continue
     const x = pos[i * 3],
@@ -305,10 +298,13 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null
     const diy = Math.floor(y * inv) - by
     const diz = Math.floor(z * inv) - bz
     const key = cellKey(pack, dix, diy, diz)
-    let a = cells.get(key)
-    if (!a) {
-      a = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, n: 0 }
-      cells.set(key, a)
+    if (key !== last) {
+      last = key
+      a = cells.get(key)
+      if (!a) {
+        a = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, n: 0 }
+        cells.set(key, a)
+      }
     }
     a.x += x - ox
     a.y += y - oy
@@ -346,22 +342,31 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null
 // two points with fewer than two of its 26 neighbours occupied, as cloudEdit.js
 // removeIsolated judges them. A mask, not a new cloud: only the occupied cells take
 // memory, where the clouds of a large project would be copied once more. Leaves `keep` as
-// it is when no point would stay. → the points unmarked.
+// it is when no point would stay. `box`: as in subsampleForMesh. → the points unmarked.
 const LONE_MAX_POINTS = 2
 const LONE_MIN_NEIGHBOURS = 2
-export function maskIsolated(pos, keep, cell) {
-  const pack = packingFor(pos, cell, keep)
+export function maskIsolated(pos, keep, cell, box = boxOf(pos, keep)) {
+  const pack = packingOf(box, cell)
   const { bx, by, bz } = pack
   const inv = 1 / cell
   const counts = pack.packed ? createCellIndex() : mapIndex()
   const at = (i, d, base) => Math.floor(pos[i * 3 + d] * inv) - base
+  // Marks in `keep` while it is judged: the first points of each cell, of which alone a lone
+  // point can be one, and the lone among them.
+  const FIRST = 2
+  const LONE = 3
   let points = 0,
-    lone = 0
+    lone = 0,
+    full // the last cell seen that has too many points to be lone
   for (let i = 0; i < keep.length; i++) {
     if (!keep[i]) continue
     points++
     const key = cellKey(pack, at(i, 0, bx), at(i, 1, by), at(i, 2, bz))
-    counts.set(key, Math.min(LONE_MAX_POINTS + 1, counts.get(key, 0) + 1))
+    if (key === full) continue
+    const before = counts.get(key, 0)
+    if (before <= LONE_MAX_POINTS) counts.set(key, before + 1)
+    else full = key
+    if (before < LONE_MAX_POINTS) keep[i] = FIRST
   }
   const isLone = (i) => {
     const [cx, cy, cz] = [at(i, 0, bx), at(i, 1, by), at(i, 2, bz)]
@@ -372,12 +377,11 @@ export function maskIsolated(pos, keep, cell) {
         for (let dz = -1; dz <= 1; dz++) if (counts.get(cellKey(pack, cx + dx, cy + dy, cz + dz), 0) > 0) occupied++
     return occupied < LONE_MIN_NEIGHBOURS
   }
-  const LONE = 2
-  for (let i = 0; i < keep.length; i++)
-    if (keep[i] && isLone(i)) {
-      keep[i] = LONE
-      lone++
-    }
+  for (let i = 0; i < keep.length; i++) {
+    if (keep[i] !== FIRST) continue
+    keep[i] = isLone(i) ? LONE : 1
+    if (keep[i] === LONE) lone++
+  }
   const mark = lone < points ? 0 : 1
   if (lone) for (let i = 0; i < keep.length; i++) if (keep[i] === LONE) keep[i] = mark
   return mark ? 0 : lone
@@ -412,30 +416,14 @@ export function robustBox(pos, { quantiles = [0.01, 0.99], margin = 0.25, sample
 export function estimatePointSpacing(pos, sampleMax = 20000) {
   const n = pos.length / 3
   if (n < 2) return 0
-  let minx = Infinity,
-    miny = Infinity,
-    minz = Infinity,
-    maxx = -Infinity,
-    maxy = -Infinity,
-    maxz = -Infinity
-  for (let i = 0; i < n; i++) {
-    const x = pos[i * 3],
-      y = pos[i * 3 + 1],
-      z = pos[i * 3 + 2]
-    if (x < minx) minx = x
-    if (x > maxx) maxx = x
-    if (y < miny) miny = y
-    if (y > maxy) maxy = y
-    if (z < minz) minz = z
-    if (z > maxz) maxz = z
-  }
+  const box = boxOf(pos)
   // Surface assumption: N points over the two largest extents' area.
-  const ext = [maxx - minx, maxy - miny, maxz - minz].sort((a, b) => b - a)
+  const ext = box.max.map((v, d) => v - box.min[d]).sort((a, b) => b - a)
   let cell = Math.sqrt(Math.max(ext[0] * ext[1], ext[0] * ext[0] * 1e-12) / n)
   if (!(cell > 0)) return 0
   const stride = Math.max(1, Math.floor(n / sampleMax))
   for (let attempt = 0; attempt < 8; attempt++, cell *= 2) {
-    const pack = packingFor(pos, cell)
+    const pack = packingOf(box, cell)
     const inv = 1 / cell
     // Up to one cell per point: typed, since an imported cloud can pass a Map's 2^24.
     const head = pack.packed ? createCellIndex(Math.min(n, 1 << 22)) : mapIndex()
@@ -817,7 +805,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
       )
     }
   }
-  const extent = extentOf(boxOf(srcPos, keep))
+  let kept = boxOf(srcPos, keep)
+  const extent = extentOf(kept)
 
   // 3. Depth: Auto from the cloud (autoMeshDepth), or the one set.
   const fixed = cfg.depth > 0 ? cfg.depth >>> 0 : 0
@@ -861,9 +850,10 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
 
   // 4. Stray-point pre-filter.
   if (cfg.isolatedCellLeaves > 0 && leaf > 0 && srcCount > 0) {
-    const lone = maskIsolated(srcPos, keep, leaf * cfg.isolatedCellLeaves)
+    const lone = maskIsolated(srcPos, keep, leaf * cfg.isolatedCellLeaves, kept)
     srcCount -= lone
     if (lone) {
+      kept = boxOf(srcPos, keep)
       onLog(
         `Mesh: removed ${lone.toLocaleString('en')} isolated points before the solve ` +
           `(cells of ${cfg.isolatedCellLeaves} leaves, ${fmt(leaf * cfg.isolatedCellLeaves)})`,
@@ -874,11 +864,10 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   }
 
   // 5. Subsample with support weights, relative to a local origin.
-  const kept = boxOf(srcPos, keep)
   const origin = kept.min.map((v, d) => (v + kept.max[d]) / 2)
-  const inCell = meshInputCell(srcPos, depth, cfg.inputLeafCellsPerPoint, keep)
+  const inCell = meshInputCell(extentOf(kept), depth, cfg.inputLeafCellsPerPoint)
   const thin = inCell > spacing * 1.01
-  const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep)
+  const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep, kept)
   const inCount = sub.pos.length / 3
   if (thin && inCount < srcCount) {
     onLog(

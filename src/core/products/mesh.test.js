@@ -292,7 +292,7 @@ describe('generateMesh', () => {
       { depth: 1, mergeCell: 0.001, distanceTrim: 6, ...plain },
       () => {},
     )
-    expect(seen.trimDist).toBeCloseTo(6 * meshInputCell(d.pos, 1, MESH_TUNING.inputLeafCellsPerPoint), 9)
+    expect(seen.trimDist).toBeCloseTo(6 * meshInputCell(10, 1, MESH_TUNING.inputLeafCellsPerPoint), 9)
   })
 
   it('lowers a depth the input spacing cannot use, and logs why', () => {
@@ -465,15 +465,13 @@ describe('parseMeshStats', () => {
 
 describe('meshInputCell', () => {
   it('ties the input cell to the octree leaf width (extent / 2^depth)', () => {
-    const pos = Float32Array.from([0, 0, 0, 8, 0, 0]) // extent 8
-    expect(meshInputCell(pos, 3, 1)).toBeCloseTo(1) // 8 / 2^3
-    expect(meshInputCell(pos, 3, 2)).toBeCloseTo(2) // ×2 leaf cells per point
+    expect(meshInputCell(8, 3, 1)).toBeCloseTo(1) // 8 / 2^3
+    expect(meshInputCell(8, 3, 2)).toBeCloseTo(2) // ×2 leaf cells per point
   })
 
   it('returns 0 for a degenerate cloud or non-positive depth', () => {
-    expect(meshInputCell(new Float32Array(0), 8)).toBe(0)
-    expect(meshInputCell(Float32Array.from([1, 1, 1, 1, 1, 1]), 8)).toBe(0) // no extent
-    expect(meshInputCell(Float32Array.from([0, 0, 0, 1, 0, 0]), 0)).toBe(0)
+    expect(meshInputCell(0, 8)).toBe(0)
+    expect(meshInputCell(1, 0)).toBe(0)
   })
 })
 
@@ -608,6 +606,20 @@ describe('maskIsolated', () => {
     expect(lone).toBeGreaterThan(100)
     expect(lone).toBe(1200 - expected.count)
     expect(kept).toEqual(expected.pos)
+  })
+
+  it('judges a cell by its points, however they are ordered, and a point left out before by none', () => {
+    // Cells far apart with one to four points, in turns; the last point is out already.
+    const xs = [0, 10, 20, 30, 10, 20, 30, 20, 30, 30, 0]
+    const keep = Uint8Array.from(xs, (_, i) => (i < 10 ? 1 : 0))
+    expect(maskIsolated(Float32Array.from(xs.flatMap((x) => [x, 0, 0])), keep, 1)).toBe(3)
+    expect([...keep]).toEqual(xs.map((x, i) => (x >= 20 && i < 10 ? 1 : 0)))
+  })
+
+  it('takes out the points at infinity where they make the cell endless', () => {
+    const keep = new Uint8Array(4).fill(1)
+    expect(maskIsolated(Float32Array.of(0, 0, 0, 1, 0, 0, 2, 0, 0, Infinity, 0, 0), keep, Infinity)).toBe(1)
+    expect([...keep]).toEqual([1, 1, 1, 0])
   })
 
   it('leaves the cloud as it is when no point would stay', () => {

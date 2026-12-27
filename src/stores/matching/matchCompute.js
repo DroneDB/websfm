@@ -76,6 +76,7 @@ export function createMatchCompute({
   let splitLanes = 0
   const pairs = { [GPU]: 0, [CPU]: 0 }
   let cpuCompared = 0,
+    cpuTaken = 0, // pairs the CPU has started beside the GPU
     verifyMs = 0
   // The two rates the CPU's last pairs go by (cpuTakes).
   let gpuRate = 0,
@@ -179,6 +180,7 @@ export function createMatchCompute({
     from: now(),
     compared: gpuRun.stats().compared,
     cpuCompared,
+    cpuTaken,
     verifyMs,
     gpuPairs: pairs[GPU],
     cpuPairs: pairs[CPU],
@@ -204,7 +206,11 @@ export function createMatchCompute({
     } else {
       // Every one of the CPU's lanes has done a pair, or the limit is reached.
       const done = pairs[CPU] - window.cpuPairs
-      if (ms >= MIN_WINDOW_MS && (done >= lanes().cpu || ms >= limitMs)) afterBoth(ms, stats)
+      const lanesBusy = lanes().cpu
+      if (ms < MIN_WINDOW_MS || (done < lanesBusy && ms < limitMs)) return
+      // Where the CPU left the last pairs to the GPU (cpuTakes), nothing was timed.
+      if (cpuTaken - window.cpuTaken < lanesBusy) window = null
+      else afterBoth(ms, stats)
     }
   }
 
@@ -215,7 +221,12 @@ export function createMatchCompute({
     },
     lanes,
     /** The matcher of a pair that `side` took; null: the pool, as without a GPU. */
-    route: (side) => (side === GPU ? gpuRun : running === BOTH ? cpuRoute : null),
+    route(side) {
+      if (side === GPU) return gpuRun
+      if (running !== BOTH) return null
+      cpuTaken++
+      return cpuRoute
+    },
     /** The GPU's share of a fixed split, or null. */
     gpuShare: () => (running === BOTH ? decision.gpuShare : null),
     /**

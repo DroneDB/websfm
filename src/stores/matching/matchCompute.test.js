@@ -52,9 +52,13 @@ function setup({ gpuMs = 1, cpuMs = 1000, forced = null, share = 0.5, entry, res
 }
 
 const CPU_DESC = new Uint8Array(128 * 1000)
-const cpuPair = async (compute) => {
-  await compute.route(CPU).match(CPU_DESC, CPU_DESC, { dim: 128 }, {})
-  compute.pairDone(CPU, {})
+// The CPU takes `n` pairs, one a lane, and they end.
+const cpuPairs = async (compute, n) => {
+  const routes = Array.from({ length: n }, () => compute.route(CPU))
+  for (const route of routes) {
+    await route.match(CPU_DESC, CPU_DESC, { dim: 128 }, {})
+    compute.pairDone(CPU, {})
+  }
 }
 
 describe('createMatchCompute, with no rates kept', () => {
@@ -95,7 +99,7 @@ describe('createMatchCompute, with no rates kept', () => {
     gpuPairs(101)
     expect(compute.split()).toEqual({ gpuShare: null })
     // Beside the CPU the GPU is slowed to less than the two would add.
-    for (let k = 0; k < 7; k++) await cpuPair(compute)
+    await cpuPairs(compute, 7)
     clock.t += 2000
     gpu.compared += PAIR
     compute.pairDone(GPU, {})
@@ -108,10 +112,18 @@ describe('createMatchCompute, with no rates kept', () => {
     expect(setup({ entry: kept.profile.rates.match }).compute.backend).toBe(GPU)
   })
 
+  it('keeps no rate of a split that the last pairs gave nothing to time', () => {
+    const { gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
+    gpuPairs(101)
+    // The CPU takes no pair: the GPU ends the pass alone, past the limit.
+    gpuPairs(1200)
+    expect(kept.profile.rates.match.both).toBeUndefined()
+  })
+
   it('counts each processor and names the reason', async () => {
     const { compute, gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
     gpuPairs(150)
-    await cpuPair(compute)
+    await cpuPairs(compute, 1)
     expect(compute.units()).toEqual({ gpu: 150, cpu: 1 })
     expect(compute.summary()).toContain('150 pairs on the GPU, 1 on the CPU; adapter test gpu, 8 workers')
     expect(compute.summary()).toContain(`(reason ${REASONS.splitFaster})`)

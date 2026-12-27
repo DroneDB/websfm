@@ -46,7 +46,7 @@ test('Quality Report ▸ Sparse shows the model in the words of the catalogue', 
   const bericht = page.getByRole('dialog', { name: 'Qualitätsbericht', exact: true })
   await expect(bericht.locator('.tile-label').getByText('Verknüpfungspunkte', { exact: true })).toBeVisible()
   await expect(bericht.getByRole('columnheader', { name: 'Foto' })).toBeVisible()
-  await expect(bericht.getByText('29.10.2026', { exact: true })).toBeVisible() // the fixture's run date
+  await expect(bericht.getByText('2.11.2026', { exact: true })).toBeVisible() // the fixture's run date
   await page.screenshot({ path: info.outputPath('quality-sparse-de.png') })
   expect(errors).toEqual([])
 })

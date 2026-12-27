@@ -5,7 +5,7 @@ import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import * as opfs from '../utils/opfs.js'
 import { mapConcurrent } from '../utils/concurrency.js'
-import { canMakeDescriptorsAgain, completesWorkflow, intermediateFiles } from '../core/intermediates.js'
+import { canMakeDescriptorsAgain, completesWorkflow, filesInBoth, intermediateFiles } from '../core/intermediates.js'
 import { pluralize } from '../core/textFormat.js'
 import { msg } from '../core/i18n/msg.js'
 import { cancelPendingConfirm, confirmDialog } from './useConfirmations.js'
@@ -33,14 +33,16 @@ export function useIntermediateFiles() {
   const select = (files) =>
     intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map((img) => img.uuid)))
 
-  async function measure(projectId) {
+  // The open project's files, as they are now.
+  async function listFiles(projectId) {
     const files = []
     if (projectId && projects.isPersisting) {
       // A photo that cannot be read any more is marked so here, and keeps its descriptors.
       await imagesStore.probeImageSources()
-      for await (const { relPath, file } of opfs.walkProjectFiles(projectId)) files.push({ relPath, bytes: file.size })
+      for await (const { relPath, file } of opfs.walkProjectFiles(projectId))
+        files.push({ relPath, bytes: file.size, modified: file.lastModified })
     }
-    return select(files)
+    return files
   }
 
   async function remove(projectId, found) {
@@ -86,17 +88,19 @@ export function useIntermediateFiles() {
       danger: true,
     })
 
+  function nothing() {
+    log('There are no intermediate files to delete', 'info', 'Project')
+    showToast(t('intermediates.none'), { kind: 'info' })
+    return false
+  }
+
   // The command (ribbon, console, Project Settings): no run starts from the measuring to
   // the last file. → true when something was deleted.
   const requestDeletion = () =>
     withoutRuns(TITLE, async () => {
       const projectId = projects.currentProjectId
-      const found = await measure(projectId)
-      if (!found.bytes) {
-        log('There are no intermediate files to delete', 'info', 'Project')
-        showToast(t('intermediates.none'), { kind: 'info' })
-        return false
-      }
+      const found = select(await listFiles(projectId))
+      if (!found.bytes) return nothing()
       if (!(await ask(found))) return false
       await remove(projectId, found)
       return true
@@ -104,7 +108,8 @@ export function useIntermediateFiles() {
 
   // The offer after a workflow may stand for hours with nobody there, so it shuts no run
   // out: a run that starts (or another project) withdraws it, as what it says is then no
-  // longer true.
+  // longer true. A yes covers the files it was asked about: they are measured again once
+  // no run can start, and one written since stays.
   async function offer() {
     const projectId = projects.currentProjectId
     let asking = false,
@@ -117,16 +122,22 @@ export function useIntermediateFiles() {
       },
       { flush: 'sync' },
     )
-    let found, yes
+    let asked, yes
     try {
-      found = await measure(projectId)
+      asked = await listFiles(projectId)
+      const found = select(asked)
       if (withdrawn || !found.bytes) return
       asking = true
       yes = await ask(found)
     } finally {
       unwatch()
     }
-    if (yes && !withdrawn) await withoutRuns(TITLE, () => remove(projectId, found))
+    if (!yes || withdrawn) return
+    await withoutRuns(TITLE, async () => {
+      const found = select(filesInBoth(asked, await listFiles(projectId)))
+      if (found.bytes) await remove(projectId, found)
+      else nothing()
+    })
   }
 
   const logged = (work) =>
@@ -141,11 +152,11 @@ export function useIntermediateFiles() {
     await logged(
       withoutRuns(TITLE, async () => {
         const projectId = projects.currentProjectId
-        const found = await measure(projectId)
+        const found = select(await listFiles(projectId))
         if (found.bytes) await remove(projectId, found)
       }),
     )
   }
 
-  return { select, requestDeletion, afterWorkflow }
+  return { select, requestDeletion, offer, afterWorkflow }
 }

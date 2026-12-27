@@ -69,6 +69,8 @@ export default {
   opened: 'Projekt geöffnet',
   deleteFailed: 'Projekt konnte nicht gelöscht werden',
   exportFailed: 'Export fehlgeschlagen',
+  exportIncomplete: 'Exportiert, aber Teile fehlen',
+  exportIncompleteDetail: 'Die Konsole sagt, was in der Datei fehlt.',
   offline: 'WebSfM ist bereit für die Offline-Nutzung',
   targetsPlaced: '{n, plural, one {# Zielmarke gesetzt} other {# Zielmarken gesetzt}}',
   targetsCheck: 'Prüfen Sie sie in GCPs bearbeiten und georeferenzieren Sie dann erneut.',

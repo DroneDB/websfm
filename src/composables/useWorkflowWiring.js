@@ -22,7 +22,7 @@ import { useQualityReport } from './useQualityReport.js'
 import { useWorkflowRunner } from './useWorkflowRunner.js'
 import { useCloudToolRequests } from './useCloudToolRequests.js'
 import { useAutoMaskRun } from './useAutoMaskRun.js'
-import { workflowGoesOn } from './useRunLock.js'
+import { workflowGoesOn, workflowUnderWay } from './useRunLock.js'
 import { msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
 import { t, tx } from './useI18n.js'
@@ -489,6 +489,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive, afterRun }
     (on) => (workflowGoesOn.value = on),
     { flush: 'sync' },
   )
+  watch(workflowRunning, (on) => (workflowUnderWay.value = on), { flush: 'sync' })
 
   function addNewWorkflow() {
     addWorkflow(createWorkflow('Untitled workflow'))

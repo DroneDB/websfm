@@ -74,7 +74,7 @@ describe('useWorkflowRunner', () => {
       openInteractive: vi.fn(),
       recordRun: vi.fn(),
       afterRun: async ({ outcome }) => {
-        await new Promise((resolve) => setTimeout(resolve, 5))
+        await Promise.resolve()
         order.push(outcome)
       },
     })

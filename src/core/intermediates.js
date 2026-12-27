@@ -35,10 +35,9 @@ export function canDetectAgain(img) {
 /**
  * Whether its descriptors can be made again as they were (the detector gives the same
  * result each time), so they may be deleted: also the mask is the one they were detected
- * under. A record from before masks were kept says none, so a masked photo keeps its own.
+ * under. A record that does not say which that was cannot promise it, and keeps its own.
  */
-export const canMakeDescriptorsAgain = (img) =>
-  canDetectAgain(img) && (img.detectSettings.maskKey ?? null) === maskKeyOf(img)
+export const canMakeDescriptorsAgain = (img) => canDetectAgain(img) && img.detectSettings.maskKey === maskKeyOf(img)
 
 const given = (key, value) => (value == null ? {} : { [key]: value })
 
@@ -68,6 +67,20 @@ export function replayDetectSettings(img) {
   }
   if (siftNeedsTiles(img.meta.width, img.meta.height, settings)) settings.tiling = 'auto'
   return settings
+}
+
+/**
+ * Of `now`, the files that were in `asked` too and have not been written since (both
+ * [{ relPath, bytes, modified }]): what a yes to a question about `asked` still covers.
+ * The depth maps go as one set, and so do a photo's descriptor files: where one is new,
+ * all stay.
+ */
+export function filesInBoth(asked, now) {
+  const key = (f) => `${f.relPath}|${f.bytes}|${f.modified}`
+  const set = ({ relPath }) => (DEPTH_FILE.test(relPath) ? 'depth maps' : DESCRIPTOR_FILE.exec(relPath)?.[1])
+  const had = new Set(asked.map(key))
+  const changed = new Set(now.filter((f) => !had.has(key(f))).map(set))
+  return now.filter((f) => had.has(key(f)) && !changed.has(set(f)))
 }
 
 /**

@@ -36,7 +36,7 @@ beforeEach(async () => {
     kpStatus: 'done',
     kpCount: 1,
     detectScale: 1,
-    detectSettings: { maxDim: 100 },
+    detectSettings: { maxDim: 100, maskKey: null },
     meta: { width: 100, height: 100 },
     url: 'data:,photo',
     computeUrl: 'data:,photo',
@@ -67,7 +67,6 @@ const files = async () =>
 
 // The runs of the window, whose slot a deletion shuts.
 const pipeline = () => usePipeline({ images: ref([]) })
-const settled = () => new Promise((resolve) => setTimeout(resolve, 20))
 
 const KEPT = ['depthmaps/own.png', 'descriptors/imported.u8', 'keypoints/imported.bin', 'keypoints/own.bin']
 const all = () =>
@@ -76,32 +75,47 @@ const all = () =>
     .sort()
 
 describe('after a complete workflow', () => {
-  it('asks, and deletes nothing without a yes', async () => {
-    vi.mocked(confirmDialog).mockResolvedValue(false)
+  it('offers it, and the workflow ends without the answer', async () => {
+    const asked = new Promise((resolve) => vi.mocked(confirmDialog).mockImplementation(() => new Promise(resolve)))
     await useIntermediateFiles().afterWorkflow(completed)
-    await vi.waitFor(() => expect(confirmDialog).toHaveBeenCalledTimes(1))
-    await settled()
+    await asked
+    expect(await files()).toEqual(all())
+  })
+  it('deletes nothing without a yes', async () => {
+    vi.mocked(confirmDialog).mockResolvedValue(false)
+    await useIntermediateFiles().offer()
+    expect(confirmDialog).toHaveBeenCalledTimes(1)
     expect(await files()).toEqual(all())
   })
   it('deletes on a yes what a later step makes again, and keeps the rest', async () => {
     vi.mocked(confirmDialog).mockResolvedValue(true)
     const recon = useReconstructionStore()
     recon.depthMapsMeta = [{ uuid: 'own' }]
-    await useIntermediateFiles().afterWorkflow(completed)
-    await vi.waitFor(async () => expect(await files()).toEqual(KEPT))
+    await useIntermediateFiles().offer()
+    expect(await files()).toEqual(KEPT)
     expect(recon.depthMapCount).toBe(0)
+  })
+  it('takes a yes for the files it was about, not for those written since', async () => {
+    vi.mocked(confirmDialog).mockImplementation(async () => {
+      await opfs.saveDescriptors('p1', 'own', new Uint8Array(128))
+      return true
+    })
+    await useIntermediateFiles().offer()
+    expect(await files()).toEqual([...KEPT, 'descriptors/own.u8'].sort())
   })
   it('withdraws the offer when a run starts, and leaves its files', async () => {
     const real = await vi.importActual('./useConfirmations.js')
-    vi.mocked(confirmDialog).mockImplementation(real.confirmDialog)
-    await useIntermediateFiles().afterWorkflow(completed)
-    await vi.waitFor(() => expect(real.confirmOpen.value).toBe(true))
-    const run = pipeline().progress.open('Dense Model', 1, null)
+    let run = null
+    vi.mocked(confirmDialog).mockImplementation((question) => {
+      const answer = real.confirmDialog(question)
+      run = pipeline().progress.open('Dense Model', 1, null)
+      return answer
+    })
+    await useIntermediateFiles().offer()
     expect(run).not.toBeNull()
     expect(real.confirmOpen.value).toBe(false)
-    await run.close()
-    await settled()
     expect(await files()).toEqual(all())
+    await run.close()
   })
   it('deletes without asking when the setting says so', async () => {
     useUiSettings().setDeleteIntermediates(true)
@@ -176,11 +190,31 @@ describe('the command', () => {
     await useIntermediateFiles().requestDeletion()
     expect(await files()).toEqual([...KEPT, 'descriptors/own.u8'].sort())
   })
+  it('that fails lets the runs go only when no file is being deleted any more', async () => {
+    vi.mocked(confirmDialog).mockResolvedValue(true)
+    const images = useImagesStore()
+    images.images = [...images.images, { ...images.images[0], id: 'i3', uuid: 'other', name: 'other.jpg' }]
+    await opfs.saveDescriptors('p1', 'other', new Uint8Array(128))
+    const { progress } = pipeline()
+    let run = 'not tried'
+    const spy = vi.spyOn(opfs, 'deleteDescriptors').mockImplementation(async (_p, uuid) => {
+      if (uuid === 'own') throw new Error('disk')
+      // Long after the error could have reached the lock.
+      for (let turn = 0; turn < 200; turn++) await null
+      run = progress.open('Match Features', 1, null)
+    })
+    await expect(useIntermediateFiles().requestDeletion()).rejects.toThrow('disk')
+    spy.mockRestore()
+    expect(run).toBeNull()
+  })
   it('cut short, leaves no stopped run that would continue from deleted maps', async () => {
     vi.mocked(confirmDialog).mockResolvedValue(true)
     const spy = vi.spyOn(opfs, 'deleteDepthPlanes').mockRejectedValue(new Error('tab closed'))
     await expect(useIntermediateFiles().requestDeletion()).rejects.toThrow('tab closed')
     spy.mockRestore()
     expect(await opfs.loadRunJournal('p1', 'depth')).toBeNull()
+    const run = pipeline().progress.open('Dense Model', 1, null)
+    expect(run).not.toBeNull()
+    await run.close()
   })
 })

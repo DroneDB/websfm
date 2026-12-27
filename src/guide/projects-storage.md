@@ -72,14 +72,14 @@ them often frees a large part of a project.
   **Settings ▸ Storage ▸ Delete intermediate files after a workflow** on, it deletes them
   without asking. A failed or cancelled run deletes nothing.
 - **At any time:** **Other ▸ Delete Intermediates**, the button in **Project settings ▸
-  Project storage**, or `delete intermediates` in the console. It waits while a run goes,
-  and no run starts until you have answered and the files are gone.
+  Project storage**, or `delete intermediates` in the console. It waits while a run goes
+  or a workflow is paused, and no run starts until you have answered and the files are gone.
 
 What stays: photos, keypoints, matches, the sparse model, control points, masks,
 measurements, imported and edited clouds, and every cloud, DEM, orthophoto, mesh, texture
 and classification. The depth previews of the photo view stay too. Descriptors that
 cannot be made again stay: those of imported features, of a photo whose original is not
-here, and of one whose mask changed since detection.
+here, and of one whose mask changed since detection or is not on record for it.
 
 What is calculated again, and when:
 
@@ -91,7 +91,7 @@ What is calculated again, and when:
   each was detected with. When a photo cannot be detected again as before (its original is
   gone, its mask changed since, or another version detected it), the step names it and
   stops before it changes anything: bring the original back, or run **Detect Features** and
-  **Match Features** again.
+  **Match Features** again. The export goes on and says what is missing from its file.
 
 **Clear derived data** in the same dialog is more: it also deletes the DEMs and
 orthophotos.

@@ -28,6 +28,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **An SfM project export says when something is missing.** The COLMAP, NVM and OpenMVG exports show their progress and can be cancelled, no run or other project starts while they read the project, and a file without some photos, keypoints, descriptors or matches ends with a warning that names them. A cancelled export of undistorted images writes no file.
 
 - **A step no longer stands still for ever.** An orthophoto on a small memory budget, or the level-of-detail octree of a point cloud, could stop without an error while it opened a temporary file, because Chrome can lose its answer. It now always gets one.
 - **A graphics card that is slow to answer is no longer taken as missing.** WebSfM asks for it again for a few seconds, and a WebGPU that only renders in software is treated as no graphics card: the steps run on the processor, and the browser warning and System info say that WebGPU is not available. FlexGlue, which needs a graphics card, says so before it downloads its models.

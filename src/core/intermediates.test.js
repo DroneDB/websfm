@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { canMakeDescriptorsAgain, completesWorkflow, intermediateFiles, replayDetectSettings } from './intermediates.js'
+import {
+  canMakeDescriptorsAgain,
+  completesWorkflow,
+  filesInBoth,
+  intermediateFiles,
+  replayDetectSettings,
+} from './intermediates.js'
 
 const file = (relPath, bytes = 10) => ({ relPath, bytes })
 
@@ -39,13 +45,36 @@ describe('intermediateFiles', () => {
   })
 })
 
+describe('filesInBoth', () => {
+  const at = (relPath, modified = 1) => ({ ...file(relPath), modified })
+  const asked = [at('depthmaps/a.depth.bin'), at('descriptors/a.u8'), at('descriptors/b.u8'), at('descriptors/c.u8')]
+  it.each([
+    ['the same files', asked, asked],
+    [
+      'a file that went, one that came and one written since',
+      [asked[1], at('descriptors/c.u8', 2), at('descriptors/d.u8')],
+      [asked[1]],
+    ],
+    ['a depth map that came: the set stays', [...asked, at('depthmaps/b.depth.bin', 2)], asked.slice(1)],
+    ['a second file of a photo: both stay', [...asked, at('descriptors/a.bin', 2)], [asked[0], asked[2], asked[3]]],
+  ])('%s', (_, now, expected) => {
+    expect(filesInBoth(asked, now)).toEqual(expected)
+  })
+})
+
 const detected = {
   kpStatus: 'done',
   kpCount: 5,
   detector: null,
   detectScale: 0.4,
   meta: { width: 6000, height: 4000 },
-  detectSettings: { maxDim: 2400, maxDimMode: 'absolute', maxKeypoints: 8000, maxKeypointsEffective: 9000 },
+  detectSettings: {
+    maxDim: 2400,
+    maxDimMode: 'absolute',
+    maxKeypoints: 8000,
+    maxKeypointsEffective: 9000,
+    maskKey: null,
+  },
 }
 
 describe('canMakeDescriptorsAgain', () => {
@@ -56,6 +85,7 @@ describe('canMakeDescriptorsAgain', () => {
     ['a learned detector', { detector: 'superpoint' }, false],
     ['a photo whose original is not here', { sourceMissing: true }, false],
     ['a photo that can no longer be read', { previewFailReason: 'source-lost' }, false],
+    ['a record that says nothing of a mask', { detectSettings: { maxDim: 2400 } }, false],
     ['a mask set since', { mask: {}, maskHash: 'b' }, false],
     ['a mask removed since', { detectSettings: { ...detected.detectSettings, maskKey: 'a' } }, false],
     [

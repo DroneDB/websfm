@@ -25,7 +25,7 @@ import { mapConcurrent } from '../../utils/concurrency.js'
 import { msg } from '../../core/i18n/msg.js'
 import { formatBytes } from '../../core/formatBytes.js'
 import { withMemoryStep } from '../memory.js'
-import { pluralize } from '../../core/textFormat.js'
+import { nameList, pluralize } from '../../core/textFormat.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
 // Feature detection on the image records, split out of useImagesStore: one image
@@ -203,8 +203,8 @@ export function createDetection({
             ? { overlap: settings.overlap }
             : {}),
           ...(settings.faintRetry === false ? { faintRetry: false } : {}),
-          // The mask it was detected under (core/maskKey.js). Absent ⇒ none.
-          ...(maskKey ? { maskKey } : {}),
+          // The mask it was detected under (core/maskKey.js), null for none. Absent ⇒ unknown.
+          maskKey,
           // Clockwise quarter turns the raster was detected at (core/features/turn.js):
           // LightGlue reads this photo's keypoints turned. Absent ⇒ 0.
           turn: settings.turn || 0,
@@ -559,7 +559,7 @@ export function createDetection({
       result.failed = without.map((img) => img.name)
       log(
         `${pluralize(without.length, 'photo')} without descriptors cannot be detected again, as the original or the ` +
-          `record of the detection is not here: ${namesOf(result.failed)}. Bring the originals back`,
+          `record of the detection is not here: ${nameList(result.failed)}. Bring the originals back`,
         'error',
         'Detection',
       )
@@ -615,7 +615,7 @@ export function createDetection({
       const differ = result.failed.slice(without.length)
       log(
         `The descriptors of ${pluralize(differ.length, 'photo')} could not be made again as they were ` +
-          `(${namesOf(differ)}; a mask changed since detection, or another version detected them). ` +
+          `(${nameList(differ)}; a mask changed since detection, or another version detected them). ` +
           'Run Detect Features on them again, then Match Features',
         'error',
         'Detection',
@@ -639,10 +639,6 @@ export function createDetection({
     restoreDescriptors,
   }
 }
-
-// The first photos of a list by name, for a log line.
-const namesOf = (names) =>
-  names.slice(0, 5).join(', ') + (names.length > 5 ? `, +${(names.length - 5).toLocaleString('en')} more` : '')
 
 // Bit for bit: the detector is deterministic, so anything else is another detection.
 function sameBytes(a, b) {

@@ -184,6 +184,7 @@ export default {
     targets: 'Detecting Targets',
     videoFrames: 'Extracting video frames',
     importCloud: 'Importing point cloud',
+    sfmProject: 'Exporting the SfM project',
     undistorted: 'Exporting {n, plural, one {# undistorted image} other {# undistorted images}}',
   },
   failed: '{title} failed',

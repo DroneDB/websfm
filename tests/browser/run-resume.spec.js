@@ -614,5 +614,26 @@ test('deleted intermediate files are made again as they were', async ({ page, br
   expect(await savedMaps(page, id)).toEqual(maps)
   await app('runReconstruct')
   expect(await model()).toEqual(before)
+
+  // After a workflow that made a cloud from the maps: by the setting, which its caller
+  // waits for, then by a yes to the offer. The maps are made again in between.
+  const workflow = (deleteThem) =>
+    page.evaluate(async (deleteThem) => {
+      const { useUiSettings } = await import('/src/composables/useUiSettings.js')
+      const { createWorkflow } = await import('/src/core/workflow.js')
+      useUiSettings().setDeleteIntermediates(deleteThem)
+      const recipe = createWorkflow('Cloud', ['compute-depth', 'dense'])
+      Object.assign(recipe.defaults, { warningPolicy: 'continue', reusePolicy: 'rerun' })
+      Object.assign(recipe.blocks[0].settings, { quality: 'low', method: 'fast' })
+      return document.querySelector('#app').__vue_app__._instance.setupState.workflowRunner.start(recipe)
+    }, deleteThem)
+  expect(await workflow(true)).toBe(true)
+  expect(await intermediates()).toBe(0)
+  await expect(ask).toHaveCount(0)
+  expect(await workflow(false)).toBe(true)
+  await expect(ask).toContainText('Depth maps of 5 photos')
+  expect(await intermediates()).toBeGreaterThan(5)
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect.poll(intermediates).toBe(0)
   expect(errors).toEqual([])
 })

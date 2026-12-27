@@ -308,15 +308,17 @@ onMounted(measure)
           </div>
           <button
             class="btn danger"
-            :disabled="clearing || measuring || !derivedBytes"
+            :disabled="busy || clearing || measuring || !derivedBytes"
             :title="
-              clearing
-                ? t('projectSettings.storage.clearing')
-                : measuring
-                  ? t('projectSettings.storage.measuring')
-                  : !derivedBytes
-                    ? t('projectSettings.storage.nothing')
-                    : null
+              busy
+                ? t('projectSettings.capture.busy')
+                : clearing
+                  ? t('projectSettings.storage.clearing')
+                  : measuring
+                    ? t('projectSettings.storage.measuring')
+                    : !derivedBytes
+                      ? t('projectSettings.storage.nothing')
+                      : null
             "
             @click="onClearDerived"
           >

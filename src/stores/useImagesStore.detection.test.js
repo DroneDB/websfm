@@ -200,11 +200,12 @@ it.each([
 })
 
 it('records the mask a photo was detected under', async () => {
-  const store = setup(1)
+  const store = setup(2)
   Object.assign(store.images[0], { mask: { blob: new Blob() }, maskHash: 'm1' })
   detectKeypoints.mockResolvedValue(result())
   await store.detectAll({ maxDim: 1200 })
   expect(store.images[0].detectSettings.maskKey).toBe('m1')
+  expect(store.images[1].detectSettings.maskKey).toBeNull()
 })
 
 it('detects nothing when no descriptors are missing', async () => {

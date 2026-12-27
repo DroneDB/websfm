@@ -17,16 +17,16 @@ import { DENSE_TUNING } from '../../core/tuning.js'
 const BATCH = 4
 
 /**
- * The workers the filter may have beside the pass, and what each holds: none on a machine
- * whose cores the pass needs, and no more than an eighth of the budget, or where a map's
- * views do not fit one worker at once. → { workers, perWorker }
+ * The workers the filter may have beside the pass, and what each holds. One for every four
+ * logical processors, none below eight: the pass needs the rest for the worker that feeds
+ * the GPU, its helpers and the page, and more judging beside it made its GPU work wait.
+ * None either where they would need over an eighth of the budget, or where a map's views
+ * do not fit one worker at once. → { workers, perWorker }
  */
 export function workersBeside({ maps, planeBytes, budget }) {
   const cores = globalThis.navigator?.hardwareConcurrency ?? 1
-  // The page, the worker that feeds the GPU and its helpers come first.
-  const spare = cores - 2 - DENSE_TUNING.depthHelperWorkers
-  const most = Math.max(0, Math.min(DENSE_TUNING.filterOverlapWorkers, POOL_SIZE - 1, spare))
-  if (!most) return { workers: 0, perWorker: 0 }
+  const most = cores < 8 ? 0 : Math.min(DENSE_TUNING.filterOverlapWorkers, POOL_SIZE - 1, Math.floor(cores / 4))
+  if (!(most > 0)) return { workers: 0, perWorker: 0 }
   const views = DENSE_TUNING.filterMaxViews > 0 ? Math.min(maps - 1, DENSE_TUNING.filterMaxViews) : maps - 1
   const split = filterSplit({ n: maps, views, planeBytes, budget: budget / 8, poolSize: most, mapsPerWorker: 1 })
   const fits = !split.byView && split.workers * split.perWorker <= budget / 8

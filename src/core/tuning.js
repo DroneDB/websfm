@@ -1545,9 +1545,9 @@ export const DENSE_TUNING = {
   // worker's candidate planes warm, but reading a plane again costs little beside judging,
   // so a small block gets more workers rather than warmer ones.
   filterMapsPerWorker: 8,
-  // Workers that judge finished maps beside the geometric pass of a GPU run, where the
-  // machine has the cores beside that pass and an eighth of the memory budget holds their
-  // views. 0: the filter runs after the pass.
+  // At most this many workers judge finished maps beside the geometric pass of a GPU run:
+  // one for every four logical processors, none below eight, and none where their views
+  // take over an eighth of the memory budget. 0: the filter runs after the pass.
   filterOverlapWorkers: 4,
   // Fusion's consistency check, likewise: at most this many overlapping views per map,
   // those with enough parallax first (0 = all).

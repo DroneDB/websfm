@@ -106,7 +106,7 @@ used; then blocks of four runs, `ABBA`, `BAAB`, `ABBA`, … Two
 adjacent runs are a pair; the result is the t interval of the mean of ln(B/A) over the pairs.
 Each run reads the photos once first and gets a new browser profile, deleted afterwards.
 
-A `time` campaign starts a run only at night with a 1-minute load below 2, CPU pressure
+A `time` campaign starts a run only at night with a 1-minute load below 3, CPU pressure
 (`some avg10`) below 1, no process using the GPU for 10 s, the CPU below 60 °C and the GPU
 below 45 °C. It waits and says why; it stops no program. A block that cannot end before the
 morning limit does not start: the campaign ends as `not run` and the same command goes on

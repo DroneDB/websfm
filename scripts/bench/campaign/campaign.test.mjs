@@ -148,7 +148,7 @@ describe('waiting', () => {
     await w.run()
     expect(w.records[0].startedAt).toBe(new Date(at(10, 23) + 1.5 * MINUTE).toISOString())
     expect(w.log.filter((l) => l.startsWith('waiting'))).toEqual([
-      'waiting: 1-minute load 4.2, not below 2; GPU used by blender (pid 7)',
+      'waiting: 1-minute load 4.2, not below 3; GPU used by blender (pid 7)',
     ])
   })
 

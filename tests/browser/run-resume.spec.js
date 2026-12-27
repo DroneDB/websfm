@@ -267,14 +267,15 @@ test('a matching run killed in the pair loop continues where it stopped', async 
   expect(Object.keys(reference)).toHaveLength(10)
   expect(await matchJournal()).toBeNull()
 
-  // Held once its journal lists three pairs (a save may cover a few more), then killed.
-  await startMatch({ phase: 'pairs', done: 3 })
+  // Held at the first journal that lists a pair, then killed. Later ones may never list some
+  // pairs and not all: the others can end while one checkpoint is written.
+  await startMatch({ phase: 'pairs', done: 1 })
   let seen = null
   await expect
     .poll(
       async () => {
         seen = await matchJournal()
-        return seen?.phase === 'pairs' && seen.done.length >= 3 && seen.done.length < 10
+        return seen?.phase === 'pairs' && seen.done.length >= 1 && seen.done.length < 10
       },
       { timeout: 60_000, intervals: [25] },
     )

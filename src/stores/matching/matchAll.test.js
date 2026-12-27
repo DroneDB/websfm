@@ -12,6 +12,7 @@ import { useProjectsStore } from '../useProjectsStore.js'
 const PROJECT = 'p1'
 const KEYPOINTS = 700 // more than the subset gate samples
 const DIM = 128
+const GATE_PASSES = 8 // the matches in the gate's samples that let a pair go on
 const F = [
   [0, -0.3, 0.2],
   [0.4, 0, -1.1],
@@ -58,8 +59,9 @@ beforeEach(() => {
   vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB) => {
     const pair = uuidsOf(8)[dA[0]] + uuidsOf(8)[dB[0]]
     const inFull = dA.length === KEYPOINTS * DIM
-    if (inFull) await turns.turn(pair)
     const n = found(pair, inFull)
+    const turn = turns.turn(pair)
+    if (inFull || n < GATE_PASSES) await turn // this answer ends the pair
     return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n }
   })
   vi.spyOn(workers, 'verifyPointPairs').mockImplementation(async (ptsA) => {

@@ -69,9 +69,10 @@ export function fiducialJobBytes(images) {
 }
 
 // A pair being matched holds both photos' descriptors in a worker: as posted, widened to
-// floats, and copied into the matcher's memory. That is 9 bytes a value for the stored
-// bytes (1 + 4 + 4) and 8 for floats (4 + 4).
-const MATCH_BYTES_PER_VALUE = 9
+// floats, and copied into the matcher's memory, which keeps widened bytes a second time as
+// 16-bit integers. That is 11 bytes a value for the stored bytes (1 + 4 + 4 + 2); floats
+// take 8 (4 + 4).
+const MATCH_BYTES_PER_VALUE = 11
 
 /**
  * Brute-force matching within `roomBytes`: the page's descriptor cache (`cacheBytes` at

@@ -139,8 +139,18 @@ describe('registrationCheck', () => {
     }
   })
 
+  it('names a camera most of whose matches are with a weak one', () => {
+    const s = partly(0.6)
+    const pairs = s.pairs.filter((e) => ![e.idA, e.idB].includes('c3') || [e.idA, e.idB].includes('c2'))
+    const r = registrationOutliers({ ...base(s), pairs, agreement: agreement() })
+    expect(r.weak).toEqual([
+      { uuid: 'c2', support: expect.closeTo(0.6, 2) },
+      { uuid: 'c3', support: null, unjudged: true },
+    ])
+  })
+
   // c2 resected by `solve` in scene `s`, every keypoint on a point that c0 and c1 hold.
-  const resect = async (s, solve, more = {}) => {
+  const resect = async (s, solve, { always = false, ...more } = {}) => {
     const tracks = createTrackStore(s.order.map(() => 300))
     s.pts.forEach(([x, y, z], k) => {
       const p = tracks.addPoint(x, y, z)
@@ -150,7 +160,7 @@ describe('registrationCheck', () => {
       ...base(s),
       ids: { ...s.ids, uuid: (i) => s.order[i] },
       tracks,
-      uuids: ['c2'],
+      suspects: [{ uuid: 'c2', always }],
       except: new Set(['c2']),
       agreement: agreement(),
       minMatches: 20,
@@ -166,12 +176,17 @@ describe('registrationCheck', () => {
     const truth = scene().cams.get('c2')
     const wrong = shifted(truth, 0.8)
     const near = shifted(truth, 0.001)
+    // The centres of the ring lie on one line: a move on it leaves every epipolar line.
+    const along = { ...truth, t: truth.t.map((v, k) => v + 0.3 * truth.R[k][0]) }
     for (const [what, s, was, pose, verdict, more] of [
       ['the right place', scene(), wrong, truth, 'moved'],
       ['another wrong place', scene(), wrong, shifted(truth, -0.8), 'unclear'],
       ['no pose', scene(), wrong, null, 'unclear'],
       ['the place it has', partly(0.6), truth, near, 'confirmed'],
       ['a place no better than the one that fits', partly(0.9), truth, near, 'fits'],
+      ['the same, when flagged', partly(0.9), truth, near, 'confirmed', { always: true }],
+      ['a shift along the epipolar lines, when flagged', scene(), along, truth, 'moved', { always: true }],
+      ['no such shift to repair, when flagged', scene(), truth, along, 'unclear', { always: true }],
       ['no pair to judge it by', scene(), wrong, truth, 'unclear', { agreement: { ...agreement(), minMatches: 301 } }],
       ['too few points', scene(), wrong, truth, 'unclear', { minMatches: 301 }],
     ]) {
@@ -297,7 +312,14 @@ describe('recheckRegistrations', () => {
 
   // `off`: { camera: shift } before the check. `views(img, k)`: whether the image sees
   // point k. `onSolve(n, s, tracks)`: the n-th solve.
-  const recheck = async ({ off = {}, onSolve = () => {}, views = () => true, prepare = () => {}, ...more } = {}) => {
+  const recheck = async ({
+    off = {},
+    onSolve = () => {},
+    views = () => true,
+    prepare = () => {},
+    comesBack = () => true,
+    ...more
+  } = {}) => {
     const s = scene()
     const truth = new Map([...s.cams].map(([u, c]) => [u, c.t]))
     const tracks = createTrackStore(s.order.map(() => 300))
@@ -324,8 +346,10 @@ describe('recheckRegistrations', () => {
         solves.push(label)
         await onSolve(solves.length, s, tracks)
       },
+      photosOut: () => s.cams.size < s.order.length,
       // A camera taken out comes back in its place.
       reregister: async () => {
+        if (!comesBack(s)) return
         for (const [u, t] of truth) if (!s.cams.has(u)) s.cams.set(u, { ...scene().cams.get(u), t })
       },
       ...more,
@@ -391,10 +415,31 @@ describe('recheckRegistrations', () => {
     expect(r.astray).toEqual(['c0', 'c5'])
   })
 
-  it('gives the photos of a camera rig no second look', async () => {
-    const r = await recheck({ off: { c2: WEAK }, inRig: (u) => u === 'c2' })
-    expect(r.record.doubted).toBeUndefined()
-    expect(r.astray).toEqual(['c2'])
+  it('names a flagged photo of a camera rig, and places none again', async () => {
+    const inRig = (u) => u === 'c2' || u === 'c3'
+    const r = await recheck({
+      off: { c2: WEAK, c5: FAR },
+      inRig,
+      protect: new Set(['c3']),
+      onSolve: (n, s) => n === 1 && (move(s, 'c2', FAR), move(s, 'c3', FAR)),
+    })
+    expect(r.verdicts).toEqual({ c2: 'rig' })
+    expect(r.warned).toContain('c2')
+    expect(r.astray).toEqual(['c2', 'c3'])
+    expect((await recheck({ off: { c2: WEAK }, inRig })).record.doubted).toBeUndefined()
+  })
+
+  it('registers the photos left out again after a move, and leaves out one that is still off', async () => {
+    // c5 finds no place until c1 is in its own.
+    const comesBack = (s) => Math.abs(s.cams.get('c1').t[1]) < 0.01
+    const off = { c1: WEAK, c5: FAR }
+    const back = await recheck({ off, comesBack })
+    expect(back.record).toMatchObject({ dropped: [], readmitted: ['c5'], returned: ['c5'], rounds: 1 })
+    expect(back.astray).toEqual([])
+
+    const still = await recheck({ off, comesBack, onSolve: (n, s) => n > 2 && s.cams.has('c5') && move(s, 'c5', FAR) })
+    expect(still.record).toMatchObject({ dropped: ['c5'], readmitted: [], returned: [] })
+    expect(still.s.cams.has('c5')).toBe(false)
   })
 
   it('after a move, drops what does not fit the new place, adds what does, and solves', async () => {

@@ -32,12 +32,12 @@
 // loosely fitted, can sit wrong where those read low: only part of its
 // matches, spread over many pairs, disagrees (Waterbury subsets: tens of metres off, 50 to
 // 69 % of the matches agreeing, against 99 % or more for nearly every camera). So the share
-// of all its matches that fit the two poses is read too. A camera below `minSupport`, or one
-// a test above still flags after the re-registration, is resected once more from the
-// finished points (placeDoubtedAgain). It takes the new pose only when that reaches the
-// share of the same matches, and is never left out for it: a well placed photo can stay
-// below (a model that is wrong around it, repeated structure, a photo taken while the
-// camera turned).
+// of all its matches that fit the two poses is read too. A camera below `minSupport`, one
+// most of whose matches are with such cameras, or one a test above still flags after the
+// re-registration, is resected once more from the finished points (placeDoubtedAgain). It
+// takes the new pose only when that reaches the share, and is never left out for it: a well
+// placed photo can stay below (a model that is wrong around it, repeated structure, a photo
+// taken while the camera turned).
 //
 // Pure apart from `deregisterCamera` and `placeDoubtedAgain`, which edit the model in place.
 
@@ -116,9 +116,10 @@ export function pairSampsonMedianPx(F, kpA, kpB, matches, samples = REGISTRATION
 //                inputs (pairAgreement.js scorePairAgreement); without it only the
 //                epipolar test runs
 // Returns { scores: Map uuid → px, median, limit, flagged: [{ uuid, px, reason, overruled?, scored? }],
-// weak: [{ uuid, support }] } (flagged: epipolar outliers first, worst first; then the
+// weak: [{ uuid, support, unjudged? }] } (flagged: epipolar outliers first, worst first; then the
 // overruled, most overruled first. weak, with `agreement` only: the cameras not flagged
-// with under `minSupport` of their matches fitting, least first).
+// with under `minSupport` of their matches fitting, least first; then, `unjudged`, those most
+// of whose matches are with the cameras flagged or weak).
 // reason 'epipolar': its median Sampson error is over the limit; 'overruled': more than
 // half of its scored strongest pairs disagree with the model, the error under the limit.
 export function registrationOutliers({ cameras, pairs, keypointsAt, ids, scale = 1, cfg = {}, agreement = null }) {
@@ -200,43 +201,51 @@ function scorePairs(pairs, cameras, ids, keypointsAt, { pointsOf, epiTolPx, agre
   return new Map(unique.map((e, i) => [e, scored[i]]))
 }
 
-// The share of camera `uuid`'s matches, over its scored pairs with cameras outside
-// `except`, that fit the two poses; null without any.
+// Camera `uuid`'s matches over its scored pairs with cameras outside `except`: the `share`
+// that fits the two poses (null without any), and how many of all its scored ones they are
+// (`judged`, 0 to 1).
 function support(uuid, pairs, scored, except) {
-  let matches = 0,
+  let all = 0,
+    matches = 0,
     fit = 0
   for (const e of pairs) {
     const s = scored.get(e)
-    if (s.epiAgreeFrac == null || except.has(partner(e, uuid))) continue
+    if (s.epiAgreeFrac == null) continue
+    all += s.n
+    if (except.has(partner(e, uuid))) continue
     matches += s.n
     fit += s.n * s.epiAgreeFrac
   }
-  return matches ? fit / matches : null
+  return { share: matches ? fit / matches : null, judged: all ? matches / all : 1 }
 }
 
 const partner = (e, uuid) => (e.idA === uuid ? e.idB : e.idA)
 
 // The cameras under `minSupport`, least supported first. Each one taken stops counting
 // against the others, as do those already flagged, so a good neighbour of a misplaced
-// camera is not named for the pairs it has with it.
+// camera is not named for the pairs it has with it. Last, those most of whose matches are with
+// the cameras taken: little is left that could show them to be wrong.
 function weakCameras(byCam, scored, flagged, minSupport) {
   const out = new Set(flagged),
     weak = [],
     shares = new Map()
   const read = (uuid) => {
-    if (!out.has(uuid)) shares.set(uuid, support(uuid, byCam.get(uuid), scored, out))
+    if (!out.has(uuid)) shares.set(uuid, support(uuid, byCam.get(uuid), scored, out).share)
   }
   for (const uuid of byCam.keys()) read(uuid)
   for (;;) {
     let worst = null
     for (const [uuid, s] of shares)
       if (s != null && s < minSupport && !(worst?.support <= s)) worst = { uuid, support: s }
-    if (!worst) return weak
+    if (!worst) break
     out.add(worst.uuid)
     shares.delete(worst.uuid)
     weak.push(worst)
     for (const e of byCam.get(worst.uuid)) read(partner(e, worst.uuid))
   }
+  for (const [uuid, share] of shares)
+    if (support(uuid, byCam.get(uuid), scored, out).judged < 0.5) weak.push({ uuid, support: share, unjudged: true })
+  return weak
 }
 
 // The points that the matches of camera `uuid` with cameras outside `except` reach, each
@@ -269,7 +278,8 @@ function pointsSeenBy(uuid, pairs, { tracks, ids, keypointsAt, except }) {
     if (bad.has(p)) continue
     let held = 0
     tracks.forEachView(p, (img) => {
-      if (!except.has(ids.uuid(img))) held++
+      const holder = ids.uuid(img)
+      if (holder !== uuid && !except.has(holder)) held++
     })
     if (held < 2) continue
     pts3.push({ x: tracks.x(p), y: tracks.y(p), z: tracks.z(p) })
@@ -289,17 +299,29 @@ function posesApartPx(a, b, pts3) {
   return d[d.length >> 1]
 }
 
-// Resect each of the cameras `uuids` once more, from what the cameras outside `except` (all
-// those in doubt, `uuids` among them) hold. A camera under `minSupport` of its matches with
-// those takes the new pose when at least that share of them fits with it. `solve(pts3d,
-// pts2d, K)` is PnP with RANSAC ({ R, t } or null). Edits `cameras` only: the caller filters
-// the moved cameras' observations and adjusts the model.
+// The share of the points that a pose sees within `tolPx` of their keypoints.
+function seenShare(cam, { pts3, pts2 }, tolPx) {
+  const seen = pts3.filter(({ x, y, z }, i) => {
+    const p = projectWithDepth(cam, x, y, z)
+    return p && Math.hypot(p.u - pts2[i].x, p.v - pts2[i].y) <= tolPx
+  })
+  return seen.length / pts3.length
+}
+
+// Resect each of the cameras `suspects` ([{ uuid, always }]) once more, from what the other
+// cameras outside `except` (those in doubt) hold. It takes the new pose when at least
+// `minSupport` of its matches with those fit with it, and fewer did before.
+// Matches that fit before too leave a shift along the epipolar lines (repeated structure along
+// one strip): there the same is asked of the points, which such a shift does move. A suspect
+// that is not under the share is passed over, unless `always`. `solve(pts3d, pts2d, K)` is PnP
+// with RANSAC ({ R, t } or null). Edits `cameras` only: the caller filters the moved cameras'
+// observations and adjusts the model.
 // → [{ uuid, support, resected, verdict }], the shares under the pose it had and the new one
-// (null without a scored pair or a pose). verdict: 'moved'; 'fits' (it is not under the
-// share); 'confirmed' (the new pose sees the points where the old one does, within the pair
-// check's tolerance); 'unclear' (it is elsewhere and no better, or there is none)
+// (null without a scored pair or a pose). verdict: 'moved'; 'fits' (passed over); 'confirmed'
+// (the new pose sees the points where the old one does, within the pair check's tolerance);
+// 'unclear' (it is elsewhere and no better, or there is none)
 export async function placeDoubtedAgain({
-  uuids,
+  suspects,
   except,
   cameras,
   pairs,
@@ -312,25 +334,28 @@ export async function placeDoubtedAgain({
   minSupport = REGISTRATION_CHECK_DEFAULTS.minSupport,
 }) {
   const out = []
-  for (const uuid of uuids) {
+  for (const { uuid, always } of suspects) {
     const camera = cameras.get(uuid)
     const own = pairs.filter(
       (e) => !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(partner(e, uuid)),
     )
-    const supportWith = (cam) =>
-      support(uuid, own, scorePairs(own, new Map(cameras).set(uuid, cam), ids, keypointsAt, agreement), except)
-    const row = { uuid, support: supportWith(camera), resected: null, verdict: 'unclear' }
+    const shareWith = (cam) =>
+      support(uuid, own, scorePairs(own, new Map(cameras).set(uuid, cam), ids, keypointsAt, agreement), except).share
+    const row = { uuid, support: shareWith(camera), resected: null, verdict: 'unclear' }
     out.push(row)
-    if (row.support >= minSupport) {
+    const fitted = row.support >= minSupport
+    if (fitted && !always) {
       row.verdict = 'fits'
       continue
     }
-    const { pts3, pts2 } = pointsSeenBy(uuid, own, { tracks, ids, keypointsAt, except })
+    const points = pointsSeenBy(uuid, own, { tracks, ids, keypointsAt, except })
+    const { pts3, pts2 } = points
     const pose = pts3.length >= minMatches ? await solve(pts3, pts2, camera.K) : null
     if (!pose) continue
     const placed = { ...camera, R: pose.R, t: pose.t }
-    row.resected = supportWith(placed)
-    if (row.resected >= minSupport) {
+    row.resected = shareWith(placed)
+    const sees = (cam) => seenShare(cam, points, agreement.epiTolPx) >= minSupport
+    if (row.resected >= minSupport && (!fitted || (sees(placed) && !sees(camera)))) {
       cameras.set(uuid, placed)
       row.verdict = 'moved'
     } else if (posesApartPx(camera, placed, pts3) <= agreement.epiTolPx) row.verdict = 'confirmed'

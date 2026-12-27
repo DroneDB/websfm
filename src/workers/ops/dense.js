@@ -413,6 +413,8 @@ export function makeDenseOps({ rasterize }) {
         entry ? readDepthFiles(entry) : null,
         Promise.all(srcUuidsByImg.get(i).map(firstPassDepth)),
       ])
+      // The kernel takes Float32 normals, about 30 ms of decoding a megapixel map.
+      if (ph?.normals && helpers.count) ph.normals = await helpers.normals(ph.normals)
       return { ph, srcDepth }
     }
     const geomAhead = new Map() // image index → the promise of its inputs

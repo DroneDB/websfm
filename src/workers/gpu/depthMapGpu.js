@@ -538,7 +538,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     await device.queue.onSubmittedWorkDone()
     learn(performance.now() - batchStart)
   }
-  const runPass = async (mode, parity, iter) => {
+  // `closing`: the call's last pass. Its last band is not waited on: the readback's map
+  // waits for the queue, and the copy is queued behind the band without a gap.
+  const runPass = async (mode, parity, iter, closing = false) => {
     // A kind of pass of unknown speed is timed alone; a known one joins the batch, so a
     // map pays the browser's wait once per queue of work, not once per kind of pass
     // (each a 100 ms timer in Firefox).
@@ -564,7 +566,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       batchRows += rows
       batch.set(mode, (batch.get(mode) ?? 0) + rows)
       queuedMs += perRow ? perRow * rows : Infinity
-      if (queuedMs >= queueMs) await settle()
+      if (queuedMs >= queueMs && !(closing && row + rows >= gy)) await settle()
       row += rows
     }
   }
@@ -596,12 +598,13 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     throw new Error(`GPU depth-map setup failed: ${gpuErr.message}${suffix}`)
   }
 
+  const final = acmh || hasPrior || geomOn
   for (let it = 0; it < iters; it++) {
     await runPass(1, 0, it)
-    await runPass(1, 1, it)
+    await runPass(1, 1, it, !final && it === iters - 1)
   }
 
-  if (acmh || hasPrior || geomOn) await runPass(2, 0, 0)
+  if (final) await runPass(2, 0, 0, true)
 
   // ── Readback ───────────────────────────────────────────────────────────────
   // Its map waits for the queue, so the last batch is timed by it rather than by one

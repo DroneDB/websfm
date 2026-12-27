@@ -107,6 +107,7 @@ export function makeTerrainMeshOps() {
       )
     }
 
+    const unit = dem.unit === 'm' ? 'm' : 'units'
     const summary = {
       method: 'terrain',
       factor: used,
@@ -120,13 +121,13 @@ export function makeTerrainMeshOps() {
       `Terrain mesh: ${n.toLocaleString('en')} vertices / ${made.count.toLocaleString('en')} triangles from the ` +
         `${grid.width.toLocaleString('en')} × ${grid.height.toLocaleString('en')} DEM` +
         (used > 1 ? ` at ${used} cells a side` : '') +
-        `, within ${made.maxError.toPrecision(3)} of its heights in ${(summary.totalMs / 1000).toFixed(1)}s`,
+        `, at most ${made.maxError.toPrecision(3)} ${unit} from its heights, in ${(summary.totalMs / 1000).toFixed(1)}s`,
       'info',
     )
     // Null where the bound asked was kept.
     if (made.leastTriangles != null)
       log(
-        `Terrain mesh: the height error was raised from ${summary.askedError.toPrecision(3)} to stay within ` +
+        `Terrain mesh: the height error was raised from ${summary.askedError.toPrecision(3)} ${unit} to stay within ` +
           `${settings.maxTriangles.toLocaleString('en')} triangles, of which the outlines of the DEM's holes alone ` +
           `take ${made.leastTriangles.toLocaleString('en')}. For a closer surface, raise the triangle limit, or ` +
           'fill the holes when building the DEM',

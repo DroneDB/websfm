@@ -408,6 +408,17 @@ describe('recheckRegistrations', () => {
     expect(back.verdicts).toEqual({ c1: 'moved, unclear' })
     expect(back.solves).toHaveLength(1)
     expect(back.warned).toEqual(['c1'])
+
+    // Below the share again for its own keypoints: a second resection confirms where it is.
+    const right = await recheck({
+      off: { c1: WEAK },
+      onSolve: (_, s) => {
+        const { xy } = s.kp.get('c1')
+        for (let k = 180; k < 300; k++) xy[2 * k + 1] += 40
+      },
+    })
+    expect(right.verdicts).toEqual({ c1: 'moved' })
+    expect(right.warned).toEqual([])
   })
 
   it('an extension: fixed cameras in doubt stay and are not judged, and do not vote on a new one', async () => {

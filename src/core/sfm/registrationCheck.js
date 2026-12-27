@@ -308,14 +308,14 @@ function seenShare(cam, { pts3, pts2 }, tolPx) {
   return seen.length / pts3.length
 }
 
-// Resect each of the cameras `suspects` ([{ uuid, always }]) once more, from what the other
-// cameras outside `except` (those in doubt) hold. It takes the new pose when at least
-// `minSupport` of its matches with those fit with it, and fewer did before.
-// Matches that fit before too leave a shift along the epipolar lines (repeated structure along
-// one strip): there the same is asked of the points, which such a shift does move. A suspect
-// that is not under the share is passed over, unless `always`. `solve(pts3d, pts2d, K)` is PnP
-// with RANSAC ({ R, t } or null). Edits `cameras` only: the caller filters the moved cameras'
-// observations and adjusts the model.
+// Resect each of the cameras `suspects` ([{ uuid, always, stay }]) once more, from what the
+// other cameras outside `except` (those in doubt) hold. It takes the new pose when at least
+// `minSupport` of its matches with those fit with it, and fewer did before. Matches that fit
+// before too leave a shift along the epipolar lines (repeated structure along one strip):
+// there the same is asked of the points, which such a shift does move. A suspect that is not
+// under the share is passed over, unless `always`; one that is to `stay` is only compared with
+// where it would go. `solve(pts3d, pts2d, K)` is PnP with RANSAC ({ R, t } or null). Edits
+// `cameras` only: the caller filters the moved cameras' observations and adjusts the model.
 // → [{ uuid, support, resected, verdict }], the shares under the pose it had and the new one
 // (null without a scored pair or a pose). verdict: 'moved'; 'fits' (passed over); 'confirmed'
 // (the new pose sees the points where the old one does, within the pair check's tolerance);
@@ -334,7 +334,7 @@ export async function placeDoubtedAgain({
   minSupport = REGISTRATION_CHECK_DEFAULTS.minSupport,
 }) {
   const out = []
-  for (const { uuid, always } of suspects) {
+  for (const { uuid, always, stay } of suspects) {
     const camera = cameras.get(uuid)
     const own = pairs.filter(
       (e) => !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(partner(e, uuid)),
@@ -355,7 +355,7 @@ export async function placeDoubtedAgain({
     const placed = { ...camera, R: pose.R, t: pose.t }
     row.resected = shareWith(placed)
     const sees = (cam) => seenShare(cam, points, agreement.epiTolPx) >= minSupport
-    if (row.resected >= minSupport && (!fitted || (sees(placed) && !sees(camera)))) {
+    if (!stay && row.resected >= minSupport && (!fitted || (sees(placed) && !sees(camera)))) {
       cameras.set(uuid, placed)
       row.verdict = 'moved'
     } else if (posesApartPx(camera, placed, pts3) <= agreement.epiTolPx) row.verdict = 'confirmed'

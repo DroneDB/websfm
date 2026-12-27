@@ -215,8 +215,8 @@ export async function recheckRegistrations({
       const speaks = new Set(seen.weak.filter((w) => w.unjudged && w.support != null).map((w) => w.uuid))
       looked = await placeDoubtedAgain({
         suspects: [...inDoubt]
-          .filter((u) => !protect?.has(u) && !inRig(u) && !moved.has(u))
-          .map((uuid) => ({ uuid, always: flagged.has(uuid) || unjudged.has(uuid) })),
+          .filter((u) => !protect?.has(u) && !inRig(u))
+          .map((uuid) => ({ uuid, always: flagged.has(uuid) || unjudged.has(uuid), stay: moved.has(uuid) })),
         except: new Set([...inDoubt].filter((u) => !speaks.has(u))),
         cameras,
         pairs: donePairs,
@@ -267,11 +267,12 @@ export async function recheckRegistrations({
         'Sparse',
       )
     }
+    const unclear = new Set(looked.filter((w) => w.verdict === 'unclear').map((w) => w.uuid))
     const rows = [
       ...[...moved.values()]
         .filter((w) => cameras.has(w.uuid))
-        .map((w) => (inDoubt.has(w.uuid) ? { ...w, verdict: 'moved, unclear' } : w)),
-      ...looked.filter((w) => w.verdict !== 'fits' && cameras.has(w.uuid)),
+        .map((w) => (unclear.has(w.uuid) ? { ...w, verdict: 'moved, unclear' } : w)),
+      ...looked.filter((w) => w.verdict !== 'fits' && !moved.has(w.uuid) && cameras.has(w.uuid)),
       ...[...flagged.keys()]
         .filter((uuid) => inRig(uuid) && !protect?.has(uuid))
         .map((uuid) => ({ uuid, support: null, resected: null, verdict: 'rig' })),

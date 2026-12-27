@@ -21,21 +21,24 @@ export function hadDescriptors(img) {
   )
 }
 
-/**
- * Whether those descriptors can be made again as they were (the detector gives the same
- * result each time): the settings on record, the original at hand, and the mask the one
- * they were detected under.
- */
-export function canMakeDescriptorsAgain(img) {
+/** Whether such a photo can be detected again: its settings on record, its original at hand. */
+export function canDetectAgain(img) {
   return (
     hadDescriptors(img) &&
     img.detectScale > 0 &&
     Math.max(img.meta?.width || 0, img.meta?.height || 0) > 0 &&
     !img.sourceMissing &&
-    img.previewFailReason !== 'source-lost' &&
-    (img.detectSettings.maskKey ?? null) === maskKeyOf(img)
+    img.previewFailReason !== 'source-lost'
   )
 }
+
+/**
+ * Whether its descriptors can be made again as they were (the detector gives the same
+ * result each time), so they may be deleted: also the mask is the one they were detected
+ * under. A record from before masks were kept says none, so a masked photo keeps its own.
+ */
+export const canMakeDescriptorsAgain = (img) =>
+  canDetectAgain(img) && (img.detectSettings.maskKey ?? null) === maskKeyOf(img)
 
 const given = (key, value) => (value == null ? {} : { [key]: value })
 

@@ -19,7 +19,7 @@ import { useMatchesStore } from '../useMatchesStore.js'
 import { detectionConcurrency, detectionJobBytes } from '../../core/features/detectConcurrency.js'
 import { isLearnedDetector } from '../../core/features/learnedDetectors.js'
 import { siftNeedsTiles } from '../../core/features/detectPlan.js'
-import { canMakeDescriptorsAgain, hadDescriptors, replayDetectSettings } from '../../core/intermediates.js'
+import { canDetectAgain, hadDescriptors, replayDetectSettings } from '../../core/intermediates.js'
 import { maskKeyOf } from '../../core/maskKey.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { msg } from '../../core/i18n/msg.js'
@@ -541,30 +541,30 @@ export function createDetection({
   // are written, and only where the detection gives the stored keypoints again, so the
   // matches and the model keep their indices. Every step that reads descriptors calls
   // this first, and stops when `failed` is not empty (logged here). A photo that cannot
-  // be detected again now (its original is not here, its mask changed) is among those,
-  // and then none is detected: the step could not run anyway.
+  // be detected again now (its original is not here) is among those, and then none is
+  // detected, as the step could not run anyway; `evenSome` makes those of the others.
   // `budget`: the calling step's allowance (memory.js budgetWithin), when inside one.
   // → { made, failed: [photo names], cancelled }
-  async function restoreDescriptors(list, { budget = {}, shouldCancel, onProgress } = {}) {
+  async function restoreDescriptors(list, { budget = {}, shouldCancel, onProgress, evenSome = false } = {}) {
     const result = { made: 0, failed: [], cancelled: false }
     if (!isPersisting()) return result
     const candidates = list.filter((img) => hadDescriptors(img) && !img.descriptors)
     if (!candidates.length) return result
     const projectId = projects.currentProjectId
     const stored = await opfs.listDescriptorFiles(projectId)
-    const missing = candidates.filter((img) => !stored.has(img.uuid))
+    let missing = candidates.filter((img) => !stored.has(img.uuid))
     if (!missing.length) return result
-    const without = missing.filter((img) => !canMakeDescriptorsAgain(img))
+    const without = missing.filter((img) => !canDetectAgain(img))
     if (without.length) {
       result.failed = without.map((img) => img.name)
       log(
-        `The descriptors of ${pluralize(missing.length, 'photo')} were deleted, and ${namesOf(result.failed)} cannot ` +
-          'be detected again as before: the original is not here, or the mask or the record of the detection changed. ' +
-          'Bring the originals back, or run Detect Features on those photos again, then Match Features',
+        `${pluralize(without.length, 'photo')} without descriptors cannot be detected again, as the original or the ` +
+          `record of the detection is not here: ${namesOf(result.failed)}. Bring the originals back`,
         'error',
         'Detection',
       )
-      return result
+      missing = missing.filter(canDetectAgain)
+      if (!evenSome || !missing.length) return result
     }
     log(
       `The descriptors of ${pluralize(missing.length, 'photo')} were deleted: detecting them again as before`,
@@ -611,10 +611,11 @@ export function createDetection({
         'info',
         'Detection',
       )
-    } else if (result.failed.length) {
+    } else if (result.failed.length > without.length) {
+      const differ = result.failed.slice(without.length)
       log(
-        `The descriptors of ${pluralize(result.failed.length, 'photo')} could not be made again as they were ` +
-          `(${namesOf(result.failed)}; another version may have detected them). ` +
+        `The descriptors of ${pluralize(differ.length, 'photo')} could not be made again as they were ` +
+          `(${namesOf(differ)}; a mask changed since detection, or another version detected them). ` +
           'Run Detect Features on them again, then Match Features',
         'error',
         'Detection',

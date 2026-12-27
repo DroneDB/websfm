@@ -32,10 +32,45 @@ use poisson_reconstruction::{PoissonBuilder, PoissonReconstruction};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
-// The threaded build's pool (feature `threads`): JS awaits initThreadPool(n) once, before
-// the first solve.
+// The threaded build's pool (feature `threads`). JS gives each thread a worker that shares
+// this module's memory and calls `pool_thread`, which waits, and then makes the pool
+// (`pool_new`, which returns once every thread runs). The workers are JS's own, so that a
+// thread which traps is caught where it runs and the caller, which waits for it, can be
+// ended.
 #[cfg(all(feature = "threads", target_arch = "wasm32"))]
-pub use wasm_bindgen_rayon::init_thread_pool;
+mod pool {
+    use std::sync::{Condvar, Mutex};
+    use wasm_bindgen::prelude::*;
+
+    // The threads of the pool that no worker runs yet, and the workers' wait for one.
+    static WAITING: Mutex<Vec<rayon::ThreadBuilder>> = Mutex::new(Vec::new());
+    static MADE: Condvar = Condvar::new();
+
+    /// A pool of `n` threads, on which the solves after this run.
+    #[wasm_bindgen]
+    pub fn pool_new(n: u32) {
+        super::keep_panic_messages();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n as usize)
+            .spawn_handler(|thread| {
+                WAITING.lock().unwrap().push(thread);
+                MADE.notify_one();
+                Ok(())
+            })
+            .build_global();
+        pool.expect("one pool a module");
+    }
+
+    /// Run one thread of the pool on the calling worker, for as long as the pool lives.
+    #[wasm_bindgen]
+    pub fn pool_thread() {
+        let waiting = WAITING.lock().unwrap();
+        let thread = MADE.wait_while(waiting, |w| w.is_empty()).unwrap().pop();
+        if let Some(thread) = thread {
+            thread.run();
+        }
+    }
+}
 
 // Density estimation runs this many octree levels coarser than max depth — a couple
 // of levels back keeps the kernel robust to sampling holes without losing detail.

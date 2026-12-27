@@ -619,11 +619,14 @@ export const wholeTask = ({ sub, solveArgs, load }) => ({
   load,
 })
 
+// What the solver gets for the task of the whole cloud.
+export const wholeArgs = ({ input, solveArgs, load }) => ({ ...input, ...solveArgs, load })
+
 // A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
 // whole (parseMeshBuffer's shape with the stats).
 export function solveTask(task, poissonFn) {
   if (task.whole) {
-    const out = poissonFn({ ...task.input, ...task.solveArgs, load: task.load })
+    const out = poissonFn(wholeArgs(task))
     return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
   }
   const { index: i, input, grid, tiling, solveArgs, medianSupport } = task
@@ -950,7 +953,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiling,
     // The memory plan: the largest solve and whether the step holds it, what one solve over
     // the whole would take, and whether only the step's memory made it tiles.
-    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : tried ? MOST64_BYTES : oneBytes,
+    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : tried ? MOST64_BYTES : oneBytes + threadBytes,
     fits: !!tiling || tried || oneBytes <= oneSolveBytes,
     tried,
     wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),

@@ -326,7 +326,6 @@ dependencies = [
  "poisson_reconstruction",
  "rayon",
  "wasm-bindgen",
- "wasm-bindgen-rayon",
 ]
 
 [[package]]

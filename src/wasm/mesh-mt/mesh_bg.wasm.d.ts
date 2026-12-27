@@ -9,14 +9,9 @@ export const poissonmesher_finish: (a: number, b: number, c: number, d: number, 
 export const poissonmesher_num_layers: (a: number) => number;
 export const poissonmesher_solve_step: (a: number) => number;
 export const poissonmesher_stats: (a: number) => [number, number];
-export const __wbg_wbg_rayon_poolbuilder_free: (a: number, b: number) => void;
-export const initThreadPool: (a: number) => any;
-export const wbg_rayon_poolbuilder_build: (a: number) => void;
-export const wbg_rayon_poolbuilder_numThreads: (a: number) => number;
-export const wbg_rayon_poolbuilder_receiver: (a: number) => number;
-export const wbg_rayon_start_worker: (a: number) => void;
+export const pool_new: (a: number) => void;
+export const pool_thread: () => void;
 export const memory: WebAssembly.Memory;
-export const __externref_table_alloc: () => number;
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;

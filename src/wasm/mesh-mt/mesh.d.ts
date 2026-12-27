@@ -57,8 +57,6 @@ export class PoissonMesher {
     stats(): Float64Array;
 }
 
-export function initThreadPool(num_threads: number): Promise<any>;
-
 /**
  * Why the solver last panicked ("" if it never did), for the error the caller reports.
  */
@@ -77,16 +75,15 @@ export function last_panic(): string;
  */
 export function poisson_mesh(pos: Float32Array, nrm: Float32Array, max_depth: number, screening: number, trim_dist: number): Uint8Array;
 
-export class wbg_rayon_PoolBuilder {
-    private constructor();
-    free(): void;
-    [Symbol.dispose](): void;
-    build(): void;
-    numThreads(): number;
-    receiver(): number;
-}
+/**
+ * A pool of `n` threads, on which the solves after this run.
+ */
+export function pool_new(n: number): void;
 
-export function wbg_rayon_start_worker(receiver: number): void;
+/**
+ * Run one thread of the pool on the calling worker, for as long as the pool lives.
+ */
+export function pool_thread(): void;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -100,14 +97,9 @@ export interface InitOutput {
     readonly poissonmesher_num_layers: (a: number) => number;
     readonly poissonmesher_solve_step: (a: number) => number;
     readonly poissonmesher_stats: (a: number) => [number, number];
-    readonly __wbg_wbg_rayon_poolbuilder_free: (a: number, b: number) => void;
-    readonly initThreadPool: (a: number) => any;
-    readonly wbg_rayon_poolbuilder_build: (a: number) => void;
-    readonly wbg_rayon_poolbuilder_numThreads: (a: number) => number;
-    readonly wbg_rayon_poolbuilder_receiver: (a: number) => number;
-    readonly wbg_rayon_start_worker: (a: number) => void;
+    readonly pool_new: (a: number) => void;
+    readonly pool_thread: () => void;
     readonly memory: WebAssembly.Memory;
-    readonly __externref_table_alloc: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

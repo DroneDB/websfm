@@ -92,7 +92,11 @@ WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.
   cost to a median of 1e-5. `node scripts/bench/checks/gpu-depth-check.mjs` runs the same cases
   on this machine's GPU (`--swiftshader` for the software one); run it after a kernel
   change, since a hardware sampler rounds differently.
-- **Matcher**: `node scripts/bench/checks/gpu-match-check.mjs` (below).
+- **Matcher**: `tests/bench/gpuMatchCheck.js` holds planted pairs that the kernel must match
+  as the WASM crate does, stored bytes to the last distance, with the packed dot product
+  and with its shifts. `tests/browser/gpu-match.spec.js` runs them on SwiftShader in the
+  browser suite; `node scripts/bench/checks/gpu-match-check.mjs` runs the same cases, the
+  large ones too, on this machine's GPU (`--firefox` in Firefox).
 
 For kernel work before that browser run, the `webgpu` npm package (Dawn's Node
 bindings — the same D3D12/Vulkan/Metal backends Chrome uses) runs these modules

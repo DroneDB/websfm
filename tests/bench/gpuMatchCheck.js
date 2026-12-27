@@ -1,4 +1,7 @@
-// GPU vs WASM brute-force matching on planted descriptors (scripts/bench/checks/gpu-match-check.mjs).
+// GPU vs WASM brute-force matching on planted descriptors (scripts/bench/checks/gpu-match-check.mjs,
+// tests/browser/gpu-match.spec.js). `check({ shifts: true })` hides the language feature of
+// the packed dot product first, so the byte cases run the kernel's fallback; one kernel a
+// page load. `software` takes a software adapter, and then leaves out the largest cases.
 // Each case plants `shared` near-duplicate rows in B and compares the WebGPU matcher's
 // match count with the WASM crate's. They must agree; a pair wider than one 64×64
 // tile returning 0 on the GPU is the 2026-10 Vulkan/NVIDIA `acc` zero-init miscompile
@@ -23,8 +26,9 @@ function planted(nA, nB, dim, shared) {
 }
 const same = (a, b) =>
   a.length === b.length && a.every((m, i) => m.ia === b[i].ia && m.ib === b[i].ib && m.dist === b[i].dist)
-window.check = async () => {
-  const st = await ensureDevice()
+window.check = async ({ shifts = false, software = false } = {}) => {
+  if (shifts) Object.defineProperty(navigator.gpu, 'wgslLanguageFeatures', { value: new Set() })
+  const st = await ensureDevice({ allowSoftware: software })
   const i = st?.info ?? {}
   const out = {
     adapter: st ? `${i.vendor ?? '?'} / ${i.architecture ?? '?'}${st.isFallback ? ' [software]' : ''}` : null,
@@ -35,6 +39,7 @@ window.check = async () => {
   }
   const b = await beginGpuMatchRun({ runId: 'p', cacheBudgetBytes: 256 * 2 ** 20 })
   out.begin = b.ok ? 'ok' : b.reason
+  out.byteDot = b.byteDot
   const cases = []
   for (const [nA, nB, shared, ids, cross, kind = 'floats'] of [
     [390, 387, 200, false, true, 'bytes'],
@@ -47,13 +52,14 @@ window.check = async () => {
     [64, 64, 40, false, true],
     [2000, 2000, 1000, true, true],
     [9000, 9000, 3000, true, true],
-  ]) {
+  ].filter(([nA]) => !software || nA <= 2000)) {
     let [A, B] = planted(nA, nB, 128, shared)
-    // Bytes of the whole range: the sums reach their largest where a row is all 255.
+    // Bytes of the whole range: the sums reach their largest between rows of all 255.
     if (kind !== 'floats') {
       A = Uint8Array.from(A, (v) => v * 4)
       B = Uint8Array.from(B, (v) => Math.min(255, v * 4))
       A.fill(255, 0, 128)
+      B.fill(255, 0, 128)
       if (kind === 'bytes, floats') B = descriptorsAsFloat(B)
     }
     const o = { dim: 128, ratioThreshold: 0.8, crossCheck: cross }

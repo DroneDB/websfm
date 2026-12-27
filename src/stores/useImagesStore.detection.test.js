@@ -4,6 +4,7 @@ import { useImagesStore } from './useImagesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useModelsStore } from './useModelsStore.js'
 import { detectKeypoints } from '../workers/computeClient.js'
+import { photoUrl } from '../utils/photoSource.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
   ...(await importOriginal()),
   POOL_SIZE: 4,
@@ -30,6 +31,8 @@ function setup(n = 6) {
 it('runs four SIFT jobs at once and reports each completion once', async () => {
   const store = setup(),
     progress = vi.fn()
+  const files = store.images.map((img) => new File(['photo'], img.name))
+  store.images.forEach((img, i) => (img.url = photoUrl(files[i])))
   let active = 0,
     peak = 0
   detectKeypoints.mockImplementation(async () => {
@@ -41,6 +44,8 @@ it('runs four SIFT jobs at once and reports each completion once', async () => {
   })
   await store.detectAll({ maxDim: 1200 }, undefined, progress)
   expect(peak).toBe(4)
+  // Each job got the stored file of its photo, not a URL to copy the bytes from.
+  expect(detectKeypoints.mock.calls.map(([photo]) => files.indexOf(photo))).toEqual([0, 1, 2, 3, 4, 5])
   expect(progress.mock.calls.map((c) => c[0])).toEqual([1, 2, 3, 4, 5, 6])
   expect(store.images.every((i) => i.kpStatus === 'done')).toBe(true)
 })

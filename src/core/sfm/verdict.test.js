@@ -223,4 +223,16 @@ describe('refused control', () => {
     const f = v.findings.find((x) => x.code === 'control-refused')
     expect(f.text ?? f.message ?? JSON.stringify(f)).toMatch(/GCPs did not hold the block/)
   })
+
+  it('blames the model, not the positions, when most cameras sit far from them', async () => {
+    const { buildVerdict } = await import('./verdict.js')
+    for (const [median, level] of [
+      [17, 'red'],
+      [0.4, 'yellow'],
+    ]) {
+      const refused = { kind: 'positions', before: 1.7, after: 6.1, misfit: { median, accuracy: 0.03 } }
+      const v = buildVerdict({ refusedSolves: [refused] })
+      expect(v.findings.find((x) => x.code === 'control-refused').level).toBe(level)
+    }
+  })
 })

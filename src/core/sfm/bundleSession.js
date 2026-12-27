@@ -450,8 +450,9 @@ export function createBundleSession(ctx) {
   // can refine intrinsics through the same validation + fold path as every other pass.
   let lastSolve = null // see runBundleAdjust
   // Survey-held solves refused by the bounded-increase rule: { kind: 'positions' | 'gcps'
-  // | 'dem', before, after (reprojection RMS, px) }. The control did not hold the block;
-  // the run summary carries it to the closing line and the Quality Report.
+  // | 'dem', before, after (reprojection RMS, px), misfit? (positionMisfit) }. The control
+  // did not hold the block; the run summary carries it to the closing line and the Quality
+  // Report.
   const refusedSolves = []
   let demHolding = false // inside runDemAnchoredBundleAdjust
   const noteRefused = (kind, result) => refusedSolves.push({ kind, before: result.costBefore, after: result.costAfter })
@@ -1116,6 +1117,20 @@ export function createBundleSession(ctx) {
     return true
   }
 
+  // How far the cameras sit from their positions under the best similarity, and how well
+  // those positions are said to be known: { median, accuracy } in project units. A refused
+  // solve with most cameras far off means the model is wrong (bent, or in pieces), not a
+  // few positions.
+  const positionMisfit = (camList, { priors, fit }) => {
+    const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1]
+    const off = priors.map(({ camIdx, target }) => {
+      const centre = cameraCenter(camList[camIdx])
+      return fit.scale * Math.hypot(...target.map((v, k) => v - centre[k]))
+    })
+    const accuracies = cameraPriors.map((p) => p.accuracyX).filter((v) => v > 0)
+    return { median: median(off), accuracy: accuracies.length ? median(accuracies) : null }
+  }
+
   async function runCameraPriorBundleAdjust() {
     if (!(
       cameraPriors.length >= cfg.cameraPriorBaMinCameras &&
@@ -1148,6 +1163,11 @@ export function createBundleSession(ctx) {
         'info',
         'Sparse',
       )
+      const misfit = positionMisfit(camList, constrained)
+      const refusedBefore = refusedSolves.length
+      const noteMisfit = () => {
+        if (refusedSolves.length > refusedBefore) refusedSolves.at(-1).misfit = misfit
+      }
       // Experiment (cameraPriorRefineIntrinsics): let the GNSS-constrained solve re-estimate
       // focal / principal point / distortion. With fixed K a self-calibration that is
       // slightly wrong (the nadir focal–height correlation that domes a block) cannot be
@@ -1171,7 +1191,7 @@ export function createBundleSession(ctx) {
             precision: lastRound ? precisionAsk(constrained.fit) : null,
           },
         )
-        if (!r) return
+        if (!r) return noteMisfit()
         notePrecision('positions', r, { uuidList: r.solveUuids ?? uuidList, fit: constrained.fit, nTies: r.solveTies })
         log(
           `Camera-prior bundle adjustment centre residual → ` +
@@ -1209,7 +1229,7 @@ export function createBundleSession(ctx) {
           'Sparse',
         )
         noteRefused('positions', result)
-        return
+        return noteMisfit()
       }
       uuidList.forEach((uuid, ci) => cameras.set(uuid, { ...cameras.get(uuid), ...result.cameras[ci] }))
       setTrackPositions(ptIds, result.pos)

@@ -33,6 +33,11 @@ export function saveRates(key, step, rates, work) {
   return profile
 }
 
+// The build of the compute workers that a profile is valid for. A dev server gives every
+// state of the code the same address, so there each start of the page is a build of its own.
+const PAGE_START = Date.now()
+const buildOf = (engine) => (import.meta.env?.DEV ? `${engine} ${PAGE_START}` : engine)
+
 async function browserVersion() {
   let hints = null
   try {
@@ -67,7 +72,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   if (adapter) {
     const { vendor, architecture } = adapterFields(adapter.info)
     name = [vendor, architecture].filter(Boolean).join(' ') || 'unnamed'
-    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine })
+    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
   }
   let profile = key && loadProfile(key)
   let decision = decide(step, stepWork, profile, budget)

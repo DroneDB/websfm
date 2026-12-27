@@ -32,16 +32,19 @@
 // loosely fitted, can sit wrong where those read low: only part of its
 // matches, spread over many pairs, disagrees (Waterbury subsets: tens of metres off, 50 to
 // 69 % of the matches agreeing, against 99 % or more for nearly every camera). So the share
-// of all its matches that fit the two poses is read too, and a camera below `minSupport`
-// is resected once more from the finished points (placeWeakAgain). It takes the new pose
-// only when that reaches the share, and is never left out for it: a well placed photo can
-// stay below (a model that is wrong around it, repeated structure).
+// of all its matches that fit the two poses is read too. A camera below `minSupport`, or one
+// a test above still flags after the re-registration, is resected once more from the
+// finished points (placeDoubtedAgain). It takes the new pose only when that reaches the
+// share of the same matches, and is never left out for it: a well placed photo can stay
+// below (a model that is wrong around it, repeated structure, a photo taken while the
+// camera turned).
 //
-// Pure apart from `deregisterCamera` and `placeWeakAgain`, which edit the model in place.
+// Pure apart from `deregisterCamera` and `placeDoubtedAgain`, which edit the model in place.
 
 import { asPairList } from './matchCodec.js'
 import { scorePairAgreement, PAIR_CONFLICTS, PAIR_UNSCORED } from './pairAgreement.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
+import { projectWithDepth } from './geometry.js'
 import { mul3 } from '../mat3.js'
 
 export const REGISTRATION_CHECK_DEFAULTS = {
@@ -198,45 +201,106 @@ function scorePairs(pairs, cameras, ids, keypointsAt, { pointsOf, epiTolPx, agre
 }
 
 // The share of camera `uuid`'s matches, over its scored pairs with cameras outside
-// `except`, that fit the two poses; 1 without any.
+// `except`, that fit the two poses; null without any.
 function support(uuid, pairs, scored, except) {
   let matches = 0,
     fit = 0
   for (const e of pairs) {
     const s = scored.get(e)
-    if (s.epiAgreeFrac == null || except.has(e.idA === uuid ? e.idB : e.idA)) continue
+    if (s.epiAgreeFrac == null || except.has(partner(e, uuid))) continue
     matches += s.n
     fit += s.n * s.epiAgreeFrac
   }
-  return matches ? fit / matches : 1
+  return matches ? fit / matches : null
 }
+
+const partner = (e, uuid) => (e.idA === uuid ? e.idB : e.idA)
 
 // The cameras under `minSupport`, least supported first. Each one taken stops counting
 // against the others, as do those already flagged, so a good neighbour of a misplaced
 // camera is not named for the pairs it has with it.
 function weakCameras(byCam, scored, flagged, minSupport) {
   const out = new Set(flagged),
-    weak = []
+    weak = [],
+    shares = new Map()
+  const read = (uuid) => {
+    if (!out.has(uuid)) shares.set(uuid, support(uuid, byCam.get(uuid), scored, out))
+  }
+  for (const uuid of byCam.keys()) read(uuid)
   for (;;) {
     let worst = null
-    for (const [uuid, pairs] of byCam) {
-      if (out.has(uuid)) continue
-      const s = support(uuid, pairs, scored, out)
-      if (s < minSupport && !(worst?.support <= s)) worst = { uuid, support: s }
-    }
+    for (const [uuid, s] of shares)
+      if (s != null && s < minSupport && !(worst?.support <= s)) worst = { uuid, support: s }
     if (!worst) return weak
     out.add(worst.uuid)
+    shares.delete(worst.uuid)
     weak.push(worst)
+    for (const e of byCam.get(worst.uuid)) read(partner(e, worst.uuid))
   }
 }
 
-// Resect each weak camera once more, from the points that two or more of the other cameras
-// hold on their own, and give it the new pose when at least `minSupport` of its matches fit
-// with it. `solve(pts3d, pts2d, K)` is PnP with RANSAC ({ R, t } or null). Edits `cameras`
-// only: the caller filters the moved cameras' observations and adjusts the model.
-// → [{ uuid, support, resected: the new pose's share or null, moved }]
-export async function placeWeakAgain({
-  weak,
+// The points that the matches of camera `uuid` with cameras outside `except` reach, each
+// with the keypoint that sees it. Only points that two or more of those cameras hold on
+// their own, and one keypoint to one point, both ways: an ambiguous link feeds RANSAC
+// contradictions. → { pts3, pts2 }
+function pointsSeenBy(uuid, pairs, { tracks, ids, keypointsAt, except }) {
+  const set = keypointsAt(ids.img(uuid))
+  const pointOf = new Map(),
+    kpOf = new Map(),
+    bad = new Set()
+  for (const e of pairs) {
+    const mine = e.idA === uuid
+    const other = partner(e, uuid)
+    if (except.has(other)) continue
+    const img = ids.img(other),
+      m = asPairList(e.matches)
+    for (let i = 0; i < m.length; i++) {
+      const kp = mine ? m.a(i) : m.b(i)
+      const p = tracks.pointAt(img, mine ? m.b(i) : m.a(i))
+      if (p < 0 || !hasKp(set, kp)) continue
+      if ((pointOf.get(kp) ?? p) !== p || (kpOf.get(p) ?? kp) !== kp) bad.add(p)
+      pointOf.set(kp, p)
+      kpOf.set(p, kp)
+    }
+  }
+  const pts3 = [],
+    pts2 = []
+  for (const [kp, p] of pointOf) {
+    if (bad.has(p)) continue
+    let held = 0
+    tracks.forEachView(p, (img) => {
+      if (!except.has(ids.uuid(img))) held++
+    })
+    if (held < 2) continue
+    pts3.push({ x: tracks.x(p), y: tracks.y(p), z: tracks.z(p) })
+    pts2.push({ x: kpX(set, kp), y: kpY(set, kp) })
+  }
+  return { pts3, pts2 }
+}
+
+// The median distance (px) between the images of the points under two poses.
+function posesApartPx(a, b, pts3) {
+  const d = pts3.map(({ x, y, z }) => {
+    const p = projectWithDepth(a, x, y, z),
+      q = projectWithDepth(b, x, y, z)
+    return p && q ? Math.hypot(p.u - q.u, p.v - q.v) : Infinity
+  })
+  d.sort((p, q) => p - q)
+  return d[d.length >> 1]
+}
+
+// Resect each of the cameras `uuids` once more, from what the cameras outside `except` (all
+// those in doubt, `uuids` among them) hold. A camera under `minSupport` of its matches with
+// those takes the new pose when at least that share of them fits with it. `solve(pts3d,
+// pts2d, K)` is PnP with RANSAC ({ R, t } or null). Edits `cameras` only: the caller filters
+// the moved cameras' observations and adjusts the model.
+// → [{ uuid, support, resected, verdict }], the shares under the pose it had and the new one
+// (null without a scored pair or a pose). verdict: 'moved'; 'fits' (it is not under the
+// share); 'confirmed' (the new pose sees the points where the old one does, within the pair
+// check's tolerance); 'unclear' (it is elsewhere and no better, or there is none)
+export async function placeDoubtedAgain({
+  uuids,
+  except,
   cameras,
   pairs,
   tracks,
@@ -247,55 +311,29 @@ export async function placeWeakAgain({
   minMatches,
   minSupport = REGISTRATION_CHECK_DEFAULTS.minSupport,
 }) {
-  const except = new Set(weak.map((w) => w.uuid))
   const out = []
-  for (const { uuid, support: before } of weak) {
-    const own = pairs.filter(
-      (e) =>
-        !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(e.idA) && cameras.has(e.idB),
-    )
-    const set = keypointsAt(ids.img(uuid))
-    // One keypoint to one point, both ways: an ambiguous link feeds RANSAC contradictions.
-    const pointOf = new Map(),
-      kpOf = new Map(),
-      bad = new Set()
-    for (const e of own) {
-      const mine = e.idA === uuid
-      const other = mine ? e.idB : e.idA
-      if (except.has(other)) continue
-      const img = ids.img(other),
-        m = asPairList(e.matches)
-      for (let i = 0; i < m.length; i++) {
-        const kp = mine ? m.a(i) : m.b(i)
-        const p = tracks.pointAt(img, mine ? m.b(i) : m.a(i))
-        if (p < 0 || !hasKp(set, kp)) continue
-        if ((pointOf.get(kp) ?? p) !== p || (kpOf.get(p) ?? kp) !== kp) bad.add(p)
-        pointOf.set(kp, p)
-        kpOf.set(p, kp)
-      }
-    }
-    const pts3 = [],
-      pts2 = []
-    for (const [kp, p] of pointOf) {
-      if (bad.has(p)) continue
-      let held = 0
-      tracks.forEachView(p, (img) => {
-        if (!except.has(ids.uuid(img))) held++
-      })
-      if (held < 2) continue
-      pts3.push({ x: tracks.x(p), y: tracks.y(p), z: tracks.z(p) })
-      pts2.push({ x: kpX(set, kp), y: kpY(set, kp) })
-    }
+  for (const uuid of uuids) {
     const camera = cameras.get(uuid)
-    const pose = pts3.length >= minMatches ? await solve(pts3, pts2, camera.K) : null
-    let resected = null
-    if (pose) {
-      const placed = { ...camera, R: pose.R, t: pose.t }
-      const model = new Map(cameras).set(uuid, placed)
-      resected = support(uuid, own, scorePairs(own, model, ids, keypointsAt, agreement), except)
-      if (resected >= minSupport) cameras.set(uuid, placed)
+    const own = pairs.filter(
+      (e) => !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(partner(e, uuid)),
+    )
+    const supportWith = (cam) =>
+      support(uuid, own, scorePairs(own, new Map(cameras).set(uuid, cam), ids, keypointsAt, agreement), except)
+    const row = { uuid, support: supportWith(camera), resected: null, verdict: 'unclear' }
+    out.push(row)
+    if (row.support >= minSupport) {
+      row.verdict = 'fits'
+      continue
     }
-    out.push({ uuid, support: before, resected, moved: resected != null && resected >= minSupport })
+    const { pts3, pts2 } = pointsSeenBy(uuid, own, { tracks, ids, keypointsAt, except })
+    const pose = pts3.length >= minMatches ? await solve(pts3, pts2, camera.K) : null
+    if (!pose) continue
+    const placed = { ...camera, R: pose.R, t: pose.t }
+    row.resected = supportWith(placed)
+    if (row.resected >= minSupport) {
+      cameras.set(uuid, placed)
+      row.verdict = 'moved'
+    } else if (posesApartPx(camera, placed, pts3) <= agreement.epiTolPx) row.verdict = 'confirmed'
   }
   return out
 }

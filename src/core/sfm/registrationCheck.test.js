@@ -1,11 +1,17 @@
-import { describe, it, expect } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { beforeAll, describe, it, expect } from 'vitest'
+import initRecon from '../../wasm/reconstruction/reconstruction.js'
+import { RECONSTRUCT_DEFAULTS } from '../defaults.user.js'
+import { SFM_TUNING } from '../tuning.js'
 import {
   registrationOutliers,
   deregisterCamera,
   fundamentalFromPoses,
   recheckVerdicts,
-  placeWeakAgain,
+  placeDoubtedAgain,
 } from './registrationCheck.js'
+import { recheckRegistrations } from './singleModel.js'
 import { createTrackStore } from './trackStore.js'
 
 // A ring of cameras looking at a cloud of points; every pair matches every shared point.
@@ -52,7 +58,7 @@ function scene(perturb = null) {
       })
     }
   const index = new Map(ids.map((u, i) => [u, i]))
-  return { cams, kp, pairs, ids: { img: (u) => index.get(u) }, keypointsAt: (i) => kp.get(ids[i]), order: ids }
+  return { pts, cams, kp, pairs, ids: { img: (u) => index.get(u) }, keypointsAt: (i) => kp.get(ids[i]), order: ids }
 }
 
 const base = (s) => ({ cameras: s.cams, pairs: s.pairs, keypointsAt: s.keypointsAt, ids: s.ids })
@@ -133,34 +139,91 @@ describe('registrationCheck', () => {
     }
   })
 
-  it('gives a weak camera a resected pose only when its matches fit with it', async () => {
+  // c2 resected by `solve` in scene `s`, every keypoint on a point that c0 and c1 hold.
+  const resect = async (s, solve, more = {}) => {
+    const tracks = createTrackStore(s.order.map(() => 300))
+    s.pts.forEach(([x, y, z], k) => {
+      const p = tracks.addPoint(x, y, z)
+      for (const img of [0, 1]) tracks.addView(p, img, k)
+    })
+    const [row] = await placeDoubtedAgain({
+      ...base(s),
+      ids: { ...s.ids, uuid: (i) => s.order[i] },
+      tracks,
+      uuids: ['c2'],
+      except: new Set(['c2']),
+      agreement: agreement(),
+      minMatches: 20,
+      solve,
+      ...more,
+    })
+    return row
+  }
+
+  const shifted = (cam, dy) => ({ ...cam, t: [cam.t[0], cam.t[1] + dy, cam.t[2]] })
+
+  it('gives a camera in doubt a resected pose only when its matches fit with it', async () => {
     const truth = scene().cams.get('c2')
-    const wrong = { ...truth, t: [truth.t[0], truth.t[1] + 0.8, truth.t[2]] }
-    for (const [pose, moved] of [
-      [truth, true],
-      [{ ...truth, t: [truth.t[0], truth.t[1] - 0.8, truth.t[2]] }, false],
-      [null, false],
+    const wrong = shifted(truth, 0.8)
+    const near = shifted(truth, 0.001)
+    for (const [what, s, was, pose, verdict, more] of [
+      ['the right place', scene(), wrong, truth, 'moved'],
+      ['another wrong place', scene(), wrong, shifted(truth, -0.8), 'unclear'],
+      ['no pose', scene(), wrong, null, 'unclear'],
+      ['the place it has', partly(0.6), truth, near, 'confirmed'],
+      ['a place no better than the one that fits', partly(0.9), truth, near, 'fits'],
+      ['no pair to judge it by', scene(), wrong, truth, 'unclear', { agreement: { ...agreement(), minMatches: 301 } }],
+      ['too few points', scene(), wrong, truth, 'unclear', { minMatches: 301 }],
     ]) {
-      const s = scene()
-      s.cams.set('c2', wrong)
-      // Every keypoint on a point that two other cameras hold.
-      const tracks = createTrackStore([300, 300, 300, 300, 300, 300])
-      for (let k = 0; k < 300; k++) {
-        const p = tracks.addPoint(0, 0, 0)
-        for (const img of [0, 1]) tracks.addView(p, img, k)
-      }
-      const [r] = await placeWeakAgain({
-        ...base(s),
-        ids: { ...s.ids, uuid: (i) => s.order[i] },
-        tracks,
-        weak: [{ uuid: 'c2', support: 0.3 }],
-        agreement: agreement(),
-        minMatches: 20,
-        solve: async () => pose,
-      })
-      expect(r.moved).toBe(moved)
-      expect(s.cams.get('c2').t).toEqual(moved ? truth.t : wrong.t)
+      s.cams.set('c2', was)
+      const row = await resect(s, async () => pose, more)
+      expect(row.verdict, what).toBe(verdict)
+      expect(s.cams.get('c2').t, what).toEqual(verdict === 'moved' ? truth.t : was.t)
     }
+  })
+
+  it('resects from the points that two cameras not in doubt hold, one keypoint to one point', async () => {
+    const s = scene()
+    const tracks = createTrackStore(s.order.map(() => 300))
+    // The views of each point, as [image, keypoint]; c4 is in doubt too.
+    for (const views of [
+      [[0, 0], [1, 0]], // the good one
+      [[0, 1], [2, 1]], // one other camera and itself
+      [[0, 2], [4, 2]], // one other camera and one in doubt
+      [[0, 30], [1, 30], [4, 3]], // reached by the camera in doubt alone
+      [[0, 4], [3, 4]], // one keypoint …
+      [[1, 5], [3, 5]], // … on two points
+      [[0, 6], [1, 7]], // two keypoints on one point
+    ]) {
+      const p = tracks.addPoint(tracks.liveCount(), 0, 0)
+      for (const [img, kp] of views) tracks.addView(p, img, kp)
+    } // prettier-ignore
+    const pair = (other, matches) => ({
+      idA: 'c2',
+      idB: other,
+      inlierCount: matches.length,
+      matches: Uint32Array.from(matches.flat()),
+    })
+    let given = null
+    await resect(
+      s,
+      async (pts3, pts2) => {
+        given = { pts3, pts2 }
+        return null
+      },
+      {
+        tracks,
+        pairs: [
+          pair('c0', [[0, 0], [1, 1], [2, 2], [4, 4], [6, 6]]),
+          pair('c1', [[4, 5], [7, 7]]),
+          pair('c4', [[3, 3]]),
+        ],
+        except: new Set(['c2', 'c4']),
+        minMatches: 1,
+      },
+    ) // prettier-ignore
+    const { xy } = s.kp.get('c2')
+    expect(given).toEqual({ pts3: [{ x: 0, y: 0, z: 0 }], pts2: [{ x: xy[0], y: xy[1] }] })
   })
 
   it('without the pair check, flags only by the epipolar error', () => {
@@ -213,5 +276,142 @@ describe('registrationCheck', () => {
     expect(tracks.viewCount(p3)).toBe(2)
     expect(cameras.has('c2')).toBe(false)
     expect(reg.has('c2')).toBe(false)
+  })
+})
+
+// The whole check on the ring, with the real resection and a bundle adjustment that only
+// does what a test has it do.
+describe('recheckRegistrations', () => {
+  beforeAll(async () => {
+    const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
+    await initRecon({ module_or_path: await readFile(fileURLToPath(wasmUrl)) })
+  })
+
+  // Out of its place: so little that 6 of 10 matches still fit (weak), or far (flagged).
+  const WEAK = 0.065,
+    FAR = 0.8
+  const move = (s, uuid, dy) => {
+    const c = s.cams.get(uuid)
+    s.cams.set(uuid, { ...c, t: [c.t[0], c.t[1] + dy, c.t[2]] })
+  }
+
+  // `off`: { camera: shift } before the check. `views(img, k)`: whether the image sees
+  // point k. `onSolve(n, s, tracks)`: the n-th solve.
+  const recheck = async ({ off = {}, onSolve = () => {}, views = () => true, prepare = () => {}, ...more } = {}) => {
+    const s = scene()
+    const truth = new Map([...s.cams].map(([u, c]) => [u, c.t]))
+    const tracks = createTrackStore(s.order.map(() => 300))
+    s.pts.forEach(([x, y, z], k) => {
+      const p = tracks.addPoint(x, y, z)
+      s.order.forEach((_, img) => views(img, k) && tracks.addView(p, img, k))
+    })
+    prepare(tracks)
+    for (const [u, dy] of Object.entries(off)) move(s, u, dy)
+    const solves = [],
+      warned = []
+    const record = await recheckRegistrations({
+      cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING },
+      cameras: s.cams,
+      tracks,
+      ids: { ...s.ids, uuid: (i) => s.order[i] },
+      keypointsAt: s.keypointsAt,
+      donePairs: s.pairs,
+      registeredUuids: new Set(s.order),
+      refreshTracks: () => tracks.compact(),
+      imageByUuid: (u) => ({ name: u }),
+      log: (m, level) => level === 'warn' && m.startsWith('  ') && warned.push(m.trim().split(':')[0]),
+      runBundleAdjust: async (label) => {
+        solves.push(label)
+        await onSolve(solves.length, s, tracks)
+      },
+      // A camera taken out comes back in its place.
+      reregister: async () => {
+        for (const [u, t] of truth) if (!s.cams.has(u)) s.cams.set(u, { ...scene().cams.get(u), t })
+      },
+      ...more,
+    })
+    const inPlace = [...s.cams].filter(([u, c]) => Math.hypot(...c.t.map((v, k) => v - truth.get(u)[k])) < 0.01)
+    const verdicts = Object.fromEntries((record.doubted ?? []).map((w) => [w.name, w.verdict]))
+    return {
+      s,
+      tracks,
+      record,
+      verdicts,
+      solves,
+      warned,
+      astray: s.order.filter((u) => !inPlace.some(([v]) => v === u)),
+    }
+  }
+
+  it('leaves a consistent model as it is', async () => {
+    const r = await recheck()
+    expect(r.record).toMatchObject({ flagged: [], readmitted: [], dropped: [] })
+    expect(r.record.doubted).toBeUndefined()
+    expect(r.solves).toEqual([])
+  })
+
+  it('places weak cameras again together: none votes on another', async () => {
+    const r = await recheck({ off: { c1: WEAK, c2: -WEAK, c3: WEAK } })
+    expect(r.record.flagged).toEqual([])
+    expect(r.verdicts).toEqual({ c1: 'moved', c2: 'moved', c3: 'moved' })
+    expect(r.astray).toEqual([])
+    expect(r.warned).toEqual([])
+  })
+
+  it('places again the cameras that only the check after a re-registration flags, with a weak one', async () => {
+    const r = await recheck({
+      off: { c5: FAR },
+      onSolve: (n, s) => {
+        if (n > 1) return
+        move(s, 'c3', FAR)
+        move(s, 'c4', -FAR)
+        move(s, 'c1', WEAK)
+      },
+    })
+    expect(r.record.readmitted).toEqual(['c5'])
+    expect(r.verdicts).toEqual({ c3: 'moved', c4: 'moved', c1: 'moved' })
+    expect(r.astray).toEqual([])
+  })
+
+  it('checks once more after a move: a camera then in doubt is placed too, one moved before is named', async () => {
+    const next = await recheck({ off: { c1: WEAK }, onSolve: (n, s) => n === 1 && move(s, 'c4', WEAK) })
+    expect(next.verdicts).toEqual({ c1: 'moved', c4: 'moved' })
+    expect(next.astray).toEqual([])
+    expect(next.warned).toEqual([])
+
+    const back = await recheck({ off: { c1: WEAK }, onSolve: (_, s) => move(s, 'c1', WEAK) })
+    expect(back.verdicts).toEqual({ c1: 'moved, unclear' })
+    expect(back.solves).toHaveLength(1)
+    expect(back.warned).toEqual(['c1'])
+  })
+
+  it('an extension: fixed cameras in doubt stay and are not judged, and do not vote on a new one', async () => {
+    const r = await recheck({ off: { c0: FAR, c5: WEAK, c2: -WEAK }, protect: new Set(['c0', 'c1', 'c5']) })
+    expect(r.verdicts).toEqual({ c2: 'moved' })
+    expect(r.astray).toEqual(['c0', 'c5'])
+  })
+
+  it('gives the photos of a camera rig no second look', async () => {
+    const r = await recheck({ off: { c2: WEAK }, inRig: (u) => u === 'c2' })
+    expect(r.record.doubted).toBeUndefined()
+    expect(r.astray).toEqual(['c2'])
+  })
+
+  it('after a move, drops what does not fit the new place, adds what does, and solves', async () => {
+    let atSolve = null
+    const r = await recheck({
+      off: { c2: WEAK },
+      // c2 sees points 100 and on, and point 299 with keypoint 0 too; no camera has point 250 yet.
+      views: (img, k) => k !== 250 && (img !== 2 || (k >= 100 && k < 299)),
+      prepare: (tracks) => tracks.addView(tracks.pointAt(0, 299), 2, 0),
+      onSolve: (n, s, tracks) =>
+        (atSolve = [0, 50, 200, 250].map((k) => {
+          const p = tracks.pointAt(2, k)
+          return p >= 0 && p === tracks.pointAt(0, k)
+        })),
+    })
+    expect(r.verdicts).toEqual({ c2: 'moved' })
+    expect(r.solves).toHaveLength(1)
+    expect(atSolve).toEqual([true, true, true, true])
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { initAndWarmUp } from './wasmWarmUp.js'
+import { beginWarmUp, initAndWarmUp } from './wasmWarmUp.js'
 
 describe('initAndWarmUp', () => {
   const failingWith = (error) =>
@@ -29,5 +29,17 @@ describe('initAndWarmUp', () => {
     expect(await failingWith(new Error('out of memory'))()).toBe('module')
     expect(debug).toHaveBeenCalledWith(expect.stringContaining('out of memory'))
     debug.mockRestore()
+  })
+  it('begins before it is needed, and tells a failure to the first real call', async () => {
+    const warmUp = vi.fn()
+    const ready = initAndWarmUp(async () => 'module', warmUp)
+    beginWarmUp(ready)
+    await vi.waitFor(() => expect(warmUp).toHaveBeenCalled())
+    expect(await ready()).toBe('module')
+    expect(warmUp).toHaveBeenCalledOnce()
+    const trap = new WebAssembly.RuntimeError('unreachable')
+    const broken = failingWith(trap)
+    beginWarmUp(broken)
+    await expect(broken()).rejects.toBe(trap)
   })
 })

@@ -24,6 +24,7 @@ describe('expectedBackends', () => {
     })
     expect(() => expectedBackends({ expect: { dense: 'webgpu' } })).toThrow(/no such stage/)
     expect(() => expectedBackends({ expect: { match: 'gpu' } })).toThrow(/not one of/)
+    expect(expectedBackends({ expect: { match: 'mixed' } }).match).toBe('mixed')
     expect([stageFamily('mesh'), stageFamily('match'), stageFamily('dense')]).toEqual(['texture', 'match', null])
   })
 })

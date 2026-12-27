@@ -106,10 +106,13 @@ function createKernel(memory) {
   /**
    * The arrays of a run. `build(take)` makes the window buffers with `take(Type, n)`; it is
    * called twice, once to measure them. `largest`: { depth (values), photo (bytes of a cut),
-   * window (cells a side, both ways) }. → what `build` returned, or null where the module
-   * has no such memory (the caller then makes its arrays in JavaScript).
+   * width, height (of a window, in cells), marks (bytes) }. `later`: a build that this
+   * worker is to lay out after this one; the block is made large enough for it too, as a
+   * block given back for a larger one stays in the module's memory. → what `build` returned,
+   * or null where the module has no such memory (the caller then makes its arrays in
+   * JavaScript).
    */
-  function arena(build, { depth, photo, width, height, marks }) {
+  function arena(build, { depth, photo, width, height, marks }, later = null) {
     const tiles = (Math.ceil(width / 64) + 2) * (Math.ceil(height / 64) + 2)
     const sizes = [
       ['params', Float64Array, MAP_SLOTS + WIN_SLOTS + LENS_SLOTS + PHOTO_SLOTS],
@@ -132,6 +135,10 @@ function createKernel(memory) {
       return new Type(0)
     }
     build(measure)
+    const now = bytes
+    bytes = 0
+    later?.(measure)
+    bytes = Math.max(now, bytes)
     for (const [, Type, n] of sizes) measure(Type, n)
     if (bytes + 16 > ARENA_MOST) return null
     if (!block || block.bytes < bytes + 16) {

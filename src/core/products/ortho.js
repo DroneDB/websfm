@@ -512,9 +512,12 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // A mosaic with no cost limit runs its per-cell work in the hook's kernel
   // (orthoKernel.js), whose memory its window buffers are then made in.
   const kernel = mosaic && !needsCost(opts) ? (hooks.kernel ?? null) : null
-  const windows = (take) =>
-    windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage, take })
-  const states = kernel?.arena(windows, largestVisit(W, H, B, halo, align, metas, opts)) ?? windows()
+  const windowsOf = (of) => (take) =>
+    windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage: of, take })
+  const windows = windowsOf(stage)
+  // (a worker that labels then colours)
+  const later = stage === 'labels' ? windowsOf('colour') : null
+  const states = kernel?.arena(windows, largestVisit(W, H, B, halo, align, metas, opts), later) ?? windows()
   const labelled = !!states[0]?.buf.labels
   const stats = createOrthoStats(W, H, labelled)
   const scratch = { P: [0, 0, 0], px: new Float32Array(4), g: {} }

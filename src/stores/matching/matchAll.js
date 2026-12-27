@@ -137,7 +137,7 @@ export function createMatchAll({
   }
 
   // Match again the pairs planBridgeRepair proposes, then log whether the pieces
-  // joined. Pairs never matched before join `pairs`, so the run's totals include them.
+  // joined. Pairs this run had not matched join `pairs`, so its totals include them.
   // `planned`: the plan of this round that a stopped run had made; else `onPlan` gets the
   // new one, for the journal. A round done twice leaves what it left once.
   // `grew`: fewer images outside the main block or hanging on it by a thread.
@@ -216,17 +216,17 @@ export function createMatchAll({
     const work = plan.pairs.map(({ idA, idB }) => [byUuid.get(idA), byUuid.get(idB)])
     if (!(await canMatch(work))) return { cancelled: isCancelled() }
     if (!planned) await onPlan(plan)
-    // A pair matched again keeps its first outcome when the retry does worse: matchPair
-    // replaces the entry before it starts, and a weak bridge (the graph's link to its
-    // piece) retried at these gates can be rejected, fail, or be cancelled mid-pair.
+    // A pair matched again keeps its first outcome when the retry does worse: a weak
+    // bridge (the graph's link to its piece) retried at these gates can be rejected. (One
+    // that fails or is cancelled mid-pair keeps it by itself, matchPairOnce.)
     const before = new Map()
-    const listed = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
+    const inRun = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
     for (const [a, b] of work) {
       const pid = pairId(a.uuid, b.uuid)
       const known = matchStore.value.get(pid)
-      if (listed.has(pid)) untally(known)
-      else pairs.push([a, b])
+      if (!inRun.has(pid)) pairs.push([a, b])
       if (!known) continue
+      untally(pid, known)
       if (known.status === 'done' && known.inlierCount > 0) {
         const m = await readPairMatches(pid)
         if (m?.length) before.set(pid, { entry: known, matches: m.slice() })
@@ -236,7 +236,7 @@ export function createMatchAll({
       const old = before.get(pid)
       const now = matchStore.value.get(pid)
       if (!old || !retryIsWorse(now, old.entry)) return
-      if (now?.status === 'done') untally(now)
+      if (now?.status === 'done') untally(pid, now)
       matchStore.value.set(pid, old.entry)
       holdMatches(pid, old.entry, old.matches)
       tally(pid, old.entry)
@@ -1094,10 +1094,36 @@ export function createMatchAll({
       siblingAmbiguous: 0,
       stationary: 0,
     }
-    // Count an outcome in (`by` 1), or out again (-1): a pair matched again leaves the count of
-    // its outcome before.
+    // Which pairs have an outcome of this run (`settled`), and which failed without one
+    // (`failed`): a pair keeps its earlier matches when it fails, so the store does not
+    // tell. `retried` are those whose first outcome left the counts for a second try.
+    const settled = new Set(),
+      failed = new Set(),
+      retried = new Set()
+    const tally = (pid, entry) => {
+      if (entry.status !== 'done') {
+        // A second try that failed: the pair keeps its first outcome, counted again.
+        const first = retried.delete(pid) ? matchStore.value.get(pid) : null
+        if (first?.status === 'done') count(first, 1)
+        else {
+          settled.delete(pid)
+          failed.add(pid)
+        }
+        return
+      }
+      retried.delete(pid)
+      failed.delete(pid)
+      settled.add(pid)
+      count(entry, 1)
+    }
+    // A pair matched again (gate rescue, bridge repair) leaves its first outcome's count first.
+    const untally = (pid, entry) => {
+      if (entry?.status !== 'done' || !settled.has(pid)) return
+      retried.add(pid)
+      count(entry, -1)
+    }
+    // Count an outcome in (`by` 1), or out again (-1).
     const count = (entry, by) => {
-      if (entry?.status !== 'done') return
       stats.stationary += by * (entry.stationaryDropped ?? 0)
       stats.siblingMerged += by * (entry.siblingMerged ?? 0)
       stats.siblingAmbiguous += by * (entry.siblingAmbiguous ?? 0)
@@ -1124,17 +1150,15 @@ export function createMatchAll({
         if (entry.degenerate) stats.degenerate += by
       } else stats.rejected += by
     }
-    const tally = (_pid, entry) => count(entry, 1)
-    const untally = (entry) => count(entry, -1)
     // An entry read back from the project: what it does not keep of its outcome follows from
     // what it does.
-    const tallyKept = (entry) => {
+    const tallyKept = (pid, entry) => {
       entry.skipped ??=
         !entry.gated &&
         !(entry.inlierCount > 0) &&
         entry.rawCount < Math.min(settings.rawSkipFloor, settings.minMatches)
       entry.degenerate ??= entry.hfRatio != null && entry.hfRatio >= settings.hfDegenerateRatio
-      count(entry, 1)
+      tally(pid, entry)
     }
 
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
@@ -1212,10 +1236,17 @@ export function createMatchAll({
     }
     // Pairs a continued run keeps: those its last save held, or all once the loop was done.
     // Only those with a stored result: a pair that errored or was cancelled in flight
-    // has none, whatever an older journal listed, and is matched again.
+    // has none, whatever an older journal listed, and is matched again. One that failed
+    // while an earlier run's matches were in its place is listed (`failed`).
     const isDone = (i) => matchStore.value.get(pairId(pairs[i][0].uuid, pairs[i][1].uuid))?.status === 'done'
+    const failedBefore = new Set(journal?.failed ?? [])
     const kept = new Set(
-      (journal ? (journal.phase === 'pairs' ? journal.done : pairs.map((_, i) => i)) : []).filter(isDone),
+      (journal
+        ? journal.phase === 'pairs'
+          ? journal.done
+          : pairs.map((_, i) => i).filter((i) => !failedBefore.has(i))
+        : []
+      ).filter(isDone),
     )
     // Match only new pairs: a pair with a result keeps it (re-detecting an image removes
     // its pairs' results, so a kept one belongs to the current features).
@@ -1257,8 +1288,9 @@ export function createMatchAll({
         )
       for (const i of kept) {
         const [a, b] = pairs[i]
-        const entry = matchStore.value.get(pairId(a.uuid, b.uuid))
-        if (entry) tallyKept(entry)
+        const pid = pairId(a.uuid, b.uuid)
+        const entry = matchStore.value.get(pid)
+        if (entry) tallyKept(pid, entry)
       }
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
@@ -1324,9 +1356,9 @@ export function createMatchAll({
         descCache.release(a.uuid)
         descCache.release(b.uuid)
         done++
-        // A pair that errored, or that Cancel cut off, has no saved result: the journal
-        // must not list it, or Continue would skip it.
-        if (isDone(i)) finished.push(i)
+        // A pair that errored, or that Cancel cut off, has no result of this run: the
+        // journal must not list it, or Continue would skip it.
+        if (settled.has(pairId(a.uuid, b.uuid))) finished.push(i)
         progress(done, pairs.length, pairSpan, undefined, 'pairs')
         checkpoint()
       }
@@ -1339,18 +1371,22 @@ export function createMatchAll({
       (settings.subsetGateNearMiss ?? 0) > 0
         ? Math.ceil(settings.subsetGateNearMiss * settings.subsetGateThreshold)
         : Infinity
-    const entryOf = ([a, b]) => matchStore.value.get(pairId(a.uuid, b.uuid))
+    // A pair's outcome of this run, or null: one that failed can have an earlier run's.
+    const outcomeOf = ([a, b]) => {
+      const pid = pairId(a.uuid, b.uuid)
+      return settled.has(pid) ? (matchStore.value.get(pid) ?? null) : null
+    }
     // Whether the gate stopped the pair and the larger test `by` did not see it yet. The
     // rescue's is the larger of the two, so it is done after the near misses' as well.
     const isUntested = (pair, by) => {
-      const { gated, gatedAgain } = entryOf(pair) ?? {}
+      const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
       for (const pair of pairs) {
-        const e = entryOf(pair)
+        const e = outcomeOf(pair)
         if (e?.status !== 'done' || e.gated || !(e.inlierCount > 0)) continue
         for (const im of pair) bump(im.uuid)
       }
@@ -1362,7 +1398,7 @@ export function createMatchAll({
         const few = pair.filter(isLow)
         for (const im of few) photos.add(im.uuid)
         if (few.length) plan.low.push(i)
-        else if (isUntested(pair, 'near') && (entryOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
+        else if (isUntested(pair, 'near') && (outcomeOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
       })
       plan.photos = photos.size
       return plan
@@ -1382,6 +1418,7 @@ export function createMatchAll({
         if (await save()) {
           journal.phase = 'post'
           journal.done = []
+          journal.failed = pairs.flatMap((pair, i) => (outcomeOf(pair) ? [] : [i]))
           journal.rescue = canRescue ? planRescue() : null
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }
@@ -1409,7 +1446,8 @@ export function createMatchAll({
         const nNear = near.size
         const nLow = Math.max(...plans.map((plan) => plan.photos))
         const before = { matched: stats.matched, weak: stats.weak }
-        stats.gated -= rescue.length // re-tallied by the rescue run
+        // Counted again by the rescue run.
+        for (const pair of rescue) untally(pairId(pair[0].uuid, pair[1].uuid), outcomeOf(pair))
         log(
           `Gate rescue — ${pluralize(nLow, 'image')} under ${pluralize(rescueDegree, 'accepted pair')}; re-testing their ` +
             `${pluralize(rescue.length - nNear, 'gated pair')} on a ${rescueScale}× larger sample` +
@@ -1547,15 +1585,23 @@ export function createMatchAll({
       'info',
       'Matching',
     )
+    const countPairs = (test) => pairs.reduce((n, [a, b]) => n + (test(pairId(a.uuid, b.uuid)) ? 1 : 0), 0)
     if (cancelled || shouldCancel?.()) {
-      log(`Matching cancelled — ${done}/${pairs.length} done`, 'info', 'Matching')
+      const kept = countPairs((pid) => !settled.has(pid) && matchStore.value.get(pid)?.status === 'done')
+      log(
+        `Matching cancelled — ${done}/${pairs.length} done` +
+          (kept
+            ? `, ${pluralize(kept, 'pair')} not matched again ${kept === 1 ? 'keeps its' : 'keep their'} earlier matches`
+            : ''),
+        'info',
+        'Matching',
+      )
       return
     }
     const meanRatio = stats.ratios.length ? stats.ratios.reduce((s, r) => s + r, 0) / stats.ratios.length : 0
-    let failed = 0
-    for (const [a, b] of pairs) if (matchStore.value.get(pairId(a.uuid, b.uuid))?.status === 'error') failed++
     const closing = matchRunClosing(pairs.length, stats, {
-      failed,
+      failed: countPairs((pid) => failed.has(pid)),
+      keptEarlier: countPairs((pid) => failed.has(pid) && matchStore.value.get(pid)?.status === 'done'),
       seconds: (performance.now() - tRun) / 1000,
       filterStationary: !!settings.filterStationary,
     })

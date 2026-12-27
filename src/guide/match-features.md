@@ -113,7 +113,8 @@ faster. Footprints are approximate, so keep a margin.
 Pairs that already have a result keep it, and only the others are matched: after adding
 photos, only the new ones are matched with the rest. A pair that only the quick first
 test stopped can be tested once more. Turn it off to match every pair
-again with these settings. Then run [Sparse Reconstruction](guide:sparse-reconstruction)
+again with these settings; a pair that fails, or that Cancel leaves out, keeps its
+earlier result. Then run [Sparse Reconstruction](guide:sparse-reconstruction)
 with **Add to the model**.
 
 <!-- hub:omit -->

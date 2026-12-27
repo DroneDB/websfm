@@ -137,18 +137,15 @@ export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opt
   let release
   gpuTurn = new Promise((resolve) => (release = resolve))
   await before
-  const queued = () => {
-    release()
-    opts.onQueued?.()
-  }
   try {
-    return await depthMapNow(refGray, refW, refH, refK, sources, { ...opts, onQueued: queued })
+    return await depthMapNow(refGray, refW, refH, refK, sources, opts, release)
   } finally {
     release()
   }
 }
 
-async function depthMapNow(refGray, refW, refH, refK, sources, opts) {
+// The call itself, in its turn; `release` gives the turn up.
+async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
   const state = await ensureDevice()
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
@@ -160,19 +157,27 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts) {
   // error scope a pre-flight throw left open is popped too.
   const owned = []
   const scopes = { open: 0 }
-  let retry = false
+  let retry = false,
+    queued = false
+  const onQueued = () => {
+    queued = true
+    release()
+    opts.onQueued?.()
+  }
   try {
     if (needsDrain.has(state.device)) {
       needsDrain.delete(state.device)
       await state.device.queue.onSubmittedWorkDone().catch(() => {})
     }
     planes.newCall(state.device)
-    return await depthMapOnDevice(state, (r) => (owned.push(r), r), scopes, refGray, refW, refH, refK, sources, opts)
+    const own = (r) => (owned.push(r), r)
+    const given = { ...opts, onQueued }
+    return await depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, given)
   } catch (err) {
     needsDrain.add(state.device)
     // The planes kept between calls may be what no longer fits: give them up for the rest
-    // of the run and try this call again without them.
-    if (planes.bytes > 0 && !state.lossInfo) {
+    // of the run and try this call again without them, while it still has its turn.
+    if (planes.bytes > 0 && !state.lossInfo && !queued) {
       console.warn?.('depth maps: GPU error with photos kept on the GPU; trying without them', err)
       planes.start(0)
       retry = true
@@ -187,7 +192,7 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts) {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
   }
-  return retry ? depthMapNow(refGray, refW, refH, refK, sources, opts) : null
+  return retry ? depthMapNow(refGray, refW, refH, refK, sources, opts, release) : null
 }
 
 async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, opts) {

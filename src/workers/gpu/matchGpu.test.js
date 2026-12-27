@@ -324,10 +324,11 @@ describe('matchGpu BAR1 staging discipline', () => {
   })
 
   it('drops what the pair list uses furthest ahead when the cache is full', async () => {
-    // Room for three images (40,000 keypoints are 5 MB as bytes, the floor is 16 MiB).
+    // Room for three images of 40,000 keypoints (5.3 MB each as bytes) beside the 18 MB of
+    // working buffers their pairs take.
     // At (x, c) it holds x, a, b: a is next used at (y, a), b only at (y, b), so b goes,
     // where least recently used would drop a.
-    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 0 })
+    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 35e6 })
     const image = new Uint8Array(40_000 * 128)
     const order = [
       ['x', 'a'],
@@ -341,6 +342,21 @@ describe('matchGpu BAR1 staging discipline', () => {
     await pairOf('r-order', 'x', 'c', null, image)
     expect(await pairOf('r-order', 'x', 'a', null, null)).not.toHaveProperty('needs')
     expect(await pairOf('r-order', 'x', 'b', null, null)).toEqual({ needs: ['b'] })
-    expect(endGpuMatchRun({ runId: 'r-order' }).evictions).toBe(1)
+    const stats = endGpuMatchRun({ runId: 'r-order' })
+    expect(stats.evictions).toBe(1)
+    expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
+  })
+
+  it('makes no working buffer for a later pair that fits the ones of the run', async () => {
+    await beginGpuMatchRun({ runId: 'r-work', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    await pairOf('r-work', 'a', 'b', bytes, bytes)
+    const make = fakeDevice.createBuffer
+    const usages = []
+    fakeDevice.createBuffer = (d) => (usages.push(d.usage), make(d))
+    await Promise.all([pairOf('r-work', 'a', 'b', null, null), pairOf('r-work', 'b', 'a', null, null)])
+    expect(usages.filter((u) => u & GPUBufferUsage.STORAGE)).toEqual([])
+    // Row results, column results and four row blocks of partials, 16 B a record.
+    expect(endGpuMatchRun({ runId: 'r-work' }).workingBytes).toBe((200 + 200 + 4 * 200) * 16)
   })
 })

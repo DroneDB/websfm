@@ -66,9 +66,12 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   own device and its own copy of the per-run descriptor cache (by image uuid; full,
   it drops what the run's pair list uses furthest ahead, `evictionVictim` of the page's
   cache; a miss answers `{ needs }` and the caller resends). Cached calls interleave
-  without awaiting from cache lookup to the last `submit`, and per-call buffers
-  are private; uncached uploads larger than one 4 MiB staging slice drain the
-  queue first (`upload.js`).
+  without awaiting from cache lookup to the last `submit`; uncached uploads larger
+  than one 4 MiB staging slice drain the queue first (`upload.js`).
+- **One set of working buffers a run** (row results, column partials, column
+  results), however many pairs are in flight: the queue runs a call's submits,
+  and the copy of its results into its own readback buffer, before the next
+  call's. They count against the cache's budget.
 - Pairs are split into row-block chunks of ≤ 2³³ multiply-adds per dispatch to
   stay far from the OS GPU watchdog.
 - The store-side router (`stores/matching/gpuMatchRun.js`) validates the first

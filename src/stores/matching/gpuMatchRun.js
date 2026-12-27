@@ -266,7 +266,7 @@ export async function createGpuMatchRun({
       parts.push(
         `cache ${pluralize(cache.uploads, 'upload')} / ${(cache.uploadBytes / MiB).toFixed(0)} MB, ` +
           `${pluralize(cache.hits, 'hit')}, ${pluralize(cache.misses, 'miss', 'misses')} → ${pluralize(resends, 'resend')}, ${pluralize(cache.evictions, 'eviction')}, ` +
-          `peak ${(cache.peakBytes / MiB).toFixed(0)} MB`,
+          `peak ${(cache.peakBytes / MiB).toFixed(0)} MB, working buffers ${(cache.workingBytes / MiB).toFixed(0)} MB`,
       )
       parts.push(
         `GPU kernel+readback ${(cache.gpuMs / 1000).toFixed(2)}s, JS selection ${(cache.selectMs / 1000).toFixed(2)}s (summed)`,

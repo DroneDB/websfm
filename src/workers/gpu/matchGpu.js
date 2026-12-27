@@ -6,7 +6,8 @@
 // Descriptor buffers are cached on the GPU per matching run, keyed by image uuid:
 // exhaustive matching touches each image N−1 times, and re-uploading (and, before
 // that, structured-cloning to the worker) ~1.3 MB per side per pair would cost more than
-// the kernel. The cache has a byte budget and drops what the run's pair list uses
+// the kernel. The cache and the kernel's working buffers share a byte budget; over it the
+// cache drops what the run's pair list uses
 // furthest ahead (core/features/descriptorCache.js `evictionVictim`; least recently used
 // where no pair list says); a miss is reported back as `{ needs: [ids] }` so the caller
 // resends — eviction can never corrupt a match. Calls with `id: null` use throw-away
@@ -21,7 +22,11 @@
 // resolve → encode → submit section without awaiting so they pipeline onto the GPU
 // queue together; a call whose uncached descriptor upload would push live BAR1 staging
 // past GPU_UPLOAD_CHUNK_BYTES drains the queue first and uploads in 4 MiB slices
-// (upload.js). Every per-call scratch buffer is private to that call.
+// (upload.js). A call's parameters and readback are its own. The kernel's working buffers
+// (row and column results, column partials) are one of each for the run: a call submits
+// all its chunks and the copy of its results without an await, the queue runs submits in
+// the order given and each dispatch sees the writes of the ones before it, so no call
+// reads what another wrote.
 //
 // Worker-only (touches navigator.gpu) — never import from core/*.
 
@@ -149,6 +154,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
     order: null,
     entries: new Map(),
     bytes: 0,
+    working: new Map(), // name → the one working buffer of that name
+    workingBytes: 0,
     budgetBytes,
     stats: freshStats(),
     seq: 0,
@@ -174,7 +181,12 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
 export function endGpuMatchRun({ runId }) {
   if (!run || run.runId !== runId) return null
   const gpuTimes = takeGpuTimesNow() // each call waited for its own
-  const stats = { ...run.stats, cachedAtEnd: run.entries.size, ...(gpuTimes && { gpuTimes }) }
+  const stats = {
+    ...run.stats,
+    workingBytes: run.workingBytes, // they only grow: the run's peak
+    cachedAtEnd: run.entries.size,
+    ...(gpuTimes && { gpuTimes }),
+  }
   releaseEntries(run)
   run = null
   return stats
@@ -184,6 +196,36 @@ function releaseEntries(r) {
   for (const e of r.entries.values()) destroyEntry(e)
   r.entries.clear()
   r.bytes = 0
+  releaseWorking(r)
+}
+
+function releaseWorking(r) {
+  for (const buf of r.working.values()) buf.destroy()
+  r.working.clear()
+  r.workingBytes = 0
+}
+
+// The run's working buffer of that name, made again where a pair needs a larger one (the
+// work already submitted on the old one still runs).
+function workingBuffer(r, name, size, usage) {
+  const held = r.working.get(name)
+  if (held?.size >= size) return held
+  held?.destroy()
+  r.workingBytes += size - (held?.size ?? 0)
+  const buf = r.device.createBuffer({ size, usage })
+  r.working.set(name, buf)
+  return buf
+}
+
+// Drop cached entries until `incoming` bytes more fit the budget beside the working
+// buffers, never one of `keep` (the pair at hand).
+function makeRoom(r, incoming, { keep, nextUse }) {
+  while (r.bytes + r.workingBytes + incoming > r.budgetBytes) {
+    const victim = evictionVictim(r.entries, nextUse, (key) => keep.has(key))
+    if (victim === undefined) return
+    evict(r, victim)
+    r.stats.evictions++
+  }
 }
 
 function destroyEntry(e) {
@@ -277,7 +319,8 @@ function neededUploadBytes(r, idA, descA, idB, descB, dim) {
 
 // Resolve one side to a GPU entry: cached (LRU touch), uploaded now (cached when it
 // has an id), or a miss the caller must resend. Synchronous.
-function resolveSide(r, id, desc, { dim, packed, keep, nextUse }) {
+function resolveSide(r, id, desc, room) {
+  const { dim, packed } = room
   if (id != null && r.entries.has(id)) {
     const e = r.entries.get(id)
     if (isCached(r, id, dim, packed)) {
@@ -296,13 +339,7 @@ function resolveSide(r, id, desc, { dim, packed, keep, nextUse }) {
   r.stats.uploads++
   r.stats.uploadBytes += e.bytes
   if (id == null) return { entry: e, ephemeral: true }
-  // Make room (never at the cost of the other side of this pair).
-  while (r.bytes + e.bytes > r.budgetBytes) {
-    const victim = evictionVictim(r.entries, nextUse, (key) => keep.has(key))
-    if (victim === undefined) break
-    evict(r, victim)
-    r.stats.evictions++
-  }
+  makeRoom(r, e.bytes, room)
   r.entries.set(id, Object.assign(e, { owner: ownerOf(id), derived: ownerOf(id) !== id }))
   r.bytes += e.bytes
   r.stats.peakBytes = Math.max(r.stats.peakBytes, r.bytes)
@@ -438,9 +475,10 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   device.pushErrorScope('validation')
 
   const S = GPUBufferUsage
-  const rowOut = device.createBuffer({ size: rowBytes, usage: S.STORAGE | S.COPY_SRC })
-  const colPart = device.createBuffer({ size: partBytes, usage: S.STORAGE })
-  const colOut = device.createBuffer({ size: colBytes, usage: S.STORAGE | S.COPY_SRC })
+  const rowOut = workingBuffer(r, 'rowOut', rowBytes, S.STORAGE | S.COPY_SRC)
+  const colPart = workingBuffer(r, 'colPart', partBytes, S.STORAGE)
+  const colOut = workingBuffer(r, 'colOut', colBytes, S.STORAGE | S.COPY_SRC)
+  makeRoom(r, 0, side)
   const readBytes = rowBytes + (doCols ? colBytes : 0)
   const readBuf = device.createBuffer({ size: readBytes, usage: S.COPY_DST | S.MAP_READ })
 
@@ -518,7 +556,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   // ── End of synchronous section ─────────────────────────────────────────────
 
   const destroyScratch = () => {
-    for (const b of [rowOut, colPart, colOut, paramBuf, readBuf]) b.destroy()
+    for (const b of [paramBuf, readBuf]) b.destroy()
     cleanupInputs()
   }
   let gpuErr
@@ -530,10 +568,12 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   }
   if (gpuErr) {
     destroyScratch()
-    // A failed upload may have left an invalid cached buffer — drop both sides so a
-    // later pair re-uploads rather than failing on the same broken entry forever.
+    // A failed upload or allocation may have left an invalid buffer — drop both sides and
+    // the working buffers so a later pair makes them again rather than failing on the same
+    // broken one forever.
     evict(r, idA)
     evict(r, idB)
+    releaseWorking(r)
     throw new Error(`GPU match failed: ${gpuErr.message ?? gpuErr}${await lossDetailSoon()}`)
   }
   try {
@@ -542,6 +582,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     destroyScratch()
     evict(r, idA)
     evict(r, idB)
+    releaseWorking(r)
     throw new Error(`GPU match readback failed: ${err?.message ?? err}${await lossDetailSoon()}`, { cause: err })
   }
   if (callSeq > r.settledSeq) r.settledSeq = callSeq

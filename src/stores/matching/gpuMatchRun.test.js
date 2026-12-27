@@ -28,6 +28,7 @@ function fakeClient({ init = INIT, gpu, cpu } = {}) {
       misses: 0,
       evictions: 0,
       peakBytes: 8 * 2 ** 20,
+      workingBytes: 2 ** 20,
       gpuMs: 50,
       selectMs: 5,
     })),

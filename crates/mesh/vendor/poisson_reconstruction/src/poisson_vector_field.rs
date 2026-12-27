@@ -1,5 +1,6 @@
 use crate::poisson_layer::PoissonLayer;
 use crate::polynomial::OverlapTable;
+use crate::par;
 use crate::{poisson, Real};
 use itertools::multizip;
 use na::{vector, DVector, Point3, Vector3};
@@ -74,14 +75,14 @@ impl PoissonVectorField {
             }
         }
 
-        for (pt, weight) in points.iter().zip(densities.iter_mut()) {
+        par::for_each_mut(&mut densities, |i, weight| {
             *weight = poisson::eval_triquadratic(
-                pt,
+                &points[i],
                 &density_layer.grid,
                 &density_layer.grid_node_idx,
                 &splat_values,
             );
-        }
+        });
 
         let avg_density = densities.iter().copied().sum::<Real>() / (points.len() as Real);
         let samples_depths: Vec<_> = densities
@@ -177,32 +178,49 @@ impl PoissonVectorField {
             // the target node, by lattice offset (vendored patch — see `OverlapTable`).
             let table = OverlapTable::new(other_width, curr_width, false, true);
 
-            for &other_node_id in &self.nonzero_normals[other_layer_id] {
+            // What one source can reach, as a count of candidates that any stretch of can
+            // be walked by itself: the lattice cells of its box, or the layer's nodes.
+            // The grid range is walked when it is smaller, else the node list: a source
+            // much coarser than this layer has a reach that spans a huge cell range.
+            let sources = &self.nonzero_normals[other_layer_id];
+            let reach_of = |source: usize| {
+                let other_node = other_layer.ordered_nodes[sources[source]];
+                let center = other_layer.grid.cell_center(&other_node);
+                let aabb = Aabb::from_half_extents(center, reach);
+                if curr_layer.range_is_cheaper_than_scan(&aabb.mins, &aabb.maxs) {
+                    let first = curr_layer.grid.key(&aabb.mins);
+                    let size = (curr_layer.grid.key(&aabb.maxs) - first).map(|e| e as usize + 1);
+                    let count = size.x * size.y * size.z;
+                    (Some((first, size)), count)
+                } else {
+                    (None, curr_layer.ordered_nodes.len())
+                }
+            };
+            // `add(rhs_id, term)` for every node that candidates `from..to` of a source
+            // overlap.
+            let visit = |source: usize, from: usize, to: usize, add: &mut dyn FnMut(usize, Real)| {
+                let other_node_id = sources[source];
                 let normal = self.layers_normals[other_layer_id][other_node_id];
                 let other_node = other_layer.ordered_nodes[other_node_id];
                 let other_node_center = other_layer.grid.cell_center(&other_node);
-                let aabb = Aabb::from_half_extents(other_node_center, reach);
-
                 let mut accumulate = |curr_node: &Point3<i64>, rhs_id: usize| {
                     let coeff = table.grad_grad(&other_node, curr_node);
-                    rhs[rhs_id] += normal.dot(&coeff);
+                    add(rhs_id, normal.dot(&coeff));
                 };
 
-                if curr_layer.range_is_cheaper_than_scan(&aabb.mins, &aabb.maxs) {
-                    for (curr_node, _) in
-                        curr_layer.grid.cells_intersecting_aabb(&aabb.mins, &aabb.maxs)
-                    {
-                        // A grid cell is not necessarily a node (points live in the same
-                        // grid), so look up rather than index.
+                if let (Some((first, size)), _) = reach_of(source) {
+                    // x fastest, then y, then z.
+                    for at in from..to {
+                        let offset = vector![at % size.x, at / size.x % size.y, at / (size.x * size.y)];
+                        let curr_node = first + offset.map(|e| e as i64);
+                        // A grid cell is not necessarily a node, so look up rather than index.
                         if let Some(&rhs_id) = curr_layer.grid_node_idx.get(&curr_node) {
                             accumulate(&curr_node, rhs_id);
                         }
                     }
                 } else {
-                    // The source is much coarser than this layer, so its reach spans a
-                    // huge cell range. Walking the node list is then the cheaper way to
-                    // find the same overlaps.
-                    for (rhs_id, curr_node) in curr_layer.ordered_nodes.iter().enumerate() {
+                    for rhs_id in from..to {
+                        let curr_node = &curr_layer.ordered_nodes[rhs_id];
                         let curr_node_center = curr_layer.grid.cell_center(curr_node);
                         let d = curr_node_center - other_node_center;
                         if d.x.abs() < reach.x && d.y.abs() < reach.y && d.z.abs() < reach.z {
@@ -210,11 +228,81 @@ impl PoissonVectorField {
                         }
                     }
                 }
-            }
+            };
+            add_sources(rhs, sources.len(), |source| reach_of(source).1, visit);
         }
     }
 
     pub fn area_approximation(&self) -> Real {
         self.densities.iter().map(|d| 1.0 / *d).sum()
+    }
+}
+
+/// Adds to `rhs` what `visit` gives for the `count(source)` candidates of each source. A
+/// source names a node once at most. On several threads, stretches of candidates are walked
+/// side by side into a buffer, and the buffer is added in the order of the sources, so each
+/// node takes its terms as from one thread. (Vendored patch.)
+fn add_sources(
+    rhs: &mut DVector<Real>,
+    sources: usize,
+    count: impl Fn(usize) -> usize,
+    visit: impl Fn(usize, usize, usize, &mut dyn FnMut(usize, Real)) + Sync,
+) {
+    #[cfg(feature = "threads")]
+    if par::threads() > 1 {
+        // Candidates in one stretch, and in the stretches walked before they are added.
+        const STRETCH: usize = 4096;
+        const ROUND: usize = 256 * STRETCH;
+        struct Stretch {
+            source: usize,
+            from: usize,
+            to: usize,
+            found: usize,
+        }
+        let mut terms: Vec<(usize, Real)> = Vec::new();
+        let mut round: Vec<Stretch> = Vec::new();
+        let mut candidates = 0;
+        let mut walk = |round: &mut Vec<Stretch>, candidates: &mut usize| {
+            terms.resize(terms.len().max(*candidates), (0, 0.0));
+            let mut free = terms.as_mut_slice();
+            let mut jobs: Vec<(&mut Stretch, &mut [(usize, Real)])> = Vec::with_capacity(round.len());
+            for stretch in round.iter_mut() {
+                let (own, rest) = free.split_at_mut(stretch.to - stretch.from);
+                jobs.push((stretch, own));
+                free = rest;
+            }
+            par::for_each_mut(&mut jobs, |_, (stretch, own)| {
+                let mut found = 0;
+                visit(stretch.source, stretch.from, stretch.to, &mut |rhs_id, term| {
+                    own[found] = (rhs_id, term);
+                    found += 1;
+                });
+                stretch.found = found;
+            });
+            for (stretch, own) in &jobs {
+                for &(rhs_id, term) in &own[..stretch.found] {
+                    rhs[rhs_id] += term;
+                }
+            }
+            drop(jobs);
+            round.clear();
+            *candidates = 0;
+        };
+        for source in 0..sources {
+            let n = count(source);
+            for from in (0..n).step_by(STRETCH) {
+                let to = n.min(from + STRETCH);
+                if candidates + (to - from) > ROUND {
+                    walk(&mut round, &mut candidates);
+                }
+                candidates += to - from;
+                round.push(Stretch { source, from, to, found: 0 });
+            }
+        }
+        walk(&mut round, &mut candidates);
+        return;
+    }
+    for source in 0..sources {
+        visit(source, 0, count(source), &mut |rhs_id, term| rhs[rhs_id] += term);
     }
 }

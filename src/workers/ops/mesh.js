@@ -6,97 +6,22 @@ import {
   solveTask,
   stitchMeshTiles,
   tileShare,
+  wholeArgs,
   wholeTask,
 } from '../../core/products/mesh.js'
+import { stagedPoisson } from './meshSolve.js'
+import { END_MS, THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
 import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
 import { HEAP32_BYTES, HEAP64_BYTES, MOST64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
-import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
+import { THREADS_FAILED, markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryNotice, memoryRefusal, planWithReductions } from '../../core/memLedger.js'
 import { MESH_TUNING } from '../../core/tuning.js'
 
-// Relative cost of the staged phases, for an honest progress fraction. A multigrid
-// layer costs ~3× the one before it (nodes grow with the surface area at each level);
-// the octree build and the extraction + cleanup scale like a share of the finest
-// layer. Measured on the depth-8 bench terrain (crates/mesh/tests/bench_phases.rs,
-// 2026-10-07): coarse layers ~0.6 s, finest 6.8 s, build 1.2 s, extraction 2.4 s.
-const LAYER_GROWTH = 3
-const BUILD_SHARE = 0.15 // × the finest layer's cost
-const EXTRACT_SHARE = 0.4 // × the finest layer's cost
-
-// Drive the staged Poisson solve, emitting progress between multigrid layers. Injected
-// into core `generateMesh` as its `poissonFn`. Runs synchronously — the worker thread
-// blocks here, but each `emit` posts a message that the MAIN thread paints as it
-// arrives, so the bar advances per layer instead of freezing on one opaque call. Cancel
-// is still a hard `terminateAll` (the worker can't service messages mid-solve); staging
-// just bounds each blocking chunk to one layer. `mesher.free()` releases the wasm-side
-// octree in a finally. Returns { bytes, stats } (stats: crates/mesh `MeshStats`).
-// `wasm` is the module of the build that runs it (32- or 64-bit). A panic aborts the solve
-// as a bare `RuntimeError: unreachable`; the error then carries the crate's own message
-// (`last_panic`). After a trap the mesher is still marked borrowed and free() throws: that
-// must not hide the error that matters.
-// A tile of a tiled solve (`grid`, `tile`: core/products/meshTiles.js) is built on the
-// scene's grid, trims against the scene's `medianSupport` (0: its own samples'), and its
-// progress is its share of the whole bar.
-function stagedPoisson(emit, wasm) {
-  return ({
-    pos,
-    nrm,
-    wgt,
-    depth,
-    screening,
-    trimDist,
-    densityRatio,
-    holeAreaRatio,
-    minComponentShare,
-    medianSupport = 0,
-    grid,
-    tile,
-  }) => {
-    const of = tile ? (f) => (tile.index + f) / tile.count : (f) => f
-    const tagged = (label) => (tile ? msg('progress.label.tile', { i: tile.index + 1, n: tile.count, label }) : label)
-    const progress = (d, t, label, f) => emit('progress', [d, t, tagged(label), of(f)])
-    progress(0, 1, msg('progress.label.octree', { depth }), 0)
-    let mesher = null
-    try {
-      const w = wgt ?? new Float32Array(0)
-      mesher = grid
-        ? wasm.PoissonMesher.build_on_grid(pos, nrm, w, depth >>> 0, screening, Float64Array.from(grid))
-        : wasm.PoissonMesher.build(pos, nrm, w, depth >>> 0, screening)
-      const n = mesher.num_layers()
-      const finest = Math.pow(LAYER_GROWTH, Math.max(0, n - 1))
-      const layerCost = (i) => Math.pow(LAYER_GROWTH, i)
-      const total = BUILD_SHARE * finest + (finest * LAYER_GROWTH - 1) / (LAYER_GROWTH - 1) + EXTRACT_SHARE * finest
-      let done = BUILD_SHARE * finest
-      // Emit each label BEFORE the work it names, not after. A label posted after
-      // `solve_step` returns describes work already finished, so the *previous* label
-      // stays on screen for the whole solve — which is why a slow run looked like it
-      // was stuck in "Building octree" when the octree build is a fraction of a second.
-      for (let i = 0; i < n; i++) {
-        progress(i, n + 1, msg('progress.label.multigrid', { i: i + 1, n }), done / total)
-        mesher.solve_step()
-        done += layerCost(i)
-      }
-      progress(n, n + 1, msg('progress.label.extracting'), done / total)
-      const bytes = mesher.finish(trimDist, densityRatio, holeAreaRatio, minComponentShare, medianSupport)
-      const stats = mesher.stats()
-      progress(n + 1, n + 1, msg('progress.label.surfaceExtracted'), 1)
-      return { bytes, stats }
-    } catch (err) {
-      const why = err instanceof WebAssembly.RuntimeError ? wasm.last_panic?.() : ''
-      if (why) err.message = `${err.message} (${why})`
-      throw err
-    } finally {
-      try {
-        mesher?.free()
-      } catch {
-        /* a trapped mesher stays borrowed; the instance is dropped below */
-      }
-    }
-  }
-}
+// Gives a stopped threaded solver the time to end, with its heap (meshThreads.js END_MS).
+const stoppedSolverEnds = () => new Promise((resolve) => setTimeout(resolve, END_MS))
 
 const STOPPED_32 = 'the 32-bit solver stopped, most likely out of its 4 GB heap: solving again on the 64-bit one'
 const outOfMemory = (err, wasm) => err instanceof WebAssembly.RuntimeError && solverOutOfMemory(wasm.last_panic())
@@ -129,26 +54,61 @@ export function makeMeshOps() {
     return bigArrayCaps().memory64 ? ensureWasm64().catch(() => null) : null
   }
 
-  // The solver of one solve or one tile: picks the build once the size is known, from the
-  // `load` that comes with the samples (core/products/mesh.js wholeTask) or counted here.
-  // `roomBytes`: what the solve may take, which nothing here starts above. `bits`: 64 for the
-  // 64-bit build whatever the size. A solve whose 32-bit heap runs out goes back to the
+  // What one solve needs, and of which build: from the `load` that comes with the samples
+  // (core/products/mesh.js wholeTask) or counted here. `asked`: 64 for the 64-bit build
+  // whatever the size.
+  function sizeOf(args, wasm64, asked) {
+    const grid = () =>
+      args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
+    const load = args.load ?? octreeLoad(args.pos, grid(), args.depth)
+    const trims = { open: isOpen(args) }
+    const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true, trims).bits === 64)
+    const need = Math.min(poissonHeapBytes(load, big ? 64 : 32, trims), big ? MOST64_BYTES : Infinity)
+    return { load, trims, big, need }
+  }
+
+  const sizeLine = (args, { load, big, need }, more = '') =>
+    `Mesh: ${args.tile ? `tile ${args.tile.index + 1}/${args.tile.count} ` : ''}Poisson heap ≤ ` +
+    `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
+    `${load.entries.toLocaleString('en')} matrix entries) → ${big ? '64-bit (Memory64)' : '32-bit'} solver${more}`
+
+  // The threaded build's solve over the whole cloud (meshThreads.js; tiles are solved side by
+  // side already). → { solved: { bytes, stats } }; `solved` null where it is not for this
+  // solve, or `failed` (its error): another build then does it. `args` with the load counted
+  // here. `heapElsewhere`: what counts the heap its solver had (compute.worker.js).
+  async function solveThreaded({ emit, heapElsewhere }, args, wasm64, { roomBytes = Infinity, bits: asked = 32 } = {}) {
+    const threads = broken32 || asked === 64 ? 0 : threadCount()
+    if (!threads) return { solved: null, args }
+    const size = sizeOf(args, wasm64, asked)
+    const sized = { ...args, load: size.load }
+    if (size.big || size.need + THREADS_BYTES > Math.min(HEAP32_BYTES, roomBytes)) return { solved: null, args: sized }
+    emit('log', [sizeLine(args, size, ` on ${threads} threads`), 'info', 'Products'])
+    try {
+      // The load is for this side's choice; the solver needs none.
+      const { load: _, ...input } = sized
+      const solved = await solveOnThreads(input, { threads, emit })
+      heapElsewhere?.(solved.heapBytes)
+      return { solved, args: sized }
+    } catch (err) {
+      heapElsewhere?.(err.heapBytes ?? 0)
+      emit('log', [`Mesh: the threaded solver failed, solving on one thread: ${err.message}`, 'warn', 'Products'])
+      return { solved: null, args: sized, failed: err }
+    }
+  }
+
+  // The solver of one solve or one tile on the builds without threads: picks the build once
+  // the size is known (sizeOf). `roomBytes`: what the solve may take, which nothing here
+  // starts above. `bits`: 64 for the 64-bit build whatever the size. A solve whose 32-bit
+  // heap runs out goes back to the
   // caller, marked with what the 64-bit build needs (meshQuality.js), so that the memory is
   // reserved and the stopped heap gone before that starts. Only where this worker does the
   // whole mesh (`reserveHere`) does it go on here, with the stopped heap counted beside.
   function poissonFor(emit, wasm64, { roomBytes = Infinity, bits: asked = 32, reserveHere = null } = {}) {
     return (args) => {
-      const grid = () =>
-        args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
-      const load = args.load ?? octreeLoad(args.pos, grid(), args.depth)
-      const trims = { open: isOpen(args) }
-      const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true, trims).bits === 64)
-      const need = Math.min(poissonHeapBytes(load, big ? 64 : 32, trims), big ? MOST64_BYTES : Infinity)
+      const size = sizeOf(args, wasm64, asked)
+      const { load, trims, big, need } = size
       emit('log', [
-        `Mesh: ${args.tile ? `tile ${args.tile.index + 1}/${args.tile.count} ` : ''}Poisson heap ≤ ` +
-          `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
-          `${load.entries.toLocaleString('en')} matrix entries) → ${big ? '64-bit (Memory64)' : '32-bit'} solver` +
-          (broken32 ? ' (the 32-bit one ran out of memory earlier in this worker)' : ''),
+        sizeLine(args, size, broken32 ? ' (the 32-bit one ran out of memory earlier in this worker)' : ''),
         'info',
         'Products',
       ])
@@ -195,6 +155,7 @@ export function makeMeshOps() {
         ...settings,
         memory64,
         oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
+        threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
         worstCase: worstCase || !!depth,
         ...(depth ? { depth } : {}),
@@ -229,7 +190,7 @@ export function makeMeshOps() {
   // (transferred in by the store); we round-trip them home (same convention as
   // densify) so the store keeps its dense cloud usable afterwards.
   // One worker for all of it: the pool has no other (meshPrepare: over a pool).
-  async function meshify([input], { emit }) {
+  async function meshify([input], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const { dense, settings = {} } = input
     if (!dense?.pos || !(dense.count > 0)) {
@@ -241,7 +202,12 @@ export function makeMeshOps() {
     // Nothing is tried: after a trap this worker has no 64-bit build to go on with.
     const ctx = prepareWithin(dense, settings, !!wasm64, emit, { worstCase: true })
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
-    const solver = poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
+    const { solved, failed } = ctx.tiling
+      ? { solved: null }
+      : await solveThreaded({ emit, heapElsewhere }, wholeArgs(wholeTask(ctx)), wasm64, { roomBytes: ctx.roomBytes })
+    // The solve goes on in this worker: the stopped solver and its heap end first.
+    if (failed) await stoppedSolverEnds()
+    const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
       `Mesh: built ${mesh.nVerts} vertices / ${mesh.count} triangles ` +
@@ -291,11 +257,24 @@ export function makeMeshOps() {
     return { result: { ...plan, task }, transfer: own.map((a) => a.buffer) }
   }
   // One task → { part or solved, stats, solveMs } (the buffers handed over). `roomBytes`:
-  // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it.
-  async function meshTile([{ task, roomBytes, bits }], { emit }) {
+  // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it;
+  // `threads`: false after the threaded one failed on it.
+  async function meshTile([{ task, roomBytes, bits, threads = true }], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const t = performance.now()
-    const r = solveTask(task, poissonFor(emit, wasm64, { roomBytes, bits }))
+    const threaded =
+      task.whole && threads
+        ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits })
+        : null
+    // Not solved here: the stopped solver's heap would stand beside the next one's while
+    // this worker is busy (core/products/meshQuality.js THREADS_FAILED). It ends first: the
+    // next solve may start at once, and in this worker when another job keeps it.
+    if (threaded?.failed) {
+      await stoppedSolverEnds()
+      throw Object.assign(threaded.failed, { code: THREADS_FAILED })
+    }
+    const solve = threaded?.solved ? () => threaded.solved : poissonFor(emit, wasm64, { roomBytes, bits })
+    const r = solveTask(task, solve)
     const { pos, idx } = r.part ?? r.solved
     return { result: { ...r, solveMs: performance.now() - t }, transfer: [pos.buffer, idx.buffer] }
   }

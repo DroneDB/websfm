@@ -3,7 +3,7 @@
 // libm routines. There is no output but what a test reports; a failure is a trap.
 //
 //   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/crates/wasm-test.mjs" \
-//   cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --target wasm32-unknown-unknown
+//   cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --lib --target wasm32-unknown-unknown
 import { readFile } from 'node:fs/promises'
 import process from 'node:process'
 

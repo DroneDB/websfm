@@ -2,12 +2,16 @@
 import { t } from '../../composables/useI18n.js'
 import { ref } from 'vue'
 import { useBrowserWarning } from '../../composables/useBrowserWarning.js'
+import { useGpuHint } from '../../composables/useGpuHint.js'
 import I18nText from '../I18nText.vue'
 
 // What this browser lacks and what each gap costs (core/browserSupport.js), as a
 // dismissible warning. Detection + the persisted dismissal flag live in the shared
-// composable so the Settings ▸ Display toggle stays in sync.
+// composable so the Settings ▸ Display toggle stays in sync. Below it, the other notice
+// about this computer: an integrated GPU on Windows (composables/useGpuHint.js).
 const { shouldWarn, gaps, isChromium, dismiss } = useBrowserWarning()
+const gpuHint = useGpuHint()
+const GPU_STEPS = ['open', 'add', 'choose', 'restart']
 
 // Session-local hide so closing without "don't show again" still dismisses now
 // but reappears next reload.
@@ -21,31 +25,50 @@ function close() {
 </script>
 
 <template>
-  <div v-if="shouldWarn && !hidden" class="browser-warning" role="alert">
-    <div class="bw-icon">⚠️</div>
-    <div class="bw-body">
-      <div class="bw-title">{{ t('common.browserWarning.title') }}</div>
-      <ul class="bw-list">
-        <li v-for="g in gaps" :key="g.id">{{ t(`systemInfo.feature.${g.id}.without`) }}</li>
-      </ul>
-      <p class="bw-text">
-        <I18nText :k="isChromium ? 'common.browserWarning.systemInfo' : 'common.browserWarning.otherBrowser'" />
-      </p>
-      <label class="bw-check">
-        <input type="checkbox" v-model="dontShowAgain" />
-        {{ t('common.dontShowAgain') }}
-      </label>
+  <div class="notices">
+    <div v-if="shouldWarn && !hidden" class="browser-warning" role="alert">
+      <div class="bw-icon">⚠️</div>
+      <div class="bw-body">
+        <div class="bw-title">{{ t('common.browserWarning.title') }}</div>
+        <ul class="bw-list">
+          <li v-for="g in gaps" :key="g.id">{{ t(`systemInfo.feature.${g.id}.without`) }}</li>
+        </ul>
+        <p class="bw-text">
+          <I18nText :k="isChromium ? 'common.browserWarning.systemInfo' : 'common.browserWarning.otherBrowser'" />
+        </p>
+        <label class="bw-check">
+          <input type="checkbox" v-model="dontShowAgain" />
+          {{ t('common.dontShowAgain') }}
+        </label>
+      </div>
+      <button class="bw-close" :title="t('common.dismiss')" @click="close">✕</button>
     </div>
-    <button class="bw-close" :title="t('common.dismiss')" @click="close">✕</button>
+    <div v-if="gpuHint.shown.value" class="browser-warning gpu-hint" role="status">
+      <div class="bw-body">
+        <div class="bw-title">{{ t('common.gpuHint.title') }}</div>
+        <p class="bw-text">{{ t('common.gpuHint.intro') }}</p>
+        <ol class="bw-list">
+          <li v-for="step in GPU_STEPS" :key="step">{{ t(`common.gpuHint.${step}`) }}</li>
+        </ol>
+        <button class="btn" @click="gpuHint.hide">{{ t('common.gpuHint.hide') }}</button>
+      </div>
+      <button class="bw-close" :title="t('common.gpuHint.hide')" @click="gpuHint.hide">✕</button>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.browser-warning {
+.notices {
   position: fixed;
   bottom: 16px;
   right: 16px;
   z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.browser-warning {
   max-width: 360px;
   display: flex;
   gap: 10px;

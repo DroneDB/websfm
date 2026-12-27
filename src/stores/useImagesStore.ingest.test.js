@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
 import * as opfs from '../utils/opfs.js'
 import { IMPORT_TUNING } from '../core/tuning.js'
+import { photoSourceOf } from '../utils/image.js'
 import {
   discardAllPersistenceFailures,
   flushPersistence,
   pendingPersistence,
   trackPersistence,
 } from '../utils/persistence.js'
+import { photoAt } from '../utils/photoSource.js'
 import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useImagesStore } from './useImagesStore.js'
@@ -70,6 +72,9 @@ describe('addImages with extras and fromStorage', () => {
     expect(img.file.name).toBe('walk_00m01.500s.jpg')
     expect(img.url).not.toBe('blob:1')
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+    expect(photoAt('blob:1')).toBe('blob:1')
+    // What a worker decodes is that stored file, not a URL it would copy the bytes from.
+    expect(photoSourceOf(img)).toBe(await opfs.loadImageBlob.mock.results[0].value)
 
     // A picked file (IS-1) is read back from its copy too, so a moved original no
     // longer matters; its URL stays registered for any job queued with it.
@@ -94,6 +99,7 @@ describe('addImages with extras and fromStorage', () => {
     const store = useImagesStore()
     await store.addImages([photo])
     expect(store.images[0].file).toBe(photo)
+    expect(photoSourceOf(store.images[0])).toBe(photo)
     expect(load).not.toHaveBeenCalled()
   })
 

@@ -33,7 +33,6 @@ vi.mock('../useImagesStore.js', () => ({
   }),
 }))
 vi.mock('../useSensorsStore.js', () => ({ useSensorsStore: () => ({ sensors: fake.sensors }) }))
-vi.mock('../../utils/image.js', () => ({ computeSourceOf: () => 'source' }))
 vi.mock('../../utils/opfs.js', () => ({}))
 
 const { createPairMatcher } = await import('./pairMatch.js')

@@ -53,6 +53,7 @@ const dontAskAgain = ref(false)
 }
 .message {
   margin: 0;
+  white-space: pre-line;
   font-size: 13px;
   line-height: 1.5;
   color: var(--text);

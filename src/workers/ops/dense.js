@@ -40,17 +40,18 @@ import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
-import { createRasterCache, gridScale, paddedK } from './depthRasters.js'
+import { createRasterCache, createKeptRasters, gridScale, paddedK } from './depthRasters.js'
+import { createDepthHelpers } from './depthHelpers.js'
 import { chooseDepthBackend, warmUpDepthBackend, depthMapOnBackend } from './depthBackend.js'
-import { finishDepthMap } from './depthMapFinish.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryRefusal } from '../../core/memLedger.js'
 
 // Dense MVS ops (Stage A depth maps + Stage B fusion). `rasterize` (OffscreenCanvas
 // pixel decode) is injected. computeDepthMaps runs Stage A's loop; its parts are
 // depthRasters.js (the rasters in the pinhole frame and their cache), depthBackend.js
-// (GPU or CPU, one map with its fallbacks and the slow-GPU probe) and depthMapFinish.js
-// (a finished map's filtering, preview and log line).
+// (GPU or CPU, one map with its fallbacks and the slow-GPU probe), depthMapFinish.js
+// (a finished map's filtering, preview and log line) and depthHelpers.js (where the
+// preparation and the finishing run).
 
 export function makeDenseOps({ rasterize }) {
   // Saved-map acks per streamed run (`settings.ackToken`), from the page's depthAck:
@@ -82,16 +83,22 @@ export function makeDenseOps({ rasterize }) {
     return { result: { gpu: !!device, maxTextureDim: device?.limits?.maxTextureDimension2D ?? null } }
   }
 
-  // A run that throws leaves no ack entry behind (the success path deletes it too).
+  // The first pass's photos, for the geometric pass that follows it on this worker.
+  const keptRasters = createKeptRasters()
+
+  // A run that throws leaves no ack entry behind (the success path deletes it too), nor
+  // its helper workers.
   async function computeDepthMaps(args, ctx) {
+    const cleanups = []
     try {
-      return await runDepthMaps(args, ctx)
+      return await runDepthMaps(args, ctx, cleanups)
     } finally {
+      for (const cleanup of cleanups) cleanup()
       const token = args?.[0]?.settings?.ackToken
       if (token) acks.delete(token)
     }
   }
-  async function runDepthMaps([input], { emit }) {
+  async function runDepthMaps([input], { emit }, cleanups) {
     takeGpuTimesNow() // passes of an earlier job are not this run's
     // `sparse`: the packed sparse model (core/dense/sparseInput.js), transferred.
     // `refs`: the indices of `images` this call computes (default all). A run split over
@@ -269,8 +276,23 @@ export function makeDenseOps({ rasterize }) {
       const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
       throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
+    // A first pass that a geometric pass follows keeps its photos' grey planes and masks
+    // for it, as far as the memory left by the plan above reaches: never at the cost of
+    // the working size.
+    const keepFor = !!settings.geomPass && !input.geomFrom && streamMaps
+    let keptBytes = 0
+    if (keepFor) {
+      const used = new Set(rasterUses.flat())
+      const wanted = [...used].reduce((a, i) => a + workPixels[i] * (depthRasterMasked(images[i]) ? 2 : 1), 0)
+      keptBytes = Math.max(0, Math.min(wanted, budget - proj.pool, ramBudget - proj.total))
+      emit('log', [
+        `Depth maps: keeping ${formatBytes(keptBytes)} of ${formatBytes(wanted)} of photos for the geometric pass`,
+        keptBytes < wanted ? 'info' : 'debug',
+        'Dense',
+      ])
+    }
     // One worker's run: a split one is reserved whole where it is split (depthRun.js).
-    emit('reserve', [{ step: 'depth', bytes: proj.total }])
+    emit('reserve', [{ step: 'depth', bytes: proj.total + keptBytes }])
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
     // OWN_SEED_MIN (a range from a handful of points is no range).
@@ -286,12 +308,30 @@ export function makeDenseOps({ rasterize }) {
       }
       return out
     }
+    // Only a GPU run of whole maps in plain buffers has helpers (depthHelpers.js): tiled
+    // and wasm planes live in this worker's memory, and the CPU path fills every core.
+    const helpers = await createDepthHelpers({
+      rasterize,
+      count: bk.backend && !tilePx && !wasmPlanes ? DENSE_TUNING.depthHelperWorkers : 0,
+    })
+    cleanups.push(helpers.close)
+    if (input.geomFrom) cleanups.push(keptRasters.clear)
+    else keptRasters.start(keptBytes)
+    if (helpers.count)
+      emit('log', [`Depth maps: photos prepared and maps finished on ${helpers.count} helper workers`, 'info', 'Dense'])
     const { ready, prefetch, releaseAfter, imageByUuid, ledger, prepMs } = createRasterCache({
       rasterize,
       images,
       order,
       srcUuidsByImg,
       maxDim,
+      load: async (job) => {
+        const kept = input.geomFrom ? keptRasters.get(job) : null
+        if (kept) return kept
+        const made = await helpers.prepare(job)
+        if (keepFor) keptRasters.keep(job, made)
+        return made
+      },
     })
 
     const maps = []
@@ -355,10 +395,10 @@ export function makeDenseOps({ rasterize }) {
       const canProbe =
         cpuThreads > 1 && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined'
       // A finished map's filtering, statistics, preview and hand-over run while the next
-      // map matches (on the GPU the worker's thread is mostly waiting): chained, so maps
-      // leave in order, and pausing between their loops so the next map's GPU bands keep
-      // being submitted. They used to leave the GPU idle, 20–30 % of the depth stage. At
-      // most one map waits for it: map k+1 starts once map k−1's is done.
+      // map matches: in a helper, or without one on this thread, pausing between their
+      // loops so the next map's GPU bands keep being submitted. The hand-overs are chained,
+      // so maps leave in order. At most one map waits for it: map k+1 starts once map
+      // k−1's is done.
       let postChain = Promise.resolve(),
         postBehind = Promise.resolve(),
         postError = null
@@ -435,6 +475,8 @@ export function makeDenseOps({ rasterize }) {
           tilePx,
           wasmPlanes,
         })
+        // The reference's colours where its photo was kept without them.
+        let firstRgb = null
         const { dm, imgMs } = await depthMapOnBackend(bk, {
           k,
           total,
@@ -452,6 +494,7 @@ export function makeDenseOps({ rasterize }) {
             ? async () => {
                 const entry = geomFrom.get(img.uuid)
                 const ph = entry ? await readDepthFiles(entry) : null
+                firstRgb = ph?.rgb ?? null
                 const srcDepth = await Promise.all(srcUuids.map(firstPassDepth))
                 return { ph, srcDepth }
               }
@@ -465,26 +508,33 @@ export function makeDenseOps({ rasterize }) {
           releaseAfter(i)
           continue
         }
-        const finishMap = async () => {
-          // The thread time this takes, not the pauses (the "filtering + previews" figure).
-          let tSeg = performance.now()
-          const yieldNow = async () => {
-            prepMs.post += performance.now() - tSeg
-            await pause()
-            tSeg = performance.now()
-          }
-          const { map, planes, cs } = await finishDepthMap(
+        const finished = helpers.finish(
+          {
             dm,
-            { img, rRef, refMask, ref, srcUuids, imgBestK, imgMs },
-            { speckleFilter, filterRadius, filterRelTol, emit, yieldNow, wasmPlanes },
-          )
+            of: {
+              img: { uuid: img.uuid, name: img.name, R: img.R, t: img.t },
+              rRef: rRef.data || rRef.channel ? rRef : { ...rRef, rgb: firstRgb },
+              refMask,
+              ref: { K: ref.K },
+              srcUuids,
+              imgBestK,
+              imgMs,
+            },
+            opts: { speckleFilter, filterRadius, filterRelTol, wasmPlanes },
+          },
+          pause,
+        )
+        const handOver = async () => {
+          const { map, planes, cs, logs, ms } = await finished()
+          for (const [ev, args] of logs) emit(ev, args)
+          const px = map.width * map.height
           perImage.push({
             ms: imgMs,
-            coveragePct: (100 * cs.valid) / dm.depth.length,
+            coveragePct: (100 * cs.valid) / px,
             costMedian: cs.median,
           })
-          pxDone += dm.width * dm.height
-          prepMs.post += performance.now() - tSeg
+          pxDone += px
+          prepMs.post += ms
           if (streamMaps) {
             emit('map', [map], planes)
             streamed++
@@ -498,7 +548,7 @@ export function makeDenseOps({ rasterize }) {
           releaseAfter(i) // evict rasters this image was the last consumer of
         }
         postBehind = postChain
-        postChain = postChain.then(finishMap).catch((err) => {
+        postChain = postChain.then(handOver).catch((err) => {
           postError ??= err
         })
       }
@@ -521,8 +571,8 @@ export function makeDenseOps({ rasterize }) {
     if (input.settings?.ackToken) acks.delete(input.settings.ackToken)
     const sec = (ms) => `${(ms / 1000).toFixed(1)} s`
     emit('log', [
-      `Depth maps: time — matching ${sec(perImage.reduce((a, p) => a + p.ms, 0))}, rasters decoded + warped ` +
-        `${sec(prepMs.raster)}, masks ${sec(prepMs.mask)}, grey planes ${sec(prepMs.gray)} ` +
+      `Depth maps: time — matching ${sec(perImage.reduce((a, p) => a + p.ms, 0))}, ` +
+        `${prepMs.decoded} rasters decoded + warped ${sec(prepMs.raster)}, masks ${sec(prepMs.mask)}, grey planes ${sec(prepMs.gray)} ` +
         `(of the preparation, ${sec(prepMs.waited)} not hidden behind matching), ` +
         `filtering + previews ${sec(prepMs.post)}` +
         (prepMs.saveWait > 1000 ? `, waiting for saves ${sec(prepMs.saveWait)}` : ''),

@@ -253,11 +253,94 @@ export async function depthToPng(depth, w, h) {
   return canvas.convertToBlob({ type: 'image/png' })
 }
 
+// One photo's raster as the run holds it, from the file: decoded at the working size,
+// moved into the pinhole frame the sparse cameras use, with its mask on that grid and its
+// grey plane. `meta`: its camera ({ K, dist, selfCal, fid, rs, refraction, photo }),
+// `mask`: its mask file. Runs in the depth worker or in one of its helpers
+// (depthHelpers.js). → { r, mask, gray, ms: { raster, mask, gray } }, `r` with only what
+// the run reads of it, so that it crosses from a helper.
+export async function prepareRaster(rasterize, { url, maxDim, meta, mask }) {
+  const tR = performance.now()
+  // A grey pyramid (a large film scan) is read as its one channel, never as RGBA.
+  let r = await rasterize(url, maxDim, { channel: true })
+  // A greyscale raster (a film scan) is held as its one channel: four bytes a
+  // pixel for every raster still needed filled the tab's buffer pool on a film
+  // block at High (7.5 GB). Decided before the warp, which then moves one channel
+  // instead of four; the colours come out bit for bit the same.
+  if (r.data && isGreyRgba(r.data)) r = { ...r, data: null, channel: firstChannel(r.data) }
+  // Undistort at ingest so every dense consumer stays pinhole (mirrors sparse).
+  if (meta?.fid) {
+    // Film scan: warp into the canonical frame (composes calibrated + self-cal).
+    r = warpFilmRaster(r, meta.K, meta.dist, meta.fid, maxDim, meta.selfCal, meta.refraction)
+  } else if (meta?.dist || meta?.selfCal || meta?.rs || meta?.refraction) {
+    r = undistortRaster(r, meta.K, meta.dist, meta.selfCal, meta.photo, meta.rs, meta.refraction)
+  }
+  // A colour photo whose warp left only grey (its colour all off the frame).
+  if (r.data && isGreyRgba(r.data)) r = { ...r, data: null, channel: firstChannel(r.data) }
+  const tM = performance.now()
+  const lut = r.fid ? (mask ? await filmMaskLut(mask, r) : null) : await undistortedMask(mask, r)
+  const tG = performance.now()
+  // A grey raster's channel is its grey plane, the same array: nothing writes into
+  // either, and a film scan holds one byte a pixel for both (and its mask).
+  const gray = r.channel ?? rgbaToGray(r.data, r.width, r.height)
+  const ms = { raster: tM - tR, mask: tG - tM, gray: performance.now() - tG }
+  const { data = null, channel, width, height, scale, scaleXY, pad, fid } = r
+  const held = { data, width, height, scale, scaleXY }
+  if (channel) held.channel = channel
+  if (pad) held.pad = pad
+  if (fid) held.fid = fid
+  return { r: held, mask: lut, gray, ms }
+}
+
+// What a first pass keeps of its prepared photos for the geometric pass over the same
+// photos, so that it decodes none of them again: the grey plane and the mask (the
+// reference's colours are in its first-pass map), up to `limit` bytes, the photos that no
+// longer fit left to be decoded again.
+export function createKeptRasters() {
+  const held = new Map() // source → { job, prepared }
+  let bytes = 0,
+    limit = 0
+  // What the preparation depends on: a photo is taken back only as it would be made.
+  const signature = ({ maxDim, meta, mask }) => JSON.stringify([maxDim, meta, mask?.size ?? null])
+  const clear = () => {
+    held.clear()
+    bytes = 0
+  }
+  return {
+    // Empty the store and keep up to `max` bytes from here on.
+    start(max) {
+      clear()
+      limit = max
+    },
+    clear,
+    keep(job, { r, mask, gray }) {
+      const size = gray.length + (mask?.length ?? 0)
+      const key = srcKey(job.url)
+      if (held.has(key) || bytes + size > limit) return
+      bytes += size
+      held.set(key, { signature: signature(job), prepared: { r: { ...r, data: null }, mask, gray, ms: null } })
+    },
+    // → prepareRaster's result without colours and with `ms` null, or null.
+    get(job) {
+      const entry = held.get(srcKey(job.url))
+      return entry?.signature === signature(job) ? entry.prepared : null
+    },
+  }
+}
+
 // The rasters one run of depth maps reads: `images` (every image of the run), `order`
 // (the indices this call computes), `srcUuidsByImg` (each one's source views) and
-// `maxDim` (the working size). → { prepare, ready, prefetch, releaseAfter,
-// imageByUuid, ledger, prepMs }: prepMs also collects the loop's other timings.
-export function createRasterCache({ rasterize, images, order, srcUuidsByImg, maxDim }) {
+// `maxDim` (the working size). `load` prepares one (prepareRaster). → { prepare, ready,
+// prefetch, releaseAfter, imageByUuid, ledger, prepMs }: prepMs also collects the loop's
+// other timings.
+export function createRasterCache({
+  rasterize,
+  images,
+  order,
+  srcUuidsByImg,
+  maxDim,
+  load = (job) => prepareRaster(rasterize, job),
+}) {
   const urlByUuid = new Map(images.map((im) => [im.uuid, im.url]))
   // Per-url intrinsics + distortion, so decodeRaster can undistort each source once
   // (url↔image is 1:1, and undistortion is independent of ref/source role).
@@ -291,49 +374,27 @@ export function createRasterCache({ rasterize, images, order, srcUuidsByImg, max
   const ledger = createMemLedger()
   // Where the loop's time goes, beside the matching itself (logged at the end): the
   // decode + warp of each raster, its mask, its grey plane.
-  const prepMs = { raster: 0, mask: 0, gray: 0, post: 0, saveWait: 0, waited: 0 }
-  const decodeRaster = async (url) => {
-    const tR = performance.now()
-    // A grey pyramid (a large film scan) is read as its one channel, never as RGBA.
-    let r = await rasterize(url, maxDim, { channel: true })
-    // A greyscale raster (a film scan) is held as its one channel: four bytes a
-    // pixel for every raster still needed filled the tab's buffer pool on a film
-    // block at High (7.5 GB). Decided before the warp, which then moves one channel
-    // instead of four; the colours come out bit for bit the same.
-    if (r.data && isGreyRgba(r.data)) r = { ...r, data: null, channel: firstChannel(r.data) }
-    // Undistort at ingest so every dense consumer stays pinhole (mirrors sparse).
-    const meta = metaByUrl.get(url)
-    if (meta?.fid) {
-      // Film scan: warp into the canonical frame (composes calibrated + self-cal).
-      r = warpFilmRaster(r, meta.K, meta.dist, meta.fid, maxDim, meta.selfCal, meta.refraction)
-    } else if (meta?.dist || meta?.selfCal || meta?.rs || meta?.refraction) {
-      r = undistortRaster(r, meta.K, meta.dist, meta.selfCal, meta.photo, meta.rs, meta.refraction)
-    }
-    // A colour photo whose warp left only grey (its colour all off the frame).
-    if (r.data && isGreyRgba(r.data)) r = { ...r, data: null, channel: firstChannel(r.data) }
-    prepMs.raster += performance.now() - tR
-    return r
-  }
+  const prepMs = { raster: 0, mask: 0, gray: 0, post: 0, saveWait: 0, waited: 0, decoded: 0 }
   // An image's working raster with its mask on that grid and its grey plane, built
   // once and kept as long as any later map needs it (useCount). Each source used to
   // rebuild mask and grey for every map it served: decoding a full-size scan mask and
   // warping it into the film frame, up to seven times per map, was most of the loop's
   // time on the TMA film blocks. A promise, so the next map's images can be prepared
-  // while this map matches (the worker's thread is idle while the GPU works).
+  // while this map matches.
   const prepared = new Map() // url → Promise<{ r, mask, gray }>
   const prepare = (im) => {
     if (!prepared.has(im.url)) {
       const job = (async () => {
-        const r = await decodeRaster(im.url)
-        const tM = performance.now()
-        const mask = r.fid ? (im.mask ? await filmMaskLut(im.mask, r) : null) : await undistortedMask(im.mask, r)
-        prepMs.mask += performance.now() - tM
-        const tG = performance.now()
-        // A grey raster's channel is its grey plane, the same array: nothing writes into
-        // either, and a film scan holds one byte a pixel for both (and its mask).
-        const gray = r.channel ?? rgbaToGray(r.data, r.width, r.height)
-        prepMs.gray += performance.now() - tG
-        ledger.track(`raster:${srcKey(im.url)}`, r.width * r.height * (r.channel ? 1 : 5) + (mask ? mask.length : 0))
+        const { r, mask, gray, ms } = await load({ url: im.url, maxDim, meta: metaByUrl.get(im.url), mask: im.mask })
+        // `ms` null: taken back from a first pass (createKeptRasters), nothing decoded.
+        if (ms) {
+          prepMs.decoded++
+          prepMs.raster += ms.raster
+          prepMs.mask += ms.mask
+          prepMs.gray += ms.gray
+        }
+        const perPx = r.channel ? 1 : r.data ? 5 : 1
+        ledger.track(`raster:${srcKey(im.url)}`, r.width * r.height * perPx + (mask ? mask.length : 0))
         return { r, mask, gray }
       })()
       job.catch(() => {}) // a prefetch nobody awaits yet must not be an unhandled rejection

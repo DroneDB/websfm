@@ -1,0 +1,33 @@
+// A helper of a GPU depth run (ops/depthHelpers.js): the CPU work of a map that does not
+// have to be on the thread that feeds the GPU. It holds nothing between jobs.
+//   in:  { id, op: 'prepare' | 'finish', job }
+//   out: { ready: true }, then { id, ok: true, result } | { id, ok: false, error }
+
+import { rasterize } from './rasterize.js'
+import { transferList } from '../core/bigArray.js'
+import { prepareRaster } from './ops/depthRasters.js'
+import { finishDepthMapJob } from './ops/depthMapFinish.js'
+
+const jobs = {
+  async prepare(job) {
+    const result = await prepareRaster(rasterize, job)
+    const { r, mask, gray } = result
+    return { result, transfer: transferList([r.data, r.channel, mask, gray]) }
+  },
+  async finish(job) {
+    const result = await finishDepthMapJob(job)
+    return { result, transfer: result.planes }
+  },
+}
+
+self.onmessage = async (e) => {
+  const { id, op, job } = e.data
+  try {
+    const { result, transfer } = await jobs[op](job)
+    self.postMessage({ id, ok: true, result }, transfer)
+  } catch (err) {
+    self.postMessage({ id, ok: false, error: err?.message ?? String(err) })
+  }
+}
+
+self.postMessage({ ready: true })

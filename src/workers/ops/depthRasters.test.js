@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createRasterCache } from './depthRasters.js'
+import { createRasterCache, createKeptRasters, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
 import { projectDensePeakBytes } from '../../core/dense/memBudget.js'
 
@@ -71,5 +71,39 @@ describe('createRasterCache: a grey raster', () => {
       grey: [true, true, true],
     })
     expect(plan.raster).toBeGreaterThanOrEqual(cache.ledger.peak())
+  })
+})
+
+describe('createKeptRasters', () => {
+  const job = (url, maskBytes = null) => ({
+    url,
+    maxDim: 100,
+    meta: { K },
+    mask: maskBytes == null ? null : { size: maskBytes },
+  })
+
+  it('gives a colour photo back as its grey plane and mask, without its colours', async () => {
+    const rasterize = fakeRasterize({ c: 'colour' })
+    const made = await prepareRaster(rasterize, job('c'))
+    const kept = createKeptRasters()
+    kept.start(W * H)
+    kept.keep(job('c'), made)
+    const back = kept.get(job('c'))
+    expect(back.gray).toBe(made.gray)
+    expect(back.r).toMatchObject({ data: null, width: W, height: H })
+    expect(back.ms).toBe(null)
+    // Another mask, another preparation: not this one.
+    expect(kept.get(job('c', 7))).toBe(null)
+  })
+
+  it('keeps no more than its limit, and nothing once started again', async () => {
+    const rasterize = fakeRasterize({ a: 'colour', b: 'colour' })
+    const kept = createKeptRasters()
+    kept.start(W * H)
+    for (const url of ['a', 'b']) kept.keep(job(url), await prepareRaster(rasterize, job(url)))
+    expect(kept.get(job('a'))).not.toBe(null)
+    expect(kept.get(job('b'))).toBe(null)
+    kept.start(0)
+    expect(kept.get(job('a'))).toBe(null)
   })
 })

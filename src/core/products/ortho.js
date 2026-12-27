@@ -22,24 +22,21 @@
 // its memory and lays them out (heights, windows, buffers), orthoMemory.js fits a run to a
 // memory budget, orthoVisits.js keeps the maps the tiled run's visits read, orthoPhotos.js
 // has each photo decoded once and orthoCrops.js cuts it to what the run reads of it;
-// orthoWindow.js, orthoMosaic.js and orthoPlan.js as before.
-import { srgbToLinear, linearToSrgb } from './colourGains.js'
+// orthoPaint.js paints a mosaic's windows; orthoWindow.js, orthoMosaic.js and orthoPlan.js
+// as before.
 import { sampleSurfaceWindow } from './surface.js'
 import { createOrthoStats } from '../eval/orthoStats.js'
-import { multibandReach, multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
-import { CutMiss, NO_LABEL, forTilesReaching, newLabels, projectInto, winCellToSfm, winTiles } from './orthoWindow.js'
+import { multibandReach } from './multiband.js'
+import { PaintFailed, createCpuPainter } from './orthoPaint.js'
+import { CutMiss, NO_LABEL, newLabels, projectInto, winTiles } from './orthoWindow.js'
 import {
   MOSAIC_SMOOTH_PASSES,
-  blendFromMap,
-  chamferTo,
   finishMosaicWindow,
   labelFromMap,
-  mapSight,
   mosaicMode,
   mosaicSeamCells,
   mosaicSurvey,
   orthoHalo,
-  sampleColour,
   smoothLabels,
 } from './orthoMosaic.js'
 import { blockGroups, chooseGroupSize, ownersFromCut, unionMaps, visitSequence } from './orthoPlan.js'
@@ -593,13 +590,31 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     visited,
     clock,
     planPhotos,
-    balance,
     seams,
     seamCells,
     multiband,
     mode,
     align,
   }
+  // Who paints a mosaic's windows (orthoPaint.js): the CPU, or for a multiband blend that
+  // reads no cost the hook's painter (the GPU's), which hands a group it cannot paint back.
+  const { depthTolRel = RUN_DEFAULTS.depthTolRel, maxCost = RUN_DEFAULTS.maxCost } = opts
+  const painting = {
+    geom,
+    gp,
+    toSfm,
+    opts,
+    gains: balance?.gains ?? null,
+    seam3: multiband ? 0 : 3 * seamCells,
+    ring3: multiband ? 3 * multibandReach(mode.levels).ring : 0,
+    levels: mode.levels,
+    depthTolRel,
+    maxCost,
+    clock,
+  }
+  const cpuPainter = createCpuPainter(painting)
+  let painter = mosaic && multiband && !needsCost(opts) ? (hooks.painter?.paint(painting) ?? null) : null
+  let paintFailed = false
 
   // A mosaic's labels, for all the groups before the first is coloured.
   const labels = opts.labels ?? new Array(blocks.length).fill(null)
@@ -673,12 +688,13 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     hooks.onGroup?.(gi, groups.length, group.length)
     const from = visits.at()
     let active
+    let groupPainter = painter ?? cpuPainter
     for (;;) {
       active = openWindows(group)
       try {
         if (mosaic) {
           for (const a of active) decodeRuns(labels[a.bi], a.st.mb.raw.subarray(0, a.n))
-          await colourGroup(active, passCtx)
+          await colourGroup(active, { ...passCtx, painter: groupPainter })
         } else {
           const union = unionMaps(active.map((a) => a.b))
           planPhotos(union)
@@ -694,11 +710,18 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
         break
       } catch (err) {
         // A sample outside what was kept of a photo: that photo is read whole and the group
-        // starts over. It cannot happen while a lens is smooth over a few pixels.
-        if (!(err instanceof CutMiss)) throw err
+        // starts over. It cannot happen while a lens is smooth over a few pixels. A group
+        // the other painter cannot paint starts over on the CPU; after a lost device, all do.
+        if (!(err instanceof CutMiss || err instanceof PaintFailed)) throw err
         closeWindows(active)
         await visits.rewind(from)
-        await photos.widen(err.mi, metas[err.mi], mapPxPerCell(metas[err.mi]))
+        if (err instanceof CutMiss) await photos.widen(err.mi, metas[err.mi], mapPxPerCell(metas[err.mi]))
+        else {
+          groupPainter = cpuPainter
+          if (err.lost) painter = null
+          if (!paintFailed || err.lost) hooks.warn?.(`blending on the CPU: ${err.message}`)
+          paintFailed = true
+        }
       }
     }
     visits.releasePhotos()
@@ -843,27 +866,17 @@ function settleLabels({ b, win, n, st }, seams) {
 
 // A mosaic's colour passes over a group's block windows, whose `raw` labels are in the
 // blocks' buffers: each pass visits each map once, and every block that sees it takes its
-// share.
+// share, painted by `ctx.painter` (orthoPaint.js).
 async function colourGroup(active, ctx) {
-  const { geom, gp, toSfm, opts, scratch, fetch, visited, clock, planPhotos } = ctx
-  const { balance, seams, seamCells, multiband } = ctx
+  const { fetch, visited, clock, planPhotos } = ctx
+  const { seams, seamCells, multiband, painter } = ctx
   const union = unionMaps(active.map((a) => a.b))
-  const band = multiband ? 0 : seamCells,
-    seam3 = 3 * band
-  const gains = balance?.gains ?? null
+  const band = multiband ? 0 : seamCells
   for (const a of active) {
     const { b, win, n, st } = a,
-      mbs = st.mb,
       { ew, eh } = b,
       k = b.maps.length
-    Object.assign(win, {
-      raw: mbs.raw.subarray(0, n),
-      sums: null,
-      msums: mbs.sums.subarray(0, n * 4).fill(0),
-      fallback: mbs.fallback.subarray(0, n * 3),
-      flags: mbs.flags.subarray(0, n).fill(0),
-      dist: mbs.dist.subarray(0, n),
-    })
+    win.raw = st.mb.raw.subarray(0, n)
     settleLabels(a, seams)
     // Each map's box: its region grown by the seam band, joined with the cells it
     // holds as the pass-1 fallback.
@@ -891,8 +904,7 @@ async function colourGroup(active, ctx) {
       }
     a.own = own
     a.fb = fb
-    a.step = { ...scratch, P: [0, 0, 0] }
-    a.viewWin = { ...win, sums: win.msums }
+    painter.open(a)
   }
   // Pass 2: colour, descending (see passOrder). Each map's boxes first, so the photos
   // the pass will read are known (and load ahead).
@@ -937,60 +949,31 @@ async function colourGroup(active, ctx) {
     }
     const e = await fetch(mi, true)
     const t = performance.now()
-    for (const {
-      a,
-      hasOwn,
-      box: [x0, y0, x1, y1],
-    } of boxes) {
-      const { win } = a,
-        ew = a.b.ew
-      if (seam3 && hasOwn) chamferTo(win.label, ew, x0, y0, x1, y1, mi, win.dist)
-      else if (seam3) for (let r = y0; r < y1; r++) win.dist.fill(0xffff, r * ew + x0, r * ew + x1)
-      blendFromMap(a.viewWin, geom, e.m, e.photo, mi, gp, toSfm, opts, a.step, [x0, y0, x1, y1], seam3, gains)
-    }
+    for (const { a, hasOwn, box } of boxes) painter.colour(a, e, mi, hasOwn, box)
     clock('colour', t)
     visited(mi, e)
   }
-  if (multiband) await multibandGroup(active, union, gains, ctx)
+  if (multiband) await multibandGroup(active, union, ctx)
   else for (const a of active) finishMosaicWindow({ ...a.win, sums: a.win.msums })
 }
 
 // O4b: the hard-seam mosaic of pass 2 is the base; each map then adds its pyramid
 // correction over the ring around its effective region (multiband.js), map by map
 // across the group's blocks.
-async function multibandGroup(active, union, gains, ctx) {
-  const { geom, gp, toSfm, opts, fetch, visited, clock, planPhotos, mode, align } = ctx
-  const { ring, margin } = multibandReach(mode.levels),
-    ring3 = 3 * ring
+async function multibandGroup(active, union, ctx) {
+  const { fetch, visited, planPhotos, mode, align, painter } = ctx
+  const { margin } = multibandReach(mode.levels)
   for (const a of active) {
-    const { b, win, n, st } = a,
+    const { b, st } = a,
       { ew, eh } = b
-    const { mask, label, raw, msums, fallback, flags } = win
-    // The effective label and its colour: the label where it saw the cell, else the
-    // pass-1 fallback (as finishMosaicWindow), in linear light, gains applied.
-    const eff = st.mb.tmp.subarray(0, n)
-    for (let i = 0; i < n; i++) {
-      const f = flags[i],
-        o = 4 * i
-      eff[i] = NO_LABEL
-      if (!mask[i]) continue
-      if (f & 1) eff[i] = label[i]
-      else if (f & 2) {
-        eff[i] = raw[i]
-        msums[o] = fallback[3 * i]
-        msums[o + 1] = fallback[3 * i + 1]
-        msums[o + 2] = fallback[3 * i + 2]
-      }
-    }
-    const t = performance.now()
-    multibandBegin(st.mb.pyr, ew, eh, eff, NO_LABEL)
-    clock('pyramid', t)
+    await painter.effective(a)
+    painter.begin(a)
     const k = b.maps.length,
       box = new Int32Array(4 * k)
     for (let j = 0; j < k; j++) box.set([ew, eh, -1, -1], 4 * j)
     for (let r = 0, i = 0; r < eh; r++)
       for (let c = 0; c < ew; c++, i++) {
-        const l = eff[i]
+        const l = a.eff[i]
         if (l === NO_LABEL) continue
         const o = 4 * st.slot[l]
         if (c < box[o]) box[o] = c
@@ -998,10 +981,8 @@ async function multibandGroup(active, union, gains, ctx) {
         if (c > box[o + 2]) box[o + 2] = c
         if (r > box[o + 3]) box[o + 3] = r
       }
-    a.eff = eff
     a.mbox = box
   }
-  const { depthTolRel = RUN_DEFAULTS.depthTolRel, maxCost = RUN_DEFAULTS.maxCost } = opts
   const usersOf = union.map((mi) => active.filter((a) => a.st.slot[mi] >= 0 && a.mbox[4 * a.st.slot[mi] + 2] >= 0))
   planPhotos(union.filter((_, u) => usersOf[u].length))
   for (const [u, mi] of union.entries()) {
@@ -1010,68 +991,20 @@ async function multibandGroup(active, union, gains, ctx) {
       visited(mi, null)
       continue
     }
-    const e = await fetch(mi, true),
-      m = e.m,
-      see = mapSight(m, gp.up, depthTolRel, maxCost)
-    const g0 = gains ? gains[mi * 3] : 1,
-      g1 = gains ? gains[mi * 3 + 1] : 1,
-      g2 = gains ? gains[mi * 3 + 2] : 1
+    const e = await fetch(mi, true)
     for (const a of users) {
-      const { b, win, eff, mbox, st, step } = a,
-        { ew, eh } = b,
+      const { b, mbox, st } = a,
         o = 4 * st.slot[mi]
-      const { P, g, px } = step
-      const { msums } = win
       // The box on the window's pyramid lattice (the window's origin is on the grid's).
       const x0 = Math.max(0, Math.floor((mbox[o] - margin) / align) * align),
         y0 = Math.max(0, Math.floor((mbox[o + 1] - margin) / align) * align)
-      const x1 = Math.min(ew, mbox[o + 2] + 1 + margin),
-        y1 = Math.min(eh, mbox[o + 3] + 1 + margin)
-      const bw = x1 - x0,
-        bh = y1 - y0
-      let t = performance.now()
-      chamferTo(eff, ew, x0, y0, x1, y1, mi, win.dist)
-      const d = win.fallback // free now: the box's colour differences, 3 per cell
-      d.fill(0, 0, 3 * bw * bh)
-      forTilesReaching(win, geom, m, gp.affine, x0, y0, x1, y1, (c0, r0, c1, r1) => {
-        for (let wr = r0; wr < r1; wr++)
-          for (let wc = c0; wc < c1; wc++) {
-            const wi = wr * ew + wc,
-              dd = win.dist[wi]
-            if (dd === 0 || dd > ring3 || eff[wi] === NO_LABEL) continue
-            winCellToSfm(win, geom, gp, toSfm, wc, wr, win.data[wi], P)
-            if (!see(P, g) || !sampleColour(m, e.photo, g, px)) continue
-            const q = 3 * ((wr - y0) * bw + wc - x0),
-              wo = 4 * wi
-            d[q] = g0 * srgbToLinear(px[0]) - msums[wo]
-            d[q + 1] = g1 * srgbToLinear(px[1]) - msums[wo + 1]
-            d[q + 2] = g2 * srgbToLinear(px[2]) - msums[wo + 2]
-          }
-      })
-      clock('ring', t)
-      t = performance.now()
-      multibandAdd(st.mb.pyr, x0, y0, bw, bh, d, eff, mi)
-      clock('pyramid', t)
+      const x1 = Math.min(b.ew, mbox[o + 2] + 1 + margin),
+        y1 = Math.min(b.eh, mbox[o + 3] + 1 + margin)
+      painter.add(a, e, mi, [x0, y0, x1, y1])
     }
     visited(mi, e)
   }
-  for (const a of active) {
-    const { win, eff, n, st } = a
-    let t = performance.now()
-    multibandFinish(st.mb.pyr, win.msums)
-    clock('pyramid', t)
-    const { rgba, labels, msums } = win
-    for (let i = 0; i < n; i++) {
-      const l = eff[i],
-        o = 4 * i
-      labels[i] = l
-      if (l === NO_LABEL) continue
-      rgba[o] = linearToSrgb(msums[o])
-      rgba[o + 1] = linearToSrgb(msums[o + 1])
-      rgba[o + 2] = linearToSrgb(msums[o + 2])
-      rgba[o + 3] = 255
-    }
-  }
+  for (const a of active) await painter.finish(a)
 }
 
 export { affineToSfm, orthoMapPxPerCell } from './orthoColour.js'

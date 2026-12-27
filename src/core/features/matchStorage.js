@@ -17,7 +17,8 @@
 //   hf      Float32  P  the H/F inlier ratio (pairGate.js); NaN when not fitted.
 //                       Optional: a document saved without it reads as unknown.
 //   gate    Uint16   P  1 + the matches of the subset gate's sample, for a pair the gate
-//                       stopped; 0 for any other. A continued run tests such pairs again.
+//                       stopped, with bit 15 set once it was tested again on a larger one;
+//                       0 for any other. A continued run tests again those that were not.
 //                       Optional: a document saved without it holds no such pair.
 //   matches Uint32 2M   every pair's matches, concatenated in pair order
 // `flags` is its own buffer so excluding a pair rewrites P bytes, not the matches;
@@ -37,6 +38,7 @@ export const MATCH_INDEX_KEYS = ['pairs', 'counts', 'flags', 'F', 'hf', 'gate']
 const FLAG_EXCLUDED = 1,
   FLAG_WEAK = 2,
   FLAG_HAS_F = 4
+const GATED_AGAIN = 0x8000
 
 /** The flat match array of a [[ia, ib], …] list (or an existing Uint32Array). */
 export function toMatchArray(matches) {
@@ -154,37 +156,46 @@ function packMatchHf(keptEntries) {
 
 // The subset gate column (0: the gate did not stop the pair).
 function packMatchGate(keptEntries) {
-  return Uint16Array.from(keptEntries, (e) => (e.gated ? 1 + Math.min(e.gateScore ?? 0, 65534) : 0))
+  return Uint16Array.from(keptEntries, (e) =>
+    e.gated ? (1 + Math.min(e.gateScore ?? 0, GATED_AGAIN - 2)) | (e.gatedAgain ? GATED_AGAIN : 0) : 0,
+  )
 }
 
 /**
  * The index buffers of a document whose marks have more rows than it has pairs, mended: an
  * earlier version saved the marks of `lost` pairs without their other columns. Those pairs
  * had no result (no matches, no F, no flag), but their rows can stand anywhere, so the rows
- * with an F are put beside the pairs with an F, in order. → { buffers, lost }: as given and
- * 0 when there is nothing to mend or it is not certain (unpackMatchIndex then refuses it).
+ * with an F are put beside the pairs with an F, in order. A flag in a row without an F (a pair
+ * the user excluded) is of a pair unknown: it is dropped (`unmarked` of them) where no pair
+ * without an F has matches it could matter to. → { buffers, lost, unmarked }: as given and 0
+ * when there is nothing to mend or it is not certain (unpackMatchIndex then refuses it).
  */
 export function mendMatchMarks(meta, buffers) {
-  const asGiven = { buffers, lost: 0 }
+  const asGiven = { buffers, lost: 0, unmarked: 0 }
   const P = meta?.count
-  if (!buffers.flags || !buffers.F || buffers.gate) return asGiven
+  if (!buffers.flags || !buffers.F || !buffers.counts || buffers.gate) return asGiven
   const flags = new Uint8Array(buffers.flags),
-    F = new Float64Array(buffers.F)
+    F = new Float64Array(buffers.F),
+    counts = new Uint32Array(buffers.counts)
   const hf = buffers.hf ? new Float32Array(buffers.hf) : null
   if (!(flags.length > P) || F.length !== 9 * P || (hf && hf.length !== flags.length)) return asGiven
   const rows = [],
     pairs = []
+  let unmarked = 0,
+    withoutF = 0 // matches of the pairs without an F
   for (let r = 0; r < flags.length; r++)
     if (flags[r] & FLAG_HAS_F) rows.push(r)
-    else if (flags[r]) return asGiven
-  for (let p = 0; p < P; p++) if (F.subarray(9 * p, 9 * p + 9).some((v) => v !== 0)) pairs.push(p)
-  if (rows.length !== pairs.length) return asGiven
+    else if (flags[r]) unmarked++
+  for (let p = 0; p < P; p++)
+    if (F.subarray(9 * p, 9 * p + 9).some((v) => v !== 0)) pairs.push(p)
+    else withoutF += counts[3 * p + 2]
+  if (rows.length !== pairs.length || (unmarked && withoutF)) return asGiven
   const mended = { flags: new Uint8Array(P), hf: new Float32Array(P).fill(NaN) }
   pairs.forEach((p, k) => {
     mended.flags[p] = flags[rows[k]]
     if (hf) mended.hf[p] = hf[rows[k]]
   })
-  return { buffers: { ...buffers, flags: mended.flags.buffer, hf: mended.hf.buffer }, lost: flags.length - P }
+  return { buffers: { ...buffers, flags: mended.flags.buffer, hf: mended.hf.buffer }, lost: flags.length - P, unmarked }
 }
 
 /**
@@ -241,7 +252,11 @@ export function unpackMatchIndex(meta, buffers, { matchBytes } = {}) {
         enabled: !(f & FLAG_EXCLUDED),
         weak: !!(f & FLAG_WEAK),
         hfRatio: hf && Number.isFinite(hf[p]) ? hf[p] : null,
-        ...(gate?.[p] && { gated: true, gateScore: gate[p] - 1 }),
+        ...(gate?.[p] && {
+          gated: true,
+          gateScore: (gate[p] & ~GATED_AGAIN) - 1,
+          ...(gate[p] & GATED_AGAIN && { gatedAgain: true }),
+        }),
       },
     ])
     o += 2 * n

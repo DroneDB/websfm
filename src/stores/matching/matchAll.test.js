@@ -6,11 +6,16 @@ import * as opfs from '../../utils/opfs.js'
 import * as workers from '../../workers/computeClient.js'
 import { keypointsFromObjects } from '../../core/features/keypoints.js'
 import { memoryDirectory, storageNavigator } from '../testOpfs.js'
+import { MATCH_INDEX_KEYS, packMatchMarks } from '../../core/features/matchStorage.js'
+import { useLog } from '../../composables/useLog.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
 
+// Pairs are matched side by side on every computer, also on one with a single core.
+vi.mock('../../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 8 }))
+
 const PROJECT = 'p1'
-const KEYPOINTS = 700 // more than the subset gate samples
+const KEYPOINTS = 1300 // more than the subset gate samples, also when it tests a pair again
 const DIM = 128
 const GATE_PASSES = 8 // the matches in the gate's samples that let a pair go on
 const F = [
@@ -37,6 +42,7 @@ function inTurns() {
       }
       return waiting.get(pair).promise
     },
+    over: () => !inPairs,
     saved({ phase }) {
       inPairs = phase === 'pairs'
       waiting.delete(waiting.keys().next().value)
@@ -45,21 +51,28 @@ function inTurns() {
   }
 }
 
-// What the matcher finds in a pair of photos (by their letters), of the gate's samples or in full.
-let found
+// `found(pair, how)`: what the matcher finds in a pair of photos (by their letters), in the
+// gate's first `sample`, its `larger` one, in `full`, or in full by bridge `repair`.
+// `stopAfter`: the full matches after the pair loop that are answered before a Cancel.
+let found, stopAfter, stopped
 beforeEach(() => {
   vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
   found = () => 150
+  stopAfter = Infinity
+  stopped = false
   const turns = inTurns()
   const saveJournal = opfs.saveRunJournal
   vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (project, journal) => {
     await saveJournal(project, journal)
     turns.saved(journal)
   })
-  vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB) => {
+  vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB, { ratioThreshold }) => {
     const pair = uuidsOf(8)[dA[0]] + uuidsOf(8)[dB[0]]
     const inFull = dA.length === KEYPOINTS * DIM
-    const n = found(pair, inFull)
+    if (inFull && turns.over() && --stopAfter < 0) stopped = true
+    if (stopped) throw new Error('matching cancelled')
+    const part = dA.length > 600 * DIM ? 'larger' : 'sample'
+    const n = found(pair, inFull ? (ratioThreshold > RATIO ? 'repair' : 'full') : part)
     const turn = turns.turn(pair)
     if (inFull || n < GATE_PASSES) await turn // this answer ends the pair
     return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n }
@@ -97,12 +110,20 @@ async function photos(n) {
   return uuidsOf(n).map((uuid) => ({ id: `id-${uuid}`, uuid, name: `${uuid}.jpg`, ...record }))
 }
 
+const RATIO = 0.7
 const run = (store, imgs, { resume = null, ...settings } = {}) =>
   store.matchAll(
     imgs,
-    { strategy: 'exhaustive', repairSplits: false, _journalMs: 0, subsetGateMinPairs: 0, ...settings },
+    {
+      strategy: 'exhaustive',
+      ratioThreshold: RATIO,
+      repairSplits: false,
+      _journalMs: 0,
+      subsetGateMinPairs: 0,
+      ...settings,
+    },
     () => {},
-    () => false,
+    () => stopped,
     { resume },
   )
 
@@ -123,7 +144,7 @@ it.each([
   ['too few raw matches', 150, 5],
 ])('a reopened project holds every pair when %s ends the last one after a checkpoint', async (_name, gate, full) => {
   const imgs = await photos(3)
-  found = (pair, inFull) => (pair === 'bc' ? (inFull ? full : gate) : 150)
+  found = (pair, how) => (pair === 'bc' ? (how === 'full' ? full : gate) : 150)
   const store = await open()
   await run(store, imgs, { subsetGateRescueDegree: 0, subsetGateNearMiss: 0 })
   const matched = await contents(store)
@@ -135,7 +156,7 @@ it.each([
 it('a gated run killed after its pairs rescues the same pairs when it is continued', async () => {
   const imgs = await photos(4)
   // The gate stops each pair of photo d, whose full match is good.
-  found = (pair, inFull) => (!inFull && pair.includes('d') ? 1 : 150)
+  found = (pair, how) => (how === 'sample' && pair.includes('d') ? 1 : 150)
   const whole = await open()
   await run(whole, imgs)
   const expected = await contents(whole)
@@ -158,4 +179,77 @@ it('a gated run killed after its pairs rescues the same pairs when it is continu
   expect((await contents(store))['a--d']).toMatchObject({ gated: true, inlierCount: 0 })
   await run(store, imgs, { resume: await opfs.loadRunJournal(PROJECT, 'match') })
   expect(await contents(store)).toEqual(expected)
+})
+
+it.each([
+  [
+    'the gate rescue: the photo then has enough pairs, but not all of them',
+    { subsetGateRescueDegree: 2 },
+    (pair, how) => (how === 'sample' && pair.includes('e') ? 1 : 150),
+    2,
+  ],
+  [
+    'bridge repair: the pieces are joined then, but not by each pair it chose',
+    { subsetGate: false, repairSplits: true },
+    // a–b stand apart from c–e until the repair matches them with looser gates.
+    (pair, how) => (how === 'repair' || /ab|[cde]{2}/.test(pair) ? 150 : 10),
+    1,
+  ],
+])('a run stopped inside %s, gives what an unbroken one gives when it is continued', async (_n, settings, finds, k) => {
+  const imgs = await photos(5)
+  found = finds
+  const whole = await open()
+  await run(whole, imgs, settings)
+  const expected = await contents(whole)
+  expect(Object.values(expected).every((e) => e.inlierCount === 150)).toBe(true)
+
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  await photos(5)
+  stopAfter = k
+  await run(await open(), imgs, settings)
+  stopAfter = Infinity
+  stopped = false
+  const store = await open()
+  expect(Object.values(await contents(store)).filter((e) => e.inlierCount === 150)).toHaveLength(
+    6 - (k === 1 ? 2 : 0) + k,
+  )
+  await run(store, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
+  expect(await contents(store)).toEqual(expected)
+})
+
+it('tests a pair again once, also over later runs that keep its result', async () => {
+  const imgs = await photos(3)
+  // b–c comes close to the threshold, in the larger sample too.
+  found = (pair, how) => (pair !== 'bc' ? 150 : how === 'sample' ? 6 : 12)
+  const near = { subsetGateRescueDegree: 1 }
+  await run(await open(), imgs, near)
+  expect(workers.matchDescriptors.mock.calls.length).toBe(2 * 2 + 1 + 1)
+  workers.matchDescriptors.mockClear()
+  await run(await open(), imgs, { ...near, onlyNewPairs: true })
+  expect(workers.matchDescriptors).not.toHaveBeenCalled()
+})
+
+it('opens a project whose marks were saved for more pairs than its matches, and says so', async () => {
+  const imgs = await photos(4)
+  const store = await open()
+  await run(store, imgs)
+  store.setPairEnabled('c--d', false)
+  const expected = await contents(store)
+  // As an earlier version left it: marks also of pairs without a result, one of them excluded.
+  const none = { status: 'done', rawCount: 0, inlierCount: 0, nMatches: 0, F: null }
+  const { flags, hf } = packMatchMarks([{ ...none, enabled: false }, ...store.matchStore.values(), none])
+  const { meta, buffers, matchesFile } = await opfs.loadMatchIndex(PROJECT, MATCH_INDEX_KEYS)
+  const { gate: _gate, ...columns } = buffers
+  await opfs.saveMatchDocument(PROJECT, meta, { ...columns, flags, hf, matches: matchesFile })
+  const { entries } = useLog()
+  const before = entries.value.length
+  const again = await open()
+  expect(await contents(again)).toEqual(expected)
+  const told = entries.value.slice(before).filter((e) => e.level === 'warn')
+  expect(told).toHaveLength(1)
+  expect(told[0].message).toMatch(/2 pairs without matches left out, 6 pairs complete, and 1 excluded pair/)
+  // The next save writes it whole.
+  again.setPairEnabled('c--d', true)
+  await again.importMatches([])
+  expect(Object.keys(await contents(await open()))).toHaveLength(6)
 })

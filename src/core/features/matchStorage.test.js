@@ -143,6 +143,12 @@ describe('match document', () => {
     const back = new Map(unpackMatchIndex(doc.meta, doc.buffers))
     expect(back.get('b--c')).toMatchObject({ gated: true, gateScore: 0 })
     expect(back.get('a--c').gated).toBeUndefined()
+    Object.assign(list.get('b--c'), { gateScore: 40000, gatedAgain: true })
+    const again = packMatchDocument(list)
+    expect(new Map(unpackMatchIndex(again.meta, again.buffers)).get('b--c')).toMatchObject({
+      gated: true,
+      gatedAgain: true,
+    })
     const { gate: _gate, ...older } = doc.buffers
     expect(new Map(unpackMatchIndex(doc.meta, older)).get('b--c').gated).toBeUndefined()
     expect(() => unpackMatchIndex(doc.meta, { ...doc.buffers, gate: new Uint16Array(2) })).toThrow(/Incomplete/)
@@ -160,8 +166,7 @@ describe('match document', () => {
     }
     const excluded = { ...ab, enabled: false }
     // a–c is weak without an F here (an unverified import): nothing says which row is its.
-    const { lost } = mendMatchMarks(doc.meta, damaged([none, excluded, ac, bc, none]))
-    expect(lost).toBe(0)
+    expect(mendMatchMarks(doc.meta, damaged([none, excluded, ac, bc, none]))).toMatchObject({ lost: 0, unmarked: 0 })
     const noFlags = { ...ac, enabled: true, weak: false }
     const mended = mendMatchMarks(doc.meta, damaged([none, excluded, noFlags, bc, none]))
     expect(mended.lost).toBe(2)
@@ -170,7 +175,33 @@ describe('match document', () => {
     expect(back.get('a--b')).toMatchObject({ enabled: false, hfRatio: 0.875, F })
     expect(back.get('a--c')).toMatchObject({ enabled: true, weak: false, F: null, inlierCount: 1 })
     // Nothing to mend.
-    expect(mendMatchMarks(doc.meta, doc.buffers)).toEqual({ buffers: doc.buffers, lost: 0 })
+    expect(mendMatchMarks(doc.meta, doc.buffers)).toEqual({ buffers: doc.buffers, lost: 0, unmarked: 0 })
+  })
+
+  it('mends each pair with its own marks, and drops the mark of a pair that has no matches', () => {
+    const pair = (idB, hfRatio, marks) => [
+      `a--${idB}`,
+      { idA: 'a', idB, status: 'done', rawCount: 30, inlierCount: 1, F, matches: [[1, 2]], hfRatio, ...marks },
+    ]
+    const none = (idB, marks) => [
+      `a--${idB}`,
+      { idA: 'a', idB, status: 'done', rawCount: 0, inlierCount: 0, F: null, matches: [], ...marks },
+    ]
+    const list = [pair('b', 0.5, { enabled: false }), none('c'), pair('d', 0.25, { weak: true }), pair('e', 0.75)]
+    const doc = packMatchDocument(list)
+    // The excluded pair a–x was matched again, and ended without a result.
+    const rows = [none('x', { enabled: false }), ...list, none('y')].map(([, e]) => e)
+    const { flags, hf } = packMatchMarks(rows)
+    const { gate: _gate, ...rest } = doc.buffers
+    const { buffers, lost, unmarked } = mendMatchMarks(doc.meta, { ...rest, flags: flags.buffer, hf: hf.buffer })
+    expect([lost, unmarked]).toEqual([2, 1])
+    const marks = unpackMatchIndex(doc.meta, buffers).map(([, e]) => [e.enabled, e.weak, e.hfRatio])
+    expect(marks).toEqual([
+      [false, false, 0.5],
+      [true, false, null],
+      [true, true, 0.25],
+      [true, false, 0.75],
+    ])
   })
 
   it('refuses a document whose sizes disagree', () => {

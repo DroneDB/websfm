@@ -222,7 +222,21 @@ export function buildVerdict(snapshot = {}) {
   //     reference DEM raised the reprojection error past the safety bound and was not
   //     kept (bundleSession.js refusedSolves). The model is as the photos alone shaped
   //     it at that step, whatever the control says.
-  if (s.refusedSolves?.length) {
+  // Most cameras far from their positions, by far more than the positions can be wrong,
+  // is the model's fault: it is bent or in pieces.
+  const bent = s.refusedSolves?.find(
+    (r) => r.misfit?.accuracy > 0 && r.misfit.median > Math.max(5, 10 * r.misfit.accuracy),
+  )
+  if (bent) {
+    add(
+      'red',
+      'control-refused',
+      `The model is likely bent or in pieces: after the best fit, half the cameras sit more than ` +
+        `${bent.misfit.median.toFixed(1)} m from their recorded positions (accuracy ${bent.misfit.accuracy.toFixed(2)} m), ` +
+        'and holding the model to the positions was refused.',
+      'Do not use its products. Check the camera tracks against a map, then run Sparse Model again with more photos around the weak place, or with the focal length entered.',
+    )
+  } else if (s.refusedSolves?.length) {
     const NAME = { positions: 'camera positions', gcps: 'GCPs', dem: 'reference DEM' }
     const kinds = [...new Set(s.refusedSolves.map((r) => NAME[r.kind] ?? r.kind))]
     const worst = s.refusedSolves.reduce((w, r) => (r.after - r.before > w.after - w.before ? r : w))

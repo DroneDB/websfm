@@ -30,11 +30,11 @@ export const TERRAIN_FACTORS = [1, 2, 4, 8, 16, 32, 64]
 const HOLE_SHARE = 0.75
 // The errors and validity of a vertex.
 const BYTES_PER_VERTEX = 5
-// Of a triangle of the result: indices, about half a vertex (position, colour, the grid
-// position on the way, its slot in the index).
-const BYTES_PER_TRIANGLE = 80
-// Of a dense cloud copied for the vertex colours: positions and colour.
-const BYTES_PER_COLOUR_POINT = 15
+// Of a triangle of the result: its indices, about half a vertex (position, colour, the grid
+// position on the way) and that vertex's slots in the two cell indexes.
+const BYTES_PER_TRIANGLE = 200
+// The fewest points of a larger cloud that the vertex colours are taken from.
+const MIN_COLOUR_POINTS = 8_000_000
 
 /** The full-resolution grid of a DEM record: of a DEM built in blocks, its file's. */
 export function terrainGridOf(dem) {
@@ -62,35 +62,42 @@ function layoutOf(width, height, block) {
   return { block, nx, ny, gw: nx * block + 1, gh: ny * block + 1 }
 }
 
-/** What a run holds at its peak, besides what the page holds already. `copied`: the DEM
- *  is a plane in memory, of which the worker gets a copy (else its blocks are decoded
- *  from its file, twice the size of what is read). */
+/** What a run holds at its peak, besides what the page holds already. `colourBytes`: of
+ *  the points copied for the vertex colours. `copied`: the DEM is a plane in memory, of
+ *  which the worker gets a copy (else its blocks are decoded from its file, twice the size
+ *  of what is read). */
 export function terrainMeshBytes(
   grid,
   factor,
-  { maxTriangles, cloudPoints = 0, copied = false, block = TERRAIN_BLOCK },
+  { maxTriangles, colourBytes = 0, copied = false, block = TERRAIN_BLOCK },
 ) {
   const coarse = coarseGrid(grid, factor)
   const { gw, gh } = layoutOf(coarse.width, coarse.height, block)
   const read = copied ? 5 * grid.width * grid.height : 8 * (block * factor + 1) * grid.width
   const triangles = Math.min(maxTriangles, 2 * gw * gh)
-  return (
-    BYTES_PER_VERTEX * gw * gh +
-    read +
-    4 * (block + 1) * gw +
-    BYTES_PER_TRIANGLE * triangles +
-    BYTES_PER_COLOUR_POINT * cloudPoints
-  )
+  return BYTES_PER_VERTEX * gw * gh + read + 4 * (block + 1) * gw + BYTES_PER_TRIANGLE * triangles + colourBytes
 }
 
-/** The finest cell size whose mesh fits `availableBytes`: planWithReductions' result, its
- *  plans { factor, bytes }. */
-export function planTerrainMesh(grid, availableBytes, options) {
+/**
+ * The finest cell size whose mesh fits `availableBytes`, and how thin the cloud of the
+ * vertex colours is taken: they get what the mesh leaves, but no fewer than
+ * MIN_COLOUR_POINTS points. `cloudPoints`, `pointBytes`: of that cloud (0: no colours).
+ * → planWithReductions' result, its plans { factor, bytes, colourStride } (every n-th
+ * point of the cloud).
+ */
+export function planTerrainMesh(grid, availableBytes, { cloudPoints = 0, pointBytes = 15, ...options }) {
+  const least = Math.min(cloudPoints, MIN_COLOUR_POINTS)
   const [same, ...reduced] = TERRAIN_FACTORS.map((factor) => () => ({
     factor,
-    bytes: terrainMeshBytes(grid, factor, options),
+    bytes: terrainMeshBytes(grid, factor, { ...options, colourBytes: least * pointBytes }),
   }))
-  return planWithReductions(availableBytes, { same: [same], reduced })
+  const found = planWithReductions(availableBytes, { same: [same], reduced })
+  if (!found.ok) return found
+  const spare = availableBytes - found.plan.bytes
+  const points = Math.min(cloudPoints, least + Math.floor(spare / pointBytes))
+  const colourStride = points ? Math.ceil(cloudPoints / points) : 1
+  const thinned = Math.ceil(cloudPoints / colourStride)
+  return { ...found, plan: { ...found.plan, colourStride, bytes: found.plan.bytes + (thinned - least) * pointBytes } }
 }
 
 /** The size of a DEM cell in the unit of the heights: `toSfm` is the frame's, whose unit

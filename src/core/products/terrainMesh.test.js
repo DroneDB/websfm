@@ -166,6 +166,15 @@ describe('planTerrainMesh', () => {
     expect(planTerrainMesh(grid, whole - 1, options)).toMatchObject({ kind: 'reduced', plan: { factor: 2 } })
     expect(planTerrainMesh(grid, 1e6, options).ok).toBe(false)
   })
+
+  it('takes the colours from a thinner cloud before it takes larger cells', () => {
+    const cloud = { ...options, cloudPoints: 50e6, pointBytes: 15 }
+    const least = terrainMeshBytes(grid, 1, { ...options, colourBytes: 8e6 * 15 })
+    const thin = planTerrainMesh(grid, least, cloud).plan
+    expect(thin).toMatchObject({ factor: 1, colourStride: 7 })
+    expect(thin.bytes).toBeLessThanOrEqual(least)
+    expect(planTerrainMesh(grid, least + 50e6 * 15, cloud).plan.colourStride).toBe(1)
+  })
 })
 
 describe('cellInHeightUnits', () => {

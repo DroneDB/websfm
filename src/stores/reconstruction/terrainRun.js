@@ -31,6 +31,19 @@ export function createTerrainRun({
     )
   }
 
+  // The worker's own copy of every `stride`-th point, positions and colour.
+  function colourPoints({ pos, col, count }, stride) {
+    if (stride === 1) return { pos: postableCopy(pos), col: postableCopy(col) }
+    const n = Math.ceil(count / stride)
+    const out = { pos: new pos.constructor(3 * n), col: new Uint8Array(3 * n) }
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < 3; k++) {
+        out.pos[3 * i + k] = pos[3 * i * stride + k]
+        out.col[3 * i + k] = col[3 * i * stride + k]
+      }
+    return out
+  }
+
   async function run(step, textureBudget, onProgress) {
     const tRun = performance.now()
     const { replaceMain, texture: textureAsked = null, sourceId: _source, ...given } = step.settings
@@ -55,15 +68,23 @@ export function createTerrainRun({
         const options = {
           maxTriangles: settings.maxTriangles,
           cloudPoints: cloud?.count ?? 0,
+          pointBytes: cloud ? 3 * cloud.pos.BYTES_PER_ELEMENT + 3 : 0,
           copied: !dem.cog,
         }
         const planned = planTerrainMesh(grid, step.freeBytes, options)
         if (!planned.ok) throw step.refusal(planned.needBytes, 'terrain')
-        const { factor, bytes } = planned.plan
+        const { factor, bytes, colourStride } = planned.plan
         step.reserve(bytes)
         if (planned.kind === 'reduced')
           step.reduced(msg('memory.change.terrainCell', { factor }), terrainMeshBytes(grid, 1, options))
-        const points = cloud && { pos: postableCopy(cloud.pos), col: postableCopy(cloud.col) }
+        if (colourStride > 1)
+          log(
+            `Terrain mesh: the vertex colours come from every ${colourStride}. point of the cloud, as the ` +
+              'memory allows',
+            'info',
+            'Products',
+          )
+        const points = cloud && colourPoints(cloud, colourStride)
         const input = {
           dem: {
             ...grid,

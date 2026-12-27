@@ -7,7 +7,12 @@ import { LEARNED_DETECTORS, learnedDetector } from '../../../src/core/features/l
 export const WRONG_BACKEND_EXIT = 3
 
 const FAMILIES = ['detect', 'match', 'depth', 'texture']
-const BACKENDS = ['webgpu', 'wasm']
+// 'mixed': both, for a stage that splits its work between them. 'auto': the processors that
+// the app chose with the GPU at hand, which brute-force matching does by their speed; a GPU
+// that is missing or fails is still not what was asked for.
+const BACKENDS = ['webgpu', 'wasm', 'mixed', 'auto']
+// What the flag `compute.force.match` of a stage makes of it.
+const FORCED_MATCH = { gpu: 'webgpu', cpu: 'wasm', both: 'mixed' }
 
 export class BackendError extends Error {
   constructor(stage, adapter, why) {
@@ -41,15 +46,22 @@ export function stageFamily(stage, settings = {}) {
 /**
  * The backend a stage with these settings must use: { family, backend }, or null for a
  * stage without one. A detector that cannot run on WebGPU (DISK) is expected on the
- * processor, unless the config itself says otherwise.
+ * processor, and brute-force matching where the app or its flags put it, unless the config
+ * itself says otherwise.
  */
 export function stageExpectation(stage, settings, cfg) {
   const family = stageFamily(stage, settings)
   if (!family) return null
   const cpuOnly = family === 'detect' && learnedDetector(settings.detector).webgpu === false
-  const backend = cpuOnly && !cfg.expect?.detect ? 'wasm' : expectedBackends(cfg)[family]
-  return { family, backend }
+  if (cpuOnly && !cfg.expect?.detect) return { family, backend: 'wasm' }
+  const bruteForce = family === 'match' && !['lightglue', 'flexglue'].includes(settings?.matcher)
+  if (bruteForce && !cfg.expect?.match && cfg.gpu !== false)
+    return { family, backend: FORCED_MATCH[settings?.compute?.force?.match] ?? 'auto' }
+  return { family, backend: expectedBackends(cfg)[family] }
 }
+
+/** Whether a stage that says it left the GPU is not what was expected. */
+export const holdsGpu = ({ family, backend }) => backend === 'webgpu' || (family === 'match' && backend !== 'wasm')
 
 // What a learned detector says as it makes a session (one per worker and backend, kept for
 // the whole run), and when an image left the GPU.
@@ -68,7 +80,9 @@ export function detectorInLine(message) {
 }
 
 // The app's own lines for a stage that runs on the processor instead, wholly or from
-// some point on. The check of the first pair or map against the processor is not one.
+// some point on. The check of the first pair or map against the processor is not one, nor is
+// a matching run that the app put on the processor (`Backend = WASM (CPU)` with no hint
+// after it: the GPU was asked for).
 const LEFT_GPU = [
   [
     'depth',
@@ -76,7 +90,7 @@ const LEFT_GPU = [
   ],
   [
     'match',
-    /^(The GPU is not available|GPU matching failed|Backend = WASM \(CPU\)|LightGlue: WebGPU path failed|LightGlue: first run — backend wasm)/,
+    /^(The GPU is not available|GPU matching failed|Backend = WASM \(CPU\) —|LightGlue: WebGPU path failed|LightGlue: first run — backend wasm)/,
   ],
   ['texture', /^Texture: .*(depth pass on the CPU|using the CPU)/],
 ]
@@ -121,8 +135,9 @@ export function fallbackInLine(message, isSoftware) {
   return null
 }
 
-// The app matches again, on the processor also in a GPU run, the few photos that it detects
-// anew after bridge repair: at full size, or turned. These lines announce such a pass.
+// The app matches again the few photos that it detects anew after bridge repair, at full size
+// or turned; an older build did so on the processor also in a GPU run. These lines announce
+// such a pass.
 const CPU_PASS = /again at full size \(|to detect again turned/
 
 /**
@@ -165,7 +180,7 @@ export function usedBackend(family, evidence) {
  * texture shows nothing and passes.
  */
 export function wrongBackend(stage, expected, used) {
-  if (used === expected) return null
+  if (used === expected || (expected === 'auto' && used)) return null
   if (used === null && (expected === 'wasm' || stage === 'mesh')) return null
   if (used === null) return `expected ${expected}, and nothing shows that the stage used it`
   return `expected ${expected}, used ${used}`

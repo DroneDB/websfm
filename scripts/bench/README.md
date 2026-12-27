@@ -201,8 +201,10 @@ Use GPU with it).
 Booleans go in a config file: on the command line `--gpu false` is the string "false".
 
 `expect: { "detect": …, "match": …, "depth": …, "texture": … }` names the backend each stage
-must use, `"webgpu"` or `"wasm"`; a stage left out expects `webgpu`, or `wasm` with
-`"gpu": false`. `detect` counts for the learned detectors only (DISK, which has no WebGPU
+must use, `"webgpu"`, `"wasm"` or `"mixed"` (both at once); a stage left out expects
+`webgpu`, or `wasm` with `"gpu": false`. Brute-force matching left out may use what the app
+chooses (`"auto"`: the GPU, the processor or both), or must use what the stage's own flags
+force (`"match": { "compute": { "force": { "match": "both" } } }`). `detect` counts for the learned detectors only (DISK, which has no WebGPU
 path, expects `wasm`): SIFT is always detected on the processor, and its `backend` is null.
 A stage that uses another one, in whole or from some point on (a pair or a map redone on
 the CPU, a slow GPU the app gave up on, a software adapter), stops the run with **exit

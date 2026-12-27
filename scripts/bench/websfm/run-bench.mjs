@@ -50,6 +50,7 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  holdsGpu,
   isCpuPass,
   keptMapsInLine,
   missedWork,
@@ -570,7 +571,7 @@ try {
       // The stage left the GPU it expects: stop now, not hours later.
       const planned = currentStage?.family === 'match' && isCpuPass(currentStage, e.message)
       const left = !planned && fallbackInLine(e.message, isSoftwareAdapter)
-      if (!backendFailure && left && currentStage?.family === left.family && currentStage.backend === 'webgpu') {
+      if (!backendFailure && left && currentStage?.family === left.family && holdsGpu(currentStage)) {
         const why = left.software ? `a software adapter (${left.software})` : `left the GPU: ${e.message}`
         backendFailure = new BackendError(currentStage.key, adapterText, why)
         browser.close().catch(() => {})
@@ -1321,8 +1322,12 @@ try {
       if (why) throw new BackendError(key, adapterText, why)
     }
     await octreesDone()
-    if (stage === 'match' && measured.match?.gpuMatches)
-      r.units = { gpu: measured.match.gpuMatches.full + measured.match.gpuMatches.gate, cpu: measured.match.fallbacks }
+    // An older build tells how many matches the GPU did, not how many pairs.
+    if (stage === 'match' && (measured.match?.units || measured.match?.gpuMatches))
+      r.units = measured.match.units ?? {
+        gpu: measured.match.gpuMatches.full + measured.match.gpuMatches.gate,
+        cpu: measured.match.fallbacks,
+      }
     if (stage === 'recon' && lidarCfg) {
       if (r.pointsEnu?.length && r.enuOrigin) {
         const { loadLidarGrid, lidarCheck } = await import('../score/lidar.mjs')

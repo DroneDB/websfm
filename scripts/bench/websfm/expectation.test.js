@@ -4,6 +4,7 @@ import {
   detectorInLine,
   expectedBackends,
   fallbackInLine,
+  holdsGpu,
   isCpuPass,
   keptMapsInLine,
   missedWork,
@@ -24,6 +25,7 @@ describe('expectedBackends', () => {
     })
     expect(() => expectedBackends({ expect: { dense: 'webgpu' } })).toThrow(/no such stage/)
     expect(() => expectedBackends({ expect: { match: 'gpu' } })).toThrow(/not one of/)
+    expect(expectedBackends({ expect: { match: 'mixed' } }).match).toBe('mixed')
     expect([stageFamily('mesh'), stageFamily('match'), stageFamily('dense')]).toEqual(['texture', 'match', null])
   })
 })
@@ -42,6 +44,24 @@ describe('stageExpectation', () => {
       family: 'texture',
       backend: 'wasm',
     })
+  })
+})
+
+describe('stageExpectation of brute-force matching', () => {
+  const forced = (match) => ({ compute: { force: { match } } })
+  it.each([
+    // [name, the stage's settings, the config, what it must use, whether it must keep the GPU]
+    ['the app chooses', {}, {}, 'auto', true],
+    ['no GPU', {}, { gpu: false }, 'wasm', false],
+    ['forced on the GPU', forced('gpu'), {}, 'webgpu', true],
+    ['forced on the processor', forced('cpu'), {}, 'wasm', false],
+    ['a forced split', forced('both'), {}, 'mixed', true],
+    ["the config's own word", {}, { expect: { match: 'webgpu' } }, 'webgpu', true],
+    ['a learned matcher', { matcher: 'lightglue' }, {}, 'webgpu', true],
+  ])('%s', (_name, settings, cfg, backend, gpu) => {
+    const expectation = stageExpectation('match', settings, cfg)
+    expect(expectation).toEqual({ family: 'match', backend })
+    expect(holdsGpu(expectation)).toBe(gpu)
   })
 })
 
@@ -115,6 +135,8 @@ describe('fallbackInLine', () => {
     'Depth maps: the CPU was on course to take 90 s for this map, the GPU 9.0 s — the rest stay on the GPU',
     'GPU validate (full match, 9×9 kp): WASM 1 / GPU 1 matches — PASS; GPU 1.0 ms vs WASM 2 ms',
     'Texture: GPU validate ok — 99.00 % of covered pixels agree with the CPU pass',
+    // The app put the run on the processor, or a flag did: it says so first.
+    'Backend = WASM (CPU)',
   ])('lets the checks against the processor be: %s', (message) => {
     expect(fallbackInLine(message, isSoftwareAdapter)).toBeNull()
   })
@@ -127,6 +149,7 @@ describe('the backend a stage used', () => {
     ['detect', { detect: [] }, null],
     ['match', { match: { backend: 'gpu' } }, 'webgpu'],
     ['match', { match: { backend: 'gpu→wasm' } }, 'mixed'],
+    ['match', { match: { backend: 'gpu+wasm' } }, 'mixed'],
     ['match', { learned: true }, 'webgpu'],
     ['depth', { depth: [{ backend: 'gpu' }, { backend: 'gpu' }] }, 'webgpu'],
     ['depth', { depth: [{ backend: 'gpu' }, { backend: 'wasm' }] }, 'mixed'],
@@ -142,6 +165,8 @@ describe('the backend a stage used', () => {
     expect(wrongBackend('depth', 'webgpu', 'webgpu')).toBeNull()
     expect(wrongBackend('depth', 'webgpu', 'mixed')).toMatch(/used mixed/)
     expect(wrongBackend('match', 'wasm', 'webgpu')).toMatch(/used webgpu/)
+    for (const used of ['webgpu', 'wasm', 'mixed']) expect(wrongBackend('match', 'auto', used)).toBeNull()
+    expect(wrongBackend('match', 'auto', null)).toMatch(/nothing shows/)
     expect(wrongBackend('depth', 'webgpu', null)).toMatch(/nothing shows/)
     expect(wrongBackend('mesh', 'webgpu', null)).toBeNull()
     expect(wrongBackend('texture', 'wasm', null)).toBeNull()

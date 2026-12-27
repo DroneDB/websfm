@@ -3286,9 +3286,11 @@ window.bench = {
   // dialog opens on: Preselect with camera positions …); a suite that compares runs pins it.
   // Keys `run match` does not take are `match.…` flags for this stage (setFlags:
   // `bridgeVerifier`, `bridgeRatioThreshold` …).
+  // `compute`: flags of the compute group for this stage (`force.match`, `forceGpuShare`,
+  // `splitGain` …), to compare the processors.
   // `reversePairs`: the photos in the opposite order while matching, so the pairs run last
   // to first. Which photo of a pair is matched from stays the app's choice (by name).
-  async match({ preset = null, fresh = false, reversePairs = false, ...overrides } = {}) {
+  async match({ preset = null, fresh = false, reversePairs = false, compute = {}, ...overrides } = {}) {
     if (fresh) matches.clear({ purge: true })
     const matchKeys = workflowSettingKeys('match-features')
     const input = {},
@@ -3301,12 +3303,14 @@ window.bench = {
     if (settings.matcher === 'flexglue') await provideModels(flexGlueModelIds(settings.fgDepth ?? 'full'))
     const t0 = performance.now()
     const restoreFlags = setFlags('match', flags)
+    const restoreCompute = setFlags('compute', compute)
     let run
     if (reversePairs) images.images.reverse()
     try {
       run = await engine(() => runOperation('run_match', settings))
     } finally {
       if (reversePairs) images.images.reverse()
+      restoreCompute()
       restoreFlags()
     }
     let accepted = 0,

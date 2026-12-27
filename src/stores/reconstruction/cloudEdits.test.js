@@ -13,6 +13,12 @@ const solve = (packed, constraints) => {
   adjustCalls.push(constraints)
   return { ...packed.result, removed: 0, costBefore: 1, costAfter: 1, constraints: {} }
 }
+// What a step reserves in the ledger.
+const reserved = []
+vi.mock('../memory.js', async (original) => {
+  const memory = await original()
+  return { ...memory, reserveFor: (entry) => (reserved.push(entry), memory.reserveFor(entry)) }
+})
 vi.mock('../../workers/computeClient.js', () => ({
   editCloud: async (input, on) => {
     editCalls.push({ ...input, worker: on?.worker })
@@ -162,10 +168,14 @@ describe('Classify Points of a cloud too large for one worker', () => {
   ])('sends one worker what it reads: %s', async (_, aboveGround, coloured) => {
     const { source, log, run } = setup()
     source.col = new Uint8Array(3 * source.count)
+    reserved.length = 0
     const cloud = await run({ split: false, aboveGround })
     const [{ clouds: sent }] = editCalls
     expect(!!sent[0].col).toBe(coloured)
     expect([sent[0].nrm, sent[0].attributes]).toEqual([null, {}])
+    // What one worker holds, its copy as large as what was sent.
+    const bytes = sent[0].pos.byteLength + (sent[0].col?.byteLength ?? 0) + (110 - 27) * source.count
+    expect(reserved).toEqual([{ step: 'classify', bytes }])
     expect(log).toHaveBeenCalledWith(expect.stringContaining('existing classification'), 'warn', 'Products')
     expect([cloud.pos, cloud.col, cloud.nrm]).toEqual([source.pos, source.col, source.nrm])
     expect(cloud.attributes.intensity).toBe(source.attributes.intensity)

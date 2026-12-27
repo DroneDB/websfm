@@ -4,7 +4,12 @@ import {
   releaseIdleWorkers,
   throwIfCancelled,
 } from '../../workers/computeClient.js'
-import { classifyInTiles, planClassifyTiles, CLASSIFY_BYTES_PER_POINT } from '../../core/products/classifyTiled.js'
+import {
+  classifyInTiles,
+  planClassifyTiles,
+  CLASSIFY_BYTES_PER_POINT,
+  CLASSIFY_COPY_BYTES,
+} from '../../core/products/classifyTiled.js'
 import { classifiesAboveGround } from '../../core/products/groundFilter.js'
 import { reserveFor } from '../memory.js'
 import { bigArrayCaps, isSharedArray, sharedArrays } from '../../core/bigArray.js'
@@ -70,12 +75,16 @@ export async function classifyOnPool(source, settings, { log, onProgress }) {
   if (source.attributes?.classification)
     log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
   const reads = classifyReads(source, settings)
-  // The run's copy of the points, where they are not shared already.
-  const copyBytes = [reads.pos, reads.col].filter((a) => a && !isSharedArray(a)).reduce((n, a) => n + a.byteLength, 0)
+  const arrays = [reads.pos, reads.col].filter(Boolean)
+  const bytesOf = (list) => list.reduce((n, a) => n + a.byteLength, 0)
   if (settings.split === false || !splitsClassify(source.count, settings)) {
-    reserveFor({ step: 'classify', bytes: copyBytes + source.count * CLASSIFY_BYTES_PER_POINT })
+    // The one worker is sent a copy of what is read, which takes the place of the largest.
+    const beside = source.count * (CLASSIFY_BYTES_PER_POINT - CLASSIFY_COPY_BYTES)
+    reserveFor({ step: 'classify', bytes: bytesOf(arrays) + beside })
     return undefined
   }
+  // The run's copy of the points, where they are not shared already.
+  const copyBytes = bytesOf(arrays.filter((a) => !isSharedArray(a)))
   const t0 = performance.now()
   // Fresh workers: idle ones keep their last run's garbage charged to the tab's buffers.
   releaseIdleWorkers()

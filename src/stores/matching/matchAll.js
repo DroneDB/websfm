@@ -1114,10 +1114,10 @@ export function createMatchAll({
       gpuRun?.setPairOrder(share == null ? list : list.filter((_, i) => onGpuUnit(i, share)))
       await drainPairs(
         list.length,
-        async (i, side) => {
+        async (i, side, left) => {
           await onPair(list[i], compute?.route(side) ?? null, i)
           // A cancelled run's pairs say nothing of a processor's speed.
-          if (!shouldCancel?.()) compute?.pairDone(side, matchStore.value.get(ids[i])?.timing)
+          if (!shouldCancel?.()) compute?.pairDone(side, matchStore.value.get(ids[i])?.timing, left())
         },
         {
           lanes: compute?.lanes ?? (() => ({ gpu: 0, cpu: concurrency })),

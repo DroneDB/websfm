@@ -52,21 +52,28 @@ function setup({ gpuMs = 1, cpuMs = 1000, forced = null, share = 0.5, entry, res
 }
 
 const CPU_DESC = new Uint8Array(128 * 1000)
-// The CPU takes `n` pairs, one a lane, and they end.
-const cpuPairs = async (compute, n) => {
+// The CPU takes `n` pairs, one a lane, and they end `ms` later, the GPU having done `gpu`
+// pairs meanwhile.
+const cpuPairs = async (run, n, { ms = 0, gpu = 0 } = {}) => {
+  const { compute, clock } = run
   const routes = Array.from({ length: n }, () => compute.route(CPU))
-  for (const route of routes) {
-    await route.match(CPU_DESC, CPU_DESC, { dim: 128 }, {})
-    compute.pairDone(CPU, {})
-  }
+  for (const route of routes) await route.match(CPU_DESC, CPU_DESC, { dim: 128 }, {})
+  clock.t += ms
+  run.gpu.compared += gpu * PAIR
+  for (let i = 0; i < n; i++) compute.pairDone(CPU, {})
 }
+// The first batch: its window starts at the first pair after the check, and takes a second
+// and as many pairs as are in flight, ten seconds at most.
+const firstBatch = ({ gpuPairs }, gpuMs) =>
+  gpuPairs(1 + Math.min(Math.max(IN_FLIGHT, Math.ceil(1000 / gpuMs)), Math.ceil(10_000 / gpuMs)))
+const keptRates = () => kept.profile?.rates.match
 
 describe('createMatchCompute, with no rates kept', () => {
   it.each([
-    // [name, the computer, the backend after the first window, the CPU's lanes then]
+    // [name, the computer, what runs after the first batch, the CPU's lanes then]
     ['a GPU far faster stays alone', { gpuMs: 2, cpuMs: 1000 }, GPU, 0],
-    ['a CPU far faster takes over from the GPU', { gpuMs: 500, cpuMs: 10 }, CPU, 8],
-    ['a weak GPU is joined by the workers it leaves free', { gpuMs: 10, cpuMs: 200 }, BOTH, 7],
+    ['a CPU far faster is tried beside the GPU', { gpuMs: 500, cpuMs: 10 }, BOTH, 7],
+    ['a CPU that could help is tried on the workers the GPU leaves free', { gpuMs: 10, cpuMs: 200 }, BOTH, 7],
     [
       'verification that keeps workers busy leaves the CPU fewer',
       { gpuMs: 10, cpuMs: 200, verificationMs: 25 },
@@ -79,62 +86,84 @@ describe('createMatchCompute, with no rates kept', () => {
       GPU,
       0,
     ],
-    ['a CPU check over its time limit gets no rate', { gpuMs: 500, cpuMs: 20_000 }, GPU, 0],
+    ['a CPU check over its time limit says nothing', { gpuMs: 500, cpuMs: 20_000 }, GPU, 0],
   ])('%s', (_name, computer, backend, cpuLanes) => {
-    const { compute, gpuPairs } = setup(computer)
-    expect(compute.backend).toBe(GPU)
+    const run = setup(computer)
+    expect(run.compute.backend).toBe(GPU)
     // The first pair ends after a long wait behind the others: no rate is taken from it.
-    gpuPairs(1, 3000)
-    expect(compute.backend).toBe(GPU)
-    gpuPairs(600)
-    expect(compute.backend).toBe(backend)
-    expect(compute.lanes().cpu).toBe(cpuLanes)
-    expect(compute.lanes().gpu).toBe(backend === CPU ? 0 : IN_FLIGHT - cpuLanes)
-    expect(kept.profile.rates.match.gpu).toBeCloseTo((PAIR * 1000) / computer.gpuMs, -3)
+    run.gpuPairs(1, 3000)
+    expect(run.compute.backend).toBe(GPU)
+    run.gpuPairs(600)
+    expect(run.compute.backend).toBe(backend)
+    expect(run.compute.lanes()).toEqual({ gpu: IN_FLIGHT - cpuLanes, cpu: cpuLanes })
+    // Nothing is kept of a CPU that was not timed; of a GPU that stays alone, the batch's
+    // rate and the most the CPU could have done.
+    if (backend === GPU) {
+      expect(keptRates().gpu).toBeCloseTo((PAIR * 1000) / computer.gpuMs, -3)
+      expect(keptRates().cpu).toBeNull()
+    } else expect(kept.profile).toBeNull()
   })
 
-  it('drops a split that is not faster once it has timed both at once, and keeps that', async () => {
-    const { compute, gpu, clock, gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
-    // The window starts at the first pair after the check, and takes a second.
-    gpuPairs(101)
-    expect(compute.split()).toEqual({ gpuShare: null })
-    // Beside the CPU the GPU is slowed to less than the two would add.
-    await cpuPairs(compute, 7)
-    clock.t += 2000
-    gpu.compared += PAIR
-    compute.pairDone(GPU, {})
-    expect(compute.backend).toBe(GPU)
-    expect(compute.split()).toBeUndefined()
-    const { both, cpu } = kept.profile.rates.match
-    expect(both).toEqual({ gpu: PAIR / 2, cpu: (7 * PAIR) / 2 })
-    expect(cpu).toBe(40 * PAIR)
+  it.each([
+    // [name, the GPU's pairs in the second both were timed over, the CPU's, what stays]
+    ['keeps a split that is faster', 200, 14, BOTH],
+    ['drops a split that is not', 10, 14, GPU],
+  ])('%s, by what all lanes did in the time', async (_name, gpu, cpu, backend) => {
+    const run = setup({ gpuMs: 10, cpuMs: 200 })
+    firstBatch(run, 10)
+    expect(run.compute.split()).toEqual({ gpuShare: null })
+    await cpuPairs(run, cpu, { ms: 2000, gpu })
+    expect(run.compute.backend).toBe(backend)
+    const both = { gpu: (gpu * PAIR) / 2, cpu: (cpu * PAIR) / 2 }
+    expect(keptRates()).toEqual({ gpu: 100 * PAIR, cpu: both.cpu, both })
     // The next run starts with that.
-    expect(setup({ entry: kept.profile.rates.match }).compute.backend).toBe(GPU)
+    expect(setup({ entry: keptRates() }).compute.backend).toBe(GPU)
   })
 
-  it('keeps no rate of a split that the last pairs gave nothing to time', () => {
-    const { gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
-    gpuPairs(101)
+  it('goes to a CPU that is far faster, once it has timed it alone', async () => {
+    const run = setup({ gpuMs: 500, cpuMs: 10 })
+    firstBatch(run, 500)
+    await cpuPairs(run, 14, { ms: 1000, gpu: 0.02 })
+    expect(run.compute.backend).toBe(CPU)
+    expect(run.compute.lanes()).toEqual({ gpu: 0, cpu: 8 })
+    await cpuPairs(run, 40, { ms: 1000 })
+    expect(run.compute.backend).toBe(CPU)
+    expect(keptRates().cpu).toBe(40 * PAIR)
+  })
+
+  it('keeps no rate of a phase that the last pairs gave nothing to time', () => {
+    const run = setup({ gpuMs: 10, cpuMs: 200 })
+    firstBatch(run, 10)
     // The CPU takes no pair: the GPU ends the pass alone, past the limit.
-    gpuPairs(1200)
-    expect(kept.profile.rates.match.both).toBeUndefined()
+    run.gpuPairs(1200)
+    expect(kept.profile).toBeNull()
+  })
+
+  it('takes no rate from lanes that empty at the end of a pass', () => {
+    const run = setup({ gpuMs: 10, cpuMs: 10_000 })
+    run.gpuPairs(50)
+    run.compute.pairDone(GPU, {}, 0)
+    run.gpuPairs(50)
+    expect(kept.profile).toBeNull()
+    run.gpuPairs(60)
+    expect(keptRates().gpu).toBe(100 * PAIR)
   })
 
   it('counts each processor and names the reason', async () => {
-    const { compute, gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
-    gpuPairs(150)
-    await cpuPairs(compute, 1)
-    expect(compute.units()).toEqual({ gpu: 150, cpu: 1 })
-    expect(compute.summary()).toContain('150 pairs on the GPU, 1 on the CPU; adapter test gpu, 8 workers')
-    expect(compute.summary()).toContain(`(reason ${REASONS.splitFaster})`)
+    const run = setup({ gpuMs: 10, cpuMs: 200 })
+    firstBatch(run, 10)
+    await cpuPairs(run, 14, { ms: 2000, gpu: 200 })
+    expect(run.compute.units()).toEqual({ gpu: 101, cpu: 14 })
+    expect(run.compute.summary()).toContain('101 pairs on the GPU, 14 on the CPU; adapter test gpu, 8 workers')
+    expect(run.compute.summary()).toContain(`(reason ${REASONS.splitFaster})`)
   })
 
   it('leaves the last pairs to a GPU that would do them before a CPU thread did one', () => {
-    const { compute, gpuPairs } = setup({ gpuMs: 10, cpuMs: 200 })
-    gpuPairs(150)
+    const run = setup({ gpuMs: 10, cpuMs: 200 })
+    firstBatch(run, 10)
     // 20 GPU pairs a CPU pair.
-    expect(compute.cpuTakes(21)).toBe(true)
-    expect(compute.cpuTakes(20)).toBe(false)
+    expect(run.compute.cpuTakes(21)).toBe(true)
+    expect(run.compute.cpuTakes(20)).toBe(false)
   })
 
   it('moves to the CPU when the GPU is lost, whatever was decided', () => {
@@ -145,7 +174,6 @@ describe('createMatchCompute, with no rates kept', () => {
     expect(compute.route(CPU)).toBeNull()
   })
 })
-
 describe('createMatchCompute, with kept rates, a flag or a journal', () => {
   it.each([
     // [name, setup, backend at the start, after the first window]

@@ -1,23 +1,25 @@
 // Which processor matches the pairs of a brute-force run: the decision function
 // (core/computeDecision.js) with this computer's kept rates, and the measuring of rates it
 // does not have yet. The two give equal matches, so a split is one shared queue
-// (pairQueue.js) and the run may change its mind between two pairs.
+// (pairQueue.js) and the run may change its processor between two pairs.
 //
-// A rate is in descriptor comparisons (a row of A against a row of B) each second, so it
-// holds for photos of any size. The CPU's is taken from the check of the first pair
-// (gpuMatchRun.js): one WASM match, times the cores that would run beside each other. The
-// GPU's is not: the first pair's time is its wait behind the other pairs in flight and the
-// first upload, not what the GPU does with many pairs at once. It is what the run gets
-// through after the check's verdict, over a second and as many pairs as are in flight.
-// A split that starts is timed the same way, both processors at once, and dropped where it
-// is not enough faster than the faster one alone.
+// A rate is in descriptor comparisons (keypoints of A × keypoints of B) each second, so it
+// carries over between photos with few and with many keypoints. A kept rate is what all
+// the pairs in flight of a processor did, divided by the wall time of a phase in which all
+// of them were at work. The first pair says nothing of that: the GPU's time for it is its
+// wait behind the others and the first upload. So the GPU is timed over a batch, from the
+// verdict of the check on (gpuMatchRun.js). The check's one WASM match, times the cores,
+// is only the most the CPU could do: where even that would not change the decision, the
+// CPU is left out; else the run tries the split, times both, and keeps what that gave.
 
-import { BOTH, CPU, GPU, decide, decideAfterCheck } from '../../core/computeDecision.js'
-import { rateEntry, rateOf } from '../../core/rateProbe.js'
+import { BOTH, CPU, GPU, REASONS, decide, decideAfterCheck } from '../../core/computeDecision.js'
+import { rateEntry } from '../../core/rateProbe.js'
 import { loadProfile, saveRates } from '../stepDecision.js'
 
 // A rate is taken over at least this long (ms).
 const MIN_WINDOW_MS = 1000
+// Pairs of each CPU lane in a timed phase: a phase of one each ends with some half done.
+const PAIRS_PER_LANE = 2
 
 const gcps = (rate) => (rate > 0 ? `${(rate / 1e9).toFixed(2)} G comparisons/s` : 'no rate')
 
@@ -58,6 +60,17 @@ export function createMatchCompute({
     split,
     splitGain: flags.splitGain,
   })
+  // The one place that writes this step's rates to the machine profile. Each is a rate or
+  // null; `cpuAtMost`: what the CPU stayed under, where it has no rate.
+  function keepRates({ gpu, cpu = null, cpuAtMost = null, both = null }) {
+    const rate = (r) => ({ rate: r > 0 ? r : null })
+    const entry = rateEntry({
+      gpu: rate(gpu),
+      cpu: { ...rate(cpu), atMost: cpuAtMost },
+      both: both && { gpu: rate(both.gpu), cpu: rate(both.cpu) },
+    })
+    profile = saveRates(machine.key, 'match', entry)
+  }
 
   let decision = decide('match', work(), profile, budget)
   // A continued run keeps the split it stopped with, unless a flag says otherwise.
@@ -66,19 +79,23 @@ export function createMatchCompute({
   // What runs now. A split that the decision (not a flag) asks for starts once it is
   // known how many workers the verification leaves to the CPU's part.
   let running = !gpuRun ? CPU : forced || decision.backend !== BOTH ? decision.backend : GPU
-  // The measuring under way: 'gpu' (the GPU alone) or 'both'.
-  let window = running !== CPU && !forced && (decision.probe || decision.backend === BOTH) ? { phase: 'gpu' } : null
+  // The phase being timed: 'gpu' (the GPU alone), 'both' or 'cpu' (the CPU alone). `from`
+  // is null until it starts.
+  let window =
+    running !== CPU && !forced && (decision.probe || decision.backend === BOTH) ? { phase: 'gpu', from: null } : null
 
   if (gpuRun && running === CPU)
     log(`Matching: the pairs go to the CPU on this computer (reason ${decision.reason})`, 'info')
 
   let inFlight = 1
   let splitLanes = 0
+  // The GPU's rate alone, from this run's first batch, until both are kept.
+  let gpuAlone = 0
   const pairs = { [GPU]: 0, [CPU]: 0 }
   let cpuCompared = 0,
-    cpuTaken = 0, // pairs the CPU has started beside the GPU
+    cpuTaken = 0, // pairs the CPU has started in a split or a timed phase
     verifyMs = 0
-  // The two rates the CPU's last pairs go by (cpuTakes).
+  // What the CPU's last pairs go by (cpuTakes).
   let gpuRate = 0,
     cpuThreadRate = 0
 
@@ -90,6 +107,8 @@ export function createMatchCompute({
     },
   }
 
+  const cpuAloneLanes = () => Math.max(1, Math.min(inFlight, poolSize))
+
   function toCpu() {
     running = CPU
     window = null
@@ -100,7 +119,7 @@ export function createMatchCompute({
   /** How many pairs each processor may have in flight now. */
   function lanes() {
     if (gpuRun && running !== CPU && gpuRun.lost()) toCpu()
-    if (running === CPU) return { gpu: 0, cpu: gpuRun ? Math.max(1, Math.min(inFlight, poolSize)) : inFlight }
+    if (running === CPU) return { gpu: 0, cpu: gpuRun ? cpuAloneLanes() : inFlight }
     if (running !== BOTH) return { gpu: inFlight, cpu: 0 }
     // A forced split leaves one worker to the GPU and one to the verification.
     const wanted = forced ? Math.max(1, poolSize - 2) : splitLanes
@@ -108,15 +127,9 @@ export function createMatchCompute({
     return { gpu: inFlight - cpu, cpu }
   }
 
-  // The CPU's rate with `threads` matching side by side, from the check's one WASM match.
-  const cpuRate = (check, threads) =>
-    threads > 0
-      ? rateOf([{ ms: check.cpuMs, done: check.cpuMs <= limitMs, failed: null }], {
-          units: check.nA * check.nB,
-          parallel: Math.min(threads, cores),
-          limitMs,
-        })
-      : null
+  // Whether the CPU, beside the GPU, takes one of the `left` pairs: not when the GPU
+  // would have done them all before one CPU thread did one.
+  const cpuTakes = (left) => forced === BOTH || !(cpuThreadRate > 0) || left > gpuRate / cpuThreadRate
 
   function apply(next, rates) {
     const was = running
@@ -131,52 +144,8 @@ export function createMatchCompute({
     )
   }
 
-  // The GPU alone has been timed: what the rest of the run does.
-  function afterGpu(ms, { compared, check }) {
-    const rate = (compared - window.compared) / (ms / 1000)
-    const verifyBusy = (verifyMs - window.verifyMs) / ms
-    // The GPU's worker and the ones that verify stay free; the CPU's pairs take the places
-    // in flight of as many GPU pairs.
-    splitLanes = Math.max(0, Math.min(poolSize - 1 - Math.ceil(verifyBusy), inFlight - 1))
-    window = null
-    gpuRate = rate
-    cpuThreadRate = cpuRate(check, 1).rate
-    // A continued run splits as it did, whatever is measured now.
-    if (resumed) return apply(decision, { gpu: rate, cpu: cpuRate(check, splitLanes)?.rate ?? null })
-    if (!(rate > 0)) return
-    if (decision.probe && machine.key) {
-      const alone = cpuRate(check, Math.min(poolSize, inFlight))
-      if (!alone) return
-      profile = saveRates(machine.key, 'match', rateEntry({ gpu: { rate }, cpu: alone }))
-    }
-    const entry = profile?.rates?.match
-    if (!entry) return
-    const both = entry.both ?? { gpu: entry.gpu, cpu: cpuRate(check, splitLanes)?.rate ?? null }
-    log(
-      `Matching rates: the GPU did ${gcps(rate)} of this run's pairs (${gcps((check.nA * check.nB * 1000) / check.gpuMs)} ` +
-        `for its first pair alone), one CPU thread ${gcps(cpuThreadRate)}; kept: GPU ${gcps(entry.gpu)}, ` +
-        `CPU ${gcps(entry.cpu)}; CPU workers free beside the GPU: ${splitLanes}`,
-      'info',
-    )
-    gpuRate = entry.gpu
-    const known = { ...profile, rates: { ...profile.rates, match: { ...entry, both } } }
-    apply(decideAfterCheck('match', work(splitLanes > 0), known, budget, GPU), entry)
-    // A split not timed yet: time the two at once.
-    if (running === BOTH && !entry.both) window = { phase: 'both', ...mark() }
-  }
-
-  // Both at once have been timed: the split stays only where that is enough faster.
-  function afterBoth(ms, { compared }) {
-    const gpu = (compared - window.compared) / (ms / 1000)
-    const cpu = (cpuCompared - window.cpuCompared) / (ms / 1000)
-    window = null
-    log(`Matching rates with both at once: GPU ${gcps(gpu)}, CPU ${gcps(cpu)}`, 'info')
-    if (!(gpu > 0)) return
-    profile = saveRates(machine.key, 'match', { ...profile.rates.match, both: { gpu, cpu: cpu > 0 ? cpu : null } })
-    apply(decide('match', work(), profile, budget), { gpu, cpu })
-  }
-
-  const mark = () => ({
+  const mark = (phase) => ({
+    phase,
     from: now(),
     compared: gpuRun.stats().compared,
     cpuCompared,
@@ -186,32 +155,102 @@ export function createMatchCompute({
     cpuPairs: pairs[CPU],
   })
 
-  function measure() {
-    const stats = gpuRun.stats()
-    if (window.phase === 'gpu') {
-      // The window starts at the check's verdict: the GPU waits for it.
-      if (!stats.check) return
-      if (window.from == null) {
-        window = { phase: 'gpu', ...mark() }
-        return
+  // The GPU alone has been timed: what the rest of the run does.
+  function afterGpu(ms, { compared, check }) {
+    const rate = (compared - window.compared) / (ms / 1000)
+    const verifyBusy = (verifyMs - window.verifyMs) / ms
+    // The GPU's worker and the ones that verify stay free; the CPU's pairs take the places
+    // in flight of as many GPU pairs.
+    splitLanes = Math.max(0, Math.min(poolSize - 1 - Math.ceil(verifyBusy), inFlight - 1))
+    window = null
+    // The most `threads` could do: the check's one match on each core at once. A check
+    // over the time limit says nothing of it.
+    const checked = check.nA * check.nB * 1000
+    const atMost = (threads) =>
+      threads > 0 && check.cpuMs <= limitMs ? (checked / check.cpuMs) * Math.min(threads, cores) : null
+    gpuAlone = gpuRate = rate
+    cpuThreadRate = atMost(1) ?? 0
+    // A continued run splits as it did, whatever is measured now.
+    if (resumed) return apply(decision, { gpu: rate, cpu: atMost(splitLanes) })
+    if (!(rate > 0)) return
+    log(
+      `Matching rates: the GPU did ${gcps(rate)} of this run's pairs (${gcps(checked / check.gpuMs)} for its ` +
+        `first pair alone); the CPU at most ${gcps(atMost(1))} a thread; CPU workers free beside the GPU: ${splitLanes}`,
+      'info',
+    )
+    const kept = profile?.rates?.match
+    if (kept) {
+      gpuRate = kept.gpu
+      apply(decideAfterCheck('match', work(splitLanes > 0), profile, budget, GPU), kept)
+      // Rates of one processor at a time only: time the two at once.
+      if (running === BOTH && !kept.both) {
+        gpuAlone = kept.gpu
+        window = mark('both')
       }
+      return
+    }
+    if (!machine.key) return
+    const most = atMost(cpuAloneLanes())
+    const best = { rates: { match: { gpu: rate, cpu: most, both: { gpu: rate, cpu: atMost(splitLanes) } } } }
+    const could = decide('match', work(splitLanes > 0), best, budget)
+    if (could.backend === GPU) return keepRates({ gpu: rate, cpuAtMost: most })
+    // The CPU may help: try it, and time what it does.
+    running = splitLanes > 0 ? BOTH : CPU
+    decision = { ...could, backend: running, gpuShare: null, reason: REASONS.noProfile }
+    log(
+      `Matching: timing ${running === BOTH ? 'the GPU and the CPU at once' : 'the CPU'} on the pairs that remain, ` +
+        `as the CPU may help (reason ${decision.reason})`,
+      'info',
+    )
+    window = mark(running === BOTH ? 'both' : 'cpu')
+  }
+
+  // A phase with the CPU at work has been timed.
+  function afterCpu(ms, { compared }) {
+    const gpu = (compared - window.compared) / (ms / 1000)
+    const cpu = (cpuCompared - window.cpuCompared) / (ms / 1000)
+    const { phase } = window
+    window = null
+    log(`Matching rates of the ${phase} phase: GPU ${gcps(gpu)}, CPU ${gcps(cpu)}`, 'info')
+    if (phase === 'both') {
+      if (!(gpu > 0)) return
+      keepRates({ gpu: gpuAlone, cpu, both: { gpu, cpu } })
+    } else keepRates({ gpu: gpuAlone, cpu, both: profile?.rates?.match?.both })
+    apply(decide('match', work(splitLanes > 0), profile, budget), { gpu: phase === 'both' ? gpu : gpuAlone, cpu })
+    // The CPU alone may do more than beside the GPU: time it that way too.
+    if (phase === 'both' && running === CPU) window = mark('cpu')
+  }
+
+  // One more pair has ended, `left` not taken yet.
+  function measure(left) {
+    // A phase counts while every lane is at work: with no pair left they empty, and a
+    // later pass starts it again.
+    if (left === 0) {
+      window = { phase: window.phase, from: null }
+      return
+    }
+    const stats = gpuRun.stats()
+    if (window.from == null) {
+      // The GPU's starts at the check's verdict: it waits for it.
+      if (stats.check) window = mark(window.phase)
+      return
     }
     const ms = now() - window.from
     if (window.phase === 'gpu') {
       const done = pairs[GPU] - window.gpuPairs
       // A full match's check is waited for, as the gate's samples are too small to time
-      // the CPU by; a time limit ends the wait.
+      // the CPU by; the time limit ends the wait.
       const enough = ms >= MIN_WINDOW_MS && done >= inFlight && stats.check.full
       if (done > 0 && (enough || ms >= limitMs)) afterGpu(ms, stats)
-    } else {
-      // Every one of the CPU's lanes has done a pair, or the limit is reached.
-      const done = pairs[CPU] - window.cpuPairs
-      const lanesBusy = lanes().cpu
-      if (ms < MIN_WINDOW_MS || (done < lanesBusy && ms < limitMs)) return
-      // Where the CPU left the last pairs to the GPU (cpuTakes), nothing was timed.
-      if (cpuTaken - window.cpuTaken < lanesBusy) window = null
-      else afterBoth(ms, stats)
+      return
     }
+    const done = pairs[CPU] - window.cpuPairs
+    const busy = lanes().cpu
+    if (ms < MIN_WINDOW_MS || (done < PAIRS_PER_LANE * busy && ms < limitMs)) return
+    // Where the CPU left the last pairs to the GPU (cpuTakes), its lanes were not all at
+    // work: nothing was timed.
+    if (cpuTaken - window.cpuTaken < busy || (running === BOTH && !cpuTakes(left))) window = null
+    else afterCpu(ms, stats)
   }
 
   return {
@@ -220,25 +259,24 @@ export function createMatchCompute({
       inFlight = n
     },
     lanes,
+    cpuTakes,
     /** The matcher of a pair that `side` took; null: the pool, as without a GPU. */
     route(side) {
       if (side === GPU) return gpuRun
-      if (running !== BOTH) return null
+      if (running !== BOTH && window?.phase !== 'cpu') return null
       cpuTaken++
       return cpuRoute
     },
     /** The GPU's share of a fixed split, or null. */
     gpuShare: () => (running === BOTH ? decision.gpuShare : null),
     /**
-     * Whether the CPU, beside the GPU, takes one of the `left` pairs: not when the GPU
-     * would have done them all before one CPU thread did one.
+     * A pair ended on `side`, `left` not taken yet; `verificationMs`: what its
+     * verification took on a worker.
      */
-    cpuTakes: (left) => forced === BOTH || !(cpuThreadRate > 0) || left > gpuRate / cpuThreadRate,
-    /** A pair ended on `side`; `verificationMs`: what its verification took on a worker. */
-    pairDone(side, { verificationMs = 0 } = {}) {
+    pairDone(side, { verificationMs = 0 } = {}, left = Infinity) {
       pairs[side]++
       verifyMs += verificationMs
-      if (window && gpuRun && !gpuRun.lost()) measure()
+      if (window && gpuRun && !gpuRun.lost()) measure(left)
     },
     /** What a journal keeps of the split, or undefined while one processor runs. */
     split() {

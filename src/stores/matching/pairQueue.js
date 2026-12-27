@@ -10,12 +10,12 @@
 import { CPU, GPU, onGpuUnit } from '../../core/computeDecision.js'
 
 /**
- * Run `run(i, side)` once for each `i` of [0, count), `side` the processor whose lane took
- * it. Resolves when every taken pair has ended; rejects with the first error of `run`,
+ * Run `run(i, side, left)` once for each `i` of [0, count), `side` the processor whose lane
+ * took it and `left()` the pairs nobody has taken yet. Resolves when every taken pair has ended; rejects with the first error of `run`,
  * after which no further pair is taken.
  *
  * @param {number} count
- * @param {(i: number, side: string) => Promise<void>} run
+ * @param {(i: number, side: string, left: () => number) => Promise<void>} run
  * @param {object} options
  * @param {() => {gpu: number, cpu: number}} options.lanes  how many pairs each processor
  *   may have in flight now; asked again after every pair, so a change takes effect in the
@@ -40,6 +40,7 @@ export function drainPairs(
   // Where each processor stands among its own pairs of a fixed split.
   const own = { [GPU]: 0, [CPU]: 0 }
   let failure = null
+  const remaining = () => left
 
   // The pair `side` would take now, or -1.
   const next = (side, wanted) => {
@@ -83,7 +84,7 @@ export function drainPairs(
           if (i < 0) return
           taken[i] = 1
           left--
-          await run(i, side)
+          await run(i, side, remaining)
           // The pair may have changed the lanes: start those that are missing.
           fill()
         }

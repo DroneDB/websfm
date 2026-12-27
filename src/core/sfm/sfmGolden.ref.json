@@ -1,38 +1,38 @@
 {
   "selfCal": {
-    "cameras": "24 #cf9fc7b8ab4ea005",
-    "points": "2441 #914f4f21775874b8",
-    "summary": "#b9bc50698d192e17",
-    "logs": "187 #ffc784d0dd69cb61"
+    "cameras": "24 #68ab043b11b83665",
+    "points": "2441 #db409b19cb1a60e0",
+    "summary": "#5548c375a5f4f443",
+    "logs": "209 #137955c0fdb1bfd8"
   },
   "calibrated": {
-    "cameras": "18 #8366b65ea32387b8",
-    "points": "2093 #177ee56dd816e86b",
-    "summary": "#487e12472aa305a1",
-    "logs": "149 #2f1e7cfb08b9e123"
+    "cameras": "18 #1c12babf6100f1a6",
+    "points": "2093 #2054eb505483bb6a",
+    "summary": "#f6627d7c0a59ef7b",
+    "logs": "165 #9f35b87cda22126b"
   },
   "stranded": {
-    "cameras": "9 #fb24b90b02e4a3ec",
-    "points": "1208 #06fffdd659df1dd7",
-    "summary": "#927280bab0eeb535",
-    "logs": "1184 #8669161f5801be17",
+    "cameras": "9 #09a02191f93b64d4",
+    "points": "1208 #72684240ab1b2690",
+    "summary": "#69e572cb08face11",
+    "logs": "1233 #6720348f844775e1",
     "secondary": [
       {
-        "cameras": "9 #01cc11e13eeceefd",
-        "points": "1126 #f3f3abbeecc4240f",
-        "summary": "#f89a9ec679584351"
+        "cameras": "9 #31c4786645c05e57",
+        "points": "1126 #b81d2d05e6dd9935",
+        "summary": "#2b0c719e428272cc"
       },
       {
-        "cameras": "9 #bc1ccbb91c82aff3",
-        "points": "1195 #4010d78c2e15a7c1",
-        "summary": "#51f1d6e7e6f01f6d"
+        "cameras": "9 #4654e67e8d477067",
+        "points": "1195 #2d2f215f3eb2527f",
+        "summary": "#0011fc0a1033f181"
       }
     ]
   },
   "film": {
-    "cameras": "12 #cf04e1eff6f121f2",
-    "points": "1388 #f37f308cc3db8e32",
-    "summary": "#f074e2c4dce8b252",
-    "logs": "139 #a1b033c4b8e07139"
+    "cameras": "12 #77167f2484c49afb",
+    "points": "1388 #d0af46e9216994ae",
+    "summary": "#144ba99bbec47e05",
+    "logs": "149 #4550e15c0f0d79bc"
   }
 }

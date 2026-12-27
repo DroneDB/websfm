@@ -6,19 +6,30 @@ import { COMPUTE_TUNING } from '../../core/tuning.js'
 const kept = vi.hoisted(() => ({ profile: null }))
 vi.mock('../stepDecision.js', () => ({
   loadProfile: () => kept.profile,
-  saveRates: (key, step, rates) => (kept.profile = { key, rates: { ...kept.profile?.rates, [step]: rates } }),
+  saveRates: (key, step, rates, { workers, unitCost }) =>
+    (kept.profile = { key, rates: { ...kept.profile?.rates, [step]: { ...rates, workers, unitCost } } }),
 }))
 beforeEach(() => {
   kept.profile = null
 })
 
-// A pair of 1000 × 1000 descriptors: 10⁶ comparisons.
+// A pair of 1000 × 1000 descriptors: 10⁶ comparisons. The run's pairs are all of that
+// size, so a rate is in such pairs each second.
 const PAIR = 1e6
 const IN_FLIGHT = 32
 
 // A run on a computer whose GPU does a pair in `gpuMs` (with all pairs in flight counted
 // in) and one CPU thread in `cpuMs`; 8 workers, 8 cores.
-function setup({ gpuMs = 1, cpuMs = 1000, forced = null, share = 0.5, entry, resumed, verificationMs = 0 } = {}) {
+function setup({
+  gpuMs = 1,
+  cpuMs = 1000,
+  forced = null,
+  share = 0.5,
+  entry,
+  resumed,
+  verificationMs = 0,
+  pairCost = PAIR,
+} = {}) {
   if (entry) kept.profile = { key: 'k', rates: { match: entry } }
   const clock = { t: 0 }
   const gpu = { compared: 0, lost: false }
@@ -33,6 +44,8 @@ function setup({ gpuMs = 1, cpuMs = 1000, forced = null, share = 0.5, entry, res
     cpuMatch: async () => ({ matches: [], count: 0 }),
     machine: { name: 'test gpu', key: 'k' },
     setup: { flags: COMPUTE_TUNING, budget: { forced, gpuShare: share } },
+    pairCount: 1000,
+    comparisons: 1000 * pairCost,
     resumed,
     poolSize: 8,
     cores: 8,
@@ -41,10 +54,10 @@ function setup({ gpuMs = 1, cpuMs = 1000, forced = null, share = 0.5, entry, res
   })
   compute.setInFlight(IN_FLIGHT)
   // `n` GPU pairs end, one every `ms`.
-  const gpuPairs = (n, ms = gpuMs) => {
+  const gpuPairs = (n, ms = gpuMs, size = 1) => {
     for (let i = 0; i < n; i++) {
       clock.t += ms
-      gpu.compared += PAIR
+      gpu.compared += size * PAIR
       compute.pairDone(GPU, { verificationMs })
     }
   }
@@ -99,7 +112,7 @@ describe('createMatchCompute, with no rates kept', () => {
     // Nothing is kept of a CPU that was not timed; of a GPU that stays alone, the batch's
     // rate and the most the CPU could have done.
     if (backend === GPU) {
-      expect(keptRates().gpu).toBeCloseTo((PAIR * 1000) / computer.gpuMs, -3)
+      expect(keptRates().gpu).toBeCloseTo(1000 / computer.gpuMs, 6)
       expect(keptRates().cpu).toBeNull()
       expect(run.compute.summary()).not.toContain(REASONS.noProfile)
     } else expect(kept.profile).toBeNull()
@@ -115,8 +128,8 @@ describe('createMatchCompute, with no rates kept', () => {
     expect(run.compute.split()).toEqual({ gpuShare: null })
     await cpuPairs(run, cpu, { ms: 2000, gpu })
     expect(run.compute.backend).toBe(backend)
-    const both = { gpu: (gpu * PAIR) / 2, cpu: (cpu * PAIR) / 2 }
-    expect(keptRates()).toEqual({ gpu: 100 * PAIR, cpu: both.cpu, both })
+    const both = { gpu: gpu / 2, cpu: cpu / 2 }
+    expect(keptRates()).toMatchObject({ gpu: 100, cpu: both.cpu, both, workers: 8 })
     // The next run starts with that.
     expect(setup({ entry: keptRates() }).compute.backend).toBe(GPU)
   })
@@ -129,7 +142,7 @@ describe('createMatchCompute, with no rates kept', () => {
     expect(run.compute.lanes()).toEqual({ gpu: 0, cpu: 8 })
     await cpuPairs(run, 40, { ms: 1000 })
     expect(run.compute.backend).toBe(CPU)
-    expect(keptRates().cpu).toBe(40 * PAIR)
+    expect(keptRates().cpu).toBe(40)
   })
 
   it('keeps no rate of a phase that the last pairs gave nothing to time', () => {
@@ -147,7 +160,7 @@ describe('createMatchCompute, with no rates kept', () => {
     run.gpuPairs(50)
     expect(kept.profile).toBeNull()
     run.gpuPairs(60)
-    expect(keptRates().gpu).toBe(100 * PAIR)
+    expect(keptRates().gpu).toBe(100)
   })
 
   it('counts each processor and names the reason', async () => {
@@ -192,6 +205,17 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     if (start !== CPU) gpuPairs(150)
     expect(compute.backend).toBe(after)
     expect(kept.profile.rates.match.gpu).toBe(before.gpu)
+  })
+
+  it('takes kept rates to pairs of a like size, and measures again for pairs far larger', () => {
+    const entry = { gpu: 100, cpu: 1, workers: 8, unitCost: { gpu: PAIR, cpu: PAIR } }
+    const like = setup({ entry, pairCost: 1.5 * PAIR })
+    like.gpuPairs(150, 10)
+    expect(keptRates().gpu).toBe(100)
+    const far = setup({ entry, pairCost: 4 * PAIR, gpuMs: 10 })
+    // Every GPU pair of this run does as many comparisons as its size says.
+    far.gpuPairs(101, 10, 4)
+    expect(keptRates()).toMatchObject({ gpu: 100, unitCost: { gpu: 4 * PAIR } })
   })
 
   it('splits by the forced share from the start, and measures nothing', () => {

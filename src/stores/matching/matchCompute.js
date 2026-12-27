@@ -3,17 +3,20 @@
 // does not have yet. The two give equal matches, so a split is one shared queue
 // (pairQueue.js) and the run may change its processor between two pairs.
 //
-// A rate is in descriptor comparisons (keypoints of A × keypoints of B) each second, so it
-// carries over between photos with few and with many keypoints. A kept rate is what all
-// the pairs in flight of a processor did, divided by the wall time of a phase in which all
-// of them were at work. The first pair says nothing of that: the GPU's time for it is its
+// A unit is a pair of the run's mean size, and what it costs either processor is its
+// descriptor comparisons (keypoints of A × keypoints of B): a rate is the comparisons done
+// each second over that cost, whatever pairs a phase happened to hold. A kept rate is
+// converted to another run's pairs by the cost, and measured again where that is far off
+// (core/computeDecision.js ratesFor), as small pairs cost the GPU more than they compare.
+// It is what all the pairs in flight of a processor did, divided by the wall time of a
+// phase in which all of them were at work. The first pair says nothing of that: the GPU's time for it is its
 // wait behind the others and the first upload. So the GPU is timed over a batch, from the
 // verdict of the check on (gpuMatchRun.js). The check's one WASM match, times the cores,
 // is only the most the CPU could do: where even that would not change the decision, the
 // CPU is left out; else the run tries the split, times both, and keeps what that gave.
 
-import { BOTH, CPU, GPU, REASONS, decide, decideAfterCheck } from '../../core/computeDecision.js'
-import { rateEntry } from '../../core/rateProbe.js'
+import { BOTH, CPU, GPU, REASONS, decide, decideAfterCheck, ratesFor } from '../../core/computeDecision.js'
+import { rateEntry, rateOf } from '../../core/rateProbe.js'
 import { loadProfile, saveRates } from '../stepDecision.js'
 
 // A rate is taken over at least this long (ms).
@@ -21,7 +24,7 @@ const MIN_WINDOW_MS = 1000
 // Pairs of each CPU lane in a timed phase: a phase of one each ends with some half done.
 const PAIRS_PER_LANE = 2
 
-const gcps = (rate) => (rate > 0 ? `${(rate / 1e9).toFixed(2)} G comparisons/s` : 'no rate')
+const pps = (rate) => (rate > 0 ? `${rate.toLocaleString('en', { maximumSignificantDigits: 3 })} pairs/s` : 'no rate')
 
 /**
  * @param {object} a
@@ -32,7 +35,8 @@ const gcps = (rate) => (rate > 0 ? `${(rate / 1e9).toFixed(2)} G comparisons/s` 
  * @param {{name: string|null, key: string|null}} a.machine  stepDecision.js machineOf
  * @param {{flags: object, budget: object}} a.setup  stepDecision.js stepFlags
  * @param {{gpuShare: number|null}} [a.resumed]  the split the journal of a stopped run holds
- * @param {number} a.units  the comparisons of all the pairs, for the estimate
+ * @param {number} a.pairCount  the pairs of the run
+ * @param {number} a.comparisons  what they compare at most: keypoints × keypoints, summed
  * @param {number} a.poolSize  compute workers
  * @param {number} a.cores  processor cores, as far as more threads are faster
  */
@@ -43,7 +47,8 @@ export function createMatchCompute({
   machine,
   setup: { flags, budget },
   resumed = null,
-  units = 0,
+  pairCount,
+  comparisons,
   poolSize,
   cores,
   log,
@@ -52,8 +57,11 @@ export function createMatchCompute({
   const limitMs = flags.measureLimitS * 1000
   const forced = budget.forced
   let profile = machine.key ? loadProfile(machine.key) : null
+  const pairCost = comparisons / pairCount
   const work = (split = true) => ({
-    units,
+    units: pairCount,
+    unitCost: { gpu: pairCost, cpu: pairCost },
+    remeasureFactor: flags.remeasureFactor,
     processors,
     workers: poolSize,
     equalResults: true,
@@ -69,8 +77,12 @@ export function createMatchCompute({
       cpu: { ...rate(cpu), atMost: cpuAtMost },
       both: both && { gpu: rate(both.gpu), cpu: rate(both.cpu) },
     })
-    profile = saveRates(machine.key, 'match', entry)
+    profile = saveRates(machine.key, 'match', entry, work())
   }
+  // The kept rates as they apply to this run's pairs, or null.
+  const kept = () => ratesFor('match', work(), profile)
+  // Pairs each second of `compared` comparisons done in `ms`.
+  const perSecond = (compared, ms) => compared / pairCost / (ms / 1000)
 
   let decision = decide('match', work(), profile, budget)
   // A continued run keeps the split it stopped with, unless a flag says otherwise.
@@ -138,7 +150,7 @@ export function createMatchCompute({
     if (running === was) return
     const what = { [GPU]: 'the GPU', [CPU]: 'the CPU', [BOTH]: 'the GPU and the CPU at once' }
     log(
-      `Matching: the pairs that remain go to ${what[running]} — GPU ${gcps(rates.gpu)}, CPU ${gcps(rates.cpu)} ` +
+      `Matching: the pairs that remain go to ${what[running]} — GPU ${pps(rates.gpu)}, CPU ${pps(rates.cpu)} ` +
         `(reason ${next.reason})`,
       'info',
     )
@@ -157,7 +169,7 @@ export function createMatchCompute({
 
   // The GPU alone has been timed: what the rest of the run does.
   function afterGpu(ms, { compared, check }) {
-    const rate = (compared - window.compared) / (ms / 1000)
+    const rate = perSecond(compared - window.compared, ms)
     const verifyBusy = (verifyMs - window.verifyMs) / ms
     // The GPU's worker and the ones that verify stay free; the CPU's pairs take the places
     // in flight of as many GPU pairs.
@@ -165,33 +177,37 @@ export function createMatchCompute({
     window = null
     // The most `threads` could do: the check's one match on each core at once. A check
     // over the time limit says nothing of it.
-    const checked = check.nA * check.nB * 1000
+    const units = (check.nA * check.nB) / pairCost
+    const one = [{ ms: check.cpuMs, done: check.cpuMs <= limitMs, failed: null }]
     const atMost = (threads) =>
-      threads > 0 && check.cpuMs <= limitMs ? (checked / check.cpuMs) * Math.min(threads, cores) : null
+      threads > 0 ? rateOf(one, { units, parallel: Math.min(threads, cores), limitMs }).rate : null
     gpuAlone = gpuRate = rate
     cpuThreadRate = atMost(1) ?? 0
     // A continued run splits as it did, whatever is measured now.
     if (resumed) return apply(decision, { gpu: rate, cpu: atMost(splitLanes) })
     if (!(rate > 0)) return
     log(
-      `Matching rates: the GPU did ${gcps(rate)} of this run's pairs (${gcps(checked / check.gpuMs)} for its ` +
-        `first pair alone); the CPU at most ${gcps(atMost(1))} a thread; CPU workers free beside the GPU: ${splitLanes}`,
+      `Matching rates, in pairs of ${pps(pairCost).replace(' pairs/s', '')} comparisons: the GPU did ${pps(rate)} ` +
+        `(its first pair alone ${pps(perSecond(check.nA * check.nB, check.gpuMs))}), the CPU at most ` +
+        `${pps(atMost(1))} a thread; CPU workers free beside the GPU: ${splitLanes}`,
       'info',
     )
-    const kept = profile?.rates?.match
-    if (kept) {
-      gpuRate = kept.gpu
-      apply(decideAfterCheck('match', work(splitLanes > 0), profile, budget, GPU), kept)
+    const known = kept()
+    if (known) {
+      gpuRate = known.gpu
+      apply(decideAfterCheck('match', work(splitLanes > 0), profile, budget, GPU), known)
       // Rates of one processor at a time only: time the two at once.
-      if (running === BOTH && !kept.both) {
-        gpuAlone = kept.gpu
+      if (running === BOTH && !known.both) {
+        gpuAlone = known.gpu
         window = mark('both')
       }
       return
     }
     if (!machine.key) return
     const most = atMost(cpuAloneLanes())
-    const best = { rates: { match: { gpu: rate, cpu: most, both: { gpu: rate, cpu: atMost(splitLanes) } } } }
+    const best = {
+      rates: { match: { gpu: rate, cpu: most, both: { gpu: rate, cpu: atMost(splitLanes) } } },
+    }
     const could = decide('match', work(splitLanes > 0), best, budget)
     if (could.backend === GPU) {
       decision = could
@@ -210,15 +226,15 @@ export function createMatchCompute({
 
   // A phase with the CPU at work has been timed.
   function afterCpu(ms, { compared }) {
-    const gpu = (compared - window.compared) / (ms / 1000)
-    const cpu = (cpuCompared - window.cpuCompared) / (ms / 1000)
+    const gpu = perSecond(compared - window.compared, ms)
+    const cpu = perSecond(cpuCompared - window.cpuCompared, ms)
     const { phase } = window
     window = null
-    log(`Matching rates of the ${phase} phase: GPU ${gcps(gpu)}, CPU ${gcps(cpu)}`, 'info')
+    log(`Matching rates of the ${phase} phase: GPU ${pps(gpu)}, CPU ${pps(cpu)}`, 'info')
     if (phase === 'both') {
       if (!(gpu > 0)) return
       keepRates({ gpu: gpuAlone, cpu, both: { gpu, cpu } })
-    } else keepRates({ gpu: gpuAlone, cpu, both: profile?.rates?.match?.both })
+    } else keepRates({ gpu: gpuAlone, cpu, both: kept()?.both })
     apply(decide('match', work(splitLanes > 0), profile, budget), { gpu: phase === 'both' ? gpu : gpuAlone, cpu })
     // The CPU alone may do more than beside the GPU: time it that way too.
     if (phase === 'both' && running === CPU) window = mark('cpu')

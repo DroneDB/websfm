@@ -1,5 +1,6 @@
 import { extractMetadata } from '../../core/io/metadata.js'
 import { createImage } from '../../utils/image.js'
+import { photoUrl, releasePhotoUrl } from '../../utils/photoSource.js'
 import * as opfs from '../../utils/opfs.js'
 import { isTiff, readTiffDimensions, canUseNativeTiff } from '../../utils/tiff.js'
 import { transcodeTiff, buildPyramid } from '../../workers/computeClient.js'
@@ -227,7 +228,7 @@ export function createIngest({
         takenLabels.add(item.name)
         if (given?.sensorId) item.sensorId = given.sensorId
       } else if (knownIds.has(item.id)) {
-        URL.revokeObjectURL(item.url)
+        releasePhotoUrl(item.url)
         log(`${file.name} skipped: already in the project`, 'warn', 'Images')
         continue
       }
@@ -318,8 +319,8 @@ export function createIngest({
                   // list thumbnail: no second decode of the full-resolution display JPEG.
                   if (found) thumbnails.requestThumbnail(found, { source: thumbBlob })
                   if (!found || !found.previewPending) return
-                  URL.revokeObjectURL(found.url)
-                  found.url = URL.createObjectURL(thumbBlob)
+                  releasePhotoUrl(found.url)
+                  found.url = photoUrl(thumbBlob)
                   // Tells the image viewer that `url` is this reduced preview, not the
                   // native-resolution image: it maps coordinates through meta.width/height
                   // and holds off editing until a later swap replaces `url` (it compares
@@ -334,8 +335,8 @@ export function createIngest({
                 onDisplay: (dispBlob) => {
                   const found = images.value.find((img) => img.id === item.id)
                   if (!found) return
-                  URL.revokeObjectURL(found.url)
-                  found.url = URL.createObjectURL(dispBlob)
+                  releasePhotoUrl(found.url)
+                  found.url = photoUrl(dispBlob)
                   found.lowResUrl = null
                   found.previewPending = false
                 },
@@ -352,12 +353,12 @@ export function createIngest({
             // onDisplay already set found.url from displayBlob; if the display
             // event never fired (older worker), fall back to setting it here.
             if (found.previewPending || found.lowResUrl) {
-              URL.revokeObjectURL(found.url)
-              found.url = URL.createObjectURL(displayBlob)
+              releasePhotoUrl(found.url)
+              found.url = photoUrl(displayBlob)
               found.lowResUrl = null
               found.previewPending = false
             }
-            found.computeUrl = URL.createObjectURL(computeBlob)
+            found.computeUrl = photoUrl(computeBlob)
             resolveComputeReady(item.uuid)
             // No preview event (an older worker): fall back to the display JPEG.
             if (!found.thumb) thumbnails.requestThumbnail(found)
@@ -482,8 +483,8 @@ export function createIngest({
       resolveComputeReady(item.uuid)
       return
     }
-    URL.revokeObjectURL(found.url)
-    found.url = URL.createObjectURL(pyr.displayBlob)
+    releasePhotoUrl(found.url)
+    found.url = photoUrl(pyr.displayBlob)
     found.lowResUrl = null
     found.previewPending = false
     found.pyramidIndex = markRaw(pyr.index)
@@ -554,7 +555,7 @@ export function createIngest({
       if (!found || !(file?.size > 0)) return false
       const uuid = found.uuid
       const original = originalUrls.get(uuid)
-      const url = URL.createObjectURL(file)
+      const url = photoUrl(file)
       let used = false
       if (found.url === original) {
         found.url = url
@@ -564,8 +565,8 @@ export function createIngest({
         found.computeUrl = url
         used = true
       }
-      if (!used) URL.revokeObjectURL(url)
-      if (release && original) URL.revokeObjectURL(original)
+      if (!used) releasePhotoUrl(url)
+      if (release && original) releasePhotoUrl(original)
       // Keeps the original's name and type (exports and the TIFF conversion use them);
       // wrapping the stored File copies nothing.
       const prev = found.file

@@ -36,7 +36,7 @@ import {
 import { planBridgeRepair, bridgeKey, graphPieces, retryIsWorse } from '../../core/features/bridgeRepair.js'
 import { gapDetectSettings, planGapRedetect } from '../../core/features/gapRedetect.js'
 import { decideTurns, planTurnProbes, turnSearchPieces } from '../../core/features/turnSearch.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { laterPassSpan, pairPassEnd, spanFraction } from '../../core/features/matchProgress.js'
 import { matchSteps } from '../../core/runSteps.js'
 import { sequentialPairs } from '../../core/features/sequentialPairs.js'
@@ -141,7 +141,12 @@ export function createMatchAll({
   // Match again the pairs planBridgeRepair proposes, then log whether the pieces
   // joined. Pairs never matched before join `pairs`, so the run's totals include them.
   // `grew`: fewer images outside the main block or hanging on it by a thread.
-  async function repairSplits(ready, pairs, settings, { round, tried, tally, untally, runPass, isCancelled, onPair }) {
+  async function repairSplits(
+    ready,
+    pairs,
+    settings,
+    { round, tried, tally, untally, runPass, canMatch, isCancelled, onPair },
+  ) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -207,6 +212,7 @@ export function createMatchAll({
       lgMaxKeypoints: Math.round(settings.lgMaxKeypoints * (settings.bridgeLgKeypointScale ?? 1)),
     }
     const work = plan.pairs.map(({ idA, idB }) => [byUuid.get(idA), byUuid.get(idB)])
+    if (!(await canMatch(work))) return { cancelled: isCancelled() }
     // A pair matched again keeps its first outcome when the retry does worse: matchPair
     // replaces the entry before it starts, and a weak bridge (the graph's link to its
     // piece) retried at these gates can be rejected, fail, or be cancelled mid-pair.
@@ -428,7 +434,7 @@ export function createMatchAll({
             await imagesStore.whenComputeReady(im)
             looks.set(
               im.uuid,
-              await turnProbeFeatures(computeSourceOf(im), {
+              await turnProbeFeatures(photoSourceOf(im), {
                 maxDim: settings.turnProbeMaxDim,
                 maxKeypoints: settings.turnProbeKeypoints,
                 mask: im.mask?.blob ?? null,
@@ -674,10 +680,26 @@ export function createMatchAll({
       }
     }
 
+    // The descriptors a pass is about to read, made again where they were deleted: called
+    // before the pass touches a pair, since a pair without them would lose its result to
+    // an error. → false when the pass cannot run (cancelled, or logged why).
+    const haveDescriptors = async (photos) => {
+      const remade = await useImagesStore().restoreDescriptors([...new Set(photos)], {
+        budget: budgetWithin(settings),
+        shouldCancel,
+        onProgress: (k, n, label) => onProgress?.(k, n, label, 0),
+      })
+      return !remade.cancelled && !remade.failed.length
+    }
+    // FlexGlue reads keypoints and pixels alone (pairMatch.js).
+    const canMatch = async (list) => settings.matcher === 'flexglue' || haveDescriptors(list.flat())
+
     // Each image with the `k` that look most like it (stores/matching/retrievalRun.js),
     // before any pair is matched: Similar images, and Sequential ▸ Find revisits.
     let retrievalRan = false // the step list names the search when it ran
-    const similarPairs = (k, extra = 0) => {
+    const similarPairs = async (k, extra = 0) => {
+      // The run ends here either way; why is in the log.
+      if (!(await haveDescriptors(ready))) return { cancelled: true }
       retrievalRan = true
       return selectRetrievalPairs(ready, {
         neighbors: k,
@@ -841,6 +863,10 @@ export function createMatchAll({
       log('No image pairs to match — it needs 2 or more images with keypoints', 'warn', 'Matching')
       return
     }
+    // A pair that keeps its result (Match only new pairs) reads nothing here.
+    const keepsResult = ([a, b]) =>
+      !!settings.onlyNewPairs && matchStore.value.get(pairId(a.uuid, b.uuid))?.status === 'done'
+    if (!(await canMatch(pairs.filter((pair) => !keepsResult(pair))))) return { cancelled: !!shouldCancel?.() }
 
     // Two per-run reasons to bypass the subset gate, both properties of the run rather
     // than of any one pair:
@@ -1147,7 +1173,7 @@ export function createMatchAll({
     let keptAsMatched = 0
     if (settings.onlyNewPairs) {
       pairs.forEach(([a, b], i) => {
-        if (!kept.has(i) && matchStore.value.get(pairId(a.uuid, b.uuid))?.status === 'done') {
+        if (!kept.has(i) && keepsResult([a, b])) {
           kept.add(i)
           keptAsMatched++
         }
@@ -1284,7 +1310,7 @@ export function createMatchAll({
           return e?.gated && (low(a.uuid) || low(b.uuid) || isNear(e))
         })
         const nNear = rescue.filter(([a, b]) => !low(a.uuid) && !low(b.uuid)).length
-        if (rescue.length) {
+        if (rescue.length && (await canMatch(rescue))) {
           const nLow = new Set(
             rescue
               .flatMap(([a, b]) => [a, b])
@@ -1352,6 +1378,7 @@ export function createMatchAll({
           tally,
           untally,
           runPass,
+          canMatch,
           isCancelled: () => cancelled || !!shouldCancel?.(),
           onPair: (k, n) => {
             if (k) done++

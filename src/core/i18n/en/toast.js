@@ -70,6 +70,8 @@ export default {
   opened: 'Project opened',
   deleteFailed: 'Could not delete the project',
   exportFailed: 'Export failed',
+  exportIncomplete: 'Exported, but parts are missing',
+  exportIncompleteDetail: 'The console says what is not in the file.',
   offline: 'WebSfM is ready to work offline',
   targetsPlaced: '{n, plural, one {# target mark placed} other {# target marks placed}}',
   targetsCheck: 'Check them in Edit GCPs, then georeference again.',

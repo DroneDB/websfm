@@ -1,0 +1,77 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { solveOnThreads, threadCount } from './meshThreads.js'
+
+// A solver worker that does what a test says once it has its job.
+const solver = (run) => {
+  const w = {
+    terminate: vi.fn(),
+    postMessage: ({ solve }) =>
+      queueMicrotask(() => run({ say: (data) => w.onmessage({ data }), worker: w, job: solve })),
+  }
+  return w
+}
+const solve = (w, more = {}) =>
+  solveOnThreads({ depth: 8 }, { threads: 4, emit: () => {}, makeWorker: () => w, ...more })
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('a solve on threads', () => {
+  it('gives what the solver made, with its progress, and ends the worker', async () => {
+    const w = solver(({ say, job }) => {
+      expect(job).toMatchObject({ args: { depth: 8 }, threads: 4 })
+      say({ started: true })
+      say({ ev: 'progress', args: [1, 2] })
+      // Past the start timeout: that one is for the start alone.
+      setTimeout(() => say({ solved: { bytes: 'mesh' }, heapBytes: 9 }), 30)
+    })
+    const emit = vi.fn()
+    expect(await solve(w, { emit, startMs: 10 })).toEqual({ bytes: 'mesh', heapBytes: 9 })
+    expect(emit).toHaveBeenCalledWith('progress', [1, 2])
+    expect(w.terminate).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['its threads do not start', () => {}, 'did not start'],
+    [
+      'a thread traps while the solver waits for it',
+      ({ say, job }) => {
+        say({ started: true })
+        const thread = new BroadcastChannel(job.failures)
+        thread.postMessage({ why: 'unreachable (panicked at out of bounds)', heapBytes: 9 })
+        thread.close()
+      },
+      'a thread of it stopped: unreachable (panicked at out of bounds)',
+      9,
+    ],
+    ['the solver itself traps', ({ say }) => say({ error: 'capacity overflow', heapBytes: 9 }), 'capacity overflow', 9],
+    [
+      'its worker fails',
+      ({ worker }) => worker.onerror({ message: 'no script', preventDefault: () => {} }),
+      'no script',
+    ],
+  ])('fails, and ends the worker, when %s', async (_name, run, why, heapBytes = 0) => {
+    const w = solver(run)
+    const err = await solve(w, { startMs: 50 }).catch((e) => e)
+    expect(err.message).toContain(why)
+    expect(err.heapBytes).toBe(heapBytes)
+    expect(w.terminate).toHaveBeenCalledOnce()
+  })
+})
+
+describe('the threads a solve can have', () => {
+  const page = (isolated, cores) => {
+    vi.stubGlobal('crossOriginIsolated', isolated)
+    vi.stubGlobal('navigator', { hardwareConcurrency: cores })
+    vi.stubGlobal('Worker', class {})
+  }
+
+  it.each([
+    [true, 32, 8],
+    [true, 6, 5],
+    [true, 2, 0],
+    [false, 32, 0],
+  ])('are, on an isolated page %s with %i cores, %i', (isolated, cores, threads) => {
+    page(isolated, cores)
+    expect(threadCount()).toBe(threads)
+  })
+})

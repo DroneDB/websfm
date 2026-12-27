@@ -4,6 +4,7 @@
 // over, via source-rect drawImage into a tiny canvas (a pyramid reads its tiles).
 
 import { isPyramid, openPyramid, rasterizePyramidTo, readNativeRect } from '../rasterSource.js'
+import { photoBlob } from '../../utils/photoSource.js'
 import { grayFromRgba } from '../../core/sfm/fiducialDetect.js'
 
 // An ImageBitmap of the image, or — for a pyramid (an image past the canvas
@@ -14,8 +15,7 @@ export async function decodeBitmap(url) {
     const pyramid = await openPyramid(url)
     return { pyramid, width: pyramid.index.width, height: pyramid.index.height, close() {} }
   }
-  const blob = await (await fetch(url)).blob()
-  return await createImageBitmap(blob)
+  return await createImageBitmap(await photoBlob(url))
 }
 
 // The whole bitmap drawn at width × height, RGBA.

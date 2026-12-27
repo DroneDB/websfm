@@ -1,14 +1,13 @@
-// The threaded build of crates/reconstruction → src/wasm/reconstruction-mt (crates/README.md
-// ▸ Threads). Part of `npm run build:wasm`. It needs nightly Rust with rust-src and the
-// wasm32 target (`rustup component add rust-src --toolchain nightly`, `rustup target add
-// wasm32-unknown-unknown --toolchain nightly`): the standard library is rebuilt with
-// atomics, and the module gets a shared memory of up to 4 GiB that the rayon pool's
-// workers share (wasm-bindgen-rayon). The flags are spelled out here, not in
-// .cargo/config.toml, because the other crates must stay single-threaded.
+// The threaded builds of crates/reconstruction and crates/mesh → src/wasm/reconstruction-mt and
+// src/wasm/mesh-mt (crates/README.md ▸ Threads). Part of `npm run build:wasm`. It needs
+// nightly Rust with rust-src and the wasm32 target (`rustup component add rust-src
+// --toolchain nightly`, `rustup target add wasm32-unknown-unknown --toolchain nightly`): the
+// standard library is rebuilt with atomics, and each module gets a shared memory of up to
+// 4 GiB that the rayon pool's workers share (wasm-bindgen-rayon). The flags are spelled out
+// here, not in .cargo/config.toml, because the plain builds must stay single-threaded.
 import { spawnSync } from 'node:child_process'
 import { rmSync } from 'node:fs'
 
-const out = 'src/wasm/reconstruction-mt'
 const rustflags = [
   '-C',
   'target-feature=+atomics,+bulk-memory,+simd128',
@@ -26,25 +25,28 @@ const rustflags = [
   ]),
 ].join(' ')
 
-const run = spawnSync(
-  'rustup',
-  [
-    'run',
-    'nightly',
-    'wasm-pack',
-    'build',
-    'crates/reconstruction',
-    '--target',
-    'web',
-    '--out-dir',
-    `../../${out}`,
-    '--',
-    '--features',
-    'threads',
-    '-Z',
-    'build-std=panic_abort,std',
-  ],
-  { stdio: 'inherit', env: { ...process.env, RUSTFLAGS: rustflags } },
-)
-if (run.status !== 0) process.exit(run.status ?? 1)
-rmSync(`${out}/.gitignore`, { force: true })
+for (const crate of ['reconstruction', 'mesh']) {
+  const out = `src/wasm/${crate}-mt`
+  const run = spawnSync(
+    'rustup',
+    [
+      'run',
+      'nightly',
+      'wasm-pack',
+      'build',
+      `crates/${crate}`,
+      '--target',
+      'web',
+      '--out-dir',
+      `../../${out}`,
+      '--',
+      '--features',
+      'threads',
+      '-Z',
+      'build-std=panic_abort,std',
+    ],
+    { stdio: 'inherit', env: { ...process.env, RUSTFLAGS: rustflags } },
+  )
+  if (run.status !== 0) process.exit(run.status ?? 1)
+  rmSync(`${out}/.gitignore`, { force: true })
+}

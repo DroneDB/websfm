@@ -541,6 +541,10 @@ export function classifiedBounds(pos, count, extent, onLog = null) {
   return bounds
 }
 
+/** Whether a run classes the points above the ground too: only then are colours read. */
+export const classifiesAboveGround = (aboveGround) =>
+  !!(aboveGround && (aboveGround.vegetation || aboveGround.buildings))
+
 // Classify Points' settings, in metres, as the options of the two filters in frame units:
 //   { metresPerUnit, ground: classifyGround's lengths and labels,
 //     above: classifyAboveGround's, or null for ground only }
@@ -562,7 +566,7 @@ export function filterOptions(opts = {}) {
     metresPerUnit,
     unitLabel: metresPerUnit === 1 ? 'm' : (opts.unitLabel ?? 'units'),
   }
-  if (!(aboveGround && (aboveGround.vegetation || aboveGround.buildings))) return { metresPerUnit, ground, above: null }
+  if (!classifiesAboveGround(aboveGround)) return { metresPerUnit, ground, above: null }
   const a = { ...CLASSIFY_TUNING, ...CLASSIFY_DEFAULTS, ...aboveGround }
   return {
     metresPerUnit,

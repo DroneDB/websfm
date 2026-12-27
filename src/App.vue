@@ -51,6 +51,7 @@ import { useFiducialTools } from './composables/useFiducialTools.js'
 import { useRasterTabs } from './composables/useRasterTabs.js'
 import { useDialogRuns } from './composables/useDialogRuns.js'
 import { dialogRunTitle } from './composables/useDialogBusy.js'
+import { useIntermediateFiles } from './composables/useIntermediateFiles.js'
 import { useViewState } from './composables/useViewState.js'
 import { useCommandDispatch } from './composables/useCommandDispatch.js'
 import { bindConsole } from './composables/useCommands.js'
@@ -322,6 +323,8 @@ const host = usePipelineHost({
     mapMeasureTargets,
   },
   dispatch: (...args) => handleCommand(...args),
+  // The intermediate files: offered for deletion, or deleted where the setting says so.
+  afterWorkflow: useIntermediateFiles().afterWorkflow,
 })
 const {
   progressOpen,

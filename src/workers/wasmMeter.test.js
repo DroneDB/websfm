@@ -23,6 +23,10 @@ it('counts the memories of modules and of arrays, at their largest, once each', 
   expect(instance.exports.memory).toBeInstanceOf(W.Memory)
   expect(meter.takePeak()).toBe(9 * PAGE)
   expect(own.buffer.byteLength).toBe(4 * PAGE)
+  // One held in a worker below this one, for a while: in this peak, not in the next.
+  meter.elsewhere(3 * PAGE)
+  expect(meter.takePeak()).toBe(12 * PAGE)
+  expect(meter.takePeak()).toBe(9 * PAGE)
 })
 
 it('does not keep a dropped array from a collection in the job that makes the next one', async () => {

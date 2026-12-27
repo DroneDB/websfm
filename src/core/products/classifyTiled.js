@@ -43,9 +43,13 @@ import {
   wallsNearRoofs,
 } from './pointClasses.js'
 
-/** What one worker holds per point: the copy it is sent (27 B with colour and normals),
- *  the frame positions (24), heights, classes and voxels, and about 50 of voxels. */
+/** What a run on one worker needs per point at most: the copy of the cloud it is sent
+ *  (CLASSIFY_COPY_BYTES), the frame positions (24), heights and classes, and about 50 of
+ *  voxels. The run is split over the pool by this figure (classifyRun.js). */
 export const CLASSIFY_BYTES_PER_POINT = 110
+/** The copy's share of it: 27 B with Float32 positions, colours and normals. A run's
+ *  reservation takes the bytes it really sends in its place. */
+export const CLASSIFY_COPY_BYTES = 27
 // What a tile holds per point: its positions, heights and colours (31 B), its voxel ids,
 // and the voxels of a sparse cloud (one per two points).
 const TILE_BYTES_PER_POINT = 140

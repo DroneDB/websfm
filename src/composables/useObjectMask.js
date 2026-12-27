@@ -5,7 +5,7 @@ import { useSensorsStore } from '../stores/useSensorsStore.js'
 import { storeMaskTarget } from './maskTarget.js'
 import { cancelRun, segmentDecode, segmentEncode, segmentForget } from '../workers/computeClient.js'
 import { maskFromSource } from '../utils/maskCanvas.js'
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
 import { coarseMaskRgba } from '../core/maskContent.js'
 import { logitsToBinaryMask } from '../core/segment/sam2.js'
 import { backgroundMask, convergencePoint, promptIn } from '../core/objectMask.js'
@@ -114,7 +114,7 @@ export function useObjectMask() {
             log(`${img.name}: not masked, ${why}`, 'debug', 'Images')
           } else {
             await imagesStore.whenComputeReady(img)
-            const enc = await segmentEncode(img.uuid, computeSourceOf(img))
+            const enc = await segmentEncode(img.uuid, photoSourceOf(img))
             if (cancelled) break
             const sx = enc.width / img.meta.width
             const res = await segmentDecode(

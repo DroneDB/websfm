@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { fromArrayBuffer } from 'geotiff'
 import {
   demSupportToGeoTiff,
@@ -22,6 +22,10 @@ import {
 } from './exporters.js'
 import { deflateBytes } from '../../utils/deflate.js'
 import { joinParts, jsonParts } from '../io/parts.js'
+import { cloudToLasParts } from '../io/las.js'
+import { cloudToXyzParts } from '../io/cloudText.js'
+import { cloudToE57Parts } from '../io/e57.js'
+import { cloudToLaz } from '../io/laz.js'
 import { SparsePoints } from '../sfm/sparsePoints.js'
 
 // The writers yield bounded parts (core/io/parts.js); these join them for small fixtures.
@@ -270,6 +274,94 @@ describe('prepareCloudForExport', () => {
   it('returns the input untouched when neither option is active', () => {
     const pts = [{ x: 1, y: 2, z: 3, color: [1, 2, 3] }]
     expect(prepareCloudForExport(pts, {})).toBe(pts)
+  })
+
+  // A georeferenced flat cloud written from positions made as they are read (`lazy`):
+  // the same bytes as from the array of them, in every writer that reads them so.
+  const lazyCloud = () => ({
+    count: 3,
+    pos: new Float32Array([0.1, 0.2, 0.3, -4.5, 6.25, 0, 7, -8, 9.5]),
+    col: new Uint8Array([1, 2, 3, 250, 251, 252, 0, 127, 255]),
+    normalsLeftOut: true,
+    attributes: { classification: Uint8Array.from([2, 6, 1]) },
+  })
+  const lazySim = { scale: 3.5, R: IDENTITY, t: [500000, 7100000, 100] }
+  // LAZ through a stand-in compressor: the chunks of records it is given are the points.
+  const records = (cloud) => {
+    const chunks = []
+    cloudToLaz(cloud, {
+      createCompressor: () => ({
+        push: (bytes) => chunks.push([...bytes]),
+        finish: () => ({ data: new Uint8Array(0), vlr: new Uint8Array(4), chunkTable: new Uint8Array(0) }),
+      }),
+    })
+    return chunks
+  }
+  const writers = {
+    'ply': (c) => joinParts(cloudToPlyParts(c)),
+    'ascii ply': (c) => joinParts(cloudToPlyParts(c, { binary: false })),
+    'las': (c) => joinParts(cloudToLasParts(c)),
+    'laz': records,
+    'xyz': (c) => joinParts(cloudToXyzParts(c)),
+    'e57': (c) => joinParts(cloudToE57Parts(c, { guid: 'a', scanGuid: 'b' })),
+  }
+  const onePoint = () => ({ count: 1, pos: new Float32Array([0.1, 0.2, 0.3]), col: new Uint8Array([1, 2, 3]) })
+  const rotated = {
+    scale: 2,
+    R: [
+      [0.8, -0.6, 0],
+      [0.6, 0.8, 0],
+      [0, 0, 1],
+    ],
+    t: [500000, 7100000, 100],
+  }
+  // A georeference fitted in a local tangent frame: grid coordinates through `local`.
+  const local = { e0: 500000, n0: 7100000, k: 0.9996, R: 6378000, gE: 1e-7, gN: -1e-7 }
+  const tangent = { scale: 30, R: IDENTITY, t: [1000, -2000, 100], local }
+  const cases = [
+    [lazyCloud, lazySim],
+    [() => ({ count: 0, pos: new Float32Array(0), col: new Uint8Array(0) }), lazySim],
+    [onePoint, lazySim],
+    [() => ({ ...lazyCloud(), col: undefined }), lazySim],
+    [lazyCloud, rotated],
+    [lazyCloud, tangent],
+  ]
+
+  it.each(Object.keys(writers))('writes a lazy georeferenced cloud as a plane of positions: %s', (name) => {
+    for (const [cloud, sim] of cases) {
+      const lazy = prepareCloudForExport(cloud(), { sim, lazy: true })
+      expect(lazy.pos).toBeUndefined()
+      expect(writers[name](lazy)).toEqual(writers[name](prepareCloudForExport(cloud(), { sim })))
+    }
+  })
+
+  it('says that the normals were dropped when the caller left them out', () => {
+    const logs = []
+    prepareCloudForExport(lazyCloud(), { sim: lazySim, lazy: true, onLog: (m) => logs.push(m) })
+    expect(logs).toEqual(['Normals dropped (georeference/downsample applied)'])
+  })
+
+  it('writes the same two LAZ chunks from lazy positions', () => {
+    const count = 50_003
+    const cloud = () => ({ count, pos: Float32Array.from({ length: 3 * count }, (_, i) => (i % 977) / 7) })
+    const lazy = records(prepareCloudForExport(cloud(), { sim: rotated, lazy: true }))
+    expect(lazy).toHaveLength(2)
+    expect(lazy).toEqual(records(prepareCloudForExport(cloud(), { sim: rotated })))
+  })
+
+  it('writes lazy positions relative to an origin past one plane as the plane would hold them', async () => {
+    vi.resetModules()
+    vi.doMock('../bufferLimit.js', async (original) => ({ ...(await original()), MAX_FLOAT64_XYZ_POINTS: 2 }))
+    try {
+      const { prepareCloudForExport: prepare } = await import('./exporters.js')
+      const plane = prepare(lazyCloud(), { sim: lazySim })
+      const lazy = prepare(lazyCloud(), { sim: lazySim, lazy: true })
+      expect(plane.pos).toBeInstanceOf(Float32Array)
+      expect(writers['ply'](lazy)).toEqual(writers['ply'](plane))
+    } finally {
+      vi.doUnmock('../bufferLimit.js')
+      vi.resetModules()
+    }
   })
 
   it('applies the similarity transform (flat output, Float64 precision)', () => {

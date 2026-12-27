@@ -10,7 +10,7 @@ import { createCellIndex } from './cellIndex.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
-import { MOST64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { HEAP32_BYTES, MOST64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -619,11 +619,14 @@ export const wholeTask = ({ sub, solveArgs, load }) => ({
   load,
 })
 
+// What the solver gets for the task of the whole cloud.
+export const wholeArgs = ({ input, solveArgs, load }) => ({ ...input, ...solveArgs, load })
+
 // A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
 // whole (parseMeshBuffer's shape with the stats).
 export function solveTask(task, poissonFn) {
   if (task.whole) {
-    const out = poissonFn({ ...task.input, ...task.solveArgs, load: task.load })
+    const out = poissonFn(wholeArgs(task))
     return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
   }
   const { index: i, input, grid, tiling, solveArgs, medianSupport } = task
@@ -928,6 +931,16 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
           overlapCells: cfg.tileOverlapCells,
           minCoreOverlaps: cfg.tileMinCoreOverlaps,
         })
+  // What the threaded solver takes beside the heap of a solve over the whole cloud
+  // (`settings.threadBytes`, workers/ops/meshThreads.js). It is reserved where the step and a
+  // 32-bit heap have room for it, and changes nothing else of the plan.
+  const threadBytes =
+    !tiling &&
+    !tried &&
+    solverFor(load, cfg.memory64, trims).bits === 32 &&
+    oneBytes + (cfg.threadBytes ?? 0) <= Math.min(oneSolveBytes, HEAP32_BYTES)
+      ? (cfg.threadBytes ?? 0)
+      : 0
   return {
     cfg,
     t0,
@@ -950,7 +963,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiling,
     // The memory plan: the largest solve and whether the step holds it, what one solve over
     // the whole would take, and whether only the step's memory made it tiles.
-    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : tried ? MOST64_BYTES : oneBytes,
+    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : tried ? MOST64_BYTES : oneBytes + threadBytes,
     fits: !!tiling || tried || oneBytes <= oneSolveBytes,
     tried,
     wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),

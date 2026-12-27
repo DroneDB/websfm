@@ -14,7 +14,7 @@ import {
   isAbort,
   throwIfCancelled,
 } from '../../workers/computeClient.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { relativeQuality } from '../../core/features/imageQuality.js'
 import { pluralize } from '../../core/textFormat.js'
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
@@ -159,7 +159,7 @@ export function createMeshTexture({
       views.push({
         uuid: im.uuid,
         name: im.name,
-        url: computeSourceOf(im),
+        url: photoSourceOf(im),
         R: cam.R.map((row) => [...row]),
         t: [...cam.t],
         K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },

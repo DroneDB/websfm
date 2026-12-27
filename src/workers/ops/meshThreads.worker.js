@@ -1,0 +1,69 @@
+// The two kinds of worker of a threaded mesh solve (meshThreads.js): the solver, which runs
+// the staged solve and starts one worker for each thread of its pool, and those threads. All
+// share one module and its memory.
+
+import { stagedPoisson } from './meshSolve.js'
+
+const why = (wasm, err) => {
+  let panic = ''
+  try {
+    panic = wasm.last_panic()
+  } catch {
+    /* a trapped instance may answer nothing more */
+  }
+  return `${err?.message ?? err}${panic ? ` (${panic})` : ''}`
+}
+
+// Tells the caller, past the solver, that a thread failed.
+const threadFailed = (failures, why, memory) =>
+  new BroadcastChannel(failures).postMessage({ why, heapBytes: memory.buffer.byteLength })
+
+// A thread of the pool: runs until its worker ends, or a trap. Its caller hears of a trap,
+// and of a start that fails, from `failures`: the solver waits for the thread and reads
+// nothing.
+async function runThread({ module, memory, failures }) {
+  const wasm = await import('../../wasm/mesh-mt/mesh.js')
+  await wasm.default({ module_or_path: module, memory })
+  self.postMessage({ started: true })
+  try {
+    wasm.pool_thread()
+  } catch (err) {
+    threadFailed(failures, why(wasm, err), memory)
+  }
+}
+
+const startThread = (init) =>
+  new Promise((resolve, reject) => {
+    const thread = new Worker(new URL('./meshThreads.worker.js', import.meta.url), { type: 'module' })
+    thread.onmessage = () => resolve(thread)
+    thread.onerror = (e) => {
+      e.preventDefault()
+      reject(new Error(e.message || 'the worker of a thread failed'))
+    }
+    thread.postMessage({ thread: init })
+  })
+
+async function solve({ args, threads, failures }) {
+  const wasm = await import('../../wasm/mesh-mt/mesh.js')
+  const module = await WebAssembly.compileStreaming(fetch(new URL('../../wasm/mesh-mt/mesh_bg.wasm', import.meta.url)))
+  const { memory } = await wasm.default({ module_or_path: module })
+  try {
+    // Kept referenced: Firefox collects a worker that shares memory and is not.
+    self.threads = await Promise.all(Array.from({ length: threads }, () => startThread({ module, memory, failures })))
+    // Returns once each of them runs a thread of the pool.
+    wasm.pool_new(threads)
+    self.postMessage({ started: true })
+    const solved = stagedPoisson((ev, evArgs) => self.postMessage({ ev, args: evArgs }), wasm)(args)
+    self.postMessage({ solved, heapBytes: memory.buffer.byteLength }, [solved.bytes.buffer, solved.stats.buffer])
+  } catch (err) {
+    self.postMessage({ error: why(wasm, err), heapBytes: memory.buffer.byteLength })
+  }
+}
+
+self.onmessage = ({ data }) => {
+  if (data.thread)
+    return runThread(data.thread).catch((err) =>
+      threadFailed(data.thread.failures, String(err?.message ?? err), data.thread.memory),
+    )
+  return solve(data.solve).catch((err) => self.postMessage({ error: String(err?.message ?? err) }))
+}

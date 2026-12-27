@@ -26,6 +26,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **A decimal in a name is no longer cut from export file names.** A product or project named like "Block 2.5D" keeps the whole name in the files it is exported to.
 
 - **A step no longer stands still for ever.** An orthophoto on a small memory budget, or the level-of-detail octree of a point cloud, could stop without an error while it opened a temporary file, because Chrome can lose its answer. It now always gets one.
 - **A graphics card that is slow to answer is no longer taken as missing.** WebSfM asks for it again for a few seconds, and a WebGPU that only renders in software is treated as no graphics card: the steps run on the processor, and the browser warning and System info say that WebGPU is not available. FlexGlue, which needs a graphics card, says so before it downloads its models.

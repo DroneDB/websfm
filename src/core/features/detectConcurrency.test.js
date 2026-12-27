@@ -25,14 +25,14 @@ it('sizes SIFT concurrency to the machine compute budget when one is given', () 
 
 describe('matchingConcurrency', () => {
   const MiB = 2 ** 20
-  // 20,000 keypoints of 128 bytes: 2.4 MiB a photo, 44 MiB a pair being matched.
+  // 20,000 keypoints of 128 bytes: 2.4 MiB a photo, 54 MiB a pair being matched.
   const block = (n) => Array.from({ length: n }, () => ({ kpCount: 20_000 }))
-  const pair = 2 * 20_000 * 128 * 9
+  const pair = 2 * 20_000 * 128 * 11
   it.each([
     ['77 photos, 16 GB for the step', 77, 16_384, 8, 77 * 2_560_000 + 8 * pair],
     ['248 photos, 16 GB for the step', 248, 16_384, 8, 248 * 2_560_000 + 8 * pair],
     ['more descriptors than the cache keeps', 2000, 16_384, 8, 2048 * MiB + 8 * pair],
-    ['room for three pairs beside the cache', 77, 330, 3, 77 * 2_560_000 + 3 * pair],
+    ['room for three pairs beside the cache', 77, 360, 3, 77 * 2_560_000 + 3 * pair],
     ['room for none: one', 77, 100, 1, 77 * 2_560_000 + pair],
   ])('%s', (_, photos, roomMiB, concurrency, bytes) => {
     const plan = matchingConcurrency(block(photos), {

@@ -1648,11 +1648,12 @@ mod tests {
         crate::report_panics::report_panics();
         let mut rng = Lcg(11);
         // (queries, database rows, width): tiles with and without a rest, an odd number of
-        // rows, widths past the last four.
-        for (n_a, n_b, dim) in [(1, 1, 128), (4, 1, 4), (8, 2, 7), (9, 5, 128), (12, 63, 130), (64, 65, 256)] {
+        // rows, widths past the last four, and one past the widest that integers take.
+        let sizes = [(1, 1, 128), (4, 1, 4), (8, 2, 7), (9, 5, 128), (12, 63, 130), (64, 65, 256), (8, 3, 264)];
+        for (n_a, n_b, dim) in sizes {
             // Any floats; ties and a NaN; widened bytes, which are matched as integers (the
-            // widest of them sum to just below 2^24 steps); bytes on one side only.
-            for kind in ["any", "odd", "bytes", "largest bytes", "one side bytes"] {
+            // largest of them sum to just below 2^24 steps at width 256); bytes on one side.
+            for kind in ["any", "odd", "bytes", "largest bytes", "all 255", "one side bytes"] {
                 let mut a = random_descriptors(&mut rng, n_a, dim);
                 let mut b = random_descriptors(&mut rng, n_b, dim);
                 let bytes = |d: &mut [f32], top: f32| {
@@ -1664,6 +1665,10 @@ mod tests {
                     if kind != "one side bytes" {
                         bytes(&mut b, top);
                     }
+                }
+                if kind == "all 255" {
+                    a.fill(255.0 / 512.0);
+                    b.fill(255.0 / 512.0);
                 }
                 if kind == "odd" {
                     // Equal rows, so that scores tie, and a row that is not a number.

@@ -110,13 +110,17 @@ fn steps(desc: &[f32], dim: usize) -> Option<Vec<i16>> {
     if !dim.is_multiple_of(8) || dim > EXACT_DIM {
         return None;
     }
-    desc.iter()
-        .map(|&v| {
-            let n = v / STEP;
-            let whole = n as i16; // saturates, and 0 for NaN
-            (whole.unsigned_abs() <= 255 && f32::from(whole) == n).then_some(whole)
-        })
-        .collect()
+    // Allocated once at its size: the matcher's memory plan counts 2 bytes a value for it.
+    let mut steps = Vec::with_capacity(desc.len());
+    for &v in desc {
+        let n = v / STEP;
+        let whole = n as i16; // saturates, and 0 for NaN
+        if whole.unsigned_abs() > 255 || f32::from(whole) != n {
+            return None;
+        }
+        steps.push(whole);
+    }
+    Some(steps)
 }
 
 /// The full tiles of the queries `a` against the database `b`, into `rows` and, for the
@@ -218,4 +222,21 @@ fn store(out: &mut [f32], v: v128) {
     assert!(out.len() == 4);
     // SAFETY: `out` holds 16 bytes; v128 stores are unaligned-safe on wasm.
     unsafe { v128_store(out.as_mut_ptr() as *mut v128, v) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integers_are_taken_only_where_every_float_sum_is_exact() {
+        crate::report_panics::report_panics();
+        let largest = 255.0 * STEP;
+        assert!(steps(&[largest; 256], 256).is_some());
+        // 264 of the largest products pass 2^24 steps: the float kernel rounds from there on.
+        assert!(steps(&[largest; 264], 264).is_none());
+        for other in [256.0 * STEP, -256.0 * STEP, 0.5 * STEP, f32::NAN, f32::INFINITY] {
+            assert!(steps(&[other; 8], 8).is_none(), "{other}");
+        }
+    }
 }

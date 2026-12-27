@@ -1891,6 +1891,24 @@ export const MEMORY_TUNING = {
   sharedGpuBytes: 0,
 }
 
+// ── Processor of a step ────────────────────────────────────────
+// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+export const COMPUTE_TUNING = {
+  // Both processors run a step when that is at least this share faster than the faster one
+  // alone.
+  splitGain: 0.05,
+  // How long one measurement of a processor's speed may take (seconds). A processor that
+  // does not finish its unit in it takes no part in a split.
+  measureLimitS: 10,
+  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
+  // fixed share. For comparing them.
+  force: {
+    texture: 'auto',
+  },
+  // The GPU's share of the units (0 to 1) where a step is forced to use both.
+  forceGpuShare: 0.5,
+}
+
 // ── Resident feature data (stores) ─────────────────────────────
 // Keypoints and matches live on disk and are read per image / per pair on demand
 // (utils/byteLru.js). These budgets bound the CLEAN copies kept for re-use — the open

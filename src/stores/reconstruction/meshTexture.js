@@ -22,6 +22,9 @@ import { pageBytes } from '../../core/bigArray.js'
 import { formatBytes } from '../../core/dense/memBudget.js'
 import { withMemoryStep, showRefusal } from '../memory.js'
 import { withoutBudget } from '../../core/memLedger.js'
+import { rateEntry, rateOf } from '../../core/rateProbe.js'
+import { TEXTURE_TUNING } from '../../core/tuning.js'
+import { decisionText, planStep } from '../stepDecision.js'
 
 // Tools ▸ Mesh ▾ ▸ Texture (dev/planning/plan-texture.md): a NEW mesh with per-vertex
 // UVs and JPEG atlas pages, textured from the registered photos. Like every mesh tool
@@ -220,9 +223,16 @@ export function createMeshTexture({
       const { pos, idx, shares } = begin
       const shareSettings = { ...settings, maxPages: begin.maxPages }
 
-      // 1 · Visibility.
+      // 1 · Visibility, on the processor chosen for its z-buffers.
       const V = views.length
       const viewShares = runs(V, Math.min(shares, V)).map(([a, b]) => Array.from({ length: b - a }, (_, i) => a + i))
+      const plan = await planTexture({ pos, idx, views, settings: shareSettings }, viewShares, begin.engine, onLog)
+      const visSettings = { ...shareSettings, useGpu: plan.backend !== 'wasm' }
+      if (plan.measured) {
+        const { gpu, cpu } = plan.measured
+        const perS = (rate) => rate?.toLocaleString('en', { maximumSignificantDigits: 3 }) ?? 'none in the time limit'
+        log(`Texture: measured the depth pass, photos a second: GPU ${perS(gpu)}, CPU ${perS(cpu)}`, 'info', 'Products')
+      }
       const seen = new Array(viewShares.length).fill(0)
       const tickVis = () => {
         const d = seen.reduce((a, b) => a + b, 0)
@@ -231,7 +241,7 @@ export function createMeshTexture({
       const vis = await Promise.all(
         viewShares.map((viewList, k) =>
           textureVisibility(
-            { pos, idx, views, settings: shareSettings, viewList },
+            { pos, idx, views, settings: visSettings, viewList, gpuShare: plan.gpuShare },
             {
               worker: k,
               onLog,
@@ -252,6 +262,14 @@ export function createMeshTexture({
           'info',
           'Products',
         )
+      const byGpu = gpu.reduce((a, g) => a + g.buffers, 0)
+      const where = byGpu === V ? 'on the GPU' : byGpu ? 'split between GPU and CPU' : 'on the CPU'
+      log(
+        `Texture: depth pass ${where}: ${byGpu.toLocaleString('en')} photos on the GPU, ` +
+          `${(V - byGpu).toLocaleString('en')} on the CPU; ${decisionText(plan)}`,
+        'info',
+        'Products',
+      )
 
       // 2–4 · Selection, charts, packing.
       onProgress?.(0, 1, msg('progress.label.facePick'), 0.56)
@@ -322,6 +340,43 @@ export function createMeshTexture({
       if (begun) textureAbort(runId, { worker: 0 }).catch(() => {})
     }
   }
+
+  // Where the z-buffers of the visibility run. GPU and CPU do not give the same ones (the
+  // rasterisers differ along edges), so the run is never split by its own speed. The CPU's
+  // share of a split would also take the workers that feed the GPU, so no split is chosen.
+  const planTexture = (input, viewShares, engine, onLog) =>
+    planStep(
+      'texture',
+      {
+        units: input.views.length,
+        workers: viewShares.length,
+        tilePx: input.settings.bufferSide ?? TEXTURE_TUNING.bufferSide,
+        equalResults: false,
+        split: false,
+      },
+      {
+        engine,
+        useGpu: !!input.settings.useGpu,
+        log,
+        source: 'Products',
+        // One z-buffer in every share at once, so a rate is what the workers reach together.
+        measure: async ({ limitMs }) => {
+          const times = await Promise.all(
+            viewShares.map((viewList, k) =>
+              textureVisibility({ ...input, viewList, measure: { limitMs } }, { worker: k, onLog }),
+            ),
+          )
+          const rate = (side) =>
+            rateOf(
+              times.map((t) => t[side]),
+              { parallel: viewShares.length, limitMs },
+            )
+          const gpu = rate('gpu'),
+            cpu = rate('cpu')
+          return gpu && cpu && rateEntry({ gpu, cpu })
+        },
+      },
+    )
 
   return { textureMesh, textureGeometry }
 }

@@ -45,7 +45,7 @@ try {
     console.log(`adapter: ${r.adapter} · run: ${r.begin} · byte dot product: ${r.byteDot}`)
     for (const c of r.cases ?? []) {
       console.log(
-        `${c.ok ? 'OK  ' : 'FAIL'} ${c.nA}×${c.nB} (${c.shared} planted, ${c.kind}, ${c.ids ? 'cached' : 'uncached'}, cross-check ${c.cross ? 'on' : 'off'}): ` +
+        `${c.ok ? 'OK  ' : 'FAIL'} ${c.nA}×${c.nB} (${c.shared} planted, ${c.kind}, ${c.ids ? 'cached' : 'uncached'}, cross-check ${c.cross ? 'on' : 'off'}${c.atOnce ? `, at once in ${c.chunks} chunks` : ''}): ` +
           `WASM ${c.cpu} / GPU ${c.gpu}${c.err ? ` — ${c.err}` : ''}`,
       )
     }

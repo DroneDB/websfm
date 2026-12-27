@@ -76,7 +76,8 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   stay far from the OS GPU watchdog.
 - The store-side router (`stores/matching/gpuMatchRun.js`) validates the first
   full and first subset-gate match of each run against WASM, moves the run to
-  WASM on a failed check, and falls back per pair on any error.
+  WASM on a failed check, and falls back per pair on any error (the worker tries a
+  pair that a GPU error ended once more first).
 
 ## Testing
 
@@ -94,7 +95,8 @@ WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.
   change, since a hardware sampler rounds differently.
 - **Matcher**: `tests/bench/gpuMatchCheck.js` holds planted pairs that the kernel must match
   as the WASM crate does, stored bytes to the last distance, with the packed dot product
-  and with its shifts. `tests/browser/gpu-match.spec.js` runs them on SwiftShader in the
+  and with its shifts, the last of them all at once and in several chunks.
+  `tests/browser/gpu-match.spec.js` runs them on SwiftShader in the
   browser suite; `node scripts/bench/checks/gpu-match-check.mjs` runs the same cases, the
   large ones too, on this machine's GPU (`--firefox` in Firefox).
 

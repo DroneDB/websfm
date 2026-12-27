@@ -1895,6 +1895,9 @@ export const COMPUTE_TUNING = {
   // Both processors run a step when that is at least this share faster than the faster one
   // alone.
   splitGain: 0.05,
+  // How long one measurement of a processor's speed may take (seconds). A processor that
+  // does not finish its unit in it takes no part in a split.
+  measureLimitS: 10,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.
   force: {

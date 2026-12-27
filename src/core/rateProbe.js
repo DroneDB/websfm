@@ -1,0 +1,97 @@
+// Measures how fast a processor does one small real unit of a step's work, under a time
+// limit, for the machine profile (machineProfile.js). The unit of work and the clock are
+// given, so it runs the same in a worker and in a test.
+
+import { COMPUTE_TUNING } from './tuning.js'
+
+const limitOf = (limitMs) => limitMs ?? COMPUTE_TUNING.measureLimitS * 1000
+
+// A timer that can be given up.
+function timerAfter(ms) {
+  let id
+  const passed = new Promise((done) => (id = setTimeout(done, ms)))
+  return { passed, cancel: () => clearTimeout(id) }
+}
+
+/**
+ * Runs `unit` once. → { ms, done, failed }: `done` false when it did not finish within
+ * `limitMs` (an asynchronous unit is then left to end by itself; a synchronous one can
+ * only be judged once it returns), `failed` the error when it threw.
+ */
+export async function timeUnit(unit, { clock = () => performance.now(), limitMs, after = timerAfter } = {}) {
+  const limit = limitOf(limitMs)
+  const t0 = clock()
+  const timer = after(limit)
+  try {
+    const finished = await Promise.race([Promise.resolve(unit()).then(() => true), timer.passed.then(() => false)])
+    const ms = clock() - t0
+    return { ms, done: finished && ms <= limit, failed: null }
+  } catch (err) {
+    return { ms: clock() - t0, done: false, failed: err?.message ?? String(err) }
+  } finally {
+    timer.cancel()
+  }
+}
+
+/**
+ * Runs the unit of growing sizes while a run of it takes less than `minMs`, so a small
+ * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending.
+ * → timeUnit's result, with the `size` it is for.
+ */
+export async function timeGrowing(unitAt, sizes, { minMs = 1000, ...options } = {}) {
+  let result
+  for (const size of sizes) {
+    result = { ...(await timeUnit(unitAt(size), options)), size }
+    if (!result.done || result.ms >= minMs) break
+  }
+  return result
+}
+
+/**
+ * The times of the same unit, one from each worker that did it side by side (`parallel`
+ * of them) → { rate, atMost } in units each second: the median time's. A unit over its
+ * limit gives no rate, only `atMost`, the rate it stayed under. A unit that failed gives
+ * neither (null): the failure says nothing of the speed, so nothing is to be kept.
+ */
+export function rateOf(times, { units = 1, parallel = 1, limitMs } = {}) {
+  if (!times.length || times.some((t) => t.failed != null)) return null
+  const perS = (ms) => (parallel * units * 1000) / ms
+  const median = times.map((t) => (t.done ? t.ms : Infinity)).sort((a, b) => a - b)[times.length >> 1]
+  if (median === Infinity) return { rate: null, atMost: perS(limitOf(limitMs)) }
+  // A clock too coarse to see the unit: at least its smallest step.
+  return { rate: perS(Math.max(median, 0.1)), atMost: null }
+}
+
+/** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. */
+export function rateEntry({ gpu, cpu, both = null }) {
+  const atMost = {}
+  if (gpu?.atMost) atMost.gpu = gpu.atMost
+  if (cpu?.atMost) atMost.cpu = cpu.atMost
+  return {
+    gpu: gpu?.rate ?? null,
+    cpu: cpu?.rate ?? null,
+    ...(both && { both: { gpu: both.gpu?.rate ?? null, cpu: both.cpu?.rate ?? null } }),
+    ...(Object.keys(atMost).length && { atMost }),
+  }
+}
+
+/**
+ * The profile entry of a step measured alone: the GPU, the CPU, then both at once, as the
+ * two share power, memory and threads (`both: false` for a step whose check of its first
+ * unit gives only the two single times). `units` = { gpu, cpu }, each a unit of work.
+ * Null when a unit failed.
+ */
+export async function measureStep(units, { both = true, size = 1, parallel = 1, ...options } = {}) {
+  const rate = (t) => rateOf([t], { units: size, parallel, limitMs: options.limitMs })
+  const gpu = rate(await timeUnit(units.gpu, options))
+  const cpu = rate(await timeUnit(units.cpu, options))
+  if (!gpu || !cpu) return null
+  let together = null
+  // A processor that did not finish alone has no part in a split.
+  if (both && gpu.rate && cpu.rate) {
+    const [g, c] = await Promise.all([timeUnit(units.gpu, options), timeUnit(units.cpu, options)])
+    together = { gpu: rate(g), cpu: rate(c) }
+    if (!together.gpu || !together.cpu) return null
+  }
+  return rateEntry({ gpu, cpu, both: together })
+}

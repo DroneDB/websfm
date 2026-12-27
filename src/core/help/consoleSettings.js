@@ -159,6 +159,7 @@ export const TUNING_RANGES = Object.fromEntries([
     TUNING_GROUPS[group].keys.filter((k) => DENSE_KNOB_RANGES[k]).map((k) => [`${group}.${k}`, DENSE_KNOB_RANGES[k]]),
   ),
   ['compute.splitGain', { min: 0 }],
+  ['compute.measureLimitS', { positive: true }],
   ['compute.forceGpuShare', { min: 0, max: 1 }],
 ])
 

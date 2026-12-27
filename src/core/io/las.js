@@ -22,7 +22,7 @@
 //     offset = bbox min and scale = max(span/2³¹·1.01, 1e-4) per axis, so survey
 //     coordinates keep ~mm precision; a round-trip is exact to the scale quantum.
 
-import { flatAxes } from '../products/flatAxes.js'
+import { flatAxes, isFlatCloud } from '../products/flatAxes.js'
 import { geoKeysForEpsg } from '../products/geotiff.js'
 import { PART_BYTES } from './parts.js'
 import { msg, userError } from '../i18n/msg.js'
@@ -69,7 +69,7 @@ export function* cloudToLasParts(
     wkt = null,
   } = {},
 ) {
-  const flat = points && points.pos ? points : null
+  const flat = isFlatCloud(points) ? points : null
   const n = flat ? (flat.count ?? flat.pos.length / 3) : points.length
   const [getX, getY, getZ] = flat ? flatAxes(flat) : [(i) => points[i].x, (i) => points[i].y, (i) => points[i].z]
   const getC = flat

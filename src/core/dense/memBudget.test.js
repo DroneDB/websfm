@@ -19,6 +19,7 @@ import {
   depthMapsUnsavedFor,
   streamedRetainedMaps,
   workingPixels,
+  depthRunExtras,
 } from './memBudget.js'
 
 const GiB = 1024 ** 3
@@ -380,5 +381,37 @@ describe('maps a streamed depth run holds at once', () => {
     // The one being computed and the one being finished, beside those.
     expect(streamedRetainedMaps(0)).toBe(2)
     expect(streamedRetainedMaps(2)).toBe(4)
+  })
+})
+
+describe('depthRunExtras', () => {
+  // Helpers of 100, a second map of 50 + 20, a second finished map of 20 + 10, photos kept
+  // of 30, two maps read ahead of 15 each, planes on the GPU of 40.
+  const wants = {
+    maxHelpers: 3,
+    helperBytes: 100,
+    secondCallBytes: 50,
+    mapBytes: 20,
+    lagBytes: 30,
+    keptWanted: 30,
+    maxAhead: 2,
+    aheadBytes: 15,
+    gpuWanted: 40,
+  }
+  it.each([
+    [1000, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 2, gpuBytes: 40, bytes: 500 }],
+    // The planes kept go first: on the GPU, then read ahead, then the photos.
+    [460, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 2, gpuBytes: 0, bytes: 460 }],
+    [445, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 1, gpuBytes: 0, bytes: 445 }],
+    [400, { helpers: 3, overlap: true, lag: 2, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 400 }],
+    // Then the second finished map that may wait, the helpers, and the second map in flight.
+    [390, { helpers: 3, overlap: true, lag: 1, keptBytes: 20, ahead: 0, gpuBytes: 0, bytes: 390 }],
+    [270, { helpers: 2, overlap: true, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 270 }],
+    [170, { helpers: 1, overlap: true, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 170 }],
+    [130, { helpers: 1, overlap: false, lag: 1, keptBytes: 30, ahead: 0, gpuBytes: 0, bytes: 130 }],
+    [99, { helpers: 0, overlap: false, lag: 1, keptBytes: 30, ahead: 2, gpuBytes: 39, bytes: 99 }],
+    [-5, { helpers: 0, overlap: false, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 0 }],
+  ])('out of %i spare bytes', (spare, want) => {
+    expect(depthRunExtras({ spare, ...wants })).toEqual(want)
   })
 })

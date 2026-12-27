@@ -22,6 +22,7 @@ export const STORED_KEYS = {
   'websfm.ui.chimeWhenDone': 'portable',
   'websfm.ui.showBugButton': 'portable',
   'websfm.ui.openLastProject': 'portable',
+  'websfm.ui.deleteIntermediates': 'portable',
   'browserWarningDismissed': 'portable',
   'browserWarningDismissedFor': 'portable',
   // The pinned versions (/v/<version>/) whose "newer version" notice is hidden.
@@ -51,7 +52,11 @@ export const STORED_KEYS = {
   'websfm.dense.memBudgetGb': 'machine',
   'websfm.dense.memBudgetScope': 'machine',
   'websfm.compute.useGpu': 'machine',
+  // The notice about an integrated GPU, hidden: it is about this computer.
+  'websfm.gpuHint.hidden': 'machine',
   'websfm.compute.workerCount': 'machine',
+  // What this computer's GPU and CPU do in each step (core/machineProfile.js).
+  'websfm.compute.machineProfile': 'machine',
   // Debug ▸ Flags kept after reload: an experiment in this browser, so reset with the
   // settings and never carried to another computer.
   'websfm.flags.v1': 'machine',

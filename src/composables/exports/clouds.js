@@ -43,6 +43,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { defaultExportName, exportFileName } from '../../core/exportNames.js'
 import { exportKeepMask } from '../../core/products/exportFilter.js'
 import { selectPoints } from '../../core/products/cloudEdit.js'
+import { absolutePositions } from '../../core/products/flatAxes.js'
 import { e57CrsProblem } from '../../core/io/e57Crs.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 
@@ -65,7 +66,8 @@ function denseBytesPerPoint(cloud) {
   return b
 }
 
-function exportCloudCopy(cloud) {
+// `normals: false` leaves them out, and says so to the writer's preparation.
+function exportCloudCopy(cloud, { normals = true } = {}) {
   if (cloud.kind === 'dense') {
     const n = cloud.count
     const attributes =
@@ -76,7 +78,7 @@ function exportCloudCopy(cloud) {
       count: n,
       pos: cloud.pos.slice(0, n * 3),
       ...(cloud.col ? { col: cloud.col.slice(0, n * 3) } : {}),
-      ...(cloud.nrm ? { nrm: cloud.nrm.slice(0, n * 3) } : {}),
+      ...(cloud.nrm ? (normals ? { nrm: cloud.nrm.slice(0, n * 3) } : { normalsLeftOut: true }) : {}),
       ...(attributes ? { attributes } : {}),
     }
   }
@@ -217,19 +219,22 @@ export async function cloudFileBlob(
   }
   // Meant for the octree but it is not there: the filters are applied to the copy.
   if (filtering && !mask) mask = keepMask()
+  // Only a PLY in the cloud's own coordinates holds normals: no copy of them otherwise.
+  const normals = (format === 'ply' || format === 'ply-ascii') && !frame.sim && !cell
   const copy = mask
     ? selectPoints(
         sparseCopy ?? {
           count: cloud.count,
           pos: toRaw(cloud.pos),
           ...(cloud.col ? { col: toRaw(cloud.col) } : {}),
-          ...(cloud.nrm ? { nrm: toRaw(cloud.nrm) } : {}),
+          ...(cloud.nrm && normals ? { nrm: toRaw(cloud.nrm) } : {}),
           ...(cloud.attributes && Object.keys(cloud.attributes).length ? { attributes: toRaw(cloud.attributes) } : {}),
         },
         mask.keep,
         mask.kept,
       )
-    : (sparseCopy ?? exportCloudCopy(cloud))
+    : (sparseCopy ?? exportCloudCopy(cloud, { normals }))
+  if (mask && cloud.nrm && !normals) copy.normalsLeftOut = true
   let color = includeColor
   // A sparse cloud whose FIRST point has no colour: the writers decide "has colour"
   // from that point in two places (XYZ, and the georeference / downsample pass)
@@ -344,9 +349,8 @@ export function createCloudExports({
       // worth of points (core/bufferLimit.js): refuse a larger cloud with the reason
       // rather than fail on the allocation.
       if (count > MAX_FLOAT64_XYZ_POINTS) throw new Error(tooManyPointsMessage('This cloud', count))
-      // A cloud prepared relative to `origin` (flatAxes.js) is made absolute again.
-      const pos = new Float64Array(src.pos.subarray(0, count * 3))
-      if (src.origin) for (let i = 0; i < pos.length; i++) pos[i] += src.origin[i % 3]
+      // A cloud prepared relative to `origin` is made absolute again.
+      const pos = absolutePositions(src, count)
       return {
         count,
         pos,

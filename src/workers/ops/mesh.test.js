@@ -18,11 +18,26 @@ const solvers = vi.hoisted(() => {
         },
       },
     }
+    // A tile's is built the same way.
+    api.PoissonMesher.build_on_grid = api.PoissonMesher.build
     return { state, api }
   }
   return { b32: build(32), b64: build(64), memory64: true }
 })
 
+// The threaded build's solve: a mesh of 7 vertices, or the failure set for it.
+const threaded = vi.hoisted(() => ({ count: 0, failure: null, calls: 0 }))
+vi.mock('./meshThreads.js', () => ({
+  END_MS: 3000,
+  THREADS_BYTES: 2 ** 28,
+  threadCount: () => threaded.count,
+  solveOnThreads: async () => {
+    threaded.calls++
+    if (threaded.failure) throw Object.assign(new Error(threaded.failure), { heapBytes: 500 })
+    const bytes = new Uint8Array(new Uint32Array([7, 0, ...new Array(21).fill(0)]).buffer)
+    return { bytes, stats: null, heapBytes: 1000 }
+  },
+}))
 vi.mock('../../wasm/mesh/mesh.js', () => solvers.b32.api)
 vi.mock('../../wasm/mesh-64/mesh.js', () => solvers.b64.api)
 vi.mock('../../core/bigArray.js', async (real) => ({
@@ -34,13 +49,19 @@ const octree = vi.hoisted(() => (samples, nodes, entries, above) => {
   const level = ([n, e]) => ({ nodes: n, entries: e, places: 1.7 * n, ids: 0, crowd: 200 })
   return { samples, nodes, entries, levels: [level([nodes, entries]), level(above)] }
 })
+// Aerial and object scenes at the Low and Medium quality, and one past what one array of the
+// 32-bit build holds.
+const SMALL = octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])
+const MEDIUM = octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])
+const LARGE = octree(644_398, 4_290_873, 460_118_607, [945_180, 111_457_816])
 const load = vi.hoisted(() => ({}))
-vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad: () => load }))
+const octreeLoad = vi.hoisted(() => vi.fn(() => load))
+vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad }))
 
 const { makeMeshOps } = await import('./mesh.js')
 const { poissonHeapBytes } = await import('../../core/products/meshHeap.js')
 const { HEAP32_BYTES } = await import('../../core/products/meshMemory.js')
-const { solveMemoryNeed } = await import('../../core/products/meshQuality.js')
+const { THREADS_FAILED, solveMemoryNeed } = await import('../../core/products/meshQuality.js')
 
 const GiB = 2 ** 30
 const task = () => ({
@@ -48,6 +69,13 @@ const task = () => ({
   input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) },
   solveArgs: { depth: 10, densityRatio: 0.1 },
 })
+// A small cloud, and settings that take it as it is.
+const cloud = () => {
+  const n = 60
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) => (i * 7919) % 13)
+  return { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+}
+const settings = { depth: 6, mergeCell: 1 }
 const solve = async (more) => {
   const { result } = await makeMeshOps().meshTile([{ task: task(), ...more }], { emit: () => {} })
   return result.solved.nVerts
@@ -56,26 +84,114 @@ const solve = async (more) => {
 beforeEach(() => {
   for (const s of [solvers.b32.state, solvers.b64.state]) Object.assign(s, { panic: undefined, calls: 0 })
   solvers.memory64 = true
+  Object.assign(threaded, { count: 0, failure: null, calls: 0 })
   Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
+})
+
+describe('the threaded solver of a mesh', () => {
+  // A tile of a tiled solve, as tileTask gives it.
+  const tile = () => ({
+    index: 0,
+    input: task().input,
+    grid: { origin: [0, 0, 0], leaf: 1 },
+    tiling: { axes: [0, 1], tiles: [{ core: { a0: 0, a1: 1, b0: 0, b1: 1 } }] },
+    solveArgs: task().solveArgs,
+    medianSupport: 0,
+  })
+
+  it.each([
+    ['solves the whole cloud where the page allows threads', {}, 7],
+    ['does not where it allows none', { count: 0 }, 32],
+    ['does not take a solve of the 64-bit build', { size: LARGE }, 64],
+    ['does not where the threads have no room beside the heap', { room: 0 }, 32],
+    ['does not take a solve sent again to the 64-bit build', { more: { bits: 64 } }, 64],
+  ])('%s', async (_name, { count = 4, size = SMALL, room, more }, vertices) => {
+    threaded.count = count
+    Object.assign(load, size)
+    const roomBytes = room === undefined ? Infinity : poissonHeapBytes(size, 32) + room
+    expect(await solve({ roomBytes, ...more })).toBe(vertices)
+    expect(threaded.calls).toBe(vertices === 7 ? 1 : 0)
+  })
+
+  it('does not solve a tile', async () => {
+    threaded.count = 4
+    await makeMeshOps().meshTile([{ task: tile() }], { emit: () => {} })
+    expect(threaded.calls).toBe(0)
+    expect(solvers.b32.state.calls).toBe(1)
+  })
+
+  it('gives a solve it failed back, to be sent again without it, and says so', async () => {
+    Object.assign(threaded, { count: 4, failure: 'a thread of it stopped: unreachable' })
+    Object.assign(load, SMALL)
+    const lines = [],
+      heaps = []
+    const context = { emit: (ev, [line]) => ev === 'log' && lines.push(line), heapElsewhere: (n) => heaps.push(n) }
+    const err = await makeMeshOps()
+      .meshTile([{ task: task() }], context)
+      .catch((e) => e)
+    expect(err.code).toBe(THREADS_FAILED)
+    expect(lines.join('\n')).toContain('a thread of it stopped')
+    expect([solvers.b32.state.calls, ...heaps]).toEqual([0, 500])
+    expect(await solve({ threads: false })).toBe(32)
+    expect(threaded.calls).toBe(1)
+  })
+
+  it('takes the whole cloud of the only worker too, and counts its heap', async () => {
+    Object.assign(threaded, { count: 4 })
+    const heapElsewhere = vi.fn()
+    await makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {}, heapElsewhere })
+    expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
+    expect(heapElsewhere).toHaveBeenCalledWith(1000)
+  })
+
+  // The only worker: it goes on itself, once the stopped solver had the time to end.
+  it('goes on without threads in the only worker after they failed, but not at once', async () => {
+    Object.assign(threaded, { count: 4, failure: 'its threads did not start within 30 s' })
+    vi.useFakeTimers()
+    try {
+      const run = makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
+      await vi.advanceTimersByTimeAsync(2999)
+      expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
+      await vi.advanceTimersByTimeAsync(1)
+      await run
+      expect(solvers.b32.state.calls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the solver of a mesh', () => {
   it.each([
-    ['the 32-bit one for a small octree', octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000]), 32],
-    // More than 2^27 entries: an array of the 32-bit build stops there.
-    ['the 64-bit one for a large matrix', octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]), 64],
-    ['the 64-bit one for a heap near 4 GB', octree(240_000, 1_330_000, 134_000_000, [400_000, 42_000_000]), 64],
+    ['the 32-bit one for a small octree', SMALL, 32],
+    ['the 32-bit one for a matrix of 1.3 GB, which is made at its size', MEDIUM, 32],
+    // 2^28 entries or more: one array of the 32-bit build does not hold them.
+    ['the 64-bit one for a matrix past one array', LARGE, 64],
+    ['the 64-bit one for a heap near 4 GB', octree(240_000, 1_850_000, 196_000_000, [460_000, 55_000_000]), 64],
   ])('is %s, in one solve', async (_name, size, bits) => {
     Object.assign(load, size)
     expect(await solve()).toBe(bits)
     expect(solvers.b32.state.calls + solvers.b64.state.calls).toBe(1)
   })
+
+  it('is chosen from the octree the plan counted, not counted again, a second time too', async () => {
+    Object.assign(load, LARGE)
+    const plan = await makeMeshOps().meshPrepare([{ runId: 'r', dense: cloud(), settings }], { emit: () => {} })
+    const planned = structuredClone(plan.result.task)
+    Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
+    octreeLoad.mockClear()
+    for (let i = 0; i < 2; i++) expect(await solve({ task: planned })).toBe(64)
+    expect(octreeLoad).not.toHaveBeenCalled()
+    // A task without it is counted where it is solved.
+    expect(await solve()).toBe(32)
+    expect(octreeLoad).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('a mesh solve above the memory reserved for it', () => {
   it.each([
-    [32, octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])],
-    [64, octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])],
+    [32, SMALL],
+    [64, LARGE],
   ])('is not started, and says what the %i-bit solver needs', async (bits, size) => {
     Object.assign(load, size)
     const needBytes = poissonHeapBytes(size, bits)
@@ -129,12 +245,9 @@ describe('a 32-bit mesh solver that runs out of memory', () => {
     ['stops', 4, 0],
   ])('%s in the only worker, the stopped heap counted, where a step has %d GiB', async (_name, gib, solves) => {
     solvers.b32.state.panic = ''
-    const n = 60
-    const pos = Float32Array.from({ length: 3 * n }, (_, i) => (i * 7919) % 13)
-    const dense = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
     const reserved = []
     const emit = (ev, [a]) => ev === 'reserve' && reserved.push(a.bytes)
-    const run = makeMeshOps().meshify([{ dense, settings: { depth: 6, mergeCell: 1, stepBytes: gib * GiB } }], { emit })
+    const run = makeMeshOps().meshify([{ dense: cloud(), settings: { ...settings, stepBytes: gib * GiB } }], { emit })
     const { result } = await run.catch((err) => ({ result: solveMemoryNeed(err) ?? err }))
     expect(solvers.b64.state.calls).toBe(solves)
     if (!solves) expect(result.bits).toBe(0)

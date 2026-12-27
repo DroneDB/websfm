@@ -177,18 +177,20 @@ export function planWithReductions(availableBytes, { same = [], blocks = [], red
   return { ok: false, needBytes }
 }
 
-/** The bytes of the typed arrays of `objects` (not of their children), and of them those
- *  in ArrayBuffers (`isShared` arrays are WebAssembly memory, outside the pool). An array
- *  counts once, and not at all when it is in `seen`, which gets every array counted. */
+/** The bytes that the typed arrays of `objects` (not of their children) keep alive, and of
+ *  them those in ArrayBuffers (`isShared` arrays are WebAssembly memory, outside the pool).
+ *  A buffer counts once and whole: arrays over it share it (two clouds read from one file
+ *  do after a reopen), and a small one keeps all of it. Not at all when the buffer is in
+ *  `seen`, which gets every buffer counted. */
 export function heldArrays(objects, isShared = () => false, seen = new Set()) {
   let bytes = 0,
     pool = 0
   for (const o of objects) {
     for (const a of Object.values(o ?? {})) {
-      if (!ArrayBuffer.isView(a) || seen.has(a)) continue
-      seen.add(a)
-      bytes += a.byteLength
-      if (!isShared(a)) pool += a.byteLength
+      if (!ArrayBuffer.isView(a) || seen.has(a.buffer)) continue
+      seen.add(a.buffer)
+      bytes += a.buffer.byteLength
+      if (!isShared(a)) pool += a.buffer.byteLength
     }
   }
   return { bytes, pool }

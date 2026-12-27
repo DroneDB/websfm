@@ -44,6 +44,12 @@ everything here touches
 
 Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting.
 
+- **Stored SIFT stays bytes.** A keypoint takes 128 B and 4 B of norm on the GPU; its
+  dot products are integers (`dot4U8Packed`, or shifts in a browser without
+  `packed_4x8_integer_dot_product`), and every distance is below 2²⁴, so the top-2 are
+  those of the float kernel bit for bit. Float descriptors (learned ones, an older
+  project's SIFT), and a pair with one side of each, take the float kernel. Both are
+  `match.wgsl` behind the element part that `matchShaderSource` puts in front.
 - **The GPU produces only top-2 arrays.** Pass `nn2Tile` streams B past 64-row
   A blocks and keeps the per-row best/second (s-space, like the crate) plus one
   column partial per (row block, column); `colReduce` folds those into the
@@ -57,16 +63,21 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
 - **Indices are u32, floats are bitcast *into* u32** — never the reverse: a small
   index as f32 bits is a denormal, and drivers may flush denormals to zero.
 - **One pinned worker** (`GPU_MATCH_WORKER`): each worker would otherwise get its
-  own device and its own copy of the per-run descriptor cache (LRU by image uuid;
-  a miss answers `{ needs }` and the caller resends). Cached calls interleave
-  without awaiting from cache lookup to the last `submit`, and per-call buffers
-  are private; uncached uploads larger than one 4 MiB staging slice drain the
-  queue first (`upload.js`).
+  own device and its own copy of the per-run descriptor cache (by image uuid; full,
+  it drops what the run's pair list uses furthest ahead, `evictionVictim` of the page's
+  cache; a miss answers `{ needs }` and the caller resends). Cached calls interleave
+  without awaiting from cache lookup to the last `submit`; uncached uploads larger
+  than one 4 MiB staging slice drain the queue first (`upload.js`).
+- **One set of working buffers a run** (row results, column partials, column
+  results), however many pairs are in flight: the queue runs a call's submits,
+  and the copy of its results into its own readback buffer, before the next
+  call's. They count against the cache's budget.
 - Pairs are split into row-block chunks of ≤ 2³³ multiply-adds per dispatch to
   stay far from the OS GPU watchdog.
 - The store-side router (`stores/matching/gpuMatchRun.js`) validates the first
   full and first subset-gate match of each run against WASM, moves the run to
-  WASM on a failed check, and falls back per pair on any error.
+  WASM on a failed check, and falls back per pair on any error (the worker tries a
+  pair that a GPU error ended once more first).
 
 ## Testing
 
@@ -82,7 +93,12 @@ WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.
   cost to a median of 1e-5. `node scripts/bench/checks/gpu-depth-check.mjs` runs the same cases
   on this machine's GPU (`--swiftshader` for the software one); run it after a kernel
   change, since a hardware sampler rounds differently.
-- **Matcher**: `node scripts/bench/checks/gpu-match-check.mjs` (below).
+- **Matcher**: `tests/bench/gpuMatchCheck.js` holds planted pairs that the kernel must match
+  as the WASM crate does, stored bytes to the last distance, with the packed dot product
+  and with its shifts, the last of them all at once and in several chunks.
+  `tests/browser/gpu-match.spec.js` runs them on SwiftShader in the
+  browser suite; `node scripts/bench/checks/gpu-match-check.mjs` runs the same cases, the
+  large ones too, on this machine's GPU (`--firefox` in Firefox).
 
 For kernel work before that browser run, the `webgpu` npm package (Dawn's Node
 bindings — the same D3D12/Vulkan/Metal backends Chrome uses) runs these modules

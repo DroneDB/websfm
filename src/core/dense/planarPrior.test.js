@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlanarPrior } from './planarPrior.js'
+import { buildPlanarPrior, packedPlanarPrior } from './planarPrior.js'
 
 const K = { fx: 50, fy: 50, cx: 20, cy: 15 }
 const W = 40,
@@ -39,8 +39,19 @@ describe('buildPlanarPrior', () => {
   })
 
   it('takes no support where nothing is credible', () => {
-    const p = buildPlanarPrior(map({ credible: () => false }), K)
+    const dm = map({ credible: () => false })
+    const p = buildPlanarPrior(dm, K)
     expect(p.support).toBe(0)
     expect(p.covered).toBe(0)
+    expect(packedPlanarPrior(dm, K).prior).toBe(null)
+  })
+
+  it('packs a pixel as its depth and normal', () => {
+    const dm = map({ credible: () => true })
+    const p = buildPlanarPrior(dm, K)
+    const { prior, ...counts } = packedPlanarPrior(dm, K)
+    const i = 15 * W + 20
+    expect([...prior.subarray(4 * i, 4 * i + 4)]).toEqual([p.depth[i], ...p.normal.subarray(3 * i, 3 * i + 3)])
+    expect(counts).toEqual({ support: p.support, triangles: p.triangles, covered: p.covered })
   })
 })

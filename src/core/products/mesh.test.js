@@ -4,6 +4,7 @@ import {
   parseMeshBuffer,
   transferVertexColors,
   generateMesh,
+  prepareMesh,
   meshInputCell,
   subsampleForMesh,
   predictMeshTriangles,
@@ -16,6 +17,7 @@ import {
 } from './mesh.js'
 import { poissonHeapBytes } from './meshHeap.js'
 import { HEAP64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { poissonGrid } from './meshTiles.js'
 import { removeIsolated } from './cloudEdit.js'
 import { MESH_TUNING } from '../tuning.js'
 import { MESH_DEFAULTS } from '../defaults.user.js'
@@ -277,6 +279,21 @@ describe('generateMesh', () => {
     expect([...seen.wgt].sort()).toEqual([1, 4])
   })
 
+  it('samples a cloud as if its stray points had never been there', () => {
+    // A square of 12 a side, and one point far off on either side of it: the box shrinks.
+    const square = [...scatter(3000, [12, 12, 0.5])]
+    const cloudOf = (xyz) => {
+      const pos = Float32Array.from(xyz)
+      return { count: pos.length / 3, pos, nrm: Float32Array.from(pos, (_, i) => (i % 3 === 2 ? 1 : 0)) }
+    }
+    const planOf = (xyz) => prepareMesh(cloudOf(xyz), { depth: 4, mergeCell: 0.01, robustMargin: Infinity })
+    const clean = planOf(square)
+    const strays = planOf([-9, 3, 0, ...square, 4, 25, 7])
+    expect(clean.inCount).toBeLessThan(1000) // thinned
+    expect(strays.origin).toEqual(clean.origin)
+    expect(strays.sub).toEqual(clean.sub)
+  })
+
   it('scales the distance trim with the subsampled input spacing, not the dense GSD', () => {
     // Input cell 5 ≫ mergeCell 0.001: a GSD-sized radius against samples 5 apart would
     // delete nearly every vertex of the surface.
@@ -291,7 +308,7 @@ describe('generateMesh', () => {
       { depth: 1, mergeCell: 0.001, distanceTrim: 6, ...plain },
       () => {},
     )
-    expect(seen.trimDist).toBeCloseTo(6 * meshInputCell(d.pos, 1, MESH_TUNING.inputLeafCellsPerPoint), 9)
+    expect(seen.trimDist).toBeCloseTo(6 * meshInputCell(10, 1, MESH_TUNING.inputLeafCellsPerPoint), 9)
   })
 
   it('lowers a depth the input spacing cannot use, and logs why', () => {
@@ -381,6 +398,27 @@ describe('generateMesh', () => {
   })
 })
 
+describe('the octree that the plan of a mesh counted', () => {
+  const n = 4000
+  const pos = scatter(n, [120, 90, 3])
+  const dense = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+
+  it.each([
+    ['comes with one solve: it is that of its very samples', {}],
+    // The plan of a tile is a bound, not the count of its samples.
+    ['does not come with a tile', { oneSolveBytes: 1, tileHeapBytes: 400e6, tileMinCoreOverlaps: 1 }],
+  ])('%s', (_name, tiles) => {
+    const solves = []
+    const stub = (args) => (solves.push(structuredClone(args)), { bytes: new Uint8Array(8), stats: null })
+    generateMesh(dense, stub, { depth: 6, mergeCell: 1, ...tiles }, () => {})
+    expect(solves.length > 1).toBe('oneSolveBytes' in tiles)
+    for (const { pos, depth, load, tile } of solves) {
+      const { samples, nodes, entries, levels } = octreeLoad(pos, poissonGrid(pos, depth), depth)
+      expect(load).toEqual(tile ? undefined : { samples, nodes, entries, levels })
+    }
+  })
+})
+
 describe('resolveMeshDepth', () => {
   it('keeps the requested depth while the spacing supports it', () => {
     expect(resolveMeshDepth(8, 100, 0.01).depth).toBe(8) // supports 14
@@ -443,15 +481,13 @@ describe('parseMeshStats', () => {
 
 describe('meshInputCell', () => {
   it('ties the input cell to the octree leaf width (extent / 2^depth)', () => {
-    const pos = Float32Array.from([0, 0, 0, 8, 0, 0]) // extent 8
-    expect(meshInputCell(pos, 3, 1)).toBeCloseTo(1) // 8 / 2^3
-    expect(meshInputCell(pos, 3, 2)).toBeCloseTo(2) // ×2 leaf cells per point
+    expect(meshInputCell(8, 3, 1)).toBeCloseTo(1) // 8 / 2^3
+    expect(meshInputCell(8, 3, 2)).toBeCloseTo(2) // ×2 leaf cells per point
   })
 
   it('returns 0 for a degenerate cloud or non-positive depth', () => {
-    expect(meshInputCell(new Float32Array(0), 8)).toBe(0)
-    expect(meshInputCell(Float32Array.from([1, 1, 1, 1, 1, 1]), 8)).toBe(0) // no extent
-    expect(meshInputCell(Float32Array.from([0, 0, 0, 1, 0, 0]), 0)).toBe(0)
+    expect(meshInputCell(0, 8)).toBe(0)
+    expect(meshInputCell(1, 0)).toBe(0)
   })
 })
 
@@ -471,6 +507,16 @@ describe('subsampleForMesh', () => {
       const mag = Math.hypot(outNrm[i * 3], outNrm[i * 3 + 1], outNrm[i * 3 + 2])
       expect(mag).toBeCloseTo(1)
     }
+  })
+
+  it('adds up a cell that the points come back to, without the points left out', () => {
+    // By cell: A, B, A, A, B, B; the third and the last are left out.
+    const pos = Float32Array.from([0.25, 5.5, 0.5, 0.75, 5, 5].flatMap((x) => [x, 0, 0]))
+    const nrm = Float32Array.from([0, 1, 2, 0, 1, 2].flatMap((d) => [+(d === 0), +(d === 1), +(d === 2)]))
+    const r = subsampleForMesh(pos, nrm, 1, [0, 0, 0], Uint8Array.of(1, 1, 0, 1, 1, 0))
+    expect([...r.pos]).toEqual([0.5, 0, 0, 5.25, 0, 0])
+    expect([...r.nrm]).toEqual([1, 0, 0, 0, 1, 0])
+    expect([...r.wgt]).toEqual([2, 2])
   })
 
   it('keeps every point when cell <= 0, relative to the origin, with unit support', () => {
@@ -588,6 +634,20 @@ describe('maskIsolated', () => {
     expect(kept).toEqual(expected.pos)
   })
 
+  it('judges a cell by its points, however they are ordered, and a point left out before by none', () => {
+    // Cells far apart with one to four points, in turns; the last point is out already.
+    const xs = [0, 10, 20, 30, 10, 20, 30, 20, 30, 30, 0]
+    const keep = Uint8Array.from(xs, (_, i) => (i < 10 ? 1 : 0))
+    expect(maskIsolated(Float32Array.from(xs.flatMap((x) => [x, 0, 0])), keep, 1)).toBe(3)
+    expect([...keep]).toEqual(xs.map((x, i) => (x >= 20 && i < 10 ? 1 : 0)))
+  })
+
+  it('takes out the points at infinity where they make the cell endless', () => {
+    const keep = new Uint8Array(4).fill(1)
+    expect(maskIsolated(Float32Array.of(0, 0, 0, 1, 0, 0, 2, 0, 0, Infinity, 0, 0), keep, Infinity)).toBe(1)
+    expect([...keep]).toEqual([1, 1, 1, 0])
+  })
+
   it('leaves the cloud as it is when no point would stay', () => {
     const keep = new Uint8Array(2).fill(1)
     expect(maskIsolated(Float32Array.of(0, 0, 0, 50, 50, 50), keep, 1)).toBe(0)
@@ -683,44 +743,44 @@ describe('the memory of a solve', () => {
   // depths 8 and 9, an object at 7 and 8 and a surface with single points around it.
   const MEASURED = [
     [
-      1063,
-      1084,
+      727,
+      944,
       77427,
       '309434/32899432/517999/12648/189 84459/9043789/140025/105672/513 23371/2443231/41599/112520/1863 7241/724267/14497/111792/10206 2694/252780/6262/110112/44955 1204/104770/3300/114096/77427 672/53940/2112/95296/77427 497/37961/1705/115712/77427 392/28594/1452/131072/77427',
     ],
     [
-      3649,
-      5080,
+      2677,
+      3385,
       186814,
       '1092209/110452837/1973260/4128/189 325388/34517288/532821/263424/378 86836/9215212/144033/283552/1620 24090/2500794/42697/281904/6615 7337/731323/14364/277872/27297 2601/242927/5989/276616/110862 1209/104521/3261/279392/186814 679/54317/2123/262176/186814 497/37961/1705/294944/186814 392/28594/1452/262176/186814',
     ],
     [
-      3457,
-      3263,
+      1934,
+      2480,
       204711,
       '869002/100584052/1121065/48960/216 159459/18586295/211128/251560/513 31818/3577202/48420/293544/2106 7917/838049/14421/298168/14256 2519/243897/5611/294904/88776 1041/90145/2857/276040/204711 561/43989/1849/294928/204711 392/28594/1452/262160/204711',
     ],
     [
-      null,
-      6338,
+      3804,
+      4448,
       129000,
       '1449970/107990146/5247782/91072/378 1032822/110683686/1438931/169480/756 199483/23408903/248055/179592/1944 35215/3936181/49931/186232/5238 7567/782815/13271/191864/18171 2233/209505/5017/205448/66609 949/80697/2669/228672/129000 561/43989/1849/200976/129000 392/28594/1452/132096/129000',
     ],
     [
-      null,
-      6195,
+      3159,
+      3930,
       302712,
       '1321032/135124844/2343125/11376/162 388173/40795993/646282/457120/405 105488/11062688/176583/457816/1701 29379/3022643/51904/444232/7317 9095/905013/17677/436040/29268 3199/301629/7155/428672/94338 1351/117885/3575/419720/267192 749/60929/2277/394248/302712 497/37961/1705/458760/302712 392/28594/1452/524296/302712',
     ],
     [
-      null,
-      7341,
+      3304,
+      4125,
       285370,
       '1396849/147971533/2320422/80568/216 368984/40318802/575885/380752/486 91815/9933619/148006/417912/1809 24407/2564337/42833/412472/8721 7459/748785/14780/406016/34101 2733/256903/6321/405112/139536 1211/105615/3311/395880/285370 672/53940/2112/348416/285370 497/37961/1705/462848/285370 392/28594/1452/524288/285370',
     ],
     [
       null,
-      13328,
+      12540,
       644398,
       '4290873/460118607/6596473/136776/216 945180/111457816/1169402/770944/540 165417/19325275/217382/915296/2025 32603/3668519/49346/930392/13905 8022/849882/14549/926408/96525 2533/245217/5629/942248/445230 1042/90214/2858/894776/644398 561/43989/1849/917512/644398 392/28594/1452/1048584/644398',
     ],

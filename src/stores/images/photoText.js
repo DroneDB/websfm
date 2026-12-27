@@ -1,5 +1,5 @@
 import { readPhotoText, POOL_SIZE, releaseIdleWorkers } from '../../workers/computeClient.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { mapConcurrent } from '../../utils/concurrency.js'
 import { compactLines, ocrConcurrency, ocrJobBytes, OCR_ENGINE } from '../../core/ocr/textRun.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -44,7 +44,7 @@ export function createPhotoText({ images, log, save, whenComputeReady }) {
       if (isCancelled()) return
       try {
         await whenComputeReady(img)
-        const r = await readPhotoText(computeSourceOf(img), {})
+        const r = await readPhotoText(photoSourceOf(img), {})
         const kept = compactLines(r.lines)
         // The store's own (reactive) record: `img` came from its list.
         img.textLines = { engine: OCR_ENGINE, lines: kept, at: new Date().toISOString() }

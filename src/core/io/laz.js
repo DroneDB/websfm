@@ -14,7 +14,7 @@
 // second full copy alive. That is the same invariant prepareCloudForExport keeps
 // on the way in.
 
-import { flatAxes } from '../products/flatAxes.js'
+import { flatAxes, isFlatCloud } from '../products/flatAxes.js'
 import {
   validateLasAllocation,
   encodeLasPoints,
@@ -76,7 +76,7 @@ export function cloudToLaz(
   if (typeof compress !== 'function' && typeof createCompressor !== 'function') {
     throw new Error('cloudToLaz: no LAZ compressor supplied (the lazcodec WASM module failed to load)')
   }
-  const flat = points && points.pos ? points : null
+  const flat = isFlatCloud(points) ? points : null
   const n = flat ? (flat.count ?? flat.pos.length / 3) : points.length
   const [getX, getY, getZ] = flat ? flatAxes(flat) : [(i) => points[i].x, (i) => points[i].y, (i) => points[i].z]
   const getC = flat

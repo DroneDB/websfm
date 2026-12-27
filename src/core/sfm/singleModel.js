@@ -34,7 +34,7 @@ import { createTrackStore, makeImageIds } from './trackStore.js'
 import { scorePairAgreement, PAIR_UNSCORED } from './pairAgreement.js'
 import { resolveScaledPx } from '../scaleContext.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
-import { registrationOutliers, deregisterCamera, recheckVerdicts, placeWeakAgain } from './registrationCheck.js'
+import { registrationOutliers, deregisterCamera, recheckVerdicts, placeDoubtedAgain } from './registrationCheck.js'
 import { estimateFocalsFromPairs } from './focalFromPairs.js'
 import { isFisheyeModel } from './distortion.js'
 import { numStats, fmtStats, modelResiduals as residualsOf, trackHist } from './modelStats.js'
@@ -70,12 +70,18 @@ function projDepth(P, x, y, z) {
   return P[8] * x + P[9] * y + P[10] * z + P[11]
 }
 
-// Score, take out, re-register, re-check, then a second look at the weakly supported (see
-// the call site). Returns the run record:
+// Score, take out, re-register, re-check, then a second look at the cameras still in doubt
+// (see the call site). `protect`: cameras not judged; `inRig(uuid)`: a photo of a camera rig,
+// which is named, not placed again, in the second look; `photosOut()`: whether a photo has no
+// camera. Exported for its tests. Returns the run record:
 // { median, limit, flagged: [{ name, px, overruled?, scored? }], readmitted: [name], dropped: [name],
-//   weak?: [{ name, support, resected, moved }] (only with weak cameras) }.
-async function recheckRegistrations({
+//   returned?: [name] (registered after a move), rounds?: moves made and checked,
+//   doubted?: [{ name, support, resected, verdict }] (only with such cameras;
+//   registrationCheck.js placeDoubtedAgain, plus 'moved, unclear' and 'rig') }.
+export async function recheckRegistrations({
   protect = null,
+  inRig = () => false,
+  photosOut = () => false,
   cfg,
   cameras,
   tracks,
@@ -112,6 +118,9 @@ async function recheckRegistrations({
       agreement,
     })
   const nameOf = (u) => imageByUuid(u)?.name ?? u
+  const percent = (v) => `${(100 * v).toFixed(0)} %`
+  const fitting = (v) =>
+    v == null ? 'no match outside doubt to judge it by' : `${percent(v)} of its matches fit the model`
   const scored = check()
   // An extension's fixed cameras are the model itself: only the new ones are judged.
   const first = protect ? { ...scored, flagged: scored.flagged.filter((f) => !protect.has(f.uuid)) } : scored
@@ -142,10 +151,11 @@ async function recheckRegistrations({
   const calMode = lastSolve?.()?.mode ?? 'none'
   const solveAgain = (label) =>
     runBundleAdjust(label, cfg.baIterations, calMode, { warm: true, lensSigma: calMode !== 'none' })
-  if (first.flagged.length && cameras.size - first.flagged.length >= 2) await placeFlaggedAgain()
-  await secondLook()
+  const replace = first.flagged.length > 0 && cameras.size - first.flagged.length >= 2
+  await secondLook(replace ? await placeFlaggedAgain() : scored)
   return record
 
+  // → the check of the model it leaves
   async function placeFlaggedAgain() {
     for (const f of first.flagged) {
       const gone = deregisterCamera({ uuid: f.uuid, cameras, registeredUuids, tracks, ids })
@@ -163,17 +173,11 @@ async function recheckRegistrations({
     refreshTracks()
     await reregister()
     await solveAgain('post-check bundle adjustment')
-    const verdicts = recheckVerdicts(first.flagged, check().flagged, (u) => cameras.has(u))
-    for (const uuid of verdicts.dropped)
-      if (cameras.has(uuid)) deregisterCamera({ uuid, cameras, registeredUuids, tracks, ids })
+    const second = check()
+    const verdicts = recheckVerdicts(first.flagged, second.flagged, (u) => cameras.has(u))
     record.readmitted = verdicts.readmitted.map(nameOf)
     record.dropped = verdicts.dropped.map(nameOf)
-    if (record.dropped.length) {
-      refreshTracks()
-      await runBundleAdjust('post-check bundle adjustment (outliers left out)', cfg.baIterations, 'none', {
-        warm: true,
-      })
-    }
+    if (record.dropped.length) await leaveOut(verdicts.dropped)
     log(
       `Registration check: ${record.readmitted.length} re-registered consistently` +
         `${record.readmitted.length ? ` (${record.readmitted.join(', ')})` : ''}, ${record.dropped.length} left out` +
@@ -181,56 +185,124 @@ async function recheckRegistrations({
       record.dropped.length ? 'warn' : 'info',
       'Sparse',
     )
+    return record.dropped.length ? check() : second
   }
 
-  // The cameras only part of whose matches fit: resected once more from the finished
-  // points, and moved only when that is clearly where they belong.
-  async function secondLook() {
-    const weak = check().weak.filter((w) => !protect?.has(w.uuid))
-    if (!weak.length) return
-    const looked = await placeWeakAgain({
-      weak,
-      cameras,
-      pairs: donePairs,
-      tracks,
-      ids,
-      keypointsAt,
-      agreement,
-      minMatches: cfg.minMatchesForRegistration,
-      minSupport: cfg.registrationCheck?.minSupport,
-      solve: (pts3, pts2, K) =>
-        solvePnp(pts3, pts2, K, {
-          ransacThreshPx: cfg.reprjThreshold * Math.max(1, Math.min(cfg.pnpGateScale, 2)),
-          maxIters: pnpSamplesFor(cfg.minPnpInlierRatio),
-        }),
-    })
-    record.weak = looked.map(({ uuid, support, resected, moved }) => ({
-      name: nameOf(uuid),
-      support,
-      resected,
-      moved,
-    }))
-    const percent = (v) => `${(100 * v).toFixed(0)} %`
-    for (const w of looked)
+  // The cameras the check still doubts: those it flags now, whether or not it flagged them
+  // before, and those only part of whose matches fit, or can be judged. Each is resected from
+  // the points the others hold, and moved only when that is clearly where it belongs. A move
+  // changes what its neighbours are judged by, and what photos left out were refused by, so
+  // after one those are registered again and the model is checked again, until none moves.
+  // A camera moves once at most, so there are never more rounds than cameras in doubt; all
+  // that can move do so in one round, so it takes as many as places that wait on each other,
+  // and each is one solve from a solved model.
+  // A rig's photo is only named: it shares its capture's pose, so its bands would vote for
+  // the place it has, and would have to move with it.
+  async function secondLook(seen) {
+    const start = performance.now()
+    const moved = new Map(), // uuid → its row
+      returned = new Set()
+    let rounds = 0,
+      inDoubt,
+      flagged,
+      looked
+    for (;;) {
+      flagged = new Map(seen.flagged.map((f) => [f.uuid, f]))
+      inDoubt = new Set([...flagged.keys(), ...seen.weak.map((w) => w.uuid)])
+      const unjudged = new Set(seen.weak.filter((w) => w.unjudged).map((w) => w.uuid))
+      // Where a part of the model is in doubt, the good cameras in it are hardly judged: those
+      // that fit what is left still speak for their places, or nothing there could be repaired.
+      const speaks = new Set(seen.weak.filter((w) => w.unjudged && w.support != null).map((w) => w.uuid))
+      looked = await placeDoubtedAgain({
+        suspects: [...inDoubt]
+          .filter((u) => !protect?.has(u) && !inRig(u))
+          .map((uuid) => ({ uuid, always: flagged.has(uuid) || unjudged.has(uuid), stay: moved.has(uuid) })),
+        except: new Set([...inDoubt].filter((u) => !speaks.has(u))),
+        cameras,
+        pairs: donePairs,
+        tracks,
+        ids,
+        keypointsAt,
+        agreement,
+        minMatches: cfg.minMatchesForRegistration,
+        minSupport: cfg.registrationCheck?.minSupport,
+        // With the inlier limit of registration's PnP (register.js).
+        solve: (pts3, pts2, K) =>
+          solvePnp(pts3, pts2, K, {
+            ransacThreshPx: cfg.reprjThreshold * Math.max(1, Math.min(cfg.pnpGateScale, 2)),
+            maxIters: pnpSamplesFor(cfg.minPnpInlierRatio),
+          }),
+      })
+      const now = looked.filter((w) => w.verdict === 'moved')
+      if (!now.length) break
+      rounds++
+      for (const w of now) {
+        moved.set(w.uuid, w)
+        log(
+          `  ${nameOf(w.uuid)}: ${fitting(w.support)} — placed again, where ${percent(w.resected)} fit`,
+          'info',
+          'Sparse',
+        )
+      }
+      for (const u of await settle(new Set(now.map((w) => w.uuid)))) returned.add(u)
+      seen = check()
+    }
+    // A photo that came back is held to what sent it out: it stays out where it is still off.
+    const off = [...returned].filter((u) => flagged.get(u)?.reason === 'epipolar')
+    if (off.length) {
+      await leaveOut(off)
+      for (const u of off) returned.delete(u)
+    }
+    if (rounds) {
+      record.rounds = rounds
+      record.returned = [...returned].map(nameOf)
+      record.readmitted.push(...record.dropped.filter((n) => record.returned.includes(n)))
+      record.dropped = record.dropped.filter((n) => !record.returned.includes(n))
       log(
-        `  ${nameOf(w.uuid)}: only ${percent(w.support)} of its matches fit the model — ` +
-          (w.moved
-            ? `placed again, where ${percent(w.resected)} fit`
-            : 'left where it is, as no better place was found: check its position'),
-        'warn',
+        `Registration check: ${pluralize(moved.size, 'camera')} placed again in ${pluralize(rounds, 'round')}, ` +
+          `${pluralize(returned.size, 'photo')} registered after it` +
+          `${returned.size ? ` (${record.returned.join(', ')})` : ''}, ` +
+          `${((performance.now() - start) / 1000).toFixed(1)} s`,
+        'info',
         'Sparse',
       )
-    const moved = new Set(looked.filter((w) => w.moved).map((w) => w.uuid))
-    if (!moved.size) return
-    // Their observations that do not fit the new places go, those that do are added, and
-    // the pairs they are in are triangulated, before the model is adjusted.
-    const points = new Set()
-    for (const uuid of moved) {
-      const img = ids.img(uuid)
-      tracks.forEachPoint((p) => {
-        if (tracks.viewKp(p, img) >= 0) points.add(p)
-      })
     }
+    const unclear = new Set(looked.filter((w) => w.verdict === 'unclear').map((w) => w.uuid))
+    const rows = [
+      ...[...moved.values()]
+        .filter((w) => cameras.has(w.uuid))
+        .map((w) => (unclear.has(w.uuid) ? { ...w, verdict: 'moved, unclear' } : w)),
+      ...looked.filter((w) => w.verdict !== 'fits' && !moved.has(w.uuid) && cameras.has(w.uuid)),
+      ...[...flagged.keys()]
+        .filter((uuid) => inRig(uuid) && !protect?.has(uuid))
+        .map((uuid) => ({ uuid, support: null, resected: null, verdict: 'rig' })),
+    ]
+    if (!rows.length) return
+    record.doubted = rows.map(({ uuid, ...row }) => ({ name: nameOf(uuid), ...row }))
+    const says = {
+      'confirmed': ['info', 'placing it again from its neighbours gives the same place, as far as those are right'],
+      'unclear': ['warn', 'placing it again gives no better place: it may be in the wrong place'],
+      'moved, unclear': ['warn', 'the model still disagrees after it was placed again: it may be in the wrong place'],
+    }
+    for (const w of rows) {
+      if (w.verdict === 'moved') continue // told when it moved
+      const [level, what] = says[w.verdict] ?? [
+        'warn',
+        'its strongest pairs disagree with the model: its capture may be in the wrong place',
+      ]
+      log(`  ${nameOf(w.uuid)}: ${w.verdict === 'rig' ? '' : `${fitting(w.support)}; `}${what}`, level, 'Sparse')
+    }
+  }
+
+  // After cameras moved: their observations that do not fit the new places go, those that do
+  // are added, the pairs they are in are triangulated, and photos without a camera get
+  // another try, before the model is adjusted. → the photos that came in
+  async function settle(moved) {
+    const imgs = [...moved].map((u) => ids.img(u))
+    const points = new Set()
+    tracks.forEachPoint((p) => {
+      if (imgs.some((img) => tracks.viewKp(p, img) >= 0)) points.add(p)
+    })
     const run = { tracks, ids, cameras, keypointsAt }
     filterTracks({
       ...run,
@@ -247,7 +319,16 @@ async function recheckRegistrations({
       minTriAngleDeg: cfg.filterMinTriAngleDeg,
       triangulate: triangulateDlt,
     })
-    await solveAgain('post-check bundle adjustment (weak cameras placed again)')
+    const before = new Set(cameras.keys())
+    if (photosOut()) await reregister()
+    await solveAgain('post-check bundle adjustment (cameras placed again)')
+    return [...cameras.keys()].filter((u) => !before.has(u))
+  }
+
+  async function leaveOut(uuids) {
+    for (const uuid of uuids) if (cameras.has(uuid)) deregisterCamera({ uuid, cameras, registeredUuids, tracks, ids })
+    refreshTracks()
+    await runBundleAdjust('post-check bundle adjustment (outliers left out)', cfg.baIterations, 'none', { warm: true })
   }
 }
 
@@ -855,6 +936,8 @@ export async function reconstructSingleModel(input, hooks = {}) {
     // nothing, and their pose follows the capture's.
     const registrationCheck = await recheckRegistrations({
       protect: rig ? new Set([...(extension?.fixed ?? []), ...rig.bandUuids()]) : (extension?.fixed ?? null),
+      inRig: rig ? (u) => rig.captureOf(u) >= 0 : undefined,
+      photosOut: () => imgs.some((img) => !cameras.has(img.uuid)),
       cfg,
       cameras,
       tracks,

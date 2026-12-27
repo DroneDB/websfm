@@ -1,16 +1,18 @@
 import init, { match_descriptors } from '../../wasm/matching/matching.js'
 import { descriptorsAsFloat } from './siftDescriptors.js'
-import { initAndWarmUp } from '../wasmWarmUp.js'
+import { beginWarmUp, initAndWarmUp } from '../wasmWarmUp.js'
 
-// The warm-up (core/wasmWarmUp.js): 256 made-up descriptors against a slightly changed
-// copy of them, so that there are matches to keep and to cross-check.
+// The warm-up (core/wasmWarmUp.js): 256 made-up byte descriptors against a slightly changed
+// copy of them, so that there are matches to keep and to cross-check. Widened as stored ones
+// are, they take the matcher's integer path, the one SIFT takes.
 const ensureWasm = initAndWarmUp(init, () => {
   const dim = 128
-  const a = new Float32Array(256 * dim)
+  const a = new Uint8Array(256 * dim)
   for (let i = 0; i < a.length; i++) a[i] = Math.imul(i + 1, 2654435761) >>> 24
-  const b = a.map((v, i) => v + (i % 7))
-  match_descriptors(a, b, dim, 0.8, true)
+  const b = a.map((v, i) => Math.min(255, v + (i % 7)))
+  match_descriptors(descriptorsAsFloat(a), descriptorsAsFloat(b), dim, 0.8, true)
 })
+export const beginMatcher = () => beginWarmUp(ensureWasm)
 
 /**
  * Brute-force descriptor matching with Lowe's ratio test.

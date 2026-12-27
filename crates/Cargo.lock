@@ -324,6 +324,7 @@ version = "0.1.0"
 dependencies = [
  "nalgebra",
  "poisson_reconstruction",
+ "rayon",
  "wasm-bindgen",
 ]
 
@@ -450,6 +451,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ortho"
+version = "0.1.0"
+dependencies = [
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "parry3d-f64"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -494,6 +502,7 @@ dependencies = [
  "nalgebra",
  "nalgebra-sparse",
  "parry3d-f64",
+ "rayon",
 ]
 
 [[package]]

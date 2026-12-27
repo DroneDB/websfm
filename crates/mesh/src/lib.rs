@@ -1,4 +1,4 @@
-// Screened Poisson surface reconstruction → WASM. Wraps the vendored (rayon-free)
+// Screened Poisson surface reconstruction → WASM. Wraps the vendored
 // `poisson_reconstruction` crate behind flat-buffer wasm-bindgen entry points,
 // matching the byte-buffer style of the other crates. Input is the dense cloud's
 // oriented per-point normals (the reused PatchMatch plane normals) plus an optional
@@ -31,6 +31,67 @@ use nalgebra::{Point3, Vector3};
 use poisson_reconstruction::{PoissonBuilder, PoissonReconstruction};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
+
+// The threaded build's pool (feature `threads`). JS gives each thread a worker that shares
+// this module's memory and calls `pool_thread`, which waits, and then makes the pool
+// (`pool_new`, which returns once every thread runs). The workers are JS's own, so that a
+// thread which traps is caught where it runs and the caller, which waits for it, can be
+// ended. The pool is the module's own and not rayon's global one, which never ends: after
+// `pool_end` every `pool_thread` returns, and no worker is left blocked in a wait.
+#[cfg(all(feature = "threads", target_arch = "wasm32"))]
+mod pool {
+    use std::sync::{Condvar, Mutex};
+    use wasm_bindgen::prelude::*;
+
+    // The threads of the pool that no worker runs yet, and the workers' wait for one.
+    static WAITING: Mutex<Vec<rayon::ThreadBuilder>> = Mutex::new(Vec::new());
+    static MADE: Condvar = Condvar::new();
+    static POOL: Mutex<Option<rayon::ThreadPool>> = Mutex::new(None);
+
+    /// A pool of `n` threads, on which the solves after this run.
+    #[wasm_bindgen]
+    pub fn pool_new(n: u32) {
+        super::keep_panic_messages();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n as usize)
+            .spawn_handler(|thread| {
+                WAITING.lock().unwrap().push(thread);
+                MADE.notify_one();
+                Ok(())
+            })
+            .build();
+        *POOL.lock().unwrap() = Some(pool.expect("the pool of the solve"));
+    }
+
+    /// Run one thread of the pool on the calling worker, until `pool_end`.
+    #[wasm_bindgen]
+    pub fn pool_thread() {
+        let waiting = WAITING.lock().unwrap();
+        let thread = MADE.wait_while(waiting, |w| w.is_empty()).unwrap().pop();
+        if let Some(thread) = thread {
+            thread.run();
+        }
+    }
+
+    /// Tell the threads to end. It does not wait for them.
+    #[wasm_bindgen]
+    pub fn pool_end() {
+        drop(POOL.lock().unwrap().take());
+    }
+
+    /// `work` on a thread of the pool, while the caller waits.
+    pub fn on_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+        POOL.lock().unwrap().as_ref().expect("pool_new comes first").install(work)
+    }
+}
+#[cfg(all(feature = "threads", target_arch = "wasm32"))]
+use pool::on_pool;
+
+/// Without a pool of its own the module works where it is called.
+#[cfg(not(all(feature = "threads", target_arch = "wasm32")))]
+fn on_pool<R>(work: impl FnOnce() -> R) -> R {
+    work()
+}
 
 // Density estimation runs this many octree levels coarser than max depth — a couple
 // of levels back keeps the kernel robust to sampling holes without losing detail.
@@ -174,7 +235,7 @@ pub fn poisson_mesh(
     trim_dist: f32,
 ) -> Vec<u8> {
     let opts = MeshOptions { trim_dist: trim_dist as f64, ..Default::default() };
-    poisson_mesh_with(pos, nrm, &[], max_depth, screening, &opts).0
+    on_pool(|| poisson_mesh_with(pos, nrm, &[], max_depth, screening, &opts)).0
 }
 
 /// [`poisson_mesh`] with support weights and the full cleanup. Rust-side entry for the
@@ -358,8 +419,10 @@ impl PoissonMesher {
         if n == 0 || nrm.len() < n * 3 || max_depth == 0 {
             return PoissonMesher { builder: None, weights: Vec::new(), stats: MeshStats::default() };
         }
-        let (points, normals) = to_nalgebra(pos, nrm);
-        let builder = new_builder(&points, &normals, max_depth as usize, screening as f64);
+        let builder = on_pool(|| {
+            let (points, normals) = to_nalgebra(pos, nrm);
+            new_builder(&points, &normals, max_depth as usize, screening as f64)
+        });
         PoissonMesher { builder: Some(builder), weights: to_weights(wgt, n), stats: MeshStats::default() }
     }
 
@@ -382,8 +445,10 @@ impl PoissonMesher {
         if n == 0 || nrm.len() < n * 3 || max_depth == 0 || !grid_ok {
             return PoissonMesher { builder: None, weights: Vec::new(), stats: MeshStats::default() };
         }
-        let (points, normals) = to_nalgebra(pos, nrm);
-        let builder = new_builder_on_grid(&points, &normals, max_depth as usize, screening as f64, grid);
+        let builder = on_pool(|| {
+            let (points, normals) = to_nalgebra(pos, nrm);
+            new_builder_on_grid(&points, &normals, max_depth as usize, screening as f64, grid)
+        });
         PoissonMesher { builder: Some(builder), weights: to_weights(wgt, n), stats: MeshStats::default() }
     }
 
@@ -396,7 +461,7 @@ impl PoissonMesher {
     /// Solve the next multigrid layer (coarsest first). Returns `true` while more layers
     /// remain. A no-op (`false`) once every layer is solved or on a degenerate build.
     pub fn solve_step(&mut self) -> bool {
-        self.builder.as_mut().is_some_and(|b| b.solve_step())
+        self.builder.as_mut().is_some_and(|b| on_pool(|| b.solve_step()))
     }
 
     /// Solve any remaining layers, then extract, clean up (see [`MeshOptions`]; each
@@ -420,8 +485,10 @@ impl PoissonMesher {
             min_component_share: min_component_share as f64,
             median_support: if median_support.is_finite() { median_support } else { 0.0 },
         };
-        let (poisson, points, iso) = builder.finish_weighted(&self.weights);
-        let (bytes, stats) = finalize_mesh(&poisson, &points, &self.weights, iso, &opts);
+        let (bytes, stats) = on_pool(|| {
+            let (poisson, points, iso) = builder.finish_weighted(&self.weights);
+            finalize_mesh(&poisson, &points, &self.weights, iso, &opts)
+        });
         self.stats = stats;
         bytes
     }
@@ -1255,6 +1322,34 @@ mod tests {
 
     // A sphere with an unobserved cap: density trimming opens the bridged cap, hole
     // refill closes it again; without refill the trimmed mesh has a boundary.
+    // The pool changes nothing: the same solution of every level and the same bytes on 2, 4
+    // and 8 threads as on 1, where the solve takes the loops of the build without threads.
+    // A thinned cap puts samples on coarser levels, so that both ways of walking a sample's
+    // reach run.
+    #[cfg(feature = "threads")]
+    #[test]
+    fn mesh_is_the_same_on_any_number_of_threads() {
+        let mut rng = Rng(5);
+        let (mut pos, mut nrm) = (Vec::new(), Vec::new());
+        sphere_samples(9000, 0.004, &mut rng, |_, y, _| y > 0.5, &mut pos, &mut nrm);
+        sphere_samples(400, 0.004, &mut rng, |_, y, _| y <= 0.5, &mut pos, &mut nrm);
+        let (points, normals) = to_nalgebra(&pos, &nrm);
+        let opts = MeshOptions { density_ratio: 0.1, hole_area_ratio: 0.1, min_component_share: 0.01, ..Default::default() };
+        let solve = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                let (poisson, points, iso) = new_builder(&points, &normals, 6, 4.0).finish_weighted(&[]);
+                let levels: Vec<u64> = poisson.layer_weights().concat().iter().map(|w| w.to_bits()).collect();
+                (levels, finalize_mesh(&poisson, &points, &[], iso, &opts).0)
+            })
+        };
+        let one = solve(1);
+        assert!(decode(&one.1).1 > 1000, "no surface");
+        for threads in [2, 4, 8] {
+            assert!(solve(threads) == one, "{threads} threads differ");
+        }
+    }
+
     #[test]
     fn hole_refill_closes_a_bridged_cap() {
         let mut rng = Rng(7);

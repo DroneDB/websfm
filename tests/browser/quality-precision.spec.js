@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // precisionSummary) and lens correlations: the section renders in full, approximate and
 // without a precision, in English and German. Only a render catches a name shadowed in
 // the section's script.
-const fixture = readFileSync(new URL('../fixtures/projects/v1/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
 
 test('Quality Report shows the precision, the control check and correlated lens terms', async ({ page }, info) => {
   const errors = []

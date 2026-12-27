@@ -34,8 +34,13 @@ Changes of the DroneDB build only (`VITE_HUB_BUILD=1`):
 The folders are in [ARCHITECTURE.md](ARCHITECTURE.md#the-dronedb-build). Keep the changes
 small, so that taking a new upstream version stays easy.
 
-`version` in `package.json` stays the upstream version. It is written into project files,
-so upstream opens ours. Photos that a file leaves in a dataset are not in it
+`version` in `package.json` stays the upstream version. The project format is the fork's
+own, numbered from 1000: upstream refuses a project of the fork as newer, and the fork
+refuses upstream's. Until the first public release only the current format opens, with no
+migrations; from that release on, the core data of a project are migrated, and what a step
+can make again is made again, not converted
+([project-format.md](docs/project-format.md#changing-the-format)). Photos that a file leaves
+in a dataset are not in it
 ([project-format.md](docs/project-format.md#the-document-of-a-file-in-a-dataset)).
 
 ## Build and pack
@@ -91,9 +96,11 @@ with the version in `package.json`, so it deploys nothing.
    sources: a text that upstream renamed finds nothing.
 5. A new kind of project file goes into the list in `src/core/io/projectArchive.js`,
    or a save into a dataset leaves it out.
-6. `npm ci`, `npm run check`, `npm run pack:hub`. The last one runs `check-release` on the
+6. Keep the fork's project format: do not take upstream's format number, migration steps
+   or saved-project fixtures.
+7. `npm ci`, `npm run check`, `npm run pack:hub`. The last one runs `check-release` on the
    DroneDB build. Then run the browser tests of the fork.
-7. Raise the build number and do the release checklist.
+8. Raise the build number and do the release checklist.
 
 ## Build number
 
@@ -106,25 +113,6 @@ with the version in `package.json`, so it deploys nothing.
 Each project file saved to a dataset records the number, and a build refuses a file with a
 higher one. A restart at 1 would let an older build open files of a newer one. For the same
 reason, a Hub that goes back to an older build cannot open files that the newer one saved.
-
-## Candidates for upstream
-
-Offer these as small pull requests without DroneDB code. A release does not wait for them.
-
-- the reader and writer of `gcp_list.txt`, with check points;
-- marks that fit several photos wait for the user;
-- the tie point weight and the rig after an edit;
-- the accuracy of a pose after a change of the coordinate system, which dropped the georeference
-  at the next reload;
-- the accuracy of GCPs in a project in degrees, which counted as none;
-- the question about a project that another tab has open, in place of an error;
-- the mesh fallback: 64-bit solver, then a lower quality;
-- classification of large clouds in tiles, without the voxel limit, and the correct read of
-  their classes after a reopen;
-- the DEM that waits for the point cloud index;
-- later, in a general form: photos from a list of addresses, and a second place to save to.
-
-The DroneDB client, the build flag, the stubs and the capacity limits stay in the fork.
 
 ## Release checklist
 

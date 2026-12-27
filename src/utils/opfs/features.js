@@ -88,11 +88,10 @@ export async function loadColors(projectId, uuid) {
 
 // ── Descriptors ───────────────────────────────────────────────────────────────
 // descriptors/{uuid}.u8: SIFT as uint8 RootSIFT (N×128 bytes, × 512: COLMAP's rule,
-// core/features/siftDescriptors.js), since 2026-11. descriptors/{uuid}.bin: Float32
-// (N×dim floats): the learned detectors', and SIFT detected before then. The file name
-// says the encoding, so an older project reads as it always did and no record needs a
-// stamp; an image has one of the two (saving one removes the other). Not loaded into the
-// image object: fetched on demand when matching.
+// core/features/siftDescriptors.js). descriptors/{uuid}.bin: Float32 (N×dim floats): the
+// learned detectors'. The file name says the encoding; an image has one of the two
+// (saving one removes the other). Not loaded into the image object: fetched on demand
+// when matching.
 const DESC_FILES = Object.freeze({ u8: '.u8', f32: '.bin' })
 
 export async function saveDescriptors(projectId, uuid, descriptors) {
@@ -104,6 +103,18 @@ export async function saveDescriptors(projectId, uuid, descriptors) {
     // loadDescriptors picks by its time.
     await removeFileIn(dir, uuid + (bytes ? DESC_FILES.f32 : DESC_FILES.u8))
   })
+}
+
+// The uuids that have a descriptor file: one directory listing, no file opened.
+export async function listDescriptorFiles(projectId) {
+  const uuids = new Set()
+  try {
+    const dir = await getSubDir(projectId, 'descriptors')
+    for await (const name of dir.keys()) uuids.add(name.replace(/\.(u8|bin)$/, ''))
+  } catch {
+    /* no directory ⇒ none */
+  }
+  return uuids
 }
 
 async function descriptorFile(dir, name) {
@@ -145,15 +156,14 @@ export async function deleteDescriptors(projectId, uuid) {
 // One packed binary document, `matches/matches.json` + its generation buffers
 // (layout: core/features/matchStorage.js). Written whole by the store (coalesced);
 // a buffer passed as `{ reuse }` keeps an earlier generation's file, so excluding a
-// pair rewrites only the flags.
+// pair rewrites only the flags. The store tracks the save (utils/persistence.js), as only it
+// can do a failed one again: these buffers can be slices of a file that is gone by then.
 
 export async function saveMatchDocument(projectId, meta, buffers) {
-  return trackPersistence('saveMatchDocument:' + String(projectId), async () =>
-    persistenceLock(`matches:${projectId}`, async () => {
-      const dir = await getSubDir(projectId, 'matches')
-      return writeBinaryDocument(dir, 'matches.json', meta, buffers, { writeJson, writeBin })
-    }),
-  )
+  return persistenceLock(`matches:${projectId}`, async () => {
+    const dir = await getSubDir(projectId, 'matches')
+    return writeBinaryDocument(dir, 'matches.json', meta, buffers, { writeJson, writeBin })
+  })
 }
 
 // The document's INDEX — every column except the matches themselves — plus the
@@ -178,20 +188,6 @@ export async function loadMatchIndex(projectId, indexKeys) {
     delete meta.binaryFiles
     return { meta, buffers, files, matchesFile }
   })
-}
-
-// A project saved before the packed document (format 1) kept one JSON file per pair,
-// matches/<idA>--<idB>.json. This version no longer reads them; the count lets the
-// match restore say so instead of opening the project without its matches in silence.
-export async function countLegacyPairFiles(projectId) {
-  try {
-    const dir = await getSubDir(projectId, 'matches')
-    let n = 0
-    for await (const name of dir.keys()) if (/--.+\.json$/.test(name)) n++
-    return n
-  } catch {
-    return 0
-  }
 }
 
 // The committed matches column of one generation, as a File (see loadMatchIndex).

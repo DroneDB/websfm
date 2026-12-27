@@ -83,7 +83,7 @@ test('an orthophoto exports its seamlines as a GeoPackage', async ({ page }) => 
 
 // A real run on the saved five-photo Aukerman project: the ortho worker keeps the
 // source index, the project saves it and reads it back.
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 test('a mosaicked orthophoto keeps its source index through a save', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'one browser is enough')

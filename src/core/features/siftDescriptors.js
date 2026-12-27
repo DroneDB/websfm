@@ -1,5 +1,4 @@
-// SIFT descriptor space — which normalisation a stored descriptor buffer is in, and
-// the one conversion between them.
+// SIFT descriptor space, and the stored encoding of it.
 //
 // The crate emits classic SIFT: L2-normalised, clamped at 0.2, re-normalised. websfm
 // stores and matches **RootSIFT** (Arandjelović & Zisserman 2012, COLMAP's default
@@ -9,26 +8,18 @@
 // similar-looking texture. The result is still unit-L2, so every distance and
 // ratio-test path is unchanged.
 //
-// RootSIFT is a pure function of the stored L2 vector, so a project detected before
-// the switch needs no re-detection: matching converts its descriptors on load
-// (`toMatchSpace`). Mixing the two spaces without converting would be silent garbage:
-// the ratio test still passes, just on the wrong distances. That is why the space is
-// stamped on the image (`descNorm`) rather than inferred from the settings.
-//
-// **Stored as one byte per value** (since 2026-11): RootSIFT × 512, rounded, clamped at
-// 255 (`rootSiftToU8`), COLMAP's own rule, so a COLMAP database round-trips its bytes
+// **Stored as one byte per value**: RootSIFT × 512, rounded, clamped at 255
+// (`rootSiftToU8`), COLMAP's own rule, so a COLMAP database round-trips its bytes
 // unchanged. 128 B a keypoint instead of 512. RootSIFT values are non-negative and, out
 // of the crate's clamped SIFT, at most ~0.29 (PUTI at 4,000 px, 384 k rows: max 0.285,
 // none clamped), so the rounding error is 5.6e-4 RMS per value, ~0.3 % of a typical
 // nearest-neighbour distance; on adjacent PUTI photos 0.06 % of the ratio-test
-// putatives changed. A Uint8Array is always RootSIFT (nothing writes L2 as bytes);
-// a Float32Array is an older project's, stamped as above. Matching widens the bytes
-// (`descriptorsAsFloat`, ÷ 512, exact in a float): every dot product of two widened
-// rows is then a multiple of 2⁻¹⁸ below 2⁶, so it is exact in Float32 whatever the
-// summation order, and the WebGPU and WASM matchers agree bit for bit.
-
-/** Normalisation stamps for SIFT descriptors. */
-export const SIFT_DESC_NORM = Object.freeze({ L2: 'l2', ROOT: 'root' })
+// putatives changed. A Uint8Array is always RootSIFT (nothing writes L2 as bytes); a
+// Float32Array is a learned detector's. The WASM matcher widens the bytes
+// (`descriptorsAsFloat`, ÷ 512, exact in a float): every dot product of two widened rows
+// is then a multiple of 2⁻¹⁸ below 2⁶, so it is exact in Float32 whatever the summation
+// order. The WebGPU matcher takes integer dot products of the bytes, the same numbers
+// × 2¹⁸, so the two agree bit for bit.
 
 /**
  * RootSIFT in place: each `dim`-wide row becomes sqrt(row / L1(row)). SIFT rows are
@@ -49,43 +40,13 @@ export function rootSiftInPlace(desc, dim = 128) {
   return desc
 }
 
-/**
- * The normalisation an image's stored SIFT descriptors are in, or null for a
- * non-SIFT detector. An explicit `descNorm` stamp wins. Unstamped websfm detections
- * predate RootSIFT, so they are 'l2'. Features imported from a COLMAP database are
- * already RootSIFT, since that is COLMAP's default normalisation.
- *
- * @param {{detector?: string|null, descNorm?: string|null, detectSettings?: object|null}} img
- * @returns {'l2'|'root'|null}
- */
-export function siftDescNorm(img) {
-  if ((img?.detector ?? 'sift') !== 'sift') return null
-  if (img.descNorm === SIFT_DESC_NORM.ROOT || img.descNorm === SIFT_DESC_NORM.L2) return img.descNorm
-  return img.detectSettings?.source === 'colmap' ? SIFT_DESC_NORM.ROOT : SIFT_DESC_NORM.L2
-}
-
-/**
- * Descriptors in the space matching runs in: RootSIFT for SIFT, untouched for every
- * other detector. A legacy L2 buffer is converted into a NEW array, because the
- * caller's buffer may be the image's live in-memory copy; converting that in place
- * would double-convert on the next run.
- *
- * @param {Float32Array|null} desc
- * @param {object} img  image record (see `siftDescNorm`)
- * @param {number} [dim]
- */
-export function toMatchSpace(desc, img, dim = 128) {
-  if (!desc || desc instanceof Uint8Array || siftDescNorm(img) !== SIFT_DESC_NORM.L2) return desc
-  return rootSiftInPlace(desc.slice(), dim)
-}
-
 /** The scale of stored uint8 RootSIFT: byte = round(value × 512), clamped at 255. */
 export const SIFT_U8_SCALE = 512
 
 /**
  * Descriptors as floats, for the matchers and retrieval: stored uint8 RootSIFT widened
- * (byte ÷ 512) into a new Float32Array; a Float32Array (learned descriptors, an older
- * project's SIFT) passes through. Null stays null.
+ * (byte ÷ 512) into a new Float32Array; a Float32Array (learned descriptors) passes
+ * through. Null stays null.
  *
  * @param {Float32Array|Uint8Array|null} desc
  * @returns {Float32Array|null}

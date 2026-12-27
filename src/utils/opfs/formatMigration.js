@@ -4,9 +4,7 @@
 //
 // Restart-safe. Before it changes anything it writes `internal/format-migration.json`,
 // listing the documents the project had, and a copy of each as
-// `internal/backups/<path>.v<from>.bak`. (Before format version 3 both sat next to the
-// documents, where an interrupted older run's are still found.) project.json
-// is written last, with the new version. A tab that dies partway leaves the old version
+// `internal/backups/<path>.v<from>.bak`. project.json is written last, with the new version. A tab that dies partway leaves the old version
 // in project.json, so the next open runs the migration again, from the copies and the
 // list rather than from the half-migrated documents. The copies stay afterwards, so a bad
 // migration can still be undone by hand.
@@ -88,8 +86,7 @@ export async function migrateProjectFormat(
     persistenceLock(`project:${projectId}`, async () => {
       const root = await getProjectDir(projectId)
       const internal = await dirAt(root, INTERNAL_DIR, true)
-      // An older version's interrupted run left its list at the folder's top.
-      const state = (await readJson(internal, STATE)) ?? (await readJson(root, STATE))
+      const state = await readJson(internal, STATE)
       const resumed = state?.from === from && Array.isArray(state.present)
       const paths = await expandDocuments(root, planDocuments(plan), from)
       if (resumed) for (const p of state.present) if (!paths.includes(p)) paths.push(p)
@@ -108,9 +105,7 @@ export async function migrateProjectFormat(
           continue
         }
         const backups = await dirOrNull(root, backupsOf(dir))
-        const kept =
-          (backups ? await readJson(backups, backupName(name, from)) : null) ??
-          (handle ? await readJson(handle, backupName(name, from)) : null)
+        const kept = backups ? await readJson(backups, backupName(name, from)) : null
         if (kept != null || !handle) {
           docs[path] = kept ?? null
           continue
@@ -132,11 +127,7 @@ export async function migrateProjectFormat(
       for (const path of present) {
         const { dir, name } = splitDocumentPath(path)
         const backups = await dirAt(root, backupsOf(dir), true)
-        const legacy = await dirOrNull(root, dir)
-        if (
-          (await readJson(backups, backupName(name, from))) == null &&
-          (legacy ? await readJson(legacy, backupName(name, from)) : null) == null
-        )
+        if ((await readJson(backups, backupName(name, from))) == null)
           await writeJson(backups, backupName(name, from), docs[path])
       }
 
@@ -154,7 +145,6 @@ export async function migrateProjectFormat(
       }
       await writeJson(root, 'project.json', next['project.json'])
       await internal.removeEntry(STATE).catch(ignoreMissing)
-      await root.removeEntry(STATE).catch(ignoreMissing)
       return { data: next['project.json'], notes }
     }),
   )

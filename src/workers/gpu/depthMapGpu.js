@@ -20,6 +20,7 @@ import { DENSE_TUNING } from '../../core/tuning.js'
 const workCost = new WeakMap() // GPUDevice → Map(mode → ms per workgroup per source)
 import shaderSrc from './patchmatch.wgsl?raw'
 import { maskTexels } from './maskTexels.js'
+import { createPlaneCache } from './planeCache.js'
 
 const pipelineCache = new WeakMap() // GPUDevice → Promise<{ pipeline, sampler }>
 const needsDrain = new WeakSet() // GPUDevice whose previous map threw before settling its queue
@@ -71,11 +72,20 @@ export async function prepareDepthMapGPU() {
   return { waitMs }
 }
 
+// The photos, their masks and (geometric pass) their depth planes, on the GPU between the
+// calls of a run, so that each is uploaded once while it fits (planeCache.js).
+const planes = createPlaneCache()
+
+/** Keep a run's shared planes on the GPU, up to `bytes` (0: upload them in every call). */
+export function keepSourcePlanes(bytes) {
+  planes.start(bytes)
+}
+
 function uploadGray(device, gray, w, h) {
   const tex = device.createTexture({
     size: [w, h],
     format: 'r8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
   })
   writeR8TextureLayerChunked(device, tex, gray, w, h, 0)
   return tex
@@ -115,30 +125,110 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
   dv.setFloat32(o + 88, t[2], true)
 }
 
+// Calls submit their GPU work one at a time, in the order they were made: a run that works
+// on two maps at once (workers/ops/dense.js) shares the device's error scopes and band
+// timing. A call gives up its turn once all its work, the copy for the readback too, is
+// submitted, so the next one's passes queue behind it while it reads back; `opts.onQueued`
+// is told then. Not where the browser is slow to report finished work (Firefox): there the
+// next call's uploads would be queued behind running passes, which its staging memory does
+// not stand (upload.js), so the turn is kept to the end.
+//
+// A call that fails with another on the device, or with planes kept on it, is made once
+// more alone: the other is waited for and the kept planes are given up first. A lost device
+// is then a new one. The run is told (watchRetries), and goes on with one map at a time and
+// nothing kept, so that whatever failed cannot come back with every pair of maps.
+let gpuTurn = Promise.resolve()
+const running = new Set() // the calls from their turn to their end: { shared, done }
+let onRetry = null // the run's listener of calls made again
+
+/** Tell `listener(error)` of each call that is made once more (null: nobody). */
+export function watchRetries(listener) {
+  onRetry = listener
+}
+
 export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
+  const args = [refGray, refW, refH, refK, sources, opts]
+  try {
+    return await inTurn(args, false)
+  } catch (err) {
+    if (!err?.tryAlone) throw err
+    console.warn?.('depth maps: GPU error; trying the call once more, alone', err)
+    onRetry?.(err)
+    return inTurn(args, true)
+  }
+}
+
+async function inTurn(args, alone) {
+  const before = gpuTurn
+  let release
+  gpuTurn = new Promise((resolve) => (release = resolve))
+  await before
+  try {
+    if (alone) {
+      await Promise.allSettled([...running].map((c) => c.done))
+      planes.start(0)
+    }
+    const call = { shared: running.size > 0, done: null }
+    for (const other of running) other.shared = true
+    running.add(call)
+    // `early`: give the turn up before the readback, which a call made alone does not.
+    call.done = depthMapNow(...args, (waitMs) => !alone && !waitMs && release())
+    try {
+      return await call.done
+    } catch (err) {
+      if (!alone && (call.shared || planes.bytes > 0) && err instanceof Object) err.tryAlone = true
+      throw err
+    } finally {
+      running.delete(call)
+    }
+  } finally {
+    release()
+  }
+}
+
+// The call itself, in its turn; `queuedAll(waitMs)` once all its GPU work is submitted.
+async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) {
   const state = await ensureDevice()
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
   // would be skipped; an error computes it on the CPU (workers/ops/depthBackend.js).
-  if (!state) throw new Error(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
+  if (!state) {
+    const gone = new Error(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
+    gone.deviceLost = true
+    throw gone
+  }
   // Every buffer and texture the map makes is destroyed however the run ends: a failed
   // GPU run falls back to the CPU (workers/ops/dense.js), and its state and cost buffers
   // (20 bytes a pixel) would otherwise hold GPU memory until a garbage collection. An
   // error scope a pre-flight throw left open is popped too.
   const owned = []
   const scopes = { open: 0 }
+  const onQueued = (waitMs) => {
+    queuedAll(waitMs)
+    opts.onQueued?.()
+  }
   try {
     if (needsDrain.has(state.device)) {
       needsDrain.delete(state.device)
       await state.device.queue.onSubmittedWorkDone().catch(() => {})
     }
-    return await depthMapOnDevice(state, (r) => (owned.push(r), r), scopes, refGray, refW, refH, refK, sources, opts)
+    planes.newCall(state.device)
+    const own = (r) => (owned.push(r), r)
+    const given = { ...opts, onQueued }
+    return await depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, given)
   } catch (err) {
     needsDrain.add(state.device)
-    // Name why the browser dropped the device, when it did, in the error the log shows.
+    // Name why the browser dropped the device, when it did, in the error the log shows; it
+    // can reject a readback before it says that the device is lost.
     const lost = await lossDetailSoon()
-    if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
-    throw err
+    // A new error, as a failed readback's DOMException does not let its message be changed.
+    const said =
+      lost && err instanceof Error && !err.message.includes('device lost')
+        ? new Error(err.message + lost, { cause: err })
+        : err
+    // For the count of GPU errors (workers/ops/depthBackend.js): one loss is one error.
+    if (state.lossInfo && said instanceof Object) said.deviceLost = true
+    throw said
   } finally {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
@@ -180,6 +270,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     srcDepth = null,
     geomWeight = 0,
     geomMax = 5,
+    onQueued,
   } = opts
   const acmh = viewSelection === 'acmh'
   // Mirror mvs.rs's depth-range guards (dmin ≥ 1e-4, dmax ≥ dmin·1.001) so the GPU
@@ -219,7 +310,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   device.pushErrorScope('validation')
   scopes.open = 2
 
-  const refTex = own(uploadGray(device, refGray, refW, refH))
+  // A plane's GPU texture from the cache, or null.
+  const held = (plane, w, h) => planes.get(plane, w * h, () => uploadGray(device, plane, w, h))
+  const refTex = held(refGray, refW, refH) ?? own(uploadGray(device, refGray, refW, refH))
 
   // ── Sources as a texture_2d_array: each in its own maxW×maxH layer ─────────
   const srcArrTex = own(
@@ -229,9 +322,16 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     }),
   )
-  srcList.forEach((s, layer) => {
-    writeR8TextureLayerChunked(device, srcArrTex, s.gray, s.w, s.h, layer)
-  })
+  // One source's plane into its layer: copied on the GPU when the cache holds it. Each
+  // copy is submitted at once, before a later plane may push this one out of the cache.
+  const toLayer = (array, plane, w, h, layer) => {
+    const tex = held(plane, w, h)
+    if (!tex) return writeR8TextureLayerChunked(device, array, plane, w, h, layer)
+    const copy = device.createCommandEncoder()
+    copy.copyTextureToTexture({ texture: tex }, { texture: array, origin: [0, 0, layer] }, [w, h, 1])
+    device.queue.submit([copy.finish()])
+  }
+  srcList.forEach((s, layer) => toLayer(srcArrTex, s.gray, s.w, s.h, layer))
 
   // ── Source exclusion masks (frame/fiducials), same layer layout ────────────
   // Always created (the shader binding is mandatory); layers for unmasked sources
@@ -253,7 +353,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     if (!mt) maskTexelCache.set(s.mask, (mt = maskTexels(s.mask, s.w, s.h)))
     const { texels, clear: rect } = mt
     clear[layer] = rect
-    writeR8TextureLayerChunked(device, srcMaskTex, texels, s.w, s.h, layer)
+    toLayer(srcMaskTex, texels, s.w, s.h, layer)
   })
 
   const bilOn = sigmaColor > 0 && sigmaSpatial > 0
@@ -306,24 +406,53 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   }
   const seedNBuf = storageOf(hasSeedN ? seedNormals : new Float32Array(4))
   const priorBuf = storageOf(hasPrior ? prior : new Float32Array(4))
-  // The sources' first-pass depths, one maxW×maxH layer each (the srcArrTex layout).
-  let srcDepthArr = new Float32Array(4)
+  // The sources' first-pass depths, one maxW×maxH layer each (the srcArrTex layout): a
+  // source without one, and every row's rest, stay zero.
+  const layer = maxW * maxH
+  const depthBytes = geomOn ? 4 * layer * nSrc : 16
   if (geomOn) {
-    const layer = maxW * maxH
-    srcDepthArr = new Float32Array(layer * nSrc)
-    srcList.forEach((s, l) => {
-      const d = srcDepth[l]
-      if (d) for (let y = 0; y < s.h; y++) srcDepthArr.set(d.subarray(y * s.w, (y + 1) * s.w), l * layer + y * maxW)
-    })
     const cap = Math.min(device.limits.maxStorageBufferBindingSize ?? Infinity, device.limits.maxBufferSize ?? Infinity)
-    if (srcDepthArr.byteLength > cap) {
+    if (depthBytes > cap) {
       throw new Error(
-        `source depth planes ${Math.round(srcDepthArr.byteLength / 2 ** 20)} MB exceed the GPU limit ` +
+        `source depth planes ${Math.round(depthBytes / 2 ** 20)} MB exceed the GPU limit ` +
           `${Math.round(cap / 2 ** 20)} MB — lower maxDim or the source count`,
       )
     }
   }
-  const srcDepthBuf = storageOf(srcDepthArr)
+  const srcDepthBuf = own(
+    device.createBuffer({ size: depthBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+  )
+  if (geomOn)
+    srcList.forEach((s, l) => {
+      const d = srcDepth[l]
+      if (!d) return
+      const plane = planes.get(d, 4 * s.w * s.h, () => {
+        const b = device.createBuffer({
+          size: 4 * s.w * s.h,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        })
+        writeBufferChunked(device, b, d.subarray(0, s.w * s.h))
+        return b
+      })
+      // Whole where its rows are the layer's, else row by row.
+      const rows = s.w === maxW ? 1 : s.h
+      const rowPx = s.w === maxW ? s.w * s.h : s.w
+      if (!plane) {
+        // One upload of the source's rows as the layer holds them (a write a row would be
+        // hundreds of submissions for a tile's crops).
+        let held = d.subarray(0, s.w * s.h)
+        if (rows > 1) {
+          held = new Float32Array(maxW * s.h)
+          for (let y = 0; y < rows; y++) held.set(d.subarray(y * s.w, (y + 1) * s.w), y * maxW)
+        }
+        writeBufferChunked(device, srcDepthBuf, held, 4 * l * layer)
+        return
+      }
+      const copy = device.createCommandEncoder()
+      for (let y = 0; y < rows; y++)
+        copy.copyBufferToBuffer(plane, 4 * y * rowPx, srcDepthBuf, 4 * (l * layer + y * maxW), 4 * rowPx)
+      device.queue.submit([copy.finish()])
+    })
   device.queue.writeBuffer(paramsBuf, 0, pbuf)
 
   // ── Per-source pose storage buffer (array<Src>, 96 bytes each) ─────────────
@@ -460,7 +589,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     await device.queue.onSubmittedWorkDone()
     learn(performance.now() - batchStart)
   }
-  const runPass = async (mode, parity, iter) => {
+  // `closing`: the call's last pass. Its last band is not waited on: the readback's map
+  // waits for the queue, and the copy is queued behind the band without a gap.
+  const runPass = async (mode, parity, iter, closing = false) => {
     // A kind of pass of unknown speed is timed alone; a known one joins the batch, so a
     // map pays the browser's wait once per queue of work, not once per kind of pass
     // (each a 100 ms timer in Firefox).
@@ -486,7 +617,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       batchRows += rows
       batch.set(mode, (batch.get(mode) ?? 0) + rows)
       queuedMs += perRow ? perRow * rows : Infinity
-      if (queuedMs >= queueMs) await settle()
+      if (queuedMs >= queueMs && !(closing && row + rows >= gy)) await settle()
       row += rows
     }
   }
@@ -518,12 +649,13 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     throw new Error(`GPU depth-map setup failed: ${gpuErr.message}${suffix}`)
   }
 
+  const final = acmh || hasPrior || geomOn
   for (let it = 0; it < iters; it++) {
     await runPass(1, 0, it)
-    await runPass(1, 1, it)
+    await runPass(1, 1, it, !final && it === iters - 1)
   }
 
-  if (acmh || hasPrior || geomOn) await runPass(2, 0, 0)
+  if (final) await runPass(2, 0, 0, true)
 
   // ── Readback ───────────────────────────────────────────────────────────────
   // Its map waits for the queue, so the last batch is timed by it rather than by one
@@ -538,6 +670,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   enc.copyBufferToBuffer(stateBuf, 0, stateRead, 0, stateBytes)
   enc.copyBufferToBuffer(costBuf, 0, costRead, 0, costBytes)
   device.queue.submit([enc.finish()])
+  onQueued?.(waitMs)
 
   await Promise.all([stateRead.mapAsync(GPUMapMode.READ), costRead.mapAsync(GPUMapMode.READ)])
   if (batchRows) learn(performance.now() - batchStart)

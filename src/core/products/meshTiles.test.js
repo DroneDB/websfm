@@ -311,7 +311,7 @@ describe('generateMesh in tiles', () => {
     const tiled = generateMesh(dense, poissonFn, {
       ...base,
       oneSolveBytes: 1,
-      tileHeapBytes: 200e6,
+      tileHeapBytes: 60e6,
       tileMinCoreOverlaps: 1,
     })
     const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]

@@ -10,28 +10,9 @@ import {
   logSegmentNumber,
 } from '../../core/projectLayout.js'
 
-// internal/log.ndjson (core/projectLayout.js). A project saved before format version 3
-// has it at its top: the first use in a page moves it (FileSystemHandle.move, else a
-// copy), and until that has run the old one is read.
-const adopted = new Set()
+// internal/log.ndjson (core/projectLayout.js).
 async function logDir(projectId, create = false) {
   const root = await getProjectDir(projectId, create)
-  if (!adopted.has(projectId)) {
-    adopted.add(projectId)
-    try {
-      await root.getFileHandle(LOG_NAME)
-      const dir = await root.getDirectoryHandle(INTERNAL_DIR, { create: true })
-      let present = true
-      try {
-        await dir.getFileHandle(LOG_NAME)
-      } catch {
-        present = false
-      }
-      if (!present) await moveFile(root, LOG_NAME, dir)
-    } catch {
-      // No old log, or it could not be moved: the log starts afresh in internal/.
-    }
-  }
   return root.getDirectoryHandle(INTERNAL_DIR, { create })
 }
 

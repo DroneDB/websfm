@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs'
 
 // Sidebar ▸ Sensors (core/sensors/splitSuggestions.js): a camera group whose photos come
 // in two image sizes is marked ⑂, and Split camera group… makes a group per size. The project is the format fixture
-// (tests/fixtures/projects/v1: five photos of one camera), as in disable-images.spec.js.
-const fixture = readFileSync(new URL('../fixtures/projects/v1/aukerman-5.websfm', import.meta.url))
+// (tests/fixtures/projects/v1000: five photos of one camera), as in disable-images.spec.js.
+const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.goto('/')

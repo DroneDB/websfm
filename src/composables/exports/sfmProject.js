@@ -1,7 +1,7 @@
 import { msg } from '../../core/i18n/msg.js'
 import { orientationNumber } from '../../core/io/metadata.js'
 import { toRaw } from 'vue'
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { expectsFilmFrame, makeFrameModelResolver, makeScanCentreToPinhole } from '../../core/sfm/displayFrame.js'
 import { distortionOf, hasDistortion } from '../../core/sfm/distortion.js'
 import { Keypoints, KP_STRIDE, asKeypoints } from '../../core/features/keypoints.js'
@@ -9,22 +9,24 @@ import { buildColmapModel, serializeColmapModelBinParts, serializeColmapModelPar
 import { downloadBlob } from '../../utils/download.js'
 import { partsToBlob } from '../../utils/blobParts.js'
 import { buildNvmParts, buildOpenMvg } from '../../core/io/sfmInterop.js'
-import { rootSiftToU8, siftDescNorm, toMatchSpace } from '../../core/features/siftDescriptors.js'
+import { rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import * as opfs from '../../utils/opfs.js'
 import { imageIdsToPairId } from '../../core/io/colmapDatabase.js'
-import { exportColmapDatabase } from '../../workers/colmapDbClient.js'
+import { disposeColmapDatabase, exportColmapDatabase } from '../../workers/colmapDbClient.js'
 import { zipParts, crc32 } from '../../utils/zip.js'
 import { buildTransformsJson } from '../../core/io/transforms.js'
-import { undistortImage } from '../../workers/computeClient.js'
+import { stopRun as cancelWorkers, throwIfCancelled, undistortImage } from '../../workers/computeClient.js'
 import { toScaledPx } from '../../core/sfm/geometry.js'
-import { pluralize } from '../../core/textFormat.js'
+import { nameList, pluralize } from '../../core/textFormat.js'
+import { showToast } from '../useToasts.js'
 import { hasMovingShutter, rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import { defaultExportName, exportFileName } from '../../core/exportNames.js'
 
 // The SfM project exports, split out of useExports: a COLMAP model (text or
 // binary, optionally with its database and images) and the other interchange
-// formats, and undistorted images in COLMAP `image_undistorter` parity — the one
-// export long enough to run behind the progress bar.
+// formats, and undistorted images in COLMAP `image_undistorter` parity. Both read the
+// project's files for as long as they take, so they hold the runs' slot (the progress
+// card): no run changes those files meanwhile, and no other project opens.
 //
 // Deps are useExports' injected refs and shared helpers.
 export function createSfmProjectExports({
@@ -77,6 +79,41 @@ export function createSfmProjectExports({
       doExportModel({ format: 'transforms', fileName })
       return
     }
+    const run = progress.open(
+      msg('progress.title.sfmProject'),
+      0,
+      () => {
+        cancelWorkers('export cancelled')
+        disposeColmapDatabase()
+      },
+      { indeterminate: true, unit: 'images', source: 'Export' },
+    )
+    if (!run) return
+    let ok = false
+    try {
+      await writeSfmProject(cloud, { format, includeImages, fileName }, run)
+      ok = true
+    } catch (err) {
+      if (!run.aborted.value) throw err
+      log('SfM project export cancelled: no file was written', 'info', 'Export')
+    } finally {
+      await run.close(ok)
+    }
+  }
+
+  // The closing line of an export: a success only when nothing is missing from the file.
+  function closeExport(text, missing) {
+    if (!missing.length) return log(text, 'success', 'Export')
+    log(`${text}. Incomplete: ${missing.join('; ')}`, 'warn', 'Export')
+    showToast(msg('toast.exportIncomplete'), { detail: msg('toast.exportIncompleteDetail'), kind: 'error', ms: 8000 })
+  }
+
+  async function writeSfmProject(cloud, { format, includeImages, fileName }, run) {
+    // The project's own state, once: what follows waits for files.
+    const projectId = projects.isPersisting ? projects.currentProjectId : null
+    const matchEntries = [...matchStore.value.values()]
+    // What the file should hold and does not, for its closing line.
+    const missing = []
     const name = exportFileName(fileName, defaultExportName('colmap', { format, base: projectBase() }))
     const imgByUuid = new Map(images.value.map((im) => [im.uuid, im]))
     const sensorById = new Map(sensors.value.map((sensor) => [sensor.id, sensor]))
@@ -101,7 +138,17 @@ export function createSfmProjectExports({
     // The COLMAP model lists every keypoint of every exported image, so it needs them
     // all at once (the model is still built in memory). Read them from
     // disk here, past the keypoint cache, rather than assume they are resident.
-    for (const im of exportImages) im.keypoints = (await imagesStore.readKeypoints(imgByUuid.get(im.uuid))) ?? []
+    const unread = []
+    for (const im of exportImages) {
+      throwIfCancelled()
+      const source = imgByUuid.get(im.uuid)
+      // Asked before the read, which takes a missing file off the photo's record.
+      const detected = source.kpStatus === 'done' && source.kpCount > 0
+      const kps = await imagesStore.readKeypoints(source)
+      if (!kps && detected) unread.push(im.name)
+      im.keypoints = kps ?? []
+    }
+    if (unread.length) missing.push(`the keypoints of ${nameList(unread)}`)
     const exported = new Set(exportImages.map((im) => im.uuid))
 
     // Every keypoint in its camera's frame. The cameras are PINHOLE (the bundle
@@ -194,50 +241,51 @@ export function createSfmProjectExports({
     })
     if (format === 'nvm') {
       downloadBlob(`${name}.nvm`, partsToBlob(buildNvmParts(model), 'text/plain;charset=utf-8'))
-      log(`NVM export: ${model.images.length} cameras, ${model.points3D.length} points`, 'success', 'Export')
+      closeExport(`NVM export: ${model.images.length} cameras, ${model.points3D.length} points`, missing)
       return
     }
     if (format === 'openmvg') {
       saveJson(buildOpenMvg(model), `${name}.json`)
-      log(`OpenMVG export: ${model.images.length} cameras, ${model.points3D.length} points`, 'success', 'Export')
+      closeExport(`OpenMVG export: ${model.images.length} cameras, ${model.points3D.length} points`, missing)
       return
     }
     if (format === 'database' || format === 'workspace') {
       const imageIdByUuid = new Map(model.images.map((im, i) => [exportImages[i].uuid, im.imageId]))
-      // COLMAP stores RootSIFT ×512 as uint8. A saved project keeps descriptors only
-      // in OPFS (detection drops the in-memory copy), so read them from there; legacy
-      // L2 detections convert exactly as matching does.
+      // COLMAP stores RootSIFT ×512 as uint8, as detection does. A saved project keeps
+      // descriptors only in OPFS (detection drops the in-memory copy), so read them from
+      // there. Deleted ones are made again first; what cannot be is logged, and the export
+      // says how many have none.
+      await imagesStore.restoreDescriptors(exportImages.map((im) => imgByUuid.get(im.uuid)).filter(Boolean), {
+        evenSome: true,
+        shouldCancel: () => run.aborted.value,
+        onProgress: (done, total, label) => run.report(done, total, label),
+      })
+      throwIfCancelled()
       const features = await Promise.all(
         exportImages.map(async (im, i) => {
           const source = imgByUuid.get(im.uuid)
           let descriptors = null
-          if (source && siftDescNorm(source) != null) {
-            const stored =
-              source.descriptors ??
-              (projects.isPersisting ? await opfs.loadDescriptors(projects.currentProjectId, im.uuid) : null)
-            const root = toMatchSpace(stored, source)
-            // Stored bytes are COLMAP's encoding already and go as they are; older
-            // float descriptors are rounded by the same rule.
+          if (source && (source.detector ?? 'sift') === 'sift') {
+            const root = source.descriptors ?? (projectId ? await opfs.loadDescriptors(projectId, im.uuid) : null)
+            // Stored bytes are COLMAP's encoding already and go as they are.
             if (root?.length === im.keypoints.length * 128) descriptors = rootSiftToU8(root)
           }
           return { imageId: model.images[i].imageId, keypoints: im.keypoints, descriptors }
         }),
       )
-      const withDesc = features.filter((f) => f.descriptors).length
-      if (withDesc < features.length) {
-        log(
-          `COLMAP database: descriptors for ${withDesc} of ${pluralize(features.length, 'image')} — the rest ` +
-            'are not SIFT or were not found; COLMAP will need to re-extract them',
-          'warn',
-          'Export',
+      const noDesc = exportImages.filter((_, i) => !features[i].descriptors).map((im) => im.name)
+      if (noDesc.length)
+        missing.push(
+          `the descriptors of ${nameList(noDesc)} (not SIFT, or not there), which COLMAP will need to extract again`,
         )
-      }
       const pairs = []
-      const wanted = [...matchStore.value.values()].filter(
+      const wanted = matchEntries.filter(
         (pair) =>
           pair.status === 'done' && pair.nMatches > 0 && imageIdByUuid.get(pair.idA) && imageIdByUuid.get(pair.idB),
       )
+      if (!wanted.length) missing.push('match pairs, of which the project has none')
       await matchesStore.streamPairMatches(wanted, (pair, m) => {
+        throwIfCancelled()
         const imageIdA = imageIdByUuid.get(pair.idA),
           imageIdB = imageIdByUuid.get(pair.idB)
         const flip = imageIdA > imageIdB
@@ -263,9 +311,10 @@ export function createSfmProjectExports({
         })
       })
       const database = await exportColmapDatabase({ cameras: model.cameras, images: model.images, features, pairs })
+      throwIfCancelled()
       if (format === 'database') {
         downloadBlob(`${name}.db`, database, 'application/vnd.sqlite3')
-        log(`COLMAP database export: ${model.images.length} images, ${pairs.length} match pairs`, 'success', 'Export')
+        closeExport(`COLMAP database export: ${model.images.length} images, ${pairs.length} match pairs`, missing)
         return
       }
       const modelFiles = serializeColmapModelBinParts(model)
@@ -279,21 +328,19 @@ export function createSfmProjectExports({
       // in neither place is named, never left out without a word.
       let imagesIn = 0
       if (includeImages) {
-        const missing = []
+        const lost = []
         for (const im of exportImages) {
+          throwIfCancelled()
           const file = await imagesStore.readOriginal(imgByUuid.get(im.uuid))
           if (file) {
             entries.push({ name: `images/${im.name}`, data: file })
             imagesIn++
-          } else missing.push(im.name)
+          } else lost.push(im.name)
         }
-        if (missing.length)
-          log(
-            `COLMAP workspace: ${pluralize(missing.length, 'photo')} could not be read and ${missing.length === 1 ? 'is' : 'are'} not in the zip: ` +
-              `${missing.slice(0, 8).join(', ')}${missing.length > 8 ? ', …' : ''}. Add the photos to the project again, or ` +
-              'use Export ▸ Undistorted images.',
-            'warn',
-            'Export',
+        if (lost.length)
+          missing.push(
+            `the pixels of ${nameList(lost)}, which could not be read: add the photos to the project again, or use ` +
+              'Export ▸ Undistorted images',
           )
         if (remapped.size)
           log(
@@ -304,12 +351,13 @@ export function createSfmProjectExports({
             'Export',
           )
       }
-      downloadBlob(`${name}.zip`, new Blob(await zipParts(entries), { type: 'application/zip' }))
-      log(
+      const zipped = await zipParts(entries)
+      throwIfCancelled()
+      downloadBlob(`${name}.zip`, new Blob(zipped, { type: 'application/zip' }))
+      closeExport(
         `COLMAP workspace export: database + sparse model` +
           (includeImages ? ` + ${imagesIn.toLocaleString('en')} of ${pluralize(exportImages.length, 'photo')}` : ''),
-        'success',
-        'Export',
+        missing,
       )
       return
     }
@@ -319,10 +367,9 @@ export function createSfmProjectExports({
     const files = format === 'bin' ? serializeColmapModelBinParts(model) : serializeColmapModelParts(model)
     const entries = Object.entries(files).map(([name, data]) => ({ name, data }))
     downloadBlob(`${name}.zip`, new Blob(await zipParts(entries), { type: 'application/zip' }))
-    log(
+    closeExport(
       `COLMAP export: ${exportImages.length} cameras, ${points.length} points → ${format === 'bin' ? '.bin' : '.txt'} zip`,
-      'success',
-      'Export',
+      missing,
     )
   }
 
@@ -382,6 +429,7 @@ export function createSfmProjectExports({
 
     const entries = []
     const outImages = []
+    const skipped = []
     let bytesTotal = 0
     // A rolling-shutter photo is written on its principal row's pose (RSH-4), the pose
     // the PINHOLE model gives it.
@@ -393,7 +441,10 @@ export function createSfmProjectExports({
     if (!run) return
     try {
       for (let i = 0; i < targets.length; i++) {
-        if (run.aborted.value) break
+        if (run.aborted.value) {
+          log('Undistorted images export cancelled: no file was written', 'info', 'Export')
+          return
+        }
         const [uuid, cam] = targets[i]
         const im = imgByUuid.get(uuid)
         const sensor = im.sensorId ? sensorById.get(im.sensorId) : null
@@ -405,12 +456,13 @@ export function createSfmProjectExports({
             'warn',
             'Export',
           )
+          skipped.push(im.name)
           run.report(i + 1, targets.length, im.name)
           continue
         }
         const res = await undistortImage(
           {
-            url: computeSourceOf(im),
+            url: photoSourceOf(im),
             K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },
             dist: frameModel(im).dist,
             selfCal: frameModel(im).selfCal,
@@ -506,12 +558,11 @@ export function createSfmProjectExports({
         new Blob(await zipParts(entries), { type: 'application/zip' }),
       )
       const cropped = outImages.filter((o) => o.rect.x || o.rect.y).length
-      log(
+      closeExport(
         `Undistorted export: ${outImages.length} images (${ext.toUpperCase()}, ${mode}` +
           `${cropped ? `, ${cropped} cropped` : ''}) + PINHOLE sparse model, ` +
           `${(bytesTotal / 1024 ** 2).toFixed(0)} MB`,
-        'success',
-        'Export',
+        skipped.length ? [`${nameList(skipped)}, left out as said above`] : [],
       )
     } finally {
       await run.close()

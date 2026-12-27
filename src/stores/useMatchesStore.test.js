@@ -2,8 +2,11 @@ import { beforeEach, it, expect, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
+import { useImagesStore } from './useImagesStore.js'
 import * as opfs from '../utils/opfs.js'
 import { useLog } from '../composables/useLog.js'
+import { useModelsStore } from './useModelsStore.js'
+import * as ort from '../core/features/ort.js'
 import * as workers from '../workers/computeClient.js'
 import { packMatchDocument, toMatchArray } from '../core/features/matchStorage.js'
 import { keypointsFromObjects as K } from '../core/features/keypoints.js'
@@ -372,36 +375,6 @@ it('refuses an unreadable document instead of opening an empty graph silently', 
   expect(store.matchStore.size).toBe(0)
 })
 
-// PRJ-20: a project from before the packed document (format 1) keeps one file per pair,
-// which this version no longer reads. It opens, and the log says to match again.
-it('says so when a project holds only per-pair match files of the old layout', async () => {
-  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue(null)
-  vi.spyOn(opfs, 'countLegacyPairFiles').mockResolvedValue(1234)
-  const { entries } = useLog()
-  const store = useMatchesStore()
-  await store.restore({ projectId: 'match-test' })
-  expect(store.matchStore.size).toBe(0)
-  expect(entries.value.at(-1)).toMatchObject({
-    level: 'warn',
-    source: 'Matching',
-    message:
-      'The matches of 1,234 pairs were saved in an older layout this version no longer reads — run Match Features again',
-  })
-})
-
-it('says nothing of an old layout for a project never matched, or one with a match document', async () => {
-  const count = vi.spyOn(opfs, 'countLegacyPairFiles').mockResolvedValue(0)
-  const { entries } = useLog()
-  const before = entries.value.length
-  const store = useMatchesStore()
-  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue(null)
-  await store.restore({ projectId: 'match-test' })
-  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue(asIndex(commit(new Map())))
-  await store.restore({ projectId: 'match-test' })
-  expect(count).toHaveBeenCalledTimes(1) // not asked when the document is there
-  expect(entries.value.slice(before).some((e) => /older layout/.test(e.message))).toBe(false)
-})
-
 it('re-points at the copy when the file it read from went away (a storage move)', async () => {
   const disk = commit(
     new Map([
@@ -434,7 +407,53 @@ it('re-points at the copy when the file it read from went away (a storage move)'
   await store.restore({ projectId: 'match-test' })
   expect([...(await store.readPairMatches('a--b'))]).toEqual([1, 2, 3, 4])
   expect(refetch).toHaveBeenCalledWith('match-test', { name: 'm', bytes: blob.size })
-  expect(store.getMatch('a', 'b').src.file).toBe(blob)
+  expect(store.getMatch('a', 'b').src.column.file).toBe(blob)
+  // A save that takes its matches from a file that is gone opens it again too.
+  await store.restore({ projectId: 'match-test' })
+  const save = vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+  await store.importMatches([{ uuidA: 'a', uuidB: 'c', matches: [[5, 6]] }])
+  expect(await u32(save.mock.calls[0][2].matches)).toEqual([1, 2, 3, 4, 5, 6])
+})
+
+it('reads no other pair in the place of its own when a saved file could not be opened', async () => {
+  const pair = (idB, k) => [
+    `a--${idB}`,
+    { idA: 'a', idB, rawCount: 1, inlierCount: 1, F: null, matches: toMatchArray([[k, k]]), status: 'done' },
+  ]
+  const disk = commit(new Map([pair('b', 1), pair('c', 2), pair('d', 3)]))
+  // Each generation's matches; a save deletes the file of the one before it.
+  const saves = [disk.buffers.matches]
+  const fileOf = (n) => ({
+    size: saves[n].size,
+    slice: (s, e) =>
+      n === saves.length - 1 ? saves[n].slice(s, e) : { arrayBuffer: () => Promise.reject(new Error('NotFoundError')) },
+  })
+  const nameOf = (n) => ({ name: String(n), bytes: saves[n].size })
+  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue({
+    ...asIndex(disk),
+    files: { matches: nameOf(0) },
+    matchesFile: fileOf(0),
+  })
+  vi.spyOn(opfs, 'saveMatchDocument').mockImplementation(async (_p, _meta, { matches }) => {
+    saves.push(matches)
+    return { files: { matches: nameOf(saves.length - 1) } }
+  })
+  const load = vi.spyOn(opfs, 'loadMatchesFile').mockImplementation(async (_p, { name }) => {
+    if (Number(name) < saves.length - 1) throw new Error('NotFoundError')
+    return fileOf(Number(name))
+  })
+  const store = useMatchesStore()
+  await store.restore({ projectId: 'match-test' })
+  load.mockRejectedValueOnce(new Error('the disk is busy'))
+  store.removeMatchesForImage('b') // the other pairs move to the front of the next file
+  // The read finds the old file gone, waits for the save, and opens the new one itself.
+  expect([...(await store.readPairMatches('a--c'))]).toEqual([2, 2])
+  expect([...(await store.readPairMatches('a--d'))]).toEqual([3, 3])
+  // Nor does a later save keep another pair's, when the file cannot be opened again.
+  load.mockRejectedValueOnce(new Error('the disk is busy'))
+  await store.importMatches([{ uuidA: 'a', uuidB: 'e', matches: [[4, 4]] }])
+  await store.importMatches([{ uuidA: 'a', uuidB: 'f', matches: [[5, 5]] }])
+  expect(await u32(saves.at(-1))).toEqual([2, 2, 3, 3, 4, 4, 5, 5])
 })
 
 it('Continue matches a pair that errored before the stop', async () => {
@@ -489,4 +508,71 @@ it('Continue matches a pair that errored before the stop', async () => {
   )
   expect(match).toHaveBeenCalledTimes(1)
   expect(store.getMatch('a', 'c')?.status).toBe('done')
+})
+
+it('matches nothing while deleted descriptors cannot be made again', async () => {
+  const restore = vi
+    .spyOn(useImagesStore(), 'restoreDescriptors')
+    .mockResolvedValue({ made: 0, failed: ['a'], cancelled: false })
+  const match = vi.spyOn(workers, 'matchDescriptors')
+  await useMatchesStore().matchAll(
+    [image('a'), image('b')],
+    { subsetGate: false },
+    () => {},
+    () => false,
+  )
+  expect(restore).toHaveBeenCalledOnce()
+  expect(match).not.toHaveBeenCalled()
+})
+
+// Photos that WebSfM detected and whose descriptors were deleted, with one stored pair a–b.
+async function withoutDescriptors() {
+  vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+  vi.spyOn(opfs, 'saveRunJournal').mockResolvedValue()
+  vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set())
+  const pair = { idA: 'a', idB: 'b', rawCount: 1, inlierCount: 1, matches: toMatchArray([[0, 0]]), F: null }
+  vi.spyOn(opfs, 'loadMatchIndex').mockResolvedValue(asIndex(commit(new Map([['a--b', { ...pair, status: 'done' }]]))))
+  const store = useMatchesStore()
+  await store.restore({ projectId: 'match-test' })
+  const detected = { detectScale: 1, detectSettings: { maxDim: 100 }, meta: { width: 100, height: 100 } }
+  return { store, imgs: ['a', 'b', 'c'].map((uuid) => ({ ...image(uuid), id: uuid, ...detected })) }
+}
+const never = () => false
+
+it('stops before it replaces a stored pair when a photo cannot be detected again', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  imgs[1].sourceMissing = true
+  const { entries } = useLog()
+  const before = entries.value.length
+  await store.matchAll(imgs, { subsetGate: false }, () => {}, never)
+  expect(store.getMatch('a', 'b')).toMatchObject({ status: 'done', inlierCount: 1 })
+  expect(store.matchStore.size).toBe(1)
+  expect(entries.value.slice(before).some((e) => e.level === 'error' && /\bb\b/.test(e.message))).toBe(true)
+})
+
+it('makes the descriptors of the photos to match again only', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  const restore = vi
+    .spyOn(useImagesStore(), 'restoreDescriptors')
+    .mockResolvedValue({ made: 0, failed: ['stop here'], cancelled: false })
+  const settings = {
+    subsetGate: false,
+    onlyNewPairs: true,
+    strategy: 'sequential',
+    sequentialOverlap: 1,
+    sequentialLoopClosure: false,
+    sequentialRevisits: false,
+  }
+  await store.matchAll(imgs, settings, () => {}, never)
+  expect(restore.mock.calls[0][0].map((img) => img.uuid)).toEqual(['b', 'c'])
+})
+
+it('asks FlexGlue for no descriptors, which it does not read', async () => {
+  const { store, imgs } = await withoutDescriptors()
+  imgs[1].sourceMissing = true
+  vi.spyOn(ort, 'resolveBackend').mockResolvedValue('webgpu')
+  vi.spyOn(useModelsStore(), 'ensureReady').mockResolvedValue(true)
+  const match = vi.spyOn(workers, 'matchFlexGlue').mockResolvedValue({ matches: [] })
+  await store.matchAll(imgs, { matcher: 'flexglue', repairSplits: false }, () => {}, never)
+  expect(match).toHaveBeenCalledTimes(3)
 })

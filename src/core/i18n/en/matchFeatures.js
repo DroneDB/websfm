@@ -63,7 +63,7 @@ export default {
     },
     onlyNewPairs: {
       label: 'Match only new pairs',
-      hint: 'Pairs that already have a result keep it, and only the others are matched: for photos added since the last run. Off matches every pair again, as the settings above say.',
+      hint: 'Pairs that already have a result keep it, and only the others are matched: for photos added since the last run. A pair that only the quick first test stopped can be tested once more. Off matches every pair again, as the settings above say.',
     },
     matcher: {
       label: 'Matcher',

@@ -274,3 +274,66 @@ test('a project is saved, not over the work of someone else, and opened in anoth
   await other.close()
   expect(errors).toEqual([])
 })
+
+test('a project of another format starts again, and the photos not here come from the dataset', async ({
+  page,
+  context,
+}) => {
+  const server = datasetRoute({ storage: { total: 5e9, used: 0 } })
+  await serve(context, server)
+  await start(page)
+  const canvas = async () =>
+    page.evaluate(async () => {
+      const c = new OffscreenCanvas(64, 48)
+      c.getContext('2d').fillRect(8, 8, 20, 20)
+      return [...new Uint8Array(await (await c.convertToBlob()).arrayBuffer())]
+    })
+  server.put('f1/b.png', Uint8Array.from(await canvas()))
+  const hash = (await server.entry('f1/b.png')).hash
+  // A project of format 5 of the dataset: one photo is here, one was never downloaded.
+  const old = await page.evaluate(
+    async ({ bytes, hash, at }) => {
+      const opfs = await import('/src/utils/opfs.js')
+      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+      const projects = useProjectsStore()
+      const current = projects.currentProjectId
+      const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
+      projects.endSwitch()
+      await opfs.saveImage(id, 'photo-1', new Blob([Uint8Array.from(bytes)], { type: 'image/png' }))
+      const data = await opfs.readProject(id)
+      await opfs.updateProject(id, () => ({
+        ...data,
+        formatVersion: 5,
+        images: [
+          { id: 'a', uuid: 'photo-1', name: 'a.png' },
+          { id: 'b', uuid: 'photo-2', name: 'b.png', datasetPath: 'f1/b.png', hash },
+        ],
+      }))
+      await projects.setDatasetLink(id, at)
+      // Back to the first project, so that the old one is opened from the list.
+      await projects.switchProject(current)
+      projects.endSwitch()
+      return id
+    },
+    { bytes: await canvas(), hash, at: AT },
+  )
+  await page.evaluate(
+    (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
+    old,
+  )
+  await page
+    .getByRole('dialog', { name: 'Project from another version' })
+    .getByRole('button', { name: 'Start again from the photos' })
+    .click()
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+        return useImagesStore().images.map((im) => [im.name, im.sourceMissing, !!im.url])
+      }),
+    )
+    .toEqual([
+      ['a.png', false, true],
+      ['b.png', false, true],
+    ])
+})

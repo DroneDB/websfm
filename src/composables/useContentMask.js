@@ -3,7 +3,7 @@ import { useImagesStore } from '../stores/useImagesStore.js'
 import { storeMaskTarget } from './maskTarget.js'
 import { cancelRun, contentMaskPhoto, POOL_SIZE } from '../workers/computeClient.js'
 import { maskFromSource } from '../utils/maskCanvas.js'
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
 import { mapConcurrent } from '../utils/concurrency.js'
 import { coarseMaskRgba } from '../core/maskContent.js'
 import { CONTENT_MASK_TUNING } from '../core/tuning.js'
@@ -63,7 +63,7 @@ export function useContentMask() {
         if (cancelled) return
         try {
           await imagesStore.whenComputeReady(img)
-          const r = await contentMaskPhoto(computeSourceOf(img), { colour, flat })
+          const r = await contentMaskPhoto(photoSourceOf(img), { colour, flat })
           if (cancelled) return
           const parts = [colour && `colour ${pct(r.colourShare)}`, flat && `flat ${pct(r.flatShare)}`]
           if (r.share > CONTENT_MASK_TUNING.maxShare) {

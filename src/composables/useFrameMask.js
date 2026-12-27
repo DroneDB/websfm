@@ -3,7 +3,7 @@ import { useImagesStore } from '../stores/useImagesStore.js'
 import { storeMaskTarget } from './maskTarget.js'
 import { cancelRun, detectPhotoFrame, POOL_SIZE } from '../workers/computeClient.js'
 import { buildBorderMask } from '../utils/maskCanvas.js'
-import { computeSourceOf } from '../utils/image.js'
+import { photoSourceOf } from '../utils/image.js'
 import { mapConcurrent } from '../utils/concurrency.js'
 import { consistentMargins, nativeFrameMargins } from '../core/maskFrame.js'
 import { pluralize } from '../core/textFormat.js'
@@ -50,7 +50,7 @@ export function useFrameMask() {
           if (cancelled) return
           try {
             await imagesStore.whenComputeReady(img)
-            raw.set(img.id, await detectPhotoFrame(computeSourceOf(img)))
+            raw.set(img.id, await detectPhotoFrame(photoSourceOf(img)))
           } catch (err) {
             if (cancelled) return
             failed++

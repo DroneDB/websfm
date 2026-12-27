@@ -6,8 +6,8 @@ import { createPairMatcher } from './matching/pairMatch.js'
 import { createMatchAll } from './matching/matchAll.js'
 import {
   packMatchDocument,
-  packMatchFlags,
-  packMatchHf,
+  packMatchMarks,
+  mendMatchMarks,
   unpackMatchIndex,
   toMatchArray,
   MATCH_HEAVY_KEYS,
@@ -27,6 +27,7 @@ import { useImagesStore } from './useImagesStore.js'
 import { pluralize } from '../core/textFormat.js'
 import { editCommand } from '../core/help/consoleEdits.js'
 import { registerHolder } from './memory.js'
+import { trackPersistence } from '../utils/persistence.js'
 
 const EMPTY_MATCHES = new Uint32Array(0)
 
@@ -41,9 +42,9 @@ export const useMatchesStore = registerProjectStore(
     // pairId → { idA, idB, rawCount, inlierCount, F, nMatches, src, status, enabled,
     //            weak }. The entry is the pair's SUMMARY; its matches (a flat Uint32Array
     //            [ia0, ib0, ia1, ib1, …], read as pairs via core/sfm/matchCodec.js) are
-    //            not on it. They live in the committed match document (`src` = { file,
-    //            off }: the matches column as a File and the pair's element offset, null
-    //            until saved) and, when something has asked for them, in the byte-bounded
+    //            not on it. They live in the committed match document (`src` = {
+    //            column, off }: a generation's matches column and the pair's element offset
+    //            in it, null until saved) and, when something has asked for them, in the byte-bounded
     //            `matchCache` below. Gate on `nMatches`, never on whether
     //            the matches are resident. `enabled: false` is a user override that
     //            excludes an otherwise-verified pair from reconstruction (obviously-wrong
@@ -87,46 +88,54 @@ export const useMatchesStore = registerProjectStore(
       const entry = matchStore.value.get(pid)
       return entry ? residentFor(pid, entry) : null
     }
-    // The committed generation's matches column as a File (restore / adoptCommit), and
-    // a re-fetch of it by name from the CURRENT project root. A File is a handle to one
-    // file: moving the project between browser storage and a folder deletes (or leaves
-    // behind) the one every entry points at, and the copy in the new root has the same
-    // name. Shared, so concurrent failed reads rebind once.
-    let matchesFile = null,
-      rebinding = null
-    function rebindMatchesFile() {
-      rebinding ??= (async () => {
-        const c = committed
-        if (!c?.files?.matches || c.projectId !== projects.currentProjectId) return false
-        let file
-        try {
-          file = await opfs.loadMatchesFile(c.projectId, c.files.matches)
-        } catch {
-          return false
-        }
-        const old = matchesFile
-        for (const e of matchStore.value.values()) if (e.src?.file === old) e.src = { file, off: e.src.off }
-        matchesFile = file
-        return true
-      })().finally(() => {
-        rebinding = null
-      })
-      return rebinding
+    // One generation's matches column: { projectId, name (its file in the document), file }.
+    // An entry's offset is into its own column and moves only with it, so a pair never reads
+    // another generation's file. `file` is a File, a handle to one file: null when it could
+    // not be opened, and useless once the project moved between browser storage and a folder.
+    // openColumn gets it by its name from the CURRENT project root (one read for all that ask).
+    let column = null // the committed generation's
+    const newColumn = (projectId, name, file = null) => ({ projectId, name, file, opening: null })
+    function openColumn(c) {
+      if (c.projectId !== projects.currentProjectId) return Promise.resolve(false)
+      c.opening ??= opfs
+        .loadMatchesFile(c.projectId, c.name)
+        .then(
+          (file) => {
+            c.file = file
+            return true
+          },
+          () => false,
+        )
+        .finally(() => {
+          c.opening = null
+        })
+      return c.opening
     }
+    const isReadable = ({ file }) =>
+      !!file &&
+      file
+        .slice(0, 1)
+        .arrayBuffer()
+        .then(
+          () => true,
+          () => false,
+        )
+    const rebindMatchesFile = () => (column ? openColumn(column) : Promise.resolve(false))
     // One pair from the committed document. A save commits a new generation and then
     // collects the old one, so a read that loses that race retries once on the entry's
-    // new location; a read whose file went away otherwise (a storage move) rebinds.
+    // new location; a read whose file went away otherwise (a storage move) opens it again.
     async function readFromDocument(entry) {
       for (let attempt = 0; ; attempt++) {
         const src = entry.src
         if (!src) return null
+        if (!src.column.file) await openColumn(src.column)
         try {
           const [start, end] = matchByteRange(src.off, entry.nMatches)
-          return new Uint32Array(await src.file.slice(start, end).arrayBuffer())
+          return new Uint32Array(await src.column.file.slice(start, end).arrayBuffer())
         } catch (err) {
           if (attempt > 0) throw err
-          if (saving) await saving.catch(() => {})
-          if (entry.src === src && !(await rebindMatchesFile())) throw err
+          if (writing) await writing.catch(() => {})
+          if (entry.src === src && !(await openColumn(src.column))) throw err
         }
       }
     }
@@ -171,7 +180,7 @@ export const useMatchesStore = registerProjectStore(
       let run = []
       const flush = async () => {
         if (!run.length) return
-        const items = run.map((e) => ({ file: e.src.file, off: e.src.off, n: e.nMatches, entry: e }))
+        const items = run.map((e) => ({ file: e.src.column.file, off: e.src.off, n: e.nMatches, entry: e }))
         run = []
         for (const w of planMatchReads(items, { windowBytes })) {
           let buf
@@ -252,12 +261,17 @@ export const useMatchesStore = registerProjectStore(
     // coalesced: one in flight, one trailing re-run that picks up whatever changed
     // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, or a
     // pair is added or removed; a save at the version of the last commit (excluding a
-    // pair) rewrites only the flags and reuses that commit's other buffers. Inside
-    // matchAll (`batchDepth` > 0) pairs save periodically and once at the end; a lone
-    // matchPair saves before it returns, so a superseded result never resurrects.
+    // pair) rewrites only the marks of the pairs (their flags) and reuses that commit's
+    // other buffers. The marks stand row by row beside those buffers, so they are only
+    // reused for the very pairs they were written for, in the same order, whatever the
+    // version says. Inside matchAll (`batchDepth` > 0) pairs save periodically and once at
+    // the end; a lone matchPair saves before it returns, so a superseded result never
+    // resurrects.
     let heavyVersion = 0
-    let committed = null // { projectId, heavyVersion, meta, files }
-    let saving = null,
+    let committed = null // { projectId, heavyVersion, meta, files, pairs: the entries it holds }
+    let saving = null, // a save asked for, with the question of a full storage
+      writing = null, // the write under way
+      starting = false, // the save asked for has not begun its write
       savingProjectId = null,
       saveAgain = false,
       saveTimer = null,
@@ -272,29 +286,29 @@ export const useMatchesStore = registerProjectStore(
       if (!(e.nMatches > 0)) return EMPTY_MATCHES // a rejected pair: kept, with no matches
       const hit = residentFor(pid, e, false)
       if (hit) return hit
-      if (!e.src) throw unavailable(pid)
+      if (!e.src?.column.file) throw unavailable(pid)
       const [start, end] = matchByteRange(e.src.off, e.nMatches)
-      return e.src.file.slice(start, end)
+      return e.src.column.file.slice(start, end)
     }
-    // After a commit: every packed pair now lives at `off` of the new matches file, and
-    // its resident copy (if any) is no longer the only one.
+    // After a commit: every packed pair now lives at `off` of the new matches column, also
+    // when its file cannot be opened yet (a read tries again). Once it is, a pair's resident
+    // copy (if any) is no longer the only one.
     async function adoptCommit(projectId, files, layout) {
       if (!layout || !files?.matches) return
-      let file
-      try {
-        file = await opfs.loadMatchesFile(projectId, files.matches)
-      } catch {
-        return
-      }
-      matchesFile = file
+      const c = newColumn(projectId, files.matches)
+      const opened = await openColumn(c)
+      if (projectId !== projects.currentProjectId) return
+      column = c
       for (const { pairId, entry, off } of layout) {
-        entry.src = { file, off }
+        entry.src = { column: c, off }
+        if (!opened) continue
         const v = matchCache.peek(pairId)
         if (v?.entry === entry) matchCache.unpin(pairId, v)
       }
     }
+    // → whether all that the store held when it was asked for is on disk.
     function save() {
-      if (!isPersisting()) return Promise.resolve()
+      if (!isPersisting()) return Promise.resolve(false)
       if (saveTimer != null) {
         clearTimeout(saveTimer)
         saveTimer = null
@@ -304,23 +318,55 @@ export const useMatchesStore = registerProjectStore(
       // request from the next project waits for the old save, then runs its own.
       if (saving) {
         if (savingProjectId !== projects.currentProjectId) return saving.then(() => save())
-        saveAgain = true
+        if (writing) saveAgain = true
+        // Neither about to begin nor writing: it is over, or waits for the user's answer.
+        else if (!starting) return saving.then(() => save())
         return saving
       }
       const projectId = (savingProjectId = projects.currentProjectId)
-      saving = (async () => {
+      starting = true
+      saving = trackPersistence(`matches:${projectId}`, () => writeStore(projectId))
+        .catch((err) => {
+          log(`Saving the matches failed: ${err?.message ?? err}`, 'warn', 'Matching')
+          return false
+        })
+        .finally(() => {
+          saving = null
+        })
+      return saving
+    }
+    // The write behind a save. A failed one is done again by Retry and after a move to a
+    // folder, from the store as it is then: the buffers of the failed one can name files
+    // that a later save deleted.
+    function writeStore(projectId) {
+      starting = false
+      if (writing) {
+        saveAgain = true
+        return writing
+      }
+      writing = Promise.resolve().then(() => writeAll(projectId))
+      return writing
+    }
+    async function writeAll(projectId) {
+      try {
         do {
           saveAgain = false
-          if (projectId !== projects.currentProjectId) return
+          // A full rewrite takes slices of the column, whose file can have gone since.
+          if (column && !(await isReadable(column))) await openColumn(column)
+          if (projectId !== projects.currentProjectId) return false
           const version = heavyVersion
-          const reuse = committed?.projectId === projectId && committed.heavyVersion === version
+          const pairs = [...matchStore.value.values()].filter(persistable)
+          const reuse =
+            committed?.projectId === projectId &&
+            committed.heavyVersion === version &&
+            committed.pairs.length === pairs.length &&
+            committed.pairs.every((e, p) => e === pairs[p])
           let meta,
             buffers,
             layout = null
           if (reuse) {
             meta = committed.meta
-            const kept = [...matchStore.value.values()].filter(persistable)
-            buffers = { flags: packMatchFlags(kept), hf: packMatchHf(kept) }
+            buffers = packMatchMarks(pairs)
             for (const key of MATCH_HEAVY_KEYS) buffers[key] = { reuse: committed.files[key] }
           } else {
             const packed = packMatchDocument(matchStore.value, { matchesOf: documentPart })
@@ -337,18 +383,14 @@ export const useMatchesStore = registerProjectStore(
             continue
           } // a reused file went: write in full
           if (res?.files) {
-            committed = { projectId, heavyVersion: version, meta, files: res.files }
+            committed = { projectId, heavyVersion: version, meta, files: res.files, pairs }
             await adoptCommit(projectId, res.files, layout)
           }
         } while (saveAgain)
-      })()
-        .catch((err) => {
-          log(`Saving the matches failed: ${err?.message ?? err}`, 'warn', 'Matching')
-        })
-        .finally(() => {
-          saving = null
-        })
-      return saving
+        return true
+      } finally {
+        writing = null // with the last look at saveAgain: a save asked for now is a new one
+      }
     }
     // During a run: a save at most every 60 s, so a crash loses at most a minute of
     // matching without rewriting the document per pair.
@@ -555,13 +597,15 @@ export const useMatchesStore = registerProjectStore(
         doc = null
       }
       if (!doc) return 0
-      const entries = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+      const { buffers } = mendMatchMarks(doc.meta, doc.buffers)
+      const entries = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+      const from = doc.matchesFile && newColumn(projectId, doc.files.matches, doc.matchesFile)
       let adopted = 0
       for (const [pid, e] of entries) {
         if (!keep(e.idA, e.idB) || matchStore.value.has(pid)) {
           continue
         }
-        e.src = doc.matchesFile ? { file: doc.matchesFile, off: e.off } : null
+        e.src = from ? { column: from, off: e.off } : null
         delete e.off
         matchStore.value.set(pid, e)
         adopted++
@@ -607,7 +651,7 @@ export const useMatchesStore = registerProjectStore(
       matchCache.clear()
       matchLoads.clear()
       committed = null
-      matchesFile = null
+      column = null
       // Project open reads the match graph's INDEX only — pairs, counts, flags, F: every
       // summary the UI and the gates need, ~93 B per pair. Each pair's matches stay in
       // the document's matches column (a File, nothing read) until something asks for
@@ -625,29 +669,28 @@ export const useMatchesStore = registerProjectStore(
       if (doc || unreadable) {
         try {
           if (unreadable) throw unreadable
-          restored = unpackMatchIndex(doc.meta, doc.buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+          const { buffers, lost, unmarked } = mendMatchMarks(doc.meta, doc.buffers)
+          restored = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
+          const from = doc.matchesFile && newColumn(projectId, doc.files.matches, doc.matchesFile)
           for (const [, e] of restored) {
-            e.src = doc.matchesFile ? { file: doc.matchesFile, off: e.off } : null
+            e.src = from ? { column: from, off: e.off } : null
             delete e.off
           }
-          committed = { projectId, heavyVersion, meta: doc.meta, files: doc.files }
-          matchesFile = doc.matchesFile
+          // A mended document is written whole by the next save.
+          if (!lost)
+            committed = { projectId, heavyVersion, meta: doc.meta, files: doc.files, pairs: restored.map(([, e]) => e) }
+          else
+            log(
+              `The saved matches were incomplete and have been mended: ${pluralize(lost, 'pair')} without matches ` +
+                `left out, ${pluralize(restored.length, 'pair')} complete` +
+                `${unmarked ? `, and ${pluralize(unmarked, 'excluded pair')} without matches no longer excluded` : ''}. Match only new pairs in Match Features tries the others again`,
+              'warn',
+              'Matching',
+            )
+          column = from
         } catch (err) {
           restored = []
           log(`The saved matches cannot be read (${err.message}) — run Match Features again`, 'error', 'Matching')
-        }
-      } else {
-        // No match document: a project saved before it (format 1) may still hold one
-        // file per pair, which this version does not read. Say so rather than open the
-        // project as if it had never been matched.
-        const legacy = await opfs.countLegacyPairFiles(projectId)
-        if (generation !== restoreGeneration || projectId !== projects.currentProjectId) return
-        if (legacy > 0) {
-          log(
-            `The matches of ${legacy.toLocaleString('en')} ${legacy === 1 ? 'pair' : 'pairs'} were saved in an older layout this version no longer reads — run Match Features again`,
-            'warn',
-            'Matching',
-          )
         }
       }
       matchStore.value = new Map(restored)
@@ -666,7 +709,7 @@ export const useMatchesStore = registerProjectStore(
       matchLoads.clear()
       matchRun.value = null
       committed = null
-      matchesFile = null
+      column = null
       if (saveTimer != null) {
         clearTimeout(saveTimer)
         saveTimer = null

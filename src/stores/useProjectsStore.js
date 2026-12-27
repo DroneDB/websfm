@@ -27,7 +27,7 @@ import {
 } from '../core/io/folderProject.js'
 import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
-import { createDatasetProjects } from './useProjectsStore.dataset.js'
+import { createDatasetProjects, linkForNewProject } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { projectRevision } from '../utils/projectFile.js'
 import { DATASET_DOCUMENT_PATH } from '../core/dronedb/projectSummary.js'
@@ -40,12 +40,13 @@ import { version as appVersion } from '../../package.json'
 import {
   PROJECT_FORMAT_VERSION,
   projectFormatOf,
+  isOtherFormat,
   projectFormatProblem,
   stampNewestVersion,
 } from '../core/projectFormat.js'
 import { APP_BUILD, APP_VERSION } from '../utils/appBuild.js'
 import { rememberCrsDefs, setFetchedDefListener } from '../core/crs.js'
-import { msg } from '../core/i18n/msg.js'
+import { msg, userError } from '../core/i18n/msg.js'
 
 // The project index: which projects exist, which one is open, and its metadata
 // (name, scene type, working CRS). Foundational store — most other stores read
@@ -250,6 +251,14 @@ export const useProjectsStore = defineStore('projects', () => {
 
   // ── CRUD ────────────────────────────────────────────────────────────────────
 
+  // The project.json of a new project.
+  const emptyProject = (entry) => ({
+    ...withoutLocalFields(entry),
+    formatVersion: PROJECT_FORMAT_VERSION,
+    images: [],
+    newestAppVersion: APP_VERSION,
+  })
+
   async function createProject(name, sceneType, crs = 'EPSG:4326') {
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
@@ -267,7 +276,7 @@ export const useProjectsStore = defineStore('projects', () => {
     // caller remains in the old project instead of selecting a half-created one.
     const newLease = await acquireProjectLease(id)
     try {
-      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, emptyProject(entry))
     } catch (error) {
       newLease()
       discardPersistenceFailure(`writeProject:${id}`)
@@ -330,9 +339,10 @@ export const useProjectsStore = defineStore('projects', () => {
     let data
     try {
       data = await opfs.readProject(id)
-      // A project in a format this version cannot read fails here, with the reason.
+      // A project in a format this version cannot read fails here, with the reason, before
+      // anything of it is written.
       const problem = data && projectFormatProblem(data, APP_BUILD)
-      if (problem) throw new Error(problem)
+      if (problem) throw userError(problem)
       // An older format is brought up to this one before any store reads it. Its notes
       // wait for the open sequence (takeFormatNotes), which logs them into this
       // project's console rather than the one being left.
@@ -567,7 +577,7 @@ export const useProjectsStore = defineStore('projects', () => {
     try {
       opfs.setProjectRoot(id, dirHandle)
       await saveProjectHandle(id, dirHandle)
-      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, emptyProject(entry))
     } catch (error) {
       await undoRoot()
       newLease()
@@ -644,7 +654,9 @@ export const useProjectsStore = defineStore('projects', () => {
     }
     opfs.setProjectRoot(id, dirHandle)
     await saveProjectHandle(id, dirHandle)
-    if (data.id !== id) await opfs.writeProject(id, { ...withoutLocalFields(data), id })
+    // A folder of another format is listed, so that opening it offers what can be done,
+    // and nothing in it is written.
+    if (data.id !== id && !isOtherFormat(data)) await opfs.writeProject(id, { ...withoutLocalFields(data), id })
     projects.value.push(entry)
     await saveIndex()
     return { ok: true, id }
@@ -661,9 +673,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // log follows as it is then (copyLogs).
   const isLogFile = (relPath) => isLogPath(relPath)
   async function copyLogs(from, to) {
-    // The log's files at the top (version 2 and earlier) and in internal/ (its segments).
     const files = []
-    for (const name of ['log.ndjson', 'log.json']) files.push([name, from, name])
     try {
       const internal = await from.getDirectoryHandle(INTERNAL_DIR)
       for await (const name of internal.keys())
@@ -856,17 +866,7 @@ export const useProjectsStore = defineStore('projects', () => {
         createdWithVersion: entry.createdWithVersion ?? null,
         ...(dirHandle ? { storage: STORAGE_FOLDER, folderName: dirHandle.name } : {}),
         ...ownerFields(),
-        // A new project: it belongs to the same dataset, but is saved there as a new file.
-        ...(entry.dataset
-          ? {
-              dataset: {
-                org: entry.dataset.org,
-                ds: entry.dataset.ds,
-                limits: entry.dataset.limits,
-                limitsScope: entry.dataset.limitsScope ?? null,
-              },
-            }
-          : {}),
+        ...(entry.dataset ? { dataset: linkForNewProject(entry.dataset) } : {}),
       }
       await opfs.updateProject(newId, (data) => ({ ...data, ...withoutLocalFields(copy) }))
       projects.value.push(copy)
@@ -955,10 +955,10 @@ export const useProjectsStore = defineStore('projects', () => {
     }
 
     const data = await opfs.readProject(id)
-    const problem = data ? projectFormatProblem(data, APP_BUILD) : 'project file is missing project.json'
-    if (problem) {
+    const problem = data && projectFormatProblem(data, APP_BUILD)
+    if (!data || problem) {
       await discard()
-      throw new Error(problem)
+      throw problem ? userError(problem) : new Error('project file is missing project.json')
     }
 
     const name = importedProjectName(

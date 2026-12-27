@@ -1,0 +1,26 @@
+{
+  "formatVersion": 1000,
+  "appVersion": "0.6.1",
+  "crs": "EPSG:32617",
+  "images": 5,
+  "cameras": 5,
+  "sparsePoints": 695,
+  "densePoints": 20663,
+  "depthMaps": 5,
+  "meshTriangles": 7469,
+  "dem": {
+    "width": 155,
+    "height": 135
+  },
+  "ortho": {
+    "width": 155,
+    "height": 135
+  },
+  "markers": 2,
+  "scaleBars": 1,
+  "poses": 5,
+  "depthMap": {
+    "uuid": "66b13469-fb74-4b59-a057-ecf062a22363",
+    "sha256": "9a10535b4afc0aaa67e4498fa547f426801bdc54d227d1a07c74b5f11cc853a5"
+  }
+}

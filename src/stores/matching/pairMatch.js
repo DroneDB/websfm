@@ -10,7 +10,7 @@ import {
   GPU_MATCH_WORKER,
 } from '../../workers/computeClient.js'
 import { flexGlueKeypoints, selectQueryKeypoints } from '../../core/features/flexglue.js'
-import { computeSourceOf } from '../../utils/image.js'
+import { computeSourceOf, photoSourceOf } from '../../utils/image.js'
 import { inlierSpread, packMatchedPoints, qualityOrder } from '../../core/features/verify.js'
 import { makeVerifyMapper, mapVerifyPoints, expandInlierMask } from '../../core/features/verifyFrame.js'
 import { distortionOf } from '../../core/sfm/distortion.js'
@@ -25,7 +25,6 @@ import {
   SUBSET_GATE_SIZE_DEFAULTS,
 } from '../../core/features/subsetGate.js'
 import { canonicalizeMatches } from '../../core/features/orientationSiblings.js'
-import { toMatchSpace } from '../../core/features/siftDescriptors.js'
 import { swapMatchRoles, transposeF } from '../../core/sfm/matchCodec.js'
 import { learnedDetector, lightGlueModelIdFor } from '../../core/features/learnedDetectors.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
@@ -175,26 +174,15 @@ export function createPairMatcher({
         // Persistent: OPFS is the copy (detection drops its in-memory one once
         // saved); the in-memory copy only survives a failed save.
         const t0 = performance.now()
-        let t1 = t0
         const p = (
           isPersisting()
             ? opfs.loadDescriptors(projectId, id).then((d) => d ?? src.descriptors ?? null)
             : Promise.resolve(src.descriptors ?? null)
         )
-          // SIFT matches in RootSIFT; legacy L2 detections convert here, once per run
-          // (core/features/siftDescriptors.js). Never in place: `src.descriptors` is
-          // the image's live copy. Stored bytes stay bytes (a quarter of the floats in
-          // this cache and on the way to a worker); the matchers widen them.
+          // Stored bytes stay bytes (a quarter of the floats in this cache and on the way
+          // to a worker); the matchers widen them (core/features/siftDescriptors.js).
           .then((d) => {
-            t1 = performance.now()
-            return toMatchSpace(d, src, src.descDim ?? 128)
-          })
-          .then((d) => {
-            descCache?.noteLoad?.({
-              readMs: t1 - t0,
-              convertMs: performance.now() - t1,
-              bytes: d instanceof Uint8Array,
-            })
+            descCache?.noteLoad?.({ readMs: performance.now() - t0, bytes: d instanceof Uint8Array })
             return d
           })
         descCache?.set(id, p)
@@ -263,6 +251,8 @@ export function createPairMatcher({
         entry.rawCount = 0
         entry.status = 'done'
         entry.gated = true
+        entry.gatedAgain = settings._gateAgain // which larger sample of matchAll's rescue, if any
+        markHeavy()
         // No line per gated pair: on PUTI the 96k of them cost 28 s of main thread.
         // The count goes into the run's summary; the score stays on the entry.
         touchSoon()
@@ -423,9 +413,9 @@ export function createPairMatcher({
           const idx = selectQueryKeypoints(kps, { canon: canonFor(kps), max: settings.fgMaxKeypoints })
           const { kpts, size } = flexGlueKeypoints(kps, idx, natW, natH, turn)
           await images.whenComputeReady(src)
-          const source = computeSourceOf(src)
-          const sourceKey = typeof source === 'string' ? source : (source?.key ?? '')
-          return { idx, img: { key: `${src.uuid}|${turn}|${sourceKey}`, source, natW, natH, turn, kpts, size } }
+          const pixels = computeSourceOf(src)
+          const key = `${src.uuid}|${turn}|${typeof pixels === 'string' ? pixels : (pixels?.key ?? '')}`
+          return { idx, img: { key, source: photoSourceOf(src), natW, natH, turn, kpts, size } }
         }
         const [a, b] = await Promise.all([side(srcA, kpsA), side(srcB, kpsB)])
         const res = await matchFlexGlue(
@@ -483,6 +473,7 @@ export function createPairMatcher({
       if (raw.length < rawSkipFloor) {
         entry.status = 'done'
         entry.skipped = true
+        markHeavy()
         const label = `${imgA.name} ↔ ${imgB.name}`
         log(`Skip: ${label} — only ${raw.length} raw matches (need ${rawSkipFloor})`, 'debug', 'Matching')
         touchSoon()

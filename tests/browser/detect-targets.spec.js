@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // marker is looked for there, where its other marks put it. The photos hold no checker
 // mats; the run must plan, search and report without placing a stray mark
 // (core/sfm/targetDetect.test.js checks the detector on synthetic mats).
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

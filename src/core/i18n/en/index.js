@@ -2,6 +2,7 @@
 // reference: every other language has a subset of these keys with the same arguments.
 import attention from './attention.js'
 import importSummary from './importSummary.js'
+import intermediates from './intermediates.js'
 import places from './places.js'
 import runTime from './runTime.js'
 import shareCard from './shareCard.js'
@@ -117,12 +118,14 @@ import modelDownload from './modelDownload.js'
 import metadataTable from './metadataTable.js'
 import toast from './toast.js'
 import error from './error.js'
+import projectFormat from './projectFormat.js'
 import ask from './ask.js'
 import shortcuts from './shortcuts.js'
 
 export default {
   attention,
   importSummary,
+  intermediates,
   places,
   runTime,
   shareCard,
@@ -154,6 +157,7 @@ export default {
   console: consolePanel,
   dialog,
   error,
+  projectFormat,
   ask,
   shortcuts,
   evalAccuracy,

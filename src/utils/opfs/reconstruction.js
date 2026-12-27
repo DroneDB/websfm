@@ -3,25 +3,15 @@ import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence
 import { writeBinaryDocument, readBinaryDocument } from '../binaryDocument.js'
 import { mapConcurrent } from '../concurrency.js'
 import { ifLockFree } from '../heldLock.js'
-import { getProjectDir, getRoot, getSubDir, moveFile, readBin, removeFileIn, writeBin, writeJson } from './base.js'
+import { getProjectDir, getRoot, getSubDir, readBin, removeFileIn, writeBin, writeJson } from './base.js'
 import { RECONSTRUCTION_DIR, RECONSTRUCTION_DOCUMENT } from '../../core/projectLayout.js'
 
-// reconstruction/ in the project folder (core/projectLayout.js). Before format version 3
-// the document and its binary files sat at the folder's top. The migration moved the
-// document; its binary files are read from either place, moved over when the document
-// is read (FileSystemHandle.move, where the browser has it), and a save collects any
-// left at the top, having written its own into reconstruction/.
+// reconstruction/ in the project folder (core/projectLayout.js).
 const DOC = RECONSTRUCTION_DOCUMENT
 async function reconDir(projectId, create = false) {
   return (await getProjectDir(projectId, create)).getDirectoryHandle(RECONSTRUCTION_DIR, { create })
 }
-const isLegacyFile = (name) => name === DOC || (name.startsWith(`${DOC}.`) && name.endsWith('.bin'))
-async function removeLegacyFiles(root) {
-  if (!root.keys) return
-  const names = []
-  for await (const name of root.keys()) if (isLegacyFile(name)) names.push(name)
-  for (const name of names) await removeFileIn(root, name)
-}
+const isDocumentFile = (name) => name === DOC || (name.startsWith(`${DOC}.`) && name.endsWith('.bin'))
 
 // ── Reconstruction ────────────────────────────────────────────────────────────
 // Metadata → reconstruction/reconstruction.json (version 3):
@@ -74,7 +64,6 @@ const RECON_BIN_KEYS = [
 export async function saveReconstruction(projectId, data) {
   return trackPersistence('saveReconstruction:' + String(projectId), async () => {
     return persistenceLock(`reconstruction:${projectId}`, async () => {
-      const root = await getProjectDir(projectId, true)
       const dir = await reconDir(projectId, true)
       const { clouds = [], ...rest } = data
       const meta = { ...rest, version: 3, clouds: [] }
@@ -91,8 +80,6 @@ export async function saveReconstruction(projectId, data) {
       if (res.stale) {
         return { ok: false, stale: [...new Set(res.stale.map((k) => k.slice(0, k.lastIndexOf('.'))))] }
       }
-      // Every file the committed document names is in reconstruction/ now.
-      await removeLegacyFiles(root).catch(() => {})
       return { ok: true, files: filesByCloud(res.files) }
     })
   })
@@ -114,60 +101,20 @@ function filesByCloud(files) {
 // an unreadable model for an empty one and then save the empty one over it.
 export async function loadReconstruction(projectId) {
   return persistenceLock(`reconstruction:${projectId}`, async () => {
-    let root, dir, file
-    try {
-      root = await getProjectDir(projectId)
-    } catch (error) {
-      ignoreMissing(error)
-      return null
-    }
+    let dir, file
     try {
       dir = await reconDir(projectId)
       file = await (await dir.getFileHandle(DOC)).getFile()
     } catch (error) {
       ignoreMissing(error)
-      // Only an unmigrated copy has it at the top; there is no other place to look.
-      try {
-        file = await (await root.getFileHandle(DOC)).getFile()
-      } catch (rootError) {
-        ignoreMissing(rootError)
-        return null
-      }
-      dir = null
+      return null
     }
     const meta = JSON.parse(await file.text())
     if (!meta) return null
     if (meta.version !== 3) throw new Error(`unsupported document version ${meta.version ?? '(none)'}`)
-    // Each binary file from reconstruction/, else from the folder's top (moved there now
-    // when the browser can move files). A file read from the top is not offered for reuse:
-    // the next save writes it into reconstruction/.
-    const atTop = new Set()
-    const readEither = async (_, name) => {
-      // Shared where isolated: a cloud's arrays then reach a worker as views, not copies.
-      if (dir) {
-        try {
-          return await readBin(dir, name, { shared: true })
-        } catch (error) {
-          ignoreMissing(error)
-        }
-      }
-      const buffer = await readBin(root, name, { shared: true })
-      atTop.add(name)
-      return buffer
-    }
-    const saved = await readBinaryDocument(dir ?? root, meta, readEither)
-    if (dir && atTop.size) {
-      for (const name of [...atTop]) {
-        try {
-          await moveFile(root, name, dir, name, { copy: false })
-          atTop.delete(name)
-        } catch {
-          break // left at the top; the next save rewrites it
-        }
-      }
-    }
-    const reusable = Object.fromEntries(Object.entries(meta.binaryFiles).filter(([, f]) => dir && !atTop.has(f.name)))
-    const savedFiles = filesByCloud(reusable)
+    // Shared where isolated: a cloud's arrays then reach a worker as views, not copies.
+    const saved = await readBinaryDocument(dir, meta, (d, name) => readBin(d, name, { shared: true }))
+    const savedFiles = filesByCloud(meta.binaryFiles)
     await mapConcurrent(meta.clouds || [], 3, async (c) => {
       const buffers = {}
       RECON_BIN_KEYS.forEach((key) => {
@@ -206,8 +153,6 @@ export async function loadReconstruction(projectId) {
 export async function deleteReconstruction(projectId) {
   return trackPersistence('deleteReconstruction:' + String(projectId), () =>
     persistenceLock(`reconstruction:${projectId}`, async () => {
-      const root = await getProjectDir(projectId)
-      await removeLegacyFiles(root)
       let dir
       try {
         dir = await reconDir(projectId)
@@ -216,7 +161,7 @@ export async function deleteReconstruction(projectId) {
         return
       }
       const names = []
-      if (dir.keys) for await (const name of dir.keys()) if (isLegacyFile(name)) names.push(name)
+      if (dir.keys) for await (const name of dir.keys()) if (isDocumentFile(name)) names.push(name)
       for (const name of names) await removeFileIn(dir, name)
     }),
   )
@@ -243,35 +188,21 @@ export const lodBuildLock = (name) => `lod-build:${name}`
 const tmpOctree = (entry) => entry.replace(/^(build|edit|lod)-/, '')
 
 /**
- * Remove the files of the octree build `name` whose worker was ended: its data and
- * hierarchy in lod/, its chunk folder in tmp/. terminate() returns before the worker is
- * gone (Chromium lets a busy one run on for about two seconds), its files stay locked
- * until it is, and no event says when: a locked entry is tried again until it goes, one
- * still locked after `timeoutMs` is left to pruneLodFiles. So when this returns true, the
- * worker no longer runs. → whether all are gone.
+ * Remove the files of the octree build `name` that was stopped: its data and hierarchy in
+ * lod/, its chunk folder in tmp/. Its jobs have answered by then, and closed their files
+ * before (computeClient.js, a call with a `signal`). A file that is in use all the same (its
+ * worker crashed or was cancelled meanwhile) is left to pruneLodFiles.
  */
-export async function removeLodBuildFiles(projectId, name, { timeoutMs = 5000 } = {}) {
+export async function removeLodBuildFiles(projectId, name) {
   const lod = await getSubDir(projectId, 'lod')
   const tmp = await (await getRoot()).getDirectoryHandle('tmp', { create: true })
-  let left = [
+  const files = [
     [lod, `${name}.lod`],
     [lod, `${name}.hier`],
     [tmp, `build-${name}`],
     [tmp, `lod-${name}`],
   ]
-  const until = Date.now() + timeoutMs
-  for (let wait = 5; left.length; wait = Math.min(200, 2 * wait)) {
-    const locked = []
-    for (const [dir, entry] of left)
-      await dir.removeEntry(entry, { recursive: true }).catch((error) => {
-        if (error?.name === 'NoModificationAllowedError') locked.push([dir, entry])
-        else ignoreMissing(error)
-      })
-    left = locked
-    if (!left.length || Date.now() >= until) break
-    await new Promise((resolve) => setTimeout(resolve, wait))
-  }
-  return !left.length
+  await Promise.all(files.map(([dir, entry]) => dir.removeEntry(entry, { recursive: true }).catch(() => {})))
 }
 
 // Remove every octree file not named in `keepNames`, and the temporary folders (tmp/,

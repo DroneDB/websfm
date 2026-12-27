@@ -60,6 +60,42 @@ anyway** starts it in the browser, **Cancel** leaves it. The estimate leans high
 Chrome reports only part of the disk as free, so the question comes only when space is
 really short.
 
+## Intermediate files
+Depth maps and descriptors are working files: a later step makes them again. Deleting
+them often frees a large part of a project.
+
+- **After a complete workflow** WebSfM offers it once, with the space it frees and what
+  then has to be calculated again. Nothing is deleted without your answer, and a run that
+  starts meanwhile takes the offer away. Complete means that the workflow made or reused
+  the depth maps and then built a dense cloud or orthophoto from them; a step started
+  alone deletes and offers nothing, as the next one may need the maps. With
+  **Settings ▸ Storage ▸ Delete intermediate files after a workflow** on, it deletes them
+  without asking. A failed or cancelled run deletes nothing.
+- **At any time:** **Other ▸ Delete Intermediates**, the button in **Project settings ▸
+  Project storage**, or `delete intermediates` in the console. It waits while a run goes
+  or a workflow is paused, and no run starts until you have answered and the files are gone.
+
+What stays: photos, keypoints, matches, the sparse model, control points, masks,
+measurements, imported and edited clouds, and every cloud, DEM, orthophoto, mesh, texture
+and classification. The depth previews of the photo view stay too. Descriptors that
+cannot be made again stay: those of imported features, of a photo whose original is not
+here, and of one whose mask changed since detection or is not on record for it.
+
+What is calculated again, and when:
+
+- A new dense cloud or orthophoto needs **Depth Maps** first. It takes as long as before,
+  so keep the maps while you still try settings of these two. A workflow that reuses its
+  dense cloud and orthophoto leaves them out.
+- New matching, a new sparse model (its guided track extension reads descriptors) and the
+  COLMAP database export first detect the photos again by themselves, with the settings
+  each was detected with. When a photo cannot be detected again as before (its original is
+  gone, its mask changed since, or another version detected it), the step names it and
+  stops before it changes anything: bring the original back, or run **Detect Features** and
+  **Match Features** again. The export goes on and says what is missing from its file.
+
+**Clear derived data** in the same dialog is more: it also deletes the DEMs and
+orthophotos.
+
 ## Check the project's files
 **Other ▸ Project Settings ▸ Project storage ▸ Check files** looks for two things, and
 changes nothing by itself:
@@ -106,8 +142,9 @@ stops and says so.
 Opening a `.websfm` file (**Open existing ▸ Project file…**, or drop it on the window)
 unpacks it into a new project, in this browser or in a folder. Features and matches are
 read from storage when needed, so the first overlay after opening may take a moment.
-A project from an older version is upgraded when opened (the console says how) and then
-no longer opens in older versions; one from a newer version needs a page reload.
+A project saved by another version of WebSfM in another project format is not opened and
+nothing of it is changed: you can start a new project from the same photos, or delete it.
+A project that a newer version has opened needs a page reload.
 
 ## Notes
 Right-click a photo, a GCP or a product and choose **Note…** to write down what the next

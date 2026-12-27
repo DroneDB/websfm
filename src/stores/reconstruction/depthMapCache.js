@@ -115,11 +115,9 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
           return write
         }
         const { meta, buffers } = laid
+        const { uuid } = m // not `m`: the write must not keep the map's planes
         metas.push(meta)
-        const write = saveOrMove(() => opfs.saveDepthPlane(projectId, m.uuid, buffers)).then(
-          () => onSaved?.(meta),
-          fail,
-        )
+        const write = saveOrMove(() => opfs.saveDepthPlane(projectId, uuid, buffers)).then(() => onSaved?.(meta), fail)
         writes.push(write)
         return write
       },

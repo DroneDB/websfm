@@ -52,8 +52,8 @@ import { APP_VERSION } from '../utils/appBuild.js'
 //   dem, ortho, georef, currentProjectName, currentCrs, summary
 // plus `effectiveFrameSpec` — THE unit resolver (useReconstructionStore). Export
 // must not decide independently what a coordinate means.
-// plus `progress` — usePipeline's progress handle, for the one export (undistorted
-// images) that is minutes of work rather than a serialization.
+// plus `progress` — usePipeline's progress handle, for the exports that read the project's
+// files for long (the SfM project, undistorted images) rather than serialize what is there.
 export function useExports({
   poses,
   sensors,

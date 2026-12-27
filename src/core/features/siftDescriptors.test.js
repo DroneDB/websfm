@@ -1,14 +1,6 @@
 import { describe, it, expect } from 'vitest'
 
-import {
-  SIFT_DESC_NORM,
-  SIFT_U8_SCALE,
-  descriptorsAsFloat,
-  rootSiftInPlace,
-  siftDescNorm,
-  toMatchSpace,
-  rootSiftToU8,
-} from './siftDescriptors.js'
+import { SIFT_U8_SCALE, descriptorsAsFloat, rootSiftInPlace, rootSiftToU8 } from './siftDescriptors.js'
 
 // A classic SIFT row as the crate emits it: non-negative, L2-normalised.
 function siftRow(seed, dim = 128) {
@@ -41,50 +33,6 @@ describe('rootSiftInPlace', () => {
     expect(Math.hypot(...buf.subarray(0, 128))).toBeCloseTo(1, 5)
     expect(buf.subarray(128, 256).every((v) => v === 0)).toBe(true)
     expect(Math.hypot(...buf.subarray(256))).toBeCloseTo(1, 5)
-  })
-})
-
-describe('siftDescNorm', () => {
-  it('trusts an explicit stamp', () => {
-    expect(siftDescNorm({ detector: 'sift', descNorm: 'root' })).toBe(SIFT_DESC_NORM.ROOT)
-    expect(siftDescNorm({ detector: 'sift', descNorm: 'l2' })).toBe(SIFT_DESC_NORM.L2)
-  })
-
-  it('reads an unstamped websfm detection as legacy L2 and a COLMAP import as RootSIFT', () => {
-    expect(siftDescNorm({ detector: 'sift' })).toBe('l2')
-    expect(siftDescNorm({ detector: 'sift', detectSettings: { maxDim: 2400 } })).toBe('l2')
-    expect(siftDescNorm({ detector: 'sift', detectSettings: { source: 'colmap' } })).toBe('root')
-    expect(siftDescNorm({})).toBe('l2') // absent detector ⇒ SIFT, the historical default
-  })
-
-  it('is null for every non-SIFT detector', () => {
-    expect(siftDescNorm({ detector: 'superpoint' })).toBeNull()
-    expect(siftDescNorm({ detector: 'aliked', detectSettings: { source: 'colmap' } })).toBeNull()
-  })
-})
-
-describe('toMatchSpace', () => {
-  it('converts a legacy L2 buffer into a NEW array, never touching the original', () => {
-    const live = siftRow(5)
-    const before = live.slice()
-    const out = toMatchSpace(live, { detector: 'sift' })
-    expect(out).not.toBe(live)
-    expect(Array.from(live)).toEqual(Array.from(before))
-    expect(Array.from(out)).toEqual(Array.from(rootSiftInPlace(before.slice())))
-  })
-
-  it('a converted legacy image and a fresh RootSIFT detection land in the same space', () => {
-    const crateOutput = siftRow(9)
-    const fresh = rootSiftInPlace(crateOutput.slice()) // what detect.js stores now
-    const legacy = toMatchSpace(crateOutput, { detector: 'sift' }) // what it stored before
-    expect(Array.from(legacy)).toEqual(Array.from(fresh))
-  })
-
-  it('passes RootSIFT, SuperPoint and missing buffers through untouched', () => {
-    const d = siftRow(7)
-    expect(toMatchSpace(d, { detector: 'sift', descNorm: 'root' })).toBe(d)
-    expect(toMatchSpace(d, { detector: 'superpoint' })).toBe(d)
-    expect(toMatchSpace(null, { detector: 'sift' })).toBeNull()
   })
 })
 
@@ -163,11 +111,5 @@ describe('stored bytes', () => {
         for (let k = 0; k < 128; k++) nbExact += b[k] * b[k]
         expect(Math.fround(nb - 2 * fwd)).toBe((nbExact - 2 * exact * 512 * 512) / (512 * 512))
       }
-  })
-
-  it('are RootSIFT whatever the image is stamped: toMatchSpace never converts them', () => {
-    const { u8 } = stored([5])
-    expect(toMatchSpace(u8, { detector: 'sift' })).toBe(u8) // unstamped would mean L2 for floats
-    expect(toMatchSpace(u8, { detector: 'sift', descNorm: 'root' })).toBe(u8)
   })
 })

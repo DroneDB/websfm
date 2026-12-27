@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { useLog } from '../composables/useLog.js'
+import { fakeLocks } from '../utils/webLocks.testutil.js'
 
 // A stand-in Worker: records what the pool does with it, never answers.
 const made = []
@@ -66,7 +67,10 @@ function poolWithJobs(slots) {
   const jobs = slots.map(({ worker, signal }) => client.buildLod({}, { worker, signal }).catch((e) => e))
   return { pool: made.slice(before), jobs }
 }
-const reply = (w, k = 0) => w.onmessage({ data: { id: w.sent[k].id, ok: true, result: 'done' } })
+const reply = (w, k = 0, answer = { ok: true, result: 'done' }) =>
+  w.onmessage({ data: { id: w.sent[k].id, ...answer } })
+// A given-up job's answer, its files closed.
+const stopped = { ok: false, error: 'sorting points into chunks: aborted' }
 
 it('passes on the code of the error a job failed with', async () => {
   const { pool, jobs } = poolWithJobs([{ worker: 0 }])
@@ -216,8 +220,11 @@ describe('endIdleWorkers of a run that is over', () => {
       client.endIdleWorkers({ busyToo: true })
       expect(pool[0].dead).toBe(false)
       if (end === 'cancel') client.cancelRun()
-      else if (end === 'signal') stop.abort()
-      else client.terminateAll()
+      else if (end === 'signal') {
+        stop.abort()
+        expect(pool[0].dead).toBe(false)
+        reply(pool[0], 0, stopped)
+      } else client.terminateAll()
       expect([end, pool[0].dead]).toEqual([end, true])
       expect((await jobs[0]).name).toBe('AbortError')
     }
@@ -225,23 +232,48 @@ describe('endIdleWorkers of a run that is over', () => {
 })
 
 describe('a call given up by its signal', () => {
-  it('ends its worker at once when the worker holds nothing else', async () => {
+  // The files of the job are closed when it answers, and not before.
+  it('rejects with the answer of its worker, told to stop it, which then ends', async () => {
     const stop = new AbortController()
     const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
+    const settled = vi.fn()
+    jobs[0].then(settled)
     stop.abort()
-    expect(pool[0].dead).toBe(true)
+    await Promise.resolve()
+    expect(pool[0].sent.at(-1)).toEqual({ stop: pool[0].sent[0].id })
+    expect([pool[0].dead, settled.mock.calls.length]).toEqual([false, 0])
+    reply(pool[0], 0, stopped)
     expect((await jobs[0]).name).toBe('AbortError')
+    expect(pool[0].dead).toBe(true)
   })
 
-  it('waits for the other jobs of its worker, which are never rejected', async () => {
+  it('leaves the other jobs of its worker alone, which ends after them', async () => {
     const stop = new AbortController()
     const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }, { worker: 0 }])
     stop.abort()
+    reply(pool[0], 0, stopped)
+    expect((await jobs[0]).name).toBe('AbortError')
     expect(pool[0].dead).toBe(false)
     reply(pool[0], 1)
     expect(await jobs[1]).toBe('done')
     expect(pool[0].dead).toBe(true)
-    expect((await jobs[0]).name).toBe('AbortError')
+  })
+
+  it('is ended with its worker when it never answers, but not while another job runs there', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const stop = new AbortController()
+      const { pool, jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }, { worker: 0 }])
+      stop.abort()
+      vi.runOnlyPendingTimers()
+      expect(pool[0].dead).toBe(false)
+      reply(pool[0], 1)
+      vi.runOnlyPendingTimers()
+      expect(pool[0].dead).toBe(true)
+      expect(client.isWorkerCrash(await jobs[0])).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('posts nothing once given up', async () => {
@@ -249,6 +281,65 @@ describe('a call given up by its signal', () => {
     stop.abort()
     const { jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
     expect((await jobs[0]).name).toBe('AbortError')
+  })
+})
+
+describe('the first job after a threaded mesh solve', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.stubGlobal('Worker', FakeWorker)
+  })
+
+  it.each([
+    ['cancelled', () => client.cancelRun()],
+    ['done', (w) => reply(w)],
+  ])('goes to its worker once the workers of a solve that is %s have ended', async (_, end) => {
+    vi.stubGlobal('navigator', { ...navigator, locks: fakeLocks() })
+    client.terminateAll('reset for this test')
+    const before = made.length
+    const solve = client.meshTile({ task: {} }, { worker: 0 }).catch((e) => e)
+    const pool = made.slice(before)
+    // Its solver and threads share the lock the job names, until the browser has ended them.
+    let gone
+    navigator.locks.request(`websfm:${pool[0].sent[0].args[0].lock}`, { mode: 'shared' }, () => {
+      return new Promise((resolve) => (gone = resolve))
+    })
+    const sent = (op) =>
+      made
+        .slice(before)
+        .flatMap((w) => w.sent)
+        .filter((m) => m.op === op).length
+    const during = client.imageQuality('during').catch((e) => e)
+    expect(sent('imageQuality')).toBe(1) // nothing waits for a solve that runs
+    end(pool[0])
+    await solve
+    const colours = client.meshFinish({}, { worker: 0 }).catch((e) => e)
+    client.buildPyramid('photo').catch(() => {})
+    const next = client.demTool({}, {}).catch((e) => e)
+    const given = client.demTool({}, {}).catch((e) => e)
+    await navigator.locks.request('another', () => {})
+    expect([sent('meshFinish'), sent('buildPyramid'), sent('demTool')]).toEqual([0, 1, 0])
+    gone()
+    await vi.waitFor(() => expect(sent('demTool')).toBe(2))
+    client.terminateAll('reset for this test')
+    await Promise.all([during, colours, next, given])
+  })
+
+  it('is not sent when it is cancelled before that', async () => {
+    vi.stubGlobal('navigator', { ...navigator, locks: fakeLocks() })
+    client.terminateAll('reset for this test')
+    client.meshTile({ task: {} }, { worker: 0 }).catch(() => {})
+    const { lock } = made.flatMap((w) => w.sent).findLast((m) => m.op === 'meshTile').args[0]
+    let gone
+    navigator.locks.request(`websfm:${lock}`, () => new Promise((resolve) => (gone = resolve)))
+    client.cancelRun()
+    const from = made.length
+    const next = client.demTool({}, {}).catch((e) => e)
+    client.cancelRun()
+    expect((await next).name).toBe('AbortError')
+    gone()
+    await navigator.locks.request(`websfm:${lock}`, () => {})
+    expect(made.slice(from - client.POOL_SIZE).flatMap((w) => w.sent)).toEqual([])
   })
 })
 
@@ -297,6 +388,21 @@ describe('cancelRun', () => {
     expect(bgDone).toBe(false)
   })
 
+  it('ends them only once the files a run writes are closed, but gives its jobs up at once', async () => {
+    for (const end of [client.cancelRun, client.terminateAll]) {
+      const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+      let close
+      const files = new Promise((resolve) => (close = resolve))
+      const settled = client.endWorkersAfter(() => files)
+      end()
+      expect((await jobs[0]).name).toBe('AbortError')
+      expect(pool[0].dead).toBe(false)
+      close()
+      await vi.waitFor(() => expect(pool[0].dead).toBe(true))
+      settled()
+    }
+  })
+
   it('leaves alone a job that is called as background work, and lets the next one of it through', async () => {
     client.terminateAll('reset for this test')
     client.resetRun()
@@ -328,6 +434,23 @@ describe("stopRun (a run's Cancel button)", () => {
     const sent = made.flatMap((w) => w.sent).length
     client.matchGpuBegin({}).catch(() => {})
     expect(made.flatMap((w) => w.sent).length).toBe(sent + 1)
+    client.terminateAll('reset for this test')
+  })
+
+  it('ends a GPU match run after a Cancel without taking the refusal of the next job', async () => {
+    client.terminateAll('reset for this test')
+    client.resetRun()
+    const before = made.length
+    // No pool, so nothing is held: none is started for it.
+    expect(await client.matchGpuEnd({}, { cancelled: true })).toBeNull()
+    expect(made.length).toBe(before)
+    client.matchGpuBegin({}).catch(() => {})
+    const w = made.at(-client.POOL_SIZE + client.GPU_MATCH_WORKER)
+    reply(w)
+    expect(client.stopRun('matching cancelled')).toBe(0)
+    client.matchGpuEnd({}, { cancelled: true }).catch(() => {})
+    expect(w.sent.at(-1).op).toBe('matchGpuEnd')
+    expect(client.isAbort(await client.matchGpuBegin({}).catch((e) => e))).toBe(true)
     client.terminateAll('reset for this test')
   })
 

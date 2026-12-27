@@ -5,6 +5,8 @@ import { markRaw, ref } from 'vue'
 const editCalls = []
 // Classify Points over the pool: each step runs in place; `fail` says what one throws.
 const classify = { steps: [], fail: null }
+// The cloud edits run in place, where a test asks for the worker's own results.
+const worker = { ops: null }
 // The survey constraints each bundle adjustment got, and a solve that changes nothing.
 const adjustCalls = []
 let adjustFailure = null
@@ -13,13 +15,30 @@ const solve = (packed, constraints) => {
   adjustCalls.push(constraints)
   return { ...packed.result, removed: 0, costBefore: 1, costAfter: 1, constraints: {} }
 }
+// What a step reserves in the ledger.
+const reserved = []
+vi.mock('../memory.js', async (original) => {
+  const memory = await original()
+  return { ...memory, reserveFor: (entry) => (reserved.push(entry), memory.reserveFor(entry)) }
+})
 vi.mock('../../workers/computeClient.js', () => ({
   editCloud: async (input, on) => {
     editCalls.push({ ...input, worker: on?.worker })
+    if (worker.ops) return (await worker.ops.editCloud([input], { emit: () => {} })).result
     const src = input.clouds[0]
     return {
       // (a slab's "normals" are its positions, so a test sees where each one went)
-      cloud: { count: src.count, pos: src.pos, ...(input.mode === 'part-normals' && { nrm: src.pos }) },
+      cloud: {
+        count: src.count,
+        pos: src.pos,
+        ...(input.mode === 'part-normals' && { nrm: src.pos }),
+        ...(input.mode === 'classify-ground' && {
+          attributes: {
+            classification: new Uint8Array(src.count).fill(2),
+            heightAboveGround: new Float32Array(src.count),
+          },
+        }),
+      },
       extra: {
         rms: 0,
         transform: {
@@ -52,6 +71,11 @@ const { createCloudEdits } = await import('./cloudEdits.js')
 const { render } = await import('../../core/i18n/index.js')
 const { SparsePoints } = await import('../../core/sfm/sparsePoints.js')
 const { CLASSIFY_STEPS } = await import('../../core/products/classifyTiled.js')
+const { makeCloudOps } = await import('../../workers/ops/cloud.js')
+const { createCloudList } = await import('./cloudList.js')
+const { serializeCloud, deserializeCloud } = await import('./cloudSerde.js')
+const { createSavedCloudFiles, shareLoadedBuffers } = await import('./savedCloudFiles.js')
+const { heldArrays } = await import('../../core/memLedger.js')
 
 describe('replaceDerivedCloud', () => {
   it('keeps the identity but not the octree of the old points', () => {
@@ -122,14 +146,16 @@ describe('Classify Points of a cloud too large for one worker', () => {
     const clouds = ref([source])
     const reconStatus = ref('idle')
     const log = vi.fn()
-    const { editClouds } = createCloudEdits({
+    let made = 0
+    const edits = createCloudEdits({
       clouds,
       selectedCloudId: ref(null),
       reconStatus,
       log,
-      makeCloudId: () => 'new',
+      makeCloudId: () => (made++ ? `new${made}` : 'new'),
       save: async () => {},
     })
+    const { editClouds } = edits
     // A budget so small that one worker's share of it does not hold these points, though
     // three hold a tile each.
     const settings = { aboveGround: { buildings: true }, extent: 'all', memBudgetBytes: 2_880_000 }
@@ -143,8 +169,93 @@ describe('Classify Points of a cloud too large for one worker', () => {
     classify.steps = []
     classify.fail = null
     editCalls.length = 0
-    return { source, clouds, reconStatus, log, run }
+    return { source, clouds, reconStatus, log, run, edits }
   }
+
+  it('deletes, undoes, classifies again, saves and removes a cloud that shares arrays with its source', async () => {
+    const { source, clouds, run, edits } = setup()
+    source.col = new Uint8Array(3 * source.count).fill(7)
+    const mine = () => [source.pos, source.col, source.nrm, source.attributes.classification]
+    const before = mine().map((a) => a.slice())
+    worker.ops = makeCloudOps()
+    try {
+      const classified = await run({ split: false })
+      expect(classified.pos).toBe(source.pos)
+      // Delete every second point: the classified cloud gets arrays of its own.
+      const mask = Uint8Array.from({ length: source.count }, (_, i) => i % 2)
+      const thinned = await edits.editClouds({
+        mode: 'mask',
+        sourceIds: [classified.id],
+        settings: { mask, keepSelected: true },
+      })
+      expect(thinned.count).toBe(mask.filter(Boolean).length)
+      expect(mine()).toEqual(before)
+      const restored = await edits.undoCloudEdit()
+      expect([restored.count, restored.pos, restored.col]).toEqual([source.count, source.pos, source.col])
+      const again = await edits.editClouds({
+        mode: 'classify-ground',
+        sourceIds: [restored.id],
+        settings: { split: false, extent: 'all' },
+      })
+      expect([again.pos, again.col, again.nrm]).toEqual([source.pos, source.col, source.nrm])
+      expect(again.attributes.classification).not.toBe(restored.attributes.classification)
+      expect(mine()).toEqual(before)
+
+      // Saved: the second cloud writes no array the first one wrote, and read back the two
+      // hold the shared ones once.
+      const saved = createSavedCloudFiles()
+      const names = { pos: { name: 'd.pos' }, col: { name: 'd.col' }, nrm: { name: 'd.nrm' } }
+      saved.remember(source, 'p', names)
+      const shared = saved.shared(again, 'p')
+      expect(shared).toEqual(names)
+      const first = serializeCloud(source)
+      const second = serializeCloud(again, { shared })
+      expect([second.buffers.pos, second.buffers.col, second.buffers.nrm]).toEqual([null, null, null])
+      const read = [first, second].map((doc) => ({ ...doc, savedFiles: names, buffers: { ...doc.buffers } }))
+      for (const k of Object.keys(names)) read[1].buffers[k] = first.buffers[k].slice(0)
+      shareLoadedBuffers(read)
+      const [a, b] = read.map((doc) => deserializeCloud(doc, () => doc.id))
+      const points = 3 * source.count * (4 + 1 + 4)
+      expect(heldArrays([a, b]).bytes).toBe(points)
+
+      // Removing the source leaves the other cloud whole, and it is written in full.
+      const list = createCloudList({
+        clouds,
+        log: vi.fn(),
+        save: vi.fn(),
+        selectedCloudId: ref(null),
+        mainProductIds: ref({}),
+        mainSparseId: ref(null),
+      })
+      expect(list.removeCloud('d')).toBe(true)
+      const left = clouds.value.find((c) => c.id === again.id)
+      expect([left.pos, left.col, left.nrm]).toEqual([before[0], before[1], before[2]])
+      expect(serializeCloud(left).buffers.pos.byteLength).toBe(before[0].byteLength)
+    } finally {
+      worker.ops = null
+    }
+  })
+
+  it.each([
+    ['the colours too, for the classes above the ground', { buildings: true }, true],
+    ['no colours for the ground alone', null, false],
+  ])('sends one worker what it reads: %s', async (_, aboveGround, coloured) => {
+    const { source, log, run } = setup()
+    source.col = new Uint8Array(3 * source.count)
+    reserved.length = 0
+    const cloud = await run({ split: false, aboveGround })
+    const [{ clouds: sent }] = editCalls
+    expect(!!sent[0].col).toBe(coloured)
+    expect([sent[0].nrm, sent[0].attributes]).toEqual([null, {}])
+    // What one worker holds, its copy as large as what was sent.
+    const bytes = sent[0].pos.byteLength + (sent[0].col?.byteLength ?? 0) + (110 - 27) * source.count
+    expect(reserved).toEqual([{ step: 'classify', bytes }])
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('existing classification'), 'warn', 'Products')
+    expect([cloud.pos, cloud.col, cloud.nrm]).toEqual([source.pos, source.col, source.nrm])
+    expect(cloud.attributes.intensity).toBe(source.attributes.intensity)
+    expect(cloud.attributes.classification.every((c) => c === 2)).toBe(true)
+    expect(source.attributes.classification.every((c) => c === 5)).toBe(true)
+  })
 
   it("adds the classes to the source's own points, and leaves the source's classes", async () => {
     const { source, clouds, reconStatus, run } = setup()

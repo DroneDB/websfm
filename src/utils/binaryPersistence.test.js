@@ -86,21 +86,6 @@ it('writes only the requested typed-array slice and rejects malformed raster dim
   products.files.set('dem.json', new TextEncoder().encode(JSON.stringify(meta)))
   expect(await opfs.loadProduct('binary-test', 'dem')).toBeNull()
 })
-it('reads a DEM in the older form, whose files its next save replaces', async () => {
-  const old = dem(1)
-  await opfs.saveProduct('binary-test', 'dem', old)
-  const { files } = await dir.getDirectoryHandle('products')
-  const { binaryFiles, ...meta } = JSON.parse(new TextDecoder().decode(files.get('dem.json')))
-  for (const { name } of Object.values(binaryFiles)) files.delete(name)
-  files.set('dem.json', new TextEncoder().encode(JSON.stringify(meta)))
-  files.set('dem_data.bin', new Uint8Array(old.data.buffer))
-  files.set('dem_mask.bin', old.mask)
-  const loaded = await opfs.loadProduct('binary-test', 'dem')
-  expect(loaded).toMatchObject(old)
-  await opfs.saveProduct('binary-test', 'dem', loaded)
-  expect([...files.keys()].filter((name) => name.startsWith('dem_'))).toEqual([])
-  expect(await opfs.loadProduct('binary-test', 'dem')).toMatchObject(old)
-})
 it('removes generation files on product deletion', async () => {
   await opfs.saveProduct('binary-test', 'dem', dem(1))
   await opfs.deleteProduct('binary-test', 'dem')
@@ -237,12 +222,6 @@ describe('orthophoto (a COG file, never a plane)', () => {
     expect(plain.sourceLabels).toBeUndefined()
     expect(plain.sourceIndex ?? null).toBeNull()
   })
-
-  it('reports an ortho saved in the old whole-plane shape as outdated', async () => {
-    const products = await dir.getDirectoryHandle('products')
-    products.files.set('ortho.json', new TextEncoder().encode(JSON.stringify({ width: 1, height: 1, binaryFiles: {} })))
-    expect(await opfs.loadProduct('binary-test', 'ortho')).toEqual({ outdated: true })
-  })
 })
 
 describe('loading a reconstruction', () => {
@@ -263,58 +242,12 @@ describe('loading a reconstruction', () => {
     ;(await dir.getDirectoryHandle('reconstruction')).files.delete(res.files.a.pos.name)
     await expect(opfs.loadReconstruction('binary-test')).rejects.toThrow()
   })
-
-  // Format version 2 kept the binary files at the folder's top; the migration moved only
-  // the document (core/formatMigrations.js), so they are read from there.
-  async function legacyProject({ movable }) {
-    const res = await opfs.saveReconstruction('binary-test', {
-      clouds: [{ id: 'a', kind: 'dense', pointCount: 1, buffers: { pos: new Float64Array([4, 5, 6]).buffer } }],
-    })
-    const recon = await dir.getDirectoryHandle('reconstruction')
-    const name = res.files.a.pos.name
-    dir.files.set(name, recon.files.get(name))
-    recon.files.delete(name)
-    if (movable) {
-      const getFileHandle = dir.getFileHandle.bind(dir)
-      dir.getFileHandle = async (n, o) => ({
-        ...(await getFileHandle(n, o)),
-        move: async (to) => {
-          to.files.set(n, dir.files.get(n))
-          dir.files.delete(n)
-        },
-      })
-    }
-    return { recon, name }
-  }
-
-  it('reads the binary files from the folder top, and moves them where it can', async () => {
-    const { recon, name } = await legacyProject({ movable: true })
-    const saved = await opfs.loadReconstruction('binary-test')
-    expect(new Float64Array(saved.clouds[0].buffers.pos)).toEqual(new Float64Array([4, 5, 6]))
-    expect(dir.files.has(name)).toBe(false)
-    expect(recon.files.has(name)).toBe(true)
-    expect(saved.clouds[0].savedFiles.pos.name).toBe(name)
-  })
-
-  it('without a move, the next save writes them into reconstruction/ and clears the top', async () => {
-    const { recon, name } = await legacyProject({ movable: false })
-    const saved = await opfs.loadReconstruction('binary-test')
-    expect(new Float64Array(saved.clouds[0].buffers.pos)).toEqual(new Float64Array([4, 5, 6]))
-    // Not offered for reuse: it is not where the next save looks.
-    expect(saved.clouds[0].savedFiles).toBeUndefined()
-    const again = await opfs.saveReconstruction('binary-test', {
-      clouds: [{ id: 'a', kind: 'dense', pointCount: 1, buffers: saved.clouds[0].buffers }],
-    })
-    expect(again.ok).toBe(true)
-    expect(dir.files.has(name)).toBe(false)
-    expect([...dir.files.keys()].filter((n) => n.startsWith('reconstruction.json'))).toEqual([])
-    expect(recon.files.has(again.files.a.pos.name)).toBe(true)
-  })
 })
 
 it('a project.json update starts from a whole-document write already queued', async () => {
-  await opfs.writeProject('binary-test', { name: 'a', images: [] })
-  const write = opfs.writeProject('binary-test', { name: 'a', images: [{ id: 1 }] })
+  const own = { formatVersion: PROJECT_FORMAT_VERSION }
+  await opfs.writeProject('binary-test', { ...own, name: 'a', images: [] })
+  const write = opfs.writeProject('binary-test', { ...own, name: 'a', images: [{ id: 1 }] })
   const rename = opfs.updateProject('binary-test', (data) => ({ ...data, name: 'b' }))
   await Promise.all([write, rename])
   expect(await opfs.readProject('binary-test')).toEqual({
@@ -324,9 +257,10 @@ it('a project.json update starts from a whole-document write already queued', as
   })
 })
 
-it('a project.json write is stamped with the format version, a copied one keeps its own', async () => {
-  await opfs.writeProject('binary-test', { name: 'a' })
-  expect((await opfs.readProject('binary-test')).formatVersion).toBe(PROJECT_FORMAT_VERSION)
-  await opfs.writeProject('binary-test', { name: 'a', formatVersion: 7 })
-  expect((await opfs.readProject('binary-test')).formatVersion).toBe(7)
+it('writes project.json as given, and never updates one of another format', async () => {
+  for (const given of [{ name: 'a' }, { name: 'a', formatVersion: 7 }]) {
+    await opfs.writeProject('binary-test', given)
+    expect(await opfs.updateProject('binary-test', (data) => ({ ...data, name: 'b' }))).toBe(false)
+    expect(await opfs.readProject('binary-test')).toEqual(given)
+  }
 })

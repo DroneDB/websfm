@@ -21,8 +21,8 @@ export function projectInto(m, P) {
 // 65,535 maps — otherwise null.
 export const NO_LABEL = 0xffff
 
-export const newLabels = (n, opts, nMaps) =>
-  opts.blend !== 'average' && nMaps < NO_LABEL ? new Uint16Array(n).fill(NO_LABEL) : null
+export const newLabels = (n, opts, nMaps, take = (Type, length) => new Type(length)) =>
+  opts.blend !== 'average' && nMaps < NO_LABEL ? take(Uint16Array, n).fill(NO_LABEL) : null
 
 // A decoded photo: RGBA, or packed RGB with `channels: 3` (the products worker's loader),
 // whole or cut to some of its tiles (orthoCrops.js).

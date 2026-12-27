@@ -100,7 +100,7 @@ describe('mergeCellEstimates', () => {
 describe('boxedStreamedInput', () => {
   // Two 100×50 maps with octahedral normals (15 B/px of planes); the check holds 54 B per
   // pixel of the slab. Bins are 16 merge cells wide: [bin, pixels, …].
-  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true, normalsOct: true }))
+  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true }))
   const slabs = [
     { lo: 0, hi: 32 },
     { lo: 32, hi: 64 },
@@ -130,7 +130,7 @@ describe('boxedStreamedInput', () => {
 describe('guessedBoxedInput', () => {
   // Two 100×50 maps with octahedral normals (15 B/px of planes); the check holds 54 B per
   // pixel of the slab. Bins are 16 merge cells wide: [bin, pixels, …].
-  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true, normalsOct: true }))
+  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true }))
   const slabs = [
     { lo: 0, hi: 32 },
     { lo: 32, hi: 64 },
@@ -152,7 +152,7 @@ describe('guessedBoxedInput', () => {
 describe('planReadBytes', () => {
   // Two 100×50 maps (15 B/px of planes, a 4 B/px depth plane to compare with), map 0 over
   // cells 0…40, map 1 over 30…70.
-  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true, normalsOct: true }))
+  const maps = [0, 1].map(() => ({ width: 100, height: 50, hasNormals: true }))
   const lo = [0, 30],
     hi = [40, 70]
   it('reads each map once in one piece, and again in every slab it spans', () => {

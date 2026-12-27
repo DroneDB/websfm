@@ -59,12 +59,12 @@ export {
 } from './opfs/images.js'
 export {
   clearAllMatches,
-  countLegacyPairFiles,
   deleteDescriptors,
   deleteKeypoints,
   listKeypointFiles,
   loadColors,
   loadDescriptors,
+  listDescriptorFiles,
   loadKeypoints,
   loadMatchIndex,
   loadMatchesFile,
@@ -78,6 +78,7 @@ export {
   commitDepthIndex,
   deleteDepthPlanes,
   loadDepthFiles,
+  depthFilesPresent,
   loadDepthIndex,
   saveDepthPlane,
   saveDepthPlanes,

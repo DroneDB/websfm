@@ -56,9 +56,10 @@ import {
 } from '../core/dronedb/projectSummary.js'
 import { REVISION_SKIP_DIRS, revisionOf, withoutLocalFields } from '../core/dronedb/projectState.js'
 import { createWorkflow, normalizeWorkflow } from '../core/workflow.js'
+import { userError } from '../core/i18n/msg.js'
 import { projectFormatOf, projectFormatProblem, PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { pluralize } from '../core/textFormat.js'
-import { MOVED_DOCUMENTS } from '../core/projectLayout.js'
+import { WORKFLOWS_PATH } from '../core/projectLayout.js'
 import { PROJECT_FILE_TUNING } from '../core/tuning.js'
 
 // ── Save target ───────────────────────────────────────────────────────────────
@@ -159,12 +160,8 @@ async function readBinaryDocumentFiles(projectId, relPath, log) {
   for (const f of listed) {
     if (!f?.name || /[/\\]/.test(f.name) || seen.has(f.name)) continue
     seen.add(f.name)
-    // A reconstruction migrated to format 3 may still have its binary files at the
-    // folder's top until its next save (utils/opfs/reconstruction.js); the archive
-    // puts them beside the document, where they belong.
-    let source = dir + f.name
-    let file = await opfs.getProjectFile(projectId, source)
-    if (!file && dir === 'reconstruction/') file = await opfs.getProjectFile(projectId, (source = f.name))
+    const source = dir + f.name
+    const file = await opfs.getProjectFile(projectId, source)
     if (!file || file.size !== f.bytes) {
       // Not a race (no save runs under this lock): the project itself lacks it.
       log(
@@ -524,7 +521,8 @@ async function checkProjectFile(file, app) {
   const problem = projectFormatProblem(project, app)
   if (problem) {
     const newer = projectFormatOf(project) >= PROJECT_FORMAT_VERSION
-    throw new ProjectFileError(newer ? 'newer-format' : 'invalid', problem)
+    // A ProjectFileError whose text is translated where it is shown.
+    throw Object.assign(userError(problem), { name: 'ProjectFileError', code: newer ? 'newer-format' : 'other-format' })
   }
   const projectId = dataset?.projectId ?? (isSafeId(project.id) ? project.id : null)
   return { manifest, dataset, projectId, bytes: file.size, expandedBytes: total }
@@ -687,8 +685,6 @@ function holdsNoWorkflow(document) {
   const untouched = workflowContent(normalizeWorkflow(createWorkflow()))
   return workflows.every((workflow) => workflowContent(workflow) === untouched)
 }
-
-const WORKFLOWS_PATH = MOVED_DOCUMENTS['workflows.json']
 
 // The revision marker of files with their `text`, as a save plans them or as they are in
 // storage.

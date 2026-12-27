@@ -119,6 +119,55 @@ export function depthMapsUnsavedFor(mapBytes) {
   return Math.max(0, Math.min(DENSE_TUNING.depthMapsUnsaved, byBytes))
 }
 
+// What a photo costs where it is kept for reuse, whole run or GPU: its grey plane with its
+// halvings (4/3 B/px), and with a mask also the mask and the mask as the GPU kernel reads
+// it, each with its halvings.
+export const keptPhotoBytes = (px, masked) => Math.ceil(((masked ? 3 : 1) * 4 * px) / 3)
+
+// What one helper worker of a GPU depth run takes: its modules and canvases, a photo of
+// `photoPx` as decoded (4 B/px) and the planes of a map of `mapPx` it builds or finishes.
+export const depthHelperBytes = (photoPx, mapPx) => 64 * 1024 ** 2 + 4 * photoPx + 40 * mapPx
+
+/**
+ * What a depth run adds to its plan (projectDensePeakBytes) out of the `spare` bytes its
+ * budget leaves; none of it changes a result. When the spare is small, the planes kept for
+ * reuse go first, then the helpers one by one, then the second map in flight:
+ * `helpers` of up to `maxHelpers`, `helperBytes` each; `overlap`, two maps matching at
+ * once, `secondCallBytes` of kernel buffers and `mapBytes` of planes, needing a helper;
+ * `lag`, 2 finished maps waiting instead of 1, `lagBytes`; `keptBytes` of up to
+ * `keptWanted` for the photos the geometric pass reads again; `ahead`, up to `maxAhead`
+ * maps whose first-pass planes the geometric pass reads before their turn, `aheadBytes`
+ * each; `gpuBytes` of up to `gpuWanted` for the planes kept on the GPU. → those, and
+ * `bytes`, their sum.
+ */
+export function depthRunExtras({
+  spare,
+  maxHelpers = 0,
+  helperBytes = 0,
+  secondCallBytes = 0,
+  mapBytes = 0,
+  lagBytes = mapBytes,
+  keptWanted = 0,
+  maxAhead = 0,
+  aheadBytes = 0,
+  gpuWanted = 0,
+}) {
+  const room = Math.max(0, spare)
+  let left = room
+  const take = (n) => (left >= n ? ((left -= n), true) : false)
+  let helpers = maxHelpers > 0 && take(helperBytes) ? 1 : 0
+  const overlap = helpers > 0 && take(secondCallBytes + mapBytes)
+  while (helpers > 0 && helpers < maxHelpers && take(helperBytes)) helpers++
+  const lag = overlap && helpers > 1 && take(lagBytes) ? 2 : 1
+  const keptBytes = Math.min(keptWanted, left)
+  left -= keptBytes
+  let ahead = 0
+  while (ahead < maxAhead && take(aheadBytes)) ahead++
+  const gpuBytes = Math.min(gpuWanted, left)
+  left -= gpuBytes
+  return { helpers, overlap, lag, keptBytes, ahead, gpuBytes, bytes: room - left }
+}
+
 // A raster the depth loop holds (workers/ops/depthRasters.js createRasterCache, whose
 // ledger tracks the same): a colour photo's RGBA and its grey plane, 5 B/px, and its mask
 // (1 B/px) when it has one; a grey one its channel, also its grey plane, and its mask
@@ -143,12 +192,13 @@ export function depthRasterBytes(pixels, grey = null, masked = null) {
  * The most bytes of rasters the depth loop holds at once (createRasterCache): a raster is
  * prepared when the map before its first use starts (the loop prefetches the next map's
  * images while one matches), and released when its last map is finished, which runs
- * behind the loop (workers/ops/dense.js finishMap: filtered and saved while the next map
- * matches), so it is held through the map after its last. `bytes[r]` is raster r's size,
- * `uses[k]` the rasters map k reads (its own and its sources'), in run order. A raster no
- * map reads is never held.
+ * behind the loop (workers/ops/dense.js handOver: filtered and saved while the next maps
+ * match), so it is held through the `lag` maps after its last: the number of finished maps
+ * the loop lets wait (depthRunExtras). `bytes[r]` is raster r's size, `uses[k]` the rasters
+ * map k reads (its own and its sources'), in run order. A raster no map reads is never
+ * held.
  */
-export function peakLiveRasterBytes(bytes, uses) {
+export function peakLiveRasterBytes(bytes, uses, lag = 1) {
   const n = bytes.length
   const first = new Int32Array(n).fill(-1)
   const last = new Int32Array(n).fill(-1)
@@ -160,14 +210,14 @@ export function peakLiveRasterBytes(bytes, uses) {
     }
   })
   // Held while map k runs: prepared by then (first use ≤ k + 1), not yet released
-  // (last use ≥ k − 1). A difference array over k: +bytes from max(0, first − 1),
-  // −bytes from last + 2.
+  // (last use ≥ k − lag). A difference array over k: +bytes from max(0, first − 1),
+  // −bytes from last + lag + 1.
   const m = uses.length
-  const delta = new Float64Array(m + 2)
+  const delta = new Float64Array(m + lag + 1)
   for (let r = 0; r < n; r++) {
     if (first[r] < 0) continue
     delta[Math.max(0, first[r] - 1)] += bytes[r]
-    delta[last[r] + 2] -= bytes[r]
+    delta[last[r] + lag + 1] -= bytes[r]
   }
   let live = 0,
     peak = 0
@@ -309,9 +359,9 @@ export const DENSIFY_STREAMED_ELIG_BYTES = 22 + 28 + 4
 // ~4.8 GB whatever the map.
 export const DENSIFY_CHECK_BATCH_PX = Math.floor(MAX_BUFFER_BYTES / 24)
 
-// A depth map's planes per pixel from its meta: depth 4 + cost 4 + rgb 3, and normals
-// octahedral (4) or, in a map saved before, Float32 (12).
-export const depthPlaneBytesPerPx = (m) => 11 + (m.hasNormals ? (m.normalsOct ? 4 : 12) : 0)
+// A depth map's planes in memory per pixel, from its meta: depth 4 + cost 4 + rgb 3, and
+// octahedral normals 4. Its files are smaller (depthMapCodec.js).
+export const depthPlaneBytesPerPx = (m) => 11 + (m.hasNormals ? 4 : 0)
 
 // Bytes the fusion input holds resident. Resident maps (`streamed: false`) are the
 // planes themselves, transferred to the worker (×1; residency 2 models a clone).

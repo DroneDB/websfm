@@ -33,11 +33,13 @@ export async function writeBinaryDocument(dir, filename, metadata, buffers, { wr
   await writeJson(dir, filename, { ...metadata, binaryFiles: files })
   if (dir.keys) {
     const keep = new Set(Object.values(files).map((f) => f.name))
-    for await (const name of dir.keys()) {
-      if (name.startsWith(`${filename}.`) && name.endsWith('.bin') && !keep.has(name)) {
-        // Garbage collection is best effort; the committed document is already safe.
-        await dir.removeEntry(name).catch(() => {})
-      }
+    try {
+      for await (const name of dir.keys())
+        if (name.startsWith(`${filename}.`) && name.endsWith('.bin') && !keep.has(name))
+          await dir.removeEntry(name).catch(() => {})
+    } catch {
+      // Garbage collection is best effort: the document is committed, and the caller must
+      // not take it for a failed save.
     }
   }
   return { files }

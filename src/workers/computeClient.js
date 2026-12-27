@@ -12,6 +12,7 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
+import { whenLockFree } from '../utils/heldLock.js'
 import { useLog } from '../composables/useLog.js'
 import { createSilenceWatch } from './silenceWatch.js'
 import { workerNotices, workerPool } from './noticeBus.js'
@@ -69,6 +70,7 @@ function handleMessage(e) {
     return
   }
   pending.delete(id)
+  if (entry.signal?.aborted) stopped.add(entry.worker)
   noteWasmMemory(entry.worker, e.data.wasmBytes)
   entry.onTiming?.({
     postMessageMs: entry.postMessageMs,
@@ -76,6 +78,7 @@ function handleMessage(e) {
     roundTripMs: performance.now() - entry.started,
   })
   if (ok) entry.resolve(result)
+  else if (entry.signal?.aborted && !fatal) entry.reject(entry.signal.reason)
   else {
     const err = e.data.errorMsg ? userError(e.data.errorMsg) : new Error(error)
     if (e.data.errorCode != null) err.code = e.data.errorCode
@@ -139,28 +142,43 @@ workerPool.heaps = (since) => {
 workerPool.endIdle = (since) => endIdleWorkers({ since })
 
 // A call with a `signal` is work its caller can give up (an octree build that must make
-// room for a step). A job cannot be interrupted, only its worker ended, and that would
-// take the other jobs on it: so once the signal aborts, the worker is ended as soon as
-// it holds nothing but given-up jobs, which then reject with the signal's reason. Until
-// then it takes no new unpinned call (leastLoadedSlot), and a job that finishes first
-// resolves as usual.
+// room for a step). Once the signal aborts, the worker is told: the op, which has to look at
+// its own signal (compute.worker.js), stops at its next part, closes its files and answers,
+// and only then does the call reject, with the signal's reason. So whoever waits for the
+// call finds no file of it in use. The worker is ended as soon as it holds no other job, for
+// the memory it keeps; until then it takes no new unpinned call (leastLoadedSlot). A job
+// that finishes first resolves as usual.
+const stopped = new Set()
+// Against a hang only: a given-up job that has not answered after this, on a worker that does
+// nothing else, is ended with its worker, as after a crash. Its files then go with the next
+// prune. An octree build looks at its signal within half a second on a desktop processor; this
+// leaves room for one a hundred times slower.
+const STOP_LIMIT_MS = 60_000
+function giveUp(id) {
+  const entry = pending.get(id)
+  if (!entry) return
+  if (!entry.posted) {
+    pending.delete(id)
+    return entry.reject(entry.signal.reason)
+  }
+  entry.worker.postMessage({ stop: id })
+  const endHanging = () => {
+    const others = [...pending.values()].some((e) => e.worker === entry.worker && !e.signal?.aborted)
+    if (others) entry.stopLimit = setTimeout(endHanging, STOP_LIMIT_MS)
+    else retireWorker(entry.worker, 'a job that was given up did not stop')
+  }
+  entry.stopLimit = setTimeout(endHanging, STOP_LIMIT_MS)
+}
 function endStoppedWorkers() {
-  for (const w of [...(workers ?? []), ...leaving]) {
-    let stopped = 0,
-      others = 0
-    for (const entry of pending.values()) {
-      if (entry.worker !== w) continue
-      if (entry.signal?.aborted) stopped++
-      else others++
-    }
-    if (!stopped || others) continue
-    for (const [id, entry] of pending) {
-      if (entry.worker !== w) continue
-      pending.delete(id)
-      entry.reject(entry.signal.reason)
-    }
+  if (!stopped.size) return
+  const busy = busyWorkers()
+  for (const w of stopped) {
+    if (busy.has(w)) continue
+    stopped.delete(w)
+    const slot = workers?.indexOf(w) ?? -1
+    if (slot < 0) continue // left the pool: endLeavingWorkers, or ended by a cancel
     w.terminate()
-    if (!leaving.delete(w)) workers[workers.indexOf(w)] = spawn(workers.indexOf(w))
+    workers[slot] = spawn(slot)
   }
 }
 
@@ -289,6 +307,20 @@ const BACKGROUND_OPS = new Set([
 // `background: true` on a call says the same of one job whose operation runs in the
 // foreground too: the octree of a new cloud is built beside whatever the user does.
 
+// What a cancel waits for before it ends the workers of a run that writes files: a file is
+// closed by its worker, never by the worker's end. `ready()` → a promise that settles once no
+// file is open; the jobs are rejected at once all the same. → a function that takes it back
+const beforeEnd = new Set()
+export function endWorkersAfter(ready) {
+  beforeEnd.add(ready)
+  return () => beforeEnd.delete(ready)
+}
+function endWorkers(ended) {
+  const end = () => ended.forEach((w) => w.terminate())
+  if (!beforeEnd.size) return end()
+  Promise.allSettled([...beforeEnd].map((ready) => ready())).then(end)
+}
+
 // Hard-cancel: terminate every worker and reject all in-flight requests. The
 // pool respawns lazily on the next call. For a reset of everything (a project switch);
 // a run's Cancel is cancelRun.
@@ -297,7 +329,7 @@ export function terminateAll(reason = 'cancelled') {
   workers = null
   // A fresh pool: the slots' start failures are forgotten too.
   startFailures.length = 0
-  if (oldWorkers) for (const w of oldWorkers) w?.terminate()
+  endWorkers((oldWorkers ?? []).filter(Boolean))
   for (const [id, entry] of pending) {
     pending.delete(id)
     entry.reject(abortError(reason))
@@ -318,11 +350,8 @@ export function cancelRun(reason = 'cancelled') {
     pending.delete(id)
     entry.reject(abortError(reason))
   }
-  workers = workers.map((w, i) => {
-    if (!hit.has(w)) return w
-    w.terminate()
-    return spawn(i)
-  })
+  endWorkers(workers.filter((w) => hit.has(w)))
+  workers = workers.map((w, i) => (hit.has(w) ? spawn(i) : w))
   endLeavingWorkers()
   return hit.size
 }
@@ -477,7 +506,7 @@ export function configureWorkerPoolSize(value) {
 // so it would look the least loaded and take every call; it is skipped while any slot lives.
 function leastLoadedSlot(pool, avoid) {
   const inFlight = new Map(pool.map((w) => [w, 0]))
-  // A worker waiting to be ended (endStoppedWorkers) comes last.
+  // A worker that waits for a given-up job, and is ended then (endStoppedWorkers), comes last.
   for (const { worker, signal } of pending.values())
     if (inFlight.has(worker)) inFlight.set(worker, inFlight.get(worker) + (signal?.aborted ? Infinity : 1))
   const skip = avoid != null && pool.length > 1 ? avoid % pool.length : -1
@@ -491,6 +520,29 @@ function leastLoadedSlot(pool, avoid) {
     if (best < 0 || inFlight.get(pool[slot]) < inFlight.get(pool[best])) best = slot
   }
   return best
+}
+
+// The workers of a threaded mesh solve (ops/meshThreads.js) end some ms after its answer, but
+// stand for up to 4 s after a Cancel, with its heap of up to 4 GB. They share this tab's lock
+// until they end, and a foreground job goes to its worker only then: a Cancel is over at
+// once, and the next step waits before it takes any memory. While a solve runs nothing waits
+// for it.
+const SOLVE_LOCK = `mesh-threads-${crypto.randomUUID()}`
+// Against a browser that never ends one: the next step then goes on beside it.
+const SOLVE_LIMIT_MS = 30_000
+const SOLVE_OPS = new Set(['meshTile', 'meshify'])
+let solvesStand = false // a solve was started since the lock was last free
+let solvesEnd = null
+/** → a promise of the end of the solves that are over, or null where none can stand. */
+function solvesEnded() {
+  if (!solvesStand || [...pending.values()].some((e) => e.posted && SOLVE_OPS.has(e.op))) return null
+  solvesEnd ??= whenLockFree(SOLVE_LOCK, () => {}, { signal: AbortSignal.timeout(SOLVE_LIMIT_MS) })
+    .catch((err) => useLog().log(`Mesh: the threads of the last solve did not end (${err?.message ?? err})`, 'warn'))
+    .then(() => {
+      solvesStand = false
+      solvesEnd = null
+    })
+  return solvesEnd
 }
 
 function call(
@@ -521,13 +573,17 @@ function call(
     // Every way a job ends goes through resolve or reject: its watch ends there.
     const watch = ORTHO_WATCHED_OPS.has(op) ? null : silence.job(op, slot)
     const entry = {
+      op,
+      posted: false,
       watch,
       resolve: (result) => {
         watch?.end()
+        clearTimeout(entry.stopLimit)
         resolve(result)
       },
       reject: (err) => {
         watch?.end()
+        clearTimeout(entry.stopLimit)
         reject(err)
       },
       onEvent,
@@ -540,16 +596,23 @@ function call(
     }
     pending.set(id, entry)
     if (!background) lastJobOf.set(worker, id)
-    // (one listener a signal, however many of its jobs: the same function is added once)
-    signal?.addEventListener('abort', endStoppedWorkers, { once: true })
-    try {
-      // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
-      worker.postMessage({ id, op, args }, postableTransfer(transfer))
-      entry.postMessageMs = performance.now() - entry.started
-    } catch (err) {
-      pending.delete(id)
-      entry.reject(err)
+    signal?.addEventListener('abort', () => giveUp(id), { once: true })
+    const post = () => {
+      if (pending.get(id) !== entry) return // cancelled while it waited
+      entry.posted = true
+      if (SOLVE_OPS.has(op)) solvesStand = true
+      try {
+        // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
+        worker.postMessage({ id, op, args, ...(signal && { stoppable: true }) }, postableTransfer(transfer))
+        entry.postMessageMs = performance.now() - entry.started
+      } catch (err) {
+        pending.delete(id)
+        entry.reject(err)
+      }
     }
+    const wait = background ? null : solvesEnded()
+    if (wait) wait.then(post)
+    else post()
   })
 }
 
@@ -713,9 +776,16 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
 // caller's per-run cache stays usable for a resend or a WASM fallback.
 export const GPU_MATCH_WORKER = 0
 export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
-export const matchGpuEnd = (opts) => call('matchGpuEnd', [opts], { worker: GPU_MATCH_WORKER })
+// After a Cancel too (`cancelled`), as background work: it neither takes the Cancel that
+// waits for the run's next job nor is ended by one. Without a pool nothing is held.
+export const matchGpuEnd = (opts, { cancelled = false } = {}) =>
+  cancelled && !workers
+    ? Promise.resolve(null)
+    : call('matchGpuEnd', [opts], { worker: GPU_MATCH_WORKER, background: cancelled })
 export function matchDescriptorsGpu(args, { onTiming } = {}) {
-  return call('matchGpu', [args], { worker: GPU_MATCH_WORKER, onTiming })
+  // A pair list is the caller's own to give away (core/features/descriptorCache.js).
+  const transfer = args.order ? [args.order.pairs.buffer] : []
+  return call('matchGpu', [args], { worker: GPU_MATCH_WORKER, onTiming, transfer })
 }
 
 // LightGlue joint match. Pinned to worker 0 for the same reason SuperPoint is —
@@ -1078,20 +1148,23 @@ export const warpRaster = streamingOp('warpRaster')
 // Products — mesh (screened Poisson over the dense cloud, see core/products/mesh.js).
 // Input { dense:{ count, pos, col, nrm }, settings }; resolves to
 // { mesh:{ nVerts, count, pos, idx, col }, denseHome:{ pos, col, nrm } }.
-export const meshify = streamingOp('meshify')
+const meshifyOp = streamingOp('meshify')
+export const meshify = (input, options) => meshifyOp({ ...input, lock: SOLVE_LOCK }, options)
 // Build Mesh over the pool (workers/ops/mesh.js): meshPrepare { dense, settings, runId } on
 // one worker, which keeps the run → { depth, solveBytes, heldBytes } with `task` for one
 // solve or `share` for tiles ({ runId, maxSolveBytes } plans it again, in smaller solves);
 // meshTile { task, roomBytes, bits } on another → { solved or part, stats, solveMs };
 // meshFinish { runId, results } on the preparing worker → { mesh }.
 export const meshPrepare = streamingOp('meshPrepare')
-export const meshTile = streamingOp('meshTile')
+const meshTileOp = streamingOp('meshTile')
+export const meshTile = (input, options) => meshTileOp({ ...input, lock: SOLVE_LOCK }, options)
 export const meshFinish = streamingOp('meshFinish')
 // Mesh texture (workers/ops/texture.js), split over the pool by
 // stores/reconstruction/meshTexture.js: begin, layout, add and finish on the worker that
 // holds the run (pinned), the visibility and the bake in shares of the views.
 export const textureBegin = streamingOp('textureBegin')
 export const textureVisibility = streamingOp('textureVisibility')
+export const textureMeasure = streamingOp('textureMeasure')
 export const textureLayout = streamingOp('textureLayout')
 export const textureBake = streamingOp('textureBake')
 export const textureBakeAdd = (input, { worker, transfer = [] } = {}) =>

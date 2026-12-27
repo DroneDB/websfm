@@ -258,3 +258,15 @@ it.each([
   expect(useLog().entries.value.some((l) => /FlexGlue needs WebGPU/.test(JSON.stringify(l)))).toBe(!runs)
   vi.unstubAllGlobals()
 })
+
+it('tells photos that all have their features from no photo at all', async () => {
+  setActivePinia(createPinia())
+  const detectAll = stub()
+  const p = usePipeline({ images: ref([{ id: 'a', kpStatus: 'done', kpCount: 9 }]), detectAll })
+  expect(await p.runDetect({})).toMatchObject({ ok: true, unchanged: true })
+  // (a selection whose photo has been removed)
+  const none = await p.runDetect({ onlyIds: ['gone'] })
+  expect(none.ok).toBe(false)
+  expect(none.unchanged).toBeUndefined()
+  expect(detectAll).not.toHaveBeenCalled()
+})

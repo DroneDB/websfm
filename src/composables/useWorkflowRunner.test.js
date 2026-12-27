@@ -36,6 +36,51 @@ describe('useWorkflowRunner', () => {
     await runner.start(workflow)
     expect(run).not.toHaveBeenCalled()
     expect(Object.values(runner.statuses.value)[0].status).toBe('reused')
+    // What the run did, for who acts on its end.
+    expect(runner.lastOutcome.value).toMatchObject({
+      outcome: 'completed',
+      selection: false,
+      blocks: [{ type: 'reconstruct', status: 'reused' }],
+    })
+  })
+
+  it('makes no depth maps that only reused products would follow', async () => {
+    const calls = []
+    // The maps were deleted after the last run; its products are there.
+    const state = ref({ sparse: true, dense: true, ortho: true, surface: true, dem: true })
+    const runner = useWorkflowRunner({
+      state,
+      runAutomated: async (type) => {
+        calls.push(type)
+        if (type === 'compute-depth') state.value.depthMaps = true
+      },
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+    })
+    const workflow = createWorkflow('Again', ['compute-depth', 'dense', 'gen-ortho'])
+    expect(await runner.start(workflow)).toBe(true)
+    expect(calls).toEqual([])
+    // One product to make again, and they are made.
+    workflow.blocks[2].reusePolicy = 'rerun'
+    expect(await runner.start(workflow)).toBe(true)
+    expect(calls).toEqual(['compute-depth', 'gen-ortho'])
+  })
+
+  it('ends for its caller once what follows a run is done', async () => {
+    const order = []
+    const runner = useWorkflowRunner({
+      state: ref({ matches: true, sparse: true }),
+      runAutomated: vi.fn(),
+      openInteractive: vi.fn(),
+      recordRun: vi.fn(),
+      afterRun: async ({ outcome }) => {
+        await Promise.resolve()
+        order.push(outcome)
+      },
+    })
+    await runner.start(createWorkflow('Sparse', ['reconstruct']))
+    order.push('started')
+    expect(order).toEqual(['completed', 'started'])
   })
 
   it('fails a rerun when the stage reports failure even if old output exists', async () => {

@@ -171,16 +171,15 @@ tracks.
 **RootSIFT** (Arandjelović & Zisserman 2012; COLMAP's `L1_ROOT`): the crate emits classic
 SIFT; WebSfM matches `sqrt(d / ‖d‖₁)`, whose Euclidean distance is the Hellinger kernel
 between the histograms and damps the few dominant bins that make plain SIFT confuse similar
-texture. It is still unit-L2, so every distance gate is unchanged. Stored L2 vectors are
-converted on load (`core/features/siftDescriptors.js`, `descNorm` per image).
+texture. It is still unit-L2, so every distance gate is unchanged.
 
 **Stored as bytes:** RootSIFT × 512, rounded and clamped at 255 (`rootSiftToU8`, COLMAP's
-encoding), 128 B a keypoint instead of 512; an older project's Float32 descriptors are read
-and matched as they were (`descriptors/<uuid>.u8` or `.bin`). RootSIFT values out of the
-clamped SIFT stay under ~0.29, so none is clamped and the
-rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The matchers
-widen the bytes (÷ 512): every dot product of two such rows is then exact in Float32, so the
-WebGPU kernel and the WASM matcher agree bit for bit whatever their summation order.
+encoding), 128 B a keypoint instead of 512 (`descriptors/<uuid>.u8`). RootSIFT values out of
+the clamped SIFT stay under ~0.29, so none is clamped and the rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
+matcher widens the bytes (÷ 512): every dot product of two such rows is then exact in
+Float32 whatever its summation order. The WebGPU kernel keeps them as bytes and takes
+integer dot products (`dot4U8Packed`, or shifts where the browser lacks that language
+feature); its distances are the same numbers × 2⁻¹⁸, so the two agree bit for bit.
 Measured against the floats on the same keypoints: see CHANGELOG (*SIFT descriptors in a
 quarter of the space*).
 
@@ -571,17 +570,44 @@ with those cameras where they sat.
 Both tests read a camera's strongest pairs. A photo resected from few correspondences with a
 loose fit can sit far off and pass both: only part of its matches, spread over many pairs,
 disagrees. So after them the check reads, over all of a camera's verified pairs, the share
-of matches within the pair check's epipolar tolerance of the two solved poses. A camera
-below 75 % (`minSupport`; taken one at a time, least first, so that a good neighbour is not
-named for the pairs it has with a misplaced one) is resected once more (P3P + MSAC) from the
-points that two or more other cameras hold on their own. It takes the new pose only when at
-least 75 % of its matches fit with it; then the points it saw are filtered, completed and
-triangulated, and the model is adjusted. Otherwise it stays where it is, and a warning names
-it. No camera is left out for this test: well placed photos stay below the share where the
-model around them is wrong or the scene repeats. On 30 subsets of Waterbury without camera
-positions (5 % of the photos left out), two had cameras 32 to 113 m from their place; with
-this step none of the two has. It does not repair a model that is wrong as a whole, which
-two other subsets had.
+of matches within the pair check's epipolar tolerance of the two solved poses. In doubt are
+the cameras below 75 % (`minSupport`; taken one at a time, least first, so that a good
+neighbour is not named for the pairs it has with a misplaced one), those most of whose
+matches are with such cameras, and those the two tests above flag in the model as it is after
+the re-registration. Each is resected once more (P3P + MSAC) from the points that two or more
+cameras not in doubt hold on their own; cameras in doubt give no points and no votes to each
+other. It takes the new pose only when it was below the share and at least 75 % of the same
+matches fit with it. A shift along the epipolar lines (repeated structure along one strip)
+leaves the matches fitting: a flagged camera whose matches do fit is judged by the points
+instead, 75 % of which must be seen within the tolerance from the new pose and fewer from the
+old one.
+
+After a move the points that camera saw are filtered, completed and triangulated, the photos
+without a camera get another try (their partners may have been the misplaced ones), the model
+is adjusted and the check runs again. A camera moves once at most, so the rounds end, and there
+are no more of them than cameras moved; those that do not wait on each other move in one
+round. A round is one solve from a solved model: 2 to 8 s of solver time on 230 photos, one
+round in every run measured. The log gives the rounds and their time. A photo that came back
+and still fails the epipolar test is left out again.
+
+When the new pose sees the points where the old one does, within the tolerance, the place is
+confirmed, at info level: photos taken while the camera turned, or beside repeated structure,
+can stay below the share where they belong. This confirms the place against the neighbours
+only: in a model that is wrong as a whole they are wrong together, and this step neither sees
+nor repairs that. A camera whose resection disagrees or fails is named in a warning. The
+photos of a camera rig share one pose per capture and are not placed again; a reference photo
+that the last check flags is named in a warning.
+
+Measured on 60 subsets of Waterbury (5 % of the 248 photos left out, no camera positions).
+Four had cameras farther from their place than ten times the median error, 34 cameras, up to
+76 m; with this step none has, no camera in its place was moved, no photo was lost and five
+more were registered. By an absolute limit of 3 m, five runs become one (one camera at
+3.2 m). Four runs are too few to prove the rate (exact paired test, p = 0.13). With positions
+the check and its moves are the same, as the positions enter after it, but the medians are
+smaller and so the relative limit is stricter: of 30 of these subsets with positions, 4 had
+such cameras and 2 still have one, 1.2 and 1.5 m off; over 3 m, 3 had some and none has. A
+rolling shutter in a turn leaves many matches off any one pose, so such a photo can still be
+named where it is in its place (one of 225 on Wietrznia).
 
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while
 images still link to the model usually means a slightly wrong focal plus a structure gap,
@@ -1925,6 +1951,23 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   charges the most held at once, not every photo of the run.
   `depthRasters.liveset.test.js` drives the cache as the loop does and holds the replay to
   its ledger.
+- **Feeding the GPU** (`workers/ops/depthHelpers.js`): a GPU run of whole maps gives each
+  photo's preparation, each map's planar prior, the decoding of a first-pass map's normals
+  and each map's finishing to up to `depthHelperWorkers` helper workers; a job that a helper
+  fails at, or dies with, is done on the depth worker. While a map's prior is built (first
+  pass), or once a map's GPU work is queued (geometric pass), the next map starts matching:
+  two maps at once at most, their GPU work one call at a time. Photos, masks and first-pass
+  depths stay on the GPU between the calls (`workers/gpu/planeCache.js`, at most
+  `depthGpuCacheBytes`), and the first pass keeps each photo's grey plane and mask for the
+  geometric pass, which then decodes none, and reads first-pass planes before a map's turn.
+  All of it comes out of what the memory budget
+  leaves beside the run's plan (`memBudget.js` `depthRunExtras`), in this order when that is
+  small: the planes kept go first, then the helpers, then the second map in flight. A map
+  does not depend on any of this. A GPU call that fails with another under way, or with
+  planes kept, is made once more alone, on a new device after a loss, and the pass then
+  goes on one map at a time, as a run without helpers would; where the browser
+  reports finished work late (Firefox), a call keeps the device to its end, so that no
+  upload queues behind running passes.
 - **Run order** (`core/dense/depthOrder.js` `depthRunOrder`): which photos are held at once
   depends on the order the maps run in. In file order a flight strip's photos wait for the
   next strip's maps, which read them as sources, and on a block whose sources reach far
@@ -1939,10 +1982,20 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   order changes the memory and nothing the run makes.
 - **Normals** of a finished map are kept octahedral (`core/dense/octNormals.js`; Cigolle et
   al. 2014): two Int16 per pixel instead of three Float32, within 0.01° of the kernel's
-  unit normal, so a map's planes are 15 B/px instead of 23 and a tiled map's largest plane
-  is 4 B/px. The kernels still take and return Float32 normals (a tile's seed normals are
-  decoded from its crop); maps saved with Float32 normals read as they are (told apart by
-  the plane's length).
+  unit normal, so a map's planes in memory are 15 B/px instead of 23 and a tiled map's
+  largest plane is 4 B/px. The kernels still take and return Float32 normals (a tile's seed
+  normals are decoded from its crop).
+- **Stored maps** (`core/dense/depthMapCodec.js`) take 9 B/px: depth in 16 bits, linear in
+  inverse depth between the nearest and farthest depth of the map (code 0: no value; the
+  range is the first 8 bytes of the file), the cost in one byte in steps of 0.01, the
+  normal octahedral in 2 × 12 bits, the colour in 3 bytes. Inverse depth spreads the steps
+  as a pixel of disparity does, so the far end of a map loses no more pixels of accuracy
+  than the near end. A cost is read as the middle of its step, so a gate at a multiple of
+  0.01 (fusion, filter, orthophoto) decides as on the cost itself. A plane is decoded as it
+  is read into the Float32 and Int16 arrays the stages work on, so only the files are
+  smaller, not the memory. The filter only takes pixels out, so it writes a depth plane back
+  with their codes set to "no value". A depth outside its range is an error, never
+  clipped.
 - **Planes outside the buffer pool**: when a streamed, tiled run would not fit the buffer
   share (`MAX_BUDGET_BYTES`) in plain arrays but the memory limit is larger, `planDepthRun`
   plans against the limit with `wasmPlanes`. The tiled level's planes and the upsampled seed

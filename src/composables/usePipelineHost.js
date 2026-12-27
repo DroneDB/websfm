@@ -4,7 +4,7 @@
 // through (useConsoleEnv). App.vue builds it with its tabs, map and dispatch; the bench
 // page (tests/bench/bench.js) builds the same with none of them, so a bench run goes
 // through the operation registry exactly as a script's or the assistant's does.
-import { ref, computed, watch } from 'vue'
+import { ref, shallowRef, computed, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useImagesStore } from '../stores/useImagesStore.js'
 import { useMatchesStore } from '../stores/useMatchesStore.js'
@@ -200,9 +200,10 @@ const headlessUi = () => ({
 /**
  * `ui`: the window's state the ribbon guards read (App's tabs, film tools, map), or none
  * for a page without a window. `dispatch(id, value)`: a ribbon command (an interactive
- * workflow block opens its dialog through it); without one, refused.
+ * workflow block opens its dialog through it); without one, refused. `afterWorkflow`: what
+ * follows the end of a workflow (useIntermediateFiles), or nothing.
  */
-export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
+export function usePipelineHost({ ui = headlessUi(), dispatch = null, afterWorkflow } = {}) {
   const imagesStore = useImagesStore()
   const { images } = storeToRefs(imagesStore)
   const recon = useReconstructionStore()
@@ -243,6 +244,9 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
   // counts the dialogs gate on): the ribbon, the console, workflows and dialogs read it.
   const workspace = useWorkspaceState()
 
+  // Set once the workflow runner is wired below.
+  const workflowRunning = shallowRef(null)
+
   // What the ribbon and the console guard on (core/help/commands.js NEED_CHECKS), and the
   // image tab's overlay state the ribbon's contextual tab shows.
   const ribbon = useRibbonState({
@@ -266,6 +270,7 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
     activeImageGcps: ui.activeImageGcps,
     mapMode: ui.mapMode,
     mapMeasureTargets: ui.mapMeasureTargets,
+    running: () => pipeline.progressOpen.value || !!dialogRunTitle.value || !!workflowRunning.value?.value,
   })
 
   // Workflows: the runner and the builder's handlers. Interactive blocks open their
@@ -296,7 +301,10 @@ export function usePipelineHost({ ui = headlessUi(), dispatch = null } = {}) {
       progress: pipeline.progress,
     },
     openInteractive: (...args) => send(...args),
+    afterRun: afterWorkflow,
   })
+
+  workflowRunning.value = workflow.workflowRunning
 
   // Work in flight (a run's progress modal, a workflow, or a dialog's own run such as Read
   // text): open, switch and delete wait.

@@ -1,12 +1,11 @@
 // When a run may be timed: at night, on a machine that is idle and cool. The runner waits
 // for that and says why it waits; it never stops another program.
 
-export const LIMITS = { load1: 3, psiCpuSome10: 1, gpuTempC: 45 }
+export const LIMITS = { load1: 3, psiCpuSome10: 1 }
 
 const WHAT = {
   load1: '1-minute load',
   psiCpuSome10: 'CPU pressure (some avg10)',
-  gpuTempC: 'GPU temperature',
 }
 
 /** The conditions a reading of the sensors does not meet. A value that cannot be read is one. */

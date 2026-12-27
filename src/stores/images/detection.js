@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { learnedDetector, detectorLabel } from '../../core/features/learnedDetectors.js'
 import { useModelsStore } from '../useModelsStore.js'
 import {
@@ -19,9 +19,13 @@ import { useMatchesStore } from '../useMatchesStore.js'
 import { detectionConcurrency, detectionJobBytes } from '../../core/features/detectConcurrency.js'
 import { isLearnedDetector } from '../../core/features/learnedDetectors.js'
 import { siftNeedsTiles } from '../../core/features/detectPlan.js'
+import { canDetectAgain, hadDescriptors, replayDetectSettings } from '../../core/intermediates.js'
+import { maskKeyOf } from '../../core/maskKey.js'
+import { mapConcurrent } from '../../utils/concurrency.js'
+import { msg } from '../../core/i18n/msg.js'
 import { formatBytes } from '../../core/formatBytes.js'
 import { withMemoryStep } from '../memory.js'
-import { pluralize } from '../../core/textFormat.js'
+import { nameList, pluralize } from '../../core/textFormat.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
 // Feature detection on the image records, split out of useImagesStore: one image
@@ -39,6 +43,7 @@ export function createDetection({
   keypointCache,
   log,
   projects,
+  readKeypoints,
   save,
   whenComputeReady,
 }) {
@@ -106,8 +111,9 @@ export function createDetection({
       // dialog asks for Tiling): detect this image in tiles rather than fail.
       const tiles = siftNeedsTiles(img.meta?.width, img.meta?.height, settings)
       if (tiles) log(`${tag} ${img.name}: detected in tiles (too large for one pass)`, 'debug', 'Detection')
+      const maskKey = maskKeyOf(img)
       const res = await detectKeypoints(
-        computeSourceOf(img),
+        photoSourceOf(img),
         {
           ...settings,
           ...(tiles ? { tiling: 'auto' } : {}),
@@ -156,9 +162,7 @@ export function createDetection({
         // 128-d, SuperPoint 256-d, DISK 128-d) rather than assume a constant.
         found.detector = res.detector ?? 'sift'
         found.descDim = res.descDim ?? 128
-        // Which normalisation the stored SIFT descriptors are in (RootSIFT since
-        // 2026-10). Absent ⇒ legacy L2; matching converts on load, so it is never
-        // back-filled (core/features/siftDescriptors.js).
+        // The space the stored SIFT descriptors are in (core/features/siftDescriptors.js).
         found.descNorm = res.descNorm ?? null
         // Detection scale travels with the image for the same reason descDim does:
         // keypoints come back in NATIVE pixels (detect.js maps them back), so every
@@ -190,6 +194,15 @@ export function createDetection({
           capRule,
           // Absent ⇒ off (described on the whole pixel).
           ...(subpixel ? { subpixel } : {}),
+          // Only where they are not the detector's defaults: what detecting this photo
+          // the same way again needs (core/intermediates.js replayDetectSettings).
+          ...(settings.tiling === 'manual' && settings.tileSize > 0 ? { tileSize: settings.tileSize } : {}),
+          ...(settings.tiling && settings.tiling !== 'off' && settings.overlap != null
+            ? { overlap: settings.overlap }
+            : {}),
+          ...(settings.faintRetry === false ? { faintRetry: false } : {}),
+          // The mask it was detected under (core/maskKey.js), null for none. Absent ⇒ unknown.
+          maskKey,
           // Clockwise quarter turns the raster was detected at (core/features/turn.js):
           // LightGlue reads this photo's keypoints turned. Absent ⇒ 0.
           turn: settings.turn || 0,
@@ -521,10 +534,114 @@ export function createDetection({
     }
   }
 
+  // Descriptors a step needs that are not there (deleted with the intermediate files):
+  // made again by detecting each of those photos as it was detected. Only descriptors
+  // are written, and only where the detection gives the stored keypoints again, so the
+  // matches and the model keep their indices. Every step that reads descriptors calls
+  // this first, and stops when `failed` is not empty (logged here). A photo that cannot
+  // be detected again now (its original is not here) is among those, and then none is
+  // detected, as the step could not run anyway; `evenSome` makes those of the others.
+  // `budget`: the calling step's allowance (memory.js budgetWithin), when inside one.
+  // → { made, failed: [photo names], cancelled }
+  async function restoreDescriptors(list, { budget = {}, shouldCancel, onProgress, evenSome = false } = {}) {
+    const result = { made: 0, failed: [], cancelled: false }
+    if (!isPersisting()) return result
+    const candidates = list.filter((img) => hadDescriptors(img) && !img.descriptors)
+    if (!candidates.length) return result
+    const projectId = projects.currentProjectId
+    const stored = await opfs.listDescriptorFiles(projectId)
+    let missing = candidates.filter((img) => !stored.has(img.uuid))
+    if (!missing.length) return result
+    const without = missing.filter((img) => !canDetectAgain(img))
+    if (without.length) {
+      result.failed = without.map((img) => img.name)
+      log(
+        `${pluralize(without.length, 'photo')} without descriptors cannot be detected again, as the original or the ` +
+          `record of the detection is not here: ${nameList(result.failed)}. Bring the originals back`,
+        'error',
+        'Detection',
+      )
+      missing = missing.filter(canDetectAgain)
+      if (!evenSome || !missing.length) return result
+    }
+    log(
+      `The descriptors of ${pluralize(missing.length, 'photo')} were deleted: detecting them again as before`,
+      'info',
+      'Detection',
+    )
+    const started = performance.now()
+    let workers = 0
+    await withMemoryStep('detect', budget, { source: 'Detection' }, async (step) => {
+      const settings = { ...step.settings, ...replayDetectSettings(missing[0]) }
+      const concurrency = detectionConcurrency(missing, settings, POOL_SIZE, navigator.deviceMemory)
+      workers = concurrency
+      step.reserve(concurrency * detectionJobBytes(missing, settings))
+      let done = 0
+      await mapConcurrent(missing, concurrency, async (img) => {
+        if (result.cancelled || (result.cancelled = !!shouldCancel?.())) return
+        try {
+          await whenComputeReady(img)
+          const res = await detectKeypoints(
+            photoSourceOf(img),
+            { ...replayDetectSettings(img), mask: img.mask?.blob ?? null },
+            { onLog: (text, level = 'info') => log(text, level, 'Detection') },
+          )
+          const kps = await readKeypoints(img)
+          if (!kps || !sameBytes(kps.data, res.keypoints.data)) result.failed.push(img.name)
+          else {
+            await opfs.saveDescriptors(projectId, img.uuid, res.descriptors)
+            result.made++
+          }
+        } catch (err) {
+          if (shouldCancel?.()) result.cancelled = true
+          else {
+            log(`Detection failed: ${img.name} — ${err?.message ?? err}`, 'error', 'Detection')
+            result.failed.push(img.name)
+          }
+        }
+        onProgress?.(++done, missing.length, msg('progress.label.descriptorsAgain', { name: img.name }))
+      })
+    })
+    if (result.cancelled) {
+      log(
+        `Detecting photos again cancelled: descriptors of ${result.made.toLocaleString('en')} of ` +
+          `${pluralize(missing.length, 'photo')} made and kept`,
+        'info',
+        'Detection',
+      )
+    } else if (result.failed.length > without.length) {
+      const differ = result.failed.slice(without.length)
+      log(
+        `The descriptors of ${pluralize(differ.length, 'photo')} could not be made again as they were ` +
+          `(${nameList(differ)}; a mask changed since detection, or another version detected them). ` +
+          'Run Detect Features on them again, then Match Features',
+        'error',
+        'Detection',
+      )
+    } else {
+      log(
+        `Descriptors of ${pluralize(result.made, 'photo')} made again in ` +
+          `${((performance.now() - started) / 1000).toFixed(1)} s (${pluralize(workers, 'worker')})`,
+        'info',
+        'Detection',
+      )
+    }
+    return result
+  }
+
   return {
     detectOne,
     detectAll,
     importFeatures,
     clearKeypoints,
+    restoreDescriptors,
   }
+}
+
+// Bit for bit: the detector is deterministic, so anything else is another detection.
+function sameBytes(a, b) {
+  if (a.byteLength !== b.byteLength) return false
+  const x = new Uint8Array(a.buffer, a.byteOffset, a.byteLength),
+    y = new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+  return x.every((v, i) => v === y[i])
 }

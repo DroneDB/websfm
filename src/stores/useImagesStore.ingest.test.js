@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { watch } from 'vue'
 import * as opfs from '../utils/opfs.js'
 import { IMPORT_TUNING } from '../core/tuning.js'
+import { photoSourceOf } from '../utils/image.js'
 import {
   discardAllPersistenceFailures,
   flushPersistence,
   pendingPersistence,
   trackPersistence,
 } from '../utils/persistence.js'
+import { photoAt } from '../utils/photoSource.js'
 import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useImagesStore } from './useImagesStore.js'
@@ -32,7 +34,9 @@ describe('addImages with extras and fromStorage', () => {
     projects.projects = [{ id: 'p1', name: 'test', sceneType: 'object' }]
     projects.currentProjectId = 'p1'
     const saved = new Map()
+    const originAtCopy = []
     vi.spyOn(opfs, 'saveImage').mockImplementation(async (_pid, uuid, file) => {
+      originAtCopy.push(useImagesStore().images[0].datasetPath)
       saved.set(uuid, file)
     })
     vi.spyOn(opfs, 'saveImageDerived').mockResolvedValue()
@@ -54,6 +58,7 @@ describe('addImages with extras and fromStorage', () => {
             meta: { videoSource: 'walk.mp4', videoTime: 1.5 },
             dims: { width: 640, height: 360 },
             thumb: new Blob(['t']),
+            origin: { datasetPath: 'v/walk.jpg' },
           },
         ],
       ]),
@@ -63,6 +68,8 @@ describe('addImages with extras and fromStorage', () => {
     const img = store.images[0]
     expect(img.meta).toMatchObject({ width: 640, height: 360, videoSource: 'walk.mp4', videoTime: 1.5 })
     expect(saved.get(img.uuid)).toBe(frame)
+    // Where it came from is on the record before the copy is written.
+    expect(originAtCopy).toEqual(['v/walk.jpg'])
     // The record now reads the project's copy, under the frame's name, and the
     // in-memory frame's URL is revoked so it can be freed.
     expect(opfs.loadImageBlob).toHaveBeenCalledWith('p1', img.uuid)
@@ -70,6 +77,9 @@ describe('addImages with extras and fromStorage', () => {
     expect(img.file.name).toBe('walk_00m01.500s.jpg')
     expect(img.url).not.toBe('blob:1')
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:1')
+    expect(photoAt('blob:1')).toBe('blob:1')
+    // What a worker decodes is that stored file, not a URL it would copy the bytes from.
+    expect(photoSourceOf(img)).toBe(await opfs.loadImageBlob.mock.results[0].value)
 
     // A picked file (IS-1) is read back from its copy too, so a moved original no
     // longer matters; its URL stays registered for any job queued with it.
@@ -94,6 +104,7 @@ describe('addImages with extras and fromStorage', () => {
     const store = useImagesStore()
     await store.addImages([photo])
     expect(store.images[0].file).toBe(photo)
+    expect(photoSourceOf(store.images[0])).toBe(photo)
     expect(load).not.toHaveBeenCalled()
   })
 

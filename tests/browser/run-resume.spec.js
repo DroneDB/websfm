@@ -15,8 +15,8 @@ async function showEverything(dialog) {
 // A depth-map run whose tab dies continues where it stopped (core/runJournal.js): the
 // page is closed while the run is under way, the project is opened again, Continue is
 // clicked, and the maps match an uninterrupted run. The project is the format fixture
-// (tests/fixtures/projects/v1: five photos).
-const fixture = readFileSync(new URL('../fixtures/projects/v1/aukerman-5.websfm', import.meta.url))
+// (tests/fixtures/projects/v1000: five photos).
+const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.goto('/')
@@ -267,14 +267,15 @@ test('a matching run killed in the pair loop continues where it stopped', async 
   expect(Object.keys(reference)).toHaveLength(10)
   expect(await matchJournal()).toBeNull()
 
-  // Held once its journal lists three pairs (a save may cover a few more), then killed.
-  await startMatch({ phase: 'pairs', done: 3 })
+  // Held at the first journal that lists a pair, then killed. Later ones may never list some
+  // pairs and not all: the others can end while one checkpoint is written.
+  await startMatch({ phase: 'pairs', done: 1 })
   let seen = null
   await expect
     .poll(
       async () => {
         seen = await matchJournal()
-        return seen?.phase === 'pairs' && seen.done.length >= 3 && seen.done.length < 10
+        return seen?.phase === 'pairs' && seen.done.length >= 1 && seen.done.length < 10
       },
       { timeout: 60_000, intervals: [25] },
     )
@@ -536,4 +537,104 @@ test('Sparse Reconstruction opens with the settings it is handed', async ({ page
   })
   await showEverything(dialog)
   await expect(dialog.locator('#minMatches')).toHaveValue('20')
+})
+
+// The intermediate files (core/intermediates.js) deleted by the command, the project opened
+// again: the depth maps and a new alignment, whose descriptors are detected again first,
+// are the same as before.
+test('deleted intermediate files are made again as they were', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'reads OPFS through the Chromium layout helper')
+  test.setTimeout(480_000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  const id = await openFixture(page)
+  const app = (name, settings) =>
+    page.evaluate(
+      async ({ name, settings }) => {
+        const defaults = await import('/src/core/defaults.user.js')
+        const base = {
+          runDetect: { ...defaults.DETECT_DEFAULTS_BY_DETECTOR.sift, overwrite: true, maxKeypoints: 1500 },
+          runMatch: { ...defaults.MATCH_DEFAULTS, strategy: 'exhaustive', matcher: 'bruteforce' },
+          runReconstruct: { ...defaults.RECONSTRUCT_DEFAULTS, guidedTrackExtension: true },
+          runComputeDepthMaps: { ...defaults.DEPTHMAP_DEFAULTS, quality: 'low', method: 'fast' },
+        }[name]
+        const { setupState } = document.querySelector('#app').__vue_app__._instance
+        return setupState[name]({ ...base, useGpu: false, ...settings })
+      },
+      { name, settings },
+    )
+  // Every camera and point of the main model, as text to compare.
+  const model = () =>
+    page.evaluate(async () => {
+      const { useReconstructionStore } = await import('/src/stores/useReconstructionStore.js')
+      const { cameras, points } = useReconstructionStore().mainSparseCloud
+      const digest = await crypto.subtle.digest('SHA-256', new Float64Array(points.pos))
+      return {
+        cameras: [...cameras].map(([uuid, c]) => JSON.stringify([uuid, c.R, c.t, c.K])).sort(),
+        points: [...new Uint8Array(digest)].join(),
+      }
+    })
+  const intermediates = () =>
+    page.evaluate(async (id) => {
+      const { walkProjectFiles } = await import('/src/utils/opfs.js')
+      const out = []
+      for await (const { relPath } of walkProjectFiles(id))
+        if (/^(descriptors\/|depthmaps\/.*\.(bin|json)$)/.test(relPath)) out.push(relPath)
+      return out.length
+    }, id)
+
+  await app('runDetect')
+  await app('runMatch')
+  await app('runReconstruct')
+  const before = await model()
+  await app('runComputeDepthMaps')
+  const maps = await savedMaps(page, id)
+  expect(Object.keys(maps)).toHaveLength(5)
+  expect(await intermediates()).toBeGreaterThan(5)
+
+  await page.evaluate(() =>
+    document.querySelector('#app').__vue_app__._instance.setupState.handleCommand('delete-intermediate-files'),
+  )
+  const ask = page.getByRole('dialog', { name: 'Delete intermediate files?' })
+  await expect(ask).toContainText('Depth maps of 5 photos')
+  // No run starts over the question.
+  expect(await app('runComputeDepthMaps')).toMatchObject({ ok: false, reason: 'Another run is in progress' })
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.toast', { hasText: 'intermediate files deleted' })).toBeVisible()
+  expect(await intermediates()).toBe(0)
+
+  await page.goto('/')
+  await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
+  await page.evaluate(
+    (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
+    id,
+  )
+  await expect.poll(async () => (await model().catch(() => null))?.points, { timeout: 60_000 }).toBe(before.points)
+
+  await app('runComputeDepthMaps')
+  expect(await savedMaps(page, id)).toEqual(maps)
+  await app('runReconstruct')
+  expect(await model()).toEqual(before)
+
+  // After a workflow that made a cloud from the maps: by the setting, which its caller
+  // waits for, then by a yes to the offer. The maps are made again in between.
+  const workflow = (deleteThem) =>
+    page.evaluate(async (deleteThem) => {
+      const { useUiSettings } = await import('/src/composables/useUiSettings.js')
+      const { createWorkflow } = await import('/src/core/workflow.js')
+      useUiSettings().setDeleteIntermediates(deleteThem)
+      const recipe = createWorkflow('Cloud', ['compute-depth', 'dense'])
+      Object.assign(recipe.defaults, { warningPolicy: 'continue', reusePolicy: 'rerun' })
+      Object.assign(recipe.blocks[0].settings, { quality: 'low', method: 'fast' })
+      return document.querySelector('#app').__vue_app__._instance.setupState.workflowRunner.start(recipe)
+    }, deleteThem)
+  expect(await workflow(true)).toBe(true)
+  expect(await intermediates()).toBe(0)
+  await expect(ask).toHaveCount(0)
+  expect(await workflow(false)).toBe(true)
+  await expect(ask).toContainText('Depth maps of 5 photos')
+  expect(await intermediates()).toBeGreaterThan(5)
+  await ask.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect.poll(intermediates).toBe(0)
+  expect(errors).toEqual([])
 })

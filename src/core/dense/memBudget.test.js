@@ -19,6 +19,7 @@ import {
   depthMapsUnsavedFor,
   streamedRetainedMaps,
   workingPixels,
+  depthRunExtras,
 } from './memBudget.js'
 
 const GiB = 1024 ** 3
@@ -277,20 +278,18 @@ describe('densifyInputBytes', () => {
       { width: 20, height: 10, hasNormals: false },
       { width: 5, height: 5, hasNormals: true },
     ]
-    // Per map: planes (23 B/px with Float32 normals, 15 with octahedral ones, 11 without),
+    // Per map: planes (15 B/px with their octahedral normals, 11 without),
     // and per eligible pixel the check's buffers: agree 4 + angle 8 + the mean position's
     // depth sum 8 and count 1 + the two-photo count 1 + Int32 index and Float64×3 point
     // 28 + Int32 open-list entry 4 = 54 B. Comparison planes live in the separately
     // charged cache — no second full map is ever held.
     expect(DENSIFY_STREAMED_ELIG_BYTES).toBe(22 + 28 + 4)
-    // Every pixel eligible: 100·(23+54) = 7700 vs 200·(11+54) = 13000.
+    // Every pixel eligible: 100·(15+54) = 6900 vs 200·(11+54) = 13000.
     expect(densifyInputBytes(metas, { streamed: true })).toBe(200 * (11 + 54))
-    expect(densifyInputBytes([metas[0], metas[2]], { streamed: true })).toBe(100 * (23 + 54))
-    // A map saved with octahedral normals holds 4 B/px of them, not 12.
-    expect(densifyInputBytes([{ ...metas[0], normalsOct: true }], { streamed: true })).toBe(100 * (15 + 54))
+    expect(densifyInputBytes([metas[0], metas[2]], { streamed: true })).toBe(100 * (15 + 54))
     // Fewer eligible pixels (a slab holding part of a map): planes whole, buffers for those.
     expect(densifyInputBytes(metas, { streamed: true, eligible: (mi) => [10, 20, 5][mi] })).toBe(
-      Math.max(100 * 23 + 10 * 54, 200 * 11 + 20 * 54, 25 * 23 + 5 * 54),
+      Math.max(100 * 15 + 10 * 54, 200 * 11 + 20 * 54, 25 * 15 + 5 * 54),
     )
   })
 })
@@ -345,7 +344,7 @@ describe('planStreamedInput', () => {
   // Two maps of 100 px; map 0's pixels land in cell bins 0–1 (cells 0–31), map 1's in bin 4
   // (cells 64–79). Bins of 16 cells: [bin, count, …].
   const maps = [
-    { width: 10, height: 10, hasNormals: true, normalsOct: true },
+    { width: 10, height: 10, hasNormals: true },
     { width: 10, height: 10, hasNormals: false },
   ]
   const bins = [Float64Array.from([0, 60, 1, 40]), Float64Array.from([4, 90])]
@@ -380,5 +379,37 @@ describe('maps a streamed depth run holds at once', () => {
     // The one being computed and the one being finished, beside those.
     expect(streamedRetainedMaps(0)).toBe(2)
     expect(streamedRetainedMaps(2)).toBe(4)
+  })
+})
+
+describe('depthRunExtras', () => {
+  // Helpers of 100, a second map of 50 + 20, a second finished map of 20 + 10, photos kept
+  // of 30, two maps read ahead of 15 each, planes on the GPU of 40.
+  const wants = {
+    maxHelpers: 3,
+    helperBytes: 100,
+    secondCallBytes: 50,
+    mapBytes: 20,
+    lagBytes: 30,
+    keptWanted: 30,
+    maxAhead: 2,
+    aheadBytes: 15,
+    gpuWanted: 40,
+  }
+  it.each([
+    [1000, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 2, gpuBytes: 40, bytes: 500 }],
+    // The planes kept go first: on the GPU, then read ahead, then the photos.
+    [460, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 2, gpuBytes: 0, bytes: 460 }],
+    [445, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, ahead: 1, gpuBytes: 0, bytes: 445 }],
+    [400, { helpers: 3, overlap: true, lag: 2, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 400 }],
+    // Then the second finished map that may wait, the helpers, and the second map in flight.
+    [390, { helpers: 3, overlap: true, lag: 1, keptBytes: 20, ahead: 0, gpuBytes: 0, bytes: 390 }],
+    [270, { helpers: 2, overlap: true, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 270 }],
+    [170, { helpers: 1, overlap: true, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 170 }],
+    [130, { helpers: 1, overlap: false, lag: 1, keptBytes: 30, ahead: 0, gpuBytes: 0, bytes: 130 }],
+    [99, { helpers: 0, overlap: false, lag: 1, keptBytes: 30, ahead: 2, gpuBytes: 39, bytes: 99 }],
+    [-5, { helpers: 0, overlap: false, lag: 1, keptBytes: 0, ahead: 0, gpuBytes: 0, bytes: 0 }],
+  ])('out of %i spare bytes', (spare, want) => {
+    expect(depthRunExtras({ spare, ...wants })).toEqual(want)
   })
 })

@@ -26,17 +26,19 @@ import {
   cancelRun,
   commitRun,
   isAbort,
+  runSignal,
   throwIfCancelled,
   releaseIdleWorkers,
   endIdleWorkers,
   reconstruct as workerReconstruct,
 } from '../../workers/computeClient.js'
 import { keypointSetFrom, keypointSetTransfer } from '../../core/sfm/keypointSet.js'
+import { useImagesStore } from '../useImagesStore.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { packMatchPairs, inNameOrder } from '../../core/sfm/matchCodec.js'
 import { createTrackCensus } from '../../core/sfm/trackCensus.js'
 import * as opfs from '../../utils/opfs.js'
-import { toMatchSpace, rootSiftToU8 } from '../../core/features/siftDescriptors.js'
+import { rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import { unpackReconstructionResult } from '../../core/sfm/resultCodec.js'
 import { focalHeightNote } from '../../core/sfm/focalHeight.js'
 import { leftOutPhotos, leftOutSummary, secondaryModelOf, unregisteredReason } from '../../core/eval/imageStats.js'
@@ -61,7 +63,7 @@ import { demLayerTest } from '../../composables/demLayerTest.js'
 import { demHoldExtent, buildDemHoldGrid } from '../../core/sfm/demHoldGrid.js'
 import { localToGrid, gridToLocal, NON_CONFORMAL_LIMIT } from '../../core/products/localFrame.js'
 import { datumLabel, isConvertible, heightShifter, shiftRange } from '../../core/verticalDatum.js'
-import { withMemoryStep, showRefusal } from '../memory.js'
+import { withMemoryStep, showRefusal, budgetWithin } from '../memory.js'
 import { withoutBudget } from '../../core/memLedger.js'
 import { msg } from '../../core/i18n/msg.js'
 
@@ -438,6 +440,26 @@ export function createSparseRun({
     const runProjectId = projects.currentProjectId
 
     try {
+      // The guided track extension reads descriptors: without the ones that were
+      // deleted it would leave their photos out and give another model.
+      if (settings.guidedTrackExtension ?? SFM_TUNING.guidedTrackExtension) {
+        const remade = await useImagesStore().restoreDescriptors(images.value.filter(isImageEnabled), {
+          budget: budgetWithin(step.settings),
+          shouldCancel: () => runSignal().aborted,
+          onProgress,
+        })
+        throwIfCancelled()
+        if (remade.failed.length) {
+          log(
+            'Sparse Model stopped: detect and match those photos again, or turn off Guided track extension ' +
+              'to run without them',
+            'error',
+            'Sparse',
+          )
+          reconStatus.value = 'error'
+          return
+        }
+      }
       // Descriptors are required for matching, never for SfM. In a persistent
       // project they are already in OPFS and can be loaded on demand if matching
       // is run again. Keeping 127 × 25k × 128 float SIFT descriptors resident could
@@ -852,10 +874,9 @@ export function createSparseRun({
         for (let i = 0; i < imgs.length; i++) {
           const img = imgs[i]
           if ((img.detector ?? 'sift') !== 'sift' || (img.descDim ?? 128) !== 128) continue
-          const raw = isPersisting()
+          const d = isPersisting()
             ? ((await opfs.loadDescriptors(projects.currentProjectId, img.uuid)) ?? img.descriptors)
             : img.descriptors
-          const d = toMatchSpace(raw, img, 128)
           if (!d || d.length !== img.kpCount * 128) continue
           // Stored bytes are this encoding already; the image's own in-memory copy (a
           // project not saved) is copied, since the buffer is transferred.

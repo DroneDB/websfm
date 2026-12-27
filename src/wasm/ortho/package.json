@@ -1,0 +1,17 @@
+{
+  "name": "ortho",
+  "type": "module",
+  "description": "The orthophoto mosaic's per-cell kernels, with the bits of their JavaScript, compiled to WebAssembly",
+  "version": "0.1.0",
+  "license": "MIT",
+  "files": [
+    "ortho_bg.wasm",
+    "ortho.js",
+    "ortho.d.ts"
+  ],
+  "main": "ortho.js",
+  "types": "ortho.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

@@ -1302,6 +1302,14 @@ const ALL_TABS = [
             needs: ['project'],
           },
           {
+            id: 'delete-intermediate-files',
+            guide: 'projects-storage',
+            tip: 'Delete the depth maps and descriptors to free space. Photos, models and every product stay',
+            label: 'Delete\nIntermediates',
+            icon: 'remove',
+            needs: ['project', 'imagesReady', 'idle'],
+          },
+          {
             id: 'save-project-file',
             guide: 'projects-storage',
             tip: 'Save the whole project as one .websfm file, to back it up or move it',

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { createRasterCache } from './depthRasters.js'
+import { createRasterCache, createKeptRasters, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
-import { projectDensePeakBytes } from '../../core/dense/memBudget.js'
+import { projectDensePeakBytes, keptPhotoBytes } from '../../core/dense/memBudget.js'
 
 // Three images, each the others' source: every raster is held at once. `kind` per url:
 // 'grey' decodes as RGBA with R = G = B, 'channel' as a grey pyramid's one channel,
@@ -71,5 +71,78 @@ describe('createRasterCache: a grey raster', () => {
       grey: [true, true, true],
     })
     expect(plan.raster).toBeGreaterThanOrEqual(cache.ledger.peak())
+  })
+})
+
+describe('createKeptRasters', () => {
+  const job = (url, maskBytes = null) => ({
+    uuid: url,
+    url,
+    maxDim: 100,
+    meta: { K },
+    mask: maskBytes == null ? null : { size: maskBytes },
+  })
+
+  it('gives a colour photo back as its grey plane and mask, without its colours', async () => {
+    const rasterize = fakeRasterize({ c: 'colour' })
+    const made = await prepareRaster(rasterize, job('c'))
+    const kept = createKeptRasters()
+    kept.start(keptPhotoBytes(W * H, false))
+    kept.keep(job('c'), made)
+    expect(kept.bytes).toBe(keptPhotoBytes(W * H, false))
+    const back = kept.get(job('c'))
+    expect(back.gray).toBe(made.gray)
+    expect(back.r).toMatchObject({ data: null, width: W, height: H })
+    expect(back.ms).toBe(null)
+    // Another mask, another preparation: not this one.
+    expect(kept.get(job('c', 7))).toBe(null)
+  })
+
+  it('keeps no more than its limit, and nothing once started again', async () => {
+    const rasterize = fakeRasterize({ a: 'colour', b: 'colour' })
+    const kept = createKeptRasters()
+    kept.start(keptPhotoBytes(W * H, false))
+    for (const url of ['a', 'b']) kept.keep(job(url), await prepareRaster(rasterize, job(url)))
+    expect(kept.get(job('a'))).not.toBe(null)
+    expect(kept.get(job('b'))).toBe(null)
+    kept.start(0)
+    expect(kept.get(job('a'))).toBe(null)
+  })
+})
+
+describe('photos given as Files', () => {
+  // Two photos stored under one name, one grey and one colour: nothing of the File tells
+  // them apart, and every File reads as "[object File]" as a key.
+  const files = [new File([], 'photo.jpg'), new File([], 'photo.jpg')]
+  const rasterize = async (file) => fakeRasterize({ a: 'grey', b: 'colour' })(file === files[0] ? 'a' : 'b')
+  const images = files.map((url, i) => ({ uuid: `u${i}`, url, K, width: W, height: H, mask: null }))
+
+  it('each keep their own raster, in the run and for the pass after it', async () => {
+    const kept = createKeptRasters()
+    kept.start(2 * keptPhotoBytes(W * H, false))
+    const cache = createRasterCache({
+      rasterize,
+      images,
+      order: [0, 1],
+      srcUuidsByImg: new Map([
+        [0, ['u1']],
+        [1, ['u0']],
+      ]),
+      maxDim: 100,
+      load: async (job) => {
+        const made = await prepareRaster(rasterize, job)
+        kept.keep(job, made)
+        return made
+      },
+    })
+    const [first, second] = [await cache.prepare(images[0]), await cache.prepare(images[1])]
+    expect(second.gray).not.toEqual(first.gray)
+    // One byte a pixel for the grey one, five for the colour one.
+    expect(cache.ledger.peak()).toBe(6 * W * H)
+    // A later call gets copies of the files, and takes each photo back by its uuid.
+    const again = (i) => ({ uuid: `u${i}`, url: new File([], 'photo.jpg'), maxDim: 100 })
+    const meta = { K, dist: null, selfCal: null, fid: null, rs: null, refraction: null, photo: { width: W, height: H } }
+    expect(kept.get({ ...again(0), meta, mask: null }).gray).toBe(first.gray)
+    expect(kept.get({ ...again(1), meta, mask: null }).gray).toBe(second.gray)
   })
 })

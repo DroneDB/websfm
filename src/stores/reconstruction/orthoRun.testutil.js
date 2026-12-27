@@ -5,11 +5,16 @@
 // pixel off changes the ortho.
 
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { setImmediate } from 'node:timers'
 import { fromArrayBuffer } from 'geotiff'
 import { vi } from 'vitest'
 import { makeOrthoOps } from '../../workers/ops/ortho.js'
 import { CHUNK_BYTES } from '../../core/products/orthoWindow.js'
+import { encodeCost, encodeDepth } from '../../core/dense/depthMapCodec.js'
+import { createOrthoKernel } from '../../core/products/orthoKernel.js'
+import { photoUrl } from '../../utils/photoSource.js'
 
 // ── The scene ──────────────────────────────────────────────────────────────────
 
@@ -21,9 +26,10 @@ const random = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647
 
 /** `curved`: a projected CRS whose curvature is restored, so that no affine is exact.
  *  `strip`: a strip of ten photos in the order of the blocks, each over two or three others
- *  at most, so that the first are done before the last are read; in three widths. */
-export function makeScene({ curved = true, strip = false } = {}) {
-  const [W, H] = strip ? [60, 530] : [210, 106]
+ *  at most, so that the first are done before the last are read; in three widths.
+ *  `width`: the strip's, in DEM cells. */
+export function makeScene({ curved = true, strip = false, width = 60 } = {}) {
+  const [W, H] = strip ? [width, 530] : [210, 106]
   const h = PHOTO[1]
   const rnd = random(11)
   const data = new Float32Array(W * H),
@@ -64,7 +70,10 @@ export function makeScene({ curved = true, strip = false } = {}) {
     const t = [-at[0], at[1], at[2]]
     // A readout of 30 ms at 12 m/s: up to 1.8 photo pixels.
     cameras.set(uuid, { R, t, K, rs: { v: [12, 0.5, 0], h, tau: 0.03 } })
-    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url: `photo:${k}:${w}:${h}`, meta: { width: w, height: h } })
+    // The stored file, as the app keeps it behind a photo's URL; its name says what the
+    // decoder below is to make of it.
+    const url = photoUrl(new File([], `photo:${k}:${w}:${h}`))
+    images.push({ id: uuid, uuid, name: `${uuid}.jpg`, url, meta: { width: w, height: h } })
     const mw = w * HALF,
       mh = h * HALF
     const depth = new Float32Array(mw * mh),
@@ -88,7 +97,7 @@ export function makeScene({ curved = true, strip = false } = {}) {
       },
       R,
       t,
-      files: { depth: new Blob([depth]), cost: new Blob([cost]), rgb: new Blob([rgb]) },
+      files: { depth: new Blob([encodeDepth(depth)]), cost: new Blob([encodeCost(cost)]), rgb: new Blob([rgb]) },
     })
   }
   // Points on the ground that every photo sees, for the rolling shutter's planes.
@@ -109,8 +118,8 @@ export function makeScene({ curved = true, strip = false } = {}) {
  *  beside the pixels meanwhile (the file, the bitmap, the canvas). `log`: the photos decoded
  *  at full size, as the blocks read them (the survey reads them coarse); `wait(k)`: until
  *  photo k is decoded. */
-export const photoDecoder = (log, wait) => async (url, maxDim) => {
-  const [k, natW, natH] = url.split(':').slice(1).map(Number)
+export const photoDecoder = (log, wait) => async (file, maxDim) => {
+  const [k, natW, natH] = file.name.split(':').slice(1).map(Number)
   const scale = Math.min(1, maxDim / Math.max(natW, natH))
   const w = Math.round(natW * scale),
     h = Math.round(natH * scale)
@@ -229,7 +238,8 @@ export function randomSchedule(seed) {
 /**
  * `writeMs`: how long the writer takes for a block; `decodeMs(k)`: a worker for photo k;
  * `schedule`: randomSchedule's instead; `replan(plan)`: the plan of a split run, to change;
- * `refuse(k)`: whether the browser has no memory for photo k this time.
+ * `refuse(k)`: whether the browser has no memory for photo k this time; `kernel`: the
+ * workers run the mosaic's per-cell work in WebAssembly, each in an instance of its own.
  * → { call(worker, op, args, onEvent), decodes, waiting (per worker, the most of its blocks
  *     that were sent and not yet written), reserved (the run's projected peaks), shares (per
  *     share of the colour: its worker), labelled (per share: the blocks it got labels of),
@@ -238,9 +248,17 @@ export function randomSchedule(seed) {
  *     shared memory made for them), photosMixed (the photos written into chunks of more than
  *     one earlier photo, or of some and new ones), ended (each time the idle workers
  *     were ended: the jobs under way),
+ *     kernelPasses (the label, colour and ring visits the workers' kernels took),
  *     busy() (what the jobs under way wait for) }
  */
-export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedule = timers, replan, refuse } = {}) {
+export function createPool({
+  writeMs = 0,
+  decodeMs = (k) => (k * 7) % 5,
+  schedule = timers,
+  replan,
+  refuse,
+  kernel = false,
+} = {}) {
   const ops = new Map()
   const pool = {
     decodes: [],
@@ -252,6 +270,7 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
     photosPlaced: 0,
     photosMixed: 0,
     ended: [],
+    kernelPasses: 0,
   }
   vi.stubGlobal('MessageChannel', channelsOf(schedule))
   Port.sent = new Set()
@@ -276,9 +295,22 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
             await schedule.wait('decode', decodeMs(p))
             if (refuse?.(p)) throw new RangeError('Array buffer allocation failed')
           }),
+          loadKernel: kernel ? () => counted(k) : null,
         }),
       )
     return ops.get(k)
+  }
+  // Worker k's kernel, noting the visits it takes.
+  const counted = async (k) => {
+    const own = await workerKernel(k)
+    const count =
+      (f) =>
+      (...args) => {
+        const taken = f(...args)
+        if (taken) pool.kernelPasses++
+        return taken
+      }
+    return { ...own, label: count(own.label), colour: count(own.colour), ring: count(own.ring) }
   }
   const count = (k, d) => {
     open.set(k, (open.get(k) ?? 0) + d)
@@ -336,6 +368,22 @@ export function createPool({ writeMs = 0, decodeMs = (k) => (k * 7) % 5, schedul
   return pool
 }
 
+// A kernel per worker, as a browser's workers have: an instance of the module each, kept
+// for the test file's life.
+const kernels = new Map()
+function workerKernel(k) {
+  if (!kernels.has(k))
+    kernels.set(
+      k,
+      (async () => {
+        const bytes = await readFile(fileURLToPath(new URL('../../wasm/ortho/ortho_bg.wasm', import.meta.url)))
+        const glue = await import(/* @vite-ignore */ `../../wasm/ortho/ortho.js?worker=${k}`)
+        return createOrthoKernel(bytes, glue)
+      })(),
+    )
+  return kernels.get(k)
+}
+
 /** The ortho's part of workers/computeClient.js over `pool()`. */
 export function poolClient(pool) {
   const events =
@@ -358,6 +406,7 @@ export function poolClient(pool) {
     orthoFinish: op('orthoFinish'),
     releaseIdleWorkers: () => true,
     endIdleWorkers: () => pool().ended.push(pool().busy()),
+    endWorkersAfter: () => () => {},
     isAbort: (err) => err?.name === 'AbortError',
     cancelRun: () => {},
     throwIfCancelled: () => {},

@@ -150,8 +150,8 @@ workerPool.endIdle = (since) => endIdleWorkers({ since })
 const stopped = new Set()
 // Against a hang only: a given-up job that has not answered after this, on a worker that does
 // nothing else, is ended with its worker, as after a crash. Its files then go with the next
-// prune. Between two looks at its signal a build works on one chunk, about 2 s on a desktop
-// processor.
+// prune. An octree build looks at its signal within half a second on a desktop processor; this
+// leaves room for one a hundred times slower.
 const STOP_LIMIT_MS = 60_000
 function giveUp(id) {
   const entry = pending.get(id)

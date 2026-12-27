@@ -2471,27 +2471,38 @@ cleanup below is part of the method.
   exact B-spline refinement (`B_{2w} = Σ [1,3,3,1]/8 · B_w` per axis). The coefficients
   agree with the original to 10⁻¹² relative, at about 15× the speed.
 
-**Terrain mesh (2.5D)** (`method: terrain`; `core/products/terrainMesh.js`, one worker):
-a triangulation of the main DEM, chosen by the user and offered when the memory plan of
-the full mesh refuses every depth; never made in its place unasked. It is a
-right-triangulated irregular network (Evans, Kirkpatrick & Townsend 2001): a right
-isosceles triangle splits at the middle of its hypotenuse, from root squares of 512 cells
-whose diagonals alternate. The error of a triangle is the largest height difference
-between its plane and every cell centre it covers, so the bound holds for each cell (the
-midpoint difference alone would not bound it); a vertex takes the larger error of its two
-triangles and of the vertices below it, which makes the split decision conforming across
-triangles and root squares. A triangle that covers cells and holes has an infinite error,
-so it splits down to the cells, and a triangle with a corner in a hole is left out. The
-bound starts at `terrainError` DEM cells and is raised, by bisection on the triangle
-count, to stay within `maxTriangles`; where it must be raised and the outlines of the
-holes alone take more than three quarters of the limit, or memory asks for it, cells of 2ᵏ
-DEM cells a side are meshed (the mean of the
-cells with a height, where at least half have one). Vertices are cell centres, carried
-from the DEM's frame into the model's, so CRS, origin and units are those of the full
-mesh; colours come from the dense cloud and the texture from the photos, as for the full
-mesh. The DEM is read one row of root squares at a time; beside it the run holds 5 bytes a
-cell, which the memory ledger plans. It keeps one height per place: walls, overhangs and
-what is under them are lost.
+**Terrain mesh (2.5D)** (`method: terrain`; `core/products/terrainMesh.js` and
+`terrainHoles.js`, one worker): a triangulation of the main DEM, chosen by the user and
+offered when the memory plan of the full mesh refuses every depth; never made in its place
+unasked. It is a right-triangulated irregular network (Evans, Kirkpatrick & Townsend
+2001): a right isosceles triangle splits at the middle of its hypotenuse, from root squares
+of 512 cells whose diagonals alternate.
+
+First the enclosed holes of at most `terrainHoleCells` DEM cells are filled from their
+borders, each over its bounding box with the DEM's pull–push fill, for the mesh alone. A
+triangle is split while a cell centre it covers is farther than the error asked,
+`terrainError` DEM cells, from its plane (the midpoint difference alone would not bound
+it). Where that passes `maxTriangles`, the triangles are taken by what they are worth: the
+squared distances past the error, summed over the cells they cover, against a threshold
+found by bisection on the triangle count. Under a tight limit this leaves a far smaller
+95th percentile than one raised bound for every cell, at a somewhat larger worst cell;
+the mesh reports the largest distance, the 95th percentile and the share of cells within
+the error. A vertex takes the larger value of its two triangles and of the vertices below
+it, which makes the split decision conforming across triangles and root squares.
+
+The outlines of the holes that stay may move by the position tolerance, the same number of
+cells as the height error: a hole cell within it of a height may be covered (it gets an
+extrapolated height that only serves as a corner), and a cell within it of a hole may be
+left out. A triangle that covers both a cell farther from every hole and a hole past the
+tolerance has an infinite value, so it is split, and a triangle with a corner past it is
+left out. Where the limit binds and the outlines alone take more than three quarters of it,
+or memory asks for it, cells of 2ᵏ DEM cells a side are meshed (the mean of the cells with
+a height, where at least half have one). Vertices are cell centres, carried from the DEM's
+frame into the model's, so CRS, origin and units are those of the full mesh; colours come
+from the dense cloud and the texture from the photos, as for the full mesh. The DEM is read
+one row of root squares at a time; beside it the run holds 5 bytes a cell, which the memory
+ledger plans. It keeps one height per place: walls, overhangs and what is under them are
+lost.
 
 ### 8.6 Point-cloud, mesh and raster tools
 

@@ -1,6 +1,10 @@
 export default {
   label: {
-    heightError: 'Höhenfehler',
+    askedError: 'Verlangter Höhenfehler',
+    withinError: 'Zellen innerhalb davon',
+    p95Error: '95 % der Zellen innerhalb',
+    heightError: 'Größter Höhenfehler',
+    closedHoles: 'Geschlossene DEM-Löcher',
     type: 'Typ',
     outdated: 'Veraltet',
     created: 'Erstellt',
@@ -79,6 +83,7 @@ export default {
     mesh: 'Mesh',
     terrainMesh: 'Gelände-Mesh (2,5D, aus dem DEM)',
   },
+  holes: '{n, number} ({area, number, ::@@@}{unit, select, none {} other { {unit}²}})',
   role: { main: 'Haupt', imported: 'importiert', derived: 'abgeleitet' },
   tagged: '{what} ({tags})',
   main: '{what} (Haupt)',

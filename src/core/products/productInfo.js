@@ -99,9 +99,24 @@ function meshRows(cloud) {
     row('source', s?.sourceName ?? null),
     row('octreeDepth', s?.depth != null ? num(s.depth) : null),
     row('trim', s?.trim ?? null),
-    // A terrain mesh: how far in height its surface may be from the DEM.
-    row('heightError', s?.method === 'terrain' ? sig(s.maxError, 3, s.unit === 'model' ? '' : (s.unit ?? '')) : null),
+    ...(s?.method === 'terrain' ? terrainRows(s) : []),
     row('buildTime', s?.totalMs ? P('seconds', { v: s.totalMs / 1000 }) : null),
+  ]
+}
+
+// A terrain mesh: how far in height the DEM's cells are from it, and the holes of the DEM
+// it closes.
+function terrainRows(s) {
+  const unit = s.unit === 'model' ? '' : (s.unit ?? '')
+  return [
+    row('askedError', sig(s.askedError, 3, unit)),
+    row('withinError', Number.isFinite(s.withinError) ? P('percent', { p: s.withinError }) : null),
+    row('p95Error', sig(s.p95Error, 3, unit)),
+    row('heightError', sig(s.maxError, 3, unit)),
+    row(
+      'closedHoles',
+      s.closedHoles ? P('holes', { n: s.closedHoles, area: s.closedArea, unit: unit || 'none' }) : null,
+    ),
   ]
 }
 

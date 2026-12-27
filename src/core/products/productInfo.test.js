@@ -73,6 +73,18 @@ describe('cloudInfo', () => {
     expect(value(info, 'Build time')).toBe('2.5 s')
     expect(value(info, 'Texture')).toBe('No (vertex colours)')
   })
+
+  it('reports what a terrain mesh keeps of its DEM', () => {
+    const summary = { method: 'terrain', unit: 'm', askedError: 0.1, withinError: 0.736, p95Error: 0.331 }
+    const info = cloudInfo({
+      kind: 'mesh',
+      meshSummary: { ...summary, maxError: 1.93, closedHoles: 7191, closedArea: 1242.4 },
+    })
+    expect(value(info, 'Type')).toBe('Terrain mesh (2.5D, from the DEM)')
+    expect(value(info, 'Cells within it')).toBe('74%')
+    expect(value(info, 'Largest height error')).toBe('1.93 m')
+    expect(value(info, 'DEM holes closed')).toBe('7,191 (1,240 m²)')
+  })
 })
 
 describe('rasterInfo', () => {

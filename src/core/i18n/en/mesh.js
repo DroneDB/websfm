@@ -44,7 +44,7 @@ export default {
     terrainError: {
       label: 'Height error',
       unit: 'DEM cells',
-      hint: 'The largest height difference between the mesh and the DEM. Larger gives fewer triangles.',
+      hint: 'The height difference to the DEM to keep within, and how far the outlines of holes may move, in cells. Larger gives fewer triangles.',
     },
     depth: {
       label: 'Octree depth',
@@ -60,7 +60,7 @@ export default {
       label: 'Triangle limit',
       unit: 'triangles',
       hint: 'Auto lowers the depth until the mesh stays within this size.',
-      terrainHint: 'The height error is raised until the mesh stays within this size.',
+      terrainHint: 'Where the height error asks for more, the triangles go where the DEM is farthest off.',
     },
     screening: {
       label: 'Screening weight',
@@ -114,7 +114,7 @@ export default {
   effect: {
     terrain: {
       none: 'No DEM yet: build one first (Reconstruct ▸ DEM).',
-      on: 'Triangles are fitted to "{dem}", within {n, number} {n, plural, one {DEM cell} other {DEM cells}} of its heights and at most {max} triangles: flat ground gets large ones, and holes stay open. One height per place, so walls, overhangs and what is under them are lost.',
+      on: 'Triangles are fitted to "{dem}", within {n, number} {n, plural, one {DEM cell} other {DEM cells}} of its heights and at most {max} triangles: flat ground gets large ones. Small holes of the DEM are closed for the mesh, larger ones stay open. One height per place, so walls, overhangs and what is under them are lost.',
     },
     leaves: 'leaves of {n, number} point spacings',
     about: 'about {tri} triangles',

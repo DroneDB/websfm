@@ -2,7 +2,11 @@
 // the rows' labels, and the words and numbers of their values.
 export default {
   label: {
-    heightError: 'Height error',
+    askedError: 'Height error asked',
+    withinError: 'Cells within it',
+    p95Error: '95 % of cells within',
+    heightError: 'Largest height error',
+    closedHoles: 'DEM holes closed',
     type: 'Type',
     outdated: 'Outdated',
     created: 'Created',
@@ -81,6 +85,7 @@ export default {
     mesh: 'Mesh',
     terrainMesh: 'Terrain mesh (2.5D, from the DEM)',
   },
+  holes: '{n, number} ({area, number, ::@@@}{unit, select, none {} other { {unit}²}})',
   role: { main: 'main', imported: 'imported', derived: 'derived' },
   tagged: '{what} ({tags})',
   main: '{what} (main)',

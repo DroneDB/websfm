@@ -44,7 +44,7 @@ export default {
     terrainError: {
       label: 'Höhenfehler',
       unit: 'DEM-Zellen',
-      hint: 'Der größte Höhenunterschied zwischen Mesh und DEM. Größer ergibt weniger Dreiecke.',
+      hint: 'Der einzuhaltende Höhenunterschied zum DEM und wie weit sich die Ränder von Löchern verschieben dürfen, in Zellen. Größer ergibt weniger Dreiecke.',
     },
     depth: {
       label: 'Octree-Tiefe',
@@ -60,7 +60,7 @@ export default {
       label: 'Dreieckslimit',
       unit: 'Dreiecke',
       hint: 'Auto senkt die Tiefe, bis das Mesh innerhalb dieser Größe bleibt.',
-      terrainHint: 'Der Höhenfehler wird erhöht, bis das Mesh innerhalb dieser Größe bleibt.',
+      terrainHint: 'Verlangt der Höhenfehler mehr, gehen die Dreiecke dorthin, wo das DEM am weitesten abweicht.',
     },
     screening: {
       label: 'Screening-Gewicht',
@@ -113,7 +113,7 @@ export default {
   effect: {
     terrain: {
       none: 'Noch kein DEM: zuerst eines rechnen (Rekonstruktion ▸ DEM).',
-      on: 'Dreiecke werden an „{dem}“ angepasst, auf {n, number} {n, plural, one {DEM-Zelle} other {DEM-Zellen}} genau in der Höhe und höchstens {max} Dreiecke: Flaches Gelände bekommt große, Löcher bleiben offen. Eine Höhe je Ort: Wände, Überhänge und was darunter liegt, gehen verloren.',
+      on: 'Dreiecke werden an „{dem}“ angepasst, auf {n, number} {n, plural, one {DEM-Zelle} other {DEM-Zellen}} genau in der Höhe und höchstens {max} Dreiecke: Flaches Gelände bekommt große. Kleine Löcher des DEM werden für das Mesh geschlossen, größere bleiben offen. Eine Höhe je Ort: Wände, Überhänge und was darunter liegt, gehen verloren.',
     },
     leaves: 'Blätter von {n, number} Punktabständen',
     about: 'etwa {tri} Dreiecke',

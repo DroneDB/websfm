@@ -21,15 +21,17 @@ workflow or with `run`, ask for it with `method=terrain`, after a Build DEM step
 
 ## Height error
 <!-- param: terrainError default: 1 -->
-Terrain only: the largest height difference between the mesh and the DEM, in DEM cells.
-Larger gives fewer triangles, smaller follows the DEM and its noise more closely. It is
-raised where the **Triangle limit** asks for it, and the log says so. Holes of the DEM stay
-holes, and their outlines need triangles of one cell. Where the outlines would take most of
-the triangle limit, the mesh is made on cells of 2 × 2 DEM cells or larger, which close
-holes smaller than them: for a DEM with many holes, raise the limit, or fill them in Build
-DEM. The
-settings below, but for the triangle limit, colour, texture and output, are of the full
-mesh.
+Terrain only: the height difference to the DEM to keep within, in DEM cells. Larger gives
+fewer triangles, smaller follows the DEM and its noise more closely. Where keeping every
+cell within it takes more than the **Triangle limit**, the triangles go where the DEM is
+farthest from the mesh, and the log and **Show information** say how many cells are within
+it, the 95th percentile and the largest distance.
+
+Small enclosed holes of the DEM (up to about a thousand cells) are closed for the mesh by
+interpolation; the DEM keeps them. Larger holes and the survey's edge stay open, and their
+outlines may move by the same number of cells. Where the outlines alone would take most of
+the triangle limit, the mesh is made on cells of 2 × 2 DEM cells or larger. The settings
+below, but for the triangle limit, colour, texture and output, are of the full mesh.
 
 ## Before you run
 The source must be a dense cloud with normals. **Source** takes the cloud selected in

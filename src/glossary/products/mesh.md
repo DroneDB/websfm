@@ -51,5 +51,6 @@ from the nearest dense voxel cell, and the result exports as PLY or GLB.
 A **terrain mesh** is the other kind: 2.5D, one height per place, made from the
 [DEM](help:digital-elevation-model) instead of the point cloud. It is a right-triangulated
 irregular network, whose triangles split in halves until each stays within a height error
-of the DEM, so flat ground gets few large ones. It needs far less memory than Poisson, and
+of the DEM, or the triangle limit is reached where it matters most, so flat ground gets
+few large ones. It needs far less memory than Poisson, and
 loses walls, overhangs and everything under them.

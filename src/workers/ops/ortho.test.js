@@ -47,7 +47,6 @@ const input = {
   images: [],
   settings: { blend: 'best', gsd: 0.1, orthoShares: 7, fillRadius: 0 },
 }
-const settled = () => new Promise((resolve) => setTimeout(resolve, 50))
 
 describe('a share of a split orthophoto', () => {
   it('lets go of its photos and its ports to the other workers when it fails', async () => {
@@ -89,8 +88,11 @@ describe('a share of a split orthophoto', () => {
     running.then(() => (ended = true))
     for (let written = 0; written < all; written++) {
       const sent = Math.min(all, written + wait)
-      await vi.waitFor(() => expect(blocks).toHaveLength(sent), 20_000)
-      await settled()
+      // It stands and waits for the writer, by its own word.
+      await vi.waitFor(async () => {
+        const { result: open } = await ops.orthoOpenWork()
+        expect(open.find((work) => work.kind === 'writer')?.blocks).toEqual([sent, written])
+      }, 20_000)
       expect(blocks).toHaveLength(sent)
       // The share is not over before its last block is written: its worker may take another.
       expect(ended).toBe(false)

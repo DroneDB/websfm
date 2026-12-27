@@ -76,12 +76,17 @@ export function last_panic(): string;
 export function poisson_mesh(pos: Float32Array, nrm: Float32Array, max_depth: number, screening: number, trim_dist: number): Uint8Array;
 
 /**
+ * Tell the threads to end. It does not wait for them.
+ */
+export function pool_end(): void;
+
+/**
  * A pool of `n` threads, on which the solves after this run.
  */
 export function pool_new(n: number): void;
 
 /**
- * Run one thread of the pool on the calling worker, for as long as the pool lives.
+ * Run one thread of the pool on the calling worker, until `pool_end`.
  */
 export function pool_thread(): void;
 
@@ -97,6 +102,7 @@ export interface InitOutput {
     readonly poissonmesher_num_layers: (a: number) => number;
     readonly poissonmesher_solve_step: (a: number) => number;
     readonly poissonmesher_stats: (a: number) => [number, number];
+    readonly pool_end: () => void;
     readonly pool_new: (a: number) => void;
     readonly pool_thread: () => void;
     readonly memory: WebAssembly.Memory;

@@ -22,6 +22,7 @@ import {
   generateOrtho as workerGenerateOrtho,
   releaseIdleWorkers,
   endIdleWorkers,
+  endWorkersAfter,
   orthoPlan as workerOrthoPlan,
   orthoLabels as workerOrthoLabels,
   orthoShare as workerOrthoShare,
@@ -829,6 +830,7 @@ export function createProductRuns({
   // photos, their depth maps and the heaps of the run, which would stand beside the next step.
   async function runOrtho(input, step, onProgress) {
     const spill = orthoSpillFolder()
+    const settled = endWorkersAfter(spill.close)
     const watch = createOrthoWatch({ ask: workerOrthoOpenWork, log: (text) => log(text, 'warn', 'Products') })
     watch.start()
     try {
@@ -839,9 +841,9 @@ export function createProductRuns({
       throw err
     } finally {
       watch.stop()
+      settled()
       endIdleWorkers({ busyToo: true })
-      // Not awaited: after a Cancel the files stay locked until the ended workers are gone.
-      spill.remove().catch(() => {})
+      spill.remove() // not awaited: nothing of the run needs it
     }
   }
 

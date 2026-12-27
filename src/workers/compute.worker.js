@@ -1,7 +1,7 @@
 // Compute worker: runs the heavy wasm (SIFT detection, descriptor matching,
 // geometric verification) off the main thread so the UI stays responsive while
 // a batch runs. Driven by computeClient.js via a tiny request/response protocol:
-//   in:  { id, op, args }
+//   in:  { id, op, args, stoppable? }, { stop: id } (gives a stoppable job up)
 //   out: { id, ok: true, result } | { id, ok: false, error }
 // ArrayBuffers in the result are transferred (see each op's `transfer`).
 //
@@ -76,7 +76,13 @@ const ops = {
 // this worker's jobs instead of leaving one waiting forever (computeClient.js).
 self.onmessageerror = () => self.postMessage({ messageError: true })
 
+// The stoppable jobs going on, id → AbortController. Such an op gets its `signal`, looks at
+// it between its parts, and rejects once its files are closed: its answer is the event the
+// page waits for.
+const stoppable = new Map()
+
 self.onmessage = async (e) => {
+  if (e.data.stop) return void stoppable.get(e.data.stop)?.abort()
   const { id, op, args } = e.data
   const handler = ops[op]
   if (!handler) {
@@ -87,9 +93,11 @@ self.onmessage = async (e) => {
   // hands buffers over without a copy (Stage A streams each finished depth map); a
   // shared one (core/bigArray.js) is left out of the list, as it crosses uncopied anyway.
   const emit = (ev, evArgs, transfer) => self.postMessage({ id, ev, args: evArgs }, transferList(transfer))
+  if (e.data.stoppable) stoppable.set(id, new AbortController())
+  const signal = stoppable.get(id)?.signal
   try {
     const started = performance.now()
-    const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere })
+    const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere, signal })
     self.postMessage(
       { id, ok: true, result, workerMs: performance.now() - started, wasmBytes: wasmMeter.takePeak() },
       transferList(transfer),
@@ -114,6 +122,8 @@ self.onmessage = async (e) => {
       wasmBytes: wasmMeter.takePeak(),
       fatal,
     })
+  } finally {
+    stoppable.delete(id)
   }
 }
 

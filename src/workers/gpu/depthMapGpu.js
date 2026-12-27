@@ -125,17 +125,30 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
   dv.setFloat32(o + 88, t[2], true)
 }
 
-// Calls run one at a time, in the order they were made: a run that works on two maps at
-// once (workers/ops/dense.js) shares the device's error scopes, band timing and memory.
+// Calls submit their GPU work one at a time, in the order they were made: a run that works
+// on two maps at once (workers/ops/dense.js) shares the device's error scopes and band
+// timing. A call gives up its turn once all its work, the copy for the readback too, is
+// submitted, so the next one's passes queue behind it while it reads back; `opts.onQueued`
+// is told then.
 let gpuTurn = Promise.resolve()
 
-export function computeDepthMapGPU(...args) {
-  const done = gpuTurn.then(() => depthMapNow(...args))
-  gpuTurn = done.catch(() => {})
-  return done
+export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
+  const before = gpuTurn
+  let release
+  gpuTurn = new Promise((resolve) => (release = resolve))
+  await before
+  const queued = () => {
+    release()
+    opts.onQueued?.()
+  }
+  try {
+    return await depthMapNow(refGray, refW, refH, refK, sources, { ...opts, onQueued: queued })
+  } finally {
+    release()
+  }
 }
 
-async function depthMapNow(refGray, refW, refH, refK, sources, opts = {}) {
+async function depthMapNow(refGray, refW, refH, refK, sources, opts) {
   const state = await ensureDevice()
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
@@ -212,6 +225,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     srcDepth = null,
     geomWeight = 0,
     geomMax = 5,
+    onQueued,
   } = opts
   const acmh = viewSelection === 'acmh'
   // Mirror mvs.rs's depth-range guards (dmin ≥ 1e-4, dmax ≥ dmin·1.001) so the GPU
@@ -602,6 +616,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   enc.copyBufferToBuffer(stateBuf, 0, stateRead, 0, stateBytes)
   enc.copyBufferToBuffer(costBuf, 0, costRead, 0, costBytes)
   device.queue.submit([enc.finish()])
+  onQueued?.()
 
   await Promise.all([stateRead.mapAsync(GPUMapMode.READ), costRead.mapAsync(GPUMapMode.READ)])
   if (batchRows) learn(performance.now() - batchStart)

@@ -292,16 +292,6 @@ export function makeDenseOps({ rasterize }) {
         'Dense',
       ])
     }
-    // The photos a GPU run keeps on the GPU between its calls, in what the plan leaves too.
-    // Not for tiles, whose crops are read once.
-    const onGpuBytes =
-      bk.backend && !tilePx && !wasmPlanes
-        ? Math.max(0, Math.min(DENSE_TUNING.depthGpuCacheBytes, ramBudget - proj.total - keptBytes))
-        : 0
-    keepSourcePlanes(onGpuBytes)
-    cleanups.push(() => keepSourcePlanes(0))
-    // One worker's run: a split one is reserved whole where it is split (depthRun.js).
-    emit('reserve', [{ step: 'depth', bytes: proj.total + keptBytes + onGpuBytes }])
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
     // OWN_SEED_MIN (a range from a handful of points is no range).
@@ -329,6 +319,20 @@ export function makeDenseOps({ rasterize }) {
     cleanups.push(helpers.close)
     if (input.geomFrom) cleanups.push(keptRasters.clear)
     else keptRasters.start(keptBytes)
+    // A second map waiting to be handed over, where one more map's planes and rasters fit.
+    const spare = ramBudget - proj.total - keptBytes
+    const lagBytes = 40 * Math.max(0, ...workPixels)
+    const lag = helpers.count > 1 && spare >= lagBytes ? 2 : 1
+    // The photos a GPU run keeps on the GPU between its calls, in what the plan leaves too.
+    // Not for tiles, whose crops are read once.
+    const onGpuBytes =
+      bk.backend && !tilePx && !wasmPlanes
+        ? Math.max(0, Math.min(DENSE_TUNING.depthGpuCacheBytes, spare - (lag - 1) * lagBytes))
+        : 0
+    keepSourcePlanes(onGpuBytes)
+    cleanups.push(() => keepSourcePlanes(0))
+    // One worker's run: a split one is reserved whole where it is split (depthRun.js).
+    emit('reserve', [{ step: 'depth', bytes: proj.total + keptBytes + (lag - 1) * lagBytes + onGpuBytes }])
     if (helpers.count)
       emit('log', [
         `Depth maps: photos prepared, priors built and maps finished on ${helpers.count} helper workers`,
@@ -414,19 +418,21 @@ export function makeDenseOps({ rasterize }) {
       // map matches: in a helper, or without one on this thread, pausing between their
       // loops so the next map's GPU bands keep being submitted. The hand-overs are chained,
       // so maps leave in order. At most one map waits for it: map k+1 starts once map
-      // k−1's is done.
-      // While a helper builds a map's planar prior the GPU is free, so the next map starts
-      // matching then: two maps at once at most, their GPU calls one at a time
+      // k−1's is done. With helpers, two may, where the memory budget leaves room for one
+      // more map (finishing a map takes longer than matching it in the geometric pass).
+      // The next map starts matching once the GPU has no more to do for this one than is
+      // already queued: while a helper builds its planar prior, or (geometric pass) while
+      // it reads back. Two maps at once at most, their GPU work one call at a time
       // (depthMapGpu.js). Not before the GPU is settled on (its check and the slow-GPU
       // probe, on the first maps) and not after a GPU error.
       const mayOverlap = () => helpers.count > 0 && bk.backend && !bk.probe && bk.gpuMaps >= 2 && !bk.gpuFallbacks
       let matchedAt = 0
       let postChain = Promise.resolve(),
-        postBehind = Promise.resolve(),
         postError = null
       const pause = () => new Promise((resolve) => setTimeout(resolve, 0))
+      const handingOver = [] // the maps not yet known to be handed over, in order
       for (let k = 0; k < total; k++) {
-        await postBehind
+        while (handingOver.length > lag) await handingOver.shift()
         if (postError) throw postError
         const i = order[k]
         const img = images[i]
@@ -506,6 +512,7 @@ export function makeDenseOps({ rasterize }) {
           priorIterations: settings.priorIterations,
           tilePx,
           wasmPlanes,
+          onQueued: () => gpuFree(),
         })
         // The reference's colours where its photo was kept without them.
         let firstRgb = null
@@ -590,7 +597,6 @@ export function makeDenseOps({ rasterize }) {
         const gate = new Promise((resolve) => (gpuFree = resolve))
         const matched = matchMap()
         matched.catch(() => {}) // awaited in turn, after the maps before it
-        postBehind = postChain
         postChain = postChain
           .then(async () => {
             const m = await matched
@@ -600,6 +606,7 @@ export function makeDenseOps({ rasterize }) {
           .catch((err) => {
             postError ??= err
           })
+        handingOver.push(postChain)
         await (mayOverlap() ? Promise.race([gate, matched]) : matched)
       }
       await postChain

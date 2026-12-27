@@ -682,6 +682,8 @@ export async function geomDepthMapForImage(
       seedDepth: photo.depth,
       seedNormals: photo.normals ?? null,
       srcDepth,
+      // Told once the kernel has all its GPU work queued (depthMapGpu.js).
+      onQueued: settings.onQueued,
       geomWeight: numOpt(settings.geomWeight, DENSE_TUNING.geomWeight, { min: 0 }),
       geomMax: numOpt(settings.geomMax, DENSE_TUNING.geomMaxPx, { positive: true }),
       window,

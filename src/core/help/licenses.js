@@ -113,6 +113,15 @@ export const INCLUDED = [
         use: 'The cut-off constant of the MAGSAC++ verifier; the code is WebSfM’s own',
         textFiles: ['licenses/code/MAGSAC.txt'],
       },
+      {
+        // crates/sift/src/lanes.rs
+        name: 'FreeBSD msun',
+        license: 'SunPro',
+        url: 'https://github.com/freebsd/freebsd-src/tree/main/lib/msun',
+        use: 'The arctangent and exponential that SIFT detection computes four values at a time',
+        notice: 'Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.',
+        textFiles: ['licenses/code/msun.txt'],
+      },
     ],
   },
   {

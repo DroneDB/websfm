@@ -38,6 +38,9 @@ describe('stageExpectation', () => {
     expect(detect('disk', { expect: { detect: 'webgpu' } }).backend).toBe('webgpu')
     expect(detect('sift')).toBeNull()
     expect(stageExpectation('detect', undefined, {})).toBeNull()
+    // Where the app chooses, nothing is asked of the stage.
+    expect(stageExpectation('texture', {}, { expect: { texture: 'any' } })).toBeNull()
+    expect(stageExpectation('depth', {}, { expect: { texture: 'any' } }).backend).toBe('webgpu')
     expect(stageExpectation('mesh', {}, { expect: { texture: 'wasm' } })).toEqual({
       family: 'texture',
       backend: 'wasm',

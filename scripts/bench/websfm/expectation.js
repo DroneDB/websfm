@@ -7,7 +7,8 @@ import { LEARNED_DETECTORS, learnedDetector } from '../../../src/core/features/l
 export const WRONG_BACKEND_EXIT = 3
 
 const FAMILIES = ['detect', 'match', 'depth', 'texture']
-const BACKENDS = ['webgpu', 'wasm']
+// 'any': the app chooses, by what it measured; the run is timed whatever it chose.
+const BACKENDS = ['webgpu', 'wasm', 'any']
 
 export class BackendError extends Error {
   constructor(stage, adapter, why) {
@@ -48,7 +49,7 @@ export function stageExpectation(stage, settings, cfg) {
   if (!family) return null
   const cpuOnly = family === 'detect' && learnedDetector(settings.detector).webgpu === false
   const backend = cpuOnly && !cfg.expect?.detect ? 'wasm' : expectedBackends(cfg)[family]
-  return { family, backend }
+  return backend === 'any' ? null : { family, backend }
 }
 
 // What a learned detector says as it makes a session (one per worker and backend, kept for

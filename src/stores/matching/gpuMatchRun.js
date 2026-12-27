@@ -20,7 +20,7 @@ import { compareMatchSets } from '../../core/features/nnSelect.js'
 //     after the user asked to stop. Once `shouldCancel()` is true, match() throws.
 //   • SEND DESCRIPTORS ONCE. The GPU worker caches each image's descriptors for the
 //     run, so a pair carries only uuids once both images were uploaded; a cache miss
-//     (LRU eviction) comes back as `{ needs }` and the pair is resent with buffers.
+//     (an eviction) comes back as `{ needs }` and the pair is resent with buffers.
 //     Subset-gate samples are per image too (pairMatch.js gateSample), cached under
 //     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
 //     a full cache drops what is used furthest ahead.

@@ -39,7 +39,7 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   tileB: 64,
   workgroup: '16×16',
   microTile: '4×4',
-  kChunk: 16,
+  kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
 // Upper bound on multiply-adds per dispatch. A pair is split into row-block chunks
 // so no single dispatch approaches the OS GPU watchdog (Windows TDR ≈ 2 s): 2³³

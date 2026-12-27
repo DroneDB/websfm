@@ -34,6 +34,8 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **Matches are never lost when a project is opened again.** When the last image pairs of a matching run had too few matches, the saved matches could not be read afterwards, and the project opened without any.
+- **A stopped matching run continues with every pair.** Image pairs that only the quick first test had rejected are now tested again also when the run was continued after the tab closed, as in a run that never stopped.
 - **An SfM project export says when something is missing.** The COLMAP, NVM and OpenMVG exports show their progress and can be cancelled, no run or other project starts while they read the project, and a file without some photos, keypoints, descriptors or matches ends with a warning that names them. A cancelled export of undistorted images writes no file.
 
 - **A very large point cloud stays where it is.** A georeferenced COPC export, or an import with a voxel subsample, of more than about 89 million points wrote the positions relative to the middle of the cloud, so it landed next to the origin of the coordinate system.

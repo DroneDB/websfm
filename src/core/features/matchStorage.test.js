@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   matchByteRange,
   packMatchDocument,
-  packMatchFlags,
+  packMatchMarks,
   planMatchReads,
   toMatchArray,
   unpackMatchIndex,
@@ -119,7 +119,7 @@ describe('match document', () => {
 
   it('keeps flags in their own buffer, in pair order', () => {
     const kept = [...entries().values()].slice(0, 2)
-    expect([...packMatchFlags(kept)]).toEqual([4, 3])
+    expect([...packMatchMarks(kept).flags]).toEqual([4, 3])
   })
 
   it('keeps the H/F ratio, and reads a document saved without it as not fitted', () => {
@@ -132,6 +132,19 @@ describe('match document', () => {
     expect(old.get('a--b').hfRatio).toBeNull()
     expect(old.get('a--b').inlierCount).toBe(3)
     expect(() => unpackMatchIndex(doc.meta, { ...doc.buffers, hf: new Float32Array(2) })).toThrow(/Incomplete/)
+  })
+
+  it('keeps which pairs the subset gate stopped, and how close they came', () => {
+    const list = entries()
+    Object.assign(list.get('b--c'), { gated: true, gateScore: 0 })
+    list.get('a--c').gateScore = 12 // passed the gate
+    const doc = packMatchDocument(list)
+    const back = new Map(unpackMatchIndex(doc.meta, doc.buffers))
+    expect(back.get('b--c')).toMatchObject({ gated: true, gateScore: 0 })
+    expect(back.get('a--c').gated).toBeUndefined()
+    const { gate: _gate, ...older } = doc.buffers
+    expect(new Map(unpackMatchIndex(doc.meta, older)).get('b--c').gated).toBeUndefined()
+    expect(() => unpackMatchIndex(doc.meta, { ...doc.buffers, gate: new Uint16Array(2) })).toThrow(/Incomplete/)
   })
 
   it('refuses a document whose sizes disagree', () => {

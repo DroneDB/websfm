@@ -14,6 +14,10 @@ const why = (wasm, err) => {
   return `${err?.message ?? err}${panic ? ` (${panic})` : ''}`
 }
 
+// Tells the caller, past the solver, that a thread failed.
+const threadFailed = (failures, why, memory) =>
+  new BroadcastChannel(failures).postMessage({ why, heapBytes: memory.buffer.byteLength })
+
 // A thread of the pool: runs until its worker ends, or a trap. Its caller hears of a trap,
 // and of a start that fails, from `failures`: the solver waits for the thread and reads
 // nothing.
@@ -24,7 +28,7 @@ async function runThread({ module, memory, failures }) {
   try {
     wasm.pool_thread()
   } catch (err) {
-    new BroadcastChannel(failures).postMessage(why(wasm, err))
+    threadFailed(failures, why(wasm, err), memory)
   }
 }
 
@@ -50,16 +54,16 @@ async function solve({ args, threads, failures }) {
     wasm.pool_new(threads)
     self.postMessage({ started: true })
     const solved = stagedPoisson((ev, evArgs) => self.postMessage({ ev, args: evArgs }), wasm)(args)
-    self.postMessage({ solved }, [solved.bytes.buffer, solved.stats.buffer])
+    self.postMessage({ solved, heapBytes: memory.buffer.byteLength }, [solved.bytes.buffer, solved.stats.buffer])
   } catch (err) {
-    self.postMessage({ error: why(wasm, err) })
+    self.postMessage({ error: why(wasm, err), heapBytes: memory.buffer.byteLength })
   }
 }
 
 self.onmessage = ({ data }) => {
   if (data.thread)
     return runThread(data.thread).catch((err) =>
-      new BroadcastChannel(data.thread.failures).postMessage(String(err?.message ?? err)),
+      threadFailed(data.thread.failures, String(err?.message ?? err), data.thread.memory),
     )
   return solve(data.solve).catch((err) => self.postMessage({ error: String(err?.message ?? err) }))
 }

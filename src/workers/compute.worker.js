@@ -140,7 +140,7 @@ self.onmessage = async (e) => {
   const emit = (ev, evArgs, transfer) => self.postMessage({ id, ev, args: evArgs }, transferList(transfer))
   try {
     const started = performance.now()
-    const { result, transfer } = await handler(args, { emit })
+    const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere })
     self.postMessage(
       { id, ok: true, result, workerMs: performance.now() - started, wasmBytes: wasmMeter.takePeak() },
       transferList(transfer),

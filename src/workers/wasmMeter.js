@@ -60,6 +60,11 @@ export function meterWasmMemory(W = globalThis.WebAssembly) {
     }
   }
   return {
+    /** A memory of `size` bytes that was held beside these in a worker below this one, which
+     *  is not seen from here: counted with the peak. */
+    elsewhere(size) {
+      peak = Math.max(peak, bytes() + size)
+    },
     /** The most the memories took since the last call, in bytes. */
     takePeak() {
       const now = bytes()

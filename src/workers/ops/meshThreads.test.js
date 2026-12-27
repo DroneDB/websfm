@@ -22,10 +22,10 @@ describe('a solve on threads', () => {
       say({ started: true })
       say({ ev: 'progress', args: [1, 2] })
       // Past the start timeout: that one is for the start alone.
-      setTimeout(() => say({ solved: { bytes: 'mesh' } }), 30)
+      setTimeout(() => say({ solved: { bytes: 'mesh' }, heapBytes: 9 }), 30)
     })
     const emit = vi.fn()
-    expect(await solve(w, { emit, startMs: 10 })).toEqual({ bytes: 'mesh' })
+    expect(await solve(w, { emit, startMs: 10 })).toEqual({ bytes: 'mesh', heapBytes: 9 })
     expect(emit).toHaveBeenCalledWith('progress', [1, 2])
     expect(w.terminate).toHaveBeenCalledOnce()
   })
@@ -37,20 +37,23 @@ describe('a solve on threads', () => {
       ({ say, job }) => {
         say({ started: true })
         const thread = new BroadcastChannel(job.failures)
-        thread.postMessage('unreachable (panicked at out of bounds)')
+        thread.postMessage({ why: 'unreachable (panicked at out of bounds)', heapBytes: 9 })
         thread.close()
       },
       'a thread of it stopped: unreachable (panicked at out of bounds)',
+      9,
     ],
-    ['the solver itself traps', ({ say }) => say({ error: 'capacity overflow' }), 'capacity overflow'],
+    ['the solver itself traps', ({ say }) => say({ error: 'capacity overflow', heapBytes: 9 }), 'capacity overflow', 9],
     [
       'its worker fails',
       ({ worker }) => worker.onerror({ message: 'no script', preventDefault: () => {} }),
       'no script',
     ],
-  ])('fails, and ends the worker, when %s', async (_name, run, why) => {
+  ])('fails, and ends the worker, when %s', async (_name, run, why, heapBytes = 0) => {
     const w = solver(run)
-    await expect(solve(w, { startMs: 50 })).rejects.toThrow(why)
+    const err = await solve(w, { startMs: 50 }).catch((e) => e)
+    expect(err.message).toContain(why)
+    expect(err.heapBytes).toBe(heapBytes)
     expect(w.terminate).toHaveBeenCalledOnce()
   })
 })

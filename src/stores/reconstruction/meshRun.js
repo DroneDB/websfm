@@ -21,7 +21,7 @@ import {
 import { formatBytes } from '../../core/formatBytes.js'
 import { pluralize } from '../../core/textFormat.js'
 import { msg } from '../../core/i18n/msg.js'
-import { solveMemoryNeed } from '../../core/products/meshQuality.js'
+import { THREADS_FAILED, solveMemoryNeed } from '../../core/products/meshQuality.js'
 import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { isSharedArray, postableCopy, transferList } from '../../core/bigArray.js'
@@ -356,12 +356,12 @@ export function createMeshRun({
     }
     if (share) onProgress?.(0, n, msg('progress.label.meshingTiles', { n }), 0, 'tiles')
     const results = new Array(n)
-    const solve = async ({ i, bytes, bits }, worker) => {
+    const solve = async ({ i, bytes, bits, threads }, worker) => {
       // Only this tile's samples go, handed over (core/products/mesh.js tileTask). Those of
       // one solve are copied: it may have to go again.
       const task = whole ?? tileTask(share, i)
       results[i] = await workerMeshTile(
-        { task, roomBytes: bytes, bits },
+        { task, roomBytes: bytes, bits, threads },
         {
           worker,
           transfer: whole ? [] : transferList(Object.values(task.input)),
@@ -389,6 +389,8 @@ export function createMeshRun({
       used += job.bytes
       const run = solve(job, worker)
         .catch((err) => {
+          // The worker said why; a fresh one solves it on one thread.
+          if (err.code === THREADS_FAILED) return void queue.unshift({ ...job, threads: false })
           const need = solveMemoryNeed(err)
           // One solve that fails fails the mesh: no other is started.
           if (!need?.bits || heldBytes + need.needBytes > step.freeBytes) return void (failed ??= err)

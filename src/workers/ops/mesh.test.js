@@ -28,12 +28,14 @@ const solvers = vi.hoisted(() => {
 // The threaded build's solve: a mesh of 7 vertices, or the failure set for it.
 const threaded = vi.hoisted(() => ({ count: 0, failure: null, calls: 0 }))
 vi.mock('./meshThreads.js', () => ({
+  END_MS: 3000,
   THREADS_BYTES: 2 ** 28,
   threadCount: () => threaded.count,
   solveOnThreads: async () => {
     threaded.calls++
-    if (threaded.failure) throw new Error(threaded.failure)
-    return { bytes: new Uint8Array(new Uint32Array([7, 0, ...new Array(21).fill(0)]).buffer), stats: null }
+    if (threaded.failure) throw Object.assign(new Error(threaded.failure), { heapBytes: 500 })
+    const bytes = new Uint8Array(new Uint32Array([7, 0, ...new Array(21).fill(0)]).buffer)
+    return { bytes, stats: null, heapBytes: 1000 }
   },
 }))
 vi.mock('../../wasm/mesh/mesh.js', () => solvers.b32.api)
@@ -59,7 +61,7 @@ vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()
 const { makeMeshOps } = await import('./mesh.js')
 const { poissonHeapBytes } = await import('../../core/products/meshHeap.js')
 const { HEAP32_BYTES } = await import('../../core/products/meshMemory.js')
-const { solveMemoryNeed } = await import('../../core/products/meshQuality.js')
+const { THREADS_FAILED, solveMemoryNeed } = await import('../../core/products/meshQuality.js')
 
 const GiB = 2 ** 30
 const task = () => ({
@@ -118,20 +120,44 @@ describe('the threaded solver of a mesh', () => {
     expect(solvers.b32.state.calls).toBe(1)
   })
 
-  it('leaves a solve it failed to the build without threads, and says so', async () => {
+  it('gives a solve it failed back, to be sent again without it, and says so', async () => {
     Object.assign(threaded, { count: 4, failure: 'a thread of it stopped: unreachable' })
     Object.assign(load, SMALL)
-    const lines = []
-    const emit = (ev, [line]) => ev === 'log' && lines.push(line)
-    const { result } = await makeMeshOps().meshTile([{ task: task() }], { emit })
-    expect(result.solved.nVerts).toBe(32)
+    const lines = [],
+      heaps = []
+    const context = { emit: (ev, [line]) => ev === 'log' && lines.push(line), heapElsewhere: (n) => heaps.push(n) }
+    const err = await makeMeshOps()
+      .meshTile([{ task: task() }], context)
+      .catch((e) => e)
+    expect(err.code).toBe(THREADS_FAILED)
     expect(lines.join('\n')).toContain('a thread of it stopped')
+    expect([solvers.b32.state.calls, ...heaps]).toEqual([0, 500])
+    expect(await solve({ threads: false })).toBe(32)
+    expect(threaded.calls).toBe(1)
   })
 
-  it('takes the whole cloud of the only worker too', async () => {
+  it('takes the whole cloud of the only worker too, and counts its heap', async () => {
     Object.assign(threaded, { count: 4 })
-    await makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
+    const heapElsewhere = vi.fn()
+    await makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {}, heapElsewhere })
     expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
+    expect(heapElsewhere).toHaveBeenCalledWith(1000)
+  })
+
+  // The only worker: it goes on itself, once the stopped solver had the time to end.
+  it('goes on without threads in the only worker after they failed, but not at once', async () => {
+    Object.assign(threaded, { count: 4, failure: 'its threads did not start within 30 s' })
+    vi.useFakeTimers()
+    try {
+      const run = makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
+      await vi.advanceTimersByTimeAsync(2999)
+      expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
+      await vi.advanceTimersByTimeAsync(1)
+      await run
+      expect(solvers.b32.state.calls).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

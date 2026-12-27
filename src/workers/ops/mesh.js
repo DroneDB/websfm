@@ -10,11 +10,11 @@ import {
   wholeTask,
 } from '../../core/products/mesh.js'
 import { stagedPoisson } from './meshSolve.js'
-import { THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
+import { END_MS, THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
 import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
 import { HEAP32_BYTES, HEAP64_BYTES, MOST64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
 import { poissonGrid } from '../../core/products/meshTiles.js'
-import { markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
+import { THREADS_FAILED, markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryNotice, memoryRefusal, planWithReductions } from '../../core/memLedger.js'
@@ -71,8 +71,9 @@ export function makeMeshOps() {
 
   // The threaded build's solve over the whole cloud (meshThreads.js; tiles are solved side by
   // side already). → { solved: { bytes, stats } }; `solved` null where it is not for this
-  // solve, or failed: the other builds then do it. `args` with the load counted here.
-  async function solveThreaded(emit, args, wasm64, { roomBytes = Infinity, bits: asked = 32 } = {}) {
+  // solve, or `failed` (its error): another build then does it. `args` with the load counted
+  // here. `heapElsewhere`: what counts the heap its solver had (compute.worker.js).
+  async function solveThreaded({ emit, heapElsewhere }, args, wasm64, { roomBytes = Infinity, bits: asked = 32 } = {}) {
     const threads = broken32 || asked === 64 ? 0 : threadCount()
     if (!threads) return { solved: null, args }
     const size = sizeOf(args, wasm64, asked)
@@ -82,10 +83,13 @@ export function makeMeshOps() {
     try {
       // The load is for this side's choice; the solver needs none.
       const { load: _, ...input } = sized
-      return { solved: await solveOnThreads(input, { threads, emit }), args: sized }
+      const solved = await solveOnThreads(input, { threads, emit })
+      heapElsewhere?.(solved.heapBytes)
+      return { solved, args: sized }
     } catch (err) {
+      heapElsewhere?.(err.heapBytes ?? 0)
       emit('log', [`Mesh: the threaded solver failed, solving on one thread: ${err.message}`, 'warn', 'Products'])
-      return { solved: null, args: sized }
+      return { solved: null, args: sized, failed: err }
     }
   }
 
@@ -183,7 +187,7 @@ export function makeMeshOps() {
   // (transferred in by the store); we round-trip them home (same convention as
   // densify) so the store keeps its dense cloud usable afterwards.
   // One worker for all of it: the pool has no other (meshPrepare: over a pool).
-  async function meshify([input], { emit }) {
+  async function meshify([input], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const { dense, settings = {} } = input
     if (!dense?.pos || !(dense.count > 0)) {
@@ -195,9 +199,11 @@ export function makeMeshOps() {
     // Nothing is tried: after a trap this worker has no 64-bit build to go on with.
     const ctx = prepareWithin(dense, settings, !!wasm64, emit, { worstCase: true })
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
-    const { solved } = ctx.tiling
+    const { solved, failed } = ctx.tiling
       ? { solved: null }
-      : await solveThreaded(emit, wholeArgs(wholeTask(ctx)), wasm64, { roomBytes: ctx.roomBytes })
+      : await solveThreaded({ emit, heapElsewhere }, wholeArgs(wholeTask(ctx)), wasm64, { roomBytes: ctx.roomBytes })
+    // The solve goes on in this worker: the stopped solver and its heap end first.
+    if (failed) await new Promise((resolve) => setTimeout(resolve, END_MS))
     const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
@@ -248,11 +254,18 @@ export function makeMeshOps() {
     return { result: { ...plan, task }, transfer: own.map((a) => a.buffer) }
   }
   // One task → { part or solved, stats, solveMs } (the buffers handed over). `roomBytes`:
-  // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it.
-  async function meshTile([{ task, roomBytes, bits }], { emit }) {
+  // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it;
+  // `threads`: false after the threaded one failed on it.
+  async function meshTile([{ task, roomBytes, bits, threads = true }], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const t = performance.now()
-    const threaded = task.whole ? await solveThreaded(emit, wholeArgs(task), wasm64, { roomBytes, bits }) : null
+    const threaded =
+      task.whole && threads
+        ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits })
+        : null
+    // Not solved here: the stopped solver's heap would stand beside the next one's while
+    // this worker is busy (core/products/meshQuality.js THREADS_FAILED).
+    if (threaded?.failed) throw Object.assign(threaded.failed, { code: THREADS_FAILED })
     const solve = threaded?.solved ? () => threaded.solved : poissonFor(emit, wasm64, { roomBytes, bits })
     const r = solveTask(task, solve)
     const { pos, idx } = r.part ?? r.solved

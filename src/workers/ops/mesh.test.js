@@ -18,11 +18,24 @@ const solvers = vi.hoisted(() => {
         },
       },
     }
+    // A tile's is built the same way.
+    api.PoissonMesher.build_on_grid = api.PoissonMesher.build
     return { state, api }
   }
   return { b32: build(32), b64: build(64), memory64: true }
 })
 
+// The threaded build's solve: a mesh of 7 vertices, or the failure set for it.
+const threaded = vi.hoisted(() => ({ count: 0, failure: null, calls: 0 }))
+vi.mock('./meshThreads.js', () => ({
+  THREADS_BYTES: 2 ** 28,
+  threadCount: () => threaded.count,
+  solveOnThreads: async () => {
+    threaded.calls++
+    if (threaded.failure) throw new Error(threaded.failure)
+    return { bytes: new Uint8Array(new Uint32Array([7, 0, ...new Array(21).fill(0)]).buffer), stats: null }
+  },
+}))
 vi.mock('../../wasm/mesh/mesh.js', () => solvers.b32.api)
 vi.mock('../../wasm/mesh-64/mesh.js', () => solvers.b64.api)
 vi.mock('../../core/bigArray.js', async (real) => ({
@@ -64,7 +77,59 @@ const solve = async (more) => {
 beforeEach(() => {
   for (const s of [solvers.b32.state, solvers.b64.state]) Object.assign(s, { panic: undefined, calls: 0 })
   solvers.memory64 = true
+  Object.assign(threaded, { count: 0, failure: null, calls: 0 })
   Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
+})
+
+describe('the threaded solver of a mesh', () => {
+  const SMALL = octree(75_618, 390_638, 40_165_508, [120_000, 12_500_000])
+  const LARGE = octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711])
+  // A tile of a tiled solve, as tileTask gives it.
+  const tile = () => ({
+    index: 0,
+    input: task().input,
+    grid: { origin: [0, 0, 0], leaf: 1 },
+    tiling: { axes: [0, 1], tiles: [{ core: { a0: 0, a1: 1, b0: 0, b1: 1 } }] },
+    solveArgs: task().solveArgs,
+    medianSupport: 0,
+  })
+
+  it.each([
+    ['solves the whole cloud where the page allows threads', {}, 7],
+    ['does not where it allows none', { count: 0 }, 32],
+    ['does not take a solve of the 64-bit build', { size: LARGE }, 64],
+    ['does not where the threads have no room beside the heap', { room: 0 }, 32],
+    ['does not take a solve sent again to the 64-bit build', { more: { bits: 64 } }, 64],
+  ])('%s', async (_name, { count = 4, size = SMALL, room, more }, vertices) => {
+    threaded.count = count
+    Object.assign(load, size)
+    const roomBytes = room === undefined ? Infinity : poissonHeapBytes(size, 32) + room
+    expect(await solve({ roomBytes, ...more })).toBe(vertices)
+    expect(threaded.calls).toBe(vertices === 7 ? 1 : 0)
+  })
+
+  it('does not solve a tile', async () => {
+    threaded.count = 4
+    await makeMeshOps().meshTile([{ task: tile() }], { emit: () => {} })
+    expect(threaded.calls).toBe(0)
+    expect(solvers.b32.state.calls).toBe(1)
+  })
+
+  it('leaves a solve it failed to the build without threads, and says so', async () => {
+    Object.assign(threaded, { count: 4, failure: 'a thread of it stopped: unreachable' })
+    Object.assign(load, SMALL)
+    const lines = []
+    const emit = (ev, [line]) => ev === 'log' && lines.push(line)
+    const { result } = await makeMeshOps().meshTile([{ task: task() }], { emit })
+    expect(result.solved.nVerts).toBe(32)
+    expect(lines.join('\n')).toContain('a thread of it stopped')
+  })
+
+  it('takes the whole cloud of the only worker too', async () => {
+    Object.assign(threaded, { count: 4 })
+    await makeMeshOps().meshify([{ dense: cloud(), settings }], { emit: () => {} })
+    expect([threaded.calls, solvers.b32.state.calls]).toEqual([1, 0])
+  })
 })
 
 describe('the solver of a mesh', () => {

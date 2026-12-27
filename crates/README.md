@@ -80,6 +80,18 @@ shared intrinsics blocks are summed range by range and may round differently.)
 `tests/browser/ba-scale.spec.js` (opt-in, `BA_SCALE=40`) checks the bits and times
 both builds on 1,600 synthetic cameras.
 
+`mesh` is built a second time too, into `src/wasm/mesh-mt` (`--features threads`, the same
+script). Its pool runs the matrix assembly, the right-hand side, the coarse subtraction, the
+conjugate gradient and the per-sample and per-corner evaluations of a screened Poisson
+solve; the octree, the prolongation and the walk of the surface stay on one thread. It gives
+the **same bytes** as the plain build for any thread count: every output has one writer and
+every sum keeps the order of the plain loop
+(`mesh/vendor/poisson_reconstruction/src/par.rs`; a test compares 1, 2, 4 and 8 threads).
+The mesh op runs it for a 32-bit solve over the whole cloud, in a worker of its own that
+ends with the solve (`workers/ops/meshThreads.js`): a thread that traps, or a pool that
+does not start, ends those workers and the plain build solves. There is no threaded
+Memory64 mesh: wasm-bindgen 0.2.125 prepares no Memory64 module for threads.
+
 The threaded build needs **nightly** Rust (it rebuilds `std` with atomics):
 
 ```

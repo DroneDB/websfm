@@ -11,6 +11,7 @@ use nalgebra_sparse::CscMatrix;
 use parry::bounding_volume::Aabb;
 use parry::partitioning::Qbvh;
 use crate::fast_hash::FastMap;
+use crate::par;
 
 #[derive(Clone)]
 pub struct PoissonLayer {
@@ -202,7 +203,6 @@ impl PoissonLayer {
         let mut row_indices: Vec<usize> = Vec::new();
         let mut values: Vec<Real> = Vec::new();
         col_offsets.push(0);
-        let mut row: Vec<(usize, Real)> = Vec::with_capacity(125);
         let screen_factor =
             (2.0 as Real).powi(curr_layer as i32) * screening * vector_field.area_approximation()
                 / (points.len() as Real);
@@ -222,9 +222,20 @@ impl PoissonLayer {
             by: [Real; 5],
             bz: [Real; 5],
         }
-        let mut screen_stencil: Vec<ScreenPoint> = Vec::new();
+        // Each thread's own, made to hold the most points that 27 cells can have. One
+        // thread lets it grow as it needs.
+        let near = if par::threads() > 1 {
+            let fullest = my_layer.grid.cells().map(|c| c.1.len()).max().unwrap_or(0);
+            points.len().min(27 * fullest)
+        } else {
+            0
+        };
+        let stencils = par::PerThread::new(|| Vec::<ScreenPoint>::with_capacity(near));
 
-        for node in my_layer.ordered_nodes.iter() {
+        // The row of one node, sorted by column.
+        let assemble = |nid: usize, row: &mut Vec<(usize, Real)>, screen_stencil: &mut Vec<ScreenPoint>| {
+            let node = &my_layer.ordered_nodes[nid];
+            screen_stencil.clear();
             if screening != 0.0 {
                 // Stencil-neighbour centres per axis. Read from the grid rather than
                 // formed as center1 + offset·width so they stay bit-identical to the
@@ -239,7 +250,6 @@ impl PoissonLayer {
                     cz[t] = my_layer.grid.cell_center(&(node + vector![0, 0, d])).z;
                 }
 
-                screen_stencil.clear();
                 for si in -1..=1 {
                     for sj in -1..=1 {
                         for sk in -1..=1 {
@@ -279,7 +289,7 @@ impl PoissonLayer {
             // with the same products: the same sums. On coarse layers, where a node's
             // neighbourhood holds most of the cloud, this was most of the assembly.
             let mut entry = convolution.laplacian;
-            for p in &screen_stencil {
+            for p in screen_stencil.iter() {
                 let f = screen_factor * p.at_node;
                 for ii in 0..5 {
                     if p.bx[ii] == 0.0 {
@@ -315,13 +325,20 @@ impl PoissonLayer {
                 }
             }
             row.sort_unstable_by_key(|e| e.0);
-            for &(j, v) in &row {
-                row_indices.push(j);
-                values.push(v);
-            }
-            row.clear();
-            col_offsets.push(row_indices.len());
-        }
+        };
+        par::in_order(
+            num_nodes,
+            || Vec::with_capacity(125),
+            |nid, row| stencils.with(|stencil| assemble(nid, row, stencil)),
+            |_, row| {
+                for &(j, v) in row.iter() {
+                    row_indices.push(j);
+                    values.push(v);
+                }
+                row.clear();
+                col_offsets.push(row_indices.len());
+            },
+        );
 
         // Build rhs
         let mut rhs = DVector::zeros(my_layer.ordered_nodes.len());
@@ -357,7 +374,7 @@ impl PoissonLayer {
                 }
             }
 
-            for rhs_id in 0..my_layer.ordered_nodes.len() {
+            par::for_each_mut(rhs.as_mut_slice(), |rhs_id, value| {
                 let node_key = my_layer.ordered_nodes[rhs_id];
                 let node_center = my_layer.grid.cell_center(&node_key);
 
@@ -384,7 +401,7 @@ impl PoissonLayer {
                             }
                         }
                     }
-                    rhs[rhs_id] -= screen_factor * screen;
+                    *value -= screen_factor * screen;
                 }
 
                 let mut grad = 0.0;
@@ -398,14 +415,14 @@ impl PoissonLayer {
                         }
                     }
                 }
-                rhs[rhs_id] -= grad;
-            }
+                *value -= grad;
+            });
         }
 
         // Solve the sparse system.
-        let lhs = CscMatrix::try_from_csc_data(num_nodes, num_nodes, col_offsets, row_indices, values)
+        let mut lhs = CscMatrix::try_from_csc_data(num_nodes, num_nodes, col_offsets, row_indices, values)
             .expect("assembled CSC is well-formed: one sorted, duplicate-free column per node");
-        solve_conjugate_gradient(&lhs, &mut rhs, niters);
+        solve_conjugate_gradient(&mut lhs, &mut rhs, niters);
         // let chol = CscCholesky::factor(&lhs).unwrap();
         // chol.solve_mut(&mut rhs);
 

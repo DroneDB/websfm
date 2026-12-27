@@ -1,4 +1,4 @@
-// Screened Poisson surface reconstruction → WASM. Wraps the vendored (rayon-free)
+// Screened Poisson surface reconstruction → WASM. Wraps the vendored
 // `poisson_reconstruction` crate behind flat-buffer wasm-bindgen entry points,
 // matching the byte-buffer style of the other crates. Input is the dense cloud's
 // oriented per-point normals (the reused PatchMatch plane normals) plus an optional
@@ -31,6 +31,11 @@ use nalgebra::{Point3, Vector3};
 use poisson_reconstruction::{PoissonBuilder, PoissonReconstruction};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
+
+// The threaded build's pool (feature `threads`): JS awaits initThreadPool(n) once, before
+// the first solve.
+#[cfg(all(feature = "threads", target_arch = "wasm32"))]
+pub use wasm_bindgen_rayon::init_thread_pool;
 
 // Density estimation runs this many octree levels coarser than max depth — a couple
 // of levels back keeps the kernel robust to sampling holes without losing detail.
@@ -1255,6 +1260,34 @@ mod tests {
 
     // A sphere with an unobserved cap: density trimming opens the bridged cap, hole
     // refill closes it again; without refill the trimmed mesh has a boundary.
+    // The pool changes nothing: the same solution of every level and the same bytes on 2, 4
+    // and 8 threads as on 1, where the solve takes the loops of the build without threads.
+    // A thinned cap puts samples on coarser levels, so that both ways of walking a sample's
+    // reach run.
+    #[cfg(feature = "threads")]
+    #[test]
+    fn mesh_is_the_same_on_any_number_of_threads() {
+        let mut rng = Rng(5);
+        let (mut pos, mut nrm) = (Vec::new(), Vec::new());
+        sphere_samples(9000, 0.004, &mut rng, |_, y, _| y > 0.5, &mut pos, &mut nrm);
+        sphere_samples(400, 0.004, &mut rng, |_, y, _| y <= 0.5, &mut pos, &mut nrm);
+        let (points, normals) = to_nalgebra(&pos, &nrm);
+        let opts = MeshOptions { density_ratio: 0.1, hole_area_ratio: 0.1, min_component_share: 0.01, ..Default::default() };
+        let solve = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+            pool.install(|| {
+                let (poisson, points, iso) = new_builder(&points, &normals, 6, 4.0).finish_weighted(&[]);
+                let levels: Vec<u64> = poisson.layer_weights().concat().iter().map(|w| w.to_bits()).collect();
+                (levels, finalize_mesh(&poisson, &points, &[], iso, &opts).0)
+            })
+        };
+        let one = solve(1);
+        assert!(decode(&one.1).1 > 1000, "no surface");
+        for threads in [2, 4, 8] {
+            assert!(solve(threads) == one, "{threads} threads differ");
+        }
+    }
+
     #[test]
     fn hole_refill_closes_a_bridged_cap() {
         let mut rng = Rng(7);

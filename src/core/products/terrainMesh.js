@@ -46,8 +46,12 @@ const COUNTED = 2
 // Of a triangle of the result: its indices, about half a vertex (position, colour, the grid
 // position on the way) and that vertex's slots in the two cell indexes.
 const BYTES_PER_TRIANGLE = 200
-// The fewest points of a larger cloud that the vertex colours are taken from.
-const MIN_COLOUR_POINTS = 8_000_000
+// The most points of a cloud that the vertex colours are taken from: some ten around each
+// vertex of a mesh of a million triangles. A copy of a whole large cloud would be the
+// largest thing the run holds.
+const COLOUR_POINTS = 8_000_000
+/** Every how many points of a cloud of `n` the vertex colours are taken from. */
+export const colourStride = (n) => Math.max(1, Math.ceil(n / COLOUR_POINTS))
 
 /** The full-resolution grid of a DEM record: of a DEM built in blocks, its file's. */
 export function terrainGridOf(dem) {
@@ -95,26 +99,14 @@ export function terrainMeshBytes(
   return Math.max(mesh, holes) + colourBytes
 }
 
-/**
- * The finest cell size whose mesh fits `availableBytes`, and how thin the cloud of the
- * vertex colours is taken: they get what the mesh leaves, but no fewer than
- * MIN_COLOUR_POINTS points. `cloudPoints`, `pointBytes`: of that cloud (0: no colours).
- * → planWithReductions' result, its plans { factor, bytes, colourStride } (every n-th
- * point of the cloud).
- */
-export function planTerrainMesh(grid, availableBytes, { cloudPoints = 0, pointBytes = 15, ...options }) {
-  const least = Math.min(cloudPoints, MIN_COLOUR_POINTS)
+/** The finest cell size whose mesh fits `availableBytes`: planWithReductions' result, its
+ *  plans { factor, bytes }. */
+export function planTerrainMesh(grid, availableBytes, options) {
   const [same, ...reduced] = TERRAIN_FACTORS.map((factor) => () => ({
     factor,
-    bytes: terrainMeshBytes(grid, factor, { ...options, colourBytes: least * pointBytes }),
+    bytes: terrainMeshBytes(grid, factor, options),
   }))
-  const found = planWithReductions(availableBytes, { same: [same], reduced })
-  if (!found.ok) return found
-  const spare = availableBytes - found.plan.bytes
-  const points = Math.min(cloudPoints, least + Math.floor(spare / pointBytes))
-  const colourStride = points ? Math.ceil(cloudPoints / points) : 1
-  const thinned = Math.ceil(cloudPoints / colourStride)
-  return { ...found, plan: { ...found.plan, colourStride, bytes: found.plan.bytes + (thinned - least) * pointBytes } }
+  return planWithReductions(availableBytes, { same: [same], reduced })
 }
 
 /** The size of a DEM cell in the unit of the heights: `toSfm` is the frame's, whose unit

@@ -1,7 +1,7 @@
 // Build Mesh ▸ Terrain (2.5D): a mesh of the main DEM (core/products/terrainMesh.js on a
 // worker), coloured from a dense cloud and textured as the full mesh is.
 
-import { terrainGridOf, planTerrainMesh, terrainMeshBytes } from '../../core/products/terrainMesh.js'
+import { colourStride, terrainGridOf, planTerrainMesh, terrainMeshBytes } from '../../core/products/terrainMesh.js'
 import { releaseIdleWorkers, endIdleWorkers, terrainMesh as workerTerrainMesh } from '../../workers/computeClient.js'
 import { msg } from '../../core/i18n/msg.js'
 import { postableCopy, transferList } from '../../core/bigArray.js'
@@ -68,27 +68,22 @@ export function createTerrainRun({
       reconStatus.value = 'running'
       try {
         const grid = terrainGridOf(dem)
+        const stride = colourStride(cloud?.count ?? 0)
         const options = {
           maxTriangles: settings.maxTriangles,
-          cloudPoints: cloud?.count ?? 0,
-          pointBytes: cloud ? 3 * cloud.pos.BYTES_PER_ELEMENT + 3 : 0,
+          colourBytes: cloud ? Math.ceil(cloud.count / stride) * (3 * cloud.pos.BYTES_PER_ELEMENT + 3) : 0,
           copied: !dem.cog,
           holeCells: settings.terrainHoleCells ?? MESH_TUNING.terrainHoleCells,
         }
         const planned = planTerrainMesh(grid, step.freeBytes, options)
         if (!planned.ok) throw step.refusal(planned.needBytes, 'terrain')
-        const { factor, bytes, colourStride } = planned.plan
+        const { factor, bytes } = planned.plan
         step.reserve(bytes)
         if (planned.kind === 'reduced')
           step.reduced(msg('memory.change.terrainCell', { factor }), terrainMeshBytes(grid, 1, options))
-        if (colourStride > 1)
-          log(
-            `Terrain mesh: the vertex colours come from every ${colourStride}. point of the cloud, as the ` +
-              'memory allows',
-            'info',
-            'Products',
-          )
-        const points = cloud && colourPoints(cloud, colourStride)
+        if (stride > 1)
+          log(`Terrain mesh: the vertex colours come from 1 point in ${stride} of the cloud`, 'debug', 'Products')
+        const points = cloud && colourPoints(cloud, stride)
         const input = {
           dem: {
             ...grid,

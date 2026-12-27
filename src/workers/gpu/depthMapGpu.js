@@ -209,10 +209,14 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) 
     // Name why the browser dropped the device, when it did, in the error the log shows; it
     // can reject a readback before it says that the device is lost.
     const lost = await lossDetailSoon()
-    if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
+    // A new error, as a failed readback's DOMException does not let its message be changed.
+    const said =
+      lost && err instanceof Error && !err.message.includes('device lost')
+        ? new Error(err.message + lost, { cause: err })
+        : err
     // For the count of GPU errors (workers/ops/depthBackend.js): one loss is one error.
-    if (state.lossInfo && err instanceof Object) err.lostDevice = state.device
-    throw err
+    if (state.lossInfo && said instanceof Object) said.lostDevice = state.device
+    throw said
   } finally {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})

@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // A device lost mid-run: ensureDevice finds none when the next map asks.
-const ensureDevice = vi.hoisted(() => vi.fn(async () => null))
-vi.mock('./device.js', () => ({ ensureDevice, lossDetail: () => '', lossDetailSoon: async () => '' }))
+const { ensureDevice, lossDetailSoon } = vi.hoisted(() => ({
+  ensureDevice: vi.fn(async () => null),
+  lossDetailSoon: vi.fn(async () => ''),
+}))
+vi.mock('./device.js', () => ({ ensureDevice, lossDetail: () => '', lossDetailSoon }))
 
 const { computeDepthMapGPU, keepSourcePlanes } = await import('./depthMapGpu.js')
 
@@ -45,9 +48,10 @@ function fakeState({ slow = 0 } = {}) {
   const upload = (bytes) => {
     if (fake.busy && bytes > 1000) fake.staged += bytes
   }
+  // As a browser rejects a readback: an error whose message cannot be changed.
   const answerMap = ({ resolve, reject }) => {
     fake.busy = false
-    if (fake.failing) reject(new Error(fake.failing))
+    if (fake.failing) reject(new DOMException(fake.failing, 'OperationError'))
     else resolve()
   }
   const device = {
@@ -162,6 +166,17 @@ describe('computeDepthMapGPU with a device that answers', () => {
     fake.hold = false
     expect((await one).depth).toHaveLength(64 * 64)
     expect(fake.calls).toBe(2)
+  })
+
+  it('says that the device was lost in the error of a failed readback', async () => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    lossDetailSoon.mockResolvedValueOnce('; device lost (unknown)')
+    fake.state.lossInfo = { reason: 'unknown' }
+    fake.failing = 'unmapped'
+    const error = await call().catch((e) => e)
+    expect(error.message).toBe('unmapped; device lost (unknown)')
+    expect(error.lostDevice).toBe(fake.state.device)
   })
 
   it('fails a call that was alone and had no planes kept', async () => {

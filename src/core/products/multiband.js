@@ -152,18 +152,19 @@ function layout(w, h, levels) {
 // its expands EV, the correction accumulators (3 channels), and a photo box's scratch
 // (its mask and one channel's pyramid, an expand, the separable pass) — about
 // 7 · 4/3 + 2 floats per cell (MULTIBAND_BYTES_PER_CELL).
-export function createMultiband(maxW, maxH, levels = MULTIBAND_LEVELS) {
+// `take(Type, length)`: where the arrays are made (orthoKernel.js arena).
+export function createMultiband(maxW, maxH, levels = MULTIBAND_LEVELS, take = (Type, n) => new Type(n)) {
   const pyr = layout(maxW, maxH, levels).size,
     maxCells = maxW * maxH
   return {
     levels,
-    V: new Float32Array(pyr),
-    EV: new Float32Array(pyr),
-    acc: [0, 1, 2].map(() => new Float32Array(pyr)),
-    M: new Float32Array(pyr),
-    N: new Float32Array(pyr),
-    E: new Float32Array(maxCells),
-    tmp: new Float32Array(maxCells + 64),
+    V: take(Float32Array, pyr),
+    EV: take(Float32Array, pyr),
+    acc: [0, 1, 2].map(() => take(Float32Array, pyr)),
+    M: take(Float32Array, pyr),
+    N: take(Float32Array, pyr),
+    E: take(Float32Array, maxCells),
+    tmp: take(Float32Array, maxCells + 64),
     win: null,
   }
 }

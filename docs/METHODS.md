@@ -570,6 +570,48 @@ pairs, and placing it again puts it back where it was. The bundle adjustment aft
 check frees the calibration terms the last solve freed, since the calibration was solved
 with those cameras where they sat.
 
+Both tests read a camera's strongest pairs. A photo resected from few correspondences with a
+loose fit can sit far off and pass both: only part of its matches, spread over many pairs,
+disagrees. So after them the check reads, over all of a camera's verified pairs, the share
+of matches within the pair check's epipolar tolerance of the two solved poses. In doubt are
+the cameras below 75 % (`minSupport`; taken one at a time, least first, so that a good
+neighbour is not named for the pairs it has with a misplaced one), those most of whose
+matches are with such cameras, and those the two tests above flag in the model as it is after
+the re-registration. Each is resected once more (P3P + MSAC) from the points that two or more
+cameras not in doubt hold on their own; cameras in doubt give no points and no votes to each
+other. It takes the new pose only when it was below the share and at least 75 % of the same
+matches fit with it. A shift along the epipolar lines (repeated structure along one strip)
+leaves the matches fitting: a flagged camera whose matches do fit is judged by the points
+instead, 75 % of which must be seen within the tolerance from the new pose and fewer from the
+old one.
+
+After a move the points that camera saw are filtered, completed and triangulated, the photos
+without a camera get another try (their partners may have been the misplaced ones), the model
+is adjusted and the check runs again. A camera moves once at most, so the rounds end, and there
+are no more of them than cameras moved; those that do not wait on each other move in one
+round. A round is one solve from a solved model: 2 to 8 s of solver time on 230 photos, one
+round in every run measured. The log gives the rounds and their time. A photo that came back
+and still fails the epipolar test is left out again.
+
+When the new pose sees the points where the old one does, within the tolerance, the place is
+confirmed, at info level: photos taken while the camera turned, or beside repeated structure,
+can stay below the share where they belong. This confirms the place against the neighbours
+only: in a model that is wrong as a whole they are wrong together, and this step neither sees
+nor repairs that. A camera whose resection disagrees or fails is named in a warning. The
+photos of a camera rig share one pose per capture and are not placed again; a reference photo
+that the last check flags is named in a warning.
+
+Measured on 60 subsets of Waterbury (5 % of the 248 photos left out, no camera positions).
+Four had cameras farther from their place than ten times the median error, 34 cameras, up to
+76 m; with this step none has, no camera in its place was moved, no photo was lost and five
+more were registered. By an absolute limit of 3 m, five runs become one (one camera at
+3.2 m). Four runs are too few to prove the rate (exact paired test, p = 0.13). With positions
+the check and its moves are the same, as the positions enter after it, but the medians are
+smaller and so the relative limit is stricter: of 30 of these subsets with positions, 4 had
+such cameras and 2 still have one, 1.2 and 1.5 m off; over 3 m, 3 had some and none has. A
+rolling shutter in a turn leaves many matches off any one pose, so such a photo can still be
+named where it is in its place (one of 225 on Wietrznia).
+
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while
 images still link to the model usually means a slightly wrong focal plus a structure gap,
 or a **distortion deadlock at the seed** (a 2-view model absorbs radial distortion into its

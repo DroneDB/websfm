@@ -41,7 +41,8 @@ export function visitSequence(groupMaps, from, to) {
 // groups: orthoPhotos.js), each candidate's visit sequence replayed through a
 // farthest-next-use cache (the run's own policy) of what the cache keeps after the group's
 // working planes. `entrySizes`: each map's bytes as the run reads it; without, every entry is
-// `entryBytes`. A larger group must save ≥ 3 %: it holds more memory for less cache.
+// `entryBytes`. A larger group must save ≥ 3 %: it holds more memory for less cache. `most`:
+// the most blocks of a group (the kernel's memory holds them all, orthoKernel.js).
 // → { size, predicted: { [size]: map reads } }
 // `owners` (per block, the Set of maps the graph cut gives part of it): a mosaic's colour
 // passes read only those maps — of the 238 that see a quarry block at long side 12,000 a
@@ -52,14 +53,14 @@ export function chooseGroupSize(
   blocks,
   passes,
   mosaic,
-  { cacheBytes, blockBytes, entryBytes, mapsResident = false, entrySizes = null, owners = null },
+  { cacheBytes, blockBytes, entryBytes, mapsResident = false, entrySizes = null, owners = null, most = Infinity },
 ) {
   const nBlocks = nbx * nby
   const predicted = {}
   let best = { size: 1, cost: Infinity }
   if (!(entryBytes > 0) || mapsResident) return { size: 1, predicted }
   for (const size of [1, 2, 4, 6, 9, 12, 16, 20, 25, 30, 36, 49, 64]) {
-    if (size > 1 && size > nBlocks) break
+    if (size > 1 && (size > nBlocks || size > most)) break
     const room = cacheBytes - (size - 1) * blockBytes
     if (room < entryBytes) break
     const groupList = blockGroups(nbx, nby, size)

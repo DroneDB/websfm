@@ -97,10 +97,14 @@ const ONE_AHEAD_SLOWER = 0.3
  * For a run whose cells are labelled (fitOrthoLabels): `labelBytes`, what the labels take,
  * and `blockSize`, the blocks they are of; `groupBytes`: what each worker's cache gives to the
  * other blocks of a group.
- * → { ok: true, plan: { bytes (the peak), workers, blockSize, blockBytes, photoPrefetch,
- *     cacheBytes (a worker's depth maps), least (the least of it), photoBytes (the photos in
- *     memory), labelBytes (the labels, a guess unless given), labelCopies, parts, asked
- *     (this call's sizes) } } or { ok: false, needBytes }
+ * `scratch`: what a worker's kernel copies beside its blocks; given up, and 0 in the plan,
+ * rather than refuse a run that fits without it.
+ * → { ok: true, plan: { bytes (the peak), workers, blockSize, normalBlock, blockBytes,
+ *     photoPrefetch, cacheBytes (a worker's depth maps), least (the least of it), photoBytes
+ *     (the photos in memory), photoMost (the largest photo kept), scratch (what a kernel
+ *     copies, at each worker), labelBytes (the labels, a guess unless given), labelCopies,
+ *     parts, asked (this call's sizes) } } or { ok: false, needBytes }. The plan is all a
+ * run needs: a later plan of the same run (fitOrthoLabels) replaces it whole.
  */
 export function planOrthoMemory(o) {
   const { budget, most, split, shared, width, height, settings, normalBlock, prefetch } = o
@@ -126,6 +130,9 @@ export function planOrthoMemory(o) {
     const bytesOf = (stage) => orthoBlockBytes({ ...area, blockSize, stage })
     const colour = bytesOf(split ? 'colour' : null),
       label = mode.mosaic ? bytesOf(split ? 'labels' : null) : 0
+    // What a worker's kernel copies beside its blocks (orthoKernel.js): once a worker,
+    // however many blocks a group of it holds.
+    const scratch = o.scratch ?? 0
     const overview = orthoOverviewBytes(block),
       writer = orthoWriterBytes(block)
     // Finished blocks on their way into the file, and the file's coarse levels and preview
@@ -150,8 +157,9 @@ export function planOrthoMemory(o) {
           ahead * o.surveyDecode +
           (settings.colourBalance ? orthoGainSurveyBytes(o.sightings) : 0) +
           (mode.graphcut ? orthoSeamSurveyBytes(width, height) : 0)
-        const labelling = 2 * labels + workers * (label + least)
-        const colouring = labelCopies * labels + workers * (colour + ahead * o.decode + written + least) + finish
+        const labelling = 2 * labels + workers * (label + scratch + least)
+        const colouring =
+          labelCopies * labels + workers * (colour + scratch + ahead * o.decode + written + least) + finish
         const bytes = Math.ceil(
           labelled ? throughout + colouring : Math.max(setup, throughout + Math.max(survey, labelling, colouring)),
         )
@@ -160,7 +168,7 @@ export function planOrthoMemory(o) {
         const rounds = (Math.ceil(blocks / workers) + Math.max(1, blocks / workers)) / 2
         const slower = (ONE_AHEAD_SLOWER * (prefetch / ahead - 1)) / Math.max(1, prefetch - 1)
         const time = rounds * ew * eh * (1 + slower)
-        const parts = { surfaces, blocks: workers * (colour + written), decodes: workers * ahead * o.decode }
+        const parts = { surfaces, blocks: workers * (colour + scratch + written), decodes: workers * ahead * o.decode }
         plans.push({
           bytes,
           workers,
@@ -178,6 +186,9 @@ export function planOrthoMemory(o) {
   // (as many workers as blocks at most: more only hold memory)
   plans.sort((a, b) => a.time - b.time || a.bytes - b.bytes)
   const fit = planWithReductions(budget, { same: plans })
+  // A kernel only makes a run faster: where its copies are what does not fit, the run goes
+  // without them (and then without the kernel).
+  if (!fit.ok && o.scratch > 0) return planOrthoMemory({ ...o, scratch: 0 })
   if (!fit.ok) return fit
   // What is left: two parts in five for more depth maps at each worker, the rest for the
   // photos, neither more than there is to keep.
@@ -192,6 +203,10 @@ export function planOrthoMemory(o) {
     ok: true,
     plan: {
       ...plan,
+      // the run's picture is that of these blocks whatever its own are (orthoWindow.js)
+      normalBlock,
+      photoMost: o.photo,
+      scratch: o.scratch ?? 0,
       asked: o,
       bytes: Math.ceil(plan.bytes + plan.workers * more + photoBytes),
       cacheBytes: Math.floor(least + more),
@@ -248,6 +263,9 @@ export function describeLabelFit(before, after) {
       ...from('workers', 'workers', String),
       ...from('photos decoded ahead', 'photoPrefetch', String),
       ...from('peak', 'bytes'),
+      ...(before.scratch > after.scratch
+        ? ["no room for the WebAssembly kernels' copies: computing in JavaScript"]
+        : []),
     ].join(', ')
   )
 }

@@ -9,6 +9,11 @@ in the compute worker. Members (see `Cargo.toml`):
   `kept = floor((len − 2) / STRIDE)`.
 - `matching/` (`lib.rs`) — Lowe ratio test + RANSAC fundamental-matrix
   verification.
+- `ortho/` — the orthophoto mosaic's per-cell kernels (label pass, what is read of each
+  photo, colour and ring samples, multiband pyramids), **each with the bits of its
+  JavaScript** in `src/core/products/`: change both, `orthoKernel.test.js` compares them.
+  Doubles where the JavaScript computes, f32 where it stores; no allocation inside a
+  kernel (the caller's views would detach).
 - `reconstruction/` — the big one:
   - `pose.rs` — incremental PnP registration (P3P + MSAC + Gauss-Newton polish).
   - `bundle.rs` — LM bundle adjustment (Schur complement, analytic Jacobians,
@@ -46,13 +51,13 @@ reason, in `crates/Cargo.toml` ▸ `[workspace.lints.clippy]`; fix anything else
 
 ## SIMD paths and their tests
 
-`sift` does four samples or columns at a time, and `matching` four queries (both in
-`lanes.rs`); they must give the bits of the scalar code. A native build has no SIMD path, so `cargo test` compares nothing there; run
+`sift` does four samples or columns at a time, `matching` four queries and `ortho` two
+cells (all in `lanes.rs`); they must give the bits of the scalar code. A native build has no SIMD path, so `cargo test` compares nothing there; run
 those tests as wasm too:
 
 ```
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/crates/wasm-test.mjs" \
-cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --lib --target wasm32-unknown-unknown
+cargo test --manifest-path crates/Cargo.toml -p sift -p matching -p ortho --release --lib --target wasm32-unknown-unknown
 ```
 
 `sift`'s `lanes.rs` holds the libm routines of `atan2` and `exp` with selects for

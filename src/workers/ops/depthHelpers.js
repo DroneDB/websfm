@@ -11,25 +11,27 @@ import { finishDepthMapJob } from './depthMapFinish.js'
 import { packedPlanarPrior } from '../../core/dense/planarPrior.js'
 import { asFloatNormals } from '../../core/dense/octNormals.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
+import { hasLocks, whenLockFree } from '../../utils/heldLock.js'
 
-const spawnHelper = () =>
-  new Worker(new URL('../depthHelper.worker.js', import.meta.url), { type: 'module', name: 'depth-helper' })
+const spawnHelper = (name) => new Worker(new URL('../depthHelper.worker.js', import.meta.url), { type: 'module', name })
 
-// One helper once its script has loaded, or null when it does not. A worker that ends
-// itself tells nobody, so a helper that stays silent for `timeoutMs` while it has jobs (or
-// while it loads) counts as dead; each message of it starts the wait again, so that a slow
-// computer does not end a helper that works through its queue. `onFailure(reason)` is told
-// when a loaded helper dies.
-// The limit (DENSE_TUNING.depthHelperTimeoutMs, 120 s) is against a job that never ends,
-// and against a helper that ends without a sign. The slowest job measured is the finishing
-// of a map: 0.34 s for 1.1 megapixels on a loaded workstation, so about 5 s for the largest
-// a helper gets (16 megapixels; larger ones run in tiles, without helpers). 120 s is over
-// twenty times that.
+// One helper once its script has loaded, or null when it does not. A worker that ends tells
+// nobody by itself: each shares a lock under its name for as long as it lives
+// (utils/heldLock.js), and the lock coming free says that it is gone. `onFailure(reason)` is
+// told when a loaded helper dies.
+// What is left is a helper that hangs: it counts as dead once it has been silent for
+// `timeoutMs` while it has jobs (or while it loads), each message of it starting the wait
+// again, so that a slow computer does not end a helper that works through its queue. The
+// limit (DENSE_TUNING.depthHelperTimeoutMs, 120 s) is far above any job: the slowest one
+// measured is the finishing of a map, 0.34 s for 1.1 megapixels on a loaded workstation, so
+// about 5 s for the largest a helper gets (16 megapixels; larger ones run in tiles, without
+// helpers), over twenty times less.
 function startHelper(spawn, timeoutMs, onFailure) {
   return new Promise((resolve) => {
+    const name = `depth-helper-${crypto.randomUUID()}`
     let worker
     try {
-      worker = spawn()
+      worker = spawn(name)
     } catch {
       return resolve(null)
     }
@@ -69,6 +71,7 @@ function startHelper(spawn, timeoutMs, onFailure) {
         })
       },
       end() {
+        helper.dead = true
         clearTimeout(silence)
         pending.clear()
         worker.terminate()
@@ -79,6 +82,8 @@ function startHelper(spawn, timeoutMs, onFailure) {
       if (data.ready) {
         loaded = true
         listen()
+        // Without Web Locks an end is seen by the limit alone.
+        if (hasLocks()) whenLockFree(name, () => fail('it ended'))
         return resolve(helper)
       }
       const entry = pending.get(data.id)

@@ -2,6 +2,7 @@
 // have to be on the thread that feeds the GPU. It holds nothing between jobs.
 //   in:  { id, op: 'prepare' | 'prior' | 'normals' | 'finish', job }
 //   out: { ready: true }, then { id, ok: true, result } | { id, ok: false, error }
+// It shares a lock under its name from before it is ready until it ends.
 
 import { rasterize } from './rasterize.js'
 import { transferList } from '../core/bigArray.js'
@@ -9,6 +10,7 @@ import { prepareRaster } from './ops/depthRasters.js'
 import { finishDepthMapJob } from './ops/depthMapFinish.js'
 import { packedPlanarPrior } from '../core/dense/planarPrior.js'
 import { asFloatNormals } from '../core/dense/octNormals.js'
+import { shareLockForLife } from '../utils/heldLock.js'
 
 const jobs = {
   async prepare(job) {
@@ -40,4 +42,5 @@ self.onmessage = async (e) => {
   }
 }
 
-self.postMessage({ ready: true })
+const ready = () => self.postMessage({ ready: true })
+shareLockForLife(self.name).then(ready, ready) // without the lock an end goes unseen longer

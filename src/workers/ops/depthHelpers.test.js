@@ -1,19 +1,31 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { createDepthHelpers } from './depthHelpers.js'
+import { fakeLocks } from '../../utils/webLocks.testutil.js'
+
+beforeAll(() => vi.stubGlobal('navigator', { locks: fakeLocks() }))
+afterAll(() => vi.unstubAllGlobals())
 
 // A photo of 4×2 grey pixels, for the jobs that run without a helper.
 const rasterize = async () => ({ data: null, channel: new Uint8Array(8), width: 4, height: 2, scale: 1 })
 const job = { url: 'a', maxDim: 4, meta: {}, mask: null }
 
 // A stand-in for a helper worker: `loads` false fails as a script that does not load.
-// `answer(worker, message)` is what it does with a job.
-function fakeWorker({ loads = true, answer } = {}) {
+// `answer(worker, message)` is what it does with a job. It shares the lock of its name
+// until it ends, `end()` or a termination.
+function fakeWorker(name, { loads = true, answer } = {}) {
   const worker = {
     terminated: false,
+    end: () => {},
     postMessage: (m) => queueMicrotask(() => answer?.(worker, m)),
-    terminate: () => (worker.terminated = true),
+    terminate: () => ((worker.terminated = true), worker.end()),
   }
-  queueMicrotask(() => (loads ? worker.onmessage({ data: { ready: true } }) : worker.onerror({ message: 'no' })))
+  if (!loads) queueMicrotask(() => worker.onerror({ message: 'no' }))
+  else
+    navigator.locks.request(`websfm:${name}`, { mode: 'shared' }, () => {
+      const lived = new Promise((end) => (worker.end = end))
+      queueMicrotask(() => worker.onmessage({ data: { ready: true } }))
+      return lived
+    })
   return worker
 }
 
@@ -23,8 +35,8 @@ async function helpersOf(answers, options = {}) {
   const helpers = await createDepthHelpers({
     rasterize,
     count: answers.length,
-    spawn: () => {
-      const w = fakeWorker(answers[made.length])
+    spawn: (name) => {
+      const w = fakeWorker(name, answers[made.length])
       made.push(w)
       return w
     },
@@ -53,7 +65,8 @@ describe('createDepthHelpers', () => {
 
   // What a helper does with its job, and how long the run waits for it.
   it.each([
-    ['dies', { answer: (w) => w.onerror({ message: 'gone' }) }, {}],
+    ['fails', { answer: (w) => w.onerror({ message: 'gone' }) }, {}],
+    ['ends without a sign', { answer: (w) => w.end() }, {}],
     ['answers with an error', { answer: (w, { id }) => w.onmessage({ data: { id, ok: false, error: 'gone' } }) }, {}],
     ['never answers', { answer: () => {} }, { timeoutMs: 20 }],
   ])('does a job itself when its helper %s', async (_, helper, options) => {

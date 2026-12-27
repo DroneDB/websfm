@@ -1619,8 +1619,8 @@ export const DENSE_TUNING = {
   // of a GPU depth run, so that the thread that feeds the GPU does none of it; no more
   // than the machine's cores less two. 0 keeps that work on that thread.
   depthHelperWorkers: 3,
-  // A helper worker that has not answered after this long (ms) counts as dead, and its
-  // work is done again on the depth worker.
+  // A helper worker that has not answered after this long (ms) counts as hung, and its
+  // work is done again on the depth worker. One that ends is noticed at once.
   depthHelperTimeoutMs: 120_000,
   // Photos, masks and first-pass depths a GPU depth run keeps on the GPU between its
   // calls, so each is uploaded once: at most this many bytes, and no more than the memory

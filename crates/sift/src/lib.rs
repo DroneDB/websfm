@@ -2,6 +2,9 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(target_feature = "simd128")]
 mod lanes;
+#[cfg(test)]
+#[path = "../../report_panics.rs"]
+mod report_panics;
 
 const N_HIST: usize = 4;   // 4×4 spatial grid
 const N_ORI:  usize = 8;   // 8 orientation bins per cell
@@ -1023,21 +1026,7 @@ fn sift_keypoints(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Run as wasm (crates/wasm-test.mjs), a test says why it failed through this import;
-    /// its own output goes nowhere there.
-    pub(crate) fn report_panics() {
-        #[cfg(target_arch = "wasm32")]
-        std::panic::set_hook(Box::new(|info| {
-            #[link(wasm_import_module = "env")]
-            extern "C" {
-                fn report(at: *const u8, length: usize);
-            }
-            let text = info.to_string();
-            // SAFETY: the runner reads `length` bytes at `at` before it returns.
-            unsafe { report(text.as_ptr(), text.len()) }
-        }));
-    }
+    use crate::report_panics::report_panics;
 
     #[test]
     fn detects_blobs() {

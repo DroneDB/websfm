@@ -318,7 +318,7 @@ pub(crate) fn conv_columns16(src: &[f32], rows: &[usize], k: &[f32], out: &mut [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::report_panics;
+    use crate::report_panics::report_panics;
 
     /// The bits of each lane against the scalar routine's, for every four values of `xs`.
     fn check(xs: impl Iterator<Item = u32>, lanes: impl Fn(v128) -> v128, scalar: impl Fn(f32) -> f32) {

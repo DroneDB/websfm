@@ -1,6 +1,11 @@
 use wasm_bindgen::prelude::*;
 
+#[cfg(target_feature = "simd128")]
+mod lanes;
 mod magsac;
+#[cfg(test)]
+#[path = "../../report_panics.rs"]
+mod report_panics;
 use magsac::{magsac, Model};
 
 // ─── Descriptor matching ──────────────────────────────────────────────────────
@@ -167,7 +172,7 @@ impl Nn2 {
 // dot kernel accumulates per lane in k order and IEEE multiply commutes, so
 // dot(a,b) == dot(b,a) exactly; and for a fixed column the A rows arrive in
 // ascending order, so the strict-`<` tie rule picks the same index.
-fn nn2_rows_cols(
+fn nn2_rows_cols<const LANES: bool>(
     a: &[f32],
     n_a: usize,
     b: &[f32],
@@ -183,6 +188,11 @@ fn nn2_rows_cols(
     let mut qrefs: Vec<&[f32]> = Vec::with_capacity(BQ);
 
     let mut q0 = 0usize;
+    // Full tiles with the scoring and the bookkeeping of their queries in lanes too.
+    #[cfg(target_feature = "simd128")]
+    if LANES {
+        q0 = lanes::tiles(a, b, dim, norms_a, norms_b, &mut rows, colnn.as_mut());
+    }
     while q0 < n_a {
         let bq = BQ.min(n_a - q0);
         qrefs.clear();
@@ -235,7 +245,7 @@ pub fn match_descriptors(
     let norms_b = descriptor_norms(desc_b, n_b, dim);
 
     // A → B rows, plus B → A columns from the same dot matrix when cross-checking.
-    let (rows, cols) = nn2_rows_cols(desc_a, n_a, desc_b, n_b, dim, &norms_a, &norms_b, cross_check);
+    let (rows, cols) = nn2_rows_cols::<true>(desc_a, n_a, desc_b, n_b, dim, &norms_a, &norms_b, cross_check);
     let (fwd_d, fwd_ok) = rows.ratio(&norms_a, ratio_sq);
     let fwd_j = &rows.best;
 
@@ -1632,6 +1642,53 @@ mod tests {
     }
 
     // Reported distances are the true L2 (√ of squared) to each matched row.
+    // Compares the SIMD tile with the scalar one; a native build has no SIMD path, so it
+    // means something only as wasm (crates/wasm-test.mjs).
+    #[test]
+    fn a_tile_scored_in_lanes_keeps_the_scalar_best_two() {
+        crate::report_panics::report_panics();
+        let mut rng = Lcg(11);
+        // (queries, database rows, width): tiles with and without a rest, an odd number of
+        // rows, widths past the last four.
+        for (n_a, n_b, dim) in [(1, 1, 128), (4, 1, 4), (8, 2, 7), (9, 5, 128), (12, 63, 130), (64, 65, 256)] {
+            // Any floats; ties and a NaN; widened bytes, which are matched as integers (the
+            // widest of them sum to just below 2^24 steps); bytes on one side only.
+            for kind in ["any", "odd", "bytes", "largest bytes", "one side bytes"] {
+                let mut a = random_descriptors(&mut rng, n_a, dim);
+                let mut b = random_descriptors(&mut rng, n_b, dim);
+                let bytes = |d: &mut [f32], top: f32| {
+                    d.iter_mut().for_each(|v| *v = (*v * top).round().clamp(-255.0, 255.0) / 512.0)
+                };
+                if kind.ends_with("bytes") {
+                    let top = if kind == "largest bytes" { 1e4 } else { 255.0 };
+                    bytes(&mut a, top);
+                    if kind != "one side bytes" {
+                        bytes(&mut b, top);
+                    }
+                }
+                if kind == "odd" {
+                    // Equal rows, so that scores tie, and a row that is not a number.
+                    let (first, rest) = b.split_at_mut(dim);
+                    for row in rest.chunks_mut(dim).step_by(3) {
+                        row.copy_from_slice(first);
+                    }
+                    a[..dim].copy_from_slice(first);
+                    let last = b.len() - 1;
+                    b[last] = f32::NAN;
+                }
+                let norms = (descriptor_norms(&a, n_a, dim), descriptor_norms(&b, n_b, dim));
+                let (rows, cols) = nn2_rows_cols::<true>(&a, n_a, &b, n_b, dim, &norms.0, &norms.1, true);
+                let (rows_one, cols_one) = nn2_rows_cols::<false>(&a, n_a, &b, n_b, dim, &norms.0, &norms.1, true);
+                for (lanes, one) in [(rows, rows_one), (cols.unwrap(), cols_one.unwrap())] {
+                    let at = format!("{n_a} x {n_b}, width {dim}, {kind}");
+                    assert_eq!(lanes.best, one.best, "{at}");
+                    assert_eq!(bits(&lanes.s1), bits(&one.s1), "{at}");
+                    assert_eq!(bits(&lanes.s2), bits(&one.s2), "{at}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn match_descriptors_reports_l2_distance() {
         let dim = 16;

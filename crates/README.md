@@ -46,13 +46,13 @@ reason, in `crates/Cargo.toml` ▸ `[workspace.lints.clippy]`; fix anything else
 
 ## SIMD paths and their tests
 
-`sift` does four samples or columns at a time (`lanes.rs`) and must give the bits of the
-scalar code. A native build has no SIMD path, so `cargo test` compares nothing there; run
+`sift` does four samples or columns at a time, and `matching` four queries (both in
+`lanes.rs`); they must give the bits of the scalar code. A native build has no SIMD path, so `cargo test` compares nothing there; run
 those tests as wasm too:
 
 ```
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/crates/wasm-test.mjs" \
-cargo test --manifest-path crates/Cargo.toml -p sift --release --target wasm32-unknown-unknown
+cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --target wasm32-unknown-unknown
 ```
 
 `lanes.rs` holds the libm routines of `atan2` and `exp` with selects for branches: after a

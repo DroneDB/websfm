@@ -1,7 +1,6 @@
 import { acquireProjectLease, projectsOpenElsewhere } from '../utils/projectLease.js'
 import { announceProjects, onProjectsAnnounced } from '../utils/projectChannel.js'
 import { projectIndexChanges } from '../core/projectIndexChanges.js'
-import { pluralize } from '../core/textFormat.js'
 import { showToast } from '../composables/useToasts.js'
 import { persistenceLock, trackPersistence, flushPersistence, discardPersistenceFailure } from '../utils/persistence.js'
 import { mergeProjectIndex } from '../utils/projectIndex.ts'
@@ -26,7 +25,7 @@ import {
   newFolderVerdict,
   copyVerified,
 } from '../core/io/folderProject.js'
-import { saveProjectHandle, loadProjectHandle, deleteProjectHandle, listProjectHandles } from '../utils/handleStore.js'
+import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
 import { createDatasetProjects, linkForNewProject } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
@@ -48,6 +47,22 @@ import {
 import { APP_BUILD, APP_VERSION } from '../utils/appBuild.js'
 import { rememberCrsDefs, setFetchedDefListener } from '../core/crs.js'
 import { msg, userError } from '../core/i18n/msg.js'
+
+// A project's entry in the list, from its own project.json (rebuildIndex).
+const ENTRY_KEYS = ['crsDefs', 'createdWithVersion', 'location', 'lastExportedAt']
+function listEntryOf(id, data) {
+  const created = data.createdAt ?? data.lastModified ?? new Date().toISOString()
+  const entry = {
+    id,
+    name: data.name || 'Project',
+    sceneType: data.sceneType || 'aerial',
+    crs: data.crs ?? null,
+    createdAt: created,
+    lastModified: data.lastModified ?? created,
+  }
+  for (const key of ENTRY_KEYS) if (data[key] != null) entry[key] = data[key]
+  return entry
+}
 
 // The project index: which projects exist, which one is open, and its metadata
 // (name, scene type, working CRS). Foundational store — most other stores read
@@ -147,54 +162,28 @@ export const useProjectsStore = defineStore('projects', () => {
   let indexBaseline = []
   const snapshotOf = (value) => JSON.parse(JSON.stringify(value))
 
-  // The saved list; where it is there and cannot be read, the one put together again
-  // (opfs.recoverIndex), with the folders on the disk that this browser still has a way to.
-  // → { index, recovered: null | { kept, error } }. Under the lock of the list.
-  async function readList() {
+  async function loadIndex() {
+    let index
     try {
-      return { index: await opfs.readIndex(), recovered: null }
-    } catch (error) {
-      const { index, kept, unknown } = await opfs.recoverIndex()
-      for (const [id, handle] of await listProjectHandles()) {
-        if (index.projects.some((p) => p.id === id)) continue
-        const allowed = (await handle.queryPermission?.({ mode: 'readwrite' }).catch(() => null)) === 'granted'
-        const data = allowed ? await opfs.readJsonAt(handle, 'project.json').catch(() => null) : null
-        index.projects.push({ ...folderEntry(id, handle), ...(data?.name ? { name: data.name } : {}) })
-      }
-      const n = index.projects.length
+      index = await opfs.readIndex()
+    } catch (err) {
+      // Nothing is taken for deleted: the next save reads the list again and adds to it.
       log(
-        `The list of projects could not be read (${error?.message ?? error}); put together again with ` +
-          `${pluralize(n, 'project')}` +
-          (unknown.length ? `, without ${unknown.join(', ')}, which cannot be read` : '') +
-          (kept ? '' : '. It is not written until the damaged one can be read or copied'),
-        'warn',
+        `Reading the project list failed: ${err?.message ?? err}. The projects are still in storage: ` +
+          'reload the page to list them',
+        'error',
         'Project',
       )
-      if (kept)
-        showToast(msg('toast.listRecovered'), {
-          detail: msg('toast.listRecoveredDetail', { n }),
-          kind: 'info',
-          ms: 12000,
-        })
-      else
-        showToast(msg('toast.listUnreadable'), { detail: msg('error.projectListUnreadable'), kind: 'error', ms: 12000 })
-      return { index, recovered: { kept, error } }
+      showToast(msg('toast.projectListUnread'), {
+        detail: msg('toast.projectListUnreadDetail'),
+        kind: 'error',
+        ms: 12000,
+      })
+      return null
     }
-  }
-  const folderEntry = (id, handle) => ({
-    ...{ id, name: handle.name || 'Project', sceneType: 'aerial', crs: null },
-    ...{ storage: STORAGE_FOLDER, folderName: handle.name },
-  })
-
-  async function loadIndex() {
-    const index = await persistenceLock('project-index', async () => {
-      const list = await readList()
-      // A list that nobody could read would be put together again at every start.
-      if (list.recovered?.kept) await opfs.writeIndex(list.index).catch(() => {})
-      return list.index
-    })
     if (index?.projects) projects.value = index.projects
     indexBaseline = snapshotOf(projects.value)
+    if (!projects.value.length) await rebuildIndex(index)
     const last = index?.lastOpenedId || null
     const other = projects.value.find((p) => p.id === last && !isOwned(p))
     return other ? null : last
@@ -223,19 +212,44 @@ export const useProjectsStore = defineStore('projects', () => {
     return currentUserId.value != null ? { userId: currentUserId.value } : {}
   }
 
+  // A list that is missing, damaged or empty while browser storage holds projects is made
+  // again from the projects themselves. Folder projects are not in browser storage: their
+  // files are untouched, and Open existing ▸ Project folder lists them again.
+  async function rebuildIndex(index) {
+    const stored = await opfs.listStoredProjects().catch(() => [])
+    if (index?.damaged)
+      log(
+        `The project list was damaged (${index.error?.message ?? index.error}); it is kept as ${index.keptAs}`,
+        'warn',
+        'Project',
+      )
+    if (!stored.length) return
+    projects.value = stored
+      .map(({ id, data }) => listEntryOf(id, data))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+    log(
+      `The project list was lost; rebuilt from the ${stored.length.toLocaleString('en')} projects in browser ` +
+        'storage. A project kept in a folder comes back with Open existing, then Project folder',
+      'warn',
+      'Project',
+    )
+    showToast(msg('toast.projectListRebuilt'), {
+      detail: msg('toast.projectListRebuiltDetail', { n: stored.length }),
+      kind: 'info',
+      ms: 12000,
+    })
+    await saveIndex().catch((err) => log(`Saving the project list failed: ${err?.message ?? err}`, 'warn', 'Project'))
+  }
+
   function saveIndex() {
     const snapshot = snapshotOf(projects.value)
     const baseline = snapshotOf(indexBaseline)
     const lastOpenedId = currentProjectId.value
     return trackPersistence('project-index', () =>
       persistenceLock('project-index', async () => {
-        const { index, recovered } = await readList()
-        // Written over, the only record of the other projects would be gone.
-        if (recovered && !recovered.kept) throw userError(msg('error.projectListUnreadable'))
-        const latest = index?.projects ?? []
-        // What this tab knew of a list that is damaged now is no older than what was found.
-        if (recovered) latest.push(...baseline.filter((p) => !latest.some((q) => q.id === p.id)))
-        const merged = mergeProjectIndex(latest, baseline, snapshot)
+        // A list damaged since it was read is replaced by what this tab knows of it.
+        const latest = await opfs.readIndex()
+        const merged = mergeProjectIndex(latest?.damaged ? baseline : (latest?.projects ?? []), baseline, snapshot)
         await opfs.writeIndex({ version: 1, lastOpenedId, projects: merged })
         announceProjects('index')
         // Preserve edits made locally while the disk operation was in flight.
@@ -260,7 +274,9 @@ export const useProjectsStore = defineStore('projects', () => {
   // → the changes another tab made (core/projectIndexChanges.js)
   function syncIndex() {
     return persistenceLock('project-index', async () => {
-      const latest = (await opfs.readIndex())?.projects ?? []
+      const index = await opfs.readIndex()
+      if (index?.damaged) return []
+      const latest = index?.projects ?? []
       // No notice names another user's project.
       const changes = projectIndexChanges(indexBaseline.filter(isOwned), latest.filter(isOwned))
       projects.value = mergeProjectIndex(latest, indexBaseline, snapshotOf(projects.value))

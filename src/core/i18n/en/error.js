@@ -61,8 +61,6 @@ export default {
   colmapMissing: 'No COLMAP database or complete sparse model was found',
   rasterListUnreadable:
     'The list of reference rasters is there but cannot be read, so it is not changed, and their files are kept. Close what may hold the file (a sync program), then open the project again.',
-  projectListUnreadable:
-    'The list of projects is there but cannot be read, so it is not changed. Your projects are kept. Reload the page to try again.',
   projectOpenElsewhere: 'This project is already open in another tab. Close it there before opening it here.',
   findGcpsLocal:
     'The polygons of “{name}” are in local coordinates, which do not say where on the ground they lie. Set the project CRS first, or choose Auto as the search area.',

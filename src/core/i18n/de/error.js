@@ -64,8 +64,6 @@ export default {
   colmapMissing: 'Keine COLMAP-Datenbank und kein vollständiges Sparse-Modell gefunden',
   rasterListUnreadable:
     'Die Liste der Referenzraster ist vorhanden, kann aber nicht gelesen werden. Sie wird deshalb nicht geändert, und die Dateien bleiben erhalten. Schließen Sie, was die Datei festhalten könnte (ein Synchronisierungsprogramm), und öffnen Sie das Projekt noch einmal.',
-  projectListUnreadable:
-    'Die Projektliste ist vorhanden, kann aber nicht gelesen werden und wird deshalb nicht geändert. Ihre Projekte bleiben erhalten. Laden Sie die Seite neu, um es noch einmal zu versuchen.',
   projectOpenElsewhere:
     'Dieses Projekt ist bereits in einem anderen Tab geöffnet. Schließen Sie es dort, bevor Sie es hier öffnen.',
   findGcpsLocal:

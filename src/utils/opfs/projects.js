@@ -8,6 +8,8 @@ import {
   moveFile,
   projectRoots,
   readJson,
+  readJsonDocument,
+  readJsonStrict,
   removeFileIn,
   writeBin,
   writeFileIn,
@@ -16,7 +18,6 @@ import {
 import { deleteProducts } from './products.js'
 import { isOtherFormat, projectFormatProblem } from '../../core/projectFormat.js'
 import { userError } from '../../core/i18n/msg.js'
-import { isFolderProject } from '../../core/io/folderProject.js'
 import {
   INCOMING_DIR,
   ProjectFileError,
@@ -72,26 +73,43 @@ export async function getQuota() {
 
 // ── Index (project list) ──────────────────────────────────────────────────────
 
-// `index.json`, and the same again in `index.backup.json` once it is written: what the
-// projects' own files do not say (whose a project is, its dataset, its folder) is nowhere else.
+// `index.json`, and the same again in `index.backup.json` once it is written.
 const INDEX = 'index.json'
 const INDEX_BACKUP = 'index.backup.json'
-const INDEX_ASIDE = 'index.unreadable.json'
 
-/** The saved list, or null when there is none yet. Throws when it is there and cannot be read,
- *  which is not the same as no projects (recoverIndex). */
+// The list, or null when there is none yet. One that is there but cannot be read just now
+// (held by another program) throws: taken for missing, the next save would write a list
+// without the projects. One whose content is damaged is set aside and answers
+// { damaged: true, error, keptAs }, so the caller can go on from what it knows.
 export async function readIndex() {
   const root = await getRoot()
-  let handle
+  const { data, error, keptAs } = await readJsonDocument(root, 'index.json')
+  if (!error) return data
+  if (!keptAs) throw new Error(`the project list could not be read: ${error?.message ?? error}`, { cause: error })
+  return { damaged: true, error, keptAs }
+}
+
+/**
+ * The projects in browser storage by their own project.json, for a list that was lost:
+ * [{ id, data }]. One without a readable project.json is left out.
+ */
+export async function listStoredProjects() {
+  const root = await getRoot()
+  let projects
   try {
-    handle = await root.getFileHandle(INDEX)
+    projects = await root.getDirectoryHandle('projects')
   } catch (error) {
     ignoreMissing(error)
-    return null
+    return []
   }
-  const data = JSON.parse(await (await handle.getFile()).text())
-  if (!Array.isArray(data?.projects)) throw new Error('it holds no list')
-  return data
+  const ids = []
+  for await (const [name, handle] of projects.entries()) if (handle.kind === 'directory') ids.push(name)
+  const out = []
+  for (const id of ids) {
+    const data = await readJson(await projects.getDirectoryHandle(id), 'project.json')
+    if (data && typeof data === 'object') out.push({ id, data })
+  }
+  return out
 }
 
 // The project store tracks the complete locked read/merge/write transaction.
@@ -124,58 +142,6 @@ async function keepReserve(root) {
 async function freeReserve(root) {
   try {
     await root.removeEntry(INDEX_RESERVE)
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * The list of projects where `index.json` cannot be read: its last copy, without the projects
- * of the browser's storage that are gone, and with those that it does not know, as their own
- * document describes them.
- * → { index, kept, unknown }: `kept`, whether the bytes of the damaged file are out of the way,
- *   so that a new list may be written over it; `unknown`, the folders that say nothing of
- *   their project
- */
-export async function recoverIndex() {
-  const root = await getRoot()
-  const backup = await readJson(root, INDEX_BACKUP)
-  const listed = Array.isArray(backup?.projects) ? backup.projects : []
-  const known = new Set(listed.map((p) => p.id))
-  const folders = await root.getDirectoryHandle('projects', { create: true })
-  const here = new Set()
-  const found = []
-  const unknown = []
-  for await (const [id, handle] of folders.entries()) {
-    if (handle.kind !== 'directory') continue
-    here.add(id)
-    if (known.has(id)) continue
-    const data = await readJson(handle, 'project.json')
-    if (data?.id !== id) unknown.push(id)
-    else {
-      // The project document is the entry of the list with the photos and the format.
-      // eslint-disable-next-line no-unused-vars
-      const { images, imageGroups, detectRun, formatVersion, newestAppVersion, ...entry } = data
-      found.push(entry)
-    }
-  }
-  return {
-    index: {
-      version: 1,
-      lastOpenedId: backup?.lastOpenedId ?? null,
-      projects: [...listed.filter((p) => isFolderProject(p) || here.has(p.id)), ...found],
-    },
-    kept: await setIndexAside(root),
-    unknown,
-  }
-}
-
-async function setIndexAside(root) {
-  try {
-    const bytes = await (await (await root.getFileHandle(INDEX)).getFile()).arrayBuffer()
-    // An empty one is of a tab that died before its first write.
-    if (bytes.byteLength) await writeBin(root, INDEX_ASIDE, bytes)
     return true
   } catch {
     return false
@@ -260,7 +226,7 @@ export async function removeDatumGrids() {
 export async function readProject(projectId) {
   try {
     const dir = await getProjectDir(projectId)
-    return readJson(dir, 'project.json')
+    return await readJsonStrict(dir, 'project.json')
   } catch {
     return null
   }
@@ -282,12 +248,17 @@ export async function writeProject(projectId, data) {
 }
 
 // Read-modify-write: `update(data)` returns the new document. False when there is
-// no project.json to update, or it is of another format, which is never written to.
+// no project.json to update, it is of another format, which is never written to, or its
+// content is damaged; one that cannot be read just now throws, so the change stays an unsaved
+// one to try again rather than being lost.
 export async function updateProject(projectId, update) {
   return trackPersistence('updateProject:' + String(projectId), () =>
     persistenceLock(`project:${projectId}`, async () => {
       const dir = await getProjectDir(projectId)
-      const data = await readJson(dir, 'project.json')
+      const data = await readJsonStrict(dir, 'project.json').catch((error) => {
+        if (error instanceof SyntaxError) return null
+        throw error
+      })
       if (!data || isOtherFormat(data)) return false
       await writeJson(dir, 'project.json', update(data))
       return true

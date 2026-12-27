@@ -1619,6 +1619,10 @@ export const DENSE_TUNING = {
   // of a GPU depth run, so that the thread that feeds the GPU does none of it; no more
   // than the machine's cores less two. 0 keeps that work on that thread.
   depthHelperWorkers: 3,
+  // Photos, masks and first-pass depths a GPU depth run keeps on the GPU between its
+  // calls, so each is uploaded once: at most this many bytes, and no more than the memory
+  // budget leaves beside the run's own plan. 0 uploads them in every call.
+  depthGpuCacheBytes: 512 * 1024 ** 2,
   // A worker streaming depth maps waits while more than this many of its maps are not
   // saved yet (each is ~15 B/px held on the page until its write lands).
   depthMapsUnsaved: 2,

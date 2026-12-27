@@ -158,6 +158,15 @@ function downsampleGray2x(gray, w, h) {
   return { gray: out, w: nw, h: nh }
 }
 
+// A photo's coarser grey plane, kept with its plane: built once, and the same array for
+// every map that reads the photo, so that the GPU can keep it too (depthMapGpu.js).
+const halfGrays = new WeakMap()
+function halfGray(gray, w, h) {
+  let half = halfGrays.get(gray)
+  if (!half) halfGrays.set(gray, (half = downsampleGray2x(gray, w, h)))
+  return half
+}
+
 // A source's coarser mask, kept with its mask: a source serves the maps of several
 // photos, and a mask object that stays the same lets the GPU keep what it derives from it
 // (depthMapGpu.js maskTexels).
@@ -422,14 +431,14 @@ export async function depthMapForImage(
   const levels = [finest]
   for (let l = 1; l < nLevels; l++) {
     const cur = levels[0]
-    const dr = downsampleGray2x(cur.gray, cur.w, cur.h)
+    const dr = halfGray(cur.gray, cur.w, cur.h)
     const level = {
       gray: dr.gray,
       w: dr.w,
       h: dr.h,
       K: scaleKxy(cur.K, halfScale(cur.w), halfScale(cur.h)),
       srcs: cur.srcs.map((s) => {
-        const ds = downsampleGray2x(s.gray, s.w, s.h)
+        const ds = halfGray(s.gray, s.w, s.h)
         return {
           gray: ds.gray,
           w: ds.w,

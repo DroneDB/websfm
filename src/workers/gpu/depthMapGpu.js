@@ -20,6 +20,7 @@ import { DENSE_TUNING } from '../../core/tuning.js'
 const workCost = new WeakMap() // GPUDevice → Map(mode → ms per workgroup per source)
 import shaderSrc from './patchmatch.wgsl?raw'
 import { maskTexels } from './maskTexels.js'
+import { createPlaneCache } from './planeCache.js'
 
 const pipelineCache = new WeakMap() // GPUDevice → Promise<{ pipeline, sampler }>
 const needsDrain = new WeakSet() // GPUDevice whose previous map threw before settling its queue
@@ -71,11 +72,20 @@ export async function prepareDepthMapGPU() {
   return { waitMs }
 }
 
+// The photos, their masks and (geometric pass) their depth planes, on the GPU between the
+// calls of a run, so that each is uploaded once while it fits (planeCache.js).
+const planes = createPlaneCache()
+
+/** Keep a run's shared planes on the GPU, up to `bytes` (0: upload them in every call). */
+export function keepSourcePlanes(bytes) {
+  planes.start(bytes)
+}
+
 function uploadGray(device, gray, w, h) {
   const tex = device.createTexture({
     size: [w, h],
     format: 'r8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
   })
   writeR8TextureLayerChunked(device, tex, gray, w, h, 0)
   return tex
@@ -137,22 +147,34 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts = {}) {
   // error scope a pre-flight throw left open is popped too.
   const owned = []
   const scopes = { open: 0 }
+  let retry = false
   try {
     if (needsDrain.has(state.device)) {
       needsDrain.delete(state.device)
       await state.device.queue.onSubmittedWorkDone().catch(() => {})
     }
+    planes.newCall(state.device)
     return await depthMapOnDevice(state, (r) => (owned.push(r), r), scopes, refGray, refW, refH, refK, sources, opts)
   } catch (err) {
     needsDrain.add(state.device)
+    // The planes kept between calls may be what no longer fits: give them up for the rest
+    // of the run and try this call again without them.
+    if (planes.bytes > 0 && !state.lossInfo) {
+      console.warn?.('depth maps: GPU error with photos kept on the GPU; trying without them', err)
+      planes.start(0)
+      retry = true
+    }
     // Name why the browser dropped the device, when it did, in the error the log shows.
-    const lost = await lossDetailSoon()
-    if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
-    throw err
+    if (!retry) {
+      const lost = await lossDetailSoon()
+      if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
+      throw err
+    }
   } finally {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
   }
+  return retry ? depthMapNow(refGray, refW, refH, refK, sources, opts) : null
 }
 
 async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, opts) {
@@ -229,7 +251,9 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   device.pushErrorScope('validation')
   scopes.open = 2
 
-  const refTex = own(uploadGray(device, refGray, refW, refH))
+  // A plane's GPU texture from the cache, or null.
+  const held = (plane, w, h) => planes.get(plane, w * h, () => uploadGray(device, plane, w, h))
+  const refTex = held(refGray, refW, refH) ?? own(uploadGray(device, refGray, refW, refH))
 
   // ── Sources as a texture_2d_array: each in its own maxW×maxH layer ─────────
   const srcArrTex = own(
@@ -239,9 +263,16 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     }),
   )
-  srcList.forEach((s, layer) => {
-    writeR8TextureLayerChunked(device, srcArrTex, s.gray, s.w, s.h, layer)
-  })
+  // One source's plane into its layer: copied on the GPU when the cache holds it. Each
+  // copy is submitted at once, before a later plane may push this one out of the cache.
+  const toLayer = (array, plane, w, h, layer) => {
+    const tex = held(plane, w, h)
+    if (!tex) return writeR8TextureLayerChunked(device, array, plane, w, h, layer)
+    const copy = device.createCommandEncoder()
+    copy.copyTextureToTexture({ texture: tex }, { texture: array, origin: [0, 0, layer] }, [w, h, 1])
+    device.queue.submit([copy.finish()])
+  }
+  srcList.forEach((s, layer) => toLayer(srcArrTex, s.gray, s.w, s.h, layer))
 
   // ── Source exclusion masks (frame/fiducials), same layer layout ────────────
   // Always created (the shader binding is mandatory); layers for unmasked sources
@@ -263,7 +294,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     if (!mt) maskTexelCache.set(s.mask, (mt = maskTexels(s.mask, s.w, s.h)))
     const { texels, clear: rect } = mt
     clear[layer] = rect
-    writeR8TextureLayerChunked(device, srcMaskTex, texels, s.w, s.h, layer)
+    toLayer(srcMaskTex, texels, s.w, s.h, layer)
   })
 
   const bilOn = sigmaColor > 0 && sigmaSpatial > 0
@@ -316,24 +347,47 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   }
   const seedNBuf = storageOf(hasSeedN ? seedNormals : new Float32Array(4))
   const priorBuf = storageOf(hasPrior ? prior : new Float32Array(4))
-  // The sources' first-pass depths, one maxW×maxH layer each (the srcArrTex layout).
-  let srcDepthArr = new Float32Array(4)
+  // The sources' first-pass depths, one maxW×maxH layer each (the srcArrTex layout): a
+  // source without one, and every row's rest, stay zero.
+  const layer = maxW * maxH
+  const depthBytes = geomOn ? 4 * layer * nSrc : 16
   if (geomOn) {
-    const layer = maxW * maxH
-    srcDepthArr = new Float32Array(layer * nSrc)
-    srcList.forEach((s, l) => {
-      const d = srcDepth[l]
-      if (d) for (let y = 0; y < s.h; y++) srcDepthArr.set(d.subarray(y * s.w, (y + 1) * s.w), l * layer + y * maxW)
-    })
     const cap = Math.min(device.limits.maxStorageBufferBindingSize ?? Infinity, device.limits.maxBufferSize ?? Infinity)
-    if (srcDepthArr.byteLength > cap) {
+    if (depthBytes > cap) {
       throw new Error(
-        `source depth planes ${Math.round(srcDepthArr.byteLength / 2 ** 20)} MB exceed the GPU limit ` +
+        `source depth planes ${Math.round(depthBytes / 2 ** 20)} MB exceed the GPU limit ` +
           `${Math.round(cap / 2 ** 20)} MB — lower maxDim or the source count`,
       )
     }
   }
-  const srcDepthBuf = storageOf(srcDepthArr)
+  const srcDepthBuf = own(
+    device.createBuffer({ size: depthBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }),
+  )
+  if (geomOn)
+    srcList.forEach((s, l) => {
+      const d = srcDepth[l]
+      if (!d) return
+      const plane = planes.get(d, 4 * s.w * s.h, () => {
+        const b = device.createBuffer({
+          size: 4 * s.w * s.h,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        })
+        writeBufferChunked(device, b, d.subarray(0, s.w * s.h))
+        return b
+      })
+      // Whole where its rows are the layer's, else row by row.
+      const rows = s.w === maxW ? 1 : s.h
+      const rowPx = s.w === maxW ? s.w * s.h : s.w
+      if (!plane) {
+        for (let y = 0; y < rows; y++)
+          writeBufferChunked(device, srcDepthBuf, d.subarray(y * rowPx, (y + 1) * rowPx), 4 * (l * layer + y * maxW))
+        return
+      }
+      const copy = device.createCommandEncoder()
+      for (let y = 0; y < rows; y++)
+        copy.copyBufferToBuffer(plane, 4 * y * rowPx, srcDepthBuf, 4 * (l * layer + y * maxW), 4 * rowPx)
+      device.queue.submit([copy.finish()])
+    })
   device.queue.writeBuffer(paramsBuf, 0, pbuf)
 
   // ── Per-source pose storage buffer (array<Src>, 96 bytes each) ─────────────

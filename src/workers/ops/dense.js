@@ -26,6 +26,7 @@ import { hasDistortion } from '../../core/sfm/distortion.js'
 import { fisheyeCanvas } from '../../core/products/undistort.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
+import { keepSourcePlanes } from '../gpu/depthMapGpu.js'
 import {
   projectDensePeakBytes,
   workingPixels,
@@ -291,8 +292,16 @@ export function makeDenseOps({ rasterize }) {
         'Dense',
       ])
     }
+    // The photos a GPU run keeps on the GPU between its calls, in what the plan leaves too.
+    // Not for tiles, whose crops are read once.
+    const onGpuBytes =
+      bk.backend && !tilePx && !wasmPlanes
+        ? Math.max(0, Math.min(DENSE_TUNING.depthGpuCacheBytes, ramBudget - proj.total - keptBytes))
+        : 0
+    keepSourcePlanes(onGpuBytes)
+    cleanups.push(() => keepSourcePlanes(0))
     // One worker's run: a split one is reserved whole where it is split (depthRun.js).
-    emit('reserve', [{ step: 'depth', bytes: proj.total + keptBytes }])
+    emit('reserve', [{ step: 'depth', bytes: proj.total + keptBytes + onGpuBytes }])
 
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
     // OWN_SEED_MIN (a range from a handful of points is no range).

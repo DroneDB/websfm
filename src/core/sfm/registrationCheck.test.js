@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { registrationOutliers, deregisterCamera, fundamentalFromPoses, recheckVerdicts } from './registrationCheck.js'
+import {
+  registrationOutliers,
+  deregisterCamera,
+  fundamentalFromPoses,
+  recheckVerdicts,
+  placeWeakAgain,
+} from './registrationCheck.js'
 import { createTrackStore } from './trackStore.js'
 
 // A ring of cameras looking at a cloud of points; every pair matches every shared point.
@@ -106,19 +112,54 @@ describe('registrationCheck', () => {
     expect(r.flagged.map((f) => [f.uuid, f.reason])).toEqual([['c4', 'epipolar']])
   })
 
-  it('flags a camera whose matches partly fit every pair, and not the partners it has them with', () => {
-    for (const [share, flagged] of [
-      [0.6, [['c2', 'unsupported']]],
+  // c2 with the keypoints past the first `share` far off their epipolar lines: every pair of
+  // c2 keeps its median error and, above a half, its agreement.
+  const partly = (share) => {
+    const s = scene()
+    const { xy } = s.kp.get('c2')
+    for (let k = Math.round(share * 300); k < 300; k++) xy[2 * k + 1] += 40
+    return s
+  }
+
+  it('names as weak a camera whose matches partly fit every pair, and not the partners it has them with', () => {
+    for (const [share, weak] of [
+      [0.6, ['c2']],
       [0.9, []],
     ]) {
+      const r = registrationOutliers({ ...base(partly(share)), agreement: agreement() })
+      expect(r.flagged).toEqual([])
+      expect(r.weak.map((w) => w.uuid)).toEqual(weak)
+      if (weak.length) expect(r.weak[0].support).toBeCloseTo(share, 2)
+    }
+  })
+
+  it('gives a weak camera a resected pose only when its matches fit with it', async () => {
+    const truth = scene().cams.get('c2')
+    const wrong = { ...truth, t: [truth.t[0], truth.t[1] + 0.8, truth.t[2]] }
+    for (const [pose, moved] of [
+      [truth, true],
+      [{ ...truth, t: [truth.t[0], truth.t[1] - 0.8, truth.t[2]] }, false],
+      [null, false],
+    ]) {
       const s = scene()
-      // The rest of c2's keypoints sit far off their epipolar lines: every pair of c2 keeps
-      // its median and more than half of its matches.
-      const { xy } = s.kp.get('c2')
-      for (let k = Math.round(share * 300); k < 300; k++) xy[2 * k + 1] += 40
-      const r = registrationOutliers({ ...base(s), agreement: agreement() })
-      expect(r.flagged.map((f) => [f.uuid, f.reason])).toEqual(flagged)
-      if (flagged.length) expect(r.flagged[0].support).toBeCloseTo(share, 2)
+      s.cams.set('c2', wrong)
+      // Every keypoint on a point that two other cameras hold.
+      const tracks = createTrackStore([300, 300, 300, 300, 300, 300])
+      for (let k = 0; k < 300; k++) {
+        const p = tracks.addPoint(0, 0, 0)
+        for (const img of [0, 1]) tracks.addView(p, img, k)
+      }
+      const [r] = await placeWeakAgain({
+        ...base(s),
+        ids: { ...s.ids, uuid: (i) => s.order[i] },
+        tracks,
+        weak: [{ uuid: 'c2', support: 0.3 }],
+        agreement: agreement(),
+        minMatches: 20,
+        solve: async () => pose,
+      })
+      expect(r.moved).toBe(moved)
+      expect(s.cams.get('c2').t).toEqual(moved ? truth.t : wrong.t)
     }
   })
 
@@ -127,23 +168,21 @@ describe('registrationCheck', () => {
     expect(registrationOutliers(base(s)).flagged).toEqual([])
   })
 
-  it('after re-placing: keeps an overruled or unsupported camera wherever it lands, leaves out one still off or not placed', () => {
+  it('after re-placing: keeps an overruled camera wherever it lands, leaves out one still off or not placed', () => {
     const first = [
       { uuid: 'a', reason: 'overruled' },
       { uuid: 'b', reason: 'epipolar' },
       { uuid: 'c', reason: 'epipolar' },
       { uuid: 'd', reason: 'overruled' },
       { uuid: 'e', reason: 'overruled' },
-      { uuid: 'f', reason: 'unsupported' },
     ]
     const second = [
       { uuid: 'a', reason: 'overruled' }, // still overruled: stays
       { uuid: 'b', reason: 'epipolar' }, // still off: out
       { uuid: 'd', reason: 'epipolar' }, // now off: out
-      { uuid: 'f', reason: 'unsupported' }, // still unsupported: stays
     ]
     const v = recheckVerdicts(first, second, (u) => u !== 'e')
-    expect(v.readmitted).toEqual(['a', 'c', 'f'])
+    expect(v.readmitted).toEqual(['a', 'c'])
     expect(v.dropped).toEqual(['b', 'd', 'e'])
   })
 

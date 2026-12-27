@@ -570,14 +570,17 @@ with those cameras where they sat.
 
 Both tests read a camera's strongest pairs. A photo resected from few correspondences, while
 the focal is still a guess, can sit far off and pass both: only part of its matches, spread
-over many pairs, disagrees. So the check also reads, over all of a camera's verified pairs,
-the share of matches within the pair check's epipolar tolerance of the two solved poses. A
-camera below 75 % (`minSupport`) is taken out and placed again against the finished model,
-one at a time, worst first, so that a good neighbour is not flagged for the pairs it has
-with a misplaced one. It is left out, with a warning, when it cannot be placed again; when
-it can, it stays, and a warning names it if it is still below the share. Of 30 subsets of
+over many pairs, disagrees. So after them the check reads, over all of a camera's verified
+pairs, the share of matches within the pair check's epipolar tolerance of the two solved
+poses. A camera below 75 % (`minSupport`; taken one at a time, least first, so that a good
+neighbour is not named for the pairs it has with a misplaced one) is resected once more (P3P
++ MSAC) from the points that two or more other cameras hold on their own. It takes the new
+pose only when at least 75 % of its matches fit with it; then the points it saw are
+filtered, completed and triangulated, and the model is adjusted. Otherwise it stays where it
+is, and a warning names it. No camera is left out for this test: well placed photos stay
+below the share where the model around them is wrong or the scene repeats. On 30 subsets of
 Waterbury without camera positions (5 % of the photos left out), two had cameras 32 to 113 m
-from their place; with this test none of the two has. It does not repair a model that is
+from their place; with this step none of the two has. It does not repair a model that is
 wrong as a whole, which two other subsets had.
 
 **Stalled-model rescue (one shot, `rescueStalled`).** A sweep that registers nothing while

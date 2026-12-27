@@ -22,7 +22,7 @@ import {
   refitMovedPairs,
 } from './ingest.js'
 import { makeProgressReporter } from './progressPlan.js'
-import { completeTracks, mergeSplitTracks, filterTracks } from './tracks.js'
+import { completeTracks, mergeSplitTracks, filterTracks, retriangulatePairs } from './tracks.js'
 import { selectInitPair } from './initPair.js'
 import { seedFromModel } from './extendModel.js'
 import { registerImages } from './register.js'
@@ -34,7 +34,7 @@ import { createTrackStore, makeImageIds } from './trackStore.js'
 import { scorePairAgreement, PAIR_UNSCORED } from './pairAgreement.js'
 import { resolveScaledPx } from '../scaleContext.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
-import { registrationOutliers, deregisterCamera, recheckVerdicts } from './registrationCheck.js'
+import { registrationOutliers, deregisterCamera, recheckVerdicts, placeWeakAgain } from './registrationCheck.js'
 import { estimateFocalsFromPairs } from './focalFromPairs.js'
 import { isFisheyeModel } from './distortion.js'
 import { numStats, fmtStats, modelResiduals as residualsOf, trackHist } from './modelStats.js'
@@ -43,7 +43,7 @@ import { createBundleSession } from './bundleSession.js'
 import { runControlCheck } from './controlTest.js'
 import { readoutSummary } from './rollingShutter.js'
 import { createRigModel } from './rigModel.js'
-import { resolveK } from './reconstruction.js'
+import { resolveK, solvePnp, pnpSamplesFor, triangulateDlt } from './reconstruction.js'
 import { refineModel, pruneFinalTracks } from './refinePipeline.js'
 import {
   captureRunConfig,
@@ -70,8 +70,10 @@ function projDepth(P, x, y, z) {
   return P[8] * x + P[9] * y + P[10] * z + P[11]
 }
 
-// Score, take out, re-register, re-check (see the call site). Returns the run record:
-// { median, limit, flagged: [{ name, px, overruled?, scored?, support? }], readmitted: [name], dropped: [name] }.
+// Score, take out, re-register, re-check, then a second look at the weakly supported (see
+// the call site). Returns the run record:
+// { median, limit, flagged: [{ name, px, overruled?, scored? }], readmitted: [name], dropped: [name],
+//   weak?: [{ name, support, resected, moved }] (only with weak cameras) }.
 async function recheckRegistrations({
   protect = null,
   cfg,
@@ -88,6 +90,17 @@ async function recheckRegistrations({
   lastSolve,
   reregister,
 }) {
+  // The pair check's own test (pairAgreement.js).
+  const agreement = {
+    pointsOf: (u) => {
+      const img = ids.img(u)
+      return (kp) => tracks.pointAt(img, kp)
+    },
+    epiTolPx: resolveScaledPx(cfg.pairCheckEpiPx, { factor: cfg.detectScaleFactor }),
+    agreeFrac: cfg.pairCheckAgreeFrac,
+    minSplit: cfg.pairCheckMinSplit,
+    minMatches: cfg.pairCheckMinMatches,
+  }
   const check = () =>
     registrationOutliers({
       cameras,
@@ -96,17 +109,7 @@ async function recheckRegistrations({
       ids,
       scale: cfg.detectScaleFactor ?? 1,
       cfg: cfg.registrationCheck,
-      // The pair check's own test (pairAgreement.js), on each camera's strongest pairs.
-      agreement: {
-        pointsOf: (u) => {
-          const img = ids.img(u)
-          return (kp) => tracks.pointAt(img, kp)
-        },
-        epiTolPx: resolveScaledPx(cfg.pairCheckEpiPx, { factor: cfg.detectScaleFactor }),
-        agreeFrac: cfg.pairCheckAgreeFrac,
-        minSplit: cfg.pairCheckMinSplit,
-        minMatches: cfg.pairCheckMinMatches,
-      },
+      agreement,
     })
   const nameOf = (u) => imageByUuid(u)?.name ?? u
   const scored = check()
@@ -119,76 +122,133 @@ async function recheckRegistrations({
       name: nameOf(f.uuid),
       px: f.px,
       ...(f.reason === 'overruled' ? { overruled: f.overruled, scored: f.scored } : {}),
-      ...(f.reason === 'unsupported' ? { support: f.support } : {}),
     })),
     readmitted: [],
     dropped: [],
   }
-  const count = (reason) => first.flagged.filter((f) => f.reason === reason).length
-  const off = count('epipolar')
-  const overruled = count('overruled')
-  const weak = count('unsupported')
+  const off = first.flagged.filter((f) => f.reason === 'epipolar').length
+  const overruled = first.flagged.length - off
   log(
     `Registration check — ${pluralize(first.scores.size, 'camera')} against their strongest verified pairs: median ` +
       `${first.median.toFixed(2)}px, limit ${first.limit.toFixed(1)}px, ${pluralize(off, 'outlier')}` +
-      (overruled ? `, ${pluralize(overruled, 'camera')} whose strongest pairs the model overrules` : '') +
-      (weak ? `, ${pluralize(weak, 'camera')} whose matches mostly do not fit it` : ''),
+      (overruled ? `, ${pluralize(overruled, 'camera')} whose strongest pairs the model overrules` : ''),
     first.flagged.length ? 'warn' : 'info',
     'Sparse',
   )
-  if (!first.flagged.length || cameras.size - first.flagged.length < 2) return record
-  for (const f of first.flagged) {
-    const gone = deregisterCamera({ uuid: f.uuid, cameras, registeredUuids, tracks, ids })
-    const why =
-      f.reason === 'overruled'
-        ? `${f.overruled} of its ${f.scored} strongest pairs disagree with the model`
-        : f.reason === 'unsupported'
-          ? `only ${(100 * f.support).toFixed(0)} % of its matches fit the model`
-          : `disagrees with its pairs by ${f.px.toFixed(1)}px`
-    log(
-      `  ${nameOf(f.uuid)} ${why} — taken out of the model ` +
-        `(${pluralize(gone, 'point')} only it supported) for re-registration`,
-      'warn',
-      'Sparse',
-    )
-  }
   // The calibration was solved with these cameras where they sat: solve it again with them
   // placed anew, freeing the terms the last solve freed (South Building, P1180308 re-placed:
   // median camera error 0.00577 → 0.00545 with the calibration solved, 0.00537 → 0.0051
   // in the reversed pair order; 12-08).
   const calMode = lastSolve?.()?.mode ?? 'none'
-  refreshTracks()
-  await reregister()
-  await runBundleAdjust('post-check bundle adjustment', cfg.baIterations, calMode, {
-    warm: true,
-    lensSigma: calMode !== 'none',
-  })
-  const second = check().flagged
-  const verdicts = recheckVerdicts(first.flagged, second, (u) => cameras.has(u))
-  for (const f of second)
-    if (f.reason === 'unsupported' && verdicts.readmitted.includes(f.uuid))
+  const solveAgain = (label) =>
+    runBundleAdjust(label, cfg.baIterations, calMode, { warm: true, lensSigma: calMode !== 'none' })
+  if (first.flagged.length && cameras.size - first.flagged.length >= 2) await placeFlaggedAgain()
+  await secondLook()
+  return record
+
+  async function placeFlaggedAgain() {
+    for (const f of first.flagged) {
+      const gone = deregisterCamera({ uuid: f.uuid, cameras, registeredUuids, tracks, ids })
+      const why =
+        f.reason === 'overruled'
+          ? `${f.overruled} of its ${f.scored} strongest pairs disagree with the model`
+          : `disagrees with its pairs by ${f.px.toFixed(1)}px`
       log(
-        `  ${nameOf(f.uuid)} was placed again and still only ${(100 * f.support).toFixed(0)} % of its matches fit ` +
-          'the model — check its position',
+        `  ${nameOf(f.uuid)} ${why} — taken out of the model ` +
+          `(${pluralize(gone, 'point')} only it supported) for re-registration`,
         'warn',
         'Sparse',
       )
-  for (const uuid of verdicts.dropped)
-    if (cameras.has(uuid)) deregisterCamera({ uuid, cameras, registeredUuids, tracks, ids })
-  record.readmitted = verdicts.readmitted.map(nameOf)
-  record.dropped = verdicts.dropped.map(nameOf)
-  if (record.dropped.length) {
+    }
     refreshTracks()
-    await runBundleAdjust('post-check bundle adjustment (outliers left out)', cfg.baIterations, 'none', { warm: true })
+    await reregister()
+    await solveAgain('post-check bundle adjustment')
+    const verdicts = recheckVerdicts(first.flagged, check().flagged, (u) => cameras.has(u))
+    for (const uuid of verdicts.dropped)
+      if (cameras.has(uuid)) deregisterCamera({ uuid, cameras, registeredUuids, tracks, ids })
+    record.readmitted = verdicts.readmitted.map(nameOf)
+    record.dropped = verdicts.dropped.map(nameOf)
+    if (record.dropped.length) {
+      refreshTracks()
+      await runBundleAdjust('post-check bundle adjustment (outliers left out)', cfg.baIterations, 'none', {
+        warm: true,
+      })
+    }
+    log(
+      `Registration check: ${record.readmitted.length} re-registered consistently` +
+        `${record.readmitted.length ? ` (${record.readmitted.join(', ')})` : ''}, ${record.dropped.length} left out` +
+        `${record.dropped.length ? ` (${record.dropped.join(', ')})` : ''}`,
+      record.dropped.length ? 'warn' : 'info',
+      'Sparse',
+    )
   }
-  log(
-    `Registration check: ${record.readmitted.length} re-registered consistently` +
-      `${record.readmitted.length ? ` (${record.readmitted.join(', ')})` : ''}, ${record.dropped.length} left out` +
-      `${record.dropped.length ? ` (${record.dropped.join(', ')})` : ''}`,
-    record.dropped.length ? 'warn' : 'info',
-    'Sparse',
-  )
-  return record
+
+  // The cameras only part of whose matches fit: resected once more from the finished
+  // points, and moved only when that is clearly where they belong.
+  async function secondLook() {
+    const weak = check().weak.filter((w) => !protect?.has(w.uuid))
+    if (!weak.length) return
+    const looked = await placeWeakAgain({
+      weak,
+      cameras,
+      pairs: donePairs,
+      tracks,
+      ids,
+      keypointsAt,
+      agreement,
+      minMatches: cfg.minMatchesForRegistration,
+      minSupport: cfg.registrationCheck?.minSupport,
+      solve: (pts3, pts2, K) =>
+        solvePnp(pts3, pts2, K, {
+          ransacThreshPx: cfg.reprjThreshold * Math.max(1, Math.min(cfg.pnpGateScale, 2)),
+          maxIters: pnpSamplesFor(cfg.minPnpInlierRatio),
+        }),
+    })
+    record.weak = looked.map(({ uuid, support, resected, moved }) => ({
+      name: nameOf(uuid),
+      support,
+      resected,
+      moved,
+    }))
+    const percent = (v) => `${(100 * v).toFixed(0)} %`
+    for (const w of looked)
+      log(
+        `  ${nameOf(w.uuid)}: only ${percent(w.support)} of its matches fit the model — ` +
+          (w.moved
+            ? `placed again, where ${percent(w.resected)} fit`
+            : 'left where it is, as no better place was found: check its position'),
+        'warn',
+        'Sparse',
+      )
+    const moved = new Set(looked.filter((w) => w.moved).map((w) => w.uuid))
+    if (!moved.size) return
+    // Their observations that do not fit the new places go, those that do are added, and
+    // the pairs they are in are triangulated, before the model is adjusted.
+    const points = new Set()
+    for (const uuid of moved) {
+      const img = ids.img(uuid)
+      tracks.forEachPoint((p) => {
+        if (tracks.viewKp(p, img) >= 0) points.add(p)
+      })
+    }
+    const run = { tracks, ids, cameras, keypointsAt }
+    filterTracks({
+      ...run,
+      maxReprojPx: cfg.filterMaxReprojPx,
+      minTriAngleDeg: cfg.filterMinTriAngleDeg,
+      only: points,
+    })
+    refreshTracks()
+    completeTracks({ ...run, pairs: donePairs, maxReprojPx: cfg.filterMaxReprojPx })
+    await retriangulatePairs({
+      ...run,
+      pairs: donePairs.filter((e) => moved.has(e.idA) || moved.has(e.idB)),
+      maxReprojPx: cfg.filterMaxReprojPx,
+      minTriAngleDeg: cfg.filterMinTriAngleDeg,
+      triangulate: triangulateDlt,
+    })
+    await solveAgain('post-check bundle adjustment (weak cameras placed again)')
+  }
 }
 
 export async function reconstructSingleModel(input, hooks = {}) {

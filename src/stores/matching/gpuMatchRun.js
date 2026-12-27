@@ -1,5 +1,6 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
+import { indexPairs } from '../../core/features/descriptorCache.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
 // run, created only when the user enabled the GPU (Settings ▸ Compute) and the
@@ -20,9 +21,10 @@ import { compareMatchSets } from '../../core/features/nnSelect.js'
 //     after the user asked to stop. Once `shouldCancel()` is true, match() throws.
 //   • SEND DESCRIPTORS ONCE. The GPU worker caches each image's descriptors for the
 //     run, so a pair carries only uuids once both images were uploaded; a cache miss
-//     (LRU eviction) comes back as `{ needs }` and the pair is resent with buffers.
+//     (an eviction) comes back as `{ needs }` and the pair is resent with buffers.
 //     Subset-gate samples are per image too (pairMatch.js gateSample), cached under
-//     `<uuid>@gate<size>`.
+//     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
+//     a full cache drops what is used furthest ahead.
 //
 // `client` is injected (computeClient in the app, a fake in tests):
 //   { begin(opts), gpuMatch(args, hooks), end(opts), cpuMatch(descA, descB, opts, hooks) }
@@ -46,7 +48,7 @@ function describeValidation(kind, v) {
 }
 
 /**
- * @returns {Promise<null | { match: Function, finish: Function }>} null when the GPU
+ * @returns {Promise<null | { setPairOrder: Function, match: Function, finish: Function }>} null when the GPU
  *   is unavailable (already logged) — the caller then matches on WASM as before.
  */
 // Consecutive GPU errors after which a run stops trying the GPU (a lost device).
@@ -77,7 +79,8 @@ export async function createGpuMatchRun({
     `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
       `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
       `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
-      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB); ratio test and mutual nearest neighbours in JS. ` +
+      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB), stored SIFT as bytes with integer dot products ` +
+      `(${init.byteDot}); ratio test and mutual nearest neighbours in JS. ` +
       'Verification stays on WASM.',
     'info',
   )
@@ -92,6 +95,12 @@ export async function createGpuMatchRun({
   let resends = 0
   let firstError = null
   let disabledReason = null
+  // A pair list not yet sent: it goes with the next GPU call.
+  let order = null
+  // `pairs`: image records, in the order the run takes them.
+  const setPairOrder = (pairs) => {
+    order = indexPairs(pairs)
+  }
 
   const disable = (reason) => {
     if (disabledReason) return
@@ -156,14 +165,14 @@ export async function createGpuMatchRun({
       try {
         const base = { runId, idA, idB, dim, ratioThreshold, crossCheck }
         const needsBuf = (id) => id == null || !sent.has(id)
-        res = await client.gpuMatch(
-          {
-            ...base,
-            descA: needsBuf(idA) ? descA : null,
-            descB: needsBuf(idB) ? descB : null,
-          },
-          hooks,
-        )
+        const first = {
+          ...base,
+          descA: needsBuf(idA) ? descA : null,
+          descB: needsBuf(idB) ? descB : null,
+          ...(order && { order }),
+        }
+        order = null
+        res = await client.gpuMatch(first, hooks)
         if (res?.needs) {
           resends++
           res = await client.gpuMatch({ ...base, descA, descB }, hooks)
@@ -244,11 +253,11 @@ export async function createGpuMatchRun({
     }
   }
 
-  // `cancelled`: the pool was hard-terminated, so the worker (and its cache) is
-  // already gone — don't spawn a fresh pool just to release nothing.
+  // `cancelled`: a Cancel ends the workers that held a job of the run, and the GPU worker
+  // that held none lives on with the run's buffers, so the run is ended there all the same
+  // (computeClient matchGpuEnd).
   async function finish({ cancelled = false } = {}) {
-    let cache = null
-    if (!cancelled) cache = await client.end({ runId }).catch(() => null)
+    const cache = await client.end({ runId }, { cancelled }).catch(() => null)
     const backend = fallbacks || disabledReason ? 'gpu→wasm' : 'gpu'
     const parts = [
       `${counts.full} full + ${counts.gate} subset-gate ${nounFor(counts.full + counts.gate, 'match', 'matches')} on GPU`,
@@ -259,8 +268,9 @@ export async function createGpuMatchRun({
       parts.push(
         `cache ${pluralize(cache.uploads, 'upload')} / ${(cache.uploadBytes / MiB).toFixed(0)} MB, ` +
           `${pluralize(cache.hits, 'hit')}, ${pluralize(cache.misses, 'miss', 'misses')} → ${pluralize(resends, 'resend')}, ${pluralize(cache.evictions, 'eviction')}, ` +
-          `peak ${(cache.peakBytes / MiB).toFixed(0)} MB`,
+          `peak ${(cache.peakBytes / MiB).toFixed(0)} MB, working buffers ${(cache.workingBytes / MiB).toFixed(0)} MB`,
       )
+      if (cache.retries) parts.push(`${pluralize(cache.retries, 'pair')} tried again after a GPU error`)
       parts.push(
         `GPU kernel+readback ${(cache.gpuMs / 1000).toFixed(2)}s, JS selection ${(cache.selectMs / 1000).toFixed(2)}s (summed)`,
       )
@@ -279,5 +289,5 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { match, finish }
+  return { setPairOrder, match, finish }
 }

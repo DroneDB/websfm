@@ -153,7 +153,8 @@ export function makeMeshOps() {
     return bigArrayCaps().memory64 ? ensureWasm64().catch(() => null) : null
   }
 
-  // The solver of one solve or one tile: picks the build once the size is known.
+  // The solver of one solve or one tile: picks the build once the size is known, from the
+  // `load` that comes with the samples (core/products/mesh.js wholeTask) or counted here.
   // `roomBytes`: what the solve may take, which nothing here starts above. `bits`: 64 for the
   // 64-bit build whatever the size. A solve whose 32-bit heap runs out goes back to the
   // caller, marked with what the 64-bit build needs (meshQuality.js), so that the memory is
@@ -163,8 +164,9 @@ export function makeMeshOps() {
   // by side already.
   function poissonFor(emit, wasm64, { roomBytes = Infinity, bits: asked = 32, reserveHere = null, threaded } = {}) {
     return (args) => {
-      const grid = args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
-      const load = octreeLoad(args.pos, grid, args.depth)
+      const grid = () =>
+        args.grid ? { origin: args.grid.slice(0, 3), leaf: args.grid[3] } : poissonGrid(args.pos, args.depth)
+      const load = args.load ?? octreeLoad(args.pos, grid(), args.depth)
       const trims = { open: isOpen(args) }
       const big = !!wasm64 && (asked === 64 || broken32 || solverFor(load, true, trims).bits === 64)
       const need = Math.min(poissonHeapBytes(load, big ? 64 : 32, trims), big ? MOST64_BYTES : Infinity)

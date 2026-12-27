@@ -191,13 +191,11 @@ function levelLoad(own, { at, wide }, span, asked) {
     }
   }
 
-  // Half of a row's offsets (each pair counts twice): the slice they reach back to, the
-  // words, the bits.
-  const offsets = []
+  // Half of the cells around a node (each pair counts twice), by lines along the shortest
+  // axis, without the node's own line: the slice they reach back to, the words.
+  const lines = []
   for (let da = 0; da <= REACH; da++)
-    for (let db = -REACH; db <= REACH; db++)
-      for (let dc = -REACH; dc <= REACH; dc++)
-        if (da > 0 || db > 0 || (db === 0 && dc > 0)) offsets.push([da, db * words, dc])
+    for (let db = -REACH; db <= REACH; db++) if (da > 0 || db > 0) lines.push([da, db * words])
 
   // From two before the first node on, along both.
   const bin = Math.ceil(Math.max(nA + 2 * REACH, nB) / MAX_BINS)
@@ -243,17 +241,15 @@ function levelLoad(own, { at, wide }, span, asked) {
       const column = tableAt(s + REACH, Math.floor(j / words))
       nodeTable[column] += here
       let links = 0
-      for (const [da, db, dc] of offsets) {
+      for (let r = 1; r <= REACH; r++) links += popcount(v & ((v >>> r) | (now[j + 1] << (32 - r))))
+      for (const [da, db] of lines) {
         if (da > s) break
         const other = slices[(s - da) % slices.length]
-        const k = j + db
-        const w =
-          dc === 0
-            ? other[k]
-            : dc > 0
-              ? (other[k] >>> dc) | (other[k + 1] << (32 - dc))
-              : (other[k] << -dc) | (other[k - 1] >>> (32 + dc))
-        if (w & v) links += popcount(w & v)
+        const [before, at, after] = [other[j + db - 1], other[j + db], other[j + db + 1]]
+        if (!(before | at | after)) continue
+        links += popcount(v & at)
+        for (let r = 1; r <= REACH; r++)
+          links += popcount(v & ((at >>> r) | (after << (32 - r)))) + popcount(v & ((at << r) | (before >>> (32 - r))))
       }
       pairTable[column] += links
     }

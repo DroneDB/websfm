@@ -976,14 +976,16 @@ export const MATCH_TUNING = {
   // is stored as bytes (128 B a keypoint), so 2 GiB holds 16 M keypoints of it (PUTI at
   // 4,000 px is 8.5 M) and a quarter as many of floats.
   descCacheMiB: 2048,
-  // The GPU memory (MiB) brute-force matching on WebGPU keeps descriptors in. A smaller
-  // budget only costs uploading descriptors again; 1,024 holds about 2 million SIFT
-  // keypoints.
+  // The GPU memory (MiB) brute-force matching on WebGPU may take, for its descriptors and
+  // its working buffers. A smaller budget only costs uploading descriptors again; 1,024
+  // holds about 8 million SIFT keypoints.
   //
-  // WebGPU brute-force: byte budget of the per-run GPU descriptor cache (LRU). The GPU
-  // holds floats (stored bytes are widened on upload, 512 B a SIFT keypoint): 1 GiB
-  // holds a whole 128-image SIFT run at ~8.4k kp (≈ 4.3 MB/image); a smaller budget
-  // only costs re-uploads (the worker answers a miss and the store resends).
+  // WebGPU brute-force: byte budget of a run's GPU buffers, the descriptor cache (what the
+  // pair list uses furthest ahead goes first) and the kernel's working buffers (one set a
+  // run, about 17 MB for SIFT). The GPU holds stored SIFT as its bytes, 132 B a keypoint
+  // with its norm: 1 GiB holds a whole 750-image run at 10k kp (≈ 1.3 MB/image).
+  // Float descriptors take 4 B a value. A smaller budget only costs re-uploads (the
+  // worker answers a miss and the store resends).
   gpuDescCacheMiB: 1024,
   // Image pairs a matching run keeps in flight while the GPU matches, so the GPU always
   // has work queued while the CPU workers verify. More costs a little memory per pair;

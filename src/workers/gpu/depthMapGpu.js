@@ -115,7 +115,17 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
   dv.setFloat32(o + 88, t[2], true)
 }
 
-export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
+// Calls run one at a time, in the order they were made: a run that works on two maps at
+// once (workers/ops/dense.js) shares the device's error scopes, band timing and memory.
+let gpuTurn = Promise.resolve()
+
+export function computeDepthMapGPU(...args) {
+  const done = gpuTurn.then(() => depthMapNow(...args))
+  gpuTurn = done.catch(() => {})
+  return done
+}
+
+async function depthMapNow(refGray, refW, refH, refK, sources, opts = {}) {
   const state = await ensureDevice()
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map

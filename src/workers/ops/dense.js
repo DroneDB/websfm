@@ -312,13 +312,20 @@ export function makeDenseOps({ rasterize }) {
     // and wasm planes live in this worker's memory, and the CPU path fills every core.
     const helpers = await createDepthHelpers({
       rasterize,
-      count: bk.backend && !tilePx && !wasmPlanes ? DENSE_TUNING.depthHelperWorkers : 0,
+      count:
+        bk.backend && !tilePx && !wasmPlanes
+          ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, (globalThis.navigator?.hardwareConcurrency ?? 2) - 2))
+          : 0,
     })
     cleanups.push(helpers.close)
     if (input.geomFrom) cleanups.push(keptRasters.clear)
     else keptRasters.start(keptBytes)
     if (helpers.count)
-      emit('log', [`Depth maps: photos prepared and maps finished on ${helpers.count} helper workers`, 'info', 'Dense'])
+      emit('log', [
+        `Depth maps: photos prepared, priors built and maps finished on ${helpers.count} helper workers`,
+        'info',
+        'Dense',
+      ])
     const { ready, prefetch, releaseAfter, imageByUuid, ledger, prepMs } = createRasterCache({
       rasterize,
       images,
@@ -399,6 +406,12 @@ export function makeDenseOps({ rasterize }) {
       // loops so the next map's GPU bands keep being submitted. The hand-overs are chained,
       // so maps leave in order. At most one map waits for it: map k+1 starts once map
       // k−1's is done.
+      // While a helper builds a map's planar prior the GPU is free, so the next map starts
+      // matching then: two maps at once at most, their GPU calls one at a time
+      // (depthMapGpu.js). Not before the GPU is settled on (its check and the slow-GPU
+      // probe, on the first maps) and not after a GPU error.
+      const mayOverlap = () => helpers.count > 0 && bk.backend && !bk.probe && bk.gpuMaps >= 2 && !bk.gpuFallbacks
+      let matchedAt = 0
       let postChain = Promise.resolve(),
         postBehind = Promise.resolve(),
         postError = null
@@ -419,6 +432,7 @@ export function makeDenseOps({ rasterize }) {
         }
         const imgBestK = autoBestKMode ? autoBestK(srcUuids.length) : bestK
 
+        let gpuFree = () => {}
         const { r: rRef, gray: refGray, mask: refMask } = await ready(img)
         const ref = {
           gray: refGray,
@@ -456,6 +470,15 @@ export function makeDenseOps({ rasterize }) {
           // Fractional within-image progress (0..1 across pyramid levels), folded into
           // the per-image emit so the bar glides through a minute-long WASM image.
           onProgress: (f) => emit('progress', [k + f, total, img.name, loopFraction(k + f)]),
+          // In a helper (without one, depthMap.js builds it here); the next map may start.
+          ...(helpers.count
+            ? {
+                buildPrior: (dm, K, opts) => {
+                  gpuFree()
+                  return helpers.prior(dm, K, opts)
+                },
+              }
+            : {}),
         }
         // The run's per-image settings: GPU or CPU decide the view selection and threads.
         const settingsFor = (backend) => ({
@@ -477,54 +500,63 @@ export function makeDenseOps({ rasterize }) {
         })
         // The reference's colours where its photo was kept without them.
         let firstRgb = null
-        const { dm, imgMs } = await depthMapOnBackend(bk, {
-          k,
-          total,
-          img,
-          ref,
-          sources,
-          // The points this photo sees (its own tracks), not every point in front of
-          // it: an occluded point behind a wall widens the depth range and loosens the
-          // prior. A photo with too few falls back to the whole cloud.
-          sparsePos: ownSparsePositions(sparse.pos, sparseIndex.get(img.uuid)),
-          srcUuids,
-          settingsFor,
-          logHooks,
-          geomInputs: geomFrom
-            ? async () => {
-                const entry = geomFrom.get(img.uuid)
-                const ph = entry ? await readDepthFiles(entry) : null
-                firstRgb = ph?.rgb ?? null
-                const srcDepth = await Promise.all(srcUuids.map(firstPassDepth))
-                return { ph, srcDepth }
-              }
-            : null,
-          canProbe,
-          settings,
-          emit,
-        })
-        if (!dm) {
-          emit('log', [`Depth maps: ${img.name} skipped (no sparse depth support)`, 'warn', 'Dense'])
-          releaseAfter(i)
-          continue
-        }
-        const finished = helpers.finish(
-          {
-            dm,
-            of: {
-              img: { uuid: img.uuid, name: img.name, R: img.R, t: img.t },
-              rRef: rRef.data || rRef.channel ? rRef : { ...rRef, rgb: firstRgb },
-              refMask,
-              ref: { K: ref.K },
-              srcUuids,
-              imgBestK,
-              imgMs,
+        const match = () =>
+          depthMapOnBackend(bk, {
+            k,
+            total,
+            img,
+            ref,
+            sources,
+            // The points this photo sees (its own tracks), not every point in front of
+            // it: an occluded point behind a wall widens the depth range and loosens the
+            // prior. A photo with too few falls back to the whole cloud.
+            sparsePos: ownSparsePositions(sparse.pos, sparseIndex.get(img.uuid)),
+            srcUuids,
+            settingsFor,
+            logHooks,
+            geomInputs: geomFrom
+              ? async () => {
+                  const entry = geomFrom.get(img.uuid)
+                  const ph = entry ? await readDepthFiles(entry) : null
+                  firstRgb = ph?.rgb ?? null
+                  const srcDepth = await Promise.all(srcUuids.map(firstPassDepth))
+                  return { ph, srcDepth }
+                }
+              : null,
+            canProbe,
+            settings,
+            emit,
+          })
+        // → () => the finished map (helpers.finish), with its matching time; null: no map.
+        const matchMap = async () => {
+          const { dm, imgMs: took } = await match()
+          // A map that ran beside the one before it is charged only the time after that one.
+          const now = performance.now()
+          const imgMs = Math.min(took, now - matchedAt)
+          matchedAt = now
+          if (!dm) {
+            emit('log', [`Depth maps: ${img.name} skipped (no sparse depth support)`, 'warn', 'Dense'])
+            return null
+          }
+          const finished = helpers.finish(
+            {
+              dm,
+              of: {
+                img: { uuid: img.uuid, name: img.name, R: img.R, t: img.t },
+                rRef: rRef.data || rRef.channel ? rRef : { ...rRef, rgb: firstRgb },
+                refMask,
+                ref: { K: ref.K },
+                srcUuids,
+                imgBestK,
+                imgMs,
+              },
+              opts: { speckleFilter, filterRadius, filterRelTol, wasmPlanes },
             },
-            opts: { speckleFilter, filterRadius, filterRelTol, wasmPlanes },
-          },
-          pause,
-        )
-        const handOver = async () => {
+            pause,
+          )
+          return { finished, imgMs }
+        }
+        const handOver = async ({ finished, imgMs }) => {
           const { map, planes, cs, logs, ms } = await finished()
           for (const [ev, args] of logs) emit(ev, args)
           const px = map.width * map.height
@@ -545,12 +577,21 @@ export function makeDenseOps({ rasterize }) {
             maps.push(map)
             transfer.push(...planes)
           }
-          releaseAfter(i) // evict rasters this image was the last consumer of
         }
+        const gate = new Promise((resolve) => (gpuFree = resolve))
+        const matched = matchMap()
+        matched.catch(() => {}) // awaited in turn, after the maps before it
         postBehind = postChain
-        postChain = postChain.then(handOver).catch((err) => {
-          postError ??= err
-        })
+        postChain = postChain
+          .then(async () => {
+            const m = await matched
+            if (m) await handOver(m)
+            releaseAfter(i) // evict rasters this image was the last consumer of
+          })
+          .catch((err) => {
+            postError ??= err
+          })
+        await (mayOverlap() ? Promise.race([gate, matched]) : matched)
       }
       await postChain
       if (postError) throw postError

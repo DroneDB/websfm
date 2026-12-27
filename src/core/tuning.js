@@ -1615,9 +1615,10 @@ export const DENSE_TUNING = {
   // rendered at most this many pixels on its long side: a full 27 MP PNG per map was
   // seconds of encode each for a picture nobody sees at that size.
   depthPreviewMaxDim: 2048,
-  // Workers that decode and warp the photos and finish the maps of a GPU depth run, so
-  // that the thread that feeds the GPU does neither. 0 keeps that work on that thread.
-  depthHelperWorkers: 2,
+  // Workers that decode and warp the photos, build the planar priors and finish the maps
+  // of a GPU depth run, so that the thread that feeds the GPU does none of it; no more
+  // than the machine's cores less two. 0 keeps that work on that thread.
+  depthHelperWorkers: 3,
   // A worker streaming depth maps waits while more than this many of its maps are not
   // saved yet (each is ~15 B/px held on the page until its write lands).
   depthMapsUnsaved: 2,

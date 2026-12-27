@@ -1,18 +1,23 @@
 // A helper of a GPU depth run (ops/depthHelpers.js): the CPU work of a map that does not
 // have to be on the thread that feeds the GPU. It holds nothing between jobs.
-//   in:  { id, op: 'prepare' | 'finish', job }
+//   in:  { id, op: 'prepare' | 'prior' | 'finish', job }
 //   out: { ready: true }, then { id, ok: true, result } | { id, ok: false, error }
 
 import { rasterize } from './rasterize.js'
 import { transferList } from '../core/bigArray.js'
 import { prepareRaster } from './ops/depthRasters.js'
 import { finishDepthMapJob } from './ops/depthMapFinish.js'
+import { packedPlanarPrior } from '../core/dense/planarPrior.js'
 
 const jobs = {
   async prepare(job) {
     const result = await prepareRaster(rasterize, job)
     const { r, mask, gray } = result
     return { result, transfer: transferList([r.data, r.channel, mask, gray]) }
+  },
+  async prior({ dm, K, opts }) {
+    const result = packedPlanarPrior(dm, K, opts)
+    return { result, transfer: transferList([result.prior]) }
   },
   async finish(job) {
     const result = await finishDepthMapJob(job)

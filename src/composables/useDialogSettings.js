@@ -43,7 +43,7 @@ import { projectLimits } from './useComputeSettings.js'
 // While the dialog is open it is entered in openDialogs.js, so the assistant can read what
 // it holds and fill in the settings it suggests (apply).
 
-// internal/dialogs.json (core/projectLayout.js); at the folder's top before format version 3.
+// internal/dialogs.json (core/projectLayout.js).
 const LAST = DIALOGS_PATH
 
 async function readLastFile(projectId) {

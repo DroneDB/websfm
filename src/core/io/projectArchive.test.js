@@ -30,8 +30,8 @@ describe('shouldArchivePath', () => {
   })
 
   it('always drops the session log', () => {
-    expect(shouldArchivePath('log.ndjson')).toBe(false)
-    expect(shouldArchivePath('log.json')).toBe(false)
+    expect(shouldArchivePath('internal/log.ndjson')).toBe(false)
+    expect(shouldArchivePath('internal/log-0001.ndjson')).toBe(false)
   })
 
   it('drops the document that says which project of a dataset a file is', () => {
@@ -57,8 +57,6 @@ describe('shouldSaveToDataset', () => {
     ['images/in-the-dataset', {}, false],
     ['lod/c1.lod', {}, true],
     ['products/dem.json', {}, true],
-    ['products/dem_data.bin', {}, true],
-    ['products/dem_mask.bin', {}, true],
     ['internal/dialogs.json', {}, true],
     ['depthmaps/a.png', {}, false],
     ['depthmaps/a.png', { includeDepthmaps: true }, true],
@@ -218,7 +216,7 @@ describe('reporting helpers', () => {
   })
 })
 
-describe('the folders of format version 3', () => {
+describe('the folders of a project', () => {
   it('archive the documents and leave out the log, run journals and migration copies', async () => {
     const { shouldArchivePath } = await import('./projectArchive.js')
     expect(shouldArchivePath('data/gcps.json')).toBe(true)

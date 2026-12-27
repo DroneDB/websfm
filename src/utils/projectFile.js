@@ -59,7 +59,7 @@ import { createWorkflow, normalizeWorkflow } from '../core/workflow.js'
 import { userError } from '../core/i18n/msg.js'
 import { projectFormatOf, projectFormatProblem, PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { pluralize } from '../core/textFormat.js'
-import { MOVED_DOCUMENTS } from '../core/projectLayout.js'
+import { WORKFLOWS_PATH } from '../core/projectLayout.js'
 import { PROJECT_FILE_TUNING } from '../core/tuning.js'
 
 // ── Save target ───────────────────────────────────────────────────────────────
@@ -160,12 +160,8 @@ async function readBinaryDocumentFiles(projectId, relPath, log) {
   for (const f of listed) {
     if (!f?.name || /[/\\]/.test(f.name) || seen.has(f.name)) continue
     seen.add(f.name)
-    // A reconstruction migrated to format 3 may still have its binary files at the
-    // folder's top until its next save (utils/opfs/reconstruction.js); the archive
-    // puts them beside the document, where they belong.
-    let source = dir + f.name
-    let file = await opfs.getProjectFile(projectId, source)
-    if (!file && dir === 'reconstruction/') file = await opfs.getProjectFile(projectId, (source = f.name))
+    const source = dir + f.name
+    const file = await opfs.getProjectFile(projectId, source)
     if (!file || file.size !== f.bytes) {
       // Not a race (no save runs under this lock): the project itself lacks it.
       log(
@@ -689,8 +685,6 @@ function holdsNoWorkflow(document) {
   const untouched = workflowContent(normalizeWorkflow(createWorkflow()))
   return workflows.every((workflow) => workflowContent(workflow) === untouched)
 }
-
-const WORKFLOWS_PATH = MOVED_DOCUMENTS['workflows.json']
 
 // The revision marker of files with their `text`, as a save plans them or as they are in
 // storage.

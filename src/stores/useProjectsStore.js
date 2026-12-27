@@ -662,9 +662,7 @@ export const useProjectsStore = defineStore('projects', () => {
   // log follows as it is then (copyLogs).
   const isLogFile = (relPath) => isLogPath(relPath)
   async function copyLogs(from, to) {
-    // The log's files at the top (version 2 and earlier) and in internal/ (its segments).
     const files = []
-    for (const name of ['log.ndjson', 'log.json']) files.push([name, from, name])
     try {
       const internal = await from.getDirectoryHandle(INTERNAL_DIR)
       for await (const name of internal.keys())

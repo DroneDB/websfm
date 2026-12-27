@@ -103,7 +103,7 @@ function makeDir(name) {
 
 let root
 const projectDir = (id) => root.dirs.get('websfm').dirs.get('projects').dirs.get(id)
-// The folders of format version 3 (core/projectLayout.js).
+// The folders of a project (core/projectLayout.js).
 const dataDir = (id) => projectDir(id).dirs.get('data')
 const internalDir = (id) => projectDir(id).dirs.get('internal')
 
@@ -352,20 +352,8 @@ describe('octree temporary files', () => {
   })
 })
 
-describe('match files of the old layout', () => {
-  it('counts the per-pair files of a format-1 project, not the packed document', async () => {
-    const dir = await getSubDir('old', 'matches')
-    for (const name of ['a--b.json', 'a--c.json', 'matches.json', 'matches.json.0f3a.counts.bin']) {
-      await dir.getFileHandle(name, { create: true })
-    }
-    expect(await opfs.countLegacyPairFiles('old')).toBe(2)
-    expect(await opfs.countLegacyPairFiles('new')).toBe(0)
-  })
-})
-
 describe('binary documents as one unit', () => {
   it("names each document by its metadata path and its saves' lock", () => {
-    expect(opfs.binaryDocumentLockKey('p', 'reconstruction.json')).toBe('reconstruction:p')
     expect(opfs.binaryDocumentLockKey('p', 'reconstruction/reconstruction.json')).toBe('reconstruction:p')
     expect(opfs.binaryDocumentLockKey('p', 'matches/matches.json')).toBe('matches:p')
     expect(opfs.binaryDocumentLockKey('p', 'products/ortho.json')).toBe('product:p:ortho')
@@ -374,7 +362,6 @@ describe('binary documents as one unit', () => {
   })
 
   it('maps a generation file to its document, and nothing else', () => {
-    expect(opfs.binaryDocumentOf('reconstruction.json.0f3a.cloud.1.pos.bin')).toBe('reconstruction.json')
     expect(opfs.binaryDocumentOf('reconstruction/reconstruction.json.0f3a.cloud.1.pos.bin')).toBe(
       'reconstruction/reconstruction.json',
     )
@@ -382,7 +369,7 @@ describe('binary documents as one unit', () => {
     expect(opfs.binaryDocumentOf('products/dem.json.0f3a.data.bin')).toBe('products/dem.json')
     expect(opfs.binaryDocumentOf('products/dem_data.bin')).toBeNull()
     expect(opfs.binaryDocumentOf('depthmaps/abc.depth.bin')).toBeNull()
-    expect(opfs.binaryDocumentOf('reconstruction.json')).toBeNull()
+    expect(opfs.binaryDocumentOf('reconstruction/reconstruction.json')).toBeNull()
   })
 })
 

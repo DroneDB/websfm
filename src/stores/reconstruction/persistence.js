@@ -401,16 +401,6 @@ export function createPersistence({
     if (!isCurrentRestore()) return
     const restoredProducts = []
     for (const { stem, product } of saved) {
-      if (product.outdated) {
-        // Saved before orthophotos were stored as tiled GeoTIFFs; that shape is not read.
-        log(
-          'A saved orthophoto uses an older storage format and was removed — rebuild it (Products ▸ Orthophoto)',
-          'warn',
-          'Products',
-        )
-        opfs.deleteProduct(projectId, stem).catch(() => {})
-        continue
-      }
       const kind = product.kind ?? (stem.startsWith('ortho') ? 'ortho' : 'dem')
       restoredProducts.push(withPreviewUrl({ ...product, id: stem, kind }))
     }

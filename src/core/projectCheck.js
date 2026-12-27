@@ -86,10 +86,9 @@ export function checkProject({ files, docs, imageUuids, depthIndex, journals = [
     const missing = []
     for (const [key, file] of Object.entries(doc?.binaryFiles ?? {})) {
       if (!file?.name || /[/\\]/.test(file.name)) continue
-      // The model's parts may still sit at the folder's top (docs/project-format.md).
-      const at = [join(dir, file.name), ...(dir === 'reconstruction' ? [file.name] : [])]
-      at.forEach((p) => named.add(p))
-      const found = at.map((p) => byPath.get(p)).find(Boolean)
+      const at = join(dir, file.name)
+      named.add(at)
+      const found = byPath.get(at)
       if (!found || (Number.isSafeInteger(file.bytes) && found.bytes !== file.bytes)) missing.push(key)
     }
     if (missing.length)

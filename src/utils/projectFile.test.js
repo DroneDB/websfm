@@ -111,7 +111,7 @@ function seedProject() {
   store.set('images/img-1', new Blob([bytes(0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 7)]))
   store.set('images-derived/img-1.display', new Blob([bytes(1, 2, 3, 4)]))
   store.set('depthmaps/index.json', new Blob([JSON.stringify({ version: 1, maps: [] })]))
-  store.set('log.ndjson', new Blob(['{"message":"noise"}\n']))
+  store.set('internal/log.ndjson', new Blob(['{"message":"noise"}\n']))
 }
 
 async function snapshot() {
@@ -146,14 +146,14 @@ beforeEach(() => {
 describe('project archive round trip', () => {
   it('restores every archived file byte-for-byte', async () => {
     const { before, after } = await roundTrip()
-    const expected = [...before.keys()].filter((k) => k !== 'log.ndjson').sort()
+    const expected = [...before.keys()].filter((k) => k !== 'internal/log.ndjson').sort()
     expect([...after.keys()].sort()).toEqual(expected)
     for (const key of expected) expect(after.get(key), key).toEqual(before.get(key))
   })
 
   it('never carries the session log', async () => {
     const { after } = await roundTrip()
-    expect(after.has('log.ndjson')).toBe(false)
+    expect(after.has('internal/log.ndjson')).toBe(false)
   })
 
   it('reports the manifest it read back', async () => {
@@ -282,10 +282,11 @@ describe('projects saved by the earlier fflate writer', () => {
 async function saveReconstruction(generation, values) {
   await lock('reconstruction:src', async () => {
     const name = `reconstruction.json.${generation}.c1.pos.bin`
+    const path = `reconstruction/${name}`
     const buffer = new Float64Array(values).buffer
-    store.set(name, new Blob([buffer]))
+    store.set(path, new Blob([buffer]))
     store.set(
-      'reconstruction.json',
+      'reconstruction/reconstruction.json',
       new Blob([
         JSON.stringify({
           version: 3,
@@ -295,7 +296,7 @@ async function saveReconstruction(generation, values) {
       ]),
     )
     for (const key of [...store.keys()]) {
-      if (key.startsWith('reconstruction.json.') && key !== name) store.delete(key)
+      if (key.startsWith('reconstruction/reconstruction.json.') && key !== path) store.delete(key)
     }
   })
 }
@@ -303,10 +304,10 @@ async function saveReconstruction(generation, values) {
 // The reconstruction an opened archive holds: its metadata and the buffers it names.
 function reopenedModel() {
   return (async () => {
-    const meta = JSON.parse(await store.get('reconstruction.json').text())
+    const meta = JSON.parse(await store.get('reconstruction/reconstruction.json').text())
     const buffers = {}
     for (const [key, f] of Object.entries(meta.binaryFiles)) {
-      const blob = store.get(f.name)
+      const blob = store.get(`reconstruction/${f.name}`)
       if (!blob || blob.size !== f.bytes) throw new Error(`Incomplete saved buffer: ${key}`)
       buffers[key] = [...new Float64Array(await blob.arrayBuffer())]
     }
@@ -343,8 +344,8 @@ describe('saving a busy project', () => {
     }
     await exportAndReopen()
     expect(await reopenedModel()).toEqual({ 'c1.pos': [4, 5, 6, 7, 8, 9] })
-    expect([...store.keys()].filter((k) => k.startsWith('reconstruction.json.'))).toEqual([
-      'reconstruction.json.genB.c1.pos.bin',
+    expect([...store.keys()].filter((k) => k.startsWith('reconstruction/reconstruction.json.'))).toEqual([
+      'reconstruction/reconstruction.json.genB.c1.pos.bin',
     ])
   })
 
@@ -352,7 +353,7 @@ describe('saving a busy project', () => {
     seedProject()
     await saveReconstruction('genA', [1, 2, 3])
     let pending = null
-    const real = store.get('reconstruction.json')
+    const real = store.get('reconstruction/reconstruction.json')
     // The archive reads the metadata under the document's lock; a save queued then
     // commits after, so the archive holds generation A, whole.
     class SaveOnRead extends Blob {
@@ -361,7 +362,7 @@ describe('saving a busy project', () => {
         return super.arrayBuffer()
       }
     }
-    store.set('reconstruction.json', new SaveOnRead([real]))
+    store.set('reconstruction/reconstruction.json', new SaveOnRead([real]))
     await exportAndReopen()
     await pending
     expect(await reopenedModel()).toEqual({ 'c1.pos': [1, 2, 3] })

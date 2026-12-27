@@ -19,8 +19,6 @@ import {
   DATA_DIR,
   DATA_DOCUMENTS,
   INTERNAL_DIR,
-  LOG_NAME,
-  MOVED_DOCUMENTS,
   RECONSTRUCTION_DIR,
   RUNS_DIR,
   isLogPath,
@@ -48,12 +46,6 @@ export class ProjectFileError extends Error {
   }
 }
 
-// Never archived. The dev-console stream is a record of a *session*, not project
-// data — it is often the largest text file in the tree and means nothing in
-// another browser.
-// internal/log.ndjson from format version 3 (core/projectLayout.js), at the top before; its
-// moved-aside segments (internal/log-0001.ndjson …) too (isLogPath).
-export const ARCHIVE_EXCLUDE = ['internal/log.ndjson', 'log.ndjson', 'log.json']
 // The copies a format migration keeps (utils/opfs/formatMigration.js) undo it in this
 // browser only: the archived documents are already in the new format.
 const MIGRATION_LEFTOVER = /(^|\/)format-migration\.json$|\.v\d+\.bak$|^internal\/backups\//
@@ -81,19 +73,14 @@ const PROJECT_FOLDERS = new Map([
   ['descriptors', { photos: true, computed: true }],
   ['depthmaps', { photos: true, computed: true, files: /^index\.json$/ }],
   ['matches', { files: /^matches\.json(\..+\.bin)?$/ }],
-  // dem_data.bin and dem_mask.bin: the pixels of a DEM saved before documents named their
-  // binary files, which are still read (utils/opfs/products.js).
-  ['products', { files: /^((dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?|dem_(data|mask)\.bin)$/ }],
+  ['products', { files: /^(dem|ortho)(-[\w-]+)?\.json(\..+\.bin)?$/ }],
   ['lod', { files: /^[\w-]+\.(lod|hier|copc\.laz)$/ }],
   ['external', { files: /^(index\.json|[\w-]+\.(bin|cog|src))$/ }],
-  [RUNS_DIR, {}],
 ])
-// The files at the top; format versions before 3 kept their documents and the
-// reconstruction's binary files there.
-const TOP_FILES = new Set(['project.json', 'preview.jpg', LOG_NAME, 'log.json', ...Object.keys(MOVED_DOCUMENTS)])
-const OLD_BINARY_FILE = /^(reconstruction\.json|recon)\.[^/]+\.bin$/
+// The files at the top.
+const TOP_FILES = new Set(['project.json', 'preview.jpg'])
 
-const isTopFile = (name) => TOP_FILES.has(name) || OLD_BINARY_FILE.test(name)
+const isTopFile = (name) => TOP_FILES.has(name)
 
 /** Whether `name`, at the top of a project's folder, is the project's. */
 export const isProjectEntry = (name) => PROJECT_FOLDERS.has(name) || isTopFile(name)
@@ -130,7 +117,7 @@ const PENDING_PHOTO = new RegExp(
  */
 export function isOwnFile(relPath, photoIds) {
   const path = String(relPath)
-  const local = /^(?:internal\/)?(?:runs\/[a-z][a-z0-9-]*\.json|format-migration\.json)$/
+  const local = /^internal\/(?:runs\/[a-z][a-z0-9-]*\.json|format-migration\.json)$/
   if (isProjectFile(path, photoIds) || isLogPath(path) || path === DATASET_DOCUMENT_PATH || local.test(path))
     return true
   if (PENDING_PHOTO.test(path)) return true
@@ -150,13 +137,15 @@ export function shouldArchivePath(relPath, { includeDerived = true } = {}) {
   const path = String(relPath || '')
   if (!path) return false
   const top = path.split('/')[0]
-  if (ARCHIVE_EXCLUDE.includes(path) || isLogPath(path)) return false
+  // The console log is a record of a session, not project data: often the largest text file
+  // in the tree, and it means nothing in another browser.
+  if (isLogPath(path)) return false
   if (MIGRATION_LEFTOVER.test(path)) return false
   // It says which project and dataset a project file belongs to: each save into a
   // dataset writes its own, and a copy is another project.
   if (path === DATASET_DOCUMENT_PATH) return false
   // A run journal (core/runJournal.js) belongs to the tab that ran it.
-  if (top === 'runs' || path.startsWith('internal/runs/')) return false
+  if (path.startsWith('internal/runs/')) return false
   if (top === INCOMING_DIR) return false
   // Earlier versions of the documents (core/documentHistory.js) stay in this browser:
   // a project file or a copy carries the project as it is now.

@@ -8,6 +8,10 @@
 //   processors       which of 'webgpu' and 'wasm' can run it here (default both): the step
 //                    has no other path, there is no GPU, or the user turned it off
 //   workers, batch, tilePx   passed on; the batch shrinks to what the VRAM holds
+//   unitCost         { gpu, cpu }: what one unit costs each processor, where that changes
+//                    from project to project and not alike for the two (for texture, the
+//                    pixels of a z-buffer and the faces of the mesh). Rates measured at
+//                    another cost are converted, and hold only near it (ratesFor)
 //   vramItemBytes, largestBufferBytes   what the GPU needs at once, with the smallest tiles
 //   ramBytes         { gpu, cpu }: what each processor's part holds in RAM
 //   equalResults     both processors give the same bytes, so the units may come from one
@@ -46,6 +50,31 @@ export const REASONS = Object.freeze({
 /** Whether unit `i` of a fixed split is the GPU's: `gpuShare` of any run of units, evenly. */
 export const onGpuUnit = (i, gpuShare) => Math.floor((i + 1) * gpuShare) > Math.floor(i * gpuShare)
 
+/**
+ * What the profile knows of `step` for this work: its entry, the rates converted to what a
+ * unit costs here, or null where that or the number of workers is more than
+ * `remeasureFactor` times larger or smaller than what the entry was measured with. A step
+ * that gives no `unitCost` takes the rates as they are.
+ */
+export function ratesFor(step, work, profile) {
+  const entry = profile?.rates?.[step] ?? null
+  if (!entry) return null
+  const ratio = (then, now) => (then > 0 && now > 0 ? then / now : 1)
+  const limit = work.remeasureFactor ?? COMPUTE_TUNING.remeasureFactor
+  const by = {
+    gpu: ratio(entry.unitCost?.gpu, work.unitCost?.gpu),
+    cpu: ratio(entry.unitCost?.cpu, work.unitCost?.cpu),
+  }
+  const far = (r) => Math.max(r, 1 / r) > limit
+  if (far(by.gpu) || far(by.cpu) || far(ratio(entry.workers, work.workers))) return null
+  const here = ({ gpu, cpu }) => ({ gpu: gpu > 0 ? gpu * by.gpu : null, cpu: cpu > 0 ? cpu * by.cpu : null })
+  return {
+    ...here(entry),
+    ...(entry.both && { both: here(entry.both) }),
+    ...(entry.atMost && { atMost: here(entry.atMost) }),
+  }
+}
+
 const gpuTooSmall = (work, gpu) =>
   (gpu?.usableVramBytes > 0 && work.vramItemBytes > gpu.usableVramBytes) ||
   (gpu?.maxBufferBytes > 0 && work.largestBufferBytes > gpu.maxBufferBytes)
@@ -58,7 +87,7 @@ const gpuTooSmall = (work, gpu) =>
  */
 export function decide(step, work, profile, budget = {}) {
   if (!STEPS.includes(step)) throw new Error(`decide: unknown step "${step}"`)
-  const entry = profile?.rates?.[step] ?? null
+  const entry = ratesFor(step, work, profile)
   const processors = work.processors ?? [GPU, CPU]
   const hasGpu = processors.includes(GPU),
     hasCpu = processors.includes(CPU)
@@ -144,7 +173,7 @@ export function decide(step, work, profile, budget = {}) {
 export function decideAfterCheck(step, work, profile, budget, started) {
   const next = decide(step, work, profile, budget)
   if (work.equalResults || next.backend === started || next.reason === REASONS.forced) return next
-  const entry = profile?.rates?.[step]
+  const entry = ratesFor(step, work, profile)
   const rate = entry?.[started === GPU ? 'gpu' : 'cpu'] ?? null
   return {
     ...next,

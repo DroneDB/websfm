@@ -23,9 +23,12 @@ export function loadProfile(key) {
   return profile
 }
 
-/** Keep the measured rates of `step` under `key`. → the profile with them. */
-export function saveRates(key, step, rates) {
-  const profile = withRates(loadProfile(key), key, step, rates, new Date().toISOString())
+/**
+ * Keep the measured rates of `step` under `key`, with the `workers` and the `unitCost` of the
+ * `work` they were measured on. → the profile with them.
+ */
+export function saveRates(key, step, rates, work) {
+  const profile = withRates(loadProfile(key), key, step, rates, new Date().toISOString(), work)
   prefSet(PROFILE_KEY, JSON.stringify(profile))
   return profile
 }
@@ -51,7 +54,12 @@ async function browserVersion() {
 export async function planStep(step, work, { engine, useGpu, measure, log, source }) {
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', source))
   const adapter = useGpu ? await requestGpuAdapter() : null
-  const stepWork = { ...work, processors: adapter ? [GPU, CPU] : [CPU], splitGain: flags.splitGain }
+  const stepWork = {
+    ...work,
+    processors: adapter ? [GPU, CPU] : [CPU],
+    splitGain: flags.splitGain,
+    remeasureFactor: flags.remeasureFactor,
+  }
   const flag = step.replace(/-(\w)/g, (_, c) => c.toUpperCase())
   const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
   let name = null,
@@ -67,7 +75,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   if (decision.probe && key) {
     measured = await measure({ limitMs: flags.measureLimitS * 1000 })
     if (measured) {
-      profile = saveRates(key, step, measured)
+      profile = saveRates(key, step, measured, work)
       decision = decideAfterCheck(step, stepWork, profile, budget, decision.backend)
     }
   }

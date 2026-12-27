@@ -48,11 +48,14 @@ describe('rates', () => {
   const done = (ms) => ({ ms, done: true, failed: null })
   const late = { ms: 2000, done: false, failed: null }
   it.each([
-    ['the median of the workers, times their number', [done(10), done(500), done(20)], { rate: 150, atMost: null }],
-    ['only a bound where the unit did not finish', [late, late, done(10)], { rate: null, atMost: 3 }],
-    ['nothing from a unit that failed', [done(10), { ms: 1, done: false, failed: 'x' }], null],
-  ])('%s', (_, times, expected) => {
-    expect(rateOf(times, { parallel: 3, limitMs: 1000 })).toEqual(expected)
+    // Three workers at one GPU that takes 10 ms for each: the last waits for the others.
+    ['the units of all by the time of the longest', [done(10), done(30), done(20)], {}, { rate: 100, atMost: null }],
+    ['by the wall time', [done(10), done(30), done(20)], { units: 6, wallMs: 40 }, { rate: 150, atMost: null }],
+    ['one lane, for a step that runs three', [done(20)], { units: 2, parallel: 3 }, { rate: 300, atMost: null }],
+    ['only a bound where a unit did not finish', [late, done(20), done(10)], {}, { rate: null, atMost: 3 }],
+    ['nothing from a unit that failed', [done(10), { ms: 1, done: false, failed: 'x' }], {}, null],
+  ])('%s', (_, times, options, expected) => {
+    expect(rateOf(times, { limitMs: 1000, ...options })).toEqual(expected)
   })
 
   it('measures each processor alone, then both at once', async () => {

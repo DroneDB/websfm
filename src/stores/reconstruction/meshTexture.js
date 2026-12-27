@@ -375,7 +375,7 @@ export function createMeshTexture({
           const rate = (side) =>
             rateOf(
               times.map((t) => t[side]),
-              { parallel: viewShares.length, limitMs },
+              { limitMs },
             )
           const gpu = rate('gpu'),
             cpu = rate('cpu')

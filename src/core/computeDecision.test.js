@@ -40,6 +40,27 @@ describe('decide', () => {
       {},
       { backend: GPU, reason: REASONS.gpuFaster },
     ],
+    [
+      'rates of a smaller mesh and pool, near this one: converted',
+      { unitCost: { gpu: 1, cpu: 1e6 }, workers: 8 },
+      rates(100, 150, { unitCost: { gpu: 1, cpu: 5e5 }, workers: 5 }),
+      {},
+      { backend: BOTH, probe: false, gpuShare: 100 / 175 },
+    ],
+    [
+      'rates of a much smaller mesh: measured again',
+      { unitCost: { gpu: 1, cpu: 4e6 }, workers: 8 },
+      rates(4, 100, { unitCost: { gpu: 1, cpu: 5e4 }, workers: 8 }),
+      {},
+      { backend: GPU, probe: true, estimateS: null, reason: REASONS.noProfile },
+    ],
+    [
+      'rates of a much larger pool: measured again',
+      { workers: 1 },
+      rates(4, 100, { workers: 8 }),
+      {},
+      { backend: GPU, probe: true, reason: REASONS.noProfile },
+    ],
     ['a step that cannot split', { split: false }, rates(60, 40), {}, { backend: GPU, gpuShare: null }],
     [
       'the two do not fit in RAM together',

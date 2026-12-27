@@ -10,6 +10,7 @@ import {
   meshToLocalFrame,
   objMaterialLibrary,
 } from '../../core/products/exporters.js'
+import { absolutePositions } from '../../core/products/flatAxes.js'
 import { zipParts } from '../../utils/zip.js'
 import { cloudToLasParts } from '../../core/io/las.js'
 import { withVerticalWkt } from '../../core/verticalDatum.js'
@@ -111,9 +112,9 @@ export function makeExportOps({ lazCodec = null } = {}) {
   ) {
     const t0 = performance.now()
     const onLog = (m, l = 'info', c = 'Export') => emit('log', [m, l, c])
-    // Every writer but COPC's reads the positions point by point: they are georeferenced
-    // as they are written, with no second array of them.
-    const src = prepareCloudForExport(cloud, { sim, cell, lazy: format !== 'copc', onLog })
+    // The writers read the positions point by point, so they are georeferenced as they are
+    // written, with no second array of them (COPC's octree takes one, below).
+    const src = prepareCloudForExport(cloud, { sim, cell, lazy: true, onLog })
     let blob
     if (format === 'laz') {
       if (!lazCodec) throw new Error('LAZ export: the lazcodec module is not available')
@@ -137,7 +138,9 @@ export function makeExportOps({ lazCodec = null } = {}) {
       await lazCodec.ensure()
       const flat = {
         count: src.count ?? src.length,
-        pos: src.pos,
+        // The octree reads one array of absolute positions: neither `pointAt` nor the
+        // `origin` of a cloud past one plane.
+        pos: src.pos && !src.origin ? src.pos : absolutePositions(src, src.count ?? src.length),
         col: color ? (src.col ?? null) : null,
         attributes: src.attributes ?? {},
       }

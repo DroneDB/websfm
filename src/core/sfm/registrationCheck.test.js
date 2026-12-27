@@ -177,7 +177,7 @@ describe('registrationCheck', () => {
     const wrong = shifted(truth, 0.8)
     const near = shifted(truth, 0.001)
     // The centres of the ring lie on one line: a move on it leaves every epipolar line.
-    const along = { ...truth, t: truth.t.map((v, k) => v + 0.3 * truth.R[k][0]) }
+    const [along, back] = [0.3, -0.3].map((d) => ({ ...truth, t: truth.t.map((v, k) => v + d * truth.R[k][0]) }))
     for (const [what, s, was, pose, verdict, more] of [
       ['the right place', scene(), wrong, truth, 'moved'],
       ['another wrong place', scene(), wrong, shifted(truth, -0.8), 'unclear'],
@@ -186,6 +186,7 @@ describe('registrationCheck', () => {
       ['a place no better than the one that fits', partly(0.9), truth, near, 'fits'],
       ['the same, when flagged', partly(0.9), truth, near, 'confirmed', { always: true }],
       ['a shift along the epipolar lines, when flagged', scene(), along, truth, 'moved', { always: true }],
+      ['a shift the other way, when flagged', scene(), along, back, 'unclear', { always: true }],
       ['no such shift to repair, when flagged', scene(), truth, along, 'unclear', { always: true }],
       ['no pair to judge it by', scene(), wrong, truth, 'unclear', { agreement: { ...agreement(), minMatches: 301 } }],
       ['too few points', scene(), wrong, truth, 'unclear', { minMatches: 301 }],
@@ -233,7 +234,7 @@ describe('registrationCheck', () => {
           pair('c1', [[4, 5], [7, 7]]),
           pair('c4', [[3, 3]]),
         ],
-        except: new Set(['c2', 'c4']),
+        except: new Set(['c4']),
         minMatches: 1,
       },
     ) // prettier-ignore
@@ -413,6 +414,39 @@ describe('recheckRegistrations', () => {
     const r = await recheck({ off: { c0: FAR, c5: WEAK, c2: -WEAK }, protect: new Set(['c0', 'c1', 'c5']) })
     expect(r.verdicts).toEqual({ c2: 'moved' })
     expect(r.astray).toEqual(['c0', 'c5'])
+  })
+
+  it('places again an overruled camera that a shift along its epipolar lines took away', async () => {
+    const r = await recheck({
+      off: { c5: FAR },
+      onSolve: (n, s, tracks) => {
+        if (n > 1) return
+        const c = s.cams.get('c2')
+        s.cams.set('c2', { ...c, t: c.t.map((v, k) => v + 0.3 * c.R[k][0]) })
+        // It holds points of its own, not those of the others.
+        s.pts.forEach(([x, y, z], k) => {
+          tracks.removeView(tracks.pointAt(2, k), 2)
+          tracks.addView(tracks.addPoint(x, y, z), 2, k)
+        })
+      },
+    })
+    expect(r.verdicts).toEqual({ c2: 'moved' })
+    expect(r.astray).toEqual([])
+  })
+
+  it('a camera whose every partner is in doubt does not speak for the place of one', async () => {
+    // c3 is matched with c2 alone, and both are off together.
+    const r = await recheck({
+      off: { c5: FAR },
+      donePairs: scene().pairs.filter(({ idA, idB }) => {
+        const pair = `${idA}-${idB}`
+        return pair === 'c2-c3' || !/c3|c2-c[45]/.test(pair)
+      }),
+      onSolve: (n, s) => n === 1 && (move(s, 'c2', FAR), move(s, 'c3', FAR)),
+    })
+    expect(r.verdicts).toEqual({ c2: 'moved', c3: 'moved' })
+    expect(r.record.rounds).toBe(2)
+    expect(r.astray).toEqual([])
   })
 
   it('names a flagged photo of a camera rig, and places none again', async () => {

@@ -56,7 +56,10 @@ test('a Full depth run makes the same maps with helpers and kept planes as witho
     for (const gpuCacheBytes of [0, 150_000, 512 * 1024 ** 2]) {
       const r = await run({ helpers: 3, gpuCacheBytes })
       const said = r.log.join('\n')
-      expect(said, 'helpers that loaded').toMatch(/maps finished on 3 helper workers/)
+      // As many helpers as the plan has, which follows the processors of the computer.
+      const planned = said.match(/beside the plan, (\d+) helpers?/)?.[1]
+      expect(Number(planned), 'helpers planned').toBeGreaterThan(0)
+      expect(said, 'helpers that loaded').toContain(`maps finished on ${planned} helper worker`)
       expect(said).toMatch(/two maps in flight/)
       expect(said).not.toMatch(/did not load|stopped|done on the depth worker|GPU error/)
       expect(r.digests, `with ${gpuCacheBytes} bytes of planes on the GPU`).toEqual(plain.digests)

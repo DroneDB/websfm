@@ -1,0 +1,187 @@
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import initRecon from '../../wasm/reconstruction/reconstruction.js'
+
+// The depth run's loop on a stand-in for the GPU, which computes with the WASM kernel and
+// does what the test says: `gpu.fail(together)` at the start of a call, `together` the
+// calls under way with it. A call under way while `gpu.losses` moves fails as on a lost
+// device. Helpers run the jobs here, each prior after the next map has
+// had the time of one turn of the event loop to reach its kernel call.
+const gpu = { running: 0, losses: 0, seen: [], fail: null, retried: null }
+const turn = () => new Promise((resolve) => setImmediate(resolve))
+vi.mock('../gpu/device.js', () => ({
+  isGpuAvailable: () => true,
+  ensureDevice: async () => ({ device: { limits: { maxTextureDimension2D: 8192 } }, info: {} }),
+}))
+vi.mock('../gpu/depthMapGpu.js', async () => {
+  const { computeDepthMap } = await import('../../core/sfm/reconstruction.js')
+  return {
+    prepareDepthMapGPU: async () => ({ waitMs: 0 }),
+    keepSourcePlanes: () => {},
+    watchRetries: (listener) => (gpu.retried = listener),
+    computeDepthMapGPU: async (...args) => {
+      const together = ++gpu.running
+      const losses = gpu.losses
+      gpu.seen.push(together)
+      try {
+        gpu.fail?.(together)
+        await turn()
+        if (gpu.losses !== losses) throw Object.assign(new Error('device lost'), { deviceLost: true })
+        return await computeDepthMap(...args)
+      } finally {
+        gpu.running--
+      }
+    },
+  }
+})
+vi.mock('./depthHelpers.js', async () => {
+  const { prepareRaster } = await import('./depthRasters.js')
+  const { finishDepthMapJob } = await import('./depthMapFinish.js')
+  const { packedPlanarPrior } = await import('../../core/dense/planarPrior.js')
+  return {
+    createDepthHelpers: async ({ rasterize }) => ({
+      count: 3,
+      prepare: (job) => prepareRaster(rasterize, job),
+      prior: async (...args) => (await turn(), packedPlanarPrior(...args)),
+      finish: (job, pause) => () => finishDepthMapJob(job, pause),
+      close() {},
+    }),
+  }
+})
+
+const { makeDenseOps } = await import('./dense.js')
+const { packSparseForDense } = await import('../../core/dense/sparseInput.js')
+const { SparsePoints } = await import('../../core/sfm/sparsePoints.js')
+
+// The preview PNG needs a canvas, which Node lacks: a stand-in that encodes nothing.
+beforeAll(async () => {
+  const wasm = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
+  await initRecon({ module_or_path: await readFile(fileURLToPath(wasm)) })
+  vi.stubGlobal(
+    'ImageData',
+    class {
+      constructor(w, h) {
+        this.data = new Uint8ClampedArray(4 * w * h)
+      }
+    },
+  )
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    class {
+      getContext() {
+        return { putImageData() {} }
+      }
+      convertToBlob() {
+        return Promise.resolve(new Blob([]))
+      }
+    },
+  )
+})
+afterAll(() => vi.unstubAllGlobals())
+
+const W = 32,
+  H = 24,
+  K = { fx: 30, fy: 30, cx: W / 2, cy: H / 2 }
+const R = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+]
+const images = [0, 1, 2, 3, 4, 5, 6].map((i) => ({
+  uuid: `u${i}`,
+  name: `${i}.jpg`,
+  url: `${i}`,
+  mask: null,
+  R,
+  t: [-0.4 * i, 0, 0],
+  K,
+  width: W,
+  height: H,
+}))
+const rasterize = async () => ({
+  data: new Uint8ClampedArray(4 * W * H).map((_, i) => (i * 37) % 251),
+  width: W,
+  height: H,
+  scale: 1,
+  scaleXY: [1, 1],
+})
+const sparse = () =>
+  packSparseForDense(
+    SparsePoints.fromRecords(
+      Array.from({ length: 80 }, (_, k) => ({
+        x: -1 + 0.4 * (k % 10),
+        y: -1.2 + 0.3 * Math.floor(k / 10),
+        z: 5,
+        views: new Map(images.map((im) => [im.uuid, k])),
+      })),
+    ),
+  )
+
+async function run(fail) {
+  Object.assign(gpu, { running: 0, losses: 0, seen: [], fail })
+  const log = []
+  const settings = {
+    maxDim: W,
+    maxSources: 2,
+    iterations: 1,
+    useGpu: true,
+    planarPrior: true,
+    viewSelection: 'bestk',
+    cpuDepthThreads: false,
+    memBudgetBytes: 1024 ** 3,
+  }
+  const { result } = await makeDenseOps({ rasterize }).computeDepthMaps([{ images, sparse: sparse(), settings }], {
+    emit: (ev, [a]) => ev === 'log' && log.push(a),
+  })
+  return { log, summary: result.summary }
+}
+
+// Run `what` at the first call that starts while another is under way.
+function atFirstPair(what) {
+  const hit = { at: null }
+  const fail = (together) => {
+    if (together < 2 || hit.at != null) return
+    hit.at = gpu.seen.length
+    what()
+  }
+  return { hit, fail }
+}
+// The most calls at once in the last maps of the run, started well after the first pair.
+const atTheEnd = () => Math.max(...gpu.seen.slice(-3))
+
+describe('computeDepthMaps with two maps in flight', () => {
+  it('matches two maps at once while nothing fails', async () => {
+    const { summary } = await run(null)
+    expect(atTheEnd()).toBe(2)
+    expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 0])
+  })
+
+  it('goes on one map at a time after a call that was made again, saying so once', async () => {
+    const { hit, fail } = atFirstPair(() => gpu.retried(new Error('out of memory')))
+    const { summary, log } = await run(fail)
+    expect(hit.at).not.toBeNull()
+    expect(atTheEnd()).toBe(1)
+    expect(log.filter((l) => l.includes('one map at a time'))).toHaveLength(1)
+    expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 0])
+  })
+
+  it('computes a map that fails beside another on the CPU and goes on one at a time', async () => {
+    const { fail } = atFirstPair(() => {
+      throw new Error('device hiccup')
+    })
+    const { summary, log } = await run(fail)
+    expect(atTheEnd()).toBe(1)
+    expect([summary.nMaps, summary.gpuFallbacks, summary.backend]).toEqual([7, 1, 'gpu→wasm'])
+    expect(log.some((l) => l.includes('the next tries the GPU again'))).toBe(true)
+  })
+
+  it('stays on the GPU after one lost device that fails both maps under way', async () => {
+    const { hit, fail } = atFirstPair(() => gpu.losses++)
+    const { summary, log } = await run(fail)
+    expect(log.filter((l) => l.includes('GPU error on'))).toHaveLength(2)
+    expect(log.filter((l) => l.includes('stays on the CPU'))).toEqual([])
+    expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 2])
+    expect(gpu.seen.length).toBeGreaterThan(hit.at + 2)
+  })
+})

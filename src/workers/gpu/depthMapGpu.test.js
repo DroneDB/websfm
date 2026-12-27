@@ -7,7 +7,7 @@ const { ensureDevice, lossDetailSoon } = vi.hoisted(() => ({
 }))
 vi.mock('./device.js', () => ({ ensureDevice, lossDetail: () => '', lossDetailSoon }))
 
-const { computeDepthMapGPU, keepSourcePlanes } = await import('./depthMapGpu.js')
+const { computeDepthMapGPU, keepSourcePlanes, watchRetries } = await import('./depthMapGpu.js')
 
 describe('computeDepthMapGPU without a device', () => {
   it('throws, so the map falls back to the CPU instead of being skipped', async () => {
@@ -163,6 +163,41 @@ describe('computeDepthMapGPU with a device that answers', () => {
     expect(next.calls).toBe(3)
   })
 
+  // Two calls on a device that is lost under them; `after` is what the run then gets.
+  const loseTwo = async (after) => {
+    const old = fakeState()
+    ensureDevice.mockImplementation(async () => (old.failing ? after() : old.state))
+    old.hold = true
+    const both = Promise.allSettled([call(), call()])
+    await drained()
+    old.failing = 'gone'
+    old.state.lossInfo = { reason: 'unknown' }
+    old.answer()
+    return both
+  }
+
+  it('says of both calls that the device was lost when no new one comes', async () => {
+    const told = []
+    watchRetries((err) => told.push(err.message))
+    const both = await loseTwo(() => null)
+    expect(both.map((r) => [r.status, r.reason.deviceLost])).toEqual([
+      ['rejected', true],
+      ['rejected', true],
+    ])
+    expect(told).toEqual(['gone', 'gone'])
+    watchRetries(null)
+  })
+
+  it('does not make a call a third time whose second device is lost too', async () => {
+    const next = fakeState()
+    next.failing = 'gone again'
+    next.state.lossInfo = { reason: 'unknown' }
+    const both = await loseTwo(() => next.state)
+    expect(both.map((r) => r.reason.message)).toEqual(['gone again', 'gone again'])
+    expect(both.every((r) => r.reason.deviceLost)).toBe(true)
+    expect(next.calls).toBe(2)
+  })
+
   it('gives the kept planes up and makes a call again whose readback fails', async () => {
     const fake = fakeState()
     ensureDevice.mockResolvedValue(fake.state)
@@ -186,7 +221,7 @@ describe('computeDepthMapGPU with a device that answers', () => {
     fake.failing = 'unmapped'
     const error = await call().catch((e) => e)
     expect(error.message).toBe('unmapped; device lost (unknown)')
-    expect(error.lostDevice).toBe(fake.state.device)
+    expect(error.deviceLost).toBe(true)
   })
 
   it('fails a call that was alone and had no planes kept', async () => {

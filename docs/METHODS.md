@@ -1917,11 +1917,13 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   two maps at once at most, their GPU work one call at a time. Photos, masks and first-pass
   depths stay on the GPU between the calls (`workers/gpu/planeCache.js`, at most
   `depthGpuCacheBytes`), and the first pass keeps each photo's grey plane and mask for the
-  geometric pass, which then decodes none. All of it comes out of what the memory budget
+  geometric pass, which then decodes none, and reads first-pass planes before a map's turn.
+  All of it comes out of what the memory budget
   leaves beside the run's plan (`memBudget.js` `depthRunExtras`), in this order when that is
   small: the planes kept go first, then the helpers, then the second map in flight. A map
   does not depend on any of this. A GPU call that fails with another under way, or with
-  planes kept, is made once more alone, on a new device after a loss; where the browser
+  planes kept, is made once more alone, on a new device after a loss, and the pass then
+  goes on one map at a time, as a run without helpers would; where the browser
   reports finished work late (Firefox), a call keeps the device to its end, so that no
   upload queues behind running passes.
 - **Run order** (`core/dense/depthOrder.js` `depthRunOrder`): which photos are held at once

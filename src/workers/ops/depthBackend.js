@@ -114,14 +114,17 @@ export async function warmUpDepthBackend({ backend, cpuThreads, total, emit }) {
 // computed again on the CPU and the next map tries the GPU again, so one hiccup does not
 // put the rest of a long run on the CPU with Full still on (many times slower). Two errors
 // in a row (a GPU that is gone) keep the rest of the run on the CPU. A lost device is one
-// error, however many maps were on it. The verdict is only ever made worse: a map that was
-// under way meanwhile does not put the run back on the GPU.
+// event of the run, numbered by `bk.losses`: a map that was under way when it was counted
+// (`lossesBefore` below the number now) does not count it again, whatever its own error
+// says. The verdict is only ever made worse: a map that was under way meanwhile does not
+// put the run back on the GPU.
 const GPU_ERRORS_IN_A_ROW = 2
-function gpuErrorOn(bk, img, err, emit) {
+function gpuErrorOn(bk, img, err, emit, lossesBefore) {
   bk.gpuFallbacks++
-  const sameLoss = !!err?.lostDevice && err.lostDevice === bk.lostDevice
-  bk.lostDevice = err?.lostDevice ?? bk.lostDevice
-  bk.gpuErrorsInRow = (bk.gpuErrorsInRow ?? 0) + (sameLoss ? 0 : 1)
+  if ((bk.losses ?? 0) === lossesBefore) {
+    bk.gpuErrorsInRow = (bk.gpuErrorsInRow ?? 0) + 1
+    if (err?.deviceLost) bk.losses = lossesBefore + 1
+  }
   const retry = bk.gpuErrorsInRow < GPU_ERRORS_IN_A_ROW
   emit('log', [
     `Depth maps: GPU error on ${img.name} (${err?.message ?? err}) — this map on the CPU (WASM); ` +
@@ -146,7 +149,8 @@ export async function depthMapOnBackend(bk, job) {
   const { canProbe, settings, emit } = job
   if (bk.probe) bk.backend = undefined
   const tImg = performance.now()
-  const errorsBefore = bk.gpuFallbacks
+  const errorsBefore = bk.gpuFallbacks,
+    lossesBefore = bk.losses ?? 0
   // The probe's CPU map gives up after a pyramid level once it cannot win
   // (core/dense/gpuProbe.js) against what the GPU would take for this map, from its
   // time per pixel and source view.
@@ -174,7 +178,7 @@ export async function depthMapOnBackend(bk, job) {
       dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, gpuRan) : null
     } catch (err) {
       if (!gpuRan) throw err
-      gpuErrorOn(bk, img, err, emit)
+      gpuErrorOn(bk, img, err, emit, lossesBefore)
       gpuFailed = true
       ds = settingsFor(undefined)
       dm = await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds)
@@ -199,7 +203,7 @@ export async function depthMapOnBackend(bk, job) {
       } else if (gpuRan) {
         // A GPU failure mid-run must not abort the whole batch: this map again on the
         // CPU, and the next on the GPU again (gpuErrorOn).
-        gpuErrorOn(bk, img, err, emit)
+        gpuErrorOn(bk, img, err, emit, lossesBefore)
         gpuFailed = true
         // Keep streaming the coarse-to-fine plan log on the retry (validate no
         // longer applies once we've dropped off the GPU path).

@@ -129,36 +129,57 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 // on two maps at once (workers/ops/dense.js) shares the device's error scopes and band
 // timing. A call gives up its turn once all its work, the copy for the readback too, is
 // submitted, so the next one's passes queue behind it while it reads back; `opts.onQueued`
-// is told then.
+// is told then. Not where the browser is slow to report finished work (Firefox): there the
+// next call's uploads would be queued behind running passes, which its staging memory does
+// not stand (upload.js), so the turn is kept to the end.
+//
+// A call that fails with another on the device, or with planes kept on it, is made once
+// more alone: the other is waited for and the kept planes are given up first. A lost device
+// is then a new one.
 let gpuTurn = Promise.resolve()
-// The devices whose loss has failed a call: a lost device fails every call that was on it.
-const lossTaken = new WeakSet()
+const running = new Set() // the calls from their turn to their end: { shared, done }
 
 export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opts = {}) {
+  const args = [refGray, refW, refH, refK, sources, opts]
   try {
-    return await inTurn(refGray, refW, refH, refK, sources, opts)
+    return await inTurn(args, false)
   } catch (err) {
-    // The first call to say so fails, and its map runs on the CPU, as in a run of one map
-    // at a time; another that was on the same device is made again on a new one.
-    if (!err?.lossTaken) throw err
-    return inTurn(refGray, refW, refH, refK, sources, opts)
+    if (!err?.tryAlone) throw err
+    console.warn?.('depth maps: GPU error; trying the call once more, alone', err)
+    return inTurn(args, true)
   }
 }
 
-async function inTurn(refGray, refW, refH, refK, sources, opts) {
+async function inTurn(args, alone) {
   const before = gpuTurn
   let release
   gpuTurn = new Promise((resolve) => (release = resolve))
   await before
   try {
-    return await depthMapNow(refGray, refW, refH, refK, sources, opts, release)
+    if (alone) {
+      await Promise.allSettled([...running].map((c) => c.done))
+      planes.start(0)
+    }
+    const call = { shared: running.size > 0, done: null }
+    for (const other of running) other.shared = true
+    running.add(call)
+    // `early`: give the turn up before the readback, which a call made alone does not.
+    call.done = depthMapNow(...args, (waitMs) => !alone && !waitMs && release())
+    try {
+      return await call.done
+    } catch (err) {
+      if (!alone && (call.shared || planes.bytes > 0) && err instanceof Object) err.tryAlone = true
+      throw err
+    } finally {
+      running.delete(call)
+    }
   } finally {
     release()
   }
 }
 
-// The call itself, in its turn; `release` gives the turn up.
-async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
+// The call itself, in its turn; `queuedAll(waitMs)` once all its GPU work is submitted.
+async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) {
   const state = await ensureDevice()
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
@@ -170,10 +191,8 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
   // error scope a pre-flight throw left open is popped too.
   const owned = []
   const scopes = { open: 0 }
-  let queued = false
-  const onQueued = () => {
-    queued = true
-    release()
+  const onQueued = (waitMs) => {
+    queuedAll(waitMs)
     opts.onQueued?.()
   }
   try {
@@ -187,28 +206,17 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, release) {
     return await depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, given)
   } catch (err) {
     needsDrain.add(state.device)
-    // The browser can reject a readback before it says that the device is lost.
+    // Name why the browser dropped the device, when it did, in the error the log shows; it
+    // can reject a readback before it says that the device is lost.
     const lost = await lossDetailSoon()
-    // The planes kept between calls may be what no longer fits: give them up for the rest
-    // of the run and try this call again without them, while it still has its turn.
-    if (planes.bytes > 0 && !state.lossInfo && !queued) {
-      console.warn?.('depth maps: GPU error with photos kept on the GPU; trying without them', err)
-      planes.start(0)
-    } else {
-      if (state.lossInfo) {
-        if (lossTaken.has(state.device)) err.lossTaken = true
-        lossTaken.add(state.device)
-      }
-      // Name why the browser dropped the device, when it did, in the error the log shows.
-      if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
-      throw err
-    }
+    if (lost && err instanceof Error && !err.message.includes('device lost')) err.message += lost
+    // For the count of GPU errors (workers/ops/depthBackend.js): one loss is one error.
+    if (state.lossInfo && err instanceof Object) err.lostDevice = state.device
+    throw err
   } finally {
     for (const r of owned) r.destroy()
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
   }
-  // Reached only when the call is to be made again without the kept planes.
-  return depthMapNow(refGray, refW, refH, refK, sources, opts, release)
 }
 
 async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, sources, opts) {
@@ -646,7 +654,7 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   enc.copyBufferToBuffer(stateBuf, 0, stateRead, 0, stateBytes)
   enc.copyBufferToBuffer(costBuf, 0, costRead, 0, costBytes)
   device.queue.submit([enc.finish()])
-  onQueued?.()
+  onQueued?.(waitMs)
 
   await Promise.all([stateRead.mapAsync(GPUMapMode.READ), costRead.mapAsync(GPUMapMode.READ)])
   if (batchRows) learn(performance.now() - batchStart)

@@ -20,7 +20,7 @@ import {
 import { rgbaToGray } from '../../core/dense/mvs.js'
 import { scaleAxes } from '../../core/sfm/geometry.js'
 import { depthColor } from '../../core/products/colormap.js'
-import { createMemLedger } from '../../core/dense/memBudget.js'
+import { createMemLedger, keptPhotoBytes } from '../../core/dense/memBudget.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 
 // ── Raster → pinhole frame ──────────────────────────────────────────────────
@@ -313,8 +313,12 @@ export function createKeptRasters() {
       limit = max
     },
     clear,
+    // What the kept photos take.
+    get bytes() {
+      return bytes
+    },
     keep(job, { r, mask, gray }) {
-      const size = gray.length + (mask?.length ?? 0)
+      const size = keptPhotoBytes(gray.length, !!mask)
       const key = srcKey(job.url)
       if (held.has(key) || bytes + size > limit) return
       bytes += size

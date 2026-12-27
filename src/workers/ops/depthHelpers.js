@@ -15,9 +15,11 @@ import { DENSE_TUNING } from '../../core/tuning.js'
 const spawnHelper = () =>
   new Worker(new URL('../depthHelper.worker.js', import.meta.url), { type: 'module', name: 'depth-helper' })
 
-// One helper once its script has loaded, or null when it does not. `timeoutMs` is how long
-// a job or the load may take before the helper counts as dead: a worker that ends itself
-// tells nobody. `onFailure(reason)` is told when a loaded helper dies.
+// One helper once its script has loaded, or null when it does not. A worker that ends
+// itself tells nobody, so a helper that stays silent for `timeoutMs` while it has jobs (or
+// while it loads) counts as dead; each message of it starts the wait again, so that a slow
+// computer does not end a helper that works through its queue. `onFailure(reason)` is told
+// when a loaded helper dies.
 function startHelper(spawn, timeoutMs, onFailure) {
   return new Promise((resolve) => {
     let worker
@@ -26,54 +28,65 @@ function startHelper(spawn, timeoutMs, onFailure) {
     } catch {
       return resolve(null)
     }
-    const pending = new Map() // id → { resolve, reject, timer }
-    let loaded = false
-    const settle = (id) => {
-      const entry = pending.get(id)
-      if (!entry) return null
-      pending.delete(id)
-      clearTimeout(entry.timer)
-      return entry
+    const pending = new Map() // id → { resolve, reject }
+    let loaded = false,
+      silence = null
+    const listen = () => {
+      clearTimeout(silence)
+      silence = null
+      if (!loaded || pending.size) silence = setTimeout(() => fail(`silent for ${timeoutMs / 1000} s`), timeoutMs)
     }
     const fail = (reason) => {
       if (helper.dead) return
       helper.dead = true
-      clearTimeout(loadTimer)
+      clearTimeout(silence)
       worker.terminate()
       if (loaded) onFailure(reason)
       else resolve(null)
-      for (const id of [...pending.keys()]) settle(id).reject(new Error(reason))
+      for (const entry of pending.values()) entry.reject(new Error(reason))
+      pending.clear()
     }
     const helper = {
       pending,
       dead: false,
       post(id, op, job) {
         return new Promise((ok, no) => {
-          const timer = setTimeout(() => fail(`no answer in ${timeoutMs / 1000} s`), timeoutMs)
-          pending.set(id, { resolve: ok, reject: no, timer })
-          worker.postMessage({ id, op, job })
+          pending.set(id, { resolve: ok, reject: no })
+          try {
+            worker.postMessage({ id, op, job })
+          } catch (err) {
+            // A job that cannot be copied: its own failure, not the helper's.
+            pending.delete(id)
+            return no(err)
+          }
+          // Not started again by a new job: that would hide a helper that has died.
+          if (!silence) listen()
         })
       },
       end() {
-        for (const id of [...pending.keys()]) settle(id)
+        clearTimeout(silence)
+        pending.clear()
         worker.terminate()
       },
     }
-    const loadTimer = setTimeout(() => fail('did not load'), timeoutMs)
+    listen()
     worker.onmessage = ({ data }) => {
       if (data.ready) {
         loaded = true
-        clearTimeout(loadTimer)
+        listen()
         return resolve(helper)
       }
-      const entry = settle(data.id)
+      const entry = pending.get(data.id)
+      pending.delete(data.id)
       if (data.ok) entry?.resolve(data.result)
       else entry?.reject(new Error(data.error))
+      listen()
     }
     worker.onerror = (e) => {
       e.preventDefault?.()
       fail(e.message || 'the worker failed')
     }
+    worker.onmessageerror = () => fail('a message of it could not be read')
   })
 }
 

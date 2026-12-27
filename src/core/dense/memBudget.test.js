@@ -19,6 +19,7 @@ import {
   depthMapsUnsavedFor,
   streamedRetainedMaps,
   workingPixels,
+  depthRunExtras,
 } from './memBudget.js'
 
 const GiB = 1024 ** 3
@@ -380,5 +381,32 @@ describe('maps a streamed depth run holds at once', () => {
     // The one being computed and the one being finished, beside those.
     expect(streamedRetainedMaps(0)).toBe(2)
     expect(streamedRetainedMaps(2)).toBe(4)
+  })
+})
+
+describe('depthRunExtras', () => {
+  // Helpers of 100, a second map of 50 + 20, 3 photos kept of 10, planes on the GPU of 40.
+  const wants = {
+    maxHelpers: 3,
+    helperBytes: 100,
+    secondCallBytes: 50,
+    mapBytes: 20,
+    keptWanted: 30,
+    gpuWanted: 40,
+  }
+  it.each([
+    [1000, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, gpuBytes: 40, bytes: 460 }],
+    // The planes kept go first, on the GPU before the photos.
+    [420, { helpers: 3, overlap: true, lag: 2, keptBytes: 30, gpuBytes: 0, bytes: 420 }],
+    [390, { helpers: 3, overlap: true, lag: 2, keptBytes: 0, gpuBytes: 0, bytes: 390 }],
+    // Then the second finished map that may wait, the helpers, and the second map in flight.
+    [370, { helpers: 3, overlap: true, lag: 1, keptBytes: 0, gpuBytes: 0, bytes: 370 }],
+    [270, { helpers: 2, overlap: true, lag: 1, keptBytes: 0, gpuBytes: 0, bytes: 270 }],
+    [170, { helpers: 1, overlap: true, lag: 1, keptBytes: 0, gpuBytes: 0, bytes: 170 }],
+    [130, { helpers: 1, overlap: false, lag: 1, keptBytes: 30, gpuBytes: 0, bytes: 130 }],
+    [99, { helpers: 0, overlap: false, lag: 1, keptBytes: 30, gpuBytes: 40, bytes: 70 }],
+    [-5, { helpers: 0, overlap: false, lag: 1, keptBytes: 0, gpuBytes: 0, bytes: 0 }],
+  ])('out of %i spare bytes', (spare, want) => {
+    expect(depthRunExtras({ spare, ...wants })).toEqual(want)
   })
 })

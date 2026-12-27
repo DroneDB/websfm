@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { createRasterCache, createKeptRasters, prepareRaster } from './depthRasters.js'
 import { rgbaToGray } from '../../core/sfm/geometry.js'
-import { projectDensePeakBytes } from '../../core/dense/memBudget.js'
+import { projectDensePeakBytes, keptPhotoBytes } from '../../core/dense/memBudget.js'
 
 // Three images, each the others' source: every raster is held at once. `kind` per url:
 // 'grey' decodes as RGBA with R = G = B, 'channel' as a grey pyramid's one channel,
@@ -86,8 +86,9 @@ describe('createKeptRasters', () => {
     const rasterize = fakeRasterize({ c: 'colour' })
     const made = await prepareRaster(rasterize, job('c'))
     const kept = createKeptRasters()
-    kept.start(W * H)
+    kept.start(keptPhotoBytes(W * H, false))
     kept.keep(job('c'), made)
+    expect(kept.bytes).toBe(keptPhotoBytes(W * H, false))
     const back = kept.get(job('c'))
     expect(back.gray).toBe(made.gray)
     expect(back.r).toMatchObject({ data: null, width: W, height: H })
@@ -99,7 +100,7 @@ describe('createKeptRasters', () => {
   it('keeps no more than its limit, and nothing once started again', async () => {
     const rasterize = fakeRasterize({ a: 'colour', b: 'colour' })
     const kept = createKeptRasters()
-    kept.start(W * H)
+    kept.start(keptPhotoBytes(W * H, false))
     for (const url of ['a', 'b']) kept.keep(job(url), await prepareRaster(rasterize, job(url)))
     expect(kept.get(job('a'))).not.toBe(null)
     expect(kept.get(job('b'))).toBe(null)

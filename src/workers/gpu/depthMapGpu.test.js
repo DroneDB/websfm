@@ -1,10 +1,10 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // A device lost mid-run: ensureDevice finds none when the next map asks.
 const ensureDevice = vi.hoisted(() => vi.fn(async () => null))
 vi.mock('./device.js', () => ({ ensureDevice, lossDetail: () => '', lossDetailSoon: async () => '' }))
 
-const { computeDepthMapGPU } = await import('./depthMapGpu.js')
+const { computeDepthMapGPU, keepSourcePlanes } = await import('./depthMapGpu.js')
 
 describe('computeDepthMapGPU without a device', () => {
   it('throws, so the map falls back to the CPU instead of being skipped', async () => {
@@ -33,34 +33,154 @@ describe('computeDepthMapGPU called again before it is done', () => {
   })
 })
 
-// A device that answers as far as the first texture, where it fails saying `failure`.
-const deviceFailing = (failure) => ({
-  limits: {},
-  queue: { onSubmittedWorkDone: async () => {} },
-  createShaderModule: () => ({}),
-  createComputePipeline: () => ({}),
-  createSampler: () => ({}),
-  pushErrorScope() {},
-  popErrorScope: async () => null,
-  createTexture() {
-    throw new Error(failure)
-  },
-})
+// A device that runs a whole call. Passes are under way until something waits for the
+// queue; `staged` counts the bytes uploaded meanwhile (upload.js). Readbacks answer at
+// once, or with `hold` when `answer()` says so. `slow` is the browser's wait for finished
+// work in ms: Firefox answers late.
+function fakeState({ slow = 0 } = {}) {
+  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0 }
+  const pending = [] // the readbacks not answered
+  // A timer takes a millisecond at least, which already counts as late.
+  const tick = () => (slow ? new Promise((resolve) => setTimeout(resolve, slow)) : Promise.resolve())
+  const upload = (bytes) => {
+    if (fake.busy && bytes > 1000) fake.staged += bytes
+  }
+  const answerMap = ({ resolve, reject }) => {
+    fake.busy = false
+    if (fake.failing) reject(new Error(fake.failing))
+    else resolve()
+  }
+  const device = {
+    limits: {},
+    createShaderModule: () => ({}),
+    createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
+    createSampler: () => ({}),
+    createBindGroup: () => (fake.calls++, {}),
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createBuffer: ({ size }) => ({
+      destroy() {},
+      unmap() {},
+      getMappedRange: () => new ArrayBuffer(size),
+      mapAsync: () =>
+        new Promise((resolve, reject) => {
+          if (fake.hold) pending.push({ resolve, reject })
+          else setTimeout(() => answerMap({ resolve, reject }), 0)
+        }),
+    }),
+    createCommandEncoder: () => {
+      let compute = false
+      return {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups: () => (compute = true),
+          end() {},
+        }),
+        copyBufferToBuffer() {},
+        copyTextureToTexture() {},
+        finish: () => ({ compute }),
+      }
+    },
+    queue: {
+      writeBuffer: (_b, _o, data, _from, size) => upload(size ?? data.byteLength),
+      writeTexture: (_to, _data, layout, size) => upload(layout.bytesPerRow * size.height),
+      submit: (buffers) => {
+        if (buffers.some((b) => b.compute)) fake.busy = true
+      },
+      onSubmittedWorkDone: async () => {
+        await tick()
+        fake.busy = false
+      },
+    },
+  }
+  fake.state = { device, lossInfo: null }
+  fake.pending = () => pending.length
+  fake.answer = () => pending.splice(0).forEach(answerMap)
+  return fake
+}
 
-describe('computeDepthMapGPU on a device that is lost with two calls on it', () => {
-  it('fails the first and makes the second again on a new device', async () => {
+const gray = new Uint8Array(64 * 64)
+const K = { fx: 60, fy: 60, cx: 32, cy: 32 }
+const source = {
+  gray,
+  w: 64,
+  h: 64,
+  K,
+  R: [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ],
+  t: [0.1, 0, 0],
+}
+const call = () => computeDepthMapGPU(gray, 64, 64, K, [source], { depthMin: 1, depthMax: 2, iterations: 1 })
+const until = async (done) => {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+describe('computeDepthMapGPU with a device that answers', () => {
+  beforeEach(() => {
     vi.stubGlobal('GPUTextureUsage', {})
-    const gray = new Uint8Array(16)
-    const K = { fx: 4, fy: 4, cx: 2, cy: 2 }
-    const call = () => computeDepthMapGPU(gray, 4, 4, K, [{ gray, w: 4, h: 4, K }], { depthMin: 1, depthMax: 2 })
-    const lost = { device: deviceFailing('on the lost one'), lossInfo: { reason: 'unknown' } }
+    vi.stubGlobal('GPUBufferUsage', {})
+    vi.stubGlobal('GPUMapMode', {})
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
     ensureDevice.mockReset()
-    ensureDevice.mockResolvedValueOnce(lost).mockResolvedValueOnce(lost)
-    ensureDevice.mockResolvedValue({ device: deviceFailing('on the new one'), lossInfo: null })
-    const [first, second] = await Promise.allSettled([call(), call()])
-    expect(first.reason.message).toBe('on the lost one')
-    expect(second.reason.message).toBe('on the new one')
-    expect(ensureDevice).toHaveBeenCalledTimes(3)
+    keepSourcePlanes(0)
+  })
+  afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('makes both calls again on a new device when one is lost under them, and stays on it', async () => {
+    const old = fakeState(),
+      next = fakeState()
+    ensureDevice.mockImplementation(async () => (old.failing ? next.state : old.state))
+    old.hold = true
+    const both = Promise.all([call(), call()])
+    await until(() => old.pending() === 4) // both read back: two buffers each
+    old.failing = 'gone'
+    old.state.lossInfo = { reason: 'unknown' }
+    old.answer()
+    for (const dm of await both) expect(dm.depth).toHaveLength(64 * 64)
+    expect((await call()).depth).toHaveLength(64 * 64)
+    expect(next.calls).toBe(3)
+  })
+
+  it('gives the kept planes up and makes a call again whose readback fails', async () => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    keepSourcePlanes(1e6)
+    fake.hold = true
+    const one = call()
+    await until(() => fake.pending() === 2)
+    fake.failing = 'out of memory'
+    fake.answer()
+    fake.failing = null
+    fake.hold = false
+    expect((await one).depth).toHaveLength(64 * 64)
+    expect(fake.calls).toBe(2)
+  })
+
+  it('fails a call that was alone and had no planes kept', async () => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    fake.failing = 'bad'
+    await expect(call()).rejects.toThrow('bad')
+    expect(fake.calls).toBe(1)
+  })
+
+  // The next call's uploads may queue behind the passes of the one before only where the
+  // browser reports finished work at once.
+  it.each([
+    ['at once', 0, true],
+    ['late', 5, false],
+  ])('uploads behind running passes where finished work is reported %s: %#', async (_, slow, behind) => {
+    const fake = fakeState({ slow })
+    ensureDevice.mockResolvedValue(fake.state)
+    await Promise.all([call(), call(), call()])
+    expect(fake.staged > 0).toBe(behind)
   })
 })

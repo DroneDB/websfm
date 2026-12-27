@@ -584,7 +584,7 @@ export function createDetection({
         try {
           await whenComputeReady(img)
           const res = await detectKeypoints(
-            computeSourceOf(img),
+            photoSourceOf(img),
             { ...replayDetectSettings(img), mask: img.mask?.blob ?? null },
             { onLog: (text, level = 'info') => log(text, level, 'Detection') },
           )

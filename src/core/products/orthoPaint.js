@@ -36,7 +36,6 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
         msums: mbs.sums.subarray(0, n * 4).fill(0),
         fallback: mbs.fallback.subarray(0, n * 3),
         flags: mbs.flags.subarray(0, n).fill(0),
-        dist: mbs.dist.subarray(0, n),
       })
       a.step = { P: [0, 0, 0], g: {}, px: new Float32Array(4) }
       a.viewWin = { ...win, sums: win.msums }

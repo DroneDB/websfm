@@ -5,6 +5,7 @@
 import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
+import { ORTHO_GPU_STAGING_BYTES, orthoGpuWorkerBytes, orthoGpuWorkers } from '../../core/products/orthoWarp.js'
 import {
   describeLabelFit,
   fitOrthoLabels,
@@ -21,7 +22,14 @@ import { orthoSpill } from '../../utils/opfs/orthoSpill.js'
 import { isPyramid } from '../rasterSource.js'
 import { sharedArrays } from '../../core/bigArray.js'
 import { RASTER_TUNING } from '../../core/tuning.js'
-import { MAX_SEAM_CELLS, gainStep, surveyOwnColour, surveyStepCells } from '../../core/products/orthoMosaic.js'
+import {
+  MAX_SEAM_CELLS,
+  gainStep,
+  mosaicMode,
+  orthoHalo,
+  surveyOwnColour,
+  surveyStepCells,
+} from '../../core/products/orthoMosaic.js'
 import { makeSampleMap } from '../../core/sfm/displayFrame.js'
 import { packRgb } from '../../core/products/undistort.js'
 import { describeOrthoStats, createOrthoStats } from '../../core/eval/orthoStats.js'
@@ -221,7 +229,9 @@ function shareGrid({ data, mask, ...grid }) {
 // most of an ortho's time).
 const ORTHO_SURFACE_SHARE = 0.1
 
-export function makeOrthoOps({ rasterize } = {}) {
+// `openBlend` (injected): → the GPU's painter of the multiband blend, or null without a GPU
+// (workers/gpu/orthoBlendGpu.js openOrthoBlend).
+export function makeOrthoOps({ rasterize, openBlend = null } = {}) {
   // This worker's open operations, for the page to ask when the run stands still
   // (core/products/orthoWatch.js): every wait for the browser, the page or another worker.
   const open = createOpenWork()
@@ -428,8 +438,14 @@ export function makeOrthoOps({ rasterize } = {}) {
     // and its own colour where it has no photo (a photo that fails to decode adds its own).
     const cost = needsCost(settings)
     const mapBytes = (m) => m.width * m.height * (4 + (cost ? 4 : 0) + (rasterize && photoOf.has(m.uuid) ? 0 : 3))
-    const memory = plan?.memory ?? planMemory()
-    function planMemory() {
+    // The blend may run on the GPU: a multiband mosaic that reads no matching cost. Its
+    // blocks are then painted one at a time, by no more workers than the GPU's memory holds.
+    const wantsGpu = !plan && !!openBlend && !!settings.useGpu && mosaicMode(settings).multiband && !needsCost(settings)
+    const gpu = wantsGpu && (await gpuAnswers())
+    if (wantsGpu)
+      say(gpu ? 'Orthophoto: colours are blended on the GPU' : 'Orthophoto: no GPU; colours are blended on the CPU')
+    const memory = plan?.memory ?? planMemory(gpu)
+    function planMemory(gpu) {
       const sum = (list) => list.reduce((n, v) => n + v, 0),
         most = (list) => list.reduce((n, v) => Math.max(n, v), 0)
       const surveys = settings.blend === 'mosaic' && (settings.colourBalance || settings.seamline === 'graphcut')
@@ -439,9 +455,15 @@ export function makeOrthoOps({ rasterize } = {}) {
       const perPoint = gainStep(width, height) ** 2 // cells
       const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : Infinity
       const cells = built.grid.width * built.grid.height
+      let workersAtMost = Math.max(1, split)
+      if (gpu) {
+        const mode = mosaicMode(settings)
+        const halo = orthoHalo({ width, height, ...settings })
+        workersAtMost = Math.min(workersAtMost, orthoGpuWorkers(orthoGpuWorkerBytes(normalBlock, halo, mode.align)))
+      }
       const fit = planOrthoMemory({
         budget,
-        most: Math.max(1, split),
+        most: workersAtMost,
         split: split > 0,
         width,
         height,
@@ -451,7 +473,9 @@ export function makeOrthoOps({ rasterize } = {}) {
         surface: cells * 5,
         setup,
         // The maps of a project whose depth maps are not saved: this worker got a copy of them.
-        fixed: streamed ? 0 : sum(maps.map((m) => m.width * m.height * 11)),
+        fixed:
+          (streamed ? 0 : sum(maps.map((m) => m.width * m.height * 11))) +
+          (gpu ? workersAtMost * ORTHO_GPU_STAGING_BYTES : 0),
         preview: Math.min(width, PREVIEW_MAX) * Math.min(height, PREVIEW_MAX) * 4,
         marks: needsBytes(maps),
         map: streamed ? most(maps.map(mapBytes)) : 0,
@@ -475,6 +499,8 @@ export function makeOrthoOps({ rasterize } = {}) {
         prefetch: RASTER_TUNING.orthoPhotoPrefetch,
         waiting: RASTER_TUNING.orthoBlocksWaiting,
       })
+      // What the GPU takes beside the plan may be what does not fit: the CPU then.
+      if (!fit.ok && gpu) return planMemory(false)
       if (!fit.ok) throw userError(memoryRefusal('ortho', fit.needBytes, budget, 'ortho'))
       const { parts, ...rest } = fit.plan
       say(
@@ -492,7 +518,7 @@ export function makeOrthoOps({ rasterize } = {}) {
           `; ${pluralize(rest.workers, 'worker')}, blocks of ${rest.blockSize}², ` +
           `${pluralize(rest.photoPrefetch, 'photo')} decoded ahead`,
       )
-      return { ...rest, normalBlock }
+      return { ...rest, normalBlock, gpu }
     }
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
@@ -545,7 +571,7 @@ export function makeOrthoOps({ rasterize } = {}) {
     photoExpected: (mi, need) => photoCutBytes(ctx, mi, need),
     mapsResident: !ctx.streamed,
     photoPrefetch: ctx.memory.photoPrefetch,
-    groupBlocks: ctx.settings.groupBlocks ?? 'auto',
+    groupBlocks: ctx.memory.gpu ? 1 : (ctx.settings.groupBlocks ?? 'auto'),
     blockBytes: ctx.memory.blockBytes,
     entryBytes: ctx.maps.reduce((n, m) => Math.max(n, ctx.mapBytes(m)), 0),
     // Each photo's EXIF exposure, which the colour balance centres its gains on.
@@ -829,6 +855,20 @@ export function makeOrthoOps({ rasterize } = {}) {
     }
   }
 
+  // Whether this worker can open a GPU painter.
+  async function gpuAnswers() {
+    const blend = await openBlend()
+    blend?.destroy()
+    return !!blend
+  }
+  // A run's GPU painter for `orthorectifyTiled`, or null; destroyed by the caller.
+  async function openPainter(ctx) {
+    if (!ctx.memory.gpu) return null
+    const painter = await openBlend()
+    if (!painter) ctx.warn('no GPU on this worker; its colours are blended on the CPU')
+    return painter
+  }
+
   async function generateOrtho([input], { emit }) {
     const ctx = await orthoSetup(input, emit)
     reserve(emit, ctx.memory, 0)
@@ -838,6 +878,7 @@ export function makeOrthoOps({ rasterize } = {}) {
     const from = ctx.built.label === 'mesh' ? ORTHO_SURFACE_SHARE : 0
     emit('progress', [0, 1, msg('progress.label.orthorectifying'), from, 'orthorectify'])
     const prog = orthoProgress(emit, from)
+    const painter = await openPainter(ctx)
     const res = await orthorectifyTiled(
       ctx.built.grid,
       ctx.geom,
@@ -846,6 +887,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       ctx.frame.toSfm,
       orthoTiledOpts(ctx),
       {
+        painter,
         loadImage: ctx.loadImage,
         loadStatsImage: ctx.loadStatsImage,
         spill: ctx.spill,
@@ -869,7 +911,7 @@ export function makeOrthoOps({ rasterize } = {}) {
           prog.blockDone()
         },
       },
-    )
+    ).finally(() => painter?.destroy())
     const result = await orthoSummary(
       ctx,
       builder,
@@ -1052,6 +1094,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       filesBytes,
       warn: ctx.warn,
     })
+    const painter = await openPainter(ctx)
     try {
       const res = await orthorectifyTiled(
         ctx.built.grid,
@@ -1066,6 +1109,8 @@ export function makeOrthoOps({ rasterize } = {}) {
           users: mosaic?.users,
         },
         {
+          painter,
+          warn: ctx.warn,
           photos,
           onProgress: (d, t) => emit('progress', [d, t]),
           onBlock: async (b) => {
@@ -1087,6 +1132,7 @@ export function makeOrthoOps({ rasterize } = {}) {
       store = null
       throw err
     } finally {
+      painter?.destroy()
       shareReplies.delete(token)
     }
   }

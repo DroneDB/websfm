@@ -1,4 +1,4 @@
-# workers/gpu — WebGPU backends (depth maps, brute-force matching)
+# workers/gpu — WebGPU backends (depth maps, brute-force matching, orthophoto blend)
 
 Automatically preferred when WebGPU is exposed, with a persisted user opt-out.
 PatchMatch runs at ~0.1 s/img here versus minutes on the WASM CPU path. Worker-only:
@@ -67,6 +67,25 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
 - The store-side router (`stores/matching/gpuMatchRun.js`) validates the first
   full and first subset-gate match of each run against WASM, moves the run to
   WASM on a failed check, and falls back per pair on any error.
+
+## Multiband orthophoto (`orthoBlendGpu.js` + `orthoSample.wgsl`, `orthoPyramid.wgsl`)
+
+The GPU painter of `core/products/orthoPaint.js`: a block's colour passes, chosen with the
+same "Use GPU" setting. Labels, seams, gains, chamfer distances, photo decodes and the
+GeoTIFF stay on the CPU.
+
+- **Two kernels, one algorithm**, as for PatchMatch: `orthoSample.wgsl` mirrors `mapSight`,
+  `blendFromMap` and `sampleCut`, `orthoPyramid.wgsl` mirrors `multiband.js`. Change both.
+- **Single precision from the cell on.** The frame's affine and the map's pose are composed
+  in double precision per window tile (`orthoWarp.js`), and the lens warp is a lattice of
+  one node every 8 depth-map pixels, so one kernel serves every lens model. The result is
+  close to the CPU's, not equal to it: compare a run only with one on the same processor.
+- **A group the GPU cannot paint starts over on the CPU** (`PaintFailed`): a tile that
+  needs the exact frame, a photo that cannot be read, a buffer past the device's limit, a
+  refused allocation, a lost device (after which every group runs on the CPU). A sample
+  outside a photo's cut is reported by the shader and takes the CPU path's `CutMiss`.
+- **Workers**: each has its own device and buffers, so the run's worker count is capped by
+  `orthoGpuWorkers`; blocks are painted one at a time (no block groups).
 
 ## Testing
 

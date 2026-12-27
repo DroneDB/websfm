@@ -9,22 +9,24 @@ const W = 260,
   H = 110,
   w = 300,
   h = 150
+// (a plan that splits the run takes the surface's grid)
+const dem = () => ({
+  kind: 'dem',
+  grid: {
+    width: W,
+    height: H,
+    gsd: 1,
+    originX: -W / 2,
+    originY: H / 2,
+    data: new Float32Array(W * H),
+    mask: new Uint8Array(W * H).fill(1),
+    frame: { origin: [0, 0, 0], east: [1, 0, 0], north: [0, 1, 0], up: [0, 0, 1], crs: 'local', unit: 'm' },
+  },
+})
 const input = {
   streamed: true,
   spillFolder: null,
-  surface: {
-    kind: 'dem',
-    grid: {
-      width: W,
-      height: H,
-      gsd: 1,
-      originX: -W / 2,
-      originY: H / 2,
-      data: new Float32Array(W * H),
-      mask: new Uint8Array(W * H).fill(1),
-      frame: { origin: [0, 0, 0], east: [1, 0, 0], north: [0, 1, 0], up: [0, 0, 1], crs: 'local', unit: 'm' },
-    },
-  },
+  surface: dem(),
   maps: [
     {
       uuid: 'a',
@@ -101,4 +103,19 @@ describe('a share of a split orthophoto', () => {
     // Nobody listens for that share any more.
     expect(await ops.orthoReply(['t', { written: true }])).toEqual({ result: false })
   }, 60_000)
+})
+
+describe('where the multiband blend runs', () => {
+  const mosaic = { ...input.settings, blend: 'mosaic', seamBlend: 'multiband', useGpu: true }
+
+  it.each([
+    ['on the GPU, a block at a time, where one answers', { destroy: vi.fn() }, mosaic, true],
+    ['on the CPU without one', null, mosaic, false],
+    ['on the CPU when the compute setting says so', { destroy: vi.fn() }, { ...mosaic, useGpu: false }, false],
+  ])('%s', async (_, blend, settings, gpu) => {
+    const ops = makeOrthoOps({ openBlend: async () => blend })
+    const { result } = await ops.orthoPlan([{ ...input, surface: dem(), settings }], { emit: () => {} })
+    expect(result.plan.memory.gpu).toBe(gpu)
+    if (gpu) expect(result.plan.groupBlocks).toBe(1)
+  })
 })

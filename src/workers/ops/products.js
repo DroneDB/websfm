@@ -4,9 +4,11 @@
 
 import { makeDemOps } from './dem.js'
 import { makeOrthoOps } from './ortho.js'
+import { openOrthoBlend } from '../gpu/orthoBlendGpu.js'
 import { makeRasterToolOps } from './rasterTools.js'
 
-// `rasterize` (injected) decodes the ortho's source photos.
+// `rasterize` (injected) decodes the ortho's source photos; the ortho may blend them on the
+// GPU (../gpu/orthoBlendGpu.js).
 export function makeProductsOps({ rasterize } = {}) {
-  return { ...makeDemOps(), ...makeOrthoOps({ rasterize }), ...makeRasterToolOps() }
+  return { ...makeDemOps(), ...makeOrthoOps({ rasterize, openBlend: openOrthoBlend }), ...makeRasterToolOps() }
 }

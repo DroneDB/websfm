@@ -3,6 +3,7 @@ import { orthorectify, orthorectifyStreamed, orthorectifyTiled, orthoTiledWorkin
 import { smoothLabels, chamferTo, mosaicSeamCells, orthoHalo } from './orthoMosaic.js'
 import { chooseGroupSize } from './orthoPlan.js'
 import { NO_LABEL } from './orthoWindow.js'
+import { PaintFailed } from './orthoPaint.js'
 import { srgbToLinear, linearToSrgb } from './colourGains.js'
 import { resampledGeometry } from './surface.js'
 import { packRgb } from './undistort.js'
@@ -801,6 +802,48 @@ describe('the mosaic survey without photo decodes (P6)', () => {
     expect(res.surveyFromMapRgb).toBe(2)
     expect(statsCalls).toBe(0)
     expect(res.mosaic.balance.images).toBe(2)
+  })
+})
+
+describe('a painter other than the CPU one', () => {
+  const opts = { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 2, blockSize: 11 }
+  const maps = () => [nadirMap(-2, [200, 40, 40]), nadirMap(2, [40, 40, 200])]
+
+  it('hands a group it cannot paint to the CPU, which gives its own bits', async () => {
+    const plain = await run(plane(40, 24), maps(), opts)
+    const warnings = []
+    let groups = 0
+    // fails in the middle of each group, once the labels are settled and a map is read
+    const painter = {
+      paint: () => ({
+        open() {},
+        colour() {},
+        async effective() {
+          groups++
+          throw new PaintFailed('no room')
+        },
+      }),
+    }
+    const res = await run(plane(40, 24), maps(), opts, { painter, warn: (text) => warnings.push(text) })
+    expect(groups).toBeGreaterThan(1)
+    expect(warnings).toEqual(['blending on the CPU: no room'])
+    expect(Buffer.from(res.rgba).equals(Buffer.from(plain.rgba))).toBe(true)
+    expect([...res.labels]).toEqual([...plain.labels])
+  })
+
+  it('is not asked again once its device is lost', async () => {
+    let groups = 0
+    const painter = {
+      paint: () => ({
+        open() {
+          groups++
+          throw Object.assign(new PaintFailed('the device is lost'), { lost: true })
+        },
+      }),
+    }
+    const res = await run(plane(40, 24), maps(), opts, { painter })
+    expect(groups).toBe(1)
+    expect(res.covered).toBeGreaterThan(0)
   })
 })
 

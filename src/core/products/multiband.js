@@ -134,7 +134,7 @@ function expandCell(src, row, sw, tmp, t, dw, m) {
 }
 
 // Level offsets and sizes of a pyramid over w × h.
-function layout(w, h, levels) {
+export function pyramidLayout(w, h, levels) {
   const dims = [],
     off = []
   let o = 0
@@ -153,7 +153,7 @@ function layout(w, h, levels) {
 // (its mask and one channel's pyramid, an expand, the separable pass) — about
 // 7 · 4/3 + 2 floats per cell (MULTIBAND_BYTES_PER_CELL).
 export function createMultiband(maxW, maxH, levels = MULTIBAND_LEVELS) {
-  const pyr = layout(maxW, maxH, levels).size,
+  const pyr = pyramidLayout(maxW, maxH, levels).size,
     maxCells = maxW * maxH
   return {
     levels,
@@ -173,7 +173,7 @@ export const MULTIBAND_BYTES_PER_CELL = 4 * ((4 / 3) * 7 + 2)
 // Start a window of ew × eh cells with its label plane (stride ew; `none` = no label).
 export function multibandBegin(mb, ew, eh, labels, none) {
   const L = mb.levels,
-    lay = layout(ew, eh, L)
+    lay = pyramidLayout(ew, eh, L)
   mb.win = { ew, eh, lay }
   const { V, EV, tmp } = mb
   for (let i = 0, n = ew * eh; i < n; i++) V[i] = labels[i] !== none ? 1 : 0
@@ -195,7 +195,7 @@ export function multibandBegin(mb, ew, eh, labels, none) {
 export function multibandAdd(mb, bx0, by0, bw, bh, d, labels, j) {
   const L = mb.levels,
     { lay, ew } = mb.win,
-    box = layout(bw, bh, L)
+    box = pyramidLayout(bw, bh, L)
   const { V, EV, M, N, E, tmp, acc } = mb
   for (let r = 0, i = 0; r < bh; r++) {
     const row = (by0 + r) * ew + bx0

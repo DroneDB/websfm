@@ -877,6 +877,7 @@ async function colourGroup(active, ctx) {
       { ew, eh } = b,
       k = b.maps.length
     win.raw = st.mb.raw.subarray(0, n)
+    win.dist = st.mb.dist.subarray(0, n) // every painter's, for chamferTo
     settleLabels(a, seams)
     // Each map's box: its region grown by the seam band, joined with the cells it
     // holds as the pass-1 fallback.

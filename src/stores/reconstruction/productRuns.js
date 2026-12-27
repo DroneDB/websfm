@@ -63,6 +63,7 @@ import { render } from '../../core/i18n/index.js'
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import { exposureOf } from '../../core/products/colourGains.js'
 import { withMemoryStep, stepSettings, showRefusal, pageHeld } from '../memory.js'
+import { useComputeSettings } from '../../composables/useComputeSettings.js'
 
 // Generating the computed rasters, split out of useReconstructionStore: the DEM
 // from the densest cloud and the orthophoto over a DEM or mesh surface, each in
@@ -655,8 +656,13 @@ export function createProductRuns({
   // Orthorectify a surface using the cached depth maps (occlusion via their depth
   // planes, colour from their RGB planes). Needs depth maps and a surface — which
   // is a DEM only when the user picks one (see orthoSurfaces).
-  const generateOrtho = (settings = {}, onProgress) =>
-    withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress))
+  const generateOrtho = (settings = {}, onProgress) => {
+    // The blend may run on the GPU, as the compute setting says.
+    const useGpu = settings.useGpu ?? useComputeSettings().useGpu.value
+    return withMemoryStep('ortho', { ...settings, useGpu }, { gpu: !!useGpu, source: 'Products' }, (step) =>
+      runOrthoStage(step, onProgress),
+    )
+  }
 
   async function runOrthoStage(step, onProgress) {
     const settings = step.settings

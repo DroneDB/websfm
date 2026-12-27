@@ -522,10 +522,11 @@ function leastLoadedSlot(pool, avoid) {
   return best
 }
 
-// The workers of a threaded mesh solve (ops/meshThreads.js) stand for up to 4 s after its
-// worker's answer or a Cancel, with its heap of up to 4 GB. They share this tab's lock until
-// they end, and a foreground job goes to its worker only then: a Cancel is over at once, and
-// the next step waits before it takes any memory. While a solve runs nothing waits for it.
+// The workers of a threaded mesh solve (ops/meshThreads.js) end some ms after its answer, but
+// stand for up to 4 s after a Cancel, with its heap of up to 4 GB. They share this tab's lock
+// until they end, and a foreground job goes to its worker only then: a Cancel is over at
+// once, and the next step waits before it takes any memory. While a solve runs nothing waits
+// for it.
 const SOLVE_LOCK = `mesh-threads-${crypto.randomUUID()}`
 // Against a browser that never ends one: the next step then goes on beside it.
 const SOLVE_LIMIT_MS = 30_000
@@ -547,16 +548,7 @@ function solvesEnded() {
 function call(
   op,
   args,
-  {
-    transfer = [],
-    onEvent,
-    onTiming,
-    worker: pinned,
-    avoid,
-    background = BACKGROUND_OPS.has(op),
-    signal,
-    besideSolve = false,
-  } = {},
+  { transfer = [], onEvent, onTiming, worker: pinned, avoid, background = BACKGROUND_OPS.has(op), signal } = {},
 ) {
   if (signal?.aborted) return Promise.reject(signal.reason)
   if (pendingCancel !== null && !background) {
@@ -618,7 +610,7 @@ function call(
         entry.reject(err)
       }
     }
-    const wait = background || besideSolve ? null : solvesEnded()
+    const wait = background ? null : solvesEnded()
     if (wait) wait.then(post)
     else post()
   })
@@ -989,10 +981,9 @@ export function buildPyramid(blob, { onProgress } = {}) {
 // the { onLog, onProgress } hooks to the worker's event stream.
 // Any other event goes to `onEvent(ev, args)` (Stage A's per-map 'map' stream).
 // `worker` pins the call to one pool slot (a caller spreading one job over the pool).
-function streamingOp(op, own = {}) {
+function streamingOp(op) {
   return (input, { onLog, onProgress, onEvent, transfer = [], worker, background, signal } = {}) =>
     call(op, [input], {
-      ...own,
       transfer,
       worker,
       background,
@@ -1167,9 +1158,7 @@ export const meshify = (input, options) => meshifyOp({ ...input, lock: SOLVE_LOC
 export const meshPrepare = streamingOp('meshPrepare')
 const meshTileOp = streamingOp('meshTile')
 export const meshTile = (input, options) => meshTileOp({ ...input, lock: SOLVE_LOCK }, options)
-// (its colouring takes a small part of what the step still has reserved for the solve: it
-// does not wait for the solve's workers to end)
-export const meshFinish = streamingOp('meshFinish', { besideSolve: true })
+export const meshFinish = streamingOp('meshFinish')
 // Mesh texture (workers/ops/texture.js), split over the pool by
 // stores/reconstruction/meshTexture.js: begin, layout, add and finish on the worker that
 // holds the run (pinned), the visibility and the bake in shares of the views.

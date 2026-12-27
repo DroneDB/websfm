@@ -39,8 +39,7 @@ const spawn = () => new Worker(new URL('./meshThreads.worker.js', import.meta.ur
  * start, a thread or the solver stopped, with the reason, once its workers have ended.
  * `heapBytes`, on the error too where it is known: what the module's memory took, which no
  * other worker sees. `standing` on the error: they had not ended after END_LIMIT_MS, and hold
- * it still. After a solve that succeeded they still end: the page waits for the lock before
- * its next step.
+ * it still. After a solve that succeeded they end by themselves, some ms after its answer.
  */
 export async function solveOnThreads(args, { threads, emit, lock, startMs = START_MS, makeWorker = spawn }) {
   // Shared here until the solver shares it: at no moment is there a solver and a free lock.

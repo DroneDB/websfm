@@ -101,3 +101,38 @@ test('the threaded Poisson build gives the same mesh on 2 and on 8 threads', asy
   expect(r.bytes).toBeGreaterThan(1000)
   expect(r.same).toEqual([true, true])
 })
+
+// A worker blocked in a wait is ended only by force, seconds later, and holds the heap until
+// then. (A pool that does not end hangs here.)
+test('every thread of the mesh pool returns when the pool ends', async ({ page }) => {
+  await page.goto('/tests/browser/harness.html')
+  const returned = await page.evaluate(async () => {
+    // Pool threads and their owner run on workers: a page may not wait.
+    const at = `${location.origin}/src/wasm/mesh-mt`
+    const script = (body) =>
+      URL.createObjectURL(
+        new Blob([`import init, * as wasm from '${at}/mesh.js'\n${body}`], { type: 'text/javascript' }),
+      )
+    const thread = script(`onmessage = async ({ data }) => {
+      await init({ module_or_path: data.module, memory: data.memory })
+      postMessage('ready')
+      wasm.pool_thread()
+      new BroadcastChannel('returned').postMessage(1)
+    }
+    postMessage('loaded')`)
+    const owner = script(`const module = await WebAssembly.compileStreaming(fetch('${at}/mesh_bg.wasm'))
+      const { memory } = await init({ module_or_path: module })
+      self.threads = await Promise.all([1, 2, 3].map(() => new Promise((ok) => {
+        const w = new Worker('${thread}', { type: 'module' })
+        w.onmessage = ({ data }) => (data === 'loaded' ? w.postMessage({ module, memory }) : ok(w))
+      })))
+      wasm.pool_new(3)
+      wasm.pool_end()`)
+    let n = 0
+    const channel = new BroadcastChannel('returned')
+    const all = new Promise((resolve) => (channel.onmessage = () => ++n === 3 && resolve(n)))
+    window.owner = new Worker(owner, { type: 'module' })
+    return all
+  })
+  expect(returned).toBe(3)
+})

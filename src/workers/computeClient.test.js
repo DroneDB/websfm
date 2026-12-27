@@ -318,7 +318,7 @@ describe('the first job after a threaded mesh solve', () => {
     const next = client.demTool({}, {}).catch((e) => e)
     const given = client.demTool({}, {}).catch((e) => e)
     await navigator.locks.request('another', () => {})
-    expect([sent('meshFinish'), sent('buildPyramid'), sent('demTool')]).toEqual([1, 1, 0])
+    expect([sent('meshFinish'), sent('buildPyramid'), sent('demTool')]).toEqual([0, 1, 0])
     gone()
     await vi.waitFor(() => expect(sent('demTool')).toBe(2))
     client.terminateAll('reset for this test')

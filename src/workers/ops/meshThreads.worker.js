@@ -2,6 +2,8 @@
 // the staged solve and starts one worker for each thread of its pool, and those threads. All
 // share one module and its memory, and the solve's `lock`, which each holds from
 // before it has that memory until it ends: free, it says that the heap is let go of.
+// A worker that is blocked in a wait ends only by force, seconds later: so the pool ends with
+// the solve, and each worker closes itself once it has nothing left to do.
 
 import { shareLockForLife } from '../../utils/heldLock.js'
 import { stagedPoisson } from './meshSolve.js'
@@ -20,7 +22,7 @@ const why = (wasm, err) => {
 const threadFailed = (failures, why, memory) =>
   new BroadcastChannel(failures).postMessage({ why, heapBytes: memory.buffer.byteLength })
 
-// A thread of the pool: runs until its worker ends, or a trap. Its caller hears of a trap,
+// A thread of the pool: runs until the pool ends, or a trap. Its caller hears of a trap,
 // and of a start that fails, from the channel `failures`: the solver waits for the thread and reads
 // nothing.
 async function runThread({ module, memory, failures }) {
@@ -29,6 +31,7 @@ async function runThread({ module, memory, failures }) {
   self.postMessage({ started: true })
   try {
     wasm.pool_thread()
+    self.close()
   } catch (err) {
     threadFailed(failures, why(wasm, err), memory)
   }
@@ -60,7 +63,10 @@ async function solve({ args, threads, lock, failures }) {
     wasm.pool_new(threads)
     self.postMessage({ started: true })
     const solved = stagedPoisson((ev, evArgs) => self.postMessage({ ev, args: evArgs }), wasm)(args)
+    // Before the answer, so that a panic in it is told like any other.
+    wasm.pool_end()
     self.postMessage({ solved, heapBytes: memory.buffer.byteLength }, [solved.bytes.buffer, solved.stats.buffer])
+    self.close()
   } catch (err) {
     self.postMessage({ error: why(wasm, err), heapBytes: memory.buffer.byteLength })
   }

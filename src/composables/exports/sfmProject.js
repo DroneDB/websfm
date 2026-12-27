@@ -9,7 +9,7 @@ import { buildColmapModel, serializeColmapModelBinParts, serializeColmapModelPar
 import { downloadBlob } from '../../utils/download.js'
 import { partsToBlob } from '../../utils/blobParts.js'
 import { buildNvmParts, buildOpenMvg } from '../../core/io/sfmInterop.js'
-import { rootSiftToU8, siftDescNorm, toMatchSpace } from '../../core/features/siftDescriptors.js'
+import { rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import * as opfs from '../../utils/opfs.js'
 import { imageIdsToPairId } from '../../core/io/colmapDatabase.js'
 import { disposeColmapDatabase, exportColmapDatabase } from '../../workers/colmapDbClient.js'
@@ -265,11 +265,9 @@ export function createSfmProjectExports({
         exportImages.map(async (im, i) => {
           const source = imgByUuid.get(im.uuid)
           let descriptors = null
-          if (source && siftDescNorm(source) != null) {
-            const stored = source.descriptors ?? (projectId ? await opfs.loadDescriptors(projectId, im.uuid) : null)
-            const root = toMatchSpace(stored, source)
-            // Stored bytes are COLMAP's encoding already and go as they are; older
-            // float descriptors are rounded by the same rule.
+          if (source && (source.detector ?? 'sift') === 'sift') {
+            const root = source.descriptors ?? (projectId ? await opfs.loadDescriptors(projectId, im.uuid) : null)
+            // Stored bytes are COLMAP's encoding already and go as they are.
             if (root?.length === im.keypoints.length * 128) descriptors = rootSiftToU8(root)
           }
           return { imageId: model.images[i].imageId, keypoints: im.keypoints, descriptors }

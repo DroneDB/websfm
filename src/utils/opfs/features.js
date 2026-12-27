@@ -88,11 +88,10 @@ export async function loadColors(projectId, uuid) {
 
 // ── Descriptors ───────────────────────────────────────────────────────────────
 // descriptors/{uuid}.u8: SIFT as uint8 RootSIFT (N×128 bytes, × 512: COLMAP's rule,
-// core/features/siftDescriptors.js), since 2026-11. descriptors/{uuid}.bin: Float32
-// (N×dim floats): the learned detectors', and SIFT detected before then. The file name
-// says the encoding, so an older project reads as it always did and no record needs a
-// stamp; an image has one of the two (saving one removes the other). Not loaded into the
-// image object: fetched on demand when matching.
+// core/features/siftDescriptors.js). descriptors/{uuid}.bin: Float32 (N×dim floats): the
+// learned detectors'. The file name says the encoding; an image has one of the two
+// (saving one removes the other). Not loaded into the image object: fetched on demand
+// when matching.
 const DESC_FILES = Object.freeze({ u8: '.u8', f32: '.bin' })
 
 export async function saveDescriptors(projectId, uuid, descriptors) {

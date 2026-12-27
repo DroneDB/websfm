@@ -38,7 +38,7 @@ import { useMatchesStore } from '../useMatchesStore.js'
 import { packMatchPairs, inNameOrder } from '../../core/sfm/matchCodec.js'
 import { createTrackCensus } from '../../core/sfm/trackCensus.js'
 import * as opfs from '../../utils/opfs.js'
-import { toMatchSpace, rootSiftToU8 } from '../../core/features/siftDescriptors.js'
+import { rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import { unpackReconstructionResult } from '../../core/sfm/resultCodec.js'
 import { focalHeightNote } from '../../core/sfm/focalHeight.js'
 import { leftOutPhotos, leftOutSummary, secondaryModelOf, unregisteredReason } from '../../core/eval/imageStats.js'
@@ -874,10 +874,9 @@ export function createSparseRun({
         for (let i = 0; i < imgs.length; i++) {
           const img = imgs[i]
           if ((img.detector ?? 'sift') !== 'sift' || (img.descDim ?? 128) !== 128) continue
-          const raw = isPersisting()
+          const d = isPersisting()
             ? ((await opfs.loadDescriptors(projects.currentProjectId, img.uuid)) ?? img.descriptors)
             : img.descriptors
-          const d = toMatchSpace(raw, img, 128)
           if (!d || d.length !== img.kpCount * 128) continue
           // Stored bytes are this encoding already; the image's own in-memory copy (a
           // project not saved) is copied, since the buffer is transferred.

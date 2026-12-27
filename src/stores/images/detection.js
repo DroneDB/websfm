@@ -162,9 +162,7 @@ export function createDetection({
         // 128-d, SuperPoint 256-d, DISK 128-d) rather than assume a constant.
         found.detector = res.detector ?? 'sift'
         found.descDim = res.descDim ?? 128
-        // Which normalisation the stored SIFT descriptors are in (RootSIFT since
-        // 2026-10). Absent ⇒ legacy L2; matching converts on load, so it is never
-        // back-filled (core/features/siftDescriptors.js).
+        // The space the stored SIFT descriptors are in (core/features/siftDescriptors.js).
         found.descNorm = res.descNorm ?? null
         // Detection scale travels with the image for the same reason descDim does:
         // keypoints come back in NATIVE pixels (detect.js maps them back), so every

@@ -972,7 +972,7 @@ export const MATCH_TUNING = {
   // (core/features/descriptorCache.js: each image's descriptors and subset-gate sample,
   // the image whose next pair is furthest ahead evicted first). A smaller budget costs
   // reloads from project storage; the gate samples (≤ 0.1 MB an image as bytes, 0.4 MB
-  // as an older project's floats) keep a pair the gate skips from loading anything. SIFT
+  // as floats) keep a pair the gate skips from loading anything. SIFT
   // is stored as bytes (128 B a keypoint), so 2 GiB holds 16 M keypoints of it (PUTI at
   // 4,000 px is 8.5 M) and a quarter as many of floats.
   descCacheMiB: 2048,

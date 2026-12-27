@@ -147,6 +147,12 @@ jobs:
         with:
           workspaces: crates
       - run: cargo test --manifest-path crates/Cargo.toml --workspace --release --locked
+      # The SIMD paths of sift and matching exist only in a wasm build, where their tests
+      # compare them with the scalar code (crates/README.md).
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --locked --lib --target wasm32-unknown-unknown
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: node ${{ github.workspace }}/crates/wasm-test.mjs
       # The crates listed in the third-party notices are the ones Cargo.lock builds.
       - run: node scripts/licenses/cargo.mjs --check
 

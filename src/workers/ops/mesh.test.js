@@ -35,7 +35,8 @@ const octree = vi.hoisted(() => (samples, nodes, entries, above) => {
   return { samples, nodes, entries, levels: [level([nodes, entries]), level(above)] }
 })
 const load = vi.hoisted(() => ({}))
-vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad: () => load }))
+const octreeLoad = vi.hoisted(() => vi.fn(() => load))
+vi.mock('../../core/products/meshMemory.js', async (real) => ({ ...(await real()), octreeLoad }))
 
 const { makeMeshOps } = await import('./mesh.js')
 const { poissonHeapBytes } = await import('../../core/products/meshHeap.js')
@@ -48,6 +49,13 @@ const task = () => ({
   input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) },
   solveArgs: { depth: 10, densityRatio: 0.1 },
 })
+// A small cloud, and settings that take it as it is.
+const cloud = () => {
+  const n = 60
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) => (i * 7919) % 13)
+  return { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+}
+const settings = { depth: 6, mergeCell: 1 }
 const solve = async (more) => {
   const { result } = await makeMeshOps().meshTile([{ task: task(), ...more }], { emit: () => {} })
   return result.solved.nVerts
@@ -69,6 +77,19 @@ describe('the solver of a mesh', () => {
     Object.assign(load, size)
     expect(await solve()).toBe(bits)
     expect(solvers.b32.state.calls + solvers.b64.state.calls).toBe(1)
+  })
+
+  it('is chosen from the octree the plan counted, not counted again, a second time too', async () => {
+    Object.assign(load, octree(266_877, 1_607_646, 162_822_862, [480_573, 51_508_711]))
+    const plan = await makeMeshOps().meshPrepare([{ runId: 'r', dense: cloud(), settings }], { emit: () => {} })
+    const planned = structuredClone(plan.result.task)
+    Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))
+    octreeLoad.mockClear()
+    for (let i = 0; i < 2; i++) expect(await solve({ task: planned })).toBe(64)
+    expect(octreeLoad).not.toHaveBeenCalled()
+    // A task without it is counted where it is solved.
+    expect(await solve()).toBe(32)
+    expect(octreeLoad).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -129,12 +150,9 @@ describe('a 32-bit mesh solver that runs out of memory', () => {
     ['stops', 4, 0],
   ])('%s in the only worker, the stopped heap counted, where a step has %d GiB', async (_name, gib, solves) => {
     solvers.b32.state.panic = ''
-    const n = 60
-    const pos = Float32Array.from({ length: 3 * n }, (_, i) => (i * 7919) % 13)
-    const dense = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
     const reserved = []
     const emit = (ev, [a]) => ev === 'reserve' && reserved.push(a.bytes)
-    const run = makeMeshOps().meshify([{ dense, settings: { depth: 6, mergeCell: 1, stepBytes: gib * GiB } }], { emit })
+    const run = makeMeshOps().meshify([{ dense: cloud(), settings: { ...settings, stepBytes: gib * GiB } }], { emit })
     const { result } = await run.catch((err) => ({ result: solveMemoryNeed(err) ?? err }))
     expect(solvers.b64.state.calls).toBe(solves)
     if (!solves) expect(result.bits).toBe(0)

@@ -178,9 +178,11 @@ converted on load (`core/features/siftDescriptors.js`, `descNorm` per image).
 encoding), 128 B a keypoint instead of 512; an older project's Float32 descriptors are read
 and matched as they were (`descriptors/<uuid>.u8` or `.bin`). RootSIFT values out of the
 clamped SIFT stay under ~0.29, so none is clamped and the
-rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The matchers
-widen the bytes (÷ 512): every dot product of two such rows is then exact in Float32, so the
-WebGPU kernel and the WASM matcher agree bit for bit whatever their summation order.
+rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
+matcher widens the bytes (÷ 512): every dot product of two such rows is then exact in
+Float32 whatever its summation order. The WebGPU kernel keeps them as bytes and takes
+integer dot products (`dot4U8Packed`, or shifts where the browser lacks that language
+feature); its distances are the same numbers × 2⁻¹⁸, so the two agree bit for bit.
 Measured against the floats on the same keypoints: see CHANGELOG (*SIFT descriptors in a
 quarter of the space*).
 

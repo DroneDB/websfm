@@ -1,5 +1,6 @@
 // Conservative scheduling estimate, not a measurement of browser peak memory.
 // Allow room for the SIFT pyramid/scratch arrays and full-size image decoding.
+import { PAIR_ORDER_BYTES } from './descriptorCache.js'
 import { resolveDetectMaxDim } from './detectResolution.js'
 import { isLearnedDetector } from './learnedDetectors.js'
 import { siftNeedsTiles, plannedTileSize } from './detectPlan.js'
@@ -68,18 +69,21 @@ export function fiducialJobBytes(images) {
 }
 
 // A pair being matched holds both photos' descriptors in a worker: as posted, widened to
-// floats, and copied into the matcher's memory. That is 9 bytes a value for the stored
-// bytes (1 + 4 + 4) and 8 for floats (4 + 4).
-const MATCH_BYTES_PER_VALUE = 9
+// floats, and copied into the matcher's memory, which keeps widened bytes a second time as
+// 16-bit integers. That is 11 bytes a value for the stored bytes (1 + 4 + 4 + 2), and one
+// more for the best matches so far and what the last copy grows the heap by; floats take
+// less (4 + 4).
+const MATCH_BYTES_PER_VALUE = 12
 
 /**
  * Brute-force matching within `roomBytes`: the page's descriptor cache (`cacheBytes` at
  * most, and no more than every photo's descriptors), and beside it as many pairs at once
  * as fit, up to `wanted`. Pairs are matched apart, so their number changes no result.
  *   images: records with kpCount, descDim and detector
+ *   orderPairs: the pairs whose order a GPU run's worker keeps (core/features/descriptorCache.js)
  * → { concurrency, bytes }
  */
-export function matchingConcurrency(images, { wanted, cacheBytes, roomBytes }) {
+export function matchingConcurrency(images, { wanted, cacheBytes, roomBytes, orderPairs = 0 }) {
   let all = 0
   const values = images.map((img) => {
     const n = (img.kpCount ?? 0) * (img.descDim ?? 128)
@@ -88,8 +92,9 @@ export function matchingConcurrency(images, { wanted, cacheBytes, roomBytes }) {
   })
   values.sort((a, b) => b - a)
   const pair = ((values[0] ?? 0) + (values[1] ?? 0)) * MATCH_BYTES_PER_VALUE
-  const cache = Math.min(cacheBytes, all)
-  const fit = pair > 0 ? Math.floor((roomBytes - cache) / pair) : wanted
+  // Held for the whole run, whatever is in flight.
+  const held = Math.min(cacheBytes, all) + orderPairs * PAIR_ORDER_BYTES
+  const fit = pair > 0 ? Math.floor((roomBytes - held) / pair) : wanted
   const concurrency = Math.max(1, Math.min(wanted, fit))
-  return { concurrency, bytes: cache + concurrency * pair }
+  return { concurrency, bytes: held + concurrency * pair }
 }

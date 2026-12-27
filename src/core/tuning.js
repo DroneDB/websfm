@@ -976,14 +976,16 @@ export const MATCH_TUNING = {
   // is stored as bytes (128 B a keypoint), so 2 GiB holds 16 M keypoints of it (PUTI at
   // 4,000 px is 8.5 M) and a quarter as many of floats.
   descCacheMiB: 2048,
-  // The GPU memory (MiB) brute-force matching on WebGPU keeps descriptors in. A smaller
-  // budget only costs uploading descriptors again; 1,024 holds about 2 million SIFT
-  // keypoints.
+  // The GPU memory (MiB) brute-force matching on WebGPU may take, for its descriptors and
+  // its working buffers. A smaller budget only costs uploading descriptors again; 1,024
+  // holds about 8 million SIFT keypoints.
   //
-  // WebGPU brute-force: byte budget of the per-run GPU descriptor cache (LRU). The GPU
-  // holds floats (stored bytes are widened on upload, 512 B a SIFT keypoint): 1 GiB
-  // holds a whole 128-image SIFT run at ~8.4k kp (≈ 4.3 MB/image); a smaller budget
-  // only costs re-uploads (the worker answers a miss and the store resends).
+  // WebGPU brute-force: byte budget of a run's GPU buffers, the descriptor cache (what the
+  // pair list uses furthest ahead goes first) and the kernel's working buffers (one set a
+  // run, about 17 MB for SIFT). The GPU holds stored SIFT as its bytes, 132 B a keypoint
+  // with its norm: 1 GiB holds a whole 750-image run at 10k kp (≈ 1.3 MB/image).
+  // Float descriptors take 4 B a value. A smaller budget only costs re-uploads (the
+  // worker answers a miss and the store resends).
   gpuDescCacheMiB: 1024,
   // Image pairs a matching run keeps in flight while the GPU matches, so the GPU always
   // has work queued while the CPU workers verify. More costs a little memory per pair;
@@ -1842,9 +1844,9 @@ export const TEXTURE_TUNING = {
   // face its own corners) and welded first; without shared vertices every face would
   // be a chart of its own.
   weldOpenShare: 0.5,
-  // GPU against CPU visibility on the first view the mesh covers enough of to judge (at
-  // least gpuCheckCoverage of its grid): below gpuAgreeMin of the covered pixels agreeing,
-  // the run falls back to the CPU.
+  // GPU against CPU visibility on the first view, in each part of the run, that the mesh
+  // covers enough of to judge (at least gpuCheckCoverage of its grid): below gpuAgreeMin of
+  // the covered pixels agreeing, that part falls back to the CPU.
   //
   // workers/ops/texture.js. Rasterisers differ by a
   // pixel along occluder edges, which weigh more among covered pixels than among all of
@@ -1898,6 +1900,28 @@ export const MEMORY_TUNING = {
   //
   // A fixed figure until the steps can state their own.
   sharedGpuBytes: 0,
+}
+
+// ── Processor of a step ────────────────────────────────────────
+// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+export const COMPUTE_TUNING = {
+  // Both processors run a step when that is at least this share faster than the faster one
+  // alone.
+  splitGain: 0.05,
+  // How long one measurement of a processor's speed may take (seconds). A processor that
+  // does not finish its unit in it takes no part in a split.
+  measureLimitS: 10,
+  // A measured speed is used again for work up to this many times larger or smaller than
+  // the work it was measured on, with the same number of workers. Beyond that the new size
+  // is measured too, which costs a few seconds; a larger value measures less often.
+  remeasureFactor: 2,
+  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
+  // fixed share. For comparing them.
+  force: {
+    texture: 'auto',
+  },
+  // The GPU's share of the units (0 to 1) where a step is forced to use both.
+  forceGpuShare: 0.5,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

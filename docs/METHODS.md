@@ -936,6 +936,25 @@ other. The search walks only the grid cells the widened segment crosses. It is a
 not always on: it costs about half again the SfM time, and its gain in camera accuracy is
 not the same on every scene.
 
+**Triangulation from all photos** (`retriangulateTracks`; the re-triangulation of
+Schönberger & Frahm 2016, §4.3–4.4). Completion and merging test an observation against the
+position a track has, and a track solved in pieces, or on a model still bent, can have that
+position wrong. So in the second refinement pass, after the guided extension and before the
+last self-calibrating solve, every track is triangulated again from all its photos with the
+current cameras. Two points linked by a verified match are solved on the union of their views
+and merged when all of them reproject within `filterMaxReprojPx`. A point whose matches link
+it to keypoints on no point searches, among its present position and the two-view solutions
+of an even sample of at most 12 of these photos and its own (`rowTriangulate`, parallax at
+least `filterMinTriAngleDeg`), the position that most photos fit, and takes it when that is
+more than it has. Every point is then solved again on its views (Gauss–Newton on the
+reprojection error), and the pass-2 track filter and bundle adjustment treat the result like
+any other. Few observations are gained, because completion has already run to a fixpoint;
+what changes is mostly that split tracks become one. On Waterbury (248 photos, RTK positions
+kept out of the solve; eight subsets with 5 % of the photos left out) the height error of the
+camera centres fell by 5 % (95 % interval 1–9 %) and the dome, the height error that grows
+with the distance from the centre, from 0.22 m to 0.09 m (mean magnitude); the horizontal
+error did not change, and the step takes about 1 s of 60 s.
+
 **Two-view points at output**: they are kept while the incremental solve needs them, but
 omitted from the final model when it has a healthy core of ≥3-view tracks. This removes
 false matches that slide along an epipolar line, which reproject well in two images but

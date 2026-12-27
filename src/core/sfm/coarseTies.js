@@ -148,14 +148,12 @@ export function splitCoarseTies(tracks, ids, keypointsAt, { maxRatio, minObsPerP
 }
 
 /**
- * Move each point of `out` to where its views meet on the current cameras: Gauss–Newton
- * on the reprojection error from its present position (the cameras moved little since it
- * was last solved), the residuals through projectPoint (rolling shutter included), only
- * steps that lower the cost. Returns how many points moved.
+ * Where the views of one point meet on the current cameras: Gauss–Newton on the
+ * reprojection error from `start` ([x, y, z]), the residuals through projectPoint (rolling
+ * shutter included), only steps that lower the cost. `views`: [{ cam, px, py }].
+ * Returns [x, y, z], or null when `start` lies behind one of the cameras.
  */
-export function retriangulatePoints(tracks, out, { cameras, ids, keypointsAt, maxIters = 10 }) {
-  let moved = 0
-  const views = []
+export function refinePoint(views, start, maxIters = 10) {
   const cost = (x, y, z) => {
     let s = 0
     for (const v of views) {
@@ -166,58 +164,73 @@ export function retriangulatePoints(tracks, out, { cameras, ids, keypointsAt, ma
     }
     return s
   }
+  let [x, y, z] = start
+  let c = cost(x, y, z)
+  if (!Number.isFinite(c)) return null
+  for (let it = 0; it < maxIters; it++) {
+    const H = [
+      [0, 0, 0],
+      [0, 0, 0],
+      [0, 0, 0],
+    ]
+    const g = [0, 0, 0]
+    for (const { cam, px, py } of views) {
+      const { R, t, K } = cam
+      const xc = R[0][0] * x + R[0][1] * y + R[0][2] * z + t[0]
+      const yc = R[1][0] * x + R[1][1] * y + R[1][2] * z + t[1]
+      const zc = R[2][0] * x + R[2][1] * y + R[2][2] * z + t[2]
+      const q = projectPoint(cam, x, y, z)
+      const ru = q.u - px,
+        rv = q.v - py
+      const ju = [0, 1, 2].map((k) => (K.fx / zc) * (R[0][k] - (xc / zc) * R[2][k]))
+      const jv = [0, 1, 2].map((k) => (K.fy / zc) * (R[1][k] - (yc / zc) * R[2][k]))
+      for (let a = 0; a < 3; a++) {
+        g[a] += ju[a] * ru + jv[a] * rv
+        for (let b = 0; b < 3; b++) H[a][b] += ju[a] * ju[b] + jv[a] * jv[b]
+      }
+    }
+    for (let a = 0; a < 3; a++) H[a][a] *= 1 + 1e-9
+    const d = solve3(H, [-g[0], -g[1], -g[2]], 1e-300)
+    if (!d) break
+    const nc = cost(x + d[0], y + d[1], z + d[2])
+    if (!(nc < c)) break
+    x += d[0]
+    y += d[1]
+    z += d[2]
+    const gain = c - nc
+    c = nc
+    if (gain <= 1e-12 * Math.max(1, c)) break
+  }
+  return [x, y, z]
+}
+
+/** The views of point `p` as refinePoint takes them: those with a camera and a keypoint. */
+export function pointViews(tracks, p, { cameras, ids, keypointsAt }) {
+  const views = []
+  tracks.forEachView(p, (img, kp) => {
+    const cam = cameras.get(ids.uuid(img))
+    const set = keypointsAt(img)
+    if (cam && hasKp(set, kp)) views.push({ img, cam, px: set.xy[2 * kp], py: set.xy[2 * kp + 1] })
+  })
+  return views
+}
+
+/**
+ * Move each point of `out` to where its views meet on the current cameras (refinePoint,
+ * from its present position: the cameras moved little since it was last solved). Returns
+ * how many points moved.
+ */
+export function retriangulatePoints(tracks, out, { cameras, ids, keypointsAt, maxIters = 10 }) {
+  let moved = 0
   for (const p of out) {
-    views.length = 0
-    tracks.forEachView(p, (img, kp) => {
-      const cam = cameras.get(ids.uuid(img))
-      const set = keypointsAt(img)
-      if (cam && hasKp(set, kp)) views.push({ cam, px: set.xy[2 * kp], py: set.xy[2 * kp + 1] })
-    })
+    const views = pointViews(tracks, p, { cameras, ids, keypointsAt })
     if (views.length < 2) continue
-    let x = tracks.x(p),
+    const x = tracks.x(p),
       y = tracks.y(p),
       z = tracks.z(p)
-    let c = cost(x, y, z)
-    if (!Number.isFinite(c)) continue
-    const x0 = x,
-      y0 = y,
-      z0 = z
-    for (let it = 0; it < maxIters; it++) {
-      const H = [
-        [0, 0, 0],
-        [0, 0, 0],
-        [0, 0, 0],
-      ]
-      const g = [0, 0, 0]
-      for (const { cam, px, py } of views) {
-        const { R, t, K } = cam
-        const xc = R[0][0] * x + R[0][1] * y + R[0][2] * z + t[0]
-        const yc = R[1][0] * x + R[1][1] * y + R[1][2] * z + t[1]
-        const zc = R[2][0] * x + R[2][1] * y + R[2][2] * z + t[2]
-        const q = projectPoint(cam, x, y, z)
-        const ru = q.u - px,
-          rv = q.v - py
-        const ju = [0, 1, 2].map((k) => (K.fx / zc) * (R[0][k] - (xc / zc) * R[2][k]))
-        const jv = [0, 1, 2].map((k) => (K.fy / zc) * (R[1][k] - (yc / zc) * R[2][k]))
-        for (let a = 0; a < 3; a++) {
-          g[a] += ju[a] * ru + jv[a] * rv
-          for (let b = 0; b < 3; b++) H[a][b] += ju[a] * ju[b] + jv[a] * jv[b]
-        }
-      }
-      for (let a = 0; a < 3; a++) H[a][a] *= 1 + 1e-9
-      const d = solve3(H, [-g[0], -g[1], -g[2]], 1e-300)
-      if (!d) break
-      const nc = cost(x + d[0], y + d[1], z + d[2])
-      if (!(nc < c)) break
-      x += d[0]
-      y += d[1]
-      z += d[2]
-      const gain = c - nc
-      c = nc
-      if (gain <= 1e-12 * Math.max(1, c)) break
-    }
-    if (x !== x0 || y !== y0 || z !== z0) {
-      tracks.setPosition(p, x, y, z)
+    const at = refinePoint(views, [x, y, z], maxIters)
+    if (at && (at[0] !== x || at[1] !== y || at[2] !== z)) {
+      tracks.setPosition(p, ...at)
       moved++
     }
   }

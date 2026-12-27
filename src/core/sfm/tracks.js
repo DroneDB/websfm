@@ -1,5 +1,6 @@
 import { makeP34flat } from './reconstruction.js'
 import { cameraCenter, projectWithDepth, triangulationAngle, projectPoint, rowTriangulate } from './geometry.js'
+import { pointViews, refinePoint, retriangulatePoints } from './coarseTies.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
 import { asPairList } from './matchCodec.js'
 
@@ -223,12 +224,21 @@ export function pruneFinalTwoViewTracks(
 // Merge tracks split across two points: a match whose endpoints belong to two
 // *different* points means the same physical feature was reconstructed twice.
 // Fold the loser into the winner when the union is consistent (no image twice) and
-// every added observation still reprojects ≤ gate against the winner. The loser is
-// removed from `tracks`. Returns { merged }.
-export function mergeSplitTracks({ tracks, ids, cameras, pairs, keypointsAt, maxReprojPx }) {
+// every added observation still reprojects ≤ gate against the winner. With `resolve`, a
+// pair that fails there is solved again on the union of both points' views and merged when
+// all of them then reproject ≤ gate: two halves of a track can each sit off the point their
+// photos agree on. The loser is removed from `tracks`. Returns { merged }.
+export function mergeSplitTracks({ tracks, ids, cameras, pairs, keypointsAt, maxReprojPx, resolve = false }) {
   // A fresh index, as the private one this function used to build.
   tracks.reindex()
   let merged = 0
+  // Whether every view of `p` reprojects within the gate of (x, y, z).
+  const fits = (p, x, y, z) =>
+    !tracks.someView(p, (img, kp) => {
+      const cam = cameras.get(ids.uuid(img)),
+        set = keypointsAt(img)
+      return !cam || !hasKp(set, kp) || reprojErrAt(cam, x, y, z, set, kp) > maxReprojPx
+    })
   for (const e of pairs) {
     if (!cameras.has(e.idA) || !cameras.has(e.idB)) continue
     const iA = ids.img(e.idA),
@@ -248,15 +258,16 @@ export function mergeSplitTracks({ tracks, ids, cameras, pairs, keypointsAt, max
       })
       if (conflict) continue
       // Every added observation must still reproject within the gate against p1.
-      const x = tracks.x(p1),
-        y = tracks.y(p1),
-        z = tracks.z(p1)
-      const bad = tracks.someView(p2, (img, kp) => {
-        const cam = cameras.get(ids.uuid(img)),
-          set = keypointsAt(img)
-        return !cam || !hasKp(set, kp) || reprojErrAt(cam, x, y, z, set, kp) > maxReprojPx
-      })
-      if (bad) continue
+      const at = [tracks.x(p1), tracks.y(p1), tracks.z(p1)]
+      if (!fits(p2, ...at)) {
+        if (!resolve) continue
+        const run = { cameras, ids, keypointsAt }
+        const own = pointViews(tracks, p1, run)
+        const union = own.concat(pointViews(tracks, p2, run).filter((v) => tracks.viewKp(p1, v.img) < 0))
+        const solved = refinePoint(union, at)
+        if (!solved || !fits(p1, ...solved) || !fits(p2, ...solved)) continue
+        tracks.setPosition(p1, ...solved)
+      }
       tracks.forEachView(p2, (img, kp) => tracks.addView(p1, img, kp))
       tracks.removePoint(p2)
       merged++
@@ -318,6 +329,106 @@ export function completeTracks({ tracks, ids, cameras, pairs, keypointsAt, maxRe
   let lifted = 0
   for (const [p, before] of sizeBefore) if (before <= 2 && tracks.viewCount(p) >= 3) lifted++
   return { added, rounds, lifted }
+}
+
+// The photos of a track whose ray pairs are tried as its position: an even sample of at
+// most this many, so a long track costs a fixed number of solves.
+const HYPOTHESIS_PHOTOS = 12
+
+// Each track triangulated again from all its photos with the current cameras (the
+// re-triangulation of Schönberger & Frahm 2016, §4.3–4.4): those that observe it, those of
+// a second point one of its matches links it to (mergeSplitTracks with `resolve`), and
+// those with a keypoint on no point that a match links to it, which completion rejected
+// because they are off the point's present position. The position that the most of these
+// photos fit within the gate is searched among the present one and the two-view solutions
+// of a sample of them, at or above the parallax floor; a point takes it, with the
+// observations that fit, when that is more photos than it has. Every point is then solved
+// again on its views. Deterministic: pairs and points are walked in order.
+// Returns { merged, added, extended (points that gained photos), moved }.
+export function retriangulateTracks({ tracks, ids, cameras, pairs, keypointsAt, maxReprojPx, minTriAngleDeg }) {
+  const { merged } = mergeSplitTracks({ tracks, ids, cameras, pairs, keypointsAt, maxReprojPx, resolve: true })
+
+  const offered = new Map() // p → Map<img, keypoints>: photos the point does not observe
+  for (const e of pairs) {
+    if (!cameras.has(e.idA) || !cameras.has(e.idB)) continue
+    const iA = ids.img(e.idA),
+      iB = ids.img(e.idB)
+    const m = asPairList(e.matches)
+    for (let i = 0; i < m.length; i++) {
+      const ia = m.a(i),
+        ib = m.b(i)
+      const pA = tracks.pointAt(iA, ia),
+        pB = tracks.pointAt(iB, ib)
+      if (pA >= 0 === pB >= 0) continue
+      const p = pA >= 0 ? pA : pB
+      const img = pA >= 0 ? iB : iA
+      const kp = pA >= 0 ? ib : ia
+      if (tracks.viewKp(p, img) >= 0 || !hasKp(keypointsAt(img), kp)) continue
+      let photos = offered.get(p)
+      if (!photos) offered.set(p, (photos = new Map()))
+      const kps = photos.get(img)
+      if (!kps) photos.set(img, [kp])
+      else if (!kps.includes(kp)) kps.push(kp)
+    }
+  }
+
+  let added = 0,
+    extended = 0
+  tracks.forEachPoint((p) => {
+    const candidates = offered.get(p)
+    if (!candidates) return
+    const photos = [] // { img, cam, set, kps }
+    const add = (img, kps) => {
+      const cam = cameras.get(ids.uuid(img)),
+        set = keypointsAt(img)
+      // A keypoint another point has taken since it was offered is not free any more.
+      const free = kps.filter((kp) => hasKp(set, kp) && [-1, p].includes(tracks.pointAt(img, kp)))
+      if (cam && free.length) photos.push({ img, cam, set, kps: free })
+    }
+    tracks.forEachView(p, (img, kp) => add(img, [kp]))
+    const own = tracks.viewCount(p)
+    for (const [img, kps] of candidates) add(img, kps)
+
+    let best = own,
+      position = null,
+      views = null
+    const consider = (x, y, z) => {
+      const fit = []
+      for (const { img, cam, set, kps } of photos) {
+        const kp = kps.find((k) => reprojErrAt(cam, x, y, z, set, k) <= maxReprojPx)
+        if (kp !== undefined) fit.push([img, kp])
+      }
+      if (fit.length > best) {
+        best = fit.length
+        position = [x, y, z]
+        views = fit
+      }
+    }
+    consider(tracks.x(p), tracks.y(p), tracks.z(p))
+    const pixel = ({ set, kps }) => ({ x: kpX(set, kps[0]), y: kpY(set, kps[0]) })
+    const step = Math.max(1, Math.floor(photos.length / HYPOTHESIS_PHOTOS))
+    for (let a = 0; a < photos.length; a += step) {
+      for (let b = a + 1; b < photos.length; b += step) {
+        const A = photos[a],
+          B = photos[b]
+        const pt = rowTriangulate(A.cam, pixel(A), B.cam, pixel(B))
+        if (!pt || !(triangulationAngle(cameraCenter(A.cam), cameraCenter(B.cam), pt) >= minTriAngleDeg)) continue
+        consider(pt.x, pt.y, pt.z)
+      }
+    }
+    if (!views) return
+    const keep = new Set(views.map(([img]) => img))
+    tracks.forEachView(p, (img) => {
+      if (!keep.has(img)) tracks.removeView(p, img)
+    })
+    for (const [img, kp] of views) tracks.addView(p, img, kp)
+    tracks.setPosition(p, ...position)
+    added += best - own
+    extended++
+  })
+
+  const moved = retriangulatePoints(tracks, tracks.liveIds(), { cameras, ids, keypointsAt })
+  return { merged, added, extended, moved }
 }
 
 // Track filtering: remove the fragile/outlier geometry that BA can only

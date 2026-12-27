@@ -22,6 +22,7 @@ import {
   pruneFinalTwoViewTracks,
   completeTracks,
   filterTracks,
+  retriangulateTracks,
 } from './tracks.js'
 import {
   stagedSelfCalTerms,
@@ -398,6 +399,33 @@ export async function refineModel(ctx) {
           'Sparse',
         )
       }
+      // Before the last self-calibrating solve every track is triangulated again from all
+      // its photos (tracks.js retriangulateTracks): completion and merging judge an
+      // observation against the position a track has, which a track solved in pieces, or on
+      // a model still bent, can have wrong. The filter below then gates the result.
+      let again = null
+      if (round === 2) {
+        refreshTracks()
+        const t0 = performance.now()
+        again = retriangulateTracks({
+          tracks,
+          ids,
+          cameras,
+          pairs: donePairs,
+          keypointsAt,
+          maxReprojPx: filterMaxReprojPx,
+          minTriAngleDeg: filterMinTriAngleDeg,
+        })
+        log(
+          `Triangulation from all photos: merged ${pluralize(again.merged, 'split track')}, ` +
+            `+${pluralize(again.added, 'observation')} on ${pluralize(again.extended, 'point')}, ` +
+            `${pluralize(again.moved, 'point')} solved again`,
+          'info',
+          'Sparse',
+        )
+        log(`Triangulation from all photos took ${(performance.now() - t0).toFixed(0)}ms`, 'debug', 'Sparse')
+        memoryMark('triangulation from all photos')
+      }
       // Same quantile floor as the pre-BA pass, but a deliberately loose bound: these
       // passes ARE the real filter and a hard block can legitimately lose a lot, so it
       // guards only against annihilating the model (cleanupThreshold.js).
@@ -480,7 +508,8 @@ export async function refineModel(ctx) {
       // solve converged with the same terms: no observation added or removed, no point
       // gone. Re-solving it re-ran a full BA for nothing (1,600 cameras: 7 s a pass).
       const prev = lastSolve()
-      const unchanged = !merged && !completedObs && !guidedObs && !obsRemoved && !ptsRemoved
+      const unchanged =
+        !merged && !completedObs && !guidedObs && !obsRemoved && !ptsRemoved && !again?.merged && !again?.moved
       if (unchanged && prev?.converged && prev.mode === refineMode) {
         selfCalRecord.passes.push({ pass: round, mode: refineMode, reducedReason, skipped: 'unchanged' })
         log(

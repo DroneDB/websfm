@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import fc from 'fast-check'
-import { filterTracks, completeTracks, mergeSplitTracks } from './tracks.js'
+import { filterTracks, completeTracks, mergeSplitTracks, retriangulateTracks } from './tracks.js'
 import { keypointSetFrom } from './keypointSet.js'
 import { tracksFrom, pointsOf } from './trackStore.testutil.js'
 
@@ -209,6 +209,80 @@ describe('completeTracks and mergeSplitTracks gates', () => {
       const after = pointsOf(s.tracks, s.ids)
       expect(after).toHaveLength(merges ? 1 : 2)
       if (merges) expect([...after[0].views.keys()].sort()).toEqual(['c0', 'c1', 'c2'])
+    }
+  })
+})
+
+describe('triangulation from all photos', () => {
+  const CAMS = [-3, -1, 1, 3].map((x) => camAt([x, 0, 0], -0.03 * x))
+  const cameras = new Map(CAMS.map((c, i) => [`c${i}`, c]))
+  const X = [0.3, -0.2, 10]
+  const wrong = [0.3, -0.2, 11]
+  const run = (s, pairs) => ({
+    tracks: s.tracks,
+    ids: s.ids,
+    cameras,
+    pairs,
+    keypointsAt: s.keypointsAt,
+    maxReprojPx: 2,
+  })
+  const exact = (s, img, kp) => {
+    const p = proj(CAMS[img], X)
+    s.sets[img].xy[2 * kp] = p.u
+    s.sets[img].xy[2 * kp + 1] = p.v
+  }
+
+  it('merges two pieces of a track that fit only the point solved on all their views', () => {
+    for (const resolve of [false, true]) {
+      // Keypoints exact, but the first piece sits 1 m too deep: c2's does not fit it there.
+      const s = scene({
+        cams: CAMS,
+        points: [
+          {
+            X,
+            views: [
+              { img: 0, err: 0, dir: 0 },
+              { img: 1, err: 0, dir: 0 },
+            ],
+          },
+          { X, views: [{ img: 2, err: 0, dir: 0 }] },
+        ],
+      })
+      s.tracks.setPosition(0, ...wrong)
+      const res = mergeSplitTracks({ ...run(s, [{ idA: 'c0', idB: 'c2', matches: [[0, 1]] }]), resolve })
+      expect(res.merged).toBe(resolve ? 1 : 0)
+      expect(pointsOf(s.tracks, s.ids)).toHaveLength(resolve ? 1 : 2)
+      if (resolve) expect(Math.abs(s.tracks.z(0) - X[2])).toBeLessThan(1e-6)
+    }
+  })
+
+  it('moves a point to the position most of its photos fit, and keeps it when no other fits more', () => {
+    for (const [err, gains] of [
+      [0, true],
+      [30, false],
+    ]) {
+      // A point of c0 and c1 where c1's keypoint is wrong (it fits the point 1 m too
+      // deep); c2 and c3 see the true point and are matched to c0, off the wrong position.
+      const s = scene({ cams: CAMS, points: [{ X, views: [{ img: 0, err: 0, dir: 0 }] }] })
+      const q = proj(CAMS[1], wrong)
+      s.tracks.addView(0, 1, 0)
+      s.sets[1].xy[0] = q.u
+      s.sets[1].xy[1] = q.v
+      s.tracks.setPosition(0, ...wrong)
+      for (const img of [2, 3]) exact(s, img, 0)
+      // With `err`, c2 and c3 see nothing that agrees with c0 and c1.
+      s.sets[2].xy[1] += err
+      s.sets[3].xy[1] -= err
+      const res = retriangulateTracks({
+        ...run(s, [
+          { idA: 'c0', idB: 'c2', matches: [[0, 0]] },
+          { idA: 'c0', idB: 'c3', matches: [[0, 0]] },
+        ]),
+        minTriAngleDeg: 1.5,
+      })
+      expect(res).toMatchObject({ merged: 0, added: gains ? 1 : 0, extended: gains ? 1 : 0 })
+      expect([...pointsOf(s.tracks, s.ids)[0].views.keys()].sort()).toEqual(gains ? ['c0', 'c2', 'c3'] : ['c0', 'c1'])
+      if (gains) expect(Math.abs(s.tracks.z(0) - X[2])).toBeLessThan(1e-6)
     }
   })
 })

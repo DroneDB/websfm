@@ -147,6 +147,7 @@ describe('createMatchCompute, with kept rates, a flag or a journal', () => {
     const before = computer.entry
     const { compute, gpuPairs } = setup({ gpuMs: 10, ...computer })
     expect(compute.backend).toBe(start)
+    if (computer.resumed) expect(compute.split()).toEqual(computer.resumed)
     if (start !== CPU) gpuPairs(150)
     expect(compute.backend).toBe(after)
     expect(kept.profile.rates.match.gpu).toBe(before.gpu)

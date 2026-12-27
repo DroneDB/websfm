@@ -230,7 +230,11 @@ export function createMatchCompute({
       if (window && gpuRun && !gpuRun.lost()) measure()
     },
     /** What a journal keeps of the split, or undefined while one processor runs. */
-    split: () => (running === BOTH ? { gpuShare: decision.gpuShare } : undefined),
+    split() {
+      if (running === BOTH) return { gpuShare: decision.gpuShare }
+      // A continued run's split that has not started yet stays in its journal.
+      return resumed && window ? resumed : undefined
+    },
     /** The pairs each processor has matched. */
     units: () => ({ gpu: pairs[GPU], cpu: pairs[CPU] }),
     /** What the run's log says of its processors. */

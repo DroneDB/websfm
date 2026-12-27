@@ -59,6 +59,7 @@ export {
   logFilterTotals,
   requiredConsistentViews,
   emptyFilterTotals,
+  createViewFinder,
 } from './geomFilter.js'
 export { mergePointsSpatial, createVoxelAccumulator } from './voxelAccumulator.js'
 export { fusionCostStats, planFusionSlabs, fusionGates } from './fusionPlan.js'

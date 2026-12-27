@@ -17,6 +17,7 @@ import {
   filterCandidates,
   geomFilterLoopShare,
   filterDepthMapsGeometricStreamed,
+  createViewFinder,
   applyPackedMask,
   fuseDepthMapsStreamed,
   fusionGates,
@@ -1834,6 +1835,28 @@ describe('filterDepthMapsGeometricStreamed — candidate cache bound', () => {
     const resident = maps.map((m) => ({ ...m, depth: Float32Array.from(m.depth) }))
     const totals = filterDepthMapsGeometric(resident, { minConsistent: 2 }, () => {})
     expect(out.totals).toEqual(totals)
+  })
+
+  it.each([
+    ['those in reach', {}],
+    ['the most maxViews of them', { maxViews: 3 }],
+    ['every other map without the cull', { cull: false }],
+  ])('tells beforehand which planes a reference is judged against: %s', async (_, over) => {
+    const maps = Array.from({ length: 8 }, (_, j) => mk(j))
+    maps[7].t = [-1000, 0, 0] // sees none of the others
+    const metas = maps.map(({ depth, cost, ...meta }) => meta)
+    const opts = { minConsistent: 2, ...over }
+    const views = createViewFinder(metas, opts)
+    for (let i = 0; i < maps.length; i++) {
+      const loaded = []
+      const io = {
+        loadReference: async (k) => ({ depth: maps[k].depth, cost: maps[k].cost }),
+        loadDepth: async (k) => (loaded.push(k), Float32Array.from(maps[k].depth)),
+      }
+      await filterDepthMapsGeometricStreamed(metas, io, { ...opts, refs: [i] }, () => {})
+      expect(loaded.sort()).toEqual(views(i, maps[i].depth).sort())
+    }
+    expect(createViewFinder(metas, { minConsistent: 0 })).toBeNull()
   })
 
   it('judges each reference against at most maxViews candidates, those with parallax first', async () => {

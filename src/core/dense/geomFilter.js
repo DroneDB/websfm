@@ -462,13 +462,33 @@ function capViews(ref, mi, cand, centres, cfg) {
   return [...wide, ...narrow].slice(0, cfg.maxViews)
 }
 
+// The views whose slice `ref` can reach, the most `cfg.maxViews` of them.
+function culledViews(ref, mi, others, centres, cfg) {
+  const all = referenceCandidates(ref, mi, others, centres)
+  return cfg.maxViews > 0 && all.length > cfg.maxViews ? capViews(ref, mi, all, centres, cfg) : all
+}
+const everyOtherView = (others, mi) => others.map((_, ci) => ci).filter((ci) => ci !== mi)
+
 function referencePlan(ref, mi, others, centres, cfg, checkViews) {
   if (!checkViews) return { cand: [], lists: null, need: cfg.minConsistent }
-  const all = referenceCandidates(ref, mi, others, centres)
-  const culled = cfg.maxViews > 0 && all.length > cfg.maxViews ? capViews(ref, mi, all, centres, cfg) : all
+  const culled = culledViews(ref, mi, others, centres, cfg)
   const need = requiredConsistentViews(cfg.minConsistent, culled.length)
-  if (!cfg.cull) return { cand: others.map((_, ci) => ci).filter((ci) => ci !== mi), lists: null, need }
+  if (!cfg.cull) return { cand: everyOtherView(others, mi), lists: null, need }
   return { cand: culled, lists: blockCandidates(ref, others, culled), need }
+}
+
+/**
+ * For a caller that judges maps while others are still being made: → (mi, depth) => the
+ * maps whose depth planes map `mi` with the plane `depth` is judged against, as the filter
+ * itself picks them; null where the filter compares no views (fewer than two maps, or no
+ * consistent view asked). `metas` and `opts` as filterDepthMapsGeometricStreamed's.
+ */
+export function createViewFinder(metas, opts = {}) {
+  const cfg = filterConfig(opts)
+  if (metas.length < 2 || !(cfg.minConsistent > 0)) return null
+  const centres = metas.map((m) => cameraCenter(m))
+  return (mi, depth) =>
+    cfg.cull ? culledViews({ ...metas[mi], depth }, mi, metas, centres, cfg) : everyOtherView(metas, mi)
 }
 
 // Math.hypot(x, y) > limit, asked of it only where the sum of the squares, which is within a

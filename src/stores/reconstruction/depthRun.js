@@ -149,7 +149,7 @@ export function createDepthRun({
   }
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
-  // crash ends the run.
+  // crash ends the run. → { unchanged: true } when every saved map is still valid and kept.
   const computeDepthMaps = (settings = {}, onProgress, options = {}) =>
     withMemoryStep('depth', settings, { gpu: !!settings.useGpu, source: 'Dense' }, (step) =>
       runDepthStage(step, onProgress, options),
@@ -508,7 +508,7 @@ export function createDepthRun({
             'Dense',
           )
           reconStatus.value = 'done'
-          return
+          return { unchanged: true }
         }
         if (kept.length)
           log(

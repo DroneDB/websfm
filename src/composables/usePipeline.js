@@ -319,7 +319,8 @@ export function usePipeline({
     const cancelled = aborted.value
     // The stores catch their own failures and log them: a run that logged an error did
     // not (wholly) succeed, and its bar is not filled. (What the run returns is unchanged:
-    // the workflow judges a block by its output.)
+    // the workflow judges a block by its output, unless the run says `unchanged`: what
+    // there was is still valid, so it rightly made nothing.)
     await closeProgress(ok && useLog().errorCount() <= errorsAtStart)
     return cancelled ? refused('Cancelled', true) : { ok, cancelled: false, ...(reason ? { reason } : {}) }
   }
@@ -478,8 +479,9 @@ export function usePipeline({
       () => cancelWorkers('depth maps cancelled'),
       { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
       async () => {
-        await computeDepthMaps(settings, report, opts)
-        return finishRun()
+        const result = await computeDepthMaps(settings, report, opts)
+        const done = await finishRun()
+        return done.ok && result?.unchanged ? { ...done, unchanged: true } : done
       },
     )
   }

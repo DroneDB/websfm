@@ -312,6 +312,11 @@ describe('prepareCloudForExport', () => {
     expect(lazy.pos).toBeUndefined()
     expect(logs).toEqual(['Normals dropped (georeference/downsample applied)'])
     expect(writers[name](lazy)).toEqual(writers[name](prepareCloudForExport(lazyCloud(), { sim: lazySim })))
+    // And with no point at all.
+    const none = () => ({ count: 0, pos: new Float32Array(0), col: new Uint8Array(0) })
+    expect(writers[name](prepareCloudForExport(none(), { sim: lazySim, lazy: true }))).toEqual(
+      writers[name](prepareCloudForExport(none(), { sim: lazySim })),
+    )
   })
 
   it('writes lazy positions relative to an origin past one plane as the plane would hold them', async () => {

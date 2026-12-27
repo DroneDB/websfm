@@ -281,7 +281,7 @@ const BLUR_TAPS: [&[u32]; 6] = [
 ];
 
 /// The whole kernel of `BLUR_TAPS[level]`: its taps mirrored about the centre.
-fn gaussian_kernel(level: usize) -> Vec<f32> {
+fn blur_kernel(level: usize) -> Vec<f32> {
     let half = BLUR_TAPS[level];
     half[1..].iter().rev().chain(half).map(|&bits| f32::from_bits(bits)).collect()
 }
@@ -371,13 +371,12 @@ fn conv_row_interior(row: &[f32], out: &mut [f32], k: &[f32], radius: usize) {
     }
 }
 
-/// Separable Gaussian blur (`BLUR_TAPS[level]`) with clamp-to-edge borders.
+/// Separable blur by the symmetric kernel `k` with clamp-to-edge borders.
 ///
 /// The horizontal pass is split into clamped borders (scalar, ≤`radius` columns) and an
 /// unclamped interior (contiguous, vectorised). The vertical pass hoists the clamp out of
 /// its inner loop by finding each row's source rows first.
-fn blur(src: &[f32], w: usize, h: usize, level: usize) -> Vec<f32> {
-    let k = gaussian_kernel(level);
+fn blur(src: &[f32], w: usize, h: usize, k: &[f32]) -> Vec<f32> {
     let radius = k.len() / 2;
 
     let mut tmp = vec![0f32; w * h];
@@ -386,9 +385,9 @@ fn blur(src: &[f32], w: usize, h: usize, level: usize) -> Vec<f32> {
         let orow = &mut tmp[y * w..(y + 1) * w];
         let lo = radius.min(w);
         let hi = w.saturating_sub(radius).max(lo);
-        for x in 0..lo  { orow[x] = conv_clamped(row, w, x, &k, radius); }
-        for x in hi..w  { orow[x] = conv_clamped(row, w, x, &k, radius); }
-        conv_row_interior(row, orow, &k, radius);
+        for x in 0..lo  { orow[x] = conv_clamped(row, w, x, k, radius); }
+        for x in hi..w  { orow[x] = conv_clamped(row, w, x, k, radius); }
+        conv_row_interior(row, orow, k, radius);
     }
 
     let mut out = vec![0f32; w * h];
@@ -397,7 +396,7 @@ fn blur(src: &[f32], w: usize, h: usize, level: usize) -> Vec<f32> {
         for (ki, row) in rows.iter_mut().enumerate() {
             *row = clampi(y as i32 + ki as i32 - radius as i32, 0, h as i32 - 1) as usize * w;
         }
-        conv_columns(&tmp, &rows, &k, &mut out[y * w..(y + 1) * w]);
+        conv_columns(&tmp, &rows, k, &mut out[y * w..(y + 1) * w]);
     }
     out
 }
@@ -943,9 +942,9 @@ fn sift_keypoints(
         // octaves 1+ inherit it from `gauss[scales_per_octave]` (σ = σ0·k³ = 2σ0)
         // halved by `downsample`. So level 0 IS the base — do not blur it again.
         let mut gauss: Vec<Vec<f32>> = Vec::with_capacity(num_gauss);
-        gauss.push(if octave == 0 { blur(&cur, w, h, 0) } else { cur.clone() });
+        gauss.push(if octave == 0 { blur(&cur, w, h, &blur_kernel(0)) } else { cur.clone() });
         for i in 1..num_gauss {
-            gauss.push(blur(&gauss[i - 1], w, h, i));
+            gauss.push(blur(&gauss[i - 1], w, h, &blur_kernel(i)));
         }
 
         // Difference of Gaussians.
@@ -1137,6 +1136,20 @@ mod tests {
 
     /// The pre-optimisation blur: naive, fully clamped, no border/interior split.
     /// Kept as the reference `blur` must reproduce.
+    /// A normalised Gaussian of any width, for blurs other than the scale space's.
+    fn gaussian_kernel(sigma: f32) -> Vec<f32> {
+        let radius = (3.0 * sigma).ceil().max(1.0) as i32;
+        let mut k = Vec::with_capacity((2 * radius + 1) as usize);
+        let mut sum = 0.0f32;
+        for i in -radius..=radius {
+            let v = (-(i * i) as f32 / (2.0 * sigma * sigma)).exp();
+            k.push(v);
+            sum += v;
+        }
+        for v in k.iter_mut() { *v /= sum; }
+        k
+    }
+
     fn blur_naive(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         let k = gaussian_kernel(sigma);
         let radius = (k.len() / 2) as i32;
@@ -1182,7 +1195,7 @@ mod tests {
         for &(w, h) in &[(37usize, 23usize), (64, 64), (9, 40), (5, 5)] {
             let src = ramp_image(w, h);
             for &sigma in &[0.8f32, 1.6, 3.2] {
-                let got  = blur(&src, w, h, sigma);
+                let got  = blur(&src, w, h, &gaussian_kernel(sigma));
                 let want = blur_naive(&src, w, h, sigma);
                 for i in 0..w * h {
                     assert!(
@@ -1214,8 +1227,8 @@ mod tests {
         let k = 2f32.powf(1.0 / 3.0);
 
         let increment = sigma0 * (k * k - 1.0).sqrt();
-        let staged = blur(&blur(&src, w, h, sigma0), w, h, increment);
-        let direct = blur(&src, w, h, sigma0 * k);
+        let staged = blur(&blur(&src, w, h, &gaussian_kernel(sigma0)), w, h, &gaussian_kernel(increment));
+        let direct = blur(&src, w, h, &gaussian_kernel(sigma0 * k));
 
         // Interior only: clamp-to-edge borders are not quadrature-exact.
         let m = 12;
@@ -1262,8 +1275,8 @@ mod tests {
         let old_ms = t.elapsed().as_secs_f64() * 1e3;
 
         let t = Instant::now();
-        let mut prev = blur(&src, w, h, sigma0);
-        for &s in &inc_sigmas { prev = blur(&prev, w, h, s); }
+        let mut prev = blur(&src, w, h, &gaussian_kernel(sigma0));
+        for &s in &inc_sigmas { prev = blur(&prev, w, h, &gaussian_kernel(s)); }
         std::hint::black_box(prev);
         let new_ms = t.elapsed().as_secs_f64() * 1e3;
 
@@ -1272,7 +1285,7 @@ mod tests {
         std::hint::black_box(blur_naive(&src, w, h, sigma0));
         let naive_one = t.elapsed().as_secs_f64() * 1e3;
         let t = Instant::now();
-        std::hint::black_box(blur(&src, w, h, sigma0));
+        std::hint::black_box(blur(&src, w, h, &gaussian_kernel(sigma0)));
         let new_one = t.elapsed().as_secs_f64() * 1e3;
 
         println!("  one blur σ=1.6 @ {w}×{h}: naive {naive_one:.1}ms → new {new_one:.1}ms  ({:.2}×)",
@@ -1504,9 +1517,9 @@ mod tests {
     fn blur_sums_its_taps_in_order() {
         report_panics();
         for (w, h) in [(1, 1), (5, 3), (16, 16), (19, 17), (64, 9), (101, 33)] {
-            for level in [1, 0, 5] {
+            for sigma in [0.5, 1.6, 3.1] {
                 let src = noise(w * h, w as u32 + h as u32, true);
-                let k = gaussian_kernel(level);
+                let k = gaussian_kernel(sigma);
                 let r = k.len() as i32 / 2;
                 // One pass, tap by tap, along the axis that `step` picks.
                 let pass = |src: &[f32], step: (i32, i32)| -> Vec<f32> {
@@ -1523,9 +1536,9 @@ mod tests {
                         .collect()
                 };
                 let want = pass(&pass(&src, (1, 0)), (0, 1));
-                let got = blur(&src, w, h, level);
+                let got = blur(&src, w, h, &k);
                 for (g, v) in got.iter().zip(&want) {
-                    assert!(g.to_bits() == v.to_bits() || g.is_nan() && v.is_nan(), "{w}x{h} level {level}: {g} and {v}");
+                    assert!(g.to_bits() == v.to_bits() || g.is_nan() && v.is_nan(), "{w}x{h} sigma {sigma}: {g} and {v}");
                 }
             }
         }

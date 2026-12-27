@@ -156,14 +156,18 @@ describe('Classify Points of a cloud too large for one worker', () => {
     return { source, clouds, reconStatus, log, run }
   }
 
-  it("sends one worker what it reads, and adds its classes to the source's own points", async () => {
-    const { source, run } = setup()
-    const cloud = await run({ split: false })
+  it.each([
+    ['the colours too, for the classes above the ground', { buildings: true }, true],
+    ['no colours for the ground alone', null, false],
+  ])('sends one worker what it reads: %s', async (_, aboveGround, coloured) => {
+    const { source, log, run } = setup()
+    source.col = new Uint8Array(3 * source.count)
+    const cloud = await run({ split: false, aboveGround })
     const [{ clouds: sent }] = editCalls
-    expect(sent[0].nrm).toBe(null)
-    expect(Object.keys(sent[0].attributes)).toEqual(['classification'])
-    expect(cloud.pos).toBe(source.pos)
-    expect(cloud.nrm).toBe(source.nrm)
+    expect(!!sent[0].col).toBe(coloured)
+    expect([sent[0].nrm, sent[0].attributes]).toEqual([null, {}])
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('existing classification'), 'warn', 'Products')
+    expect([cloud.pos, cloud.col, cloud.nrm]).toEqual([source.pos, source.col, source.nrm])
     expect(cloud.attributes.intensity).toBe(source.attributes.intensity)
     expect(cloud.attributes.classification.every((c) => c === 2)).toBe(true)
     expect(source.attributes.classification.every((c) => c === 5)).toBe(true)

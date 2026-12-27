@@ -7,7 +7,7 @@ import { markRaw, ref, toRaw, watch } from 'vue'
 import { DECIMATE_MESH_DEFAULTS } from '../../core/defaults.user.js'
 import { createEditHistory } from '../../core/editHistory.js'
 import { rawTexture } from './meshTexture.js'
-import { classifyOnPool, classifiedCloud } from './classifyRun.js'
+import { classifyOnPool, classifiedCloud, classifyReads } from './classifyRun.js'
 import { facePages, regroupByPage } from '../../core/products/texture/carry.js'
 import { hasDistortion } from '../../core/sfm/distortion.js'
 import { makeFrameModelResolver, calibrationSnapshot } from '../../core/sfm/displayFrame.js'
@@ -1421,12 +1421,12 @@ export function createCloudEdits({
       return null
     }
     const transfer = []
-    // Classify Points reads positions, colours and whether there are classes already, and
-    // answers with the new classes alone (classifiedCloud): nothing else is copied.
+    // Classify Points is sent what it reads (classifyReads) and answers with the new classes
+    // alone (classifiedCloud).
     const classifying = mode === 'classify-ground'
     const payload = sources.map((c) => {
       const pos = c.pos.slice()
-      const col = c.col?.slice() || null
+      const col = (classifying ? classifyReads(c, settings).col : c.col)?.slice() || null
       const nrm = (!classifying && c.nrm?.slice()) || null
       transfer.push(pos.buffer)
       if (col) transfer.push(col.buffer)
@@ -1451,13 +1451,11 @@ export function createCloudEdits({
         return { id: c.id, kind: 'mesh', count: c.count, nVerts: c.nVerts, pos, col, idx, ...tex }
       }
       const attributes = Object.fromEntries(
-        Object.entries(c.attributes || {})
-          .filter(([key]) => !classifying || key === 'classification')
-          .map(([key, values]) => {
-            const copy = values.slice()
-            transfer.push(copy.buffer)
-            return [key, copy]
-          }),
+        Object.entries((!classifying && c.attributes) || {}).map(([key, values]) => {
+          const copy = values.slice()
+          transfer.push(copy.buffer)
+          return [key, copy]
+        }),
       )
       return { id: c.id, kind: 'dense', count: c.count, pos, col, nrm, attributes }
     })

@@ -5,6 +5,7 @@ import {
   throwIfCancelled,
 } from '../../workers/computeClient.js'
 import { classifyInTiles, planClassifyTiles, CLASSIFY_BYTES_PER_POINT } from '../../core/products/classifyTiled.js'
+import { classifiesAboveGround } from '../../core/products/groundFilter.js'
 import { reserveFor } from '../memory.js'
 import { bigArrayCaps, isSharedArray, sharedArrays } from '../../core/bigArray.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -53,20 +54,29 @@ export const classifiedCloud = (source, classification, heightAboveGround) => ({
   attributes: { ...source.attributes, classification, heightAboveGround },
 })
 
+/** What a run reads of a cloud: its positions, and its colours for the classes above the
+ *  ground. Nothing else of it is copied. */
+export const classifyReads = ({ count, pos, col = null }, settings) => ({
+  count,
+  pos,
+  col: classifiesAboveGround(settings.aboveGround) ? col : null,
+})
+
 /**
  * → the classified cloud (classifiedCloud), or undefined where one worker does it
  * (`settings.split === false`, a small cloud, no shared memory).
  */
 export async function classifyOnPool(source, settings, { log, onProgress }) {
+  if (source.attributes?.classification)
+    log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
+  const reads = classifyReads(source, settings)
   // The run's copy of the points, where they are not shared already.
-  const copyBytes = [source.pos, source.col].filter((a) => a && !isSharedArray(a)).reduce((n, a) => n + a.byteLength, 0)
+  const copyBytes = [reads.pos, reads.col].filter((a) => a && !isSharedArray(a)).reduce((n, a) => n + a.byteLength, 0)
   if (settings.split === false || !splitsClassify(source.count, settings)) {
     reserveFor({ step: 'classify', bytes: copyBytes + source.count * CLASSIFY_BYTES_PER_POINT })
     return undefined
   }
   const t0 = performance.now()
-  if (source.attributes?.classification)
-    log("Ground filter: replacing the cloud's existing classification", 'warn', 'Products')
   // Fresh workers: idle ones keep their last run's garbage charged to the tab's buffers.
   releaseIdleWorkers()
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
@@ -74,7 +84,7 @@ export async function classifyOnPool(source, settings, { log, onProgress }) {
   const { workers, tilePoints } = plan
   reserveFor({ step: 'classify', bytes: plan.bytes })
   // Plain settings: the frame and the cameras may be reactive, which a post refuses.
-  const result = await classifyInTiles(sharedPoints(source), JSON.parse(JSON.stringify(settings)), {
+  const result = await classifyInTiles(sharedPoints(reads), JSON.parse(JSON.stringify(settings)), {
     workers,
     tilePoints,
     onLog: (m, l = 'info') => log(m, l, 'Products'),

@@ -16,6 +16,7 @@ import {
 } from './mesh.js'
 import { poissonHeapBytes } from './meshHeap.js'
 import { HEAP64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { poissonGrid } from './meshTiles.js'
 import { removeIsolated } from './cloudEdit.js'
 import { MESH_TUNING } from '../tuning.js'
 import { MESH_DEFAULTS } from '../defaults.user.js'
@@ -378,6 +379,27 @@ describe('generateMesh', () => {
     const m = generateMesh({ count: n, pos, nrm }, empty, { depth: 6, ...plain }, () => {})
     expect(m.summary.spacingSource).toBe('estimated')
     expect(m.summary.spacing).toBeCloseTo(0.3, 5)
+  })
+})
+
+describe('the octree that the plan of a mesh counted', () => {
+  const n = 4000
+  const pos = scatter(n, [120, 90, 3])
+  const dense = { count: n, pos, nrm: new Float32Array(3 * n).fill(1) }
+
+  it.each([
+    ['comes with one solve: it is that of its very samples', {}],
+    // The plan of a tile is a bound, not the count of its samples.
+    ['does not come with a tile', { oneSolveBytes: 1, tileHeapBytes: 400e6, tileMinCoreOverlaps: 1 }],
+  ])('%s', (_name, tiles) => {
+    const solves = []
+    const stub = (args) => (solves.push(structuredClone(args)), { bytes: new Uint8Array(8), stats: null })
+    generateMesh(dense, stub, { depth: 6, mergeCell: 1, ...tiles }, () => {})
+    expect(solves.length > 1).toBe('oneSolveBytes' in tiles)
+    for (const { pos, depth, load, tile } of solves) {
+      const { samples, nodes, entries, levels } = octreeLoad(pos, poissonGrid(pos, depth), depth)
+      expect(load).toEqual(tile ? undefined : { samples, nodes, entries, levels })
+    }
   })
 })
 

@@ -621,18 +621,21 @@ export function tileTask(share, i) {
   return { index: i, input: tileInput(sub, tiling, tiling.tiles[i], grid), grid, tiling, solveArgs, medianSupport }
 }
 
-// The one solve over all of prepareMesh's samples as such a task.
-export const wholeTask = ({ sub, solveArgs }) => ({
+// The one solve over all of prepareMesh's samples as such a task, with the octree the plan
+// counted of these samples on their own grid, so that the solver does not count it again. A
+// tile has none: the plan only bounds it, from the columns of the whole scene's octree.
+export const wholeTask = ({ sub, solveArgs, load }) => ({
   whole: true,
   input: { pos: sub.pos, nrm: sub.nrm, wgt: sub.wgt },
   solveArgs,
+  load,
 })
 
 // A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
 // whole (parseMeshBuffer's shape with the stats).
 export function solveTask(task, poissonFn) {
   if (task.whole) {
-    const out = poissonFn({ ...task.input, ...task.solveArgs })
+    const out = poissonFn({ ...task.input, ...task.solveArgs, load: task.load })
     return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
   }
   const { index: i, input, grid, tiling, solveArgs, medianSupport } = task
@@ -908,7 +911,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const grid = poissonGrid(sub.pos, depth)
   // What the step holds beside the solves: the input it was handed, and the samples here
   // and on their way to the solver. The rest of its memory is for the solves.
-  const load = octreeLoad(sub.pos, grid, depth)
+  const octree = octreeLoad(sub.pos, grid, depth)
+  const { axes, loadIn, ...load } = octree // plain numbers, for the solver
   const heldBytes = (cfg.inputBytes ?? 0) + 2 * (sub.pos.byteLength + sub.nrm.byteLength + sub.wgt.byteLength)
   const roomBytes = Math.max(1, (cfg.stepBytes ?? Infinity) - heldBytes)
   const trims = { open: isOpen(solveArgs) }
@@ -928,7 +932,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const tiling =
     cfg.tiles === 'off' || tried
       ? null
-      : planMeshTiles(sub.pos, grid, load, {
+      : planMeshTiles(sub.pos, grid, octree, {
           bytesFor,
           oneSolveBytes,
           heapTarget: Math.min(cfg.tileHeapBytes, roomBytes),
@@ -953,6 +957,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     trimDist,
     solveArgs,
     grid,
+    load,
     tiling,
     // The memory plan: the largest solve and whether the step holds it, what one solve over
     // the whole would take, and whether only the step's memory made it tiles.

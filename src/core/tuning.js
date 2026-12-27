@@ -1889,6 +1889,14 @@ export const MEMORY_TUNING = {
   sharedGpuBytes: 0,
 }
 
+// ── Processor of a step ────────────────────────────────────────
+// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+export const COMPUTE_TUNING = {
+  // Both processors run a step when that is at least this share faster than the faster one
+  // alone.
+  splitGain: 0.05,
+}
+
 // ── Resident feature data (stores) ─────────────────────────────
 // Keypoints and matches live on disk and are read per image / per pair on demand
 // (utils/byteLru.js). These budgets bound the CLEAN copies kept for re-use — the open

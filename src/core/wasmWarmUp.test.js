@@ -15,7 +15,9 @@ describe('initAndWarmUp', () => {
       warmUp = vi.fn()
     const ready = initAndWarmUp(init, warmUp)
     expect(init).not.toHaveBeenCalled() // only when that kind of work comes
-    expect(await Promise.all([ready(), ready()])).toEqual(['module', 'module'])
+    vi.useFakeTimers()
+    expect(await Promise.all([ready(), ready()])).toEqual(['module', 'module']) // on no timer
+    vi.useRealTimers()
     expect(await ready()).toBe('module')
     expect(init).toHaveBeenCalledTimes(1)
     expect(warmUp).toHaveBeenCalledTimes(1)

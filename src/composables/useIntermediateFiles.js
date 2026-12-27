@@ -24,13 +24,15 @@ export function useIntermediateFiles() {
   const { deleteIntermediates } = useUiSettings()
   const { log } = useLog()
 
-  // → intermediateFiles of the project: what a deletion would take, from its files.
-  async function measure(projectId = projects.currentProjectId) {
+  // What a deletion would take of `files` ([{ relPath, bytes }] of the open project).
+  const select = (files) =>
+    intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map((img) => img.uuid)))
+
+  async function measure(projectId) {
     const files = []
     if (projectId && projects.isPersisting)
       for await (const { relPath, file } of opfs.walkProjectFiles(projectId)) files.push({ relPath, bytes: file.size })
-    const remakeable = new Set(images.value.filter(canMakeDescriptorsAgain).map((img) => img.uuid))
-    return intermediateFiles(files, remakeable)
+    return select(files)
   }
 
   async function remove(projectId, found) {
@@ -42,9 +44,16 @@ export function useIntermediateFiles() {
     await mapConcurrent(found.descriptorPhotos, 8, (uuid) => opfs.deleteDescriptors(projectId, uuid))
     const gone = new Set(found.descriptorPhotos)
     for (const img of images.value) if (gone.has(img.uuid)) img.descriptors = null
+    const photos = found.descriptorPhotos.length
+    const what = [
+      found.depthMaps && pluralize(found.depthMaps, 'depth map'),
+      photos && `the descriptors of ${pluralize(photos, 'photo')}`,
+    ]
+      .filter(Boolean)
+      .join(' and ')
     log(
-      `Deleted the intermediate files, ${fmtBytes(found.bytes)} freed: ${pluralize(found.depthMaps, 'depth map')} and ` +
-        `the descriptors of ${pluralize(found.descriptorPhotos.length, 'photo')}. Every result stays`,
+      `Deleted the intermediate files, ${fmtBytes(found.bytes)} freed: ${what || 'unfinished depth maps'}. ` +
+        'Every result stays',
       'success',
       'Project',
     )
@@ -111,5 +120,5 @@ export function useIntermediateFiles() {
       ),
     )
 
-  return { measure, requestDeletion, afterWorkflow, watchWorkflows }
+  return { select, requestDeletion, afterWorkflow, watchWorkflows }
 }

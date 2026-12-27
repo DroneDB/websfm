@@ -100,13 +100,15 @@ async function measure() {
   error.value = null
   try {
     const totals = new Map()
+    const files = []
     for await (const { relPath, file } of opfs.walkProjectFiles(props.project.id)) {
+      files.push({ relPath, bytes: file.size })
       const parts = relPath.split('/')
       const id = parts.length > 1 ? parts[0] : 'project'
       totals.set(id, (totals.get(id) || 0) + file.size)
     }
     sections.value = [...totals.entries()].map(([id, bytes]) => ({ id, bytes })).sort((a, b) => b.bytes - a.bytes)
-    intermediateBytes.value = (await intermediates.measure(props.project.id)).bytes
+    intermediateBytes.value = intermediates.select(files).bytes
   } catch (err) {
     error.value = msg('projectSettings.storage.measureFailed', { error: errorText(err) })
   } finally {

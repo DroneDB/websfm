@@ -73,7 +73,7 @@ them often frees a large part of a project.
 
 What stays: photos, keypoints, matches, the sparse model, control points, masks,
 measurements, imported and edited clouds, and every cloud, DEM, orthophoto, mesh, texture
-and classification. Imported features keep their descriptors, as they cannot be made
+and classification. The depth previews of the photo view stay too. Imported features keep their descriptors, as they cannot be made
 again.
 
 What is calculated again, and when:

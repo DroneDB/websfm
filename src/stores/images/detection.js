@@ -554,9 +554,11 @@ export function createDetection({
       'Detection',
     )
     const started = performance.now()
+    let workers = 0
     await withMemoryStep('detect', budget, { source: 'Detection' }, async (step) => {
       const settings = { ...step.settings, ...replayDetectSettings(missing[0]) }
       const concurrency = detectionConcurrency(missing, settings, POOL_SIZE, navigator.deviceMemory)
+      workers = concurrency
       step.reserve(concurrency * detectionJobBytes(missing, settings))
       let done = 0
       await mapConcurrent(missing, concurrency, async (img) => {
@@ -597,7 +599,7 @@ export function createDetection({
     } else if (!result.cancelled) {
       log(
         `Descriptors of ${pluralize(result.made, 'photo')} made again in ` +
-          `${((performance.now() - started) / 1000).toFixed(1)} s`,
+          `${((performance.now() - started) / 1000).toFixed(1)} s (${pluralize(workers, 'worker')})`,
         'info',
         'Detection',
       )

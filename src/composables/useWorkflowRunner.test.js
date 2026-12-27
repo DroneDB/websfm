@@ -36,6 +36,12 @@ describe('useWorkflowRunner', () => {
     await runner.start(workflow)
     expect(run).not.toHaveBeenCalled()
     expect(Object.values(runner.statuses.value)[0].status).toBe('reused')
+    // What the run did, for who acts on its end.
+    expect(runner.lastOutcome.value).toMatchObject({
+      outcome: 'completed',
+      selection: false,
+      blocks: [{ type: 'reconstruct', status: 'reused' }],
+    })
   })
 
   it('fails a rerun when the stage reports failure even if old output exists', async () => {

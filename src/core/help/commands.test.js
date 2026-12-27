@@ -110,6 +110,12 @@ describe('what each tool needs', () => {
       expect(reason(id, { ...streamed, denseReady: false })).toBe('Build a dense cloud first')
     }
   })
+  // Also between a workflow's stages, when no progress card locks the ribbon.
+  it('keeps the deletion of intermediate files out of a run', () => {
+    const open = { ...READY, projectReady: true }
+    expect(reason('delete-intermediate-files', open)).toBe('')
+    expect(reason('delete-intermediate-files', { ...open, running: true })).toBe('Wait for the run to finish')
+  })
   // The Picture and raster tabs' own commands act on the tab in front.
   it('names the view a contextual command needs', () => {
     const map = { ...READY, projectReady: true, frontView: 'map' }

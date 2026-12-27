@@ -15,10 +15,12 @@
 // Needs ffmpeg and exiftool. The work dir holds the bench's browser profile: put it on
 // a real disk, not /tmp.
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import { PROJECT_FORMAT_VERSION } from '../../src/core/projectFormat.js'
+import { DEPTH_BIN_KEYS, decodePlane } from '../../src/core/dense/depthMapCodec.js'
 
 const repo = resolve(new URL('../..', import.meta.url).pathname)
 const work = process.argv[2] && resolve(process.argv[2])
@@ -93,8 +95,17 @@ const dir = join(repo, `tests/fixtures/projects/v${PROJECT_FORMAT_VERSION}`)
 await mkdir(dir, { recursive: true })
 const file = zipSync(kept)
 await writeFile(join(dir, 'aukerman-5.websfm'), file)
+// The first depth map as this format stores it, read back: the test of the saved project
+// reads it again, so a change of the layout without a new format number fails there.
+const [first] = JSON.parse(new TextDecoder().decode(archive['depthmaps/index.json'])).maps
+const planes = createHash('sha256')
+for (const key of DEPTH_BIN_KEYS) {
+  const stored = archive[`depthmaps/${first.uuid}.${key}.bin`].slice().buffer
+  planes.update(new Uint8Array(decodePlane(key, stored).buffer))
+}
 const expected = {
   formatVersion: PROJECT_FORMAT_VERSION,
+  depthMap: { uuid: first.uuid, sha256: planes.digest('hex') },
   appVersion: result.appVersion ?? JSON.parse(await readFile(join(repo, 'package.json'), 'utf8')).version,
   crs: config.crs,
   images: PHOTOS.length,

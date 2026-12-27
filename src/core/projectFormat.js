@@ -27,6 +27,12 @@ export function projectFormatOf(data) {
   return Number.isInteger(v) && v >= 1 ? v : null
 }
 
+/** Whether project.json is of a format this version neither opens nor may write to. */
+export function isOtherFormat(data) {
+  const v = projectFormatOf(data)
+  return v == null || v < PROJECT_FORMAT_MIN || v > PROJECT_FORMAT_VERSION
+}
+
 /**
  * Why this version cannot open a project, as a message (core/i18n/msg.js), or null when
  * it can. A project of another format is `projectFormat.unknown`.
@@ -36,9 +42,7 @@ export function projectFormatOf(data) {
  * @returns {{ key: string, params?: object }|null}
  */
 export function projectFormatProblem(data, { appVersion, pinned = false } = {}) {
-  const v = projectFormatOf(data)
-  if (v == null || v < PROJECT_FORMAT_MIN || v > PROJECT_FORMAT_VERSION)
-    return msg('projectFormat.unknown', { format: String(data?.formatVersion ?? 1) })
+  if (isOtherFormat(data)) return msg('projectFormat.unknown', { format: String(data?.formatVersion ?? 1) })
   const newest = data?.newestAppVersion
   if (appVersion && typeof newest === 'string' && isNewerVersion(newest, appVersion))
     return msg(pinned ? 'projectFormat.newerAppPinned' : 'projectFormat.newerApp', { newest, current: appVersion })

@@ -245,8 +245,9 @@ describe('loading a reconstruction', () => {
 })
 
 it('a project.json update starts from a whole-document write already queued', async () => {
-  await opfs.writeProject('binary-test', { name: 'a', images: [] })
-  const write = opfs.writeProject('binary-test', { name: 'a', images: [{ id: 1 }] })
+  const own = { formatVersion: PROJECT_FORMAT_VERSION }
+  await opfs.writeProject('binary-test', { ...own, name: 'a', images: [] })
+  const write = opfs.writeProject('binary-test', { ...own, name: 'a', images: [{ id: 1 }] })
   const rename = opfs.updateProject('binary-test', (data) => ({ ...data, name: 'b' }))
   await Promise.all([write, rename])
   expect(await opfs.readProject('binary-test')).toEqual({
@@ -256,9 +257,10 @@ it('a project.json update starts from a whole-document write already queued', as
   })
 })
 
-it('a project.json write is stamped with the format version, a copied one keeps its own', async () => {
-  await opfs.writeProject('binary-test', { name: 'a' })
-  expect((await opfs.readProject('binary-test')).formatVersion).toBe(PROJECT_FORMAT_VERSION)
-  await opfs.writeProject('binary-test', { name: 'a', formatVersion: 7 })
-  expect((await opfs.readProject('binary-test')).formatVersion).toBe(7)
+it('writes project.json as given, and never updates one of another format', async () => {
+  for (const given of [{ name: 'a' }, { name: 'a', formatVersion: 7 }]) {
+    await opfs.writeProject('binary-test', given)
+    expect(await opfs.updateProject('binary-test', (data) => ({ ...data, name: 'b' }))).toBe(false)
+    expect(await opfs.readProject('binary-test')).toEqual(given)
+  }
 })

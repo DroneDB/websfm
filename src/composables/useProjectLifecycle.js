@@ -34,6 +34,8 @@ import { applyProjectCrs } from './applyProjectCrs.js'
 import { closedElsewhere, isOpenElsewhere } from './projectElsewhere.js'
 import { guardAccess } from './dronedb/guardAccess.js'
 import { importedProjectName } from '../core/io/projectArchive.js'
+import { confirmProjectDeletion } from './confirmProjectDeletion.js'
+import { carryOrigin } from './useProjectMerge.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
 import { startupChoice } from '../core/startupMemory.js'
@@ -110,6 +112,7 @@ export function useProjectLifecycle({
     dropBrowserCopy,
     moveProjectToBrowser,
     duplicateProject,
+    setDatasetLink,
   } = projectsStore
   const gcpsStore = useGcpsStore()
   const footprintsStore = useFootprintsStore()
@@ -293,7 +296,8 @@ export function useProjectLifecycle({
     } catch (err) {
       const detail = String(err?.message ?? err)
       log(`Could not prepare project: ${detail}`, 'error', 'Project')
-      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      if (!offeredForUnknownFormat(id, err))
+        showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       return false
     }
     if (plan.action !== 'open') {
@@ -307,9 +311,8 @@ export function useProjectLifecycle({
     } catch (err) {
       const detail = String(err?.message ?? err)
       log(`Could not open project: ${detail}`, 'error', 'Project')
-      // Not awaited: the open is over, and either answer is a new action of its own.
-      if (err?.msg?.key === 'projectFormat.unknown') void offerForUnknownFormat(id, err.msg.params.format)
-      else showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      if (!offeredForUnknownFormat(id, err))
+        showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       return false
     }
     if (!projectData) {
@@ -564,6 +567,17 @@ export function useProjectLifecycle({
   // ── A project of another format ─────────────────────────────────────────────
   // It is not opened and nothing in it is changed (core/projectFormat.js): the user
   // starts a new project from its photos, deletes it, or leaves it.
+
+  // → whether `err`, from opening `id`, says so; the choice is then offered. Not awaited:
+  // the open is over, and either answer is a new action of its own. With no project open
+  // the list stands behind the question.
+  function offeredForUnknownFormat(id, err) {
+    if (err?.msg?.key !== 'projectFormat.unknown') return false
+    if (!currentProjectId.value) projectPickerOpen.value = true
+    void offerForUnknownFormat(id, err.msg.params.format)
+    return true
+  }
+
   async function offerForUnknownFormat(id, format) {
     const choice = await chooseDialog({
       title: t('projectFormat.dialog.title'),
@@ -574,51 +588,71 @@ export function useProjectLifecycle({
       danger: false,
     })
     if (choice === 'confirm') await startAgainFromPhotos(id)
-    else if (
-      choice === 'alt' &&
-      (await confirmDialog({
-        title: t('projectFormat.dialog.deleteTitle'),
-        message: t('projectFormat.dialog.deleteMessage', { name: nameOf(id) }),
-        confirmLabel: t('projectFormat.dialog.delete'),
-      }))
-    )
-      await handleDeleteProject(id)
+    else if (choice === 'alt') {
+      const entry = visibleProjects.value.find((p) => p.id === id)
+      if (entry && (await confirmProjectDeletion(entry))) await handleDeleteProject(id)
+    }
   }
 
   // Only the photos are read from the project: its project.json names them, and no later
-  // format can be assumed to hold anything else where this version looks for it.
+  // format can be assumed to hold anything else where this version looks for it. A photo
+  // that is not there is named and left out. A project of a dataset stays linked to it,
+  // and its photos keep their entries there, so that the ones left out can still come.
   async function startAgainFromPhotos(id) {
     const entry = visibleProjects.value.find((p) => p.id === id)
     if (!entry) return
-    const files = []
-    let data
-    try {
-      data = await opfs.readProject(id)
-      for (const image of data?.images ?? []) {
-        const blob = await opfs.loadImageBlob(id, image.uuid)
-        const name = image.sourceName ?? image.name
-        files.push(new File([blob], name, { type: blob.type, lastModified: blob.lastModified }))
+    const data = await opfs.readProject(id)
+    const photos = [],
+      missing = []
+    for (const record of data?.images ?? []) {
+      const blob = await opfs.loadImageBlob(id, record.uuid).catch(() => null)
+      if (!blob) {
+        missing.push(record.name)
+        continue
       }
-    } catch (err) {
-      log(`Could not read the project's photos: ${err?.message ?? err}`, 'error', 'Project')
-      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
-      return
+      const name = record.sourceName ?? record.name
+      photos.push({ record, file: new File([blob], name, { type: blob.type, lastModified: blob.lastModified }) })
     }
-    if (!files.length) {
+    if (!photos.length) {
       showToast(msg('toast.openFailed'), { detail: msg('projectFormat.noPhotos'), kind: 'error', ms: 6000 })
       return
     }
     projectPickerOpen.value = false
+    const names = visibleProjects.value.map((p) => p.name)
     const created = await handleCreateProject({
-      name: importedProjectName(
-        entry.name,
-        visibleProjects.value.map((p) => p.name),
-      ),
+      name: importedProjectName(entry.name, names),
       sceneType: data.sceneType ?? entry.sceneType,
       crs: data.crs ?? entry.crs,
       reopen: false,
     })
-    if (created) await imagesStore.addImages(files)
+    if (!created) return
+    if (entry.dataset) {
+      // The revision of the other copy's files says nothing of this one.
+      const { savedRevision: _revision, conflict: _conflict, ...link } = entry.dataset
+      await setDatasetLink(currentProjectId.value, link)
+    }
+    await imagesStore.addImages(
+      photos.map((p) => p.file),
+      null,
+      {
+        extras: new Map(photos.map(({ record, file }) => [file, { uuid: record.uuid, name: record.name }])),
+        allowDuplicates: true,
+      },
+    )
+    carryOrigin(
+      imagesStore.images,
+      photos.map((p) => p.record),
+      true,
+    )
+    await imagesStore.save()
+    if (missing.length) {
+      log(
+        `${pluralize(missing.length, 'photo')} of "${entry.name}" could not be read and ${missing.length === 1 ? 'was' : 'were'} left out: ${missing.join(', ')}`,
+        'warn',
+        'Project',
+      )
+      showToast(msg('projectFormat.photosLeftOut', { n: missing.length }), { kind: 'info', ms: 8000 })
+    }
   }
 
   // ── Folder-backed projects ──────────────────────────────────────────────────

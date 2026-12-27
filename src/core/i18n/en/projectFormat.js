@@ -12,8 +12,8 @@ export default {
       'This project comes from another version of WebSfM (project format {format}), and this version cannot read it. It was not changed. You can start a new project from the same photos, or delete this one.',
     startAgain: 'Start again from the photos',
     delete: 'Delete project',
-    deleteTitle: 'Delete project?',
-    deleteMessage: 'Delete “{name}” with its photos and results? This can’t be undone.',
   },
   noPhotos: 'The project has no photos to start again from',
+  photosLeftOut:
+    '{n, plural, one {# photo could not be read and was left out} other {# photos could not be read and were left out}}',
 }

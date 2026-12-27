@@ -40,6 +40,7 @@ import { version as appVersion } from '../../package.json'
 import {
   PROJECT_FORMAT_VERSION,
   projectFormatOf,
+  isOtherFormat,
   projectFormatProblem,
   stampNewestVersion,
 } from '../core/projectFormat.js'
@@ -250,6 +251,14 @@ export const useProjectsStore = defineStore('projects', () => {
 
   // ── CRUD ────────────────────────────────────────────────────────────────────
 
+  // The project.json of a new project.
+  const emptyProject = (entry) => ({
+    ...withoutLocalFields(entry),
+    formatVersion: PROJECT_FORMAT_VERSION,
+    images: [],
+    newestAppVersion: APP_VERSION,
+  })
+
   async function createProject(name, sceneType, crs = 'EPSG:4326') {
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
@@ -267,7 +276,7 @@ export const useProjectsStore = defineStore('projects', () => {
     // caller remains in the old project instead of selecting a half-created one.
     const newLease = await acquireProjectLease(id)
     try {
-      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, emptyProject(entry))
     } catch (error) {
       newLease()
       discardPersistenceFailure(`writeProject:${id}`)
@@ -568,7 +577,7 @@ export const useProjectsStore = defineStore('projects', () => {
     try {
       opfs.setProjectRoot(id, dirHandle)
       await saveProjectHandle(id, dirHandle)
-      await opfs.writeProject(id, { ...withoutLocalFields(entry), images: [], newestAppVersion: APP_VERSION })
+      await opfs.writeProject(id, emptyProject(entry))
     } catch (error) {
       await undoRoot()
       newLease()
@@ -645,7 +654,9 @@ export const useProjectsStore = defineStore('projects', () => {
     }
     opfs.setProjectRoot(id, dirHandle)
     await saveProjectHandle(id, dirHandle)
-    if (data.id !== id) await opfs.writeProject(id, { ...withoutLocalFields(data), id })
+    // A folder of another format is listed, so that opening it offers what can be done,
+    // and nothing in it is written.
+    if (data.id !== id && !isOtherFormat(data)) await opfs.writeProject(id, { ...withoutLocalFields(data), id })
     projects.value.push(entry)
     await saveIndex()
     return { ok: true, id }

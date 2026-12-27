@@ -18,5 +18,9 @@
   },
   "markers": 2,
   "scaleBars": 1,
-  "poses": 5
+  "poses": 5,
+  "depthMap": {
+    "uuid": "66b13469-fb74-4b59-a057-ecf062a22363",
+    "sha256": "9a10535b4afc0aaa67e4498fa547f426801bdc54d227d1a07c74b5f11cc853a5"
+  }
 }

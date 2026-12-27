@@ -93,6 +93,21 @@ for (const version of versions) {
       poses: expected.poses,
     })
     expect(got.lens?.groups).toBe(1)
+    // The first saved depth map reads back as it was when the project was saved.
+    expect(
+      await page.evaluate(async (uuid) => {
+        const opfs = await import('/src/utils/opfs.js')
+        const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+        const { readDepthFiles } = await import('/src/core/dense/depthFileReader.js')
+        const id = useProjectsStore().currentProjectId
+        const metas = (await opfs.loadDepthIndex(id)).maps.filter((m) => m.uuid === uuid)
+        const [entry] = await opfs.loadDepthFiles(id, metas)
+        const map = await readDepthFiles(entry)
+        const bytes = await new Blob([map.depth, map.cost, map.normals, map.rgb]).arrayBuffer()
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+        return [...digest].map((b) => b.toString(16).padStart(2, '0')).join('')
+      }, expected.depthMap.uuid),
+    ).toBe(expected.depthMap.sha256)
     expect(errors).toEqual([])
   })
 }
@@ -116,33 +131,45 @@ const filesOf = (page, id) =>
     return out
   }, id)
 
-// Upstream's (format 5) and a later build's.
-for (const format of [5, 1001]) {
+// Upstream's (format 5) with no project open, and a later build's beside an open one.
+for (const [format, openBeside] of [
+  [5, false],
+  [1001, true],
+]) {
   test(`a project of format ${format} is not opened and not changed, and can start again from its photos`, async ({
     page,
   }) => {
     await page.goto('/')
     await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
-    // A project of that format with one photo, in the project list.
-    const id = await page.evaluate(async (format) => {
-      const opfs = await import('/src/utils/opfs.js')
-      const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
-      const projects = useProjectsStore()
-      const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
-      projects.endSwitch()
-      const canvas = new OffscreenCanvas(64, 48)
-      canvas.getContext('2d').fillRect(8, 8, 20, 20)
-      await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
-      const old = await opfs.readProject(id)
-      await opfs.updateProject(id, () => ({
-        ...old,
-        formatVersion: format,
-        images: [{ id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg' }],
-      }))
-      await projects.createProject('Current', 'aerial', 'EPSG:32617')
-      projects.endSwitch()
-      return id
-    }, format)
+    // A project of that format in the project list, of a dataset, with two photos of which
+    // one is not there.
+    const id = await page.evaluate(
+      async ([format, openBeside]) => {
+        const opfs = await import('/src/utils/opfs.js')
+        const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
+        const projects = useProjectsStore()
+        const id = await projects.createProject('Old block', 'aerial', 'EPSG:32617')
+        projects.endSwitch()
+        const canvas = new OffscreenCanvas(64, 48)
+        canvas.getContext('2d').fillRect(8, 8, 20, 20)
+        await opfs.saveImage(id, 'photo-1', await canvas.convertToBlob({ type: 'image/jpeg' }))
+        const old = await opfs.readProject(id)
+        await opfs.updateProject(id, () => ({
+          ...old,
+          formatVersion: format,
+          images: [
+            { id: 'a', uuid: 'photo-1', name: 'IMG_1.jpg', datasetPath: 'f/IMG_1.jpg', hash: 'h1' },
+            { id: 'b', uuid: 'photo-2', name: 'IMG_2.jpg', datasetPath: 'f/IMG_2.jpg', hash: 'h2' },
+          ],
+        }))
+        await projects.setDatasetLink(id, { org: 'acme', ds: 'quarry', path: 'p/Old.websfm' })
+        const current = await projects.createProject('Current', 'aerial', 'EPSG:32617')
+        projects.endSwitch()
+        if (!openBeside) await projects.deleteProjectById(current)
+        return id
+      },
+      [format, openBeside],
+    )
     const before = await filesOf(page, id)
     await page.evaluate(
       (id) => document.querySelector('#app').__vue_app__._instance.setupState.handleSwitchProject(id),
@@ -152,6 +179,10 @@ for (const format of [5, 1001]) {
     await expect(dialog).toContainText(`project format ${format}`)
     await expect(dialog).toContainText('It was not changed.')
     await expect(dialog.getByRole('button', { name: 'Delete project' })).toBeVisible()
+    // With no project open the list is behind the question, and stays when it is closed.
+    const listOpen = () =>
+      page.evaluate(async () => (await import('/src/stores/useModalsStore.js')).useModalsStore().projectPickerOpen)
+    expect(await listOpen()).toBe(!openBeside)
     expect(await filesOf(page, id)).toEqual(before)
 
     await dialog.getByRole('button', { name: 'Start again from the photos' }).click()
@@ -160,10 +191,13 @@ for (const format of [5, 1001]) {
         page.evaluate(async () => {
           const { useProjectsStore } = await import('/src/stores/useProjectsStore.js')
           const { useImagesStore } = await import('/src/stores/useImagesStore.js')
-          return [useProjectsStore().currentProjectName, useImagesStore().images.map((im) => im.name)]
+          const projects = useProjectsStore()
+          const images = useImagesStore().images.map((im) => [im.name, im.datasetPath, im.hash])
+          return [projects.currentProjectName, projects.currentProject?.dataset?.ds, images]
         }),
       )
-      .toEqual(['Old block (imported)', ['IMG_1.jpg']])
+      .toEqual(['Old block (imported)', 'quarry', [['IMG_1.jpg', 'f/IMG_1.jpg', 'h1']]])
+    await expect(page.locator('.toast', { hasText: '1 photo could not be read' })).toBeVisible()
     expect(await filesOf(page, id)).toEqual(before)
   })
 }

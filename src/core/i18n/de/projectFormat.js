@@ -12,8 +12,8 @@ export default {
       'Dieses Projekt stammt aus einer anderen Version von WebSfM (Projektformat {format}), und diese Version kann es nicht lesen. Es wurde nicht geändert. Sie können mit denselben Fotos ein neues Projekt beginnen oder dieses löschen.',
     startAgain: 'Mit den Fotos neu beginnen',
     delete: 'Projekt löschen',
-    deleteTitle: 'Projekt löschen?',
-    deleteMessage: '„{name}“ mit Fotos und Ergebnissen löschen? Das lässt sich nicht rückgängig machen.',
   },
   noPhotos: 'Das Projekt hat keine Fotos, mit denen neu begonnen werden kann',
+  photosLeftOut:
+    '{n, plural, one {# Foto konnte nicht gelesen werden und fehlt} other {# Fotos konnten nicht gelesen werden und fehlen}}',
 }

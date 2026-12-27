@@ -29,6 +29,22 @@ import { useLog } from './useLog.js'
 // needs overlap), or is merged into this one (`model: 'merge'`, core/sfm/modelMerge.js):
 // placed by photos both projects solved, GCPs and markers marked in both, or both
 // georeferences, so blocks without overlap join too.
+// Where photos taken from another project came from, on the records `images` that have
+// their uuids: the name they had in their folder, which ground control files use, and,
+// within one dataset, their entry there.
+export function carryOrigin(images, records, sameDataset) {
+  const byUuid = new Map(images.map((im) => [im.uuid, im]))
+  for (const record of records) {
+    const here = byUuid.get(record.uuid)
+    if (!here) continue
+    if (record.originalName) here.originalName = record.originalName
+    if (sameDataset && record.datasetPath) {
+      here.datasetPath = record.datasetPath
+      here.hash = record.hash
+    }
+  }
+}
+
 export function useProjectMerge() {
   const projects = useProjectsStore()
   const imagesStore = useImagesStore()
@@ -160,7 +176,11 @@ export function useProjectMerge() {
         })
       }
       if (files.length) await imagesStore.addImages(files, null, { extras, allowDuplicates: true })
-      carryOrigin(batch, sameDataset)
+      carryOrigin(
+        imagesStore.images,
+        batch.map((b) => b.image),
+        sameDataset,
+      )
       // Features: the keypoints, colours and descriptors as the other project detected them.
       const entries = []
       for (const { image } of batch) {
@@ -252,21 +272,6 @@ export function useProjectMerge() {
       result.model = await mergeSourceModel({ sourceId, sourceName, data, plan, sensorDoc, georefA, crsA, align })
     }
     return result
-  }
-
-  // Where the photos of a batch came from: the name they had in their folder, which
-  // ground control files use, and, within one dataset, their entry there.
-  function carryOrigin(batch, sameDataset) {
-    const byUuid = new Map(imagesStore.images.map((im) => [im.uuid, im]))
-    for (const { image } of batch) {
-      const here = byUuid.get(image.uuid)
-      if (!here) continue
-      if (image.originalName) here.originalName = image.originalName
-      if (sameDataset && image.datasetPath) {
-        here.datasetPath = image.datasetPath
-        here.hash = image.hash
-      }
-    }
   }
 
   // Marks that still wait for the choice of their photo stay waiting, on the point of

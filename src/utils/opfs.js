@@ -118,7 +118,6 @@ export {
   loadScaleBars,
   loadSensors,
   loadWorkflows,
-  onUnreadableDocument,
   saveFootprints,
   saveGcps,
   saveMeasurements,
@@ -131,6 +130,7 @@ export {
   readDocumentVersion,
   restoreDocumentVersion,
 } from './opfs/documents.js'
+export { onUnreadableDocument } from './opfs/unreadable.js'
 export { appendLog, deleteLog, readLog, readLogTail, truncateLog } from './opfs/log.js'
 export { migrateProjectFormat } from './opfs/formatMigration.js'
 export { deleteRunJournal, loadRunJournal, loadRunJournals, saveRunJournal } from './opfs/runs.js'

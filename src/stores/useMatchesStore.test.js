@@ -4,6 +4,7 @@ import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
 import * as opfs from '../utils/opfs.js'
 import { useLog } from '../composables/useLog.js'
+import { setTuningOverride } from './tuningOverrides.js'
 import * as workers from '../workers/computeClient.js'
 import { packMatchDocument, toMatchArray } from '../core/features/matchStorage.js'
 import { keypointsFromObjects as K } from '../core/features/keypoints.js'
@@ -489,4 +490,51 @@ it('Continue matches a pair that errored before the stop', async () => {
   )
   expect(match).toHaveBeenCalledTimes(1)
   expect(store.getMatch('a', 'c')?.status).toBe('done')
+})
+
+it.each([
+  // [name, photos, what the GPU does, the pairs of [GPU, CPU] in the run's record]
+  ['with a fixed split', 4, () => true, [3, 3]],
+  // 32 pairs are in flight when the loss shows; the CPU takes the 13 not started yet.
+  ['whose GPU is lost after its first pair', 10, (call) => call === 1, [32, 13]],
+])('matches every pair in the list order %s', async (name, photos, gpuAnswers, units) => {
+  vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+  const journals = []
+  vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (_p, j) => journals.push(structuredClone(j)))
+  const imgs = [...'abcdefghij'.slice(0, photos)].map((u) => ({ ...image(u), name: `${u}.jpg` }))
+  const inOrder = imgs.flatMap((a, i) => imgs.slice(i + 1).map((b) => `${a.uuid}--${b.uuid}`))
+  vi.spyOn(opfs, 'loadDescriptors').mockResolvedValue(new Float32Array(128))
+  const answer = { matches: Array.from({ length: 30 }, (_, i) => ({ ia: 0, ib: 0, dist: i })), count: 30 }
+  vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue({
+    ok: true,
+    adapter: 'test gpu',
+    budgetBytes: 2 ** 30,
+    macPerDispatch: 2 ** 33,
+    geometry: {},
+  })
+  vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
+  let calls = 0
+  vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async () => {
+    if (!gpuAnswers(++calls)) throw new Error('device lost')
+    return { ...answer, nA: 1, nB: 1 }
+  })
+  vi.spyOn(workers, 'matchDescriptors').mockResolvedValue(answer)
+  vi.spyOn(workers, 'verifyPointPairs').mockResolvedValue(null)
+  // The forced split is the only way to a split without a GPU to measure.
+  const forced = name === 'with a fixed split'
+  if (forced) setTuningOverride('compute', ['force', 'match'], 'both')
+  const store = useMatchesStore()
+  await store.matchAll(
+    imgs,
+    { strategy: 'exhaustive', subsetGate: false, useGpu: true, _journalMs: 0 },
+    () => {},
+    () => false,
+  )
+  if (forced) setTuningOverride('compute', ['force', 'match'], undefined)
+  expect([...store.matchStore.keys()]).toEqual(inOrder)
+  expect([...store.matchStore.values()].every((e) => e.status === 'done' && e.rawCount === 30)).toBe(true)
+  const [gpu, cpu] = units
+  expect(store.matchRun.backend.units).toEqual({ gpu, cpu })
+  // A journal keeps the split it was made with, for Continue.
+  expect(journals.some((j) => j.split?.gpuShare === 0.5)).toBe(forced)
 })

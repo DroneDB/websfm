@@ -73,6 +73,9 @@ describe('createGpuMatchRun', () => {
     // One WASM match, the check's.
     expect(client.cpuMatch).toHaveBeenCalledTimes(1)
     expect(log.mock.calls.some(([m]) => /GPU validate \(full match.*PASS/.test(m))).toBe(true)
+    // What the run's split is timed by: the three pairs' comparisons and the check's pair.
+    expect(run.stats()).toMatchObject({ compared: 300, check: { nA: 10, nB: 10, full: true } })
+    expect(run.lost()).toBe(false)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0, gpuMatches: { full: 3, gate: 0 } })
     expect(client.end).toHaveBeenCalledWith({ runId: 'r1' }, { cancelled: false })
@@ -194,6 +197,7 @@ describe('createGpuMatchRun', () => {
     for (let k = 0; k < 10; k++) await run.match(D, D, opts())
     // The validator, then three failures; the six pairs after go straight to WASM.
     expect(calls).toHaveLength(4)
+    expect(run.lost()).toBe(true)
     expect(client.cpuMatch).toHaveBeenCalledTimes(1 + 9) // the check, then nine pairs
     expect((await run.finish()).disabledReason).toMatch(/3 GPU errors in a row/)
   })

@@ -148,7 +148,7 @@ function adapterLabel(state) {
 /**
  * Start a run: acquire the device, compile the pipelines (so a shader error
  * surfaces here, before any pair depends on it) and reset the cache.
- * @returns {Promise<{ok:true, adapter, budgetBytes, geometry, macPerDispatch, limits} | {ok:false, reason}>}
+ * @returns {Promise<{ok:true, adapter, engine, budgetBytes, geometry, macPerDispatch, limits} | {ok:false, reason}>}
  */
 export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   const state = await ensureDevice()
@@ -181,6 +181,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   return {
     ok: true,
     adapter: adapterLabel(state),
+    // The build of this worker: a new one measures the machine's rates again.
+    engine: globalThis.location?.pathname ?? '',
     budgetBytes,
     byteDot: hasPackedDot() ? 'dot4U8Packed' : 'shifts',
     geometry: MATCH_GPU_GEOMETRY,

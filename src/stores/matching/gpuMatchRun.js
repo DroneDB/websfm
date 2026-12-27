@@ -26,6 +26,9 @@ import { indexPairs } from '../../core/features/descriptorCache.js'
 //     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
 //     a full cache drops what is used furthest ahead.
 //
+// The CPU may match pairs of the same run beside the GPU (matchCompute.js): those never
+// come through here.
+//
 // `client` is injected (computeClient in the app, a fake in tests):
 //   { begin(opts), gpuMatch(args, hooks), end(opts), cpuMatch(descA, descB, opts, hooks) }
 
@@ -48,8 +51,9 @@ function describeValidation(kind, v) {
 }
 
 /**
- * @returns {Promise<null | { setPairOrder: Function, match: Function, finish: Function }>} null when the GPU
- *   is unavailable (already logged) — the caller then matches on WASM as before.
+ * @returns {Promise<null | { setPairOrder: Function, match: Function, stats: Function, lost: Function,
+ *   discard: Function, finish: Function }>} null when the GPU is unavailable (already logged) — the
+ *   caller then matches on WASM as before.
  */
 // Consecutive GPU errors after which a run stops trying the GPU (a lost device).
 const GPU_ERRORS_TO_DISABLE = 3
@@ -90,6 +94,8 @@ export async function createGpuMatchRun({
   const validation = { full: null, gate: null }
   const counts = { full: 0, gate: 0 }
   let fallbacks = 0
+  // Descriptor comparisons (rows of A × rows of B) the GPU has done, for its rate.
+  let compared = 0
   // GPU errors since its last success (GPU_ERRORS_TO_DISABLE moves the run to WASM).
   let errorsInARow = 0
   let resends = 0
@@ -181,6 +187,7 @@ export async function createGpuMatchRun({
         if (idA != null) sent.add(idA)
         if (idB != null) sent.add(idB)
         errorsInARow = 0
+        compared += (res.nA ?? 0) * (res.nB ?? 0)
       } catch (err) {
         checkCancel()
         fallbacks++
@@ -253,6 +260,20 @@ export async function createGpuMatchRun({
     }
   }
 
+  // What says how fast the two processors are: the comparisons the GPU has done, and the
+  // check's pair with its WASM time (the full match's where there is one, the gate's else).
+  const stats = () => {
+    const check = validation.full ?? validation.gate
+    return { compared, check: check && { ...check, full: !!validation.full } }
+  }
+  // Whether the run no longer uses the GPU.
+  const lost = () => !!disabledReason
+
+  // Free the run's GPU buffers without a summary: the run does not use the GPU after all.
+  const discard = async () => {
+    await client.end({ runId }, { cancelled: false }).catch(() => null)
+  }
+
   // `cancelled`: a Cancel ends the workers that held a job of the run, and the GPU worker
   // that held none lives on with the run's buffers, so the run is ended there all the same
   // (computeClient matchGpuEnd).
@@ -289,5 +310,5 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { setPairOrder, match, finish }
+  return { engine: init.engine, setPairOrder, match, stats, lost, discard, finish }
 }

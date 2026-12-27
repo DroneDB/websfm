@@ -41,6 +41,29 @@ async function browserVersion() {
 }
 
 /**
+ * The flags of the compute group and what they force of `step`: → { flags, budget } for
+ * core/computeDecision.js.
+ */
+export function stepFlags(step, { log, source }) {
+  const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', source))
+  const flag = step.replace(/-(\w)/g, (_, c) => c.toUpperCase())
+  return { flags, budget: { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare } }
+}
+
+/**
+ * The computer behind `adapter` (a GPUAdapter): → { name } (the GPU's) and { key }, what
+ * its profile is kept under; both null without one.
+ */
+export async function machineOf(adapter, engine) {
+  if (!adapter) return { name: null, key: null }
+  const { vendor, architecture } = adapterFields(adapter.info)
+  return {
+    name: [vendor, architecture].filter(Boolean).join(' ') || 'unnamed',
+    key: profileKey({ vendor, architecture, browser: await browserVersion(), engine }),
+  }
+}
+
+/**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs })` → the
  * profile entry of this step, or null when it could not be measured; called when the
@@ -49,18 +72,10 @@ async function browserVersion() {
  * just measured, or null).
  */
 export async function planStep(step, work, { engine, useGpu, measure, log, source }) {
-  const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', source))
+  const { flags, budget } = stepFlags(step, { log, source })
   const adapter = useGpu ? await requestGpuAdapter() : null
   const stepWork = { ...work, processors: adapter ? [GPU, CPU] : [CPU], splitGain: flags.splitGain }
-  const flag = step.replace(/-(\w)/g, (_, c) => c.toUpperCase())
-  const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
-  let name = null,
-    key = null
-  if (adapter) {
-    const { vendor, architecture } = adapterFields(adapter.info)
-    name = [vendor, architecture].filter(Boolean).join(' ') || 'unnamed'
-    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine })
-  }
+  const { name, key } = await machineOf(adapter, engine)
   let profile = key && loadProfile(key)
   let decision = decide(step, stepWork, profile, budget)
   let measured = null

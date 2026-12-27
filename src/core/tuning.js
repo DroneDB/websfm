@@ -1903,6 +1903,7 @@ export const COMPUTE_TUNING = {
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.
   force: {
+    match: 'auto',
     texture: 'auto',
   },
   // The GPU's share of the units (0 to 1) where a step is forced to use both.

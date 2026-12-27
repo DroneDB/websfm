@@ -92,7 +92,7 @@ test('the threaded Poisson build gives the same mesh on 2 and on 8 threads', asy
     Object.assign(args, { densityRatio: 0.1, holeAreaRatio: 0.05, minComponentShare: 0.01 })
     const same = []
     for (const threads of [2, 8]) {
-      const { bytes } = await solveOnThreads(args, { threads, emit: () => {} })
+      const { bytes } = await solveOnThreads(args, { threads, lock: 'test', emit: () => {} })
       same.push(bytes.length === plain.length && bytes.every((v, i) => v === plain[i]))
     }
     return { threads: threadCount(), bytes: plain.length, same }

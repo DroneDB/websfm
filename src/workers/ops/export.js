@@ -111,7 +111,9 @@ export function makeExportOps({ lazCodec = null } = {}) {
   ) {
     const t0 = performance.now()
     const onLog = (m, l = 'info', c = 'Export') => emit('log', [m, l, c])
-    const src = prepareCloudForExport(cloud, { sim, cell, onLog })
+    // Every writer but COPC's reads the positions point by point: they are georeferenced
+    // as they are written, with no second array of them.
+    const src = prepareCloudForExport(cloud, { sim, cell, lazy: format !== 'copc', onLog })
     let blob
     if (format === 'laz') {
       if (!lazCodec) throw new Error('LAZ export: the lazcodec module is not available')

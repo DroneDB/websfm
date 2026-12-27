@@ -65,7 +65,8 @@ function denseBytesPerPoint(cloud) {
   return b
 }
 
-function exportCloudCopy(cloud) {
+// `normals: false` leaves them out, and says so to the writer's preparation.
+function exportCloudCopy(cloud, { normals = true } = {}) {
   if (cloud.kind === 'dense') {
     const n = cloud.count
     const attributes =
@@ -76,7 +77,7 @@ function exportCloudCopy(cloud) {
       count: n,
       pos: cloud.pos.slice(0, n * 3),
       ...(cloud.col ? { col: cloud.col.slice(0, n * 3) } : {}),
-      ...(cloud.nrm ? { nrm: cloud.nrm.slice(0, n * 3) } : {}),
+      ...(cloud.nrm ? (normals ? { nrm: cloud.nrm.slice(0, n * 3) } : { normalsLeftOut: true }) : {}),
       ...(attributes ? { attributes } : {}),
     }
   }
@@ -217,19 +218,22 @@ export async function cloudFileBlob(
   }
   // Meant for the octree but it is not there: the filters are applied to the copy.
   if (filtering && !mask) mask = keepMask()
+  // Only a PLY in the cloud's own coordinates holds normals: no copy of them otherwise.
+  const normals = (format === 'ply' || format === 'ply-ascii') && !frame.sim && !cell
   const copy = mask
     ? selectPoints(
         sparseCopy ?? {
           count: cloud.count,
           pos: toRaw(cloud.pos),
           ...(cloud.col ? { col: toRaw(cloud.col) } : {}),
-          ...(cloud.nrm ? { nrm: toRaw(cloud.nrm) } : {}),
+          ...(cloud.nrm && normals ? { nrm: toRaw(cloud.nrm) } : {}),
           ...(cloud.attributes && Object.keys(cloud.attributes).length ? { attributes: toRaw(cloud.attributes) } : {}),
         },
         mask.keep,
         mask.kept,
       )
-    : (sparseCopy ?? exportCloudCopy(cloud))
+    : (sparseCopy ?? exportCloudCopy(cloud, { normals }))
+  if (mask && cloud.nrm && !normals) copy.normalsLeftOut = true
   let color = includeColor
   // A sparse cloud whose FIRST point has no colour: the writers decide "has colour"
   // from that point in two places (XYZ, and the georeference / downsample pass)

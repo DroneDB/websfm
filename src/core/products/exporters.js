@@ -3,7 +3,7 @@
 // cells are generators of bounded PARTS (core/io/parts.js); the caller folds them
 // into a Blob (utils/blobParts.js partsToBlob) and triggers the download.
 
-import { flatAxes } from './flatAxes.js'
+import { flatAxes, isFlatCloud } from './flatAxes.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../bufferLimit.js'
 import {
   writeGeoTiff,
@@ -96,7 +96,9 @@ export function meshToLocalFrame(mesh, { unitScale = 1, offset: given = null } =
 // usual dual input (sparse point-objects or flat dense). Normals are DROPPED whenever
 // a transform/downsample applies (rotating them is not worth the wire for export
 // consumers; the writers only emit normals the input carries). With neither
-// option active the input is returned untouched. Never materializes per-point
+// option active the input is returned untouched. With `lazy` a transform alone gives
+// { count, pointAt, col?, attributes? }, whose positions the writers make as they read them
+// (flatAxes.js), with no array of them. Never materializes per-point
 // objects (dense-scale invariant): the downsample streams into the same voxel
 // accumulator fusion uses, shifted near the origin so the Float32 sums keep
 // survey-coordinate precision.
@@ -111,7 +113,7 @@ export function meshToLocalFrame(mesh, { unitScale = 1, offset: given = null } =
  * @param {*} points
  * @param {{ sim?: *, cell?: number, onLog?: (msg: string, level?: string, source?: string) => void }} [opts]
  */
-export function prepareCloudForExport(points, { sim = null, cell = 0, onLog } = {}) {
+export function prepareCloudForExport(points, { sim = null, cell = 0, lazy = false, onLog } = {}) {
   const down = cell > 0
   if (!sim && !down) return points
   const flat = points && points.pos ? points : null
@@ -125,7 +127,8 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, onLog } = 
       ? (i) => [flat.col[i * 3], flat.col[i * 3 + 1], flat.col[i * 3 + 2]]
       : () => null
     : (i) => points[i].color
-  const hadNormals = flat ? !!flat.nrm : n > 0 && !!points[0]?.normal
+  // `normalsLeftOut`: the caller did not copy the normals, which are dropped here anyway.
+  const hadNormals = flat ? !!(flat.nrm || flat.normalsLeftOut) : n > 0 && !!points[0]?.normal
   if (hadNormals) onLog?.('Normals dropped (georeference/downsample applied)', 'info', 'Export')
   const attrs = flat && flat.attributes && Object.keys(flat.attributes).length ? flat.attributes : null
 
@@ -133,13 +136,17 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, onLog } = 
   // whenever it is needed, so a 95 M-point export does not build a 2.3 GB Float64
   // plane next to the cloud (the browser refuses one past 2 GiB, core/bufferLimit.js).
   const at = sim ? (i) => applySimilarity(sim, getP(i)) : getP
+  // Positions relative to the bbox centre past one Float64 buffer (below).
+  const centred = !down && n > MAX_FLOAT64_XYZ_POINTS
   let minX = Infinity,
     minY = Infinity,
     minZ = Infinity
   let maxX = -Infinity,
     maxY = -Infinity,
     maxZ = -Infinity
-  for (let i = 0; i < n; i++) {
+  // Lazy positions that are not relative need no box.
+  const boxed = down || centred || !(lazy && flat)
+  for (let i = 0; boxed && i < n; i++) {
     const p = at(i)
     if (p[0] < minX) minX = p[0]
     if (p[0] > maxX) maxX = p[0]
@@ -149,15 +156,45 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, onLog } = 
     if (p[2] > maxZ) maxZ = p[2]
   }
   if (!down) {
-    // Every point is written, so its transformed position is a full plane: Float64 as
-    // before when it fits one buffer, else Float32 relative to the bbox centre with
-    // `origin` (core/products/flatAxes.js; sub-millimetre over a kilometre-sized survey).
-    const relative = n > MAX_FLOAT64_XYZ_POINTS
-    const origin = relative ? [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2] : null
-    const xyz = relative ? new Float32Array(n * 3) : new Float64Array(n * 3)
+    // Every point is written. As a plane: Float64 when it fits one buffer, else Float32
+    // relative to the bbox centre with `origin` (core/products/flatAxes.js; sub-millimetre
+    // over a kilometre-sized survey). Lazy positions are the same numbers.
+    const origin = centred ? [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2] : null
+    const scalars = () =>
+      attrs ? Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, v.subarray(0, n)])) : null
+    const colours = () => {
+      if (!hasCol) return null
+      // Bytes are written as they are: shared, not copied.
+      if (flat?.col instanceof Uint8Array) return flat.col.subarray(0, n * 3)
+      const col = new Uint8Array(n * 3)
+      for (let i = 0; i < n; i++) {
+        const c = getC(i) || [200, 200, 200]
+        col.set(c.map(byte), i * 3)
+      }
+      return col
+    }
+    if (centred)
+      onLog?.(
+        `${n.toLocaleString('en')} points written relative to an origin (one Float64 plane would pass the 2 GiB buffer limit)`,
+        'debug',
+        'Export',
+      )
+    if (lazy && flat) {
+      const [ox, oy, oz] = origin ?? []
+      const moved = origin
+        ? (i) => {
+            const p = at(i)
+            return [ox + Math.fround(p[0] - ox), oy + Math.fround(p[1] - oy), oz + Math.fround(p[2] - oz)]
+          }
+        : at
+      const col = colours()
+      const attributes = scalars()
+      return { count: n, pointAt: moved, ...(col ? { col } : {}), ...(attributes ? { attributes } : {}) }
+    }
+    const xyz = centred ? new Float32Array(n * 3) : new Float64Array(n * 3)
     for (let i = 0; i < n; i++) {
       const p = at(i)
-      if (relative) {
+      if (centred) {
         xyz[i * 3] = p[0] - origin[0]
         xyz[i * 3 + 1] = p[1] - origin[1]
         xyz[i * 3 + 2] = p[2] - origin[2]
@@ -167,20 +204,9 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, onLog } = 
         xyz[i * 3 + 2] = p[2]
       }
     }
-    if (relative)
-      onLog?.(
-        `${n.toLocaleString('en')} points written relative to an origin (one Float64 plane would pass the 2 GiB buffer limit)`,
-        'debug',
-        'Export',
-      )
-    const col = hasCol ? new Uint8Array(n * 3) : null
-    if (col)
-      for (let i = 0; i < n; i++) {
-        const c = getC(i) || [200, 200, 200]
-        col.set(c.map(byte), i * 3)
-      }
+    const col = colours()
     // Shared, not copied: nothing downstream writes into them.
-    const attributes = attrs ? Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, v.subarray(0, n)])) : null
+    const attributes = scalars()
     return {
       count: n,
       pos: xyz,
@@ -349,7 +375,7 @@ export function* cloudToPlyParts(
     partChars = PART_CHARS,
   } = {},
 ) {
-  const flat = points && points.pos ? points : null
+  const flat = isFlatCloud(points) ? points : null
   const n = flat ? (flat.count ?? flat.pos.length / 3) : points.length
   const [getX, getY, getZ] = flat ? flatAxes(flat) : [(i) => points[i].x, (i) => points[i].y, (i) => points[i].z]
   const getC = flat

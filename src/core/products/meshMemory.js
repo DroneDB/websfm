@@ -283,10 +283,10 @@ function levelLoad(own, { at, wide }, span, asked) {
 }
 
 const GiB = 2 ** 30
-// The 32-bit build: 4 GiB, a little left for the module itself; and no array over 2 GiB,
-// which the matrix values pass above 2^27 entries.
+// The 32-bit build: 4 GiB, a little left for the module itself; and no array of 2 GiB or
+// more, which the matrix values reach at 2^28 entries.
 export const HEAP32_BYTES = 4 * GiB - 64 * 2 ** 20
-const MAX_ENTRIES32 = 2 ** 27
+const MAX_ENTRIES32 = 2 ** 28 - 1
 /** The most a heap of the 64-bit build can grow to, whatever the solve. */
 export const MOST64_BYTES = 16 * GiB
 /** What a solve is planned with in it. */

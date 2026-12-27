@@ -157,7 +157,7 @@ export async function openOrthoBlend() {
 
     // Run `issue` in error scopes; a refusal shows at the next readback.
     function scoped(issue) {
-      if (lost) throw new PaintFailed('the GPU device is lost')
+      if (lost) throw Object.assign(new PaintFailed('the GPU device is lost'), { lost: true })
       device.pushErrorScope('out-of-memory')
       device.pushErrorScope('validation')
       try {

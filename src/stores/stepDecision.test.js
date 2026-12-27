@@ -14,6 +14,7 @@ vi.mock('../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () 
 
 const KEY = 'websfm.compute.machineProfile'
 const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, equalResults: false, split: false }
+const LARGE = { unitCost: { gpu: 1, cpu: 5e6 } }
 const kept = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
 
 /** A step planned with `rates` as what it measures (an error: thrown). */
@@ -36,21 +37,28 @@ describe('planStep', () => {
   const cpuFaster = { gpu: 4, cpu: 100 }
   it.each([
     // [name, the runs before (each one's plan), this run, its decision, whether it measures]
-    ['nothing kept: measures, and stays where it began', [], { rates: cpuFaster }, [GPU, REASONS.resultsDiffer], true],
+    ['nothing kept: measures, and follows it at once', [], { rates: cpuFaster }, [CPU, REASONS.cpuFaster], true],
     ['the next run follows what was kept', [{ rates: cpuFaster }], {}, [CPU, REASONS.cpuFaster], false],
     [
       'kept from a mesh far from this one: measures again',
       [{ rates: cpuFaster }],
-      { work: { unitCost: { gpu: 1, cpu: 5e6 } }, rates: { gpu: 4, cpu: 1 } },
+      { work: LARGE, rates: { gpu: 4, cpu: 1 } },
       [GPU, REASONS.gpuFaster],
       true,
     ],
     [
       'kept by another build: measures again',
       [{ rates: cpuFaster }],
-      { engine: 'e2', rates: cpuFaster },
-      [GPU, REASONS.resultsDiffer],
+      { engine: 'e2', rates: { gpu: 4, cpu: 1 } },
+      [GPU, REASONS.gpuFaster],
       true,
+    ],
+    [
+      'two sizes in turn: each measured once',
+      [{ rates: cpuFaster }, { work: LARGE, rates: { gpu: 4, cpu: 1 } }],
+      {},
+      [CPU, REASONS.cpuFaster],
+      false,
     ],
     ['no GPU: the CPU, nothing to compare', [], { useGpu: false }, [CPU, REASONS.noGpu], false],
   ])('%s', async (_, before, run, [backend, reason], measures) => {
@@ -63,6 +71,19 @@ describe('planStep', () => {
   it('keeps the rates with the work they were measured on', async () => {
     await plan({ rates: cpuFaster })
     expect(kept()).toEqual({ ...cpuFaster, workers: 8, unitCost: WORK.unitCost })
+  })
+
+  it.each([
+    ['passed its time limit', { gpu: null, cpu: 9, atMost: { gpu: 0.1 } }, REASONS.onlyRate],
+    ['failed', { gpu: null, cpu: null, failed: { gpu: 'no memory' } }, REASONS.gpuFailed],
+  ])('leaves a GPU that %s, for this session and for such work only', async (_, rates, reason) => {
+    const engine = `session ${reason}` // (what an earlier test's session found does not count)
+    expect((await plan({ rates, engine })).got).toMatchObject({ backend: CPU, reason })
+    expect(kept()).toBe(null)
+    const again = await plan({ engine })
+    expect(again.got).toMatchObject({ backend: CPU, reason })
+    expect(again.measure).not.toHaveBeenCalled()
+    expect((await plan({ engine, work: LARGE })).measure).toHaveBeenCalledTimes(1)
   })
 
   it('keeps nothing of a measurement that failed or was cancelled', async () => {

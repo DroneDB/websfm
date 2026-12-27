@@ -27,6 +27,21 @@ describe('machine profile', () => {
     expect(readProfile(JSON.stringify(p), KEY).profile).toEqual(p)
   })
 
+  it('keeps an entry for each size of work and number of workers, the newest first', () => {
+    const work = (cpu, workers = 8) => ({ workers, unitCost: { gpu: 1, cpu } })
+    const measured = [
+      [1, work(1e5)],
+      [2, work(1e6)],
+      [3, work(1.5e5)], // in place of the first
+      [4, work(1e6, 3)],
+    ]
+    const p = measured.reduce((q, [gpu, w]) => withRates(q, KEY, 'texture', { gpu, cpu: 1 }, '2030-01-01', w), null)
+    const { others, ...newest } = p.rates.texture
+    expect([newest, ...others].map((e) => e.gpu)).toEqual([4, 3, 2])
+    expect(others.every((e) => !e.others)).toBe(true)
+    expect(readProfile(JSON.stringify(p), KEY).profile).toEqual(p)
+  })
+
   it.each([
     ['another adapter', { vendor: 'w' }],
     ['another architecture', { architecture: 'z' }],

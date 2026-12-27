@@ -15,11 +15,13 @@
 //   vramItemBytes, largestBufferBytes   what the GPU needs at once, with the smallest tiles
 //   ramBytes         { gpu, cpu }: what each processor's part holds in RAM
 //   equalResults     both processors give the same bytes, so the units may come from one
-//                    queue (gpuShare null); otherwise a split has a fixed share
+//                    queue (gpuShare null) and move while the step runs; otherwise a split
+//                    has a fixed share, and no unit moves once the first has started
 //   split            false: the step cannot run both at once
 // `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' | 'both', gpuShare }: the
 // forced processor, and the GPU's share of a forced split.
 
+import { entriesOf, workDistance } from './machineProfile.js'
 import { COMPUTE_TUNING } from './tuning.js'
 
 export const GPU = 'webgpu'
@@ -35,6 +37,7 @@ export const REASONS = Object.freeze({
   noGpu: 'no-gpu',
   noCpu: 'no-cpu',
   gpuTooSmall: 'gpu-too-small',
+  gpuFailed: 'gpu-failed', // it gave an error when it was measured
   noProfile: 'no-profile', // start here and measure
   ramLimit: 'ram-limit', // only this one fits in the free RAM
   ramShort: 'ram-short', // neither fits: the one that needs less
@@ -44,34 +47,38 @@ export const REASONS = Object.freeze({
   cpuFaster: 'cpu-faster',
   equalRates: 'equal-rates',
   splitFaster: 'split-faster',
-  resultsDiffer: 'results-differ', // measured during this run: the next one follows
+  resultsDiffer: 'results-differ', // measured once units had started: the next run follows
 })
 
 /** Whether unit `i` of a fixed split is the GPU's: `gpuShare` of any run of units, evenly. */
 export const onGpuUnit = (i, gpuShare) => Math.floor((i + 1) * gpuShare) > Math.floor(i * gpuShare)
 
 /**
- * What the profile knows of `step` for this work: its entry, the rates converted to what a
- * unit costs here, or null where that or the number of workers is more than
- * `remeasureFactor` times larger or smaller than what the entry was measured with. A step
- * that gives no `unitCost` takes the rates as they are.
+ * What the profile knows of `step` for this work: the entry measured on the work nearest to
+ * it, the rates converted to what a unit costs here, or null where there is none from the
+ * same number of workers and at most `remeasureFactor` times larger or smaller. A step that
+ * gives no `unitCost` takes the rates as they are.
  */
 export function ratesFor(step, work, profile) {
-  const entry = profile?.rates?.[step] ?? null
-  if (!entry) return null
-  const ratio = (then, now) => (then > 0 && now > 0 ? then / now : 1)
-  const limit = work.remeasureFactor ?? COMPUTE_TUNING.remeasureFactor
-  const by = {
-    gpu: ratio(entry.unitCost?.gpu, work.unitCost?.gpu),
-    cpu: ratio(entry.unitCost?.cpu, work.unitCost?.cpu),
+  let entry = null,
+    distance = work.remeasureFactor ?? COMPUTE_TUNING.remeasureFactor
+  for (const e of entriesOf(profile?.rates?.[step])) {
+    const d = workDistance(e, work)
+    if (d < distance || (!entry && d === distance)) [entry, distance] = [e, d]
   }
-  const far = (r) => Math.max(r, 1 / r) > limit
-  if (far(by.gpu) || far(by.cpu) || far(ratio(entry.workers, work.workers))) return null
-  const here = ({ gpu, cpu }) => ({ gpu: gpu > 0 ? gpu * by.gpu : null, cpu: cpu > 0 ? cpu * by.cpu : null })
+  if (!entry) return null
+  const convert = (rate, side) => {
+    const then = entry.unitCost?.[side],
+      now = work.unitCost?.[side]
+    if (!(rate > 0)) return null
+    return then > 0 && now > 0 ? (rate * then) / now : rate
+  }
+  const here = ({ gpu, cpu }) => ({ gpu: convert(gpu, 'gpu'), cpu: convert(cpu, 'cpu') })
   return {
     ...here(entry),
     ...(entry.both && { both: here(entry.both) }),
     ...(entry.atMost && { atMost: here(entry.atMost) }),
+    ...(entry.failed && { failed: entry.failed }),
   }
 }
 
@@ -142,6 +149,7 @@ export function decide(step, work, profile, budget = {}) {
   if (!fitsCpu) return one(GPU, REASONS.ramLimit)
 
   const { gpu, cpu } = entry
+  if (entry.failed?.gpu) return one(CPU, REASONS.gpuFailed)
   if (!(gpu > 0) && !(cpu > 0)) return one(GPU, REASONS.noRate)
   if (!(cpu > 0)) return one(GPU, REASONS.onlyRate)
   if (!(gpu > 0)) return one(CPU, REASONS.onlyRate)
@@ -164,11 +172,11 @@ export function decide(step, work, profile, budget = {}) {
 }
 
 /**
- * The processors of the units that remain after a step measured its first unit, `started`
- * the processor it began on. Where both processors give the same bytes, decide() says.
- * Where they do not, the run stays where it started: moving by what it has just timed
- * would let the speed of a run change its result. The next run has the rates from the
- * start. A processor that did not end one unit in the time limit counts as one that failed:
+ * The processors of the units that remain, for a step that measures on units of its own
+ * run, `started` the processor it began on. Where both processors give the same bytes,
+ * decide() says. Where they do not, the run stays where it started, as some of its units
+ * are done; the next run has the rates from the start. (A step that measures before its
+ * first unit follows decide() at once: stores/stepDecision.js planStep.) A processor that did not end one unit in the time limit counts as one that failed:
  * the run leaves it.
  */
 export function decideAfterCheck(step, work, profile, budget, started) {
@@ -200,5 +208,9 @@ export function chooseDepthMethod(selected, work, profile, budgets = {}) {
   // Forced on the CPU, yet still to be measured where nothing is known: the run needs an
   // estimate of its time.
   const fast = of('fast', { ...budgets.fast, forced: CPU })
-  return { method: 'fast', decision: { ...fast, probe: !profile?.rates?.['depth-fast'] }, cause: full.reason }
+  return {
+    method: 'fast',
+    decision: { ...fast, probe: !ratesFor('depth-fast', work.fast, profile) },
+    cause: full.reason,
+  }
 }

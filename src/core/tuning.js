@@ -1901,8 +1901,8 @@ export const COMPUTE_TUNING = {
   // does not finish its unit in it takes no part in a split.
   measureLimitS: 10,
   // A measured speed is used again for work up to this many times larger or smaller than
-  // the work it was measured on, and for up to as many times more or fewer workers. Beyond
-  // that it is measured again, which costs a few seconds; a larger value keeps it longer.
+  // the work it was measured on, with the same number of workers. Beyond that the new size
+  // is measured too, which costs a few seconds; a larger value measures less often.
   remeasureFactor: 2,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.

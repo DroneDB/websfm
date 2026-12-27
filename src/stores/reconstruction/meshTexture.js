@@ -222,7 +222,7 @@ export function createMeshTexture({
         { worker: 0, onLog, transfer },
       )
       begun = true
-      const { pos, idx, shares } = begin
+      const { pos, idx, shares, bakeShares: bakeRoom } = begin
       const shareSettings = { ...settings, maxPages: begin.maxPages }
 
       // 1 · Visibility, on the processor chosen for its z-buffers.
@@ -233,33 +233,43 @@ export function createMeshTexture({
       const viewShares = runs(viewParts.length, Math.min(shares, viewParts.length)).map(([a, b]) =>
         viewParts.slice(a, b),
       )
-      const plan = await planTexture({ pos, idx, views, settings: shareSettings }, viewShares, begin.engine, onLog)
-      const visSettings = { ...shareSettings, useGpu: plan.backend !== 'wasm' }
-      if (plan.measured) {
+      const plan = await planTexture({ pos, idx, views, settings: shareSettings }, viewShares, begin.engine, {
+        onLog,
+        onMeasure: () => onProgress?.(0, V, msg('progress.label.timingDepth'), 0),
+      })
+      if (plan.measured && !plan.measured.failed) {
         const { gpu, cpu } = plan.measured
         const perS = (rate) => rate?.toLocaleString('en', { maximumSignificantDigits: 3 }) ?? 'none in the time limit'
         log(`Texture: measured the depth pass, photos a second: GPU ${perS(gpu)}, CPU ${perS(cpu)}`, 'info', 'Products')
       }
-      const seen = new Array(viewShares.length).fill(0)
-      const tickVis = () => {
-        const d = seen.reduce((a, b) => a + b, 0)
-        onProgress?.(d, V, msg('progress.label.facePhotos'), (0.55 * d) / V)
-      }
-      const vis = await Promise.all(
-        viewShares.map((viewLists, k) =>
-          textureVisibility(
-            { pos, idx, views, settings: visSettings, viewLists, gpuShare: plan.gpuShare },
-            {
-              worker: k,
-              onLog,
-              onProgress: (d) => {
-                seen[k] = d
-                tickVis()
+      const visibility = ({ useGpu, gpuShare }) => {
+        const seen = new Array(viewShares.length).fill(0)
+        const tickVis = () => {
+          const d = seen.reduce((a, b) => a + b, 0)
+          onProgress?.(d, V, msg('progress.label.facePhotos'), (0.55 * d) / V)
+        }
+        return Promise.all(
+          viewShares.map((viewLists, k) =>
+            textureVisibility(
+              { pos, idx, views, settings: { ...shareSettings, useGpu }, viewLists, gpuShare },
+              {
+                worker: k,
+                onLog,
+                onProgress: (d) => {
+                  seen[k] = d
+                  tickVis()
+                },
               },
-            },
+            ),
           ),
-        ),
-      )
+        )
+      }
+      let vis = await visibility({ useGpu: plan.backend !== 'wasm', gpuShare: plan.gpuShare })
+      const lost = vis.find((v) => v.lost)?.lost
+      if (lost) {
+        log(`Texture: GPU depth pass failed (${lost}); all photos again, using the CPU`, 'warn', 'Products')
+        vis = await visibility({ useGpu: false, gpuShare: null })
+      }
       const gpu = vis.map((v) => v.gpu)
       const onGpu = gpu.filter((g) => g.agree != null)
       if (onGpu.length)
@@ -287,7 +297,7 @@ export function createMeshTexture({
       )
 
       // 5 · Bake.
-      const bakeWorkers = shares >= 3 ? shares - 1 : shares
+      const bakeWorkers = bakeRoom >= 3 ? bakeRoom - 1 : bakeRoom
       const cost = entries.map(
         ([, list]) => list.reduce((a, p) => a + layout.pieces.w[p] * layout.pieces.h[p], 0) + BAKE_DECODE_TEXELS,
       )
@@ -302,7 +312,7 @@ export function createMeshTexture({
           0.6 + (0.35 * d) / Math.max(1, entries.length),
         )
       }
-      const firstBaker = bakeShares.length < shares ? 1 : 0
+      const firstBaker = bakeShares.length < bakeRoom ? 1 : 0
       let decoded = 0
       const failed = []
       const obs = await Promise.all(
@@ -329,8 +339,8 @@ export function createMeshTexture({
       )
       log(
         `Texture: visibility in ${pluralize(viewShares.length, 'worker')}, the bake in ${pluralize(bakeShares.length, 'worker')}` +
-          (shares < want
-            ? ` (the memory budget gives each about ${formatBytes(begin.perShare)}, room for ${shares})`
+          (shares < want || bakeRoom < want
+            ? ` (the memory budget gives each about ${formatBytes(begin.perShare)}, room for ${shares} and ${bakeRoom})`
             : ''),
         'info',
         'Products',
@@ -351,7 +361,7 @@ export function createMeshTexture({
   // Where the z-buffers of the visibility run. GPU and CPU do not give the same ones (the
   // rasterisers differ along edges), so the run is never split by its own speed. The CPU's
   // share of a split would also take the workers that feed the GPU, so no split is chosen.
-  function planTexture({ pos, idx, views, settings }, viewShares, engine, onLog) {
+  function planTexture({ pos, idx, views, settings }, viewShares, engine, { onLog, onMeasure }) {
     const tilePx = settings.bufferSide ?? TEXTURE_TUNING.bufferSide
     const work = {
       units: views.length,
@@ -366,18 +376,33 @@ export function createMeshTexture({
     const measure = async ({ limitMs }) => {
       const all = (args) =>
         Promise.all(viewShares.map((lists, k) => textureMeasure(args(lists.flat()), { worker: k, onLog })))
-      const rate = async (side) => {
-        let times = await all(() => ({ phase: 'start', side, limitMs }))
+      const phase = async (args) => {
         const from = performance.now()
-        if (times.every((t) => t.done)) times = await all(() => ({ phase: 'run', side }))
-        const wallMs = performance.now() - from
-        return rateOf(times, { units: times.reduce((n, t) => n + Math.max(1, t.units ?? 1), 0), wallMs, limitMs })
+        const times = await all(() => args)
+        return { times, units: times.reduce((n, t) => n + (t.units ?? 1), 0), wallMs: performance.now() - from }
       }
+      // → rateOf's rate, or { failed }. A start in the limit whose run is not: the rate of the
+      // start, which is lower, as everything was made ready in it.
+      const rate = async (side) => {
+        const start = await phase({ phase: 'start', side, limitMs })
+        const run = start.times.every((t) => t.done) ? await phase({ phase: 'run', side }) : start
+        const failed = run.times.find((t) => t.failed != null)?.failed
+        if (failed != null) return { failed }
+        const { times, ...by } = run.times.every((t) => t.done) ? run : start
+        return rateOf(times, { ...by, limitMs })
+      }
+      onMeasure()
       try {
         await all((list) => ({ phase: 'load', pos, idx, view: views[list[list.length >> 1]], settings }))
-        const cpu = await rate('cpu'),
-          gpu = await rate('gpu')
-        return gpu && cpu && rateEntry({ gpu, cpu })
+        const gpu = await rate('gpu')
+        if (gpu.failed != null) {
+          log(`Texture: the GPU could not be timed (${gpu.failed}); using the CPU`, 'warn', 'Products')
+          return rateEntry({ failed: { gpu: gpu.failed } })
+        }
+        const cpu = await rate('cpu')
+        if (cpu.failed == null) return rateEntry({ gpu, cpu })
+        log(`Texture: the CPU could not be timed (${cpu.failed}); on the GPU`, 'warn', 'Products')
+        return null
       } finally {
         all(() => ({ phase: 'end' })).catch(() => {})
       }

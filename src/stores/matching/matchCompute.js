@@ -148,6 +148,12 @@ export function createMatchCompute({
     const entry = profile?.rates?.match
     if (!entry) return
     const both = entry.both ?? { gpu: entry.gpu, cpu: cpuRate(check, splitLanes)?.rate ?? null }
+    log(
+      `Matching rates: the GPU did ${gcps(rate)} of this run's pairs (${gcps((check.nA * check.nB * 1000) / check.gpuMs)} ` +
+        `for its first pair alone), one CPU thread ${gcps(cpuThreadRate)}; kept: GPU ${gcps(entry.gpu)}, ` +
+        `CPU ${gcps(entry.cpu)}; CPU workers free beside the GPU: ${splitLanes}`,
+      'info',
+    )
     gpuRate = entry.gpu
     const known = { ...profile, rates: { ...profile.rates, match: { ...entry, both } } }
     apply(decideAfterCheck('match', work(splitLanes > 0), known, budget, GPU), entry)
@@ -160,6 +166,7 @@ export function createMatchCompute({
     const gpu = (compared - window.compared) / (ms / 1000)
     const cpu = (cpuCompared - window.cpuCompared) / (ms / 1000)
     window = null
+    log(`Matching rates with both at once: GPU ${gcps(gpu)}, CPU ${gcps(cpu)}`, 'info')
     if (!(gpu > 0)) return
     profile = saveRates(machine.key, 'match', { ...profile.rates.match, both: { gpu, cpu: cpu > 0 ? cpu : null } })
     apply(decide('match', work(), profile, budget), { gpu, cpu })

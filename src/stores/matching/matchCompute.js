@@ -193,7 +193,10 @@ export function createMatchCompute({
     const most = atMost(cpuAloneLanes())
     const best = { rates: { match: { gpu: rate, cpu: most, both: { gpu: rate, cpu: atMost(splitLanes) } } } }
     const could = decide('match', work(splitLanes > 0), best, budget)
-    if (could.backend === GPU) return keepRates({ gpu: rate, cpuAtMost: most })
+    if (could.backend === GPU) {
+      decision = could
+      return keepRates({ gpu: rate, cpuAtMost: most })
+    }
     // The CPU may help: try it, and time what it does.
     running = splitLanes > 0 ? BOTH : CPU
     decision = { ...could, backend: running, gpuShare: null, reason: REASONS.noProfile }

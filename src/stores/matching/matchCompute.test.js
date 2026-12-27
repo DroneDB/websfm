@@ -101,6 +101,7 @@ describe('createMatchCompute, with no rates kept', () => {
     if (backend === GPU) {
       expect(keptRates().gpu).toBeCloseTo((PAIR * 1000) / computer.gpuMs, -3)
       expect(keptRates().cpu).toBeNull()
+      expect(run.compute.summary()).not.toContain(REASONS.noProfile)
     } else expect(kept.profile).toBeNull()
   })
 

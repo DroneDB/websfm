@@ -1895,6 +1895,13 @@ export const COMPUTE_TUNING = {
   // Both processors run a step when that is at least this share faster than the faster one
   // alone.
   splitGain: 0.05,
+  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
+  // fixed share. For comparing them.
+  force: {
+    texture: 'auto',
+  },
+  // The GPU's share of the units (0 to 1) where a step is forced to use both.
+  forceGpuShare: 0.5,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

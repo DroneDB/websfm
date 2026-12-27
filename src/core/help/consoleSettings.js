@@ -8,7 +8,15 @@
 // dialog lie about what runs. Each group lists where its overrides take effect: the
 // settings of that run are merged with them on the main thread, before the worker.
 
-import { MEMORY_TUNING, SFM_TUNING, MATCH_TUNING, SIFT_TUNING, MESH_TUNING, DENSE_TUNING } from '../tuning.js'
+import {
+  COMPUTE_TUNING,
+  MEMORY_TUNING,
+  SFM_TUNING,
+  MATCH_TUNING,
+  SIFT_TUNING,
+  MESH_TUNING,
+  DENSE_TUNING,
+} from '../tuning.js'
 import { DENSE_KNOB_RANGES } from '../dense/denseOptions.js'
 import {
   RECONSTRUCT_DEFAULTS,
@@ -115,6 +123,14 @@ export const TUNING_GROUPS = {
     logSource: 'System',
     keys: ['sharedGpuBytes'],
   },
+  compute: {
+    defaults: COMPUTE_TUNING,
+    exportName: 'COMPUTE_TUNING',
+    dialog: {},
+    dialogName: 'Compute settings',
+    appliesTo: 'the next run of the step',
+    logSource: 'System',
+  },
 }
 
 // Whether a top-level knob of `group` can be set (every one, unless the group lists `keys`).
@@ -129,16 +145,22 @@ export const TUNING_CHOICES = {
   'sfm.trackStore': ['typed', 'map'], // singleModel.js
   'sfm.baSolver.direct': [true, false, 'implicit'], // reconstruction.js solver options
   'match.bridgeVerifier': ['ransac', 'magsac'], // features/verify.js
+  // stores/stepDecision.js, one for each step it decides.
+  ...Object.fromEntries(
+    Object.keys(COMPUTE_TUNING.force).map((step) => [`compute.force.${step}`, ['auto', 'gpu', 'cpu', 'both']]),
+  ),
 }
 
 // The range a number knob takes where the run reads it through numOpt and drops anything
 // outside to its default: `set` and Debug ▸ Flags refuse such a value instead of accepting
 // one that never runs. The depth and fusion knobs (core/dense/denseOptions.js).
-export const TUNING_RANGES = Object.fromEntries(
-  ['depth', 'fuse'].flatMap((group) =>
+export const TUNING_RANGES = Object.fromEntries([
+  ...['depth', 'fuse'].flatMap((group) =>
     TUNING_GROUPS[group].keys.filter((k) => DENSE_KNOB_RANGES[k]).map((k) => [`${group}.${k}`, DENSE_KNOB_RANGES[k]]),
   ),
-)
+  ['compute.splitGain', { min: 0 }],
+  ['compute.forceGpuShare', { min: 0, max: 1 }],
+])
 
 /** Why `n` is outside `range` ({ min, max, int, positive }), in English, or null. */
 export function rangeError(n, range) {

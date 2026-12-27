@@ -44,6 +44,12 @@ everything here touches
 
 Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting.
 
+- **Stored SIFT stays bytes.** A keypoint takes 128 B and 4 B of norm on the GPU; its
+  dot products are integers (`dot4U8Packed`, or shifts in a browser without
+  `packed_4x8_integer_dot_product`), and every distance is below 2²⁴, so the top-2 are
+  those of the float kernel bit for bit. Float descriptors (learned ones, an older
+  project's SIFT), and a pair with one side of each, take the float kernel. Both are
+  `match.wgsl` behind the element part that `matchShaderSource` puts in front.
 - **The GPU produces only top-2 arrays.** Pass `nn2Tile` streams B past 64-row
   A blocks and keeps the per-row best/second (s-space, like the crate) plus one
   column partial per (row block, column); `colReduce` folds those into the
@@ -57,8 +63,9 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
 - **Indices are u32, floats are bitcast *into* u32** — never the reverse: a small
   index as f32 bits is a denormal, and drivers may flush denormals to zero.
 - **One pinned worker** (`GPU_MATCH_WORKER`): each worker would otherwise get its
-  own device and its own copy of the per-run descriptor cache (LRU by image uuid;
-  a miss answers `{ needs }` and the caller resends). Cached calls interleave
+  own device and its own copy of the per-run descriptor cache (by image uuid; full,
+  it drops what the run's pair list uses furthest ahead, `evictionVictim` of the page's
+  cache; a miss answers `{ needs }` and the caller resends). Cached calls interleave
   without awaiting from cache lookup to the last `submit`, and per-call buffers
   are private; uncached uploads larger than one 4 MiB staging slice drain the
   queue first (`upload.js`).

@@ -2,9 +2,11 @@
 // Each case plants `shared` near-duplicate rows in B and compares the WebGPU matcher's
 // match count with the WASM crate's. They must agree; a pair wider than one 64×64
 // tile returning 0 on the GPU is the 2026-10 Vulkan/NVIDIA `acc` zero-init miscompile
-// (match.wgsl).
+// (match.wgsl). Cases of stored bytes (the integer kernel) and of bytes against floats
+// must give the very matches of the WASM crate, distances included, as they are exact.
 import { beginGpuMatchRun, matchDescriptorsGpu, endGpuMatchRun } from '/src/workers/gpu/matchGpu.js'
 import { matchDescriptors } from '/src/core/features/bruteforce.js'
+import { descriptorsAsFloat } from '/src/core/features/siftDescriptors.js'
 import { ensureDevice } from '/src/workers/gpu/device.js'
 let s = 12345
 const rnd = () => {
@@ -19,6 +21,8 @@ function planted(nA, nB, dim, shared) {
   for (let k = 0; k < shared; k++) for (let d = 0; d < dim; d++) B[k * dim + d] = A[k * dim + d] + Math.floor(rnd() * 3)
   return [A, B]
 }
+const same = (a, b) =>
+  a.length === b.length && a.every((m, i) => m.ia === b[i].ia && m.ib === b[i].ib && m.dist === b[i].dist)
 window.check = async () => {
   const st = await ensureDevice()
   const i = st?.info ?? {}
@@ -32,7 +36,11 @@ window.check = async () => {
   const b = await beginGpuMatchRun({ runId: 'p', cacheBudgetBytes: 256 * 2 ** 20 })
   out.begin = b.ok ? 'ok' : b.reason
   const cases = []
-  for (const [nA, nB, shared, ids, cross] of [
+  for (const [nA, nB, shared, ids, cross, kind = 'floats'] of [
+    [390, 387, 200, false, true, 'bytes'],
+    [390, 387, 200, true, true, 'bytes, floats'],
+    [65, 1, 1, false, true, 'bytes'],
+    [9000, 9000, 3000, true, true, 'bytes'],
     [390, 387, 200, false, true],
     [390, 387, 200, true, true],
     [390, 387, 200, false, false],
@@ -40,7 +48,14 @@ window.check = async () => {
     [2000, 2000, 1000, true, true],
     [9000, 9000, 3000, true, true],
   ]) {
-    const [A, B] = planted(nA, nB, 128, shared)
+    let [A, B] = planted(nA, nB, 128, shared)
+    // Bytes of the whole range: the sums reach their largest where a row is all 255.
+    if (kind !== 'floats') {
+      A = Uint8Array.from(A, (v) => v * 4)
+      B = Uint8Array.from(B, (v) => Math.min(255, v * 4))
+      A.fill(255, 0, 128)
+      if (kind === 'bytes, floats') B = descriptorsAsFloat(B)
+    }
     const o = { dim: 128, ratioThreshold: 0.8, crossCheck: cross }
     const cpu = await matchDescriptors(A, B, o)
     let gpu,
@@ -48,8 +63,8 @@ window.check = async () => {
     try {
       gpu = await matchDescriptorsGpu({
         runId: 'p',
-        idA: ids ? `a${nA}` : null,
-        idB: ids ? `b${nB}` : null,
+        idA: ids ? `a${nA}${kind}` : null,
+        idB: ids ? `b${nB}${kind}` : null,
         descA: A,
         descB: B,
         ...o,
@@ -63,10 +78,11 @@ window.check = async () => {
       shared,
       ids,
       cross,
+      kind,
       cpu: cpu.matches.length,
       gpu: gpu?.matches?.length ?? null,
       err,
-      ok: !err && gpu?.matches?.length === cpu.matches.length,
+      ok: !err && (kind === 'floats' ? gpu.matches.length === cpu.matches.length : same(gpu.matches, cpu.matches)),
     })
   }
   out.cases = cases

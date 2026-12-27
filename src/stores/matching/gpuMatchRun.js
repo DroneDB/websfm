@@ -22,7 +22,8 @@ import { compareMatchSets } from '../../core/features/nnSelect.js'
 //     run, so a pair carries only uuids once both images were uploaded; a cache miss
 //     (LRU eviction) comes back as `{ needs }` and the pair is resent with buffers.
 //     Subset-gate samples are per image too (pairMatch.js gateSample), cached under
-//     `<uuid>@gate<size>`.
+//     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
+//     a full cache drops what is used furthest ahead.
 //
 // `client` is injected (computeClient in the app, a fake in tests):
 //   { begin(opts), gpuMatch(args, hooks), end(opts), cpuMatch(descA, descB, opts, hooks) }
@@ -46,7 +47,7 @@ function describeValidation(kind, v) {
 }
 
 /**
- * @returns {Promise<null | { match: Function, finish: Function }>} null when the GPU
+ * @returns {Promise<null | { setPairOrder: Function, match: Function, finish: Function }>} null when the GPU
  *   is unavailable (already logged) — the caller then matches on WASM as before.
  */
 // Consecutive GPU errors after which a run stops trying the GPU (a lost device).
@@ -77,7 +78,8 @@ export async function createGpuMatchRun({
     `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
       `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
       `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
-      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB); ratio test and mutual nearest neighbours in JS. ` +
+      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB), stored SIFT as bytes with integer dot products ` +
+      `(${init.byteDot}); ratio test and mutual nearest neighbours in JS. ` +
       'Verification stays on WASM.',
     'info',
   )
@@ -92,6 +94,11 @@ export async function createGpuMatchRun({
   let resends = 0
   let firstError = null
   let disabledReason = null
+  // A pair list not yet sent: it goes with the next GPU call.
+  let order = null
+  const setPairOrder = (pairs) => {
+    order = pairs
+  }
 
   const disable = (reason) => {
     if (disabledReason) return
@@ -156,14 +163,14 @@ export async function createGpuMatchRun({
       try {
         const base = { runId, idA, idB, dim, ratioThreshold, crossCheck }
         const needsBuf = (id) => id == null || !sent.has(id)
-        res = await client.gpuMatch(
-          {
-            ...base,
-            descA: needsBuf(idA) ? descA : null,
-            descB: needsBuf(idB) ? descB : null,
-          },
-          hooks,
-        )
+        const first = {
+          ...base,
+          descA: needsBuf(idA) ? descA : null,
+          descB: needsBuf(idB) ? descB : null,
+          ...(order && { order }),
+        }
+        order = null
+        res = await client.gpuMatch(first, hooks)
         if (res?.needs) {
           resends++
           res = await client.gpuMatch({ ...base, descA, descB }, hooks)
@@ -279,5 +286,5 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { match, finish }
+  return { setPairOrder, match, finish }
 }

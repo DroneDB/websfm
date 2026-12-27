@@ -97,6 +97,16 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  it('sends a pair list with the one next GPU call', async () => {
+    const { client, calls } = fakeClient()
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30 })
+    const order = [['a', 'b']]
+    run.setPairOrder(order)
+    await run.match(D, D, opts())
+    await run.match(D, D, opts())
+    expect(calls.map((c) => c.order)).toEqual([order, undefined])
+  })
+
   it('resends with buffers when the worker reports a cache miss', async () => {
     const { client, calls } = fakeClient({
       gpu: (args, n) => (n === 3 ? { needs: ['a'] } : { matches: AGREE, count: AGREE.length }),

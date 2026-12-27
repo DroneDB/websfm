@@ -292,4 +292,55 @@ describe('matchGpu BAR1 staging discipline', () => {
     expect(stats.uploads).toBe(0)
     expect(stats.misses).toBe(1)
   })
+
+  const pairOf = (runId, idA, idB, descA, descB, extra = {}) =>
+    pumpUntilDone(
+      matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim: 128, ratioThreshold: 0.8, crossCheck: true, ...extra }),
+    )
+
+  it('keeps stored bytes as bytes on the GPU, and floats as floats', async () => {
+    const bytesPerKeypoint = async (make) => {
+      await beginGpuMatchRun({ runId: 'r-size', cacheBudgetBytes: 128 * 2 ** 20 })
+      await pairOf('r-size', 'a', 'b', make(), make())
+      return endGpuMatchRun({ runId: 'r-size' }).peakBytes / 2000
+    }
+    expect(await bytesPerKeypoint(() => new Uint8Array(1000 * 128))).toBeLessThanOrEqual(140)
+    expect(await bytesPerKeypoint(() => new Float32Array(1000 * 128))).toBe(516)
+  })
+
+  it('asks for a cached side again when the other side of the pair needs the other form', async () => {
+    await beginGpuMatchRun({ runId: 'r-mixed', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(100 * 128)
+    const floats = new Float32Array(100 * 128)
+    await pairOf('r-mixed', 'a', 'b', bytes, bytes)
+    expect(await pairOf('r-mixed', 'a', 'old', null, floats)).toEqual({ needs: ['a'] })
+    await pairOf('r-mixed', 'a', 'old', bytes, floats)
+    // `a` is held as floats now, so with `b` alone it asks for floats of `b`; sent with
+    // both, the pair goes as bytes again.
+    expect(await pairOf('r-mixed', 'a', 'b', null, null)).toEqual({ needs: ['b'] })
+    await pairOf('r-mixed', 'a', 'b', bytes, bytes)
+    expect((await pairOf('r-mixed', 'a', 'b', null, null)).nA).toBe(100)
+    endGpuMatchRun({ runId: 'r-mixed' })
+  })
+
+  it('drops what the pair list uses furthest ahead when the cache is full', async () => {
+    // Room for three images (40,000 keypoints are 5 MB as bytes, the floor is 16 MiB).
+    // At (x, c) it holds x, a, b: a is next used at (y, a), b only at (y, b), so b goes,
+    // where least recently used would drop a.
+    await beginGpuMatchRun({ runId: 'r-order', cacheBudgetBytes: 0 })
+    const image = new Uint8Array(40_000 * 128)
+    const order = [
+      ['x', 'a'],
+      ['x', 'b'],
+      ['x', 'c'],
+      ['y', 'a'],
+      ['y', 'b'],
+    ]
+    await pairOf('r-order', 'x', 'a', image, image, { order })
+    await pairOf('r-order', 'x', 'b', null, image)
+    await pairOf('r-order', 'x', 'c', null, image)
+    expect(await pairOf('r-order', 'x', 'a', null, null)).not.toHaveProperty('needs')
+    expect(await pairOf('r-order', 'x', 'b', null, null)).toEqual({ needs: ['b'] })
+    expect(endGpuMatchRun({ runId: 'r-order' }).evictions).toBe(1)
+  })
 })

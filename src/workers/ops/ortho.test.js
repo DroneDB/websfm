@@ -3,6 +3,7 @@ import { makeOrthoOps } from './ortho.js'
 import { kernelGroupMost } from '../../core/products/orthoKernel.js'
 import { planOrthoMemory } from '../../core/products/orthoMemory.js'
 import { RASTER_TUNING } from '../../core/tuning.js'
+import { encodeCost, encodeDepth } from '../../core/dense/depthMapCodec.js'
 
 vi.mock('../rasterPreview.js', () => ({ rasterToPng: async () => new Blob(['png']) }))
 // The options the op hands each tiled run, as it runs it.
@@ -49,8 +50,8 @@ const input = {
       ],
       t: [0, 0, 100],
       files: {
-        depth: new Blob([new Float32Array(w * h).fill(100)]),
-        cost: new Blob([new Float32Array(w * h)]),
+        depth: new Blob([encodeDepth(new Float32Array(w * h).fill(100))]),
+        cost: new Blob([encodeCost(new Float32Array(w * h))]),
         rgb: new Blob([new Uint8Array(3 * w * h).fill(90)]),
       },
     },

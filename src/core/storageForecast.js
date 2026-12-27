@@ -7,9 +7,9 @@ import { KP_STRIDE } from './features/keypoints.js'
 
 // Per keypoint: its row (Float32 × KP_STRIDE), a 128-byte descriptor and its colour.
 const KEYPOINT_BYTES = KP_STRIDE * 4 + 128 + 3
-// Per depth-map pixel: depth and cost (Float32), normals (2 × Int16), colour (3 bytes),
-// and about a byte for its preview PNG (core/dense/depthMapCodec.js planeBytes).
-const DEPTH_PIXEL_BYTES = 4 + 4 + 4 + 3 + 1
+// Per depth-map pixel: depth (2 bytes), cost (1), normals (3), colour (3), and about a
+// byte for its preview PNG (core/dense/depthMapCodec.js planeBytes).
+const DEPTH_PIXEL_BYTES = 2 + 1 + 3 + 3 + 1
 // Per dense point: position, colour, normal and confidence, and its level-of-detail copy.
 const DENSE_POINT_BYTES = 48
 // Per raster cell: a DEM's heights, mask and support with its GeoTIFF and overviews; an

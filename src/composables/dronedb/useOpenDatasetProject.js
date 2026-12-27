@@ -19,7 +19,7 @@ import { useProjectsStore } from '../../stores/useProjectsStore.js'
 import { useImagesStore } from '../../stores/useImagesStore.js'
 import { closedElsewhere } from '../projectElsewhere.js'
 import { chooseDialog, confirmDialog } from '../useConfirmations.js'
-import { fmtBytes, t } from '../useI18n.js'
+import { fmtBytes, t, txError } from '../useI18n.js'
 import { useLog } from '../useLog.js'
 import { takesProjectFile } from '../useProjectLifecycle.js'
 import { useDroneDb } from './useDroneDb.js'
@@ -69,6 +69,7 @@ function reasonOf(error) {
   // A file of the user's folder has a name the project needs.
   if (error?.code === 'occupied') return t('dronedbSave.open.occupied', { file: error.path })
   if (error?.code === 'newer-format' || error?.code === 'newer-build') return t('dronedbSave.open.newer')
+  if (error?.code === 'other-format') return txError(error)
   if (error?.code === 'not-project' || error?.code === 'invalid')
     return t('dronedbSave.open.invalid', { detail: error.message })
   return error?.message ?? String(error)

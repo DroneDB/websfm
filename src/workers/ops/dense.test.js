@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url'
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { makeDenseOps } from './dense.js'
 import { packSparseForDense } from '../../core/dense/sparseInput.js'
-import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
+import { depthCodes, serializeDepthMap } from '../../core/dense/depthMapCodec.js'
+import { applyPackedMask } from '../../core/dense/mvs.js'
 import { keptPhotoBytes } from '../../core/dense/memBudget.js'
 import { SparsePoints } from '../../core/sfm/sparsePoints.js'
 
@@ -121,6 +122,65 @@ describe('computeDepthMaps, a geometric pass after the first one', () => {
     expect([decoded(second), decoded(fresh)]).toEqual(['0', '4'])
     expect(second.reserved - fresh.reserved).toBe(4 * keptPhotoBytes(W * H, false))
     for (const [i, map] of second.maps.entries())
-      for (const plane of ['depth', 'cost', 'rgb', 'normals']) expect(map[plane], plane).toEqual(fresh.maps[i][plane])
+      for (const [plane, bytes] of Object.entries(map.stored.buffers))
+        expect(new Uint8Array(bytes), plane).toEqual(new Uint8Array(fresh.maps[i].stored.buffers[plane]))
+  })
+})
+
+describe('filterDepthMaps over saved maps', () => {
+  const bytes = (buffer) => new Uint8Array(buffer)
+
+  async function filtered(maps, extra) {
+    const written = new Map()
+    const { result } = await makeDenseOps({ rasterize }).filterDepthMaps(
+      [{ maps, settings: { minConsistent: 3 }, ...extra }],
+      { emit: (ev, [a]) => ev === 'filtered' && written.set(a.uuid, bytes(a.depth)) },
+    )
+    return { result, written }
+  }
+
+  it('writes the same bytes whole and split: the codes it takes out are 0, all else stays', async () => {
+    // What a helper writes during the run, and what the page writes of the same run held
+    // in memory.
+    const compute = async (streamMaps) => {
+      const said = []
+      const { result } = await makeDenseOps({ rasterize }).computeDepthMaps(
+        [{ images, sparse: sparse(), settings: { ...settings, streamMaps, geomConsistency: false } }],
+        { emit: (ev, [a]) => ev === 'map' && said.push(a) },
+      )
+      return streamMaps ? said : result.maps
+    }
+    // The second pass writes each map again.
+    const saved = savedFiles([...new Map((await compute(true)).map((m) => [m.uuid, m])).values()])
+    const held = savedFiles(await compute(false))
+    const depthOf = async (entry) => bytes(await entry.files.depth.arrayBuffer())
+    expect(saved.map((m) => m.uuid)).toEqual(held.map((m) => m.uuid))
+    for (let i = 0; i < saved.length; i++) expect(await depthOf(saved[i])).toEqual(await depthOf(held[i]))
+
+    const whole = await filtered(saved)
+    const masks = []
+    for (const refs of [
+      [0, 2],
+      [1, 3],
+    ]) {
+      const part = await filtered(saved, { refs, workers: 2 })
+      expect(part.written.size).toBe(0)
+      refs.forEach((r, k) => (masks[r] = part.result.masks[k]))
+    }
+    const split = await filtered(saved, { apply: { refs: [0, 1, 2, 3], masks } })
+
+    let out = 0
+    for (let i = 0; i < saved.length; i++) {
+      const before = await depthOf(saved[i])
+      const after = whole.written.get(saved[i].uuid)
+      expect(split.written.get(saved[i].uuid)).toEqual(after)
+      // The header (the range) and every code outside the mask.
+      const expected = before.slice()
+      applyPackedMask(depthCodes(expected.buffer), masks[i])
+      expect(after).toEqual(expected)
+      const zeros = (plane) => depthCodes(plane.slice().buffer).filter((code) => code === 0).length
+      out += zeros(after) - zeros(before)
+    }
+    expect(out).toBeGreaterThan(0)
   })
 })

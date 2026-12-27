@@ -22,7 +22,7 @@ import {
   SEAM_NMS_RADIUS,
 } from '../../core/features/tiling.js'
 import { capOrder, capBoundary } from '../../core/features/keypointCap.js'
-import { SIFT_DESC_NORM, rootSiftInPlace, rootSiftToU8 } from '../../core/features/siftDescriptors.js'
+import { rootSiftInPlace, rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import { buildMaskLookup } from '../../utils/maskCanvas.js'
 import { analyzeImageQuality } from '../../core/features/imageQuality.js'
 import { fromScaledPx } from '../../core/sfm/geometry.js'
@@ -477,11 +477,10 @@ export function makeKeypointOps({ rasterize }) {
       rgb: kept === feats.count ? rgbBuf : rgbBuf.slice(0, kept * 3),
     }
     // SIFT is stored and matched as RootSIFT, one byte per value (× 512, COLMAP's rule:
-    // core/features/siftDescriptors.js); the stamp travels with the image so legacy L2
-    // projects convert on load. Learned descriptors stay Float32.
-    const descNorm = spec ? null : SIFT_DESC_NORM.ROOT
-    const descriptors =
-      descNorm === SIFT_DESC_NORM.ROOT ? rootSiftToU8(rootSiftInPlace(floatDesc, feats.descLen)) : floatDesc
+    // core/features/siftDescriptors.js), and the image says so. Learned descriptors stay
+    // Float32.
+    const descNorm = spec ? null : 'root'
+    const descriptors = spec ? floatDesc : rootSiftToU8(rootSiftInPlace(floatDesc, feats.descLen))
 
     const diag = {
       detectWidth: uw,

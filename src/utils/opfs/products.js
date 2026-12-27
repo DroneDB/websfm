@@ -66,9 +66,6 @@ export async function saveProduct(projectId, kind, product) {
         res = await writeBinaryDocument(dir, `${stem}.json`, meta, { ...buffers, cog }, { writeJson, writeBin })
       }
       if (res.stale) throw new Error(`Saved ${kind === 'dem' ? 'DEM' : 'orthophoto'} file is missing`)
-      // The pixels in the older form (loadProduct), which the document no longer uses.
-      if (stem === 'dem')
-        for (const name of ['dem_data.bin', 'dem_mask.bin']) await removeFileIn(dir, name).catch(() => {})
       if (kind === 'dem' && !cogPart) return {}
       // The committed COG as a File: the store points the record at it, so the
       // worker's in-memory Blob can go and a later save can reuse the file.
@@ -87,9 +84,7 @@ async function productFile(dir, meta, key) {
   return { file, saved: { name: f.name, bytes: f.bytes } }
 }
 
-// → the product, null, or { outdated: true } for an ortho saved before orthophotos
-// were stored as a COG (beta: its whole-plane RGBA shape is no longer read; rebuild).
-// `stem`: the document's name, the product's id (its kind for one saved without).
+// → the product, or null. `stem`: the document's name, the product's id (its kind for one saved without).
 export async function loadProduct(projectId, kind, stem = kind) {
   return persistenceLock(`product:${projectId}:${stem}`, async () => {
     try {
@@ -98,7 +93,7 @@ export async function loadProduct(projectId, kind, stem = kind) {
       if (!meta) return null
       if (kind !== 'dem') {
         const cog = await productFile(dir, meta, 'cog')
-        if (!cog) return { outdated: true }
+        if (!cog) return null
         // The preview is read (a few MB at most): a blob: URL over the generation file
         // itself would die when a later save collects that file.
         const preview = await productFile(dir, meta, 'preview').catch(() => null)
@@ -118,18 +113,16 @@ export async function loadProduct(projectId, kind, stem = kind) {
       const cog = meta.binaryFiles?.cog ? await productFile(dir, meta, 'cog') : null
       if (meta.binaryFiles?.cog && !cog) return null
       const { cog: _cogFile, ...planeFiles } = meta.binaryFiles ?? {}
-      const buffers = meta.binaryFiles
-        ? await readBinaryDocument(dir, { ...meta, binaryFiles: planeFiles }, readBin)
-        : null
+      const buffers = await readBinaryDocument(dir, { ...meta, binaryFiles: planeFiles }, readBin)
       delete meta.binaryFiles
       if (cog) Object.assign(meta, { cog: cog.file, cogSaved: cog.saved })
       const product = {
         ...meta,
         // viewAs: past 2 GiB readBin gives a Uint8Array, which `new Float32Array(…)` would
         // convert byte by byte.
-        data: viewAs(Float32Array, buffers ? buffers.data : await readBin(dir, 'dem_data.bin')),
-        mask: viewAs(Uint8Array, buffers ? buffers.mask : await readBin(dir, 'dem_mask.bin')),
-        ...(buffers?.support ? { support: viewAs(Uint8Array, buffers.support) } : {}),
+        data: viewAs(Float32Array, buffers.data),
+        mask: viewAs(Uint8Array, buffers.mask),
+        ...(buffers.support ? { support: viewAs(Uint8Array, buffers.support) } : {}),
       }
       validateProduct(kind, product)
       // The store turns `previewBlob` into the record's preview URL. A product saved
@@ -153,9 +146,6 @@ export async function deleteProduct(projectId, stem) {
     persistenceLock(`product:${projectId}:${stem}`, async () => {
       const dir = await getSubDir(projectId, 'products')
       await removeFileIn(dir, `${stem}.json`)
-      for (const suffix of ['_data.bin', '_mask.bin', '_rgba.bin']) {
-        await removeFileIn(dir, `${stem}${suffix}`)
-      }
       if (dir.keys)
         for await (const name of dir.keys()) {
           if (name.startsWith(`${stem}.json.`) && name.endsWith('.bin')) await removeFileIn(dir, name)
@@ -165,7 +155,7 @@ export async function deleteProduct(projectId, stem) {
 }
 
 // Every saved product, oldest first: [{ stem, product }], `product` being what
-// loadProduct returns for it ({ outdated: true } for an ortho in the old format).
+// loadProduct returns for it.
 // The kind is the record's own, or the stem's for a document saved before records
 // carried one ('dem.json', 'ortho.json').
 export async function loadProducts(projectId) {

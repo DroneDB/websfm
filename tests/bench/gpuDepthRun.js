@@ -98,7 +98,8 @@ window.run = async ({ helpers, gpuCacheBytes }) => {
     })
     maps.sort((a, b) => a.uuid.localeCompare(b.uuid))
     for (const m of maps)
-      for (const plane of ['depth', 'cost', 'rgb', 'normals']) digests.push(`${m.uuid} ${plane} ${await hex(m[plane])}`)
+      for (const [plane, bytes] of Object.entries(m.stored.buffers))
+        digests.push(`${m.uuid} ${plane} ${await hex(new Uint8Array(bytes))}`)
     return maps
   }
   const first = await pass()

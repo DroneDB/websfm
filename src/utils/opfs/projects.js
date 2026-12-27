@@ -11,7 +11,8 @@ import {
   writeFileIn,
   writeJson,
 } from './base.js'
-import { PROJECT_FORMAT_VERSION } from '../../core/projectFormat.js'
+import { isOtherFormat, projectFormatProblem } from '../../core/projectFormat.js'
+import { userError } from '../../core/i18n/msg.js'
 import {
   INCOMING_DIR,
   ProjectFileError,
@@ -167,25 +168,25 @@ export async function readProject(projectId) {
 // and the projects store changes the name or CRS. One lock per project serialises
 // them, and updateProject reads inside it, so a rename never writes back an image
 // list that a concurrent sync has already replaced.
-// A document without `formatVersion` is stamped with the current one (core/projectFormat.js);
-// a copied one (a connected folder, an imported .websfm) keeps the version it has.
+// The document is written as it is given: stamping a format onto one that states none
+// would pass a project of another format off as this one's.
 export async function writeProject(projectId, data) {
   return trackPersistence('writeProject:' + String(projectId), () =>
     persistenceLock(`project:${projectId}`, async () => {
       const dir = await getProjectDir(projectId, true)
-      await writeJson(dir, 'project.json', { ...data, formatVersion: data.formatVersion ?? PROJECT_FORMAT_VERSION })
+      await writeJson(dir, 'project.json', data)
     }),
   )
 }
 
 // Read-modify-write: `update(data)` returns the new document. False when there is
-// no project.json to update.
+// no project.json to update, or it is of another format, which is never written to.
 export async function updateProject(projectId, update) {
   return trackPersistence('updateProject:' + String(projectId), () =>
     persistenceLock(`project:${projectId}`, async () => {
       const dir = await getProjectDir(projectId)
       const data = await readJson(dir, 'project.json')
-      if (!data) return false
+      if (!data || isOtherFormat(data)) return false
       await writeJson(dir, 'project.json', update(data))
       return true
     }),
@@ -282,8 +283,6 @@ export async function* walkProjectFiles(projectId, { skip = null } = {}) {
 // metadata path a generation file (`<doc>.<generation>.<key>.bin`) belongs to, or null.
 const BINARY_DOCUMENTS = [
   { re: /^reconstruction\/reconstruction\.json$/, lock: (id) => `reconstruction:${id}` },
-  // Before format version 3 (core/projectLayout.js): its binary files may still be there.
-  { re: /^reconstruction\.json$/, lock: (id) => `reconstruction:${id}` },
   { re: /^matches\/matches\.json$/, lock: (id) => `matches:${id}` },
   { re: /^products\/([^/]+)\.json$/, lock: (id, m) => `product:${id}:${m[1]}` },
 ]
@@ -658,6 +657,10 @@ export async function finishStagedProject(projectId, apply) {
     const incoming = await optionalDirectory(dir, INCOMING_DIR)
     const marker = incoming && (await readJson(incoming, MARKER))
     if (!marker) return false
+    // A replacement that another version left waiting: nothing is cleared or moved for it.
+    const waiting = await optionalDirectory(incoming, STAGED_FILES)
+    const document = waiting && (await readJson(waiting, 'project.json'))
+    if (document && isOtherFormat(document)) throw userError(projectFormatProblem(document))
     if (marker.replace && !marker.cleared) {
       const clear = projectRoots.has(projectId) ? clearOwnFiles : clearProjectEntries
       await clear(dir, new Set(marker.keep))

@@ -2,7 +2,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
-import { writeProjectSource } from '../utils/opfs/projects.js'
+import { stageProject, writeProjectSource } from '../utils/opfs/projects.js'
 import * as opfs from '../utils/opfs.js'
 import { useImagesStore } from './useImagesStore.js'
 import { useGcpsStore } from './useGcpsStore.js'
@@ -718,5 +718,55 @@ describe('importing a project of a dataset into another', () => {
     expect(useGcpsStore().pendingMarks.map((m) => [m.gcpName, m.candidates.length])).toEqual([['P1', 2]])
     await flushPersistence()
     expect((await opfs.loadGcps(target)).gcps[0].pendingMarks).toHaveLength(1)
+  })
+})
+
+// A project of another format is not opened, and no path writes into it before saying so.
+describe('a project of another format', () => {
+  const refused = { msg: { key: 'projectFormat.unknown' } }
+
+  it.each([
+    ['format 5', { formatVersion: 5, id: 'old-5', name: 'Old', images: [] }],
+    ['no format and no ID', { name: 'Old', images: [] }],
+  ])('in a folder of %s is listed, refused, and not written to', async (_, document) => {
+    const folder = Object.assign(memoryDirectory('old'), { queryPermission: async () => 'granted' })
+    const writable = await (await folder.getFileHandle('project.json', { create: true })).createWritable()
+    await writable.write(JSON.stringify(document))
+    await writable.close()
+    const before = await treeOf(folder)
+    const { projects } = browser()
+    const { ok, id } = await projects.adoptFolderProject(folder)
+    expect(ok).toBe(true)
+    await projects.openPlan(id)
+    await expect(projects.switchProject(id)).rejects.toMatchObject(refused)
+    await projects.renameProject(id, 'Renamed')
+    expect(await treeOf(folder)).toEqual(before)
+  })
+
+  it('puts no waiting replacement of another format in place', async () => {
+    const { projects, root } = browser()
+    const id = await projects.createProject('Quarry', 'aerial', 'EPSG:32632')
+    projects.endSwitch()
+    await projects.setDatasetLink(id, LINK)
+    const staged = await stageProject(id)
+    await staged.write('project.json', new Blob([JSON.stringify({ formatVersion: 5, id, images: [] })]))
+    await staged.commit({ replace: true })
+    const before = await projectTree(root, id)
+    await expect(projects.openPlan(id)).rejects.toMatchObject(refused)
+    expect(await projectTree(root, id)).toEqual(before)
+  })
+
+  it('is not merged into another, and not changed', async () => {
+    const source = await seed()
+    const old = { ...(await opfs.readProject(source.id)), formatVersion: 5 }
+    await writeProjectSource(source.id, 'project.json', JSON.stringify(old))
+    const { projects, images, root } = source
+    await projects.createProject('Other', 'aerial', 'EPSG:32632')
+    images.clearAll()
+    projects.endSwitch()
+    const before = await projectTree(root, source.id)
+    expect(await useProjectMerge().importProjectInto(source.id)).toBeNull()
+    expect(images.images).toEqual([])
+    expect(await projectTree(root, source.id)).toEqual(before)
   })
 })

@@ -849,6 +849,78 @@ export const useImagesStore = defineStore('images', () => {
     onCleared?.()
   }
 
+  // A photo as a project's record describes it, before anything of it is read.
+  const imageFromRecord = (record, groupIds) => ({
+    id: record.id,
+    uuid: record.uuid,
+    name: record.name,
+    sourceName: record.sourceName ?? record.name,
+    originalName: record.originalName ?? null,
+    datasetPath: record.datasetPath ?? null,
+    hash: record.hash ?? null,
+    // The original of a dataset photo is not in this browser: found again at each open.
+    sourceMissing: false,
+    url: null,
+    computeUrl: null,
+    file: null,
+    meta: record.meta,
+    sensorId: record.sensorId ?? null,
+    groupId: groupIds.has(record.groupId) ? record.groupId : null,
+    enabled: record.enabled !== false,
+    loading: true,
+    previewPending: true,
+    previewFailed: false,
+    previewFailReason: null,
+    kpStatus: record.kpStatus,
+    kpCount: record.kpCount || 0,
+    kpRev: 0,
+    kpMs: record.kpMs || 0,
+    detector: record.detector ?? 'sift',
+    descDim: record.descDim ?? 128,
+    descNorm: record.descNorm ?? null,
+    detectScale: record.detectScale ?? null,
+    detectSettings: record.detectSettings ?? null,
+    quality: record.quality ?? null,
+    note: typeof record.note === 'string' && record.note ? record.note : null,
+    mask: null,
+    // Known before the mask itself loads: what a depth run keys the mask by.
+    hasMaskRecord: !!record.hasMask,
+    maskHash: record.maskHash ?? null,
+    maskLayers: null,
+    maskLayersRecord: record.maskPaint ? { maskPaint: true, ...(record.maskBase ? { maskBase: true } : {}) } : null,
+    maskLayersSaved: !!record.maskPaint,
+    hasDepthRecord: !!record.hasDepth,
+    depth: null,
+    // Filled on demand (a row in view) from images-derived/{uuid}.thumb — never at open.
+    thumb: null,
+    fiducialDetections: Array.isArray(record.fiducialDetections)
+      ? record.fiducialDetections.map((d) => ({ ...d }))
+      : [],
+    fiducialDrafts: Array.isArray(record.fiducialDrafts) ? record.fiducialDrafts.map((d) => ({ ...d })) : [],
+    textLines: record.textLines ?? null,
+    pyramidIndex: record.pyramidIndex ? markRaw(record.pyramidIndex) : null,
+    computePyramid: null,
+  })
+
+  // Photos of a dataset that have no original here, from their records in another
+  // project: the entry there and what was read of them, not what that project computed.
+  // Opening the project is what finds them missing and downloads them.
+  function addAbsentPhotos(records) {
+    images.value.push(
+      ...records.map(({ id, uuid, name, sourceName, originalName, datasetPath, hash, meta, enabled }) => ({
+        ...imageFromRecord(
+          { id: id ?? uuid, uuid, name, sourceName, originalName, datasetPath, hash, meta, enabled, kpStatus: 'idle' },
+          new Set(),
+        ),
+        loading: false,
+        previewPending: false,
+        previewFailed: true,
+        previewFailReason: 'source-lost',
+        sourceMissing: true,
+      })),
+    )
+  }
+
   // Restore the cheap project.json records immediately, then hydrate pixels,
   // features and overlays with bounded concurrency. The returned promise does not
   // resolve until hydration finishes: project open uses that contract to keep its
@@ -872,57 +944,7 @@ export const useImagesStore = defineStore('images', () => {
     // stores restore alongside it (useProjectLifecycle ▸ openProject) and resolve against
     // it. Read while it is still empty, the poses' EXIF sync took every photo for removed
     // and dropped its camera position, and saved that.
-    const restored = records.map((record) => ({
-      id: record.id,
-      uuid: record.uuid,
-      name: record.name,
-      sourceName: record.sourceName ?? record.name,
-      originalName: record.originalName ?? null,
-      datasetPath: record.datasetPath ?? null,
-      hash: record.hash ?? null,
-      // The original of a dataset photo is not in this browser: found again at each open.
-      sourceMissing: false,
-      url: null,
-      computeUrl: null,
-      file: null,
-      meta: record.meta,
-      sensorId: record.sensorId ?? null,
-      groupId: groupIds.has(record.groupId) ? record.groupId : null,
-      enabled: record.enabled !== false,
-      loading: true,
-      previewPending: true,
-      previewFailed: false,
-      previewFailReason: null,
-      kpStatus: record.kpStatus,
-      kpCount: record.kpCount || 0,
-      kpRev: 0,
-      kpMs: record.kpMs || 0,
-      detector: record.detector ?? 'sift',
-      descDim: record.descDim ?? 128,
-      descNorm: record.descNorm ?? null,
-      detectScale: record.detectScale ?? null,
-      detectSettings: record.detectSettings ?? null,
-      quality: record.quality ?? null,
-      note: typeof record.note === 'string' && record.note ? record.note : null,
-      mask: null,
-      // Known before the mask itself loads: what a depth run keys the mask by.
-      hasMaskRecord: !!record.hasMask,
-      maskHash: record.maskHash ?? null,
-      maskLayers: null,
-      maskLayersRecord: record.maskPaint ? { maskPaint: true, ...(record.maskBase ? { maskBase: true } : {}) } : null,
-      maskLayersSaved: !!record.maskPaint,
-      hasDepthRecord: !!record.hasDepth,
-      depth: null,
-      // Filled on demand (a row in view) from images-derived/{uuid}.thumb — never at open.
-      thumb: null,
-      fiducialDetections: Array.isArray(record.fiducialDetections)
-        ? record.fiducialDetections.map((d) => ({ ...d }))
-        : [],
-      fiducialDrafts: Array.isArray(record.fiducialDrafts) ? record.fiducialDrafts.map((d) => ({ ...d })) : [],
-      textLines: record.textLines ?? null,
-      pyramidIndex: record.pyramidIndex ? markRaw(record.pyramidIndex) : null,
-      computePyramid: null,
-    }))
+    const restored = records.map((record) => imageFromRecord(record, groupIds))
     images.value = restored
 
     // Keypoints are NOT read at open (ensureKeypoints / readKeypoints load them per
@@ -1179,6 +1201,7 @@ export const useImagesStore = defineStore('images', () => {
     imageById,
     selectImage,
     addImages,
+    addAbsentPhotos,
     removeImage,
     renameImage,
     setImageNote,

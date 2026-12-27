@@ -68,13 +68,6 @@ describe('checkProject', () => {
     expect(r.findings.every((x) => x.fix === null && x.level === 'error')).toBe(true)
   })
 
-  it('takes a model part left at the folder top as found', () => {
-    const p = project()
-    p.files.find((f) => f.path === 'reconstruction/reconstruction.json.g1.pos.bin').path =
-      'reconstruction.json.g1.pos.bin'
-    expect(checkProject(p).findings).toEqual([])
-  })
-
   it('offers to remove parts no document names, but not ones written moments ago', () => {
     const p = project()
     p.files.push({ path: 'products/o1.json.g0.cog.bin', bytes: 500, modified: OLD })

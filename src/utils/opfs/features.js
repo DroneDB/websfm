@@ -88,11 +88,10 @@ export async function loadColors(projectId, uuid) {
 
 // ── Descriptors ───────────────────────────────────────────────────────────────
 // descriptors/{uuid}.u8: SIFT as uint8 RootSIFT (N×128 bytes, × 512: COLMAP's rule,
-// core/features/siftDescriptors.js), since 2026-11. descriptors/{uuid}.bin: Float32
-// (N×dim floats): the learned detectors', and SIFT detected before then. The file name
-// says the encoding, so an older project reads as it always did and no record needs a
-// stamp; an image has one of the two (saving one removes the other). Not loaded into the
-// image object: fetched on demand when matching.
+// core/features/siftDescriptors.js). descriptors/{uuid}.bin: Float32 (N×dim floats): the
+// learned detectors'. The file name says the encoding; an image has one of the two
+// (saving one removes the other). Not loaded into the image object: fetched on demand
+// when matching.
 const DESC_FILES = Object.freeze({ u8: '.u8', f32: '.bin' })
 
 export async function saveDescriptors(projectId, uuid, descriptors) {
@@ -189,20 +188,6 @@ export async function loadMatchIndex(projectId, indexKeys) {
     delete meta.binaryFiles
     return { meta, buffers, files, matchesFile }
   })
-}
-
-// A project saved before the packed document (format 1) kept one JSON file per pair,
-// matches/<idA>--<idB>.json. This version no longer reads them; the count lets the
-// match restore say so instead of opening the project without its matches in silence.
-export async function countLegacyPairFiles(projectId) {
-  try {
-    const dir = await getSubDir(projectId, 'matches')
-    let n = 0
-    for await (const name of dir.keys()) if (/--.+\.json$/.test(name)) n++
-    return n
-  } catch {
-    return 0
-  }
 }
 
 // The committed matches column of one generation, as a File (see loadMatchIndex).

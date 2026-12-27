@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // for Anthropic's streaming API: the suggestion shows in the dialog, Apply fills the
 // field and runs nothing, and the next question tells the assistant what was applied.
 // And a proposed step: its card's Run runs it, and the answer goes on with its result.
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

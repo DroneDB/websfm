@@ -707,10 +707,11 @@ export function createDepthRun({
                   return
                 }
                 const { meta, buffers } = laid
-                if (at.has(m.uuid)) run.metas[at.get(m.uuid)] = meta
+                const { uuid } = m // not `m`: the write must not keep the map's planes
+                if (at.has(uuid)) run.metas[at.get(uuid)] = meta
                 staged.push(
                   run
-                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, m.uuid, buffers))
+                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, buffers))
                     .then(() => {
                       journal.done.push(meta)
                       writer.touch(journal)

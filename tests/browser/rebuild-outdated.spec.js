@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // cloud, a mesh, a DEM and an orthophoto on its sparse model): once the model changes,
 // a toast offers the rebuild, and its dialog lists the outdated products' steps in order,
 // asks for the georeference first, and runs them or puts them in the Workflow Builder.
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

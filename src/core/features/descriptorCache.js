@@ -113,7 +113,6 @@ export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = 
     evictions = 0,
     loadedBytes = 0,
     readMs = 0,
-    convertMs = 0,
     byteLoads = 0,
     peak = 0
 
@@ -173,7 +172,6 @@ export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = 
     // Where a load's time went (pairMatch loadDesc): the storage read, the conversion.
     noteLoad(t) {
       readMs += t.readMs ?? 0
-      convertMs += t.convertMs ?? 0
       if (t.bytes) byteLoads++
     },
     stats: () => ({
@@ -183,7 +181,6 @@ export function createDescriptorCache({ pairs = [], budgetBytes = 1024 ** 3 } = 
       evictions,
       loadedBytes,
       readMs,
-      convertMs,
       budgetBytes,
       peakBytes: peak,
       residentBytes: bytes,

@@ -47,7 +47,8 @@ import { frameFromSpec } from '/src/core/products/frameSpec.js'
 import { makeFrameModelResolver, gcpsInPinholeFrame } from '/src/core/sfm/displayFrame.js'
 import { cameraCenter } from '/src/core/sfm/geometry.js'
 import { inNameOrder } from '/src/core/sfm/matchCodec.js'
-import { readDepthFiles } from '/src/core/dense/depthFileReader.js'
+import { readDepthOnly } from '/src/core/dense/depthFileReader.js'
+import { decodePlane } from '/src/core/dense/depthMapCodec.js'
 import { triangulateGcp } from '/src/core/sfm/gcpTriangulation.js'
 import { encodeSfmInputParts } from './sfmInputDump.js'
 import { demToGeoTiff } from '/src/core/products/exporters.js'
@@ -648,8 +649,8 @@ async function depthDigest() {
     for (const [plane, file] of Object.entries(m.files))
       planes[plane] = file ? await bytesDigest(await file.arrayBuffer()) : null
     const name = names.get(m.uuid) ?? m.uuid
-    const { width, height, K, R, t, sources = null, normalsOct = false } = m
-    entries.push([name, await partsDigest({ width, height, K, R, t, sources, normalsOct, ...planes }, names)])
+    const { width, height, K, R, t, sources = null } = m
+    entries.push([name, await partsDigest({ width, height, K, R, t, sources, ...planes }, names)])
   }
   return keyedDigest(entries)
 }
@@ -788,7 +789,7 @@ async function depthNumbers() {
       m = Math.imul(m ^ bytes[i], 16777619) >>> 0
     }
     perMap[name(e)] = m.toString(16)
-    const depth = new Float32Array(bytes.buffer)
+    const depth = decodePlane('depth', bytes)
     pixels += depth.length
     for (let i = 0; i < depth.length; i++) if (depth[i] > 0) withDepth++
   }
@@ -2022,7 +2023,7 @@ window.bench = {
     const meta = recon.depthMapsMeta.find((m) => m.uuid === uuid)
     const [entry] = await opfs.loadDepthFiles(projects.currentProjectId, [meta])
     if (!entry) return null
-    const { depth } = await readDepthFiles(entry, { normals: false })
+    const { depth } = await readDepthOnly(entry)
     return toBase64(new Uint8Array(depth.buffer, depth.byteOffset, depth.byteLength))
   },
 

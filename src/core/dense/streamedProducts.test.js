@@ -5,7 +5,7 @@ import { fuseDepthMaps, fuseDepthMapsStreamed, finishFusion, mergeFusionCounters
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../products/ortho.js'
 import { resampleSurface, resampledGeometry } from '../products/surface.js'
 import { orthoStats } from '../eval/orthoStats.js'
-import { serializeDepthMap } from './depthMapCodec.js'
+import { serializeDepthMap, decodePlane } from './depthMapCodec.js'
 import {
   readDepthFiles,
   readDepthPlanes,
@@ -20,7 +20,17 @@ import { joinCloudParts } from './cloudParts.js'
 import { pixelReach, pixelUnprojector } from './denseGeometry.js'
 import { createVoxelAccumulator } from './voxelAccumulator.js'
 
+// A map as a saved one is read back (depthMapCodec.js stores its planes compactly), so a run
+// over resident maps and one over their files have the same input.
+function asStored(m) {
+  const { buffers } = serializeDepthMap(m)
+  const read = (key) => (buffers[key] ? decodePlane(key, buffers[key]) : null)
+  return { ...m, depth: read('depth'), cost: read('cost'), rgb: read('rgb'), normals: read('nrm') }
+}
 function maps() {
+  return rawMaps().map(asStored)
+}
+function rawMaps() {
   return Array.from({ length: 4 }, (_, j) => {
     const n = 32 * 32
     return {
@@ -75,12 +85,12 @@ describe('bounded map loading', () => {
         const v = Math.sin(12.9898 * i + 37.719 * j) * 43758.5453
         return 2 * (v - Math.floor(v)) - 1
       }
-      return {
+      return asStored({
         ...m,
         uuid: String(j),
         t: [-x, 0, 10],
         depth: Float32Array.from(m.depth, (d, i) => (d > 0 ? d * (1 + 0.003 * noise(i)) : 0)),
-      }
+      })
     })
     const opts = { position: 'mean', minViews: 2, removeIsolated: false, mergeCell: 0 }
     const entries = files(ms),
@@ -259,7 +269,7 @@ describe('bounded map loading', () => {
     const streamed = await fuseDepthMapsStreamed(
       entries,
       io[0],
-      { ...sOpts, memBudgetBytes: slabBudget(refused, 5) },
+      { ...sOpts, memBudgetBytes: slabBudget(refused, 3), autoStep: false },
       () => {},
       { loadDepth: (i) => readDepthOnly(entries[i]), onTile: (part) => parts.push(part) },
     )
@@ -284,23 +294,19 @@ describe('bounded map loading', () => {
     expect(rows(joined)).toEqual(rows(one))
     expect({ ...streamed.summary, slabs: 1 }).toEqual(one.summary)
   })
-  it('reads a box of a map from its files as the planes cut in memory, both normal layouts', async () => {
-    const m = maps()[1]
-    const legacy = { ...m, normals: Float32Array.from({ length: 32 * 32 * 3 }, (_, i) => (i % 7) / 7) }
-    for (const map of [m, legacy]) {
-      const [entry] = files([map])
-      const whole = await readDepthFiles(entry)
-      for (const box of [[3, 20, 5, 9], [0, 31, 0, 31], [31, 31, 0, 0], null]) {
-        const fromFiles = await readDepthCrop(entry, box, { chunkBytes: 200 }) // a few rows a chunk
-        const inMemory = cropMapPlanes(whole, box)
-        for (const k of ['depth', 'cost', 'rgb', 'normals']) expect([...fromFiles[k]]).toEqual([...inMemory[k]])
-        expect(fromFiles.crop).toEqual(inMemory.crop)
-        expect(fromFiles.width).toBe(32)
-      }
-      // A pixel of the box is where the whole map has it.
-      const c = cropMapPlanes(whole, [3, 20, 5, 9])
-      expect(c.depth[(7 - 5) * c.crop.w + (11 - 3)]).toBe(whole.depth[7 * 32 + 11])
+  it('reads a box of a map from its files as the planes cut in memory', async () => {
+    const [entry] = files([maps()[1]])
+    const whole = await readDepthFiles(entry)
+    for (const box of [[3, 20, 5, 9], [0, 31, 0, 31], [31, 31, 0, 0], null]) {
+      const fromFiles = await readDepthCrop(entry, box, { chunkBytes: 200 }) // a few rows a chunk
+      const inMemory = cropMapPlanes(whole, box)
+      for (const k of ['depth', 'cost', 'rgb', 'normals']) expect([...fromFiles[k]]).toEqual([...inMemory[k]])
+      expect(fromFiles.crop).toEqual(inMemory.crop)
+      expect(fromFiles.width).toBe(32)
     }
+    // A pixel of the box is where the whole map has it.
+    const c = cropMapPlanes(whole, [3, 20, 5, 9])
+    expect(c.depth[(7 - 5) * c.crop.w + (11 - 3)]).toBe(whole.depth[7 * 32 + 11])
   })
 
   it("in slabs, reads only each slab's box of a reference map, and fuses the identical cloud", async () => {
@@ -364,12 +370,15 @@ describe('bounded map loading', () => {
         return d > 0 ? d * (1 + 0.006 * (2 * (v - Math.floor(v)) - 1)) : 0
       }),
     })
-    const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))].map(noisy)
+    const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
+      .map(noisy)
+      .map(asStored)
     const opts = { position: 'mean', removeIsolated: false, mergeCell: 0.02 }
     const one = fuseDepthMaps(ms, opts)
     const tiled = fuseDepthMaps(ms, {
       ...opts,
-      memBudgetBytes: slabBudget(fuseDepthMaps(ms, { ...opts, memBudgetBytes: 1, autoStep: false }).refused, 5),
+      memBudgetBytes: slabBudget(fuseDepthMaps(ms, { ...opts, memBudgetBytes: 1, autoStep: false }).refused, 3),
+      autoStep: false,
     })
     expect(tiled.summary.slabs).toBeGreaterThan(2)
     expect(rows(tiled)).toEqual(rows(one))
@@ -410,7 +419,8 @@ describe('bounded map loading', () => {
   // plan took all of them or one, and very large maps fused on one worker.
   it('takes fewer workers when the pool does not fit side by side', async () => {
     const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
-    const opts = { removeIsolated: false, mergeCell: 0.02, cacheBytes: 3 * 32 * 32 * 4, parallel: 8 }
+    // Every pixel, whatever the budget: a coarser sample step is another cloud.
+    const opts = { removeIsolated: false, mergeCell: 0.02, cacheBytes: 6 * 32 * 32 * 4, parallel: 8 }
     const entries = files(ms),
       load = (i) => readDepthFiles(entries[i])
     const one = await fuseDepthMapsStreamed(entries, load, { ...opts, parallel: 1 })
@@ -426,6 +436,7 @@ describe('bounded map loading', () => {
           plan.workers * one,
         )
       }
+      if (plan.estCells * 6 !== one.length) continue // a coarser sample step is another cloud
       if (!(plan.workers > 1 && plan.workers < 8)) continue
       expect(plan.slabs.length, `budget ${b}`).toBeGreaterThanOrEqual(plan.workers)
       // Fewer for the memory: eight such slabs would not have fitted, as each worker holds its
@@ -591,7 +602,9 @@ describe('bounded map loading', () => {
           return d > 0 ? d * (1 + 0.006 * (2 * (v - Math.floor(v)) - 1)) : 0
         }),
       })
-      const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))].map(noisy)
+      const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
+        .map(noisy)
+        .map(asStored)
       // The first photo turned to look along x, as an oblique does: its left half sees ground
       // near by, its right half the horizon, 100× as far, out along the slab axis.
       ms[0] = {
@@ -695,7 +708,9 @@ describe('bounded map loading', () => {
           return d > 0 ? d * (1 + 0.006 * (2 * (v - Math.floor(v)) - 1)) : 0
         }),
       })
-      const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))].map(noisy)
+      const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
+        .map(noisy)
+        .map(asStored)
       const opts = { position: 'mean', removeIsolated: true, step: 2, mergeCell }
       const one = fuseDepthMaps(ms, opts)
       const tiled = fuseDepthMaps(ms, {
@@ -748,7 +763,9 @@ describe('bounded map loading', () => {
         return d > 0 ? d * (1 + 0.006 * (2 * (v - Math.floor(v)) - 1)) : 0
       }),
     })
-    const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))].map(noisy)
+    const ms = [...maps(), ...maps().map((m, j) => ({ ...m, uuid: `far${j}`, t: [m.t[0] - 30, 0, 10] }))]
+      .map(noisy)
+      .map(asStored)
     const entries = files(ms)
     const load = (i) => readDepthFiles(entries[i])
     const base = { mergeCell: 0.4, orderSections: 8, cacheBytes: 2 * 32 * 32 * 4 }
@@ -940,11 +957,12 @@ describe('bounded map loading', () => {
     const read = []
     for (const [key, file] of Object.entries(entry.files)) {
       if (!file) continue
-      entry.files[key] = { size: file.size, arrayBuffer: () => (read.push(key), file.arrayBuffer()) }
+      const slice = (a, b) => (read.push(key), file.slice(a, b))
+      entry.files[key] = { size: file.size, slice }
     }
     const m = await readDepthPlanes(entry, want),
       full = await readDepthFiles(files(maps())[0])
-    expect(read).toEqual(planes)
+    expect([...new Set(read)]).toEqual(planes)
     expect(m).toMatchObject({ uuid: full.uuid, width: full.width, K: full.K, R: full.R, t: full.t })
     for (const key of ['depth', 'cost', 'rgb']) expect(m[key]).toEqual(planes.includes(key) ? full[key] : null)
     entry.files.depth = new Blob([new Uint8Array(4)])

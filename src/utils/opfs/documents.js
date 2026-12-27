@@ -1,7 +1,6 @@
 // The small per-project JSON documents: control points, shapefiles, scale bars,
 // measurements, workflows, sensors and camera poses. They live in the project's data/
-// folder (core/projectLayout.js); a project saved before format version 3 had them at
-// its top, and its migration moved them.
+// folder (core/projectLayout.js).
 import { trackPersistence, ignoreMissing } from '../persistence.js'
 import { getProjectDir, readJsonDocument, writeJson, writeFileIn, removeFileIn } from './base.js'
 import { DATA_DIR, INTERNAL_DIR, HISTORY_DIR } from '../../core/projectLayout.js'

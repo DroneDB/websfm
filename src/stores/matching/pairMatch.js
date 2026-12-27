@@ -25,7 +25,6 @@ import {
   SUBSET_GATE_SIZE_DEFAULTS,
 } from '../../core/features/subsetGate.js'
 import { canonicalizeMatches } from '../../core/features/orientationSiblings.js'
-import { toMatchSpace } from '../../core/features/siftDescriptors.js'
 import { swapMatchRoles, transposeF } from '../../core/sfm/matchCodec.js'
 import { learnedDetector, lightGlueModelIdFor } from '../../core/features/learnedDetectors.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
@@ -175,26 +174,15 @@ export function createPairMatcher({
         // Persistent: OPFS is the copy (detection drops its in-memory one once
         // saved); the in-memory copy only survives a failed save.
         const t0 = performance.now()
-        let t1 = t0
         const p = (
           isPersisting()
             ? opfs.loadDescriptors(projectId, id).then((d) => d ?? src.descriptors ?? null)
             : Promise.resolve(src.descriptors ?? null)
         )
-          // SIFT matches in RootSIFT; legacy L2 detections convert here, once per run
-          // (core/features/siftDescriptors.js). Never in place: `src.descriptors` is
-          // the image's live copy. Stored bytes stay bytes (a quarter of the floats in
-          // this cache and on the way to a worker); the matchers widen them.
+          // Stored bytes stay bytes (a quarter of the floats in this cache and on the way
+          // to a worker); the matchers widen them (core/features/siftDescriptors.js).
           .then((d) => {
-            t1 = performance.now()
-            return toMatchSpace(d, src, src.descDim ?? 128)
-          })
-          .then((d) => {
-            descCache?.noteLoad?.({
-              readMs: t1 - t0,
-              convertMs: performance.now() - t1,
-              bytes: d instanceof Uint8Array,
-            })
+            descCache?.noteLoad?.({ readMs: performance.now() - t0, bytes: d instanceof Uint8Array })
             return d
           })
         descCache?.set(id, p)

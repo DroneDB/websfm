@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // Right-click ▸ Note… on a photo, and `gcp note` typed in the console (core/notes.js):
 // the note is kept on the item, marked on its row with the text on hover, and logged
 // in Activity with the command that makes it.
-const PROJECT = new URL('../fixtures/projects/v2/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
 
 test('a note on a photo and on a GCP, by menu and by console', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'one browser is enough')

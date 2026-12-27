@@ -7,30 +7,44 @@ changing any of it.
 
 ## Changing the format
 
-A project saved by WebSfM opens in every later version. `project.json` records the
-format it was saved in (`formatVersion`, [`src/core/projectFormat.js`](../src/core/projectFormat.js)).
+`project.json` records the format a project was saved in (`formatVersion`,
+[`src/core/projectFormat.js`](../src/core/projectFormat.js)). This fork has a range of its
+own, from 1000: upstream WebSfM refuses its projects as newer, and it refuses upstream's.
 
-- **An added field** whose absence has a safe meaning (an older project simply lacks
-  it) changes no version: the code that reads it supplies the default
-  (`data.scaleFit ?? null`).
-- **Any other change** that older projects cannot satisfy (a field renamed or moved, a
-  new structure, a value whose meaning changed, a file moved) raises
-  `PROJECT_FORMAT_VERSION` and adds, in the same commit, a step to
-  `FORMAT_MIGRATIONS` in [`src/core/formatMigrations.js`](../src/core/formatMigrations.js)
-  that turns the old documents into the new ones. The step is pure (JSON in, JSON
-  out) and has a unit test. When the app opens an older project, it migrates the
-  project in its own storage before anything reads it, keeps a copy of each document
-  it rewrites (`<name>.v<n>.bak`), and logs one line per step.
-- **A binary file** (keypoints, depth planes, cloud sidecars, octrees, rasters) is
-  never rewritten by a migration. A change to one either reads both layouts, or its
-  migration step drops the product's record, so the product is computed again.
-- **Then make the new fixture:** `node scripts/fixtures/make-project-fixture.mjs <work
-  dir>` saves a small project in the new format under
-  `tests/fixtures/projects/v<n>/`. Commit it, and keep the older ones:
-  [`tests/browser/project-format.spec.js`](../tests/browser/project-format.spec.js)
-  opens every one of them and checks that it holds what it held when it was saved.
-- `PROJECT_FORMAT_MIN` rises only at a release, which says so in the CHANGELOG; a
-  project older than that is refused with a message, and its fixture is deleted.
+**Until the first public release, only the current format opens**
+(`PROJECT_FORMAT_MIN` equals `PROJECT_FORMAT_VERSION`). A project of any other format is
+not opened and nothing of it is changed: the message offers to start a new project from its
+photos, or to delete it. There are no migration steps, no readers of older layouts and no
+fixtures of them.
+
+- **An added field** whose absence has a safe meaning changes no version: the code that
+  reads it supplies the default (`data.scaleFit ?? null`).
+- **Any other change** to a saved document or file (a field renamed or moved, a new
+  structure, a value whose meaning changed, a new layout of a binary file) raises
+  `PROJECT_FORMAT_VERSION` by 1.
+- **Then make the test project again:** `node scripts/fixtures/make-project-fixture.mjs
+  <work dir>` saves a small project in the new format under
+  `tests/fixtures/projects/v<n>/`. Commit it and delete the one before:
+  [`tests/browser/project-format.spec.js`](../tests/browser/project-format.spec.js) opens
+  it and checks that it holds what it held when it was saved.
+
+**From the first public release on**, a project saved by each public release opens.
+`PROJECT_FORMAT_MIN` is that release's format, and each later change adds, in the same
+commit, a step to `FORMAT_MIGRATIONS` in
+[`src/core/formatMigrations.js`](../src/core/formatMigrations.js), with a unit test and the
+fixture of the release it migrates from. The step is pure (JSON in, JSON out). The app
+migrates an older project in its own storage before anything reads it, keeps a copy of each
+document it rewrites (`<name>.v<n>.bak`), and logs one line per step. What is migrated:
+
+- **The core data** of a project (the photos, the alignment, the settings and everything
+  this page marks as "user data") are migrated.
+- **An imported or edited cloud, mesh or raster** is converted, or its old layout stays
+  readable.
+- **What a step can make again** (depth maps, keypoints, descriptors, matches, the clouds
+  and products of a step) is not converted. When its layout changed, it is removed and made
+  again. Before the migration, the user sees which parts must be made again, that the core
+  data stay, and chooses to continue or to leave the project as it is.
+- Project files kept in a dataset follow the same rule.
 
 A unit test fails when `FORMAT_MIGRATIONS` has no step for a version between
 `PROJECT_FORMAT_MIN` and `PROJECT_FORMAT_VERSION`, and the browser test fails when no
@@ -46,13 +60,10 @@ newest one ([deployment.md ▸ Pinned versions](deployment.md#pinned-versions)).
 
 ## What a project folder holds
 
-From format version 3 the folder's top holds only `project.json` and folders
+The folder's top holds only `project.json` and folders
 ([`projectLayout.js`](../src/core/projectLayout.js)): `data/` for the small documents of
 user data, `reconstruction/` for the model, `internal/` for what WebSfM keeps for itself,
-beside the folders of images, features, matches and products. Version 2 and earlier had
-the documents, the reconstruction's binary files, `dialogs.json`, `log.ndjson`, `runs/`
-and the migration's files at the top; the migration of version 2 moves the documents,
-and the binary files are read from either place and moved by the next save.
+beside the folders of images, features, matches and products.
 
 "Recompute" says what is lost when the file is missing: *cheap* files are rebuilt on
 open or on demand, *a run* means the user has to run that step again, and *user data*
@@ -68,11 +79,11 @@ cannot be recomputed at all.
 | `masks/<uuid>.png` | `useImagesStore` (masks) | image masks: the mask every run reads | user data, or a run (Masks) |
 | `masks/<uuid>.base.png`, `<uuid>.paint.png` | `useImagesStore` (masks) | a photo painted by hand: the base its rules and files made, and the painting on top (red masked, green kept by hand; [`mask.js`](../src/core/mask.js) ▸ Layers). Only for a photo whose image record has `maskPaint` (and `maskBase` for a base); absent: the mask is all base, as in projects from before | user data |
 | `images-derived/` | `useImagesStore` (thumbnails) | thumbnails and transcoded previews | cheap |
-| `keypoints/<uuid>.bin`, `keypoint_colors/`, `descriptors/` | `useImagesStore` (detection) | features per image; descriptors as `<uuid>.u8` (SIFT: RootSIFT × 512 in one byte a value, COLMAP's encoding, written since the release after 0.8.0) or `<uuid>.bin` (Float32: the learned detectors', and SIFT detected before then); the file name says which, both are read ([`opfs/features.js`](../src/utils/opfs/features.js)) | a run (Detect) |
-| `matches/matches.json` + `.bin` sidecars | `useMatchesStore` | every pair's matches, fundamental matrix, counts, flags, H/F ratio and the pairs that the subset gate stopped (the last two optional: older documents lack them), as one packed document ([`matchStorage.js`](../src/core/features/matchStorage.js)); a version-1 project may hold one `<idA>--<idB>.json` per pair instead, which is no longer read: the project opens without matches and the log says to match again | a run (Match) |
+| `keypoints/<uuid>.bin`, `keypoint_colors/`, `descriptors/` | `useImagesStore` (detection) | features per image; descriptors as `<uuid>.u8` (SIFT: RootSIFT × 512 in one byte a value, COLMAP's encoding) or `<uuid>.bin` (Float32: the learned detectors'); the file name says which ([`opfs/features.js`](../src/utils/opfs/features.js)) | a run (Detect) |
+| `matches/matches.json` + `.bin` sidecars | `useMatchesStore` | every pair's matches, fundamental matrix, counts, flags, H/F ratio and the pairs that the subset gate stopped (absent: none), as one packed document ([`matchStorage.js`](../src/core/features/matchStorage.js)) | a run (Match) |
 | `reconstruction/reconstruction.json` + `.bin` sidecars | `useReconstructionStore` (persistence) | the clouds and meshes (sparse, dense, imported, edited) with cameras, tracks, colours, normals, texture; each sparse cloud's own `calibration` (the lens and film frame its cameras were solved in, from format 4; [`displayFrame.js`](../src/core/sfm/displayFrame.js) calibrationSnapshot; with each photo's atmospheric refraction warp in `refraction`, absent: none) and, after a Hold to a reference DEM placed by camera positions, its `heldFrame` (absent: the georeference is fitted as before); its `pairCheck`, the pairs scored against it by the Sparse Model run (a header in the document, the columns in a `pairCheck` sidecar; [`pairAgreement.js`](../src/core/sfm/pairAgreement.js); absent: not checked); each cloud's `note` (absent: none); georeference, run summaries ([`opfs/reconstruction.js`](../src/utils/opfs/reconstruction.js) lists the sidecars) | a run (Sparse, Dense, Mesh) or user data (imports, edits) |
 | `lod/<name>.lod`, `.hier`, `.copc.laz` | `useReconstructionStore` (cloudLod) | level-of-detail octrees of big clouds; an imported COPC file | a run, or user data (a streamed import's only copy) |
-| `depthmaps/index.json`, `<uuid>.{depth,cost,nrm,rgb}.bin`, `<uuid>.png` | `useReconstructionStore` (dense) | depth maps and their previews ([`opfs/depth.js`](../src/utils/opfs/depth.js); `nrm` octahedral Int16, or Float32 in maps saved before 2026-12, both read); the index's `mapsKey` and `cameraKeys` say which maps a later run may keep, and each map's `sources` the photos it was matched against (absent: kept only when no camera changed) ([`depthReuse.js`](../src/core/dense/depthReuse.js); an index without them keeps none) | a run (Depth Maps) |
+| `depthmaps/index.json`, `<uuid>.{depth,cost,nrm,rgb}.bin`, `<uuid>.png` | `useReconstructionStore` (dense) | depth maps and their previews ([`opfs/depth.js`](../src/utils/opfs/depth.js)), 9 B a pixel: depth in 16 bits, linear in inverse depth between the range in the file's first 8 bytes (0: no value), cost 1 byte, normals octahedral 3 bytes, colour 3 bytes ([`depthMapCodec.js`](../src/core/dense/depthMapCodec.js)); the index's `mapsKey` and `cameraKeys` say which maps a later run may keep, and each map's `sources` the photos it was matched against (absent: kept only when no camera changed) ([`depthReuse.js`](../src/core/dense/depthReuse.js); an index without them keeps none) | a run (Depth Maps) |
 | `products/<stem>.json` + `.bin` sidecars | `useReconstructionStore` (products) | DEMs and orthophotos: grid, geotransform, CRS, rasters, COGs, previews, `note` (absent: none), an orthophoto's `sourceIndex` with its `sourceLabels` sidecar, the photo of each coarse cell (absent: none, an Average blend or an older ortho) ([`opfs/products.js`](../src/utils/opfs/products.js)) | a run (DEM, Orthophoto) |
 | `external/index.json`, `<id>.{bin,cog,src}` | `useExternalStore` | imported reference rasters (DEMs, orthophotos), reflectance maps (`origin: 'reflectance'`, with `bandNames`), and their display planes | user data (the import) |
 | `preview.jpg` | `useProjectPreview` | a small picture of the 3D view, for the project list; absent: none shown | cheap |
@@ -103,8 +114,7 @@ a large cloud adds classes to the points it was given, without a copy of them, s
 cloud can name the positions, colours and normals files of its source and writes only its
 own arrays. A save removes a file only when no cloud names it any more, a project file
 holds it once, and after a load the clouds share one copy in memory. A tool that reads or
-rewrites a project must not take a file to belong to one cloud only. The layout of the
-document is unchanged, so this needs no migration.
+rewrites a project must not take a file to belong to one cloud only.
 
 ### The document of a file in a dataset
 

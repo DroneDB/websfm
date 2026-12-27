@@ -359,9 +359,9 @@ export const DENSIFY_STREAMED_ELIG_BYTES = 22 + 28 + 4
 // ~4.8 GB whatever the map.
 export const DENSIFY_CHECK_BATCH_PX = Math.floor(MAX_BUFFER_BYTES / 24)
 
-// A depth map's planes per pixel from its meta: depth 4 + cost 4 + rgb 3, and normals
-// octahedral (4) or, in a map saved before, Float32 (12).
-export const depthPlaneBytesPerPx = (m) => 11 + (m.hasNormals ? (m.normalsOct ? 4 : 12) : 0)
+// A depth map's planes in memory per pixel, from its meta: depth 4 + cost 4 + rgb 3, and
+// octahedral normals 4. Its files are smaller (depthMapCodec.js).
+export const depthPlaneBytesPerPx = (m) => 11 + (m.hasNormals ? 4 : 0)
 
 // Bytes the fusion input holds resident. Resident maps (`streamed: false`) are the
 // planes themselves, transferred to the worker (×1; residency 2 models a clone).

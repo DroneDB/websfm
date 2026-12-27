@@ -1,4 +1,4 @@
-import { msg } from '../core/i18n/msg.js'
+import { msg, userError } from '../core/i18n/msg.js'
 import { toRaw } from 'vue'
 import * as opfs from '../utils/opfs.js'
 import { planProjectMerge } from '../core/io/projectMerge.js'
@@ -22,6 +22,13 @@ import { useGcpsStore } from '../stores/useGcpsStore.js'
 import { usePosesStore } from '../stores/usePosesStore.js'
 import { useLog } from './useLog.js'
 
+/** What a photo of another project keeps of where it came from: the name it had in its
+ *  folder, which ground control files use, and, within one dataset, its entry there. */
+export const originOf = (record, sameDataset) => ({
+  ...(record.originalName ? { originalName: record.originalName } : {}),
+  ...(sameDataset && record.datasetPath ? { datasetPath: record.datasetPath, hash: record.hash } : {}),
+})
+
 // Import ▸ Project into this project: another project's photos, sensors, features,
 // matches, masks, GCP marks and imported camera positions join the open one (the plan:
 // core/io/projectMerge.js). Its products stay behind. Its model either stays behind too
@@ -29,6 +36,17 @@ import { useLog } from './useLog.js'
 // needs overlap), or is merged into this one (`model: 'merge'`, core/sfm/modelMerge.js):
 // placed by photos both projects solved, GCPs and markers marked in both, or both
 // georeferences, so blocks without overlap join too.
+// Where photos taken from another project came from, on the records `images` that have
+// their uuids: the name they had in their folder, which ground control files use, and,
+// within one dataset, their entry there.
+function carryOrigin(images, records, sameDataset) {
+  const byUuid = new Map(images.map((im) => [im.uuid, im]))
+  for (const record of records) {
+    const here = byUuid.get(record.uuid)
+    if (here) Object.assign(here, originOf(record, sameDataset))
+  }
+}
+
 export function useProjectMerge() {
   const projects = useProjectsStore()
   const imagesStore = useImagesStore()
@@ -53,7 +71,7 @@ export function useProjectMerge() {
     let data = await opfs.readProject(sourceId)
     if (!data) throw new Error('it could not be read')
     const problem = projectFormatProblem(data, APP_BUILD)
-    if (problem) throw new Error(problem)
+    if (problem) throw userError(problem)
     if (projectFormatOf(data) < PROJECT_FORMAT_VERSION) data = (await opfs.migrateProjectFormat(sourceId, data)).data
     return data
   }
@@ -160,7 +178,11 @@ export function useProjectMerge() {
         })
       }
       if (files.length) await imagesStore.addImages(files, null, { extras, allowDuplicates: true })
-      carryOrigin(batch, sameDataset)
+      carryOrigin(
+        imagesStore.images,
+        batch.map((b) => b.image),
+        sameDataset,
+      )
       // Features: the keypoints, colours and descriptors as the other project detected them.
       const entries = []
       for (const { image } of batch) {
@@ -252,21 +274,6 @@ export function useProjectMerge() {
       result.model = await mergeSourceModel({ sourceId, sourceName, data, plan, sensorDoc, georefA, crsA, align })
     }
     return result
-  }
-
-  // Where the photos of a batch came from: the name they had in their folder, which
-  // ground control files use, and, within one dataset, their entry there.
-  function carryOrigin(batch, sameDataset) {
-    const byUuid = new Map(imagesStore.images.map((im) => [im.uuid, im]))
-    for (const { image } of batch) {
-      const here = byUuid.get(image.uuid)
-      if (!here) continue
-      if (image.originalName) here.originalName = image.originalName
-      if (sameDataset && image.datasetPath) {
-        here.datasetPath = image.datasetPath
-        here.hash = image.hash
-      }
-    }
   }
 
   // Marks that still wait for the choice of their photo stay waiting, on the point of

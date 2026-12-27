@@ -171,14 +171,11 @@ tracks.
 **RootSIFT** (Arandjelović & Zisserman 2012; COLMAP's `L1_ROOT`): the crate emits classic
 SIFT; WebSfM matches `sqrt(d / ‖d‖₁)`, whose Euclidean distance is the Hellinger kernel
 between the histograms and damps the few dominant bins that make plain SIFT confuse similar
-texture. It is still unit-L2, so every distance gate is unchanged. Stored L2 vectors are
-converted on load (`core/features/siftDescriptors.js`, `descNorm` per image).
+texture. It is still unit-L2, so every distance gate is unchanged.
 
 **Stored as bytes:** RootSIFT × 512, rounded and clamped at 255 (`rootSiftToU8`, COLMAP's
-encoding), 128 B a keypoint instead of 512; an older project's Float32 descriptors are read
-and matched as they were (`descriptors/<uuid>.u8` or `.bin`). RootSIFT values out of the
-clamped SIFT stay under ~0.29, so none is clamped and the
-rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
+encoding), 128 B a keypoint instead of 512 (`descriptors/<uuid>.u8`). RootSIFT values out of
+the clamped SIFT stay under ~0.29, so none is clamped and the rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
 matcher widens the bytes (÷ 512): every dot product of two such rows is then exact in
 Float32 whatever its summation order. The WebGPU kernel keeps them as bytes and takes
 integer dot products (`dot4U8Packed`, or shifts where the browser lacks that language
@@ -1982,10 +1979,20 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   order changes the memory and nothing the run makes.
 - **Normals** of a finished map are kept octahedral (`core/dense/octNormals.js`; Cigolle et
   al. 2014): two Int16 per pixel instead of three Float32, within 0.01° of the kernel's
-  unit normal, so a map's planes are 15 B/px instead of 23 and a tiled map's largest plane
-  is 4 B/px. The kernels still take and return Float32 normals (a tile's seed normals are
-  decoded from its crop); maps saved with Float32 normals read as they are (told apart by
-  the plane's length).
+  unit normal, so a map's planes in memory are 15 B/px instead of 23 and a tiled map's
+  largest plane is 4 B/px. The kernels still take and return Float32 normals (a tile's seed
+  normals are decoded from its crop).
+- **Stored maps** (`core/dense/depthMapCodec.js`) take 9 B/px: depth in 16 bits, linear in
+  inverse depth between the nearest and farthest depth of the map (code 0: no value; the
+  range is the first 8 bytes of the file), the cost in one byte in steps of 0.01, the
+  normal octahedral in 2 × 12 bits, the colour in 3 bytes. Inverse depth spreads the steps
+  as a pixel of disparity does, so the far end of a map loses no more pixels of accuracy
+  than the near end. A cost is read as the middle of its step, so a gate at a multiple of
+  0.01 (fusion, filter, orthophoto) decides as on the cost itself. A plane is decoded as it
+  is read into the Float32 and Int16 arrays the stages work on, so only the files are
+  smaller, not the memory. The filter only takes pixels out, so it writes a depth plane back
+  with their codes set to "no value". A depth outside its range is an error, never
+  clipped.
 - **Planes outside the buffer pool**: when a streamed, tiled run would not fit the buffer
   share (`MAX_BUDGET_BYTES`) in plain arrays but the memory limit is larger, `planDepthRun`
   plans against the limit with `wasmPlanes`. The tiled level's planes and the upsampled seed

@@ -1,39 +1,36 @@
 import { describe, it, expect } from 'vitest'
-import { PROJECT_FORMAT_VERSION, projectFormatOf, projectFormatProblem, stampNewestVersion } from './projectFormat.js'
+import { PROJECT_FORMAT_VERSION, projectFormatProblem, stampNewestVersion } from './projectFormat.js'
 
 describe('projectFormat', () => {
-  it('counts a project without a version as format 1', () => {
-    expect(projectFormatOf({ name: 'old' })).toBe(1)
-    expect(projectFormatProblem({ name: 'old' })).toBeNull()
-  })
-
   it('opens the current format', () => {
     expect(projectFormatProblem({ formatVersion: PROJECT_FORMAT_VERSION })).toBeNull()
   })
 
-  it('refuses a newer format with a reload hint', () => {
-    expect(projectFormatProblem({ formatVersion: PROJECT_FORMAT_VERSION + 1 })).toMatch(/newer version.*Reload/)
-  })
-
-  it('refuses an invalid version', () => {
-    expect(projectFormatOf({ formatVersion: 'x' })).toBeNull()
-    expect(projectFormatProblem({ formatVersion: 0 })).toMatch(/invalid format version/)
+  // Upstream's (5, and 1 without the field), a newer build's and no version at all.
+  it.each([
+    [{ name: 'no field' }, '1'],
+    [{ formatVersion: 5 }, '5'],
+    [{ formatVersion: PROJECT_FORMAT_VERSION + 1 }, String(PROJECT_FORMAT_VERSION + 1)],
+    [{ formatVersion: 'x' }, 'x'],
+    [{ formatVersion: 0 }, '0'],
+  ])('refuses a project of another format: %j', (data, format) => {
+    expect(projectFormatProblem(data)).toEqual({ key: 'projectFormat.unknown', params: { format } })
   })
 
   it('refuses a project a newer WebSfM opened, even in the same format', () => {
     const data = { formatVersion: PROJECT_FORMAT_VERSION, newestAppVersion: '0.10.0' }
     // 0.10.0 > 0.9.0 by number, not by text.
-    expect(projectFormatProblem(data, { appVersion: '0.9.0' })).toMatch(/opened in WebSfM 0\.10\.0.*Reload/)
+    const key = (app) => projectFormatProblem(data, app)?.key
+    expect(key({ appVersion: '0.9.0' })).toBe('projectFormat.newerApp')
     // A pinned copy points to the newest version instead of a reload, which would not help.
-    const pinned = projectFormatProblem(data, { appVersion: '0.9.0', pinned: true })
-    expect(pinned).toMatch(/newest version/)
-    expect(pinned).not.toMatch(/Reload/)
+    expect(key({ appVersion: '0.9.0', pinned: true })).toBe('projectFormat.newerAppPinned')
     // The same or an older version opened it: fine, and so is a project without the field.
     expect(projectFormatProblem(data, { appVersion: '0.10.0' })).toBeNull()
     expect(projectFormatProblem(data, { appVersion: '0.11.0' })).toBeNull()
     expect(projectFormatProblem({ formatVersion: PROJECT_FORMAT_VERSION }, { appVersion: '0.9.0' })).toBeNull()
     // A pre-release comes before its release.
-    expect(projectFormatProblem({ newestAppVersion: '1.0.0' }, { appVersion: '1.0.0-beta.1' })).toMatch(/newer/)
+    const released = { ...data, newestAppVersion: '1.0.0' }
+    expect(projectFormatProblem(released, { appVersion: '1.0.0-beta.1' })?.key).toBe('projectFormat.newerApp')
   })
 
   it('stamps the newest version that opened a project, never lowering it', () => {

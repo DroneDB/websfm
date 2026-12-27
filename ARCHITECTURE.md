@@ -66,8 +66,8 @@ components/*.vue ──► stores/*.js ──► workers/computeClient.js ──
   | `core/assistant/` | the opt-in assistant: one conversation turn, the provider adapters (`providers/`), the tools it reads the project through, and its proposed console commands and suggested settings |
 
   Modules several stages share sit at the top of `core/`: CRS, defaults and tuning, the
-  project format and its migrations (a step that needs old code keeps a frozen copy in
-  `core/migrations/`), and the operation registry (`core/operations.js`).
+  project format and its migrations (none until the first public release), and the operation
+  registry (`core/operations.js`).
 
 - **`src/pinnedNotice/`**: the notice an old version at `/v/<version>/` shows when there is
   a newer one. The build emits it as a script of its own and the Worker adds it to those
@@ -106,8 +106,9 @@ The per-project directory (`project.json`, `images/`, `matches/`, reconstruction
 files, …) *is* the project format. A `.websfm` file is a streamed zip of that
 directory, and a folder-backed project is the same layout written to a folder the
 user picked. Anything that can be recomputed cheaply is recomputed on open rather
-than stored. [docs/project-format.md](docs/project-format.md) lists every file, and how
-a change to one keeps older projects opening (format migrations).
+than stored. [docs/project-format.md](docs/project-format.md) lists every file, and the
+rule for changing one: until the first public release only the current format opens,
+and from then on a release's projects are migrated.
 
 ## The DroneDB build
 

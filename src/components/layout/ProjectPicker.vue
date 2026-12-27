@@ -16,11 +16,10 @@ import BetaBadge from './BetaBadge.vue'
 import { version as appVersion } from '../../../package.json'
 import Icon from '../Icon.vue'
 import { useInlineRename } from '../../composables/useInlineRename.js'
-import { confirmDialog, confirmOpen } from '../../composables/useConfirmations.js'
+import { confirmOpen } from '../../composables/useConfirmations.js'
+import { confirmProjectDeletion, datasetName } from '../../composables/confirmProjectDeletion.js'
 import { matches } from '../../core/help/shortcuts.js'
 import { PROJECT_STATES, projectState } from '../../core/dronedb/projectState.js'
-import { useProjectsStore } from '../../stores/useProjectsStore.js'
-import { hasUnsavedChanges } from '../../utils/dronedb/launchRules.js'
 import * as opfs from '../../utils/opfs.js'
 import { loadProjectHandle } from '../../utils/handleStore.js'
 
@@ -170,37 +169,11 @@ const {
   cancel: cancelRename,
 } = useInlineRename((id, name) => emit('rename', id, name))
 
-// A folder project's files are on the user's own disk, so removing it here only
-// forgets it — the wording has to say so, or "Delete" reads as a disk delete.
 async function confirmDelete(project) {
-  const folder = isFolderProject(project)
-  const ok = await confirmDialog(
-    project.dataset && !folder
-      ? await datasetDeletion(project)
-      : {
-          title: t('projectPicker.confirm.title', { folder: folder ? 'yes' : 'no' }),
-          message: t('projectPicker.confirm.message', { folder: folder ? 'yes' : 'no', name: project.name }),
-          confirmLabel: t('projectPicker.confirm.ok', { folder: folder ? 'yes' : 'no' }),
-        },
-  )
-  if (ok) emit('delete', project.id)
+  if (await confirmProjectDeletion(project)) emit('delete', project.id)
 }
 
 // ── Projects of a dataset ──────────────────────────────────────────────────
-// Deleting one loses only what the dataset does not have, so the question says which
-// it is, from the project's files as they are now.
-async function datasetDeletion(project) {
-  const store = useProjectsStore()
-  await store.refreshRevision(project.id).catch(() => {})
-  const entry = store.visibleProjects.find((p) => p.id === project.id) ?? project
-  const params = { name: entry.name, dataset: datasetName(entry) }
-  return {
-    title: t('dronedb.picker.deleteTitle'),
-    message: t(hasUnsavedChanges(entry) ? 'dronedb.picker.deleteUnsaved' : 'dronedb.picker.deleteCopy', params),
-    confirmLabel: t('dronedb.picker.delete'),
-  }
-}
-const datasetName = (project) => `${project.dataset.org}/${project.dataset.ds}`
 const datasetState = (project) => projectState(project.dataset, project.revision)
 const unsavedState = (project) => [PROJECT_STATES.CHANGED, PROJECT_STATES.CONFLICT].includes(datasetState(project))
 function datasetStateText(project) {

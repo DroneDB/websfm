@@ -12,6 +12,7 @@ import { fromArrayBuffer } from 'geotiff'
 import { vi } from 'vitest'
 import { makeOrthoOps } from '../../workers/ops/ortho.js'
 import { CHUNK_BYTES } from '../../core/products/orthoWindow.js'
+import { encodeCost, encodeDepth } from '../../core/dense/depthMapCodec.js'
 import { createOrthoKernel } from '../../core/products/orthoKernel.js'
 import { photoUrl } from '../../utils/photoSource.js'
 
@@ -96,7 +97,7 @@ export function makeScene({ curved = true, strip = false, width = 60 } = {}) {
       },
       R,
       t,
-      files: { depth: new Blob([depth]), cost: new Blob([cost]), rgb: new Blob([rgb]) },
+      files: { depth: new Blob([encodeDepth(depth)]), cost: new Blob([encodeCost(cost)]), rgb: new Blob([rgb]) },
     })
   }
   // Points on the ground that every photo sees, for the rolling shutter's planes.

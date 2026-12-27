@@ -33,6 +33,10 @@ import { useGuideStore } from '../stores/useGuideStore.js'
 import { applyProjectCrs } from './applyProjectCrs.js'
 import { closedElsewhere, isOpenElsewhere } from './projectElsewhere.js'
 import { guardAccess } from './dronedb/guardAccess.js'
+import { importedProjectName } from '../core/io/projectArchive.js'
+import { confirmProjectDeletion } from './confirmProjectDeletion.js'
+import { originOf } from './useProjectMerge.js'
+import { linkForNewProject } from '../stores/useProjectsStore.dataset.js'
 import { preloadDialogSettings } from './useDialogSettings.js'
 import { releaseIdleWorkers } from '../workers/computeClient.js'
 import { startupChoice } from '../core/startupMemory.js'
@@ -109,6 +113,7 @@ export function useProjectLifecycle({
     dropBrowserCopy,
     moveProjectToBrowser,
     duplicateProject,
+    setDatasetLink,
   } = projectsStore
   const gcpsStore = useGcpsStore()
   const footprintsStore = useFootprintsStore()
@@ -292,7 +297,8 @@ export function useProjectLifecycle({
     } catch (err) {
       const detail = String(err?.message ?? err)
       log(`Could not prepare project: ${detail}`, 'error', 'Project')
-      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      if (!offeredForUnknownFormat(id, err))
+        showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       return false
     }
     if (plan.action !== 'open') {
@@ -306,7 +312,8 @@ export function useProjectLifecycle({
     } catch (err) {
       const detail = String(err?.message ?? err)
       log(`Could not open project: ${detail}`, 'error', 'Project')
-      showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
+      if (!offeredForUnknownFormat(id, err))
+        showToast(msg('toast.openFailed'), { detail: txError(err), kind: 'error', ms: 6000 })
       return false
     }
     if (!projectData) {
@@ -558,6 +565,116 @@ export function useProjectLifecycle({
     }
   }
 
+  // ── A project of another format ─────────────────────────────────────────────
+  // It is not opened and nothing in it is changed (core/projectFormat.js): the user
+  // starts a new project from its photos, deletes it, or leaves it.
+
+  // → whether `err`, from opening `id`, says so; the choice is then offered. Not awaited:
+  // the open is over, and either answer is a new action of its own. With no project open
+  // the list stands behind the question.
+  function offeredForUnknownFormat(id, err) {
+    if (err?.msg?.key !== 'projectFormat.unknown') return false
+    if (!currentProjectId.value) projectPickerOpen.value = true
+    void offerForUnknownFormat(id, err.msg.params.format)
+    return true
+  }
+
+  async function offerForUnknownFormat(id, format) {
+    const choice = await chooseDialog({
+      title: t('projectFormat.dialog.title'),
+      message: t('projectFormat.dialog.message', { format }),
+      confirmLabel: t('projectFormat.dialog.startAgain'),
+      altLabel: t('projectFormat.dialog.delete'),
+      cancelLabel: t('common.close'),
+      danger: false,
+    })
+    if (choice === 'confirm') await startAgainFromPhotos(id)
+    else if (choice === 'alt') {
+      const entry = visibleProjects.value.find((p) => p.id === id)
+      if (entry && (await confirmProjectDeletion(entry))) await handleDeleteProject(id)
+    }
+  }
+
+  // Only the photos are read from the project: its project.json names them, and no later
+  // format can be assumed to hold anything else where this version looks for it. A photo
+  // of a dataset that is not here keeps its entry and is downloaded; any other photo
+  // that cannot be read is named and left out.
+  async function startAgainFromPhotos(id) {
+    const entry = visibleProjects.value.find((p) => p.id === id)
+    if (!entry) return
+    // First: the picker needs the click that was just made.
+    const folder = await folderForCopy(entry)
+    if (!folder) return
+    const data = await opfs.readProject(id)
+    const photos = [],
+      absent = [],
+      missing = []
+    for (const record of data?.images ?? []) {
+      const blob = await opfs.loadImageBlob(id, record.uuid).catch(() => null)
+      if (blob) {
+        const name = record.sourceName ?? record.name
+        photos.push({ record, file: new File([blob], name, { type: blob.type, lastModified: blob.lastModified }) })
+      } else if (entry.dataset && record.datasetPath && record.hash) {
+        absent.push(record)
+      } else {
+        missing.push(record.name)
+      }
+    }
+    if (!photos.length && !absent.length) {
+      showToast(msg('toast.openFailed'), { detail: msg('projectFormat.noPhotos'), kind: 'error', ms: 6000 })
+      return
+    }
+    projectPickerOpen.value = false
+    const names = visibleProjects.value.map((p) => p.name)
+    const created = await handleCreateProject({
+      name: importedProjectName(entry.name, names),
+      sceneType: data.sceneType ?? entry.sceneType,
+      crs: data.crs ?? entry.crs,
+      dirHandle: folder.dirHandle,
+      reopen: false,
+    })
+    if (!created) {
+      if (!currentProjectId.value) projectPickerOpen.value = true
+      return
+    }
+    const newId = currentProjectId.value
+    if (entry.dataset) await setDatasetLink(newId, linkForNewProject(entry.dataset))
+    // Before the copies, so that no save on the way is without them.
+    imagesStore.addAbsentPhotos(absent)
+    await imagesStore.addImages(
+      photos.map((p) => p.file),
+      null,
+      {
+        extras: new Map(
+          photos.map(({ record, file }) => [
+            file,
+            { uuid: record.uuid, name: record.name, origin: originOf(record, true) },
+          ]),
+        ),
+        allowDuplicates: true,
+      },
+    )
+    if (currentProjectId.value !== newId) return
+    const order = new Map(data.images.map((record, i) => [record.uuid, i]))
+    imagesStore.images.sort((a, b) => order.get(a.uuid) - order.get(b.uuid))
+    await imagesStore.save()
+
+    const uncopied = []
+    for (const { record, file } of photos) {
+      const copy = await opfs.loadImageBlob(newId, record.uuid).catch(() => null)
+      if (copy?.size !== file.size) uncopied.push(record.name)
+    }
+    const tell = (list, what, key) => {
+      if (!list.length) return
+      log(`${pluralize(list.length, 'photo')} of "${entry.name}" ${what}: ${list.join(', ')}`, 'warn', 'Project')
+      showToast(msg(key, { n: list.length }), { kind: 'info', ms: 8000 })
+    }
+    tell(missing, 'could not be read and left out', 'projectFormat.photosLeftOut')
+    tell(uncopied, 'could not be copied into the new project', 'projectFormat.photosNotCopied')
+    // Opening it is what finds the originals that are not here and fetches them.
+    if (absent.length) await reopenCurrentProject()
+  }
+
   // ── Folder-backed projects ──────────────────────────────────────────────────
   // { id, action: 'reconnect' | 'repick', error } while a folder project is
   // waiting to be reached, else null. Held here (not in the modals store) because
@@ -743,15 +860,23 @@ export function useProjectLifecycle({
       log('The project stayed in browser storage; adding the photos there', 'info', 'Project')
   }
 
-  // Duplicate: a browser project's copy goes into browser storage, a folder project's
-  // into a folder the user picks (its data is on disk, often more than the browser
-  // holds). The open project stays open; the copy is in the project list.
+  // Where a project made from `entry` goes: browser storage for a browser project, a
+  // folder the user picks for a folder project (its data is on disk, often more than the
+  // browser holds). → { dirHandle }, or null when none was picked.
+  async function folderForCopy(entry) {
+    if (!isFolderProject(entry)) return { dirHandle: null }
+    const dirHandle = await pickDirectory()
+    return dirHandle && { dirHandle }
+  }
+
+  // Duplicate: the open project stays open; the copy is in the project list.
   async function duplicateProjectById(id) {
     const entry = visibleProjects.value.find((p) => p.id === id)
     if (!entry || refuseWhileBusy('duplicate')) return
     if (id === currentProjectId.value && !(await flushBeforeLeaving('duplicate'))) return
-    const dirHandle = isFolderProject(entry) ? await pickDirectory() : null
-    if (isFolderProject(entry) && !dirHandle) return
+    const folder = await folderForCopy(entry)
+    if (!folder) return
+    const { dirHandle } = folder
     const attempt = (confirmed) =>
       withLoadingOverlay(msg('loading.duplicating'), () =>
         duplicateProject(id, { dirHandle, confirmed, onProgress: fileProgress }),

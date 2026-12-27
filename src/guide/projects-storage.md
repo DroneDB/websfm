@@ -142,8 +142,9 @@ stops and says so.
 Opening a `.websfm` file (**Open existing ▸ Project file…**, or drop it on the window)
 unpacks it into a new project, in this browser or in a folder. Features and matches are
 read from storage when needed, so the first overlay after opening may take a moment.
-A project from an older version is upgraded when opened (the console says how) and then
-no longer opens in older versions; one from a newer version needs a page reload.
+A project saved by another version of WebSfM in another project format is not opened and
+nothing of it is changed: you can start a new project from the same photos, or delete it.
+A project that a newer version has opened needs a page reload.
 
 ## Notes
 Right-click a photo, a GCP or a product and choose **Note…** to write down what the next

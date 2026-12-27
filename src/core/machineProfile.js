@@ -3,11 +3,15 @@
 // stores/stepDecision.js keeps it. It identifies a computer, so it is never sent anywhere.
 //
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
-//     rates: { <step>: { gpu, cpu, both?: { gpu, cpu }, atMost?: { gpu, cpu } } } }
+//     rates: { <step>: { gpu, cpu, both?: { gpu, cpu }, atMost?: { gpu, cpu },
+//                        workers?, unitCost?: { gpu, cpu } } } }
 //
 // A rate is in units each second, with the threads the step really uses; null for a
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
-// rate it stayed under.
+// rate it stayed under. `workers` and `unitCost` say what it was measured with: how many
+// workers, and what one unit costs each processor, in numbers that only compare with those
+// of other work of the step. Work far from that is measured again (computeDecision.js
+// ratesFor).
 
 /** What a profile is valid for: a change of any of these measures it again. */
 export const profileKey = ({ vendor = '', architecture = '', browser = '', engine = '' }) =>
@@ -15,6 +19,7 @@ export const profileKey = ({ vendor = '', architecture = '', browser = '', engin
 
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
 const isRate = (r) => r === null || (Number.isFinite(r) && r > 0)
+const isCount = (n) => n === undefined || (Number.isFinite(n) && n > 0)
 const isPair = (p) => p === undefined || (isObject(p) && isRate(p.gpu ?? null) && isRate(p.cpu ?? null))
 
 const isProfile = (p) =>
@@ -22,7 +27,14 @@ const isProfile = (p) =>
   typeof p.key === 'string' &&
   isObject(p.rates) &&
   Object.values(p.rates).every(
-    (e) => isObject(e) && isRate(e.gpu) && isRate(e.cpu) && isPair(e.both) && isPair(e.atMost),
+    (e) =>
+      isObject(e) &&
+      isRate(e.gpu) &&
+      isRate(e.cpu) &&
+      isPair(e.both) &&
+      isPair(e.atMost) &&
+      isCount(e.workers) &&
+      isPair(e.unitCost),
   )
 
 /**
@@ -41,13 +53,17 @@ export function readProfile(text, key) {
   return { profile: p.key === key ? p : null, broken: false }
 }
 
-/** `profile` (or a new one for `key`) with the measured rates of `step`. */
-export function withRates(profile, key, step, rates, measuredAt) {
+/**
+ * `profile` (or a new one for `key`) with the measured rates of `step`. `work` = { workers,
+ * unitCost }: what they were measured with, where the step says it.
+ */
+export function withRates(profile, key, step, rates, measuredAt, { workers, unitCost } = {}) {
   const kept = profile?.key === key ? profile : null
+  const entry = { ...rates, ...(workers && { workers }), ...(unitCost && { unitCost }) }
   return {
     key,
     measuredAt,
     gpu: kept?.gpu ?? { usableVramBytes: null, uploadBps: null, readbackBps: null, maxBufferBytes: null },
-    rates: { ...kept?.rates, [step]: rates },
+    rates: { ...kept?.rates, [step]: entry },
   }
 }

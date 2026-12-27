@@ -23,12 +23,20 @@ export function loadProfile(key) {
   return profile
 }
 
-/** Keep the measured rates of `step` under `key`. → the profile with them. */
-export function saveRates(key, step, rates) {
-  const profile = withRates(loadProfile(key), key, step, rates, new Date().toISOString())
+/**
+ * Keep the measured rates of `step` under `key`, with the `workers` and the `unitCost` of the
+ * `work` they were measured on. → the profile with them.
+ */
+export function saveRates(key, step, rates, work) {
+  const profile = withRates(loadProfile(key), key, step, rates, new Date().toISOString(), work)
   prefSet(PROFILE_KEY, JSON.stringify(profile))
   return profile
 }
+
+// The build of the compute workers that a profile is valid for. A dev server gives every
+// state of the code the same address, so there each start of the page is a build of its own.
+const PAGE_START = Date.now()
+const buildOf = (engine) => (import.meta.env?.DEV ? `${engine} ${PAGE_START}` : engine)
 
 async function browserVersion() {
   let hints = null
@@ -59,7 +67,7 @@ export async function machineOf(adapter, engine) {
   const { vendor, architecture } = adapterFields(adapter.info)
   return {
     name: [vendor, architecture].filter(Boolean).join(' ') || 'unnamed',
-    key: profileKey({ vendor, architecture, browser: await browserVersion(), engine }),
+    key: profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) }),
   }
 }
 
@@ -74,7 +82,12 @@ export async function machineOf(adapter, engine) {
 export async function planStep(step, work, { engine, useGpu, measure, log, source }) {
   const { flags, budget } = stepFlags(step, { log, source })
   const adapter = useGpu ? await requestGpuAdapter() : null
-  const stepWork = { ...work, processors: adapter ? [GPU, CPU] : [CPU], splitGain: flags.splitGain }
+  const stepWork = {
+    ...work,
+    processors: adapter ? [GPU, CPU] : [CPU],
+    splitGain: flags.splitGain,
+    remeasureFactor: flags.remeasureFactor,
+  }
   const { name, key } = await machineOf(adapter, engine)
   let profile = key && loadProfile(key)
   let decision = decide(step, stepWork, profile, budget)
@@ -82,7 +95,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   if (decision.probe && key) {
     measured = await measure({ limitMs: flags.measureLimitS * 1000 })
     if (measured) {
-      profile = saveRates(key, step, measured)
+      profile = saveRates(key, step, measured, work)
       decision = decideAfterCheck(step, stepWork, profile, budget, decision.backend)
     }
   }

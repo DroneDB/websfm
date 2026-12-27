@@ -40,6 +40,27 @@ describe('decide', () => {
       {},
       { backend: GPU, reason: REASONS.gpuFaster },
     ],
+    [
+      'rates of a smaller mesh and pool, near this one: converted',
+      { unitCost: { gpu: 1, cpu: 1e6 }, workers: 8 },
+      rates(100, 150, { unitCost: { gpu: 1, cpu: 5e5 }, workers: 5 }),
+      {},
+      { backend: BOTH, probe: false, gpuShare: 100 / 175 },
+    ],
+    [
+      'rates of a much smaller mesh: measured again',
+      { unitCost: { gpu: 1, cpu: 4e6 }, workers: 8 },
+      rates(4, 100, { unitCost: { gpu: 1, cpu: 5e4 }, workers: 8 }),
+      {},
+      { backend: GPU, probe: true, estimateS: null, reason: REASONS.noProfile },
+    ],
+    [
+      'rates of a much larger pool: measured again',
+      { workers: 1 },
+      rates(4, 100, { workers: 8 }),
+      {},
+      { backend: GPU, probe: true, reason: REASONS.noProfile },
+    ],
     ['a step that cannot split', { split: false }, rates(60, 40), {}, { backend: GPU, gpuShare: null }],
     [
       'the two do not fit in RAM together',
@@ -151,10 +172,26 @@ describe('decide', () => {
 
 describe('decideAfterCheck', () => {
   it.each([
-    ['equal results: the rest move to the faster', { equalResults: true, split: false }, CPU, REASONS.cpuFaster],
-    ['different results: the run stays where it started', { split: false }, GPU, REASONS.resultsDiffer],
-  ])('%s', (_, work, backend, reason) => {
-    expect(decideAfterCheck('texture', { ...WORK, ...work }, rates(4, 100), {}, GPU)).toMatchObject({ backend, reason })
+    [
+      'equal results: the rest move to the faster',
+      { equalResults: true, split: false },
+      rates(4, 100),
+      { backend: CPU, reason: REASONS.cpuFaster },
+    ],
+    [
+      'different results: the run stays where it started',
+      { split: false },
+      rates(4, 100),
+      { backend: GPU, reason: REASONS.resultsDiffer, estimateS: 25 },
+    ],
+    [
+      'different results, but no unit in the time limit: the run leaves it',
+      { split: false },
+      rates(null, 100, { atMost: { gpu: 0.1 } }),
+      { backend: CPU, reason: REASONS.onlyRate, estimateS: 1 },
+    ],
+  ])('%s', (_, work, profile, expected) => {
+    expect(decideAfterCheck('texture', { ...WORK, ...work }, profile, {}, GPU)).toMatchObject(expected)
   })
 })
 

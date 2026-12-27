@@ -34,6 +34,23 @@ export async function timeUnit(unit, { clock = () => performance.now(), limitMs,
 }
 
 /**
+ * Runs `unit` again and again until `minMs` have passed, so that a short one is not timed by
+ * its overhead. → timeUnit's result over all of them, with how many ended (`units`).
+ */
+export async function timeRepeated(unit, { minMs = 0, ...options } = {}) {
+  const limitMs = limitOf(options.limitMs)
+  let ms = 0,
+    units = 0
+  for (;;) {
+    const last = await timeUnit(unit, { ...options, limitMs: limitMs - ms })
+    ms += last.ms
+    if (!last.done) return { ...last, ms, units }
+    units++
+    if (ms >= minMs) return { ...last, ms, units }
+  }
+}
+
+/**
  * Runs the unit of growing sizes while a run of it takes less than `minMs`, so a small
  * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending.
  * → timeUnit's result, with the `size` it is for.
@@ -48,18 +65,21 @@ export async function timeGrowing(unitAt, sizes, { minMs = 1000, ...options } = 
 }
 
 /**
- * The times of the same unit, one from each worker that did it side by side (`parallel`
- * of them) → { rate, atMost } in units each second: the median time's. A unit over its
- * limit gives no rate, only `atMost`, the rate it stayed under. A unit that failed gives
- * neither (null): the failure says nothing of the speed, so nothing is to be kept.
+ * What workers that started together did (`times`, timeUnit's, one from each) → { rate,
+ * atMost } in units each second: `units`, those of all of them, by the wall time of the
+ * whole (`wallMs`; the longest time where it is not given). So it is the rate the workers
+ * reach together, also where they wait for each other, as at one GPU. `parallel`: for a
+ * time of one lane alone, how many lanes the step runs, as if none slowed another.
+ * A unit over its limit gives no rate, only `atMost`, the rate it stayed under. A unit that
+ * failed gives neither (null): the failure says nothing of the speed, so nothing is to be
+ * kept.
  */
-export function rateOf(times, { units = 1, parallel = 1, limitMs } = {}) {
+export function rateOf(times, { units = times.length, parallel = 1, wallMs, limitMs } = {}) {
   if (!times.length || times.some((t) => t.failed != null)) return null
   const perS = (ms) => (parallel * units * 1000) / ms
-  const median = times.map((t) => (t.done ? t.ms : Infinity)).sort((a, b) => a - b)[times.length >> 1]
-  if (median === Infinity) return { rate: null, atMost: perS(limitOf(limitMs)) }
+  if (times.some((t) => !t.done)) return { rate: null, atMost: perS(limitOf(limitMs)) }
   // A clock too coarse to see the unit: at least its smallest step.
-  return { rate: perS(Math.max(median, 0.1)), atMost: null }
+  return { rate: perS(Math.max(wallMs ?? Math.max(...times.map((t) => t.ms)), 0.1)), atMost: null }
 }
 
 /** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. */

@@ -23,7 +23,7 @@
 import { TEXTURE_TUNING } from '../../tuning.js'
 
 export const NO_VIEW = 0xffff
-const FALLBACK_K = 4 // partly hidden views kept per face
+export const FALLBACK_K = 4 // partly hidden views kept per face
 const PROBE_PULL = 0.1 // probes sit this share of the way from a corner to the centroid
 
 // The mesh in a local Float64 frame around its bounding-box centre (projected

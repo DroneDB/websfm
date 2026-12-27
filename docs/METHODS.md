@@ -2481,8 +2481,9 @@ triangles and of the vertices below it, which makes the split decision conformin
 triangles and root squares. A triangle that covers cells and holes has an infinite error,
 so it splits down to the cells, and a triangle with a corner in a hole is left out. The
 bound starts at `terrainError` DEM cells and is raised, by bisection on the triangle
-count, to stay within `maxTriangles`; where the outlines of the holes alone pass the
-limit, or memory asks for it, cells of 2ᵏ DEM cells a side are meshed (the mean of the
+count, to stay within `maxTriangles`; where it must be raised and the outlines of the
+holes alone take more than three quarters of the limit, or memory asks for it, cells of 2ᵏ
+DEM cells a side are meshed (the mean of the
 cells with a height, where at least half have one). Vertices are cell centres, carried
 from the DEM's frame into the model's, so CRS, origin and units are those of the full
 mesh; colours come from the dense cloud and the texture from the photos, as for the full

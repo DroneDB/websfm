@@ -22,7 +22,7 @@ export default {
   defaultName: {
     dense: 'Dense cloud',
     mesh: 'Mesh',
-    terrainMesh: 'Terrain mesh (2.5D)',
+    terrainMesh: 'Terrain mesh',
     dem: 'DEM',
     ortho: 'Orthophoto',
   },

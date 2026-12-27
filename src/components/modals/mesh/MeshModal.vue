@@ -431,6 +431,7 @@ provideStepLayout('mesh')
       </SettingsStep>
     </template>
     <SettingsStep
+      :key="terrain ? 2 : 5"
       :step="terrain ? 2 : 5"
       :title="t('mesh.step.colour')"
       :effect="effects.colour"
@@ -449,6 +450,7 @@ provideStepLayout('mesh')
     </SettingsStep>
 
     <SettingsStep
+      :key="terrain ? 3 : 6"
       :step="terrain ? 3 : 6"
       :title="t('mesh.step.texture')"
       :effect="effects.texture"
@@ -486,6 +488,7 @@ provideStepLayout('mesh')
 
     <OutputStep
       v-model="settings.replaceMain"
+      :key="terrain ? 4 : 7"
       :step="terrain ? 4 : 7"
       op="mesh"
       kind="mesh"

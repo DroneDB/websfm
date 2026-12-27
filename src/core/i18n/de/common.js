@@ -17,7 +17,7 @@ export default {
   defaultName: {
     dense: 'Dichte Punktwolke',
     mesh: 'Mesh',
-    terrainMesh: 'Gelände-Mesh (2,5D)',
+    terrainMesh: 'Gelände-Mesh',
     dem: 'DEM',
     ortho: 'Orthofoto',
   },

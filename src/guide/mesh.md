@@ -24,8 +24,10 @@ workflow or with `run`, ask for it with `method=terrain`, after a Build DEM step
 Terrain only: the largest height difference between the mesh and the DEM, in DEM cells.
 Larger gives fewer triangles, smaller follows the DEM and its noise more closely. It is
 raised where the **Triangle limit** asks for it, and the log says so. Holes of the DEM stay
-holes, and their outlines need triangles of one cell: for a DEM with many holes, fill them
-in Build DEM or raise the limit. The
+holes, and their outlines need triangles of one cell. Where the outlines would take most of
+the triangle limit, the mesh is made on cells of 2 × 2 DEM cells or larger, which close
+holes smaller than them: for a DEM with many holes, raise the limit, or fill them in Build
+DEM. The
 settings below, but for the triangle limit, colour, texture and output, are of the full
 mesh.
 

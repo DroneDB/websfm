@@ -23,6 +23,11 @@ import { planWithReductions } from '../memLedger.js'
 export const TERRAIN_BLOCK = 512
 /** The cell sizes tried, in DEM cells a side: 1 is the DEM itself. */
 export const TERRAIN_FACTORS = [1, 2, 4, 8, 16, 32, 64]
+// The most of the triangle limit that the outlines of the holes may take where the height
+// bound has to be raised: with more, too few triangles are left for the surface, and larger
+// cells follow it closer (on a survey's DEM full of small holes, outlines at 88 % of the
+// limit raised the bound to twenty times that of cells twice as large).
+const HOLE_SHARE = 0.75
 // The errors and validity of a vertex.
 const BYTES_PER_VERTEX = 5
 // Of a triangle of the result: indices, about half a vertex (position, colour, the grid
@@ -286,15 +291,16 @@ function countTriangles(mesh, bound, limit) {
 }
 
 // The smallest bound, from `asked`, whose mesh has at most `limit` triangles, or null when
-// the outlines of the holes alone have more. → { bound, count, least }: `least`, where the
-// bound was raised, the triangles no bound goes below.
+// it has to be raised and the outlines of the holes alone take more than HOLE_SHARE of
+// them. → { bound, count, least }: `least`, where the bound was raised, the triangles no
+// bound goes below.
 function boundWithin(mesh, asked, range, limit) {
   let count = countTriangles(mesh, asked, limit)
   if (count <= limit) return { bound: asked, count, least: null }
   let lo = asked,
     hi = Math.max(range, asked) * 2 + 1
   const least = (count = countTriangles(mesh, hi, limit))
-  if (count > limit) return null
+  if (count > HOLE_SHARE * limit) return null
   while (hi - lo > 1e-3 * hi) {
     const mid = (lo + hi) / 2
     const n = countTriangles(mesh, mid, limit)
@@ -322,7 +328,7 @@ function boundWithin(mesh, asked, range, limit) {
  *   on the grid of cells `factor` DEM cells a side; triangles turn counter-clockwise seen
  *   from above (rows run south). `maxError`: the bound used. `leastTriangles`: where it was
  *   raised, how many triangles the outlines of the holes take whatever the bound. `tooMany`:
- *   they alone pass `maxTriangles`.
+ *   the bound would have to be raised and they take most of `maxTriangles`.
  */
 export async function triangulateTerrain(
   dem,

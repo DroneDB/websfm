@@ -125,7 +125,7 @@ describe('triangulateTerrain', () => {
   })
 
   it('raises the bound to stay within the triangle limit', async () => {
-    const dem = plane(75, 58, rough)
+    const dem = plane(65, 49, rough)
     const mesh = await build(dem, { maxError: 0.01, maxTriangles: 500 })
     expect(mesh.count).toBeLessThanOrEqual(500)
     expect(mesh.count).toBeGreaterThan(450)
@@ -140,7 +140,7 @@ describe('triangulateTerrain', () => {
     expect((await build(whole, { maxError: 5 })).leastTriangles).toBeNull()
   })
 
-  it('says when the outlines of the holes alone pass the limit', async () => {
+  it('says when the outlines of the holes would leave the surface few of the limit', async () => {
     const dem = plane(75, 58, holed)
     expect(await build(dem, { maxTriangles: 20 })).toEqual({ tooMany: true })
   })

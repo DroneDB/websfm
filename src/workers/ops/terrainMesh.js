@@ -74,8 +74,9 @@ export function makeTerrainMeshOps() {
       )
       if (!made.tooMany) break
       log(
-        `Terrain mesh: the outlines of the DEM's holes alone need more than the triangle limit of ` +
-          `${settings.maxTriangles.toLocaleString('en')} at ${f} DEM ${f > 1 ? 'cells' : 'cell'} a side: taking larger cells`,
+        `Terrain mesh: the outlines of the DEM's holes take most of the triangle limit of ` +
+          `${settings.maxTriangles.toLocaleString('en')} at ${f} DEM ${f > 1 ? 'cells' : 'cell'} a side: taking ` +
+          'larger cells, which close holes smaller than them (raise the limit to keep the finer cells)',
         'warn',
       )
     }

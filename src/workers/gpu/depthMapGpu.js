@@ -398,8 +398,14 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
       const rows = s.w === maxW ? 1 : s.h
       const rowPx = s.w === maxW ? s.w * s.h : s.w
       if (!plane) {
-        for (let y = 0; y < rows; y++)
-          writeBufferChunked(device, srcDepthBuf, d.subarray(y * rowPx, (y + 1) * rowPx), 4 * (l * layer + y * maxW))
+        // One upload of the source's rows as the layer holds them (a write a row would be
+        // hundreds of submissions for a tile's crops).
+        let held = d.subarray(0, s.w * s.h)
+        if (rows > 1) {
+          held = new Float32Array(maxW * s.h)
+          for (let y = 0; y < rows; y++) held.set(d.subarray(y * s.w, (y + 1) * s.w), y * maxW)
+        }
+        writeBufferChunked(device, srcDepthBuf, held, 4 * l * layer)
         return
       }
       const copy = device.createCommandEncoder()

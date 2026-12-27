@@ -24,7 +24,8 @@ const MIN_WINDOW_MS = 1000
 // Pairs of each CPU lane in a timed phase: a phase of one each ends with some half done.
 const PAIRS_PER_LANE = 2
 
-const pps = (rate) => (rate > 0 ? `${rate.toLocaleString('en', { maximumSignificantDigits: 3 })} pairs/s` : 'no rate')
+const figure = (n) => n.toLocaleString('en', { maximumSignificantDigits: 3 })
+const pps = (rate) => (rate > 0 ? `${figure(rate)} pairs/s` : 'no rate')
 
 /**
  * @param {object} a
@@ -196,7 +197,7 @@ export function createMatchCompute({
     if (resumed) return apply(decision, { gpu: rate, cpu: atMost(splitLanes) })
     if (!(rate > 0)) return
     log(
-      `Matching rates, in pairs of ${pps(pairCost).replace(' pairs/s', '')} comparisons: the GPU did ${pps(rate)} ` +
+      `Matching rates, in pairs of ${figure(pairCost)} comparisons: the GPU did ${pps(rate)} ` +
         `(its first pair alone ${pps(perSecond(check.nA * check.nB, check.gpuMs))}), the CPU at most ` +
         `${pps(atMost(1))} a thread; CPU workers free beside the GPU: ${splitLanes}`,
       'info',

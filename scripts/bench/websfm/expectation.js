@@ -7,8 +7,7 @@ import { LEARNED_DETECTORS, learnedDetector } from '../../../src/core/features/l
 export const WRONG_BACKEND_EXIT = 3
 
 const FAMILIES = ['detect', 'match', 'depth', 'texture']
-// 'mixed': both, for a stage that splits its work between them.
-const BACKENDS = ['webgpu', 'wasm', 'mixed']
+const BACKENDS = ['webgpu', 'wasm']
 
 export class BackendError extends Error {
   constructor(stage, adapter, why) {

@@ -457,6 +457,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
           mapsResident: !!opts.mapsResident,
           entrySizes: opts.entrySizes ?? null,
           owners: seams ? blocks.map((b) => ownersFromCut(seams, b)) : null,
+          most: opts.groupMost,
         })
       : { size: Math.max(1, Math.floor(opts.groupBlocks ?? 1)) }
   const groups = blockGroups(nbx, nby, grouping.size)
@@ -511,13 +512,18 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   // Window buffers (orthoBlocks.js windowStates): one set per block of a group.
   // A mosaic with no cost limit runs its per-cell work in the hook's kernel
   // (orthoKernel.js), whose memory its window buffers are then made in.
-  const kernel = mosaic && !needsCost(opts) ? (hooks.kernel ?? null) : null
+  const offered = mosaic && !needsCost(opts) ? (hooks.kernel ?? null) : null
+  offered?.takeFallbacks()
   const windowsOf = (of) => (take) =>
     windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic, multiband, mode, stage: of, take })
   const windows = windowsOf(stage)
   // (a worker that labels then colours)
   const later = stage === 'labels' ? windowsOf('colour') : null
-  const states = kernel?.arena(windows, largestVisit(W, H, B, halo, align, metas, opts), later) ?? windows()
+  const inModule = offered?.arena(windows, largestVisit(W, H, B, halo, align, metas, opts), later) ?? null
+  const states = inModule ?? windows()
+  const kernel = inModule ? offered : null
+  // What the run computed in JavaScript although it has a kernel, by cause.
+  const fallbacks = () => (offered && !kernel ? { memory: 1 } : (kernel?.takeFallbacks() ?? {}))
   const labelled = !!states[0]?.buf.labels
   const stats = createOrthoStats(W, H, labelled)
   const scratch = { P: [0, 0, 0], px: new Float32Array(4), g: {} }
@@ -651,6 +657,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
       visits.clear()
       const { mapLoads, cacheHits } = visits.counts()
       return {
+        kernelFallbacks: fallbacks(),
         labels: labels.flatMap((runs, block) => (runs ? [{ block, runs, users: users[block] }] : [])),
         needs: needs?.pack() ?? [],
         ...ran,
@@ -777,6 +784,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
   visits.clear()
   const { mapLoads, rgbLoads, cacheHits, shrinks, cacheLimit } = visits.counts()
   return {
+    kernelFallbacks: fallbacks(),
     width: W,
     height: H,
     covered,

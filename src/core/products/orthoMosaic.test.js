@@ -742,6 +742,10 @@ describe('choosing the group size (P6)', () => {
     expect(r.size).toBeGreaterThan(1)
     expect(r.predicted[r.size]).toBeLessThan(0.97 * r.predicted[1])
   })
+  it('takes no larger group than it is told can be held', () => {
+    const budget = { cacheBytes: 5 * 100 * MB + 8 * 10 * MB, blockBytes: 10 * MB, entryBytes: 100 * MB }
+    expect(chooseGroupSize(nbx, nby, blocks, 3, true, { ...budget, most: 1 }).size).toBe(1)
+  })
   it('stays block by block when the cache holds everything', () => {
     const r = chooseGroupSize(nbx, nby, blocks, 3, true, {
       cacheBytes: 40 * 100 * MB,

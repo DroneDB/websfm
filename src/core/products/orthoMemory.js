@@ -99,7 +99,8 @@ const ONE_AHEAD_SLOWER = 0.3
  * other blocks of a group.
  * → { ok: true, plan: { bytes (the peak), workers, blockSize, normalBlock, blockBytes,
  *     photoPrefetch, cacheBytes (a worker's depth maps), least (the least of it), photoBytes
- *     (the photos in memory), labelBytes (the labels, a guess unless given), labelCopies,
+ *     (the photos in memory), photoMost (the largest photo kept), scratch (what a kernel
+ *     copies, at each worker), labelBytes (the labels, a guess unless given), labelCopies,
  *     parts, asked (this call's sizes) } } or { ok: false, needBytes }. The plan is all a
  * run needs: a later plan of the same run (fitOrthoLabels) replaces it whole.
  */
@@ -125,10 +126,11 @@ export function planOrthoMemory(o) {
       : (o.labelBytes ?? Math.ceil(LABEL_BYTES_PER_CELL * orthoWindowCells({ ...block, halo, align: mode.align })))
     const blocks = Math.ceil(width / blockSize) * Math.ceil(height / blockSize)
     const bytesOf = (stage) => orthoBlockBytes({ ...area, blockSize, stage })
-    // `scratch`: what a worker's kernel copies beside its window buffers (orthoKernel.js).
+    const colour = bytesOf(split ? 'colour' : null),
+      label = mode.mosaic ? bytesOf(split ? 'labels' : null) : 0
+    // What a worker's kernel copies beside its blocks (orthoKernel.js): once a worker,
+    // however many blocks a group of it holds.
     const scratch = o.scratch ?? 0
-    const colour = bytesOf(split ? 'colour' : null) + scratch,
-      label = mode.mosaic ? bytesOf(split ? 'labels' : null) + scratch : 0
     const overview = orthoOverviewBytes(block),
       writer = orthoWriterBytes(block)
     // Finished blocks on their way into the file, and the file's coarse levels and preview
@@ -153,8 +155,9 @@ export function planOrthoMemory(o) {
           ahead * o.surveyDecode +
           (settings.colourBalance ? orthoGainSurveyBytes(o.sightings) : 0) +
           (mode.graphcut ? orthoSeamSurveyBytes(width, height) : 0)
-        const labelling = 2 * labels + workers * (label + least)
-        const colouring = labelCopies * labels + workers * (colour + ahead * o.decode + written + least) + finish
+        const labelling = 2 * labels + workers * (label + scratch + least)
+        const colouring =
+          labelCopies * labels + workers * (colour + scratch + ahead * o.decode + written + least) + finish
         const bytes = Math.ceil(
           labelled ? throughout + colouring : Math.max(setup, throughout + Math.max(survey, labelling, colouring)),
         )
@@ -163,7 +166,7 @@ export function planOrthoMemory(o) {
         const rounds = (Math.ceil(blocks / workers) + Math.max(1, blocks / workers)) / 2
         const slower = (ONE_AHEAD_SLOWER * (prefetch / ahead - 1)) / Math.max(1, prefetch - 1)
         const time = rounds * ew * eh * (1 + slower)
-        const parts = { surfaces, blocks: workers * (colour + written), decodes: workers * ahead * o.decode }
+        const parts = { surfaces, blocks: workers * (colour + scratch + written), decodes: workers * ahead * o.decode }
         plans.push({
           bytes,
           workers,
@@ -197,6 +200,8 @@ export function planOrthoMemory(o) {
       ...plan,
       // the run's picture is that of these blocks whatever its own are (orthoWindow.js)
       normalBlock,
+      photoMost: o.photo,
+      scratch: o.scratch ?? 0,
       asked: o,
       bytes: Math.ceil(plan.bytes + plan.workers * more + photoBytes),
       cacheBytes: Math.floor(least + more),

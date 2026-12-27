@@ -5,21 +5,10 @@
 // The window's arrays live in the module's memory (`arena`), so nothing of them is copied:
 // only a visit's depth map and photo cut are. A case the module does not reproduce (a lens
 // with trigonometry, a part of a frame without an affine, a photo read whole) is left to the
-// JavaScript, which runs on the same arrays: every method that takes one says false.
+// JavaScript, which runs on the same arrays: the method that takes one says false and counts
+// why (takeFallbacks).
 
-import init, {
-  alloc,
-  blend_add,
-  blend_begin,
-  blend_finish,
-  chamfer,
-  colour,
-  compose,
-  label,
-  needs,
-  release,
-  ring,
-} from '../../wasm/ortho/ortho.js'
+import * as moduleGlue from '../../wasm/ortho/ortho.js'
 import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching } from './orthoWindow.js'
 import { srgbTables } from './colourGains.js'
 import { hasDistortion } from '../sfm/distortion.js'
@@ -32,8 +21,15 @@ const MAP_SLOTS = 26,
   LENS_SLOTS = 56,
   PHOTO_SLOTS = 5,
   AFFINE_SLOTS = 15
-// The largest arena the module's 32-bit memory is asked for.
-const ARENA_MOST = 2 ** 31
+// The largest arena the module's 32-bit memory is asked for, and what of it the tables, the
+// rectangles and the rounding of a run take at most beside its blocks and its copies.
+const ARENA_MOST = 2 ** 31,
+  ARENA_SLACK = 64 * 2 ** 20
+
+/** The most blocks of `blockBytes` each that one group may hold in the module's memory,
+ *  beside `scratchBytes` of copies. */
+export const kernelGroupMost = (blockBytes, scratchBytes = 0) =>
+  Math.max(1, Math.floor((ARENA_MOST - ARENA_SLACK - scratchBytes) / blockBytes))
 
 const brown = (bag) => [
   ...['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'p1', 'p2'].map((k) => bag[k] ?? 0),
@@ -89,16 +85,27 @@ let loading = null
  * `source`: the module's bytes or address, for a host that cannot fetch it beside the code.
  */
 export function loadOrthoKernel(source) {
-  loading ??= init(source ? { module_or_path: source } : undefined)
-    .then(({ memory }) => createKernel(memory))
-    .catch(() => {
-      loading = null
-      return null
-    })
+  loading ??= createOrthoKernel(source).catch(() => {
+    loading = null
+    return null
+  })
   return loading
 }
 
-function createKernel(memory) {
+/** A kernel over its own instance of the module (`glue`: its bindings, one instance each). */
+export async function createOrthoKernel(source, glue = moduleGlue) {
+  const { memory } = await glue.default(source ? { module_or_path: source } : undefined)
+  return createKernel(glue, memory)
+}
+
+function createKernel(glue, memory) {
+  const { alloc, release } = glue
+  // What the run's passes handed back to the JavaScript, by cause.
+  const handedBack = new Map()
+  const no = (cause) => {
+    handedBack.set(cause, (handedBack.get(cause) ?? 0) + 1)
+    return false
+  }
   // The one block of the module's memory a worker holds, grown for a larger run.
   let block = null // { at, bytes }
   let scratch = null // the run's: views into the block, and the largest a visit may copy
@@ -163,7 +170,7 @@ function createKernel(memory) {
     return out
   }
 
-  const owns = (...views) => views.every((v) => v.buffer === memory.buffer)
+  const owns = (...views) => views.every((v) => v.buffer === memory.buffer) || no('arrays')
   const paramsAt = (slot) => scratch.params.byteOffset + 8 * slot
   const MAP_AT = 0,
     WIN_AT = MAP_SLOTS,
@@ -176,11 +183,11 @@ function createKernel(memory) {
     if (!owns(win.data, win.mask)) return false
     const { lo, hi, cellAff, nx, sx, sy } = win.tiles
     const { affines, params } = scratch
-    if (lo.length * AFFINE_SLOTS > affines.length) return false
+    if (lo.length * AFFINE_SLOTS > affines.length) return no('size')
     for (let t = 0; t < lo.length; t++) {
       const aff = gp.affine ?? cellAff?.[t]
       if (!aff) {
-        if (lo[t] <= hi[t]) return false
+        if (lo[t] <= hi[t]) return no('frame')
         continue
       }
       affines.set(aff.c0, AFFINE_SLOTS * t)
@@ -212,7 +219,7 @@ function createKernel(memory) {
   // A map's camera and depth. False where the depth is larger than the run said.
   function putMap(m, up, tol) {
     const { depth, params } = scratch
-    if (m.depth.length > depth.length) return false
+    if (m.depth.length > depth.length) return no('size')
     depth.set(m.depth)
     const { R, t, K } = m
     params.set(
@@ -240,12 +247,13 @@ function createKernel(memory) {
   // A photo's lens and cut. False where it is one the JavaScript samples: the depth map's
   // colour, a photo read whole, a lens the module has not, a cut larger than the run said.
   function putPhoto(photo) {
-    if (!photo?.tiles) return false
+    if (!photo) return no('colour')
+    if (!photo.tiles) return no('whole photo')
     const lens = photo.map ? photo.map.lens : IDENTITY
-    if (!lens) return false
+    if (!lens) return no('lens')
     const { params, table } = scratch
     const bytes = photo.chunks.reduce((n, c) => n + c.byteLength, 0)
-    if (bytes > scratch.photo.length || photo.tiles.length > table.length) return false
+    if (bytes > scratch.photo.length || photo.tiles.length > table.length) return no('size')
     let at = 0
     for (const chunk of photo.chunks) {
       scratch.photo.set(chunk, at)
@@ -286,11 +294,20 @@ function createKernel(memory) {
     memory,
     arena,
 
+    /** → { cause: times } of what was handed back since the last call, which it forgets:
+     *  lens, frame, colour (a map's own), whole photo, size (more than the run planned),
+     *  arrays (not the module's). */
+    takeFallbacks() {
+      const out = Object.fromEntries(handedBack)
+      handedBack.clear()
+      return out
+    },
+
     /** orthoMosaic.js labelFromMap. */
     label(win, grid, gp, m, mi, tol) {
       if (!owns(win.raw, win.score) || !putWindow(win, grid, gp) || !putMap(m, gp.up, tol)) return false
       const n = putRects(win, grid, gp, m, 0, 0, win.w, win.h)
-      label(
+      glue.label(
         paramsAt(MAP_AT),
         paramsAt(WIN_AT),
         scratch.rects.byteOffset,
@@ -305,8 +322,8 @@ function createKernel(memory) {
     /** orthoCrops.js collectNeeds' cells: `spans` of window cells (row, first, last), `n` of
      *  them, mark the tiles of map `meta` in `marked`. */
     needs(win, grid, gp, meta, spans, n, marked, across) {
-      if (!putWindow(win, grid, gp) || marked.length > scratch.marked.length || 3 * n > scratch.spans.length)
-        return false
+      if (!putWindow(win, grid, gp)) return false
+      if (marked.length > scratch.marked.length || 3 * n > scratch.spans.length) return no('size')
       // the camera alone: nothing is read of the map's depth
       const { R, t, K, width, height } = meta
       scratch.params.set(
@@ -334,7 +351,7 @@ function createKernel(memory) {
       )
       scratch.spans.set(spans.subarray(0, 3 * n))
       scratch.marked.set(marked)
-      needs(paramsAt(MAP_AT), paramsAt(WIN_AT), scratch.spans.byteOffset, n, scratch.marked.byteOffset, across)
+      glue.needs(paramsAt(MAP_AT), paramsAt(WIN_AT), scratch.spans.byteOffset, n, scratch.marked.byteOffset, across)
       marked.set(scratch.marked.subarray(0, marked.length))
       return true
     },
@@ -342,7 +359,7 @@ function createKernel(memory) {
     /** orthoMosaic.js chamferTo. */
     chamfer(labels, w, x0, y0, x1, y1, target, dist) {
       if (!owns(labels, dist)) return false
-      chamfer(labels.byteOffset, w, x0, y0, x1, y1, target, dist.byteOffset)
+      glue.chamfer(labels.byteOffset, w, x0, y0, x1, y1, target, dist.byteOffset)
       return true
     },
 
@@ -351,7 +368,7 @@ function createKernel(memory) {
       const { raw, label: labels, dist, sums, fallback, flags } = win
       if (!owns(raw, labels, dist, sums, fallback, flags)) return false
       if (!putWindow(win, grid, gp) || !putPhoto(photo) || !putMap(m, gp.up, tol)) return false
-      const miss = colour(
+      const miss = glue.colour(
         paramsAt(MAP_AT),
         paramsAt(WIN_AT),
         paramsAt(LENS_AT),
@@ -380,7 +397,7 @@ function createKernel(memory) {
       if (!owns(eff, dist, msums, d)) return false
       if (!putWindow(win, grid, gp) || !putPhoto(photo) || !putMap(m, gp.up, tol)) return false
       const n = putRects(win, grid, gp, m, x0, y0, x1, y1)
-      const miss = ring(
+      const miss = glue.ring(
         paramsAt(MAP_AT),
         paramsAt(WIN_AT),
         paramsAt(LENS_AT),
@@ -404,24 +421,24 @@ function createKernel(memory) {
     /** multiband.js multibandBegin, multibandAdd and multibandFinish on `pyr`. */
     blendBegin(pyr, eff, ew, eh) {
       if (!owns(eff) || !pyramidPointers(pyr)) return false
-      blend_begin(scratch.pointers.byteOffset, eff.byteOffset, ew, eh, pyr.levels)
+      glue.blend_begin(scratch.pointers.byteOffset, eff.byteOffset, ew, eh, pyr.levels)
       return true
     },
     blendAdd(pyr, x0, y0, bw, bh, d, eff, ew, eh, j) {
       if (!owns(eff, d) || !pyramidPointers(pyr)) return false
-      blend_add(scratch.pointers.byteOffset, eff.byteOffset, d.byteOffset, ew, eh, pyr.levels, x0, y0, bw, bh, j)
+      glue.blend_add(scratch.pointers.byteOffset, eff.byteOffset, d.byteOffset, ew, eh, pyr.levels, x0, y0, bw, bh, j)
       return true
     },
     blendFinish(pyr, base, ew, eh) {
       if (!owns(base) || !pyramidPointers(pyr)) return false
-      blend_finish(scratch.pointers.byteOffset, base.byteOffset, ew, eh, pyr.levels)
+      glue.blend_finish(scratch.pointers.byteOffset, base.byteOffset, ew, eh, pyr.levels)
       return true
     },
 
     /** The blended window as labels and sRGB bytes. */
     compose(eff, base, labels, rgba) {
       if (!owns(eff, base, labels, rgba)) return false
-      compose(
+      glue.compose(
         eff.byteOffset,
         base.byteOffset,
         scratch.encoded.byteOffset,

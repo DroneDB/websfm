@@ -138,7 +138,7 @@ async function run(opts, hooks, toSfm = (p) => p) {
       },
     },
   )
-  return { rgba, labels, covered: res.covered, stats: res.stats }
+  return { rgba, labels, covered: res.covered, stats: res.stats, kernelFallbacks: res.kernelFallbacks }
 }
 
 let kernel
@@ -174,7 +174,7 @@ async function same(opts, lens, toSfm) {
   expect(Buffer.from(wasm.labels.buffer).equals(Buffer.from(js.labels.buffer))).toBe(true)
   expect(Buffer.from(wasm.rgba).equals(Buffer.from(js.rgba))).toBe(true)
   expect(wasm.stats).toEqual(js.stats)
-  return answers
+  return { ...answers, handedBack: wasm.kernelFallbacks }
 }
 
 const all = (answers, names) => Object.fromEntries(names.map((n) => [n, [...(answers[n] ?? [])]]))
@@ -185,6 +185,7 @@ describe('the orthophoto kernels', () => {
   it.each(Object.keys(LENSES))('give the bits of the JavaScript through %s', async (name) => {
     const answers = await same(multiband, LENSES[name])
     expect(all(answers, PASSES)).toEqual(ran(PASSES))
+    expect(answers.handedBack).toEqual({})
   })
 
   it('give them in a frame with no exact affine, by the tiles', async () => {
@@ -208,10 +209,12 @@ describe('the orthophoto kernels', () => {
       ring: [false],
       blendAdd: [true],
     })
+    expect(Object.keys(answers.handedBack)).toEqual(['lens'])
   })
 
   it('leave a cut larger than the run said to the JavaScript, with the same result', async () => {
     const answers = await same({ ...multiband, photoMost: 1024 }, LENSES['the scales alone'])
     expect([...answers.ring]).toEqual([false])
+    expect(Object.keys(answers.handedBack)).toEqual(['size'])
   })
 })

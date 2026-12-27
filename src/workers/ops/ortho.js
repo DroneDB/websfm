@@ -5,7 +5,7 @@
 import { readDepthPlanes } from '../../core/dense/depthFileReader.js'
 import { rasterToPng } from '../rasterPreview.js'
 import { orthorectifyTiled, orthoMapPxPerCell, orthoBlockSize, needsCost } from '../../core/products/ortho.js'
-import { lensBlock } from '../../core/products/orthoKernel.js'
+import { kernelGroupMost, lensBlock } from '../../core/products/orthoKernel.js'
 import {
   describeLabelFit,
   fitOrthoLabels,
@@ -504,7 +504,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
           `; ${pluralize(rest.workers, 'worker')}, blocks of ${rest.blockSize}², ` +
           `${pluralize(rest.photoPrefetch, 'photo')} decoded ahead`,
       )
-      return { ...rest, photoMost: most(kept) }
+      return rest
     }
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
@@ -559,6 +559,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     mapsResident: !ctx.streamed,
     photoPrefetch: ctx.memory.photoPrefetch,
     groupBlocks: ctx.settings.groupBlocks ?? 'auto',
+    groupMost: ctx.memory.scratch ? kernelGroupMost(ctx.memory.blockBytes, ctx.memory.scratch) : undefined,
     blockBytes: ctx.memory.blockBytes,
     entryBytes: ctx.maps.reduce((n, m) => Math.max(n, ctx.mapBytes(m)), 0),
     // Each photo's EXIF exposure, which the colour balance centres its gains on.
@@ -851,6 +852,24 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     return kernel
   }
 
+  // Why a run with a kernel computed in JavaScript, and how loudly to say so: the picture is
+  // the same, only slower, and the last causes should not happen.
+  const HANDED_BACK = {
+    'lens': ['info', 'a lens the kernels do not have (fisheye, refraction, a film transform that is not affine)'],
+    'frame': ['info', 'a block whose frame needs the exact transform'],
+    'colour': ['info', 'a photo that cannot be read, so that its depth map gives the colour'],
+    'whole photo': ['info', 'a photo read whole'],
+    'size': ['warn', 'a photo cut or a depth map larger than the run planned'],
+    'memory': ['warn', 'no memory in the module for the window buffers'],
+    'arrays': ['warn', 'window buffers outside the module'],
+  }
+  function logFallbacks({ kernelFallbacks = {} }, emit) {
+    for (const [cause, times] of Object.entries(kernelFallbacks)) {
+      const [level, why] = HANDED_BACK[cause]
+      emit('log', [`Orthophoto: computing in JavaScript for ${why} (${times}×)`, level, 'Products'])
+    }
+  }
+
   async function generateOrtho([input], { emit }) {
     const ctx = await orthoSetup(input, emit)
     reserve(emit, ctx.memory, 0)
@@ -893,6 +912,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
         },
       },
     )
+    logFallbacks(res, emit)
     const result = await orthoSummary(
       ctx,
       builder,
@@ -996,6 +1016,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
       { ...sharedRunOpts(ctx, plan, groupIndices, claims), stage: 'labels' },
       { kernel: await openKernel(ctx), loadImage: ctx.loadImage, onProgress: (d, t) => emit('progress', [d, t]) },
     )
+    logFallbacks(res, emit)
     // Every worker reads the labels: in shared memory they are there once.
     if (canShare()) {
       const all = new Uint32Array(new SharedArrayBuffer(4 * res.labels.reduce((n, l) => n + l.runs.length, 0)))
@@ -1100,6 +1121,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
         },
       )
       await caughtUp(0)
+      logFallbacks(res, emit)
       const { stats: _s, ...rest } = res
       const fig = (l) => (l ? { decoded: l.decoded, scaleSum: l.scaleSum, fellBack: l.fellBack } : null)
       // The group size was the plan's choice, and so are its predictions.

@@ -80,10 +80,11 @@ export function createNeeds(metas) {
  * `reach` cells of them, projected into the map. `win`: the window with its heights,
  * `raw` and `label`; `maps`: the block's maps; `slot`: map → its place in `maps`, −1 for
  * the others.
+ * `kernel` (orthoKernel.js, or null) marks the cells where it can, the same ones.
  * → the maps that colour part of the block, ascending
  */
-export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach }, needs) {
-  const { w, h, data, mask, raw, label } = win
+export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach }, needs, kernel = null) {
+  const { w, h, raw, label } = win
   const k = maps.length
   // Per map and window row, the span of its cells; then the span with the reach around it.
   const lo = new Int32Array(k * h).fill(w),
@@ -108,15 +109,15 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
       if (rl !== l) cell(rl, r, c)
     }
   const users = []
-  const P = [0, 0, 0]
+  const spans = new Int32Array(3 * h) // a map's rows: row, first cell, last cell
   for (let j = 0; j < k; j++) {
     if (bottom[j] < 0) continue
     const mi = maps[j]
     users.push(mi)
     if (!needs) continue
-    const { R, t, K, width: mw, height: mh } = metas[mi]
     const marked = needs.tiles(mi),
-      across = Math.ceil(mw / MAP_TILE)
+      across = Math.ceil(metas[mi].width / MAP_TILE)
+    let n = 0
     for (let r = Math.max(0, top[j] - reach), r1 = Math.min(h - 1, bottom[j] + reach); r <= r1; r++) {
       let c0 = w,
         c1 = -1
@@ -125,23 +126,35 @@ export function collectNeeds(win, grid, gp, toSfm, metas, { maps, slot, reach },
         if (hi[j * h + q] > c1) c1 = hi[j * h + q]
       }
       if (c1 < 0) continue
-      c0 = Math.max(0, c0 - reach)
-      c1 = Math.min(w - 1, c1 + reach)
-      for (let c = c0; c <= c1; c++) {
-        const i = r * w + c
-        if (!mask[i]) continue
-        winCellToSfm(win, grid, gp, toSfm, c, r, data[i], P)
-        // As mapSight projects it (orthoMosaic.js): only a cell on the map can take colour.
-        const zc = R[2][0] * P[0] + R[2][1] * P[1] + R[2][2] * P[2] + t[2]
-        if (!(zc > 1e-9)) continue
-        const ui = Math.round(K.fx * ((R[0][0] * P[0] + R[0][1] * P[1] + R[0][2] * P[2] + t[0]) / zc) + K.cx)
-        const vi = Math.round(K.fy * ((R[1][0] * P[0] + R[1][1] * P[1] + R[1][2] * P[2] + t[1]) / zc) + K.cy)
-        if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
-        marked[Math.floor(vi / MAP_TILE) * across + Math.floor(ui / MAP_TILE)] = 1
-      }
+      spans[n++] = r
+      spans[n++] = Math.max(0, c0 - reach)
+      spans[n++] = Math.min(w - 1, c1 + reach)
     }
+    if (!kernel?.needs(win, grid, gp, metas[mi], spans, n / 3, marked, across))
+      markCells(win, grid, gp, toSfm, metas[mi], spans.subarray(0, n), marked, across)
   }
   return users
+}
+
+// The tiles of map `meta` (`across` a row) that the window cells of `spans` fall in.
+function markCells(win, grid, gp, toSfm, { R, t, K, width: mw, height: mh }, spans, marked, across) {
+  const { w, data, mask } = win
+  const P = [0, 0, 0]
+  for (let k = 0; k < spans.length; k += 3) {
+    const r = spans[k]
+    for (let c = spans[k + 1]; c <= spans[k + 2]; c++) {
+      const i = r * w + c
+      if (!mask[i]) continue
+      winCellToSfm(win, grid, gp, toSfm, c, r, data[i], P)
+      // As mapSight projects it (orthoMosaic.js): only a cell on the map can take colour.
+      const zc = R[2][0] * P[0] + R[2][1] * P[1] + R[2][2] * P[2] + t[2]
+      if (!(zc > 1e-9)) continue
+      const ui = Math.round(K.fx * ((R[0][0] * P[0] + R[0][1] * P[1] + R[0][2] * P[2] + t[0]) / zc) + K.cx)
+      const vi = Math.round(K.fy * ((R[1][0] * P[0] + R[1][1] * P[1] + R[1][2] * P[2] + t[1]) / zc) + K.cy)
+      if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
+      marked[Math.floor(vi / MAP_TILE) * across + Math.floor(ui / MAP_TILE)] = 1
+    }
+  }
 }
 
 /** What createNeeds holds once every one of these maps is marked. */

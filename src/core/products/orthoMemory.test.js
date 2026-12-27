@@ -85,9 +85,15 @@ describe('planOrthoMemory', () => {
       2 * (6 * 1024 * 1024 + orthoWriterBytes({ width: 6097, height: 4801, blockSize: 1024 })),
     ],
     ['the marks of what is read, on the page and twice at the worker', { marks: 12 * MB }, 3 * 10 * MB],
+    ['what a kernel copies beside its blocks, at each worker', { scratch: 200 * MB }, 200 * MB],
   ])('counts %s', (_, more, bytes) => {
     const need = (o) => plan(1, o).needBytes
     expect(need(more) - need({})).toBeCloseTo(bytes, -1)
+  })
+
+  // (once a worker: the groups of blocks are sized by the blocks alone)
+  it("counts a kernel's copies apart from the bytes of a block", () => {
+    expect(plan(Infinity, { scratch: 200 * MB }).plan.blockBytes).toBe(plan(Infinity).plan.blockBytes)
   })
 
   it('keeps the block side it was given when that is the smallest', () => {
@@ -138,7 +144,11 @@ describe('fitOrthoLabels', () => {
       labelBytes: memory.labelBytes + caches + memory.photoBytes + 100 * MB,
     })
     expect(describeLabelFit(memory, most)).toMatch(/was planned: .*workers \d → \d/)
-    for (const p of [some, more, most]) expect(p.bytes).toBeLessThanOrEqual(6 * GB)
+    for (const p of [some, more, most]) {
+      expect(p.bytes).toBeLessThanOrEqual(6 * GB)
+      // (a plan is all a run needs: the one made again carries all of it too)
+      expect(p).toMatchObject({ normalBlock: 2048, photoMost: block.photo, scratch: 0 })
+    }
   })
 
   it('takes what the budget has left first', () => {

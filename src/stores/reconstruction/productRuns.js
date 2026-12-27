@@ -1,4 +1,4 @@
-import { computeSourceOf } from '../../utils/image.js'
+import { photoSourceOf } from '../../utils/image.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { disabledUuids } from '../../core/imageEnabled.js'
 import {
@@ -739,7 +739,7 @@ export function createProductRuns({
         photos.push({
           uuid: m.uuid,
           name: im.name,
-          url: computeSourceOf(im),
+          url: photoSourceOf(im),
           width: im.meta?.width ?? null,
           height: im.meta?.height ?? null,
           K: { fx: cam.K.fx, fy: cam.K.fy, cx: cam.K.cx, cy: cam.K.cy },

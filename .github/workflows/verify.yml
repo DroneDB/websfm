@@ -150,10 +150,10 @@ jobs:
       # The mesh solver on a thread pool (src/wasm/mesh-mt) gives the bytes of the solve on one
       # thread; the test of that is behind the feature which makes the pool's build.
       - run: cargo test --manifest-path crates/Cargo.toml -p mesh --release --locked --features threads
-      # The SIMD paths of sift and matching exist only in a wasm build, where their tests
-      # compare them with the scalar code (crates/README.md).
+      # The SIMD paths of sift, matching and ortho exist only in a wasm build, where their
+      # tests compare them with the scalar code (crates/README.md).
       - run: rustup target add wasm32-unknown-unknown
-      - run: cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --locked --lib --target wasm32-unknown-unknown
+      - run: cargo test --manifest-path crates/Cargo.toml -p sift -p matching -p ortho --release --locked --lib --target wasm32-unknown-unknown
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: node ${{ github.workspace }}/crates/wasm-test.mjs
       # The crates listed in the third-party notices are the ones Cargo.lock builds.

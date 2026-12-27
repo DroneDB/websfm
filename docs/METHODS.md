@@ -171,14 +171,11 @@ tracks.
 **RootSIFT** (Arandjelović & Zisserman 2012; COLMAP's `L1_ROOT`): the crate emits classic
 SIFT; WebSfM matches `sqrt(d / ‖d‖₁)`, whose Euclidean distance is the Hellinger kernel
 between the histograms and damps the few dominant bins that make plain SIFT confuse similar
-texture. It is still unit-L2, so every distance gate is unchanged. Stored L2 vectors are
-converted on load (`core/features/siftDescriptors.js`, `descNorm` per image).
+texture. It is still unit-L2, so every distance gate is unchanged.
 
 **Stored as bytes:** RootSIFT × 512, rounded and clamped at 255 (`rootSiftToU8`, COLMAP's
-encoding), 128 B a keypoint instead of 512; an older project's Float32 descriptors are read
-and matched as they were (`descriptors/<uuid>.u8` or `.bin`). RootSIFT values out of the
-clamped SIFT stay under ~0.29, so none is clamped and the
-rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
+encoding), 128 B a keypoint instead of 512 (`descriptors/<uuid>.u8`). RootSIFT values out of
+the clamped SIFT stay under ~0.29, so none is clamped and the rounding error is 5.6e-4 RMS a value, ~0.3 % of a nearest-neighbour distance. The WASM
 matcher widens the bytes (÷ 512): every dot product of two such rows is then exact in
 Float32 whatever its summation order. The WebGPU kernel keeps them as bytes and takes
 integer dot products (`dot4U8Packed`, or shifts where the browser lacks that language

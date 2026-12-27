@@ -11,6 +11,7 @@ import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
+import { emptyFilterTotals } from '../core/dense/mvs.js'
 import { toasts } from '../composables/useToasts.js'
 import { useLog } from '../composables/useLog.js'
 
@@ -680,6 +681,120 @@ describe('a step that waits for an octree build to stop', () => {
 })
 
 // A depth run over storage in memory, its maps made by a stand-in for the worker.
+describe('the cross-view filter beside the geometric pass', () => {
+  // Cameras a and b see each other; c stands too far away to share anything.
+  const uuids = ['a', 'b', 'c']
+  const poses = new Map(
+    uuids.map((uuid) => [
+      uuid,
+      {
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [uuid === 'c' ? 1000 : 0, 0, 0],
+        K: { fx: 1, fy: 1, cx: 0, cy: 0 },
+      },
+    ]),
+  )
+
+  it.each([
+    ['judges a map once its views are saved, and the filter step applies the masks', false],
+    ['leaves every map to the filter step once a job beside the pass fails', true],
+  ])('%s', async (_, fails) => {
+    const navigator = storageNavigator(memoryDirectory())
+    vi.stubGlobal('navigator', Object.assign(navigator, { hardwareConcurrency: 16 }))
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'beside'
+    const images = useImagesStore()
+    images.images = uuids.map((uuid) => ({
+      id: uuid,
+      uuid,
+      name: `${uuid}.jpg`,
+      url: `blob:${uuid}`,
+      meta: { width: 100, height: 100 },
+    }))
+    const store = useReconstructionStore()
+    store.clouds = [
+      {
+        id: 's1',
+        kind: 'sparse',
+        name: 'Sparse cloud',
+        createdAt: 1,
+        cameras: structuredClone(poses),
+        points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: uuids.map((uuid) => [uuid, 0]) }]),
+      },
+    ]
+    store.mainSparseId = 's1'
+
+    let next
+    const call = () => new Promise((resolve) => (next = resolve))
+    const calls = [] // every filter job: what it judged or applied, and on which files
+    const emit = (onEvent, uuid) => {
+      const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+      onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(poses.get(uuid)), ...planes }])
+    }
+    const spies = [
+      vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
+      vi.spyOn(workers, 'depthAck').mockResolvedValue(),
+      vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, maxTextureDim: 16384 }),
+      vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
+        if (!input.geomFrom) for (const uuid of uuids) emit(onEvent, uuid)
+        else {
+          // c reads nothing: judged as soon as it is saved. a waits for b.
+          let judged = call()
+          emit(onEvent, 'c')
+          await judged
+          judged = call()
+          emit(onEvent, 'a')
+          emit(onEvent, 'b')
+          if (!fails) await judged
+        }
+        return { maps: [], summary: null, loopShare: 0 }
+      }),
+      vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps, refs: asked, apply }) => {
+        const refs = asked ?? maps.map((_, i) => i)
+        const files = maps.map((m) => m.files?.depth.name ?? null)
+        calls.push(apply ? { apply: apply.refs, files } : { judge: refs, files })
+        if (apply) return { written: apply.refs.length }
+        next?.()
+        if (fails && calls.length === 1) throw new Error('no memory')
+        const stats = []
+        for (const i of refs) stats[i] = { uuid: maps[i].uuid, considered: 2, kept: 2 }
+        const totals = emptyFilterTotals()
+        const masks = refs.map(() => new Uint8Array(1))
+        return { stats, masks, totals, loads: 0, hits: 0, nCand: 0, judgeMs: 0, ms: 0, cacheBytes: 1 }
+      }),
+    ]
+    try {
+      await store.computeDepthMaps({ method: 'full', useGpu: true, maxDim: 100 })
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+
+    const judging = calls.filter((c) => c.judge)
+    expect(store.depthMapCount).toBe(3)
+    if (fails) {
+      expect(judging.map((c) => c.judge)).toEqual([[2], [0, 1, 2]])
+      expect(judging[1].files).toEqual(uuids.map((uuid) => `${uuid}.depth.bin`))
+      return
+    }
+    expect(judging.map((c) => c.judge)).toEqual([[2], expect.arrayContaining([0])])
+    expect(judging.flatMap((c) => c.judge).sort()).toEqual([0, 1, 2])
+    // Every plane a job read was a final one, staged by the second pass.
+    expect(judging[0].files).toEqual([null, null, 'c.g.depth.bin'])
+    for (const i of [0, 1]) expect(judging[1].files[i]).toBe(`${uuids[i]}.g.depth.bin`)
+    // Applied by the filter step, over the planes promoted by then.
+    const applied = calls.filter((c) => c.apply)
+    expect(applied.flatMap((c) => c.apply).sort()).toEqual([0, 1, 2])
+    expect(applied[0].files).toEqual(uuids.map((uuid) => `${uuid}.depth.bin`))
+  })
+})
+
 describe('saved depth maps whose files are gone', () => {
   const uuids = ['a', 'b', 'c']
   const pose = {

@@ -144,6 +144,26 @@ export async function depthFilesPresent(projectId) {
   }
 }
 
+// The handles of the planes named `stem` (`<uuid>`, or a staged `<uuid>.<tag>`), null where
+// a sidecar is not there.
+async function planeFiles(dir, stem) {
+  const files = {}
+  for (const key of DEPTH_BIN_KEYS) {
+    try {
+      files[key] = await (await dir.getFileHandle(`${stem}.${key}.bin`)).getFile()
+    } catch (error) {
+      ignoreMissing(error)
+      files[key] = null
+    }
+  }
+  return files
+}
+
+/** A map's staged planes (saveStagedDepthPlane) as a depth-file entry, `meta` theirs. */
+export async function loadStagedDepthFiles(projectId, meta, tag = 'g') {
+  return { ...meta, files: await planeFiles(await getSubDir(projectId, 'depthmaps'), `${meta.uuid}.${tag}`) }
+}
+
 // Read handles, not planes. Validate every required sidecar before computation. A map
 // without files is an error, never left out: its product would lack the photo.
 export async function loadDepthFiles(projectId, metas) {
@@ -151,15 +171,7 @@ export async function loadDepthFiles(projectId, metas) {
     out = []
   let gone = 0
   for (const meta of metas) {
-    const files = {}
-    for (const key of DEPTH_BIN_KEYS) {
-      try {
-        files[key] = await (await dir.getFileHandle(`${meta.uuid}.${key}.bin`)).getFile()
-      } catch (error) {
-        ignoreMissing(error)
-        files[key] = null
-      }
-    }
+    const files = await planeFiles(dir, meta.uuid)
     if (REQUIRED_KEYS.every((k) => !files[k]?.size)) {
       gone++
       continue

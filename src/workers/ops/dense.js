@@ -322,6 +322,7 @@ export function makeDenseOps({ rasterize }) {
       0,
     )
     const heldBytes = input.geomFrom ? keptRasters.bytes : 0
+    const besideBytes = settings.besideBytes > 0 ? settings.besideBytes : 0
     const keptWanted = keepFor ? used.reduce((a, i) => a + keptPhotoBytes(workPixels[i], masked[i]), 0) : 0
     // Each photo, its mask and, for the geometric pass, its first-pass depth.
     const gpuWanted = used.reduce(
@@ -330,7 +331,8 @@ export function makeDenseOps({ rasterize }) {
     )
     const cores = globalThis.navigator?.hardwareConcurrency ?? 2
     const extras = depthRunExtras({
-      spare: Math.min(ramBudget - proj.total, budget - proj.pool) - derivedBytes - heldBytes,
+      // `besideBytes`: what the run holds beside this pass (the filter's early workers).
+      spare: Math.min(ramBudget - proj.total, budget - proj.pool) - derivedBytes - heldBytes - besideBytes,
       maxHelpers: onGpu ? Math.max(0, Math.min(DENSE_TUNING.depthHelperWorkers, cores - 2)) : 0,
       helperBytes: depthHelperBytes(Math.max(0, ...images.map((im) => im.width * im.height || 0)), largest),
       // The kernel buffers of one call, as the plan charges them once.
@@ -355,7 +357,7 @@ export function makeDenseOps({ rasterize }) {
       'Dense',
     ])
     // One worker's run: a split one is reserved whole where it is split (depthRun.js).
-    emit('reserve', [{ step: 'depth', bytes: proj.total + derivedBytes + heldBytes + extras.bytes }])
+    emit('reserve', [{ step: 'depth', bytes: proj.total + derivedBytes + heldBytes + extras.bytes + besideBytes }])
     const helpers = await createDepthHelpers({
       rasterize,
       count: extras.helpers,

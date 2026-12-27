@@ -61,6 +61,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
+import { startEarlyFilter, workersBeside } from './earlyFilter.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -674,6 +675,8 @@ export function createDepthRun({
           journal.loopShare = loopShare
           await setPhase(settings.geomPass && run.metas.length > 1 ? 'pass2' : 'filter')
         }
+        // What the filter judged while the second pass ran (earlyFilter.js), else nothing.
+        let early = null
         // Full method, last stage (ACMP): the geometric-consistency pass over the saved first
         // pass. Its maps are written staged and promoted once all exist (utils/opfs/depth.js).
         if (settings.geomPass && run.metas.length > 1 && !reached('pass2')) {
@@ -689,10 +692,11 @@ export function createDepthRun({
           const staged = []
           let stageFailure = null
           if (!refs2 || refs2.length) {
-            await runDepthMaps(
+            const beside = await filterBesidePass(run, settings, keptUuids, phase === 'pass2' ? journal.done : [])
+            const passing = runDepthMaps(
               inputImages,
               sparse,
-              withRegion({ ...settings, streamMaps: true }),
+              withRegion({ ...settings, streamMaps: true, besideBytes: beside.bytes }),
               withPhase(offset(saved2.size), 'pass2'),
               (m, ack) => {
                 takePreview(m)
@@ -714,6 +718,7 @@ export function createDepthRun({
                     .then(() => {
                       journal.done.push(meta)
                       writer.touch(journal)
+                      beside.filter?.saved(m)
                     })
                     .catch((err) => {
                       stageFailure ??= err
@@ -723,8 +728,14 @@ export function createDepthRun({
               },
               { geomFrom: entries, ...(refs2 ? { refs: refs2 } : {}) },
             )
+            try {
+              await passing
+              await Promise.all(staged)
+            } finally {
+              // Waited for also when the pass failed: nothing reads its planes after this.
+              early = (await beside.filter?.stop()) ?? null
+            }
           }
-          await Promise.all(staged)
           if (stageFailure) throw stageFailure
           await setPhase('promote')
         }
@@ -755,6 +766,7 @@ export function createDepthRun({
               loopShare,
               withPhase(onProgress, 'filter'),
               judge,
+              early,
             )
             journal.summary = stageSummary
             await setPhase('promoteFilter')
@@ -939,12 +951,43 @@ export function createDepthRun({
     }
   }
 
+  // The filter's judging beside the geometric pass, on a GPU run (earlyFilter.js).
+  // → { filter (null: none), bytes: what its workers hold beside the pass }.
+  async function filterBesidePass(run, settings, kept, done) {
+    const none = { filter: null, bytes: 0 }
+    if (settings.geomConsistency === false || !settings.useGpu || !(await workerDepthBackend(0)).gpu) return none
+    const nameByUuid = new Map(images.value.map((im) => [im.uuid, im.name]))
+    const metas = run.metas.map((m) => ({ ...m, name: nameByUuid.get(m.uuid) }))
+    const plan = workersBeside({
+      maps: metas.length,
+      planeBytes: metas.reduce((m, x) => Math.max(m, 4 * x.width * x.height), 0),
+      budget: settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES,
+    })
+    const filter = await startEarlyFilter({
+      run,
+      metas,
+      settings,
+      judge: new Set(metas.filter((m) => !kept.has(m.uuid)).map((m) => m.uuid)),
+      kept: [...kept],
+      staged: done.map((m) => m.uuid),
+      ...plan,
+      onLog: (m, l, c) => log(m, l, c ?? 'Dense'),
+      // A Cancel ends the workers: no news. Anything else leaves the maps to the filter step.
+      onError: (err) => {
+        if (err?.name !== 'AbortError')
+          log(`Depth filter: judging beside the second pass failed (${err.message}); done after it`, 'warn', 'Dense')
+      },
+    })
+    return filter ? { filter, bytes: plan.workers * plan.perWorker } : none
+  }
+
   // The cross-view filter over a streamed run's saved maps: the worker reads them on
   // demand and returns each filtered depth plane, which is written back over the
   // unfiltered one (the worker has judged every map before the first comes back).
   // Folds the filter's numbers into the Stage A summary, as the in-memory pass does.
   // `judge` (a Set of uuids, or null for every map): the maps filtered; all are neighbours.
-  async function filterSavedDepthMaps(run, settings, stageSummary, from, onProgress, judge = null) {
+  // `early` (earlyFilter.js): the maps judged already, whose masks are only applied.
+  async function filterSavedDepthMaps(run, settings, stageSummary, from, onProgress, judge = null, early = null) {
     const metaByUuid = new Map(run.metas.map((m) => [m.uuid, m]))
     const nameByUuid = new Map(images.value.map((im) => [im.uuid, im.name]))
     const entries = (await opfs.loadDepthFiles(run.projectId, run.metas)).map((e) => ({
@@ -973,7 +1016,10 @@ export function createDepthRun({
     // split over the pool in contiguous chunks (neighbouring captures share candidate
     // views, which keeps each worker's cache warm) give the single run's verdicts.
     const n = entries.length
-    const own = judge ? entries.map((_, i) => i).filter((i) => judge.has(entries[i].uuid)) : null
+    const judgedEarly = early?.judged ?? new Map()
+    const wanted = entries.map((_, i) => i).filter((i) => !judge || judge.has(entries[i].uuid))
+    // The maps left to judge, when they are not all of them.
+    const own = judge || judgedEarly.size ? wanted.filter((i) => !judgedEarly.has(entries[i].uuid)) : null
     // Memory, not only the map count, bounds the split: each reference is judged with
     // all its candidate views resident at once (core/dense/geomFilter.js), up to
     // DENSE_TUNING.filterMaxViews depth planes. 3 workers at High on 58 film maps (27 MP, 108 MB a plane)
@@ -984,14 +1030,16 @@ export function createDepthRun({
     const poolBudget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const budget = bigArrayCaps().wasm && settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : poolBudget
     const views = DENSE_TUNING.filterMaxViews > 0 ? Math.min(n - 1, DENSE_TUNING.filterMaxViews) : n - 1
-    const { workers, byView, perWorker } = filterSplit({
-      n: own ? own.length : n,
-      views,
-      planeBytes,
-      budget,
-      poolSize: POOL_SIZE,
-      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
-    })
+    const splitFor = (count) =>
+      filterSplit({
+        n: count,
+        views,
+        planeBytes,
+        budget,
+        poolSize: POOL_SIZE,
+        mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
+      })
+    const { workers, byView, perWorker } = splitFor(own ? own.length : n)
     log(
       `Depth filter: ${pluralize(workers, 'worker')} (up to ${formatBytes(perWorker)} each, budget ${formatBytes(budget)})` +
         (byView
@@ -1017,7 +1065,9 @@ export function createDepthRun({
       const fractions = new Array(workers).fill(from),
         counts = new Array(workers).fill(0)
       const chunks = own
-        ? contiguousChunks(own.length, workers).map((c) => c.map((k) => own[k]))
+        ? contiguousChunks(own.length, workers)
+            .map((c) => c.map((k) => own[k]))
+            .filter((c) => c.length)
         : contiguousChunks(n, workers)
       const parts = await Promise.all(
         chunks.map((refs, w) =>
@@ -1046,26 +1096,42 @@ export function createDepthRun({
       let loads = 0,
         hits = 0,
         nCand = 0
-      parts.forEach((p, w) => {
-        for (const i of chunks[w]) stats[i] = p.stats[i]
+      const masks = new Map() // map index → its drop mask
+      parts.forEach((p, w) => chunks[w].forEach((i, k) => ((stats[i] = p.stats[i]), masks.set(i, p.masks[k]))))
+      entries.forEach((e, i) => {
+        const done = judgedEarly.get(e.uuid)
+        if (done) ((stats[i] = done.stats), masks.set(i, done.mask))
+      })
+      for (const p of early ? [...parts, early] : parts) {
         for (const k of Object.keys(totals)) totals[k] += p.totals[k]
         loads += p.loads
         hits += p.hits
         nCand += p.nCand
-      })
+      }
       // Every map is judged now; only now may any of them be rewritten.
+      const indices = [...masks.keys()].sort((a, b) => a - b)
       await Promise.all(
-        chunks.map((refs, w) =>
-          workerFilterDepthMaps(
-            { maps: entries, apply: { refs, masks: parts[w].masks, stats: refs.map((i) => parts[w].stats[i]) } },
-            { worker: w, onEvent, transfer: parts[w].masks.map((m) => m.buffer) },
-          ),
-        ),
+        contiguousChunks(indices.length, splitFor(indices.length).workers).map((c, w) => {
+          const refs = c.map((k) => indices[k])
+          const apply = { refs, masks: refs.map((i) => masks.get(i)), stats: refs.map((i) => stats[i]) }
+          return workerFilterDepthMaps(
+            { maps: entries, apply },
+            { worker: w, onEvent, transfer: apply.masks.map((m) => m.buffer) },
+          )
+        }),
       )
       ms = performance.now() - t0
       const cfg = filterConfig(filterSettings(settings))
       if (n >= 2 && cfg.minConsistent > 0)
-        logFilterCache(log, { nMaps: n, nCand, loads, hits, cacheBytes: parts[0].cacheBytes, cull: cfg.cull, workers })
+        logFilterCache(log, {
+          nMaps: n,
+          nCand,
+          loads,
+          hits,
+          cacheBytes: parts[0]?.cacheBytes ?? perWorker,
+          cull: cfg.cull,
+          workers,
+        })
       logFilterTotals(log, totals, n, cfg)
       const marginal = entries
         .map((e, i) => ({ e, s: stats[i] }))
@@ -1085,7 +1151,8 @@ export function createDepthRun({
       }
       log(
         `Depth filter: cross-view consistency in ${(ms / 1000).toFixed(1)}s on ${workers} workers ` +
-          `(streamed from saved maps; judging ${(Math.max(...parts.map((p) => p.judgeMs)) / 1000).toFixed(1)}s in the slowest)`,
+          `(streamed from saved maps; judging ${(Math.max(0, ...parts.map((p) => p.judgeMs)) / 1000).toFixed(1)}s in the slowest` +
+          `${judgedEarly.size ? `; ${judgedEarly.size} of the maps judged beside the second pass` : ''})`,
         'info',
         'Dense',
       )

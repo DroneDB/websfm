@@ -2009,10 +2009,13 @@ Fast (best-K) maps it lowered F1, which is why it belongs to Full only.
 ### 7.3 Cross-view consistency filter
 
 `filterDepthMapsGeometric`, the equivalent of COLMAP's `filter` pass (`filter_min_ncc`,
-`filter_min_num_consistent`, `filter_geom_consistency_max_cost`). It runs once after all
-depth maps exist and **zeroes rejected pixels in the maps themselves**, so the saved
+`filter_min_num_consistent`, `filter_geom_consistency_max_cost`). It runs once over the
+final depth maps and **zeroes rejected pixels in the maps themselves**, so the saved
 planes, and the orthophoto that uses them as a z-buffer (§8.3), are cleaned, not only the
-fused cloud.
+fused cloud. On a GPU run of the Full method, a map is judged while the second pass still
+runs, as soon as its own planes and those of its candidate views are saved
+(`core/dense/filterSchedule.js`); the masks are applied after the pass, when every map is
+judged, with the same verdicts.
 
 **Why no photometric gate can replace it**: sky and vegetation both have high NCC.
 Vegetation is genuinely photo-consistent; gradient sky and cloud correlate at any depth.

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { useLog } from '../composables/useLog.js'
+import { fakeLocks } from '../utils/webLocks.testutil.js'
 
 // A stand-in Worker: records what the pool does with it, never answers.
 const made = []
@@ -280,6 +281,65 @@ describe('a call given up by its signal', () => {
     stop.abort()
     const { jobs } = poolWithJobs([{ worker: 0, signal: stop.signal }])
     expect((await jobs[0]).name).toBe('AbortError')
+  })
+})
+
+describe('the first job after a threaded mesh solve', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.stubGlobal('Worker', FakeWorker)
+  })
+
+  it.each([
+    ['cancelled', () => client.cancelRun()],
+    ['done', (w) => reply(w)],
+  ])('goes to its worker once the workers of a solve that is %s have ended', async (_, end) => {
+    vi.stubGlobal('navigator', { ...navigator, locks: fakeLocks() })
+    client.terminateAll('reset for this test')
+    const before = made.length
+    const solve = client.meshTile({ task: {} }, { worker: 0 }).catch((e) => e)
+    const pool = made.slice(before)
+    // Its solver and threads share the lock the job names, until the browser has ended them.
+    let gone
+    navigator.locks.request(`websfm:${pool[0].sent[0].args[0].lock}`, { mode: 'shared' }, () => {
+      return new Promise((resolve) => (gone = resolve))
+    })
+    const sent = (op) =>
+      made
+        .slice(before)
+        .flatMap((w) => w.sent)
+        .filter((m) => m.op === op).length
+    const during = client.imageQuality('during').catch((e) => e)
+    expect(sent('imageQuality')).toBe(1) // nothing waits for a solve that runs
+    end(pool[0])
+    await solve
+    const colours = client.meshFinish({}, { worker: 0 }).catch((e) => e)
+    client.buildPyramid('photo').catch(() => {})
+    const next = client.demTool({}, {}).catch((e) => e)
+    const given = client.demTool({}, {}).catch((e) => e)
+    await navigator.locks.request('another', () => {})
+    expect([sent('meshFinish'), sent('buildPyramid'), sent('demTool')]).toEqual([1, 1, 0])
+    gone()
+    await vi.waitFor(() => expect(sent('demTool')).toBe(2))
+    client.terminateAll('reset for this test')
+    await Promise.all([during, colours, next, given])
+  })
+
+  it('is not sent when it is cancelled before that', async () => {
+    vi.stubGlobal('navigator', { ...navigator, locks: fakeLocks() })
+    client.terminateAll('reset for this test')
+    client.meshTile({ task: {} }, { worker: 0 }).catch(() => {})
+    const { lock } = made.flatMap((w) => w.sent).findLast((m) => m.op === 'meshTile').args[0]
+    let gone
+    navigator.locks.request(`websfm:${lock}`, () => new Promise((resolve) => (gone = resolve)))
+    client.cancelRun()
+    const from = made.length
+    const next = client.demTool({}, {}).catch((e) => e)
+    client.cancelRun()
+    expect((await next).name).toBe('AbortError')
+    gone()
+    await navigator.locks.request(`websfm:${lock}`, () => {})
+    expect(made.slice(from - client.POOL_SIZE).flatMap((w) => w.sent)).toEqual([])
   })
 })
 

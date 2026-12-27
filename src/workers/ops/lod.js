@@ -32,11 +32,11 @@ import {
 const OPEN_HANDLES = 48 // chunk files open at once (each holds a descriptor)
 const WRITE_BUFFER = 16 << 20 // data file bytes gathered per write
 
-// A build's `checkpoint` (core/lod/build.js), for a job that can be given up (`signal`,
-// compute.worker.js): one turn of the worker's event loop, in which it hears of that, and
-// the build stops there.
+// A build's `checkpoint` (core/lod/build.js). For a job that can be given up (`signal`,
+// compute.worker.js) it is one turn of the worker's event loop, in which it hears of that,
+// and the build stops there; for any other (an import, an edit) it does nothing.
 function checkpointOf(signal) {
-  if (!signal) return undefined
+  if (!signal) return async () => {}
   const { port1, port2 } = new MessageChannel()
   let turn = null
   port2.onmessage = () => turn()
@@ -206,7 +206,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     let keep = false
     try {
       const state = await distributeLod(source, tmp, { layout, onProgress, checkpoint }).catch((err) => {
-        throw new Error(`sorting points into chunks: ${err?.message ?? err}`)
+        throw new Error(`sorting points into chunks: ${err?.message ?? err}`, { cause: err })
       })
       if (pool && state.chunks.length > 1) {
         keep = true

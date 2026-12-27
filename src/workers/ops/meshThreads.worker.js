@@ -1,6 +1,6 @@
 // The two kinds of worker of a threaded mesh solve (meshThreads.js): the solver, which runs
 // the staged solve and starts one worker for each thread of its pool, and those threads. All
-// share one module and its memory, and the lock of the solve (`name`), which each holds from
+// share one module and its memory, and the solve's `lock`, which each holds from
 // before it has that memory until it ends: free, it says that the heap is let go of.
 
 import { shareLockForLife } from '../../utils/heldLock.js'
@@ -17,24 +17,24 @@ const why = (wasm, err) => {
 }
 
 // Tells the caller, past the solver, that a thread failed.
-const threadFailed = (name, why, memory) =>
-  new BroadcastChannel(name).postMessage({ why, heapBytes: memory.buffer.byteLength })
+const threadFailed = (failures, why, memory) =>
+  new BroadcastChannel(failures).postMessage({ why, heapBytes: memory.buffer.byteLength })
 
 // A thread of the pool: runs until its worker ends, or a trap. Its caller hears of a trap,
-// and of a start that fails, from the channel `name`: the solver waits for the thread and reads
+// and of a start that fails, from the channel `failures`: the solver waits for the thread and reads
 // nothing.
-async function runThread({ module, memory, name }) {
+async function runThread({ module, memory, failures }) {
   const wasm = await import('../../wasm/mesh-mt/mesh.js')
   await wasm.default({ module_or_path: module, memory })
   self.postMessage({ started: true })
   try {
     wasm.pool_thread()
   } catch (err) {
-    threadFailed(name, why(wasm, err), memory)
+    threadFailed(failures, why(wasm, err), memory)
   }
 }
 
-const startThread = (init) =>
+const startThread = (lock, init) =>
   new Promise((resolve, reject) => {
     const thread = new Worker(new URL('./meshThreads.worker.js', import.meta.url), { type: 'module' })
     thread.onmessage = ({ data }) => (data.held ? thread.postMessage({ thread: init }) : resolve(thread))
@@ -42,17 +42,20 @@ const startThread = (init) =>
       e.preventDefault()
       reject(new Error(e.message || 'the worker of a thread failed'))
     }
-    thread.postMessage({ hold: init.name })
+    thread.postMessage({ hold: lock })
   })
 
-async function solve({ args, threads, name }) {
-  await shareLockForLife(name)
+async function solve({ args, threads, lock, failures }) {
+  await shareLockForLife(lock)
+  self.postMessage({ held: true })
   const wasm = await import('../../wasm/mesh-mt/mesh.js')
   const module = await WebAssembly.compileStreaming(fetch(new URL('../../wasm/mesh-mt/mesh_bg.wasm', import.meta.url)))
   const { memory } = await wasm.default({ module_or_path: module })
   try {
     // Kept referenced: Firefox collects a worker that shares memory and is not.
-    self.threads = await Promise.all(Array.from({ length: threads }, () => startThread({ module, memory, name })))
+    self.threads = await Promise.all(
+      Array.from({ length: threads }, () => startThread(lock, { module, memory, failures })),
+    )
     // Returns once each of them runs a thread of the pool.
     wasm.pool_new(threads)
     self.postMessage({ started: true })
@@ -70,7 +73,7 @@ self.onmessage = async ({ data }) => {
   }
   if (data.thread)
     return runThread(data.thread).catch((err) =>
-      threadFailed(data.thread.name, String(err?.message ?? err), data.thread.memory),
+      threadFailed(data.thread.failures, String(err?.message ?? err), data.thread.memory),
     )
   return solve(data.solve).catch((err) => self.postMessage({ error: String(err?.message ?? err) }))
 }

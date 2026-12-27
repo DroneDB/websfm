@@ -12,7 +12,7 @@ const solver = (run) => {
   return w
 }
 const solve = (w, more = {}) =>
-  solveOnThreads({ depth: 8 }, { threads: 4, emit: () => {}, makeWorker: () => w, ...more })
+  solveOnThreads({ depth: 8 }, { threads: 4, emit: () => {}, lock: 'solves', makeWorker: () => w, ...more })
 
 beforeEach(() => vi.stubGlobal('navigator', { locks: fakeLocks() }))
 afterEach(() => {
@@ -43,7 +43,7 @@ describe('a solve on threads', () => {
       'a thread traps while the solver waits for it',
       ({ say, job }) => {
         say({ started: true })
-        const thread = new BroadcastChannel(job.name)
+        const thread = new BroadcastChannel(job.failures)
         thread.postMessage({ why: 'unreachable (panicked at out of bounds)', heapBytes: 9 })
         thread.close()
       },
@@ -70,8 +70,9 @@ describe('a solve on threads', () => {
     let ended
     const w = solver(async ({ say, job }) => {
       await new Promise((held) =>
-        locks.request(`websfm:${job.name}`, { mode: 'shared' }, () => (held(), new Promise((end) => (ended = end)))),
+        locks.request(`websfm:${job.lock}`, { mode: 'shared' }, () => (held(), new Promise((end) => (ended = end)))),
       )
+      say({ held: true })
       say({ error: 'capacity overflow', heapBytes: 9 })
     })
     return { w, end: () => ended() }

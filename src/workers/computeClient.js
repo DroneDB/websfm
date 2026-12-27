@@ -12,6 +12,7 @@ import { prefGet } from '../utils/localPrefs.js'
 import { isLearnedDetector } from '../core/features/learnedDetectors.js'
 import { transferList as postableTransfer } from '../core/bigArray.js'
 import { userError } from '../core/i18n/msg.js'
+import { whenLockFree } from '../utils/heldLock.js'
 import { useLog } from '../composables/useLog.js'
 import { createSilenceWatch } from './silenceWatch.js'
 import { workerNotices, workerPool } from './noticeBus.js'
@@ -156,6 +157,10 @@ const STOP_LIMIT_MS = 60_000
 function giveUp(id) {
   const entry = pending.get(id)
   if (!entry) return
+  if (!entry.posted) {
+    pending.delete(id)
+    return entry.reject(entry.signal.reason)
+  }
   entry.worker.postMessage({ stop: id })
   const endHanging = () => {
     const others = [...pending.values()].some((e) => e.worker === entry.worker && !e.signal?.aborted)
@@ -517,10 +522,41 @@ function leastLoadedSlot(pool, avoid) {
   return best
 }
 
+// The workers of a threaded mesh solve (ops/meshThreads.js) stand for up to 4 s after its
+// worker's answer or a Cancel, with its heap of up to 4 GB. They share this tab's lock until
+// they end, and a foreground job goes to its worker only then: a Cancel is over at once, and
+// the next step waits before it takes any memory. While a solve runs nothing waits for it.
+const SOLVE_LOCK = `mesh-threads-${crypto.randomUUID()}`
+// Against a browser that never ends one: the next step then goes on beside it.
+const SOLVE_LIMIT_MS = 30_000
+const SOLVE_OPS = new Set(['meshTile', 'meshify'])
+let solvesStand = false // a solve was started since the lock was last free
+let solvesEnd = null
+/** → a promise of the end of the solves that are over, or null where none can stand. */
+function solvesEnded() {
+  if (!solvesStand || [...pending.values()].some((e) => e.posted && SOLVE_OPS.has(e.op))) return null
+  solvesEnd ??= whenLockFree(SOLVE_LOCK, () => {}, { signal: AbortSignal.timeout(SOLVE_LIMIT_MS) })
+    .catch((err) => useLog().log(`Mesh: the threads of the last solve did not end (${err?.message ?? err})`, 'warn'))
+    .then(() => {
+      solvesStand = false
+      solvesEnd = null
+    })
+  return solvesEnd
+}
+
 function call(
   op,
   args,
-  { transfer = [], onEvent, onTiming, worker: pinned, avoid, background = BACKGROUND_OPS.has(op), signal } = {},
+  {
+    transfer = [],
+    onEvent,
+    onTiming,
+    worker: pinned,
+    avoid,
+    background = BACKGROUND_OPS.has(op),
+    signal,
+    besideSolve = false,
+  } = {},
 ) {
   if (signal?.aborted) return Promise.reject(signal.reason)
   if (pendingCancel !== null && !background) {
@@ -545,6 +581,8 @@ function call(
     // Every way a job ends goes through resolve or reject: its watch ends there.
     const watch = ORTHO_WATCHED_OPS.has(op) ? null : silence.job(op, slot)
     const entry = {
+      op,
+      posted: false,
       watch,
       resolve: (result) => {
         watch?.end()
@@ -567,14 +605,22 @@ function call(
     pending.set(id, entry)
     if (!background) lastJobOf.set(worker, id)
     signal?.addEventListener('abort', () => giveUp(id), { once: true })
-    try {
-      // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
-      worker.postMessage({ id, op, args, ...(signal && { stoppable: true }) }, postableTransfer(transfer))
-      entry.postMessageMs = performance.now() - entry.started
-    } catch (err) {
-      pending.delete(id)
-      entry.reject(err)
+    const post = () => {
+      if (pending.get(id) !== entry) return // cancelled while it waited
+      entry.posted = true
+      if (SOLVE_OPS.has(op)) solvesStand = true
+      try {
+        // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
+        worker.postMessage({ id, op, args, ...(signal && { stoppable: true }) }, postableTransfer(transfer))
+        entry.postMessageMs = performance.now() - entry.started
+      } catch (err) {
+        pending.delete(id)
+        entry.reject(err)
+      }
     }
+    const wait = background || besideSolve ? null : solvesEnded()
+    if (wait) wait.then(post)
+    else post()
   })
 }
 
@@ -943,9 +989,10 @@ export function buildPyramid(blob, { onProgress } = {}) {
 // the { onLog, onProgress } hooks to the worker's event stream.
 // Any other event goes to `onEvent(ev, args)` (Stage A's per-map 'map' stream).
 // `worker` pins the call to one pool slot (a caller spreading one job over the pool).
-function streamingOp(op) {
+function streamingOp(op, own = {}) {
   return (input, { onLog, onProgress, onEvent, transfer = [], worker, background, signal } = {}) =>
     call(op, [input], {
+      ...own,
       transfer,
       worker,
       background,
@@ -1110,15 +1157,19 @@ export const warpRaster = streamingOp('warpRaster')
 // Products — mesh (screened Poisson over the dense cloud, see core/products/mesh.js).
 // Input { dense:{ count, pos, col, nrm }, settings }; resolves to
 // { mesh:{ nVerts, count, pos, idx, col }, denseHome:{ pos, col, nrm } }.
-export const meshify = streamingOp('meshify')
+const meshifyOp = streamingOp('meshify')
+export const meshify = (input, options) => meshifyOp({ ...input, lock: SOLVE_LOCK }, options)
 // Build Mesh over the pool (workers/ops/mesh.js): meshPrepare { dense, settings, runId } on
 // one worker, which keeps the run → { depth, solveBytes, heldBytes } with `task` for one
 // solve or `share` for tiles ({ runId, maxSolveBytes } plans it again, in smaller solves);
 // meshTile { task, roomBytes, bits } on another → { solved or part, stats, solveMs };
 // meshFinish { runId, results } on the preparing worker → { mesh }.
 export const meshPrepare = streamingOp('meshPrepare')
-export const meshTile = streamingOp('meshTile')
-export const meshFinish = streamingOp('meshFinish')
+const meshTileOp = streamingOp('meshTile')
+export const meshTile = (input, options) => meshTileOp({ ...input, lock: SOLVE_LOCK }, options)
+// (its colouring takes a small part of what the step still has reserved for the solve: it
+// does not wait for the solve's workers to end)
+export const meshFinish = streamingOp('meshFinish', { besideSolve: true })
 // Mesh texture (workers/ops/texture.js), split over the pool by
 // stores/reconstruction/meshTexture.js: begin, layout, add and finish on the worker that
 // holds the run (pinned), the visibility and the bake in shares of the views.

@@ -73,7 +73,12 @@ export function makeMeshOps() {
   // side already). → { solved: { bytes, stats } }; `solved` null where it is not for this
   // solve, or `failed` (its error; its heap is gone by then): another build then does it. `args` with the load counted
   // here. `heapElsewhere`: what counts the heap its solver had (compute.worker.js).
-  async function solveThreaded({ emit, heapElsewhere }, args, wasm64, { roomBytes = Infinity, bits: asked = 32 } = {}) {
+  async function solveThreaded(
+    { emit, heapElsewhere },
+    args,
+    wasm64,
+    { roomBytes = Infinity, bits: asked = 32, lock },
+  ) {
     const threads = broken32 || asked === 64 ? 0 : threadCount()
     if (!threads) return { solved: null, args }
     const size = sizeOf(args, wasm64, asked)
@@ -83,7 +88,7 @@ export function makeMeshOps() {
     try {
       // The load is for this side's choice; the solver needs none.
       const { load: _, ...input } = sized
-      const solved = await solveOnThreads(input, { threads, emit })
+      const solved = await solveOnThreads(input, { threads, emit, lock })
       heapElsewhere?.(solved.heapBytes)
       return { solved, args: sized }
     } catch (err) {
@@ -203,7 +208,10 @@ export function makeMeshOps() {
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
     const { solved } = ctx.tiling
       ? { solved: null }
-      : await solveThreaded({ emit, heapElsewhere }, wholeArgs(wholeTask(ctx)), wasm64, { roomBytes: ctx.roomBytes })
+      : await solveThreaded({ emit, heapElsewhere }, wholeArgs(wholeTask(ctx)), wasm64, {
+          roomBytes: ctx.roomBytes,
+          lock: input.lock,
+        })
     const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
@@ -255,13 +263,13 @@ export function makeMeshOps() {
   }
   // One task → { part or solved, stats, solveMs } (the buffers handed over). `roomBytes`:
   // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it;
-  // `threads`: false after the threaded one failed on it.
-  async function meshTile([{ task, roomBytes, bits, threads = true }], { emit, heapElsewhere }) {
+  // `threads`: false after the threaded one failed on it; `lock`: meshThreads.js.
+  async function meshTile([{ task, roomBytes, bits, threads = true, lock }], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const t = performance.now()
     const threaded =
       task.whole && threads
-        ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits })
+        ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits, lock })
         : null
     // The caller sends it again, to a fresh worker where it can: this one's own heap may stand.
     if (threaded?.failed) throw Object.assign(threaded.failed, { code: THREADS_FAILED })

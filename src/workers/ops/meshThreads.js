@@ -10,7 +10,7 @@
 // module's memory until they end (utils/heldLock.js), so a solve that failed is told only
 // once its workers are gone, and nothing that follows starts beside their heap.
 
-import { hasLocks, whenLockFree } from '../../utils/heldLock.js'
+import { hasLocks, whenLockFree, whileSharingLock } from '../../utils/heldLock.js'
 
 const MAX_THREADS = 8
 /** What the threads' stacks and scratch take beside the heap of a solve. */
@@ -34,16 +34,26 @@ const spawn = () => new Worker(new URL('./meshThreads.worker.js', import.meta.ur
 
 /**
  * One solve on `threads` threads. `args`: what the staged solve takes (meshSolve.js);
- * `emit`: its progress. → { bytes, stats, heapBytes }; rejects where the pool did not start,
- * a thread or the solver stopped, with the reason, once its workers have ended. `heapBytes`,
- * on the error too where it is known: what the module's memory took, which no other worker
- * sees. `standing` on the error: they had not ended after END_LIMIT_MS, and hold it still.
+ * `emit`: its progress; `lock`: the name of the lock its workers share, one for all solves of
+ * a tab (computeClient.js). → { bytes, stats, heapBytes }; rejects where the pool did not
+ * start, a thread or the solver stopped, with the reason, once its workers have ended.
+ * `heapBytes`, on the error too where it is known: what the module's memory took, which no
+ * other worker sees. `standing` on the error: they had not ended after END_LIMIT_MS, and hold
+ * it still. After a solve that succeeded they still end: the page waits for the lock before
+ * its next step.
  */
-export function solveOnThreads(args, { threads, emit, startMs = START_MS, makeWorker = spawn }) {
+export async function solveOnThreads(args, { threads, emit, lock, startMs = START_MS, makeWorker = spawn }) {
+  // Shared here until the solver shares it: at no moment is there a solver and a free lock.
+  let solverHolds
+  await new Promise((held) =>
+    whileSharingLock(lock, () => {
+      held()
+      return new Promise((release) => (solverHolds = release))
+    }),
+  )
   return new Promise((resolve, reject) => {
-    // The name of the lock its workers share, and of the channel its threads fail on.
-    const solve = `mesh-threads-${crypto.randomUUID()}`
-    const threadFailed = new BroadcastChannel(solve)
+    const failures = `mesh-threads-${crypto.randomUUID()}`
+    const threadFailed = new BroadcastChannel(failures)
     const solver = makeWorker()
     let started = null
     const end = () => {
@@ -51,10 +61,11 @@ export function solveOnThreads(args, { threads, emit, startMs = START_MS, makeWo
       threadFailed.close()
       solver.onmessage = solver.onerror = null
       solver.terminate()
+      solverHolds()
     }
     const fail = async (why, heapBytes = 0) => {
       end()
-      const standing = await whenLockFree(solve, () => false, { signal: AbortSignal.timeout(END_LIMIT_MS) }).catch(
+      const standing = await whenLockFree(lock, () => false, { signal: AbortSignal.timeout(END_LIMIT_MS) }).catch(
         () => true,
       )
       const more = standing ? `; its workers did not end within ${END_LIMIT_MS / 1000} s` : ''
@@ -68,7 +79,8 @@ export function solveOnThreads(args, { threads, emit, startMs = START_MS, makeWo
       fail(e.message || 'its worker failed')
     }
     solver.onmessage = ({ data }) => {
-      if (data.started) clearTimeout(started)
+      if (data.held) solverHolds()
+      else if (data.started) clearTimeout(started)
       else if (data.ev) emit(data.ev, data.args)
       else if (data.error) fail(data.error, data.heapBytes)
       else {
@@ -76,6 +88,6 @@ export function solveOnThreads(args, { threads, emit, startMs = START_MS, makeWo
         resolve({ ...data.solved, heapBytes: data.heapBytes })
       }
     }
-    solver.postMessage({ solve: { args, threads, name: solve } })
+    solver.postMessage({ solve: { args, threads, lock, failures } })
   })
 }

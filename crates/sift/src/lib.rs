@@ -261,17 +261,29 @@ fn clampi(v: i32, lo: i32, hi: i32) -> i32 {
     v.max(lo).min(hi)
 }
 
-fn gaussian_kernel(sigma: f32) -> Vec<f32> {
-    let radius = (3.0 * sigma).ceil().max(1.0) as i32;
-    let mut k = Vec::with_capacity((2 * radius + 1) as usize);
-    let mut sum = 0.0f32;
-    for i in -radius..=radius {
-        let v = (-(i * i) as f32 / (2.0 * sigma * sigma)).exp();
-        k.push(v);
-        sum += v;
-    }
-    for v in k.iter_mut() { *v /= sum; }
-    k
+/// The Gaussian blurs that build an octave's scale space, each as the bits of its taps from
+/// the centre outwards. Entry 0 (σ = 1.6) blurs the input image; entry i makes level i from
+/// level i-1, by the increment σ_{i-1}·sqrt(k² - 1), where σ_i = 1.6·k^i and k = 2^(1/3).
+///
+/// Written out because the compiler evaluates `powi` and `exp` of constants itself or
+/// leaves them to the program, as it happens to inline, and the two differ in the last bit:
+/// computed here, a change elsewhere in the crate would change the keypoints.
+#[rustfmt::skip]
+const BLUR_TAPS: [&[u32]; 6] = [
+    &[0x3e7f71ed, 0x3e521f94, 0x3de9e70b, 0x3d302d50, 0x3c33935a, 0x3af7b3a7],
+    &[0x3ea6987f, 0x3e6ef0c0, 0x3db03dbd, 0x3c85b46c, 0x3ad0a8d5],
+    &[0x3e843e83, 0x3e568151, 0x3de4daf7, 0x3d2099b2, 0x3c144297, 0x3ab40ceb],
+    &[0x3e520482, 0x3e380e39, 0x3df7c68d, 0x3d8017be, 0x3ccb70b7, 0x3bf82989, 0x3ae87fb9],
+    &[0x3e26a622, 0x3e195b36, 0x3def0450, 0x3d9dbbba, 0x3d304c2b, 0x3ca6dd9d, 0x3c05bf5e, 0x3b3590ac,
+      0x3a50b9ea],
+    &[0x3e044a5b, 0x3dfb1518, 0x3dd69487, 0x3da52665, 0x3d64ef79, 0x3d0ee67b, 0x3ca0a81c, 0x3c22a8e2,
+      0x3b944fe9, 0x3af39143, 0x3a341d27],
+];
+
+/// The whole kernel of `BLUR_TAPS[level]`: its taps mirrored about the centre.
+fn gaussian_kernel(level: usize) -> Vec<f32> {
+    let half = BLUR_TAPS[level];
+    half[1..].iter().rev().chain(half).map(|&bits| f32::from_bits(bits)).collect()
 }
 
 /// The vertical blur pass of one row: `out[x]` sums `src[rows[i] + x] * k[i]` over the taps.
@@ -359,13 +371,13 @@ fn conv_row_interior(row: &[f32], out: &mut [f32], k: &[f32], radius: usize) {
     }
 }
 
-/// Separable Gaussian blur with clamp-to-edge borders.
+/// Separable Gaussian blur (`BLUR_TAPS[level]`) with clamp-to-edge borders.
 ///
 /// The horizontal pass is split into clamped borders (scalar, ≤`radius` columns) and an
 /// unclamped interior (contiguous, vectorised). The vertical pass hoists the clamp out of
 /// its inner loop by finding each row's source rows first.
-fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    let k = gaussian_kernel(sigma);
+fn blur(src: &[f32], w: usize, h: usize, level: usize) -> Vec<f32> {
+    let k = gaussian_kernel(level);
     let radius = k.len() / 2;
 
     let mut tmp = vec![0f32; w * h];
@@ -878,10 +890,7 @@ fn extrema_row4(
     x
 }
 
-/// The columns of the extrema in the interior of row `y`, ascending, into `found`. Not
-/// inlined: in the body of `sift_keypoints` it changes what the compiler inlines there, and
-/// with that whether it evaluates the kernels' `powi` and `exp` itself, to the last bit.
-#[inline(never)]
+/// The columns of the extrema in the interior of row `y`, ascending, into `found`.
 fn row_extrema<const LANES: bool>(
     dog: &[Vec<f32>], w: usize, s: usize, y: usize, threshold: f32, found: &mut Vec<usize>,
 ) {
@@ -900,9 +909,9 @@ fn sift_keypoints(
     subpixel: bool,
 ) -> (Vec<Kp>, Vec<Octave>) {
     let scales_per_octave = 3usize;
-    let k        = 2f32.powf(1.0 / scales_per_octave as f32);
+    let k        = f32::from_bits(0x3fa1_4518); // 2^(1/scales_per_octave), see BLUR_TAPS
     let sigma0   = 1.6f32;
-    let num_gauss = scales_per_octave + 3; // one extra on each end for clean DoG
+    let num_gauss = BLUR_TAPS.len(); // scales_per_octave + 3: one extra on each end for clean DoG
     let max_octaves  = 5usize;
     let edge_threshold = 10.0f32;
 
@@ -911,8 +920,8 @@ fn sift_keypoints(
     // The samples refinement converged at, per octave: two discrete extrema that walk to
     // the same one would give bit-identical keypoints, which the near-duplicate pass
     // takes for orientation siblings and the ratio test for an ambiguous match.
-    let mut found = Vec::new();
     let mut converged: std::collections::HashSet<(usize, usize, usize)> = std::collections::HashSet::new();
+    let mut found = Vec::new(); // a row's extrema
     let mut cur = gray.to_vec();
     let mut w = width;
     let mut h = height;
@@ -934,12 +943,9 @@ fn sift_keypoints(
         // octaves 1+ inherit it from `gauss[scales_per_octave]` (σ = σ0·k³ = 2σ0)
         // halved by `downsample`. So level 0 IS the base — do not blur it again.
         let mut gauss: Vec<Vec<f32>> = Vec::with_capacity(num_gauss);
-        gauss.push(if octave == 0 { blur(&cur, w, h, sigma0) } else { cur.clone() });
+        gauss.push(if octave == 0 { blur(&cur, w, h, 0) } else { cur.clone() });
         for i in 1..num_gauss {
-            let sigma_prev = sigma0 * k.powi(i as i32 - 1);
-            let increment  = sigma_prev * (k * k - 1.0).sqrt();
-            let prev = &gauss[i - 1];
-            gauss.push(blur(prev, w, h, increment));
+            gauss.push(blur(&gauss[i - 1], w, h, i));
         }
 
         // Difference of Gaussians.
@@ -1449,7 +1455,7 @@ mod tests {
     }
 
     // The next tests compare the SIMD paths with the scalar ones; a native build has no
-    // SIMD path, so they mean something only as wasm (crates/wasi-test.mjs).
+    // SIMD path, so they mean something only as wasm (crates/wasm-test.mjs).
 
     #[test]
     fn windows_read_four_columns_at_a_time_give_the_scalar_bits() {
@@ -1498,9 +1504,9 @@ mod tests {
     fn blur_sums_its_taps_in_order() {
         report_panics();
         for (w, h) in [(1, 1), (5, 3), (16, 16), (19, 17), (64, 9), (101, 33)] {
-            for sigma in [0.5, 1.6, 3.1] {
+            for level in [1, 0, 5] {
                 let src = noise(w * h, w as u32 + h as u32, true);
-                let k = gaussian_kernel(sigma);
+                let k = gaussian_kernel(level);
                 let r = k.len() as i32 / 2;
                 // One pass, tap by tap, along the axis that `step` picks.
                 let pass = |src: &[f32], step: (i32, i32)| -> Vec<f32> {
@@ -1517,9 +1523,9 @@ mod tests {
                         .collect()
                 };
                 let want = pass(&pass(&src, (1, 0)), (0, 1));
-                let got = blur(&src, w, h, sigma);
+                let got = blur(&src, w, h, level);
                 for (g, v) in got.iter().zip(&want) {
-                    assert!(g.to_bits() == v.to_bits() || g.is_nan() && v.is_nan(), "{w}x{h} sigma {sigma}: {g} and {v}");
+                    assert!(g.to_bits() == v.to_bits() || g.is_nan() && v.is_nan(), "{w}x{h} level {level}: {g} and {v}");
                 }
             }
         }

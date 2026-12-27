@@ -55,11 +55,11 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/crates/wasm-test.mjs" \
 cargo test --manifest-path crates/Cargo.toml -p sift -p matching --release --target wasm32-unknown-unknown
 ```
 
-`lanes.rs` holds the libm routines of `atan2` and `exp` with selects for branches: after a
-Rust upgrade run the tests once over every float (its test says how). The values that the
-compiler evaluates itself (`powi` and `exp` of the constant blur sigmas) depend on what it
-inlines, to the last bit: after a change to `sift`, compare the output against the build
-before it.
+`sift`'s `lanes.rs` holds the libm routines of `atan2` and `exp` with selects for
+branches: after a Rust upgrade run the tests once over every float (its test says how).
+The blur taps of `sift` are written out as bits (`BLUR_TAPS`): `powi` and `exp` of a
+constant are evaluated by the compiler or by the program, as it inlines, to another last
+bit. `src/core/features/sift.test.js` holds a hash of the detector's output.
 
 ## Threads
 

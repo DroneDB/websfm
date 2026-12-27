@@ -713,7 +713,12 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
 // caller's per-run cache stays usable for a resend or a WASM fallback.
 export const GPU_MATCH_WORKER = 0
 export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
-export const matchGpuEnd = (opts) => call('matchGpuEnd', [opts], { worker: GPU_MATCH_WORKER })
+// After a Cancel too (`cancelled`), as background work: it neither takes the Cancel that
+// waits for the run's next job nor is ended by one. Without a pool nothing is held.
+export const matchGpuEnd = (opts, { cancelled = false } = {}) =>
+  cancelled && !workers
+    ? Promise.resolve(null)
+    : call('matchGpuEnd', [opts], { worker: GPU_MATCH_WORKER, background: cancelled })
 export function matchDescriptorsGpu(args, { onTiming } = {}) {
   // A pair list is the caller's own to give away (core/features/descriptorCache.js).
   const transfer = args.order ? [args.order.pairs.buffer] : []

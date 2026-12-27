@@ -253,11 +253,11 @@ export async function createGpuMatchRun({
     }
   }
 
-  // `cancelled`: the pool was hard-terminated, so the worker (and its cache) is
-  // already gone — don't spawn a fresh pool just to release nothing.
+  // `cancelled`: a Cancel ends the workers that held a job of the run, and the GPU worker
+  // that held none lives on with the run's buffers, so the run is ended there all the same
+  // (computeClient matchGpuEnd).
   async function finish({ cancelled = false } = {}) {
-    let cache = null
-    if (!cancelled) cache = await client.end({ runId }).catch(() => null)
+    const cache = await client.end({ runId }, { cancelled }).catch(() => null)
     const backend = fallbacks || disabledReason ? 'gpu→wasm' : 'gpu'
     const parts = [
       `${counts.full} full + ${counts.gate} subset-gate ${nounFor(counts.full + counts.gate, 'match', 'matches')} on GPU`,
@@ -270,6 +270,7 @@ export async function createGpuMatchRun({
           `${pluralize(cache.hits, 'hit')}, ${pluralize(cache.misses, 'miss', 'misses')} → ${pluralize(resends, 'resend')}, ${pluralize(cache.evictions, 'eviction')}, ` +
           `peak ${(cache.peakBytes / MiB).toFixed(0)} MB, working buffers ${(cache.workingBytes / MiB).toFixed(0)} MB`,
       )
+      if (cache.retries) parts.push(`${pluralize(cache.retries, 'pair')} tried again after a GPU error`)
       parts.push(
         `GPU kernel+readback ${(cache.gpuMs / 1000).toFixed(2)}s, JS selection ${(cache.selectMs / 1000).toFixed(2)}s (summed)`,
       )

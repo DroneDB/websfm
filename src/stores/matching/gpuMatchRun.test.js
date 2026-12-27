@@ -75,7 +75,7 @@ describe('createGpuMatchRun', () => {
     expect(log.mock.calls.some(([m]) => /GPU validate \(full match.*PASS/.test(m))).toBe(true)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0, gpuMatches: { full: 3, gate: 0 } })
-    expect(client.end).toHaveBeenCalledWith({ runId: 'r1' })
+    expect(client.end).toHaveBeenCalledWith({ runId: 'r1' }, { cancelled: false })
   })
 
   it('matches the later pairs on the GPU while the check runs, and uses them only after it passed', async () => {
@@ -252,6 +252,8 @@ describe('createGpuMatchRun', () => {
     expect(client.cpuMatch).toHaveBeenCalledTimes(1) // the check alone, no fallback
     const rec = await run.finish({ cancelled: true })
     expect(rec.fallbacks).toBe(0)
+    // The run is ended after a Cancel too: an idle GPU worker lives on with its buffers.
+    expect(client.end).toHaveBeenCalledWith(expect.anything(), { cancelled: true })
   })
 
   it('pairs waiting for the verdict reject once the run is cancelled, without a WASM fallback', async () => {
@@ -279,11 +281,12 @@ describe('createGpuMatchRun', () => {
     expect(client.cpuMatch).toHaveBeenCalledTimes(1)
   })
 
-  it('does not contact the (terminated) worker when the run was cancelled', async () => {
+  it('ends the run on the worker after a Cancel too, and takes its refusal as no cache', async () => {
     const { client } = fakeClient()
-    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30 })
+    client.end.mockRejectedValue(new Error('matching cancelled'))
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, runId: 'r2' })
     const rec = await run.finish({ cancelled: true })
-    expect(client.end).not.toHaveBeenCalled()
+    expect(client.end).toHaveBeenCalledWith({ runId: 'r2' }, { cancelled: true })
     expect(rec.cache).toBeNull()
   })
 })

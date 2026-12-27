@@ -57,6 +57,7 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 // sum of 128 products of two bytes, twice, is below 2²⁴.
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
+const FAILED = Symbol('failed') // a first try that a GPU error ended
 // Descriptors keep at least this much of the budget, however much the working buffers take.
 const MIN_CACHE_BYTES = 16 * 2 ** 20
 
@@ -124,7 +125,18 @@ function getPipelines(device) {
 let run = null
 
 function freshStats() {
-  return { calls: 0, uploads: 0, uploadBytes: 0, hits: 0, misses: 0, evictions: 0, peakBytes: 0, gpuMs: 0, selectMs: 0 }
+  return {
+    calls: 0,
+    uploads: 0,
+    uploadBytes: 0,
+    hits: 0,
+    misses: 0,
+    evictions: 0,
+    retries: 0,
+    peakBytes: 0,
+    gpuMs: 0,
+    selectMs: 0,
+  }
 }
 
 function adapterLabel(state) {
@@ -154,6 +166,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
     runId,
     device,
     order: null,
+    inFlight: new Set(), // the calls not yet answered, each { position } in the pair list
     entries: new Map(),
     bytes: 0,
     working: new Map(), // name → the one working buffer of that name
@@ -254,10 +267,23 @@ function positionOf({ index, pairs, uses }, a, b) {
   return uses.get(i)?.find((p) => pairs[2 * p] === j || pairs[2 * p + 1] === j)
 }
 
-// When each image is next used, seen from this call's pair; no pair list, or a pair that
-// is not in it: unknown for all, which leaves the least recently used to go.
-function nextUseFrom(order, idA, idB) {
-  const now = order && idA != null && idB != null ? positionOf(order, ownerOf(idA), ownerOf(idB)) : undefined
+// Where a call's pair stands in the list; undefined without a list, or for a pair that is
+// not in it.
+function pairPosition(order, idA, idB) {
+  return order && idA != null && idB != null ? positionOf(order, ownerOf(idA), ownerOf(idB)) : undefined
+}
+
+// The position the uses are counted from: the lowest of the calls in flight, since calls
+// overtake each other and a pair below the one at hand may still need its images.
+function lowestPosition(r, own) {
+  let low = own
+  for (const { position } of r.inFlight) if (position < low) low = position
+  return low
+}
+
+// When each image is next used from position `now` on; no position: unknown for all, which
+// leaves the least recently used to go.
+function nextUseFrom(order, now) {
   return (owner) => {
     const list = now === undefined ? undefined : order.uses.get(order.index.get(owner))
     if (!list) return Infinity
@@ -353,7 +379,7 @@ function resolveSide(r, id, desc, room) {
   r.entries.set(id, Object.assign(e, { owner: ownerOf(id), derived: ownerOf(id) !== id }))
   r.bytes += e.bytes
   r.stats.peakBytes = Math.max(r.stats.peakBytes, r.bytes)
-  return { entry: e, ephemeral: false }
+  return { entry: e, ephemeral: false, fresh: true }
 }
 
 function evict(r, id) {
@@ -377,15 +403,34 @@ function evict(r, id) {
  *   until another is sent
  * @returns {Promise<{needs:string[]} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
  */
-export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, ratioThreshold, crossCheck, order }) {
+export async function matchDescriptorsGpu(pair) {
+  const { runId, idA, idB, order } = pair
   // Capture the run: a later begin/end must not redirect this call's bookkeeping.
   const r = run
   if (!r || r.runId !== runId) throw new Error('GPU match run not started (call beginGpuMatchRun)')
   if (order) {
+    r.order = null // the old list goes before the new one is built
     r.order = pairOrder(order)
     // A new list is a new pass, whose samples have other sizes and keys.
     for (const [id, e] of r.entries) if (e.derived) evict(r, id)
   }
+  const call = { position: pairPosition(r.order, idA, idB) }
+  r.inFlight.add(call)
+  try {
+    const res = await tryPair(r, call, pair, false)
+    if (res !== FAILED) return res
+    // One failed allocation fails every pair encoded with that buffer before the error is
+    // known, and a few errors in a row move the run to the CPU: each is tried once more.
+    r.stats.retries++
+    return await tryPair(r, call, pair, true)
+  } finally {
+    r.inFlight.delete(call)
+  }
+}
+
+// One try at a pair. A GPU error ends a first try with FAILED, and the last one throws it.
+async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last) {
+  if (run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
   if (!(dim > 0) || dim % KCHUNK !== 0) {
     throw new Error(`descriptor width ${dim} is not a multiple of ${KCHUNK} — GPU kernel needs it`)
   }
@@ -450,7 +495,7 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
     return { needs: [missA ? idA : null, missB ? idB : null].filter((x) => x != null) }
   }
   const keep = new Set([idA, idB].filter((x) => x != null))
-  const side = { dim, packed, keep, nextUse: nextUseFrom(r.order, idA, idB) }
+  const side = { dim, packed, keep, nextUse: nextUseFrom(r.order, lowestPosition(r, call.position)) }
   const sa = resolveSide(r, idA, descA, side)
   const sb = resolveSide(r, idB, descB, side)
   const A = sa.entry
@@ -583,12 +628,13 @@ export async function matchDescriptorsGpu({ runId, idA, idB, descA, descB, dim, 
   }
   if (gpuErr) {
     destroyScratch()
-    // A failed upload or allocation may have left an invalid buffer — drop both sides and
-    // the working buffers so a later pair makes them again rather than failing on the same
-    // broken one forever.
-    evict(r, idA)
-    evict(r, idB)
+    // A failed upload or allocation may have left an invalid buffer: what this try made
+    // goes, and the working buffers, so they are made again. After the last try both sides
+    // go, rather than failing on the same broken one forever.
+    if (last || sa.fresh) evict(r, idA)
+    if (last || sb.fresh) evict(r, idB)
     releaseWorking(r)
+    if (!last) return FAILED
     throw new Error(`GPU match failed: ${gpuErr.message ?? gpuErr}${await lossDetailSoon()}`)
   }
   try {

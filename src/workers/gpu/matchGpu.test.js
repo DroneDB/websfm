@@ -15,6 +15,7 @@ function createFakeDevice() {
   let peakStaging = 0
   let waitCalls = 0
   let destroyed = 0
+  const errors = [] // what the next error scopes answer, in order
 
   const bumpStaging = (n) => {
     liveStaging += n
@@ -32,7 +33,8 @@ function createFakeDevice() {
     createComputePipeline: () => ({ getBindGroupLayout: () => ({}) }),
     createBindGroup: () => ({}),
     pushErrorScope: () => {},
-    popErrorScope: async () => null,
+    popErrorScope: async () => errors.shift() ?? null,
+    report: (...next) => errors.push(...next),
     createBuffer: ({ size }) => {
       const backing = new ArrayBuffer(size)
       return {
@@ -122,6 +124,7 @@ describe('matchGpu BAR1 staging discipline', () => {
     const tracked = promise.finally(() => {
       settled = true
     })
+    tracked.catch(() => {}) // the caller takes a rejection from the return, after the pumping
     for (let guard = 0; !settled && guard < 200; guard++) {
       await new Promise((r) => setTimeout(r, 0))
       if (fakeDevice.hasPendingGpuWork()) fakeDevice.stepGpu()
@@ -384,6 +387,45 @@ describe('matchGpu BAR1 staging discipline', () => {
     const stats = endGpuMatchRun({ runId: 'r-budget' })
     expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
     expect(stats.evictions).toBe(1)
+  })
+
+  it('tries a pair once more after a GPU error, on working buffers made again', async () => {
+    await beginGpuMatchRun({ runId: 'r-retry', cacheBudgetBytes: 128 * 2 ** 20 })
+    const bytes = new Uint8Array(200 * 128)
+    const oom = { message: 'Out of memory' }
+    fakeDevice.report(oom)
+    expect((await pairOf('r-retry', 'a', 'b', bytes, bytes)).nA).toBe(200)
+    // Sides the cache already had stay, so the second try needs nothing from the caller.
+    fakeDevice.report(oom)
+    expect((await pairOf('r-retry', 'a', 'b', null, null)).nA).toBe(200)
+    // Both tries fail (each asks its two scopes): the error is the caller's, and the sides go.
+    fakeDevice.report(oom, null, oom)
+    await expect(pairOf('r-retry', 'a', 'b', null, null)).rejects.toThrow(/Out of memory/)
+    expect(await pairOf('r-retry', 'a', 'b', null, null)).toEqual({ needs: ['a', 'b'] })
+    expect(endGpuMatchRun({ runId: 'r-retry' }).retries).toBe(3)
+  })
+
+  it('counts uses from the lowest pair still in flight, not from the pair at hand', async () => {
+    // The floor of 16 MiB holds `a` and `e` (7.3 MB each as bytes), not `b` beside them.
+    // (x, y) is unanswered when (b, x) makes room, so (a, x), before it, is still to come:
+    // `e` goes, used last, not `a`.
+    await beginGpuMatchRun({ runId: 'r-flight', cacheBudgetBytes: 0 })
+    const large = new Uint8Array(55_000 * 128)
+    const middle = new Uint8Array(20_000 * 128)
+    const small = new Uint8Array(100 * 128)
+    const order = listOf([
+      ['x', 'y'],
+      ['a', 'x'],
+      ['b', 'x'],
+      ['e', 'x'],
+    ])
+    await pairOf('r-flight', 'a', 'e', large, large, { order })
+    const common = { runId: 'r-flight', dim: 128, ratioThreshold: 0.8, crossCheck: true }
+    const first = matchDescriptorsGpu({ ...common, idA: 'x', idB: 'y', descA: small, descB: small })
+    const later = matchDescriptorsGpu({ ...common, idA: 'b', idB: 'x', descA: middle, descB: null })
+    await pumpUntilDone(Promise.all([first, later]))
+    expect(await pairOf('r-flight', 'a', 'x', null, null)).not.toHaveProperty('needs')
+    endGpuMatchRun({ runId: 'r-flight' })
   })
 
   it('makes no working buffer for a later pair that fits the ones of the run', async () => {

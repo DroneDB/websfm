@@ -4,6 +4,7 @@ import {
   parseMeshBuffer,
   transferVertexColors,
   generateMesh,
+  prepareMesh,
   meshInputCell,
   subsampleForMesh,
   predictMeshTriangles,
@@ -278,6 +279,21 @@ describe('generateMesh', () => {
     expect([...seen.wgt].sort()).toEqual([1, 4])
   })
 
+  it('samples a cloud as if its stray points had never been there', () => {
+    // A square of 12 a side, and one point far off on either side of it: the box shrinks.
+    const square = [...scatter(3000, [12, 12, 0.5])]
+    const cloudOf = (xyz) => {
+      const pos = Float32Array.from(xyz)
+      return { count: pos.length / 3, pos, nrm: Float32Array.from(pos, (_, i) => (i % 3 === 2 ? 1 : 0)) }
+    }
+    const planOf = (xyz) => prepareMesh(cloudOf(xyz), { depth: 4, mergeCell: 0.01, robustMargin: Infinity })
+    const clean = planOf(square)
+    const strays = planOf([-9, 3, 0, ...square, 4, 25, 7])
+    expect(clean.inCount).toBeLessThan(1000) // thinned
+    expect(strays.origin).toEqual(clean.origin)
+    expect(strays.sub).toEqual(clean.sub)
+  })
+
   it('scales the distance trim with the subsampled input spacing, not the dense GSD', () => {
     // Input cell 5 ≫ mergeCell 0.001: a GSD-sized radius against samples 5 apart would
     // delete nearly every vertex of the surface.
@@ -491,6 +507,16 @@ describe('subsampleForMesh', () => {
       const mag = Math.hypot(outNrm[i * 3], outNrm[i * 3 + 1], outNrm[i * 3 + 2])
       expect(mag).toBeCloseTo(1)
     }
+  })
+
+  it('adds up a cell that the points come back to, without the points left out', () => {
+    // By cell: A, B, A, A, B, B; the third and the last are left out.
+    const pos = Float32Array.from([0.25, 5.5, 0.5, 0.75, 5, 5].flatMap((x) => [x, 0, 0]))
+    const nrm = Float32Array.from([0, 1, 2, 0, 1, 2].flatMap((d) => [+(d === 0), +(d === 1), +(d === 2)]))
+    const r = subsampleForMesh(pos, nrm, 1, [0, 0, 0], Uint8Array.of(1, 1, 0, 1, 1, 0))
+    expect([...r.pos]).toEqual([0.5, 0, 0, 5.25, 0, 0])
+    expect([...r.nrm]).toEqual([1, 0, 0, 0, 1, 0])
+    expect([...r.wgt]).toEqual([2, 2])
   })
 
   it('keeps every point when cell <= 0, relative to the origin, with unit support', () => {

@@ -13,7 +13,20 @@ export default {
   noNormals:
     'No dense cloud has per-point normals, which screened Poisson requires. Build the dense cloud again (<strong>Reconstruct ▸ Dense Model</strong>) to compute them, or estimate them (<strong>Tools ▸ Point Cloud ▾ ▸ Estimate normals…</strong>), then build the mesh.',
   noCameras: 'Needs a sparse model with registered photos',
+  terrain: {
+    run: 'Build Terrain Mesh',
+    needDem: 'Needs a DEM: build one first (Reconstruct ▸ DEM)',
+    tooManyHoles:
+      'The holes of the DEM need more triangles than the limit, even with large cells. Raise the triangle limit, or fill the holes of the DEM.',
+    offer: {
+      title: 'The full mesh does not fit',
+      message:
+        'The full 3D mesh needs more memory than it can get here, at every quality. A terrain mesh can be made from the DEM instead. It is 2.5D, one height per place, so walls and overhangs are lost.{build, select, yes { The DEM is built first.} other {}}',
+      confirm: 'Make terrain mesh',
+    },
+  },
   step: {
+    terrain: 'Triangulate the DEM',
     solve: 'Solve the surface',
     trim: 'Trim',
     holes: 'Fill small holes',
@@ -22,6 +35,17 @@ export default {
     texture: 'Texture',
   },
   field: {
+    method: {
+      label: 'Mesh type',
+      hint: 'Full 3D: every side of the scene, from the dense cloud. Terrain: 2.5D, from the DEM, one height per place.',
+      full: 'Full 3D mesh',
+      terrain: 'Terrain (2.5D)',
+    },
+    terrainError: {
+      label: 'Height error',
+      unit: 'DEM cells',
+      hint: 'The largest height difference between the mesh and the DEM. Larger gives fewer triangles.',
+    },
     depth: {
       label: 'Octree depth',
       unit: 'levels',
@@ -87,6 +111,10 @@ export default {
   // A triangle count as people say it: 650 k, 1.2 M.
   tri: { n: '{n, number}', k: '{n, number} k', m: '{n, number} M' },
   effect: {
+    terrain: {
+      none: 'No DEM yet: build one first (Reconstruct ▸ DEM).',
+      on: 'Triangles are fitted to "{dem}", within {n, number} DEM cells of its heights and at most {max} triangles: flat ground gets large ones, and holes stay open. One height per place, so walls, overhangs and what is under them are lost.',
+    },
     leaves: 'leaves of {n, number} point spacings',
     about: 'about {tri} triangles',
     what: '{leaves}, {about}',
@@ -148,6 +176,8 @@ export default {
     },
   },
   short: {
+    noDem: 'no DEM',
+    terrain: '≤ {n, number} cells · ≤ {max} triangles',
     noSource: 'no dense cloud',
     autoDepth: 'auto depth · ≤ {max} triangles',
     depth: 'depth {depth, number}{auto, select, yes { (auto)} other {}} · ≈ {tri} triangles',

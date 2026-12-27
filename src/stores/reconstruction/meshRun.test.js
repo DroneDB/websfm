@@ -11,6 +11,19 @@ vi.mock('../../workers/computeClient.js', () => ({
   endIdleWorkers: () => pool.calls.push(['end idle']),
   recycleWorker: (w) => pool.calls.push(['fresh', w]),
   meshify: vi.fn(),
+  terrainMesh: async (input) => {
+    pool.calls.push(['terrain'])
+    pool.inputs.push(input)
+    return {
+      mesh: {
+        nVerts: 3,
+        count: 1,
+        pos: new Float32Array(9),
+        idx: new Uint32Array(3),
+        summary: { method: 'terrain' },
+      },
+    }
+  },
   meshPrepare: async (input, { worker }) => {
     pool.calls.push(['prepare', worker])
     pool.inputs.push(input)
@@ -31,6 +44,8 @@ vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => noti
 const { createMeshRun } = await import('./meshRun.js')
 const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js')
 const { markSolveMemory } = await import('../../core/products/meshQuality.js')
+const { memoryRefusal } = await import('../../core/memLedger.js')
+const { userError } = await import('../../core/i18n/msg.js')
 
 const task = { whole: true, input: { pos: new Float32Array(3), nrm: new Float32Array(3), wgt: new Float32Array(1) } }
 const share = (n) => {
@@ -239,5 +254,36 @@ describe('Build Mesh that makes no mesh', () => {
     expect(deps.clouds.value).toEqual(before)
     expect(deps.reconStatus.value).toBe(status)
     expect(pool.calls.at(-1)).toEqual(['end idle'])
+  })
+})
+
+describe('the terrain mesh', () => {
+  const dem = { id: 'e', kind: 'dem', name: 'DEM', width: 4, height: 4, gsd: 1, originX: 0, originY: 0, frame: {} }
+
+  it('is what a refusal of the memory plan leaves to offer, and is not made by itself', async () => {
+    pool.prepare = () => {
+      throw userError(memoryRefusal('mesh', 8 * GiB, GiB, 'mesh'))
+    }
+    const { deps, run } = setup({ mainDem: ref(dem) })
+    expect(await run.generateMesh(budget(12))).toEqual({ refused: true })
+    expect(pool.calls.flat()).not.toContain('terrain')
+    expect(deps.upsertMeshCloud).not.toHaveBeenCalled()
+  })
+
+  it('is made of the main DEM when it is asked for, and only of a DEM', async () => {
+    const settings = budget(12, { method: 'terrain', terrainError: 1, maxTriangles: 1000, colorize: true })
+    const without = setup({ mainDem: ref(null) })
+    await without.run.generateMesh(settings)
+    expect(pool.calls).toEqual([])
+
+    const { deps, run } = setup({ mainDem: ref(dem) })
+    await run.generateMesh(settings)
+    expect(pool.calls.flat()).toContain('terrain')
+    expect(pool.inputs[0]).toMatchObject({ dem: { width: 4, height: 4 }, factor: 1 })
+    expect(deps.upsertMeshCloud).toHaveBeenCalledWith(
+      expect.objectContaining({ summary: { method: 'terrain' } }),
+      expect.objectContaining({ source: dem, sourceName: 'DEM', replace: false }),
+    )
+    expect(ledger.used()).toBe(0)
   })
 })

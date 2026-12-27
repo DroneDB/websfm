@@ -255,6 +255,7 @@ export default {
     geomPass: 'a geometric-consistency pass, ',
     csf: 'Cloth simulation filter',
     classes: 'Buildings and vegetation from neighbourhood covariance features and excess green',
+    terrain: 'Right-triangulated irregular network of the DEM, a 2.5D terrain mesh',
     poisson: 'Screened Poisson surface reconstruction',
     texture: 'View selection by a Markov random field, global seam levelling',
     idw: 'Gaps filled by inverse-distance weighting',

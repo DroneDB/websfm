@@ -121,6 +121,7 @@ export default {
     fusing: 'Fusing depth maps…',
     octree: 'Building octree (depth {depth, number})…',
     multigrid: 'Solving multigrid layer {i, number}/{n, number}…',
+    terrain: 'Triangulating the DEM…',
     poisson: 'Poisson solve…',
     extracting: 'Extracting and cleaning up the surface…',
     surfaceExtracted: 'Surface extracted',

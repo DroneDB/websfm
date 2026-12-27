@@ -106,6 +106,11 @@ A triangulated surface; **textured** once the photos are painted onto it.
 _Avoid_: model, surface (for the mesh itself)
 _German_: Mesh; texturiertes Mesh
 
+**Terrain mesh**:
+A 2.5D mesh of the DEM, one height per place; the other one is the **full (3D) mesh**.
+_Avoid_: TIN, height-field mesh
+_German_: Gelände-Mesh
+
 **DEM**:
 Any elevation raster. **DSM** when it includes buildings and trees, **DTM** for bare
 earth, when the difference matters.

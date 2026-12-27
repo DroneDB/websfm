@@ -443,6 +443,8 @@ export const WORKFLOW_BLOCKS = [
     { preset: 'medium', ...MESH_DEFAULTS },
     [
       { key: 'preset', label: 'Preset', type: 'select', options: PRESETS },
+      // 'terrain' needs a DEM (a Build DEM block before this one, or one in the project).
+      { key: 'method', label: 'Mesh type', type: 'select', options: ['full', 'terrain'] },
       { key: 'depth', label: 'Octree depth (0 = auto)', type: 'number' },
       { key: 'maxTriangles', label: 'Triangle limit (auto depth)', type: 'number' },
       { key: 'trim', label: 'Surface trimming', type: 'select', options: ['off', 'gentle', 'strong'] },
@@ -454,6 +456,7 @@ export const WORKFLOW_BLOCKS = [
       { key: 'replaceMain', label: 'Replace the main mesh', type: 'boolean' },
     ],
     [
+      { key: 'terrainError', type: 'number' },
       { key: 'leafSpacings', type: 'number' },
       { key: 'screening', type: 'number' },
       { key: 'tiles', type: 'select', options: ['auto', 'off'] },

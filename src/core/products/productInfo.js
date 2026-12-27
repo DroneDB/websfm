@@ -43,11 +43,9 @@ const tagged = (what, tags) => {
  * @returns {{ title: string|object, rows: { id: string, label: object, value: string|object }[] }}
  */
 export function cloudInfo(cloud, ctx = {}) {
+  const kind = cloud.meshSummary?.method === 'terrain' ? P('kind.terrainMesh') : cloudKind(cloud.kind)
   const rows = [
-    row(
-      'type',
-      tagged(cloudKind(cloud.kind), [ctx.isMain && 'main', cloud.imported && 'imported', cloud.derived && 'derived']),
-    ),
+    row('type', tagged(kind, [ctx.isMain && 'main', cloud.imported && 'imported', cloud.derived && 'derived'])),
     row('outdated', ctx.outdated ? capitalised(ctx.outdated) : null),
   ]
   if (cloud.kind === 'sparse') rows.push(...sparseRows(cloud, ctx))
@@ -101,6 +99,8 @@ function meshRows(cloud) {
     row('source', s?.sourceName ?? null),
     row('octreeDepth', s?.depth != null ? num(s.depth) : null),
     row('trim', s?.trim ?? null),
+    // A terrain mesh: how far in height its surface may be from the DEM.
+    row('heightError', s?.method === 'terrain' ? sig(s.maxError, 3, s.unit === 'model' ? '' : (s.unit ?? '')) : null),
     row('buildTime', s?.totalMs ? P('seconds', { v: s.totalMs / 1000 }) : null),
   ]
 }

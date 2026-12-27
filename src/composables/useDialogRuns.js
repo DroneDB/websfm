@@ -180,7 +180,8 @@ export function useDialogRuns({
     await runGenerateOrtho(settings)
   }
   async function onMeshRun(settings) {
-    startRunTime('mesh')
+    // A terrain mesh takes seconds: its time would mislead the full mesh's estimate.
+    if (settings.method !== 'terrain') startRunTime('mesh')
     meshOpen.value = false
     await runGenerateMesh(settings)
   }

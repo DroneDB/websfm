@@ -653,6 +653,8 @@ const exportingFootprints = computed(
       :sources="meshSources"
       :default-source-id="meshSource?.id ?? null"
       :output="reconstructionStore.outputPlan('mesh')"
+      :dem-name="reconstructionStore.dem?.name ?? null"
+      :terrain-output="reconstructionStore.outputPlan('mesh', 'terrain')"
       :depth-basis-of="reconstructionStore.meshDepthInputs"
       :camera-count="enabledCameras.cameras"
       @close="meshOpen = false"

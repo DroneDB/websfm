@@ -547,10 +547,20 @@ export function usePipeline({
       () => cancelWorkers('mesh cancelled'),
       { indeterminate: true, source: 'Products' },
       async () => {
-        await generateMesh(settings, report)
-        return finishRun()
+        const made = await generateMesh(settings, report)
+        const done = await finishRun()
+        // The full mesh's memory plan refused every quality: the terrain mesh is offered,
+        // and made only on the user's word.
+        if (made?.refused) guards?.offerTerrain((demSettings) => runTerrainMesh(settings, demSettings))
+        return done
       },
     )
+  }
+  // The offered terrain mesh, beside whatever mesh there is; with `demSettings`, a DEM is
+  // built for it first.
+  async function runTerrainMesh(settings, demSettings) {
+    if (demSettings && (await runGenerateDem(demSettings)).cancelled) return
+    await runGenerateMesh({ ...settings, method: 'terrain', replaceMain: false })
   }
 
   // Tools — cloud editing (crop / filter / merge / 3D-viewer selection). Single worker call, same

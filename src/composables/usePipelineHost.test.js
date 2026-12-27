@@ -41,6 +41,7 @@ function open(n, { limits = LIMITS, dispatch } = {}) {
     depth: vi.spyOn(recon, 'computeDepthMaps').mockResolvedValue(),
     sparse: vi.spyOn(recon, 'reconstruct').mockResolvedValue(),
     mesh: vi.spyOn(recon, 'generateMesh').mockResolvedValue(),
+    dem: vi.spyOn(recon, 'generateDem').mockResolvedValue(),
   }
   return { projects, runs, ...usePipelineHost({ dispatch }) }
 }
@@ -79,6 +80,32 @@ describe('a step that does not fit', () => {
     expect(confirmDialog).not.toHaveBeenCalled()
     expect(runs.sparse).not.toHaveBeenCalled()
     expect(pipeline.progressOpen.value).toBe(false)
+  })
+
+  it('offers the terrain mesh for a full mesh no quality holds, and makes it on a yes only', async () => {
+    const { pipeline, runs } = open(10, { limits: null })
+    runs.mesh.mockResolvedValueOnce({ refused: true })
+    await pipeline.runGenerateMesh({ method: 'full' })
+    await vi.waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce())
+    expect(runs.mesh).toHaveBeenCalledOnce()
+
+    runs.mesh.mockResolvedValueOnce({ refused: true })
+    confirmDialog.mockResolvedValueOnce(true)
+    await pipeline.runGenerateMesh({ method: 'full', replaceMain: true })
+    // There is no DEM yet, so it is built first; the full mesh stays.
+    await vi.waitFor(() => expect(runs.mesh).toHaveBeenCalledTimes(3))
+    expect(runs.dem).toHaveBeenCalledOnce()
+    expect(runs.mesh.mock.calls[2][0]).toMatchObject({ method: 'terrain', replaceMain: false })
+  })
+
+  it('makes no terrain mesh by itself when a workflow runs', async () => {
+    const { pipeline, workflow, runs } = open(10, { limits: null })
+    workflow.workflowRunner.running.value = true
+    runs.mesh.mockResolvedValue({ refused: true })
+    await pipeline.runGenerateMesh({ method: 'full' })
+    expect(confirmDialog).not.toHaveBeenCalled()
+    expect(runs.mesh).toHaveBeenCalledOnce()
+    expect(runs.dem).not.toHaveBeenCalled()
   })
 
   it('runs as before in a project without limits', async () => {

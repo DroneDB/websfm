@@ -27,6 +27,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { isSharedArray, postableCopy, transferList } from '../../core/bigArray.js'
 import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memory.js'
 import { withoutBudget } from '../../core/memLedger.js'
+import { createTerrainRun } from './terrainRun.js'
 
 // The bar's share of the surface when the run textures the mesh too; the texture takes
 // the rest. The two take about as long (an object of 6,000 triangles: 2.2 s and 2.0 s).
@@ -39,6 +40,7 @@ export function createMeshRun({
   clouds,
   denseSummary,
   log,
+  mainDem = null,
   mainSparseCloud = null,
   meshSource,
   meshSources,
@@ -96,6 +98,7 @@ export function createMeshRun({
   // `heldWithin`: a budget that is one step's working memory has never been the tiles' alone.
   // The texture's it has been, so that keeps what a run of its own would get.
   const generateMesh = (settings = {}, onProgress) => {
+    if (settings.method === 'terrain') return generateTerrainMesh(settings, onProgress)
     const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
     const options = { source: 'Products', heldWithin: true, takesFree: true }
     return withMemoryStep('mesh', settings, options, (step) =>
@@ -213,36 +216,14 @@ export function createMeshRun({
         reconStatus.value = 'done'
         return
       }
-      // Build Mesh ▸ Texture: the photo texture baked onto this mesh before it is kept, so
-      // the run makes one textured mesh. Without one (no registered photo, or the bake
-      // failed) the mesh keeps its vertex colours.
-      if (texture && !photos)
-        log('Mesh: no texture, as no photo is registered (no sparse model): vertex colours only', 'info', 'Products')
-      const baked = textured
-        ? await textureMeshRun(mesh, texture, progressShare(onProgress, surfaceShare, 1 - surfaceShare, 'texture'))
-        : null
-      const built = upsertMeshCloud(baked ? { ...baked.mesh, summary: mesh.summary } : mesh, {
-        sourceId: dense.id,
-        sourceName: dense.name ?? null,
-        settings: meshSettings,
-        replace: !!replaceMain,
-        ...(baked
-          ? {
-              uv: baked.mesh.uv,
-              texture: baked.texture,
-              textureSummary: { ...baked.summary, settings: withoutBudget(texture) },
-            }
-          : {}),
+      await keepMesh(mesh, {
+        tRun,
+        photos,
+        texture,
+        onProgress: textured ? progressShare(onProgress, surfaceShare, 1 - surfaceShare, 'texture') : null,
+        from: dense,
+        run: { settings: meshSettings, replace: !!replaceMain },
       })
-      reconStatus.value = 'done'
-      log(
-        `Mesh "${built.name}": ${mesh.count.toLocaleString('en')} triangles from "${dense.name}"` +
-          (baked ? `, textured on ${pluralize(baked.texture.pages.length, 'page')}` : '') +
-          ` in ${((performance.now() - tRun) / 1000).toFixed(1)} s`,
-        'success',
-        'Products',
-      )
-      await save()
     } catch (err) {
       if (cancelled(err, 'Mesh')) return
       const need = solveMemoryNeed(err)
@@ -251,9 +232,43 @@ export function createMeshRun({
           'depth, or set a Region around part of the scene'
         : (err?.message ?? err)
       log(`Mesh failed: ${why}`, 'error', 'Products')
-      showRefusal(err)
+      // Refused for want of memory: the pipeline then offers the terrain mesh.
+      const refused = showRefusal(err) || !!need
       reconStatus.value = 'error'
+      return refused ? { refused: true } : undefined
     }
+  }
+
+  // What both kinds of mesh end with: the photo texture baked onto `mesh` before it is
+  // kept, so the run makes one textured mesh. Without one (no registered photo, or the
+  // bake failed) the mesh keeps its vertex colours. `from`: the record it was made from.
+  async function keepMesh(mesh, { tRun, photos, texture, onProgress, from, run }) {
+    if (texture && !photos)
+      log('Mesh: no texture, as no photo is registered (no sparse model): vertex colours only', 'info', 'Products')
+    const baked =
+      texture && photos && textureForMesh ? await textureMeshRun(mesh, texture, onProgress ?? undefined) : null
+    const built = upsertMeshCloud(baked ? { ...baked.mesh, summary: mesh.summary } : mesh, {
+      sourceId: from.id,
+      sourceName: from.name ?? null,
+      source: from,
+      ...run,
+      ...(baked
+        ? {
+            uv: baked.mesh.uv,
+            texture: baked.texture,
+            textureSummary: { ...baked.summary, settings: withoutBudget(texture) },
+          }
+        : {}),
+    })
+    reconStatus.value = 'done'
+    log(
+      `Mesh "${built.name}": ${mesh.count.toLocaleString('en')} triangles from "${from.name}"` +
+        (baked ? `, textured on ${pluralize(baked.texture.pages.length, 'page')}` : '') +
+        ` in ${((performance.now() - tRun) / 1000).toFixed(1)} s`,
+      'success',
+      'Products',
+    )
+    await save()
   }
 
   // The texture step of Build Mesh: the mesh's photo texture, or null when it keeps its
@@ -423,6 +438,20 @@ export function createMeshRun({
     if (failed) throw failed
     return results
   }
+
+  const generateTerrainMesh = createTerrainRun({
+    cancelled,
+    clouds,
+    denseSummary,
+    keepMesh,
+    log,
+    mainDem,
+    mainSparseCloud,
+    meshSource,
+    reconStatus,
+    textures: !!textureForMesh,
+    withLodBuildsHeld,
+  })
 
   return { generateMesh, meshDepthInputs }
 }

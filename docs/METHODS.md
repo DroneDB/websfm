@@ -2469,6 +2469,27 @@ cleanup below is part of the method.
   exact B-spline refinement (`B_{2w} = Σ [1,3,3,1]/8 · B_w` per axis). The coefficients
   agree with the original to 10⁻¹² relative, at about 15× the speed.
 
+**Terrain mesh (2.5D)** (`method: terrain`; `core/products/terrainMesh.js`, one worker):
+a triangulation of the main DEM, chosen by the user and offered when the memory plan of
+the full mesh refuses every depth; never made in its place unasked. It is a
+right-triangulated irregular network (Evans, Kirkpatrick & Townsend 2001): a right
+isosceles triangle splits at the middle of its hypotenuse, from root squares of 512 cells
+whose diagonals alternate. The error of a triangle is the largest height difference
+between its plane and every cell centre it covers, so the bound holds for each cell (the
+midpoint difference alone would not bound it); a vertex takes the larger error of its two
+triangles and of the vertices below it, which makes the split decision conforming across
+triangles and root squares. A triangle that covers cells and holes has an infinite error,
+so it splits down to the cells, and a triangle with a corner in a hole is left out. The
+bound starts at `terrainError` DEM cells and is raised, by bisection on the triangle
+count, to stay within `maxTriangles`; where the outlines of the holes alone pass the
+limit, or memory asks for it, cells of 2ᵏ DEM cells a side are meshed (the mean of the
+cells with a height, where at least half have one). Vertices are cell centres, carried
+from the DEM's frame into the model's, so CRS, origin and units are those of the full
+mesh; colours come from the dense cloud and the texture from the photos, as for the full
+mesh. The DEM is read one row of root squares at a time; beside it the run holds 5 bytes a
+cell, which the memory ledger plans. It keeps one height per place: walls, overhangs and
+what is under them are lost.
+
 ### 8.6 Point-cloud, mesh and raster tools
 
 Post-processing of a finished product (Tools tab); every edit makes a new cloud or mesh and
@@ -2880,6 +2901,7 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Galliani, S., Lasinger, K. & Schindler, K. (2015). Massively parallel multiview stereopsis by surface normal diffusion. IEEE International Conference on Computer Vision (ICCV). https://doi.org/10.1109/ICCV.2015.106
 - George, A. & Liu, J. W. H. (1979). An implementation of a pseudoperipheral node finder. ACM Transactions on Mathematical Software 5(3), 284–295. https://doi.org/10.1145/355841.355845
 - Graves, A., Fernández, S., Gomez, F. & Schmidhuber, J. (2006). Connectionist temporal classification: labelling unsegmented sequence data with recurrent neural networks. International Conference on Machine Learning (ICML), 369–376. https://doi.org/10.1145/1143844.1143891
+- Evans, W., Kirkpatrick, D. & Townsend, G. (2001). Right-triangulated irregular networks. Algorithmica 30, 264–286. https://doi.org/10.1007/s00453-001-0006-x
 - Garland, M. & Heckbert, P. S. (1997). Surface simplification using quadric error metrics. SIGGRAPH 97, 209–216. https://doi.org/10.1145/258734.258849
 - Garrido-Jurado, S., Muñoz-Salinas, R., Madrid-Cuevas, F. J. & Marín-Jiménez, M. J. (2014). Automatic generation and detection of highly reliable fiducial markers under occlusion. Pattern Recognition 47(6), 2280–2292. https://doi.org/10.1016/j.patcog.2014.01.005
 - Hartley, R. & Zisserman, A. (2004). Multiple View Geometry in Computer Vision (2nd edition). Cambridge University Press. https://doi.org/10.1017/CBO9780511811685

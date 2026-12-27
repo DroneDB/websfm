@@ -389,6 +389,13 @@ export const REFERENCES = {
     venue: 'ACM Transactions on Graphics 32(3), 29',
     doi: '10.1145/2487228.2487237',
   },
+  evans2001: {
+    authors: ['William Evans', 'David Kirkpatrick', 'Gregg Townsend'],
+    year: 2001,
+    title: 'Right-triangulated irregular networks',
+    venue: 'Algorithmica 30, 264–286',
+    doi: '10.1007/s00453-001-0006-x',
+  },
   garland1997: {
     authors: ['Michael Garland', 'Paul S. Heckbert'],
     year: 1997,

@@ -27,6 +27,7 @@ export default {
   refusedOver: 'Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
   reduced: '{change}, damit der Schritt in den Speicher passt: {need} nötig, {available} verfügbar.',
   change: {
+    terrainCell: 'Das Gelände-Mesh nimmt Zellen von {factor, number} DEM-Zellen je Seite',
     depthSize: 'Die Tiefenkarten werden mit {px, number} px statt {asked, number} px berechnet',
     depthTiles: 'Jede Tiefenkarte wird in Kacheln berechnet, was sie leicht verändern kann',
     fusionCell: 'Die dichte Punktwolke bekommt einen gröberen Punktabstand, das {scale}-Fache der Bodenauflösung',
@@ -54,6 +55,8 @@ export default {
     storage:
       'Geben Sie Speicherplatz frei, zum Beispiel durch Löschen eines Projekts, oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), damit weniger Fotos eine Datei brauchen.',
     mesh: 'Setzen Sie eine Region um einen Teil der Szene oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
+    terrain:
+      'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen) oder rechnen Sie das DEM mit größeren Zellen.',
     texture:
       'Dezimieren Sie das Mesh, verwenden Sie kleinere Seiten oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     sparse:

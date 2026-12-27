@@ -486,6 +486,10 @@ export default {
   },
   // An option a field words its own way (by the field's key), before opt.
   optIn: {
+    method: {
+      full: 'Full 3D, from the dense cloud',
+      terrain: 'Terrain (2.5D), from the DEM',
+    },
     refine: {
       best: 'Best lens model (by BIC)',
     },

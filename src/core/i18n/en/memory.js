@@ -28,6 +28,7 @@ export default {
   refusedOver: 'It needs about {need} of memory and {available} is available. {remedy}',
   reduced: '{change}, so that the step fits in memory: {need} needed, {available} available.',
   change: {
+    terrainCell: 'The terrain mesh uses cells of {factor, number} DEM cells a side',
     depthSize: 'Depth maps are made at {px, number} px instead of {asked, number} px',
     depthTiles: 'Each depth map is computed in tiles, which can change it slightly',
     fusionCell: 'The dense cloud gets a coarser point spacing, {scale} times the ground sample',
@@ -52,6 +53,7 @@ export default {
     storage:
       'Free storage, for example by deleting a project, or raise the memory budget (Settings, Compute tab), so that fewer photos need a file.',
     mesh: 'Set a Region around part of the scene, or raise the memory budget (Settings, Compute tab).',
+    terrain: 'Raise the memory budget (Settings, Compute tab), or build the DEM with a coarser cell size.',
     texture: 'Decimate the mesh, use smaller pages, or raise the memory budget (Settings, Compute tab).',
     sparse: 'Use fewer photos or fewer keypoints per photo, or raise the memory budget (Settings, Compute tab).',
   },

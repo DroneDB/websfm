@@ -643,6 +643,12 @@ export const VIDEO_IMPORT_DEFAULTS = {
 // samples. `distanceTrim` is the older proximity trim (× the input sample spacing;
 // 0 = off), kept as an advanced option.
 export const MESH_DEFAULTS = {
+  // 'full': screened Poisson over the dense cloud. 'terrain': 2.5D, a triangulation of the
+  // main DEM (products/terrainMesh.js), made only where it is asked for.
+  method: 'full',
+  // Terrain: the largest height difference to the DEM, in DEM cells; raised where the
+  // triangle limit asks for it.
+  terrainError: 1,
   // Octree depth (detail vs time and memory); 0 = Auto (products/mesh.js autoMeshDepth):
   // leaves of about `leafSpacings` point spacings, lowered until the mesh has at most
   // about `maxTriangles`. A depth set by hand is still lowered when the cloud can't use it.

@@ -20,7 +20,7 @@ const DETECTORS = {
  *   detector?: string|null, matcher?: string|null, verifier?: string|null, pairing?: string|null,
  *   sparse?: boolean, fisheye?: boolean, georef?: boolean, demHold?: boolean, dense?: boolean,
  *   denseViewSelection?: string|null, densePlanarPrior?: boolean, denseGeomPass?: boolean,
- *   mesh?: boolean, textured?: boolean, dem?: boolean, demFill?: string|null,
+ *   mesh?: boolean, terrainMesh?: boolean, textured?: boolean, dem?: boolean, demFill?: string|null,
  *   coregistration?: { horizontal?: boolean, vertical?: boolean, tilt?: string }|null,
  *   ortho?: { blend?: string, seamline?: string, seamBlend?: string, colourBalance?: boolean }|null,
  *   groundClassified?: boolean, aboveGroundClassified?: boolean,
@@ -79,6 +79,7 @@ export function methodsUsed(f = {}, lang = 'en') {
   if (f.groundClassified) push('ground', say('csf'), ['zhang2016'])
   if (f.aboveGroundClassified) push('classes', say('classes'), ['weinmann2015', 'woebbecke1995'])
   if (f.mesh) push('mesh', say('poisson'), ['kazhdan2013'])
+  if (f.terrainMesh) push('mesh', say('terrain'), ['evans2001'])
   if (f.textured) push('texture', say('texture'), ['waechter2014'])
   if (f.dem && f.demFill === 'idw') push('dem', say('idw'), ['shepard1968'])
   if (f.coregistration) {

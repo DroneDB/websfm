@@ -46,6 +46,10 @@ const props = defineProps({
   depthBasisOf: { type: Function, default: null },
   // The registered photos the Texture step bakes from (0: it is not used).
   cameraCount: { type: Number, default: 0 },
+  // The main DEM's name, which a terrain mesh is made from, and what step Output adds or
+  // replaces then.
+  demName: { type: String, default: null },
+  terrainOutput: { type: Object, default: null },
 })
 const emit = defineEmits(['close', 'run'])
 
@@ -53,6 +57,11 @@ const emit = defineEmits(['close', 'run'])
 const dialog = useDialogSettings('mesh', MESH_DEFAULTS)
 const settings = dialog.settings
 const { id: sourceId, item: source } = useSourcePick(() => props.sources, { initialId: props.defaultSourceId })
+const terrain = computed(() => settings.value.method === 'terrain')
+const METHOD_OPTIONS = computed(() => [
+  { id: 'full', label: t('mesh.field.method.full') },
+  { id: 'terrain', label: t('mesh.field.method.terrain') },
+])
 const sourceLabel = (s) =>
   t('common.sourceOption.cloud', {
     name: s.name,
@@ -79,6 +88,7 @@ const effects = computed(() => {
     source: source.value && { name: source.value.name, count: source.value.count },
     basis: basis.value,
     cameras: props.cameraCount,
+    dem: props.demName,
   }
   return withShorts(meshEffects(settings.value, project), meshShorts(settings.value, project))
 })
@@ -96,20 +106,23 @@ const TRIM_OPTIONS = computed(() => [
 // Run stays disabled while a field is blank or out of range (rules = the inputs'
 // own min/max/step); the floater size is only checked while that cleanup is on.
 const f = (k, part = 'label') => ({ key: `mesh.field.${k}.${part}` })
-const numbers = computed(() =>
-  checkNumberFields(settings.value, {
-    depth: { ...R.depth, label: f('depth') },
-    leafSpacings: { ...R.leafSpacings, label: f('leafSpacings'), when: !(settings.value.depth > 0) },
+// Only the fields of the chosen surface are checked.
+const numbers = computed(() => {
+  const full = !terrain.value
+  return checkNumberFields(settings.value, {
+    terrainError: { ...R.terrainError, label: f('terrainError'), when: !full },
+    depth: { ...R.depth, label: f('depth'), when: full },
+    leafSpacings: { ...R.leafSpacings, label: f('leafSpacings'), when: full && !(settings.value.depth > 0) },
     maxTriangles: {
       ...R.maxTriangles,
       label: f('maxTriangles'),
-      when: !(settings.value.depth > 0),
+      when: !full || !(settings.value.depth > 0),
     },
-    screening: { ...R.screening, label: f('screening') },
-    minPiecePct: { ...R.minPiecePct, label: f('minPiecePct'), when: settings.value.removeFloaters },
-    distanceTrim: { ...R.distanceTrim, label: f('distanceTrim') },
-  }),
-)
+    screening: { ...R.screening, label: f('screening'), when: full },
+    minPiecePct: { ...R.minPiecePct, label: f('minPiecePct'), when: full && settings.value.removeFloaters },
+    distanceTrim: { ...R.distanceTrim, label: f('distanceTrim'), when: full },
+  })
+})
 
 // The machine's whole memory limit (Settings ▸ Compute): how many tiles solve at once.
 // The Texture step also takes the WebGPU depth pass and the memory gate its page count obeys.
@@ -120,13 +133,12 @@ const TEXTURE_QUALITY = computed(() => [
   { id: 'medium', label: t('textureMesh.preset.medium.label') },
   { id: 'low', label: t('textureMesh.preset.low.label') },
 ])
-const runReason = computed(() =>
-  !source.value
-    ? t('common.need.denseCloud')
-    : numbers.value.valid
-      ? null
-      : t('common.invalidNumbers', { fields: numbers.value.invalid.map((x) => x.label) }),
-)
+const runReason = computed(() => {
+  if (terrain.value) {
+    if (!props.demName) return t('mesh.terrain.needDem')
+  } else if (!source.value) return t('common.need.denseCloud')
+  return numbers.value.valid ? null : t('common.invalidNumbers', { fields: numbers.value.invalid.map((x) => x.label) })
+})
 
 function run() {
   dialog.remember()
@@ -149,141 +161,74 @@ provideStepLayout('mesh')
     <template #actions>
       <SettingsPresetsMenu :dialog="dialog" />
     </template>
-    <WarnBox v-if="!sources.length && !hasDense"><I18nText k="mesh.noDense" /></WarnBox>
-    <WarnBox v-else-if="!sources.length"><I18nText k="mesh.noNormals" /></WarnBox>
+    <SettingsField :hint="t('mesh.field.method.hint')">
+      <template #label
+        ><FieldHelp op="mesh" param="method">{{ t('mesh.field.method.label') }}</FieldHelp></template
+      >
+      <SegmentedControl v-model="settings.method" :options="METHOD_OPTIONS" />
+    </SettingsField>
 
-    <SourcePicker
-      v-if="sources.length"
-      id="mesh-source"
-      v-model="sourceId"
-      variant="inline"
-      :items="sources"
-      :option-label="sourceLabel"
-    />
+    <template v-if="!terrain">
+      <WarnBox v-if="!sources.length && !hasDense"><I18nText k="mesh.noDense" /></WarnBox>
+      <WarnBox v-else-if="!sources.length"><I18nText k="mesh.noNormals" /></WarnBox>
+
+      <SourcePicker
+        v-if="sources.length"
+        id="mesh-source"
+        v-model="sourceId"
+        variant="inline"
+        :items="sources"
+        :option-label="sourceLabel"
+      />
+    </template>
 
     <PresetCards :model-value="activePreset" :base-id="baseId" :presets="MESH_PRESET_META" @select="selectPreset" />
 
-    <SettingsStep step="1" :title="t('mesh.step.solve')" :effect="effects.solve" :more="settings.depth > 0 ? 3 : 5">
-      <template #tuning>
-        <SettingsField label-for="mesh-depth" :unit="t('mesh.field.depth.unit')" :hint="t('mesh.field.depth.hint')">
-          <template #label>
-            <FieldHelp op="mesh" param="depth" :value="settings.depth" :default-value="MESH_DEFAULTS.depth">{{
-              t('mesh.field.depth.label')
-            }}</FieldHelp>
-          </template>
-          <input
-            v-bind="inputRange(R.depth)"
-            id="mesh-depth"
-            v-model.number="settings.depth"
-            :aria-invalid="numbers.bad.depth"
-            type="number"
-            class="field-input"
-          />
-        </SettingsField>
-        <template v-if="!(settings.depth > 0)">
-          <SettingsField
-            label-for="mesh-leaf"
-            :unit="t('mesh.field.leafSpacings.unit')"
-            :hint="t('mesh.field.leafSpacings.hint')"
-          >
-            <template #label>
-              <FieldHelp
-                op="mesh"
-                param="leafSpacings"
-                :value="settings.leafSpacings"
-                :default-value="MESH_DEFAULTS.leafSpacings"
-                >{{ t('mesh.field.leafSpacings.label') }}</FieldHelp
-              >
-            </template>
-            <input
-              v-bind="inputRange(R.leafSpacings)"
-              id="mesh-leaf"
-              v-model.number="settings.leafSpacings"
-              :aria-invalid="numbers.bad.leafSpacings"
-              type="number"
-              class="field-input"
-            />
-          </SettingsField>
-          <SettingsField
-            label-for="mesh-maxtri"
-            :unit="t('mesh.field.maxTriangles.unit')"
-            :hint="t('mesh.field.maxTriangles.hint')"
-          >
-            <template #label>
-              <FieldHelp
-                op="mesh"
-                param="maxTriangles"
-                :value="settings.maxTriangles"
-                :default-value="MESH_DEFAULTS.maxTriangles"
-                >{{ t('mesh.field.maxTriangles.label') }}</FieldHelp
-              >
-            </template>
-            <input
-              v-bind="inputRange(R.maxTriangles)"
-              id="mesh-maxtri"
-              v-model.number="settings.maxTriangles"
-              :aria-invalid="numbers.bad.maxTriangles"
-              type="number"
-              class="field-input"
-            />
-          </SettingsField>
-        </template>
-        <SettingsField label-for="mesh-screen" :hint="t('mesh.field.screening.hint')">
-          <template #label
-            ><FieldHelp
-              op="mesh"
-              param="screening"
-              :value="settings.screening"
-              :default-value="MESH_DEFAULTS.screening"
-              >{{ t('mesh.field.screening.label') }}</FieldHelp
-            ></template
-          >
-          <input
-            v-bind="inputRange(R.screening)"
-            id="mesh-screen"
-            v-model.number="settings.screening"
-            :aria-invalid="numbers.bad.screening"
-            type="number"
-            class="field-input"
-          />
-        </SettingsField>
-        <SettingsField :hint="t('mesh.field.tiles.hint')">
-          <template #label
-            ><FieldHelp op="mesh" param="tiles">{{ t('mesh.field.tiles.label') }}</FieldHelp></template
-          >
-          <SegmentedControl v-model="settings.tiles" :options="TILE_OPTIONS" />
-        </SettingsField>
-      </template>
-    </SettingsStep>
-
-    <SettingsStep step="2" :title="t('mesh.step.trim')" :effect="effects.trim" :more="1">
-      <SettingsField :hint="t('mesh.field.trim.hint')">
+    <SettingsStep v-if="terrain" step="1" :title="t('mesh.step.terrain')" :effect="effects.terrain" :more="1">
+      <SettingsField
+        label-for="mesh-maxtri"
+        :unit="t('mesh.field.maxTriangles.unit')"
+        :hint="t('mesh.field.maxTriangles.hint')"
+      >
         <template #label
-          ><FieldHelp op="mesh" param="trim">{{ t('mesh.field.trim.label') }}</FieldHelp></template
+          ><FieldHelp
+            op="mesh"
+            param="maxTriangles"
+            :value="settings.maxTriangles"
+            :default-value="MESH_DEFAULTS.maxTriangles"
+            >{{ t('mesh.field.maxTriangles.label') }}</FieldHelp
+          ></template
         >
-        <SegmentedControl v-model="settings.trim" :options="TRIM_OPTIONS" />
+        <input
+          v-bind="inputRange(R.maxTriangles)"
+          id="mesh-maxtri"
+          v-model.number="settings.maxTriangles"
+          :aria-invalid="numbers.bad.maxTriangles"
+          type="number"
+          class="field-input"
+        />
       </SettingsField>
 
       <template #tuning>
         <SettingsField
-          label-for="mesh-dist"
-          :unit="t('mesh.field.distanceTrim.unit')"
-          :hint="t('mesh.field.distanceTrim.hint')"
+          label-for="mesh-terrain-error"
+          :unit="t('mesh.field.terrainError.unit')"
+          :hint="t('mesh.field.terrainError.hint')"
         >
           <template #label
             ><FieldHelp
               op="mesh"
-              param="distanceTrim"
-              :value="settings.distanceTrim"
-              :default-value="MESH_DEFAULTS.distanceTrim"
-              >{{ t('mesh.field.distanceTrim.label') }}</FieldHelp
+              param="terrainError"
+              :value="settings.terrainError"
+              :default-value="MESH_DEFAULTS.terrainError"
+              >{{ t('mesh.field.terrainError.label') }}</FieldHelp
             ></template
           >
           <input
-            v-bind="inputRange(R.distanceTrim)"
-            id="mesh-dist"
-            v-model.number="settings.distanceTrim"
-            :aria-invalid="numbers.bad.distanceTrim"
+            v-bind="inputRange(R.terrainError)"
+            id="mesh-terrain-error"
+            v-model.number="settings.terrainError"
+            :aria-invalid="numbers.bad.terrainError"
             type="number"
             class="field-input"
           />
@@ -291,70 +236,206 @@ provideStepLayout('mesh')
       </template>
     </SettingsStep>
 
-    <SettingsStep step="3" :title="t('mesh.step.holes')" :effect="effects.holes" :inactive="settings.trim === 'off'">
-      <SettingsField v-if="settings.trim !== 'off'" :hint="t('mesh.field.fillHoles.hint')">
-        <template #label
-          ><FieldHelp
-            op="mesh"
-            param="fillHoles"
-            :value="settings.fillHoles"
-            :default-value="MESH_DEFAULTS.fillHoles"
-            >{{ t('mesh.field.fillHoles.label') }}</FieldHelp
-          ></template
-        >
-        <label class="checkbox-row"
-          ><input v-model="settings.fillHoles" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
-        >
-      </SettingsField>
-    </SettingsStep>
-
-    <SettingsStep
-      step="4"
-      :title="t('mesh.step.floaters')"
-      :effect="effects.floaters"
-      :inactive="!settings.removeFloaters"
-      :more="settings.removeFloaters ? 1 : 0"
-    >
-      <SettingsField :hint="t('mesh.field.removeFloaters.hint')">
-        <template #label
-          ><FieldHelp
-            op="mesh"
-            param="removeFloaters"
-            :value="settings.removeFloaters"
-            :default-value="MESH_DEFAULTS.removeFloaters"
-            >{{ t('mesh.field.removeFloaters.label') }}</FieldHelp
-          ></template
-        >
-        <label class="checkbox-row"
-          ><input v-model="settings.removeFloaters" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
-        >
-      </SettingsField>
-
-      <template #tuning>
-        <template v-if="settings.removeFloaters">
-          <SettingsField label-for="mesh-minpiece" unit="%" :hint="t('mesh.field.minPiecePct.hint')">
+    <template v-else>
+      <SettingsStep step="1" :title="t('mesh.step.solve')" :effect="effects.solve" :more="settings.depth > 0 ? 3 : 5">
+        <template #tuning>
+          <SettingsField label-for="mesh-depth" :unit="t('mesh.field.depth.unit')" :hint="t('mesh.field.depth.hint')">
+            <template #label>
+              <FieldHelp op="mesh" param="depth" :value="settings.depth" :default-value="MESH_DEFAULTS.depth">{{
+                t('mesh.field.depth.label')
+              }}</FieldHelp>
+            </template>
+            <input
+              v-bind="inputRange(R.depth)"
+              id="mesh-depth"
+              v-model.number="settings.depth"
+              :aria-invalid="numbers.bad.depth"
+              type="number"
+              class="field-input"
+            />
+          </SettingsField>
+          <template v-if="!(settings.depth > 0)">
+            <SettingsField
+              label-for="mesh-leaf"
+              :unit="t('mesh.field.leafSpacings.unit')"
+              :hint="t('mesh.field.leafSpacings.hint')"
+            >
+              <template #label>
+                <FieldHelp
+                  op="mesh"
+                  param="leafSpacings"
+                  :value="settings.leafSpacings"
+                  :default-value="MESH_DEFAULTS.leafSpacings"
+                  >{{ t('mesh.field.leafSpacings.label') }}</FieldHelp
+                >
+              </template>
+              <input
+                v-bind="inputRange(R.leafSpacings)"
+                id="mesh-leaf"
+                v-model.number="settings.leafSpacings"
+                :aria-invalid="numbers.bad.leafSpacings"
+                type="number"
+                class="field-input"
+              />
+            </SettingsField>
+            <SettingsField
+              label-for="mesh-maxtri"
+              :unit="t('mesh.field.maxTriangles.unit')"
+              :hint="t('mesh.field.maxTriangles.hint')"
+            >
+              <template #label>
+                <FieldHelp
+                  op="mesh"
+                  param="maxTriangles"
+                  :value="settings.maxTriangles"
+                  :default-value="MESH_DEFAULTS.maxTriangles"
+                  >{{ t('mesh.field.maxTriangles.label') }}</FieldHelp
+                >
+              </template>
+              <input
+                v-bind="inputRange(R.maxTriangles)"
+                id="mesh-maxtri"
+                v-model.number="settings.maxTriangles"
+                :aria-invalid="numbers.bad.maxTriangles"
+                type="number"
+                class="field-input"
+              />
+            </SettingsField>
+          </template>
+          <SettingsField label-for="mesh-screen" :hint="t('mesh.field.screening.hint')">
             <template #label
               ><FieldHelp
                 op="mesh"
-                param="minPiecePct"
-                :value="settings.minPiecePct"
-                :default-value="MESH_DEFAULTS.minPiecePct"
-                >{{ t('mesh.field.minPiecePct.label') }}</FieldHelp
+                param="screening"
+                :value="settings.screening"
+                :default-value="MESH_DEFAULTS.screening"
+                >{{ t('mesh.field.screening.label') }}</FieldHelp
               ></template
             >
             <input
-              v-bind="inputRange(R.minPiecePct)"
-              id="mesh-minpiece"
-              v-model.number="settings.minPiecePct"
-              :aria-invalid="numbers.bad.minPiecePct"
+              v-bind="inputRange(R.screening)"
+              id="mesh-screen"
+              v-model.number="settings.screening"
+              :aria-invalid="numbers.bad.screening"
+              type="number"
+              class="field-input"
+            />
+          </SettingsField>
+          <SettingsField :hint="t('mesh.field.tiles.hint')">
+            <template #label
+              ><FieldHelp op="mesh" param="tiles">{{ t('mesh.field.tiles.label') }}</FieldHelp></template
+            >
+            <SegmentedControl v-model="settings.tiles" :options="TILE_OPTIONS" />
+          </SettingsField>
+        </template>
+      </SettingsStep>
+
+      <SettingsStep step="2" :title="t('mesh.step.trim')" :effect="effects.trim" :more="1">
+        <SettingsField :hint="t('mesh.field.trim.hint')">
+          <template #label
+            ><FieldHelp op="mesh" param="trim">{{ t('mesh.field.trim.label') }}</FieldHelp></template
+          >
+          <SegmentedControl v-model="settings.trim" :options="TRIM_OPTIONS" />
+        </SettingsField>
+
+        <template #tuning>
+          <SettingsField
+            label-for="mesh-dist"
+            :unit="t('mesh.field.distanceTrim.unit')"
+            :hint="t('mesh.field.distanceTrim.hint')"
+          >
+            <template #label
+              ><FieldHelp
+                op="mesh"
+                param="distanceTrim"
+                :value="settings.distanceTrim"
+                :default-value="MESH_DEFAULTS.distanceTrim"
+                >{{ t('mesh.field.distanceTrim.label') }}</FieldHelp
+              ></template
+            >
+            <input
+              v-bind="inputRange(R.distanceTrim)"
+              id="mesh-dist"
+              v-model.number="settings.distanceTrim"
+              :aria-invalid="numbers.bad.distanceTrim"
               type="number"
               class="field-input"
             />
           </SettingsField>
         </template>
-      </template>
-    </SettingsStep>
-    <SettingsStep step="5" :title="t('mesh.step.colour')" :effect="effects.colour" :inactive="!settings.colorize">
+      </SettingsStep>
+
+      <SettingsStep step="3" :title="t('mesh.step.holes')" :effect="effects.holes" :inactive="settings.trim === 'off'">
+        <SettingsField v-if="settings.trim !== 'off'" :hint="t('mesh.field.fillHoles.hint')">
+          <template #label
+            ><FieldHelp
+              op="mesh"
+              param="fillHoles"
+              :value="settings.fillHoles"
+              :default-value="MESH_DEFAULTS.fillHoles"
+              >{{ t('mesh.field.fillHoles.label') }}</FieldHelp
+            ></template
+          >
+          <label class="checkbox-row"
+            ><input v-model="settings.fillHoles" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          >
+        </SettingsField>
+      </SettingsStep>
+
+      <SettingsStep
+        step="4"
+        :title="t('mesh.step.floaters')"
+        :effect="effects.floaters"
+        :inactive="!settings.removeFloaters"
+        :more="settings.removeFloaters ? 1 : 0"
+      >
+        <SettingsField :hint="t('mesh.field.removeFloaters.hint')">
+          <template #label
+            ><FieldHelp
+              op="mesh"
+              param="removeFloaters"
+              :value="settings.removeFloaters"
+              :default-value="MESH_DEFAULTS.removeFloaters"
+              >{{ t('mesh.field.removeFloaters.label') }}</FieldHelp
+            ></template
+          >
+          <label class="checkbox-row"
+            ><input v-model="settings.removeFloaters" type="checkbox" class="checkbox" />
+            {{ t('common.enabled') }}</label
+          >
+        </SettingsField>
+
+        <template #tuning>
+          <template v-if="settings.removeFloaters">
+            <SettingsField label-for="mesh-minpiece" unit="%" :hint="t('mesh.field.minPiecePct.hint')">
+              <template #label
+                ><FieldHelp
+                  op="mesh"
+                  param="minPiecePct"
+                  :value="settings.minPiecePct"
+                  :default-value="MESH_DEFAULTS.minPiecePct"
+                  >{{ t('mesh.field.minPiecePct.label') }}</FieldHelp
+                ></template
+              >
+              <input
+                v-bind="inputRange(R.minPiecePct)"
+                id="mesh-minpiece"
+                v-model.number="settings.minPiecePct"
+                :aria-invalid="numbers.bad.minPiecePct"
+                type="number"
+                class="field-input"
+              />
+            </SettingsField>
+          </template>
+        </template>
+      </SettingsStep>
+    </template>
+    <SettingsStep
+      :step="terrain ? 2 : 5"
+      :title="t('mesh.step.colour')"
+      :effect="effects.colour"
+      :inactive="!settings.colorize"
+    >
       <SettingsField :hint="t('mesh.field.colorize.hint')">
         <template #label
           ><FieldHelp op="mesh" param="colorize" :value="settings.colorize" :default-value="MESH_DEFAULTS.colorize">{{
@@ -368,7 +449,7 @@ provideStepLayout('mesh')
     </SettingsStep>
 
     <SettingsStep
-      step="6"
+      :step="terrain ? 3 : 6"
       :title="t('mesh.step.texture')"
       :effect="effects.texture"
       :inactive="!settings.texture || !cameraCount"
@@ -405,20 +486,20 @@ provideStepLayout('mesh')
 
     <OutputStep
       v-model="settings.replaceMain"
-      step="7"
+      :step="terrain ? 4 : 7"
       op="mesh"
       kind="mesh"
-      :plan="output"
+      :plan="terrain ? terrainOutput : output"
       :default-value="MESH_DEFAULTS.replaceMain"
     />
 
     <template #footer>
       <ShowAdvancedSettings />
-      <RunTimeHint step="mesh" :settings="settings" />
+      <RunTimeHint v-if="!terrain" step="mesh" :settings="settings" />
 
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
-      <button class="btn btn-primary" :disabled="!source || !numbers.valid" :title="runReason" @click="run">
-        {{ t('mesh.run') }}
+      <button class="btn btn-primary" :disabled="!!runReason" :title="runReason" @click="run">
+        {{ t(terrain ? 'mesh.terrain.run' : 'mesh.run') }}
       </button>
     </template>
   </ModalShell>

@@ -95,7 +95,7 @@ components/*.vue ──► stores/*.js ──► workers/computeClient.js ──
    consistency filter, then fusion into a point cloud with a voxel-based dedupe.
    Depth maps are stored with the project, so a later run can reuse them.
 5. **Products**: DEM, true orthophoto (onto a DEM, mesh or plane), screened-Poisson
-   mesh, and point-cloud editing tools.
+   mesh or 2.5D terrain mesh of the DEM, and point-cloud editing tools.
 6. **Georeferencing**: ground control points, camera position priors and reference
    rasters, in any proj4 coordinate reference system. Control points can also
    constrain the bundle adjustment directly.

@@ -461,6 +461,10 @@ export default {
   },
   // An option a field words its own way (by the field's key), before opt.
   optIn: {
+    method: {
+      full: 'Vollständig 3D, aus der dichten Punktwolke',
+      terrain: 'Gelände (2,5D), aus dem DEM',
+    },
     refine: {
       best: 'Bestes Objektivmodell (nach BIC)',
     },

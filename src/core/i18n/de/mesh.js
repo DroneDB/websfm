@@ -13,7 +13,20 @@ export default {
   noNormals:
     'Keine dichte Punktwolke hat Normalen je Punkt, die Screened Poisson braucht. Rechnen Sie die dichte Punktwolke neu (<strong>Rekonstruktion ▸ Dense-Modell</strong>), um sie zu berechnen, oder schätzen Sie sie (<strong>Werkzeuge ▸ Punktwolke ▾ ▸ Normalen schätzen…</strong>), und rechnen Sie dann das Mesh.',
   noCameras: 'Braucht ein Sparse-Modell mit orientierten Fotos',
+  terrain: {
+    run: 'Gelände-Mesh rechnen',
+    needDem: 'Braucht ein DEM: zuerst eines rechnen (Rekonstruktion ▸ DEM)',
+    tooManyHoles:
+      'Die Löcher des DEM brauchen mehr Dreiecke als das Limit, auch mit großen Zellen. Erhöhen Sie das Dreieckslimit oder füllen Sie die Löcher des DEM.',
+    offer: {
+      title: 'Das vollständige Mesh passt nicht',
+      message:
+        'Das vollständige 3D-Mesh braucht in jeder Qualität mehr Speicher, als hier verfügbar ist. Stattdessen kann ein Gelände-Mesh aus dem DEM gerechnet werden. Es ist 2,5D, eine Höhe je Ort: Wände und Überhänge gehen verloren.{build, select, yes { Zuerst wird das DEM gerechnet.} other {}}',
+      confirm: 'Gelände-Mesh rechnen',
+    },
+  },
   step: {
+    terrain: 'DEM triangulieren',
     solve: 'Oberfläche lösen',
     trim: 'Beschneiden',
     holes: 'Kleine Löcher füllen',
@@ -22,6 +35,17 @@ export default {
     texture: 'Textur',
   },
   field: {
+    method: {
+      label: 'Mesh-Art',
+      hint: 'Vollständig 3D: alle Seiten der Szene, aus der dichten Punktwolke. Gelände: 2,5D, aus dem DEM, eine Höhe je Ort.',
+      full: 'Vollständiges 3D-Mesh',
+      terrain: 'Gelände (2,5D)',
+    },
+    terrainError: {
+      label: 'Höhenfehler',
+      unit: 'DEM-Zellen',
+      hint: 'Der größte Höhenunterschied zwischen Mesh und DEM. Größer ergibt weniger Dreiecke.',
+    },
     depth: {
       label: 'Octree-Tiefe',
       unit: 'Ebenen',
@@ -86,6 +110,10 @@ export default {
   },
   tri: { n: '{n, number}', k: '{n, number} Tsd.', m: '{n, number} Mio.' },
   effect: {
+    terrain: {
+      none: 'Noch kein DEM: zuerst eines rechnen (Rekonstruktion ▸ DEM).',
+      on: 'Dreiecke werden an „{dem}“ angepasst, auf {n, number} DEM-Zellen genau in der Höhe und höchstens {max} Dreiecke: Flaches Gelände bekommt große, Löcher bleiben offen. Eine Höhe je Ort: Wände, Überhänge und was darunter liegt, gehen verloren.',
+    },
     leaves: 'Blätter von {n, number} Punktabständen',
     about: 'etwa {tri} Dreiecke',
     what: '{leaves}, {about}',
@@ -148,6 +176,8 @@ export default {
     },
   },
   short: {
+    noDem: 'kein DEM',
+    terrain: '≤ {n, number} Zellen · ≤ {max} Dreiecke',
     noSource: 'keine dichte Punktwolke',
     autoDepth: 'Tiefe auto · ≤ {max} Dreiecke',
     depth: 'Tiefe {depth, number}{auto, select, yes { (auto)} other {}} · ≈ {tri} Dreiecke',

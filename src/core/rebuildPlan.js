@@ -14,10 +14,11 @@ export const REBUILD_ORDER = ['georeference', 'compute-depth', 'dense', 'gen-mes
 export const BLOCK_OF = { dense: 'dense', mesh: 'gen-mesh', dem: 'gen-dem', ortho: 'gen-ortho' }
 
 /**
- * @param {{ outdated: { kind: 'dense'|'mesh'|'dem'|'ortho', georeferenced?: boolean }[],
+ * @param {{ outdated: { kind: 'dense'|'mesh'|'dem'|'ortho', georeferenced?: boolean, terrain?: boolean }[],
  *   depthMaps?: number, georeferenced?: boolean }} s
  *   outdated: the main products that are outdated (georeferenced: built in the
- *   georeference's frame); depthMaps: how many current depth maps there are;
+ *   georeference's frame; terrain: a mesh made from the DEM, so built after it);
+ *   depthMaps: how many current depth maps there are;
  *   georeferenced: whether the model has a valid georeference now
  * @returns {string[]} the block types to run, in REBUILD_ORDER; [] when nothing is outdated
  */
@@ -29,7 +30,13 @@ export function rebuildPlan({ outdated = [], depthMaps = 0, georeferenced = fals
   }
   // Depth maps feed the dense cloud and the orthophoto's photo selection.
   if ((want.has('dense') || want.has('gen-ortho')) && !(depthMaps > 0)) want.add('compute-depth')
-  return REBUILD_ORDER.filter((t) => want.has(t))
+  const order = REBUILD_ORDER.filter((t) => want.has(t))
+  // A terrain mesh is made from the DEM, so after it.
+  const mesh = order.indexOf('gen-mesh'),
+    dem = order.indexOf('gen-dem')
+  if (mesh >= 0 && dem > mesh && outdated.some((p) => p.kind === 'mesh' && p.terrain))
+    order.splice(dem, 0, ...order.splice(mesh, 1))
+  return order
 }
 
 /**
@@ -73,7 +80,7 @@ export function rebuildFacts(type, settings = {}) {
     {
       'compute-depth': ['quality', 'geomConsistency'],
       'dense': ['auto', 'position'],
-      'gen-mesh': ['depth', 'texture'],
+      'gen-mesh': settings.method === 'terrain' ? ['method', 'texture'] : ['depth', 'texture'],
       'gen-dem': [size, 'aggregate'],
       'gen-ortho': ['surface', size, 'blend'],
     }[type] ?? []

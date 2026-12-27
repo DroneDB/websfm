@@ -111,6 +111,7 @@ export const SETTING_RANGES = {
     fillRadius: { min: 1, max: 16, integer: true, step: 1 },
   },
   'gen-mesh': {
+    terrainError: { min: 0, max: 50, step: 0.25 },
     depth: { min: 0, max: 12, integer: true, step: 1 },
     maxTriangles: { min: 10000, max: 20000000, integer: true, step: 10000 },
     leafSpacings: { min: 1, max: 64, step: 1 },

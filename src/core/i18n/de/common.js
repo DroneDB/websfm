@@ -14,7 +14,13 @@ export default {
   source: 'Quelle',
   cloud: 'Punktwolke',
   reset: 'Zurücksetzen',
-  defaultName: { dense: 'Dichte Punktwolke', mesh: 'Mesh', dem: 'DEM', ortho: 'Orthofoto' },
+  defaultName: {
+    dense: 'Dichte Punktwolke',
+    mesh: 'Mesh',
+    terrainMesh: 'Gelände-Mesh (2,5D)',
+    dem: 'DEM',
+    ortho: 'Orthofoto',
+  },
   preset: { modified: '{preset} · geändert' },
   sourceOption: {
     cloud: '{name} — {count, plural, one {# Punkt} other {# Punkte}}{tags}',

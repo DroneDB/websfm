@@ -38,6 +38,7 @@ export function outdatedMainProducts(recon = useReconstructionStore()) {
       reason,
       basedOn: (record.basedOn ?? []).map((b) => b.id),
       georeferenced: record.frameStamp?.source === 'georef',
+      terrain: record.meshSummary?.method === 'terrain',
     })
   }
   return out
@@ -64,6 +65,12 @@ export async function rebuildBlocks(types, { replace = REBUILD_DEFAULTS.replace 
     const op = REBUILD_DIALOG[type]
     if (op) block.settings = await lastDialogSettings(op, block.settings)
     if (PRODUCT_BLOCKS.has(type)) block.settings = { ...block.settings, replaceMain: replace }
+    // The mesh is rebuilt as the kind it is, whatever the dialog was last run for: a
+    // terrain mesh never takes the place of a full one unasked.
+    if (type === 'gen-mesh') {
+      const method = useReconstructionStore().mainMeshCloud?.meshSummary?.method
+      block.settings = { ...block.settings, method: method === 'terrain' ? 'terrain' : 'full' }
+    }
     // The outdated outputs exist: a run that reuses valid outputs would skip them.
     block.reusePolicy = 'rerun'
     blocks.push(block)

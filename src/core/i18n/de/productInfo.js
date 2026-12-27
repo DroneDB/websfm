@@ -1,5 +1,6 @@
 export default {
   label: {
+    heightError: 'Höhenfehler',
     type: 'Typ',
     outdated: 'Veraltet',
     created: 'Erstellt',
@@ -72,7 +73,12 @@ export default {
     imagesInPair: 'Bilder in einem Paar',
   },
   title: { reference: 'Referenz-Raster', sensor: 'Sensor', point: 'Punkt', matches: 'Matches' },
-  kind: { sparse: 'Sparse-Punktwolke', dense: 'Dichte Punktwolke', mesh: 'Mesh' },
+  kind: {
+    sparse: 'Sparse-Punktwolke',
+    dense: 'Dichte Punktwolke',
+    mesh: 'Mesh',
+    terrainMesh: 'Gelände-Mesh (2,5D, aus dem DEM)',
+  },
   role: { main: 'Haupt', imported: 'importiert', derived: 'abgeleitet' },
   tagged: '{what} ({tags})',
   main: '{what} (Haupt)',

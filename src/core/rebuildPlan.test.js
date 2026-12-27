@@ -29,6 +29,9 @@ it('keeps current depth maps: only a dense cloud or orthophoto without them asks
   expect(rebuildPlan({ outdated: [{ kind: 'dense' }], depthMaps: 42 })).toEqual(['dense'])
   expect(rebuildPlan({ outdated: [{ kind: 'ortho' }], depthMaps: 0 })).toEqual(['compute-depth', 'gen-ortho'])
   expect(rebuildPlan({ outdated: [{ kind: 'dem' }, { kind: 'mesh' }], depthMaps: 0 })).toEqual(['gen-mesh', 'gen-dem'])
+  // A terrain mesh is made from the DEM, so after it.
+  const outdated = [{ kind: 'mesh', terrain: true }, { kind: 'dem' }, { kind: 'ortho' }]
+  expect(rebuildPlan({ outdated, depthMaps: 1 })).toEqual(['gen-dem', 'gen-mesh', 'gen-ortho'])
 })
 
 it('a product rebuilt from an outdated one that is left stays outdated, down the chain', () => {

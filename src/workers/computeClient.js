@@ -1087,6 +1087,8 @@ export const meshify = streamingOp('meshify')
 export const meshPrepare = streamingOp('meshPrepare')
 export const meshTile = streamingOp('meshTile')
 export const meshFinish = streamingOp('meshFinish')
+// The terrain mesh of a DEM (workers/ops/terrainMesh.js) → { mesh }.
+export const terrainMesh = streamingOp('terrainMesh')
 // Mesh texture (workers/ops/texture.js), split over the pool by
 // stores/reconstruction/meshTexture.js: begin, layout, add and finish on the worker that
 // holds the run (pinned), the visibility and the bake in shares of the views.

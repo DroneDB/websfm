@@ -1,7 +1,7 @@
 ---
 id: mesh
 title: Build Mesh
-summary: Reconstructs a continuous screened-Poisson surface from a dense cloud and its normals, then trims it to the surface the points support.
+summary: Reconstructs a continuous screened-Poisson surface from a dense cloud and its normals, then trims it to the surface the points support; or triangulates the DEM into a 2.5D terrain mesh.
 category: Products and export
 order: 100
 ---
@@ -9,6 +9,23 @@ Meshing turns a dense cloud into connected triangles with screened Poisson. On i
 Poisson closes the surface past the data and wraps noise in small shells, so Build Mesh
 also trims to what the points support, closes small holes and drops floating pieces,
 then textures the mesh from the photos.
+
+## Mesh type
+<!-- param: method default: Full 3D mesh -->
+**Full 3D mesh** is the screened-Poisson surface of the dense cloud: walls, overhangs and
+every side of an object. **Terrain (2.5D)** triangulates the main DEM, with one height per
+place: walls, overhangs and what is under them are lost, but it takes far less memory and
+time, and the result is named "Terrain mesh (2.5D)". When the full mesh does not fit in
+memory at any quality, WebSfM offers the terrain mesh; it never makes it unasked. In a
+workflow or with `run`, ask for it with `method=terrain`, after a Build DEM step.
+
+## Height error
+<!-- param: terrainError default: 1 -->
+Terrain only: the largest height difference between the mesh and the DEM, in DEM cells.
+Larger gives fewer triangles, smaller follows the DEM and its noise more closely. It is
+raised where the **Triangle limit** asks for it. Holes of the DEM stay holes. The
+settings below, but for the triangle limit, colour, texture and output, are of the full
+mesh.
 
 ## Before you run
 The source must be a dense cloud with normals. **Source** takes the cloud selected in

@@ -21,6 +21,7 @@ import { makeDenseOps } from './ops/dense.js'
 import { makeProductsOps } from './ops/products.js'
 import { makeMeshOps } from './ops/mesh.js'
 import { makeTextureOps } from './ops/texture.js'
+import { makeTerrainMeshOps } from './ops/terrainMesh.js'
 import { makeCloudOps } from './ops/cloud.js'
 import { makeTiffOps } from './ops/tiff.js'
 import { makeSegmentOps } from './ops/segment.js'
@@ -107,6 +108,7 @@ const ops = {
   ...makeDenseOps({ rasterize }),
   ...makeProductsOps({ rasterize }),
   ...makeMeshOps(),
+  ...makeTerrainMeshOps(),
   ...makeTextureOps({ rasterize }),
   ...makeCloudOps(),
   ...makeTiffOps(),

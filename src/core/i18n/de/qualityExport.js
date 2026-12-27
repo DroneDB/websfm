@@ -255,6 +255,7 @@ export default {
     geomPass: 'ein Durchgang geometrischer Konsistenz, ',
     csf: 'Cloth Simulation Filter',
     classes: 'Gebäude und Vegetation aus Kovarianzmerkmalen der Nachbarschaft und Excess Green',
+    terrain: 'Rechtwinklig trianguliertes unregelmäßiges Netz des DEM, ein 2,5D-Gelände-Mesh',
     poisson: 'Screened-Poisson-Oberflächenrekonstruktion',
     texture: 'Ansichtsauswahl über ein Markov-Zufallsfeld, globaler Nahtausgleich',
     idw: 'Lücken durch inverse Distanzgewichtung gefüllt',

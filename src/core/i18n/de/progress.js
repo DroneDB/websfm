@@ -116,6 +116,7 @@ export default {
     fusing: 'Tiefenkarten werden fusioniert…',
     octree: 'Octree wird aufgebaut (Tiefe {depth, number})…',
     multigrid: 'Multigrid-Ebene {i, number}/{n, number} wird gelöst…',
+    terrain: 'DEM wird trianguliert…',
     poisson: 'Poisson-Lösung…',
     extracting: 'Oberfläche wird extrahiert und bereinigt…',
     surfaceExtracted: 'Oberfläche extrahiert',

@@ -57,8 +57,9 @@ export function meshDepthPlan(s, basis = null) {
 }
 
 // source: { name, count } of the dense cloud meshed, or null; basis: meshDepthPlan's;
-// cameras: the registered photos the texture is baked from.
-export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}) {
+// cameras: the registered photos the texture is baked from; dem: the main DEM's name, or
+// null, which a terrain mesh is made from.
+export function meshEffects(s, { source = null, basis = null, cameras = 0, dem = null } = {}) {
   const plan = meshDepthPlan(s, basis)
   const leaves = plan.leafSpacings ? M('effect.leaves', { n: Number(plan.leafSpacings.toPrecision(2)) }) : null
   const about = plan.triangles ? M('effect.about', { tri: triCount(plan.triangles) }) : null
@@ -108,11 +109,15 @@ export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}
     : !cameras
       ? M('effect.texture.notUsed')
       : M('effect.texture.on', { n: cameras, scale: card.scale, pages: card.pages })
-  return { solve, trim, holes, floaters, colour, texture }
+  const terrain =
+    dem == null
+      ? M('effect.terrain.none')
+      : M('effect.terrain.on', { dem, n: s.terrainError, max: triCount(s.maxTriangles) })
+  return { solve, trim, holes, floaters, colour, texture, terrain }
 }
 
 // The steps' short facts for Build Mesh's step chain (≤ SHORT_MAX characters).
-export function meshShorts(s, { source = null, basis = null, cameras = 0 } = {}) {
+export function meshShorts(s, { source = null, basis = null, cameras = 0, dem = null } = {}) {
   const plan = meshDepthPlan(s, basis)
   const auto = plan.auto ? 'yes' : 'no'
   const solve = !source
@@ -124,6 +129,7 @@ export function meshShorts(s, { source = null, basis = null, cameras = 0 } = {})
         : M('short.depthScreening', { depth: plan.depth, auto, w: s.screening })
   const off = msg('common.off')
   return {
+    terrain: dem == null ? M('short.noDem') : M('short.terrain', { n: s.terrainError, max: triCount(s.maxTriangles) }),
     solve,
     trim: s.trim === 'off' ? off : M(`short.trim.${s.trim === 'strong' ? 'strong' : 'gentle'}`),
     holes: s.trim === 'off' ? M('short.nothingTrimmed') : s.fillHoles ? M('short.holesClosed') : off,

@@ -26,7 +26,7 @@ import { useLog } from './useLog.js'
 import { t, tx } from './useI18n.js'
 import { msg } from '../core/i18n/msg.js'
 import { render } from '../core/i18n/index.js'
-import { setBlockStartSettings } from '../core/workflow.js'
+import { resolveWorkflowSettings, setBlockStartSettings } from '../core/workflow.js'
 import { isImageEnabled } from '../core/imageEnabled.js'
 import { gcpAccuracyPrompt, gcpReadiness } from '../core/gcpReadiness.js'
 import { pluralize } from '../core/textFormat.js'
@@ -182,6 +182,31 @@ function createRunGuards({ interactive }) {
       const { pixels } = photoPixels(enabledPhotos())
       const suggestedDetail = scale && pixels ? fittingDetail(pixels, limits, scale) : null
       return stop(step, { reason: 'memory', suggestedDetail })
+    },
+    // A full mesh that its memory plan refused at every quality: a user who can answer is
+    // offered the 2.5D terrain mesh; a run on its own only says how to ask for it.
+    // `rerun(demSettings)` makes it, building a DEM first when demSettings are given.
+    offerTerrain(rerun) {
+      if (!interactive()) {
+        useLog().log(
+          'Mesh: a 2.5D terrain mesh of the DEM needs less memory and is never made unasked: set method=terrain ' +
+            '(Build Mesh ▸ Mesh type) after building a DEM',
+          'info',
+          'Products',
+        )
+        return
+      }
+      const projectId = projects.currentProjectId
+      const build = !recon.dem || recon.productStatus(recon.dem).outdated
+      confirmDialog({
+        title: t('mesh.terrain.offer.title'),
+        message: t('mesh.terrain.offer.message', { build: build ? 'yes' : 'no' }),
+        confirmLabel: t('mesh.terrain.offer.confirm'),
+        danger: false,
+      }).then((ok) => {
+        if (!ok || projects.currentProjectId !== projectId) return
+        rerun(build ? resolveWorkflowSettings('gen-dem', {}, { georeferenced: !!recon.canGeoreference }) : null)
+      })
     },
     confirmAdjust: () => confirmGcpAccuracy({ interactive: interactive() }),
   }

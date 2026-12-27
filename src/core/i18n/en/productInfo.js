@@ -2,6 +2,7 @@
 // the rows' labels, and the words and numbers of their values.
 export default {
   label: {
+    heightError: 'Height error',
     type: 'Type',
     outdated: 'Outdated',
     created: 'Created',
@@ -74,7 +75,12 @@ export default {
     imagesInPair: 'Images in a pair',
   },
   title: { reference: 'Reference raster', sensor: 'Sensor', point: 'Point', matches: 'Matches' },
-  kind: { sparse: 'Sparse cloud', dense: 'Dense cloud', mesh: 'Mesh' },
+  kind: {
+    sparse: 'Sparse cloud',
+    dense: 'Dense cloud',
+    mesh: 'Mesh',
+    terrainMesh: 'Terrain mesh (2.5D, from the DEM)',
+  },
   role: { main: 'main', imported: 'imported', derived: 'derived' },
   tagged: '{what} ({tags})',
   main: '{what} (main)',

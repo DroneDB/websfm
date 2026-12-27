@@ -3,7 +3,7 @@ id: mesh
 title: Mesh
 aliases: meshes, triangle mesh, surface reconstruction, poisson reconstruction, screened poisson
 summary: A connected triangulated surface fitted through the dense cloud — the step from a scatter of points to a watertight, renderable object.
-refs: kazhdan2013
+refs: kazhdan2013, evans2001
 ---
 A **mesh** turns the dense [point cloud](help:point-cloud) into an actual
 surface: vertices joined into triangles, with a defined inside and outside. Points
@@ -47,3 +47,9 @@ By default WebSfM picks it from the cloud, for leaves a few point spacings wide 
 within a triangle limit, so the mesh grows with the block up to a size the browser
 holds; a depth set by hand is lowered only when the cloud is too sparse to use it. Vertex colour is transferred
 from the nearest dense voxel cell, and the result exports as PLY or GLB.
+
+A **terrain mesh** is the other kind: 2.5D, one height per place, made from the
+[DEM](help:digital-elevation-model) instead of the point cloud. It is a right-triangulated
+irregular network, whose triangles split in halves until each stays within a height error
+of the DEM, so flat ground gets few large ones. It needs far less memory than Poisson, and
+loses walls, overhangs and everything under them.

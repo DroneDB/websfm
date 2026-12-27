@@ -559,7 +559,11 @@ export const useReconstructionStore = registerProjectStore(
     function putBuiltCloud(cloud, base, replace) {
       const prev = replace ? replaceableCloud(cloud.kind) : null
       const taken = clouds.value.filter((c) => c.kind === cloud.kind).map((c) => c.name)
-      const next = { ...cloud, id: prev?.id ?? makeCloudId(), name: prev?.name ?? nextProductName(base, taken) }
+      // A terrain mesh in place of a full one, or the reverse, takes a name of its own
+      // kind: the old name would say the wrong one.
+      const sameMethod = prev?.meshSummary?.method === cloud.meshSummary?.method
+      const name = prev && sameMethod ? prev.name : nextProductName(base, taken)
+      const next = { ...cloud, id: prev?.id ?? makeCloudId(), name }
       const idx = prev ? clouds.value.indexOf(prev) : -1
       if (idx >= 0) clouds.value.splice(idx, 1, next)
       else clouds.value.push(next)
@@ -571,8 +575,9 @@ export const useReconstructionStore = registerProjectStore(
     // What a build dialog's Output step shows (core/stepEffects/output.js): the main
     // product of the kind, whether its Replace option may replace it, and the name a
     // new one would get. → { main: name|null, replaceable, newName }
-    function outputPlan(kind) {
-      const fallback = defaultName(kind)
+    // `method`: of a mesh, 'terrain' for the names a terrain mesh gets.
+    function outputPlan(kind, method = null) {
+      const fallback = defaultName(method === 'terrain' ? 'terrainMesh' : kind)
       const isCloud = kind === 'dense' || kind === 'mesh'
       const list = isCloud ? clouds.value : rasterProducts.value
       const main = isCloud
@@ -623,7 +628,8 @@ export const useReconstructionStore = registerProjectStore(
     // per-vertex pos/col + triangle idx, no per-vertex objects. count = triangles.
     // `run.replace`: Mesh ▸ Replace the main mesh.
     function upsertMeshCloud({ nVerts, count, pos, idx: triIdx, col, summary }, run = {}) {
-      const source = run.sourceId ? clouds.value.find((c) => c.id === run.sourceId) : null
+      // The record it was made from: a cloud, or the DEM of a terrain mesh.
+      const source = run.source ?? (run.sourceId ? clouds.value.find((c) => c.id === run.sourceId) : null)
       return putBuiltCloud(
         {
           kind: 'mesh',
@@ -656,7 +662,7 @@ export const useReconstructionStore = registerProjectStore(
               }
             : {}),
         },
-        defaultName('mesh'),
+        defaultName(summary?.method === 'terrain' ? 'terrainMesh' : 'mesh'),
         !!run.replace,
       )
     }
@@ -691,6 +697,7 @@ export const useReconstructionStore = registerProjectStore(
       isPersisting,
       loadDepthIndexIntoMeta,
       log,
+      mainDem: dem,
       mainSparseCloud,
       meshSource,
       meshSources,

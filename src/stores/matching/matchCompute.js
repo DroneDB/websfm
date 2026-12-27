@@ -99,7 +99,7 @@ export function createMatchCompute({
     running !== CPU && !forced && (decision.probe || decision.backend === BOTH) ? { phase: 'gpu', from: null } : null
 
   if (gpuRun && running === CPU)
-    log(`Matching: the pairs go to the CPU on this computer (reason ${decision.reason})`, 'info')
+    log(`The pairs go to the CPU on this computer (reason ${decision.reason})`, 'info', 'Matching')
 
   let inFlight = 1
   let splitLanes = 0
@@ -131,7 +131,7 @@ export function createMatchCompute({
     running = CPU
     window = null
     decision = decide('match', { ...work(), processors: [CPU] }, profile, { ...budget, forced: null })
-    log(`Matching: the GPU cannot go on, so the CPU takes the pairs that remain (reason ${decision.reason})`, 'warn')
+    log(`The GPU cannot go on, so the CPU takes the pairs that remain (reason ${decision.reason})`, 'warn', 'Matching')
   }
 
   /** How many pairs each processor may have in flight now. */
@@ -156,9 +156,10 @@ export function createMatchCompute({
     if (running === was) return
     const what = { [GPU]: 'the GPU', [CPU]: 'the CPU', [BOTH]: 'the GPU and the CPU at once' }
     log(
-      `Matching: the pairs that remain go to ${what[running]} — GPU ${pps(rates.gpu)}, CPU ${pps(rates.cpu)} ` +
+      `The pairs that remain go to ${what[running]} — GPU ${pps(rates.gpu)}, CPU ${pps(rates.cpu)} ` +
         `(reason ${next.reason})`,
       'info',
+      'Matching',
     )
   }
 
@@ -201,6 +202,7 @@ export function createMatchCompute({
         `(its first pair alone ${pps(perSecond(check.nA * check.nB, check.gpuMs))}), the CPU at most ` +
         `${pps(atMost(1))} a thread; CPU workers free beside the GPU: ${splitLanes}`,
       'info',
+      'Matching',
     )
     const known = kept()
     if (known) {
@@ -228,9 +230,10 @@ export function createMatchCompute({
     running = splitLanes > 0 ? BOTH : CPU
     decision = { ...could, backend: running, gpuShare: null, reason: REASONS.noProfile }
     log(
-      `Matching: timing ${running === BOTH ? 'the GPU and the CPU at once' : 'the CPU'} on the pairs that remain, ` +
+      `Timing ${running === BOTH ? 'the GPU and the CPU at once' : 'the CPU'} on the pairs that remain, ` +
         `as the CPU may help (reason ${decision.reason})`,
       'info',
+      'Matching',
     )
     window = mark(running === BOTH ? 'both' : 'cpu')
   }
@@ -249,6 +252,7 @@ export function createMatchCompute({
       `Matching rates of the ${phase} phase: GPU ${pps(gpu)}, CPU ${pps(cpu)}` +
         (unlike && cpu > 0 ? `, on pairs unlike the GPU's, which says nothing` : ''),
       'info',
+      'Matching',
     )
     // No pair in the time limit, or none to compare with: the run goes on without the CPU,
     // and nothing is kept.

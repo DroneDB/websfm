@@ -1057,7 +1057,7 @@ export function createMatchAll({
           comparisons: pairs.reduce((n, [a, b]) => n + a.kpCount * b.kpCount, 0),
           poolSize: POOL_SIZE,
           cores: Math.ceil((globalThis.navigator?.hardwareConcurrency || 4) / 2),
-          log: (msg, level) => log(msg, level, 'Matching'),
+          log,
         })
       : null
     if (gpuRun && compute.backend === CPU) {

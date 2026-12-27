@@ -990,7 +990,7 @@ export function createDepthRun({
       planeBytes,
       budget,
       poolSize: POOL_SIZE,
-      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker ?? 16,
+      mapsPerWorker: DENSE_TUNING.filterMapsPerWorker,
     })
     log(
       `Depth filter: ${pluralize(workers, 'worker')} (up to ${formatBytes(perWorker)} each, budget ${formatBytes(budget)})` +

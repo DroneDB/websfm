@@ -1542,11 +1542,9 @@ export const DENSE_TUNING = {
   freeSpaceRelTol: 0.02,
   // The cross-view filter over saved maps takes at most one worker per this many maps
   // (and no more than the pool or the memory budget holds): contiguous chunks keep each
-  // worker's candidate planes warm.
-  //
-  // It hardly matters on the sets where it binds: 48 quarry
-  // maps at Medium, 3 workers, filter 16.8 s of a 1,872 s depth run (2026-10-24).
-  filterMapsPerWorker: 16,
+  // worker's candidate planes warm, but reading a plane again costs little beside judging,
+  // so a small block gets more workers rather than warmer ones.
+  filterMapsPerWorker: 8,
   // Fusion's consistency check, likewise: at most this many overlapping views per map,
   // those with enough parallax first (0 = all).
   //

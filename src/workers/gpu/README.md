@@ -83,16 +83,26 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
 
 Each step works out its GPU memory and largest buffer before it starts
 (`core/vramPlan.js`): smaller tiles, then fewer items in flight, then the CPU. The limits
-are the device's and the usable GPU memory of the machine profile, which
-`vramProbe.js` measures once (`core/vramProbe.js`: pieces are taken until copies slow to
-half, the sign of memory moved out of the card). Depth maps take smaller tiles, which
-changes the maps; matching a smaller descriptor cache and the texture fewer copies of the
-mesh, both with the same results. The texture's z-buffer has no smaller tile: its size is
-part of the result.
+are the device's and the usable GPU memory of the machine profile. Depth maps take smaller
+tiles, which changes the maps, so the run says it, and _Keep valid depth maps_ compares the
+tile; matching takes a smaller descriptor cache and the texture fewer copies of the mesh,
+both with the same results. The texture's z-buffer has no smaller tile: its size is part of
+the result. The learned detectors and matchers run in ONNX Runtime, which does not tell what
+it holds: they have no plan, and the log says so.
+
+`vramProbe.js` measures the usable memory once for a computer, in one tab at a time
+(`core/vramProbe.js`: pieces are taken until copies slow to half the best speed so far, the
+sign of memory moved out of the card). It takes up to 8 GiB of a GPU that surely has its own
+memory and 2 GiB of any other. A walk that ends there without slowing says "at least", which
+limits no plan; one that says nothing (a busy GPU, a browser whose waits hide the copies) is
+not kept, and the next step measures again.
 
 A first lost device halves the step's limit for the rest of its run, on a new device
 (`limitAfterLoss`); a depth or matching journal keeps the lower limit, the machine profile
-does not. A second loss within two minutes is answered as any GPU error is.
+does not. A second loss within two minutes is answered as any GPU error is. A depth-map plan
+belongs to one device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is
+computed again from its start with the new plan, and no call of the old one reaches the new
+device.
 
 To test a small GPU on a large one, set `compute.gpuBindingMiB`, `gpuBufferMiB` and
 `gpuVramMiB` (Debug ▸ Flags, or `"flags"` in a bench config). A bench config's `crashGpu`

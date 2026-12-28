@@ -29,6 +29,9 @@ describe('depthMapsKey of depthRunShape', () => {
     expect(key(s, { maxDim: 1000 })).not.toBe(key(s))
     expect(key(s, { region: { min: [0, 0, 0], max: [1, 1, 1] } })).not.toBe(key(s))
     expect(key(s, { sceneType: 'object' })).not.toBe(key(s, { sceneType: 'aerial' }))
+    // Smaller tiles for want of GPU memory: the same maps as with that tile set.
+    expect(key(s, { vramTilePx: 1024 })).not.toBe(key(s))
+    expect(key(s, { vramTilePx: 1024 })).toBe(key({ ...s, tilePx: 1024 }))
     // Larger originals added change what Quality means.
     expect(key(s, { nativeLong: 6000 })).not.toBe(key(s))
   })

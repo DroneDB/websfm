@@ -62,6 +62,8 @@ import { canContinue, journalKey, journalSettings, journalWriter, startJournal }
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
+import { planDepthVram } from '../../core/vramPlan.js'
+import { depthVramMap } from '../../core/dense/depthVramMap.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -94,6 +96,9 @@ export function createDepthRun({
   // a Reconstruct re-run).
   // What the running stage's maps plan with on the GPU (gpuStep.js createGpuRunLimits).
   let depthGpu = null
+  // Hears of smaller tiles than the running stage's own, for want of GPU memory: from the
+  // plan before the start, and from the worker (workers/ops/depthVram.js) after a lost device.
+  let onSmallerTiles = () => {}
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt
   // on open). Its saved maps are kept and only the rest are computed.
@@ -383,6 +388,19 @@ export function createDepthRun({
       const backend = settings.useGpu ? await workerDepthBackend(0) : null
       const onGpu = !!backend?.gpu
       depthGpu = await createGpuRunLimits({ useGpu: onGpu, log, source: 'Dense' })
+      // A limit a lost device lowered holds for the rest of the run, a continued one too.
+      depthGpu.keep(journal?.vramLimit)
+      let vramTilePx = null
+      onSmallerTiles = ({ tilePx, needBytes, limitBytes }) => {
+        if (tilePx === vramTilePx) return
+        vramTilePx = tilePx
+        step.reduced(msg('memory.change.depthTiles'), needBytes, limitBytes)
+        log(
+          `Depth maps: tiles of ${tilePx.toLocaleString('en')} px, so that each kernel call fits the GPU`,
+          'info',
+          'Dense',
+        )
+      }
       const method = resolveDepthMethod(settings.method, onGpu)
       resolved.viewSelection = settings.viewSelection ?? (method === 'full' ? 'acmh' : 'bestk')
       resolved.planarPrior = settings.planarPrior ?? method === 'full'
@@ -515,21 +533,34 @@ export function createDepthRun({
             resolved.maxDim = tex.maxDim
           }
         }
+        // What a kernel call holds must also fit the GPU. Where no tile does, the worker says
+        // that the maps run on the CPU.
+        const { limits } = depthGpu
+        const vram =
+          limits && planDepthVram({ ...depthVramMap(inputImages, resolved), tilePx: resolved.tilePx, limits })
+        if (vram?.gpu && vram.short) {
+          onSmallerTiles({ tilePx: vram.tile, ...vram.short })
+          resolved.tilePx = vram.tile
+        }
       }
       settings = resolved
       // Keep valid depth maps (core/dense/depthReuse.js): the saved maps whose camera and
       // settings are unchanged are kept, and only the others are computed. A continued
       // run has its own list (the journal) and needs no second one.
       const nativeLongNow = images.value.reduce((m, im) => Math.max(m, im.meta?.width || 0, im.meta?.height || 0), 0)
-      const mapsKey = depthMapsKey(
-        depthRunShape(requested, {
-          onGpu,
-          nativeLong: nativeLongNow,
-          sceneType: resolved.sceneType,
-          region: activeRegion(),
-          maxDim: resolved.maxDim ?? null,
-        }),
-      )
+      const region = activeRegion()
+      // Of the maps as they are made: a lost device can change the tile on the way.
+      const mapsKey = () =>
+        depthMapsKey(
+          depthRunShape(requested, {
+            onGpu,
+            nativeLong: nativeLongNow,
+            sceneType: resolved.sceneType,
+            region,
+            maxDim: resolved.maxDim ?? null,
+            vramTilePx,
+          }),
+        )
       const cameraKeys = Object.fromEntries(inputImages.map((im) => [im.uuid, depthCameraKey(im)]))
       let kept = []
       let savedIndex = null
@@ -537,7 +568,9 @@ export function createDepthRun({
         savedIndex = await opfs.loadDepthIndex(projects.currentProjectId).catch(() => null)
         // Only maps whose files are there: an index can outlive them.
         const present = await opfs.depthFilesPresent(projects.currentProjectId)
-        kept = reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey, cameraKeys }).filter((m) => present(m.uuid))
+        kept = reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey(), cameraKeys }).filter((m) =>
+          present(m.uuid),
+        )
         if (kept.length === inputImages.length) {
           log(
             `All ${pluralize(kept.length, 'depth map')} kept — their cameras and settings are unchanged, so there is nothing to compute`,
@@ -608,7 +641,6 @@ export function createDepthRun({
         })
         await writer.flush(journal)
         live = { run, journal, writer }
-        // A limit a lost device lowered holds for the rest of the run, a continued one too.
         depthGpu.keep(journal.vramLimit, (vramBytes) => {
           journal.vramLimit = vramBytes
           writer.touch(journal)
@@ -779,7 +811,7 @@ export function createDepthRun({
             ),
           )
         }
-        await run.commit(settings, { mapsKey, cameraKeys })
+        await run.commit(settings, { mapsKey: mapsKey(), cameraKeys })
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {
@@ -787,6 +819,8 @@ export function createDepthRun({
         depthMapsMeta.value = [] // the fresh maps supersede any restored index
         for (const m of maps) takePreview(m)
       }
+      // The worker's summary is the first pass's: a device lost after it can change the tile.
+      if (vramTilePx && stageSummary) stageSummary.settings = { ...stageSummary.settings, tilePx: vramTilePx }
       depthSummary.value = stageSummary
       if (previews && isPersisting()) imagesStore.save()
       log(
@@ -845,6 +879,7 @@ export function createDepthRun({
       (w) =>
       (ev, [m]) => {
         if (ev === 'gpuLoss') depthGpu?.lost(m)
+        if (ev === 'depthTiles') onSmallerTiles(m)
         if (ev === 'map' && onMap) onMap(m, () => workerDepthAck(`${runToken}:${w}`, w).catch(() => {}))
       }
     const withAck = (s, w) => (onMap ? { ...s, ackToken: `${runToken}:${w}` } : s)

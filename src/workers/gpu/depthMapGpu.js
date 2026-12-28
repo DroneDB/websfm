@@ -134,9 +134,14 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 // not stand (upload.js), so the turn is kept to the end.
 //
 // A call that fails with another on the device, or with planes kept on it, is made once
-// more alone: the other is waited for and the kept planes are given up first. A lost device
-// is then a new one. The run is told (watchRetries), and goes on with one map at a time and
-// nothing kept, so that whatever failed cannot come back with every pair of maps.
+// more alone: the other is waited for and the kept planes are given up first. The run is
+// told (watchRetries), and goes on with one map at a time and nothing kept, so that whatever
+// failed cannot come back with every pair of maps.
+//
+// Not after a lost device: what a call holds was planned for that one (`opts.plan`, of
+// workers/ops/depthVram.js), and the run plans the map again first. A plan belongs to the
+// device that takes its first call, and any other refuses its calls, so none of a map under
+// way at the loss reaches the new device as it was.
 let gpuTurn = Promise.resolve()
 const running = new Set() // the calls from their turn to their end: { shared, done }
 let onRetry = null // the run's listener of calls made again
@@ -151,7 +156,7 @@ export async function computeDepthMapGPU(refGray, refW, refH, refK, sources, opt
   try {
     return await inTurn(args, false)
   } catch (err) {
-    if (!err?.tryAlone) throw err
+    if (!err?.tryAlone || err.deviceLost) throw err
     console.warn?.('depth maps: GPU error; trying the call once more, alone', err)
     onRetry?.(err)
     return inTurn(args, true)
@@ -171,8 +176,9 @@ async function inTurn(args, alone) {
     const call = { shared: running.size > 0, done: null }
     for (const other of running) other.shared = true
     running.add(call)
-    // `early`: give the turn up before the readback, which a call made alone does not.
-    call.done = depthMapNow(...args, (waitMs) => !alone && !waitMs && release())
+    // Give the turn up before the readback, which a call made alone does not.
+    const toItself = alone || args[5].plan?.alone
+    call.done = depthMapNow(...args, (waitMs) => !toItself && !waitMs && release())
     try {
       return await call.done
     } catch (err) {
@@ -189,14 +195,14 @@ async function inTurn(args, alone) {
 // The call itself, in its turn; `queuedAll(waitMs)` once all its GPU work is submitted.
 async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) {
   const state = await ensureDevice()
+  const { plan } = opts
+  // `loss`: of which device, for the count of losses (below).
+  const lost = (text) => Object.assign(new Error(text), { deviceLost: true, loss: plan?.state?.lossInfo })
   // This backend runs only once a device was found, so none now means it was lost and
   // not acquired again. A throw, not null: null reads as "no depth range" and the map
   // would be skipped; an error computes it on the CPU (workers/ops/depthBackend.js).
-  if (!state) {
-    const gone = new Error(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
-    gone.deviceLost = true
-    throw gone
-  }
+  if (!state) throw lost(`the WebGPU device was lost and could not be acquired again${lossDetail()}`)
+  if (plan && (plan.state ??= state) !== state) throw lost('the WebGPU device this map was planned for was lost')
   // Every buffer and texture the map makes is destroyed however the run ends: a failed
   // GPU run falls back to the CPU (workers/ops/dense.js), and its state and cost buffers
   // (20 bytes a pixel) would otherwise hold GPU memory until a garbage collection. An

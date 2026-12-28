@@ -5,12 +5,16 @@
 
 const past = (bytes, limit) => limit > 0 && bytes > limit
 
-// Which limit `need` passes first, or null. A limit that is 0 or unknown is none.
+// The limit that `need` passes first, { over, needBytes, limitBytes }, or null. A limit that
+// is 0 or unknown is none.
 function overOf(need, { vramBytes, bufferBytes, bindingBytes }) {
-  if (past(need.bufferBytes, bufferBytes)) return 'buffer'
-  if (past(need.bindingBytes ?? 0, bindingBytes)) return 'binding'
-  if (past(need.bytes, vramBytes)) return 'vram'
-  return null
+  const over = (name, needBytes, limitBytes) => past(needBytes, limitBytes) && { over: name, needBytes, limitBytes }
+  return (
+    over('buffer', need.bufferBytes, bufferBytes) ||
+    over('binding', need.bindingBytes ?? 0, bindingBytes) ||
+    over('vram', need.bytes, vramBytes) ||
+    null
+  )
 }
 
 /**
@@ -21,19 +25,23 @@ function overOf(need, { vramBytes, bufferBytes, bindingBytes }) {
  * @param {(tile, items) => {bytes, bufferBytes, bindingBytes?}} a.need  GPU memory in all,
  *   the largest buffer, and the largest buffer a shader is bound to
  * @param {{vramBytes?, bufferBytes?, bindingBytes?}} [a.limits]
- * @returns {{gpu: boolean, tile, items, bytes, bufferBytes, over: null|'buffer'|'binding'|'vram'}}
+ * @returns {{gpu: boolean, tile, items, bytes, bufferBytes, over: null|'buffer'|'binding'|'vram',
+ *   short: null|{needBytes, limitBytes}}}
  *   `gpu` false: nothing fits, the step runs on the CPU, and `over` says which limit even the
- *   last way passes
+ *   last way passes; `short`: what the default way needs of the limit that it passes
  */
 export function planVram({ tiles = [0], items = [1], need, limits = {} }) {
   const ways = [...tiles.map((tile) => [tile, items[0]]), ...items.slice(1).map((n) => [tiles.at(-1), n])]
-  let way
+  let way,
+    short = null
   for (const [tile, n] of ways) {
     const needed = need(tile, n)
-    way = { tile, items: n, ...needed, over: overOf(needed, limits) }
-    if (!way.over) break
+    const past = overOf(needed, limits)
+    way = { tile, items: n, ...needed, over: past?.over ?? null }
+    if (!past) break
+    short ??= { needBytes: past.needBytes, limitBytes: past.limitBytes }
   }
-  return { gpu: !way.over, ...way }
+  return { gpu: !way.over, ...way, short }
 }
 
 /** A loss of the device this soon after another is not one that lower limits answer. */
@@ -56,19 +64,34 @@ const DEPTH_TILE_SIDES = [3072, 2048, 1536, 1024, 768, 512]
 // The sources a kernel call takes at most.
 const DEPTH_MAX_SOURCES = 16
 
+const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, width, height), 0)
+
 /**
- * One kernel call over a `width` × `height` map, or over one tile of it (`tilePx` > 0 and
- * the map larger than a tile with its overlap). A pixel of the call holds the seed, the
- * state, the cost, their readback and the reference's texel (45 B), 4 B for the view
- * prior (`acmh`) and 28 B for the planar prior (`prior`); a pixel of a source its texel
- * and mask (2 B) and, in the geometric pass (`geom`), its depth (4 B). A source's crop to
- * a tile is at most twice the tile's: the box of a tile seen turned by 45°.
+ * The largest kernel call of a run over maps of `sizes` ({ width, height } each), whole or
+ * one tile at a time (`tilePx` > 0 and a photo of the run larger than a tile with its
+ * overlap). A pixel of the call holds the seed, the state, the cost, their readback and
+ * the reference's texel (45 B), 4 B for the view prior (`acmh`) and 28 B for the planar
+ * prior (`prior`); a pixel of a source its texel and mask (2 B) and, in the geometric pass
+ * (`geom`), its depth (4 B). The sources lie in layers of one size, as wide as the widest
+ * and as high as the highest of them, so upright photos beside wide ones take a square
+ * each. A source's crop to a tile is at most the box of the tile seen turned by 45°.
  */
-export function depthCallVram({ width, height, tilePx = 0, tileOverlap = 0, sources, acmh, prior, geom }) {
+export function depthCallVram({ sizes, tilePx = 0, tileOverlap = 0, sources, acmh, prior, geom }) {
   const crop = tilePx > 0 ? tilePx + 2 * tileOverlap : Infinity
-  const tiled = Math.max(width, height) > crop
-  const pixels = tiled ? Math.min(width, crop) * Math.min(height, crop) : width * height
-  const sourcePixels = tiled ? Math.min(width * height, 2 * pixels) : pixels
+  const tiled = longest(sizes) > crop
+  let pixels = 0,
+    turned = 0,
+    layerWidth = 0,
+    layerHeight = 0
+  for (const { width, height } of sizes) {
+    const w = Math.min(width, crop),
+      h = Math.min(height, crop)
+    pixels = Math.max(pixels, w * h)
+    turned = Math.max(turned, (w + h) ** 2 / 2)
+    layerWidth = Math.max(layerWidth, width)
+    layerHeight = Math.max(layerHeight, height)
+  }
+  const sourcePixels = Math.min(layerWidth * layerHeight, tiled ? turned : Infinity)
   const n = Math.min(DEPTH_MAX_SOURCES, Math.max(1, sources))
   const state = 16 * pixels
   const depths = geom ? 4 * sourcePixels * n : 0
@@ -80,10 +103,10 @@ export function depthCallVram({ width, height, tilePx = 0, tileOverlap = 0, sour
   }
 }
 
-/** The tile a depth run takes: its own (`tilePx`, 0: whole maps) where one call of the
- *  largest map fits `limits`, else the largest smaller one that does (planVram). */
+/** The tile a depth run takes: its own (`tilePx`, 0: whole maps) where its largest call
+ *  fits `limits`, else the largest smaller one that does (planVram). */
 export function planDepthVram({ limits, tilePx = 0, ...map }) {
-  const side = Math.max(map.width, map.height)
+  const side = longest(map.sizes)
   const smaller = DEPTH_TILE_SIDES.filter((t) => (!tilePx || t < tilePx) && t + 2 * (map.tileOverlap ?? 0) < side)
   return planVram({ tiles: [tilePx, ...smaller], limits, need: (tile) => depthCallVram({ ...map, tilePx: tile }) })
 }

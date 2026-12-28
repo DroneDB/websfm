@@ -22,8 +22,7 @@ import {
 } from '../../core/dense/mvs.js'
 import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
-import { hasDistortion } from '../../core/sfm/distortion.js'
-import { fisheyeCanvas } from '../../core/products/undistort.js'
+import { depthVramMap, widenedCanvas } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
@@ -216,7 +215,7 @@ export function makeDenseOps({ rasterize }) {
     // image (a source may be outside this worker's share of the maps).
     const workPixels = images.map((im) => {
       const px = workingPixels(im.width, im.height, maxDim)
-      const c = !im.fid && !hasDistortion(im.selfCal) ? fisheyeCanvas(im.K, im.dist, im.width, im.height) : null
+      const c = widenedCanvas(im)
       return c ? Math.round((px * (c.width * c.height)) / (im.width * im.height)) : px
     })
     // The order the maps run in: along the view graph where that holds fewer rasters at
@@ -239,25 +238,10 @@ export function makeDenseOps({ rasterize }) {
       ])
     }
     // What a kernel call holds on the GPU, within the device's limits and the run's GPU
-    // memory: smaller tiles, or the CPU (core/vramPlan.js). A set tile holds too.
-    const largestAt = workPixels.indexOf(Math.max(0, ...workPixels))
-    const { width: nativeW, height: nativeH } = images[largestAt] ?? {}
-    const scale = Math.min(1, maxDim / Math.max(nativeW, nativeH))
-    const vram = createDepthVram({
-      bk,
-      gpu: settings.gpu,
-      map: {
-        width: scale > 0 ? Math.round(nativeW * scale) : maxDim,
-        height: scale > 0 ? Math.round(nativeH * scale) : maxDim,
-        tileOverlap: DENSE_TUNING.depthTileOverlap,
-        sources: maxSources,
-        acmh: resolveViewSelection(settings.viewSelection, true) === 'acmh',
-        prior: !!settings.planarPrior,
-        geom: !!settings.geomPass,
-      },
-      tilePx,
-      emit,
-    })
+    // memory: smaller tiles, or the CPU (core/vramPlan.js). The page plans the same before
+    // the start (stores/reconstruction/depthRun.js) and sends the tile, which stays here
+    // until a device is lost.
+    const vram = createDepthVram({ bk, gpu: settings.gpu, map: depthVramMap(images, settings), tilePx, emit })
     vram.fit()
     tilePx = vram.tilePx
     const startedOnGpu = !!bk.backend
@@ -420,7 +404,6 @@ export function makeDenseOps({ rasterize }) {
       return true
     }
     watchRetries((err) => {
-      if (err?.deviceLost) lost(err)
       if (!callsAlone)
         emit('log', [
           `Depth maps: a GPU call failed and was made again (${err?.message ?? err}) — ` +
@@ -645,6 +628,7 @@ export function makeDenseOps({ rasterize }) {
           priorMaxCost: settings.priorMaxCost,
           priorIterations: settings.priorIterations,
           tilePx,
+          gpuPlan: vram.plan,
           wasmPlanes,
           maxBindingBytes: backend ? vram.maxBindingBytes : 0,
           onQueued: () => gpuFree(),
@@ -855,6 +839,7 @@ export function makeDenseOps({ rasterize }) {
         viewSelection: resolveViewSelection(settings.viewSelection, startedOnGpu),
         planarPrior: !!settings.planarPrior,
         geomPass: !!settings.geomPass,
+        tilePx: tilePx || null,
         speckleFilter: !!speckleFilter,
         geomConsistency: !!geomConsistency,
         maxGeomCost: geomConsistency ? maxGeomCost : null,

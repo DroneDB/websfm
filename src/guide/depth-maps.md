@@ -46,7 +46,7 @@ views, 1–4.
 ## Keep valid depth maps
 <!-- param: keepMaps  default: on -->
 Keeps saved maps whose camera and neighbours haven't moved or changed their mask, and
-whose settings are unchanged, and computes only the others: after [Add to the model](guide:sparse-reconstruction) with
+whose settings (and tiles) are unchanged, and computes only the others: after [Add to the model](guide:sparse-reconstruction) with
 fixed cameras, only the new images. Kept maps don't get the new images as neighbours;
 turn it off for that. After a full rebuild, nothing can be kept.
 

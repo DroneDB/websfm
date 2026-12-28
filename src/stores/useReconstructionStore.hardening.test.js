@@ -13,6 +13,7 @@ import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
 import { toasts } from '../composables/useToasts.js'
 import { useLog } from '../composables/useLog.js'
+import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -771,5 +772,62 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps(settings, () => {}, { resume: stopped })
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
+  })
+
+  describe('and the memory of the GPU', () => {
+    const MiB = 2 ** 20
+    const onGpu = { ...settings, useGpu: true, maxDim: 2000 }
+    let given // the tile and the limit each run of the worker got
+    beforeEach(() => {
+      given = []
+      useImagesStore().images.forEach((im) => (im.meta = { width: 2000, height: 1500 }))
+      const make = workers.computeDepthMaps.getMockImplementation()
+      workers.computeDepthMaps.mockImplementation(async (input, hooks) => {
+        given.push([input.settings.tilePx, input.settings.gpu.vramBytes / MiB])
+        return { ...(await make(input, hooks)), summary: { settings: { tilePx: input.settings.tilePx || null } } }
+      })
+      spies.push(
+        vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, maxTextureDim: 16384 }),
+        vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' }),
+      )
+      toasts.value = []
+    })
+    afterEach(_resetFlagsForTests)
+    const vram = (mib) => setTuningOverride('compute', ['gpuVramMiB'], mib)
+    const told = () => toasts.value.filter((t) => t.kind === 'info').map((t) => t.detail.params.change.key)
+
+    it('says that smaller tiles change the maps, and keeps only maps made in the same tiles', async () => {
+      vram(1000)
+      await store.computeDepthMaps(onGpu)
+      expect([given, told(), store.depthSummary.settings.tilePx]).toEqual([[[0, 1000]], [], null])
+      vram(150)
+      await store.computeDepthMaps(onGpu)
+      expect(given[1]).toEqual([1024, 150])
+      expect([told(), store.depthSummary.settings.tilePx]).toEqual([['memory.change.depthTiles'], 1024])
+      expect(computed).toEqual([uuids, uuids])
+      expect(await store.computeDepthMaps(onGpu)).toEqual({ unchanged: true })
+    })
+
+    it('holds the limit of a lost device when the run is continued, and says the tiles it brings', async () => {
+      vram(300)
+      const make = workers.computeDepthMaps.getMockImplementation()
+      workers.computeDepthMaps.mockImplementationOnce(async (input, hooks) => {
+        hooks.onEvent('gpuLoss', [{ at: 1, vramBytes: 150 * MiB }])
+        hooks.onEvent('depthTiles', [{ tilePx: 1024, needBytes: 200 * MiB, limitBytes: 150 * MiB }])
+        return make(input, hooks)
+      })
+      await store.computeDepthMaps(onGpu)
+      expect([told(), store.depthSummary.settings.tilePx]).toEqual([['memory.change.depthTiles'], 1024])
+      const stopped = { ...journals.at(-1), phase: 'pass1', done: [], metas: [] }
+      expect(stopped.vramLimit).toBe(150 * MiB)
+      // Whole maps again: none of that run's is kept.
+      expect(await store.computeDepthMaps(onGpu)).toBeUndefined()
+      await store.computeDepthMaps(onGpu, () => {}, { resume: stopped })
+      expect(given).toEqual([
+        [0, 300],
+        [0, 300],
+        [1024, 150],
+      ])
+    })
   })
 })

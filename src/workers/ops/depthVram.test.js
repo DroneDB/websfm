@@ -3,7 +3,14 @@ import { createDepthVram } from './depthVram.js'
 import { LOSS_WINDOW_MS } from '../../core/vramPlan.js'
 
 const MiB = 2 ** 20
-const map = { width: 4000, height: 3000, tileOverlap: 64, sources: 10, acmh: true, prior: true, geom: true }
+const map = {
+  sizes: [{ width: 4000, height: 3000 }],
+  tileOverlap: 64,
+  sources: 10,
+  acmh: true,
+  prior: true,
+  geom: true,
+}
 
 function start({ gpu = { vramBytes: 8192 * MiB }, limits = {} } = {}) {
   const bk = { backend: 'gpu', limits }
@@ -21,15 +28,22 @@ describe('createDepthVram', () => {
     ['smaller tiles on a small card', { gpu: { vramBytes: 1024 * MiB } }, 2048, 'gpu'],
     ['the CPU where no tile fits', { gpu: { vramBytes: 8 * MiB } }, 0, undefined],
   ])('takes %s', (_, given, tile, backend) => {
-    const { vram, bk } = start(given)
+    const { vram, bk, events } = start(given)
     expect([vram.tilePx, bk.backend]).toEqual([tile, backend])
+    // The page says that the maps change.
+    const told = events.filter(([ev]) => ev === 'depthTiles').map(([, e]) => e.tilePx)
+    expect(told).toEqual(tile ? [tile] : [])
   })
 
   it('halves the limit at a lost device, once for the maps under way, not at a second loss soon after', () => {
     const { vram, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
     const loss = {}
+    const { plan } = vram
     expect([vram.lost({ loss }), vram.lost({ loss }), vram.vramBytes]).toEqual([true, true, 1024 * MiB])
     expect(vram.tilePx).toBe(2048)
+    // One plan for both, of no device yet, whose calls have the GPU to themselves.
+    expect(vram.plan).toEqual({ state: null, alone: true })
+    expect(vram.plan).not.toBe(plan)
     later(1000)
     expect(vram.lost({ loss: {} })).toBe(false)
     expect(vram.vramBytes).toBe(1024 * MiB)

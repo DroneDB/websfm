@@ -5,9 +5,12 @@ const { ensureDevice, lossDetailSoon } = vi.hoisted(() => ({
   ensureDevice: vi.fn(async () => null),
   lossDetailSoon: vi.fn(async () => ''),
 }))
-vi.mock('./device.js', () => ({ ensureDevice, lossDetail: () => '', lossDetailSoon }))
+vi.mock('./device.js', () => ({ ensureDevice, isGpuAvailable: () => true, lossDetail: () => '', lossDetailSoon }))
 
 const { computeDepthMapGPU, keepSourcePlanes, watchRetries } = await import('./depthMapGpu.js')
+const { depthMapOnBackend } = await import('../ops/depthBackend.js')
+const { createDepthVram } = await import('../ops/depthVram.js')
+const { DENSE_TUNING } = await import('../../core/tuning.js')
 
 describe('computeDepthMapGPU without a device', () => {
   it('throws, so the map falls back to the CPU instead of being skipped', async () => {
@@ -49,7 +52,7 @@ describe('computeDepthMapGPU called again before it is done', () => {
 // once, or with `hold` when `answer()` says so. `slow` is the ms the clock moves in a wait for finished work, the browser's
 // fixed wait: Firefox answers late.
 function fakeState({ slow = 0 } = {}) {
-  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0 }
+  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0 }
   const pending = [] // the readbacks not answered
   let clock = 0
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
@@ -70,7 +73,10 @@ function fakeState({ slow = 0 } = {}) {
     createBindGroup: () => (fake.calls++, {}),
     pushErrorScope() {},
     popErrorScope: async () => null,
-    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    createTexture: ({ size: [w, h] }) => {
+      fake.widest = Math.max(fake.widest, w, h)
+      return { createView: () => ({}), destroy() {} }
+    },
     createBuffer: ({ size }) => ({
       destroy() {},
       unmap() {},
@@ -131,7 +137,8 @@ const source = {
 // which is when this runs, every call stands where it waits for the test.
 const drained = () => new Promise((resolve) => setImmediate(resolve))
 
-const call = () => computeDepthMapGPU(gray, 64, 64, K, [source], { depthMin: 1, depthMax: 2, iterations: 1 })
+const call = (plan) =>
+  computeDepthMapGPU(gray, 64, 64, K, [source], { depthMin: 1, depthMax: 2, iterations: 1, ...(plan && { plan }) })
 
 describe('computeDepthMapGPU with a device that answers', () => {
   beforeEach(() => {
@@ -147,55 +154,98 @@ describe('computeDepthMapGPU with a device that answers', () => {
     vi.restoreAllMocks()
   })
 
-  it('makes both calls again on a new device when one is lost under them, and stays on it', async () => {
+  // Two calls on a device that is lost under them; `after` is what the run then gets.
+  const loseTwo = async (after, plan) => {
+    const old = fakeState()
+    ensureDevice.mockImplementation(async () => (old.failing ? after() : old.state))
+    old.hold = true
+    const both = Promise.allSettled([call(plan), call(plan)])
+    await drained()
+    old.failing = 'gone'
+    old.state.lossInfo = { reason: 'unknown' }
+    old.answer()
+    return { old, both: await both }
+  }
+
+  it('makes no call again after a lost device, and says so of both', async () => {
+    const told = vi.fn()
+    watchRetries(told)
+    const next = fakeState()
+    const { both } = await loseTwo(() => next.state)
+    expect(both.map((r) => [r.reason.message, r.reason.deviceLost])).toEqual([
+      ['gone', true],
+      ['gone', true],
+    ])
+    expect(told).not.toHaveBeenCalled()
+    watchRetries(null)
+    expect(next.calls).toBe(0)
+    // The device is not given up: the next map's call runs.
+    expect((await call()).depth).toHaveLength(64 * 64)
+  })
+
+  it('takes a plan’s calls only on the device that took its first', async () => {
+    const plan = { state: null, alone: false }
+    const next = fakeState()
+    const { old } = await loseTwo(() => next.state, plan)
+    // A later call of a map under way at the loss: that loss, whichever device is there now.
+    for (const there of [next.state, null]) {
+      ensureDevice.mockResolvedValue(there)
+      await expect(call(plan)).rejects.toMatchObject({ deviceLost: true, loss: old.state.lossInfo })
+    }
+    ensureDevice.mockResolvedValue(next.state)
+    expect((await call({ state: null, alone: true })).depth).toHaveLength(64 * 64)
+    expect(next.calls).toBe(1)
+  })
+
+  it('computes both maps under way at a loss again in the smaller tiles of the new plan', async () => {
+    const width = 1500,
+      height = 1000
+    const photo = { gray: new Uint8Array(width * height), K: { fx: 1500, fy: 1500, cx: 750, cy: 500 } }
+    const cam = (x) => ({ R: source.R, t: [x, 0, 0] })
     const old = fakeState(),
       next = fakeState()
     ensureDevice.mockImplementation(async () => (old.failing ? next.state : old.state))
     old.hold = true
-    const both = Promise.all([call(), call()])
+    const bk = { backend: computeDepthMapGPU, limits: {}, gpuFallbacks: 0, probe: null, gpuMaps: 1 }
+    const events = []
+    const map = { sizes: [{ width, height }], tileOverlap: DENSE_TUNING.depthTileOverlap, sources: 1 }
+    const vram = createDepthVram({
+      bk,
+      gpu: { vramBytes: 100 * 2 ** 20 },
+      map,
+      tilePx: 0,
+      emit: (ev, [a]) => events.push([ev, a]),
+    })
+    vram.fit()
+    const mapOf = (k) =>
+      depthMapOnBackend(bk, {
+        k,
+        total: 3,
+        img: { name: `${k}` },
+        ref: { ...photo, width, height, cam: cam(0) },
+        sources: [{ gray: photo.gray, w: width, h: height, K: photo.K, cam: cam(0.1), mask: null }],
+        sparsePos: Float64Array.from({ length: 90 }, (_, i) => (i % 3 === 2 ? 4 + (i % 5) / 4 : ((i * 7) % 11) / 11)),
+        srcUuids: ['x'],
+        settingsFor: () => ({ iterations: 1, coarseLong: 1500, tilePx: vram.tilePx, gpuPlan: vram.plan }),
+        logHooks: {},
+        geomInputs: null,
+        lost: vram.lost,
+        canProbe: false,
+        settings: {},
+        emit: () => {},
+      })
+    const both = Promise.all([mapOf(1), mapOf(2)])
     await drained()
-    expect(old.pending()).toBe(4) // both read back: two buffers each
+    expect([old.pending(), old.widest]).toEqual([4, width])
     old.failing = 'gone'
     old.state.lossInfo = { reason: 'unknown' }
     old.answer()
-    for (const dm of await both) expect(dm.depth).toHaveLength(64 * 64)
-    expect((await call()).depth).toHaveLength(64 * 64)
-    expect(next.calls).toBe(3)
-  })
-
-  // Two calls on a device that is lost under them; `after` is what the run then gets.
-  const loseTwo = async (after) => {
-    const old = fakeState()
-    ensureDevice.mockImplementation(async () => (old.failing ? after() : old.state))
-    old.hold = true
-    const both = Promise.allSettled([call(), call()])
-    await drained()
-    old.failing = 'gone'
-    old.state.lossInfo = { reason: 'unknown' }
-    old.answer()
-    return both
-  }
-
-  it('says of both calls that the device was lost when no new one comes', async () => {
-    const told = []
-    watchRetries((err) => told.push(err.message))
-    const both = await loseTwo(() => null)
-    expect(both.map((r) => [r.status, r.reason.deviceLost])).toEqual([
-      ['rejected', true],
-      ['rejected', true],
-    ])
-    expect(told).toEqual(['gone', 'gone'])
-    watchRetries(null)
-  })
-
-  it('does not make a call a third time whose second device is lost too', async () => {
-    const next = fakeState()
-    next.failing = 'gone again'
-    next.state.lossInfo = { reason: 'unknown' }
-    const both = await loseTwo(() => next.state)
-    expect(both.map((r) => r.reason.message)).toEqual(['gone again', 'gone again'])
-    expect(both.every((r) => r.reason.deviceLost)).toBe(true)
-    expect(next.calls).toBe(2)
+    for (const { dm } of await both) expect(dm.depth).toHaveLength(width * height)
+    expect(events.filter(([ev]) => ev === 'depthTiles').map(([, e]) => e.tilePx)).toEqual([768])
+    expect(next.widest).toBeGreaterThan(0)
+    expect(next.widest).toBeLessThanOrEqual(768 + 2 * map.tileOverlap)
+    expect(events.filter(([ev]) => ev === 'gpuLoss')).toHaveLength(1)
+    expect([bk.backend, bk.gpuFallbacks]).toEqual([computeDepthMapGPU, 0])
   })
 
   it('gives the kept planes up and makes a call again whose readback fails', async () => {

@@ -240,8 +240,8 @@ function pyramidLevelCount(w, h, coarseLong = DENSE_TUNING.coarseLong) {
   return Math.floor(Math.log2(long / coarseLong)) + 1
 }
 
-// The tiling of a run (settings.tilePx > 0), or null: a level whose crop would pass
-// `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
+// The tiling of a run (settings.tilePx > 0), or null: a level whose crop, or a source of it,
+// would pass `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
 // and the few pixels propagation needs to settle near a crop's edge; the source margin the
 // window's reach through a slanted plane.
 function tilingOf(settings, window, depthMin, depthMax) {
@@ -272,7 +272,9 @@ function tilingOf(settings, window, depthMin, depthMax) {
 // there instead of running the kernel. `onTile(done, total)` follows the tiles. Returns
 // the kernel's { depth, cost, normals?, width, height }, tiled with `tiles` (their count)
 // and `first` (the first tile's inputs and result, for the GPU check).
-const levelTiled = (L, tiling) => !!tiling && Math.max(L.w, L.h) > tiling.tilePx + 2 * tiling.overlap
+// A small photo beside larger ones is one tile, so that its call takes crops of them.
+const levelTiled = (L, tiling) =>
+  !!tiling && Math.max(L.w, L.h, ...L.srcs.flatMap((s) => [s.w, s.h])) > tiling.tilePx + 2 * tiling.overlap
 
 async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null, onTile = null } = {}) {
   // The kernels take Float32 normals; a saved map's may be octahedral (octNormals.js).

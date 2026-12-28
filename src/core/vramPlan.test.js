@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { LOSS_WINDOW_MS, limitAfterLoss, planDepthVram, planMatchVram, planTextureVram, planVram } from './vramPlan.js'
+import {
+  LOSS_WINDOW_MS,
+  depthCallVram,
+  limitAfterLoss,
+  planDepthVram,
+  planMatchVram,
+  planTextureVram,
+  planVram,
+} from './vramPlan.js'
 
 const MiB = 2 ** 20
 
@@ -18,21 +26,39 @@ describe('planVram', () => {
   ])('%s', (_, limits, expected) => {
     const p = planVram({ tiles: [400, 200, 100], items: [2, 1], need, limits })
     expect([p.gpu, p.tile, p.items, p.over]).toEqual(expected)
+    // What the default way lacks, for the notice of a changed result.
+    const [limitBytes] = Object.values(limits).filter(Boolean)
+    expect(p.short).toEqual(limitBytes ? { needBytes: limits.vramBytes ? 800 * MiB : 400 * MiB, limitBytes } : null)
   })
 })
 
 describe('the steps under 128 MiB a binding and 256 MiB a buffer', () => {
   const limits = { bindingBytes: 128 * MiB, bufferBytes: 256 * MiB }
-  const map = { width: 4000, height: 3000, tilePx: 4096, tileOverlap: 64, sources: 10, acmh: true, prior: true }
+  const wide = { width: 4000, height: 3000 }
+  const map = { sizes: [wide], tilePx: 4096, tileOverlap: 64, sources: 10, acmh: true, prior: true }
   it.each([
     // [case, run, the tile (0: whole maps), on the GPU]
-    ['a small map runs whole', { ...map, width: 1000, height: 750, geom: true }, 4096, true],
+    ['a small map runs whole', { ...map, sizes: [{ width: 1000, height: 750 }], geom: true }, 4096, true],
     ['one pass: the state (16 B a pixel) sets the tile', { ...map, geom: false }, 2048, true],
     ['the geometric pass: the sources’ depths do', { ...map, geom: true }, 1024, true],
   ])('%s', (_, run, tile, gpu) => {
     const p = planDepthVram({ ...run, limits })
     expect([p.tile, p.gpu]).toEqual([tile, gpu])
     expect(p.bindingBytes).toBeLessThanOrEqual(limits.bindingBytes)
+  })
+
+  // The layers of the sources are as wide as the widest and as high as the highest photo.
+  it('counts upright photos beside wide ones, and photos of other sizes, by the layers they share', () => {
+    const upright = { width: 3000, height: 4000 }
+    const bytesOf = (sizes, tilePx = 0) => depthCallVram({ ...map, sizes, tilePx, geom: true }).bufferBytes
+    expect(bytesOf([wide])).toBe(4 * 4000 * 3000 * 10)
+    expect(bytesOf([wide, upright])).toBe(4 * 4000 * 4000 * 10)
+    expect(bytesOf([{ width: 500, height: 400 }, wide])).toBe(bytesOf([wide]))
+    // In tiles, a crop is the box of a turned tile, whichever way the photos stand.
+    expect(bytesOf([wide, upright], 1024)).toBe(bytesOf([wide], 1024))
+    const limits = { bufferBytes: 500 * MiB }
+    const tileOf = (sizes) => planDepthVram({ ...map, sizes, tilePx: 0, geom: true, limits }).tile
+    expect([tileOf([wide]), tileOf([wide, upright])]).toEqual([0, 2048])
   })
 
   it('leaves a run without limits as it was', () => {

@@ -85,7 +85,7 @@ export default {
     cpu: {
       title: 'Depth maps will run on the processor',
       message:
-        '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
+        '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} only_rate {The graphics card did not finish a small test in the time limit.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
         'Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.' +
         '{method, select, full {} other { For the Full method, which takes much longer on the processor, set Method to Full in Build Depth Maps.}}',
     },

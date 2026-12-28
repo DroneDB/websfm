@@ -91,11 +91,11 @@ describe('depthNotice', () => {
   // Every case the messages choose between renders in every language.
   it('words every cause in every language', async () => {
     await loadLanguage('de')
-    const reasons = ['no-gpu', 'gpu-too-small', 'gpu-failed', 'cpu-faster', 'equal-rates', 'forced', 'only-rate']
+    const reasons = ['no-gpu', 'gpu-too-small', 'gpu-failed', 'cpu-faster', 'equal-rates', 'only-rate', 'forced']
     const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'no-adapter']
     for (const lang of ['en', 'de']) {
       const texts = [
-        ...[...reasons, 'off'].map(
+        ...[...reasons, 'off', 'ram-limit'].map(
           (reason) =>
             depthNotice({ method: 'fast', backend: CPU, reason, gpuOff: reason === 'off', seconds: 90 }).message,
         ),
@@ -105,7 +105,7 @@ describe('depthNotice', () => {
       ].map((m) => render(m, lang))
       for (const text of texts) expect(text).not.toMatch(/[{}]|depthMaps\./)
       // Each reason has words of its own.
-      expect(new Set(texts.slice(0, reasons.length + 1)).size).toBeGreaterThan(6)
+      expect(new Set(texts.slice(0, reasons.length + 2)).size).toBe(reasons.length + 2)
     }
   })
 })

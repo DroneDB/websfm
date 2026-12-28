@@ -41,7 +41,7 @@ export function createFeatureSaves({ projects, save, photoOf }) {
     pending.set(uuid, mine)
     const isLatest = () =>
       pending.get(uuid) === mine && projects.currentProjectId === projectId && projects.isPersisting
-    return trackPersistence(saveKey(projectId, uuid), async () => {
+    return trackPersistence(saveKey(projectId, uuid), async (awaiting) => {
       if (!isLatest()) return
       await Promise.all([
         opfs.saveKeypoints(projectId, stem, keypoints),
@@ -50,7 +50,7 @@ export function createFeatureSaves({ projects, save, photoOf }) {
       ])
       if (!isLatest()) return void (await opfs.deleteFeatures(projectId, stem).catch(() => {}))
       mine.record = null
-      await save(projectId)
+      await awaiting(save(projectId))
       if (!isLatest()) return
       pending.delete(uuid)
       if (old !== stem) await opfs.deleteFeatures(projectId, old).catch(() => {})
@@ -81,18 +81,18 @@ export function createFeatureSaves({ projects, save, photoOf }) {
     const stems = [before, pending.get(uuid)?.record].filter(Boolean).map((r) => featureStem({ ...r, uuid }))
     settle(projectId, uuid)
     const gone = !photoOf(uuid)
-    return trackPersistence(dropKey(projectId, uuid), async () => {
+    return trackPersistence(dropKey(projectId, uuid), async (awaiting) => {
       const features = () =>
         [...new Set(stems)]
           .filter((stem) => !isOf(photoOf(uuid), stem))
           .map((stem) => opfs.deleteFeatures(projectId, stem))
       const rest = (again) => (gone && photoOf(uuid) ? [] : others(again))
       try {
-        await save(projectId)
+        await awaiting(save(projectId))
       } catch (error) {
         if (!opfs.isStorageFull(error)) throw error
         await Promise.all([...features(), ...rest(true)])
-        await save(projectId)
+        await awaiting(save(projectId))
       }
       await Promise.all([...features(), ...rest(false)])
     })

@@ -1,12 +1,12 @@
 // Build Depth Maps before it starts and when it leaves the GPU: the work of each method as
 // the decision function takes it (computeDecision.js), the crops of a photo its speed is
-// measured on, and what the user is told about the time. Pure; the run measures and shows
+// measured on, and what the user is told about the time before it. Pure; the run measures and shows
 // (stores/reconstruction/depthChoice.js, depthRun.js, workers/ops/depthMeasure.js).
 
-import { CPU, GPU, REASONS } from '../computeDecision.js'
+import { CPU, REASONS } from '../computeDecision.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { scoped } from '../i18n/msg.js'
-import { roughDuration } from '../runTimes.js'
+import { timeFor, timeText } from '../runTimes.js'
 import { project } from './denseGeometry.js'
 import { cropK, cropPlane } from './depthTiles.js'
 import { depthRangeOf } from './depthMap.js'
@@ -99,33 +99,15 @@ export const cropView = (ref, rect) => ({
 })
 
 /**
- * The time `units` take on `backend` by the rates the profile has (computeDecision.js
- * ratesFor) → { seconds: null when nothing is known, atLeast: the processor did not end its
- * unit in the time limit, so the time is a lower bound }.
- */
-export function depthTime(rates, backend, units) {
-  const side = backend === GPU ? 'gpu' : 'cpu'
-  const rate = rates?.[side],
-    bound = rates?.atMost?.[side]
-  if (rate > 0) return { seconds: units / rate, atLeast: false }
-  return bound > 0 ? { seconds: units / bound, atLeast: true } : { seconds: null, atLeast: false }
-}
-
-/**
- * depthTime of the units `left` (depthUnitsLeft) of a run that left the GPU. A pass that
+ * timeFor of the units `left` (depthUnitsLeft) of a run that left the GPU. A pass that
  * starts on the CPU runs on `lanes` workers, whose speed together is the one `rates` has; the
  * pass that left the GPU (`moved`) stays on its one. `laneRate`: what one worker did in this
  * run, where the CPU was not measured before it.
  */
 export function depthTimeMoved({ left, lanes, moved, laneRate = null, rates }) {
   const units = (moved ? lanes : 1) * left.now + left.later
-  return depthTime(laneRate > 0 ? { cpu: lanes * laneRate } : rates, CPU, units)
+  return timeFor(laneRate > 0 ? { cpu: lanes * laneRate } : rates, 'cpu', units)
 }
-
-const timeOf = ({ seconds, atLeast }) =>
-  seconds == null
-    ? D('notice.unknownTime')
-    : D(atLeast ? 'notice.atLeast' : 'notice.about', { time: roughDuration(seconds) })
 
 /**
  * What to tell before a run starts → { title, message }, or null when there is nothing:
@@ -133,7 +115,7 @@ const timeOf = ({ seconds, atLeast }) =>
  * the GPU, or the Full method takes long on the GPU (the time). `gpuOff`: the GPU is turned off in the settings.
  */
 export function depthNotice({ method, backend, reason, gpuOff = false, seconds, atLeast = false }) {
-  const time = timeOf({ seconds, atLeast })
+  const time = timeText({ seconds, atLeast })
   if (backend === CPU)
     return {
       title: D('notice.cpu.title'),
@@ -145,18 +127,4 @@ export function depthNotice({ method, backend, reason, gpuOff = false, seconds, 
   if (method === 'full' && seconds > DENSE_TUNING.depthLongRunS)
     return { title: D('notice.long.title'), message: D('notice.long.message', { time }) }
   return null
-}
-
-/**
- * What to say when a run leaves the GPU. `cause`: 'gpu-errors' | 'device-lost' |
- * 'gpu-check' | 'shader' | 'too-small' | 'no-adapter'. `seconds` null: no time is known until the first
- * map on the CPU is done.
- */
-export function depthMovedNotice({ cause, method, seconds, atLeast = false }) {
-  return D('moved.message', {
-    cause: D(`moved.cause.${cause}`),
-    method,
-    known: seconds == null ? 'no' : 'yes',
-    time: timeOf({ seconds, atLeast }),
-  })
 }

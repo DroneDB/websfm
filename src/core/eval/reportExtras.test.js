@@ -48,6 +48,20 @@ describe('settingsText', () => {
 })
 
 describe('runStripRows', () => {
+  it('says how many units each processor made, where the record does', () => {
+    const made = { gpu: 6, cpu: 4 }
+    const rows = runStripRows({
+      matchRun: { matcher: 'bruteforce', backend: { backend: 'gpu→wasm', made } },
+      depthSummary: { settings: { quality: 'low' }, backend: 'gpu+wasm', made },
+      texture: { settings: { pageSize: 4096 }, made },
+    })
+    expect(rows.map((r) => [r.stage, r.settings])).toEqual([
+      ['Match Features', 'matcher=bruteforce · backend=gpu→wasm · onGpu=6 · onCpu=4'],
+      ['Depth Maps', 'quality=low · backend=gpu+wasm · onGpu=6 · onCpu=4'],
+      ['Texture Mesh', 'pageSize=4096 · onGpu=6 · onCpu=4'],
+    ])
+  })
+
   it('has a row per stage with a record, in run order, with the recorded times', () => {
     const rows = runStripRows({
       detect: { maxDim: 2400, maxKeypoints: 10000, mixed: true, kpCapHitPct: 50 },

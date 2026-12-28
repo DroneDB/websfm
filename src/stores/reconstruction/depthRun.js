@@ -49,13 +49,7 @@ import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import { depthPreflight, sizeOfMaps } from '../../core/dense/depthPreflight.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes, workingPixels } from '../../core/dense/memBudget.js'
-import {
-  contiguousChunks,
-  depthBackendName,
-  depthWorkerCount,
-  filterSplit,
-  mergeDepthSummaries,
-} from '../../core/dense/depthSplit.js'
+import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from '../../core/dense/depthSplit.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -66,16 +60,11 @@ import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
-import {
-  depthMovedNotice,
-  depthNotice,
-  depthTime,
-  depthTimeMoved,
-  depthUnitsLeft,
-  depthWork,
-} from '../../core/dense/depthDecision.js'
+import { depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
-import { roughDuration } from '../../core/runTimes.js'
+import { roughDuration, timeFor } from '../../core/runTimes.js'
+import { backendName, madeText } from '../../core/leftGpu.js'
+import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
 import { decisionText } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
@@ -84,10 +73,6 @@ import { createFirstPassRelease } from './depthRelease.js'
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
 const SAME_ON_EVERY_WORKER = /^Depth maps: (backend = |GPU requested but no adapter)/
-
-// How long a notice about the run's time or processor stays (ms): long enough to be read
-// by someone who looks up from other work; the log keeps the text.
-const NOTICE_MS = 60_000
 
 // Whether a stopped run in this phase still has maps to match.
 const hasMatching = (phase) => phase === 'pass1' || phase === 'pass2'
@@ -842,7 +827,7 @@ export function createDepthRun({
           kept: journal?.kept ?? kept.map((m) => m.uuid),
         })
       const { now, later } = unitsLeft()
-      const timeOfRun = depthTime(choice.rates, choice.backend, now + later)
+      const timeOfRun = timeFor(choice.rates, choice.backend === GPU ? 'gpu' : 'cpu', now + later)
       if (matches && timeOfRun.seconds != null)
         log(
           `Depth maps: estimated time of matching ${timeOfRun.atLeast ? 'at least' : 'about'} ` +
@@ -925,7 +910,6 @@ export function createDepthRun({
           journal.maxDim = resolved.maxDim ?? null
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
-        if (vramTilePx) journal.vramTilePx = vramTilePx
         const save = async (j) => {
           journalFailure = null
           // As the planes are saved: a full storage waits for the answer to its question.
@@ -962,21 +946,20 @@ export function createDepthRun({
       // the time left from the CPU's speed, the profile's or that of its first map there.
       let left = null // why
       let startedOnGpu = onGpu // the pass under way
-      let timed = choice.rates?.cpu > 0 || choice.rates?.atMost?.cpu > 0
-      const sayLeft = (laneRate = null) => {
-        const time = depthTimeMoved({
-          left: unitsLeft(),
-          lanes: lanesOf({ ...settings, useGpu: false }),
-          moved: startedOnGpu,
-          laneRate,
-          rates: choice.rates,
-        })
-        const message = depthMovedNotice({ cause: left, method, ...time })
-        const title = msg('depthMaps.moved.title')
-        // `fallback`: listed by Report a problem (core/bugReport.js).
-        log(`${render(title)}. ${render(message)}`, 'warn', 'Dense', { fallback: true })
-        showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
-      }
+      const leaving = createGpuLeave({
+        step: 'depth',
+        source: 'Dense',
+        log,
+        params: { method },
+        timeLeft: (laneRate) =>
+          depthTimeMoved({
+            left: unitsLeft(),
+            lanes: lanesOf({ ...settings, useGpu: false }),
+            moved: startedOnGpu,
+            laneRate,
+            rates: choice.rates,
+          }),
+      })
       const gpuEvents = {
         // A lost device alone: the run goes on on a new one, within less (ops/depthVram.js).
         gpuLoss: (loss) => depthGpu.lost(loss),
@@ -993,14 +976,9 @@ export function createDepthRun({
           if (left) return
           left = cause
           settings.useGpu = false // a later pass starts on the CPU
-          sayLeft()
+          leaving.leave(cause)
         },
-        // Once, and only where the profile had no speed to say it with.
-        cpuRate: (rate) => {
-          if (timed) return
-          timed = true
-          sayLeft(rate)
-        },
+        cpuRate: leaving.rate,
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
       // A map of a streamed run is on disk: the journal lists it, and what computed it.
@@ -1219,7 +1197,8 @@ export function createDepthRun({
       if (stageSummary && anyMade)
         stageSummary = {
           ...stageSummary,
-          backend: depthBackendName(made, stageSummary.gpuFallbacks),
+          backend: backendName(made, stageSummary.gpuFallbacks),
+          made,
           ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: inputImages.length - keptUuids.size }),
           ...(vramTilePx && { settings: { ...stageSummary.settings, tilePx: vramTilePx } }),
         }
@@ -1233,12 +1212,7 @@ export function createDepthRun({
           tilePx: settings.tilePx,
           reason: choice.reason,
         }
-        log(
-          `Depth maps: ${made.gpu.toLocaleString('en')} maps computed on the GPU, ` +
-            `${made.cpu.toLocaleString('en')} on the CPU (all passes); ${decisionText(plan)}`,
-          'info',
-          'Dense',
-        )
+        log(`Depth maps: ${madeText(made, 'maps computed')} (all passes); ${decisionText(plan)}`, 'info', 'Dense')
       }
       log(
         `${pluralize(run ? run.metas.length : maps.length, 'depth map')} computed in ` +

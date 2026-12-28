@@ -1,11 +1,11 @@
-// A long run that did not finish (cancelled, or its tab closed, crashed or was killed by
-// the browser for memory) leaves its journal in the project (core/runJournal.js). At once
-// after a Cancel, and when the project opens, ask whether to continue it from where it
-// stopped or to discard it.
+// A long run that did not finish (cancelled, ended without a result, or its tab closed,
+// crashed or was killed by the browser for memory) leaves its journal in the project
+// (core/runJournal.js). At once after its end, and when the project opens, ask whether to
+// continue it from where it stopped or to discard it.
 //
 // Injected: `runs` maps a journal's stage to { start(settings, { resume }) },
 // e.g. depth → runComputeDepthMaps; `isBusy` refuses to start one over another run;
-// `stopped` is the stage the user just cancelled (usePipeline's `stoppedStage`).
+// `stopped` is the stage that just ended so (usePipeline's `stoppedStage`).
 import { watch } from 'vue'
 import { chooseDialog } from './useConfirmations.js'
 import { useLog } from './useLog.js'
@@ -63,7 +63,7 @@ export function useStoppedRuns({ runs, isBusy = () => false, stopped = null }) {
     }
   }
 
-  // After a Cancel, once nothing is running any more (the cancelled run has closed, and a
+  // Once nothing is running any more (the stopped run has closed, and a
   // workflow it was part of has stopped).
   if (stopped)
     watch(

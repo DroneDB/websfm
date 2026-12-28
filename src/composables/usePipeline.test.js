@@ -259,6 +259,17 @@ it.each([
   vi.unstubAllGlobals()
 })
 
+it.each([
+  ['that matched nothing it detected again', { unfinished: true }, 'match'],
+  ['that is done', { matched: 1, failed: 0 }, null],
+])('a matching run %s: is it to be continued?', async (_name, outcome, stage) => {
+  setActivePinia(createPinia())
+  const ready = ['a', 'b'].map((uuid) => ({ uuid, name: uuid, kpStatus: 'done', kpCount: 9 }))
+  const p = usePipeline({ images: ref(ready), matchAll: async () => outcome })
+  expect(await p.runMatch({})).toMatchObject({ ok: true, cancelled: false })
+  expect(p.stoppedStage.value).toBe(stage)
+})
+
 it('tells photos that all have their features from no photo at all', async () => {
   setActivePinia(createPinia())
   const detectAll = stub()

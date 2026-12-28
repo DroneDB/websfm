@@ -41,7 +41,8 @@ const least = (...sizes) => {
  *    after);
  *  - `keep(vramBytes, save)` for a step with a journal: the limit the journal holds, which
  *    counts where it is the lower one, and where a lower one is written.
- * `holdsState` of the options: the step's workers already hold a part of it.
+ * `holdsState` of the options: the step's workers already hold a part of it. `probe` false:
+ * only what is kept, nothing is measured.
  */
 export async function createGpuRunLimits(options) {
   const { gpu = null, measureAgain = null } = (await findGpu(options)) ?? {}
@@ -181,7 +182,7 @@ async function measurements(info, options) {
   const alone = (work) => whenLockFree(PROBE, work, { signal: runSignal() })
   return {
     async once() {
-      if (kept() || unmeasurable) return kept()
+      if (kept() || unmeasurable || options.probe === false) return kept()
       return alone(async () => {
         if (kept()) return kept() // another tab's meanwhile
         const gpu = await probe(options)

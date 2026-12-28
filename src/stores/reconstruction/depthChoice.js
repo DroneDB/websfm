@@ -4,11 +4,15 @@
 
 import { BOTH, CPU, GPU, REASONS, chooseDepthMethod, ratesFor } from '../../core/computeDecision.js'
 import { depthStep } from '../../core/dense/depthDecision.js'
+import { qualityToMaxDim } from '../../core/dense/depthMap.js'
+import { depthVramMap } from '../../core/dense/depthVramMap.js'
+import { planDepthVram } from '../../core/vramPlan.js'
 import { rateEntry, rateOf } from '../../core/rateProbe.js'
 import { COMPUTE_TUNING, DENSE_TUNING } from '../../core/tuning.js'
 import { requestGpuAdapter } from '../../workers/gpu/deviceAdapter.js'
 import { depthBackend, isAbort } from '../../workers/computeClient.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
+import { createGpuRunLimits } from '../gpuStep.js'
 import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
 
 /**
@@ -125,10 +129,20 @@ export async function chooseDepthRun({
 }
 
 /** The method Auto would run here now, from what is already known (nothing is measured):
- *  what Build Depth Maps shows before Run. `useGpu`: Settings ▸ Compute. */
-export async function expectedDepthMethod({ useGpu }) {
+ *  what Build Depth Maps shows before Run. `useGpu`: Settings ▸ Compute. `sizes`: the photos'
+ *  ({ width, height }), and `settings` the dialog's: with them a GPU that takes the maps in no
+ *  tile is known too, but for what the memory budget changes. */
+export async function expectedDepthMethod({ useGpu, sizes = [], settings = {} }) {
   const info = await depthBackend(0, { gpu: useGpu })
-  const work = () => ({ units: 1, maps: 1 })
   const usable = !!(useGpu && info.gpu)
+  const { limits } = await createGpuRunLimits({ useGpu: usable, log: () => {}, source: 'Dense', probe: false })
+  const nativeLong = sizes.reduce((m, s) => Math.max(m, s.width || 0, s.height || 0), 0)
+  const maxDim = settings.maxDim > 0 ? settings.maxDim : qualityToMaxDim(settings.quality, nativeLong)
+  const work = (method) => {
+    const full = method === 'full'
+    const passes = { viewSelection: full ? 'acmh' : 'bestk', planarPrior: full, geomPass: full }
+    const map = limits && sizes.length ? depthVramMap(sizes, { ...settings, ...passes, maxDim }) : null
+    return { units: 1, maps: 1, gpuTooSmall: !!map && !planDepthVram({ ...map, limits }).gpu }
+  }
   return (await chooseDepthRun({ useGpu: usable, info, work, log: () => {} })).method
 }

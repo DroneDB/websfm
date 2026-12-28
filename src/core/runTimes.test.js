@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { RUN_TIME_PROJECTS, recordRunTime, roughDuration, runTimeHint, settingsSignature } from './runTimes.js'
+import { RUN_TIME_PROJECTS, recordRunTime, roughDuration, runTimeHint, settingsSignature, timeFor } from './runTimes.js'
 import { render } from './i18n/index.js'
 
 const say = (m) => render(m)
@@ -11,6 +11,20 @@ describe('settingsSignature', () => {
     expect(settingsSignature({ quality: 'medium', filter: { mode: 'mild', on: true } })).not.toBe(a)
     expect(settingsSignature({ quality: 'high', filter: { mode: 'mild', on: true }, skip: undefined })).toBe(a)
   })
+})
+
+describe('timeFor', () => {
+  it.each([
+    ['the rate of the processor', { gpu: 100, cpu: 2 }, 'cpu', { seconds: 50, atLeast: false }],
+    [
+      'a lower bound where its unit passed the limit',
+      { gpu: 100, cpu: null, atMost: { cpu: 4 } },
+      'cpu',
+      { seconds: 25, atLeast: true },
+    ],
+    ['nothing known', { gpu: 100, cpu: null }, 'cpu', { seconds: null, atLeast: false }],
+    ['nothing measured', null, 'gpu', { seconds: null, atLeast: false }],
+  ])('%s', (_, rates, side, time) => expect(timeFor(rates, side, 100)).toEqual(time))
 })
 
 describe('roughDuration', () => {

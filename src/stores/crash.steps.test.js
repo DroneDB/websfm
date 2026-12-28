@@ -30,6 +30,7 @@ import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
 import { useExternalStore } from './useExternalStore.js'
 import { useImagesStore } from './useImagesStore.js'
 import { useLog } from '../composables/useLog.js'
+import { useMatchesStore } from './useMatchesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useReconstructionStore } from './useReconstructionStore.js'
 import { useSensorsStore } from './useSensorsStore.js'
@@ -1255,6 +1256,40 @@ describe('a storage that takes nothing more', () => {
     await settled()
     for (const pattern of patterns) expect(await has(root, pattern), `${pattern}`).toBe(false)
   })
+
+  const importOne = ({ images }) =>
+    images.importFeatures([{ uuid: images.images[0].uuid, keypoints: [{ x: 1, y: 2 }], descriptors: null }])
+  // A save that waits for another one waits for the answer with it, when that finds no room: the
+  // question must not wait for it.
+  it.each([
+    ['a photo', ({ images }) => images.addImages([new File(['c'], 'c.jpg', { type: 'image/jpeg' })])],
+    ['the project', ({ images }) => images.save()],
+    ['the features of a photo', (tab) => importOne(tab)],
+    ['the project with new features', (tab) => importOne(tab), /^project\.json/],
+    ['matches', () => useMatchesStore().importMatches([{ uuidA: 'a', uuidB: 'b', matches: [[1, 1]] }])],
+    ['the model', ({ recon }) => recon.renameCloud('s', 'Other')],
+    ['the list of projects', ({ projects }) => projects.touchProject()],
+  ])(
+    'asks where to go on at once when %s finds no room',
+    async (_name, save, only = null) => {
+      const root = memoryDirectory()
+      const tab = await open(root)
+      await withPhotos(tab)
+      await solved(tab, { keepPhotos: true })
+      await flushPersistence()
+      let saved
+      await new Promise((asked) => {
+        setStorageFullHandler(async () => (asked(), false))
+        root.disk.refuse = (name) => (!only || only.test(name)) && refuseAll()
+        saved = save(tab)
+      })
+      await Promise.resolve(saved).catch(() => {})
+      await settled()
+      setStorageFullHandler(null)
+      expect(persistenceFailures.value.length).toBeGreaterThan(0)
+    },
+    10_000,
+  )
 
   it('has room for the list when a project goes to a folder', async () => {
     const root = memoryDirectory()

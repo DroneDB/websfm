@@ -35,6 +35,12 @@ describe('matchRunClosing', () => {
     )
   })
 
+  it('says which pairs keep their earlier matches, and how the failed ones are matched again', () => {
+    const run = { failed: 3, keptEarlier: 2, worse: 1, seconds: 1 }
+    const { message } = matchRunClosing(8, stats({ matched: 4, inliers: 40, ratios: [1] }), run)
+    expect(message).toMatch(/3 failed \(2 with their earlier matches: .*Match only new pairs off.*\), 1 not better/)
+  })
+
   it('reads as before when no pair failed', () => {
     const c = matchRunClosing(3, stats({ matched: 2, rejected: 1, inliers: 90, ratios: [0.4] }), { seconds: 1 })
     expect(c).toEqual({

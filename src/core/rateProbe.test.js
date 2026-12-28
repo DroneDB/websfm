@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { measureStep, rateOf, timeGrowing, timeRepeated, timeUnit } from './rateProbe.js'
+import { measureStep, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
 
 // A clock the units move themselves, and a time limit that passes only when a unit moved
 // the clock past it (or never ends).
@@ -41,17 +41,6 @@ describe('timeUnit', () => {
   ])('%s', async (_, unit, expected) => {
     const t = fakeTime()
     expect(await timeUnit(unit(t), t.options)).toMatchObject(expected)
-  })
-})
-
-describe('timeRepeated', () => {
-  it.each([
-    ['a short unit until it can be timed', 40, { ms: 120, done: true, units: 3 }],
-    ['a long unit once', 300, { ms: 300, done: true, units: 1 }],
-    ['a unit over the limit', 1500, { ms: 1500, done: false, units: 0 }],
-  ])('%s', async (_, unitMs, expected) => {
-    const t = fakeTime()
-    expect(await timeRepeated(() => t.advance(unitMs), { ...t.options, minMs: 100 })).toMatchObject(expected)
   })
 })
 

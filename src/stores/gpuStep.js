@@ -64,7 +64,15 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
       : null,
   )
   if (!useGpu) return null
-  const info = await gpuDescribe({ worker })
+  let info
+  try {
+    info = await gpuDescribe({ worker })
+  } catch (err) {
+    // The step goes on with its own checks: it is only planned without the limits.
+    if (isAbort(err)) throw err
+    log(`The GPU's limits could not be read (${err?.message ?? err})`, 'warn', source)
+    return null
+  }
   if (!info) return null
   const vramBytes = vram ?? (await measuredVram(info, { log, source, worker }))
   if (buffer || binding || vram)
@@ -85,7 +93,7 @@ async function measuredVram(info, { log, source, worker }) {
   const adapter = await requestGpuAdapter()
   const integrated = !!adapter && isIntegratedGpu({ info: adapter.info, renderer: await gpuName() })
   const from = performance.now()
-  let measured = null
+  let measured
   try {
     measured = await gpuProbeVram(
       {

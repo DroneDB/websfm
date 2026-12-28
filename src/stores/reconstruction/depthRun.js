@@ -380,10 +380,9 @@ export function createDepthRun({
       // holds that stage's memory. Before the backend below, never after it: the GPU device
       // it prepares lives in its worker.
       endIdleWorkers()
-      // Before the backend: it sets the debug limits the device is made with.
-      depthGpu = await createGpuRunLimits({ useGpu: !!settings.useGpu, log, source: 'Dense' })
       const backend = settings.useGpu ? await workerDepthBackend(0) : null
       const onGpu = !!backend?.gpu
+      depthGpu = await createGpuRunLimits({ useGpu: onGpu, log, source: 'Dense' })
       const method = resolveDepthMethod(settings.method, onGpu)
       resolved.viewSelection = settings.viewSelection ?? (method === 'full' ? 'acmh' : 'bestk')
       resolved.planarPrior = settings.planarPrior ?? method === 'full'

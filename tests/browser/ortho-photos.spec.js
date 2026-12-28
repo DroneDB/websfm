@@ -172,6 +172,9 @@ test('an orthophoto whose photos fit neither in memory nor in storage does not s
   page,
 }) => {
   test.setTimeout(120_000)
+  // Enough compute workers for a plan with several of them (fixtures.js can give a page two): a
+  // run in one worker asks the storage that this worker sees, not the one set here.
+  await page.addInitScript(() => localStorage.setItem('websfm.compute.workerCount', '4'))
   await install(page)
   const lines = await page.evaluate(async () => {
     navigator.storage.estimate = async () => ({ usage: 0, quota: 2 ** 20 })

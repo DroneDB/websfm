@@ -74,7 +74,7 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
     return null
   }
   if (!info) return null
-  const vramBytes = vram ?? (await measuredVram(info, { log, source, worker }))
+  const vramBytes = vram ?? (await measuredVram(info, { log, source, worker, limitS: flags.measureLimitS }))
   if (buffer || binding || vram)
     log(
       `Artificial GPU limits (Debug ▸ Flags): ${formatBytes(info.bindingBytes)} a binding, ` +
@@ -86,7 +86,7 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
 }
 
 // The profile's usable GPU memory, measured and kept where the profile has none.
-async function measuredVram(info, { log, source, worker }) {
+async function measuredVram(info, { log, source, worker, limitS }) {
   const key = await machineKey(info, info.engine)
   const kept = loadProfile(key)?.gpu
   if (kept?.probedAt) return kept.usableVramBytes

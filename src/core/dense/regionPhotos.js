@@ -9,10 +9,11 @@
 // photo that fails this has no pixel whose point can lie in the region, so it adds nothing
 // to a cloud cut to the region and no view of it can confirm or reject a point there.
 
-import { regionFaces, regionCopy } from '../products/region.js'
+import { regionFaces, regionCopy, regionContains } from '../products/region.js'
 import { journalKey } from '../runJournal.js'
 import { fisheyeCanvas } from '../products/undistort.js'
 import { hasDistortion } from '../sfm/distortion.js'
+import { cameraCenter } from '../sfm/geometry.js'
 
 // How far a frame is widened on each side, in shares of its longer side: room for the
 // shift that a rolling-shutter or refraction correction leaves against the camera's pose.
@@ -56,6 +57,42 @@ function viewSides({ K, width, height, dist, selfCal, fid }, margin) {
   ]
 }
 
+// The depths, along the camera's axis, over which a view holds part of the region's volume:
+// [near, far], or null when it holds none. The ends of the part inside a view lie on the
+// clipped faces, and at the camera where that stands inside the volume.
+function depthsInView(region, faces, { R, t }, sides) {
+  const toCamera = ([x, y, z]) => [
+    R[0][0] * x + R[0][1] * y + R[0][2] * z + t[0],
+    R[1][0] * x + R[1][1] * y + R[1][2] * z + t[1],
+    R[2][0] * x + R[2][1] * y + R[2][2] * z + t[2],
+  ]
+  let near = Infinity,
+    far = -Infinity
+  for (const face of faces)
+    for (const p of sides.reduce(clip, face.map(toCamera))) {
+      if (p[2] < near) near = p[2]
+      if (p[2] > far) far = p[2]
+    }
+  if (!(far >= near)) return null
+  const C = cameraCenter({ R, t })
+  return [regionContains(region, ...C) ? 0 : near, far]
+}
+
+/**
+ * The depth search of one map with a Region: `range` [min, max], the photo's own from its
+ * sparse points, cut to the depths at which its view (`cam` { R, t }, intrinsics `K` of
+ * the `width` × `height` raster) holds the region. A surface inside the region is never
+ * cut off, and a range that lies inside those depths is left as it was, so its map is the
+ * one made without a region. `range` as it is when the two do not meet.
+ */
+export function regionDepthRange(region, cam, K, width, height, range) {
+  const held = depthsInView(region, regionFaces(region), cam, viewSides({ K, width, height }, VIEW_MARGIN))
+  if (!held) return range
+  const near = Math.max(range[0], held[0]),
+    far = Math.min(range[1], held[1])
+  return far > near ? [near, far] : range
+}
+
 /**
  * The indices of the images that see the region. `images`: [{ R, t, K, width, height,
  * dist?, selfCal?, fid? }], a depth run's (stores/reconstruction/depthRun.js). An image of
@@ -66,14 +103,7 @@ export function photosSeeingRegion(images, region, { margin = VIEW_MARGIN } = {}
   const seeing = []
   images.forEach((im, i) => {
     const sides = viewSides(im, margin)
-    const { R, t } = im
-    const toCamera = ([x, y, z]) => [
-      R[0][0] * x + R[0][1] * y + R[0][2] * z + t[0],
-      R[1][0] * x + R[1][1] * y + R[1][2] * z + t[1],
-      R[2][0] * x + R[2][1] * y + R[2][2] * z + t[2],
-    ]
-    const sees = !sides || faces.some((face) => sides.reduce(clip, face.map(toCamera)).length > 0)
-    if (sees) seeing.push(i)
+    if (!sides || depthsInView(region, faces, im, sides)) seeing.push(i)
   })
   return seeing
 }

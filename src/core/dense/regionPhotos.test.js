@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { photosSeeingRegion, mapsToMake } from './regionPhotos.js'
+import { photosSeeingRegion, mapsToMake, regionDepthRange } from './regionPhotos.js'
 import { normalizeRegion, atHeight } from '../products/region.js'
 
 const sub = (a, b) => a.map((v, k) => v - b[k])
@@ -95,6 +95,31 @@ describe('photos that see a region', () => {
     expect(photosSeeingRegion(images, box, { margin: 0 })).toEqual([0, 2])
     // The margin (a share of the longer side: 0.02 × 1000 px = 2 m here) takes one more.
     expect(photosSeeingRegion(images, box, { margin: 0.02 })).toEqual([0, 1, 2])
+  })
+
+  // A nadir photo 100 up: the area's surface is between 99 and 101 along its axis.
+  it.each([
+    ['as it was where the region holds it', square, [99.5, 100.5], [99.5, 100.5]],
+    ['cut to the region where the background is far behind', square, [99.5, 500], [99.5, 101]],
+    ['cut to the region on both sides', square, [50, 500], [99, 101]],
+    ['as it was where the two do not meet', square, [200, 500], [200, 500]],
+    [
+      'as it was where the view does not hold the region',
+      square.map(([x, y]) => [x + 900, y, 0]),
+      [90, 110],
+      [90, 110],
+    ],
+  ])('leaves a depth search %s', (_, ring, range, expected) => {
+    const image = nadir(50, 50)
+    const got = regionDepthRange(prism(ring, [-1, 1]), image, image.K, 1000, 800, range)
+    got.forEach((v, k) => expect(v).toBeCloseTo(expected[k], 9))
+  })
+
+  it('searches from the camera on where it stands inside the region', () => {
+    const image = photo([50, 50, 100], [50, 50, 500])
+    const [near, far] = regionDepthRange(prism(square, [0, 200]), image, image.K, 1000, 800, [1, 500])
+    expect(near).toBe(1)
+    expect(far).toBeCloseTo(100, 9)
   })
 
   it('counts a photo of unknown size as seeing the area', () => {

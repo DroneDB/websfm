@@ -8,7 +8,6 @@ import {
   regionCopy,
   polygonHeights,
 } from './region.js'
-import { positionsInRegion } from '../dense/sparseInput.js'
 
 const box = { min: [0, 0, 0], max: [10, 5, 2], sourceStamp: { id: 's', createdAt: 7 } }
 
@@ -61,7 +60,6 @@ describe('region', () => {
     // Saved and read back it is the same region, and a copy carries the polygon.
     expect(normalizeRegion(JSON.parse(JSON.stringify(r)))).toEqual(r)
     expect(regionCopy(r)).toEqual({ min: r.min, max: r.max, polygon: r.polygon })
-    expect([...positionsInRegion(Float64Array.from([2, 8, 0, 8, 8, 0]), r)]).toEqual([2, 8, 0])
   })
 
   it.each([
@@ -91,7 +89,6 @@ describe('region', () => {
     const { keep, kept } = regionMask(pos, 3, box)
     expect([...keep]).toEqual([1, 0, 1])
     expect(kept).toBe(2)
-    expect(positionsInRegion(Float64Array.from([1, 1, 1, -1, 0, 0]), box)).toEqual(Float64Array.from([1, 1, 1]))
   })
 
   it('fits a robust box that ignores a few strays', () => {

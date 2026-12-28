@@ -9,8 +9,6 @@
 // viewUuids[vcam[k]] for k in [vstart[i], vstart[i+1]) — what source-view selection
 // scores. Positions are what Stage A projects, so they stay Float64.
 
-import { regionContains } from '../products/region.js'
-
 /** Pack a SparsePoints cloud: copies of its positions and camera tracks (transferred). */
 export function packSparseForDense(points) {
   const n = points?.length ?? 0
@@ -41,32 +39,4 @@ export function viewIndex(sparse) {
     }
   }
   return new Map(viewUuids.map((u, c) => [u, lists[c]]))
-}
-
-// A depth range from fewer points than this is no range: a photo's own points are then
-// given up for the whole cloud's, and a Region's for the photo's.
-export const MIN_SEED_POINTS = 20
-
-/**
- * What seeds a map's depth range with a Region (core/products/region.js): the positions
- * inside it, or all of them where those are too few, as for a photo that only sees a strip
- * of the region at its edge. Without a region, all of them.
- */
-export function seedPositions(pos, region) {
-  if (!region) return pos
-  const inside = positionsInRegion(pos, region)
-  return inside.length >= 3 * MIN_SEED_POINTS ? inside : pos
-}
-
-/** The positions (flat xyz) inside a region (core/products/region.js). */
-export function positionsInRegion(pos, r) {
-  const keep = []
-  for (let i = 0; i < pos.length; i += 3) if (regionContains(r, pos[i], pos[i + 1], pos[i + 2])) keep.push(i)
-  const out = new Float64Array(3 * keep.length)
-  keep.forEach((i, j) => {
-    out[3 * j] = pos[i]
-    out[3 * j + 1] = pos[i + 1]
-    out[3 * j + 2] = pos[i + 2]
-  })
-  return out
 }

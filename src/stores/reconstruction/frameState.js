@@ -11,6 +11,7 @@ import { ref, computed, toRaw } from 'vue'
 import { normalizeRegion, regionStatus, regionMask, regionCopy, polygonHeights } from '../../core/products/region.js'
 import { flightArea, SUGGEST_AREA_RATIO } from '../../core/products/flightArea.js'
 import { sceneUpFromCameras } from '../../core/products/projection.js'
+import { estimateUpFromCameras } from '../../core/sfm/geometry.js'
 import { selectPoints } from '../../core/products/cloudEdit.js'
 import { normalizeOrientation, orientationStatus, orientationBasis } from '../../core/products/orientation.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
@@ -72,7 +73,10 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     const basis = activeOrientationBasis()
     if (basis) return [...basis.up]
     const c = mainSparseCloud.value
-    return c ? sceneUpFromCameras([...toRaw(c.cameras).values()]).up : null
+    if (!c) return null
+    const cameras = [...toRaw(c.cameras).values()]
+    // Cameras that look at one another cancel out: their image axes still say which way is up.
+    return sceneUpFromCameras(cameras).up ?? estimateUpFromCameras(cameras)
   }
   // The flight's area (core/products/flightArea.js), read once per model and vertical.
   let flight = { key: null, value: null }

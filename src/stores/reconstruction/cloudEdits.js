@@ -168,11 +168,12 @@ export function createCloudEdits({
   // A selection edit in the 3D view (delete, keep, classify) can be undone: an edit of
   // a working copy keeps the points it replaced ('replace'), the first edit of a
   // computed or imported cloud the copy it made ('fork': undoing removes the copy and
-  // shows the source again). For this session, within the history's memory cap. A
-  // restored resident cloud has no octree: it is built again, as after any edit
-  // (cloudLod.js). A streamed cloud's step keeps the cloud it replaced, octree and all
-  // ('swap'): its files stay on disk while the step is held (heldLodFiles, which the
-  // octree pruning keeps), so undo puts it back as it was, with nothing to rebuild.
+  // shows the source again). For this session, within the history's memory cap. A step
+  // that takes a cloud out of the list holds it as it is then (heldOf). One with its
+  // arrays comes back without its octree, which is built again (cloudLod.js), as after
+  // any edit. One in its octree alone is held with that ('swap', 'unfork'): the files
+  // stay on disk while the step is held (heldLodFiles, which the octree pruning keeps),
+  // so the step puts it back as it was, with nothing to rebuild.
   const history = createEditHistory({
     maxEntries: CLOUD_UNDO_STEPS,
     maxBytes: CLOUD_UNDO_BYTES,
@@ -194,11 +195,20 @@ export function createCloudEdits({
   // Cloud edits in flight. An undo or redo waits for them: an edit writes a result
   // computed from the cloud as it found it, over whatever an undo put back meanwhile.
   const cloudEditsRunning = ref(0)
-  // A step whose cloud was removed goes. An 'unfork' stays: it is the redo of an undone
-  // fork, and the copy it holds is out of the clouds on purpose (the redo puts it back,
-  // whether or not its source is still there).
+  // A step whose cloud was removed goes. Its cloud is one in the list, or one another
+  // step holds (a selection edit of an octree puts a new cloud in the place of the one it
+  // refines). A 'fork' goes with its source too: undoing it would only take the copy away.
+  // An 'unfork' stays: it is the redo of an undone fork, and the copy it holds is out of
+  // the clouds on purpose (the redo puts it back, whether or not its source is still
+  // there).
   const syncHistory = () => {
-    history.filter((e) => clouds.value.some((c) => c.id === e.cloudId) || e.kind === 'unfork')
+    const known = new Set(clouds.value.map((c) => c.id))
+    const stays = (e) => e.kind === 'unfork' || (known.has(e.cloudId) && (e.kind !== 'fork' || known.has(e.sourceId)))
+    for (let size = -1; known.size > size;) {
+      size = known.size
+      for (const e of history.entries()) if (stays(e) && e.cloud) known.add(e.cloud.id)
+    }
+    history.filter(stays)
     cloudHistory.value = history.peek()
   }
   watch(
@@ -217,6 +227,19 @@ export function createCloudEdits({
   }
   // What the octree a step keeps of a cloud takes on disk.
   const octreeBytes = (c) => (c.lod?.layout ? nodeBytes(c.count, c.lod.layout) : 0)
+  // What a step holds of a cloud it takes out of the list, as it is at this moment. One in
+  // its octree alone (streamed, or kept there) holds the octree's files on disk, which are
+  // all it has; one with its arrays goes without its octree, which is built again once it
+  // is back (cloudLod.js).
+  const heldOf = (cloud) => {
+    const octree = isInOctreeOnly(cloud)
+    return {
+      cloud: octree ? cloud : withoutLod(cloud),
+      streamed: octree,
+      bytes: heavyBytes(cloud),
+      diskBytes: octree ? octreeBytes(cloud) : 0,
+    }
+  }
   const flatOf = (c) => ({ count: c.count, pos: c.pos, col: c.col, nrm: c.nrm, attributes: c.attributes })
   // What a step undoes, as a message (the toolbox shows it in the user's language, the
   // log in English).
@@ -231,7 +254,7 @@ export function createCloudEdits({
     const back = direction === 'undo' ? (e) => history.undone(e) : (e) => history.redone(e)
     let shown = null
     if (entry.kind === 'swap') {
-      // A streamed cloud: the held one goes back in the current one's place.
+      // The held cloud goes back in the current one's place.
       const i = clouds.value.findIndex((c) => c.id === entry.cloudId)
       if (i >= 0) {
         const current = clouds.value[i]
@@ -240,13 +263,19 @@ export function createCloudEdits({
         clouds.value = next
         selectedCloudId.value = entry.cloud.id
         shown = entry.cloud
-        back({ ...entry, cloudId: entry.cloud.id, cloud: current, diskBytes: octreeBytes(current) })
+        back({ kind: 'swap', cloudId: entry.cloud.id, label: entry.label, ...heldOf(current) })
       }
     } else if (entry.kind === 'replace') {
       const current = clouds.value.find((c) => c.id === entry.cloudId)
       if (current) {
         shown = replaceDerivedCloud(current, flatOf(entry.cloud))
-        back({ ...entry, cloud: current, bytes: heavyBytes(current) })
+        // One that has let its arrays go since the edit has no points to put in place
+        // again: the step back holds it whole, octree and all.
+        back(
+          isInOctreeOnly(current)
+            ? { kind: 'swap', cloudId: entry.cloudId, label: entry.label, ...heldOf(current) }
+            : { ...entry, cloud: current, bytes: heavyBytes(current) },
+        )
       }
     } else if (entry.kind === 'fork') {
       const copy = clouds.value.find((c) => c.id === entry.cloudId)
@@ -256,18 +285,7 @@ export function createCloudEdits({
         if (source) source.visible = true
         selectedCloudId.value = source?.id ?? clouds.value[0]?.id ?? null
         shown = source ?? null
-        // A copy without arrays keeps its octree (held on disk), which is all it has; one
-        // with them gets it built again.
-        const octreeCopy = isInOctreeOnly(copy)
-        back({
-          kind: 'unfork',
-          cloud: octreeCopy ? copy : withoutLod(copy),
-          sourceId: entry.sourceId,
-          label: entry.label,
-          bytes: heavyBytes(copy),
-          streamed: octreeCopy,
-          diskBytes: octreeCopy ? octreeBytes(copy) : 0,
-        })
+        back({ kind: 'unfork', sourceId: entry.sourceId, label: entry.label, ...heldOf(copy) })
       }
     } else if (entry.kind === 'unfork') {
       const source = clouds.value.find((c) => c.id === entry.sourceId)
@@ -1371,15 +1389,7 @@ export function createCloudEdits({
         const undoLabel = editLabel(mode, settings.keepSelected)
         if (cloud && refine) {
           clouds.value = clouds.value.filter((c) => c !== streamed)
-          history.record({
-            kind: 'swap',
-            cloudId: cloud.id,
-            cloud: streamed,
-            label: undoLabel,
-            bytes: 0,
-            streamed: true,
-            diskBytes: octreeBytes(streamed),
-          })
+          history.record({ kind: 'swap', cloudId: cloud.id, label: undoLabel, ...heldOf(streamed) })
           syncHistory()
         } else if (cloud && (selection || REPLACES_SOURCE_VIEW.has(mode))) {
           streamed.visible = false
@@ -1562,9 +1572,11 @@ export function createCloudEdits({
         // edits refine it in place — repeated cleanup must not stack one full copy
         // per stroke in memory and OPFS. Computed and imported clouds stay
         // untouched: their first selection edit forks a derived copy (below).
-        const before = clouds.value.find((c) => c.id === sources[0].id)
+        // The points it replaces: those the run began with, which the cloud may have let
+        // go of into its octree by now.
+        const before = pointsOf(sources[0])
         cloud = replaceDerivedCloud(sources[0], edited)
-        if (cloud && before)
+        if (cloud)
           history.record({
             kind: 'replace',
             cloudId: cloud.id,

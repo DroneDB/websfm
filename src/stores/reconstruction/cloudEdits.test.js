@@ -1,6 +1,6 @@
 import { ledger, pageHeld } from '../memory.js'
 import { describe, it, expect, vi } from 'vitest'
-import { markRaw, ref } from 'vue'
+import { markRaw, nextTick, ref } from 'vue'
 
 const editCalls = []
 // Classify Points over the pool: each step runs in place; `fail` says what one throws.
@@ -546,6 +546,25 @@ describe('undo of a streamed cloud’s point edits', () => {
     expect(edits.heldLodFiles()).toEqual(['w.lod', 'w.hier'])
   })
 
+  it.each([
+    ['the cloud that is shown', 'e2'],
+    ['the source the copy was made from', 'b'],
+  ])('has no step left that acts on nothing once %s is removed', async (_, removed) => {
+    const big = { id: 'b', name: 'Survey', kind: 'dense', count: 10, pos: null, lod: lod('b'), visible: true }
+    const { clouds, edits } = setup(big)
+    await edits.editClouds({ mode: 'mask', sourceIds: ['b'], settings: selection })
+    await edits.editClouds({ mode: 'mask', sourceIds: ['e1'], settings: selection })
+    clouds.value = clouds.value.filter((c) => c.id !== removed)
+    await nextTick()
+    const before = clouds.value.map((c) => c.id)
+    await edits.undoCloudEdit()
+    // With the source gone the refinement can still be undone, not the copy itself.
+    expect(clouds.value.map((c) => c.id)).toEqual(removed === 'b' ? ['e1'] : before)
+    await edits.undoCloudEdit()
+    expect(clouds.value.map((c) => c.id)).toEqual(removed === 'b' ? ['e1'] : before)
+    expect(edits.heldLodFiles()).toEqual(removed === 'b' ? ['e2.lod', 'e2.hier'] : [])
+  })
+
   it('removes the copy a first edit made and keeps its octree for redo', async () => {
     const big = { id: 'b', name: 'Survey', kind: 'dense', count: 10, pos: null, lod: lod('b'), visible: true }
     const { clouds, edits } = setup(big)
@@ -559,6 +578,90 @@ describe('undo of a streamed cloud’s point edits', () => {
     expect(edits.heldLodFiles()).toEqual(['e1.lod', 'e1.hier'])
     await edits.redoCloudEdit()
     expect(clouds.value.find((c) => c.id === 'e1').lod).toEqual(lod('e1'))
+  })
+})
+
+// A step holds a cloud as it was when it left the list. A cloud WebSfM made lets its arrays
+// go into its octree at any moment (cloudLod.js release), between an edit and its undo too.
+describe('undo and redo of clouds that let their arrays go into their octrees', () => {
+  const lod = (name) => ({ dataFile: `${name}.lod`, hierarchyFile: `${name}.hier`, points: 2 })
+  // What cloudLod.js release leaves of the cloud in the list.
+  const letGo = (clouds, id, name) => {
+    const cloud = clouds.value.find((c) => c.id === id)
+    Object.assign(cloud, { pos: null, col: null, lod: lod(name), keptInOctree: true })
+  }
+  const setup = () => {
+    const first = Float32Array.from([0, 0, 0, 1, 1, 1])
+    const clouds = ref([{ id: 'd', name: 'Mine', kind: 'dense', derived: true, count: 2, pos: first }])
+    let n = 0
+    const editStreamedCloud = async (source, { name }) => {
+      const id = `e${++n}`
+      const made = { id, name, kind: 'dense', derived: true, count: 2, pos: null, lod: lod(id), keptInOctree: true }
+      clouds.value.push(made)
+      return made
+    }
+    const edits = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: () => {},
+      save: async () => {},
+      editStreamedCloud,
+    })
+    // What the list shows and what the history holds on disk.
+    const now = () => {
+      const [{ id, pos, lod }] = clouds.value
+      expect(clouds.value).toHaveLength(1)
+      return { id, has: pos ?? lod.dataFile, held: edits.heldLodFiles().filter((f) => f.endsWith('.lod')) }
+    }
+    const mask = () => {
+      const [cloud] = clouds.value
+      return edits.editClouds({
+        mode: 'mask',
+        sourceIds: ['d'],
+        settings: { mask: new Uint8Array(cloud.count).fill(1), drawnOn: cloud.pos, keepSelected: false },
+      })
+    }
+    const selection = () =>
+      edits.editClouds({
+        mode: 'mask',
+        sourceIds: [clouds.value[0].id],
+        settings: { selection: [{ kind: 'rect' }], keepSelected: false },
+      })
+    return { clouds, edits, first, now, mask, selection }
+  }
+
+  it('goes back and forth over edits of its arrays and of its octree', async () => {
+    const { clouds, edits, first, now, mask, selection } = setup()
+    await mask()
+    const second = clouds.value[0].pos
+    await mask()
+    letGo(clouds, 'd', 'third')
+    await selection()
+    expect(now()).toEqual({ id: 'e1', has: 'e1.lod', held: ['third.lod'] })
+
+    await edits.undoCloudEdit()
+    expect(now()).toEqual({ id: 'd', has: 'third.lod', held: ['e1.lod'] })
+    await edits.undoCloudEdit()
+    expect(now()).toEqual({ id: 'd', has: second, held: ['e1.lod', 'third.lod'] })
+    expect(clouds.value[0].keptInOctree).toBeUndefined()
+    await edits.undoCloudEdit()
+    expect(now()).toEqual({ id: 'd', has: first, held: ['e1.lod', 'third.lod'] })
+
+    await edits.redoCloudEdit()
+    expect(now().has).toBe(second)
+    await edits.redoCloudEdit()
+    expect(now()).toEqual({ id: 'd', has: 'third.lod', held: ['e1.lod'] })
+    expect(clouds.value[0].keptInOctree).toBe(true)
+    await edits.redoCloudEdit()
+    expect(now()).toEqual({ id: 'e1', has: 'e1.lod', held: ['third.lod'] })
+
+    // And once more, with what each step now holds.
+    await edits.undoCloudEdit()
+    await edits.undoCloudEdit()
+    expect(now().has).toBe(second)
+    await edits.redoCloudEdit()
+    expect(now().has).toBe('third.lod')
   })
 })
 

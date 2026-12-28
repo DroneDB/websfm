@@ -96,8 +96,8 @@ export function keepRates(key, step, rates, work, profile) {
  * changes nothing. The decision then follows from the entry, which is kept: for this session
  * only where a processor passed its limit or failed, until one passes for another work. With
  * `keepsChoice` the processor of the work is kept too.
- * → the decision, with `adapter` (the GPU's name, or null) and `measured` (the rates
- * just measured, or null).
+ * → the decision, with `adapter` (the GPU's name, or null), `measured` (the rates
+ * just measured, or null) and `rates` (what is known of the speed for this work, or null).
  */
 export async function planStep(step, work, { engine, useGpu, measure, log, source }) {
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', source))
@@ -132,7 +132,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   }
   if (key && work.keepsChoice && isChoice(decision))
     saveProfile(withChosen(loadProfile(key) ?? profile, step, decision.backend, work))
-  return { ...decision, adapter: name, measured }
+  return { ...decision, adapter: name, measured, rates: ratesFor(step, stepWork, profile) }
 }
 
 /** What a step's log line says of its decision, after the units each processor took. */

@@ -23,6 +23,9 @@ import { pageBytes } from '../../core/bigArray.js'
 import { formatBytes } from '../../core/dense/memBudget.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
+import { createGpuLeave } from '../leftGpu.js'
+import { madeText } from '../../core/leftGpu.js'
+import { timeFor } from '../../core/runTimes.js'
 import { limitAfterLoss, planTextureVram } from '../../core/vramPlan.js'
 import { withoutBudget } from '../../core/memLedger.js'
 import { rateEntry, rateOf } from '../../core/rateProbe.js'
@@ -258,6 +261,7 @@ export function createMeshTexture({
             `${formatBytes(fit.bufferBytes)}, more than this GPU gives — the depth pass on the CPU`,
           'warn',
           'Products',
+          { fallback: true },
         )
       const noRoom = !!fit && !fit.gpu
       let viewShares = sharesOf(fit?.gpu ? fit.items : shares)
@@ -283,10 +287,21 @@ export function createMeshTexture({
         const perS = (rate) => rate?.toLocaleString('en', { maximumSignificantDigits: 3 }) ?? 'none in the time limit'
         log(`Texture: measured the depth pass, photos a second: GPU ${perS(gpu)}, CPU ${perS(cpu)}`, 'info', 'Products')
       }
+      const leaving = createGpuLeave({
+        step: 'texture',
+        source: 'Products',
+        log,
+        // The rate is of the workers it was measured on together.
+        timeLeft: (rate, left) =>
+          timeFor(rate ? { cpu: rate } : plan.rates, 'cpu', rate ? left : (left * plan.workers) / viewShares.length),
+        enough: () => viewShares.length,
+      })
       const visibility = (input) => {
+        leaving.units(0, V)
         const seen = new Array(viewShares.length).fill(0)
         const tickVis = () => {
           const d = seen.reduce((a, b) => a + b, 0)
+          leaving.units(d, V)
           onProgress?.(d, V, msg('progress.label.facePhotos'), (0.55 * d) / V)
         }
         return Promise.all(
@@ -324,17 +339,30 @@ export function createMeshTexture({
               `${formatBytes(next)} of GPU memory`,
             'warn',
             'Products',
+            { fallback: true },
           )
           vis = await gpuPass(mesh)
           lost = vis.find((v) => v.lost)
         }
       }
       if (lost) {
-        log(`Texture: GPU depth pass failed (${lost.lost}); all photos again, using the CPU`, 'warn', 'Products')
+        log(`Texture: GPU depth pass failed (${lost.lost}); all photos again, using the CPU`, 'warn', 'Products', {
+          fallback: true,
+        })
         viewShares = sharesOf(shares)
+        leaving.units(0, V)
+        leaving.leave(lost.deviceLost ? 'device-lost' : 'gpu-failed')
         vis = await visibility({ ...mesh, useGpu: false, gpuShare: null })
       }
       const gpu = vis.map((v) => v.gpu)
+      // A part whose check failed went on on the CPU (workers/ops/texture.js says how far off).
+      if (!lost && backend !== 'wasm' && gpu.some((g) => g.state === 'off'))
+        log(
+          "Texture: the GPU's results did not match the CPU's in a part of the photos, which the CPU made",
+          'warn',
+          'Products',
+          { fallback: true },
+        )
       const onGpu = gpu.filter((g) => g.agree != null)
       if (onGpu.length)
         log(
@@ -346,8 +374,7 @@ export function createMeshTexture({
       const byGpu = gpu.reduce((a, g) => a + g.buffers, 0)
       const where = byGpu === V ? 'on the GPU' : byGpu ? 'split between GPU and CPU' : 'on the CPU'
       log(
-        `Texture: depth pass ${where}: ${byGpu.toLocaleString('en')} photos on the GPU, ` +
-          `${(V - byGpu).toLocaleString('en')} on the CPU; ${decisionText(plan)}`,
+        `Texture: depth pass ${where}: ${madeText({ gpu: byGpu, cpu: V - byGpu }, 'photos')}; ${decisionText(plan)}`,
         'info',
         'Products',
       )
@@ -416,7 +443,7 @@ export function createMeshTexture({
         { worker: 0, onLog, onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, f) },
       )
       begun = false
-      return res
+      return { ...res, summary: { ...res.summary, made: { gpu: byGpu, cpu: V - byGpu } } }
     } finally {
       if (begun) textureAbort(runId, { worker: 0 }).catch(() => {})
     }
@@ -478,7 +505,9 @@ export function createMeshTexture({
         loaded = true
         const gpu = await rate('gpu')
         if (gpu.failed != null) {
-          log(`Texture: the GPU could not be timed (${gpu.failed}); using the CPU`, 'warn', 'Products')
+          log(`Texture: the GPU could not be timed (${gpu.failed}); using the CPU`, 'warn', 'Products', {
+            fallback: true,
+          })
           return rateEntry({ failed: { gpu: gpu.failed } })
         }
         const cpu = await rate('cpu', gpu.rate ? leastCpu(gpu.rate) : 0)

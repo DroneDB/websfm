@@ -6,6 +6,9 @@
 import { msg } from '../i18n/msg.js'
 import { reportText } from '../products/reportText.js'
 
+// The units (pairs, maps, photos) that each processor made, where the record says it.
+const madeOn = (record) => (record?.made ? { onGpu: record.made.gpu, onCpu: record.made.cpu } : {})
+
 // `key=value · …` of a settings record, nulls and nested objects left out (a nested
 // record is a sub-step's own detail, shown in the digest), numbers without trailing zeros.
 export function settingsText(obj, { skip = [] } = {}) {
@@ -40,12 +43,25 @@ export function formatDuration(ms, lang = 'en') {
  * @param {object|null} r.denseSummary Dense Cloud's summary
  * @param {object|null} r.dem          the main DEM record
  * @param {object|null} r.ortho        the main orthophoto record
+ * @param {object|null} [r.texture]    the texture summary of the last textured mesh
  * @param {string} [r.unit]            the products' length unit
  * @param {string} [lang]              the report's language
  * @returns {{ stage: string, settings: string, time: string }[]}
  */
 export function runStripRows(
-  { detect, detectRun = null, detected = 0, matchRun, summary, depthSummary, denseSummary, dem, ortho, unit = '' } = {},
+  {
+    detect,
+    detectRun = null,
+    detected = 0,
+    matchRun,
+    summary,
+    depthSummary,
+    denseSummary,
+    dem,
+    ortho,
+    texture = null,
+    unit = '',
+  } = {},
   lang = 'en',
 ) {
   const { say, sig } = reportText(lang)
@@ -73,6 +89,7 @@ export function runStripRows(
         strategy: matchRun.strategy,
         matcher: matchRun.matcher,
         backend: matchRun.backend?.backend ?? null,
+        ...madeOn(matchRun.backend),
         pairs: matchRun.nPairs,
         ...(matchRun.settings || {}),
       }),
@@ -89,7 +106,11 @@ export function runStripRows(
   if (depthSummary) {
     rows.push({
       stage: stage('depth'),
-      settings: settingsText({ ...(depthSummary.settings || {}), backend: depthSummary.backend ?? null }),
+      settings: settingsText({
+        ...(depthSummary.settings || {}),
+        backend: depthSummary.backend ?? null,
+        ...madeOn(depthSummary),
+      }),
       time: dur(depthSummary.totalMs),
     })
   }
@@ -111,6 +132,13 @@ export function runStripRows(
       time: dur(p.buildMs),
     }
   for (const row of [raster('dem', dem), raster('ortho', ortho)]) if (row) rows.push(row)
+  if (texture) {
+    rows.push({
+      stage: stage('texture'),
+      settings: settingsText({ ...(texture.settings || {}), ...madeOn(texture) }),
+      time: '—',
+    })
+  }
   return rows
 }
 

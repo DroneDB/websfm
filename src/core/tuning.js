@@ -1933,13 +1933,10 @@ export const MEMORY_TUNING = {
 }
 
 // ── Processor of a step ────────────────────────────────────────
-// Which processor a step runs on: the GPU, the CPU or both (core/computeDecision.js).
+// Which processor a step runs on: the GPU or the CPU (core/computeDecision.js).
 export const COMPUTE_TUNING = {
-  // Both processors run a step when that is at least this share faster than the faster one
-  // alone.
-  splitGain: 0.05,
   // How long one measurement of a processor's speed may take (seconds). A processor that
-  // does not finish its unit in it takes no part in a split.
+  // does not finish its unit in it is not chosen where the other one finishes.
   measureLimitS: 10,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
@@ -1968,15 +1965,12 @@ export const COMPUTE_TUNING = {
   // where the first ones do not show it as far too slow. measureLimitS ends what takes longer, but a
   // CPU view that has started is always finished.
   measureCostS: 1,
-  // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
-  // fixed share. For comparing them.
+  // Runs a step on one processor, whatever its speed: auto, gpu or cpu. For comparing them.
   force: {
     texture: 'auto',
     depthFull: 'auto',
     depthFast: 'auto',
   },
-  // The GPU's share of the units (0 to 1) where a step is forced to use both.
-  forceGpuShare: 0.5,
   // Artificial limits of the GPU, to see on a large one what a small one does (0: none).
   // The largest buffer a shader is bound to (MiB); a browser gives no less than 128.
   gpuBindingMiB: 0,

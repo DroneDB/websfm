@@ -111,6 +111,11 @@ describe('machine profile', () => {
     expect(readProfile(text, KEY)).toEqual({ profile: null, broken: true })
   })
 
+  it('reads an entry that holds more than it knows, as an earlier build kept it', () => {
+    const text = JSON.stringify({ key: KEY, rates: { texture: { gpu: 2, cpu: 1, both: { gpu: 1, cpu: null } } } })
+    expect(readProfile(text, KEY)).toMatchObject({ profile: { key: KEY }, broken: false })
+  })
+
   it('has none where nothing is kept', () => {
     expect(readProfile(null, KEY)).toEqual({ profile: null, broken: false })
   })

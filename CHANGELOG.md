@@ -47,6 +47,7 @@ Notable changes to WebSfM. The format follows
 
 ### Fixed
 - **A depth-map run that cannot save a map stops at once, also in its second pass.** The Full method went on to compute every map of that pass before it said so.
+- **A stopped depth run that cannot go on no longer keeps its half-made maps in storage.** Opening the project removes the temporary files of a second pass or a filter that no run continues from; a run that can be continued keeps them.
 - **The storage warning before an orthophoto counts its temporary files.** The photos an orthophoto decodes go to temporary files when memory does not hold them, several gigabytes for a few hundred photos, and the warning left them out. It also counts a depth map at its measured size on disk.
 - **A selection edit of an edited streamed cloud keeps the cloud.** Each edit made a new one in its place, which lost its note and its place as the main cloud, and left what was made from it unmarked as outdated. Deleting every point of a streamed cloud now says that nothing would be left, and changes nothing.
 - **Undo takes back more than the last selection edit of a streamed cloud.** A second edit dropped the steps before it, so only one could be undone.

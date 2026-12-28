@@ -14,7 +14,7 @@ vi.mock('../../utils/localPrefs.js', async (original) => ({
 vi.mock('../../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () => at.adapter }))
 
 // 10 maps of 1000 units each.
-const work = () => ({ units: 10_000, maps: 10, workers: 1, split: false, equalResults: false })
+const work = () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false })
 let build = 0
 
 /** A choice with `rates` units a second as what each processor measures (null: its unit
@@ -153,8 +153,7 @@ describe('chooseDepthRun', () => {
     ['depthFull', 'gpu', { useGpu: true }, ['full', GPU]],
     ['depthFull', 'cpu', { selected: 'full' }, ['full', CPU]],
     ['depthFast', 'cpu', { selected: 'fast' }, ['fast', CPU]],
-    ['depthFull', 'both', { useGpu: true }, ['full', GPU]],
-  ])('follows compute.force.%s = %s, a split excepted', async (flag, value, asked, expected) => {
+  ])('follows compute.force.%s = %s', async (flag, value, asked, expected) => {
     setTuningOverride('compute', ['force', flag], value)
     const got = await choose({ ...asked, rates: { gpu: 1000, cpu: 1 } })
     expect([got.method, got.backend]).toEqual(expected)

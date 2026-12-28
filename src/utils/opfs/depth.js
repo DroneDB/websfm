@@ -2,7 +2,8 @@
 import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DEPTH_BIN_KEYS, planeBytes } from '../../core/dense/depthMapCodec.js'
-import { getSubDir, moveFile, readJson, removeFileIn, writeBin, writeJson } from './base.js'
+import { getProjectDir, getSubDir, moveFile, readJson, removeFileIn, writeBin, writeJson } from './base.js'
+import { hasRunJournal } from './runs.js'
 
 // ── Depth-map planes ──────────────────────────────────────────────────────────
 // The dense Stage A output: minutes of PatchMatch per image, so it is persisted
@@ -81,7 +82,9 @@ export async function saveDepthPlane(projectId, uuid, buffers) {
 // changes beside the first-pass ones, as `<uuid>.g.<key>.bin`: later maps of the same pass still
 // read first-pass planes (and a File read after its file was rewritten fails). Each takes its
 // place once no map reads the one before it (stores/reconstruction/depthRelease.js). What an
-// interrupted run leaves staged, commitDepthIndex's stale sweep drops.
+// interrupted run leaves staged is for the run that is continued from its journal: with no
+// journal it goes as the project is opened (removeOrphanStagedDepthPlanes), and
+// commitDepthIndex's stale sweep drops it too.
 // The cross-view filter stages its planes the same way, as `<uuid>.f.<key>.bin`
 // (tag 'f'), so a filter that stops partway leaves every saved map unfiltered and
 // can simply run again.
@@ -108,6 +111,25 @@ export async function promoteStagedDepthPlanes(projectId, uuids, tag = 'g', keys
         await removeFileIn(dir, name)
         await moveFile(dir, staged, dir, name)
       }
+    }
+  })
+}
+
+// The staged planes of a project with no journal of a depth run. A journal is on disk before
+// the first plane of its run is staged, so the folder is listed before the journal is looked
+// for: what a run stages meanwhile is not removed.
+// A clean-up is no save and never fails, as a failed one is shown as unsaved changes and stops
+// an export: what cannot be read or removed now is left for the next open.
+export async function removeOrphanStagedDepthPlanes(projectId) {
+  return trackPersistence('removeOrphanStagedDepthPlanes:' + String(projectId), async () => {
+    try {
+      const dir = await (await getProjectDir(projectId)).getDirectoryHandle('depthmaps')
+      const staged = []
+      for await (const name of dir.keys()) if (/\.[gf]\.(?:depth|cost|nrm|rgb)\.bin$/.test(name)) staged.push(name)
+      if (!staged.length || (await hasRunJournal(projectId, 'depth'))) return
+      for (const name of staged) await removeFileIn(dir, name).catch(() => {})
+    } catch {
+      // No folder, or it cannot be listed, or the journal not be looked for: nothing is removed.
     }
   })
 }

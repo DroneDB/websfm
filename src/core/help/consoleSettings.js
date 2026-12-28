@@ -147,7 +147,7 @@ export const TUNING_CHOICES = {
   'match.bridgeVerifier': ['ransac', 'magsac'], // features/verify.js
   // stores/stepDecision.js, one for each step it decides.
   ...Object.fromEntries(
-    Object.keys(COMPUTE_TUNING.force).map((step) => [`compute.force.${step}`, ['auto', 'gpu', 'cpu', 'both']]),
+    Object.keys(COMPUTE_TUNING.force).map((step) => [`compute.force.${step}`, ['auto', 'gpu', 'cpu']]),
   ),
 }
 
@@ -158,11 +158,9 @@ export const TUNING_RANGES = Object.fromEntries([
   ...['depth', 'fuse'].flatMap((group) =>
     TUNING_GROUPS[group].keys.filter((k) => DENSE_KNOB_RANGES[k]).map((k) => [`${group}.${k}`, DENSE_KNOB_RANGES[k]]),
   ),
-  ['compute.splitGain', { min: 0 }],
   ['compute.measureLimitS', { positive: true }],
   ['compute.switchMargin', { min: 0 }],
   ['compute.measureCostS', { min: 0 }],
-  ['compute.forceGpuShare', { min: 0, max: 1 }],
   ['compute.gpuBindingMiB', { min: 0 }],
   ['compute.gpuBufferMiB', { min: 0 }],
   ['compute.gpuVramMiB', { min: 0 }],

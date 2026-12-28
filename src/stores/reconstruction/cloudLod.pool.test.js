@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { fakeDir } from '../../utils/opfs/fakeOpfs.testutil.js'
 import { cloudToLasParts } from '../../core/io/las.js'
 import { makeLodOps } from '../../workers/ops/lod.js'
+import { openStep, setMemoryRuntime } from '../memory.js'
 import * as opfs from '../../utils/opfs.js'
 
 // The store over the workers' real operations, on a pool: only the messages between them
@@ -17,8 +18,9 @@ vi.mock('../../core/lod/build.js', async (original) => {
   }
 })
 // `pool`: its size. `held`: whether the jobs of a build wait for each other and end in the
-// reverse of the order they started in; `ended`: the kinds of job, as they ended.
-const at = vi.hoisted(() => ({ ops: null, pool: 3, held: null, ended: [], chunks: 0, tiles: 0 }))
+// reverse of the order they started in; `ended`: the kinds of job, as they ended; `building`:
+// the chunks being built, `most` the most at once.
+const at = vi.hoisted(() => ({ ops: null, pool: 3, held: null, ended: [], chunks: 0, building: 0, most: 0, tiles: 0 }))
 vi.mock('../../workers/computeClient.js', () => {
   const op =
     (name) =>
@@ -55,7 +57,11 @@ vi.mock('../../workers/computeClient.js', () => {
     ...Object.fromEntries(names.map((name) => [name, op(name)])),
     distributeLodRange: heldOp('distributeLodRange'),
     splitLodChunk: heldOp('splitLodChunk'),
-    buildLodChunk: (...args) => (at.chunks++, heldOp('buildLodChunk')(...args)),
+    buildLodChunk: (...args) => {
+      at.chunks++
+      at.most = Math.max(at.most, ++at.building)
+      return heldOp('buildLodChunk')(...args).finally(() => at.building--)
+    },
     // Tiles of a size for this cloud, which the store does not go down to.
     planLodEdit: (input) => op('planLodEdit')({ ...input, tilePoints: 8000 }),
     editLodTile: (...args) => (at.tiles++, op('editLodTile')(...args)),
@@ -69,7 +75,7 @@ const { createCloudLod } = await import('./cloudLod.js')
 beforeEach(() => {
   const root = fakeDir()
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } })
-  Object.assign(at, { ops: makeLodOps(), pool: 3, held: null, ended: [], chunks: 0, tiles: 0 })
+  Object.assign(at, { ops: makeLodOps(), pool: 3, held: null, ended: [], chunks: 0, building: 0, most: 0, tiles: 0 })
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -127,6 +133,22 @@ describe('a cloud in memory, sorted into chunks over the pool', () => {
     expect(ended('splitLodChunk').length).toBeGreaterThan(0)
     expect(ended('buildLodChunk').slice(0, 2)).toEqual([2, 1]) // then the ones that took their places
     expect(pooled).toEqual(one)
+  })
+
+  it.each([
+    ['nothing else holds it: one on each worker', false, 3],
+    ['a step holds it: one at a time', true, 1],
+  ])('builds as many chunks at once as the free part of the budget takes, where %s', async (_, busy, most) => {
+    const budget = { memBudgetBytes: 2 ** 30, ramBudgetBytes: 2 ** 30 }
+    setMemoryRuntime(() => budget)
+    const step = busy ? openStep('ortho', budget) : null
+    try {
+      await filesOf(cloudOf('c1', { colour: true, normals: false }))
+      expect(at.most).toBe(most)
+    } finally {
+      step?.release()
+      setMemoryRuntime(() => ({}))
+    }
   })
 })
 

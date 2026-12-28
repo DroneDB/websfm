@@ -39,8 +39,7 @@ export function depthUnitsLeft(maps, method, { phase = 'pass1', saved = [], kept
  * The `work` of decide() for one method over `maps`: `settings` as the run resolved them
  * for it ({ window, windowStep, iterations }), `processors` those that can run here,
  * `workers` the CPU's lanes, `gpuTooSmall` the word of the plan of the GPU memory (vramPlan.js
- * planDepthVram). A split of the two never pays for depth maps, so the
- * step has none.
+ * planDepthVram).
  */
 export function depthWork(method, { maps, settings, processors, workers = 1, gpuTooSmall = false }) {
   // What a unit costs: the window's samples and the sweeps.
@@ -53,7 +52,6 @@ export function depthWork(method, { maps, settings, processors, workers = 1, gpu
     unitCost: { gpu: cost, cpu: cost },
     gpuTooSmall,
     equalResults: false,
-    split: false,
   }
 }
 

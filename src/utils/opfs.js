@@ -87,13 +87,14 @@ export {
 } from './opfs/depth.js'
 export {
   deleteExternalAll,
-  deleteExternalPlane,
   hasExternalPlane,
   loadExternalCog,
   loadExternalIndex,
   loadExternalPlane,
   loadExternalSource,
-  pruneExternalPlanes,
+  newPlaneFile,
+  planeFileOf,
+  pruneExternalFiles,
   saveExternalCog,
   saveExternalIndex,
   saveExternalPlane,

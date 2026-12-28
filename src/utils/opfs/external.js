@@ -10,12 +10,17 @@ import { getSubDir, readBin, readJson, removeFileIn, writeBin, writeFileIn, writ
 //
 // Metadata → external/index.json:
 //   { version: 1, rasters: [RasterMeta] }   (RasterMeta incl. previewDataUrl)
-// Pixel plane → external/{id}.bin, read only by ensureRasterLoaded(id).
+// Pixel plane → external/{id}.bin, or the file that the record names (`planeFile`) once
+//   the pixels were written again; read only by ensureRasterLoaded(id).
 // Original file → external/{id}.src, kept as the source of truth so
 //   "Treat as DEM / orthophoto" can re-decode (a DEM plane is Float32, an ortho
 //   plane is RGBA — the interpretations are NOT interchangeable in memory, so a
 //   flip is a re-decode, not a relabel). Same arrangement as an ingested TIFF,
 //   whose original stays in OPFS behind the derived display/compute blobs.
+
+//
+// A file that changes is written under a new name, and the index that names it follows. A
+// file goes only once the index on disk no longer names it (pruneExternalFiles).
 
 export async function saveExternalIndex(projectId, index) {
   return trackPersistence('saveExternalIndex:' + String(projectId), async () => {
@@ -23,6 +28,12 @@ export async function saveExternalIndex(projectId, index) {
     await writeJson(dir, 'index.json', index)
   })
 }
+
+/** The file of a raster's pixel plane. */
+export const planeFileOf = (raster) => raster.planeFile ?? `${raster.id}.bin`
+
+/** A name for a raster's plane that no file has yet. */
+export const newPlaneFile = (raster) => `${raster.id}.${crypto.randomUUID()}.bin`
 
 export async function loadExternalIndex(projectId) {
   try {
@@ -33,19 +44,19 @@ export async function loadExternalIndex(projectId) {
   }
 }
 
-// Write one raster's plane. Does not detach `buffer` (matching saveDepthPlanes),
-// so the caller's in-memory source stays usable straight after the import.
-export async function saveExternalPlane(projectId, id, buffer) {
-  return trackPersistence('saveExternalPlane:' + String(projectId) + ':' + String(id), async () => {
+// Write one raster's plane (`name`: planeFileOf). Does not detach `buffer`, so the
+// caller's in-memory source stays usable straight after the import.
+export async function saveExternalPlane(projectId, name, buffer) {
+  return trackPersistence('saveExternalPlane:' + String(projectId) + ':' + name, async () => {
     const dir = await getSubDir(projectId, 'external')
-    await writeBin(dir, `${id}.bin`, buffer)
+    await writeBin(dir, name, buffer)
   })
 }
 
-export async function loadExternalPlane(projectId, id) {
+export async function loadExternalPlane(projectId, name) {
   try {
     const dir = await getSubDir(projectId, 'external')
-    return await readBin(dir, `${id}.bin`)
+    return await readBin(dir, name)
   } catch {
     return null
   }
@@ -53,26 +64,13 @@ export async function loadExternalPlane(projectId, id) {
 
 // Existence only — an ortho imported for tiled display has no plane by design,
 // and reading hundreds of MB just to learn that one exists would undo lazy loading.
-export async function hasExternalPlane(projectId, id) {
+export async function hasExternalPlane(projectId, name) {
   try {
-    await (await getSubDir(projectId, 'external')).getFileHandle(`${id}.bin`)
+    await (await getSubDir(projectId, 'external')).getFileHandle(name)
     return true
   } catch {
     return false
   }
-}
-
-export async function deleteExternalPlane(projectId, id) {
-  return trackPersistence('deleteExternalPlane:' + String(projectId) + ':' + String(id), async () => {
-    try {
-      const dir = await getSubDir(projectId, 'external')
-      await removeFileIn(dir, `${id}.bin`)
-      await removeFileIn(dir, `${id}.src`)
-      await removeFileIn(dir, `${id}.cog`)
-    } catch (error) {
-      ignoreMissing(error)
-    }
-  })
 }
 
 // The original imported file, kept so a kind flip can re-decode.
@@ -106,15 +104,16 @@ export async function loadExternalSource(projectId, id) {
   }
 }
 
-// Drop every raster sidecar (plane + original) not in `keepIds`.
-export async function pruneExternalPlanes(projectId, keepIds) {
-  return trackPersistence('pruneExternalPlanes:' + String(projectId), async () => {
+// Drop every file (plane, original, tiled display) that belongs to none of `rasters`: those
+// of the index on disk and, where they differ, of the store.
+export async function pruneExternalFiles(projectId, rasters) {
+  return trackPersistence('pruneExternalFiles:' + String(projectId), async () => {
+    const keep = new Set(rasters.flatMap((r) => [planeFileOf(r), `${r.id}.src`, `${r.id}.cog`]))
     try {
       const dir = await getSubDir(projectId, 'external')
       const stale = []
       for await (const name of dir.keys()) {
-        const m = name.match(/^(.+)\.(?:bin|src|cog)$/)
-        if (m && !keepIds.has(m[1])) stale.push(name)
+        if (/\.(?:bin|src|cog)$/.test(name) && !keep.has(name)) stale.push(name)
       }
       for (const name of stale) await removeFileIn(dir, name)
     } catch (error) {
@@ -128,7 +127,7 @@ export async function deleteExternalAll(projectId) {
     try {
       const dir = await getSubDir(projectId, 'external')
       await removeFileIn(dir, 'index.json')
-      await pruneExternalPlanes(projectId, new Set())
+      await pruneExternalFiles(projectId, [])
     } catch (error) {
       ignoreMissing(error)
     }

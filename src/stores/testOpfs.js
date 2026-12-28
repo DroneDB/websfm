@@ -1,7 +1,5 @@
 // An in-memory File System Access backend for store tests: the handles utils/opfs
 // uses, with files that are real File snapshots. Every write gets a later write time.
-// `onChange(root)` is called after each file that is written or removed: what the storage
-// holds then is all that a tab leaves that dies at that moment (`copy()`, at once).
 let clock = 1_000_000
 
 const notFound = (name) => Object.assign(new Error(`${name} not found`), { name: 'NotFoundError' })
@@ -13,7 +11,8 @@ async function bytesOf(chunk) {
   return new Uint8Array(chunk).slice()
 }
 
-function fileHandle(parent, name, changed, data = new Blob([])) {
+// `disk`, the same for every handle of a tree: `root`, `onChange`, `refuse`.
+function fileHandle(parent, name, disk, data = new Blob([])) {
   let lastModified = ++clock
   const handle = {
     kind: 'file',
@@ -26,29 +25,39 @@ function fileHandle(parent, name, changed, data = new Blob([])) {
       const parts = keepExistingData ? [data] : []
       return {
         seek: async () => {},
-        write: async (chunk) => parts.push(await bytesOf(chunk)),
+        write: async (chunk) => {
+          disk.refuse?.(handle.name)
+          parts.push(await bytesOf(chunk))
+        },
         close: async () => {
           data = new Blob(parts)
           lastModified = ++clock
-          changed()
+          disk.onChange?.(disk.root)
         },
         abort: async () => {},
       }
     },
-    copy: (dir, ...rest) => fileHandle(dir, handle.name, ...rest, data),
+    copy: (dir, itsDisk) => fileHandle(dir, handle.name, itsDisk, data),
     async move(dir, newName) {
       handle.parent.children.delete(handle.name)
       handle.parent = dir
       handle.name = newName
       dir.children.set(newName, handle)
-      changed()
+      disk.onChange?.(disk.root)
     },
   }
   return handle
 }
 
-export function memoryDirectory(name = '', { onChange = null, changed = null } = {}) {
-  changed ??= () => onChange?.(dir)
+/**
+ * An empty directory. `disk`, which can be changed later (`dir.disk`): `onChange(root)` is
+ * called after each file that is created, written, moved or removed: what the storage holds
+ * then is all that a tab leaves that dies at that moment (`copy()`, at once). `refuse(name)`
+ * is called before each write, which fails with what it throws.
+ */
+export const memoryDirectory = (name = '', disk = {}) => directory(name, { onChange: null, refuse: null, ...disk })
+
+function directory(name, disk) {
   const children = new Map()
   const child = (n, kind, create, make) => {
     const found = children.get(n)
@@ -56,23 +65,24 @@ export function memoryDirectory(name = '', { onChange = null, changed = null } =
     if (found || !create) throw notFound(n)
     const made = make()
     children.set(n, made)
+    if (kind === 'file') disk.onChange?.(disk.root)
     return made
   }
   const dir = {
     kind: 'directory',
     name,
+    disk,
     children,
-    getDirectoryHandle: async (n, { create = false } = {}) =>
-      child(n, 'directory', create, () => memoryDirectory(n, { changed })),
-    getFileHandle: async (n, { create = false } = {}) => child(n, 'file', create, () => fileHandle(dir, n, changed)),
+    getDirectoryHandle: async (n, { create = false } = {}) => child(n, 'directory', create, () => directory(n, disk)),
+    getFileHandle: async (n, { create = false } = {}) => child(n, 'file', create, () => fileHandle(dir, n, disk)),
     async removeEntry(n) {
       if (!children.delete(n)) throw notFound(n)
-      changed()
+      disk.onChange?.(disk.root)
     },
-    // A directory like this one, whatever is written to this one later. Its changes are its own.
-    copy(_parent = null, itsChanged = () => {}) {
-      const twin = memoryDirectory(name, { changed: itsChanged })
-      for (const [n, handle] of children) twin.children.set(n, handle.copy(twin, itsChanged))
+    // A directory like this one, whatever is written to this one later, on a disk of its own.
+    copy(_parent = null, itsDisk = { onChange: null, refuse: null }) {
+      const twin = directory(name, itsDisk)
+      for (const [n, handle] of children) twin.children.set(n, handle.copy(twin, itsDisk))
       return twin
     },
     async *keys() {
@@ -83,6 +93,7 @@ export function memoryDirectory(name = '', { onChange = null, changed = null } =
     },
     [Symbol.asyncIterator]: () => dir.entries(),
   }
+  disk.root ??= dir
   return dir
 }
 

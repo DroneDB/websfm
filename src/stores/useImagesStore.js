@@ -21,6 +21,7 @@ import { writeProjectSource } from '../utils/opfs/projects.js'
 import { createPixelLoader } from './images/pixels.js'
 import { withoutLocalFields } from '../core/dronedb/projectState.js'
 import { createDocumentSaver } from '../utils/documentSaver.js'
+import { expectWrites } from '../utils/persistence.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
 import { mapConcurrent } from '../utils/concurrency.js'
@@ -351,13 +352,20 @@ export const useImagesStore = defineStore('images', () => {
     for (const fn of imageRemovedHooks) fn(img.uuid)
     if (isPersisting()) {
       const pid = projects.currentProjectId
-      opfs.deleteImage(pid, img.uuid).catch(() => {})
-      opfs.deleteImageDerived(pid, img.uuid).catch(() => {})
-      opfs.deleteKeypoints(pid, img.uuid).catch(() => {})
-      opfs.deleteDescriptors(pid, img.uuid).catch(() => {})
-      opfs.deleteMask(pid, img.uuid).catch(() => {})
-      opfs.deleteDepth(pid, img.uuid).catch(() => {})
-      save()
+      const deleteFiles = () =>
+        Promise.allSettled(
+          [
+            opfs.deleteImage,
+            opfs.deleteImageDerived,
+            opfs.deleteKeypoints,
+            opfs.deleteDescriptors,
+            opfs.deleteMask,
+            opfs.deleteDepth,
+          ].map((remove) => remove(pid, img.uuid)),
+        )
+      // Its files go once the saved list is without it. Also after a save that failed: the
+      // storage may be full, and this is what makes room for the next try.
+      expectWrites(save().then(deleteFiles, deleteFiles))
     }
     onRemoved?.(id)
     return true

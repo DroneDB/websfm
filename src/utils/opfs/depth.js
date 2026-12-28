@@ -29,6 +29,7 @@ async function removeStaleDepthBins(dir, keepUuids) {
 export async function saveDepthPlanes(projectId, index, entries) {
   return trackPersistence('saveDepthPlanes:' + String(projectId), async () => {
     const dir = await getSubDir(projectId, 'depthmaps')
+    await removeFileIn(dir, 'index.json') // as beginDepthPlanes: no index over half a set
     const keep = new Set()
     for (const { uuid, buffers } of entries) {
       keep.add(uuid)

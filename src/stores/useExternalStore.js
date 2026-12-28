@@ -245,16 +245,14 @@ export const useExternalStore = registerProjectStore(
       originals.delete(id)
       displayFiles.delete(id)
       displayLoading.delete(id)
-      if (isPersisting()) {
-        await opfs.deleteExternalPlane(projects.currentProjectId, id).catch(() => {})
-        await save()
-      }
+      await save()
       log(`Reference raster: removed "${meta.name}"`, 'info', 'Import')
       return true
     }
 
     // ── persistence ────────────────────────────────────────────────────────────
-    // Only the index — the planes are written once at import and pruned on remove.
+    // Only the index: the planes are written before it, and the files that it no longer
+    // names (a raster removed, pixels written again) go after it.
     const save = createDocumentSaver({
       label: 'external',
       currentProjectId: () => projects.currentProjectId,
@@ -267,7 +265,11 @@ export const useExternalStore = registerProjectStore(
           return persisted
         }),
       }),
-      write: opfs.saveExternalIndex,
+      write: async (projectId, index) => {
+        await opfs.saveExternalIndex(projectId, index)
+        if (projectId !== projects.currentProjectId) return
+        await opfs.pruneExternalFiles(projectId, [...index.rasters, ...rasters.value]).catch(() => {})
+      },
       onError: (err) => log(`Reference raster index save failed: ${err?.message ?? err}`, 'error', 'Import'),
     })
 
@@ -314,7 +316,7 @@ export const useExternalStore = registerProjectStore(
       // Drop sidecars belonging to rasters no longer in the index.
       // Stale-cache cleanup is maintenance, not state required to use the project.
       // Keep it off the blocking open path.
-      opfs.pruneExternalPlanes(projectId, new Set(rasters.value.map((r) => r.id))).catch(() => {})
+      opfs.pruneExternalFiles(projectId, rasters.value).catch(() => {})
 
       log(
         `Reference rasters restored: ${rasters.value.length} ` +
@@ -333,7 +335,7 @@ export const useExternalStore = registerProjectStore(
 
     // Import and hydration, sampling, style edits (stores/external/): after `save`,
     // which they take.
-    const { buildSource, ensureRasterLoaded, flushPendingWork, importRaster, readRasterWindow, setSource } =
+    const { buildSource, ensureRasterLoaded, flushPendingWork, importRaster, readRasterWindow, savePlane, setSource } =
       createRasterImport({
         activeImports,
         currentCrs,
@@ -378,6 +380,7 @@ export const useExternalStore = registerProjectStore(
       projects,
       rasterById,
       save,
+      savePlane,
       setSource,
       sources,
       styleRequests,

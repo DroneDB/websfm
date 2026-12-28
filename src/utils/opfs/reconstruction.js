@@ -4,6 +4,7 @@ import { writeBinaryDocument, readBinaryDocument } from '../binaryDocument.js'
 import { mapConcurrent } from '../concurrency.js'
 import { ifLockFree } from '../heldLock.js'
 import { getProjectDir, getRoot, getSubDir, readBin, removeFileIn, writeBin, writeJson } from './base.js'
+import { lodFileNames } from '../../core/lod/cloudSource.js'
 import { RECONSTRUCTION_DIR, RECONSTRUCTION_DOCUMENT } from '../../core/projectLayout.js'
 
 // reconstruction/ in the project folder (core/projectLayout.js).
@@ -205,16 +206,30 @@ export async function removeLodBuildFiles(projectId, name) {
   await Promise.all(files.map(([dir, entry]) => dir.removeEntry(entry, { recursive: true }).catch(() => {})))
 }
 
-// Remove every octree file not named in `keepNames`, and the temporary folders (tmp/,
+// The octree files that the saved document names; null when it is there and cannot be read.
+async function savedLodFiles(projectId) {
+  try {
+    const dir = await reconDir(projectId)
+    const doc = JSON.parse(await (await (await dir.getFileHandle(DOC)).getFile()).text())
+    return (doc.clouds ?? []).flatMap((c) => (c.lod ? lodFileNames(c.lod) : []))
+  } catch (error) {
+    return error?.name === 'NotFoundError' ? [] : null
+  }
+}
+
+// Remove every octree file named neither in `keepNames` nor in the saved document (whose
+// last save may have failed, and a streamed cloud has nothing else), and the temporary folders (tmp/,
 // shared by every tab of the origin) of builds no tab is running: a build holds its
 // lodBuildLock, which the browser lets go of when its tab closes. Without Web Locks,
 // tmp/ goes whole unless this tab is `building`.
 export async function pruneLodFiles(projectId, keepNames, { building = false } = {}) {
   return trackPersistence('pruneLodFiles:' + String(projectId), async () => {
     const dir = await getSubDir(projectId, 'lod')
+    const saved = await savedLodFiles(projectId)
     const stale = []
-    for await (const name of dir.keys())
-      if (/\.(lod|hier)$|\.copc\.laz$/.test(name) && !keepNames.has(name)) stale.push(name)
+    if (saved)
+      for await (const name of dir.keys())
+        if (/\.(lod|hier)$|\.copc\.laz$/.test(name) && !keepNames.has(name) && !saved.includes(name)) stale.push(name)
     for (const name of stale) await removeFileIn(dir, name)
     let tmp = null
     try {

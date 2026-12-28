@@ -1,19 +1,21 @@
-// A tab that dies at any moment of a matching run: after every single change of the storage
-// the project is opened again from what is there, the stopped run is continued as the user is
-// asked to, and the project must then hold what an unbroken run leaves. The storage is in
-// memory, and detector and matcher are fakes that answer by the photos.
+// A detection or a matching run that ends without a word at any moment, as the tab dies or the
+// storage is full: the project is opened again from what is there, the stopped run is continued
+// as the user is asked to, and the project must then hold what an unbroken run leaves. The
+// storage is in memory, and detector and matcher are fakes that answer by the photos.
 import { createPinia, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import * as opfs from '../../utils/opfs.js'
-import * as workers from '../../workers/computeClient.js'
-import { photoUrl } from '../../utils/photoSource.js'
-import { memoryDirectory, storageNavigator } from '../testOpfs.js'
-import { useImagesStore } from '../useImagesStore.js'
-import { useMatchesStore } from '../useMatchesStore.js'
-import { useModelsStore } from '../useModelsStore.js'
-import { useProjectsStore } from '../useProjectsStore.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as opfs from '../utils/opfs.js'
+import * as workers from '../workers/computeClient.js'
+import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
+import { photoUrl } from '../utils/photoSource.js'
+import { atEveryRefusedWrite, statesDuring } from './testCrash.js'
+import { memoryDirectory, storageNavigator } from './testOpfs.js'
+import { useImagesStore } from './useImagesStore.js'
+import { useMatchesStore } from './useMatchesStore.js'
+import { useModelsStore } from './useModelsStore.js'
+import { useProjectsStore } from './useProjectsStore.js'
 
-vi.mock('../../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 4 }))
+vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 4 }))
 
 const PROJECT = 'p1'
 const DIM = 128
@@ -77,7 +79,8 @@ afterEach(() => {
 
 async function open(root) {
   vi.stubGlobal('navigator', storageNavigator(root))
-  setActivePinia(createPinia())
+  const pinia = createPinia()
+  setActivePinia(pinia)
   const projects = useProjectsStore()
   projects.persistenceAvailable = true
   projects.projects = [{ id: PROJECT, name: 'test', sceneType: 'object' }]
@@ -87,7 +90,7 @@ async function open(root) {
   const saved = await opfs.readProject(PROJECT)
   if (saved) await images.restoreImages(saved.images, PROJECT)
   await useMatchesStore().restore({ projectId: PROJECT })
-  return { images, matches: useMatchesStore() }
+  return { pinia, images, matches: useMatchesStore() }
 }
 
 const MATCH = { strategy: 'exhaustive', subsetGate: false, _journalMs: 0 }
@@ -115,9 +118,7 @@ it.each([
   'goes on from any moment of a run that detects photos again %s',
   async (_name, detect, turn) => {
     turning = turn > 0
-    const snapshots = []
-    const root = memoryDirectory('', { onChange: (dir) => watch && snapshots.push(dir.copy()) })
-    let watch = false
+    const root = memoryDirectory()
     const whole = await open(root)
     whole.images.images = PHOTOS.map((uuid) => ({
       ...{ id: `id-${uuid}`, uuid, name: `${uuid}.jpg`, url: photoUrl(original(uuid)), kpStatus: null },
@@ -125,9 +126,7 @@ it.each([
     }))
     await whole.images.detectAll(detect)
     const before = await contents(whole)
-    watch = true
-    await match(whole)
-    watch = false
+    const snapshots = await statesDuring(root, () => match(whole))
     const expected = await contents(whole)
     expect(expected.photos.find(([uuid]) => uuid === 'e').at(-1)).toBe(turn)
     expect(expected.pairs.find(([pid]) => pid === 'a--e')[2]).toBe(150)
@@ -140,6 +139,11 @@ it.each([
       const next = await open(left)
       const journals = await opfs.loadRunJournals(PROJECT)
       const at = `change ${i + 1} of ${snapshots.length}, journal ${journals[0]?.phase ?? 'none'}`
+      // Before its journal is there the run has not begun: all is as it was.
+      if (!journals.length && !phases.size) {
+        expect(await contents(next), at).toEqual(before)
+        continue
+      }
       // One stopped run is offered, whatever it was doing.
       expect(
         journals.map((j) => j.stage).filter((s) => s !== 'match'),
@@ -156,3 +160,89 @@ it.each([
   },
   60_000,
 )
+
+// ── The storage is full ──
+
+const DETECT = { detector: 'sift', maxDim: 400, _journalMs: 0 }
+// Each step: what the project holds before it, and the step, continued with `resume`.
+const STEPS = {
+  detect: {
+    prepare: async (project) => match(project),
+    run: ({ images }, resume = null) =>
+      images.detectAll({ ...DETECT, maxDim: 800, overwrite: true }, null, null, null, { resume }),
+  },
+  match: { prepare: async () => {}, run: (project, resume = null) => match(project, {}, resume) },
+}
+async function prepared(stage) {
+  turning = false
+  const root = memoryDirectory()
+  const project = await open(root)
+  project.images.images = PHOTOS.map((uuid) => ({
+    ...{ id: `id-${uuid}`, uuid, name: `${uuid}.jpg`, url: photoUrl(original(uuid)), kpStatus: null },
+    meta: { width: 1000, height: 1000 },
+  }))
+  await project.images.detectAll(DETECT)
+  await STEPS[stage].prepare(project)
+  await flushPersistence()
+  return { root, project, before: await contents(project) }
+}
+// The project of `root` in a new tab, its stopped runs continued.
+async function continued(root, stage) {
+  const project = await open(root)
+  const journals = await opfs.loadRunJournals(PROJECT)
+  for (const journal of journals) await STEPS[stage].run(project, journal)
+  return { journals: journals.length, holds: await contents(project), project }
+}
+
+it('goes on from any moment of a detection that replaces the features of matched photos', async () => {
+  const { root, project, before } = await prepared('detect')
+  const states = await statesDuring(root, () => STEPS.detect.run(project))
+  const expected = await contents(project)
+  expect(expected.photos.map((p) => p[2])).toEqual(PHOTOS.map(() => 170))
+  let begun = false
+  for (const [i, left] of states.entries()) {
+    const { journals, holds } = await continued(left, 'detect')
+    begun ||= journals > 0
+    expect(holds, `change ${i + 1} of ${states.length}`).toEqual(begun ? expected : before)
+    expect(await contents(await open(left))).toEqual(holds)
+    expect(await opfs.loadRunJournals(PROJECT)).toEqual([])
+  }
+})
+
+describe.each(['detect', 'match'])('%s on a storage that is full', (stage) => {
+  it.each([
+    ['from any write on', false],
+    ['for any one write', true],
+  ])(
+    'loses nothing when it is full %s',
+    async (_name, once) => {
+      const { root: start, before } = await prepared(stage)
+      const whole = await open(start.copy())
+      await STEPS[stage].run(whole)
+      const expected = await contents(whole)
+      expect(expected).not.toEqual(before)
+      const writes = await atEveryRefusedWrite(
+        start,
+        async (root, { at, free }) => {
+          discardAllPersistenceFailures()
+          const project = await open(root)
+          await STEPS[stage].run(project)
+          await flushPersistence().catch(() => {})
+          free()
+          // The tab is closed: what was there before the run, or the run to go on with.
+          const closed = await continued(root.copy(), stage)
+          expect([before, expected], at()).toContainEqual(closed.holds)
+          // Or there is room again, and the user presses Retry.
+          vi.stubGlobal('navigator', storageNavigator(root))
+          setActivePinia(project.pinia)
+          await retryPersistence()
+          expect((await continued(root, stage)).holds, at()).toEqual(expected)
+          expect(await contents(await open(root)), at()).toEqual(expected)
+        },
+        { once },
+      )
+      expect(writes).toBeGreaterThan(5)
+    },
+    60_000,
+  )
+})

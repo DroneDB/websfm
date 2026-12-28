@@ -774,6 +774,8 @@ export const useProjectsStore = defineStore('projects', () => {
 
     const source = plan.handle
     const before = await opfs.measureTree(source, { skip: isLogFile })
+    // What a move that was cut short left there is no part of the project.
+    await opfs.deleteOpfsProjectTree(id)
     const target = await opfs.getOpfsProjectDir(id, true)
     const copied = await opfs.copyTree(source, target, { onProgress, skip: isLogFile })
     if (!copyVerified(before, copied)) {
@@ -789,11 +791,12 @@ export const useProjectsStore = defineStore('projects', () => {
     entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
     opfs.clearProjectRoot(id)
-    await deleteProjectHandle(id)
     entry.storage = STORAGE_OPFS
     delete entry.folderName
     entry.lastModified = new Date().toISOString()
     await saveIndex()
+    // Only now: until the list says otherwise the project is in the folder.
+    await deleteProjectHandle(id)
     return { ok: true, ...copied }
   }
 

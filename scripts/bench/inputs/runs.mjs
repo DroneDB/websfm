@@ -106,7 +106,7 @@ export function makingRuns(set, config) {
 export async function refuseTrial(result) {
   const digests = stageDigests(result)
   for (const stage of CHAIN) {
-    if (!digests[stage]) throw new Error(`the trial run gave no digest for ${stage}`)
+    if (!digests[stage]) throw new Error(`the trial run gave ${noDigest(result, stage)} for ${stage}`)
     await refuseLaterContent({ stage, archive: result.stages[`export:${stage}`].files[0].file, manifest: {} })
   }
 }
@@ -160,6 +160,11 @@ const DIGESTED = [...CHAIN, 'octree']
 export const stageDigests = (result) =>
   Object.fromEntries(DIGESTED.flatMap((s) => (result.stages[s]?.digest ? [[s, result.stages[s].digest]] : [])))
 
+const noDigest = (result, stage) => {
+  const why = result.stages[stage]?.digestError
+  return why ? `no digest (${why})` : 'no digest'
+}
+
 /**
  * How the exporting run differs from the uninterrupted one: one line a stage. A stage
  * without a digest in either run is a difference; only the octree may be absent from both
@@ -170,7 +175,9 @@ export function differences(complete, exported) {
   return DIGESTED.flatMap((stage) => {
     if (stage === 'octree' && !complete.stages.octree && !exported.stages.octree) return []
     if (a[stage] && a[stage] === b[stage]) return []
-    return [`${stage}: ${a[stage] ?? 'no digest'} in the uninterrupted run, ${b[stage] ?? 'no digest'} while exporting`]
+    return [
+      `${stage}: ${a[stage] ?? noDigest(complete, stage)} in the uninterrupted run, ${b[stage] ?? noDigest(exported, stage)} while exporting`,
+    ]
   })
 }
 

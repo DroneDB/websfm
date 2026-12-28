@@ -253,6 +253,11 @@ describe('the runs that make a set', () => {
     expect(differences(small, small)).toEqual([])
     expect(differences(result(), small)).toEqual([expect.stringMatching(/^octree/)])
     expect(differences(result({ dem: null }), result({ dem: null }))).toEqual([expect.stringMatching(/^dem/)])
+    const failed = result()
+    failed.stages.dense = { digest: null, digestError: 'why' }
+    expect(differences(failed, result())).toEqual([
+      'dense: no digest (why) in the uninterrupted run, d while exporting',
+    ])
     expect(differences(result(), result({ match: 'e' }))).toEqual([expect.stringMatching(/^match: d .*, e /)])
   })
 })

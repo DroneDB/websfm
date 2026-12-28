@@ -9,9 +9,14 @@ import {
   meshContentDigest,
   modelsDigest,
   pairDigest,
-  pointSetDigest,
   sparseDigest,
 } from './digest.js'
+
+const inPieces = (...pieces) => {
+  const set = createPointSet()
+  pieces.forEach(set.add)
+  return set.digest()
+}
 
 describe('bytesDigest', () => {
   it('sees every byte, across the pieces it hashes, and takes shared memory', async () => {
@@ -75,10 +80,10 @@ describe('order and ids', () => {
         col: new Uint8Array(order.flatMap((i) => col.slice(3 * i, 3 * i + 3))),
       }
     }
-    const digest = await pointSetDigest(cloud([0, 1, 2]))
-    expect(await pointSetDigest(cloud([2, 0, 1]))).toBe(digest)
-    expect(await pointSetDigest(cloud([0, 1, 1]))).not.toBe(digest)
-    expect(await pointSetDigest(cloud([0, 1, 2], [9, 2, 3, 4, 5, 6, 1, 2, 3]))).not.toBe(digest)
+    const digest = await inPieces(cloud([0, 1, 2]))
+    expect(await inPieces(cloud([2, 0, 1]))).toBe(digest)
+    expect(await inPieces(cloud([0, 1, 1]))).not.toBe(digest)
+    expect(await inPieces(cloud([0, 1, 2], [9, 2, 3, 4, 5, 6, 1, 2, 3]))).not.toBe(digest)
   })
 
   it('takes a cloud in pieces, its attributes included', async () => {
@@ -87,12 +92,7 @@ describe('order and ids', () => {
       pos: new Float64Array(x.flatMap((v) => [v, 0, 0])),
       attributes: { intensity: new Uint16Array(intensity) },
     })
-    const inPieces = (...pieces) => {
-      const set = createPointSet()
-      pieces.forEach(set.add)
-      return set.digest()
-    }
-    const whole = await pointSetDigest(piece([1, 2, 3], [7, 8, 9]))
+    const whole = await inPieces(piece([1, 2, 3], [7, 8, 9]))
     expect(await inPieces(piece([3], [9]), piece([1, 2], [7, 8]))).toBe(whole)
     expect(await inPieces(piece([3], [9]), piece([1, 2], [8, 7]))).not.toBe(whole)
     expect(() => inPieces(piece([3], [9]), { count: 1, pos: new Float64Array(3) })).toThrow(/cannot take/)

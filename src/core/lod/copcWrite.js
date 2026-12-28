@@ -15,7 +15,19 @@
 // points stream through: the caller puts `header, first` before the parts and `tail,
 // evlr` after them, as for LAZ (exportStream.js lodToLas).
 
-import { encodeLas14Points, writeLas14Header, writeEvlr, extraBytesVlr, NATIVE_FIELDS_14, LAS_RECORD_F6, LAS_RECORD_F7, LAS_VLR_HEADER_SIZE, LAS_EVLR_HEADER_SIZE, gpsTimeIsStandard, inScanOrder } from '../io/las.js'
+import {
+  encodeLas14Points,
+  writeLas14Header,
+  writeEvlr,
+  extraBytesVlr,
+  NATIVE_FIELDS_14,
+  LAS_RECORD_F6,
+  LAS_RECORD_F7,
+  LAS_VLR_HEADER_SIZE,
+  LAS_EVLR_HEADER_SIZE,
+  gpsTimeIsStandard,
+  inScanOrder,
+} from '../io/las.js'
 import { LASZIP_VLR_USER_ID, LASZIP_VLR_RECORD_ID } from '../io/laz.js'
 import { COPC_USER_ID, COPC_INFO_RECORD } from './copc.js'
 import { chooseLayout } from './build.js'

@@ -21,7 +21,19 @@
 
 import { applySimilarity } from '../products/georef.js'
 import { geoKeysForEpsg } from '../products/geotiff.js'
-import { encodeLasPoints, encodeLas14Points, writeLasHeader, writeLas14Header, wktBytes, extraBytesVlr, LAS_RECORD_F2, LAS_RECORD_F3, NATIVE_FIELDS, gpsTimeIsStandard, inScanOrder } from '../io/las.js'
+import {
+  encodeLasPoints,
+  encodeLas14Points,
+  writeLasHeader,
+  writeLas14Header,
+  wktBytes,
+  extraBytesVlr,
+  LAS_RECORD_F2,
+  LAS_RECORD_F3,
+  NATIVE_FIELDS,
+  gpsTimeIsStandard,
+  inScanOrder,
+} from '../io/las.js'
 import { LASZIP_VLR_USER_ID, LASZIP_VLR_RECORD_ID } from '../io/laz.js'
 import { copcPlanFor, lodWkt } from './copcWrite.js'
 import { cloudToPlyParts, FLOAT32_EXACT_ABS } from '../products/exporters.js'

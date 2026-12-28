@@ -359,7 +359,8 @@ describe('detecting again in a tab that dies', () => {
 it('counts only the photos with features, and a run without any as failed', async () => {
   const last = () =>
     useLog()
-      .entries.value.filter((l) => l.source === 'Detection')
+      // (what the step reserved of the memory comes after it)
+      .entries.value.filter((l) => l.source === 'Detection' && !l.message.startsWith('Memory:'))
       .at(-1)
   let store = setup(5)
   let n = 0

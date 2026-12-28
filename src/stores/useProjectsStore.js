@@ -25,7 +25,7 @@ import {
   newFolderVerdict,
   copyVerified,
 } from '../core/io/folderProject.js'
-import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
+import { saveProjectHandle, loadProjectHandle, deleteProjectHandle, listProjectHandles } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
 import { createDatasetProjects, linkForNewProject } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
@@ -179,6 +179,9 @@ export const useProjectsStore = defineStore('projects', () => {
         kind: 'error',
         ms: 12000,
       })
+      // To work with meanwhile; not written, as the list on disk may say more.
+      projects.value = await foundProjects()
+      indexBaseline = snapshotOf(projects.value)
       return null
     }
     if (index?.projects) projects.value = index.projects
@@ -212,11 +215,32 @@ export const useProjectsStore = defineStore('projects', () => {
     return currentUserId.value != null ? { userId: currentUserId.value } : {}
   }
 
-  // A list that is missing, damaged or empty while browser storage holds projects is made
-  // again from the projects themselves. Folder projects are not in browser storage: their
-  // files are untouched, and Open existing ▸ Project folder lists them again.
-  async function rebuildIndex(index) {
+  // The projects without their list: as its last copy had them, those in browser storage that
+  // are still there; then those that it does not know, by their own project.json; and the
+  // folders on the disk that this browser still has a handle of.
+  async function foundProjects() {
     const stored = await opfs.listStoredProjects().catch(() => [])
+    const here = new Set(stored.map(({ id }) => id))
+    const known = (await opfs.readIndexBackup()).filter((p) => isFolderProject(p) || here.has(p.id))
+    const ids = new Set(known.map((p) => p.id))
+    const others = stored.filter(({ id }) => !ids.has(id)).map(({ id, data }) => listEntryOf(id, data))
+    for (const { id } of others) ids.add(id)
+    const folders = []
+    for (const [id, handle] of await listProjectHandles()) {
+      if (ids.has(id)) continue
+      const allowed = (await handle.queryPermission?.({ mode: 'readwrite' }).catch(() => null)) === 'granted'
+      const data = allowed ? await opfs.readJsonAt(handle, 'project.json') : null
+      const entry = listEntryOf(id, data ?? { name: handle.name })
+      folders.push({ ...entry, storage: STORAGE_FOLDER, folderName: handle.name })
+    }
+    return [...known, ...others, ...folders].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+  }
+
+  // A list that is missing, damaged or empty while browser storage holds projects is made
+  // again from the projects themselves. A folder project that this browser has no handle of
+  // any more is untouched on the disk, and Open existing ▸ Project folder lists it again.
+  async function rebuildIndex(index) {
+    const stored = await foundProjects()
     if (index?.damaged)
       log(
         `The project list was damaged (${index.error?.message ?? index.error}); it is kept as ${index.keptAs}`,
@@ -225,11 +249,9 @@ export const useProjectsStore = defineStore('projects', () => {
       )
     if (!stored.length) return
     projects.value = stored
-      .map(({ id, data }) => listEntryOf(id, data))
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
     log(
-      `The project list was lost; rebuilt from the ${stored.length.toLocaleString('en')} projects in browser ` +
-        'storage. A project kept in a folder comes back with Open existing, then Project folder',
+      `The project list was lost; rebuilt with the ${stored.length.toLocaleString('en')} projects that this browser ` +
+        'knows. Another project kept in a folder comes back with Open existing, then Project folder',
       'warn',
       'Project',
     )

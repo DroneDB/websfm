@@ -1,7 +1,7 @@
 // External reference rasters: the index, height planes, sources and COGs.
 import { trackPersistence, ignoreMissing } from '../persistence.js'
 import { getSubDir, readBin, removeFileIn, unreadableName, writeBin, writeFileIn, writeJson } from './base.js'
-import { checkNotHeld, loadGuarded } from './unreadable.js'
+import { checkNotHeld, isHeld, loadGuarded, wasUnread } from './unreadable.js'
 
 // ── External reference rasters ────────────────────────────────────────────────
 // Imported georeferenced DEMs / orthophotos: evidence the user brought in, which
@@ -50,6 +50,12 @@ export async function loadExternalIndex(projectId) {
   }
   return loadGuarded(projectId, dir, 'external', 'index.json')
 }
+
+/** Whether the last read of the index failed, though it was there: held or damaged. */
+export const wasExternalIndexUnread = (projectId) => wasUnread(projectId, INDEX_PATH)
+
+/** Whether it failed and the index could not be copied either, so that nothing is written over it. */
+export const isExternalIndexHeld = (projectId) => isHeld(projectId, INDEX_PATH)
 
 // Write one raster's plane (`name`: planeFileOf). Does not detach `buffer`, so the
 // caller's in-memory source stays usable straight after the import.

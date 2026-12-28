@@ -23,7 +23,8 @@ export default {
   rasterListUnreadable: 'The list of reference rasters cannot be read',
   reconUnreadable: 'Saved reconstruction could not be read',
   projectListUnread: 'The project list could not be read',
-  projectListUnreadDetail: 'Your projects are still in storage. Reload the page to list them.',
+  projectListUnreadDetail:
+    'Your projects are still in storage, and those found are listed. Changes to the list are not saved until it can be read: reload the page.',
   projectListRebuilt: 'The project list was rebuilt',
   projectListRebuiltDetail:
     '{n, plural, one {# project} other {# projects}} found in browser storage. A project kept in a folder comes back with Open existing, then Project folder.',

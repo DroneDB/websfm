@@ -11,6 +11,8 @@ import { createRasterImport } from './external/rasterImport.js'
 import { createRasterSampling } from './external/rasterSampling.js'
 import { createRasterStyle } from './external/rasterStyle.js'
 import { registerHolder } from './memory.js'
+import { msg } from '../core/i18n/msg.js'
+import { showToast } from '../composables/useToasts.js'
 
 // Project-scoped store: **external reference rasters** — georeferenced DEMs and
 // orthophotos the user imported rather than the app produced. Ground truth, used
@@ -251,6 +253,15 @@ export const useExternalStore = registerProjectStore(
     }
 
     // ── persistence ────────────────────────────────────────────────────────────
+    // The index was there and could not be read when the project opened (a sync client held it):
+    // before a save, a Retry too, the rasters that it names come back beside those added since.
+    // While it still cannot be read, the save fails (opfs/unreadable.js).
+    async function readAgain(projectId) {
+      const index = await opfs.loadExternalIndex(projectId)
+      if (projectId !== projects.currentProjectId) return
+      const here = new Set(rasters.value.map((r) => r.id))
+      rasters.value.unshift(...(index?.rasters ?? []).filter((r) => !here.has(r.id)).map(restoredRecord))
+    }
     const restoredRecord = (r) => ({ ...r, gpuReady: false, visible: !!r.visible, opacity: r.opacity ?? 1 })
     /** Whether a raster is on disk with its original of `bytes`, so that the file that it was made
      *  from may go. */
@@ -278,6 +289,10 @@ export const useExternalStore = registerProjectStore(
       isPersisting,
       build: indexOf,
       write: async (projectId, index) => {
+        if (opfs.isExternalIndexHeld(projectId)) {
+          await readAgain(projectId)
+          index = indexOf()
+        }
         await opfs.saveExternalIndex(projectId, index)
         if (projectId !== projects.currentProjectId) return
         await opfs.pruneExternalFiles(projectId, () => [...index.rasters, ...rasters.value]).catch(() => {})
@@ -311,6 +326,12 @@ export const useExternalStore = registerProjectStore(
       displayFiles.clear()
       displayLoading.clear()
       const data = await opfs.loadExternalIndex(projectId)
+      if (!data && opfs.wasExternalIndexUnread(projectId))
+        showToast(msg('toast.rasterListUnreadable'), {
+          detail: msg('error.rasterListUnreadable'),
+          kind: 'error',
+          ms: 12000,
+        })
       if (!Array.isArray(data?.rasters)) return
 
       // `visible`/`opacity` are absent on rasters imported before A-4 — default to

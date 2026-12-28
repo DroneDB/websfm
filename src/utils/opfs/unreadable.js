@@ -6,6 +6,7 @@
 import { readJsonDocument } from './base.js'
 
 const held = new Set()
+const unread = new Set() // held, or damaged and set aside, at the last read
 let unreadableSink = null
 /** Who to tell of an unreadable document: ({ name, error, keptAs }) => void (the log). */
 export function onUnreadableDocument(fn) {
@@ -19,16 +20,24 @@ export async function loadGuarded(projectId, dir, folder, name) {
   const read = await readJsonDocument(dir, name)
   if (!read.error) {
     held.delete(key)
+    unread.delete(key)
     return read.data
   }
   if (!read.keptAs) held.add(key)
+  unread.add(key)
   unreadableSink?.({ name: path, error: read.error, keptAs: read.keptAs })
   return null
 }
 
+/** Whether the last read of the document at `path` failed, though it was there. */
+export const wasUnread = (projectId, path) => unread.has(`${projectId}/${path}`)
+
+/** Whether the document at `path` was there and could not be read or copied (loadGuarded). */
+export const isHeld = (projectId, path) => held.has(`${projectId}/${path}`)
+
 /** Throws while the document at `path` is held: before every save or delete of it. */
 export function checkNotHeld(projectId, path) {
-  if (held.has(`${projectId}/${path}`))
+  if (isHeld(projectId, path))
     throw new Error(
       `${path} could not be read when the project opened and is left as it was; reopen the project to load it`,
     )

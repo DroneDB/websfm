@@ -192,6 +192,17 @@ describe('a reference raster', () => {
     ])
   })
 
+  it('is drawn and read from its original where its own pixels are cut short', async () => {
+    const root = memoryDirectory()
+    await imported('ortho')(await open(root))
+    await flushPersistence()
+    const dir = await (await opfs.getOpfsProjectDir(PROJECT)).getDirectoryHandle('external')
+    const tab = await open(root)
+    const [{ id }] = tab.external.rasters
+    await opfs.writeFileAt(dir, `${id}.bin`, new Uint8Array(3))
+    expect((await tab.external.ensureRasterLoaded(id)).rgba()).toBeNull()
+  })
+
   it.each([
     ['one of two', ({ external }) => external.importRaster(new File(['tiff'], 'b.tif'), { forceKind: 'dem' })],
     ['the last one', async () => {}],
@@ -234,30 +245,44 @@ describe('a reference raster', () => {
     expect((await filesOf(root)).filter((path) => /\.src$/.test(path))).toHaveLength(2)
   })
 
-  it.each([
-    ['held by another program', true],
-    ['damaged', false],
-  ])('stays when its list is %s, and nothing is written over that', async (_name, held) => {
+  it('keeps its files, and the user hears of it, when its list is damaged', async () => {
+    const root = memoryDirectory()
+    await imported('dem')(await open(root))
+    await flushPersistence()
+    const files = (await filesOf(root)).filter((path) => /^external\/.*\.(src|bin)$/.test(path))
+    const dir = await (await opfs.getOpfsProjectDir(PROJECT)).getDirectoryHandle('external')
+    await opfs.writeFileAt(dir, 'index.json', '{"version":1,"ras')
+    const tab = await open(root)
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.rasterListUnreadable')
+    await tab.external.importRaster(new File(['tiff'], 'c.tif'), { forceKind: 'dem' })
+    await open(root)
+    await flushPersistence()
+    expect(await filesOf(root)).toEqual(expect.arrayContaining(files))
+  })
+
+  it('comes back with its list once that can be read, beside one added meanwhile', async () => {
     const root = memoryDirectory()
     await imported('dem')(await open(root))
     await flushPersistence()
     const dir = await (await opfs.getOpfsProjectDir(PROJECT)).getDirectoryHandle('external')
     const index = await dir.getFileHandle('index.json')
-    const text = await (await index.getFile()).text()
-    const files = await filesOf(root)
-    const read = held && vi.spyOn(index, 'getFile').mockRejectedValue(new DOMException('held', 'NotReadableError'))
-    if (!held) await opfs.writeFileAt(dir, 'index.json', text.slice(0, 20))
+    const held = vi.spyOn(index, 'getFile').mockRejectedValue(new DOMException('held', 'NotReadableError'))
     const tab = await open(root)
     expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.rasterListUnreadable')
     await tab.external.importRaster(new File(['tiff'], 'c.tif'), { forceKind: 'dem' })
     await expect(flushPersistence()).rejects.toThrow()
-    if (held) read.mockRestore()
-    expect(await filesOf(root)).toEqual(expect.arrayContaining(files))
-    // It can be read again, and Retry saves the new one beside the others.
-    if (held) expect(await (await index.getFile()).text()).toBe(text)
-    else await opfs.writeFileAt(dir, 'index.json', text)
+    held.mockRestore()
     await retryPersistence()
     expect((await contents(await open(root))).map(([name]) => name)).toEqual(['a.tif', 'b.tif', 'c.tif'])
+  })
+
+  it('reads its original from the project, not from the file that it was made from', async () => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    const given = await opfs.writeFileAt(root, 'given.tif', 'tiff').then(() => root.getFileHandle('given.tif'))
+    const { id } = await tab.external.importRaster(await given.getFile(), { forceKind: 'dem' })
+    await root.removeEntry('given.tif')
+    expect(await (await tab.external.originalFile(id)).text()).toBe('tiff')
   })
 
   // One of the two always has the original, whatever becomes of the other.
@@ -374,6 +399,7 @@ it.each([
   root.disk.refuse = null
   await importedAgain(tab, uuid)
   await settled()
+  expect(persistenceFailures.value.filter((f) => f.key.startsWith('dropFeatures:'))).toEqual([])
   await retryPersistence()
   const next = await open(root)
   const img = next.images.images.find((im) => im.uuid === uuid)
@@ -764,7 +790,7 @@ describe('the list of projects', () => {
       ['one', 'folder'],
       ['two', 'opfs'],
     ])
-    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.listRecovered')
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.projectListRebuilt')
     // It is on disk again, and so is the damaged one, for whoever wants to look.
     expect((await opfs.readIndex()).projects.map((p) => p.id).sort()).toEqual(['one', 'two'])
   })
@@ -776,7 +802,7 @@ describe('the list of projects', () => {
     const text = await (await file.getFile()).text()
     const held = vi.spyOn(file, 'getFile').mockRejectedValue(new DOMException('held', 'NotReadableError'))
     const projects = await start(left)
-    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.listUnreadable')
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.projectListUnread')
     expect(await contents(projects)).toEqual(listed)
     await expect(projects.createProject('three', 'aerial')).rejects.toThrow()
     held.mockRestore()
@@ -875,7 +901,11 @@ describe('a storage that takes nothing more', () => {
     await flushPersistence()
     const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
     await tab.projects.moveProjectToFolder(PROJECT, folder)
-    full(root).forGood()
+    // Room for a file or two, not for all.
+    let files = 0
+    root.disk.refuse = (_name, at) => {
+      if (at === 'open' && ++files > 2) refuseAll()
+    }
     expect(await tab.projects.moveProjectToBrowser(PROJECT)).toMatchObject({ ok: false })
     expect(persistenceFailures.value).toEqual([])
     expect(await has(root, /^(images|masks|keypoints|project)/)).toBe(false)

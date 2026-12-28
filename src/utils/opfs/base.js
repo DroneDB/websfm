@@ -67,8 +67,9 @@ async function tryReadJson(dir, filename, { tries = 3, waitMs = 250 } = {}) {
   for (let k = 0; k < tries; k++) {
     if (k) await new Promise((r) => setTimeout(r, waitMs))
     try {
-      const fh = await dir.getFileHandle(filename)
-      return { data: JSON.parse(await (await fh.getFile()).text()) }
+      const text = await (await (await dir.getFileHandle(filename)).getFile()).text()
+      // Created by a tab that died before its first write: there is none yet.
+      return { data: text ? JSON.parse(text) : null }
     } catch (e) {
       if (e?.name === 'NotFoundError') return { data: null }
       error = e

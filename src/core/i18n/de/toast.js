@@ -22,7 +22,8 @@ export default {
   rasterListUnreadable: 'Die Liste der Referenzraster kann nicht gelesen werden',
   reconUnreadable: 'Gespeicherte Rekonstruktion konnte nicht gelesen werden',
   projectListUnread: 'Die Projektliste konnte nicht gelesen werden',
-  projectListUnreadDetail: 'Ihre Projekte sind noch im Speicher. Laden Sie die Seite neu, um sie aufzulisten.',
+  projectListUnreadDetail:
+    'Ihre Projekte sind noch gespeichert, und die gefundenen sind aufgelistet. Änderungen an der Liste werden erst gespeichert, wenn sie gelesen werden kann: Laden Sie die Seite neu.',
   projectListRebuilt: 'Die Projektliste wurde wiederhergestellt',
   projectListRebuiltDetail:
     '{n, plural, one {# Projekt} other {# Projekte}} im Browserspeicher gefunden. Ein Projekt in einem Ordner kommt über „Vorhandenes öffnen“, dann „Projektordner“ zurück.',

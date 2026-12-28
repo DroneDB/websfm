@@ -23,6 +23,7 @@ export {
   readAppJson,
   readDatumGrid,
   readIndex,
+  readIndexBackup,
   readJsonAt,
   interruptedReplacement,
   readProject,
@@ -91,6 +92,8 @@ export {
 export {
   deleteExternalAll,
   hasExternalPlane,
+  isExternalIndexHeld,
+  wasExternalIndexUnread,
   loadExternalCog,
   loadExternalIndex,
   loadExternalPlane,

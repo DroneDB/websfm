@@ -63,7 +63,7 @@ export default {
     'Der Zuschnitt umfasst {w, number}×{h, number} px des Orthofotos; ein Zuschnitt fasst höchstens {max, number} px. Schneiden Sie einen kleineren Bereich zu oder exportieren Sie das COG und schneiden Sie es in einem GIS zu',
   colmapMissing: 'Keine COLMAP-Datenbank und kein vollständiges Sparse-Modell gefunden',
   rasterListUnreadable:
-    'Die Liste der Referenzraster ist vorhanden, kann aber nicht gelesen werden. Sie wird deshalb nicht geändert, und die Dateien bleiben erhalten. Schließen Sie, was die Datei festhalten könnte (ein Synchronisierungsprogramm), und öffnen Sie das Projekt noch einmal.',
+    'Die Liste der Referenzraster ist vorhanden, kann aber nicht gelesen werden. Sie wird deshalb nicht geändert, und die Dateien bleiben erhalten. Schließen Sie, was die Datei festhalten könnte (ein Synchronisierungsprogramm), und versuchen Sie das Speichern erneut oder öffnen Sie das Projekt noch einmal.',
   projectOpenElsewhere:
     'Dieses Projekt ist bereits in einem anderen Tab geöffnet. Schließen Sie es dort, bevor Sie es hier öffnen.',
   findGcpsLocal:

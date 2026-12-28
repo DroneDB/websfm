@@ -73,7 +73,8 @@ export async function getQuota() {
 
 // ── Index (project list) ──────────────────────────────────────────────────────
 
-// `index.json`, and the same again in `index.backup.json` once it is written.
+// `index.json`, and the same again in `index.backup.json` once it is written: what the
+// projects' own files do not say (whose a project is, its dataset, its folder) is nowhere else.
 const INDEX = 'index.json'
 const INDEX_BACKUP = 'index.backup.json'
 
@@ -110,6 +111,12 @@ export async function listStoredProjects() {
     if (data && typeof data === 'object') out.push({ id, data })
   }
   return out
+}
+
+/** The last copy of the list, for one that was lost: its entries, or [] without it. */
+export async function readIndexBackup() {
+  const backup = await readJson(await getRoot(), INDEX_BACKUP)
+  return Array.isArray(backup?.projects) ? backup.projects : []
 }
 
 // The project store tracks the complete locked read/merge/write transaction.

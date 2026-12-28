@@ -22,6 +22,7 @@ export {
   readAppJson,
   readDatumGrid,
   readIndex,
+  recoverIndex,
   readJsonAt,
   interruptedReplacement,
   readProject,

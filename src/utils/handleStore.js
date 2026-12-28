@@ -7,7 +7,7 @@
 // re-hydrates a live handle (still subject to its own permission check) on the
 // next visit — which is what makes a folder-backed project survive a reload.
 //
-// Deliberately dependency-free and tiny: three operations, no schema migration
+// Deliberately dependency-free and tiny: a few operations, no schema migration
 // story beyond "bump DB_VERSION and recreate the store".
 
 const DB_NAME = 'websfm-handles'
@@ -49,7 +49,7 @@ function tx(mode, fn) {
   )
 }
 
-// All three swallow failures into a benign result: a missing/blocked IndexedDB
+// All of them swallow failures into a benign result: a missing/blocked IndexedDB
 // must degrade a folder project to "needs re-picking", never break project open.
 
 export async function saveProjectHandle(projectId, dirHandle) {
@@ -66,6 +66,16 @@ export async function loadProjectHandle(projectId) {
     return (await tx('readonly', (s) => s.get(projectId))) || null
   } catch {
     return null
+  }
+}
+
+/** Every stored handle: [[projectId, handle]]. */
+export async function listProjectHandles() {
+  try {
+    const [ids, handles] = await Promise.all([tx('readonly', (s) => s.getAllKeys()), tx('readonly', (s) => s.getAll())])
+    return ids.map((id, i) => [id, handles[i]])
+  } catch {
+    return []
   }
 }
 

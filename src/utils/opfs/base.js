@@ -176,8 +176,8 @@ async function outOfSpace(data) {
 function storageFullError(filename, cause) {
   if (cause?.storageFull) return cause
   const err = new Error(
-    'Storage is full: the browser or the disk refused to save project data. Free space (delete ' +
-      'projects you no longer need, or Project settings… ▸ Clear derived data), or move this project to a folder on ' +
+    'Storage is full: the browser or the disk refused to save project data. Free space (Other ▸ Delete ' +
+      'Intermediates, delete projects you no longer need, or Project settings… ▸ Clear derived data), or move this project to a folder on ' +
       `disk, then run the step again. (${filename})`,
   )
   err.name = 'QuotaExceededError'

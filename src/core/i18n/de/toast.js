@@ -19,6 +19,10 @@ export default {
     'Bänder darstellen… in seinem Menü unter Referenzdaten zeigt jedes Band, ein Komposit oder einen Index wie NDVI.',
   coregFailed: 'Co-Registrierung fehlgeschlagen',
   targetsFailed: 'Zielmarken erkennen fehlgeschlagen',
+  listRecovered: 'Die Projektliste war beschädigt',
+  listRecoveredDetail:
+    'Sie wurde aus dem, was dieser Browser gespeichert hat, wieder zusammengestellt, mit {n, plural, one {# Projekt} other {# Projekten}}. Projekte in einem Ordner auf Ihrer Festplatte müssen eventuell von dort neu geöffnet werden.',
+  listUnreadable: 'Die Projektliste kann nicht gelesen werden',
   reconUnreadable: 'Gespeicherte Rekonstruktion konnte nicht gelesen werden',
   modelFailed: 'Modell-Download fehlgeschlagen',
   contoursAdded: 'Höhenlinien zur Karte hinzugefügt',

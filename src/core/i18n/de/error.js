@@ -62,6 +62,8 @@ export default {
   clipTooLarge:
     'Der Zuschnitt umfasst {w, number}×{h, number} px des Orthofotos; ein Zuschnitt fasst höchstens {max, number} px. Schneiden Sie einen kleineren Bereich zu oder exportieren Sie das COG und schneiden Sie es in einem GIS zu',
   colmapMissing: 'Keine COLMAP-Datenbank und kein vollständiges Sparse-Modell gefunden',
+  projectListUnreadable:
+    'Die Projektliste ist vorhanden, kann aber nicht gelesen werden und wird deshalb nicht geändert. Ihre Projekte bleiben erhalten. Laden Sie die Seite neu, um es noch einmal zu versuchen.',
   projectOpenElsewhere:
     'Dieses Projekt ist bereits in einem anderen Tab geöffnet. Schließen Sie es dort, bevor Sie es hier öffnen.',
   findGcpsLocal:

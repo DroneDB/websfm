@@ -10,7 +10,9 @@ import { discardAllPersistenceFailures, flushPersistence, retryPersistence } fro
 import * as workers from '../workers/computeClient.js'
 import { PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { DEPTH_BIN_KEYS, planeBytes } from '../core/dense/depthMapCodec.js'
+import { maskKeyOf } from '../core/maskKey.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
+import { toasts } from '../composables/useToasts.js'
 import { useIntermediateFiles } from '../composables/useIntermediateFiles.js'
 import { atEveryRefusal, atEveryRefusedWrite, statesDuring } from './testCrash.js'
 import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
@@ -32,11 +34,13 @@ vi.mock('../utils/handleStore.js', () => ({
   saveProjectHandle: async (id, handle) => void (handles.set(id, handle), handleChanged()),
   loadProjectHandle: async (id) => handles.get(id) ?? null,
   deleteProjectHandle: async (id) => void (handles.delete(id), handleChanged()),
+  listProjectHandles: async () => [...handles],
 }))
 
 const PROJECT = 'p1'
 const settled = () => flushPersistence().catch(() => {})
 beforeEach(() => {
+  toasts.value = []
   handles = new Map()
   handleChanged = () => {}
   discardAllPersistenceFailures()
@@ -182,18 +186,20 @@ describe('a reference raster', () => {
 
 // ── Photos ──
 
+async function withPhotos({ images }) {
+  const dims = { width: 100, height: 100 }
+  const files = ['a', 'b'].map((name) => new File([`${name} pixels`], `${name}.jpg`, { type: 'image/jpeg' }))
+  await images.addImages(files, null, { extras: new Map(files.map((file) => [file, { dims }])) })
+  const entries = images.images.map(({ uuid }) => ({
+    ...{ uuid, keypoints: [{ x: 1, y: 2 }], descriptors: new Uint8Array(128) },
+  }))
+  await images.importFeatures(entries)
+  for (const img of images.images) await images.updateMask(img.id, new Blob(['mask']))
+}
+
 it('a removed photo is there with its files, or gone', async () => {
   await endsAnywhere({
-    async prepare({ images }) {
-      const dims = { width: 100, height: 100 }
-      const files = ['a', 'b'].map((name) => new File([`${name} pixels`], `${name}.jpg`, { type: 'image/jpeg' }))
-      await images.addImages(files, null, { extras: new Map(files.map((file) => [file, { dims }])) })
-      const entries = images.images.map(({ uuid }) => ({
-        ...{ uuid, keypoints: [{ x: 1, y: 2 }], descriptors: new Uint8Array(128) },
-      }))
-      await images.importFeatures(entries)
-      for (const img of images.images) await images.updateMask(img.id, new Blob(['mask']))
-    },
+    prepare: withPhotos,
     step: async ({ images }) => images.removeImage(images.images[0].id),
     async contents({ images }) {
       const out = []
@@ -204,6 +210,10 @@ it('a removed photo is there with its files, or gone', async () => {
       }
       return out
     },
+    // On a full storage its features make room for the list, and it is there without them.
+    also: ([a, ...rest], [was, ...others]) =>
+      JSON.stringify([...a.slice(0, 2), a[4], rest]) === JSON.stringify([...was.slice(0, 2), was[4], others]) &&
+      a[2] === 'error',
   })
 })
 
@@ -230,11 +240,12 @@ const depthIndex = (version) => ({ version: 3, sparseCloudId: 's', sparseCreated
 const planes = (version) =>
   Object.fromEntries(DEPTH_BIN_KEYS.map((k) => [k, new Uint8Array(planeBytes(SIZE, SIZE)[k]).fill(version)]))
 
-async function solved({ images, recon }) {
-  images.images = ['a', 'b'].map((uuid) => ({
-    ...{ id: uuid, uuid, name: `${uuid}.jpg`, url: `blob:${uuid}`, kpStatus: null },
-    meta: { width: SIZE, height: SIZE },
-  }))
+async function solved({ images, recon }, { keepPhotos = false } = {}) {
+  if (!keepPhotos)
+    images.images = ['a', 'b'].map((uuid) => ({
+      ...{ id: uuid, uuid, name: `${uuid}.jpg`, url: `blob:${uuid}`, kpStatus: null },
+      meta: { width: SIZE, height: SIZE },
+    }))
   await images.save()
   for (const uuid of ['a', 'b']) await opfs.saveImage(PROJECT, uuid, new Blob([uuid]))
   const points = SparsePoints.fromRecords([
@@ -533,5 +544,155 @@ describe('the list of projects', () => {
         },
         { once },
       )
+  })
+
+  // The list of a browser with a project in it and one in a folder, damaged by `damage(file)`.
+  async function damaged(damage) {
+    const left = await before()
+    await toFolder(await start(left))
+    const { root, inFolders, dir } = leftBy(left.root)
+    await damage(await root.getDirectoryHandle('websfm'))
+    return { root, inFolders, dir }
+  }
+  const listed = [
+    ['one', 'local', 'folder'],
+    ['two', 'local', 'opfs'],
+  ]
+  const write = (text) => (websfm) => opfs.writeFileAt(websfm, 'index.json', text)
+  const alone = (text) => async (websfm) => {
+    await websfm.removeEntry('index.backup.json')
+    await write(text)(websfm)
+  }
+
+  it.each([
+    ['cut short', write('{"version":1,"projects":[{"id":"o')],
+    ['empty', write('')],
+    ['of something else', write('[]')],
+    ['cut short, without its last copy', alone('{"version":1,')],
+  ])('is put together again when it is %s', async (_name, damage) => {
+    const left = await damaged(damage)
+    const projects = await start(left)
+    const holds = (await contents(projects)).map(([name, , storage]) => [name, storage]).sort()
+    expect(holds).toEqual([
+      ['one', 'folder'],
+      ['two', 'opfs'],
+    ])
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.listRecovered')
+    // It is on disk again, and so is the damaged one, for whoever wants to look.
+    expect((await opfs.readIndex()).projects.map((p) => p.id).sort()).toEqual(['one', 'two'])
+  })
+
+  it('is not written while nobody can read it, and all is there once it can be', async () => {
+    const left = await damaged(() => {})
+    vi.stubGlobal('navigator', storageNavigator(left.root))
+    const file = await (await left.root.getDirectoryHandle('websfm')).getFileHandle('index.json')
+    const text = await (await file.getFile()).text()
+    const held = vi.spyOn(file, 'getFile').mockRejectedValue(new DOMException('held', 'NotReadableError'))
+    const projects = await start(left)
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.listUnreadable')
+    expect(await contents(projects)).toEqual(listed)
+    await expect(projects.createProject('three', 'aerial')).rejects.toThrow()
+    held.mockRestore()
+    expect(await (await file.getFile()).text()).toBe(text)
+    expect((await start(left)).projects.map((p) => p.id)).toEqual(['one', 'two'])
+  })
+})
+
+// ── Ways out of a full storage ──
+
+describe('a storage that takes nothing more', () => {
+  const full = (root) => {
+    let removed = false
+    root.disk.onRemove = () => (removed = true)
+    return {
+      // Nothing is accepted, whatever goes.
+      forGood: () => (root.disk.refuse = refuseAll),
+      // Room again once something went.
+      untilFreed: () => (root.disk.refuse = () => removed || refuseAll()),
+    }
+  }
+  const refuseAll = () => {
+    throw new DOMException('The storage is full', 'QuotaExceededError')
+  }
+  const has = async (root, pattern) => (await filesOf(root)).some((path) => pattern.test(path))
+  const first = ({ images }) => images.images[0]
+
+  // What each way removes though no write at all is accepted.
+  it.each([
+    [
+      'deleting the intermediate files',
+      () => useIntermediateFiles().requestDeletion(),
+      () => [/^depthmaps\/.*\.bin$/, /^descriptors\//],
+    ],
+    ['clearing the derived data', ({ recon }) => recon.clearDerived(), () => [/^depthmaps\//, /^products\//]],
+    ['removing a product', ({ recon }) => recon.removeProduct('dem-1'), () => [/^products\/dem-1/]],
+    [
+      'deleting the keypoints of a photo',
+      (tab) => tab.images.clearKeypoints(first(tab).id),
+      (tab) => [new RegExp(`^(keypoints|descriptors)/${first(tab).uuid}`)],
+    ],
+    [
+      'removing a photo',
+      (tab) => tab.images.removeImage(first(tab).id),
+      (tab) => [new RegExp(`^(keypoints|descriptors|images-derived)/${first(tab).uuid}`)],
+    ],
+    [
+      'deleting the project',
+      ({ projects }) => projects.deleteProjectById(PROJECT),
+      () => [/^images\//, /^project\.json$/],
+    ],
+  ])('gives room by %s', async (_name, way, gone) => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    await withPhotos(tab)
+    await solved(tab, { keepPhotos: true })
+    for (const img of tab.images.images)
+      Object.assign(img, { detectScale: 1, detectSettings: { maxDim: SIZE, maskKey: maskKeyOf(img) } })
+    await opfs.saveProduct(PROJECT, 'dem', {
+      ...{ id: 'dem-1', kind: 'dem', width: 1, height: 1, data: new Float32Array(1), mask: new Uint8Array(1) },
+    })
+    tab.recon.rasterProducts = await Promise.all([opfs.loadProduct(PROJECT, 'dem', 'dem-1')]).then(([dem]) => [
+      { ...dem, id: 'dem-1' },
+    ])
+    await opfs.saveImageDerived(PROJECT, first(tab).uuid, 'thumb', new Blob(['thumb']))
+    await flushPersistence()
+    const patterns = gone(tab)
+    for (const pattern of patterns) expect(await has(root, pattern), `${pattern} before`).toBe(true)
+    full(root).forGood()
+    await way(tab)
+    await settled()
+    for (const pattern of patterns) expect(await has(root, pattern), `${pattern}`).toBe(false)
+  })
+
+  it('has room for the list when a project goes to a folder', async () => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    await withPhotos(tab)
+    await tab.projects.touchProject()
+    await flushPersistence()
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    full(root).untilFreed()
+    // As the question about a full storage moves it.
+    expect(await tab.projects.moveProjectToFolder(PROJECT, folder, { keepBrowserCopy: true })).toMatchObject({
+      ok: true,
+    })
+    expect((await opfs.readIndex()).projects[0]).toMatchObject({ storage: 'folder' })
+    opfs.clearProjectRoot(PROJECT)
+  })
+
+  it('leaves a project where it is when its move cannot be written down', async () => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    await withPhotos(tab)
+    await tab.projects.touchProject()
+    await flushPersistence()
+    full(root).forGood()
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    expect(await tab.projects.moveProjectToFolder(PROJECT, folder)).toMatchObject({ ok: false })
+    expect([handles.size, tab.projects.projects[0].storage]).toEqual([0, undefined])
+    root.disk.refuse = null
+    await retryPersistence()
+    expect((await opfs.readIndex()).projects[0].storage).toBeUndefined()
+    expect(await has(root, /^images\//)).toBe(true)
   })
 })

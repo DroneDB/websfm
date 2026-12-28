@@ -70,14 +70,23 @@ export function createFeatureSaves({ projects, save }) {
   }
 
   /** The photo has no features any more (its record says so, or it is gone): the document is
-   *  saved without them, then their files go, with those that `others` removes. */
+   *  saved without them, then their files go, with those that `others` removes. On a storage
+   *  that has no room for the document they make the room: `others(true)` is then asked for
+   *  what can be made again, as the photo's features can, and the rest goes after it. */
   function dropFeatures(uuid, before, others = () => []) {
     const projectId = projects.currentProjectId
     const stems = [before, pending.get(uuid)?.record].filter(Boolean).map((r) => featureStem({ ...r, uuid }))
     settle(projectId, uuid)
     return trackPersistence(`dropFeatures:${uuid}:${projectId}`, async () => {
-      await save(projectId)
-      await Promise.all([...[...new Set(stems)].map((stem) => opfs.deleteFeatures(projectId, stem)), ...others()])
+      const features = () => [...new Set(stems)].map((stem) => opfs.deleteFeatures(projectId, stem))
+      try {
+        await save(projectId)
+      } catch (error) {
+        if (!opfs.isStorageFull(error)) throw error
+        await Promise.all([...features(), ...others(true)])
+        await save(projectId)
+      }
+      await Promise.all([...features(), ...others(false)])
     })
   }
 

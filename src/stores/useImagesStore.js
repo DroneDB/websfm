@@ -369,8 +369,11 @@ export const useImagesStore = defineStore('images', () => {
     for (const fn of imageRemovedHooks) fn(img.uuid)
     if (isPersisting()) {
       const pid = projects.currentProjectId
-      const files = [opfs.deleteImage, opfs.deleteImageDerived, opfs.deleteMask, opfs.deleteDepth]
-      dropFeatures(img.uuid, featureRecord(img), () => files.map((remove) => remove(pid, img.uuid))).catch(() => {})
+      const remade = [opfs.deleteImageDerived, opfs.deleteDepth]
+      const files = (again) => (again ? remade : [opfs.deleteImage, opfs.deleteMask, ...remade])
+      dropFeatures(img.uuid, featureRecord(img), (again) => files(again).map((remove) => remove(pid, img.uuid))).catch(
+        () => {},
+      )
     }
     onRemoved?.(id)
     return true

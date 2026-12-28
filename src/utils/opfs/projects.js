@@ -4,16 +4,19 @@ import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence
 import {
   getProjectDir,
   getRoot,
+  isStorageFull,
   moveFile,
   projectRoots,
   readJson,
   removeFileIn,
+  writeBin,
   writeFileIn,
   writeJson,
 } from './base.js'
 import { deleteProducts } from './products.js'
 import { isOtherFormat, projectFormatProblem } from '../../core/projectFormat.js'
 import { userError } from '../../core/i18n/msg.js'
+import { isFolderProject } from '../../core/io/folderProject.js'
 import {
   INCOMING_DIR,
   ProjectFileError,
@@ -69,16 +72,114 @@ export async function getQuota() {
 
 // ── Index (project list) ──────────────────────────────────────────────────────
 
+// `index.json`, and the same again in `index.backup.json` once it is written: what the
+// projects' own files do not say (whose a project is, its dataset, its folder) is nowhere else.
+const INDEX = 'index.json'
+const INDEX_BACKUP = 'index.backup.json'
+const INDEX_ASIDE = 'index.unreadable.json'
+
+/** The saved list, or null when there is none yet. Throws when it is there and cannot be read,
+ *  which is not the same as no projects (recoverIndex). */
 export async function readIndex() {
   const root = await getRoot()
-  return readJson(root, 'index.json')
+  let handle
+  try {
+    handle = await root.getFileHandle(INDEX)
+  } catch (error) {
+    ignoreMissing(error)
+    return null
+  }
+  const data = JSON.parse(await (await handle.getFile()).text())
+  if (!Array.isArray(data?.projects)) throw new Error('it holds no list')
+  return data
 }
 
 // The project store tracks the complete locked read/merge/write transaction.
 // Retrying a bare index snapshot would overwrite edits from another tab.
 export async function writeIndex(data) {
   const root = await getRoot()
-  await writeJson(root, 'index.json', data)
+  try {
+    await writeJson(root, INDEX, data)
+  } catch (error) {
+    if (!isStorageFull(error) || !(await freeReserve(root))) throw error
+    await writeJson(root, INDEX, data)
+  }
+  await writeJson(root, INDEX_BACKUP, data).catch(() => {})
+  await keepReserve(root).catch(() => {})
+}
+
+// Room for the list on a storage that takes nothing more: deleting a project and moving one to
+// a folder are the ways out of it, and both end with a new list.
+const INDEX_RESERVE = 'index.reserve'
+const RESERVE_BYTES = 2 ** 20
+async function keepReserve(root) {
+  try {
+    if ((await (await root.getFileHandle(INDEX_RESERVE)).getFile()).size) return
+  } catch (error) {
+    ignoreMissing(error)
+  }
+  await writeBin(root, INDEX_RESERVE, new Uint8Array(RESERVE_BYTES))
+}
+// → whether there was any.
+async function freeReserve(root) {
+  try {
+    await root.removeEntry(INDEX_RESERVE)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The list of projects where `index.json` cannot be read: its last copy, without the projects
+ * of the browser's storage that are gone, and with those that it does not know, as their own
+ * document describes them.
+ * → { index, kept, unknown }: `kept`, whether the bytes of the damaged file are out of the way,
+ *   so that a new list may be written over it; `unknown`, the folders that say nothing of
+ *   their project
+ */
+export async function recoverIndex() {
+  const root = await getRoot()
+  const backup = await readJson(root, INDEX_BACKUP)
+  const listed = Array.isArray(backup?.projects) ? backup.projects : []
+  const known = new Set(listed.map((p) => p.id))
+  const folders = await root.getDirectoryHandle('projects', { create: true })
+  const here = new Set()
+  const found = []
+  const unknown = []
+  for await (const [id, handle] of folders.entries()) {
+    if (handle.kind !== 'directory') continue
+    here.add(id)
+    if (known.has(id)) continue
+    const data = await readJson(handle, 'project.json')
+    if (data?.id !== id) unknown.push(id)
+    else {
+      // The project document is the entry of the list with the photos and the format.
+      // eslint-disable-next-line no-unused-vars
+      const { images, imageGroups, detectRun, formatVersion, newestAppVersion, ...entry } = data
+      found.push(entry)
+    }
+  }
+  return {
+    index: {
+      version: 1,
+      lastOpenedId: backup?.lastOpenedId ?? null,
+      projects: [...listed.filter((p) => isFolderProject(p) || here.has(p.id)), ...found],
+    },
+    kept: await setIndexAside(root),
+    unknown,
+  }
+}
+
+async function setIndexAside(root) {
+  try {
+    const bytes = await (await (await root.getFileHandle(INDEX)).getFile()).arrayBuffer()
+    // An empty one is of a tab that died before its first write.
+    if (bytes.byteLength) await writeBin(root, INDEX_ASIDE, bytes)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ── App-level (non-project) JSON ──────────────────────────────────────────────

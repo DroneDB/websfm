@@ -25,7 +25,8 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planSourceTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { planSourceTiles, sourceCropRect, sourceLayers, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { depthCallBytes } from '../vramPlan.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
 
@@ -257,8 +258,10 @@ function tilingOf(settings, window, depthMin, depthMax) {
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
-    // The largest buffer the GPU's kernel binds (workers/ops/depthVram.js; 0: no limit).
+    // The largest buffer the GPU's kernel binds, and the GPU memory a call may hold
+    // (workers/ops/depthVram.js; 0: no limit).
     maxBindingBytes: numOpt(settings.maxBindingBytes, 0, { min: 0 }),
+    maxCallBytes: numOpt(settings.maxCallBytes, 0, { min: 0 }),
   }
 }
 
@@ -302,14 +305,19 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
         margin: tiling.margin,
       }),
     )
-  const tiles = planSourceTiles(
-    L.w,
-    L.h,
-    tiling.tilePx,
-    tiling.overlap,
-    rectsOf,
-    kopts.srcDepth ? tiling.maxBindingBytes : 0,
-  )
+  const most = { binding: tiling.maxBindingBytes || Infinity, call: tiling.maxCallBytes || Infinity }
+  const fits = (T) => {
+    const held = depthCallBytes({
+      pixels: (T.x1 - T.x0) * (T.y1 - T.y0),
+      ...sourceLayers(T.rects),
+      acmh: kopts.viewSelection === 'acmh',
+      normals: !!kopts.seedNormals,
+      prior: !!perTile,
+      geom: !!kopts.srcDepth,
+    })
+    return held.bindingBytes <= most.binding && held.bytes <= most.call
+  }
+  const tiles = planSourceTiles(L.w, L.h, tiling.tilePx, tiling.overlap, rectsOf, fits)
   const npix = L.w * L.h
   const [depth, cost] = tiling.local
     ? localArrays([

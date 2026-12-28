@@ -47,6 +47,7 @@ import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { createGpuRunLimits, sayNoGpuPlan } from '../gpuStep.js'
+import { planMatchVram } from '../../core/vramPlan.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
@@ -1072,6 +1073,22 @@ export function createMatchAll({
       dim: sift ? 128 : 256,
       packed: sift,
     }
+    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
+    // each GPU read on a timer: more pairs in flight, so that it always has work queued.
+    const gpuInFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
+    const ramPlan = (wanted, onGpu) =>
+      matchingConcurrency(ready, {
+        wanted,
+        cacheBytes: settings.descCacheMiB * 2 ** 20,
+        roomBytes: step.ramBytes,
+        orderPairs: onGpu ? pairs.length : 0,
+      })
+    const cacheBudgetBytes = settings.gpuDescCacheMiB * 2 ** 20
+    if (gpuLimits?.limits) {
+      gpuLimits.leave(step.gpuRoom(ramPlan(gpuInFlight, true).bytes))
+      // The worker plans the same: here a measured size is confirmed before it means the CPU.
+      await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
+    }
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
           limits: gpuLimits.limits,
@@ -1084,35 +1101,23 @@ export function createMatchAll({
             cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
           },
           log: (msg, level) => log(msg, level, 'Matching'),
-          cacheBudgetBytes: settings.gpuDescCacheMiB * 2 ** 20,
+          cacheBudgetBytes,
           shouldCancel: () => !!shouldCancel?.(),
         })
       : null
     reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
-    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
-    // each GPU read on a timer: keep more pairs in flight so it always has work queued.
-    if (gpuRun) {
-      const inFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
-      if (inFlight > concurrency) {
-        log(
-          `GPU matching: ${en(inFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
-          'info',
-          'Matching',
-        )
-        concurrency = inFlight
-      }
+    if (gpuRun && gpuInFlight > concurrency) {
+      log(
+        `GPU matching: ${en(gpuInFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
+        'info',
+        'Matching',
+      )
+      concurrency = gpuInFlight
     }
     // A learned matcher's own memory is not known before it runs: it keeps the whole
     // allowance reserved.
     if (!lightglue && !flexglue) {
-      const cacheBytes = settings.descCacheMiB * 2 ** 20
-      const orderPairs = gpuRun ? pairs.length : 0
-      const plan = matchingConcurrency(ready, {
-        wanted: concurrency,
-        cacheBytes,
-        roomBytes: step.ramBytes,
-        orderPairs,
-      })
+      const plan = ramPlan(concurrency, !!gpuRun)
       if (plan.concurrency < concurrency)
         log(
           `${pluralize(plan.concurrency, 'image pair')} at once instead of ${en(concurrency)}, within the memory ` +

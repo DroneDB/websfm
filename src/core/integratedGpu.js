@@ -3,10 +3,11 @@
 // gives the GPU. Only what is certain counts, in both: saying either of the other kind
 // would be worse than saying nothing. Pure.
 //
-// Covered as integrated: Intel (HD, UHD and Iris graphics, and the Core Ultra processors' graphics) and
-// AMD processors' Radeon graphics under the names Windows gives them. Not covered: an
-// integrated GPU whose name the browser hides or that has another name, and Qualcomm
-// (a computer with one has no other GPU to select). NVIDIA makes none for Windows.
+// Covered as integrated: Intel (HD, UHD and Iris graphics, and the Core Ultra processors'
+// graphics), AMD processors' Radeon graphics under the names Windows gives them, and Apple's
+// own chips. Not covered: an integrated GPU whose name the browser hides or that has another
+// name, and Qualcomm (a computer with one has no other GPU to select). NVIDIA makes none for
+// Windows.
 
 // Architectures Intel only built into processors. 'gen-12lp' is also a card (Iris Xe
 // MAX), and 'gen-12hp' and 'xe-2hpg' are the Arc cards.
@@ -37,6 +38,7 @@ export function isIntegratedGpu({ info, renderer }) {
   const { vendor, architecture } = info ?? {}
   if (vendor === 'intel')
     return INTEL_INTEGRATED.has(architecture) || (architecture === 'gen-12lp' && INTEL_GEN12_NAME.test(renderer ?? ''))
+  if (vendor === 'apple') return true
   if (vendor === 'amd') return AMD_INTEGRATED_NAMES.some((name) => name.test(renderer ?? ''))
   return false
 }

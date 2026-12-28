@@ -19,7 +19,7 @@ cross-view check before fusion.
 **Medium** works at a quarter of the native resolution and is the normal start. **Low**
 is a preview; **High** and **Ultra** keep finer detail at a steep cost in time and
 memory. A photo too large for one pass (past the GPU's texture limit or its memory)
-runs in tiles, with no loss of quality. If the quality still doesn't fit the memory
+runs in tiles, which can change the map slightly; a notice says so. If the quality still doesn't fit the memory
 budget, the run works at the largest size that does and says so in the log; on very
 large photos, a higher limit in Settings ▸ Compute allows a larger size.
 
@@ -119,6 +119,9 @@ says how many. When the GPU is slow (integrated graphics), one map is also tried
 CPU and the run continues on the faster; **Method ▸ Fast** then saves most of the time.
 If the GPU's results on the first map disagree with the CPU's (a faulty driver), the
 run moves to the CPU and the log says so.
+A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
+where no tile fits. If the browser loses the graphics card, the run goes on with a new
+connection and half the graphics memory, so the maps after that can be in tiles.
 Each map is saved as soon as it is done, so the image count doesn't multiply memory.
 If the browser runs out of memory, lower the quality first.
 

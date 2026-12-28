@@ -136,6 +136,11 @@ describe('a step’s memory', () => {
         'fits in memory: 5.0 GB needed, 4.0 GB available.',
     })
     expect(toasts.value.at(-1).kind).toBe('info')
+    const keys = ['vram', 'buffer', 'binding', undefined].map((limit) => {
+      step.reduced(msg('memory.change.depthTiles'), 2, 1, limit)
+      return toasts.value.at(-1).detail.key
+    })
+    expect(keys).toEqual(['memory.reducedVram', 'memory.reducedBuffer', 'memory.reducedBuffer', 'memory.reduced'])
     step.release()
   })
 })
@@ -168,7 +173,10 @@ describe('GPU memory where the GPU shares the computer’s', () => {
     const outer = openStep('mesh', budget)
     outer.reserve(GiB)
     const inner = openStep('texture', budgetWithin(outer.settings), { gpu: true })
+    // What the step's own memory leaves of all that is free: 10 GB less the tab's 1.
+    expect(inner.gpuRoom(2 * GiB)).toBe(7 * GiB)
     inner.reserve(GiB)
+    expect(inner.gpuRoom()).toBe(8 * GiB)
     expect(ledger.used() - before).toBe(2 * GiB) // the fixed figure, until the plan is known
     reserveFor({ step: 'texture', vramBytes: 3 * GiB })
     expect(ledger.used() - before).toBe(4 * GiB)
@@ -180,6 +188,7 @@ describe('GPU memory where the GPU shares the computer’s', () => {
     // A card's own memory is not the computer's.
     const step = openStep('texture', budget, { gpu: true })
     step.reserve(GiB)
+    expect(step.gpuRoom()).toBeNull()
     reserveFor({ step: 'texture', vramBytes: 3 * GiB })
     expect(ledger.used() - before).toBe(GiB)
     step.release()

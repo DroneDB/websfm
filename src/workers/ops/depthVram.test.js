@@ -45,7 +45,11 @@ describe('createDepthVram', () => {
     expect(vram.plan).toEqual({ state: null, alone: true })
     expect(vram.plan).not.toBe(plan)
     later(1000)
+    const second = vram.plan
     expect(vram.lost({ loss: {} })).toBe(false)
+    // A map that still tries the GPU is not held to the device that is gone.
+    expect(vram.plan).toEqual({ state: null, alone: true })
+    expect(vram.plan).not.toBe(second)
     expect(vram.vramBytes).toBe(1024 * MiB)
     later(LOSS_WINDOW_MS)
     expect(vram.lost({ loss: {} })).toBe(true)

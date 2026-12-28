@@ -408,4 +408,15 @@ describe('the GPU memory of a run whose device was lost', () => {
     await run(store, imgs, { ...onGpu, resume })
     expect(begun).toEqual([1000, 1000, 500])
   })
+
+  it('is what the run leaves of the memory where the GPU shares it', async () => {
+    setTuningOverride('compute', ['gpuVramMiB'], undefined)
+    setTuningOverride('memory', ['sharedGpuBytes'], 1)
+    vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2048 * MiB, atLeast: true })
+    const working = { memBudgetBytes: 100 * MiB, memWorkingBytes: 100 * MiB, memCapacityBytes: 1224 * MiB }
+    await run(await open(), await photos(3), { ...onGpu, ...working })
+    // 200 MiB beside the tab's own 1 GiB, of which the pairs in flight take a part.
+    expect(begun[0]).toBeGreaterThan(100)
+    expect(begun[0]).toBeLessThan(200)
+  })
 })

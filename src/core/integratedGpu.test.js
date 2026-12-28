@@ -14,6 +14,7 @@ describe('isIntegratedGpu', () => {
     ['amd', 'gcn-5', 'AMD Radeon(TM) Vega 8 Graphics'],
     ['amd', 'rdna-3', 'AMD Radeon(TM) 8060S Graphics'],
     ['amd', 'gcn-3', 'AMD Radeon(TM) R5 Graphics'],
+    ['apple', 'metal-3', null],
   ])('%s %s "%s" is integrated', (vendor, architecture, name) => {
     expect(isIntegratedGpu({ info: { vendor, architecture }, renderer: name && angle(name) })).toBe(true)
   })

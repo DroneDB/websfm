@@ -390,11 +390,18 @@ export function createDepthRun({
       depthGpu = await createGpuRunLimits({ useGpu: onGpu, log, source: 'Dense' })
       // A limit a lost device lowered holds for the rest of the run, a continued one too.
       depthGpu.keep(journal?.vramLimit)
-      let vramTilePx = null
-      onSmallerTiles = ({ tilePx, needBytes, limitBytes }) => {
+      // The tile that the GPU's memory left the run, in its journal too: a continued run goes on
+      // with it, whatever its own plan would be, as its maps are one set.
+      let vramTilePx = journal?.vramTilePx ?? null
+      onSmallerTiles = ({ tilePx, over, needBytes, limitBytes }) => {
         if (tilePx === vramTilePx) return
         vramTilePx = tilePx
-        step.reduced(msg('memory.change.depthTiles'), needBytes, limitBytes)
+        if (live) {
+          live.journal.vramTilePx = tilePx
+          live.writer.touch(live.journal)
+        }
+        const limit = over === 'vram' && depthGpu.limits?.inRam ? 'memory' : over
+        step.reduced(msg('memory.change.depthTiles'), needBytes, limitBytes, limit)
         log(
           `Depth maps: tiles of ${tilePx.toLocaleString('en')} px, so that each kernel call fits the GPU`,
           'info',
@@ -533,11 +540,13 @@ export function createDepthRun({
             resolved.maxDim = tex.maxDim
           }
         }
-        // What a kernel call holds must also fit the GPU. Where no tile does, the worker says
-        // that the maps run on the CPU.
-        const { limits } = depthGpu
+        if (vramTilePx) resolved.tilePx = Math.min(resolved.tilePx || Infinity, vramTilePx)
+        // What a kernel call holds must also fit the GPU, and the memory it shares with the rest
+        // of the run. Where no tile does, the worker says that the maps run on the CPU.
+        if (fit) depthGpu.leave(step.gpuRoom(fit.proj.total - fit.proj.onGpu))
+        const vramMap = depthGpu.limits && depthVramMap(inputImages, resolved)
         const vram =
-          limits && planDepthVram({ ...depthVramMap(inputImages, resolved), tilePx: resolved.tilePx, limits })
+          vramMap && (await depthGpu.plan((limits) => planDepthVram({ ...vramMap, tilePx: resolved.tilePx, limits })))
         if (vram?.gpu && vram.short) {
           onSmallerTiles({ tilePx: vram.tile, ...vram.short })
           resolved.tilePx = vram.tile
@@ -635,6 +644,7 @@ export function createDepthRun({
           journal.done = kept.map((m) => ({ ...m }))
           journal.kept = kept.map((m) => m.uuid)
         }
+        if (vramTilePx) journal.vramTilePx = vramTilePx
         writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,

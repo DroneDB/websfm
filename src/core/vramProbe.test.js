@@ -36,6 +36,8 @@ describe('walkVram', () => {
     ['says that there may be more at the ceiling', { card: 100 }, 8, true],
     ['and at the time limit', { card: 100, msPerPiece: 400 }, 3, true],
     ['asks once more after one slow measurement', { card: 100, slow: [4] }, 8, true],
+    // Another program's work under both measurements, over before the last piece is given back.
+    ['takes the piece again before it calls the card full', { card: 100, slow: [4, 5] }, 8, true],
     // The clocks of an idle GPU: as slow at first as the memory past the card.
     ['compares with the best speed so far, not with the first', { card: 3, past: 40, speeds: [40, 80] }, 3, false],
     ['also where the clocks rise after the start', { card: 5, past: 40, speeds: [40, 40, 60] }, 5, false],

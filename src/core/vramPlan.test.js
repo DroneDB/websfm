@@ -27,8 +27,9 @@ describe('planVram', () => {
     const p = planVram({ tiles: [400, 200, 100], items: [2, 1], need, limits })
     expect([p.gpu, p.tile, p.items, p.over]).toEqual(expected)
     // What the default way lacks, for the notice of a changed result.
-    const [limitBytes] = Object.values(limits).filter(Boolean)
-    expect(p.short).toEqual(limitBytes ? { needBytes: limits.vramBytes ? 800 * MiB : 400 * MiB, limitBytes } : null)
+    const [[name, limitBytes] = []] = Object.entries(limits).filter(([, bytes]) => bytes)
+    const over = name?.replace('Bytes', '')
+    expect(p.short).toEqual(name ? { over, needBytes: over === 'vram' ? 800 * MiB : 400 * MiB, limitBytes } : null)
   })
 })
 
@@ -61,18 +62,26 @@ describe('the steps under 128 MiB a binding and 256 MiB a buffer', () => {
     expect([tileOf([wide]), tileOf([wide, upright])]).toEqual([0, 2048])
   })
 
+  // The geometric pass starts from the first pass's normals (12 B a pixel), prior or not.
+  it('counts the normals that a pass starts from', () => {
+    const bytesOf = (passes) => depthCallVram({ ...map, sources: 1, ...passes }).bytes / (4000 * 3000)
+    expect(bytesOf({ prior: false, geom: false })).toBe(45 + 4 + 2)
+    expect(bytesOf({ prior: false, geom: true })).toBe(45 + 4 + 12 + 6)
+    expect(bytesOf({ prior: true, geom: true })).toBe(45 + 4 + 12 + 16 + 6)
+  })
+
   it('leaves a run without limits as it was', () => {
     for (const tilePx of [0, 4096]) expect(planDepthVram({ ...map, geom: true, tilePx }).tile).toBe(tilePx)
   })
 
-  const match = { keypoints: 40000, dim: 128, packed: true, cacheBytes: 1024 * MiB, minCacheBytes: 16 * MiB }
+  const match = { keypoints: 40000, dim: 128, packed: true, cacheBytes: 1024 * MiB }
   it.each([
     ['no VRAM limit: the run’s own cache', {}, 1024 * MiB, true],
     ['the cache halves until it fits', { vramBytes: 300 * MiB }, 256 * MiB, true],
     ['not even the smallest cache', { vramBytes: 8 * MiB }, 16 * MiB, false],
     ['descriptors past a binding', { bindingBytes: MiB }, 16 * MiB, false],
   ])('matching: %s', (_, given, cache, gpu) => {
-    const p = planMatchVram({ ...match, macPerDispatch: 2 ** 33, limits: given })
+    const p = planMatchVram({ ...match, limits: given })
     expect([p.items, p.gpu]).toEqual([cache, gpu])
   })
 

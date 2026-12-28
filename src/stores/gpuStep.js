@@ -5,11 +5,11 @@
 import { isDedicatedGpu, isIntegratedGpu } from '../core/integratedGpu.js'
 import { formatBytes } from '../core/formatBytes.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
-import { gpuDescribe, gpuProbeVram, isAbort, runSignal, setGpuCaps } from '../workers/computeClient.js'
+import { endIdleWorkers, gpuDescribe, gpuProbeVram, isAbort, runSignal, setGpuCaps } from '../workers/computeClient.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
 import { whenLockFree } from '../utils/heldLock.js'
 import { gpuName } from '../utils/systemInfo.js'
-import { holdMemory, releaseMemory, setGpuShared } from './memory.js'
+import { endIdleBesideSteps, holdMemory, releaseMemory, setGpuShared } from './memory.js'
 import { applyTuningOverrides } from './tuningOverrides.js'
 import { loadProfile, machineKey, saveGpu } from './stepDecision.js'
 
@@ -25,41 +25,79 @@ let lastLossAt = null
 /** A step lost its device at `at` (ms since the epoch). */
 export const noteGpuLoss = (at) => (lastLossAt = at)
 
-/**
- * The limits of one run of a step, as they change: `limits` (of gpuStepLimits, null without
- * a GPU), `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second
- * one soon after), and `keep(vramBytes, save)` for a step with a journal: the limit the
- * journal holds, which counts where it is the lower one, and where a lower one is written.
- */
-export async function createGpuRunLimits(options) {
-  let limits = await gpuStepLimits(options)
-  let save = null
-  return {
-    get limits() {
-      return limits
-    },
-    keep(vramBytes, write) {
-      save = write
-      if (limits && vramBytes > 0) limits = { ...limits, vramBytes: Math.min(limits.vramBytes ?? Infinity, vramBytes) }
-    },
-    lost({ at, vramBytes }) {
-      noteGpuLoss(at)
-      if (!limits) return
-      limits = { ...limits, lastLossAt: at, ...(vramBytes != null && { vramBytes }) }
-      if (vramBytes != null) save?.(vramBytes)
-    },
-  }
+const least = (...sizes) => {
+  const known = sizes.filter((n) => n > 0)
+  return known.length ? Math.min(...known) : null
 }
 
 /**
- * → null without a GPU (or with `useGpu` off), else { vramBytes, atLeastBytes, bufferBytes,
- * bindingBytes, lastLossAt }: `vramBytes` null where no limit is known: it could not be
- * measured, or the measurement did not fill the GPU, whose size then is `atLeastBytes`, a
- * limit only for what follows a lost device (limitAfterLoss). Also sets the artificial
- * limits of the debug flags on the workers, for the jobs that follow. `worker`: the one the
- * step runs on.
+ * The limits of one run of a step, as they change: `limits` (of findGpu, null without a GPU,
+ * with `inRam` where the computer's memory is what limits the GPU's), and
+ *  - `plan(make)`: what the step plans, `make(limits)` (core/vramPlan.js);
+ *  - `leave(bytes)`: a GPU that shares the computer's memory gets no more (memory.js gpuRoom);
+ *  - `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second one soon
+ *    after);
+ *  - `keep(vramBytes, save)` for a step with a journal: the limit the journal holds, which
+ *    counts where it is the lower one, and where a lower one is written.
+ * `holdsState` of the options: the step's workers already hold a part of it.
  */
-export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
+export async function createGpuRunLimits(options) {
+  const { gpu = null, measureAgain = null } = (await findGpu(options)) ?? {}
+  let found = gpu
+  let lowered = null // what lost devices left, in this run or in its journal
+  let room = null
+  let save = null
+  const limitsOf = (vramBytes) => {
+    const limit = least(vramBytes, lowered, room)
+    return found && { ...found, vramBytes: limit, inRam: room != null && limit === room }
+  }
+  const run = {
+    get limits() {
+      return limitsOf(found?.vramBytes)
+    },
+    // A measured size is the word of one moment, in which another program may have held or
+    // used the GPU. So before it changes a result (smaller tiles) or sends the step to the
+    // CPU, it is measured again, once a session, and the larger value counts.
+    async plan(make) {
+      const plan = make(run.limits)
+      if (!measureAgain || measuredAgain || found.vramBytes !== run.limits.vramBytes) return plan
+      const without = make(limitsOf(null))
+      if (plan.gpu === without.gpu && plan.tile === without.tile && !plan.fitted) return plan
+      measuredAgain = true
+      options.log('GPU memory: measured again, as the plan would be held to it', 'info', options.source)
+      found = { ...found, ...(await measureAgain()) }
+      return make(run.limits)
+    },
+    leave(bytes) {
+      room = bytes
+    },
+    keep(vramBytes, write) {
+      save = write
+      lowered = least(lowered, vramBytes)
+    },
+    lost({ at, vramBytes }) {
+      noteGpuLoss(at)
+      if (!found) return
+      found = { ...found, lastLossAt: at }
+      if (vramBytes == null) return
+      lowered = vramBytes
+      save?.(vramBytes)
+    },
+  }
+  return run
+}
+
+/**
+ * → null without a GPU (or with `useGpu` off), else { gpu, measureAgain }. `gpu`: { vramBytes,
+ * atLeastBytes, bufferBytes, bindingBytes, lastLossAt }, with `vramBytes` null where no limit
+ * is known: it could not be measured, or the measurement did not fill the GPU, whose size then
+ * is `atLeastBytes`, a limit only for what follows a lost device (limitAfterLoss).
+ * `measureAgain()` → the two sizes anew; null where a debug flag sets them. Also sets the
+ * artificial limits of the debug flags on the workers, for the jobs that follow. `worker`: the
+ * one the step runs on.
+ */
+async function findGpu(options) {
+  const { useGpu, log, source, worker = 0 } = options
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING)
   const bytes = (mib) => (mib > 0 ? mib * MiB : null)
   const buffer = bytes(flags.gpuBufferMiB),
@@ -83,19 +121,20 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
   if (!info) return null
   const kind = await gpuKind()
   setGpuShared(kind === 'integrated')
-  const gpu = vram
-    ? { usableVramBytes: vram }
-    : await measuredGpu(info, { kind, log, source, worker, limitS: flags.measureLimitS })
-  const usable = gpu?.usableVramBytes ?? null
-  const [vramBytes, atLeastBytes] = gpu?.atLeast ? [null, usable] : [usable, null]
+  const measure = vram ? null : await measurements(info, { ...options, kind, limitS: flags.measureLimitS })
+  const sizes = vram ? { vramBytes: vram, atLeastBytes: null } : sizesOf(await measure.once())
   if (buffer || binding || vram)
     log(
       `Artificial GPU limits (Debug ▸ Flags): ${formatBytes(info.bindingBytes)} a binding, ` +
-        `${formatBytes(info.bufferBytes)} a buffer, ${vramBytes ? formatBytes(vramBytes) : 'unknown'} of GPU memory`,
+        `${formatBytes(info.bufferBytes)} a buffer, ${sizes.vramBytes ? formatBytes(sizes.vramBytes) : 'no known limit'} of GPU memory`,
       'warn',
       source,
     )
-  return { vramBytes, atLeastBytes, bufferBytes: info.bufferBytes, bindingBytes: info.bindingBytes, lastLossAt }
+  const { bufferBytes, bindingBytes } = info
+  return {
+    gpu: { ...sizes, bufferBytes, bindingBytes, lastLossAt },
+    measureAgain: measure && (async () => sizesOf(await measure.again())),
+  }
 }
 
 // 'integrated', 'dedicated', or null for a GPU that nothing certain is known of.
@@ -107,21 +146,61 @@ async function gpuKind() {
   return isIntegratedGpu(gpu) ? 'integrated' : isDedicatedGpu(gpu) ? 'dedicated' : null
 }
 
-// What the profile keeps of the GPU's memory, measured where it has nothing; or null.
-async function measuredGpu(info, options) {
-  const key = await machineKey(info, info.engine)
-  const kept = () => loadProfile(key)?.gpu
-  const has = (gpu) => !!gpu?.probedAt
-  // Two measurements at once would each see the other's pieces and copies. Another tab may
-  // have kept its own meanwhile.
-  if (has(kept())) return kept()
-  const signal = runSignal()
-  return whenLockFree(PROBE, async () => (has(kept()) ? kept() : measure(key, info, options)), { signal })
+// What the profile keeps of the GPU's memory as a limit, or as a size that it surely has.
+const sizesOf = (gpu) => {
+  const usable = gpu?.usableVramBytes ?? null
+  return gpu?.atLeast ? { vramBytes: null, atLeastBytes: usable } : { vramBytes: usable, atLeastBytes: null }
 }
 
-// Measures the GPU memory and keeps it in the profile, unless it says nothing of the GPU
-// (core/vramProbe.js): a next step then measures again. → what was measured, or null
-async function measure(key, info, { kind, log, source, worker, limitS }) {
+// What this session measured beyond the profile: that nothing could be, so that not every
+// step asks again; and that a size was measured a second time.
+let unmeasurable = false
+let measuredAgain = false
+/** Tests only: as in a page just opened. */
+export function _resetGpuForTests() {
+  unmeasurable = measuredAgain = false
+  lastLossAt = null
+}
+
+// The measurements of the GPU `info` that the machine profile keeps, each null where nothing
+// is known: `once()`, where it keeps none, and `again()`, which keeps the larger one.
+async function measurements(info, options) {
+  const key = await machineKey(info, info.engine)
+  const kept = () => {
+    const gpu = loadProfile(key)?.gpu
+    return gpu?.probedAt ? gpu : null
+  }
+  const keep = (gpu) => {
+    saveGpu(key, { ...gpu, maxBufferBytes: info.maxBufferBytes, probedAt: new Date().toISOString() })
+    return gpu
+  }
+  // Two measurements at once would each see the other's pieces and copies.
+  const alone = (work) => whenLockFree(PROBE, work, { signal: runSignal() })
+  return {
+    async once() {
+      if (kept() || unmeasurable) return kept()
+      return alone(async () => {
+        if (kept()) return kept() // another tab's meanwhile
+        const gpu = await probe(options)
+        unmeasurable = !gpu
+        return gpu && keep(gpu)
+      })
+    },
+    again: () =>
+      alone(async () => {
+        const before = kept()
+        const gpu = await probe(options)
+        const larger = gpu && (gpu.atLeast || !(gpu.usableVramBytes <= before?.usableVramBytes))
+        return larger ? keep(gpu) : before
+      }),
+  }
+}
+
+// One measurement, or null where it says nothing of the GPU (core/vramProbe.js). Idle workers
+// go first: their devices and model sessions hold GPU memory.
+async function probe({ kind, log, source, worker = 0, limitS, holdsState = false }) {
+  if (holdsState) endIdleBesideSteps()
+  else endIdleWorkers()
   const ceilingBytes = CEILING_BYTES[kind] ?? CEILING_BYTES.other
   if (kind !== 'dedicated') holdMemory(PROBE, { vram: ceilingBytes })
   const from = performance.now()
@@ -135,9 +214,7 @@ async function measure(key, info, { kind, log, source, worker, limitS }) {
   } finally {
     releaseMemory(PROBE)
   }
-  if (!measured) return null
-  const { usableVramBytes: usable, atLeast, uploadBps, readbackBps } = measured
-  if (usable) saveGpu(key, { ...measured, maxBufferBytes: info.maxBufferBytes, probedAt: new Date().toISOString() })
+  const { usableVramBytes: usable, atLeast, uploadBps, readbackBps } = measured ?? {}
   log(
     usable
       ? `GPU memory: ${atLeast ? 'at least ' : ''}${formatBytes(usable)} usable, upload ${formatBytes(uploadBps)}/s, ` +

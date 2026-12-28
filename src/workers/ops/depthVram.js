@@ -12,10 +12,11 @@ import { formatBytes } from '../../core/formatBytes.js'
  * @param {object} a.map  the run's maps, of planDepthVram (core/dense/depthVramMap.js)
  * @param {number} a.tilePx  the run's own tile (0: whole maps)
  * @returns {{tilePx, bytes, bufferBytes, vramBytes, plan, fit(), lost(err): boolean}} `tilePx`
- *   the tile the calls take from here on, `bytes` and `bufferBytes` what one call holds
- *   (0 on the CPU), `plannedBytes` all that the run holds, where it says it. `plan`: what a call planned like this carries (depthMapGpu.js), `state`
- *   the device it is for and `alone` whether each call has the GPU to itself. Smaller tiles
- *   are told as 'depthTiles' ({ tilePx, needBytes, limitBytes }), as they change the maps.
+ *   the tile the calls take from here on, `bytes` and `bufferBytes` the most that one call
+ *   holds (0 on the CPU), `plannedBytes` all that the run holds, where it says it. `plan`:
+ *   what a call planned like this carries (depthMapGpu.js), `state` the device it is for and
+ *   `alone` whether each call has the GPU to itself. Smaller tiles are told as 'depthTiles'
+ *   ({ tilePx, over, needBytes, limitBytes }), as they change the maps.
  */
 export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) {
   let vramBytes = gpu?.vramBytes ?? null
@@ -28,6 +29,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     bufferBytes: 0,
     plannedBytes: 0,
     maxBindingBytes: 0, // the largest buffer the device binds; 0 on the CPU
+    maxCallBytes: 0, // the GPU memory a call may hold; 0: no limit is known, or on the CPU
     plan: { state: null, alone: false },
     get vramBytes() {
       return vramBytes
@@ -49,7 +51,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
         )
         bk.backend = undefined
         run.tilePx = tilePx
-        run.bytes = run.bufferBytes = run.maxBindingBytes = 0
+        run.bytes = run.bufferBytes = run.maxBindingBytes = run.maxCallBytes = 0
         return
       }
       if (plan.tile !== run.tilePx) emit('depthTiles', [{ tilePx: plan.tile, ...plan.short }])
@@ -58,6 +60,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       run.bufferBytes = plan.bufferBytes
       const most = Math.min(limits.bindingBytes ?? Infinity, limits.bufferBytes ?? Infinity)
       run.maxBindingBytes = most < Infinity ? most : 0
+      run.maxCallBytes = vramBytes ?? 0
     },
     // The device was lost (`err.loss`: what the browser said of that device): true when the
     // run goes on on the GPU, within half the memory; false after a second loss soon after.
@@ -73,11 +76,12 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       })
       lastLossAt = at
       emit('gpuLoss', [{ at, vramBytes: next }])
+      // The maps under way keep the old plan, whose calls no other device takes. Also after a
+      // second loss, so that a map that tries the GPU again gets the device there is then.
+      run.plan = { state: null, alone: true }
       if (next == null) return false
       if (err?.loss) handled.add(err.loss)
       vramBytes = next
-      // The maps under way keep the old plan, whose calls no other device takes.
-      run.plan = { state: null, alone: true }
       log(
         `Depth maps: the GPU device was lost — the rest of this run plans within ${formatBytes(next)} of GPU ` +
           'memory, on a new device',

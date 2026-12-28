@@ -63,6 +63,7 @@ export function setMemoryRuntime(provider, known = {}) {
 /** What stores/gpuStep.js finds of the GPU (core/integratedGpu.js): an integrated one's
  *  planned memory counts in the ledger. */
 export const setGpuShared = (shared) => (gpuShared = shared)
+const sharesGpu = () => gpuShared || memoryTuning().sharedGpuBytes > 0
 
 /**
  * Memory something takes outside a step until it is released. `yields`: work in the
@@ -209,10 +210,13 @@ function roomForStep(id, given, gpu, { heldWithin, takesFree, source }) {
     outer.spare += freed
     outer.idle -= freed
   }
-  workerPool.endIdle(stepsSince)
+  endIdleBesideSteps()
   say(`ended, as ${stepName(id)} would have ${formatBytes(kept[most])} instead of ${formatBytes(without)} beside them`)
   return allowanceOf(given, gpu, { heldWithin })
 }
+
+/** End the idle workers that no running step used: what they hold goes back, on the GPU too. */
+export const endIdleBesideSteps = () => workerPool.endIdle(stepsSince)
 
 /** What the work in the background held under `tag` may take in all now, in ArrayBuffers:
  *  the budget beside what the tab and other such work hold and the running steps reserved,
@@ -237,10 +241,11 @@ export function reserveFor({ step: id, bytes, vramBytes }) {
 
 const stepName = (id) => render(msg(`memory.step.${id}`))
 
+const REDUCED = { vram: 'memory.reducedVram', buffer: 'memory.reducedBuffer', binding: 'memory.reducedBuffer' }
 /** Show a step's reduced result (core/memLedger.js memoryNotice), before it starts. */
 export function showReduced(notice, source = 'System') {
-  const { step, change, need, available } = notice
-  const text = msg('memory.reduced', { change, need, available })
+  const { step, change, need, available, limit } = notice
+  const text = msg(REDUCED[limit] ?? 'memory.reduced', { change, need, available })
   useLog().log(`${stepName(step)}: ${render(text)}`, 'warn', source)
   showToast(msg('memory.toast.reduced', { step: msg(`memory.step.${step}`) }), {
     detail: text,
@@ -330,14 +335,17 @@ export function openStep(
      *  the GPU shares the computer's memory. */
     planGpu(bytes) {
       gpuPlan = Math.max(gpuPlan, bytes || 0)
-      if (!gpuShared && !(memoryTuning().sharedGpuBytes > 0)) return
+      if (!sharesGpu()) return
       vram = Math.max(vram, gpuPlan)
       outer?.raise?.(planned ?? 0, vram)
       sync()
     },
+    /** The GPU memory that the step may plan beside `ramBytes` of its own (its projected peak
+     *  so far), where the GPU takes it from the same memory; null: it does not. */
+    gpuRoom: (ramBytes = planned ?? 0) => (sharesGpu() ? Math.max(1, a.freeBytes + a.vramBytes - ramBytes) : null),
     /** A reduced result, said before it starts, with the figures of the limit it passed. */
-    reduced: (change, needBytes, availableBytes = most) =>
-      showReduced(memoryNotice(id, change, needBytes, availableBytes), source),
+    reduced: (change, needBytes, availableBytes = most, limit = 'memory') =>
+      showReduced(memoryNotice(id, change, needBytes, availableBytes, limit), source),
     /** The error of a step that does not fit (`remedy`: a key of memory.remedy). */
     refusal: (needBytes, remedy, availableBytes = most) =>
       userError(memoryRefusal(id, needBytes, availableBytes, remedy)),

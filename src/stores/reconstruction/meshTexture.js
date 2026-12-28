@@ -124,10 +124,11 @@ export function createMeshTexture({
   // (logged) when no photo can texture it. Texture Mesh and Build Mesh ▸ Texture share it.
   const textureGeometry = (geometry, settings = {}, onProgress, inputs = textureInputs()) =>
     withMemoryStep('texture', settings, { gpu: !!settings.useGpu, source: 'Products' }, (step) =>
-      bakeTexture(geometry, step.settings, onProgress, inputs),
+      bakeTexture(geometry, step, onProgress, inputs),
     )
 
-  async function bakeTexture({ pos, idx, col = null }, settings, onProgress, inputs) {
+  async function bakeTexture({ pos, idx, col = null }, step, onProgress, inputs) {
+    const { settings } = step
     const { sparse, frameModel, images } = inputs
     const cameras = sparse?.cameras
     if (!cameras?.size) {
@@ -202,7 +203,7 @@ export function createMeshTexture({
     }
     const transfer = [pos.buffer, idx.buffer]
     if (col) transfer.push(col.buffer)
-    return runTexture({ mesh: { pos, idx, col }, views, settings }, transfer, onProgress)
+    return runTexture({ mesh: { pos, idx, col }, views, settings }, transfer, onProgress, step)
   }
 
   // The run on the pool (workers/ops/texture.js): worker 0 holds it (begin, layout, the
@@ -212,7 +213,7 @@ export function createMeshTexture({
   // a run of photos of about equal work (texels to fill, plus a decode each), on the workers
   // other than 0 when there are three or more, so worker 0 pastes their blocks as they
   // arrive.
-  async function runTexture(input, transfer, onProgress) {
+  async function runTexture(input, transfer, onProgress, step) {
     const onLog = (m, l, c) => log(m, l, c ?? 'Products')
     const runId = `texture-${Date.now()}-${Math.random().toString(36).slice(2)}`
     const { views, settings } = input
@@ -235,17 +236,22 @@ export function createMeshTexture({
       const sharesOf = (n) =>
         runs(viewParts.length, Math.min(n, viewParts.length)).map(([a, b]) => viewParts.slice(a, b))
       // On the GPU each worker holds a copy of the mesh: as many as its memory takes.
-      const gpuRun = settings.useGpu ? await createGpuRunLimits({ useGpu: true, log, source: 'Products' }) : null
+      const gpuRun = settings.useGpu
+        ? await createGpuRunLimits({ useGpu: true, log, source: 'Products', holdsState: true })
+        : null
+      gpuRun?.leave(step.gpuRoom())
       const fitCopies = () =>
         gpuRun?.limits &&
-        planTextureVram({
-          vertices: pos.length / 3,
-          faces: idx.length / 3,
-          bufferSide: shareSettings.bufferSide ?? TEXTURE_TUNING.bufferSide,
-          copies: sharesOf(shares).length,
-          limits: gpuRun.limits,
-        })
-      let fit = fitCopies()
+        gpuRun.plan((limits) =>
+          planTextureVram({
+            vertices: pos.length / 3,
+            faces: idx.length / 3,
+            bufferSide: shareSettings.bufferSide ?? TEXTURE_TUNING.bufferSide,
+            copies: sharesOf(shares).length,
+            limits,
+          }),
+        )
+      let fit = await fitCopies()
       if (fit && !fit.gpu)
         log(
           `Texture: one copy of the mesh needs ${formatBytes(fit.bytes)} of GPU memory and a buffer of ` +
@@ -306,7 +312,7 @@ export function createMeshTexture({
         const { vramBytes: limitBytes, atLeastBytes, lastLossAt } = gpuRun.limits
         const next = limitAfterLoss({ limitBytes, plannedBytes: fit.bytes, atLeastBytes, lastLossAt, now: at })
         gpuRun.lost({ at, vramBytes: next })
-        fit = next == null ? null : fitCopies()
+        fit = next == null ? null : await fitCopies()
         if (fit?.gpu) {
           viewShares = sharesOf(fit.items)
           log(

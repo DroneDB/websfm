@@ -5,6 +5,16 @@ const { ensureDevice, lossDetailSoon } = vi.hoisted(() => ({
   ensureDevice: vi.fn(async () => null),
   lossDetailSoon: vi.fn(async () => ''),
 }))
+// The maps that the CPU makes, with a flat one for each.
+const cpuMaps = vi.hoisted(() => [])
+vi.mock('../../core/sfm/reconstruction.js', async (original) => ({
+  ...(await original()),
+  computeDepthMap: async (_gray, width, height) => {
+    cpuMaps.push(width)
+    const n = width * height
+    return { depth: new Float32Array(n), cost: new Float32Array(n), width, height }
+  },
+}))
 vi.mock('./device.js', () => ({ ensureDevice, isGpuAvailable: () => true, lossDetail: () => '', lossDetailSoon }))
 
 const { computeDepthMapGPU, keepSourcePlanes, watchRetries } = await import('./depthMapGpu.js')
@@ -52,8 +62,18 @@ describe('computeDepthMapGPU called again before it is done', () => {
 // once, or with `hold` when `answer()` says so. `slow` is the ms the clock moves in a wait for finished work, the browser's
 // fixed wait: Firefox answers late.
 function fakeState({ slow = 0 } = {}) {
-  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0 }
+  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0, held: 0, most: 0 }
   const pending = [] // the readbacks not answered
+  // What the textures and buffers not destroyed take, and the most it was.
+  const hold = (bytes) => {
+    fake.held += bytes
+    fake.most = Math.max(fake.most, fake.held)
+    let live = true
+    return () => {
+      if (live) fake.held -= bytes
+      live = false
+    }
+  }
   let clock = 0
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
   const upload = (bytes) => {
@@ -73,12 +93,12 @@ function fakeState({ slow = 0 } = {}) {
     createBindGroup: () => (fake.calls++, {}),
     pushErrorScope() {},
     popErrorScope: async () => null,
-    createTexture: ({ size: [w, h] }) => {
+    createTexture: ({ size: [w, h, layers = 1] }) => {
       fake.widest = Math.max(fake.widest, w, h)
-      return { createView: () => ({}), destroy() {} }
+      return { createView: () => ({}), destroy: hold(w * h * layers) }
     },
     createBuffer: ({ size }) => ({
-      destroy() {},
+      destroy: hold(size),
       unmap() {},
       getMappedRange: () => new ArrayBuffer(size),
       mapAsync: () =>
@@ -197,43 +217,59 @@ describe('computeDepthMapGPU with a device that answers', () => {
     expect(next.calls).toBe(1)
   })
 
-  it('computes both maps under way at a loss again in the smaller tiles of the new plan', async () => {
-    const width = 1500,
-      height = 1000
+  // A run of the depth op over maps of 1500 × 1000, planned within `vramBytes`: the backend and
+  // the plan as workers/ops/dense.js makes them, and map `k` on them. `sources`: the poses.
+  const width = 1500,
+    height = 1000
+  function depthRun({ vramBytes, sources, depths = [4, 5], geom = false }) {
     const photo = { gray: new Uint8Array(width * height), K: { fx: 1500, fy: 1500, cx: 750, cy: 500 } }
-    const cam = (x) => ({ R: source.R, t: [x, 0, 0] })
-    const old = fakeState(),
-      next = fakeState()
-    ensureDevice.mockImplementation(async () => (old.failing ? next.state : old.state))
-    old.hold = true
     const bk = { backend: computeDepthMapGPU, limits: {}, gpuFallbacks: 0, probe: null, gpuMaps: 1 }
     const events = []
-    const map = { sizes: [{ width, height }], tileOverlap: DENSE_TUNING.depthTileOverlap, sources: 1 }
-    const vram = createDepthVram({
-      bk,
-      gpu: { vramBytes: 100 * 2 ** 20 },
-      map,
-      tilePx: 0,
-      emit: (ev, [a]) => events.push([ev, a]),
-    })
+    const emit = (ev, [a]) => events.push([ev, a])
+    const { depthTileOverlap: tileOverlap } = DENSE_TUNING
+    const map = { sizes: [{ width, height }], tileOverlap, sources: sources.length, geom }
+    const vram = createDepthVram({ bk, gpu: { vramBytes }, map, tilePx: 0, emit })
     vram.fit()
+    const cam = (t) => ({ R: source.R, t })
+    const plane = (value, n = 1) => new Float32Array(width * height * n).fill(value)
+    const z = (i) => depths[0] + ((depths[1] - depths[0]) * (i % 5)) / 4
     const mapOf = (k) =>
       depthMapOnBackend(bk, {
         k,
         total: 3,
         img: { name: `${k}` },
-        ref: { ...photo, width, height, cam: cam(0) },
-        sources: [{ gray: photo.gray, w: width, h: height, K: photo.K, cam: cam(0.1), mask: null }],
-        sparsePos: Float64Array.from({ length: 90 }, (_, i) => (i % 3 === 2 ? 4 + (i % 5) / 4 : ((i * 7) % 11) / 11)),
-        srcUuids: ['x'],
-        settingsFor: () => ({ iterations: 1, coarseLong: 1500, tilePx: vram.tilePx, gpuPlan: vram.plan }),
+        ref: { ...photo, width, height, cam: cam([0, 0, 0]) },
+        sources: sources.map((t) => ({ gray: photo.gray, w: width, h: height, K: photo.K, cam: cam(t), mask: null })),
+        sparsePos: Float64Array.from({ length: 90 }, (_, i) => (i % 3 === 2 ? z((i - 2) / 3) : ((i * 7) % 11) / 11)),
+        srcUuids: sources.map((_, i) => `${i}`),
+        settingsFor: () => ({
+          iterations: 1,
+          coarseLong: 1500,
+          tilePx: vram.tilePx,
+          gpuPlan: vram.plan,
+          maxCallBytes: vram.maxCallBytes,
+        }),
         logHooks: {},
-        geomInputs: null,
+        geomInputs: geom
+          ? async () => ({
+              ph: { depth: plane(depths[0]), cost: plane(0.1), normals: plane(0, 3), width, height },
+              srcDepth: sources.map(() => plane(depths[0])),
+            })
+          : null,
         lost: vram.lost,
         canProbe: false,
         settings: {},
         emit: () => {},
       })
+    return { bk, vram, mapOf, told: (name) => events.filter(([ev]) => ev === name).map(([, e]) => e), tileOverlap }
+  }
+
+  it('computes both maps under way at a loss again in the smaller tiles of the new plan', async () => {
+    const old = fakeState(),
+      next = fakeState()
+    ensureDevice.mockImplementation(async () => (old.failing ? next.state : old.state))
+    old.hold = true
+    const { bk, mapOf, told, tileOverlap } = depthRun({ vramBytes: 100 * 2 ** 20, sources: [[0.1, 0, 0]] })
     const both = Promise.all([mapOf(1), mapOf(2)])
     await drained()
     expect([old.pending(), old.widest]).toEqual([4, width])
@@ -241,11 +277,61 @@ describe('computeDepthMapGPU with a device that answers', () => {
     old.state.lossInfo = { reason: 'unknown' }
     old.answer()
     for (const { dm } of await both) expect(dm.depth).toHaveLength(width * height)
-    expect(events.filter(([ev]) => ev === 'depthTiles').map(([, e]) => e.tilePx)).toEqual([768])
+    expect(told('depthTiles').map((e) => e.tilePx)).toEqual([768])
     expect(next.widest).toBeGreaterThan(0)
-    expect(next.widest).toBeLessThanOrEqual(768 + 2 * map.tileOverlap)
-    expect(events.filter(([ev]) => ev === 'gpuLoss')).toHaveLength(1)
+    expect(next.widest).toBeLessThanOrEqual(768 + 2 * tileOverlap)
+    expect(told('gpuLoss')).toHaveLength(1)
     expect([bk.backend, bk.gpuFallbacks]).toEqual([computeDepthMapGPU, 0])
+  })
+
+  it('takes the next map to the new device after a second loss soon after', async () => {
+    const devices = [fakeState(), fakeState(), fakeState()]
+    let lost = 0
+    ensureDevice.mockImplementation(async () => devices[lost].state)
+    for (const fake of devices.slice(0, 2)) {
+      fake.hold = true
+      // As the browser does: the readback fails, and the next request gets another device.
+      fake.lose = () => {
+        fake.failing = 'gone'
+        fake.state.lossInfo = { reason: 'unknown' }
+        lost++
+        fake.answer()
+      }
+    }
+    const { bk, mapOf } = depthRun({ vramBytes: 1000 * 2 ** 20, sources: [[0.1, 0, 0]] })
+    cpuMaps.length = 0
+    const first = mapOf(1)
+    for (const fake of devices.slice(0, 2)) {
+      await drained()
+      expect(fake.pending()).toBe(2)
+      fake.lose()
+    }
+    await first
+    expect([cpuMaps.length, bk.backend]).toEqual([1, computeDepthMapGPU])
+    await mapOf(2)
+    expect([cpuMaps.length, devices[2].calls]).toEqual([1, 1])
+  })
+
+  // Half of the sources look from the side and half from below, from near ground to far: a tile's crops
+  // reach far past the tile, one along each axis, and the layers are as large as both.
+  it.each([
+    ['first', false, 31],
+    ['geometric', true, 60],
+  ])('holds no more than planned in tiles whose sources see far past them: the %s pass', async (_, geom, mib) => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    const sources = [1.5, 1.4, 1.3, 1.2].flatMap((far) => [
+      [far, 0, 0],
+      [0, far, 0],
+    ])
+    const { vram, mapOf } = depthRun({ vramBytes: mib * 2 ** 20, sources, depths: [8, 24], geom })
+    expect(vram.tilePx).toBe(512)
+    expect((await mapOf(1)).dm.depth).toHaveLength(width * height)
+    expect(fake.held).toBe(0)
+    expect(vram.bytes).toBeLessThanOrEqual(mib * 2 ** 20)
+    expect(fake.most).toBeLessThanOrEqual(vram.bytes + 2 ** 12) // the few hundred bytes of the parameters
+    // The estimate is of use: not far from what was held.
+    expect(fake.most).toBeGreaterThan(vram.bytes / 3)
   })
 
   it('gives the kept planes up and makes a call again whose readback fails', async () => {

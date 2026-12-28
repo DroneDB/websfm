@@ -819,15 +819,49 @@ describe('saved depth maps whose files are gone', () => {
       await store.computeDepthMaps(onGpu)
       expect([told(), store.depthSummary.settings.tilePx]).toEqual([['memory.change.depthTiles'], 1024])
       const stopped = { ...journals.at(-1), phase: 'pass1', done: [], metas: [] }
-      expect(stopped.vramLimit).toBe(150 * MiB)
+      expect([stopped.vramLimit, stopped.vramTilePx]).toEqual([150 * MiB, 1024])
       // Whole maps again: none of that run's is kept.
       expect(await store.computeDepthMaps(onGpu)).toBeUndefined()
       await store.computeDepthMaps(onGpu, () => {}, { resume: stopped })
+      // Its tile holds by itself: the maps of the run are one set.
+      await store.computeDepthMaps(onGpu, () => {}, { resume: { ...stopped, vramLimit: null } })
       expect(given).toEqual([
         [0, 300],
         [0, 300],
         [1024, 150],
+        [1024, 300],
       ])
+      expect(store.depthSummary.settings.tilePx).toBe(1024)
+      expect(told()).toHaveLength(1)
+    })
+
+    it('takes smaller tiles where the GPU shares a memory that the maps leave too little of', async () => {
+      setTuningOverride('memory', ['sharedGpuBytes'], 1)
+      vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2048 * MiB, atLeast: true })
+      // Upright beside wide: the layers of a call are squares, which the plan of the maps in
+      // memory does not count. The budget holds those maps and not a byte more.
+      const sizes = [0, 1, 2].map((i) => (i ? { width: 2000, height: 1500 } : { width: 1500, height: 2000 }))
+      useImagesStore().images.forEach((im, i) => (im.meta = sizes[i]))
+      const plan = {
+        maxDim: 2000,
+        budget: Infinity,
+        backend: 'gpu',
+        nSources: onGpu.maxSources,
+        geomConsistency: false,
+      }
+      const { total } = planDepthRun({ ...plan, sizes }).proj
+      const room = {
+        maxSources: 6,
+        memBudgetBytes: total,
+        memWorkingBytes: total,
+        memCapacityBytes: total + 1024 * MiB + 1,
+      }
+      await store.computeDepthMaps({ ...onGpu, ...room })
+      expect(given[0][0]).toBe(1536)
+      expect(toasts.value.at(-1).detail.key).toBe('memory.reduced')
+      // With a little more, the maps are whole.
+      await store.computeDepthMaps({ ...onGpu, ...room, memCapacityBytes: total + 1100 * MiB })
+      expect(given[1][0]).toBe(0)
     })
   })
 })

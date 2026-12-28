@@ -37,7 +37,11 @@ import shaderSrc from './match.wgsl?raw'
 import { S_SENTINEL, descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
 import { SIFT_U8_SCALE, descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
 import { evictionVictim, pairPositions } from '../../core/features/descriptorCache.js'
-import { planMatchVram } from '../../core/vramPlan.js'
+import {
+  MATCH_MAC_PER_DISPATCH as MAC_PER_DISPATCH,
+  MATCH_MIN_CACHE_BYTES as MIN_CACHE_BYTES,
+  planMatchVram,
+} from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
 
 // Kernel geometry — must agree with the constants in match.wgsl.
@@ -48,10 +52,6 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   microTile: '4×4',
   kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
-// Upper bound on multiply-adds per dispatch. A pair is split into row-block chunks
-// so no single dispatch approaches the OS GPU watchdog (Windows TDR ≈ 2 s): 2³³
-// MAC is ~9 GMAC — one 8.4k×8.4k×128 pair — i.e. ~0.1 s at a modest 200 GFLOP/s.
-const MAC_PER_DISPATCH = 2 ** 33
 const KCHUNK = 16
 const RECORD = 16 // bytes per vec4<u32> top-2 record
 const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
@@ -60,8 +60,6 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
 const FAILED = Symbol('failed') // a first try that a GPU error ended
-// Descriptors keep at least this much of the budget, however much the working buffers take.
-const MIN_CACHE_BYTES = 16 * 2 ** 20
 
 // The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
 // squared norm as normA / normB hold it: the bits of the float, or the integer.
@@ -171,9 +169,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
     dim: 128,
     packed: true,
     ...largest,
-    cacheBytes: Math.max(MIN_CACHE_BYTES, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity)),
-    minCacheBytes: MIN_CACHE_BYTES,
-    macPerDispatch: MAC_PER_DISPATCH,
+    cacheBytes: cacheBudgetBytes,
     limits: { vramBytes, bufferBytes: lim.maxBufferSize, bindingBytes: lim.maxStorageBufferBindingSize },
   })
   if (!plan.gpu)

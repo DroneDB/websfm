@@ -352,6 +352,9 @@ export function makeDenseOps({ rasterize }) {
       aheadBytes: (23 + 4 * maxSources) * largest,
       gpuWanted: onGpu ? Math.min(DENSE_TUNING.depthGpuCacheBytes, gpuWanted) : 0,
     })
+    // Of the plan and the extras, what is GPU memory (a second call's as the first's): the
+    // ledger gets that apart, as `vramBytes`.
+    const gpuBytes = (extras.overlap ? 2 : 1) * proj.onGpu + extras.gpuBytes
     // The second map and the kept planes take only the GPU memory the calls leave; neither
     // changes a result.
     const gpuPlan = () => {
@@ -382,7 +385,11 @@ export function makeDenseOps({ rasterize }) {
     ])
     // One worker's run: a split one is reserved whole where it is split (depthRun.js).
     emit('reserve', [
-      { step: 'depth', bytes: proj.total + derivedBytes + heldBytes + extras.bytes, vramBytes: planned.bytes },
+      {
+        step: 'depth',
+        bytes: proj.total + derivedBytes + heldBytes + extras.bytes - gpuBytes,
+        vramBytes: planned.bytes,
+      },
     ])
     const helpers = await createDepthHelpers({
       rasterize,
@@ -632,6 +639,7 @@ export function makeDenseOps({ rasterize }) {
           gpuPlan: vram.plan,
           wasmPlanes,
           maxBindingBytes: backend ? vram.maxBindingBytes : 0,
+          maxCallBytes: backend ? vram.maxCallBytes : 0,
           onQueued: () => gpuFree(),
         })
         // The reference's colours where its photo was kept without them.

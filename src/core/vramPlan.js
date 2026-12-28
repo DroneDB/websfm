@@ -26,9 +26,9 @@ function overOf(need, { vramBytes, bufferBytes, bindingBytes }) {
  *   the largest buffer, and the largest buffer a shader is bound to
  * @param {{vramBytes?, bufferBytes?, bindingBytes?}} [a.limits]
  * @returns {{gpu: boolean, tile, items, bytes, bufferBytes, over: null|'buffer'|'binding'|'vram',
- *   short: null|{needBytes, limitBytes}}}
+ *   short: null|{over, needBytes, limitBytes}}}
  *   `gpu` false: nothing fits, the step runs on the CPU, and `over` says which limit even the
- *   last way passes; `short`: what the default way needs of the limit that it passes
+ *   last way passes; `short`: which limit the default way passes, and what it needs of it
  */
 export function planVram({ tiles = [0], items = [1], need, limits = {} }) {
   const ways = [...tiles.map((tile) => [tile, items[0]]), ...items.slice(1).map((n) => [tiles.at(-1), n])]
@@ -39,7 +39,7 @@ export function planVram({ tiles = [0], items = [1], need, limits = {} }) {
     const past = overOf(needed, limits)
     way = { tile, items: n, ...needed, over: past?.over ?? null }
     if (!past) break
-    short ??= { needBytes: past.needBytes, limitBytes: past.limitBytes }
+    short ??= past
   }
   return { gpu: !way.over, ...way, short }
 }
@@ -69,16 +69,33 @@ const DEPTH_MAX_SOURCES = 16
 const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, width, height), 0)
 
 /**
+ * What one kernel call holds over `pixels` of the reference, with `sources` layers of
+ * `layerPixels` each. A pixel of the reference: the seed, the state, the cost, their readback
+ * and its texel (45 B), 4 B for the view prior (`acmh`), 12 B for normals to start from
+ * (`normals`) and 16 B for the planar prior (`prior`); a pixel of a layer: a source's texel
+ * and mask (2 B) and, in the geometric pass (`geom`), its depth (4 B).
+ */
+export function depthCallBytes({ pixels, layerPixels, sources, acmh, normals, prior, geom }) {
+  const n = Math.min(DEPTH_MAX_SOURCES, Math.max(1, sources))
+  const depths = geom ? 4 * layerPixels * n : 0
+  const largest = Math.max(16 * pixels, depths)
+  return {
+    bytes: pixels * (45 + (acmh ? 4 : 0) + (normals ? 12 : 0) + (prior ? 16 : 0)) + layerPixels * n * 2 + depths,
+    bufferBytes: largest,
+    bindingBytes: largest,
+  }
+}
+
+/**
  * The largest kernel call of a run over maps of `sizes` ({ width, height } each), whole or
  * one tile at a time (`tilePx` > 0 and a photo of the run larger than a tile with its
- * overlap). A pixel of the call holds the seed, the state, the cost, their readback and
- * the reference's texel (45 B), 4 B for the view prior (`acmh`) and 28 B for the planar
- * prior (`prior`); a pixel of a source its texel and mask (2 B) and, in the geometric pass
- * (`geom`), its depth (4 B). The sources lie in layers of one size, as wide as the widest
- * and as high as the highest of them, so upright photos beside wide ones take a square
- * each. A source's crop to a tile is at most the box of the tile seen turned by 45°.
+ * overlap). The sources lie in layers of one size, as wide as the widest and as high as the
+ * highest of them, so upright photos beside wide ones take a square each. In tiles the
+ * layers are crops, whose size depends on the poses and the depth range: counted here as the
+ * box of the tile seen turned by 45°, or whole (`wholeLayers`), which is the most they are.
+ * The planar prior and the geometric pass both start from normals.
  */
-export function depthCallVram({ sizes, tilePx = 0, tileOverlap = 0, sources, acmh, prior, geom }) {
+export function depthCallVram({ sizes, tilePx = 0, tileOverlap = 0, prior, geom, wholeLayers = false, ...call }) {
   const crop = tilePx > 0 ? tilePx + 2 * tileOverlap : Infinity
   const tiled = longest(sizes) > crop
   let pixels = 0,
@@ -93,42 +110,62 @@ export function depthCallVram({ sizes, tilePx = 0, tileOverlap = 0, sources, acm
     layerWidth = Math.max(layerWidth, width)
     layerHeight = Math.max(layerHeight, height)
   }
-  const sourcePixels = Math.min(layerWidth * layerHeight, tiled ? turned : Infinity)
-  const n = Math.min(DEPTH_MAX_SOURCES, Math.max(1, sources))
-  const state = 16 * pixels
-  const depths = geom ? 4 * sourcePixels * n : 0
-  const largest = Math.max(state, depths)
-  return {
-    bytes: pixels * (45 + (acmh ? 4 : 0) + (prior ? 28 : 0)) + sourcePixels * n * 2 + depths,
-    bufferBytes: largest,
-    bindingBytes: largest,
-  }
+  const layerPixels = Math.min(layerWidth * layerHeight, tiled && !wholeLayers ? turned : Infinity)
+  return depthCallBytes({ ...call, pixels, layerPixels, prior, geom, normals: prior || geom })
 }
 
-/** The tile a depth run takes: its own (`tilePx`, 0: whole maps) where its largest call
- *  fits `limits`, else the largest smaller one that does (planVram). */
-export function planDepthVram({ limits, tilePx = 0, ...map }) {
+/**
+ * The tile a depth run takes: its own (`tilePx`, 0: whole maps) where its largest call
+ * fits `limits`, else the largest smaller one that does (planVram). A tile whose crops turn
+ * out larger than counted is cut smaller where it runs (dense/depthMap.js), so that `bytes`
+ * and `bufferBytes`, the most that a call holds, stay within the limits; `fitted`: whether the
+ * GPU memory may do that to a tile of this run.
+ */
+export function planDepthVram({ limits = {}, tilePx = 0, ...map }) {
   const side = longest(map.sizes)
   const smaller = DEPTH_TILE_SIDES.filter((t) => (!tilePx || t < tilePx) && t + 2 * (map.tileOverlap ?? 0) < side)
-  return planVram({ tiles: [tilePx, ...smaller], limits, need: (tile) => depthCallVram({ ...map, tilePx: tile }) })
+  const plan = planVram({
+    tiles: [tilePx, ...smaller],
+    limits,
+    need: (tile) => depthCallVram({ ...map, tilePx: tile }),
+  })
+  if (!plan.gpu) return { ...plan, fitted: false }
+  const most = depthCallVram({ ...map, tilePx: plan.tile, wholeLayers: true })
+  const within = (bytes, ...caps) => Math.min(bytes, ...caps.map((cap) => cap || Infinity))
+  const bufferBytes = within(most.bufferBytes, limits.bufferBytes, limits.bindingBytes)
+  return {
+    ...plan,
+    bytes: within(most.bytes, limits.vramBytes),
+    bufferBytes,
+    bindingBytes: bufferBytes,
+    fitted: past(most.bytes, limits.vramBytes),
+  }
 }
 
 // ── Matching (workers/gpu/matchGpu.js) ──────────────────────────────────────
 
+// Descriptors keep at least this much of the budget, however much the working buffers take.
+export const MATCH_MIN_CACHE_BYTES = 16 * 2 ** 20
+// Upper bound on multiply-adds per dispatch. A pair is split into row-block chunks
+// so no single dispatch approaches the OS GPU watchdog (Windows TDR ≈ 2 s): 2³³
+// MAC is ~9 GMAC — one 8.4k×8.4k×128 pair — i.e. ~0.1 s at a modest 200 GFLOP/s.
+export const MATCH_MAC_PER_DISPATCH = 2 ** 33
+
 /**
- * The descriptor cache a matching run takes: `cacheBytes` where it fits beside the
- * kernel's working buffers, else half of it and so on down to `minCacheBytes` (planVram;
- * the kernel already cuts a pair into dispatches that fit a binding). `keypoints` is the
- * most that one image of the run has, `macPerDispatch` the kernel's bound on one dispatch.
+ * The descriptor cache a matching run takes: `cacheBytes`, or one buffer where that is less,
+ * if it fits beside the kernel's working buffers, else half of it and so on down to
+ * MATCH_MIN_CACHE_BYTES (planVram; the kernel already cuts a pair into dispatches that fit a
+ * binding). `keypoints` is the most that one image of the run has.
  */
-export function planMatchVram({ keypoints, dim, packed, cacheBytes, minCacheBytes, macPerDispatch, limits }) {
+export function planMatchVram({ keypoints, dim, packed, cacheBytes, limits }) {
   const k = Math.max(0, keypoints)
   const side = k * dim * (packed ? 1 : 4) // one image's descriptors
   const record = 16 * k // one top-2 record a keypoint
-  const blocks = Math.max(1, Math.min(Math.ceil(k / 64), Math.floor(macPerDispatch / (64 * k * dim || 1))))
+  const blocks = Math.max(1, Math.min(Math.ceil(k / 64), Math.floor(MATCH_MAC_PER_DISPATCH / (64 * k * dim || 1))))
   const partials = Math.max(record, Math.min(blocks * record, limits?.bindingBytes || Infinity))
-  const caches = [cacheBytes]
-  while (caches.at(-1) > minCacheBytes) caches.push(Math.max(minCacheBytes, Math.floor(caches.at(-1) / 2)))
+  const least = MATCH_MIN_CACHE_BYTES
+  const caches = [Math.max(least, Math.min(cacheBytes, limits?.bufferBytes || Infinity))]
+  while (caches.at(-1) > least) caches.push(Math.max(least, Math.floor(caches.at(-1) / 2)))
   return planVram({
     items: caches,
     limits,

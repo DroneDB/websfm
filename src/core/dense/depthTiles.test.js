@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { planDepthTiles, planSourceTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import {
+  planDepthTiles,
+  planSourceTiles,
+  sourceCropRect,
+  sourceLayers,
+  cropK,
+  cropPlane,
+  pasteCore,
+} from './depthTiles.js'
 import { relativePose } from './denseGeometry.js'
 import { planDepthRun, fitDepthQuality, depthStepDownText } from './depthMap.js'
 import { MAX_BUDGET_BYTES, workingPixels } from './memBudget.js'
@@ -39,12 +47,14 @@ describe('planSourceTiles', () => {
     return [{ x0: 0, y0: 0, x1: 2 * w, y1: h }, { x0: 0, y0: 0, x1: w, y1: 2 * h }, null]
   }
   it.each([
-    ['of the side asked without a limit', 0, 1000],
+    ['of the side asked without a limit', null, 1000],
     ['of the side asked where the layers fit', 32e6, 1000],
     ['smaller until the layers of every tile fit', 8e6, 500],
     ['no smaller than the least side', 1, 236],
   ])('gives tiles %s', (_, limit, side) => {
-    const tiles = planSourceTiles(2000, 2000, 1000, 0, rectsOf, limit)
+    // 4 B a pixel of both layers.
+    const bytes = ({ layerPixels, sources }) => 4 * layerPixels * sources
+    const tiles = planSourceTiles(2000, 2000, 1000, 0, rectsOf, limit && ((T) => bytes(sourceLayers(T.rects)) <= limit))
     expect(Math.max(...tiles.map((T) => T.cx1 - T.cx0))).toBeLessThanOrEqual(side)
     expect(tiles).toHaveLength(Math.ceil(2000 / side) ** 2)
     expect(tiles[0].rects).toEqual(rectsOf(tiles[0]))

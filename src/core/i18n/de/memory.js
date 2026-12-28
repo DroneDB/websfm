@@ -26,6 +26,9 @@ export default {
     'Die Fotos, die nicht in den Arbeitsspeicher passen, brauchen etwa {need} Browserspeicher für temporäre Dateien, {full, select, yes {und er ist voll} other {frei sind {free}}}{why, select, none {} other { ({why})}}. {remedy}',
   refusedOver: 'Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
   reduced: '{change}, damit der Schritt in den Speicher passt: {need} nötig, {available} verfügbar.',
+  reducedVram: '{change}, damit der Schritt in den Grafikspeicher passt: {need} nötig, {available} verfügbar.',
+  reducedBuffer:
+    '{change}, weil der Browser auf diesem Grafikprozessor keinen Puffer der nötigen Größe anlegt: {need} nötig, höchstens {available} möglich.',
   change: {
     depthSize: 'Die Tiefenkarten werden mit {px, number} px statt {asked, number} px berechnet',
     depthTiles: 'Jede Tiefenkarte wird in Kacheln berechnet, was sie leicht verändern kann',

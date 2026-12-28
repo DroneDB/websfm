@@ -20,7 +20,9 @@ const WARM_GAIN = 0.1
  * @returns {Promise<{usableBytes: number|null, atLeast: boolean}>} the pieces held before
  *   the speed fell or one was refused; `atLeast`: neither happened, so there may be more.
  *   Null where that says nothing of the card: it ended at the first piece, or the copies
- *   were as slow without the last one, so that something else kept the GPU busy
+ *   were as slow without the last one, so that something else kept the GPU busy. A piece
+ *   counts as past the card only when the copies are slow with it, fast without it and slow
+ *   with it again: work of another program can end between two of these
  */
 export async function walkVram({
   add,
@@ -61,7 +63,8 @@ export async function walkVram({
     } else if (await staysSlow()) {
       await drop()
       if (await staysSlow()) return UNKNOWN
-      full = true
+      full = !(await add()) || (await staysSlow())
+      if (!full) held++
     } else held++
   }
   return held > 1 ? { usableBytes: held * pieceBytes, atLeast: !full } : UNKNOWN

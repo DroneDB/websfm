@@ -10,6 +10,7 @@ import { MATCH_INDEX_KEYS, packMatchMarks } from '../../core/features/matchStora
 import { useLog } from '../../composables/useLog.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
+import { useImagesStore } from '../useImagesStore.js'
 import { noteGpuLoss } from '../gpuStep.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { flushPersistence, retryPersistence } from '../../utils/persistence.js'
@@ -240,6 +241,7 @@ it.each([
   expect(good(await contents(store))).toBe(then)
   await run(store, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
   expect(await contents(store)).toEqual(expected)
+  expect([...store.matchStore.keys()]).toEqual([...whole.matchStore.keys()])
   expect(totals(store)).toEqual(totals(whole))
 })
 
@@ -407,6 +409,17 @@ describe('the GPU memory of a run whose device was lost', () => {
     await run(store, imgs, { ...onGpu, resume: { ...resume, vramLimit: 5000 * MiB } })
     await run(store, imgs, { ...onGpu, resume })
     expect(begun).toEqual([1000, 1000, 500])
+  })
+
+  it('holds for the photos matched again inside the run', async () => {
+    const imgs = (await photos(6)).map((im) => ({ ...im, detectScale: 0.5, meta: { width: 100, height: 100 } }))
+    found = (pair) => (/[a-d]{2}|ef/.test(pair) ? 150 : 10) // e and f stay apart, also after bridge repair
+    loseAt = 2
+    const store = await open()
+    const again = vi.spyOn(useImagesStore(), 'detectAll').mockResolvedValue()
+    await run(store, imgs, { ...onGpu, repairSplits: true, turnSearch: false })
+    expect(again).toHaveBeenCalledOnce()
+    expect(begun).toEqual([1000, 500, 500])
   })
 
   it('is what the run leaves of the memory where the GPU shares it', async () => {

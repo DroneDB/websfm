@@ -12,6 +12,7 @@ import * as opfs from '../../utils/opfs.js'
 import { POOL_SIZE, retrievalCodebook, retrievalEncode, retrievalTopK } from '../../workers/computeClient.js'
 import { retrievalPairs, sampleImageRows, samplesPerImage } from '../../core/features/retrieval.js'
 import { descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
+import { featureStem } from '../../core/features/featureFiles.js'
 import { sharedArray } from '../../core/bigArray.js'
 import { RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -20,7 +21,7 @@ import { pluralize } from '../../core/textFormat.js'
 export function descriptorLoader({ projectId, persisting }) {
   return async (img) => {
     const d = persisting
-      ? ((await opfs.loadDescriptors(projectId, img.uuid)) ?? img.descriptors ?? null)
+      ? ((await opfs.loadDescriptors(projectId, featureStem(img))) ?? img.descriptors ?? null)
       : (img.descriptors ?? null)
     // Stored bytes widen into a new array; VLAD's codebook and residuals are float maths.
     return descriptorsAsFloat(d)

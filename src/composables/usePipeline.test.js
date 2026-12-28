@@ -269,4 +269,8 @@ it('tells photos that all have their features from no photo at all', async () =>
   expect(none.ok).toBe(false)
   expect(none.unchanged).toBeUndefined()
   expect(detectAll).not.toHaveBeenCalled()
+  // A stopped run with no photo left goes on all the same, and so ends.
+  const resume = { stage: 'detect' }
+  await p.runDetect({}, { resume })
+  expect(detectAll.mock.calls[0].at(-1)).toEqual({ resume })
 })

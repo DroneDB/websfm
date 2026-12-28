@@ -9,6 +9,7 @@ import {
   verifyPointPairs,
   GPU_MATCH_WORKER,
 } from '../../workers/computeClient.js'
+import { featureStem } from '../../core/features/featureFiles.js'
 import { flexGlueKeypoints, selectQueryKeypoints } from '../../core/features/flexglue.js'
 import { computeSourceOf, photoSourceOf } from '../../utils/image.js'
 import { inlierSpread, packMatchedPoints, qualityOrder } from '../../core/features/verify.js'
@@ -176,7 +177,7 @@ export function createPairMatcher({
         const t0 = performance.now()
         const p = (
           isPersisting()
-            ? opfs.loadDescriptors(projectId, id).then((d) => d ?? src.descriptors ?? null)
+            ? opfs.loadDescriptors(projectId, featureStem(src)).then((d) => d ?? src.descriptors ?? null)
             : Promise.resolve(src.descriptors ?? null)
         )
           // Stored bytes stay bytes (a quarter of the floats in this cache and on the way

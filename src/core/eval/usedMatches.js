@@ -11,6 +11,8 @@
 // every render: O(Σ track_len²) string allocations, tens of seconds on a large
 // model at project open.
 
+import { WAITING } from '../features/pairOrder.js'
+
 const pairIdOf = (ua, ub) => (ua < ub ? `${ua}--${ub}` : `${ub}--${ua}`)
 
 /**
@@ -82,6 +84,7 @@ export function matchPairStats(matchStore, usedCounts) {
   let weak = 0
   let used = 0
   for (const [pid, entry] of matchStore) {
+    if (entry.status === WAITING) continue
     total++
     if (entry.status === 'running') running++
     else if (entry.status === 'error') error++

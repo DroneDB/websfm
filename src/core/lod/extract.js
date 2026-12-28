@@ -9,7 +9,10 @@
 
 import { MAX_FLOAT64_XYZ_POINTS, POS_CHUNK_POINTS } from '../bufferLimit.js'
 import { nodeCube } from './octree.js'
-import { sharedArray } from '../bigArray.js'
+import { arrayOfType } from './nodeCodec.js'
+import { decodeOctInto } from '../dense/octNormals.js'
+import { sharedArray, sharedArrays } from '../bigArray.js'
+import { regionClassCounts } from '../products/exportFilter.js'
 import { regionContains } from '../products/region.js'
 
 const intersects = (cube, box) =>
@@ -57,7 +60,7 @@ export function planExtract(nodes, lod, { box = null, maxPoints = Infinity, minS
 }
 
 /**
- * Read the planned nodes into one flat cloud { count, pos: Float64Array, col?,
+ * Read the planned nodes into one flat cloud { count, pos: Float64Array, col?, nrm?,
  * attributes }. `box` filters points (the nodes only bound it; a region with a polygon
  * keeps the points inside the polygon); `classes` (a Set of
  * LAS classes) keeps those; `fields: 'xyz'` reads positions only. `chunked`: `pos` is
@@ -84,6 +87,7 @@ export async function extractPoints(
   const lo = [0, 1, 2].map((k) => box?.min?.[k] ?? -Infinity),
     hi = [0, 1, 2].map((k) => box?.max?.[k] ?? Infinity)
   const wantCol = fields !== 'xyz' && lod.layout.colour
+  const wantNormals = fields !== 'xyz' && !!lod.layout.normals
   const attrs = fields === 'xyz' ? [] : lod.layout.attributes
   const parts = []
   const chunks = [] // chunked: the positions, filled in node order
@@ -126,8 +130,8 @@ export async function extractPoints(
     // end, about twice the data.
     if (n) {
       if (chunked) putChunked(pts.pos, keep, n)
-      if (!chunked || wantCol || attrs.length)
-        parts.push(compactNode(pts, keep.subarray(0, n), { wantCol, attrs, xyz: !chunked }))
+      if (!chunked || wantCol || wantNormals || attrs.length)
+        parts.push(compactNode(pts, keep.subarray(0, n), { wantCol, wantNormals, attrs, xyz: !chunked }))
       total += n
     }
     onProgress?.(read, plan.estimate)
@@ -143,6 +147,7 @@ export async function extractPoints(
   }
   const pos = chunked ? chunks : new Float64Array(3 * total)
   const col = wantCol ? new Uint8Array(3 * total) : null
+  const nrm = wantNormals ? new Float32Array(3 * total) : null
   const T = {
     uint8: Uint8Array,
     int8: Int8Array,
@@ -158,18 +163,20 @@ export async function extractPoints(
   for (const part of parts) {
     if (!chunked) pos.set(part.pos, 3 * o)
     if (col) col.set(part.col, 3 * o)
+    if (nrm) decodeOctInto(part.oct, nrm, o)
     for (const a of attrs) attributes[a.name].set(part.attributes[a.name], o)
     o += part.count
   }
-  return { count: total, pos, ...(col ? { col } : {}), attributes }
+  return { count: total, pos, ...(col ? { col } : {}), ...(nrm ? { nrm } : {}), attributes }
 }
 
 // A node's kept points as arrays of their own, so the full decode can be collected.
 // `xyz: false` leaves the positions out (a chunked read has written them already).
-function compactNode(pts, keep, { wantCol, attrs, xyz = true }) {
+function compactNode(pts, keep, { wantCol, wantNormals, attrs, xyz = true }) {
   const n = keep.length
   const pos = new Float64Array(xyz ? 3 * n : 0)
   const col = wantCol ? new Uint8Array(3 * n) : null
+  const oct = wantNormals ? new Int16Array(2 * n) : null
   const attributes = Object.fromEntries(attrs.map((a) => [a.name, new pts.attributes[a.name].constructor(n)]))
   for (let k = 0; k < n; k++) {
     const i = keep[k]
@@ -183,7 +190,128 @@ function compactNode(pts, keep, { wantCol, attrs, xyz = true }) {
       col[3 * k + 1] = pts.col[3 * i + 1]
       col[3 * k + 2] = pts.col[3 * i + 2]
     }
+    if (oct) {
+      oct[2 * k] = pts.oct[2 * i]
+      oct[2 * k + 1] = pts.oct[2 * i + 1]
+    }
     for (const a of attrs) attributes[a.name][k] = pts.attributes[a.name][i]
   }
-  return { count: n, pos, col, attributes }
+  return { count: n, pos, col, oct, attributes }
+}
+
+/**
+ * regionClassCounts (core/products/exportFilter.js) of every point of an octree, a node at
+ * a time: only the nodes the box meets are read, and the cloud is not held.
+ */
+export async function countInRegion(reader, lod, region) {
+  let inside = 0
+  const byClass = new Map()
+  for (const node of reader.nodes.values()) {
+    if (!intersects(nodeCube(lod.root, node.key), region)) continue
+    const part = regionClassCounts(await reader.read(node, { as: 'absolute' }), region)
+    inside += part.inside
+    for (const [value, n] of part.byClass) byClass.set(value, (byClass.get(value) ?? 0) + n)
+  }
+  return { inside, byClass }
+}
+
+// ── A whole read by several workers ──
+// Every point of an octree in the order extractPoints reads them, that of the hierarchy's
+// nodes, each node's place known from the counts before it: several workers fill their
+// parts of the same arrays.
+
+/**
+ * The nodes cut into at most `parts` runs of about equal points.
+ * → [{ from, to (places in `nodes`), at (the run's first point), count }]
+ */
+export function planRuns(nodes, parts) {
+  const total = nodes.reduce((n, node) => n + node.count, 0)
+  const runs = []
+  let from = 0,
+    at = 0,
+    count = 0
+  nodes.forEach((node, i) => {
+    count += node.count
+    if (at + count < (total * (runs.length + 1)) / parts && i < nodes.length - 1) return
+    if (count) runs.push({ from, to: i + 1, at, count })
+    from = i + 1
+    at += count
+    count = 0
+  })
+  return runs
+}
+
+/**
+ * `layout` with only what a read of the whole cloud is to give: `colour`, `normals` and
+ * the `attributes` of those names; all of them where one is not said.
+ */
+export const partLayout = (layout, { colour = true, normals = true, attributes } = {}) => ({
+  ...layout,
+  colour: colour && layout.colour,
+  normals: normals && !!layout.normals,
+  attributes: (layout.attributes ?? []).filter((a) => !attributes || attributes.includes(a.name)),
+})
+
+/** The bytes a point of an octree of `layout` takes in such arrays. */
+export const pointBytes = (layout, Pos) =>
+  3 * Pos.BYTES_PER_ELEMENT +
+  (layout.colour ? 3 : 0) +
+  (layout.normals ? 12 : 0) +
+  (layout.attributes ?? []).reduce((n, a) => n + arrayOfType(a.type).BYTES_PER_ELEMENT, 0)
+
+/**
+ * Empty arrays for `count` points of an octree of `layout`, positions of type `Pos`, in
+ * shared memory where the page has it. → { count, pos, col: Uint8Array | null,
+ * nrm: Float32Array | null, attributes }
+ */
+export function pointArrays(layout, count, Pos) {
+  const attrs = layout.attributes ?? []
+  const [pos, col, nrm, ...values] = sharedArrays(
+    [
+      [Pos, 3 * count],
+      [Uint8Array, layout.colour ? 3 * count : 0],
+      [Float32Array, layout.normals ? 3 * count : 0],
+      ...attrs.map((a) => [arrayOfType(a.type), count]),
+    ],
+    { minBytes: 0 },
+  )
+  return {
+    count,
+    pos,
+    col: layout.colour ? col : null,
+    nrm: layout.normals ? nrm : null,
+    attributes: Object.fromEntries(attrs.map((a, k) => [a.name, values[k]])),
+  }
+}
+
+/** The arrays of points [at, at + count) of `points`, as views of the same memory. */
+export function pointRange({ pos, col, nrm, attributes }, { at, count }) {
+  return {
+    count,
+    pos: pos.subarray(3 * at, 3 * (at + count)),
+    col: col?.subarray(3 * at, 3 * (at + count)) ?? null,
+    nrm: nrm?.subarray(3 * at, 3 * (at + count)) ?? null,
+    attributes: Object.fromEntries(Object.entries(attributes).map(([k, a]) => [k, a.subarray(at, at + count)])),
+  }
+}
+
+/** `part` (a run read on its own, or a node) into `points` from point `at` on. */
+export function putPoints(points, part, at) {
+  points.pos.set(part.pos, 3 * at)
+  points.col?.set(part.col, 3 * at)
+  if (points.nrm) {
+    if (part.nrm) points.nrm.set(part.nrm, 3 * at)
+    else decodeOctInto(part.oct, points.nrm, at)
+  }
+  for (const [name, values] of Object.entries(points.attributes)) values.set(part.attributes[name], at)
+}
+
+/** Reads a run's nodes of `reader` (core/lod/cloudSource.js) into `into`, from its start. */
+export async function readRun(reader, { from, to }, into) {
+  let o = 0
+  for (const node of [...reader.nodes.values()].slice(from, to)) {
+    const part = await reader.read(node, { as: 'absolute' })
+    putPoints(into, part, o)
+    o += part.count
+  }
 }

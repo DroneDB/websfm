@@ -115,9 +115,9 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref, scen
   }
   // A copy of a flat cloud ({ count, pos, col?, nrm? }) cut to the active region,
   // or null when no region applies — the region is model-frame data, so an
-  // imported cloud (its own frame) is never cut. Logs what it removed.
-  function clipToRegion(cloud, label) {
-    const r = activeRegion()
+  // imported cloud (its own frame) is never cut. Logs what it removed. `r`: the region
+  // as a run read it before it waited for its cloud.
+  function clipToRegion(cloud, label, r = activeRegion()) {
     if (!r || cloud.imported) return null
     const { keep, kept } = regionMask(cloud.pos, cloud.count, r)
     log(

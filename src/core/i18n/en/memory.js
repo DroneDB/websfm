@@ -12,6 +12,7 @@ export default {
     mesh: 'Mesh',
     texture: 'Texture',
     classify: 'Point cloud tool',
+    points: 'Reading the point cloud',
     reflectance: 'Reflectance Map',
     fiducials: 'Fiducial detection',
     text: 'Read text',

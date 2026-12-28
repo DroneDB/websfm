@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // cloud, a mesh, a DEM and an orthophoto on its sparse model): once the model changes,
 // a toast offers the rebuild, and its dialog lists the outdated products' steps in order,
 // asks for the georeference first, and runs them or puts them in the Workflow Builder.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')
@@ -43,12 +43,10 @@ test('a changed model offers Rebuild Outdated, whose dialog lists the steps in o
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   await openFixture(page)
-  // The project was saved with its DEM and orthophoto outdated (built in a georeference
-  // it no longer has): the command can rebuild them, but that is not news, so no offer.
+  // Nothing is outdated as it was saved: the command waits, and nothing is offered.
   await page.getByRole('tab', { name: 'Reconstruct', exact: true }).click()
   const command = page.locator('.ribbon').getByRole('button', { name: /Rebuild\s*Outdated/ })
-  await expect(command).toBeEnabled()
-  await page.waitForTimeout(500)
+  await expect(command).toBeDisabled()
   await expect(page.locator('.toast', { hasText: 'outdated' })).toHaveCount(0)
   const kinds = await page.evaluate(async () => {
     const { useReconstructionStore } = await import('/src/stores/useReconstructionStore.js')
@@ -58,7 +56,7 @@ test('a changed model offers Rebuild Outdated, whose dialog lists the steps in o
     r.mainSparseCloud.createdAt = Date.now()
     return main.map((p) => !!p)
   })
-  // Now the dense cloud and the mesh are outdated too: that is offered.
+  // Now the products are outdated: that is offered.
   const toast = page.locator('.toast', { hasText: 'outdated' })
   await expect(toast).toBeVisible()
   await expect(toast).toContainText('4 products are outdated')

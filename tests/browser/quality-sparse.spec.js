@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 // Quality Report ▸ Sparse on a saved project with a sparse model: its labels come from
 // the catalogue (core/i18n/<lang>/quality.js), in English and, with `lang de`, German.
-const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
 
 test('Quality Report ▸ Sparse shows the model in the words of the catalogue', async ({ page }, info) => {
   const errors = []
@@ -46,7 +46,7 @@ test('Quality Report ▸ Sparse shows the model in the words of the catalogue', 
   const bericht = page.getByRole('dialog', { name: 'Qualitätsbericht', exact: true })
   await expect(bericht.locator('.tile-label').getByText('Verknüpfungspunkte', { exact: true })).toBeVisible()
   await expect(bericht.getByRole('columnheader', { name: 'Foto' })).toBeVisible()
-  await expect(bericht.getByText('2.11.2026', { exact: true })).toBeVisible() // the fixture's run date
+  await expect(bericht.getByText('28.12.2026', { exact: true })).toBeVisible() // the fixture's run date
   await page.screenshot({ path: info.outputPath('quality-sparse-de.png') })
   expect(errors).toEqual([])
 })
@@ -76,12 +76,15 @@ test('Quality Report ▸ Overview runs a row’s next step', async ({ page }) =>
   await expect(page.locator('.loading-overlay')).toHaveCount(0)
 
   await page.evaluate(async () => {
+    const { useReconstructionStore } = await import('/src/stores/useReconstructionStore.js')
+    // The fixture is saved georeferenced: without that it has a step to offer.
+    useReconstructionStore().georef = null
     const m = (await import('/src/stores/useModalsStore.js')).useModalsStore()
     m.qualitySection = 'overview'
     m.qualityOpen = true
   })
   const report = page.getByRole('dialog', { name: 'Quality Report', exact: true })
-  // The fixture's GCPs are not yet used: the row offers to georeference the model.
+  // The row offers to georeference the model.
   const georef = report.locator('[data-row="georef"]')
   await expect(georef).toContainText('georeference the model')
   await georef.getByRole('button', { name: 'Georeference', exact: true }).click()

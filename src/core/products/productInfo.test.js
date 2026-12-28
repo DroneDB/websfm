@@ -56,6 +56,10 @@ describe('cloudInfo', () => {
     const copc = { kind: 'dense', name: 'Scan', count: 9, imported: true, lod: { format: 'copc' } }
     expect(value(cloudInfo(copc), 'Storage')).toBe('Read in place from its COPC file')
     expect(value(cloudInfo(copc), 'Type')).toBe('Dense cloud (imported)')
+    // One kept in its octree: what its points carry is in the octree's layout.
+    const layout = { normals: true, attributes: [{ name: 'classification', type: 'uint8' }] }
+    const kept = cloudInfo({ kind: 'dense', count: 9, pos: null, keptInOctree: true, lod: { layout } })
+    expect([value(kept, 'Normals'), value(kept, 'Attributes')]).toEqual(['Yes', 'classification'])
   })
 
   it('reports a mesh run record', () => {

@@ -4,8 +4,9 @@
 //
 // Bounded: at most `maxEntries` steps back, and at most `maxBytes` held by them all (a
 // dense cloud's previous points are hundreds of MB), the oldest dropped first. `limits`
-// [{ match(entry), max }] bound one kind more tightly (steps that hold files on disk).
-// A new edit clears the redo side, as in every editor.
+// [{ match(entry), keep, maxBytes }] bound one kind more tightly, steps that hold files on
+// disk (`diskBytes`): `keep` of them whatever they hold, and more only while what they all
+// hold stays within its `maxBytes`. A new edit clears the redo side, as in every editor.
 
 export function createEditHistory({ maxEntries = 10, maxBytes = 2 ** 30, limits = [] } = {}) {
   let undo = []
@@ -15,8 +16,11 @@ export function createEditHistory({ maxEntries = 10, maxBytes = 2 ** 30, limits 
     while (undo.length > maxEntries) undo.shift()
     while (undo.length > 1 && bytesOf(undo) + bytesOf(redo) > maxBytes) undo.shift()
     while (redo.length > 1 && bytesOf(undo) + bytesOf(redo) > maxBytes) redo.shift()
-    for (const { match, max } of limits) {
-      while (undo.filter(match).length + redo.filter(match).length > max) {
+    for (const { match, keep = 0, maxBytes: most = 0 } of limits) {
+      const held = () => [...undo, ...redo].filter(match)
+      const over = (list) => list.length > keep && list.reduce((n, e) => n + (e.diskBytes ?? 0), 0) > most
+      // With no room of their own they are held to `keep` steps.
+      while (most ? over(held()) : held().length > keep) {
         const i = undo.findIndex(match)
         if (i >= 0) undo.splice(i, 1)
         else redo.splice(redo.findIndex(match), 1)

@@ -10,6 +10,7 @@ export default {
     mesh: 'Mesh',
     texture: 'Textur',
     classify: 'Punktwolkenwerkzeug',
+    points: 'Lesen der Punktwolke',
     reflectance: 'Reflektanzkarte',
     fiducials: 'Rahmenmarken erkennen',
     text: 'Text lesen',

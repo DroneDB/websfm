@@ -17,7 +17,7 @@ import { ICP_DEFAULTS } from '../../../core/defaults.user.js'
 import { alignIcpEffects, alignIcpShorts } from '../../../core/stepEffects/alignIcp.js'
 import { withShorts } from '../../../core/stepEffects/format.js'
 import { estimateSpacing } from '../../../core/products/cloudEdit.js'
-import { anyCloudBounds, isStreamed } from '../../../core/lod/streamed.js'
+import { anyCloudBounds, isStreamed, hasNormals } from '../../../core/lod/streamed.js'
 import { checkNumberFields } from '../../../utils/numberFields.js'
 import { t } from '../../../composables/useI18n.js'
 
@@ -80,14 +80,14 @@ const effects = computed(() =>
       sourceName: source.value?.name,
       autoRadius: autoRadius.value,
       unit: unitLabel.value,
-      planar: reference.value?.kind === 'mesh' || !!reference.value?.nrm,
+      planar: reference.value?.kind === 'mesh' || hasNormals(reference.value),
       streamedPoints: isStreamed(source.value) ? source.value.count : 0,
     }),
     alignIcpShorts(settings.value, {
       sourceName: source.value?.name,
       autoRadius: autoRadius.value,
       unit: unitLabel.value,
-      planar: reference.value?.kind === 'mesh' || !!reference.value?.nrm,
+      planar: reference.value?.kind === 'mesh' || hasNormals(reference.value),
       streamedPoints: isStreamed(source.value) ? source.value.count : 0,
     }),
   ),

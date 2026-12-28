@@ -131,10 +131,12 @@ const filesOf = (page, id) =>
     return out
   }, id)
 
-// Upstream's (format 5) with no project open, and a later build's beside an open one.
+// Upstream's (format 5) with no project open, a later build's beside an open one, and an
+// earlier build's.
 for (const [format, openBeside] of [
   [5, false],
-  [1001, true],
+  [1000, false],
+  [1002, true],
 ]) {
   test(`a project of format ${format} is not opened and not changed, and can start again from its photos`, async ({
     page,

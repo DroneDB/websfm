@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // Cloud → DEM, each started from its dialog's Run button with one setting changed, and
 // that value checked in the store call the run makes (Pinia $onAction), then the run's
 // success line. The project is the format fixture (five Aukerman photos).
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')
@@ -296,7 +296,12 @@ test('during a run the edits in the views and the Quality Report wait', async ({
       col: null,
     })
     const mask = Uint8Array.of(1, 0, 0, 0)
-    await recon.editClouds({ mode: 'mask', sourceIds: ['lock-cloud'], settings: { mask, keepSelected: false } })
+    const { pos: drawnOn } = recon.clouds.find((c) => c.id === 'lock-cloud')
+    await recon.editClouds({
+      mode: 'mask',
+      sourceIds: ['lock-cloud'],
+      settings: { mask, drawnOn, keepSelected: false },
+    })
     // A detected mark, to accept.
     const g = useGcpsStore().gcps.find((x) => x.name === 'Bar end A')
     const o = g.observations[0]

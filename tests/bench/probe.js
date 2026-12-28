@@ -3,9 +3,10 @@
 // builds, the backend each depth run and texture share used, and the GPU pass times a
 // measurement run asks for. Plain objects in and out; the bench page connects it.
 
-// The workers' jobs that begin an octree build (core/lod), and the one that ends a build
-// split over the pool.
-const OCTREE_FIRST = new Set(['buildLod', 'transformLod'])
+// The workers' jobs that begin an octree build (core/lod), those that may go on with one
+// split over the pool, and the one that ends it.
+const OCTREE_FIRST = new Set(['buildLod', 'transformLod', 'describeLodRange'])
+const OCTREE_NEXT = new Set(['distributeLodRange', 'splitLodChunk', 'buildLodChunk'])
 
 export function createProbe({ now = Date.now, measureGpu = false } = {}) {
   let spans = [],
@@ -47,10 +48,10 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
       const input = message.args?.[0]
       let build = null
       if (OCTREE_FIRST.has(op)) {
-        build = input?.pool?.tmpDir ?? `${worker}:${id}`
+        build = input?.pool?.tmpDir ?? input?.tmpDir ?? `${worker}:${id}`
         const start = now()
         if (!open.has(build)) open.set(build, { start, seen: start, name: input?.name ?? null })
-      } else if (op === 'finishLodPool' || op === 'buildLodChunk') seen((build = input?.tmpDir))
+      } else if (op === 'finishLodPool' || OCTREE_NEXT.has(op)) seen((build = input?.tmpDir))
       requests.set(`${worker}:${id}`, { op, build })
     },
 
@@ -63,7 +64,8 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
       const { op, build } = request
       const result = data.ok ? data.result : null
       if (build != null) {
-        const goesOn = data.ok && (op === 'buildLodChunk' || (OCTREE_FIRST.has(op) && result?.pooled))
+        // A build on one worker ends with the job that began it.
+        const goesOn = data.ok && (OCTREE_NEXT.has(op) || op === 'describeLodRange' || !!result?.pooled)
         if (goesOn) seen(build)
         else close(build, !!data.ok)
       }

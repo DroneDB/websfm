@@ -44,23 +44,32 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
   // Fit the draft around the sparse model's points, or the dense cloud the user is
   // working on (selected, else the first computed one), ignoring the farthest 2 %; or
   // make it the outline of the flight with its margin.
-  function fitRegionDraft(what) {
+  async function fitRegionDraft(what) {
     if (what === 'flight') {
       const polygon = reconstructionStore.flightOutline()
       if (polygon) regionDraft.value = normalizeRegion({ polygon })
       return
     }
-    let positions
+    let box = null
     if (what === 'dense') {
       const dense =
         editableClouds.value.find((c) => c.id === selectedCloudId.value && !c.imported) ??
         editableClouds.value.find((c) => !c.imported)
-      positions = dense ? dense.pos.subarray(0, dense.count * 3) : null
+      try {
+        const positionsAlone = { colour: false, normals: false, attributes: [] }
+        const fit = (pointsOf) => {
+          const { pos, count } = pointsOf(dense)
+          return regionFromPositions(pos.subarray(0, count * 3))
+        }
+        if (dense) box = await reconstructionStore.withCloudPoints([dense], fit, positionsAlone)
+      } catch (err) {
+        if (err?.name !== 'AbortError')
+          log(`Region: no fit to "${dense.name}": ${err?.message ?? err}`, 'error', 'Sparse')
+      }
     } else {
       const pts = reconstructionStore.mainSparseCloud?.points
-      positions = pts?.length ? pts.pos.subarray(0, pts.length * 3) : new Float64Array(0)
+      box = regionFromPositions(pts?.length ? pts.pos.subarray(0, pts.length * 3) : new Float64Array(0))
     }
-    const box = positions ? regionFromPositions(positions) : null
     if (box) regionDraft.value = box
   }
   // The shapes there are to make a polygon of: area measurements taken on the model in 3D

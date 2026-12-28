@@ -84,8 +84,8 @@ imported or edited main cloud is never replaced. Products built on the old cloud
 kept and marked outdated.
 
 ## Cleaning the cloud
-Inspect the cloud in the 3D view for floating clusters, edge shells and holes. Clouds of
-4 million points or more are drawn level of detail, the nearest part finest. Systematic
+Inspect the cloud in the 3D view for floating clusters, edge shells and holes. The cloud
+is drawn [level of detail](help:level-of-detail), the nearest part finest. Systematic
 defects are better fixed in the depth maps, masks or images than by filtering.
 
 To clean by hand, pick **Select (rectangle)** or **Select (lasso)** in **Tools ▸ Point
@@ -95,9 +95,10 @@ clears; selected points turn pink. **Delete** or **Keep only** acts on them, and
 rotate first if you only want the front layer; hidden points are never selected. The
 first edit makes an "(edited)" copy and hides the original; later edits refine that
 copy. [Ctrl+Z](key:view3d.undo) in the 3D view (or **Undo** in the selection toolbox) takes the last
-edits back, [Ctrl+Shift+Z](key:view3d.redo) redoes them, for as long as the project is open. A cloud
-streamed from storage keeps its last three edits: its earlier version stays on disk until
-then.
+edits back, [Ctrl+Shift+Z](key:view3d.redo) redoes them, for as long as the project is open. For a
+computed cloud, or one streamed from storage, the earlier version stays on disk until then:
+the last three edits at least, and up to ten while those versions take no more than 2 GB
+together.
 
 ## Saved depth maps and memory
 Fusion reads the saved depth maps a few at a time rather than holding them all. It

@@ -1,9 +1,22 @@
 import { describe, it, expect, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 
-const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true, pool: 1 }))
+const worker = vi.hoisted(() => ({
+  buildLod: null,
+  extractLod: null,
+  saved: null, // what the store's save saw
+  readLodRun: null,
+  editCloud: null,
+  densify: null,
+  run: null,
+  filesMissing: true,
+  files: null, // by name, where a test reads an octree
+  project: 'p1',
+  pool: 1,
+}))
 vi.mock('../../utils/opfs.js', () => ({
-  loadLodFile: vi.fn(async () => {
+  loadLodFile: vi.fn(async (_, name) => {
+    if (worker.files) return worker.files[name]
     if (!worker.filesMissing) return {}
     const e = new Error('not found')
     e.name = 'NotFoundError'
@@ -25,7 +38,13 @@ vi.mock('../../workers/computeClient.js', () => ({
   transformLod: (...args) => worker.transformLod(...args),
   releaseLodSource: vi.fn(async () => true),
   buildLod: (...args) => worker.buildLod(...args),
+  editCloud: (...args) => worker.editCloud(...args),
+  densify: (...args) => worker.densify(...args),
+  releaseIdleWorkers: () => true,
+  endIdleWorkers: () => 0,
+  cancelRun: () => 0,
   extractLod: (...args) => worker.extractLod(...args),
+  readLodRun: (...args) => worker.readLodRun(...args),
   isAbort: (err) => err?.name === 'AbortError',
   runSignal: () => worker.run.signal,
 }))
@@ -37,6 +56,12 @@ const { toasts } = await import('../../composables/useToasts.js')
 const { planTiledEdit } = await import('../../core/lod/transform.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
+const { makeLodOps } = await import('../../workers/ops/lod.js')
+const { createCloudEdits } = await import('./cloudEdits.js')
+const { createFusionRun } = await import('./fusionRun.js')
+const { planExtract, extractPoints } = await import('../../core/lod/extract.js')
+const { memoryOctree } = await import('../../core/lod/octree.testutil.js')
+const { bigArrayCaps, setBigArrayCaps, isSharedArray } = await import('../../core/bigArray.js')
 const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
 const { createWorkflow } = await import('../../core/workflow.js')
 
@@ -47,13 +72,393 @@ function setup(cloud) {
   const store = createCloudLod({
     clouds,
     log,
-    save: vi.fn(),
-    projectId: () => 'p1',
+    save: vi.fn(() => worker.saved?.(clouds.value)),
+    projectId: () => worker.project,
     makeCloudId: () => 'x',
     selectedCloudId: ref(null),
   })
   return { clouds, log, store }
 }
+
+describe('the arrays of a cloud kept in its octree', () => {
+  const n = 30_000
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) => ((i * 7919) % 1000) / 8)
+  const col = Uint8Array.from({ length: 3 * n }, (_, i) => i % 251)
+  const classification = Uint8Array.from({ length: n }, (_, i) => i % 7)
+  const nrm = Float32Array.from({ length: 3 * n }, (_, i) => (i % 3 === 2 ? 1 : 0))
+
+  it.each([
+    ['into shared memory', true],
+    ['on a page without shared memory', false],
+  ])('are every point in the order of the nodes, read on the pool %s', async (_, shared) => {
+    const octree = await memoryOctree({ count: n, pos, col, nrm, attributes: { classification } }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.pool = 3
+    const workers = []
+    worker.readLodRun = async (input, { worker: w }) => {
+      workers.push(w)
+      return (await makeLodOps().readLodRun([input], {})).result
+    }
+    setBigArrayCaps(shared ? null : { ...bigArrayCaps(), shared: false })
+    try {
+      const { clouds, store } = setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+      const [got, held] = await store.withCloudPoints([clouds.value[0]], (pointsOf) => [
+        pointsOf(clouds.value[0]),
+        memory.pageHeld().bytes,
+      ])
+      const source = await octree.open()
+      const whole = await extractPoints(source, planExtract(source.nodes, lod), lod)
+      expect(isSharedArray(got.pos)).toBe(shared)
+      expect(got.pos).toEqual(Float32Array.from(whole.pos))
+      expect(got.col).toEqual(whole.col)
+      expect(got.nrm).toEqual(whole.nrm)
+      expect(got.attributes).toEqual(whole.attributes)
+      expect(workers).toEqual([0, 1, 2])
+      // Held on the page while it is read from, and not afterwards.
+      expect(held - memory.pageHeld().bytes).toBe(28 * n)
+    } finally {
+      setBigArrayCaps()
+      Object.assign(worker, { files: null, pool: 1 })
+    }
+  })
+
+  it('give a run what it takes of each point alone, positions in doubles where it asks, and hold that', async () => {
+    const octree = await memoryOctree({ count: n, pos, col, nrm, attributes: { classification } }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.readLodRun = async (input) => (await makeLodOps().readLodRun([input], {})).result
+    try {
+      const { clouds, store } = setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+      const [got, held] = await store.withCloudPoints(
+        [clouds.value[0]],
+        (pointsOf) => [pointsOf(clouds.value[0]), memory.pageHeld().bytes],
+        { colour: false, normals: false, attributes: ['classification'], wide: true },
+      )
+      const source = await octree.open()
+      const whole = await extractPoints(source, planExtract(source.nodes, lod), lod)
+      expect([got.readCopy, got.col, got.nrm]).toEqual([true, null, undefined])
+      expect(got.pos).toBeInstanceOf(Float64Array)
+      expect(Array.from(got.pos)).toEqual(Array.from(whole.pos))
+      expect(got.attributes).toEqual(whole.attributes)
+      expect(held - memory.pageHeld().bytes).toBe(25 * n)
+    } finally {
+      reset()
+    }
+  })
+
+  // An octree of `n` positions read on three workers, for a cloud kept in it.
+  async function keptCloud() {
+    const octree = await memoryOctree({ count: n, pos }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.pool = 3
+    return setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+  }
+  const reset = () => Object.assign(worker, { files: null, pool: 1, project: 'p1' })
+
+  // Three runs on the pool; `end` answers them, or changes what they were read for.
+  it.each([
+    [
+      'a worker fails: once every other run has ended',
+      'Error',
+      async (runs, ended) => {
+        runs[0].reject(new Error('boom'))
+        await nextTick()
+        expect(ended()).toBe(false)
+        runs[1].resolve()
+        runs[2].resolve()
+      },
+    ],
+    ['the run is cancelled', 'AbortError', (runs) => runs.forEach((r) => r.reject(abort()))],
+    [
+      'its project is closed meanwhile',
+      'AbortError',
+      (runs) => {
+        worker.project = 'p2'
+        runs.forEach((r) => r.resolve())
+      },
+    ],
+    [
+      'the cloud is replaced meanwhile',
+      'AbortError',
+      (runs, _, clouds) => {
+        clouds.value = [{ ...clouds.value[0] }]
+        runs.forEach((r) => r.resolve())
+      },
+    ],
+  ])('are not handed on, and are let go, when %s', async (_, name, end) => {
+    const runs = []
+    worker.readLodRun = () => new Promise((resolve, reject) => runs.push({ resolve: () => resolve(null), reject }))
+    try {
+      const { clouds, store } = await keptCloud()
+      const before = memory.pageHeld().bytes
+      const use = vi.fn()
+      let over = false
+      const read = store.withCloudPoints([clouds.value[0]], use)
+      read.catch(() => {}).finally(() => (over = true))
+      await vi.waitFor(() => expect(runs).toHaveLength(3))
+      // Held from before the arrays were made.
+      expect(memory.pageHeld().bytes - before).toBe(12 * n)
+      await end(runs, () => over, clouds)
+      await expect(read).rejects.toMatchObject({ name })
+      expect(use).not.toHaveBeenCalled()
+      expect(memory.pageHeld().bytes).toBe(before)
+    } finally {
+      reset()
+    }
+  })
+
+  it('are refused, and nothing read, where they do not fit', async () => {
+    worker.readLodRun = vi.fn()
+    memory.setMemoryRuntime(() => ({ memBudgetBytes: 8 * n, ramBudgetBytes: 8 * n }))
+    try {
+      const { clouds, store } = await keptCloud()
+      await expect(store.withCloudPoints([clouds.value[0]], vi.fn())).rejects.toThrow(/memory/)
+      expect(worker.readLodRun).not.toHaveBeenCalled()
+    } finally {
+      memory.setMemoryRuntime(() => ({}))
+      reset()
+    }
+  })
+
+  // A computed cloud whose octree is built still holds the arrays it was made with.
+
+  it('are the arrays of the cloud itself where it holds them, without a wait', () => {
+    const imported = { id: 'c', kind: 'dense', imported: true, count: 2, pos: new Float32Array(6), lod }
+    const { clouds, store } = setup(imported)
+    let got = null
+    store.withCloudPoints([clouds.value[0]], (pointsOf) => (got = pointsOf(clouds.value[0])))
+    expect(got.pos).toBe(clouds.value[0].pos)
+  })
+})
+
+describe('a computed dense cloud', () => {
+  const computed = (extra) => ({
+    id: 'c',
+    name: 'Dense',
+    kind: 'dense',
+    createdAt: 5,
+    count: 2,
+    pos: new Float32Array(6),
+    col: new Uint8Array(6),
+    nrm: new Float32Array(6),
+    ...extra,
+  })
+  // The store as a save sees it: whether the cloud still had its arrays.
+  function kept() {
+    const saved = []
+    worker.run = new AbortController()
+    worker.filesMissing = false
+    worker.saved = (clouds) => saved.push(!!clouds[0].pos)
+    worker.buildLod = vi.fn(async () => ({
+      points: 2,
+      nodeCount: 1,
+      levels: 1,
+      layout: { normals: true, attributes: [] },
+      dataFile: 'c.lod',
+      hierarchyFile: 'c.hier',
+    }))
+    return saved
+  }
+  // A later test's cloud is not built by this one's stand-in.
+  const reset = () => Object.assign(worker, { filesMissing: true, saved: null, buildLod: null })
+
+  it.each([
+    ['is kept in its octree alone once that holds it', {}, true],
+    ['keeps its arrays when it was imported', { imported: true }, false],
+    ['keeps its arrays when it is an edit of another', { derived: true }, false],
+  ])('%s', async (_, extra, lets) => {
+    const saved = kept()
+    try {
+      const { clouds, store } = setup(computed(extra))
+      expect(await store.keepInOctree('c')).toBe(lets)
+      expect(!clouds.value[0].pos).toBe(lets)
+      expect(clouds.value[0].keptInOctree).toBe(lets || undefined)
+      expect(clouds.value[0].nrm === undefined).toBe(lets)
+      // Saved once, as it is kept: never with the arrays it has let go.
+      expect(saved).toEqual(lets ? [false] : [])
+      expect(worker.buildLod).toHaveBeenCalledTimes(lets ? 1 : 0)
+    } finally {
+      reset()
+    }
+  })
+
+  // As after an earlier session whose build was cut off, or failed.
+  it('that comes with its arrays is kept in its octree in the background, however small', async () => {
+    const saved = kept()
+    try {
+      const { clouds } = setup({ id: 'none', kind: 'sparse' })
+      clouds.value = [computed()]
+      await vi.waitFor(() => expect(clouds.value[0].pos).toBeNull())
+      expect(saved).toEqual([false])
+    } finally {
+      reset()
+    }
+  })
+
+  // The mask is one answer a point of the arrays the view drew, in their order.
+  it('takes a selection on the arrays it was drawn on, and refuses it once they are gone', async () => {
+    const saved = kept()
+    const drawn = Float32Array.from([1, 1, 1, 2, 2, 2])
+    worker.editCloud = vi.fn(async ({ clouds: [c], settings }) => {
+      expect(Object.keys(settings)).toEqual(['mask', 'keepSelected'])
+      return { cloud: { kind: 'dense', count: 1, pos: c.pos.slice(3), col: null } }
+    })
+    try {
+      const { clouds, store } = setup(computed({ pos: drawn }))
+      const log = vi.fn()
+      const edits = createCloudEdits({
+        clouds,
+        selectedCloudId: ref(null),
+        reconStatus: ref('idle'),
+        log,
+        makeCloudId: () => 'edited',
+        save: async () => {},
+        withCloudPoints: store.withCloudPoints,
+      })
+      const settings = { mask: Uint8Array.of(0, 1), drawnOn: drawn, keepSelected: true }
+      const made = await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings })
+      // The points as drawn, not as the octree would order them.
+      expect(worker.editCloud.mock.calls[0][0].clouds[0].pos).toEqual(drawn)
+      expect(made.count).toBe(1)
+
+      await store.keepInOctree('c')
+      expect(clouds.value[0].pos).toBeNull()
+      const again = { mask: Uint8Array.of(0, 1), drawnOn: drawn, keepSelected: true }
+      expect(await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: again })).toBeNull()
+      expect(worker.editCloud).toHaveBeenCalledOnce()
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('select again'), 'warn', 'Products')
+      expect(saved.length).toBeGreaterThan(0)
+    } finally {
+      reset()
+    }
+  })
+
+  // A build that fails leaves the cloud as it was: its users go on with its arrays.
+  it('shares its build and the progress of it, and is not built again for each after a failure', async () => {
+    kept()
+    let fail, report
+    worker.buildLod = vi.fn(
+      (_, { onProgress }) =>
+        new Promise((_, reject) => {
+          report = onProgress
+          fail = reject
+        }),
+    )
+    try {
+      const { clouds, log, store } = setup(computed())
+      const first = store.buildCloudLod('c')
+      const heard = vi.fn()
+      const second = store.keepInOctree('c', heard)
+      await vi.waitFor(() => expect(worker.buildLod).toHaveBeenCalled())
+      report(1, 2, 'label', 0.5)
+      expect(heard).toHaveBeenCalled()
+      fail(new Error('no room'))
+      expect([await first, await second]).toEqual([null, false])
+      expect(await store.keepInOctree('c')).toBe(false)
+      expect(worker.buildLod).toHaveBeenCalledOnce()
+      expect(log).toHaveBeenCalledWith('Level of detail failed: no room', 'warn', 'Products')
+      expect(clouds.value[0].pos).toHaveLength(6)
+    } finally {
+      reset()
+    }
+  })
+
+  // The list's watcher starts the build before the dense run asks for it.
+  it('gets its octree as the last part of the dense run, which a Cancel there leaves with its numbers', async () => {
+    kept()
+    let report, end
+    worker.buildLod = vi.fn(
+      (_, { onProgress }) =>
+        new Promise((resolve) => {
+          report = onProgress
+          end = () => resolve({ points: 2, layout: { normals: true, attributes: [] }, dataFile: 'c.lod' })
+        }),
+    )
+    worker.densify = vi.fn(async () => ({ cloud: computed(), summary: { mergeCell: 0.5 } }))
+    try {
+      const { clouds, store } = setup({ id: 'none', kind: 'sparse' })
+      const denseSummary = ref({ mergeCell: 9 })
+      const map = { uuid: 'a', width: 1, height: 1, depth: new Float32Array(1), cost: new Float32Array(1) }
+      const run = createFusionRun({
+        cancelled: (err) => err?.name === 'AbortError',
+        denseSummary,
+        depthMapInput: async () => ({ streamed: false, maps: [{ ...map, rgb: new Uint8Array(3) }] }),
+        depthMaps: ref(new Map()),
+        images: ref([]),
+        log: vi.fn(),
+        mainSparseCloud: ref({}),
+        projects: { currentProjectId: 'p1', currentSceneType: null },
+        reconStatus: ref('idle'),
+        withRegion: (s) => s,
+        upsertDenseCloud: (made) => {
+          clouds.value.push({ ...computed(), ...made })
+          return clouds.value.at(-1)
+        },
+        keepInOctree: store.keepInOctree,
+        save: async () => {},
+      })
+      const bar = []
+      const densify = run.densify({ position: 'own' }, (done, total, label, fraction) => bar.push(fraction))
+      await vi.waitFor(() => expect(worker.buildLod).toHaveBeenCalled())
+      // Heard once the run waits for the build: past the fusion's share of its bar.
+      await vi.waitFor(() => {
+        report(1, 2, 'label', 0.5)
+        expect(bar.at(-1)).toBeGreaterThan(0.75)
+      })
+      worker.run.abort()
+      await densify
+      expect(denseSummary.value).toMatchObject({ mergeCell: 0.5 })
+      expect(clouds.value.at(-1)).toMatchObject({ id: 'c', count: 2 })
+      end()
+      await vi.waitFor(() => expect(clouds.value.at(-1).pos).toBeNull())
+    } finally {
+      reset()
+    }
+  })
+})
+
+// Such an edit goes into a new octree. Undone and redone, its cloud must still have it,
+// and the files must be held while only the history names them.
+describe('undo and redo of a selection edit that went into an octree', () => {
+  const layout = { offset: [0, 0, 0], scale: [1, 1, 1], colour: false, attributes: [] }
+  it.each([
+    ['a streamed cloud', {}],
+    ['a cloud kept in its octree', { keptInOctree: true }],
+  ])('keeps the octree of the edit of %s', async (_, kept) => {
+    worker.filesMissing = false
+    worker.transformLod = async ({ name }) => ({
+      points: 1,
+      layout,
+      dataFile: `${name}.lod`,
+      hierarchyFile: `${name}.hier`,
+    })
+    const source = { id: 'c', name: 'Big', kind: 'dense', count: 2, pos: null, lod: { ...lod, layout }, ...kept }
+    const { clouds, store } = setup(source)
+    const edits = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      save: async () => {},
+      editStreamedCloud: store.editStreamedCloud,
+    })
+    try {
+      await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: { selection: [{}], keepSelected: false } })
+      const made = clouds.value.find((c) => c.id === 'x').lod
+      await edits.undoCloudEdit()
+      expect(clouds.value.map((c) => c.id)).toEqual(['c'])
+      expect(edits.heldLodFiles()).toEqual([made.dataFile, made.hierarchyFile])
+      await edits.redoCloudEdit()
+      const redone = clouds.value.find((c) => c.id === 'x')
+      expect(redone.lod).toEqual(made)
+      expect(redone.keptInOctree).toBe(kept.keptInOctree)
+    } finally {
+      worker.filesMissing = true
+    }
+  })
+})
 
 describe('openCloudLod with unreadable octree files', () => {
   it('drops the octree of a resident cloud so it is drawn whole and rebuilt', async () => {

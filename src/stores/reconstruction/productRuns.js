@@ -15,7 +15,7 @@ import { gridGeometry } from '../../core/products/surface.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { photoGsd } from '../../core/products/photoGsd.js'
 import { pointView } from '../../core/products/pointView.ts'
-import { isStreamed } from '../../core/lod/streamed.js'
+import { isStreamed, isKeptInOctree } from '../../core/lod/streamed.js'
 import { regionContains, regionCopy } from '../../core/products/region.js'
 import {
   generateDem as workerGenerateDem,
@@ -108,6 +108,8 @@ export function createProductRuns({
   // Runs a step with no octree build beside it (cloudLod.js). It may wait first, so a step
   // reads what it works on before it, and the user's clicks meanwhile change nothing.
   withLodBuildsHeld = (step) => step(),
+  // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
+  holdCloudPoints = (_, run) => run(() => (cloud) => cloud),
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
   // logged as one, the status back to idle — not an error.
@@ -144,6 +146,9 @@ export function createProductRuns({
       ? src.count * DEM_POINT_BYTES + DEM_ONE_BLOCK_BYTES
       : src.count * DEM_STAGE_BYTES_PER_POINT
     const fitsMemory = src.count <= MAX_FLOAT64_XYZ_POINTS && stageBytes <= budgetBytes
+    const classesKnown =
+      !!src.attributes?.classification ||
+      (isKeptInOctree(src) && !!src.lod.layout?.attributes?.some((a) => a.name === 'classification'))
     const fromOctree =
       isStreamed(src) ||
       (!fitsMemory &&
@@ -151,7 +156,7 @@ export function createProductRuns({
         // Only a saved project has where to build an octree.
         isPersisting() &&
         src.kind === 'dense' &&
-        (!classified || !!src.attributes?.classification))
+        (!classified || classesKnown))
     return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / DEM_POINT_BYTES) }
   }
 
@@ -185,10 +190,33 @@ export function createProductRuns({
     )
   }
 
-  const generateDem = (settings = {}, onProgress) =>
-    withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress))
+  // A cloud kept in its octree alone that the run grids from memory is read once the run
+  // has decided so (demStagePlan). The DEM reads positions alone (and the classes it picks
+  // by). Where every point is gridded, the array read is the one gridded, and the step counts
+  // it as that; where a Region or classes leave points out, the copy of those kept stands
+  // beside it, so it is held on the page before the step takes its allowance, as a cloud in
+  // memory is. That hold is taken only for a run that will read: asked with what the step is
+  // about to get, demStagePlan's answer in the step can differ only towards the octree (a
+  // smaller allowance, or the block lists beside the points), where nothing is read.
+  const demWant = (classes) => ({
+    colour: false,
+    normals: false,
+    attributes: classes ? ['classification'] : [],
+    wide: true,
+  })
+  const generateDem = (settings = {}, onProgress) => {
+    const classes = demPointClasses(settings)
+    const cloud = (classes ? groundSource.value : demSource.value)?.cloud
+    const handedOn = !classes && !!cloud && !regionOf(cloud)
+    const reads = handedOn || (!!cloud && !demStagePlan(cloud, stepSettings(settings), !!classes).fromOctree)
+    return holdCloudPoints(
+      reads ? [cloud] : [],
+      (read) => withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, read)),
+      { ...demWant(classes), heldByStep: handedOn },
+    )
+  }
 
-  async function runDemStage(step, onProgress) {
+  async function runDemStage(step, onProgress, read) {
     const settings = step.settings
     const tRun = performance.now()
     const sparse = mainSparseCloud.value
@@ -202,8 +230,8 @@ export function createProductRuns({
       return
     }
     // Single source of truth for "which cloud" — the same getter the modal shows.
-    const source = classes ? groundSource.value : demSource.value
-    if (!source) {
+    const picked = classes ? groundSource.value : demSource.value
+    if (!picked) {
       log(
         classes
           ? `${label}: classify the points of a dense cloud first (Tools ▸ Point Cloud ▸ Classify points)`
@@ -213,14 +241,13 @@ export function createProductRuns({
       )
       return
     }
-    const src = source.cloud
     log(
-      `DEM: source is the ${source.kind} cloud` +
-        `${source.name ? ` "${source.name}"` : ''} (${source.count.toLocaleString('en')} points)` +
-        (source.kind === 'sparse'
+      `DEM: source is the ${picked.kind} cloud` +
+        `${picked.name ? ` "${picked.name}"` : ''} (${picked.count.toLocaleString('en')} points)` +
+        (picked.kind === 'sparse'
           ? ' — cells are interpolated from tie points; build a dense cloud for a true surface'
           : ''),
-      source.kind === 'sparse' ? 'warn' : 'info',
+      picked.kind === 'sparse' ? 'warn' : 'info',
       'Products',
     )
     // Resolve the target frame through THE resolver — never independently. A
@@ -235,10 +262,25 @@ export function createProductRuns({
         'Products',
       )
     }
-    const stage = demStagePlan(src, settings, !!classes, await demGridInBlocks(src, settings, !!classes))
-    const region = regionOf(src)
+    const stage = demStagePlan(
+      picked.cloud,
+      settings,
+      !!classes,
+      await demGridInBlocks(picked.cloud, settings, !!classes),
+    )
+    const region = regionOf(picked.cloud)
     if (region && settings.extent !== 'all')
       log('DEM: the Region bounds the extent, so every point inside it is gridded', 'info', 'Products')
+    // The picked cloud with its arrays, where the run grids them.
+    let cloud = picked.cloud
+    if (!stage.fromOctree) {
+      // The array about to be read, where it is the one gridded (held before it is made).
+      const bytes = picked.count * DEM_STAGE_BYTES_PER_POINT
+      if (isKeptInOctree(cloud) && !classes && !region && !step.reserve(bytes)) throw step.refusal(bytes, 'dem')
+      cloud = (await read())(cloud)
+    }
+    const source = { ...picked, cloud }
+    const src = source.cloud
     return withLodBuildsHeld(
       () =>
         buildDem({ step, settings, tRun, sparse, source, classes, what, label, resolved, stage, region }, onProgress),
@@ -278,7 +320,9 @@ export function createProductRuns({
       if (steps.length) onProgress?.(0, 1, msg('progress.label.readingOctree'), 0, 'read', steps)
       const gridProgress = progressShare(onProgress, readShare, 1 - readShare, 'grid')
       let staged
-      step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
+      // Positions read for this run are handed to the grid as they are: already held.
+      const own = !!src.readCopy && !inside
+      if (!own) step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
         // From the octree (core/lod): down to half the cell size when one is set (finer
         // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
@@ -349,6 +393,7 @@ export function createProductRuns({
           budgetBytes,
           inside,
           shared,
+          own,
         })
       if (cls)
         log(
@@ -483,7 +528,9 @@ export function createProductRuns({
   // built in, but there may be no DEM at all now. It's resolved exactly as
   // generateDem does, so the two products stay co-registered.
   // `quiet`: no log lines (the dialogs' size estimate builds the same payload).
-  async function orthoSurfacePayload(settings, resolved, { quiet = false } = {}) {
+  // `read`: of the cloud arrays a run holds (holdCloudPoints). Without it, as for a dialog's
+  // estimate, nothing is read whole: a cloud without arrays is sampled from its octree.
+  async function orthoSurfacePayload(settings, resolved, { quiet = false, read = null } = {}) {
     const log = quiet ? () => {} : logLine
     const id = settings.surface ?? 'dem'
     const opt = orthoSurfaces.value.find((s) => s.id === id)
@@ -542,11 +589,20 @@ export function createProductRuns({
     }
     const surfSettings = { gsd: settings.surfaceGsd > 0 ? settings.surfaceGsd : 0, extent: settings.extent ?? 'core' }
 
+    // Taken before the cloud is read: what the user changes meanwhile is for the next run.
+    const cameras = [...sparseCameras.value.entries()].map(([uuid, cam]) => ({
+      uuid,
+      R: cam.R.map((r) => [...r]),
+      t: [...cam.t],
+      K: { ...cam.K },
+    }))
+    const m = id === 'mesh' ? meshCloud.value : null
+
     // Point sample from the densest cloud: the plane's fit input, and the local
     // frame's origin/PCA fallback. Subsampled — a plane needs spread, not every
     // point, and 25 M boxed {x,y,z} in the worker is the OOM we avoid everywhere.
-    // A streamed cloud has no positions in memory (pos: null): its sample is read
-    // from the octree's coarse levels instead.
+    // A streamed cloud has no positions in memory (pos: null): its sample is read from the
+    // octree's coarse levels instead, as is that of a kept cloud no run has read.
     const src = demSource.value
     const cloud = src?.cloud ?? null
     const total = src?.count ?? 0
@@ -564,7 +620,7 @@ export function createProductRuns({
     }
     let pos = new Float64Array(0),
       n = 0
-    if (cloud && isStreamed(cloud)) {
+    if (cloud && (isStreamed(cloud) || (!read && !cloud.pos && cloud.lod))) {
       if (!extractCloudPoints) {
         log('Orthophoto: the point cloud is streamed from its octree and cannot be sampled here', 'warn', 'Products')
         return null
@@ -573,31 +629,25 @@ export function createProductRuns({
         const { cloud: flat } = await extractCloudPoints(cloud, { fields: 'xyz', maxPoints: MAX_FIT })
         ;({ pos, n } = strided(flat.pos, flat.count))
       } catch (err) {
-        log(`Orthophoto: reading a sample of the streamed cloud failed: ${err?.message ?? err}`, 'error', 'Products')
+        log(`Orthophoto: reading a sample of the cloud's octree failed: ${err?.message ?? err}`, 'error', 'Products')
         return null
       }
     } else if (cloud) {
-      const srcPos = cloud.kind === 'dense' ? cloud.pos : cloud.points?.pos
-      if (srcPos) ({ pos, n } = strided(srcPos, total))
+      const sample = (of) => {
+        const srcPos = cloud.kind === 'dense' ? of(cloud).pos : cloud.points?.pos
+        if (srcPos) ({ pos, n } = strided(srcPos, total))
+      }
+      sample(read ? await read() : (c) => c)
     }
     // A mesh surface with no cloud to sample: its own vertices place the frame.
-    if (!n && id === 'mesh' && meshCloud.value?.pos) {
-      const m = meshCloud.value
+    if (!n && m?.pos) {
       ;({ pos, n } = strided(m.pos, m.nVerts ?? Math.floor(m.pos.length / 3)))
     }
     if (id !== 'mesh' && n < 3) {
       log('Orthophoto: a plane surface needs a point cloud to fit — build or import one first', 'warn', 'Products')
       return null
     }
-    const cameras = [...sparseCameras.value.entries()].map(([uuid, cam]) => ({
-      uuid,
-      R: cam.R.map((r) => [...r]),
-      t: [...cam.t],
-      K: { ...cam.K },
-    }))
-
     if (id === 'mesh') {
-      const m = meshCloud.value
       log(
         `Orthophoto: surface is the mesh "${m.name ?? 'mesh'}" ` + `(${m.count.toLocaleString('en')} triangles)`,
         'info',
@@ -638,8 +688,7 @@ export function createProductRuns({
   // Ortho ▸ Auto: kept per model and frame, so the dialog's readout and the run get the
   // same number. `surface`: orthoSurfacePayload's (a DEM's grid carries its frame).
   let photoGsdMemo = { key: null, value: null }
-  function orthoPhotoGsd(surface) {
-    const sparse = mainSparseCloud.value
+  function orthoPhotoGsd(surface, sparse = mainSparseCloud.value) {
     const points = sparse?.points
     const spec = surface?.kind === 'dem' ? surface.grid?.frame : surface?.frame
     if (!points?.length || !points.vstart || !spec) return null
@@ -655,7 +704,7 @@ export function createProductRuns({
           )
     let value
     try {
-      value = photoGsd(sparseCameras.value, points, (p) => frame.fromSfm(p))
+      value = photoGsd(sparse.cameras, points, (p) => frame.fromSfm(p))
     } catch {
       value = null
     }
@@ -666,10 +715,21 @@ export function createProductRuns({
   // Orthorectify a surface using the cached depth maps (occlusion via their depth
   // planes, colour from their RGB planes). Needs depth maps and a surface — which
   // is a DEM only when the user picks one (see orthoSurfaces).
-  const generateOrtho = (settings = {}, onProgress) =>
-    withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress))
+  // A plane or mesh surface is placed by a sample of the cloud: a cloud kept in its octree
+  // is read for it before the step takes its allowance.
+  const generateOrtho = (settings = {}, onProgress) => {
+    const cloud = demSource.value?.cloud
+    const sampled = (settings.surface ?? 'dem') !== 'dem' && !!cloud
+    return holdCloudPoints(
+      sampled ? [cloud] : [],
+      (read) =>
+        withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress, read)),
+      // The sample places the surface: positions alone.
+      { colour: false, normals: false, attributes: [] },
+    )
+  }
 
-  async function runOrthoStage(step, onProgress) {
+  async function runOrthoStage(step, onProgress, read) {
     const settings = step.settings
     const tRun = performance.now()
     const projectId = projects.currentProjectId,
@@ -699,12 +759,12 @@ export function createProductRuns({
     // Only a photo with a map gives colour.
     warnPhotosLeftOut?.('Orthophoto', 'Products')
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
-    const surface = await orthoSurfacePayload(settings, resolved)
-    if (!surface) return
     // The source photo per map, for full-resolution colour (the depth maps then only
     // decide visibility): the same image + frame-model join dense used to build them.
     const imgByUuid = new Map(images.value.map((im) => [im.uuid, im]))
     const frameModel = frameModelFor.value
+    const surface = await orthoSurfacePayload(settings, resolved, { read })
+    if (!surface) return
     return withLodBuildsHeld(() =>
       buildOrtho(
         { step, settings, tRun, sparse, stillCurrent, streamed, maps, imgByUuid, frameModel, resolved, surface },
@@ -775,7 +835,7 @@ export function createProductRuns({
           surface,
           maps: mapsPayload,
           streamed,
-          settings: { ...settings, memBudgetBytes, photoGsd: orthoPhotoGsd(surface) },
+          settings: { ...settings, memBudgetBytes, photoGsd: orthoPhotoGsd(surface, sparse) },
           images: photos,
         },
         step,
@@ -1323,7 +1383,8 @@ export function createProductRuns({
   async function demSample(src, classes) {
     const r = regionOf(src)
     const inRegion = r ? (x, y, z) => regionContains(r, x, y, z) : null
-    if (isStreamed(src)) {
+    // A cloud with no arrays (streamed, or kept in its octree) is sampled by the octree.
+    if (!src.pos && src.lod) {
       if (!extractCloudPoints) return null
       const { cloud: flat, plan } = await extractCloudPoints(src, {
         classes,

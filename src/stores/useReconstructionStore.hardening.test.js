@@ -8,7 +8,12 @@ import { useSensorsStore } from './useSensorsStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
 import { forgetRuns } from '../utils/opfs/runs.js'
-import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
+import {
+  discardAllPersistenceFailures,
+  flushPersistence,
+  persistenceFailures,
+  retryPersistence,
+} from '../utils/persistence.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
@@ -19,6 +24,9 @@ import { toasts } from '../composables/useToasts.js'
 import { useLog } from '../composables/useLog.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 import { _resetGpuForTests } from './gpuStep.js'
+import { cloudFileBlob } from '../composables/exports/clouds.js'
+import { memoryOctree } from '../core/lod/octree.testutil.js'
+import { makeLodOps } from '../workers/ops/lod.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -684,6 +692,180 @@ describe('a step that waits for an octree build to stop', () => {
     await running
     await vi.waitFor(() => expect(store.clouds.find((c) => c.id === 'built').lod).toBeTruthy())
     for (const spy of [...spies, worker]) spy.mockRestore()
+  })
+})
+
+// A computed cloud lets its arrays go once its octree holds them, whenever that is: a run
+// that began with them goes on with them.
+describe('a cloud that lets its arrays go during a run', () => {
+  const eye = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  const points = () => new Float32Array([1, 2, 3])
+  const stopped = () => Object.assign(new Error('enough'), { name: 'AbortError' })
+  const computed = () => ({
+    id: 'one',
+    name: 'one',
+    kind: 'dense',
+    createdAt: 1,
+    count: 1,
+    pos: points(),
+    col: new Uint8Array(3),
+    nrm: new Float32Array([0, 0, 1]),
+    attributes: { classification: new Uint8Array(1) },
+  })
+  // A store with that cloud in a saved project, and its octree build under way: it ends
+  // when `finish` is called, also where a step has asked it to stop by then.
+  async function building() {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'steps'
+    const images = useImagesStore()
+    images.images = [{ id: 'a', uuid: 'a', name: 'a.jpg', meta: { width: 1000, height: 1000 } }]
+    const store = useReconstructionStore()
+    let finish, signal
+    vi.spyOn(images, 'whenComputeReady').mockResolvedValue()
+    vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} })
+    vi.spyOn(opfs, 'lodDir').mockResolvedValue({ removeEntry: async () => {} })
+    vi.spyOn(opfs, 'pruneLodFiles').mockResolvedValue(0)
+    vi.spyOn(workers, 'buildLod').mockImplementation((_, options) => {
+      signal = options.signal
+      const layout = { normals: true, attributes: [{ name: 'classification', type: 'uint8' }] }
+      return new Promise((resolve) => (finish = () => resolve({ points: 1, layout, dataFile: 'one.lod' })))
+    })
+    store.clouds = [
+      {
+        id: 's',
+        name: 's',
+        kind: 'sparse',
+        createdAt: 1,
+        cameras: new Map([['a', { R: eye, t: [0, 0, 0], K: { fx: 1000, fy: 1000, cx: 500, cy: 500 } }]]),
+        points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: [['a', 0]] }]),
+      },
+      computed(),
+    ]
+    store.mainSparseId = 's'
+    store.selectCloud('one')
+    const built = store.buildCloudLod('one')
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    const cloud = () => store.clouds.find((c) => c.id === 'one')
+    const release = async () => {
+      finish()
+      await built
+      expect(cloud().pos).toBeNull()
+    }
+    return { store, cloud, release, stopping: () => vi.waitFor(() => expect(signal.aborted).toBe(true)) }
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it.each([
+    ['a DEM', 'generateDem', (s) => s.generateDem({ crs: 'local' }), (input) => Array.from(input.points.pos)],
+    ['a mesh', 'meshPrepare', (s) => s.generateMesh({}), (input) => Array.from(input.dense.pos)],
+  ])('%s waits for the build to stop, and is made from them', async (_, op, start, got) => {
+    const { store, release, stopping } = await building()
+    const worker = vi.spyOn(workers, op).mockRejectedValue(stopped())
+    const running = start(store)
+    await stopping()
+    expect(worker).not.toHaveBeenCalled()
+    await release()
+    await running
+    expect(got(worker.mock.calls[0][0])).toEqual([1, 2, 3])
+  })
+
+  it('an edit that was at work keeps the points for what it makes', async () => {
+    const { store, release } = await building()
+    let answer
+    const worker = vi.spyOn(workers, 'editCloud').mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const running = store.editClouds({ mode: 'classify-ground', sourceIds: ['one'], settings: {} })
+    await vi.waitFor(() => expect(worker).toHaveBeenCalled())
+    await release()
+    answer({ cloud: { count: 1, attributes: { classification: new Uint8Array([2]) } } })
+    const made = await running
+    expect(Array.from(made.pos)).toEqual([1, 2, 3])
+    expect(Array.from(made.nrm)).toEqual([0, 0, 1])
+  })
+
+  it('an export that was at work writes them', async () => {
+    const { cloud, release } = await building()
+    const worker = vi.spyOn(workers, 'exportCloudFile').mockResolvedValue({ blob: new Blob() })
+    let frame
+    const exportSimilarity = () => new Promise((resolve) => (frame = resolve))
+    const running = cloudFileBlob(
+      cloud(),
+      { format: 'ply', applyGeoref: true, includeColor: true },
+      { exportSimilarity, log: () => {} },
+    )
+    await vi.waitFor(() => expect(frame).toBeTypeOf('function'))
+    await release()
+    frame({ sim: null, unit: 'model', crs: null, source: null })
+    await running
+    expect(Array.from(worker.mock.calls[0][0].cloud.pos)).toEqual([1, 2, 3])
+  })
+})
+
+// A DEM of a kept cloud: its store, with the octree in memory and every point ground.
+describe('a DEM of a cloud kept in its octree', () => {
+  const n = 200_000
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) =>
+    i % 3 === 0 ? (Math.floor(i / 3) % 500) / 10 : i % 3 === 1 ? Math.floor(i / 1500) / 10 : 1,
+  )
+  let store, worker
+  beforeEach(async () => {
+    const attributes = { classification: new Uint8Array(n).fill(2) }
+    const octree = await memoryOctree({ count: n, pos, attributes }, { leafMax: 20_000 })
+    const lod = { ...octree.lod, dataFile: 'k.lod', hierarchyFile: 'k.hier' }
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'kept'
+    store = useReconstructionStore()
+    const files = { 'k.lod': octree.files.data, 'k.hier': octree.files.hierarchy }
+    vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} })
+    vi.spyOn(opfs, 'loadLodFile').mockImplementation(async (_, name) => files[name])
+    vi.spyOn(workers, 'readLodRun').mockImplementation(
+      async (input) => (await makeLodOps().readLodRun([input], {})).result,
+    )
+    vi.spyOn(workers, 'extractLod').mockImplementation(
+      async (input) => (await makeLodOps().extractLod([input], { emit: () => {} })).result,
+    )
+    worker = vi
+      .spyOn(workers, 'generateDem')
+      .mockRejectedValue(Object.assign(new Error('enough'), { name: 'AbortError' }))
+    const kept = { id: 'k', name: 'k', kind: 'dense', createdAt: 1, cameras: new Map(), count: n, pos: null, col: null }
+    // (a Region is set on the sparse model)
+    const points = SparsePoints.fromRecords([{ x: 0, y: 0, z: 1, views: [] }])
+    const sparse = { id: 's', name: 's', kind: 'sparse', createdAt: 1, cameras: new Map(), points }
+    store.clouds = [sparse, { ...kept, lod, keptInOctree: true }]
+    store.mainSparseId = 's'
+    store.selectCloud('k')
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  // Positions that fit the budget once: the array read is the one gridded.
+  it('grids every point where its positions fit the budget', async () => {
+    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes: 32 * n })
+    expect(worker.mock.calls[0][0].points.count).toBe(n)
+  })
+
+  // A cloud too large to be read whole: nothing of it is held, and none is refused.
+  it.each([
+    ['with a Region', {}, { min: [-1, -1, 0], max: [60, 20, 2] }],
+    ['of chosen classes', { points: 'ground' }, null],
+  ])('%s, over the budget, is gridded from the octree', async (_, settings, region) => {
+    const memory = await import('./memory.js')
+    memory.setMemoryRuntime(() => ({ memBudgetBytes: 16 * n, ramBudgetBytes: 16 * n }))
+    try {
+      if (region) expect(store.setRegion(region)).toBe(true)
+      await store.generateDem({ crs: 'local', ...settings })
+      expect(workers.extractLod).toHaveBeenCalled()
+      expect(workers.readLodRun).not.toHaveBeenCalled()
+      expect(worker).toHaveBeenCalled()
+    } finally {
+      memory.setMemoryRuntime(() => ({}))
+    }
   })
 })
 
@@ -1422,6 +1604,28 @@ it('retries a failed save with the model as it is, also where a file it would re
     [1, 2, 3],
     [4, 5, 6],
   ])
+  vi.unstubAllGlobals()
+})
+
+it('says so when a cloud cannot be written, and leaves the saved model as it was', async () => {
+  const root = memoryDirectory()
+  vi.stubGlobal('navigator', storageNavigator(root))
+  setActivePinia(createPinia())
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.currentProjectId = 'broken'
+  const store = useReconstructionStore()
+  store.importCloud({ count: 1, pos: new Float64Array([1, 2, 3]) }, 'first.las')
+  await vi.waitFor(async () => expect((await opfs.loadReconstruction('broken'))?.clouds).toHaveLength(1))
+  const [cloud] = store.clouds
+  cloud.pos = null
+  store.renameCloud(cloud.id, 'renamed')
+  // What the "Unsaved changes" card shows.
+  await vi.waitFor(() =>
+    expect(persistenceFailures.value.map((f) => f.error.message).join()).toContain('neither its points nor an octree'),
+  )
+  expect((await opfs.loadReconstruction('broken')).clouds[0].name).not.toBe('renamed')
+  discardAllPersistenceFailures()
   vi.unstubAllGlobals()
 })
 

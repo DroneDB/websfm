@@ -3,9 +3,10 @@
 //
 // Moved verbatim from the store: everything it shares comes in by name.
 
-import { toRaw } from 'vue'
+import { shallowRef, toRaw } from 'vue'
 import { meshSteps, progressShare } from '../../core/runSteps.js'
 import { meshDepthBasis, tileTask } from '../../core/products/mesh.js'
+import { hasNormals, isKeptInOctree } from '../../core/lod/streamed.js'
 import { regionContains } from '../../core/products/region.js'
 import {
   POOL_SIZE,
@@ -48,27 +49,53 @@ export function createMeshRun({
   upsertMeshCloud,
   // As in productRuns.js: it may wait, so the run reads its inputs before it.
   withLodBuildsHeld = (step) => step(),
+  // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
+  holdCloudPoints = (_, run) => run(() => (cloud) => cloud),
+  extractCloudPoints = null,
 }) {
   // Build Mesh ▸ Auto depth's inputs for the dialog (core/products/mesh.js meshDepthBasis):
-  // a strided sample of the source, clipped by the Region as generateMesh clips it, with
-  // the fusion merge cell as spacing (0 for an imported cloud, whose spacing the run
-  // estimates). Kept per cloud, region and spacing; null without a resident source.
+  // a sample of the source, clipped by the Region as generateMesh clips it, with the
+  // fusion merge cell as spacing (0 for an imported cloud, whose spacing the run
+  // estimates). Kept per cloud, region and spacing; null where there is no sample: a cloud
+  // streamed from its octree, or one kept in it until its sample has been read.
   const DEPTH_SAMPLE = 200_000
   let depthBasisMemo = { key: null, value: null }
+  // The sample of a cloud kept in its octree (core/lod/streamed.js): its coarse levels,
+  // read once and again when the cloud is another one.
+  const keptSample = shallowRef(null) // { key, pos }
+  let keptSampleWanted = null
+  function sampleOfKept(cloud) {
+    const key = `${cloud.id}:${cloud.createdAt}:${cloud.count}`
+    if (keptSample.value?.key === key) return keptSample.value.pos
+    if (extractCloudPoints && keptSampleWanted !== key) {
+      keptSampleWanted = key
+      extractCloudPoints(cloud, { fields: 'xyz', maxPoints: DEPTH_SAMPLE }).then(
+        ({ cloud: flat }) => (keptSample.value = { key, pos: flat.pos }),
+        (err) => {
+          // Asked for again the next time.
+          keptSampleWanted = null
+          log(`Mesh: no sample of "${cloud.name}" for the dialog: ${err?.message ?? err}`, 'debug', 'Products')
+        },
+      )
+    }
+    return null
+  }
   function meshDepthInputs(sourceId) {
     const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
     const dense = pick ? clouds.value.find((c) => c.id === pick.id) : null
-    if (!dense?.pos || !(dense.count > 0)) return null
+    if (!(dense?.count > 0) || !(dense.pos || isKeptInOctree(dense))) return null
     const region = dense.imported ? null : activeRegion()
     const spacing = dense.imported ? 0 : (denseSummary.value?.mergeCell ?? 0)
     const key = JSON.stringify([dense.id, dense.count, region, spacing])
     if (depthBasisMemo.key === key) return depthBasisMemo.value
-    const pos = toRaw(dense.pos)
-    const stride = Math.max(1, Math.ceil(dense.count / DEPTH_SAMPLE))
-    const sample = new Float64Array(Math.ceil(dense.count / stride) * 3)
+    const pos = dense.pos ? toRaw(dense.pos) : sampleOfKept(dense)
+    if (!pos) return null
+    const length = pos.length / 3
+    const stride = Math.max(1, Math.ceil(length / DEPTH_SAMPLE))
+    const sample = new Float64Array(Math.ceil(length / stride) * 3)
     let m = 0
     let seen = 0
-    for (let i = 0; i < dense.count; i += stride) {
+    for (let i = 0; i < length; i += stride) {
       seen++
       const x = pos[i * 3],
         y = pos[i * 3 + 1],
@@ -95,15 +122,28 @@ export function createMeshRun({
   // step's working memory.
   // `heldWithin`: a budget that is one step's working memory has never been the tiles' alone.
   // The texture's it has been, so that keeps what a run of its own would get.
+  // The arrays of a source kept in its octree are held from before the step takes its
+  // allowance, as those of a cloud in memory are.
   const generateMesh = (settings = {}, onProgress) => {
-    const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
-    const options = { source: 'Products', heldWithin: true, takesFree: true }
-    return withMemoryStep('mesh', settings, options, (step) =>
-      runMesh(step, { memBudgetBytes, ramBudgetBytes }, onProgress),
-    )
+    const source = pickSource(settings.sourceId)
+    const run = (read) => {
+      const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
+      const options = { source: 'Products', heldWithin: true, takesFree: true }
+      return withMemoryStep('mesh', settings, options, (step) =>
+        runMesh(step, { memBudgetBytes, ramBudgetBytes }, read, onProgress),
+      )
+    }
+    // A mesh takes positions, colours and normals, no attribute.
+    return holdCloudPoints(source ? [source] : [], run, { attributes: [] })
   }
 
-  async function runMesh(step, textureBudget, onProgress) {
+  // The cloud a mesh run takes: `sourceId`'s when given, else `meshSource`.
+  function pickSource(sourceId) {
+    const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
+    return pick ? (clouds.value.find((c) => c.id === pick.id) ?? null) : null
+  }
+
+  async function runMesh(step, textureBudget, read, onProgress) {
     const tRun = performance.now()
     // replaceMain: Mesh ▸ Replace the main mesh (where the mesh goes, not how it is built).
     // texture: Texture Mesh's run settings (Build Mesh ▸ Texture), or null for vertex
@@ -112,9 +152,8 @@ export function createMeshRun({
     // The budget is this run's alone: the mesh's record keeps the settings without it.
     const meshSettings = withoutBudget(given)
     const texture = textureAsked && { ...textureAsked, ...budgetWithin(step.settings), ...textureBudget }
-    const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
-    const dense = pick ? clouds.value.find((c) => c.id === pick.id) : null
-    if (!dense?.count) {
+    const picked = pickSource(sourceId)
+    if (!picked?.count) {
       log(
         sourceId != null
           ? 'Mesh: the chosen dense cloud is gone or has no normals'
@@ -124,7 +163,7 @@ export function createMeshRun({
       )
       return
     }
-    if (!dense.nrm || dense.nrm.length < dense.count * 3) {
+    if (!hasNormals(picked)) {
       log(
         'Mesh: the dense cloud has no per-point normals — build it again (Reconstruct ▸ Dense Model) or estimate them (Tools ▸ Point Cloud ▾ ▸ Estimate normals…)',
         'warn',
@@ -135,19 +174,21 @@ export function createMeshRun({
     // The fusion merge cell is the sample spacing of the clouds fused in this project's
     // frame — the computed cloud and its edits. An imported cloud (or an edit of one)
     // has its own spacing, which the worker estimates.
-    const mergeCell = dense.imported ? 0 : (denseSummary.value?.mergeCell ?? 0)
+    const mergeCell = picked.imported ? 0 : (denseSummary.value?.mergeCell ?? 0)
     log(
-      `Mesh: source "${dense.name ?? 'Dense'}" (${dense.count.toLocaleString('en')} points` +
-        `${dense.derived ? ', edited' : ''}${dense.imported ? ', imported' : ''})`,
+      `Mesh: source "${picked.name ?? 'Dense'}" (${picked.count.toLocaleString('en')} points` +
+        `${picked.derived ? ', edited' : ''}${picked.imported ? ', imported' : ''})`,
       'info',
       'Products',
     )
-    const clipped = clipToRegion(dense, 'Mesh')
+    const region = activeRegion()
+    const photos = mainSparseCloud?.value?.cameras?.size ?? 0
+    const dense = (await read())(picked)
+    const clipped = clipToRegion(dense, 'Mesh', region)
     if (clipped && !clipped.count) {
       log('Mesh: no point of the source lies inside the region', 'warn', 'Products')
       return
     }
-    const photos = mainSparseCloud?.value?.cameras?.size ?? 0
     return withLodBuildsHeld(() =>
       buildMesh({ step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
     )

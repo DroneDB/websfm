@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs'
 // Disable in the image list (core/imageEnabled.js): the photo keeps its pose, the next
 // depth map run leaves it out, and the flag is saved. Tools ▸ Images ▾ ▸ Reduce overlap
 // disables the photos it does not need the same way. The project is the format fixture
-// (tests/fixtures/projects/v1000: five photos with a sparse model), as in run-resume.spec.js.
-const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
+// (tests/fixtures/projects/v1001: five photos with a sparse model), as in run-resume.spec.js.
+const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.goto('/')

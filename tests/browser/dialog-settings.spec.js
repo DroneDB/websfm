@@ -10,7 +10,7 @@ async function showEverything(dialog) {
 
 // A processing dialog keeps its settings (composables/useDialogSettings.js): it opens on
 // the last run's in this project, and a named preset brings a set back after Reset.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

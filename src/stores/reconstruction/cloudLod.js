@@ -1,9 +1,14 @@
 import { msg } from '../../core/i18n/msg.js'
-import { markRaw, shallowRef, watch } from 'vue'
+import { markRaw, shallowRef, toRaw, watch } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import {
   buildLod as workerBuildLod,
+  describeLodRange as workerDescribeLodRange,
+  distributeLodRange as workerDistributeLodRange,
+  splitLodChunk as workerSplitLodChunk,
   extractLod as workerExtractLod,
+  readLodRun as workerReadLodRun,
+  countLodRegion as workerCountLodRegion,
   exportLod as workerExportLod,
   transformLod as workerTransformLod,
   planLodEdit as workerPlanLodEdit,
@@ -19,8 +24,17 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
-import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
-import { isSharedArray, postableCopy } from '../../core/bigArray.js'
+import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
+import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
+import {
+  LOD_MIN_POINTS,
+  CHUNK_MAX,
+  CHUNK_BYTES_PER_POINT,
+  RANGE_MIN_POINTS,
+  distributeShared,
+} from '../../core/lod/build.js'
+import { bigArrayCaps, isSharedArray, postableCopy } from '../../core/bigArray.js'
+import { regionCopy } from '../../core/products/region.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -28,8 +42,18 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
-import { memoryNotice } from '../../core/memLedger.js'
-import { freeMemory, holdMemory, releaseMemory, reserveFor, showReduced } from '../memory.js'
+import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
+import { userError } from '../../core/i18n/msg.js'
+import {
+  freeMemory,
+  holdMemory,
+  registerHolder,
+  releaseMemory,
+  reserveFor,
+  showRefusal,
+  showReduced,
+  stepSettings,
+} from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool, each worker holding one tile at
@@ -169,9 +193,8 @@ export function createCloudLod({
     }
   }
 
-  async function prune() {
-    const pid = projectId()
-    if (!pid) return 0
+  // The octree files this tab has a use for.
+  function keptLodFiles() {
     const keep = new Set()
     for (const c of clouds.value) if (c.lod) for (const f of lodFileNames(c.lod)) keep.add(f)
     // Octrees an undo step can bring back (cloudEdits.js).
@@ -181,7 +204,46 @@ export function createCloudLod({
       keep.add(`${name}.hier`)
       keep.add(`${name}.copc.laz`)
     }
-    return opfs.pruneLodFiles(pid, keep, { building: building.size > 0 })
+    return keep
+  }
+  async function prune() {
+    const pid = projectId()
+    if (!pid) return 0
+    return opfs.pruneLodFiles(pid, keptLodFiles, { building: building.size > 0 })
+  }
+
+  // A computed dense cloud is kept in its octree alone once that holds its points, normals
+  // included: its arrays are let go, and what needs them reads them for as long as it runs
+  // (withCloudPoints). So a product is made from the same points however long ago the
+  // cloud was: never from the arrays the fusion handed over.
+  const toBeKept = (c) => c.kind === 'dense' && !c.imported && !c.derived && !!c.pos && c.count > 0 && !!projectId()
+
+  const octreeHolds = (c) =>
+    !!c.lod &&
+    !isCopcLod(c.lod) &&
+    c.lod.points === c.count &&
+    c.lod.cloudCreatedAt === (c.createdAt ?? null) &&
+    (!c.nrm || !!c.lod.layout?.normals) &&
+    Object.keys(c.attributes ?? {}).every((name) => c.lod.layout.attributes.some((a) => a.name === name))
+
+  function release(cloud) {
+    cloud.pos = null
+    cloud.col = null
+    delete cloud.nrm
+    delete cloud.attributes
+    cloud.keptInOctree = true
+  }
+
+  // → whether the cloud is now kept in its octree: its octree built, or waited for, and its
+  // arrays let go. It keeps them where no octree can be had (no saved project, a build that
+  // failed). The files are written first, then the saved model names them, and only then
+  // are the flat files of an earlier save removed: nothing is lost where this stops.
+  async function keepInOctree(cloudId, onProgress) {
+    // The list's own record: what is let go of through it is seen by the views.
+    const cloud = clouds.value.find((c) => c.id === cloudId)
+    if (!cloud || !toBeKept(cloud) || unbuildable.has(cloud)) return !!cloud && isKeptInOctree(cloud)
+    await withLodBuildsHeld(() => untilCancelled(buildCloudLod(cloud.id, onProgress)), { reads: cloud.id })
+    return isKeptInOctree(cloud)
   }
 
   // The octree's files: { data, hierarchy (null for a COPC file) }.
@@ -200,10 +262,97 @@ export function createCloudLod({
     for (const f of lodFileNames(meta)) await dir.removeEntry(f).catch(() => {})
   }
 
-  // An octree build over the pool: the points sorted into chunks (one worker: one pass over
-  // the source), then each chunk's subtree on any worker, one chunk at a time each. The
-  // chunks are the same on any pool and budget (core/lod/build.js CHUNK_MAX); the budget
-  // decides how many are built at once. `first(pool)` runs the op that reads the source
+  // Each item's job on a worker of the pool, one at a time each; the results in the items'
+  // order. `admits(item, running)`: whether it may start beside the running ones (one
+  // always runs). `round(running)`: after each round of starts. Every job started has
+  // ended before this returns or throws, and none starts after a failure or `signal`.
+  async function onPool(items, job, { signal, admits = () => true, round = () => {} } = {}) {
+    const results = new Array(items.length)
+    const idle = Array.from({ length: Math.min(POOL_SIZE, items.length) }, (_, w) => w)
+    const jobs = new Set(),
+      running = new Set()
+    let next = 0,
+      failure = null
+    async function run(index, worker) {
+      try {
+        results[index] = await job(items[index], index, worker)
+      } catch (err) {
+        failure ??= { err }
+      } finally {
+        running.delete(items[index])
+        idle.push(worker)
+      }
+    }
+    const start = () => {
+      while (!failure && !signal?.aborted && next < items.length && idle.length) {
+        if (jobs.size && !admits(items[next], running)) break
+        running.add(items[next])
+        const one = run(next++, idle.shift()).then(() => jobs.delete(one))
+        jobs.add(one)
+      }
+      round(running)
+    }
+    for (start(); jobs.size; start()) await Promise.race(jobs)
+    if (failure) throw failure.err
+    signal?.throwIfAborted()
+    return results
+  }
+
+  // A resident cloud's points sorted into chunks over the pool, each worker a range of
+  // them (`source(from, to)`: what it is handed). → as a pooled buildLod's answer
+  async function distributeOnPool(source, count, { tmpDir, name, signal }, onProgress) {
+    const n = Math.min(POOL_SIZE, Math.floor(count / RANGE_MIN_POINTS))
+    const ranges = Array.from({ length: n }, (_, i) => ({
+      from: Math.floor((i * count) / n),
+      to: Math.floor(((i + 1) * count) / n),
+    }))
+    const done = new Array(n).fill(0)
+    // What each range's worker is handed, made once: a copy, where the cloud's memory is
+    // not shared, goes to the first job, comes back with its answer and goes to the sort.
+    const handed = new Map() // range → it
+    const arraysOf = (cloud) => [cloud.pos, cloud.col, cloud.nrm, ...Object.values(cloud.attributes)]
+    const state = await distributeShared(ranges, {
+      each: (items, job) => onPool(items, job, { signal }),
+      describe: async (range, worker) => {
+        const cloud = source(range.from, range.to)
+        // (`tmpDir`, `name`: what watches the build tells it by, tests/bench/probe.js.)
+        const { cloud: back, ...described } = await workerDescribeLodRange(
+          { cloud, tmpDir, name },
+          { transfer: arraysOf(cloud), worker, background: true, signal },
+        )
+        handed.set(range, back)
+        return described
+      },
+      distribute: (range, frame, suffix, worker) => {
+        const cloud = handed.get(range)
+        handed.delete(range)
+        const i = ranges.indexOf(range)
+        return workerDistributeLodRange(
+          { cloud, frame, tmpDir, suffix },
+          {
+            onProgress: (d, t, label) => {
+              done[i] = d
+              const all = done.reduce((a, b) => a + b, 0)
+              onProgress?.(all, count, label, all / count)
+            },
+            transfer: arraysOf(cloud),
+            worker,
+            background: true,
+            signal,
+          },
+        )
+      },
+      split: (chunk, frame, worker) =>
+        workerSplitLodChunk({ chunk, frame, tmpDir }, { worker, background: true, signal }),
+    })
+    return { pooled: state }
+  }
+
+  // An octree build over the pool: the points sorted into chunks (a resident cloud over
+  // the pool too, distributeOnPool; else one worker, one pass over the source), then each
+  // chunk's subtree on any worker, one chunk at a time each. The chunks are the same on
+  // any pool and budget (core/lod/build.js CHUNK_MAX); the budget decides how many are
+  // built at once. `first(pool)` runs the op that reads the source
   // (buildLod or transformLod, with `pool` when the pool has more than one worker); when
   // it comes back with chunks, every worker builds the next one until none is left, and
   // one worker joins them into the data file. `report`: the log line's kind, as the op
@@ -247,48 +396,27 @@ export function createCloudLod({
     const chunkBar = progressShare(onProgress, readShare, chunkShare)
     const joinBar = progressShare(onProgress, readShare + chunkShare, 1 - readShare - chunkShare)
     const { chunks, ...state } = r.pooled
-    const n = chunks.length
     const total = chunks.reduce((a, c) => a + c.count, 0)
-    const parts = new Array(n)
-    const idle = Array.from({ length: Math.min(POOL_SIZE, n) }, (_, w) => w)
-    const jobs = new Set()
-    let next = 0,
-      built = 0,
-      points = 0, // of the chunks being built
-      workers = 0, // the most at once
-      failure = null
-    async function buildChunk(index, worker) {
-      const { count } = chunks[index]
-      try {
-        const part = await workerBuildLodChunk(
-          { tmpDir, state, chunk: chunks[index], index },
-          { worker, background, signal },
-        )
-        parts[index] = { index, ...part }
-        built += count
+    const pointsOfAll = (running) => [...running].reduce((a, c) => a + c.count, 0)
+    let built = 0,
+      workers = 0 // the most at once
+    const parts = await onPool(
+      chunks,
+      async (chunk, index, worker) => {
+        const part = await workerBuildLodChunk({ tmpDir, state, chunk, index }, { worker, background, signal })
+        built += chunk.count
         chunkBar(built, total, msg('progress.label.buildingOctree'), built / total)
-      } catch (err) {
-        failure ??= { err }
-      } finally {
-        points -= count
-        idle.push(worker)
-      }
-    }
-    const startChunks = () => {
-      while (!failure && !signal?.aborted && next < n && idle.length) {
-        const { count } = chunks[next]
-        if (jobs.size && (points + count) * CHUNK_BYTES_PER_POINT > memory.room()) break
-        points += count
-        const job = buildChunk(next++, idle.shift()).then(() => jobs.delete(job))
-        jobs.add(job)
-      }
-      workers = Math.max(workers, jobs.size)
-      memory.hold(points)
-    }
-    // Every worker's chunk has ended before this returns or throws: the caller removes
-    // the files they write.
-    for (startChunks(); jobs.size; startChunks()) await Promise.race(jobs)
-    if (failure) throw failure.err
+        return { index, ...part }
+      },
+      {
+        signal,
+        admits: (chunk, running) => (pointsOfAll(running) + chunk.count) * CHUNK_BYTES_PER_POINT <= memory.room(),
+        round: (running) => {
+          workers = Math.max(workers, running.size)
+          memory.hold(pointsOfAll(running))
+        },
+      },
+    )
     signal?.throwIfAborted()
     memory.hold(CHUNK_MAX)
     return workerFinishLodPool(
@@ -303,17 +431,29 @@ export function createCloudLod({
   }
 
   // → the cloud's new `lod` metadata, or null (refused, failed). A second call while the
-  // cloud's build runs (an export waiting for the background build) shares that build.
+  // cloud's build runs (an export waiting for the background build) shares that build,
+  // and hears its progress from then on.
   // It belongs to the cloud, not to the run that asked for it or waits for it, so it is
   // background work: a Cancel ends the wait (untilCancelled), not the build. Only a build
   // that shares a worker with a job of the cancelled run goes down with that worker; the
   // cloud still needs its octree, so that one starts over. So does one a hold stopped,
   // once the hold lets it (holdLodBuilds); until then the promise stays open.
-  const inflight = new WeakMap()
+  const inflight = new WeakMap() // cloud → { run, listeners }
+  // The clouds whose arrays an octree could not take the place of: they keep them, and no
+  // step tries again for itself.
+  const unbuildable = new WeakSet()
   function buildCloudLod(cloudId, onProgress) {
     const cloud = clouds.value.find((c) => c.id === cloudId)
     if (!cloud) return Promise.resolve(null)
-    if (inflight.has(cloud)) return inflight.get(cloud)
+    const running = inflight.get(cloud)
+    if (running) {
+      if (onProgress) running.listeners.add(onProgress)
+      return running.run
+    }
+    const listeners = new Set(onProgress ? [onProgress] : [])
+    const report = (...args) => {
+      for (const listener of listeners) listener(...args)
+    }
     const run = (async () => {
       for (;;) {
         // Replaced or removed while it waited or was built.
@@ -323,11 +463,11 @@ export function createCloudLod({
           await wait
           continue
         }
-        const built = await buildCloudLodNow(cloud, onProgress)
+        const built = await buildCloudLodNow(cloud, report)
         if (built !== CANCELLED && built !== STOPPED) return built
       }
     })().finally(() => inflight.delete(cloud))
-    inflight.set(cloud, run)
+    inflight.set(cloud, { run, listeners })
     return run
   }
   const CANCELLED = Symbol('build ended with its worker')
@@ -335,6 +475,8 @@ export function createCloudLod({
   async function buildCloudLodNow(cloud, onProgress) {
     const pid = projectId()
     if (cloud.kind !== 'dense' || !cloud.count || !pid) return null
+    // Without its arrays the cloud is in its octree already.
+    if (!cloud.pos) return cloud.lod ?? null
     const name = `${cloud.id}-${Date.now().toString(36)}`
     // What the worker is handed: copies it may keep, or, of a shared cloud (core/bigArray.js),
     // views, which take nothing more.
@@ -342,14 +484,19 @@ export function createCloudLod({
     const sourceBytes = [
       [cloud.pos, 3 * cloud.count],
       [cloud.col, 3 * cloud.count],
+      [cloud.nrm, 3 * cloud.count],
       ...own.map(([, a]) => [a, cloud.count]),
     ].reduce((sum, [a, n]) => sum + (a && !isSharedArray(a) ? a.subarray(0, n).byteLength : 0), 0)
-    const source = () => ({
-      count: cloud.count,
-      pos: postableCopy(cloud.pos, 3 * cloud.count),
-      col: cloud.col ? postableCopy(cloud.col, 3 * cloud.count) : null,
-      attributes: Object.fromEntries(own.map(([k, a]) => [k, postableCopy(a, cloud.count)])),
-    })
+    const source = (from = 0, to = cloud.count) => {
+      const part = (a, width = 3) => (a ? postableCopy(from ? a.subarray(width * from) : a, width * (to - from)) : null)
+      return {
+        count: to - from,
+        pos: part(cloud.pos),
+        col: part(cloud.col),
+        nrm: part(cloud.nrm),
+        attributes: Object.fromEntries(own.map(([k, a]) => [k, part(a, 1)])),
+      }
+    }
     const stop = new AbortController()
     let finished
     const attempt = { cloud, stop, done: new Promise((resolve) => (finished = resolve)) }
@@ -363,13 +510,15 @@ export function createCloudLod({
           // Not before the build goes on: a build that starts between two steps is often
           // stopped by the second one before its worker has any work.
           stop.signal.throwIfAborted()
+          if (pool && cloud.count >= 2 * RANGE_MIN_POINTS)
+            return distributeOnPool(source, cloud.count, { ...pool, name, signal: stop.signal }, report)
           const points = source()
           return workerBuildLod(
             { cloud: points, dir, name, pool },
             {
               onLog: (m, l, c) => log(m, l, c ?? 'Products'),
               onProgress: (d, t, lbl, f) => report?.(d, t, lbl, f),
-              transfer: [points.pos, points.col, ...Object.values(points.attributes)],
+              transfer: [points.pos, points.col, points.nrm, ...Object.values(points.attributes)],
               background: true,
               signal: stop.signal,
             },
@@ -387,6 +536,11 @@ export function createCloudLod({
       // Stamped with the generation it was built from: a reopen keeps it only for the
       // same points (cloudSerde.js), as an edit renews `createdAt`.
       cloud.lod = markRaw({ ...meta, cloudCreatedAt: cloud.createdAt ?? null })
+      // Only an octree that holds all the cloud has takes its place.
+      if (toBeKept(cloud)) {
+        if (octreeHolds(cloud)) release(cloud)
+        else unbuildable.add(cloud)
+      }
       await save()
       return meta
     } catch (err) {
@@ -401,7 +555,10 @@ export function createCloudLod({
         return STOPPED
       }
       if (isAbort(err) && projectId() === pid && clouds.value.includes(cloud)) return CANCELLED
-      log(`Level of detail failed: ${err?.message ?? err}`, 'error', 'Products')
+      // Where the cloud keeps its arrays, what was asked for goes on with them.
+      const level = toBeKept(cloud) ? 'warn' : 'error'
+      if (toBeKept(cloud)) unbuildable.add(cloud)
+      log(`Level of detail failed: ${err?.message ?? err}`, level, 'Products')
       return null
     } finally {
       if (stopped) await opfs.removeLodBuildFiles(pid, name).catch(() => {})
@@ -589,8 +746,10 @@ export function createCloudLod({
     }
   }
 
-  // Every dense cloud of LOD_MIN_POINTS or more gets its octree in the background, one
-  // at a time, once per cloud object (a failed build is not retried until it changes).
+  // In the background, one at a time and once per cloud object (a failed build is not
+  // retried until it changes): every dense cloud to be kept in its octree is (a new one's
+  // dense step does it itself; an opened or imported project's come here), and every other
+  // of LOD_MIN_POINTS or more gets an octree to be drawn and read through.
   const attempted = new WeakSet()
   let running = false
   async function buildMissing() {
@@ -598,9 +757,7 @@ export function createCloudLod({
     running = true
     try {
       for (;;) {
-        const next = clouds.value.find(
-          (c) => c.kind === 'dense' && !c.lod && c.count >= LOD_MIN_POINTS && c.pos && !attempted.has(c),
-        )
+        const next = clouds.value.find((c) => needsOctree(c) && !attempted.has(c))
         if (!next) break
         // Held: it has not been tried yet, so it is looked for again afterwards.
         const wait = mayStart(next.id)
@@ -620,6 +777,10 @@ export function createCloudLod({
       running = false
     }
   }
+  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, as
+  // one whose build was cut off or failed in an earlier session, to be kept in its octree.
+  const needsOctree = (c) =>
+    c.kind === 'dense' && !c.lod && !!c.pos && (c.count >= LOD_MIN_POINTS || (toBeKept(c) && !unbuildable.has(c)))
   watch(
     () => clouds.value.map((c) => (c.lod ? null : c.count)),
     () => {
@@ -658,6 +819,145 @@ export function createCloudLod({
     )
   }
 
+  // The points of a cloud inside the box `region`, by class, from its octree
+  // (regionClassCounts): what the export dialog says of a cloud without its arrays.
+  async function countRegion(cloud, region) {
+    const pid = projectId()
+    if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
+    const lod = JSON.parse(JSON.stringify(cloud.lod))
+    const { data, hierarchy } = await lodFiles(pid, lod)
+    return workerCountLodRegion({ lod, data, hierarchy, region: regionCopy(region) })
+  }
+
+  // What the reads going on take, held on the page like the project's own arrays from
+  // before they are allocated until their run has ended.
+  const reading = new Set() // { bytes, pool }
+  registerHolder('octreePoints', () =>
+    [...reading].reduce((sum, r) => ({ bytes: sum.bytes + r.bytes, pool: sum.pool + r.pool }), { bytes: 0, pool: 0 }),
+  )
+
+  // Holds `bytes` of arrays about to be made before a step, refused where they do not fit
+  // beside what the tab holds; → the function that lets them go. Shared arrays are outside
+  // the tab's ArrayBuffer pool.
+  function reserveRead(bytes) {
+    const { memBudgetBytes, ramBudgetBytes } = stepSettings()
+    const shared = bigArrayCaps().shared
+    const available = shared ? ramBudgetBytes : memBudgetBytes
+    if (bytes > available) throw userError(memoryRefusal('points', bytes, available, 'budget'))
+    const held = { bytes, pool: shared ? 0 : bytes }
+    reading.add(held)
+    return () => reading.delete(held)
+  }
+
+  // Every point of a cloud's octree in memory, in the order of its nodes, read on the
+  // pool: each worker a run of nodes into its part of the same shared arrays (copied in
+  // by this thread where an array is not shared). `want` as for holdCloudPoints.
+  // → { count, pos, col, nrm, attributes }
+  async function readCloudPoints(cloud, want) {
+    const pid = projectId()
+    if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
+    const lod = JSON.parse(JSON.stringify(cloud.lod))
+    const { data, hierarchy } = await lodFiles(pid, lod)
+    const source = await openCloudSource(lod, { data, hierarchy })
+    const runs = planRuns([...source.nodes.values()], POOL_SIZE)
+    source.close()
+    const Pos = positionsOf(cloud, want)
+    const count = runs.reduce((n, r) => n + r.count, 0)
+    const layout = partLayout(lod.layout, want)
+    const points = pointArrays(layout, count, Pos)
+    // A plain array posted to a worker is a copy: all of them shared, or none written there.
+    const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]
+    const shared = arrays.every((a) => !a || isSharedArray(a))
+    const wide = Pos === Float64Array
+    // Every run ends before an error goes on: none still writes into the arrays.
+    const done = await Promise.allSettled(
+      runs.map(async (run, worker) => {
+        const into = shared ? pointRange(points, run) : null
+        const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide, layout }, { worker })
+        if (!shared) putPoints(points, part, run.at)
+      }),
+    )
+    const failed = done.find((r) => r.status === 'rejected')
+    if (failed) throw failed.reason
+    return points
+  }
+
+  const positionsOf = (cloud, { wide }) => (wide ? Float64Array : positionArray(cloud))
+
+  // The points of the clouds of `list` for as long as `run(read)` goes on. `read()` gives
+  // `pointsOf` (a promise of it where there is something to read): pointsOf(cloud) is the
+  // cloud with its arrays, as a copy of its record that the run keeps.
+  //   - One that has its arrays is copied at the call. A computed cloud lets them go as soon
+  //     as its octree is built, at any moment; the arrays themselves are never written over.
+  //   - One kept in its octree alone (core/lod/streamed.js isKeptInOctree) is read. What
+  //     that takes is held from the call, before a step takes its memory, which then leaves
+  //     it out. So a run takes its other inputs first and reads where it would wait anyway.
+  //     Arrays that do not fit are refused; a project closed or a cloud replaced while it
+  //     was read ends as a Cancel does.
+  // `want`: what the run takes of each point read (core/lod/extract.js partLayout, all of it
+  // by default), `wide`: its positions in doubles, and `heldByStep`: the run's step counts
+  // what is read, so it is not held here as well. A copy that was read is the run's own
+  // (`readCopy`).
+  function holdCloudPoints(list, run, want = {}) {
+    const taken = new Map()
+    for (const cloud of list) if (cloud.pos) taken.set(toRaw(cloud), { ...toRaw(cloud) })
+    const asTaken = (cloud) => taken.get(toRaw(cloud)) ?? cloud
+    const wanted = list.filter(isKeptInOctree)
+    return wanted.length ? holdFor(wanted, run, want, asTaken) : run(() => asTaken)
+  }
+  // `use(pointsOf)` with those arrays; at once where there is nothing to read.
+  const withCloudPoints = (list, use, want) =>
+    holdCloudPoints(
+      list,
+      (read) => {
+        const points = read()
+        return points instanceof Promise ? points.then(use) : use(points)
+      },
+      want,
+    )
+
+  async function holdFor(wanted, run, want, asTaken) {
+    const pid = projectId()
+    const held = [] // the releases of what their arrays take
+    const bytesOf = (cloud) => cloud.count * pointBytes(partLayout(cloud.lod.layout, want), positionsOf(cloud, want))
+    async function read() {
+      const copies = new Map() // the cloud → it with its arrays
+      for (const cloud of wanted) {
+        const raw = toRaw(cloud)
+        const t0 = performance.now()
+        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud, want)
+        // No attributes are no `attributes`, as on a cloud that has its arrays.
+        copies.set(raw, {
+          ...toRaw(cloud),
+          count,
+          pos: markRaw(pos),
+          col: col ? markRaw(col) : null,
+          ...(nrm ? { nrm: markRaw(nrm) } : {}),
+          attributes: Object.keys(attributes).length ? markRaw(attributes) : undefined,
+          readCopy: true,
+        })
+        log(
+          `"${cloud.name}": ${count.toLocaleString('en')} points read from its octree in ` +
+            `${((performance.now() - t0) / 1000).toFixed(1)} s`,
+          'info',
+          'Products',
+        )
+      }
+      if (projectId() !== pid || !wanted.every((c) => clouds.value.some((x) => toRaw(x) === toRaw(c))))
+        throw new DOMException('the cloud was replaced or its project closed while it was read', 'AbortError')
+      return (cloud) => copies.get(toRaw(cloud)) ?? asTaken(cloud)
+    }
+    try {
+      if (!want.heldByStep) for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
+      return await run(read)
+    } catch (err) {
+      showRefusal(err)
+      throw err
+    } finally {
+      for (const release of held) release()
+    }
+  }
+
   // A cloud written from its octree (a streamed cloud's export): → { blob, count }
   // `sim` (a georeference) with `crsCode` places a LAS, LAZ or E57 in the project's CRS
   // (`crsWkt` names it in an E57); `filter` ({ excludeClasses, region }) keeps only the
@@ -674,6 +974,7 @@ export function createCloudLod({
       filter = null,
       name,
       crsWkt = null,
+      scanOrder = false,
     } = {},
     onProgress,
   ) {
@@ -692,6 +993,7 @@ export function createCloudLod({
         geographic,
         vertical,
         filter: filter ? JSON.parse(JSON.stringify(filter)) : null,
+        scanOrder,
         name: name ?? cloud.name,
         crsWkt,
       },
@@ -896,6 +1198,7 @@ export function createCloudLod({
         derived: true,
         basedOn: [stampOf(source)],
         ...(source.imported ? { imported: true } : {}),
+        ...(source.keptInOctree ? { keptInOctree: true } : {}),
         cameras: markRaw(new Map()),
         count: meta.points,
         pos: null,
@@ -926,6 +1229,10 @@ export function createCloudLod({
     importStreamedCloud,
     importCopcCloud,
     extractCloudPoints,
+    countRegion,
+    withCloudPoints,
+    holdCloudPoints,
+    keepInOctree,
     exportCloudLod,
     exportCloudTiles,
     editStreamedCloud,

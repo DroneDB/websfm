@@ -1,6 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import { render } from '../i18n/index.js'
-import { buildLod, chooseLayout, chunkLevelFor, distributeLod, buildChunks, finishLod } from './build.js'
+import {
+  buildLod,
+  chooseLayout,
+  chunkLevelFor,
+  distributeLod,
+  distributeRange,
+  distributeShared,
+  splitChunk,
+  buildChunks,
+  finishLod,
+} from './build.js'
 import { decodeHierarchy, childrenOf } from './hierarchy.js'
 import { decodeNode } from './nodeCodec.js'
 import { nodeCube, keyString, GRID } from './octree.js'
@@ -109,6 +119,20 @@ function sourceOf({ pos, col, cls }, batch = 50000) {
   }
 }
 
+// The chunks of a distributed build as the pool builds them: each into a part of its own,
+// then the join (the parts copied into the data file, their offsets moved by where they
+// landed).
+async function asThePool(state, tmp, out, opts) {
+  const parts = []
+  for (const chunk of state.chunks) {
+    const part = memoryStores().out
+    const r = await buildChunks([chunk], tmp, part, state, opts)
+    parts.push({ ...r, bytes: part.bytes() })
+  }
+  for (const p of parts) p.base = await out.write(p.bytes)
+  return finishLod(state, parts, out, opts)
+}
+
 describe('buildLod (out of core)', () => {
   it('stores every point once, re-splits an oversized chunk, and keeps chunk memory bounded', async () => {
     const n = 300000,
@@ -207,20 +231,11 @@ describe('buildLod (out of core)', () => {
     const opts = { chunkMax: 30000, leafMax: 8000 }
     const one = memoryStores()
     const whole = await buildLod(sourceOf(c), one.tmp, one.out, opts)
-    // As the pool runs it: sort once, each chunk into a part of its own, then the join
-    // (the parts copied into the data file, their offsets moved by where they landed).
+    // As the pool runs it: sort once, then the chunks apart.
     const { tmp, out } = memoryStores()
     const state = await distributeLod(sourceOf(c), tmp, opts)
     expect(state.chunks.length).toBeGreaterThan(3)
-    const parts = []
-    for (const chunk of state.chunks) {
-      const part = memoryStores().out
-      const r = await buildChunks([chunk], tmp, part, state, opts)
-      parts.push({ ...r, bytes: part.bytes() })
-    }
-    for (const p of parts) p.base = await out.write(p.bytes)
-    const joined = await finishLod(state, parts, out, opts)
-    expect(tmp.files.size).toBe(0)
+    const joined = await asThePool(state, tmp, out, opts)
     expect(joined.points).toBe(n)
     expect(joined.nodeCount).toBe(whole.nodeCount)
     expect(joined.dataBytes).toBe(whole.dataBytes)
@@ -240,6 +255,59 @@ describe('buildLod (out of core)', () => {
       b = nodes(joined, out.bytes())
     expect(b.size).toBe(a.size)
     for (const [k, v] of a) expect(b.get(k)).toBe(v)
+  })
+
+  it('sorts the chunks range by range (the pool) into the same bytes', async () => {
+    const n = 200000,
+      c = cloud(n)
+    const opts = { chunkMax: 30000, leafMax: 8000 }
+    const one = memoryStores()
+    const state = await distributeLod(sourceOf(c), one.tmp, opts)
+    const shared = memoryStores()
+    const rangeOf = ([from, to], batch) =>
+      sourceOf(
+        {
+          pos: c.pos.subarray(3 * from, 3 * to),
+          col: c.col.subarray(3 * from, 3 * to),
+          cls: c.cls.subarray(from, to),
+        },
+        batch,
+      )
+    let splitSome = 0
+    const sharedState = await distributeShared(
+      [
+        [0, 70001],
+        [70001, 70002],
+        [70002, n],
+      ],
+      {
+        // Side by side, in no particular order (here: the last first).
+        async each(items, job) {
+          const results = new Array(items.length)
+          for (let i = items.length - 1; i >= 0; i--) results[i] = await job(items[i], i)
+          return results
+        },
+        describe: (range) => {
+          const { batches: _, ...described } = rangeOf(range)
+          return described
+        },
+        // Other batches than the one pass takes: their edges change nothing.
+        distribute: (range, frame, suffix) => distributeRange(rangeOf(range, 7000), shared.tmp, frame, { suffix }),
+        split: (chunk, frame) => {
+          splitSome++
+          return splitChunk(chunk, shared.tmp, frame)
+        },
+      },
+      opts,
+    )
+    expect(splitSome).toBeGreaterThan(0)
+    const plain = ({ chunks, ...rest }) => ({ ...rest, chunks: chunks.map(({ key, count }) => ({ key, count })) })
+    expect(plain(sharedState)).toEqual(plain(state))
+    const a = await asThePool(state, one.tmp, one.out, opts),
+      b = await asThePool(sharedState, shared.tmp, shared.out, opts)
+    expect(shared.tmp.files.size).toBe(0)
+    expect(shared.out.bytes()).toEqual(one.out.bytes())
+    expect(b.hierarchy).toEqual(a.hierarchy)
   })
 
   it('counts no point outside the extent that only quantised past it', async () => {

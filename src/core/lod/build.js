@@ -3,7 +3,9 @@
 // worker (OPFS) and in tests (memory).
 //
 // 1. Distribute: one pass over the source puts every point, quantised, into the chunk
-//    file of its cube at a fixed level (blocks of node-codec columns).
+//    file of its cube at a fixed level (blocks of node-codec columns). A pool can share the
+//    pass, each worker a range of the source into files of its own (distributeRange): read
+//    in the order of the ranges, they hold the points of one worker's pass.
 // 2. Re-split: a chunk file holding more than `chunkMax` points is streamed into its
 //    eight children's files, until every chunk fits in memory.
 // 3. Per chunk: read it, build its subtree in memory, write every node below the
@@ -11,9 +13,11 @@
 // 4. Lift the levels above the chunks from the kept roots, write them.
 // Memory stays bounded by one chunk plus the roots, not by the cloud.
 //
-// source  { count, bounds: { min, max }, colour: bool, attributes: [{ name, type }],
+// source  { count, bounds: { min, max }, colour: bool, normals?: bool,
+//           attributes: [{ name, type }],
 //           batches(): async iterator of { count, pos (Float32|Float64 3n, the
-//           cloud's frame), col?: Uint8Array 3n, attributes?: { name: TypedArray } } }
+//           cloud's frame), col?: Uint8Array 3n, nrm?: Float32Array 3n or oct?:
+//           Int16Array 2n (with `normals`), attributes?: { name: TypedArray } } }
 // tmp     { append(name, u8), size(name), read(name, offset, length) → u8, remove(name) }
 // out     { write(u8) → byte offset }  (sequential: the data file)
 // opts.checkpoint  awaited between the parts of the work: a caller that has to stop the
@@ -22,6 +26,7 @@
 import { msg } from '../i18n/msg.js'
 import { rootCube, buildSubtree, liftLevels, keyString, GRID } from './octree.js'
 import { encodeNode, decodeNode } from './nodeCodec.js'
+import { encodeOctNormals } from '../dense/octNormals.js'
 import { encodeHierarchy } from './hierarchy.js'
 
 // The most points of one chunk built in memory. The levels above the chunks are lifted from
@@ -31,6 +36,8 @@ import { encodeHierarchy } from './hierarchy.js'
 // columns, its subtree's index lists, the encoded nodes), takes 2 GiB.
 export const CHUNK_BYTES_PER_POINT = 150
 export const CHUNK_MAX = Math.floor(2 ** 31 / 8 / CHUNK_BYTES_PER_POINT)
+// The fewest points a worker takes of a cloud whose chunks are sorted over the pool.
+export const RANGE_MIN_POINTS = 1 << 20
 export const LOD_MIN_POINTS = 4_000_000 // dense clouds this big get an octree and are drawn through it
 const HEADER = 8 // block: Uint32 count, Uint32 payload bytes
 const MAX_CHUNK_LEVEL = 12
@@ -40,14 +47,21 @@ const MAX_CHUNK_LEVEL = 12
  * (exact); otherwise the offset is the bounds' min and the scale the power of ten
  * that spans the extent with about 10⁸ steps (0.01 mm on a 1 km cloud).
  */
-export function chooseLayout({ bounds, colour, attributes = [], offset, scale }) {
+export function chooseLayout({ bounds, colour, normals = false, attributes = [], offset, scale }) {
   if (!offset || !scale) {
     const size = Math.max(...[0, 1, 2].map((k) => bounds.max[k] - bounds.min[k])) || 1
     const s = Number(`1e${Math.floor(Math.log10(size / 1e8))}`) // exactly the decimal step
     scale = [s, s, s]
     offset = bounds.min.map((v) => Math.floor(v / s) * s)
   }
-  return { offset: [...offset], scale: [...scale], colour: !!colour, attributes: attributes.map((a) => ({ ...a })) }
+  return {
+    offset: [...offset],
+    scale: [...scale],
+    colour: !!colour,
+    // Absent without normals: the layout of such an octree is what it was before them.
+    ...(normals && { normals: true }),
+    attributes: attributes.map((a) => ({ ...a })),
+  }
 }
 
 /** The chunk level whose cubes hold about `chunkMax / 2` points on 2.5D data. */
@@ -68,22 +82,31 @@ function block(bytes, count) {
   return out
 }
 
-// The blocks of a chunk file, decoded one at a time (bounded reads).
-async function* readBlocks(tmp, name, layout) {
-  const size = await tmp.size(name)
-  let off = 0
-  while (off < size) {
-    const head = await tmp.read(name, off, HEADER)
-    const dv = new DataView(head.buffer, head.byteOffset, HEADER)
-    const count = dv.getUint32(0, true),
-      len = dv.getUint32(4, true)
-    const body = await tmp.read(name, off + HEADER, len)
-    yield decodeNode(body, count, layout, { as: 'absolute' })
-    off += HEADER + len
+// The files of a chunk: its own, or one a range of the source (in their order).
+const filesOf = (chunk) => chunk.files ?? [chunkName(chunk.key)]
+
+// The blocks of a chunk's files, decoded one at a time (bounded reads).
+async function* readBlocks(tmp, chunk, layout) {
+  for (const name of filesOf(chunk)) {
+    const size = await tmp.size(name)
+    let off = 0
+    while (off < size) {
+      const head = await tmp.read(name, off, HEADER)
+      const dv = new DataView(head.buffer, head.byteOffset, HEADER)
+      const count = dv.getUint32(0, true),
+        len = dv.getUint32(4, true)
+      const body = await tmp.read(name, off + HEADER, len)
+      yield decodeNode(body, count, layout, { as: 'absolute' })
+      off += HEADER + len
+    }
   }
 }
+const removeFiles = async (tmp, chunk) => {
+  for (const name of filesOf(chunk)) await tmp.remove(name)
+}
 
-// Growable columns of points (absolute Float64 positions, colour, attributes).
+// Growable columns of points (absolute Float64 positions, colour, octahedral normals,
+// attributes).
 function columns(layout, capacity) {
   const T = (a) =>
     ({
@@ -100,6 +123,7 @@ function columns(layout, capacity) {
     count: 0,
     pos: new Float64Array(3 * capacity),
     col: layout.colour ? new Uint8Array(3 * capacity) : null,
+    oct: layout.normals ? new Int16Array(2 * capacity) : null,
     attributes: Object.fromEntries(layout.attributes.map((a) => [a.name, new (T(a))(capacity)])),
   }
   c.reserve = (extra) => {
@@ -113,6 +137,7 @@ function columns(layout, capacity) {
     }
     c.pos = grow(c.pos, 3)
     if (c.col) c.col = grow(c.col, 3)
+    if (c.oct) c.oct = grow(c.oct, 2)
     for (const k of Object.keys(c.attributes)) c.attributes[k] = grow(c.attributes[k], 1)
   }
   // Append points `idx` of `src` (or all of it).
@@ -129,6 +154,10 @@ function columns(layout, capacity) {
         c.col[3 * j] = src.col[3 * i]
         c.col[3 * j + 1] = src.col[3 * i + 1]
         c.col[3 * j + 2] = src.col[3 * i + 2]
+      }
+      if (c.oct) {
+        c.oct[2 * j] = src.oct[2 * i]
+        c.oct[2 * j + 1] = src.oct[2 * i + 1]
       }
       for (const [name, arr] of Object.entries(c.attributes)) arr[j] = src.attributes[name][i]
     }
@@ -183,28 +212,37 @@ export async function buildLod(source, tmp, out, opts = {}) {
 }
 
 /**
- * 1 + 2. Every point of `source` into the chunk file of its cube; a chunk of more than
- * `chunkMax` points re-split into its children's files until every chunk fits in memory.
- * → the build's state (plain data): { layout, root, chunks: [{ key, count }], ranges,
- *   classes, lo, hi, outside, total }
+ * What a build of `source` (its count, bounds, colour, normals and attributes) is planned
+ * in: the quantisation, the root cube and the level of the chunks.
  */
-export async function distributeLod(source, tmp, opts = {}) {
-  const { chunkMax = CHUNK_MAX, onProgress = () => {}, checkpoint = goOn } = opts
+export function lodFrame(source, opts = {}) {
+  const { chunkMax = CHUNK_MAX } = opts
   const layout = chooseLayout({ ...source, ...(opts.layout ?? {}) })
-  const [ox, oy, oz] = layout.offset,
-    [sx, sy, sz] = layout.scale
   // A quantisation step around the extent: a point quantises to its nearest step, which
   // may lie just past the extent measured from the unquantised points.
   const root = rootCube(
     source.bounds.min.map((v, k) => v - layout.scale[k]),
     source.bounds.max.map((v, k) => v + layout.scale[k]),
   )
+  return { layout, root, level: chunkLevelFor(source.count, chunkMax) }
+}
+
+/**
+ * 1. Every point of `source` (the whole cloud, or a range of it) into the chunk file of its
+ * cube in `frame` (lodFrame): `c<key><suffix>`.
+ * → { chunks: [{ key, count, files }] (in the order of their first points), ranges,
+ *   classes, lo, hi, outside } (plain data)
+ */
+export async function distributeRange(source, tmp, frame, opts = {}) {
+  const { suffix = '', onProgress = () => {}, checkpoint = goOn } = opts
+  const { layout, root, level } = frame
+  const [ox, oy, oz] = layout.offset,
+    [sx, sy, sz] = layout.scale
   const total = source.count
 
   // Each point goes by its quantised position, so the chunk it lands in is the one its
   // stored coordinates say.
-  const level0 = chunkLevelFor(total, chunkMax)
-  const chunks = new Map() // name → { key, count }
+  const chunks = new Map() // name → { key, count, files }
   // Whole-cloud statistics for styling nodes alike (ranges, class counts).
   const ranges = Object.fromEntries(layout.attributes.map((a) => [a.name, { min: Infinity, max: -Infinity }]))
   const classes = {}
@@ -228,7 +266,8 @@ export async function distributeLod(source, tmp, opts = {}) {
       }
       if (name === 'classification') for (let i = 0; i < b.count; i++) classes[arr[i]] = (classes[arr[i]] ?? 0) + 1
     }
-    const q = { count: b.count, pos: new Float64Array(3 * b.count), col: b.col, attributes: b.attributes }
+    const oct = layout.normals ? (b.oct ?? encodeOctNormals(b.nrm.subarray(0, 3 * b.count))) : null
+    const q = { count: b.count, pos: new Float64Array(3 * b.count), col: b.col, oct, attributes: b.attributes }
     for (let i = 0; i < b.count; i++) {
       const x = (q.pos[3 * i] = Math.round((b.pos[3 * i] - ox) / sx) * sx + ox)
       const y = (q.pos[3 * i + 1] = Math.round((b.pos[3 * i + 1] - oy) / sy) * sy + oy)
@@ -242,42 +281,139 @@ export async function distributeLod(source, tmp, opts = {}) {
       if (x < root.min[0] || y < root.min[1] || z < root.min[2] || x > cubeHi[0] || y > cubeHi[1] || z > cubeHi[2])
         outside++
     }
-    for (const g of groupByCube(q, root, level0)) {
-      const name = chunkName(g.key)
+    for (const g of groupByCube(q, root, level)) {
+      const name = chunkName(g.key) + suffix
       await tmp.append(name, block(encodeNode(q, g.idx, layout), g.idx.length))
-      const c = chunks.get(name) ?? chunks.set(name, { key: g.key, count: 0 }).get(name)
+      const key = chunkName(g.key)
+      const c = chunks.get(key) ?? chunks.set(key, { key: g.key, count: 0, files: [name] }).get(key)
       c.count += g.idx.length
     }
     done += b.count
     onProgress(done, total, msg('progress.label.sortingChunks'))
   }
+  return { chunks: [...chunks.values()], ranges, classes, lo, hi, outside }
+}
 
-  // A chunk too big for memory: streamed into its children's files.
-  const queue = [...chunks.values()]
+/** What the ranges of a source (distributeRange's results, in their order) hold together. */
+export function mergeRanges(parts) {
+  const [first, ...rest] = parts
+  const chunks = new Map(first.chunks.map((c) => [chunkName(c.key), { ...c, files: [...c.files] }]))
+  const { ranges, classes, lo, hi } = structuredClone(first)
+  let outside = first.outside
+  for (const part of rest) {
+    for (const c of part.chunks) {
+      const name = chunkName(c.key)
+      const known = chunks.get(name)
+      if (!known) chunks.set(name, { ...c, files: [...c.files] })
+      else {
+        known.count += c.count
+        known.files.push(...c.files)
+      }
+    }
+    for (const [name, r] of Object.entries(part.ranges)) {
+      ranges[name].min = Math.min(ranges[name].min, r.min)
+      ranges[name].max = Math.max(ranges[name].max, r.max)
+    }
+    for (const [value, n] of Object.entries(part.classes)) classes[value] = (classes[value] ?? 0) + n
+    for (let k = 0; k < 3; k++) {
+      lo[k] = Math.min(lo[k], part.lo[k])
+      hi[k] = Math.max(hi[k], part.hi[k])
+    }
+    outside += part.outside
+  }
+  return { chunks: [...chunks.values()], ranges, classes, lo, hi, outside }
+}
+
+/** Whether a chunk is too big to be built in memory, and can be split. */
+export const splitsChunk = (chunk, chunkMax = CHUNK_MAX) => chunk.count > chunkMax && chunk.key[0] < MAX_CHUNK_LEVEL
+
+/**
+ * 2. A chunk's points into the files of its children, its own removed.
+ * → the children [{ key, count, files }]
+ */
+export async function splitChunk(chunk, tmp, { layout, root }, { checkpoint = goOn } = {}) {
+  const children = new Map()
+  for await (const pts of readBlocks(tmp, chunk, layout)) {
+    await checkpoint()
+    for (const g of groupByCube(pts, root, chunk.key[0] + 1)) {
+      const cn = chunkName(g.key)
+      await tmp.append(cn, block(encodeNode(pts, g.idx, layout), g.idx.length))
+      const c = children.get(cn) ?? children.set(cn, { key: g.key, count: 0, files: [cn] }).get(cn)
+      c.count += g.idx.length
+    }
+  }
+  await removeFiles(tmp, chunk)
+  return [...children.values()]
+}
+
+/**
+ * The chunks a build takes, of those the source was distributed in: each too big for
+ * memory replaced by its children (`split`), until every chunk fits. In one order,
+ * whoever splits: largest first, as a pool's last chunk is then a small one.
+ */
+export async function fittingChunks(chunks, split, chunkMax = CHUNK_MAX) {
+  const queue = [...chunks]
   const ready = []
   while (queue.length) {
     const chunk = queue.pop()
-    if (!(chunk.count > chunkMax && chunk.key[0] < MAX_CHUNK_LEVEL)) {
-      ready.push(chunk)
-      continue
-    }
-    const name = chunkName(chunk.key)
-    const children = new Map()
-    for await (const pts of readBlocks(tmp, name, layout)) {
-      await checkpoint()
-      for (const g of groupByCube(pts, root, chunk.key[0] + 1)) {
-        const cn = chunkName(g.key)
-        await tmp.append(cn, block(encodeNode(pts, g.idx, layout), g.idx.length))
-        const c = children.get(cn) ?? children.set(cn, { key: g.key, count: 0 }).get(cn)
-        c.count += g.idx.length
-      }
-    }
-    await tmp.remove(name)
-    queue.push(...children.values())
+    if (!splitsChunk(chunk, chunkMax)) ready.push(chunk)
+    else queue.push(...(await split(chunk)))
   }
-  // Largest first: a pool's last chunk is a small one.
-  ready.sort((a, b) => b.count - a.count)
-  return { layout, root, chunks: ready, ranges, classes, lo, hi, outside, total }
+  return ready.sort((a, b) => b.count - a.count)
+}
+
+/**
+ * 1 + 2. Every point of `source` into the chunk file of its cube; a chunk of more than
+ * `chunkMax` points re-split into its children's files until every chunk fits in memory.
+ * → the build's state (plain data): { layout, root, chunks: [{ key, count, files }],
+ *   ranges, classes, lo, hi, outside, total }
+ */
+export async function distributeLod(source, tmp, opts = {}) {
+  const frame = lodFrame(source, opts)
+  const { chunks, ...stats } = await distributeRange(source, tmp, frame, opts)
+  const ready = await fittingChunks(chunks, (c) => splitChunk(c, tmp, frame, opts), opts.chunkMax)
+  return { layout: frame.layout, root: frame.root, chunks: ready, ...stats, total: source.count }
+}
+
+// What sources that are the ranges of one cloud are together (lodFrame's input).
+function joinedSource(parts) {
+  const bounds = structuredClone(parts[0].bounds)
+  let count = 0
+  for (const part of parts) {
+    count += part.count
+    for (let k = 0; k < 3; k++) {
+      bounds.min[k] = Math.min(bounds.min[k], part.bounds.min[k])
+      bounds.max[k] = Math.max(bounds.max[k], part.bounds.max[k])
+    }
+  }
+  return { ...parts[0], count, bounds }
+}
+
+/**
+ * distributeLod shared out, to the same state (with a chunk's points in a file a range).
+ * `ranges`: the source's, in order. `each(items, job)` runs `job(item, index, ...rest)`
+ * over the items, side by side or not, and answers in the items' order; `rest` (which
+ * worker, say) is handed on to:
+ *   describe(range) → { count, bounds, colour, normals, attributes } (a source without
+ *     its batches)
+ *   distribute(range, frame, suffix) → distributeRange's result
+ *   split(chunk, frame) → splitChunk's result
+ */
+export async function distributeShared(ranges, { each, describe, distribute, split }, opts = {}) {
+  const { chunkMax } = opts
+  const source = joinedSource(await each(ranges, (range, _, ...rest) => describe(range, ...rest)))
+  const frame = lodFrame(source, opts)
+  const parts = await each(ranges, (range, i, ...rest) => distribute(range, frame, `.r${i}`, ...rest))
+  const { chunks, ...stats } = mergeRanges(parts)
+  // The chunks too big for memory, a level of the splitting at a time.
+  const splits = new Map()
+  for (let due = chunks.filter((c) => splitsChunk(c, chunkMax)); due.length;) {
+    const children = await each(due, (chunk, _, ...rest) => split(chunk, frame, ...rest))
+    due.forEach((chunk, i) => splits.set(chunk, children[i]))
+    due = children.flat().filter((c) => splitsChunk(c, chunkMax))
+  }
+  const ready = await fittingChunks(chunks, (chunk) => splits.get(chunk), chunkMax)
+  return { layout: frame.layout, root: frame.root, chunks: ready, ...stats, total: source.count }
 }
 
 /**
@@ -294,13 +430,12 @@ export async function buildChunks(chunks, tmp, out, state, opts = {}) {
   const total = chunks.reduce((a, c) => a + c.count, 0)
   let built = 0
   for (const chunk of chunks) {
-    const name = chunkName(chunk.key)
     const pts = columns(layout, chunk.count)
-    for await (const part of readBlocks(tmp, name, layout)) {
+    for await (const part of readBlocks(tmp, chunk, layout)) {
       await checkpoint()
       pts.push(part)
     }
-    await tmp.remove(name)
+    await removeFiles(tmp, chunk)
     const all = Uint32Array.from({ length: pts.count }, (_, i) => i)
     const sub = buildSubtree(pts, all, root, chunk.key, { leafMax: opts.leafMax, grid })
     for (let k = 1; k < sub.length; k++) {
@@ -315,7 +450,7 @@ export async function buildChunks(chunks, tmp, out, state, opts = {}) {
     roots.push({
       key: chunk.key,
       hasChildren: sub.length > 1,
-      points: { count: kept.count, pos: kept.pos, col: kept.col, attributes: kept.attributes },
+      points: { count: kept.count, pos: kept.pos, col: kept.col, oct: kept.oct, attributes: kept.attributes },
     })
     built += chunk.count
     onProgress(built, total, msg('progress.label.buildingOctree'))
@@ -347,7 +482,7 @@ export async function finishLod(state, parts, out, opts = {}) {
       })
     }
   }
-  const keptPts = { count: kept.count, pos: kept.pos, col: kept.col, attributes: kept.attributes }
+  const keptPts = { count: kept.count, pos: kept.pos, col: kept.col, oct: kept.oct, attributes: kept.attributes }
   liftLevels(keptPts, roots, root, { grid })
   for (const n of roots.values()) {
     await checkpoint()

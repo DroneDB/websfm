@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // A processing dialog's steps as groups (dev/planning/plan-dialog-layout.md; here Build
 // Depth Maps): each header opens its step, and the advanced fields of an open step show
 // with the footer's Show advanced settings.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

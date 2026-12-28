@@ -204,6 +204,14 @@ describe('stageDemPoints', () => {
     expect(s).toMatchObject({ count: 2, total: 3 })
   })
 
+  it('hands on positions that are the caller’s to give, and still copies for a filter', () => {
+    const pos = Float64Array.from([0, 0, 1, 5, 5, 2])
+    expect(stageDemPoints({ count: 2, pos }, { own: true }).pos).toBe(pos)
+    const inRegion = stageDemPoints({ count: 2, pos }, { own: true, inside: (x) => x > 1 })
+    expect([...inRegion.pos]).toEqual([5, 5, 2])
+    expect(inRegion.pos).not.toBe(pos)
+  })
+
   it('stages a sparse cloud through its pos column', () => {
     const points = SparsePoints.fromRecords([{ x: 1, y: 2, z: 3 }])
     const s = stageDemPoints({ count: points.length, pos: points.pos })
@@ -252,6 +260,25 @@ describe('coreExtent', () => {
     for (let i = 0; i < 3000; i++) pts.push([rnd() * 400 - 190, -20 - 2000 * rnd() ** 2])
     const flat = pack(pts)
     expect(coreExtent(splitChunks(flat, 1024), pts.length)).toEqual(coreExtent(flat, pts.length))
+  })
+
+  // The order a cloud's points come in is not part of the cloud: an octree has another.
+  it('finds the same core whatever the order of the points', () => {
+    const n = 500_000
+    const pts = Array.from({ length: n }, (_, i) =>
+      i % 50 ? [rnd() * 20, rnd() * 20] : [rnd() * 400 - 190, -20 - 2000 * rnd() ** 2],
+    )
+    const e = coreExtent(pack(pts), n)
+    expect(coreExtent(pack([...pts].reverse()), n)).toEqual(e)
+  })
+
+  it('keeps the site when a flyer lies a million site widths away', () => {
+    const pts = Array.from({ length: 40000 }, () => [rnd() * 20, rnd() * 20])
+    for (let i = 0; i < 20; i++) pts.push([2e7, -2e7])
+    const e = coreExtent(pack(pts), pts.length)
+    expect(e.minX).toBeGreaterThan(-1)
+    expect(e.maxX).toBeLessThan(21)
+    expect(e.inside).toBeGreaterThan(40000 * 0.99)
   })
 
   it('loses nothing from a uniform cloud', () => {

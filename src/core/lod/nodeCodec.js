@@ -4,8 +4,12 @@
 //   positions  Int32 × 3n   round((p − offset) / scale): exact for LAS (its own scale
 //                           and offset), sub-millimetre for a computed cloud
 //   colour     Uint8 × 3n   when the cloud has colour
+//   normals    Int16 × 2n   when the cloud has normals: octahedral (dense/octNormals.js),
+//                           within 0.005°. Decoded as `oct`, for the reader to unpack
 //   attributes one typed array per attribute, in the layout's order
 // The point count lives in the hierarchy, not in the node.
+
+import { encodeOct } from '../dense/octNormals.js'
 
 const TYPES = {
   uint8: Uint8Array,
@@ -32,14 +36,15 @@ export function typeName(arr) {
 export function nodeBytes(count, layout) {
   let b = pad4(12 * count)
   if (layout.colour) b += pad4(3 * count)
+  if (layout.normals) b += 4 * count
   for (const a of layout.attributes ?? []) b += pad4(TYPES[a.type].BYTES_PER_ELEMENT * count)
   return b
 }
 
 /**
  * Encode the points `idx` of a cloud { pos: Float64Array(3n) absolute or in any frame,
- * col?, attributes? } under layout { offset: [x,y,z], scale: [sx,sy,sz], colour,
- * attributes: [{ name, type }] }. → Uint8Array
+ * col?, nrm? or oct?, attributes? } under layout { offset: [x,y,z], scale: [sx,sy,sz],
+ * colour, normals?, attributes: [{ name, type }] }. → Uint8Array
  */
 export function encodeNode(cloud, idx, layout) {
   const n = idx.length
@@ -65,6 +70,18 @@ export function encodeNode(cloud, idx, layout) {
     }
     off += pad4(3 * n)
   }
+  if (layout.normals) {
+    const dst = new Int16Array(out.buffer, off, 2 * n)
+    const { oct, nrm } = cloud
+    for (let k = 0; k < n; k++) {
+      const i = idx[k]
+      if (oct) {
+        dst[2 * k] = oct[2 * i]
+        dst[2 * k + 1] = oct[2 * i + 1]
+      } else encodeOct(nrm[3 * i], nrm[3 * i + 1], nrm[3 * i + 2], dst, 2 * k)
+    }
+    off += 4 * n
+  }
   for (const a of layout.attributes ?? []) {
     const T = TYPES[a.type],
       src = cloud.attributes?.[a.name]
@@ -78,7 +95,8 @@ export function encodeNode(cloud, idx, layout) {
 /**
  * Decode a node. `as`: 'render' → positions Float32 relative to the layout's offset
  * (the viewer places the layer at the offset); 'absolute' → Float64 in the cloud's
- * frame. → { count, pos, col: Uint8Array | null, attributes: { name: TypedArray } }
+ * frame. → { count, pos, col: Uint8Array | null, oct: Int16Array | null,
+ * attributes: { name: TypedArray } }
  */
 export function decodeNode(bytes, count, layout, { as = 'render' } = {}) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
@@ -100,11 +118,16 @@ export function decodeNode(bytes, count, layout, { as = 'render' } = {}) {
     col = new Uint8Array(buf, off, 3 * count)
     off += pad4(3 * count)
   }
+  let oct = null
+  if (layout.normals) {
+    oct = new Int16Array(buf, off, 2 * count)
+    off += 4 * count
+  }
   const attributes = {}
   for (const a of layout.attributes ?? []) {
     const T = TYPES[a.type]
     attributes[a.name] = new T(buf, off, count)
     off += pad4(T.BYTES_PER_ELEMENT * count)
   }
-  return { count, pos, col, attributes }
+  return { count, pos, col, oct, attributes }
 }

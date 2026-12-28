@@ -154,3 +154,50 @@ describe('the memory plan of a DEM', () => {
     await expect(run({ demShares: 1, memBudgetBytes: least - 1 })).rejects.toThrow(/DEM did not start/)
   }, 60_000)
 })
+
+describe('a DEM in a local frame of an oblique capture', () => {
+  // One flight line looking 60° off nadir: the cameras' look says nothing about the
+  // vertical, and the frame takes it from the ground plane of the cloud.
+  const tilt = (60 * Math.PI) / 180
+  const R = [
+    [1, 0, 0],
+    [0, -Math.cos(tilt), -Math.sin(tilt)],
+    [0, Math.sin(tilt), -Math.cos(tilt)],
+  ]
+  const cameras = Array.from({ length: 8 }, (_, i) => {
+    const C = [i * 12, -35, 20]
+    return { uuid: `c${i}`, R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K: {} }
+  })
+  // A square of ground with relief: clearly a plane, which the narrow strip above is not.
+  const sheet = () => {
+    const pos = terrain()
+    for (let i = 0; i < n; i++) pos[3 * i + 1] *= 16
+    return pos
+  }
+  const reversed = (pos) => {
+    const out = new Float64Array(pos.length)
+    for (let i = 0, j = pos.length - 3; i < pos.length; i += 3, j -= 3) out.set(pos.subarray(i, i + 3), j)
+    return out
+  }
+
+  it('does not depend on the order of the points', async () => {
+    const ops = workerOps()
+    const dem = (pos) =>
+      ops.generateDem(
+        [
+          {
+            points: { pos, count: n },
+            cameras,
+            frame: { kind: 'local' },
+            settings: { gsd: 0.5, extent: 'all', memBudgetBytes: 2 ** 31 },
+          },
+        ],
+        { emit },
+      )
+    const one = await dem(sheet())
+    const other = await dem(reversed(sheet()))
+    expect(one.frame.source).toBe('ground-plane')
+    expect([other.width, other.height, other.gsd]).toEqual([one.width, one.height, one.gsd])
+    expect(other.data).toEqual(one.data)
+  })
+})

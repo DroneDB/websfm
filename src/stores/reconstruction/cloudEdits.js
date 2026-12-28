@@ -1,8 +1,16 @@
 import { createRigModel } from '../../core/sfm/rigModel.js'
 import { runBasis, editedSummary } from '../../core/sfm/runBasis.js'
 import { fixedHoldBits } from '../../core/sfm/selfCalHolds.js'
-import { isStreamed, streamedRefusal, anyCloudBounds, STREAMED_ICP_SAMPLE_POINTS } from '../../core/lod/streamed.js'
+import {
+  isStreamed,
+  isKeptInOctree,
+  isInOctreeOnly,
+  streamedRefusal,
+  anyCloudBounds,
+  STREAMED_ICP_SAMPLE_POINTS,
+} from '../../core/lod/streamed.js'
 import { lodFileNames } from '../../core/lod/cloudSource.js'
+import { nodeBytes } from '../../core/lod/nodeCodec.js'
 import { markRaw, ref, toRaw, watch } from 'vue'
 import { DECIMATE_MESH_DEFAULTS } from '../../core/defaults.user.js'
 import { createEditHistory } from '../../core/editHistory.js'
@@ -46,6 +54,7 @@ const {
   undoSteps: CLOUD_UNDO_STEPS,
   undoBytes: CLOUD_UNDO_BYTES,
   undoStreamedSteps: CLOUD_UNDO_STREAMED_STEPS,
+  undoStreamedBytes: CLOUD_UNDO_STREAMED_BYTES,
 } = CLOUD_EDIT_TUNING
 // The most slabs or blocks an edit is split in. Not the number of workers: where the parts
 // meet is in the result (a normal's neighbours, the triangles left along a seam), so a
@@ -152,6 +161,8 @@ export function createCloudEdits({
   extractCloudPoints = null,
   carryFrameStamps = null,
   editStreamedCloud = null,
+  // The arrays of the clouds kept in their octree, for as long as an edit reads them (cloudLod.js).
+  withCloudPoints = (_, use) => use((cloud) => cloud),
 }) {
   // ── Undo and redo of point edits (core/editHistory.js) ───────────────────────
   // A selection edit in the 3D view (delete, keep, classify) can be undone: an edit of
@@ -165,7 +176,7 @@ export function createCloudEdits({
   const history = createEditHistory({
     maxEntries: CLOUD_UNDO_STEPS,
     maxBytes: CLOUD_UNDO_BYTES,
-    limits: [{ match: (e) => !!e.streamed, max: CLOUD_UNDO_STREAMED_STEPS }],
+    limits: [{ match: (e) => !!e.streamed, keep: CLOUD_UNDO_STREAMED_STEPS, maxBytes: CLOUD_UNDO_STREAMED_BYTES }],
   })
   // The octree files the held steps keep alive (cloudLod.js prune keeps them too).
   const heldLodFiles = () =>
@@ -204,6 +215,8 @@ export function createCloudEdits({
     const { lod: _lod, ...rest } = c
     return rest
   }
+  // What the octree a step keeps of a cloud takes on disk.
+  const octreeBytes = (c) => (c.lod?.layout ? nodeBytes(c.count, c.lod.layout) : 0)
   const flatOf = (c) => ({ count: c.count, pos: c.pos, col: c.col, nrm: c.nrm, attributes: c.attributes })
   // What a step undoes, as a message (the toolbox shows it in the user's language, the
   // log in English).
@@ -227,7 +240,7 @@ export function createCloudEdits({
         clouds.value = next
         selectedCloudId.value = entry.cloud.id
         shown = entry.cloud
-        back({ ...entry, cloudId: entry.cloud.id, cloud: current })
+        back({ ...entry, cloudId: entry.cloud.id, cloud: current, diskBytes: octreeBytes(current) })
       }
     } else if (entry.kind === 'replace') {
       const current = clouds.value.find((c) => c.id === entry.cloudId)
@@ -243,15 +256,17 @@ export function createCloudEdits({
         if (source) source.visible = true
         selectedCloudId.value = source?.id ?? clouds.value[0]?.id ?? null
         shown = source ?? null
-        // A streamed copy keeps its octree (held on disk); a resident one is rebuilt.
-        const streamedCopy = isStreamed(copy)
+        // A copy without arrays keeps its octree (held on disk), which is all it has; one
+        // with them gets it built again.
+        const octreeCopy = isInOctreeOnly(copy)
         back({
           kind: 'unfork',
-          cloud: streamedCopy ? copy : withoutLod(copy),
+          cloud: octreeCopy ? copy : withoutLod(copy),
           sourceId: entry.sourceId,
           label: entry.label,
           bytes: heavyBytes(copy),
-          streamed: streamedCopy,
+          streamed: octreeCopy,
+          diskBytes: octreeCopy ? octreeBytes(copy) : 0,
         })
       }
     } else if (entry.kind === 'unfork') {
@@ -387,7 +402,7 @@ export function createCloudEdits({
     // The octree (`lod`) described the old points: the new ones get their own, built
     // again in the background (reconstruction/cloudLod.js), and the old files are
     // pruned once no cloud names them.
-    const { attributes: _a, nrm: _n, lod: _l, ...rest } = clouds.value[idx]
+    const { attributes: _a, nrm: _n, lod: _l, keptInOctree: _k, ...rest } = clouds.value[idx]
     const cloud = {
       ...rest,
       createdAt: Date.now(),
@@ -867,19 +882,19 @@ export function createCloudEdits({
   // filter's own neighbour reach (nothing farther counts), and the limit is the whole
   // cloud's mean + ratio·σ. Normals take a margin of six point spacings. → the new cloud,
   // or undefined when the run is not one to split.
-  async function splitEdit(source, mode, settings, name, onProgress) {
+  async function splitEdit(source, points, mode, settings, name, onProgress) {
     const methods = settings.methods ?? []
     const sorLast = mode === 'filter' && methods[methods.length - 1] === 'sor'
     // `split: false` keeps one worker (the bench compares the two).
     if (settings.split === false) return undefined
-    if (!(sorLast || mode === 'normals') || source.count < SPLIT_MIN_POINTS) return undefined
+    if (!(sorLast || mode === 'normals') || points.count < SPLIT_MIN_POINTS) return undefined
     const t0 = performance.now()
     let result
     if (mode === 'normals') {
-      const nrm = new Float32Array(source.count * 3)
-      const halo = 6 * (estimateSpacing(cloudBounds(source), source.count) || 1)
+      const nrm = new Float32Array(points.count * 3)
+      const halo = 6 * (estimateSpacing(cloudBounds(points), points.count) || 1)
       const used = await runOverSlabs(
-        source,
+        points,
         { mode: 'part-normals', settings, halo, withNormals: settings.orient?.kind === 'existing' },
         (part, out) => {
           for (let j = 0; j < part.own; j++) {
@@ -892,22 +907,22 @@ export function createCloudEdits({
         onProgress,
       )
       const t = []
-      const copy = editPayload(source, t)
-      result = { count: source.count, pos: copy.pos, col: copy.col, nrm, attributes: copy.attributes }
+      const copy = editPayload(points, t)
+      result = { count: points.count, pos: copy.pos, col: copy.col, nrm, attributes: copy.attributes }
       log(
-        `Normals: ${source.count.toLocaleString('en')} points on ${pluralize(used, 'worker')} in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
+        `Normals: ${points.count.toLocaleString('en')} points on ${pluralize(used, 'worker')} in ${((performance.now() - t0) / 1000).toFixed(1)}s`,
         'info',
         'Products',
       )
     } else {
       // The filters before the outlier filter (cheap, linear) on one worker, then the
       // outlier filter's neighbour means over the pool, then the cut.
-      let cloud = source
+      let cloud = points
       const before = methods.slice(0, -1)
       if (before.length) {
         const transfer = []
         const { cloud: pre, error } = await workerEditCloud(
-          { mode: 'filter', clouds: [editPayload(source, transfer)], settings: { ...settings, methods: before } },
+          { mode: 'filter', clouds: [editPayload(points, transfer)], settings: { ...settings, methods: before } },
           { transfer, onLog: (m, l, c) => log(m, l, c ?? 'Products') },
         )
         if (error) throw new Error(error)
@@ -980,8 +995,8 @@ export function createCloudEdits({
   // Classify Points of a large resident cloud, over the pool (classifyRun.js). → the new
   // cloud, or undefined where one worker does it. The source and its classes stay as they
   // are until the whole result is there.
-  async function splitClassify(source, settings, name, style, onProgress) {
-    const flat = await classifyOnPool(source, settings, { log, onProgress })
+  async function splitClassify(source, points, settings, name, style, onProgress) {
+    const flat = await classifyOnPool(points, settings, { log, onProgress })
     if (!flat) return undefined
     const cloud = addDerivedCloud(flat, {
       name: name || resultName('classify-ground', source, settings),
@@ -1142,20 +1157,37 @@ export function createCloudEdits({
     return out
   }
 
+  // Whether an edit of `cloud` runs on its octree: a streamed cloud's, and a selection
+  // made on the points of the octree a cloud is kept in.
+  const drawnOnIt = (cloud, { mask, drawnOn }) =>
+    mask instanceof Uint8Array && mask.length === cloud.count && !!cloud.pos && toRaw(cloud.pos) === toRaw(drawnOn)
+  const editsOctree = (cloud, settings) => isStreamed(cloud) || (isKeptInOctree(cloud) && !!settings?.selection)
+
   async function editClouds(request, onProgress) {
     cloudEditsRunning.value++
     try {
-      // The edits that plan by the memory budget take it as a step.
-      if (request.mode !== 'classify-ground' && request.mode !== 'filter')
-        return await editCloudsNow(request, onProgress)
-      return await withMemoryStep('classify', request.settings ?? {}, { source: 'Products' }, (step) =>
-        editCloudsNow({ ...request, settings: step.settings }, onProgress),
-      )
+      // The edit's clouds as they are now; those kept in their octree are read for it, before
+      // it takes its allowance, and held on the page meanwhile, as a cloud in memory is.
+      // A mask goes with the arrays it was drawn on, so nothing is read for it: the points
+      // out of an octree are in another order.
+      const read = (request.sourceIds ?? [])
+        .map((id) => clouds.value.find((c) => c.id === id))
+        .filter((c) => c && !editsOctree(c, request.settings) && (!request.settings?.mask || c.pos))
+      return await withCloudPoints(read, async (pointsOf) => {
+        // The edits that plan by the memory budget take it as a step.
+        if (request.mode !== 'classify-ground' && request.mode !== 'filter')
+          return await editCloudsNow(request, onProgress, pointsOf)
+        return await withMemoryStep('classify', request.settings ?? {}, { source: 'Products' }, (step) =>
+          editCloudsNow({ ...request, settings: step.settings }, onProgress, pointsOf),
+        )
+      })
     } finally {
       cloudEditsRunning.value--
     }
   }
-  async function editCloudsNow({ mode, sourceIds = [], settings = {}, name, style = null } = {}, onProgress) {
+  // `pointsOf(cloud)`: the cloud with its arrays. The records themselves are what is
+  // hidden, replaced and remembered.
+  async function editCloudsNow({ mode, sourceIds = [], settings = {}, name, style = null } = {}, onProgress, pointsOf) {
     // Model edits (Tools ▸ Model ▾): one shared commit path, refineMainSparse.
     // Sparse Model's last step for a model merged from pieces (sparseRun.js).
     if (mode === 'anchor') {
@@ -1277,8 +1309,9 @@ export function createCloudEdits({
     }
     // A streamed reference (an imported survey too large to hold): only the part around
     // the source matters, read from its octree as a resident cloud for this run.
-    if (REFERENCE_MODES.has(mode) && isStreamed(resolved[1]) && resolved[0]?.pos && extractCloudPoints) {
-      const ref = await streamedReference(resolved[1], resolved[0], settings, barPart(READ_SHARE))
+    const first = resolved[0] && pointsOf(resolved[0])
+    if (REFERENCE_MODES.has(mode) && isStreamed(resolved[1]) && first?.pos && extractCloudPoints) {
+      const ref = await streamedReference(resolved[1], first, settings, barPart(READ_SHARE))
       if (!ref) return null
       resolved = [resolved[0], ref]
     }
@@ -1294,7 +1327,7 @@ export function createCloudEdits({
           ? c.kind === 'dense' || c.kind === 'mesh'
           : c.kind === 'dense')
     const sources = resolved.filter((c, slot) => okKind(c, slot))
-    const streamed = resolved.find(isStreamed)
+    const streamed = resolved.find((c) => c && editsOctree(c, settings))
     if (streamed && mode === 'crop' && !settings.invert && resolved.length === 1 && extractCloudPoints) {
       return cropStreamed(streamed, settings, name, onProgress)
     }
@@ -1345,6 +1378,7 @@ export function createCloudEdits({
             label: undoLabel,
             bytes: 0,
             streamed: true,
+            diskBytes: octreeBytes(streamed),
           })
           syncHistory()
         } else if (cloud && (selection || REPLACES_SOURCE_VIEW.has(mode))) {
@@ -1397,8 +1431,8 @@ export function createCloudEdits({
           mode === 'mesh-decimate'
             ? await splitDecimate(sources[0], settings, name, onProgress)
             : mode === 'classify-ground'
-              ? await splitClassify(sources[0], settings, name, style, onProgress)
-              : await splitEdit(sources[0], mode, settings, name, onProgress)
+              ? await splitClassify(sources[0], pointsOf(sources[0]), settings, name, style, onProgress)
+              : await splitEdit(sources[0], pointsOf(sources[0]), mode, settings, name, onProgress)
         if (cloud !== undefined) {
           reconStatus.value = 'done'
           if (cloud) await save()
@@ -1420,11 +1454,19 @@ export function createCloudEdits({
       log('Cloud edit: choose a reference other than the source', 'warn', 'Products')
       return null
     }
+    // A selection is one answer a point of the arrays it was drawn on (`drawnOn`, the
+    // cloud's positions as the view had them), so it is applied to those and no others.
+    // A cloud replaced meanwhile, or moved into its octree, has its points in another order.
+    if ((mode === 'mask' || mode === 'classify') && !drawnOnIt(pointsOf(sources[0]), settings)) {
+      log('Selection edit: the selection no longer matches the cloud — select again', 'warn', 'Products')
+      return null
+    }
+    const { drawnOn: _d, ...sent } = settings
     const transfer = []
     // Classify Points is sent what it reads (classifyReads) and answers with the new classes
     // alone (classifiedCloud).
     const classifying = mode === 'classify-ground'
-    const payload = sources.map((c) => {
+    const payload = sources.map(pointsOf).map((c) => {
       const pos = c.pos.slice()
       const col = (classifying ? classifyReads(c, settings).col : c.col)?.slice() || null
       const nrm = (!classifying && c.nrm?.slice()) || null
@@ -1459,15 +1501,7 @@ export function createCloudEdits({
       )
       return { id: c.id, kind: 'dense', count: c.count, pos, col, nrm, attributes }
     })
-    if (mode === 'mask' || mode === 'classify') {
-      // The viewer's selection is stamped with the buffer it was drawn from; a
-      // replaced cloud (re-fuse, another edit) must not receive a stale mask.
-      if (!(settings.mask instanceof Uint8Array) || settings.mask.length !== sources[0].count) {
-        log('Selection edit: the selection no longer matches the cloud — select again', 'warn', 'Products')
-        return null
-      }
-      transfer.push(settings.mask.buffer)
-    }
+    if (mode === 'mask' || mode === 'classify') transfer.push(settings.mask.buffer)
     // The worker's share: all that is left, or with a streamed source to move after it,
     // half of it. Without a read before it, the worker's own fraction is the bar.
     const workerBar = streamedSource
@@ -1482,7 +1516,7 @@ export function createCloudEdits({
         error,
         extra,
       } = await workerEditCloud(
-        { mode, clouds: payload, settings },
+        { mode, clouds: payload, settings: sent },
         {
           onLog: (m, l, c) => log(m, l, c ?? 'Products'),
           onProgress: workerBar,
@@ -1520,7 +1554,7 @@ export function createCloudEdits({
         return cloud
       }
       const result = classifying
-        ? classifiedCloud(sources[0], edited.attributes.classification, edited.attributes.heightAboveGround)
+        ? classifiedCloud(pointsOf(sources[0]), edited.attributes.classification, edited.attributes.heightAboveGround)
         : edited
       let cloud
       if ((mode === 'mask' || mode === 'classify') && sources[0].derived) {

@@ -1,4 +1,5 @@
 <script setup>
+import { cameraParts, dropArrays } from './heldArrays.js'
 import { relativePositions } from '../../core/products/pointView.ts'
 import { MAX_BUFFER_BYTES } from '../../core/bufferLimit.js'
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -790,7 +791,7 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   legendLayers.value = [...cloudLayers].map(([id, layer]) => ({ id, name: layer.source.name, legend: layer.legend }))
   updateLayerBounds()
   updateGrid()
-  const cameraClouds = visible.filter((c) => c.cameras)
+  const cameraClouds = cameraParts(visible)
   const residualsChanged =
     cameraClouds.length !== lastCameraClouds.length ||
     cameraClouds.some((c, i) => c.points !== lastCameraClouds[i].points)
@@ -815,6 +816,16 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   // The layer map is not reactive: the Select toolbox reads this count instead.
   selectableCount.value = selectableLayers().length
   requestRender()
+}
+
+// Clouds that let their arrays go while this view was hidden (heldArrays.js): their layers
+// are dropped, and the next setCloudLayers draws them anew.
+function letArraysGo(released) {
+  lastClouds = dropArrays(lastClouds, cloudLayers, released, (layer) => {
+    scene.remove(layer.object)
+    disposeLayer(layer)
+  })
+  pruneSelections()
 }
 
 function zoomToCloud(id) {
@@ -1374,6 +1385,7 @@ function exitTools() {
 
 defineExpose({
   setCloudLayers,
+  letArraysGo,
   clearReconstructionData,
   setView,
   resetView,
@@ -1523,18 +1535,26 @@ function onPickPointerDown(e) {
   }
   pickDown = { x: e.clientX, y: e.clientY, rays }
 }
-// The drawn point nearest the camera within PICK_RADIUS_PX of the pointer, among the
-// layers `use(id, layer)` allows: { id, layer, index, depth } or null.
-function nearestPointAt(e, use) {
+// Where the pointer is in the view, as the picks take it: clip coordinates, the tolerance
+// and the camera's matrix.
+function pickRay(e) {
   const [px, py] = pointerPx(e)
   const w = container.value.clientWidth,
     h = container.value.clientHeight
-  const x = (px / w) * 2 - 1,
-    y = 1 - (py / h) * 2
-  const tolX = (2 * PICK_RADIUS_PX) / w,
-    tolY = (2 * PICK_RADIUS_PX) / h
   camera.updateMatrixWorld()
   const viewProj = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+  return {
+    viewProj,
+    x: (px / w) * 2 - 1,
+    y: 1 - (py / h) * 2,
+    tolX: (2 * PICK_RADIUS_PX) / w,
+    tolY: (2 * PICK_RADIUS_PX) / h,
+  }
+}
+// The drawn point nearest the camera within PICK_RADIUS_PX of the pointer, among the
+// layers `use(id, layer)` allows: { id, layer, index, depth } or null.
+function nearestPointAt(e, use) {
+  const { viewProj, x, y, tolX, tolY } = pickRay(e)
   let best = null
   for (const [id, layer] of cloudLayers) {
     // A level-of-detail layer draws nodes, not the cloud's indexed points.
@@ -1566,11 +1586,30 @@ function onPickPointerUp(e) {
     return
   }
   const allowed = props.pickMode.cloudIds ? new Set(props.pickMode.cloudIds) : null
-  const best = nearestPointAt(e, (id) => !allowed || allowed.has(id))
-  if (!best) return
-  const src = best.layer.positions
-  const i = best.index
-  emit('pick', { cloudId: best.id, index: i, position: [src[i * 3], src[i * 3 + 1], src[i * 3 + 2]] })
+  const picked = toolPickAt(e, (id) => !allowed || allowed.has(id))
+  if (picked) emit('pick', picked)
+}
+// A tool's pick: the nearest to the camera of the point of a cloud drawn whole and of the
+// drawn nodes of one drawn through its octree (which has no index). { cloudId, position }.
+function toolPickAt(e, use) {
+  let best = null
+  const consider = (cloudId, position) => {
+    const distance = camera.position.distanceTo(new THREE.Vector3(...position))
+    if (!best || distance < best.distance) best = { cloudId, position, distance }
+  }
+  const hit = nearestPointAt(e, use)
+  if (hit) {
+    const src = hit.layer.positions,
+      i = hit.index
+    consider(hit.id, [src[i * 3], src[i * 3 + 1], src[i * 3 + 2]])
+  }
+  const ray = pickRay(e)
+  for (const [id, layer] of cloudLayers) {
+    if (!layer.lod || !layer.object.visible || !use(id, layer)) continue
+    const drawn = layer.pick(ray)
+    if (drawn) consider(id, drawn.pos)
+  }
+  return best && { cloudId: best.cloudId, position: best.position }
 }
 
 // Tool markers, drawn on top of everything. Positions relative to the first marker

@@ -314,7 +314,24 @@ describe('a document there but unreadable', () => {
   })
 })
 
-describe('octree temporary files', () => {
+describe('octree files', () => {
+  it.each([
+    ['is not there: every octree stays', null, ['a.lod', 'a.hier', 'b.lod']],
+    [
+      'names one: the others go',
+      { clouds: [{ lod: { dataFile: 'a.lod', hierarchyFile: 'a.hier' } }] },
+      ['a.lod', 'a.hier'],
+    ],
+  ])('where the saved model %s', async (_, document, left) => {
+    await opfs.saveGcps('p1', { gcps: [] }) // makes the project
+    if (document) await opfs.saveReconstruction('p1', document)
+    const lod = await opfs.lodDir('p1')
+    for (const name of ['a.lod', 'a.hier', 'b.lod']) await lod.getFileHandle(name, { create: true })
+    await opfs.pruneLodFiles('p1', () => new Set())
+    const names = []
+    for await (const name of lod.keys()) names.push(name)
+    expect(names.sort()).toEqual(left.sort())
+  })
   it("removes the folders of builds no tab runs, and leaves another tab's alone", async () => {
     const { holdLock } = await import('./heldLock.js')
     vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: fakeLocks() })
@@ -324,11 +341,11 @@ describe('octree temporary files', () => {
     // Another tab builds b2 (holds its lock); a1 and c3 were left by a tab that closed.
     const release = holdLock(opfs.lodBuildLock('b2'))
     await tick()
-    await opfs.pruneLodFiles('t1', new Set())
+    await opfs.pruneLodFiles('t1', () => new Set())
     expect([...tmp.dirs.keys()]).toEqual(['edit-b2'])
     release()
     await tick()
-    await opfs.pruneLodFiles('t1', new Set())
+    await opfs.pruneLodFiles('t1', () => new Set())
     expect([...tmp.dirs.keys()]).toEqual([])
   })
 

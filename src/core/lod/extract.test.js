@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { buildLod } from './build.js'
-import { openLodReader } from './reader.js'
-import { planExtract, extractPoints } from './extract.js'
+import { memoryOctree } from './octree.testutil.js'
+import { planExtract, extractPoints, countInRegion } from './extract.js'
+import { regionClassCounts } from '../products/exportFilter.js'
+import { normalizeRegion } from '../products/region.js'
 
 async function terrainLod(n) {
   let s = 4
@@ -16,52 +17,8 @@ async function terrainLod(n) {
     pos[3 * i + 2] = 50 + Math.sin(x / 80) * 4
     cls[i] = x < 500 ? 2 : 6
   }
-  const files = new Map(),
-    data = []
-  let size = 0
-  const tmp = {
-    async append(name, u8) {
-      ;(files.get(name) ?? files.set(name, []).get(name)).push(u8)
-    },
-    async size(name) {
-      return (files.get(name) ?? []).reduce((a, b) => a + b.length, 0)
-    },
-    async read(name, offset, length) {
-      let o = 0
-      for (const b of files.get(name)) {
-        if (offset < o + b.length) return b.subarray(offset - o, offset - o + length)
-        o += b.length
-      }
-      return new Uint8Array(0)
-    },
-    async remove(name) {
-      files.delete(name)
-    },
-  }
-  const out = {
-    async write(u8) {
-      const at = size
-      data.push(u8)
-      size += u8.length
-      return at
-    },
-  }
-  const res = await buildLod(
-    {
-      count: n,
-      bounds: { min: [5000, 7000, 45], max: [6000, 8000, 55] },
-      colour: false,
-      attributes: [{ name: 'classification', type: 'uint8' }],
-      async *batches() {
-        yield { count: n, pos, attributes: { classification: cls } }
-      },
-    },
-    tmp,
-    out,
-    { leafMax: 4000 },
-  )
-  const { hierarchy, ...lod } = res
-  return { lod, reader: await openLodReader(lod, { data: new Blob(data), hierarchy: new Blob([hierarchy]) }), pos, cls }
+  const { lod, open } = await memoryOctree({ count: n, pos, attributes: { classification: cls } }, { leafMax: 4000 })
+  return { lod, reader: await open(), pos, cls }
 }
 
 describe('extract from an octree', () => {
@@ -88,6 +45,29 @@ describe('extract from an octree', () => {
     const g = await extractPoints(reader, plan, lod, { box, classes: new Set([2]), fields: 'xyz' })
     expect(g.count).toBe(ground)
     expect(g.attributes).toEqual({})
+  })
+
+  it('counts the points inside a box by class without holding them, as a flat cloud is counted', async () => {
+    const n = 50_000
+    const { lod, reader } = await terrainLod(n)
+    const box = { min: [5200, 7300, 0], max: [5700, 7600, 100] }
+    // A triangle over the box's lower half: its bounds read the nodes, its outline counts.
+    const ring = [
+      [5200, 7300, 0],
+      [5700, 7300, 0],
+      [5450, 7600, 0],
+    ]
+    const polygon = normalizeRegion({ polygon: { up: [0, 0, 1], ring, heights: [0, 100] } })
+    const whole = await extractPoints(reader, planExtract(reader.nodes, lod), lod)
+    const counts = []
+    for (const region of [box, polygon]) {
+      const counted = await countInRegion(reader, lod, region)
+      expect(counted).toEqual(regionClassCounts(whole, region))
+      expect(counted.byClass.size).toBe(2)
+      counts.push(counted.inside)
+    }
+    expect(counts[1]).toBeLessThan(counts[0])
+    expect(counts[1]).toBeGreaterThan(0)
   })
 
   it('meets a budget by stopping at a level: an even thinning, not a cut', async () => {

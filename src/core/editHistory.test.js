@@ -62,8 +62,17 @@ describe('edit history', () => {
     expect(h.peek()).toEqual({ undo: null, redo: null })
   })
 
+  it('keeps more steps of a kind while their files are small', () => {
+    const h = createEditHistory({ limits: [{ match: (x) => x.disk, keep: 2, maxBytes: 100 }] })
+    const steps = (bytes) => bytes.forEach((n, i) => h.record({ label: `d${i}`, disk: true, diskBytes: n }))
+    steps([20, 20, 20, 20, 20])
+    expect(h.size.undo).toBe(5)
+    steps([80, 80, 80])
+    expect(h.entries().map((x) => x.diskBytes)).toEqual([80, 80])
+  })
+
   it('bounds one kind of step more tightly, the oldest of it first', () => {
-    const h = createEditHistory({ limits: [{ match: (x) => x.disk, max: 2 }] })
+    const h = createEditHistory({ limits: [{ match: (x) => x.disk, keep: 2 }] })
     h.record({ label: 'd1', disk: true })
     h.record({ label: 'm1' })
     h.record({ label: 'd2', disk: true })

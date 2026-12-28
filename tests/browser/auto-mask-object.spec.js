@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 // with a margin. Two photos drawn in the page: a busy textured background and a large
 // orange disc with a dark rim in the middle. The model is not in the repository
 // (npm run fetch:models), so without it the test is skipped.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

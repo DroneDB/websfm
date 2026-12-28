@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // fixture (5 photos with features, matches, a model and two markers) imported into a new
 // empty project brings its photos with their features, matches, sensor and marks, and a
 // sparse run of the new project builds the same 5-camera model from them.
-const fixture = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const fixture = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 test('a project imported into another brings photos, features, matches and marks', async ({ page }) => {
   test.setTimeout(240_000)
   const errors = []

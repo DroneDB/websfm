@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFusionRun } from './fusionRun.js'
 import { cancelRun, densify as workerDensify, endIdleWorkers } from '../../workers/computeClient.js'
-import { registerHolder } from '../memory.js'
+import { ledger, registerHolder } from '../memory.js'
 import { toasts } from '../../composables/useToasts.js'
 import { render } from '../../core/i18n/index.js'
 
@@ -118,7 +118,7 @@ describe('fusion on one worker', () => {
     cost: new Float32Array(2),
     rgb: new Uint8Array(6),
   })
-  const runs = (log, reconStatus, recovered) =>
+  const runs = (log, reconStatus, recovered, extra = {}) =>
     createFusionRun({
       // As dense.js words it: a cancel is logged at info and leaves the status idle.
       cancelled: (err, what, area) => {
@@ -136,7 +136,27 @@ describe('fusion on one worker', () => {
       projects: { currentProjectId: 'p', currentSceneType: null },
       reconStatus,
       withRegion: (s) => s,
+      ...extra,
     })
+
+  // The octree is the step's last part, built once fusion's memory is released.
+  it('ends with the octree of the new cloud, then saves it', async () => {
+    workerDensify.mockResolvedValue({ cloud: { count: 1 }, summary: {} })
+    const order = []
+    const reconStatus = { value: 'idle' }
+    const before = ledger.used()
+    const run = runs(vi.fn(), reconStatus, true, {
+      denseSummary: { value: null },
+      upsertDenseCloud: () => ({ id: 'd', name: 'Dense', count: 1 }),
+      keepInOctree: async (id) => order.push(['octree', id, reconStatus.value, ledger.used() - before]),
+      save: async () => order.push(['save', reconStatus.value]),
+    })
+    await run.densify({ position: 'own' })
+    expect(order).toEqual([
+      ['octree', 'd', 'running', 0],
+      ['save', 'done'],
+    ])
+  })
 
   it('logs a Cancel as a cancel, not a failure, and says when the maps went with it', async () => {
     workerDensify.mockRejectedValue(Object.assign(new Error('densify cancelled'), { name: 'AbortError' }))

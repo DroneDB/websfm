@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { cloudToLasParts, parseLas, parseLasSource, readLasHeader } from './las.js'
+import { cloudToLasParts, parseLas, parseLasSource, readLasHeader, inScanOrder } from './las.js'
 import { blobSource } from '../../utils/blobParts.js'
 import { joinParts } from './parts.js'
 
@@ -492,5 +492,24 @@ describe("the heights' datum and LAS 1.4", () => {
     const h = readLasHeader(joinParts(cloudToLasParts(flat, { crsCode: 32633 })))
     expect(h.format).toBe(2)
     expect(h.extraBytes.map((e) => e.name)).toContain('classification')
+  })
+})
+
+describe('inScanOrder', () => {
+  it('sorts whole records row by row along x, and keeps every one', () => {
+    // A grid of 4 × 3 points given column by column, each record with a byte of its own.
+    const given = []
+    for (let x = 0; x < 4; x++) for (let y = 0; y < 3; y++) given.push([x * 100, y * 100, 10 * x + y])
+    const records = new Uint8Array(given.length * 9)
+    const view = new DataView(records.buffer)
+    given.forEach(([x, y, tag], i) => {
+      view.setInt32(9 * i, x - 150, true)
+      view.setInt32(9 * i + 4, y, true)
+      view.setUint8(9 * i + 8, tag)
+    })
+    const sorted = inScanOrder(records, 9)
+    const tags = Array.from({ length: given.length }, (_, i) => sorted[9 * i + 8])
+    expect(tags).toEqual([0, 10, 20, 30, 1, 11, 21, 31, 2, 12, 22, 32])
+    expect(new DataView(sorted.buffer).getInt32(9, true)).toBe(-50)
   })
 })

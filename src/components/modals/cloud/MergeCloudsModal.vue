@@ -1,4 +1,5 @@
 <script setup>
+import { hasNormals } from '../../../core/lod/streamed.js'
 import { useDialogSettings } from '../../../composables/useDialogSettings.js'
 import SettingsPresetsMenu from '../ui/SettingsPresetsMenu.vue'
 import FieldHelp from '../../guide/FieldHelp.vue'
@@ -37,7 +38,7 @@ function toggle(id) {
 const chosen = computed(() => props.clouds.filter((c) => selected.value.includes(c.id)))
 // Normals survive only if every input has them (a partial normal field would
 // mislead Poisson, which reads normals as oriented evidence).
-const losesNormals = computed(() => chosen.value.some((c) => c.nrm) && !chosen.value.every((c) => c.nrm))
+const losesNormals = computed(() => chosen.value.some(hasNormals) && !chosen.value.every(hasNormals))
 // What each step does (core/stepEffects/mergeClouds.js).
 const effects = computed(() => mergeCloudsEffects(settings.value, { chosen: chosen.value, mergeCell: props.mergeCell }))
 

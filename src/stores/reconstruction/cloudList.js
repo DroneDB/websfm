@@ -6,7 +6,7 @@
 // Moved verbatim from the store: what it shares comes in by name; names the store
 // defines further down come in late (late.js).
 
-import { isStreamed } from '../../core/lod/streamed.js'
+import { isStreamed, isKeptInOctree, hasNormals } from '../../core/lod/streamed.js'
 import { computed } from 'vue'
 import { mainOf } from '../../core/products/productSet.js'
 import { productLogSource } from '../../core/logRules.js'
@@ -66,11 +66,12 @@ export function createCloudList({
     // The main dense cloud; else a resident one, else a streamed one
     // (core/lod/streamed.js), which generateDem reads from its octree at the spacing
     // the grid needs.
-    const usable = (c) => c?.kind === 'dense' && c.count > 0 && (c.pos || isStreamed(c))
+    const usable = (c) => c?.kind === 'dense' && c.count > 0 && !!(c.pos || c.lod)
     const main = mainDenseCloud.value
     const dense = usable(main)
       ? main
-      : (clouds.value.find((c) => c.kind === 'dense' && c.pos) ?? clouds.value.find((c) => isStreamed(c)))
+      : (clouds.value.find((c) => c.kind === 'dense' && (c.pos || isKeptInOctree(c))) ??
+        clouds.value.find((c) => isStreamed(c)))
     if (dense?.count) return { cloud: dense, kind: 'dense', count: dense.count, name: dense.name ?? null }
     const sparse = mainSparseCloud.value
     const n = sparse?.points?.length ?? 0
@@ -88,7 +89,7 @@ export function createCloudList({
       (c) =>
         c.kind === 'dense' &&
         c.count > 0 &&
-        (c.attributes?.classification?.length === c.count || (isStreamed(c) && (c.lod.stats?.classes?.[2] ?? 0) > 0)),
+        (c.attributes?.classification?.length === c.count || (!c.pos && (c.lod?.stats?.classes?.[2] ?? 0) > 0)),
     )
     if (!list.length) return null
     const pick =
@@ -107,7 +108,7 @@ export function createCloudList({
   // (as before) meshed the original fusion output and silently ignored every edit.
   const meshSources = computed(() =>
     clouds.value
-      .filter((c) => c.kind === 'dense' && c.count > 0 && c.nrm && c.nrm.length >= c.count * 3)
+      .filter((c) => c.kind === 'dense' && c.count > 0 && hasNormals(c))
       .map((c) => ({
         id: c.id,
         name: c.name ?? 'Dense',

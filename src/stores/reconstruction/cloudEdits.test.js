@@ -186,7 +186,7 @@ describe('Classify Points of a cloud too large for one worker', () => {
       const thinned = await edits.editClouds({
         mode: 'mask',
         sourceIds: [classified.id],
-        settings: { mask, keepSelected: true },
+        settings: { mask, drawnOn: classified.pos, keepSelected: true },
       })
       expect(thinned.count).toBe(mask.filter(Boolean).length)
       expect(mine()).toEqual(before)
@@ -413,12 +413,13 @@ describe('undo and redo of point edits', () => {
     })
     return { clouds, logs, edits, saves: () => saves }
   }
-  const mask = (n) => ({ mask: new Uint8Array(n).fill(1), keepSelected: false })
+  // Every point selected, as drawn on the cloud's own arrays.
+  const mask = (cloud) => ({ mask: new Uint8Array(cloud.count).fill(1), drawnOn: cloud.pos, keepSelected: false })
 
   it('puts a working copy’s points back, and the edit again', async () => {
     const pos = Float32Array.from([0, 0, 0, 1, 1, 1])
     const { clouds, logs, edits } = setup({ id: 'd', name: 'Mine', kind: 'dense', derived: true, count: 2, pos })
-    await edits.editClouds({ mode: 'mask', sourceIds: ['d'], settings: mask(2) })
+    await edits.editClouds({ mode: 'mask', sourceIds: ['d'], settings: mask(clouds.value[0]) })
     const edited = clouds.value[0].pos
     expect(edited).not.toBe(pos)
     expect(labels(edits.cloudHistory.value)).toEqual({ undo: 'delete the selected points', redo: null })
@@ -445,7 +446,7 @@ describe('undo and redo of point edits', () => {
   it('removes the copy a first edit made and shows the source, and brings the copy back', async () => {
     const source = { id: 'c', name: 'Dense', kind: 'dense', count: 2, pos: new Float32Array(6), visible: true }
     const { clouds, edits } = setup(source)
-    await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: mask(2) })
+    await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: mask(source) })
     expect(clouds.value.map((c) => [c.id, c.visible !== false])).toEqual([
       ['c', false],
       ['copy', true],
@@ -465,13 +466,13 @@ describe('undo and redo of point edits', () => {
     await edits.editClouds({
       mode: 'mask',
       sourceIds: ['d'],
-      settings: { mask: Uint8Array.of(1, 0, 0), keepSelected: false },
+      settings: { mask: Uint8Array.of(1, 0, 0), drawnOn: pos, keepSelected: false },
     })
     const afterA = clouds.value[0].pos
     const running = edits.editClouds({
       mode: 'mask',
       sourceIds: ['d'],
-      settings: { mask: new Uint8Array(clouds.value[0].count).fill(1), keepSelected: false },
+      settings: mask(clouds.value[0]),
     })
     expect(edits.cloudEditsRunning.value).toBe(1)
     const refused = edits.undoCloudEdit()
@@ -495,7 +496,7 @@ describe('undo and redo of point edits', () => {
       count: 2,
       pos: new Float32Array(6),
     })
-    await edits.editClouds({ mode: 'mask', sourceIds: ['d'], settings: mask(2) })
+    await edits.editClouds({ mode: 'mask', sourceIds: ['d'], settings: mask(clouds.value[0]) })
     clouds.value = []
     await Promise.resolve()
     await new Promise((r) => setTimeout(r))
@@ -558,6 +559,37 @@ describe('undo of a streamed cloud’s point edits', () => {
     expect(edits.heldLodFiles()).toEqual(['e1.lod', 'e1.hier'])
     await edits.redoCloudEdit()
     expect(clouds.value.find((c) => c.id === 'e1').lod).toEqual(lod('e1'))
+  })
+})
+
+describe('an edit of a cloud kept in its octree', () => {
+  const kept = () => ({ id: 'k', name: 'Dense', kind: 'dense', count: 4, pos: null, keptInOctree: true, lod: {} })
+  it.each([
+    ['of the points selected on the octree edits the octree', 'mask', { selection: [{ kind: 'rect' }] }, false],
+    ['of any other kind reads its arrays, and keeps the cloud as it was', 'normals', {}, true],
+  ])('%s', async (_, mode, settings, reads) => {
+    const clouds = ref([kept()])
+    const read = []
+    const editStreamedCloud = vi.fn(async () => null)
+    const { editClouds } = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      makeCloudId: () => 'new',
+      save: async () => {},
+      editStreamedCloud,
+      withCloudPoints: (list, use) => {
+        read.push(...list.map((c) => c.id))
+        return use((c) => (list.includes(c) ? { ...c, pos: new Float32Array(12) } : c))
+      },
+    })
+    editCalls.length = 0
+    await editClouds({ mode, sourceIds: ['k'], settings })
+    expect(read).toEqual(reads ? ['k'] : [])
+    expect(editStreamedCloud).toHaveBeenCalledTimes(reads ? 0 : 1)
+    expect(editCalls.map((c) => c.clouds[0].pos.length)).toEqual(reads ? [12] : [])
+    expect(clouds.value[0].pos).toBeNull()
   })
 })
 

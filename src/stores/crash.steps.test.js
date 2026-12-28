@@ -847,9 +847,9 @@ describe('a depth run', () => {
 describe('a dense cloud with its octree', () => {
   let made
   const cloudOf = (n) => ({ count: 2, pos: Float32Array.of(n, n, n, n + 1, n, n), col: new Uint8Array(6).fill(n) })
-  const octree = async ({ dir, name }) => {
+  const octree = async ({ cloud, dir, name }) => {
     const names = { dataFile: `${name}.lod`, hierarchyFile: `${name}.hier` }
-    await opfs.writeFileAt(dir, names.dataFile, `points of ${name}`)
+    await opfs.writeFileAt(dir, names.dataFile, String(cloud?.pos[0]))
     await opfs.writeFileAt(dir, names.hierarchyFile, `nodes of ${name}`)
     return { ...names, points: 2, layout: { colour: true } }
   }
@@ -858,15 +858,16 @@ describe('a dense cloud with its octree', () => {
     vi.spyOn(workers, 'densify').mockImplementation(async () => ({ cloud: cloudOf(++made), summary: { made } }))
     vi.spyOn(workers, 'buildLod').mockImplementation(octree)
   })
-  // The clouds in the order of the list, each with an octree that is there or none; only a
-  // streamed one has nothing else.
+  // The clouds in the order of the list, each with an octree that is there or none; a cloud
+  // kept in its octree has its points there alone.
   async function contents({ recon }, root) {
     const files = await filesOf(root)
     const out = []
     for (const c of recon.clouds.filter((c) => c.kind === 'dense')) {
       const lod = c.lod ? [c.lod.dataFile, c.lod.hierarchyFile].map((name) => files.includes(`lod/${name}`)) : null
       if (lod) expect([c.name, ...lod]).toEqual([c.name, true, true])
-      out.push([c.name, c.pos ? c.pos[0] : 'streamed', !!lod])
+      const kept = async () => Number(await (await opfs.loadLodFile(PROJECT, c.lod.dataFile)).text())
+      out.push([c.name, c.pos ? c.pos[0] : c.keptInOctree ? await kept() : 'streamed', !!lod])
     }
     return out
   }

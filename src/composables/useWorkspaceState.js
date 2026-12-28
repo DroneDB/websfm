@@ -1,4 +1,5 @@
 import { computed } from 'vue'
+import { hasPoints } from '../core/lod/streamed.js'
 import { storeToRefs } from 'pinia'
 import { useFootprintsStore } from '../stores/useFootprintsStore.js'
 import { useImagesStore } from '../stores/useImagesStore.js'
@@ -114,8 +115,8 @@ export function useWorkspaceState() {
   // What the crop/filter/merge tools can act on: every non-empty dense cloud, computed
   // or imported. Sparse clouds are excluded on purpose — their points carry the
   // view-tracks dense/ortho/COLMAP-export read (see core/products/cloudEdit.js).
-  // Resident dense clouds only: a streamed one (core/lod/streamed.js) has no points in memory.
-  const editableClouds = computed(() => clouds.value.filter((c) => c.kind === 'dense' && c.count > 0 && !!c.pos))
+  // A streamed one (core/lod/streamed.js) is not among them: its points do not fit memory.
+  const editableClouds = computed(() => clouds.value.filter((c) => c.kind === 'dense' && c.count > 0 && hasPoints(c)))
   // What the Mesh ▾ tools act on: every non-empty mesh (computed, imported or edited).
   const meshClouds = computed(() => clouds.value.filter((c) => c.kind === 'mesh' && c.count > 0))
 

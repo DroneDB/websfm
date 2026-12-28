@@ -55,7 +55,7 @@ const groundOptionLabel = (c) =>
   t('classifyGround.source.option', {
     label: cloudOptionLabel(c),
     classified: classified(c) ? 'yes' : 'no',
-    streamed: c.lod && !c.pos ? 'yes' : 'no',
+    streamed: isStreamed(c) ? 'yes' : 'no',
   })
 const units = computed(() => cloudUnits(source.value, props.frameSignature))
 const noScale = computed(() => units.value.unit === 'model')

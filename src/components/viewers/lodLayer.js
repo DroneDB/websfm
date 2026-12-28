@@ -3,6 +3,7 @@ import { buildCloudStyle, resolveCloudStyle } from '../../core/products/cloudSty
 import { pickNearestPoint } from '../../core/products/screenPick.js'
 import { screenSelectMask } from '../../core/products/screenSelect.js'
 import { keyString } from '../../core/lod/octree.js'
+import { decodeOctInto } from '../../core/dense/octNormals.js'
 import { LOD_MIN_POINTS } from '../../core/lod/build.js'
 import { releaseStyleBuffers } from './threeResources.js'
 
@@ -133,8 +134,19 @@ export function createLodLayer(cloud, { open, material, onChange, onError = () =
   function colourise(e) {
     if (!e.object || !style) return
     const { pts } = e
+    // A node holds its normals in two numbers each: unpacked only where they are drawn.
+    const nrm =
+      style.input.field === 'normal' && pts.oct ? decodeOctInto(pts.oct, new Float32Array(3 * pts.count)) : null
     const visual = buildCloudStyle(
-      { kind: 'dense', count: pts.count, pos: pts.pos, col: pts.col, attributes: pts.attributes, style: style.input },
+      {
+        kind: 'dense',
+        count: pts.count,
+        pos: pts.pos,
+        col: pts.col,
+        nrm,
+        attributes: pts.attributes,
+        style: style.input,
+      },
       style.input,
       style.opts,
     )
@@ -258,6 +270,7 @@ export function createLodLayer(cloud, { open, material, onChange, onError = () =
       count: 0,
       style: input,
       col: lod.layout.colour ? new Uint8Array(0) : null,
+      nrm: lod.layout.normals ? new Float32Array(0) : null,
       attributes: Object.fromEntries(lod.layout.attributes.map((a) => [a.name, new Float32Array(0)])),
     }
     const resolved = resolveCloudStyle(proxy)

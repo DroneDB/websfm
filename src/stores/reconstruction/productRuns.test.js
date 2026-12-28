@@ -96,7 +96,7 @@ describe('orthoSurfacePayload fit sample', () => {
       }),
     })
     expect(await runs.orthoSurfacePayload({ surface: 'plane' }, local)).toBeNull()
-    expect(log).toHaveBeenCalledWith(expect.stringMatching(/streamed cloud failed: gone/), 'error', 'Products')
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/octree failed: gone/), 'error', 'Products')
   })
 })
 
@@ -106,7 +106,8 @@ describe('the raster size before the run', () => {
     const n = 400_000,
       pos = new Float64Array(n * 3)
     for (let i = 0; i < n; i++) {
-      const far = i % 200 === 0
+      // An odd period: the estimate's sample (every 2nd point) holds the fringe's share.
+      const far = i % 201 === 0
       pos[i * 3] = far ? 3000 + (i % 977) : ((i * 7919) % 100_000) / 100
       pos[i * 3 + 1] = far ? -2000 : ((i * 104_729) % 50_000) / 100
       pos[i * 3 + 2] = (i % 13) * 0.1
@@ -326,6 +327,29 @@ describe('the source of a DEM', () => {
     const { runs } = setup({ source: { cloud, kind: 'dense', count: n }, extract: vi.fn(), overrides })
     await runs.generateDem({ ...size, extent: 'all', memBudgetBytes: n * 32 })
     expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })
+  })
+
+  it('grids a cloud kept in its octree from the arrays read for the run', async () => {
+    workerGenerateDem.mockClear()
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const cloud = { id: 'c', kind: 'dense', count: 10, pos: null, keptInOctree: true, lod: {} }
+    const extract = vi.fn()
+    const holdCloudPoints = vi.fn((list, run) =>
+      run(async () => (c) => (list.includes(c) ? { ...c, ...flatCloud(10) } : c)),
+    )
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count: cloud.count },
+      extract,
+      overrides: {
+        effectiveFrameSpec: async () => local,
+        putRasterProduct: (r) => ({ ...r, name: 'DEM' }),
+        holdCloudPoints,
+      },
+    })
+    await runs.generateDem({})
+    expect(holdCloudPoints.mock.calls[0][0]).toEqual([cloud])
+    expect(extract).not.toHaveBeenCalled()
+    expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: flatCloud(10).pos, count: 10 })
   })
 
   it('says that an Auto cell is made from part of the points', async () => {

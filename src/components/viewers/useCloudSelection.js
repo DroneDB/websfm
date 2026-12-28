@@ -265,12 +265,13 @@ export function useCloudSelection({ view, container, cloudLayers, pointerPx, req
     refreshSelectionSummary()
   }
 
-  // Hand the masks to App (and on to the store). The masks are transferred to the
-  // worker there, so the local selection is cleared immediately.
+  // Hand the masks to App (and on to the store), each with the positions it was drawn on:
+  // it is one answer a point, in their order. The masks are transferred to the worker
+  // there, so the local selection is cleared immediately.
   function commitSelection(keepSelected, classValue = null) {
     const edits = [...selections]
       .filter(([, e]) => e.selected || e.ops)
-      .map(([cloudId, e]) => (e.ops ? { cloudId, selection: e.ops } : { cloudId, mask: e.mask }))
+      .map(([cloudId, e]) => (e.ops ? { cloudId, selection: e.ops } : { cloudId, mask: e.mask, drawnOn: e.pos }))
     if (!edits.length) return
     clearSelection()
     onEditPending(new Set(edits.map((e) => e.cloudId)))

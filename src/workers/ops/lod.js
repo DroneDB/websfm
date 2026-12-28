@@ -1,11 +1,11 @@
 import { msg, userError } from '../../core/i18n/msg.js'
-import { distributeLod, buildChunks, finishLod } from '../../core/lod/build.js'
+import { distributeLod, distributeRange, splitChunk, buildChunks, finishLod } from '../../core/lod/build.js'
 import { typeName } from '../../core/lod/nodeCodec.js'
 import { openLasStream } from '../../core/io/lasStream.js'
 import { blobSource, blobChunks } from '../../utils/blobParts.js'
 import { openCloudSource, isCopcLod } from '../../core/lod/cloudSource.js'
 import { readCopcMeta } from '../../core/lod/copc.js'
-import { planExtract, extractPoints } from '../../core/lod/extract.js'
+import { planExtract, extractPoints, pointArrays, readRun, countInRegion } from '../../core/lod/extract.js'
 import { transferList } from '../../core/bigArray.js'
 import { lodToLas, lodToText, lodToE57, lasPlanFor, newTally } from '../../core/lod/exportStream.js'
 import { lodToCopc, copcBlob, lodWkt } from '../../core/lod/copcWrite.js'
@@ -137,6 +137,15 @@ async function dataWriter(dir, name) {
       if (pendingBytes >= WRITE_BUFFER) await flush()
       return at
     },
+    // A whole file after what was written (→ where it landed): the browser copies it,
+    // without this thread reading it.
+    async append(file) {
+      await flush()
+      const at = size
+      await writable.write(file)
+      size += file.size
+      return at
+    },
     async close() {
       await flush()
       await writable.close()
@@ -149,7 +158,7 @@ async function dataWriter(dir, name) {
 
 // A resident cloud as a batch source (views, no copies).
 function arraySource(cloud, batch = 1 << 20) {
-  const { count, pos, col } = cloud
+  const { count, pos, col, nrm } = cloud
   const attrs = cloud.attributes ?? {}
   let bounds = cloud.bounds
   if (!bounds) {
@@ -167,6 +176,7 @@ function arraySource(cloud, batch = 1 << 20) {
     count,
     bounds,
     colour: !!col,
+    normals: !!nrm,
     attributes: Object.entries(attrs).map(([name, arr]) => ({ name, type: typeName(arr) })),
     async *batches() {
       for (let s = 0; s < count; s += batch) {
@@ -175,6 +185,7 @@ function arraySource(cloud, batch = 1 << 20) {
           count: e - s,
           pos: pos.subarray(3 * s, 3 * e),
           col: col?.subarray(3 * s, 3 * e),
+          nrm: nrm?.subarray(3 * s, 3 * e),
           attributes: Object.fromEntries(Object.entries(attrs).map(([k, a]) => [k, a.subarray(s, e)])),
         }
       }
@@ -276,6 +287,40 @@ export function makeLodOps({ lazCodec = null } = {}) {
     }
   }
 
+  // A distribution shared over the pool (core/lod/build.js distributeShared): each worker
+  // takes a range of a resident cloud, its points going into chunk files of its own
+  // (their names end in `suffix`) in OPFS tmp/<tmpDir>.
+  // { cloud (the range) } → its count, bounds and what it carries, and `cloud` handed back:
+  // a copy made for this worker goes on to the sort, and no second one is made
+  async function describeLodRange([{ cloud }]) {
+    const { batches: _, ...described } = arraySource(cloud)
+    const { pos, col, nrm, attributes = {} } = cloud
+    return { result: { ...described, cloud }, transfer: transferList([pos, col, nrm, ...Object.values(attributes)]) }
+  }
+  // { cloud, frame, tmpDir, suffix } → distributeRange's result
+  async function distributeLodRange([{ cloud, frame, tmpDir, suffix }], { emit, signal }) {
+    const onProgress = (done, total, label) => emit('progress', [done, total, label, done / total])
+    const opts = { suffix, onProgress, checkpoint: checkpointOf(signal) }
+    // Small batches: every worker holds one, quantised, while it sorts it.
+    return { result: await inTmp(tmpDir, (tmp) => distributeRange(arraySource(cloud, 1 << 18), tmp, frame, opts)) }
+  }
+  // { chunk, frame, tmpDir } → its children (core/lod/build.js splitChunk)
+  async function splitLodChunk([{ chunk, frame, tmpDir }], { signal } = {}) {
+    const opts = { checkpoint: checkpointOf(signal) }
+    return { result: await inTmp(tmpDir, (tmp) => splitChunk(chunk, tmp, frame, opts)) }
+  }
+  // A step of the distribution in the build's temporary folder.
+  async function inTmp(tmpDir, step) {
+    const tmp = await tmpStore(tmpDir)
+    try {
+      return await step(tmp)
+    } catch (err) {
+      throw new Error(`sorting points into chunks: ${err?.message ?? err}`, { cause: err })
+    } finally {
+      tmp.closeAll()
+    }
+  }
+
   // One chunk of a pooled build (writeOctree ▸ pooled): its subtree into the part file
   // `part-<index>.bin` beside the chunk files. input { tmpDir, state, chunk, index }
   // → { entries (offsets in the part), roots } (the chunk root's points transferred)
@@ -303,7 +348,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const transfer = []
     for (const root of r.roots) {
       const p = root.points
-      transfer.push(p.pos.buffer, ...(p.col ? [p.col.buffer] : []), ...Object.values(p.attributes).map((a) => a.buffer))
+      transfer.push(...transferList([p.pos, p.col, p.oct, ...Object.values(p.attributes)]))
     }
     return { result: r, transfer }
   }
@@ -329,12 +374,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
           continue
         }
         const file = await (await folder.getFileHandle(`part-${p.index}.bin`)).getFile()
-        let base = null
-        for (let o = 0; o < file.size; o += 32 << 20) {
-          const at = await out.write(new Uint8Array(await file.slice(o, o + (32 << 20)).arrayBuffer()))
-          if (base == null) base = at
-        }
-        placed.push({ ...p, base: base ?? 0 })
+        placed.push({ ...p, base: await out.append(file) })
         emit('progress', [++done, parts.length, msg('progress.label.joiningOctree'), done / parts.length])
       }
       const res = await finishLod(state, placed, out, { checkpoint })
@@ -498,10 +538,39 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const transfer = transferList([
       ...(Array.isArray(cloud.pos) ? cloud.pos : [cloud.pos]),
       cloud.col,
+      cloud.nrm,
       ...Object.values(cloud.attributes),
     ])
     const { nodes, ...summary } = plan
     return { result: { cloud, plan: { ...summary, nodes: nodes.length } }, transfer }
+  }
+
+  // One run of a whole read (core/lod/extract.js planRuns) into `into`, views of shared
+  // arrays; without them into arrays of its own, returned.
+  // input { lod, data, hierarchy, run, into?, wide (Float64 positions), layout (what the
+  // arrays made here hold; the octree's by default) } → the arrays
+  async function readLodRun([{ lod, data, hierarchy, run, into = null, wide = false, layout = lod.layout }]) {
+    const reader = await openSource(lod, { data, hierarchy })
+    try {
+      const points = into ?? pointArrays(layout, run.count, wide ? Float64Array : Float32Array)
+      await readRun(reader, run, points)
+      if (into) return { result: null }
+      const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]
+      return { result: points, transfer: transferList(arrays) }
+    } finally {
+      reader.close()
+    }
+  }
+
+  // The points of an octree inside a box, by class (core/lod/extract.js countInRegion).
+  // input { lod, data, hierarchy, region } → { inside, byClass }
+  async function countLodRegion([{ lod, data, hierarchy, region }]) {
+    const reader = await openSource(lod, { data, hierarchy })
+    try {
+      return { result: await countInRegion(reader, lod, region) }
+    } finally {
+      reader.close()
+    }
   }
 
   // A streamed cloud to a file, node by node (core/lod/exportStream.js).
@@ -532,6 +601,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         t0,
         place: { sim, crsCode, geographic, vertical },
         filter: input.filter ?? null,
+        scanOrder: !!input.scanOrder,
         name: input.name ?? 'points',
         // E57 names its CRS: the project's when placed, else the one the source file names.
         crsWkt: input.crsWkt ?? (sim ? null : lodWkt(lod)),
@@ -540,7 +610,10 @@ export function makeLodOps({ lazCodec = null } = {}) {
       reader.close()
     }
   }
-  async function writeLodExport(reader, { lod, format, color, emit, t0, place = {}, filter = null, name, crsWkt }) {
+  async function writeLodExport(
+    reader,
+    { lod, format, color, emit, t0, place = {}, filter = null, scanOrder = false, name, crsWkt },
+  ) {
     if (place.sim && !['las', 'las14', 'laz', 'e57'].includes(format))
       throw new Error(`a georeferenced octree export writes LAS, LAZ or E57, not ${format}`)
     const onProgress = (done, total) =>
@@ -583,6 +656,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         createEncoder: (f, size) => (encoder = lazCodec.createCopcEncoder(f, size)),
         wkt: lodWkt(lod),
         color,
+        scanOrder,
         onProgress,
         filter,
         tally,
@@ -605,7 +679,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
       const lasPlan = lasPlanFor(lod)
       const compressor = lazCodec.createCompressor(lasPlan.format, lasPlan.recordLength)
       try {
-        const laz = lodToLas(reader, lod, { onProgress, compressor, filter, tally, ...place })
+        const laz = lodToLas(reader, lod, { onProgress, compressor, filter, tally, scanOrder, ...place })
         if (laz.dropped.length) {
           emit('log', [
             `LAZ export: ${laz.dropped.join(', ')} not written — no LAS extra-bytes type holds it`,
@@ -743,12 +817,17 @@ export function makeLodOps({ lazCodec = null } = {}) {
   return {
     buildLod,
     extractLod,
+    readLodRun,
+    countLodRegion,
     exportLod,
     transformLod,
     importCopc,
     planLodEdit,
     editLodTile,
     releaseLodSource,
+    describeLodRange,
+    distributeLodRange,
+    splitLodChunk,
     buildLodChunk,
     finishLodPool,
   }

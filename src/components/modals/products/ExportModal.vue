@@ -81,8 +81,10 @@ const props = defineProps({
   // keeps its own coordinates, 'ok').
   cloudClasses: { type: Array, default: () => [] },
   regionState: { type: String, default: '' },
-  // The points inside the Region by class ({ inside, byClass }), or null when not counted.
+  // The points inside the Region by class ({ inside, byClass }), or null when not counted;
+  // whether they are being counted.
   regionCounts: { type: Object, default: null },
+  regionCounting: { type: Boolean, default: false },
   // A mesh export: the mesh's triangle count, for the Triangles step.
   meshTriangles: { type: Number, default: 0 },
 })
@@ -434,6 +436,8 @@ const runBlocked = computed(
     iiifProblem.value ||
     (noClassLeft.value && t('export.points.noClass')) ||
     (keptInside.value === 0 && t('export.points.regionEmpty')) ||
+    // Whether the Region leaves any is not known yet.
+    (regionOn.value && props.regionCounting && t('export.points.regionCounting')) ||
     (e57Units.value && t('export.cloud.e57Units')) ||
     (numbers.value.valid && raster.gridProblem) ||
     (numbers.value.valid

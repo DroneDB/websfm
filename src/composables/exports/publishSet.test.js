@@ -31,7 +31,10 @@ vi.mock('../../workers/computeClient.js', () => ({
   warpRaster: async (input) => (await ops.warpRaster([input], { emit })).result,
   releaseIdleWorkers: () => true,
 }))
-vi.mock('../../stores/useReconstructionStore.js', () => ({ useReconstructionStore: () => null }))
+// Every cloud here has its arrays.
+vi.mock('../../stores/useReconstructionStore.js', () => ({
+  useReconstructionStore: () => ({ withCloudPoints: (_, use) => use((cloud) => cloud) }),
+}))
 
 const { listPublishable, produceProduct } = await import('./publishSet.js')
 const { ensureProjection } = await import('../../core/crs.js')

@@ -16,6 +16,7 @@ import { transformCloud, applyTransform } from '../products/rigidTransform.js'
 import { planExtract, extractPoints } from './extract.js'
 import { nodeCube } from './octree.js'
 import { arrayOfType } from './nodeCodec.js'
+import { asFloatNormals, encodeOctNormals } from '../dense/octNormals.js'
 import { clothNote, countClasses, classCountsLine } from './clothNote.js'
 import { pluralize } from '../textFormat.js'
 
@@ -181,10 +182,15 @@ export async function* rebatch(parts, size = 1 << 20) {
   if (count) yield flush()
 }
 
+// The normals of a point set of an edit, octahedral as the octree stores them: its own
+// (`oct`, as nodes are read), else encoded from `nrm` (as tiles are read and turned).
+const octOf = (p) => p.oct ?? (p.nrm ? encodeOctNormals(p.nrm) : null)
+
 function concatPoints(parts, total) {
   const first = parts[0]
   const pos = new Float64Array(3 * total)
   const col = first.col ? new Uint8Array(3 * total) : null
+  const oct = first.oct || first.nrm ? new Int16Array(2 * total) : null
   const attributes = Object.fromEntries(
     Object.entries(first.attributes ?? {}).map(([k, a]) => [k, new a.constructor(total)]),
   )
@@ -192,11 +198,12 @@ function concatPoints(parts, total) {
   for (const p of parts) {
     pos.set(p.pos.subarray(0, 3 * p.count), 3 * o)
     if (col && p.col) col.set(p.col.subarray(0, 3 * p.count), 3 * o)
+    if (oct) oct.set(octOf(p).subarray(0, 2 * p.count), 2 * o)
     for (const [k, a] of Object.entries(attributes))
       if (p.attributes?.[k]) a.set(p.attributes[k].subarray(0, p.count), o)
     o += p.count
   }
-  return { count: total, pos, col, attributes }
+  return { count: total, pos, col, oct, attributes }
 }
 
 /** The points `keep` (a mask, or a predicate of the index) of a point set. */
@@ -207,6 +214,8 @@ export function subsetPoints(p, keep) {
   for (let i = 0; i < p.count; i++) if (test(i)) idx[n++] = i
   const pos = new Float64Array(3 * n),
     col = p.col ? new Uint8Array(3 * n) : null
+  const source = octOf(p)
+  const oct = source ? new Int16Array(2 * n) : null
   const attributes = Object.fromEntries(Object.entries(p.attributes ?? {}).map(([k, a]) => [k, new a.constructor(n)]))
   const lists = Object.entries(attributes).map(([name, a]) => [p.attributes[name], a])
   for (let k = 0; k < n; k++) {
@@ -219,9 +228,13 @@ export function subsetPoints(p, keep) {
       col[3 * k + 1] = p.col[3 * i + 1]
       col[3 * k + 2] = p.col[3 * i + 2]
     }
+    if (oct) {
+      oct[2 * k] = source[2 * i]
+      oct[2 * k + 1] = source[2 * i + 1]
+    }
     for (const [src, dst] of lists) dst[k] = src[i]
   }
-  return { count: n, pos, col, attributes }
+  return { count: n, pos, col, oct, attributes }
 }
 
 // The attributes an edit writes: the source's, plus a classification when it classifies
@@ -389,10 +402,12 @@ export function packTile(t, attrs) {
   if (withSor) parts.push(t.mean, t.lonely)
   for (const a of attrs) parts.push(t.points.attributes[a.name] ?? new (arrayOfType(a.type))(n))
   if (t.points.col) parts.push(t.points.col.subarray(0, 3 * n))
+  const oct = octOf(t.points)
+  if (oct) parts.push(oct.subarray(0, 2 * n))
   let size = 8
   for (const p of parts) size += align8(p.byteLength)
   const out = new Uint8Array(size)
-  new Uint32Array(out.buffer, 0, 2).set([n, (t.points.col ? 1 : 0) | (withSor ? 2 : 0)])
+  new Uint32Array(out.buffer, 0, 2).set([n, (t.points.col ? 1 : 0) | (withSor ? 2 : 0) | (oct ? 4 : 0)])
   let o = 8
   for (const p of parts) {
     out.set(new Uint8Array(p.buffer, p.byteOffset, p.byteLength), o)
@@ -415,7 +430,8 @@ export function unpackTile(u8, attrs) {
   const lonely = flags & 2 ? take(Uint8Array, n) : null
   const attributes = Object.fromEntries(attrs.map((a) => [a.name, take(arrayOfType(a.type), n)]))
   const col = flags & 1 ? take(Uint8Array, 3 * n) : null
-  return { points: { count: n, pos, col, attributes }, mean, lonely }
+  const oct = flags & 4 ? take(Int16Array, 2 * n) : null
+  return { points: { count: n, pos, col, oct, attributes }, mean, lonely }
 }
 
 /**
@@ -436,6 +452,7 @@ export function tileOutputsSource(lod, plan, readTileOutput, { limit = null, pro
     count: lod.points,
     bounds: lod.bounds,
     colour: lod.layout.colour,
+    normals: lod.layout.normals,
     attributes: attrs,
     batches: () => rebatch(parts()),
   }
@@ -466,7 +483,9 @@ export function streamedEditSource(reader, lod, mode, settings = {}, { log = () 
       if (!node.count) continue
       const pts = withClass(await reader.read(node, { as: 'absolute' }))
       if (mode === 'transform') {
-        yield { ...pts, pos: transformCloud(pts, tf).pos }
+        // Normals turn with the points.
+        const turned = transformCloud({ ...pts, nrm: pts.oct && asFloatNormals(pts.oct) }, tf)
+        yield { ...pts, pos: turned.pos, oct: null, ...(turned.nrm && { nrm: turned.nrm }) }
       } else if (mode === 'crop') {
         const inBox = (i) =>
           [0, 1, 2].every(
@@ -546,6 +565,7 @@ export function streamedEditSource(reader, lod, mode, settings = {}, { log = () 
     count: lod.points,
     bounds: mode === 'transform' ? transformedBounds(lod.bounds, tf) : lod.bounds,
     colour: lod.layout.colour,
+    normals: lod.layout.normals,
     attributes: attrs,
     batches: () => rebatch(mode === 'filter' || mode === 'classify-ground' ? tiled() : pointwise()),
   }

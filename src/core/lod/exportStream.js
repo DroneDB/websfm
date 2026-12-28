@@ -32,6 +32,7 @@ import {
   LAS_RECORD_F3,
   NATIVE_FIELDS,
   gpsTimeIsStandard,
+  inScanOrder,
 } from '../io/las.js'
 import { LASZIP_VLR_USER_ID, LASZIP_VLR_RECORD_ID } from '../io/laz.js'
 import { copcPlanFor, lodWkt } from './copcWrite.js'
@@ -118,6 +119,8 @@ export function lodToLas(
     wkt = null,
     filter = null,
     tally = newTally(),
+    // LAZ: each node's points are sorted for the coder (core/io/las.js inScanOrder).
+    scanOrder = false,
   } = {},
 ) {
   // LAS 1.4 (point format 6/7, its CRS in WKT): the plan COPC writes by, else 2/3.
@@ -154,9 +157,10 @@ export function lodToLas(
         extra: plan.extra.map((e) => ({ ...e, values: pts.attributes[e.source] })),
       })
       if (compressor) {
+        const coded = scanOrder ? inScanOrder(records, plan.recordLength) : records
         // The codec takes at most 8 MB per push; its output is handed over as it grows.
         const step = Math.floor((8 << 20) / plan.recordLength) * plan.recordLength
-        for (let o = 0; o < records.length; o += step) compressor.push(records.subarray(o, o + step))
+        for (let o = 0; o < coded.length; o += step) compressor.push(coded.subarray(o, o + step))
         const out = compressor.drain()
         if (out.length) yield out
       } else yield records

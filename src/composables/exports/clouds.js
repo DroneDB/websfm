@@ -1,6 +1,7 @@
 import { crsWkt } from '../../core/crsRegistry.js'
 import { toRaw } from 'vue'
-import { isStreamed } from '../../core/lod/streamed.js'
+import { isStreamed, isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
+import { pointBytes } from '../../core/lod/extract.js'
 import { useReconstructionStore } from '../../stores/useReconstructionStore.js'
 import {
   exportCloudFile,
@@ -66,6 +67,16 @@ function denseBytesPerPoint(cloud) {
   return b
 }
 
+// Whether a dense cloud is written from its octree as it is, being too large to copy into
+// one buffer for the export worker: LAS, LAZ and E57, without a downsample. The Points
+// filters then apply node by node.
+function writtenFromOctree(cloud, format, cell) {
+  if (cloud.kind !== 'dense' || !['las', 'las14', 'laz', 'e57'].includes(format) || cell > 0) return false
+  // A cloud kept in its octree takes, read from there, what its layout says a point is.
+  const bytes = isKeptInOctree(cloud) ? pointBytes(cloud.lod.layout, positionArray(cloud)) : denseBytesPerPoint(cloud)
+  return cloud.count * bytes > OCTREE_EXPORT_MIN_BYTES
+}
+
 // `normals: false` leaves them out, and says so to the writer's preparation.
 function exportCloudCopy(cloud, { normals = true } = {}) {
   if (cloud.kind === 'dense') {
@@ -102,11 +113,20 @@ function logExportFrame(log, what, frame) {
 // The file of a point cloud (`format`: ply, ply-ascii, las, las14, laz, copc, xyz, e57),
 // for a download or a publication. `region`: keep only the points inside it (null: all).
 // `signal`: ends a wait for the cloud's octree. → Blob
-export async function cloudFileBlob(
-  cloud,
-  { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null },
-  { exportSimilarity, log, signal = null },
-) {
+export async function cloudFileBlob(cloud, options, context) {
+  // A dense cloud's points are taken for the whole of the writing (read from its octree
+  // where it holds none), unless the file is written from the octree anyway: the writers of
+  // the arrays do what the octree's cannot.
+  if (cloud.kind !== 'dense' || writtenFromOctree(cloud, options.format, options.downsampleCell ?? 0))
+    return writeCloudFile(cloud, options, context)
+  return useReconstructionStore().withCloudPoints([cloud], (pointsOf) =>
+    writeCloudFile(pointsOf(cloud), options, context),
+  )
+}
+
+async function writeCloudFile(cloud, options, context) {
+  const { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null } = options
+  const { exportSimilarity, log, signal = null } = context
   const filtering = excludeClasses.length > 0 || !!region
   // A streamed cloud (core/lod/streamed.js) is written from its octree, node by node,
   // in its own coordinates (an imported LAS's own quantisation and projection).
@@ -145,8 +165,7 @@ export async function cloudFileBlob(
   const sparseCopy = cloud.kind === 'dense' ? null : exportCloudCopy(cloud)
   // A dense cloud that goes through its octree even whole (below) is filtered there,
   // node by node in the worker: no pass over every point here first.
-  const octreeCapable = cloud.kind === 'dense' && ['las', 'las14', 'laz', 'e57'].includes(format) && !cell
-  const octreeWhole = octreeCapable && cloud.count * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES
+  const octreeExport = writtenFromOctree(cloud, format, cell)
   // The points the filters keep, checked and logged (null without filters).
   const keepMask = () => {
     const m = exportKeepMask(
@@ -169,7 +188,7 @@ export async function cloudFileBlob(
     if (!m.kept) throw userError(msg('error.exportNoPoints'))
     return m
   }
-  let mask = filtering && !octreeWhole ? keepMask() : null
+  let mask = filtering && !octreeExport ? keepMask() : null
   const written = mask ? mask.kept : cloud.count
   // A dense cloud too large to copy into one buffer for the export worker (a browser
   // refuses to post one over about 2 GB) is written from its octree, node by node, the
@@ -177,7 +196,6 @@ export async function cloudFileBlob(
   // E57, without a downsample. Right after
   // Dense Cloud the octree is still being built in the background: the export waits for
   // that build (or starts it), since the copy below would fail.
-  const octreeExport = octreeWhole || (octreeCapable && written * denseBytesPerPoint(cloud) > OCTREE_EXPORT_MIN_BYTES)
   if (octreeExport && !cloud.lod) {
     log(`"${cloud.name}": waiting for its octree, to write the file from it`, 'info', 'Export')
     await useReconstructionStore().buildCloudLod(cloud.id, undefined, { signal })
@@ -198,6 +216,9 @@ export async function cloudFileBlob(
       vertical,
       crsWkt: (format === 'e57' || format === 'las14') && crsCode ? await crsWkt(crsCode) : null,
       filter,
+      // Asked now: the build waited for above may have let the arrays go. A cloud kept in
+      // its octree has its points in the order of the nodes, which the LAZ writers sort.
+      scanOrder: !!cloud.keptInOctree,
     })
     if (filter) {
       // Filtered in the octree: its count is what the filters kept.
@@ -256,6 +277,8 @@ export async function cloudFileBlob(
       crsWkt: ['copc', 'e57', 'las14'].includes(format) && crsCode ? await crsWkt(crsCode) : null,
       name: cloud.name,
       geographic: crsCode === 4326,
+      // Points read from an octree are in the order of its nodes: LAZ and COPC sort them.
+      scanOrder: !!cloud.keptInOctree,
     },
     { onLog: (msg, l, c) => log(msg, l, c ?? 'Export') },
   )
@@ -646,8 +669,16 @@ export function createCloudExports({
       return
     }
 
-    const raw =
-      cloud.kind === 'dense' ? { count: cloud.count, pos: cloud.pos, col: cloud.col } : cloud.points.flatCopy()
+    if (cloud.kind !== 'dense') return writeSingleTile(cloud.points.flatCopy(), { g, includeColor, name })
+    // A cloud kept in its octree is read for the whole of the writing.
+    return useReconstructionStore().withCloudPoints([cloud], (pointsOf) => {
+      const { count, pos, col } = pointsOf(cloud)
+      return writeSingleTile({ count, pos, col }, { g, includeColor, name })
+    })
+  }
+
+  // A cloud's points { count, pos, col? } as one 3D Tiles tile, zipped and downloaded.
+  async function writeSingleTile(raw, { g, includeColor, name }) {
     // Georeference first: a tileset is only placeable in the project CRS.
     const src = toFlatCloud(prepareCloudForExport(raw, { sim: g?.sim ?? null, cell: 0, onLog: log }))
 

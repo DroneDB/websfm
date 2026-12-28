@@ -49,7 +49,12 @@ function fakeFile() {
         truncate: (n) => (file.bytes = file.bytes.slice(0, n)),
         flush: () => {},
       }),
-    createWritable: async () => opened({ write: async (u8) => put(u8, file.bytes.length) }),
+    // (bytes, or a file of them, as a writable takes either)
+    createWritable: async () =>
+      opened({
+        write: async (data) =>
+          put(data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data, file.bytes.length),
+      }),
     getFile: async () => new Blob([file.bytes]),
   })
   return file

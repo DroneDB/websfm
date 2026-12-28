@@ -60,7 +60,7 @@ export {
 export {
   clearAllMatches,
   deleteDescriptors,
-  deleteKeypoints,
+  deleteFeatures,
   listKeypointFiles,
   loadColors,
   loadDescriptors,
@@ -71,6 +71,7 @@ export {
   saveColors,
   saveDescriptors,
   saveKeypoints,
+  pruneFeatures,
   saveMatchDocument,
 } from './opfs/features.js'
 export {

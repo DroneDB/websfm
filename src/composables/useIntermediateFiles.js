@@ -5,7 +5,9 @@ import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import * as opfs from '../utils/opfs.js'
 import { mapConcurrent } from '../utils/concurrency.js'
+import { flushPersistence } from '../utils/persistence.js'
 import { canMakeDescriptorsAgain, completesWorkflow, filesInBoth, intermediateFiles } from '../core/intermediates.js'
+import { featureStem } from '../core/features/featureFiles.js'
 import { pluralize } from '../core/textFormat.js'
 import { msg } from '../core/i18n/msg.js'
 import { cancelPendingConfirm, confirmDialog } from './useConfirmations.js'
@@ -31,7 +33,7 @@ export function useIntermediateFiles() {
 
   // What a deletion would take of `files` ([{ relPath, bytes }] of the open project).
   const select = (files) =>
-    intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map((img) => img.uuid)))
+    intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map(featureStem)))
 
   // The open project's files, as they are now.
   async function listFiles(projectId) {
@@ -47,9 +49,9 @@ export function useIntermediateFiles() {
 
   async function remove(projectId, found) {
     if (found.depthBytes) await recon.deleteDepthMaps()
-    await mapConcurrent(found.descriptorPhotos, 8, (uuid) => opfs.deleteDescriptors(projectId, uuid))
+    await mapConcurrent(found.descriptorPhotos, 8, (stem) => opfs.deleteDescriptors(projectId, stem))
     const gone = new Set(found.descriptorPhotos)
-    for (const img of images.value) if (gone.has(img.uuid)) img.descriptors = null
+    for (const img of images.value) if (gone.has(featureStem(img))) img.descriptors = null
     const photos = found.descriptorPhotos.length
     const what = [
       found.depthMaps && pluralize(found.depthMaps, 'depth map'),
@@ -94,11 +96,26 @@ export function useIntermediateFiles() {
     return false
   }
 
+  // What was made from the files is on disk before they go: a DEM or an orthophoto is still
+  // being written when its step ends. → false when something could not be saved: Retry may
+  // not help, and the files are then all there is to make it from.
+  async function resultsSaved() {
+    try {
+      await flushPersistence()
+      return true
+    } catch (err) {
+      log(`The intermediate files stay: ${err?.message ?? err}`, 'warn', 'Project')
+      return false
+    }
+  }
+
   // The command (ribbon, console, Project Settings): no run starts from the measuring to
   // the last file. → true when something was deleted.
   const requestDeletion = () =>
     withoutRuns(TITLE, async () => {
       const projectId = projects.currentProjectId
+      // Where a save failed the command still runs: space may be what it lacks.
+      await flushPersistence().catch(() => {})
       const found = select(await listFiles(projectId))
       if (!found.bytes) return nothing()
       if (!(await ask(found))) return false
@@ -124,6 +141,7 @@ export function useIntermediateFiles() {
     )
     let asked, yes
     try {
+      if (!(await resultsSaved()) || withdrawn) return
       asked = await listFiles(projectId)
       const found = select(asked)
       if (withdrawn || !found.bytes) return
@@ -152,6 +170,7 @@ export function useIntermediateFiles() {
     await logged(
       withoutRuns(TITLE, async () => {
         const projectId = projects.currentProjectId
+        if (!(await resultsSaved())) return
         const found = select(await listFiles(projectId))
         if (found.bytes) await remove(projectId, found)
       }),

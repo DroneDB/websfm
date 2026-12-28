@@ -104,6 +104,7 @@ describe('matchPairStats', () => {
     ['a--e', { status: 'done', inlierCount: 0 }],
     ['d--e', { status: 'running' }],
     ['c--e', { status: 'error' }],
+    ['b--e', { status: 'waiting' }], // the place of a pair the run has not taken yet
   ])
 
   it('counts each state once', () => {

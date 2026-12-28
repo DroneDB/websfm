@@ -1,8 +1,22 @@
 import { describe, it, expect } from 'vitest'
-import { BOTH, CPU, GPU, REASONS, chooseDepthMethod, decide, decideAfterCheck, onGpuUnit } from './computeDecision.js'
+import {
+  BOTH,
+  CPU,
+  GPU,
+  REASONS,
+  chooseDepthMethod,
+  decide,
+  decideAfterCheck,
+  leastCpuRate,
+  measuringPays,
+  onGpuUnit,
+} from './computeDecision.js'
 
 const WORK = { units: 100 }
 const rates = (gpu, cpu, extra = {}) => ({ rates: { texture: { gpu, cpu, ...extra } } })
+
+const KEEPS = { split: false, keepsChoice: true }
+const onCpu = { key: 'v|a|b|e', chosen: { 'v|a': { texture: [{ backend: CPU }] } } }
 
 describe('decide', () => {
   it.each([
@@ -18,6 +32,53 @@ describe('decide', () => {
     ['the GPU is faster', {}, rates(100, 4), {}, { backend: GPU, estimateS: 1, reason: REASONS.gpuFaster }],
     ['the CPU is faster', {}, rates(4, 100), {}, { backend: CPU, estimateS: 1, reason: REASONS.cpuFaster }],
     ['equal estimates', { split: false }, rates(50, 50), {}, { backend: CPU, reason: REASONS.equalRates }],
+    // A work that keeps its processor: only a clear margin (1.7 times) changes it.
+    ['keeps: a CPU as fast', KEEPS, rates(50, 50), {}, { backend: GPU, reason: REASONS.equalRates }],
+    ['keeps: a CPU a little faster', KEEPS, rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
+    ['keeps: a CPU clearly faster', KEEPS, rates(100, 171), {}, { backend: CPU, reason: REASONS.cpuFaster }],
+    [
+      'keeps the CPU: a GPU a little faster',
+      KEEPS,
+      { ...rates(169, 100), ...onCpu },
+      {},
+      { backend: CPU, reason: REASONS.withinMargin },
+    ],
+    [
+      'keeps the CPU: a GPU clearly faster',
+      KEEPS,
+      { ...rates(171, 100), ...onCpu },
+      {},
+      { backend: GPU, reason: REASONS.gpuFaster },
+    ],
+    [
+      'keeps: rates of a mesh near this one do not count',
+      { ...KEEPS, unitCost: { gpu: 1, cpu: 1.01e6 } },
+      { ...rates(4, 100, { unitCost: { gpu: 1, cpu: 1e6 } }) },
+      {},
+      { backend: GPU, probe: true, reason: REASONS.noProfile },
+    ],
+    // (100 units of a slow GPU that makes 200 a second: 0.5 s)
+    [
+      'too small to be measured',
+      { slowGpuRate: 200 },
+      null,
+      {},
+      { backend: GPU, probe: false, reason: REASONS.smallRun },
+    ],
+    [
+      'too small to be measured, whatever a larger run found',
+      { slowGpuRate: 200 },
+      rates(1, 100),
+      {},
+      { backend: GPU, reason: REASONS.smallRun },
+    ],
+    [
+      'too small to be measured, on a GPU that failed',
+      { slowGpuRate: 200 },
+      rates(null, null, { failed: { gpu: 'no memory' } }),
+      {},
+      { backend: CPU, reason: REASONS.gpuFailed },
+    ],
     [
       'a split at exactly 5 %',
       {},
@@ -187,6 +248,35 @@ describe('decide', () => {
 
   it('refuses a step it does not know', () => {
     expect(() => decide('mesh', WORK, null)).toThrow(/unknown step/)
+  })
+})
+
+describe('measuringPays', () => {
+  // A photo of 1,536 pixels; a slow GPU makes 55 a second.
+  const photos = (units, more) => ({ units, unitCost: { gpu: 1536 ** 2 }, slowGpuRate: 1.3e8, ...more })
+  it.each([
+    ['a small block', photos(77), false],
+    ['a block just too small', photos(133), false],
+    ['a block just large enough', photos(134), true],
+    ['a small block with a larger grid', photos(77, { unitCost: { gpu: 3072 ** 2 } }), true],
+    ['a cheaper measurement', photos(77, { measureCostS: 0.5 }), true],
+    ['a smaller margin wins less', photos(134, { switchMargin: 0.3 }), false],
+    ['a step that knows no slow rate', { units: 1 }, true],
+  ])('%s', (_, work, pays) => {
+    expect(measuringPays(work)).toBe(pays)
+  })
+})
+
+describe('leastCpuRate', () => {
+  it.each([
+    ['a work that keeps the GPU', KEEPS, null],
+    ['a work that keeps the CPU', KEEPS, onCpu],
+    ['any other', { split: false }, null],
+  ])('is where the decision turns: %s', (_, work, profile) => {
+    const input = { ...WORK, ...work }
+    const least = leastCpuRate('texture', input, profile, 100)
+    const backendAt = (cpu) => decide('texture', input, { ...profile, ...rates(100, cpu) }).backend
+    expect([0.99, 1.01].map((f) => backendAt(f * least))).toEqual([GPU, CPU])
   })
 })
 

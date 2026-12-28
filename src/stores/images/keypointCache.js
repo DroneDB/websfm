@@ -3,6 +3,7 @@ import { RESIDENT_TUNING } from '../../core/tuning.js'
 import { markRaw } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import { Keypoints } from '../../core/features/keypoints.js'
+import { featureStem } from '../../core/features/featureFiles.js'
 import { registerHolder } from '../memory.js'
 
 // Keypoints on disk, read per image on demand, split out of
@@ -66,8 +67,8 @@ export function createKeypointCache({ hasKeypoints, imageById, isPersisting, log
     const projectId = projects.currentProjectId
     const epoch = keypointEpoch,
       rev = img.kpRev
-    const data = projectId ? await opfs.loadKeypoints(projectId, img.uuid) : null
-    const rgb = data ? await opfs.loadColors(projectId, img.uuid) : null
+    const data = projectId ? await opfs.loadKeypoints(projectId, featureStem(img)) : null
+    const rgb = data ? await opfs.loadColors(projectId, featureStem(img)) : null
     // Replaced (re-detected, cleared) or the project changed while reading.
     if (epoch !== keypointEpoch || rev !== img.kpRev) return { stale: true }
     if (!data) {

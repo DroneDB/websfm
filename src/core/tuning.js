@@ -1811,6 +1811,11 @@ export const TEXTURE_TUNING = {
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.
   bufferSide: 1536,
+  // Pixels of z-buffer (bufferSide squared for a photo) that a slow GPU makes in a second,
+  // all workers together. With it a run knows how long the pass can take at the worst before
+  // anything is measured. An integrated laptop GPU: about 55 photos a second, its visibility
+  // of 77 photos being 1.0 s longer than with the separate GPU, which takes 0.4 s.
+  slowGpuPxPerS: 1.3e8,
   maxCandidates: 8, // best views kept per face for the view selection
   minCos: 0.1, // faces seen at more than ~84° from their normal are not candidates
   depthTolRel: 0.01, // depth-test slack as a share of depth, on top of the pixel-footprint term
@@ -1921,8 +1926,31 @@ export const COMPUTE_TUNING = {
   measureLimitS: 10,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
-  // is measured too, which costs a few seconds; a larger value measures less often.
+  // is measured too, which costs a few seconds; a larger value measures less often. The mesh
+  // texture measures each mesh for itself.
+  //
+  // The rate of the texture's depth pass on the CPU is not in proportion to the faces: 60.9
+  // photos a second with 1.40 M of them, 5.6 with 2.66 M.
   remeasureFactor: 2,
+  // The graphics card and the processor do not give the same texture, so a step changes from
+  // one to the other only when the other is at least this share faster (0.7: 1.7 times as
+  // fast). A smaller value follows the speed more closely, and the same project may then get
+  // another texture after a new measurement.
+  //
+  // The scatter of the measurement: three on one laptop, same mesh, gave the GPU 185, 194 and
+  // 308 photos a second and the CPU 167, 195 and 185, so the ratio of the two moved from
+  // 0.99 to 1.66. Two processors of equal speed must stay inside the margin. The depth pass
+  // it decides about is below a tenth of the texture step, so a run that stays on the slower
+  // one loses little.
+  switchMargin: 0.7,
+  // What measuring the two processors is taken to cost (seconds). A run that could not win
+  // this much is not measured and uses the graphics card. A larger value measures fewer runs.
+  //
+  // It is what the device, its pipelines and the first views take, about the same for each
+  // mesh. The CPU's views grow with the faces: one for each worker, and up to two more only
+  // where the first ones do not show it as far too slow. measureLimitS ends what takes longer, but a
+  // CPU view that has started is always finished.
+  measureCostS: 1,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.
   force: {

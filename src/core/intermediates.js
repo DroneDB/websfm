@@ -85,8 +85,9 @@ export function filesInBoth(asked, now) {
 
 /**
  * What can be deleted of `files` ([{ relPath, bytes }], a project's folder).
- * `remakeable`: the uuids of the photos whose descriptors can be made again.
- * → { bytes, depthBytes, depthMaps, descriptorBytes, descriptorPhotos: uuids,
+ * `remakeable`: the stems (features/featureFiles.js) of the photos whose descriptors can be
+ * made again.
+ * → { bytes, depthBytes, depthMaps, descriptorBytes, descriptorPhotos: stems,
  *     keptDescriptorPhotos: how many keep theirs }
  */
 export function intermediateFiles(files, remakeable) {

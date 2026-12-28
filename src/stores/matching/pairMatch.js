@@ -144,13 +144,27 @@ export function createPairMatcher({
       gpuRun
         ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
         : matchDescriptors(dA, dB, opts, timing('matchingMs'))
-    // Supersedes the old result before any early exit (gated, failed or cancelled):
-    // the next save writes this entry, never the old one — nor keeps its matches.
-    matchStore.value.set(pid, entry)
-    matchCache.delete(pid)
-    markHeavy()
-    // Trigger reactivity
-    touchSoon()
+    // A pair matched before keeps that result, in memory and on disk, until this one is
+    // there (`land`, at every way out with an outcome: accepted, rejected, skipped or
+    // gated). A pair that fails or is cancelled changes nothing. A first match shows as
+    // running, and its failure as an error.
+    const known = matchStore.value.get(pid)
+    const earlier = known?.status === 'done' ? known : null
+    if (!earlier) {
+      matchStore.value.set(pid, entry)
+      matchCache.delete(pid)
+      markHeavy()
+      touchSoon()
+    }
+    const land = () => {
+      // Gone meanwhile (its photo removed or detected again, another project opened):
+      // the new result belongs to nothing in the store either.
+      if (!earlier || matchStore.value.get(pid) !== earlier) return
+      entry.enabled = earlier.enabled !== false
+      matchStore.value.set(pid, entry)
+      matchCache.delete(pid)
+      markHeavy()
+    }
 
     const projectId = projects.currentProjectId
     try {
@@ -254,6 +268,7 @@ export function createPairMatcher({
         entry.gated = true
         entry.gatedAgain = settings._gateAgain // which larger sample of matchAll's rescue, if any
         markHeavy()
+        land()
         // No line per gated pair: on PUTI the 96k of them cost 28 s of main thread.
         // The count goes into the run's summary; the score stays on the entry.
         touchSoon()
@@ -309,6 +324,7 @@ export function createPairMatcher({
           'Matching',
         )
         touchSoon()
+        onDone?.(pid, entry)
         return
       }
 
@@ -328,6 +344,7 @@ export function createPairMatcher({
           const names = `${imgA.name} / ${imgB.name}`
           log(`Match failed: descriptors missing for ${names} — run Detect Features again`, 'error', 'Matching')
           touchSoon()
+          onDone?.(pid, entry)
           return
         }
 
@@ -475,6 +492,7 @@ export function createPairMatcher({
         entry.status = 'done'
         entry.skipped = true
         markHeavy()
+        land()
         const label = `${imgA.name} ↔ ${imgB.name}`
         log(`Skip: ${label} — only ${raw.length} raw matches (need ${rawSkipFloor})`, 'debug', 'Matching')
         touchSoon()
@@ -582,6 +600,7 @@ export function createPairMatcher({
         matches = swapMatchRoles(matches)
         if (entry.F) entry.F = transposeF(entry.F)
       }
+      land()
       holdMatches(pid, entry, matches)
       entry.status = 'done'
 

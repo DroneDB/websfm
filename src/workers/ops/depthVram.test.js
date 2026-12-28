@@ -79,6 +79,17 @@ describe('createDepthVram', () => {
     ])
   })
 
+  // Two maps under way when the browser gives no new device: their errors name no loss.
+  it('counts no further loss once the run is on the CPU, however many maps say one', () => {
+    const { vram, bk, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
+    const loss = {}
+    vram.lost({ loss })
+    vram.lost({ loss })
+    later(1000)
+    expect([vram.lost({}), vram.lost({}), bk.backend, bk.gpuFallbacks]).toEqual([true, true, undefined, 1])
+    expect([limitsOf(events), vram.vramBytes]).toEqual([[1024 * MiB, 512 * MiB], 512 * MiB])
+  })
+
   it('stays on the CPU after a loss of the GPU that the run came back to, however late', () => {
     const { vram, bk, later, events } = start({ gpu: { vramBytes: 1024 * MiB, returned: true } })
     later(LOSS_WINDOW_MS)

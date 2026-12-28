@@ -68,7 +68,9 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     // on a new device within half the memory, or on the CPU (core/vramPlan.js afterLoss): a
     // second loss soon after until the browser gives a GPU again, a later one to the end.
     lost(err) {
-      if (err?.loss && handled.has(err.loss)) return true
+      // Off the GPU there is no further loss: maps under way can name none, as where the
+      // browser gives no new device.
+      if (bk.left || (err?.loss && handled.has(err.loss))) return true
       const at = now()
       const { vramBytes: half, next } = afterLoss({
         limitBytes: vramBytes,

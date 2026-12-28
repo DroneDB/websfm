@@ -1,7 +1,8 @@
 // External reference rasters: the index, height planes, sources and COGs.
 import { trackPersistence, ignoreMissing } from '../persistence.js'
 import { getSubDir, readBin, removeFileIn, unreadableName, writeBin, writeFileIn, writeJson } from './base.js'
-import { checkNotHeld, isHeld, loadGuarded, wasUnread } from './unreadable.js'
+import { checkNotHeld, isHeld, loadGuarded, peekDocument, wasUnread } from './unreadable.js'
+import { isSpentRasterFile } from '../../core/io/rasterFiles.js'
 
 // ── External reference rasters ────────────────────────────────────────────────
 // Imported georeferenced DEMs / orthophotos: evidence the user brought in, which
@@ -20,7 +21,9 @@ import { checkNotHeld, isHeld, loadGuarded, wasUnread } from './unreadable.js'
 //   whose original stays in OPFS behind the derived display/compute blobs.
 //
 // A file that changes is written under a new name, and the index that names it follows. A
-// file goes only once the index on disk no longer names it (pruneExternalFiles).
+// file goes only once the index on disk no longer names it, and only where it is known why
+// (core/io/rasterFiles.js isSpentRasterFile). `gone` in the index: the ids of rasters removed
+// whose files may still be there; absent: none.
 
 const INDEX_PATH = 'external/index.json'
 const UNREADABLE_INDEX = unreadableName('index.json')
@@ -33,14 +36,11 @@ export async function saveExternalIndex(projectId, index) {
   })
 }
 
-/** The file of a raster's pixel plane. */
-export const planeFileOf = (raster) => raster.planeFile ?? `${raster.id}.bin`
-
 /** A name for a raster's plane that no file has yet. */
 export const newPlaneFile = (raster) => `${raster.id}-${crypto.randomUUID()}.bin`
 
-// null when the project has none, or it is there but cannot be read (opfs/unreadable.js
-// keeps it, and the rasters' files stay too: see pruneExternalFiles).
+// For the store. null when the project has none, or it is there but cannot be read
+// (opfs/unreadable.js keeps it, and the rasters' files stay too: see pruneExternalFiles).
 export async function loadExternalIndex(projectId) {
   let dir
   try {
@@ -51,10 +51,23 @@ export async function loadExternalIndex(projectId) {
   return loadGuarded(projectId, dir, 'external', 'index.json')
 }
 
-/** Whether the last read of the index failed, though it was there: held or damaged. */
-export const wasExternalIndexUnread = (projectId) => wasUnread(projectId, INDEX_PATH)
+/** The index as it is on disk, for a look at it; null when there is none or it cannot be read. */
+export async function peekExternalIndex(projectId) {
+  return peekDocument(await getSubDir(projectId, 'external'), 'index.json')
+}
 
-/** Whether it failed and the index could not be copied either, so that nothing is written over it. */
+/**
+ * Why the store got no index (loadExternalIndex), where originals say that there was one:
+ * 'held' (left as it is), 'damaged' (set aside), 'empty' (nothing in it, or not there), or null.
+ */
+export async function lostExternalIndex(projectId) {
+  if (isExternalIndexHeld(projectId)) return 'held'
+  if (wasUnread(projectId, INDEX_PATH)) return 'damaged'
+  for await (const name of (await getSubDir(projectId, 'external')).keys()) if (name.endsWith('.src')) return 'empty'
+  return null
+}
+
+/** Whether the store's read failed and the index could not be copied either: nothing is written over it. */
 export const isExternalIndexHeld = (projectId) => isHeld(projectId, INDEX_PATH)
 
 // Write one raster's plane (`name`: planeFileOf). Does not detach `buffer`, so the
@@ -117,28 +130,21 @@ export async function loadExternalSource(projectId, id) {
   }
 }
 
-// Drop every file (plane, original, tiled display) that belongs to none of `rasters()`: those
-// of the index on disk and, where they differ, of the store, asked for right before each file
-// goes, as one can be added meanwhile. While an index that could not be read lies beside them
-// (UNREADABLE_INDEX), the rasters it lists are not among these though they are the user's:
-// nothing is dropped then.
-export async function pruneExternalFiles(projectId, rasters) {
+// Drop the files that are spent (core/io/rasterFiles.js): asked right before each goes, by
+// `rasters()`, those of the index on disk and, where they differ, of the store, as one can be
+// added meanwhile. A file of a raster that is in neither, and not known as removed (`gone`),
+// stays: Check files names it.
+export async function pruneExternalFiles(projectId, rasters, gone = new Set()) {
   return trackPersistence('pruneExternalFiles:' + String(projectId), async () => {
-    const isOf = (name) => (r) => [planeFileOf(r), `${r.id}.src`, `${r.id}.cog`].includes(name)
     try {
       const dir = await getSubDir(projectId, 'external')
       const names = []
       for await (const name of dir.keys()) names.push(name)
-      if (names.includes(UNREADABLE_INDEX)) return
-      await removeSidecars(dir, names, (name) => rasters().some(isOf(name)))
+      for (const name of names) if (isSpentRasterFile(name, rasters(), gone)) await removeFileIn(dir, name)
     } catch (error) {
       ignoreMissing(error)
     }
   })
-}
-
-async function removeSidecars(dir, names, isKept) {
-  for (const name of names) if (/\.(?:bin|src|cog)$/.test(name) && !isKept(name)) await removeFileIn(dir, name)
 }
 
 export async function deleteExternalAll(projectId) {
@@ -150,7 +156,7 @@ export async function deleteExternalAll(projectId) {
       for await (const name of dir.keys()) names.push(name)
       await removeFileIn(dir, 'index.json')
       await removeFileIn(dir, UNREADABLE_INDEX)
-      await removeSidecars(dir, names, () => false)
+      for (const name of names) if (/\.(?:bin|src|cog)$/.test(name)) await removeFileIn(dir, name)
     } catch (error) {
       ignoreMissing(error)
     }

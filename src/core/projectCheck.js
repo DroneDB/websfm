@@ -17,6 +17,7 @@
 // A file younger than ORPHAN_MIN_AGE_MS is never taken for a left-over: a save in another
 // tab writes its parts before the document that names them.
 import { msg } from './i18n/msg.js'
+import { isFileOfRaster } from './io/rasterFiles.js'
 
 export const ORPHAN_MIN_AGE_MS = 10 * 60 * 1000
 
@@ -47,10 +48,21 @@ const join = (dir, name) => (dir ? `${dir}/${name}` : name)
  * @param {string[]} [input.unreadable]  documents that are there but could not be read now
  *   (project.json, depthmaps/index.json; a `docs` entry that is null counts too): what
  *   they would name is unknown, so nothing that depends on them is offered for removal
+ * @param {string[]|null} [input.rasterIds]  the reference rasters that external/index.json lists,
+ *   null when another program holds it
  * @param {number} input.now  the time of the listing (ms)
  * @returns {{ findings: object[], files: number, bytes: number }}
  */
-export function checkProject({ files, docs, imageUuids, depthIndex, journals = [], unreadable = [], now }) {
+export function checkProject({
+  files,
+  docs,
+  imageUuids,
+  depthIndex,
+  journals = [],
+  unreadable = [],
+  rasterIds = null,
+  now,
+}) {
   const byPath = new Map(files.map((f) => [f.path, f]))
   const old = (f) => !(Number.isFinite(f.modified) && now - f.modified < ORPHAN_MIN_AGE_MS)
   const findings = []
@@ -137,6 +149,28 @@ export function checkProject({ files, docs, imageUuids, depthIndex, journals = [
       return PER_PHOTO_DIRS.includes(dir) && m && !photos.has(m[1]) && old(f)
     }),
   )
+
+  // ── Reference rasters ──
+  // Files of a raster that the list does not know: they can be the only copy of what the user
+  // imported, as where the list was lost. So they are named, and nothing removes them.
+  const stray = rasterIds
+    ? files.filter(
+        (f) =>
+          dirOf(f.path) === 'external' &&
+          /\.(src|bin|cog)$/.test(f.path) &&
+          !rasterIds.some((id) => isFileOfRaster(nameOf(f.path), id)) &&
+          old(f),
+      )
+    : []
+  if (stray.length)
+    findings.push({
+      kind: 'strayRasters',
+      level: 'info',
+      fix: null,
+      paths: stray.map((f) => f.path),
+      bytes: sum(stray),
+      message: msg('projectCheck.found.strayRasters', { n: stray.length }),
+    })
 
   // ── Depth maps ──
   const indexRead = !unread.has('depthmaps/index.json')

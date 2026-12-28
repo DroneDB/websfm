@@ -143,6 +143,20 @@ describe('checkProject', () => {
     expect(kinds(checkProject({ ...p, journals: ['depth'] }))).toEqual([])
   })
 
+  it('names the files of a reference raster that is not in the list, and never offers to remove them', () => {
+    const p = project()
+    const external = (name, modified = OLD) => p.files.push({ path: `external/${name}`, bytes: 10, modified })
+    for (const name of ['index.json', 'ext-1.src', 'ext-1.bin', 'ext-2.src', 'ext-2.cog']) external(name)
+    external('ext-3.src', NOW - 1000) // an import that is still going on
+    expect(checkProject({ ...p, rasterIds: null }).findings).toEqual([])
+    const [found, ...more] = checkProject({ ...p, rasterIds: ['ext-1'] }).findings
+    expect(more).toEqual([])
+    expect(found).toMatchObject({
+      ...{ kind: 'strayRasters', level: 'info', fix: null },
+      paths: ['external/ext-2.src', 'external/ext-2.cog'],
+    })
+  })
+
   it('leaves the index without the maps a repair drops', () => {
     const index = { version: 1, mapsKey: 'k', maps: [{ uuid: A }, { uuid: B }] }
     expect(depthIndexWithout(index, [A])).toEqual({ version: 1, mapsKey: 'k', maps: [{ uuid: B }] })

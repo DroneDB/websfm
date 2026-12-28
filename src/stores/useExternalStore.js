@@ -80,8 +80,11 @@ export const useExternalStore = registerProjectStore(
       displayFiles = new Map(),
       displayLoading = new Map()
     let conversionQueue = Promise.resolve()
+    // Where the original serves as it is, that is all displayFiles says: the File itself can be
+    // of a photo that the raster takes the place of, and then goes with it (originalFile).
+    const ORIGINAL = Symbol('the original')
     async function displayFile(id) {
-      if (displayFiles.has(id)) return displayFiles.get(id)
+      if (displayFiles.has(id)) return displayFiles.get(id) === ORIGINAL ? originalFile(id) : displayFiles.get(id)
       if (displayLoading.has(id)) return displayLoading.get(id)
       const projectId = projects.currentProjectId,
         meta = rasterById(id)
@@ -109,10 +112,10 @@ export const useExternalStore = registerProjectStore(
                   'info',
                   'Import',
                 )
-                return result.file
+                return result.reused ? ORIGINAL : result.file
               } catch (err) {
                 log(`Raster ${meta.name}: ${err.message}; displaying the original GeoTIFF`, 'info', 'Import')
-                return original
+                return ORIGINAL
               }
             })
           conversionQueue = run
@@ -120,7 +123,7 @@ export const useExternalStore = registerProjectStore(
         }
         if (file && projects.currentProjectId === projectId && rasterById(id) === meta) {
           displayFiles.set(id, file)
-          return file
+          return file === ORIGINAL ? originalFile(id) : file
         }
         return null
       })()
@@ -247,20 +250,27 @@ export const useExternalStore = registerProjectStore(
       originals.delete(id)
       displayFiles.delete(id)
       displayLoading.delete(id)
+      gone.add(id)
       await save()
       log(`Reference raster: removed "${meta.name}"`, 'info', 'Import')
       return true
     }
 
     // ── persistence ────────────────────────────────────────────────────────────
+    // The rasters removed whose files may still be there: in the index, so that a tab that dies
+    // between the save and the removal of the files leaves none that nobody knows.
+    let gone = new Set()
     // The index was there and could not be read when the project opened (a sync client held it):
     // before a save, a Retry too, the rasters that it names come back beside those added since.
     // While it still cannot be read, the save fails (opfs/unreadable.js).
-    async function readAgain(projectId) {
-      const index = await opfs.loadExternalIndex(projectId)
-      if (projectId !== projects.currentProjectId) return
-      const here = new Set(rasters.value.map((r) => r.id))
-      rasters.value.unshift(...(index?.rasters ?? []).filter((r) => !here.has(r.id)).map(restoredRecord))
+    // They go into the index to be saved, and into the store if the project is still open.
+    async function readAgain(projectId, index) {
+      const known = (list) => new Set([...list.map((r) => r.id), ...(index.gone ?? [])])
+      const lacking = (from, list) => from.filter((r) => !known(list).has(r.id))
+      const onDisk = (await opfs.loadExternalIndex(projectId))?.rasters ?? []
+      if (projectId === projects.currentProjectId)
+        rasters.value.unshift(...lacking(onDisk, rasters.value).map(restoredRecord))
+      return { ...index, rasters: [...lacking(onDisk, index.rasters), ...index.rasters] }
     }
     const restoredRecord = (r) => ({ ...r, gpuReady: false, visible: !!r.visible, opacity: r.opacity ?? 1 })
     /** Whether a raster is on disk with its original of `bytes`, so that the file that it was made
@@ -269,7 +279,7 @@ export const useExternalStore = registerProjectStore(
       if (!isPersisting()) return true
       const projectId = projects.currentProjectId
       const original = await opfs.loadExternalSource(projectId, id)
-      const index = await opfs.loadExternalIndex(projectId).catch(() => null)
+      const index = await opfs.peekExternalIndex(projectId)
       return original?.size === bytes && !!index?.rasters.some((r) => r.id === id)
     }
 
@@ -282,6 +292,7 @@ export const useExternalStore = registerProjectStore(
         delete persisted.crsUnresolved
         return persisted
       }),
+      ...(gone.size ? { gone: [...gone] } : {}),
     })
     const save = createDocumentSaver({
       label: 'external',
@@ -289,13 +300,14 @@ export const useExternalStore = registerProjectStore(
       isPersisting,
       build: indexOf,
       write: async (projectId, index) => {
-        if (opfs.isExternalIndexHeld(projectId)) {
-          await readAgain(projectId)
-          index = indexOf()
-        }
+        if (opfs.isExternalIndexHeld(projectId)) index = await readAgain(projectId, index)
         await opfs.saveExternalIndex(projectId, index)
         if (projectId !== projects.currentProjectId) return
-        await opfs.pruneExternalFiles(projectId, () => [...index.rasters, ...rasters.value]).catch(() => {})
+        const spent = new Set(index.gone)
+        await opfs
+          .pruneExternalFiles(projectId, () => [...index.rasters, ...rasters.value], spent)
+          .then(() => spent.forEach((id) => gone.delete(id)))
+          .catch(() => {})
       },
       onError: (err) => log(`Reference raster index save failed: ${err?.message ?? err}`, 'error', 'Import'),
     })
@@ -311,6 +323,7 @@ export const useExternalStore = registerProjectStore(
       styleRequests.clear()
       displayFiles.clear()
       displayLoading.clear()
+      gone = new Set()
       if (purge && isPersisting()) opfs.deleteExternalAll(projects.currentProjectId).catch(() => {})
     }
 
@@ -325,14 +338,19 @@ export const useExternalStore = registerProjectStore(
       styleRequests.clear()
       displayFiles.clear()
       displayLoading.clear()
+      gone = new Set()
       const data = await opfs.loadExternalIndex(projectId)
-      if (!data && opfs.wasExternalIndexUnread(projectId))
-        showToast(msg('toast.rasterListUnreadable'), {
-          detail: msg('error.rasterListUnreadable'),
-          kind: 'error',
-          ms: 12000,
-        })
-      if (!Array.isArray(data?.rasters)) return
+      if (!Array.isArray(data?.rasters)) {
+        const why = await opfs.lostExternalIndex(projectId)
+        if (why && projectId === projects.currentProjectId)
+          showToast(msg('toast.rasterListUnreadable'), {
+            detail: msg(why === 'held' ? 'error.rasterListUnreadable' : 'error.rasterListLost'),
+            kind: 'error',
+            ms: 12000,
+          })
+        return
+      }
+      gone = new Set(data.gone)
 
       // `visible`/`opacity` are absent on rasters imported before A-4 — default to
       // hidden at full opacity rather than healing the file (nothing is lost, and a
@@ -345,7 +363,7 @@ export const useExternalStore = registerProjectStore(
       // Stale-cache cleanup is maintenance, not state required to use the project.
       // Keep it off the blocking open path.
       const listed = [...rasters.value]
-      opfs.pruneExternalFiles(projectId, () => [...listed, ...rasters.value]).catch(() => {})
+      opfs.pruneExternalFiles(projectId, () => [...listed, ...rasters.value], new Set(gone)).catch(() => {})
       if (!rasters.value.length) return
 
       log(

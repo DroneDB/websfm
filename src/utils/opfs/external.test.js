@@ -27,7 +27,7 @@ const importNew = async () => {
 }
 const reopen = async () => {
   const index = await opfs.loadExternalIndex('p')
-  if (index?.rasters?.length) await opfs.pruneExternalFiles('p', () => index.rasters)
+  await opfs.pruneExternalFiles('p', () => index?.rasters ?? [], new Set(index?.gone))
   return index
 }
 
@@ -51,10 +51,11 @@ describe('reference rasters whose index cannot be read', () => {
     expect(files()).toEqual(['index.json', 'index.unreadable.json', 'new.src', 'old.bin', 'old.src'])
   })
 
-  it('files of a raster removed from a readable index still go', async () => {
-    dir.put('gone.src', 'original')
+  it('files of a raster known as removed go, those of one that nobody knows stay', async () => {
+    dir.put('index.json', { version: 1, rasters: [{ id: 'old' }], gone: ['gone'] })
+    for (const name of ['gone.src', 'gone.cog', 'unknown.src', 'unknown.bin']) dir.put(name, 'original')
     await reopen()
-    expect(files()).toEqual(['index.json', 'old.bin', 'old.src'])
+    expect(files()).toEqual(['index.json', 'old.bin', 'old.src', 'unknown.bin', 'unknown.src'])
   })
 
   it('removing all of them removes the damaged index too', async () => {

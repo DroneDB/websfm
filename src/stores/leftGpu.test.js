@@ -49,6 +49,19 @@ describe('createGpuLeave', () => {
     expect(run.said()).toEqual([['gpu-failed', time]])
   })
 
+  it('says the time while a unit is left, also where fewer are left than are made side by side', () => {
+    const run = start({ enough: () => 8 })
+    run.units(96, 100)
+    run.leave('gpu-errors')
+    run.units(97, 100)
+    run.at.ms = 10_000
+    run.units(98, 100)
+    expect(run.said()).toHaveLength(1)
+    run.at.ms = 20_000
+    run.units(99, 100)
+    expect(run.said().at(-1)).toEqual(['gpu-errors', 'runTime.about'])
+  })
+
   it('counts another pass anew, and tells a leave again after the run was back on the GPU', () => {
     const run = start({ enough: () => 2 })
     run.units(98, 100)

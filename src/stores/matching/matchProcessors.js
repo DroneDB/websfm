@@ -31,7 +31,7 @@ export const keepSide = (entry, letter) => void (entry.onCpu = { [GPU]: false, [
  * @param {() => (object|null)[]} o.results  the entries of the pairs with an outcome of this
  *   run, those from before it was continued too
  * @param {string} [o.before]  sidesOf the pairs matched before the run was continued
- * @param {() => number} o.inFlight  the pairs matched side by side
+ * @param {() => number} o.inFlight  the pairs that the CPU matches side by side
  * @param {() => boolean} o.stopping  the run was cancelled: a pair cut off is no failure, and
  *   nothing goes on that a time is left for
  */
@@ -45,6 +45,10 @@ export function createMatchProcessors({ matcher, log, results, before = '', inFl
     left = true
     if (!stopping()) leaving.leave(cause)
   }
+  /** A continued run did not get the GPU (gpuMatchRun.js): said where it was on it before. */
+  const refused = (cause) => {
+    if (earlier.gpu && !stopping()) leaving.leave(cause)
+  }
   const made = () => {
     const of = { gpu: 0, cpu: 0 }
     for (const entry of results()) if (entry?.onCpu !== undefined) of[entry.onCpu ? 'cpu' : 'gpu']++
@@ -52,22 +56,26 @@ export function createMatchProcessors({ matcher, log, results, before = '', inFl
   }
   return {
     leave,
-    /** A continued run did not get the GPU (gpuMatchRun.js): said where it was on it before. */
-    refused(cause) {
-      if (earlier.gpu) leave(cause)
+    refused,
+    /** The run is on the GPU again: its record does not say that it left it. */
+    back() {
+      left = false
+      leaving.back()
     },
-    back: leaving.back,
     units(done, total) {
       if (!stopping()) leaving.units(done, total)
     },
-    /** A pair's end: `leftGpu`, whether the run left the GPU at it, `gpuFailed`, whether it
-     *  failed by the GPU (pairMatch.js). */
+    /** A pair's end: `leftGpu`, whether the run left the GPU at it, `noGpu`, why LightGlue
+     *  began without it, `gpuFailed`, whether it failed by the GPU (pairMatch.js). */
     pair(entry) {
-      const { status, leftGpu, gpuFailed } = entry
-      delete entry.leftGpu // told once: the entry stays in the store
+      const { status, leftGpu, noGpu, gpuFailed } = entry
+      // Told once: the entry stays in the store.
+      delete entry.leftGpu
+      delete entry.noGpu
       if (status === 'done') failed = 0
       else if (gpuFailed && !stopping()) failed++
       if (leftGpu) leave('gpu-failed')
+      if (noGpu) refused(noGpu)
       if (matcher !== 'flexglue' || gone || failed < FAILED_IN_A_ROW) return
       gone = true
       const [title, message] = [msg('leftGpu.flexglue.title'), msg('leftGpu.flexglue.message')]

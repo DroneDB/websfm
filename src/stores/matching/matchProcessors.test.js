@@ -71,6 +71,18 @@ describe('createMatchProcessors', () => {
     expect(run.record(null).backend).toBe(before ? 'gpu→wasm' : 'wasm')
   })
 
+  it('says why LightGlue is without the GPU, where the run was on it before, and that it is back', () => {
+    for (const before of ['', 'g']) start({ before }).pairs({ onCpu: true, noGpu: 'no-adapter' }, { onCpu: true })
+    expect(toasts.value.map((t) => t.detail.params.cause.key)).toEqual(['leftGpu.cause.no-adapter'])
+    const { run, pairs } = start()
+    pairs({ onCpu: true, leftGpu: true })
+    run.back()
+    pairs({})
+    expect(run.record(null).backend).toBe('gpu+wasm')
+    pairs({ onCpu: true, leftGpu: true })
+    expect(told()).toHaveLength(3)
+  })
+
   it('says no time once the run is cancelled, whose pairs in flight end at once', () => {
     let cancelled = false
     const { run, at } = start({ matcher: 'bruteforce', inFlight: () => 4, stopping: () => cancelled })

@@ -281,8 +281,14 @@ async function openRun(modelKey, model, { useGpu, runId, runBackend, minConf, on
       return { ...r, backend }
     }
   }
+  // Why a run that asks for the GPU begins without it.
+  const noGpu = useGpu && !runBackend && backend === 'wasm' && (pinnedWasm.has(modelKey) ? 'gpu-failed' : 'no-adapter')
   // What the run is on from here (ort.js resolveBackend): the CPU too after a failed GPU.
-  const ended = () => ({ runBackend: useGpu ? backend : undefined, ...(leftGpu && { leftGpu }) })
+  const ended = () => ({
+    runBackend: useGpu ? backend : undefined,
+    ...(leftGpu && { leftGpu }),
+    ...(noGpu && { noGpu }),
+  })
   return { run, getBackend: () => backend, ended }
 }
 
@@ -330,7 +336,7 @@ function prefixFeeds(kpsA, descA, wA, hA, kpsB, descB, wB, hB, maxKeypoints, tur
  * @param {'webgpu'|'wasm'} [args.runBackend]  the backend the run is on, if known
  * @param {boolean} [args.scaleOri=false]  feed each keypoint's scale and orientation
  *        too (SIFT LightGlue; see normalizeKpts)
- * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean }>}
+ * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean, noGpu?: string }>}
  *          ia indexes kpsA, ib indexes kpsB (same convention as the brute-force path)
  */
 export async function matchLightGlue(args) {
@@ -408,7 +414,7 @@ export async function matchLightGlue(args) {
  *        the margin absorbs looseness — so on large frames with relief this must be
  *        far looser than a verification threshold or every real pair falls back.
  * @param {number} [args.tileMinKps=32]  skip a tile with fewer kps than this on either side
- * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean }>}
+ * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean, noGpu?: string }>}
  */
 export async function matchLightGlueTiled(args) {
   const {

@@ -423,6 +423,7 @@ export function createPairMatcher({
         )
         entry.onCpu = res.runBackend !== 'webgpu'
         entry.leftGpu = !!res.leftGpu
+        entry.noGpu = res.noGpu
         // SIFT detected with secondary orientations: one index per physical feature, as below.
         const sib = canonicalizeMatches(res.matches, canonFor(kpsA), canonFor(kpsB))
         raw = sib.matches

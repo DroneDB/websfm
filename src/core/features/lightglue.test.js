@@ -177,6 +177,8 @@ describe('matchLightGlue', () => {
     expect(second.matches).toEqual(first.matches)
     // The pair at which the run left the GPU says so, and no other.
     expect([first.leftGpu, second.leftGpu, first.runBackend]).toEqual([true, undefined, 'wasm'])
+    // A run that asks for the GPU and begins without it says why.
+    expect([first.noGpu, second.noGpu]).toEqual([undefined, 'gpu-failed'])
     expect(fake.sessions).toEqual(['webgpu', 'wasm']) // no second GPU attempt
     expect(fake.runs.map((r) => r.backend)).toEqual(['wasm', 'wasm'])
   })

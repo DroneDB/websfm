@@ -20,7 +20,8 @@ export const NOTICE_MS = 60_000
  *   the time of the `left` units at `rate` a second, what the run measured there, or (null) at
  *   the speed known before it. Without it nothing is known before.
  * @param {() => number} [o.enough]  the units made there that give the speed: those that are
- *   made side by side, as less says how long one takes, not how many there are in a second
+ *   made side by side, as less says how long one takes, not how many there are in a second.
+ *   Fewer where no more are left, so that the time comes while there is one to wait for
  */
 export function createGpuLeave({
   step,
@@ -72,8 +73,10 @@ export function createGpuLeave({
       if (!cause || said) return
       // Another pass counts anew.
       if (total !== from?.total || done < from.done) from = { ...at, ms: now() }
-      const ms = now() - from.ms
-      if (total > done && done - from.done >= enough() && ms > 0) rate((1000 * (done - from.done)) / ms)
+      const ms = now() - from.ms,
+        made = done - from.done
+      if (total > done && made > 0 && made >= Math.min(enough(), total - from.done - 1) && ms > 0)
+        rate((1000 * made) / ms)
     },
   }
 }

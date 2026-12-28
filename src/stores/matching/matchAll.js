@@ -1193,7 +1193,8 @@ export function createMatchAll({
       log,
       results: () => pairs.map(outcomeOf),
       before: journal?.sides,
-      inFlight: () => concurrency,
+      // (With the GPU more pairs are in flight than the CPU has workers for.)
+      inFlight: () => Math.min(concurrency, POOL_SIZE),
       stopping: () => !!shouldCancel?.(),
     })
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
@@ -1455,6 +1456,18 @@ export function createMatchAll({
     // Which processor matched each pair of the list, for the journal: written with the matches
     // that it is of, once they are on disk.
     const journalSides = () => sidesOf(pairs.map(outcomeOf))
+    // The passes after the pair loop write no checkpoint: the journal follows each save of the
+    // matches that comes while they run (a run saves them now and then, useMatchesStore.js).
+    let following = false
+    const followSaves = async () => {
+      following = true
+      for (;;) {
+        await nextSaved()
+        if (!following) return
+        journal.sides = journalSides()
+        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+      }
+    }
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
@@ -1497,6 +1510,7 @@ export function createMatchAll({
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }
       }
+      if (journal?.phase === 'post') followSaves()
       // Gate rescue. The subset gate's sample count scales with the pair's TRUE match
       // count, so a real pair with a few hundred matches reads as ~0–2 sampled
       // putatives and is vetoed — the side-lap pairs of a film block. Iceland 1980
@@ -1617,6 +1631,7 @@ export function createMatchAll({
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
+      following = false
       committed = await save()
       // A finished run leaves no journal; one that was cancelled keeps it, to continue later,
       // and one that could not be saved until it is. The passes below end it where they can
@@ -1624,8 +1639,8 @@ export function createMatchAll({
       const ended = !cancelled && !shouldCancel?.()
       if (journal && !gapPossible && !turnPossible && ended)
         await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
-      // Stopped, it says what the last save holds, not what the last checkpoint did.
-      if (journal && committed && !ended) {
+      // Else it says what the last save holds, not what the last checkpoint did.
+      else if (journal && committed) {
         if (journal.phase === 'pairs') journal.done = finished
         journal.sides = journalSides()
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)

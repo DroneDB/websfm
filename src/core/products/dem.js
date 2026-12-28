@@ -126,7 +126,7 @@ export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUD
 // which a quantile needs no finer than this: the density passes work inside them. Where
 // far flyers leave the two quantiles in a small part of the range, that part is counted
 // once more. The loops have no call for each point: they run over every point.
-const QUANTILE_BINS = 1 << 16
+const QUANTILE_BINS = 1 << 12
 const QUANTILE_FINE = 1 / 64
 
 // The finite points' smallest and largest x and y, and how many there are. One pass for

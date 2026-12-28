@@ -88,6 +88,16 @@ export async function createGpuMatchRun({
   onLeft = () => {},
   // Hears why the run gets no GPU at all (the same causes), which then is null.
   onRefused = () => {},
+  // Weighs the two processors in this run: hears `{ checks, answers }` (core/rateProbe.js
+  // rateOfChecks) and → null to hear more, else the processor of the rest of the run
+  // ('wasm': the pairs not yet sent go to the CPU). Of full matches of byte descriptors
+  // alone: both give those bit for bit (core/features/siftDescriptors.js), while float ones
+  // can differ in a match or two, so their pairs stay where they are. Not after a lost
+  // device, whose GPU is not the one that was weighed.
+  onWeigh = null,
+  // The full matches that the GPU must still have to answer for its answers to say what it
+  // can do: as many as the CPU's workers that are weighed against it.
+  queued = 1,
   now = Date.now,
 }) {
   // A failure of the GPU, which Report a problem lists.
@@ -171,6 +181,19 @@ export async function createGpuMatchRun({
   let resends = 0
   let firstError = null
   let disabledReason = null
+  // The checked pairs and what the GPU answered after their check, until it is weighed.
+  const checks = [],
+    answers = []
+  let moved = false // the CPU was weighed faster: no more byte pairs go to the GPU
+  function weigh() {
+    if (!onWeigh || generation || lostGpu.away || lostGpu.returned) return
+    const processor = onWeigh({ checks, answers })
+    if (processor == null) return
+    onWeigh = null
+    if (processor !== 'wasm') return
+    moved = true
+    onLeft('cpu-faster')
+  }
   // A pair list not yet sent: it goes with the next GPU call.
   let order = null
   // `pairs`: image records, in the order the run takes them.
@@ -334,10 +357,12 @@ export async function createGpuMatchRun({
   // never rejects: a failure comes back as { error }, for the validator to raise.
   const startCheck = (descA, descB, o) => {
     const t0 = performance.now()
+    let workerMs = null // the worker's own time, without the wait for it
+    const onTiming = (t) => (workerMs = t.workerMs)
     return Promise.resolve()
-      .then(() => client.cpuMatch(descA, descB, o))
+      .then(() => client.cpuMatch(descA, descB, o, { onTiming, moved }))
       .then(
-        (res) => ({ res, ms: performance.now() - t0 }),
+        (res) => ({ res, ms: performance.now() - t0, workerMs }),
         (error) => ({ error }),
       )
   }
@@ -351,12 +376,18 @@ export async function createGpuMatchRun({
     const o = { dim, ratioThreshold, crossCheck }
     const cpu = async () => {
       checkCancel()
-      const res = await client.cpuMatch(descA, descB, o, hooks)
+      // (`moved`: the GPU's worker is free for the CPU's pairs.)
+      const res = await client.cpuMatch(descA, descB, o, { ...hooks, moved })
       askAgain()
       return res
     }
     checkCancel()
-    if (disabledReason || lostGpu.away) return await cpu()
+    // A pair that counts in the weighing, and that a move takes to the CPU.
+    const bytes = descA instanceof Uint8Array && descB instanceof Uint8Array
+    const weighed = bytes && kind === 'full'
+    if (disabledReason || lostGpu.away || (moved && bytes)) return await cpu()
+    // The pair's work: its multiply-adds.
+    const units = (descA.length * descB.length) / dim
     // The validator of its kind: the first pair, or a later one when a check was
     // inconclusive. Its WASM match starts at once, beside its GPU call.
     let check = null
@@ -395,6 +426,17 @@ export async function createGpuMatchRun({
         if (idA != null) sent.add(idA)
         if (idB != null) sent.add(idB)
         errorsInARow = 0
+        // Those since the check: while it ran, the GPU's answers were held and it idled. And
+        // those of a GPU with work waiting: one that the run does not keep busy (a gate that
+        // stops most pairs, verification, storage, a page held up) is not slow for that, so
+        // the time starts again where the queue runs down. Times of the GPU's worker.
+        if (onWeigh && weighed && checks.length) {
+          if (!(res.waiting >= queued)) answers.length = 0
+          else {
+            answers.push({ units, at: res.at })
+            weigh()
+          }
+        }
       } catch (err) {
         checkCancel()
         fallbacks++
@@ -472,6 +514,7 @@ export async function createGpuMatchRun({
               )
           }
           if (!v.pass) return { ...checked.res, validation: v, backend: 'wasm' }
+          if (weighed) checks.push({ units, gpuMs: v.gpuMs ?? 0, cpuMs: checked.workerMs ?? checked.ms })
           counts[kind]++
           return { ...res, validation: v, onGpu: true }
         }
@@ -496,6 +539,7 @@ export async function createGpuMatchRun({
     ]
     if (fallbacks) parts.push(`${fallbacks} fell back to WASM after a GPU error (first: ${firstError})`)
     if (disabledReason) parts.push(`run moved to WASM: ${disabledReason}`)
+    if (moved) parts.push('the pairs left after the check matched on WASM, which is faster here')
     if (cache) {
       parts.push(
         `cache ${pluralize(cache.uploads, 'upload')} / ${(cache.uploadBytes / MiB).toFixed(0)} MB, ` +
@@ -521,5 +565,15 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { plannedBytes: init?.plannedBytes, setPairOrder, match, finish }
+  return {
+    plannedBytes: init?.plannedBytes,
+    adapter: init?.adapter,
+    setPairOrder,
+    match,
+    finish,
+    // Whether the run was weighed to the CPU: its worker of the GPU is then like the others.
+    get moved() {
+      return moved
+    },
+  }
 }

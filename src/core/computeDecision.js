@@ -20,6 +20,9 @@
 //   keepsChoice      the results differ, and a work stays on the processor it was made with:
 //                    only rates of this very work count, none converted, and the other
 //                    processor must be faster by `switchMargin`
+//   stays            a processor that the step keeps to unless the other one is faster by
+//                    `switchMargin`, with nothing remembered of the work (`keepsChoice` does
+//                    remember)
 //   slowGpuRate      what a slow GPU does, in `unitCost.gpu` a second: how long the run can
 //                    take at the worst follows from it with nothing measured (measuringPays)
 // `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' }.
@@ -106,11 +109,12 @@ export const isChoice = ({ reason }) =>
 
 // The processor a run stays on while the other is not faster by `margin`. With `keepsChoice`
 // it is the one this work was made with, at first the GPU: a project must not get another
-// result because a measurement scattered.
-const stayOn = (step, work, profile) =>
-  work.keepsChoice
-    ? { stay: chosenFor(profile, step, work) ?? GPU, margin: work.switchMargin ?? COMPUTE_TUNING.switchMargin }
-    : { stay: CPU, margin: 0 }
+// result because a measurement scattered. Else the one the work names (`stays`).
+const stayOn = (step, work, profile) => {
+  const margin = work.switchMargin ?? COMPUTE_TUNING.switchMargin
+  if (work.keepsChoice) return { stay: chosenFor(profile, step, work) ?? GPU, margin }
+  return work.stays ? { stay: work.stays, margin } : { stay: CPU, margin: 0 }
+}
 
 /** The rate under which the CPU's changes nothing for this work, beside a GPU of rate `gpu`. */
 export function leastCpuRate(step, work, profile, gpu) {

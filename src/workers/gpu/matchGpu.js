@@ -424,8 +424,11 @@ function evict(r, id) {
  * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
  *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
  *   until another is sent
- * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
- *   `lost`: the run's device was lost, with what the browser said of it
+ * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks, at, waiting}>}
+ *   `lost`: the run's device was lost, with what the browser said of it. `at`: when this worker
+ *   had the answer (its own clock, ms), and `waiting`: the full matches of byte descriptors
+ *   that it had still to answer then. Both are of the GPU's side: a page that is held up
+ *   does not stretch the one, and it runs the other down (stores/matching/gpuMatchRun.js).
  */
 export async function matchDescriptorsGpu(pair) {
   const { runId, idA, idB, order } = pair
@@ -438,15 +441,24 @@ export async function matchDescriptorsGpu(pair) {
     // A new list is a new pass, whose samples have other sizes and keys.
     for (const [id, e] of r.entries) if (e.derived) evict(r, id)
   }
-  const call = { position: pairPosition(r.order, idA, idB) }
+  const full = idA != null && !idA.includes('@gate')
+  const call = {
+    position: pairPosition(r.order, idA, idB),
+    fullBytes: full && isPackedPair(r, idA, pair.descA, idB, pair.descB, pair.dim),
+  }
   r.inFlight.add(call)
+  const answered = (res) => {
+    if (!res.matches) return res // the descriptors are asked for
+    const waiting = [...r.inFlight].filter((other) => other !== call && other.fullBytes).length
+    return { ...res, at: performance.now(), waiting }
+  }
   try {
     const res = await tryPair(r, call, pair, false)
-    if (res !== FAILED) return res
+    if (res !== FAILED) return answered(res)
     // One failed allocation fails every pair encoded with that buffer before the error is
     // known, and a few errors in a row move the run to the CPU: each is tried once more.
     r.stats.retries++
-    return await tryPair(r, call, pair, true)
+    return answered(await tryPair(r, call, pair, true))
   } catch (err) {
     // A lost device is said as such: the router begins again on a new one.
     if (r.state?.lossInfo) return { lost: err?.message ?? String(err) }

@@ -277,6 +277,21 @@ describe('matchGpu BAR1 staging discipline', () => {
     endGpuMatchRun({ runId: 'r-pipe' })
   })
 
+  it('says with an answer when it had it, and how many full matches of bytes were still to answer', async () => {
+    await beginGpuMatchRun({ runId: 'r-wait', cacheBudgetBytes: 128 * 2 ** 20 })
+    const desc = new Uint8Array(64 * 128)
+    const floats = new Float32Array(64 * 128)
+    const send = (idA, idB, d = desc) =>
+      matchDescriptorsGpu({ runId: 'r-wait', idA, idB, descA: d, descB: d, dim: 128, ratioThreshold: 0.8 })
+    await pumpUntilDone(send('a', 'b'))
+    // Sent together: three full matches of bytes, one of floats and one of the gate's samples.
+    const calls = [send('a', 'b'), send('c', 'd'), send('e', 'f', floats), send('g@gate8', 'h@gate8'), send('i', 'j')]
+    const answers = await pumpUntilDone(Promise.all(calls))
+    expect(answers.map((a) => a.waiting)).toEqual([2, 1, 1, 1, 0])
+    expect(answers.every((a, k) => !k || a.at >= answers[k - 1].at)).toBe(true)
+    endGpuMatchRun({ runId: 'r-wait' })
+  })
+
   it('reports a cache miss without uploading the other side prematurely', async () => {
     await beginGpuMatchRun({ runId: 'r-miss', cacheBudgetBytes: 128 * 2 ** 20 })
     const dim = 128

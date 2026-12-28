@@ -11,7 +11,8 @@ const L = scoped('leftGpu')
  * @param {object} o
  * @param {'depth'|'match'|'texture'} o.step
  * @param {string} o.cause  'gpu-failed' (an error) | 'gpu-errors' (several in a row) |
- *   'device-lost' | 'gpu-check' (its results differ) | 'shader' | 'too-small' | 'no-adapter'
+ *   'device-lost' | 'gpu-check' (its results differ) | 'shader' | 'too-small' | 'no-adapter' |
+ *   'cpu-faster' (no fault: the processor was measured to be faster, matching only)
  * @param {number|null} o.seconds  what is left; null: not known until the first units there
  * @param {boolean} [o.atLeast]  `seconds` is a lower bound
  * @param {boolean} [o.returns]  the run goes back to the GPU once the browser gives one

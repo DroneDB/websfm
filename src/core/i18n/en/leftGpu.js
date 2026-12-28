@@ -8,6 +8,7 @@ export default {
     'shader': 'The browser could not compile the program for the graphics card.',
     'too-small': 'The graphics card is too small for this step.',
     'no-adapter': 'The graphics card is no longer available.',
+    'cpu-faster': 'The processor matches faster than the graphics card on this computer.',
   },
   depth: {
     title: 'Depth maps moved to the processor',

@@ -87,6 +87,24 @@ describe('createMatchProcessors', () => {
     expect(told()).toHaveLength(5)
   })
 
+  it('takes the time after a move from the pairs the CPU matched, not from those the GPU had', () => {
+    const { run, pairs, at } = start({ matcher: 'bruteforce', inFlight: () => 8 })
+    const ends = (done, onCpu, ms) => {
+      pairs({ status: 'done', onCpu })
+      at.ms += ms
+      run.units(done, 100)
+    }
+    run.units(10, 100)
+    run.leave('cpu-faster')
+    // 32 pairs that the GPU had in flight end at once, then the CPU's, one each second.
+    for (let done = 11; done <= 42; done++) ends(done, false, 1)
+    expect(toasts.value.map((t) => t.detail.params.known)).toEqual(['no'])
+    for (let done = 43; done <= 50; done++) ends(done, true, 1000)
+    expect(toasts.value.map((t) => t.detail.params.known)).toEqual(['no', 'yes'])
+    // 50 pairs left, at one a second: 50 s.
+    expect(toasts.value[1].detail.params.time.params.time.params).toEqual({ n: 50 })
+  })
+
   it('says no time once the run is cancelled, whose pairs in flight end at once', () => {
     let cancelled = false
     const { run, at } = start({ matcher: 'bruteforce', inFlight: () => 4, stopping: () => cancelled })

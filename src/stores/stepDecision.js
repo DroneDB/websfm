@@ -134,9 +134,11 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   return { ...decision, adapter: name, measured, rates: ratesFor(step, stepWork, profile) }
 }
 
-/** What a step's log line says of its decision, after the units each processor took. */
+/** What a step's log line says of its decision, after the units each processor took.
+ *  `adapter` null: none; undefined: not known, and left out. */
 export const decisionText = ({ adapter, workers, batch, tilePx, reason }) =>
-  `adapter ${adapter ?? 'none'}, ${workers.toLocaleString('en')} workers, ${batch.toLocaleString('en')} at a time ` +
+  (adapter === undefined ? '' : `adapter ${adapter ?? 'none'}, `) +
+  `${workers.toLocaleString('en')} workers, ${batch.toLocaleString('en')} at a time ` +
   `in each` +
   (tilePx ? `, ${tilePx.toLocaleString('en')} px` : '') +
   ` (reason ${reason})`

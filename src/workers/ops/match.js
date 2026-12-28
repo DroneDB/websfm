@@ -1,4 +1,4 @@
-import { matchDescriptors } from '../../core/features/bruteforce.js'
+import { beginMatcher, matchDescriptors } from '../../core/features/bruteforce.js'
 import { asKeypoints } from '../../core/features/keypoints.js'
 import { matchLightGlue, matchLightGlueTiled } from '../../core/features/lightglue.js'
 import { matchFlexGlue, flexGlueInput } from '../../core/features/flexglue.js'
@@ -12,6 +12,13 @@ import { beginGpuMatchRun, endGpuMatchRun, matchDescriptorsGpu } from '../gpu/ma
 export function makeMatchOps({ rasterize } = {}) {
   async function match([descA, descB, options = {}]) {
     return { result: await matchDescriptors(descA, descB, options) }
+  }
+
+  // The CPU matcher started ahead of a call whose time is measured, so that the call runs
+  // the optimised code (core/wasmWarmUp.js).
+  async function matchWarmUp() {
+    beginMatcher()
+    return { result: true }
   }
 
   // WebGPU brute-force backend (workers/gpu/matchGpu.js). The client pins all three
@@ -92,6 +99,7 @@ export function makeMatchOps({ rasterize } = {}) {
   return {
     verifyPoints,
     match,
+    matchWarmUp,
     matchGpuBegin,
     matchGpu,
     matchGpuEnd,

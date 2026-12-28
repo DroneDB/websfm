@@ -79,6 +79,27 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   WASM on a failed check, and falls back per pair on any error (the worker tries a
   pair that a GPU error ended once more first).
 
+## Which processor matches
+
+Brute force starts on the GPU and asks the decision function (`core/computeDecision.js`)
+as depth maps and the texture do, but keeps nothing for another run: every GPU run checks
+its first pairs on both processors anyway, so each weighs them itself (`compute.force.match`
+forces one). Only full matches of byte descriptors count and move, as only those are the
+same bit for bit on both. The CPU's rate is that of the checked pair's worker times the
+workers, no more of them than half the computer's threads; the GPU's, what it answered
+after the check over the time from the first such answer to the last
+(`core/rateProbe.js` `rateOfChecks`, which also says how many answers and how long a
+time it takes). An answer counts only while the GPU still has as many full matches of
+byte descriptors to answer as there are workers counted; where it has fewer, the time
+starts again, so a GPU that the run does not keep busy is never read as a slow one. That
+count and the time are the GPU worker's own, which a page that is held up does not
+stretch. The pairs not yet sent move only to a CPU faster by
+`compute.switchMargin`, the GPU's worker then matching too; what the GPU has answered or
+holds is used, so no pair is matched again. The runs inside a matching run go where it was
+weighed to. A run that has lost a device weighs nothing, nor does a pool of one worker.
+The check's CPU match is timed, so the CPU's matcher is started ahead of it
+(`warmMatcher`): a worker's first call runs unoptimised WebAssembly for all of it.
+
 ## GPU memory and a lost device
 
 Each step works out its GPU memory and largest buffer before it starts

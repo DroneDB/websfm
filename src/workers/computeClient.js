@@ -788,6 +788,11 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
   return call('match', [descA, descB, options], { onTiming, avoid: avoidWorker })
 }
 
+// The CPU matcher's WebAssembly, started before a run measures it: in one worker, as the
+// workers share its compiled code. Background work, so that it takes no Cancel.
+export const warmMatcher = async ({ avoidWorker } = {}) =>
+  call('matchWarmUp', [], { avoid: avoidWorker, background: true })
+
 // WebGPU brute-force matching (workers/gpu/matchGpu.js). All three ops pin ONE
 // worker: WebGPU gives every worker its own device, and the per-run descriptor
 // cache lives in that device's memory — spread over the pool, it would be held in

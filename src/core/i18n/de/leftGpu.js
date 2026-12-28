@@ -8,6 +8,7 @@ export default {
     'shader': 'Der Browser konnte das Programm für die Grafikkarte nicht übersetzen.',
     'too-small': 'Die Grafikkarte ist für diesen Schritt zu klein.',
     'no-adapter': 'Die Grafikkarte ist nicht mehr verfügbar.',
+    'cpu-faster': 'Der Prozessor gleicht auf diesem Computer schneller ab als die Grafikkarte.',
   },
   depth: {
     title: 'Tiefenkarten auf den Prozessor verlegt',

@@ -77,7 +77,7 @@ const LEFT_GPU = [
   ],
   [
     'match',
-    /^(The GPU is not available|GPU matching failed|Backend = WASM \(CPU\)|LightGlue: WebGPU path failed|LightGlue: first run — backend wasm)/,
+    /^(The GPU is not available|GPU matching failed|Matching moved to the processor|Backend = WASM \(CPU\)|LightGlue: WebGPU path failed|LightGlue: first run — backend wasm)/,
   ],
   ['texture', /^Texture: .*(depth pass on the CPU|using the CPU)/],
 ]

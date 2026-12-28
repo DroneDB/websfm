@@ -554,7 +554,8 @@ describe('the GPU memory of a run whose device was lost', () => {
   const madeBy = (store) => {
     const { backend, made } = store.matchRun.backend
     const line = useLog().entries.value.findLast((e) => /image pairs matched on the GPU/.test(e.message)).message
-    expect(line).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
+    // (then how the processor was chosen)
+    expect(line.split('; ')[0]).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
     return [backend, made.gpu, made.cpu]
   }
 
@@ -886,5 +887,160 @@ describe('the GPU memory of a run whose device was lost', () => {
     // 200 MiB beside the tab's own 1 GiB, of which the pairs in flight take a part.
     expect(begun[0]).toBeGreaterThan(100)
     expect(begun[0]).toBeLessThan(200)
+  })
+})
+
+// A computer with a GPU, as the page sees it. The GPU matcher and the CPU's are stand-ins,
+// each pair's check on the CPU taking a worker 200 ms.
+describe('the processor of a matching run', () => {
+  const geometry = { tileA: 64, tileB: 64, workgroup: '16×16', microTile: '4×4', kChunk: 4 }
+  // (as many pairs in flight as workers, so that most are sent after the check)
+  const onGpu = { useGpu: true, subsetGate: false, gpuPairsInFlight: 1 }
+  let gpuMs, gpuPairs, cpuPairs, cpuAvoids, verifyAvoids
+
+  beforeEach(() => {
+    navigator.hardwareConcurrency = 16
+    // Each answer of the GPU a second after the one before it, its queue full.
+    let clock = 0
+    noteGpuLoss(null)
+    setTuningOverride('compute', ['gpuVramMiB'], 1000)
+    gpuPairs = []
+    cpuPairs = []
+    cpuAvoids = []
+    verifyAvoids = []
+    vi.spyOn(workers, 'warmMatcher').mockResolvedValue(true)
+    vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' })
+    vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
+    vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue({ ok: true, geometry, adapter: 'v a', budgetBytes: 1 })
+    // Every descriptor of a photo is its place in the list.
+    const pairOf = (dA, dB) => uuidsOf(8)[dA[0]] + uuidsOf(8)[dB[0]]
+    const sent = new Map()
+    vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async ({ idA, idB, descA, descB }) => {
+      if (descA) sent.set(idA, descA)
+      if (descB) sent.set(idB, descB)
+      const pair = pairOf(sent.get(idA), sent.get(idB))
+      gpuPairs.push(pair)
+      const matches = Array.from({ length: found(pair, 'full') }, (_, i) => ({ ia: i, ib: i, dist: 1 }))
+      return { matches, count: matches.length, gpuMs, at: (clock += 1000), waiting: 31 }
+    })
+    const cpu = workers.matchDescriptors.getMockImplementation()
+    workers.matchDescriptors.mockImplementation((dA, dB, opts, hooks) => {
+      cpuPairs.push(pairOf(dA, dB))
+      cpuAvoids.push(hooks?.avoidWorker)
+      hooks?.onTiming?.({ postMessageMs: 0, workerMs: 200, roundTripMs: 200 })
+      return cpu(dA, dB, opts, hooks)
+    })
+    const verify = workers.verifyPointPairs.getMockImplementation()
+    workers.verifyPointPairs.mockImplementation((ptsA, ptsB, opts, hooks) => {
+      verifyAvoids.push(hooks?.avoidWorker)
+      return verify(ptsA, ptsB, opts, hooks)
+    })
+  })
+  afterEach(_resetFlagsForTests)
+
+  const backendOf = (store) => store.matchRun.backend
+  const logged = () => useLog().entries.value.map((e) => e.message)
+  const lastLine = () => logged().findLast((m) => m.includes('image pairs matched on the GPU'))
+  const allEqual = async (store) => Object.values(await contents(store)).every((p) => p.matches === 150)
+  // The notice is said again once the time that is left is known.
+  const causes = () => [...new Set(toasts.value.map((t) => t.detail.params.cause.key))]
+
+  it.each([
+    // [case, the GPU's time for the checked pair, the run's processor after the check]
+    ['moves to a CPU that the check shows as clearly faster', 10_000, 'cpu-faster'],
+    ['stays on a GPU that is faster', 0.01, 'gpu-faster'],
+  ])('%s, and matches every pair once', async (_, ms, reason) => {
+    gpuMs = ms
+    toasts.value = []
+    const store = await open()
+    await run(store, await photos(8), onGpu)
+    const { backend, made } = backendOf(store)
+    const moved = reason === 'cpu-faster'
+    expect(backend).toBe(moved ? 'gpu+wasm' : 'gpu')
+    expect([made.gpu + made.cpu, made.cpu > 0]).toEqual([28, moved])
+    // The checked pair alone on both processors.
+    expect([gpuPairs.length + cpuPairs.length, new Set([...gpuPairs, ...cpuPairs]).size]).toEqual([29, 28])
+    expect(await allEqual(store)).toBe(true)
+    expect(causes()).toEqual(moved ? ['leftGpu.cause.cpu-faster'] : [])
+    // Half of the 16 threads count, of the 8 pairs side by side.
+    expect(logged().findLast((m) => m.startsWith('Weighed'))).toContain('counted for 8 workers')
+    expect(lastLine()).toContain(`(reason ${reason})`)
+    expect(lastLine()).toContain('adapter v a')
+    // The check keeps off the GPU's worker; after a move nothing does, verification included.
+    expect(cpuAvoids[0]).toBe(workers.GPU_MATCH_WORKER)
+    expect(cpuAvoids.slice(1).every((w) => w === undefined)).toBe(true)
+    expect(verifyAvoids.at(-1)).toBe(moved ? undefined : workers.GPU_MATCH_WORKER)
+  })
+
+  it('counts no more workers than the computer has cores', async () => {
+    gpuMs = 10_000
+    navigator.hardwareConcurrency = 6
+    await run(await open(), await photos(8), onGpu)
+    expect(logged().findLast((m) => m.startsWith('Weighed'))).toContain('counted for 3 workers')
+  })
+
+  it('remembers nothing of it: the next run starts on the GPU and weighs again', async () => {
+    gpuMs = 10_000
+    const imgs = await photos(8)
+    await run(await open(), imgs, onGpu)
+    workers.matchGpuBegin.mockClear()
+    gpuPairs = []
+    gpuMs = 0.01
+    const store = await open()
+    await run(store, imgs, onGpu)
+    expect([workers.matchGpuBegin.mock.calls.length, gpuPairs.length, backendOf(store).backend]).toEqual([1, 28, 'gpu'])
+  })
+
+  it('keeps the runs inside it where it was weighed to, and says so once', async () => {
+    gpuMs = 10_000
+    setTuningOverride('compute', ['matchMinAnswers'], 2)
+    // Photos e and f stay apart, so that they are detected again and matched again.
+    const imgs = (await photos(6)).map((im) => ({ ...im, detectScale: 0.5, meta: { width: 100, height: 100 } }))
+    found = (pair) => (/[a-d]{2}|ef/.test(pair) ? 150 : 10)
+    const store = await open()
+    const again = vi.spyOn(useImagesStore(), 'detectAll').mockResolvedValue()
+    toasts.value = []
+    await run(store, imgs, { ...onGpu, repairSplits: true, turnSearch: false })
+    expect(again).toHaveBeenCalledOnce()
+    expect(workers.matchGpuBegin).toHaveBeenCalledTimes(1)
+    expect(causes()).toEqual(['leftGpu.cause.cpu-faster'])
+    expect(logged()).toContain('Backend = WASM (CPU), as the matching run was weighed (reason cpu-faster)')
+    // The run inside names the adapter that was weighed.
+    expect(lastLine()).toContain('adapter v a, ')
+    expect(lastLine()).toContain('(reason cpu-faster)')
+  })
+
+  it.each([
+    ['gpu', 10_000, ['gpu', 28, 0]],
+    ['cpu', 0.01, ['wasm', 0, 28]],
+  ])('follows compute.force.match = %s, whatever the check says', async (value, ms, expected) => {
+    gpuMs = ms
+    setTuningOverride('compute', ['force', 'match'], value)
+    const store = await open()
+    await run(store, await photos(8), onGpu)
+    const { backend, made } = backendOf(store)
+    expect([backend, made.gpu, made.cpu]).toEqual(expected)
+    expect(lastLine()).toContain('(reason forced)')
+    // Of the CPU alone no adapter is asked, and none is named.
+    expect(lastLine().includes('adapter')).toBe(value === 'gpu')
+  })
+
+  it.each([
+    [
+      'a GPU that gives errors',
+      () => workers.matchDescriptorsGpu.mockRejectedValue(new Error('no buffer')),
+      'gpu-failed',
+    ],
+    [
+      'a GPU that does not take the run',
+      () => workers.matchGpuBegin.mockResolvedValue({ ok: false, cause: 'too-small', reason: 'given' }),
+      'gpu-too-small',
+    ],
+  ])('names in its last line the processor that matched, after %s', async (_, fail, reason) => {
+    fail()
+    turns.free()
+    await run(await open(), await photos(8), onGpu)
+    expect(lastLine()).toContain('8 workers, 1 at a time in each')
+    expect(lastLine()).toContain(`(reason ${reason})`)
   })
 })

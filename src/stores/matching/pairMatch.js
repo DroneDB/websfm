@@ -141,7 +141,7 @@ export function createPairMatcher({
     // Brute-force NN: through the GPU router when this run has one (it validates,
     // caches descriptors by image id and falls back to WASM per pair), else WASM.
     // While a GPU run is active, WASM work keeps off the GPU-pinned worker.
-    const avoidWorker = gpuRun ? GPU_MATCH_WORKER : undefined
+    const avoidWorker = () => (gpuRun && !gpuRun.moved ? GPU_MATCH_WORKER : undefined)
     const bruteForce = async (dA, dB, opts, kind, ids = [null, null]) => {
       const res = await (gpuRun
         ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
@@ -542,7 +542,7 @@ export function createPairMatcher({
             // see its note for why it is off.
             order: MATCH_TUNING.prosacSampling ? qualityOrder(raw, keep) : null,
           },
-          { ...timing('verificationMs'), avoidWorker },
+          { ...timing('verificationMs'), avoidWorker: avoidWorker() },
         )
         const result =
           verified && keep

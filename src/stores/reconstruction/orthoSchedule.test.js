@@ -114,6 +114,8 @@ describe('an orthophoto whose messages, decodes, reads and writes come in any or
         first ??= got.digest
         expect([seed, got.digest]).toEqual([seed, first])
         expect(got.log).toMatch(/ 10 photo decodes for 10 photos used/)
+        // The maps read for the blocks, said against the least that a run needs: each map once.
+        expect(got.log).toMatch(/ (\d+) depth map reads \(at least 10 needed\): \1 for the blocks,/)
         stolen += /offered to workers that finished early/.test(got.log)
         spilled += got.spilled > 0
         // (all that was ever made for them, whatever a collection has taken back)

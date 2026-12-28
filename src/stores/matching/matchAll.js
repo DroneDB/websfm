@@ -145,7 +145,7 @@ export function createMatchAll({
     ready,
     pairs,
     settings,
-    { round, tried, tally, untally, gpuRun, concurrency, canMatch, isCancelled, onPair, planned, onPlan },
+    { round, tried, tally, untally, disown, gpuRun, concurrency, canMatch, isCancelled, onPair, planned, onPlan },
   ) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
@@ -219,17 +219,17 @@ export function createMatchAll({
     // A pair matched again keeps its first outcome when the retry does worse: a weak
     // bridge (the graph's link to its piece) retried at these gates can be rejected. (One
     // that fails or is cancelled mid-pair keeps it by itself, matchPairOnce.)
-    const before = new Map()
+    const before = new Map() // `own`: the first outcome is of this run, not kept from an earlier one
     const inRun = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
     for (const [a, b] of work) {
       const pid = pairId(a.uuid, b.uuid)
       const known = matchStore.value.get(pid)
       if (!inRun.has(pid)) pairs.push([a, b])
       if (!known) continue
-      untally(pid, known)
+      const own = untally(pid, known)
       if (known.status === 'done' && known.inlierCount > 0) {
         const m = await readPairMatches(pid)
-        if (m?.length) before.set(pid, { entry: known, matches: m.slice() })
+        if (m?.length) before.set(pid, { entry: known, matches: m.slice(), own })
       }
     }
     const keepBetter = (pid) => {
@@ -239,7 +239,8 @@ export function createMatchAll({
       if (now?.status === 'done') untally(pid, now)
       matchStore.value.set(pid, old.entry)
       holdMatches(pid, old.entry, old.matches)
-      tally(pid, old.entry)
+      if (old.own) tally(pid, old.entry)
+      else disown(pid)
       touch()
     }
     const cache = createDescriptorCache({ pairs: work, budgetBytes: settings.descCacheMiB * 2 ** 20 })
@@ -1117,10 +1118,18 @@ export function createMatchAll({
       count(entry, 1)
     }
     // A pair matched again (gate rescue, bridge repair) leaves its first outcome's count first.
+    // → whether it had one of this run
     const untally = (pid, entry) => {
-      if (entry?.status !== 'done' || !settled.has(pid)) return
+      if (entry?.status !== 'done' || !settled.has(pid)) return false
       retried.add(pid)
       count(entry, -1)
+      return true
+    }
+    // A pair that keeps an earlier run's matches after all, uncounted (untally): it failed here.
+    const disown = (pid) => {
+      retried.delete(pid)
+      settled.delete(pid)
+      failed.add(pid)
     }
     // Count an outcome in (`by` 1), or out again (-1).
     const count = (entry, by) => {
@@ -1515,6 +1524,7 @@ export function createMatchAll({
           tried,
           tally,
           untally,
+          disown,
           gpuRun,
           concurrency,
           canMatch,
@@ -1571,8 +1581,8 @@ export function createMatchAll({
       verificationMs: 0,
       roundTripMs: 0,
     }
-    for (const [a, b] of pairs) {
-      const t = matchStore.value.get(pairId(a.uuid, b.uuid))?.timing
+    for (const pair of pairs) {
+      const t = outcomeOf(pair)?.timing
       if (t) for (const key of Object.keys(t)) timings[key] += t[key]
     }
     log(
@@ -1608,7 +1618,11 @@ export function createMatchAll({
     log(closing.message, closing.level, 'Matching')
     // Every pair failed: there is no result to describe, and a workflow's next step must
     // not go on as if there were (matchRun is the output it looks for).
-    if (closing.level === 'error') return
+    // The passes below, which would have ended the journal, have nothing to go on either.
+    if (closing.level === 'error') {
+      if (journal && (gapPossible || turnPossible)) await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
+      return
+    }
     if (stats.siblingMerged || stats.siblingAmbiguous) {
       log(
         `SIFT orientation siblings: ${pluralize(stats.siblingMerged, 'duplicate putative')} merged onto their dominant ` +

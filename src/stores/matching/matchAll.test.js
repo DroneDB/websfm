@@ -44,8 +44,8 @@ function inTurns() {
       return waiting.get(pair).promise
     },
     over: () => !inPairs,
-    free() {
-      inPairs = false
+    free(now = true) {
+      inPairs = !now
     },
     saved({ phase }) {
       inPairs = phase === 'pairs'
@@ -221,6 +221,12 @@ it.each([
   ],
 ])('a run stopped inside %s, gives what an unbroken one gives when it is continued', async (_n, ...row) => {
   const [n, settings, finds, k, then, end] = row
+  // Over pairs that an earlier run had matched, or not: the same.
+  const matchedBefore = async (imgs) => {
+    found = () => 120
+    await run(await open(), imgs, { subsetGate: false })
+    turns.free(false)
+  }
   const imgs = await photos(n)
   found = finds
   const whole = await open()
@@ -240,6 +246,78 @@ it.each([
   expect(await contents(store)).toEqual(expected)
   expect([...store.matchStore.keys()]).toEqual([...whole.matchStore.keys()])
   expect(totals(store)).toEqual(totals(whole))
+
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  await matchedBefore(await photos(n))
+  found = finds
+  stopAfter = k
+  await run(await open(), imgs, settings)
+  stopAfter = Infinity
+  stopped = false
+  const over = await open()
+  expect(good(await contents(over))).toBe(then)
+  await run(over, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
+  expect(await contents(over)).toEqual(expected)
+  expect(totals(over)).toEqual(totals(whole))
+})
+
+it.each([
+  // [what fails, settings, what is found the second time, the pairs then, the counts of the run]
+  [
+    // The gate stops the other pairs of d. That a–d was matched once gives d no pair now.
+    'in the pair loop, its photo is short of pairs for the gate rescue',
+    { subsetGateRescueDegree: 1, subsetGateNearMiss: 0 },
+    (pair, how) => {
+      if (pair === 'ad') throw new Error('worker lost')
+      return how === 'sample' && pair.includes('d') ? 1 : 150
+    },
+    { 'a--d': 120, 'b--d': 150, 'c--d': 150 },
+    { accepted: 5, gated: 0 },
+  ],
+  [
+    'in the gate rescue, the gate stopped it',
+    { subsetGateRescueDegree: 1, subsetGateNearMiss: 0 },
+    (pair, how) => {
+      if (pair === 'ad' && how === 'larger') throw new Error('worker lost')
+      return how === 'sample' && pair.includes('d') ? 1 : 150
+    },
+    { 'a--d': 0, 'b--d': 150, 'c--d': 150 },
+    { accepted: 5, gated: 1 },
+  ],
+])('a pair that was matched before and fails %s', async (_name, settings, again, then, counts) => {
+  const imgs = await photos(4)
+  found = () => 120
+  await run(await open(), imgs, { subsetGate: false })
+  found = again
+  turns.free()
+  const store = await open()
+  await run(store, imgs, settings)
+  const inliers = Object.fromEntries([...store.matchStore].map(([pid, e]) => [pid, e.inlierCount]))
+  expect(inliers).toEqual({ 'a--b': 150, 'a--c': 150, 'b--c': 150, ...then })
+  expect(totals(store)).toMatchObject({ nPairs: 6, inliers: 5 * 150, ...counts })
+  expect(await contents(await open())).toEqual(await contents(store))
+  expect(await opfs.loadRunJournal(PROJECT, 'match')).toBeNull()
+})
+
+it('a pair that failed and does worse in bridge repair keeps its earlier matches, and counts for nothing', async () => {
+  const imgs = await photos(5)
+  // a–b hang on c–e by the weak pair a–c alone, as an earlier run left it.
+  const apart = (pair) => !/ab|[cde]{2}/.test(pair)
+  const settings = { subsetGate: false, minMatches: 30 }
+  found = (pair) => (pair === 'ac' ? 20 : apart(pair) ? 5 : 150)
+  const first = await open()
+  await run(first, imgs, settings)
+  expect(first.getMatch('a', 'c')).toMatchObject({ weak: true, inlierCount: 20 })
+  found = (pair, how) => {
+    if (pair === 'ac' && how === 'full') throw new Error('worker lost')
+    return apart(pair) ? 5 : 150
+  }
+  turns.free()
+  const store = await open()
+  await run(store, imgs, { ...settings, repairSplits: true })
+  expect(store.getMatch('a', 'c')).toMatchObject({ weak: true, inlierCount: 20 })
+  expect(await store.readPairMatches('a--c')).toHaveLength(40)
+  expect(totals(store)).toMatchObject({ nPairs: 10, accepted: 4, weak: 0, inliers: 4 * 150 })
 })
 
 it('a tab that dies inside the gate rescue, after a save, leaves out no pair either', async () => {

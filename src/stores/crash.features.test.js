@@ -46,8 +46,12 @@ const DIAG = Object.fromEntries(
 // Matches found in a pair: `a` to `d` hold together and `e`, `f` stand apart, until the photos
 // of a pair across are detected again: both at full size, or the one that is turned.
 let turning
-const found = (a, b) =>
-  (a.again && b.again) || (turning && (a.again || b.again)) ? 150 : a.apart === b.apart ? 120 : 3
+const base = (a, b) => ((a.again && b.again) || (turning && (a.again || b.again)) ? 150 : a.apart === b.apart ? 120 : 3)
+
+// What the matcher finds: `more` in a run that matches the pairs again, and nothing in those
+// that `fails` names, whose worker is lost.
+let more, fails
+const found = (a, b) => base(a, b) + (more && base(a, b) > 3 ? more : 0)
 
 // The features of a photo: its place in its descriptors, and whether it was detected again in
 // these and in its keypoints, as many as before (as where a photo has more than are kept).
@@ -72,6 +76,8 @@ const photos = () =>
 // those that match across.
 const original = (uuid) => new File(['pixels'], uuid)
 beforeEach(() => {
+  more = 0
+  fails = () => false
   vi.spyOn(opfs, 'loadImageBlob').mockImplementation(async (_p, uuid) => original(uuid))
   vi.spyOn(workers, 'detectKeypoints').mockImplementation(async (photo, { detector, maxDim, turn }) => ({
     ...featuresOf(PHOTOS.indexOf(photo.name), maxDim > 400 || turn > 0),
@@ -80,6 +86,7 @@ beforeEach(() => {
     diag: { ...DIAG, scale: maxDim > 400 ? 1 : 0.4 },
   }))
   vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB) => {
+    if (fails(PHOTOS[dA[0] >> 1] + PHOTOS[dB[0] >> 1])) throw new Error('worker lost')
     const n = found(photoOf(dA), photoOf(dB))
     return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n }
   })
@@ -149,7 +156,8 @@ async function contents({ images, matches }) {
   for (const [pid, e] of matches.matchStore) {
     const n = (await matches.readPairMatches(pid)).length / 2
     const [a, b] = pid.split('--').map((uuid) => features.get(uuid))
-    if (n) expect([pid, n]).toEqual([pid, found(a, b)])
+    // (a pair not matched again yet has the ones of before)
+    if (n) expect([pid, n]).toEqual([pid, n === base(a, b) ? n : found(a, b)])
     pairs.push([pid, e.status, e.inlierCount, n])
   }
   return { photos, pairs }
@@ -307,6 +315,105 @@ it('goes on from any moment of a detection that replaces the features of matched
     const kept = await discarded(other)
     expect(kept.photos.map(([, status]) => status)).toEqual(PHOTOS.slice(0, 6).map(() => 'done'))
   }
+})
+
+// ── Every pair matched again ──
+
+const AGAIN = { onlyNewPairs: false, gapRedetect: false, turnSearch: false }
+const counts = ({ matches: { matchRun: r } }) => [r.nPairs, r.accepted, r.rejected, r.skipped, r.inliers]
+const inliers = ({ pairs }) => Object.fromEntries(pairs.map(([pid, , n]) => [pid, n]))
+
+it.each([
+  ['', () => false],
+  [', one pair of which fails', (pair) => pair === 'bc' || pair === 'cb'],
+])('goes on from any moment of a run over matched pairs%s, and loses no pair', async (_name, failing) => {
+  const { root, project, before } = await prepared('detect')
+  more = 10
+  fails = failing
+  const states = await statesDuring(root, () => match(project, AGAIN))
+  const expected = await contents(project)
+  const [old, now] = [inliers(before), inliers(expected)]
+  for (const [pid, n] of Object.entries(old))
+    expect([pid, now[pid]]).toEqual([pid, n && !failing(pid.replace('--', '')) ? n + 10 : n])
+  const whole = counts(project)
+  const listed = PHOTOS.slice(0, 6).flatMap((a, i) => PHOTOS.slice(i + 1, 6).map((b) => `${a}--${b}`))
+  let begun = false
+  for (const [i, left] of states.entries()) {
+    const at = `change ${i + 1} of ${states.length}`
+    // Discarded, each pair has the matches of before or the new ones.
+    const kept = inliers(await discarded(left.copy()))
+    for (const [pid, n] of Object.entries(old)) expect([n, now[pid]], `${at}, ${pid}`).toContain(kept[pid])
+    const tab = await open(left)
+    const [journal] = await opfs.loadRunJournals(PROJECT)
+    begun ||= !!journal
+    if (!journal) {
+      expect(kept, at).toEqual(begun ? now : old)
+      continue
+    }
+    // What the journal lists has its new outcome on disk, and what failed is not in it.
+    for (const k of journal.done) expect(kept[listed[k]], at).toBe(now[listed[k]])
+    for (const k of journal.done) expect(failing(listed[k].replace('--', '')), at).toBe(false)
+    const second = await statesDuring(left, () => match(tab, AGAIN, journal))
+    expect(await contents(tab), at).toEqual(expected)
+    expect(counts(tab), at).toEqual(whole)
+    for (const [k, twice] of dyingAgain(i, second)) {
+      const third = await open(twice)
+      for (const j of await opfs.loadRunJournals(PROJECT)) await match(third, AGAIN, j)
+      expect(await contents(third), `${at}, then ${k + 1}`).toEqual(expected)
+    }
+    vi.stubGlobal('navigator', storageNavigator(left))
+    expect(await opfs.loadRunJournals(PROJECT), at).toEqual([])
+  }
+  expect(begun).toBe(true)
+})
+
+it('a run over matched pairs that fails on every one changes nothing, and is no finished step', async () => {
+  const { root, project, before } = await prepared('detect')
+  const summary = project.matches.matchRun
+  fails = () => true
+  // (with the passes that detect photos again to come, which it does not reach)
+  await match(project, { onlyNewPairs: false })
+  const holds = await contents(project)
+  expect([holds.photos, inliers(holds)]).toEqual([before.photos, inliers(before)])
+  expect(project.matches.matchRun).toBe(summary)
+  expect(await opfs.loadRunJournals(PROJECT)).toEqual([])
+  expect(await contents(await open(root))).toEqual(holds)
+})
+
+it('a pair that fails after its photo was detected again does not keep the matches of the old keypoints', async () => {
+  const { root, project } = await prepared('match')
+  let again = false
+  const detect = workers.detectKeypoints.getMockImplementation()
+  workers.detectKeypoints.mockImplementation((...args) => ((again = true), detect(...args)))
+  fails = (pair) => again && pair === 'ab'
+  await match(project)
+  const [pair] = (await contents(project)).pairs.filter(([pid]) => pid === 'a--b')
+  expect([again, pair]).toEqual([true, ['a--b', 'error', 0, 0]])
+  expect((await contents(await open(root))).pairs.map(([pid]) => pid)).not.toContain('a--b')
+})
+
+it('a run over matched pairs that is cancelled goes on with the pairs that it did not match', async () => {
+  const { root, project, before } = await prepared('detect')
+  more = 10
+  const whole = await open(root.copy())
+  await match(whole, AGAIN)
+  const expected = await contents(whole)
+  const counted = counts(whole)
+
+  vi.stubGlobal('navigator', storageNavigator(root))
+  setActivePinia(project.pinia)
+  let calls = 0
+  await project.matches.matchAll(project.images.images, { ...MATCH, ...AGAIN }, null, () => ++calls > 12)
+  const [old, now, kept] = [before, expected, await contents(project)].map(inliers)
+  const done = Object.keys(old).filter((pid) => now[pid] !== old[pid] && kept[pid] === now[pid]).length
+  const left = Object.keys(old).filter((pid) => now[pid] !== old[pid] && kept[pid] === old[pid]).length
+  expect([done > 0, left > 0]).toEqual([true, true])
+  const next = await open(root)
+  workers.matchDescriptors.mockClear()
+  await match(next, AGAIN, await opfs.loadRunJournal(PROJECT, 'match'))
+  expect(await contents(next)).toEqual(expected)
+  expect(counts(next)).toEqual(counted)
+  expect(workers.matchDescriptors.mock.calls.length).toBeLessThan(15)
 })
 
 // ── What comes after ──

@@ -78,7 +78,8 @@ function projDepth(P, x, y, z) {
 }
 
 // Score, take out, re-register, re-check, then a second look at the cameras still in doubt
-// (see the call site). Between the two, one more try for the photos without a camera.
+// (see the call site), and one more try for the photos without a camera, those it brings
+// back getting the second look too.
 // `protect`: cameras not judged; `inRig(uuid)`: a photo of a camera rig, which is named, not
 // placed again, in the second look; `photosOut()`: whether a photo has no camera;
 // `checkpoint()`: a call that puts the model back as it is now. Exported for its tests.
@@ -163,19 +164,21 @@ export async function recheckRegistrations({
   const solveAgain = (label) =>
     runBundleAdjust(label, cfg.baIterations, calMode, { warm: true, lensSigma: calMode !== 'none' })
   const replace = first.flagged.length > 0 && cameras.size - first.flagged.length >= 2
-  const seen = replace ? await placeFlaggedAgain() : scored
-  // The second look judges the photos the last try brings back as it judges the others.
-  await secondLook((await lastTry()) ?? seen)
+  await secondLook(replace ? await placeFlaggedAgain() : scored)
+  const came = await lastTry()
+  // The photos it brings back that the check doubts (overruled, weak, unjudged) are looked at
+  // as the others were.
+  if (came) await secondLook(came.judged, came.back)
   return record
 
-  // The photos still without a camera, on the model as registered: resected, or placed from
-  // their pairs, which the sweeps before leave to the registration. A photo short of points
+  // The photos still without a camera, on the finished model: resected, or placed from their
+  // pairs, which the sweeps before leave to the registration. A photo short of points
   // when the sweeps reached it can have enough now, and one the check took out had lost the
   // points only it supported. One that comes back stays only when something that fixes its
   // distance confirms it (registrationCheck.js placeConfirmed) and the epipolar test passes
   // it, before the model is solved with it and after. Otherwise the model is put back as it
-  // was, and the try runs again without it. → the check of the model with the photos that
-  // came back, or null (none did: the model is as before)
+  // was, and the try runs again without it. → { judged: the check of the model with them,
+  // back: their uuids }, or null (none came back: the model is as before)
   async function lastTry() {
     const refused = new Set()
     while (photosOut()) {
@@ -223,7 +226,7 @@ export async function recheckRegistrations({
           'info',
           'Sparse',
         )
-        return judged
+        return { judged, back }
       }
       restore()
       for (const uuid of failed) refused.add(uuid)
@@ -288,7 +291,9 @@ export async function recheckRegistrations({
   // and each is one solve from a solved model.
   // A rig's photo is only named: it shares its capture's pose, so its bands would vote for
   // the place it has, and would have to move with it.
-  async function secondLook(seen) {
+  // `only`: the cameras it is about (by default every one in doubt).
+  async function secondLook(seen, only = null) {
+    const about = (u) => !only || only.has(u)
     const start = performance.now()
     const moved = new Map(), // uuid → its row
       returned = new Set()
@@ -305,7 +310,7 @@ export async function recheckRegistrations({
       const speaks = new Set(seen.weak.filter((w) => w.unjudged && w.support != null).map((w) => w.uuid))
       looked = await placeDoubtedAgain({
         suspects: [...inDoubt]
-          .filter((u) => !protect?.has(u) && !inRig(u))
+          .filter((u) => about(u) && !protect?.has(u) && !inRig(u))
           .map((uuid) => ({ uuid, always: flagged.has(uuid) || unjudged.has(uuid), stay: moved.has(uuid) })),
         except: new Set([...inDoubt].filter((u) => !speaks.has(u))),
         cameras,
@@ -344,7 +349,7 @@ export async function recheckRegistrations({
       for (const u of off) returned.delete(u)
     }
     if (rounds) {
-      record.rounds = rounds
+      record.rounds = (record.rounds ?? 0) + rounds
       cameBack(returned)
       log(
         `Registration check: ${pluralize(moved.size, 'camera')} placed again in ${pluralize(rounds, 'round')}, ` +
@@ -362,11 +367,11 @@ export async function recheckRegistrations({
         .map((w) => (unclear.has(w.uuid) ? { ...w, verdict: 'moved, unclear' } : w)),
       ...looked.filter((w) => w.verdict !== 'fits' && !moved.has(w.uuid) && cameras.has(w.uuid)),
       ...[...flagged.keys()]
-        .filter((uuid) => inRig(uuid) && !protect?.has(uuid))
+        .filter((uuid) => about(uuid) && inRig(uuid) && !protect?.has(uuid))
         .map((uuid) => ({ uuid, support: null, resected: null, verdict: 'rig' })),
     ]
     if (!rows.length) return
-    record.doubted = rows.map(({ uuid, ...row }) => ({ name: nameOf(uuid), ...row }))
+    record.doubted = [...(record.doubted ?? []), ...rows.map(({ uuid, ...row }) => ({ name: nameOf(uuid), ...row }))]
     const says = {
       'confirmed': ['info', 'placing it again from its neighbours gives the same place, as far as those are right'],
       'unclear': ['warn', 'placing it again gives no better place: it may be in the wrong place'],

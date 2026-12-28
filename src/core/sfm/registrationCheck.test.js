@@ -586,6 +586,18 @@ describe('recheckRegistrations', () => {
     expect(off.solves).toEqual([])
   })
 
+  it('gives a photo that comes back with only part of its matches fitting the second look', async () => {
+    // 4 of 10 matches of c5 are wrong, each partner's another way.
+    const donePairs = scene().pairs.map((e, i) =>
+      e.idB !== 'c5'
+        ? e
+        : { ...e, matches: e.matches.map((kp, m) => (m % 2 && kp < 120 ? (kp + 7 * (i + 1)) % 120 : kp)) },
+    )
+    const r = await recheck({ donePairs, prepare: (_, s) => s.cams.delete('c5'), comesBack: (_, how) => how.lastTry })
+    expect(r.record.returned).toEqual(['c5'])
+    expect(r.record.doubted).toMatchObject([{ name: 'c5', verdict: 'confirmed' }])
+  })
+
   it('after a move, drops what does not fit the new place, adds what does, and solves', async () => {
     let atSolve = null
     const r = await recheck({

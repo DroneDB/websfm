@@ -11,6 +11,7 @@ import RunTimeHint from '../ui/RunTimeHint.vue'
 import { provideStepLayout } from '../../../composables/useStepLayout.js'
 import PresetCards from '../ui/PresetCards.vue'
 import FieldHelp from '../../guide/FieldHelp.vue'
+import AreaSuggestion from './AreaSuggestion.vue'
 import { useComputeSettings } from '../../../composables/useComputeSettings.js'
 import { browserCaps } from '../../../utils/browserCaps.js'
 import { useDatasetRecommendations } from '../../../composables/useDatasetRecommendations.js'
@@ -27,8 +28,9 @@ import { t, tx } from '../../../composables/useI18n.js'
 const R = blockRanges('compute-depth')
 
 const props = defineProps({
-  // Every image (the largest original sets what Quality means) and how many have a
-  // pose in the sparse model (one depth map each), for the steps' effect lines.
+  // Every image (the largest original sets what Quality means) and how many get a depth
+  // map (those with a pose in the sparse model; with a Region, those that see it), for the
+  // steps' effect lines.
   images: { type: Array, default: () => [] },
   registered: { type: Number, default: 0 },
   // The project's scene type: what a blank "Consistent views" (auto) resolves to.
@@ -40,7 +42,7 @@ const props = defineProps({
   savedMapsKey: { type: Object, default: null },
   cameraKeys: { type: Object, default: () => ({}) },
   model: { type: Object, default: null },
-  // The region a run would apply ({ min, max }, or null).
+  // The region a run would apply ({ min, max, polygon? }, or null).
   region: { type: Object, default: null },
   // Settings to open on over the last run's (a detail offered for this computer), or null.
   prefill: { type: Object, default: null },
@@ -126,10 +128,13 @@ const qualityNote = computed(() => {
 // the run's, from what this computer's profile has; until that is read, by the GPU).
 const autoMethod = ref(null)
 watch(
-  [gpuOn, useGpu],
+  [gpuOn, useGpu, () => settings.value.quality, () => settings.value.maxDim, () => settings.value.maxSources],
   async () => {
     try {
-      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value })
+      const sizes = props.images.flatMap(({ meta }) =>
+        meta?.width > 0 ? [{ width: meta.width, height: meta.height }] : [],
+      )
+      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value, sizes, settings: { ...settings.value } })
     } catch {
       autoMethod.value = null // no worker to ask: by the GPU
     }
@@ -204,6 +209,7 @@ function run() {
     <template #actions>
       <SettingsPresetsMenu :dialog="dialog" />
     </template>
+    <AreaSuggestion />
     <!-- Cards, not a select: no value/default on the FieldHelp (the Guide marker's default shows). -->
     <div class="field-label">
       <FieldHelp op="depth-maps" param="quality">{{ t('depthMaps.quality.label') }}</FieldHelp>

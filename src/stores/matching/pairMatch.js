@@ -10,7 +10,7 @@ import {
   GPU_MATCH_WORKER,
 } from '../../workers/computeClient.js'
 import { featureStem } from '../../core/features/featureFiles.js'
-import { flexGlueKeypoints, selectQueryKeypoints } from '../../core/features/flexglue.js'
+import { flexGlueKeypoints, GPU_ERROR, selectQueryKeypoints } from '../../core/features/flexglue.js'
 import { computeSourceOf, photoSourceOf } from '../../utils/image.js'
 import { inlierSpread, packMatchedPoints, qualityOrder } from '../../core/features/verify.js'
 import { makeVerifyMapper, mapVerifyPoints, expandInlierMask } from '../../core/features/verifyFrame.js'
@@ -120,6 +120,8 @@ export function createPairMatcher({
       // re-match keeps it (setPairEnabled).
       enabled: matchStore.value.get(pid)?.enabled !== false,
       weak: false,
+      // Whether any of its matching ran on the CPU (matchProcessors.js).
+      onCpu: false,
     }
     entry.timing = {
       descriptorLoadMs: 0,
@@ -140,10 +142,13 @@ export function createPairMatcher({
     // caches descriptors by image id and falls back to WASM per pair), else WASM.
     // While a GPU run is active, WASM work keeps off the GPU-pinned worker.
     const avoidWorker = gpuRun ? GPU_MATCH_WORKER : undefined
-    const bruteForce = (dA, dB, opts, kind, ids = [null, null]) =>
-      gpuRun
+    const bruteForce = async (dA, dB, opts, kind, ids = [null, null]) => {
+      const res = await (gpuRun
         ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
-        : matchDescriptors(dA, dB, opts, timing('matchingMs'))
+        : matchDescriptors(dA, dB, opts, timing('matchingMs')))
+      entry.onCpu ||= !res?.onGpu
+      return res
+    }
     // A pair matched before keeps that result, in memory and on disk, until this one is
     // there (`land`, at every way out with an outcome: accepted, rejected, skipped or
     // gated). A pair that fails or is cancelled changes nothing. A first match shows as
@@ -416,6 +421,9 @@ export function createPairMatcher({
           },
           { ...timing('matchingMs'), onLog: (msg, level = 'info') => log(msg, level, 'Matching') },
         )
+        entry.onCpu = res.runBackend !== 'webgpu'
+        entry.leftGpu = !!res.leftGpu
+        entry.noGpu = res.noGpu
         // SIFT detected with secondary orientations: one index per physical feature, as below.
         const sib = canonicalizeMatches(res.matches, canonFor(kpsA), canonFor(kpsB))
         raw = sib.matches
@@ -636,6 +644,7 @@ export function createPairMatcher({
       // pair and return quietly (warn, not error) rather than throwing out of the
       // drain loop.
       entry.status = 'error'
+      entry.gpuFailed = err?.code === GPU_ERROR
       const msg = err?.message ?? String(err)
       const cancelled = /cancel/i.test(msg)
       log(

@@ -45,6 +45,7 @@ export function createFusionRun({
   save,
   summary,
   upsertDenseCloud,
+  warnPhotosLeftOut,
   withRegion,
   // Keeps a cloud in its octree alone (cloudLod.js): builds the octree and lets the arrays go.
   keepInOctree = async () => false,
@@ -319,6 +320,7 @@ export function createFusionRun({
       log('Compute depth maps before building the dense cloud', 'warn', 'Dense')
       return
     }
+    warnPhotosLeftOut?.('Dense cloud', 'Dense')
     // Stage B pre-flight: fusion itself measures the merged cell count (at the real
     // merge cell, step and region) and refuses over budget before its consistency
     // pass, returning the transferred buffers home — a pixel-count guess here could

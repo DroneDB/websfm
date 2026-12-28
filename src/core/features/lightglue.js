@@ -258,6 +258,8 @@ async function runPair(session, backend, feedsSpec, { minConf = 0, first = false
 // coarse pass + every tile instead of re-choosing per call.
 async function openRun(modelKey, model, { useGpu, runId, runBackend, minConf, onLog }) {
   let backend = await chooseBackend(modelKey, useGpu, runId, runBackend, onLog)
+  // Whether the run left the GPU here: it was on it, or failed on it now.
+  let leftGpu = runBackend === 'webgpu' && backend === 'wasm'
   let session = await getSession(model, modelKey, backend, onLog)
   const run = async (feedsSpec, { first = false } = {}) => {
     try {
@@ -273,13 +275,21 @@ async function openRun(modelKey, model, { useGpu, runId, runBackend, minConf, on
       pinnedWasm.add(modelKey)
       sessions.delete(`${modelKey}:webgpu`)
       backend = 'wasm'
+      leftGpu = true
       session = await getSession(model, modelKey, 'wasm', onLog)
       const r = await runPair(session, backend, feedsSpec, { minConf, first, onLog })
       return { ...r, backend }
     }
   }
+  // Why a run that asks for the GPU begins without it.
+  const noGpu = useGpu && !runBackend && backend === 'wasm' && (pinnedWasm.has(modelKey) ? 'gpu-failed' : 'no-adapter')
   // What the run is on from here (ort.js resolveBackend): the CPU too after a failed GPU.
-  return { run, getBackend: () => backend, runBackend: () => (useGpu ? backend : undefined) }
+  const ended = () => ({
+    runBackend: useGpu ? backend : undefined,
+    ...(leftGpu && { leftGpu }),
+    ...(noGpu && { noGpu }),
+  })
+  return { run, getBackend: () => backend, ended }
 }
 
 // Build a feedsSpec for a prefix-capped image pair (the plain, non-tiled path).
@@ -326,7 +336,7 @@ function prefixFeeds(kpsA, descA, wA, hA, kpsB, descB, wB, hB, maxKeypoints, tur
  * @param {'webgpu'|'wasm'} [args.runBackend]  the backend the run is on, if known
  * @param {boolean} [args.scaleOri=false]  feed each keypoint's scale and orientation
  *        too (SIFT LightGlue; see normalizeKpts)
- * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string }>}
+ * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean, noGpu?: string }>}
  *          ia indexes kpsA, ib indexes kpsB (same convention as the brute-force path)
  */
 export async function matchLightGlue(args) {
@@ -343,7 +353,7 @@ export async function matchLightGlue(args) {
   // session resolution through run() lives inside the mutex; only the feed arrays
   // (already built above) are prepared outside it.
   return serialized(async () => {
-    const { run, getBackend, runBackend } = await openRun(modelKey, model, {
+    const { run, getBackend, ended } = await openRun(modelKey, model, {
       useGpu,
       runId,
       runBackend: args.runBackend,
@@ -373,7 +383,7 @@ export async function matchLightGlue(args) {
     // Per-pair timing at 'debug' for EVERY pair — a slow-but-alive run is then
     // distinguishable from a hang in the console.
     onLog?.(`LightGlue: ${spec.nA}×${spec.nB} kpts → ${matches.length} matches in ${ms} ms on ${backend}`, 'debug')
-    return { matches, runBackend: runBackend() }
+    return { matches, ...ended() }
   })
 }
 
@@ -404,7 +414,7 @@ export async function matchLightGlue(args) {
  *        the margin absorbs looseness — so on large frames with relief this must be
  *        far looser than a verification threshold or every real pair falls back.
  * @param {number} [args.tileMinKps=32]  skip a tile with fewer kps than this on either side
- * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string }>}
+ * @returns {Promise<{ matches: {ia:number,ib:number,score:number}[], runBackend?: string, leftGpu?: boolean, noGpu?: string }>}
  */
 export async function matchLightGlueTiled(args) {
   const {
@@ -441,7 +451,7 @@ export async function matchLightGlueTiled(args) {
   // so it must NOT call the public matchLightGlue (which would re-enter this same
   // mutex and deadlock); it runs a prefix pass through `run` directly.
   return serialized(async () => {
-    const { run, getBackend, runBackend } = await openRun(modelKey, model, {
+    const { run, getBackend, ended } = await openRun(modelKey, model, {
       useGpu,
       runId,
       runBackend: args.runBackend,
@@ -485,7 +495,7 @@ export async function matchLightGlueTiled(args) {
           `(< ${coarseGateMin}): no convincing overlap; skipping the full match`,
         'info',
       )
-      return { matches: coarse, runBackend: runBackend() }
+      return { matches: coarse, ...ended() }
     }
     if (coarse.length < guideMinMatches) {
       onLog?.(
@@ -494,7 +504,7 @@ export async function matchLightGlueTiled(args) {
           `${maxKeypoints} keypoints`,
         'info',
       )
-      return { matches: await runPrefix(maxKeypoints), runBackend: runBackend() }
+      return { matches: await runPrefix(maxKeypoints), ...ended() }
     }
 
     // 3. Fit H (A→B) on the coarse matches. The RANSAC threshold scales with the
@@ -514,7 +524,7 @@ export async function matchLightGlueTiled(args) {
           `retrying unguided with the strongest ${maxKeypoints} keypoints`,
         'info',
       )
-      return { matches: await runPrefix(maxKeypoints), runBackend: runBackend() }
+      return { matches: await runPrefix(maxKeypoints), ...ended() }
     }
     onLog?.(
       `LightGlue tiled: coarse probe ${nCoarseA}×${nCoarseB} keypoints → ${coarse.length} matches; ` +
@@ -583,6 +593,6 @@ export async function matchLightGlueTiled(args) {
         `(${plan.length - skipped} tiles matched, ${skipped} skipped; coarse-only would have been ${coarse.length})`,
       'info',
     )
-    return { matches, runBackend: runBackend() }
+    return { matches, ...ended() }
   })
 }

@@ -16,7 +16,7 @@ import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { photoGsd } from '../../core/products/photoGsd.js'
 import { pointView } from '../../core/products/pointView.ts'
 import { isStreamed, isKeptInOctree } from '../../core/lod/streamed.js'
-import { regionContains } from '../../core/products/region.js'
+import { regionContains, regionCopy } from '../../core/products/region.js'
 import {
   generateDem as workerGenerateDem,
   generateOrtho as workerGenerateOrtho,
@@ -103,6 +103,8 @@ export function createProductRuns({
   extractCloudPoints = null,
   validGeoref = null,
   clouds = null,
+  // Says which photos the depth maps leave out (depthRun.js).
+  warnPhotosLeftOut = null,
   // Runs a step with no octree build beside it (cloudLod.js). It may wait first, so a step
   // reads what it works on before it, and the user's clicks meanwhile change nothing.
   withLodBuildsHeld = (step) => step(),
@@ -260,7 +262,9 @@ export function createProductRuns({
       !!classes,
       await demGridInBlocks(picked.cloud, settings, !!classes),
     )
-    const region = picked.cloud.imported ? null : activeRegion()
+    const region = regionOf(picked.cloud)
+    if (region && settings.extent !== 'all')
+      log('DEM: the Region bounds the extent, so every point inside it is gridded', 'info', 'Products')
     // The picked cloud, with its arrays where they were read for this run.
     const source = { ...picked, cloud: (await read())(picked.cloud) }
     const src = source.cloud
@@ -270,6 +274,9 @@ export function createProductRuns({
       { reads: stage.fromOctree ? src.id : null },
     )
   }
+
+  // The Region that cuts a source's points: none for an imported cloud, in its own frame.
+  const regionOf = (src) => (src.imported ? null : activeRegion())
 
   // generateDem's run, on the inputs it read when it was started.
   async function buildDem(
@@ -320,7 +327,7 @@ export function createProductRuns({
             shared,
             maxPoints,
             minSpacing,
-            ...(r ? { box: { min: [...r.min], max: [...r.max] } } : {}),
+            ...(r ? { box: regionCopy(r) } : {}),
           },
           (d, t, lbl, f) => {
             const label = lodWait.value ? msg('progress.label.buildingOctree') : msg('progress.label.readingOctree')
@@ -407,6 +414,9 @@ export function createProductRuns({
           frame: frameSpec,
           settings: {
             ...settings,
+            // Where a Region cut the points, they are the extent: Dense core would trim
+            // the corners of the area that was asked for.
+            ...(r && { extent: 'all' }),
             memBudgetBytes: budgetBytes,
             style: dem.value?.style ?? null,
             // The heights' datum, tagged in the GeoTIFF (geotiff.js geoKeysForEpsg).
@@ -733,6 +743,8 @@ export function createProductRuns({
       log('Orthophoto: compute depth maps first', 'warn', 'Products')
       return
     }
+    // Only a photo with a map gives colour.
+    warnPhotosLeftOut?.('Orthophoto', 'Products')
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
     // The source photo per map, for full-resolution colour (the depth maps then only
     // decide visibility): the same image + frame-model join dense used to build them.
@@ -1277,6 +1289,7 @@ export function createProductRuns({
       settings.surface ?? null,
       settings.crs ?? null,
       settings.extent ?? null,
+      kind === 'dem' && src ? regionOf(src) : null,
       settings.points ?? null,
       classes,
       settings.surfaceGsd ?? 0,
@@ -1304,7 +1317,8 @@ export function createProductRuns({
       if (!sample) return { unavailable: msg('raster.sizeLater.sample') }
       if (!sample.n) return null
       const frame = frameFromSpec(resolved.frameSpec, cameras, pointView({ pos: sample.pos, count: sample.n }))
-      const box = sampleBox(frame, sample.pos, sample.n, settings.extent)
+      // As the run: every point, where a Region cuts them.
+      const box = sampleBox(frame, sample.pos, sample.n, regionOf(src) ? 'all' : settings.extent)
       if (!box) return null
       // The run grids what it staged: every kept point, or from the octree at most maxPoints.
       const { fromOctree, maxPoints } = demStagePlan(src, settings, !!classes)
@@ -1354,7 +1368,7 @@ export function createProductRuns({
   // and how many points the run keeps (`kept`). Null when the cloud has no positions here
   // and no octree to read.
   async function demSample(src, classes) {
-    const r = src.imported ? null : activeRegion()
+    const r = regionOf(src)
     const inRegion = r ? (x, y, z) => regionContains(r, x, y, z) : null
     // A cloud with no arrays (streamed, or kept in its octree) is sampled by the octree.
     if (!src.pos && src.lod) {
@@ -1363,7 +1377,7 @@ export function createProductRuns({
         classes,
         fields: 'xyz',
         maxPoints: SIZE_SAMPLE,
-        ...(r ? { box: { min: [...r.min], max: [...r.max] } } : {}),
+        ...(r ? { box: regionCopy(r) } : {}),
       })
       // The coarse levels thin the cloud uniformly, so the share the class and region
       // filters keep of the nodes read (`plan.estimate`, before them) is the cloud's.

@@ -1,6 +1,7 @@
 import { computed, shallowRef } from 'vue'
 import { serializeDepthMap, buildDepthIndex, isDepthIndexStale, depthMapBytes } from '../../core/dense/depthMapCodec.js'
 import { formatBytes } from '../../core/dense/memBudget.js'
+import { normalizeRegion } from '../../core/products/region.js'
 import * as opfs from '../../utils/opfs.js'
 import { storageFullRetry } from '../../utils/storageFull.js'
 import { pluralize } from '../../core/textFormat.js'
@@ -18,6 +19,9 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
   // The saved index's settings and camera keys (core/dense/depthReuse.js), with its maps:
   // the depth dialog says from them how many maps a run would keep. { mapsKey, cameraKeys }
   const depthMapsKey = shallowRef(null)
+  // The Region the maps were made for, null for none: saved with them in their index, so
+  // that it is known for as long as they are (depthRun.js warnPhotosLeftOut).
+  const depthMapsRegion = shallowRef(null)
 
   // How many depth maps this project has, hydrated or merely on disk. The ribbon /
   // command guards for Densify + Ortho read this, so it must count the restored-but-
@@ -27,10 +31,10 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
 
   // Write the depth planes + index. Stamped with the sparse cloud's identity so a
   // later reconstruction re-run can be detected as invalidating (see the codec).
-  async function persistDepthMaps(maps, settings) {
+  async function persistDepthMaps(maps, settings, region = null) {
     if (!isPersisting() || !maps.length) return
     const indexProject = currentProjectId()
-    const index = buildDepthIndex(maps, { sparseCloud: mainSparseCloud(), settings })
+    const index = buildDepthIndex(maps, { sparseCloud: mainSparseCloud(), settings, region })
     const entries = maps.map((m) => ({ uuid: m.uuid, buffers: serializeDepthMap(m).buffers }))
     try {
       await opfs.saveDepthPlanes(indexProject, index, entries)
@@ -124,10 +128,11 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
       settled,
       saveOrMove,
       // `mapsKey` (core/dense/depthReuse.js): what a later run compares to keep these maps.
-      async commit(settings, { mapsKey = null, cameraKeys = null } = {}) {
+      // `region`: the one the maps were made for.
+      async commit(settings, { mapsKey = null, cameraKeys = null, region = null } = {}) {
         await settled()
         const index = {
-          ...buildDepthIndex([], { sparseCloud: mainSparseCloud(), settings }),
+          ...buildDepthIndex([], { sparseCloud: mainSparseCloud(), settings, region }),
           ...(mapsKey ? { mapsKey, cameraKeys } : {}),
           maps: metas,
         }
@@ -135,6 +140,7 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
         if (currentProjectId() === projectId) {
           depthMapsMeta.value = metas
           depthMapsKey.value = mapsKey ? { mapsKey, cameraKeys } : null
+          depthMapsRegion.value = region
         }
         log(
           `${pluralize(metas.length, 'depth map')} saved (${formatBytes(depthMapBytes(metas))}) as they finished ` +
@@ -188,6 +194,7 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
     // A photo removed on a full storage, or as the tab died, can still be in the index.
     depthMapsMeta.value = index.maps.filter((m) => hasPhoto(m.uuid))
     depthMapsKey.value = index.mapsKey ? { mapsKey: index.mapsKey, cameraKeys: index.cameraKeys ?? {} } : null
+    depthMapsRegion.value = normalizeRegion(index.region)
     return true
   }
 
@@ -211,12 +218,14 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
     depthMaps.value = new Map()
     depthMapsMeta.value = []
     depthMapsKey.value = null
+    depthMapsRegion.value = null
   }
 
   return {
     depthMaps,
     depthMapsMeta,
     depthMapsKey,
+    depthMapsRegion,
     depthMapCount,
     persistDepthMaps,
     beginStreamedDepthMaps,

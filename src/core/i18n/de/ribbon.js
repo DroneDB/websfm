@@ -339,7 +339,10 @@ export default {
       label: 'Schrittweise Auswahl…',
       blurb: 'Schwache Verknüpfungspunkte nach Fehler, Ansichten oder Winkel entfernen',
     },
-    'set-region': { label: 'Region…', blurb: 'Ein Quader, der Tiefenkarten, Fusion, Mesh und DEM begrenzt' },
+    'set-region': {
+      label: 'Region…',
+      blurb: 'Ein Quader oder Umriss, der Tiefenkarten, Fusion, Mesh und DEM begrenzt',
+    },
     'orient-model': {
       label: 'Modell ausrichten…',
       blurb: 'Das Modell horizontieren und seinen Ursprung setzen (Projekte ohne CRS)',

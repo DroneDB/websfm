@@ -471,6 +471,7 @@ export function useQualityReport() {
         denseSummary: recon.denseSummary ?? null,
         dem: recon.dem ?? null,
         ortho: recon.ortho ?? null,
+        texture: recon.clouds.findLast((c) => c.textureSummary)?.textureSummary ?? null,
         unit: crsUnit.value,
       },
       lang,

@@ -41,6 +41,7 @@ export default {
     dense: 'Dense Cloud',
     dem: 'DEM',
     ortho: 'Orthophoto',
+    texture: 'Texture Mesh',
     mixed: '(photos detected with different settings)',
     lastRun: '(last run: {n, plural, one {# photo} other {# photos}})',
   },

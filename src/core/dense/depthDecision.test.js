@@ -2,15 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CPU, GPU } from '../computeDecision.js'
 import { render } from '../i18n/index.js'
 import { loadLanguage } from '../i18n/index.js'
-import {
-  depthCrops,
-  depthMovedNotice,
-  depthNotice,
-  depthTime,
-  depthTimeMoved,
-  depthUnitsLeft,
-  depthWork,
-} from './depthDecision.js'
+import { depthCrops, depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from './depthDecision.js'
 
 const map = (uuid, pixels = 100, sources = 4) => ({ uuid, pixels, sources })
 const maps = [map('a'), map('b'), map('c')]
@@ -78,20 +70,6 @@ describe('depthCrops', () => {
   })
 })
 
-describe('depthTime', () => {
-  it.each([
-    ['the rate of the processor', { gpu: 100, cpu: 2 }, CPU, { seconds: 50, atLeast: false }],
-    [
-      'a lower bound where its unit passed the limit',
-      { gpu: 100, cpu: null, atMost: { cpu: 4 } },
-      CPU,
-      { seconds: 25, atLeast: true },
-    ],
-    ['nothing known', { gpu: 100, cpu: null }, CPU, { seconds: null, atLeast: false }],
-    ['nothing measured', null, GPU, { seconds: null, atLeast: false }],
-  ])('%s', (_, rates, backend, time) => expect(depthTime(rates, backend, 100)).toEqual(time))
-})
-
 // A run that would split over 4 lanes: 200 units left in the pass under way, 80 in the next.
 describe('depthTimeMoved', () => {
   const left = { now: 200, later: 80 }
@@ -118,7 +96,7 @@ describe('depthNotice', () => {
   })
 
   // Every case the messages choose between renders in every language.
-  it('words every cause in every language', async () => {
+  it('words every reason in every language', async () => {
     await loadLanguage('de')
     const reasons = [
       'no-gpu',
@@ -130,15 +108,12 @@ describe('depthNotice', () => {
       'ram-limit',
       'forced',
     ]
-    const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'too-small', 'no-adapter']
     for (const lang of ['en', 'de']) {
       const texts = [
         ...[...reasons, 'off', 'no-rate'].map(
           (reason) =>
             depthNotice({ method: 'fast', backend: CPU, reason, gpuOff: reason === 'off', seconds: 90 }).message,
         ),
-        ...causes.map((cause) => depthMovedNotice({ cause, method: 'full', seconds: 90 })),
-        depthMovedNotice({ cause: 'shader', method: 'fast', seconds: null }),
         depthNotice({ ...run, atLeast: true }).message,
         depthNotice({ ...run, reason: 'ram-limit' }).message,
       ].map((m) => render(m, lang))

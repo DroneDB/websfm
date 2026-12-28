@@ -49,44 +49,31 @@ import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import { depthPreflight, sizeOfMaps } from '../../core/dense/depthPreflight.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes, workingPixels } from '../../core/dense/memBudget.js'
-import {
-  contiguousChunks,
-  depthBackendName,
-  depthWorkerCount,
-  filterSplit,
-  mergeDepthSummaries,
-} from '../../core/dense/depthSplit.js'
+import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from '../../core/dense/depthSplit.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
+import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
-import {
-  depthMovedNotice,
-  depthNotice,
-  depthTime,
-  depthTimeMoved,
-  depthUnitsLeft,
-  depthWork,
-} from '../../core/dense/depthDecision.js'
+import { depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
-import { roughDuration } from '../../core/runTimes.js'
+import { roughDuration, timeFor } from '../../core/runTimes.js'
+import { backendName, madeText } from '../../core/leftGpu.js'
+import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
 import { decisionText } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
+import { createFirstPassRelease } from './depthRelease.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
 const SAME_ON_EVERY_WORKER = /^Depth maps: (backend = |GPU requested but no adapter)/
-
-// How long a notice about the run's time or processor stays (ms): long enough to be read
-// by someone who looks up from other work; the log keeps the text.
-const NOTICE_MS = 60_000
 
 // Whether a stopped run in this phase still has maps to match.
 const hasMatching = (phase) => phase === 'pass1' || phase === 'pass2'
@@ -120,10 +107,12 @@ function cpuDepthWorkers(images, n, settings) {
 
 export function createDepthRun({
   activeRegion,
+  areaSuggestion,
   beginStreamedDepthMaps,
   cancelled,
   depthMaps,
   depthMapsMeta,
+  depthMapsRegion,
   depthSummary,
   images,
   imagesStore,
@@ -186,19 +175,51 @@ export function createDepthRun({
       maskKey: maskKeyOf(im),
     }
   }
-  // uuid → depthCameraKey of every image of the main model: what Keep valid depth maps
-  // compares with the saved index (the depth dialog's effect line).
-  function depthCameraKeys() {
+  // The working grid's basis of a photo: the canonical frame of a film scan, else its own
+  // pixels (0 where unknown).
+  const frameSize = (fid, im) => ({
+    width: fid?.frame?.width ?? im.meta?.width ?? 0,
+    height: fid?.frame?.height ?? im.meta?.height ?? 0,
+  })
+  // Every enabled photo of the main model, with its camera as a run hands it to the worker.
+  // A film scan without its film frame is left out, as in a run.
+  function posedPhotos() {
     const cloud = mainSparseCloud.value
-    if (!cloud) return {}
+    if (!cloud) return []
     const imgByUuid = new Map(images.value.map((im) => [im.uuid, im]))
     const frames = depthFrames()
-    const out = {}
-    for (const [uuid, cam] of cloud.cameras) {
+    return [...cloud.cameras].flatMap(([uuid, cam]) => {
       const im = imgByUuid.get(uuid)
-      if (im && isImageEnabled(im)) out[uuid] = depthCameraKey(depthCamera(uuid, cam, im, frames))
-    }
-    return out
+      if (!im || !isImageEnabled(im) || frames.frameModel(im).filmMissing) return []
+      const camera = depthCamera(uuid, cam, im, frames)
+      return [{ uuid, ...camera, ...frameSize(camera.fid, im) }]
+    })
+  }
+  // uuid → depthCameraKey of those photos: what Keep valid depth maps compares with the
+  // saved index (the depth dialog's effect line).
+  function depthCameraKeys() {
+    return Object.fromEntries(posedPhotos().map((photo) => [photo.uuid, depthCameraKey(photo)]))
+  }
+  // Said where depth maps are read (`product`, `source`: the log's): how many photos that
+  // see the present Region (every photo without one) they leave out, as they were made for
+  // another one.
+  function warnPhotosLeftOut(product, source) {
+    const made = depthMapsRegion.value
+    const n = made ? photosLeftOut(posedPhotos(), made, activeRegion()) : 0
+    if (n)
+      log(
+        `${product}: ${pluralize(n, 'photo')} of the area to cover ${n === 1 ? 'has' : 'have'} no depth map, as the ` +
+          'depth maps were made for another region; build the depth maps again',
+        'warn',
+        source,
+      )
+  }
+  // How many photos a run gives a map, for the dialog's effect lines: with a Region, those
+  // that see it.
+  function depthPhotoCount() {
+    const photos = posedPhotos()
+    const region = activeRegion()
+    return region ? photosSeeingRegion(photos, region).length : photos.length
   }
 
   // A stopped run's journal, held against the files it continues from (they can be deleted
@@ -214,17 +235,16 @@ export function createDepthRun({
         log(`${pluralize(n - journal.done.length, 'saved depth map')} gone: computed again`, 'warn', 'Dense')
       return journal
     }
-    const promoting = { promote: 'g', promoteFilter: 'f' }[journal.phase]
-    const whole =
-      journal.metas?.every((m) => present(m.uuid, promoting)) &&
-      (journal.phase !== 'pass2' || journal.done.every((m) => present(`${m.uuid}.g`)))
-    if (whole) return journal
+    // Staged planes count: they take their places while the geometric pass still runs.
+    const promoting = { pass2: 'g', promote: 'g', promoteFilter: 'f' }[journal.phase]
+    if (journal.metas?.every((m) => present(m.uuid, promoting))) return journal
     log('The stopped depth-map run cannot continue (saved depth maps are gone); starting again', 'warn', 'Dense')
     return null
   }
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
-  // crash ends the run. → { unchanged: true } when every saved map is still valid and kept.
+  // crash ends the run; `region` is then the Region of the run it continues.
+  // → { unchanged: true } when every saved map is still valid and kept.
   // `confirmStart(notice)` → false to not start: asked where a person started the run and
   // there is something to tell before it (core/dense/depthDecision.js depthNotice). Without
   // it the notice is shown and the run goes on. → { declined: true } when not started.
@@ -233,7 +253,11 @@ export function createDepthRun({
       runDepthStage(step, onProgress, options),
     )
 
-  async function runDepthStage(step, onProgress, { resume = null, continued = false, confirmStart = null }) {
+  async function runDepthStage(
+    step,
+    onProgress,
+    { resume = null, continued = false, region: ofRun = null, confirmStart = null },
+  ) {
     let settings = step.settings
     const tRun = performance.now()
     // Debug ▸ Flags / `set depth.…` (consoleSettings.js): merged into the settings, so they
@@ -330,10 +354,9 @@ export function createDepthRun({
           // composed self-cal bag applied after it (null when self-cal was off for it) and
           // the film scan→canonical warp.
           ...depthCamera(uuid, cam, im, frames),
-          // The working grid's basis (the canonical frame for a film scan), so the
-          // worker's memory pre-flight counts real pixels, not maxDim².
-          width: fid?.frame?.width ?? im.meta?.width ?? 0,
-          height: fid?.frame?.height ?? im.meta?.height ?? 0,
+          // The working grid's basis, so the worker's memory pre-flight counts real
+          // pixels, not maxDim².
+          ...frameSize(fid, im),
           // A grey image (a film scan) is held as one channel, which the plan charges at
           // half a colour photo's raster: its pyramid's channels, else the file's samples
           // per pixel.
@@ -378,6 +401,38 @@ export function createDepthRun({
         )
         log(`Applying self-calibrated distortion from the sparse run — ${parts.join('; ')}`, 'info', 'Dense')
       }
+      // The Region, read once: the photos, the keys and both passes of this run go by it,
+      // also where it is changed while the run is under way, before a worker crash too.
+      const region = continued ? ofRun : withRegion({}).region
+      // The photos that get a map. With a Region, those that cannot see it get none; every
+      // photo stays a source view (core/dense/regionPhotos.js).
+      const inView = region ? photosSeeingRegion(inputImages, region) : null
+      const seeing = inView && inView.length < inputImages.length ? inView : null
+      // Their indices into `inputImages`: what the estimates, the passes and the counts are of.
+      const mapped = seeing ?? inputImages.map((_, i) => i)
+      const nMaps = mapped.length
+      const notSeeing = inputImages.length - nMaps
+      if (!nMaps) {
+        log('Depth maps: no photo of the sparse model sees the region; move or clear it', 'error', 'Dense')
+        reconStatus.value = 'error'
+        return
+      }
+      // Said before the maps start, and the run goes on: a workflow is never held.
+      const moreGround = areaSuggestion?.()
+      if (moreGround)
+        log(
+          `The photos see ${moreGround.toFixed(1)} times the ground inside the flight outline. An area of interest ` +
+            'leaves out the rest: Tools ▸ Model ▸ Region ▸ From the flight, or type "region outline"',
+          'info',
+          'Dense',
+        )
+      if (notSeeing)
+        log(
+          `Depth maps: ${nMaps} of ${pluralize(inputImages.length, 'photo')} see the region; the other ` +
+            `${notSeeing} get no depth map and stay source views of their neighbours`,
+          'info',
+          'Dense',
+        )
       // Packed typed arrays, transferred (core/dense/sparseInput.js) — not an object
       // plus a views array per point, structured-cloned.
       const sparse = packSparseForDense(cloud.points)
@@ -401,10 +456,12 @@ export function createDepthRun({
       // The run journal's key: the model, the images and the settings the dialog asked
       // for. A stopped run continues only on the same three (core/runJournal.js).
       const requested = journalSettings(structuredClone(toRaw(settings)))
+      // With a Region, its shape too: a run does not continue once it changed.
       const key = journalKey({
         sparse: [cloud.id, cloud.createdAt ?? null],
         images: inputImages.map((im) => im.uuid),
         settings: requested,
+        ...(region ? { region: regionKey(region) } : {}),
       })
       let journal = null
       if (resume && isPersisting()) {
@@ -624,12 +681,12 @@ export function createDepthRun({
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
       const mapWork = (maxDim) =>
-        inputImages.flatMap((im, i) => {
+        mapped.flatMap((i) => {
+          const im = inputImages[i]
           const sources = views.get(i).length
           return sources ? [{ uuid: im.uuid, pixels: workingPixels(im.width, im.height, maxDim), sources }] : []
         })
-      const lanesOf = (resolved) =>
-        resolved.useGpu ? 1 : cpuDepthWorkers(inputImages, inputImages.length, resolved).workers
+      const lanesOf = (resolved) => (resolved.useGpu ? 1 : cpuDepthWorkers(inputImages, nMaps, resolved).workers)
       const workOf = (method, onGpu) => {
         const { resolved, gpu } = planFor(method, onGpu)
         const maps = mapWork(resolved.maxDim)
@@ -653,8 +710,7 @@ export function createDepthRun({
       // The speed of one crop of a photo of the usual number of sources, with all of them.
       const measureMethod = (method, processor, limitMs) => {
         const byUuid = new Map(inputImages.map((im) => [im.uuid, im]))
-        const bySources = inputImages
-          .map((_, i) => i)
+        const bySources = mapped
           .filter((i) => views.get(i).length)
           .sort((a, b) => views.get(a).length - views.get(b).length)
         const i = bySources[bySources.length >> 1]
@@ -683,7 +739,7 @@ export function createDepthRun({
           info,
           work: (method) => workOf(method, canGpu),
           measure,
-          onMeasure: () => onProgress?.(0, inputImages.length, msg('progress.label.timingMaps'), 0),
+          onMeasure: () => onProgress?.(0, nMaps, msg('progress.label.timingMaps'), 0),
           slowGpuMs: settings.gpuProbeMs,
           log,
         })
@@ -698,7 +754,8 @@ export function createDepthRun({
         // Only maps whose files are there: an index can outlive them.
         present = await opfs.depthFilesPresent(projects.currentProjectId)
       }
-      const region = activeRegion()
+      // With a Region, only the maps of photos that see it are kept.
+      const inRun = new Set(mapped.map((i) => inputImages[i].uuid))
       // Of the maps as they are made: a lost device can change the tile on the way.
       const mapsKeyOf = (method, resolved, vramTilePx) =>
         depthMapsKey(
@@ -714,10 +771,12 @@ export function createDepthRun({
       const keptFor = (method, { resolved, vramTilePx }) => {
         if (!savedIndex) return []
         const key = mapsKeyOf(method, resolved, vramTilePx)
-        return reusableDepthMaps({ index: savedIndex, cloud, key, cameraKeys }).filter((m) => present(m.uuid))
+        return reusableDepthMaps({ index: savedIndex, cloud, key, cameraKeys }).filter(
+          (m) => inRun.has(m.uuid) && present(m.uuid),
+        )
       }
       const allKept = (kept) => {
-        if (kept.length !== inputImages.length) return false
+        if (kept.length !== nMaps) return false
         log(
           `All ${pluralize(kept.length, 'depth map')} kept — their cameras and settings are unchanged, so there is nothing to compute`,
           'success',
@@ -753,7 +812,7 @@ export function createDepthRun({
             need: 0,
             available: 1,
           })
-      const mapsWithout = (...sets) => inputImages.flatMap((im, i) => (sets.some((s) => s.has(im.uuid)) ? [] : [i]))
+      const mapsWithout = (...sets) => mapped.filter((i) => !sets.some((s) => s.has(inputImages[i].uuid)))
       // Where the maps that a stopped run still has to compute fit at its size, by what the
       // worker refuses a pass by: { gpu, cpu, refusal }. A continued run never changes the size
       // and drops no map: where it fits nowhere it is refused, before anything is changed.
@@ -791,7 +850,7 @@ export function createDepthRun({
       const expected = await choose(null)
       if (allKept(keptFor(expected.method, planFor(expected.method, expected.backend === GPU))))
         return { unchanged: true }
-      const canMeasure = matches && inputImages.some((_, i) => views.get(i).length)
+      const canMeasure = matches && mapped.some((i) => views.get(i).length)
       const room = journal && matches ? roomForRest(expected.method) : null
       let choice = await choose(canMeasure ? measureMethod : null, useGpu && (!room || room.gpu))
       if (room && useGpu && !room.gpu) choice = { ...choice, reason: REASONS.ramLimit }
@@ -829,8 +888,8 @@ export function createDepthRun({
       }
       if (kept.length)
         log(
-          `${pluralize(kept.length, 'depth map')} of ${inputImages.length} kept (cameras and settings unchanged); ` +
-            `computing ${pluralize(inputImages.length - kept.length, 'map')}`,
+          `${pluralize(kept.length, 'depth map')} of ${nMaps} kept (cameras and settings unchanged); ` +
+            `computing ${pluralize(nMaps - kept.length, 'map')}`,
           'info',
           'Dense',
         )
@@ -843,7 +902,7 @@ export function createDepthRun({
           kept: journal?.kept ?? kept.map((m) => m.uuid),
         })
       const { now, later } = unitsLeft()
-      const timeOfRun = depthTime(choice.rates, choice.backend, now + later)
+      const timeOfRun = timeFor(choice.rates, choice.backend === GPU ? 'gpu' : 'cpu', now + later)
       if (matches && timeOfRun.seconds != null)
         log(
           `Depth maps: estimated time of matching ${timeOfRun.atLeast ? 'at least' : 'about'} ` +
@@ -885,7 +944,7 @@ export function createDepthRun({
       const withPhase = (cb, phase) => cb && ((d, t, lbl, f) => cb(d, t, lbl, f, phase))
       {
         const steps = depthMapSteps({
-          geomPass: !!run && settings.geomPass && inputImages.length > 1,
+          geomPass: !!run && settings.geomPass && nMaps > 1,
           filter: !!run && settings.geomConsistency !== false,
         })
         const from = journal?.phase
@@ -895,7 +954,7 @@ export function createDepthRun({
             : from?.startsWith('filter') || from === 'promoteFilter'
               ? 'filter'
               : 'pass1'
-        onProgress?.(0, inputImages.length, msg('progress.label.startingDepth'), 0, phase, steps)
+        onProgress?.(0, nMaps, msg('progress.label.startingDepth'), 0, phase, steps)
       }
       // The saved index lists only the kept maps from here on: the run overwrites the
       // planes of the others, and a run that stops must not leave an index naming them.
@@ -904,7 +963,8 @@ export function createDepthRun({
       // A streamed run keeps a journal while it runs, so a tab that dies (closed, crashed,
       // killed for memory) leaves enough to continue: the maps saved so far and the
       // phase. Phases: pass1 → pass2 (Full method) → promote → filter → promoteFilter.
-      let writer = null
+      let writer = null,
+        journalFailure = null // of the last write of the journal
       const continues = !!journal
       // The maps each processor computed, in all passes and, by the journal, in the parts of
       // the run before it was continued: for the run's summary and its last line.
@@ -915,7 +975,7 @@ export function createDepthRun({
             stage: 'depth',
             key,
             settings: requested,
-            total: inputImages.length,
+            total: nMaps,
             phase: 'pass1',
           })
           // Kept maps are saved maps: a run that stops after this continues with them.
@@ -925,13 +985,33 @@ export function createDepthRun({
           journal.maxDim = resolved.maxDim ?? null
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
-        if (vramTilePx) journal.vramTilePx = vramTilePx
-        writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
+        const save = async (j) => {
+          journalFailure = null
+          // As the planes are saved: a full storage waits for the answer to its question.
+          await run
+            .saveOrMove(() => opfs.saveRunJournal(run.projectId, j))
+            .catch((err) => {
+              journalFailure = err
+              throw err
+            })
+          // It is on disk: what it lists frees first-pass planes. A release that fails is
+          // made up by the promotion after the pass.
+          if (j.phase === 'pass2')
+            live?.release
+              ?.release(j.done.map((m) => m.uuid))
+              .catch((err) =>
+                log(`Depth maps: a plane stays staged until the pass ends (${err?.message ?? err})`, 'debug', 'Dense'),
+              )
+        }
+        writer = journalWriter(save, {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,
         })
         await writer.flush(journal)
-        live = { run, journal, writer, staged: [] }
+        // As at a phase change: a continued run moves planes by the journal it holds.
+        if (journalFailure) throw journalFailure
+        // `release`: of the first-pass planes, in the geometric pass (depthRelease.js).
+        live = { run, journal, writer, staged: [], release: null, region }
         depthGpu.keep(journal.vramLimit, (vramBytes) => {
           journal.vramLimit = vramBytes
           writer.touch(journal)
@@ -941,21 +1021,20 @@ export function createDepthRun({
       // the time left from the CPU's speed, the profile's or that of its first map there.
       let left = null // why
       let startedOnGpu = onGpu // the pass under way
-      let timed = choice.rates?.cpu > 0 || choice.rates?.atMost?.cpu > 0
-      const sayLeft = (laneRate = null) => {
-        const time = depthTimeMoved({
-          left: unitsLeft(),
-          lanes: lanesOf({ ...settings, useGpu: false }),
-          moved: startedOnGpu,
-          laneRate,
-          rates: choice.rates,
-        })
-        const message = depthMovedNotice({ cause: left, method, ...time })
-        const title = msg('depthMaps.moved.title')
-        // `fallback`: listed by Report a problem (core/bugReport.js).
-        log(`${render(title)}. ${render(message)}`, 'warn', 'Dense', { fallback: true })
-        showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
-      }
+      const leaving = createGpuLeave({
+        step: 'depth',
+        source: 'Dense',
+        log,
+        params: { method },
+        timeLeft: (laneRate) =>
+          depthTimeMoved({
+            left: unitsLeft(),
+            lanes: lanesOf({ ...settings, useGpu: false }),
+            moved: startedOnGpu,
+            laneRate,
+            rates: choice.rates,
+          }),
+      })
       const gpuEvents = {
         // A lost device alone: the run goes on on a new one, within less (ops/depthVram.js).
         gpuLoss: (loss) => depthGpu.lost(loss),
@@ -972,14 +1051,9 @@ export function createDepthRun({
           if (left) return
           left = cause
           settings.useGpu = false // a later pass starts on the CPU
-          sayLeft()
+          leaving.leave(cause)
         },
-        // Once, and only where the profile had no speed to say it with.
-        cpuRate: (rate) => {
-          if (timed) return
-          timed = true
-          sayLeft(rate)
-        },
+        cpuRate: leaving.rate,
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
       // A map of a streamed run is on disk: the journal lists it, and what computed it.
@@ -1001,20 +1075,23 @@ export function createDepthRun({
         journal.metas = run.metas.map((m) => ({ ...m }))
         journal.done = []
         await writer.flush(journal)
+        // What follows changes planes by this phase: with an older one on disk, a continued
+        // run would read them as those of the pass before.
+        if (journalFailure) throw journalFailure
         throwIfCancelled()
       }
-      // The maps a run with these refs leaves out: those the journal says are saved.
-      const remaining = (saved) =>
-        saved.size ? inputImages.map((_, i) => i).filter((i) => !saved.has(inputImages[i].uuid)) : null
+      // The maps still to make (null: every photo's): not those the journal says are
+      // saved, nor those of photos that do not see the Region.
+      const remaining = (saved) => mapsToMake(inputImages, seeing, saved)
       // A continued run's progress counts the maps already saved.
       const offset = (before) =>
         before
           ? (d, t, lbl, f) => onProgress?.(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
           : onProgress
       if (continues) {
-        const n = journal.phase === 'pass1' ? journal.done.length : inputImages.length
+        const n = journal.phase === 'pass1' ? journal.done.length : nMaps
         log(
-          `Continuing the stopped run — ${pluralize(n, 'depth map')} of ${inputImages.length} already saved` +
+          `Continuing the stopped run — ${pluralize(n, 'depth map')} of ${nMaps} already saved` +
             `${journal.phase === 'pass1' ? '' : ` (from step ${journal.phase})`}`,
           'info',
           'Dense',
@@ -1027,7 +1104,7 @@ export function createDepthRun({
         pass1 = await runDepthMaps(
           inputImages,
           sparse,
-          withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: !!run }),
+          { ...settings, region, gpu: depthGpu.limits, streamMaps: !!run },
           withPhase(offset(saved1.size), 'pass1'),
           run
             ? (m, ack) => {
@@ -1061,8 +1138,21 @@ export function createDepthRun({
           await setPhase(settings.geomPass && run.metas.length > 1 ? 'pass2' : 'filter')
         }
         // Full method, last stage (ACMP): the geometric-consistency pass over the saved first
-        // pass. Its maps are written staged and promoted once all exist (utils/opfs/depth.js).
+        // pass. Its maps are written staged and promoted as their first pass goes unread
+        // (depthRelease.js).
         if (settings.geomPass && run.metas.length > 1 && !reached('pass2')) {
+          // What the pass reads: of the maps that it makes, the views that the workers choose.
+          const viewsOf = new Map(inputImages.map((im, i) => [im.uuid, views.get(i)]))
+          live.release = createFirstPassRelease({
+            reads: new Map(
+              journal.metas.filter((m) => !keptUuids.has(m.uuid)).map((m) => [m.uuid, viewsOf.get(m.uuid)]),
+            ),
+            promote: (uuids, keys) =>
+              run.saveOrMove(() => opfs.promoteStagedDepthPlanes(run.projectId, uuids, 'g', keys)),
+          })
+          // A continued pass first ends what its journal frees: a tab can die between the
+          // removal of a plane and the move of the one that replaces it.
+          if (phase === 'pass2') await live.release.release(journal.done.map((m) => m.uuid))
           const entries = await opfs.loadDepthFiles(run.projectId, run.metas)
           const at = new Map(run.metas.map((m, k) => [m.uuid, k]))
           // A continued pass 2 keeps the staged maps its journal lists.
@@ -1073,13 +1163,14 @@ export function createDepthRun({
           const saved2 = new Set([...keptUuids, ...(phase === 'pass2' ? journal.done.map((m) => m.uuid) : [])])
           const refs2 = remaining(saved2)
           const { staged } = live
+          const writeEvery = Math.ceil(inputImages.length / DENSE_TUNING.releasesPerPass)
           let stageFailure = null
           if (!refs2 || refs2.length) {
             startedOnGpu = settings.useGpu
             const pass2 = await runDepthMaps(
               inputImages,
               sparse,
-              withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: true }),
+              { ...settings, region, gpu: depthGpu.limits, streamMaps: true },
               withPhase(offset(saved2.size), 'pass2'),
               (m, ack) => {
                 takePreview(m)
@@ -1098,8 +1189,14 @@ export function createDepthRun({
                 if (at.has(uuid)) run.metas[at.get(uuid)] = meta
                 staged.push(
                   run
-                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, buffers))
-                    .then(() => saved(meta, gpu))
+                    // The colours are the first pass's, which stay.
+                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, { ...buffers, rgb: null }))
+                    .then(() => {
+                      saved(meta, gpu)
+                      // The planes that this map frees go once the journal on disk lists it.
+                      // Each write is the whole journal: not after every one of very many maps.
+                      if (journal.done.length % writeEvery === 0) writer.flush(journal)
+                    })
                     .catch((err) => {
                       stageFailure ??= err
                     })
@@ -1116,6 +1213,8 @@ export function createDepthRun({
             }
           }
           await Promise.all(staged)
+          await writer.settled()
+          await live.release.settled()
           if (stageFailure) throw stageFailure
           await setPhase('promote')
         }
@@ -1159,12 +1258,13 @@ export function createDepthRun({
             ),
           )
         }
-        await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys })
+        await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region })
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {
         depthMaps.value = new Map(maps.map((m) => [m.uuid, m]))
         depthMapsMeta.value = [] // the fresh maps supersede any restored index
+        depthMapsRegion.value = region
         for (const m of maps) takePreview(m)
       }
       const anyMade = made.gpu + made.cpu > 0
@@ -1173,11 +1273,19 @@ export function createDepthRun({
       if (stageSummary && anyMade)
         stageSummary = {
           ...stageSummary,
-          backend: depthBackendName(made, stageSummary.gpuFallbacks),
-          ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: inputImages.length - keptUuids.size }),
+          backend: backendName(made, stageSummary.gpuFallbacks),
+          made,
+          ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: nMaps - keptUuids.size }),
           ...(vramTilePx && { settings: { ...stageSummary.settings, tilePx: vramTilePx } }),
         }
       depthSummary.value = stageSummary
+      // A photo that does not see the Region has no map now: its preview of an earlier run goes.
+      for (const photo of inputImages) {
+        const im = imgByUuid.get(photo.uuid)
+        if (inRun.has(photo.uuid) || !(im?.depth || im?.hasDepthRecord)) continue
+        imagesStore.updateDepth(im.id, null, { quiet: true, persistSync: false })
+        previews++
+      }
       if (previews && isPersisting()) imagesStore.save()
       if (anyMade) {
         const plan = {
@@ -1187,12 +1295,7 @@ export function createDepthRun({
           tilePx: settings.tilePx,
           reason: choice.reason,
         }
-        log(
-          `Depth maps: ${made.gpu.toLocaleString('en')} maps computed on the GPU, ` +
-            `${made.cpu.toLocaleString('en')} on the CPU (all passes); ${decisionText(plan)}`,
-          'info',
-          'Dense',
-        )
+        log(`Depth maps: ${madeText(made, 'maps computed')} (all passes); ${decisionText(plan)}`, 'info', 'Dense')
       }
       log(
         `${pluralize(run ? run.metas.length : maps.length, 'depth map')} computed in ` +
@@ -1203,7 +1306,7 @@ export function createDepthRun({
       reconStatus.value = 'done'
       // In memory only: save before densify can transfer the buffers away (a no-op
       // when the project cannot save, which is why this path exists).
-      if (!run) await persistDepthMaps(maps, settings)
+      if (!run) await persistDepthMaps(maps, settings, region)
     } catch (err) {
       // What was computed stays: the journal lists it before the run ends, so that Continue,
       // offered at once after a Cancel, computes only the rest.
@@ -1211,6 +1314,7 @@ export function createDepthRun({
         // Of the second pass too: a map that is being written is not made again.
         await Promise.all([live.run.settled().catch(() => {}), ...live.staged])
         await live.writer.flush(live.journal).catch(() => {})
+        await live.release?.settled()
       }
       if (!writeFailure && cancelled(err, 'Depth maps', 'Dense')) {
         if (live) await saveStopped()
@@ -1230,7 +1334,11 @@ export function createDepthRun({
           'warn',
           'Dense',
         )
-        return computeDepthMaps(asked, onProgress, { resume: structuredClone(live.journal), continued: true })
+        return computeDepthMaps(asked, onProgress, {
+          resume: structuredClone(live.journal),
+          continued: true,
+          region: live.region,
+        })
       }
       log(`Depth maps failed: ${(writeFailure ?? err)?.message ?? err}`, 'error', 'Dense')
       showRefusal(err)
@@ -1495,5 +1603,5 @@ export function createDepthRun({
     )
   }
 
-  return { computeDepthMaps, depthCameraKeys, filterSavedDepthMaps }
+  return { computeDepthMaps, depthCameraKeys, depthPhotoCount, warnPhotosLeftOut, filterSavedDepthMaps }
 }

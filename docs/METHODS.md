@@ -2057,9 +2057,12 @@ enters the cost; a candidate depth is projected into the source, the source's de
 projected back, and the forward–backward reprojection error e (capped) adds λ·e to that
 view's cost. The photometric cost is still handed on for the downstream NCC gates. The pass
 is staged: it reads its sources from the saved first-pass maps (an LRU of 24 depth planes
-per worker) and writes `<uuid>.g.<key>.bin`, which replaces the first pass only once every
-map is done (`promoteStagedDepthPlanes`), so memory does not grow with the image count. On
-Fast (best-K) maps it lowered F1, which is why it belongs to Full only.
+per worker), so memory does not grow with the image count, and writes the planes it changes
+(depth, cost, normals) as `<uuid>.g.<key>.bin`. Each replaces its first-pass plane as soon
+as no map still reads that one (`depthRelease.js`: cost and normals once the map's own
+geometric planes are in the run journal, the depth once those of every map that it is a
+source of are too), so the disk does not hold two sets of maps. On Fast (best-K) maps it
+lowered F1, which is why it belongs to Full only.
 
 ### 7.3 Cross-view consistency filter
 
@@ -2698,9 +2701,26 @@ nothing feeds back into the solve.
   band-pass (3×3 box less 7×7 box, zero-mean, unit length) is correlated with the next
   eight photos in capture order, links at ≥ 0.8 (a move under about 2 % of the frame)
   join runs, and all but the sharpest of a run are flagged.
-- **Region** (`region.js`): an axis-aligned box in the model frame. Depth maps seed their
-  depth range only from sparse points inside it, fusion drops points outside it, and mesh
-  and DEM inputs are clipped to it.
+- **Region** (`region.js`): a box in the model frame, or a prism over a polygon between two
+  heights along the vertical. A depth map searches the range of the points its photo sees,
+  widened on a side where the unpadded range of its points inside the region passes it, and
+  cut to the depths at which the view holds the region's volume; fusion drops points outside it, and mesh and DEM
+  inputs are clipped to it (a DEM's extent is then that of every point left, not its dense
+  core).
+  A photo gets no depth map when its view, widened by 2 % of the frame, holds no part of the
+  volume (`core/dense/regionPhotos.js`: the faces clipped against the four sides of the view;
+  occlusion is not asked). Such a photo stays a source view: its pixels can put no point in
+  the region, and it can neither confirm nor reject one there. The index of the saved maps
+  keeps the region they were made for: the dense cloud and the orthophoto say how many photos
+  see the present one and not that one.
+- **Flight outline** (`core/products/flightArea.js`): the convex hull of the camera positions
+  seen from above, widened by half the ground width of a photo (the median distance to the
+  points a photo sees, times half its shorter side over the focal length). The area is offered
+  where the ground that sparse points cover, in cells of a quarter of that half width with 3 or
+  more points, is at least 1.5 times the part of it inside, and holds at least 90 % of the
+  points seen in the middle half of the frames; never in an object-capture project. On five
+  aerial and object-capture sets the outline held 97–100 % of the sparse points and 99.8–100 %
+  of those in the middle of the frames, and the ratio was 1.00–1.13.
 - **Orientation** (`orientation.js`): a user basis (up from a three-point ground plane
   turned to the cameras' side, an origin, a heading) for the local product frame. Like the
   scale (§6.8) it lives in the frame, never in the coordinates, and a georeference outranks

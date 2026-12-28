@@ -31,6 +31,8 @@ import { formatBytes } from '../../core/formatBytes.js'
 //     (core/vramPlan.js limitAfterLoss), and the pairs it cost are matched there. After a
 //     second loss soon after, its pairs fall back as after any GPU error.
 //
+// A match that the GPU answered comes back with `onGpu`.
+//
 // `client` is injected (computeClient in the app, a fake in tests):
 //   { begin(opts), gpuMatch(args, hooks), end(opts), cpuMatch(descA, descB, opts, hooks) }
 
@@ -70,8 +72,14 @@ export async function createGpuMatchRun({
   limits = null,
   largest = null,
   onLoss = () => {},
+  // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`).
+  onLeft = () => {},
+  // Hears why the run gets no GPU at all (the same causes), which then is null.
+  onRefused = () => {},
   now = Date.now,
 }) {
+  // A failure of the GPU, which Report a problem lists.
+  const logFailure = (text) => log(text, 'warn', { fallback: true })
   let vramBytes = limits?.vramBytes ?? null
   let lastLossAt = limits?.lastLossAt ?? null
   const begin = async () => {
@@ -88,10 +96,10 @@ export async function createGpuMatchRun({
   }
   let init = await begin()
   if (!init?.ok) {
-    log(
+    logFailure(
       `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
-      'warn',
     )
+    onRefused(init?.cause ?? 'gpu-failed')
     return null
   }
   const g = init.geometry
@@ -148,9 +156,8 @@ export async function createGpuMatchRun({
     onLoss({ at, vramBytes: next })
     if (next == null) return false
     vramBytes = next
-    log(
+    logFailure(
       `The GPU device was lost (${reason}): matching goes on on a new one, within ${formatBytes(next)} of GPU memory`,
-      'warn',
     )
     await client.end({ runId }).catch(() => null)
     init = await begin()
@@ -189,10 +196,11 @@ export async function createGpuMatchRun({
     }
   }
 
-  const disable = (reason) => {
+  const disable = (reason, cause) => {
     if (disabledReason) return
     disabledReason = reason
-    log(`GPU matching failed: ${reason}; the rest of this run matches on the CPU (WASM)`, 'warn')
+    logFailure(`GPU matching failed: ${reason}; the rest of this run matches on the CPU (WASM)`)
+    onLeft(cause)
   }
 
   const checkCancel = () => {
@@ -277,16 +285,22 @@ export async function createGpuMatchRun({
         const msg = err?.message ?? String(err)
         if (!firstError) {
           firstError = msg
-          log(
+          logFailure(
             `GPU matching failed on a pair: ${msg}; the pair is matched on the CPU (WASM), later failures are counted, not logged`,
-            'warn',
           )
         }
-        if (check) disable(`GPU failed on its first ${kind === 'gate' ? 'subset-gate' : 'full'} match`)
+        if (check)
+          disable(
+            `GPU failed on its first ${kind === 'gate' ? 'subset-gate' : 'full'} match`,
+            gaveUp ? 'device-lost' : 'gpu-failed',
+          )
         // A lost device fails every later call too: after a few in a row, stop trying it
         // for this run rather than paying a failed GPU call before each pair's WASM match.
         else if (errorsInARow >= GPU_ERRORS_TO_DISABLE)
-          disable(`${errorsInARow} GPU errors in a row (the device may have been lost; last: ${msg})`)
+          disable(
+            `${errorsInARow} GPU errors in a row (the device may have been lost; last: ${msg})`,
+            gaveUp ? 'device-lost' : 'gpu-errors',
+          )
         const checked = check ? await check : null
         checkCancel()
         return checked?.res ?? (await cpu())
@@ -296,7 +310,7 @@ export async function createGpuMatchRun({
       for (;;) {
         if (passed[kind]) {
           counts[kind]++
-          return res
+          return { ...res, onGpu: true }
         }
         // A check that failed sends every later answer to WASM, whatever else happened.
         if (disabledReason || (validated[kind] && !passed[kind])) return await cpu()
@@ -328,11 +342,15 @@ export async function createGpuMatchRun({
             validated[kind] = true
             passed[kind] = v.pass
             log(describeValidation(kind, v), v.pass ? 'info' : 'error')
-            if (!v.pass) disable(`GPU/WASM disagreement on the first ${kind === 'gate' ? 'subset-gate' : 'full'} match`)
+            if (!v.pass)
+              disable(
+                `GPU/WASM disagreement on the first ${kind === 'gate' ? 'subset-gate' : 'full'} match`,
+                'gpu-check',
+              )
           }
           if (!v.pass) return { ...checked.res, validation: v, backend: 'wasm' }
           counts[kind]++
-          return { ...res, validation: v }
+          return { ...res, validation: v, onGpu: true }
         }
         await gates[kind]
         checkCancel()

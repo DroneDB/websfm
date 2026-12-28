@@ -1,12 +1,41 @@
-import { describe, it, expect } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { keypointsFromObjects } from './keypoints.js'
 import {
   flexGlueInput,
   flexGlueKeypoints,
   flexGlueModelIds,
+  matchFlexGlue,
   parseFlexGlueOutput,
+  resetFlexGlue,
   selectQueryKeypoints,
 } from './flexglue.js'
+
+// ONNX Runtime and the model files as the tests of a pair need them: `fails` is what throws.
+const fake = vi.hoisted(() => ({ fails: null }))
+vi.mock('./ort.js', () => {
+  const step = (name) => {
+    if (fake.fails === name) throw new Error(name)
+  }
+  const out = (...data) => ({ getData: async () => (step('read back'), data) })
+  return {
+    resolveBackend: async () => (fake.fails === 'no adapter' ? 'wasm' : 'webgpu'),
+    tensor: async (type, data, dims) => ({ type, data, dims }),
+    createSession: async () => {
+      step('session')
+      const outputNames = ['matches0', 'mscores0', 'covisibility_score']
+      const run = async ({ image }) => {
+        step(image ? 'describe' : 'match')
+        return image ? { features: out(0) } : { matches0: out(0n), mscores0: out(0.5), covisibility_score: out(1) }
+      }
+      return { outputNames, run }
+    },
+  }
+})
+vi.mock('../models/modelCache.js', () => ({
+  modelBytes: async () => {
+    if (fake.fails === 'model file') throw new Error('404')
+  },
+}))
 
 // A reference built another way: turn the raster pixel by pixel first (as an image viewer
 // turns a photo), then resize it as torch.nn.functional.interpolate(mode='bilinear',
@@ -189,5 +218,39 @@ describe('parseFlexGlueOutput and the models', () => {
   it('needs the image features model and the matcher of the depth', () => {
     expect(flexGlueModelIds('full')).toEqual(['flexglue_descriptor', 'flexglue_matcher'])
     expect(flexGlueModelIds('fast')).toEqual(['flexglue_descriptor', 'flexglue_matcher_fast'])
+  })
+})
+
+describe('matchFlexGlue', () => {
+  beforeEach(() => {
+    fake.fails = null
+    resetFlexGlue()
+  })
+  const photo = (key) => ({ key, kpts: Float32Array.of(1, 1), size: [10, 10] })
+  const match = () =>
+    matchFlexGlue({
+      a: photo('a'),
+      b: photo('b'),
+      loadInput: async () => {
+        if (fake.fails === 'photo') throw new Error('unreadable')
+        return new Float32Array(1)
+      },
+    })
+
+  it.each([
+    ['no adapter', 'gpu'],
+    ['session', 'gpu'],
+    ['describe', 'gpu'],
+    ['match', 'gpu'],
+    ['read back', 'gpu'],
+    ['photo', undefined],
+    ['model file', undefined],
+  ])('tells an error of the GPU from the others: %s', async (fails, code) => {
+    fake.fails = fails
+    const err = await match().catch((e) => e)
+    expect([err.message.length > 0, err.code]).toEqual([true, code])
+    // The next pair is matched, once it is no more.
+    fake.fails = null
+    expect((await match()).matches).toEqual([{ ia: 0, ib: 0, score: 0.5 }])
   })
 })

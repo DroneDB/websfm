@@ -151,16 +151,16 @@ function adapterLabel(state) {
  * The cache is what `cacheBudgetBytes` allows within the device's limits and `vramBytes`
  * (core/vramPlan.js planMatchVram) for the run's `largest` image ({ keypoints, dim,
  * packed }); where not even a pair fits, there is no run.
- * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, reason}>}
+ * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, cause, reason}>}
  */
 export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null }) {
   const state = await ensureDevice()
-  if (!state) return { ok: false, reason: 'no WebGPU adapter' }
+  if (!state) return { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' }
   const { device } = state
   device.pushErrorScope('validation')
   getPipelines(device)
   const err = await device.popErrorScope()
-  if (err) return { ok: false, reason: `shader/pipeline: ${err.message}` }
+  if (err) return { ok: false, cause: 'shader', reason: `shader/pipeline: ${err.message}` }
   if (run) releaseEntries(run)
   takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
@@ -175,6 +175,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
   if (!plan.gpu)
     return {
       ok: false,
+      cause: 'too-small',
       reason:
         `a pair needs ${formatBytes(plan.bytes)} of GPU memory and a buffer of ${formatBytes(plan.bufferBytes)}, ` +
         'more than this GPU gives',

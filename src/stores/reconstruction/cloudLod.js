@@ -25,6 +25,7 @@ import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } 
 import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
 import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
 import { bigArrayCaps, isSharedArray, postableCopy } from '../../core/bigArray.js'
+import { regionCopy } from '../../core/products/region.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -750,7 +751,7 @@ export function createCloudLod({
     if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
     const lod = JSON.parse(JSON.stringify(cloud.lod))
     const { data, hierarchy } = await lodFiles(pid, lod)
-    return workerCountLodRegion({ lod, data, hierarchy, region: { min: [...region.min], max: [...region.max] } })
+    return workerCountLodRegion({ lod, data, hierarchy, region: regionCopy(region) })
   }
 
   // What the reads going on take, held on the page like the project's own arrays from

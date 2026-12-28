@@ -3,6 +3,12 @@
 export default {
   title: 'Tiefenkarten rechnen',
   run: 'Tiefenkarten rechnen',
+  area: {
+    suggestion:
+      'Die Fotos sehen das {ratio, number, ::.0}-Fache des Bodens innerhalb des Flugumrisses. Ein Interessengebiet lässt den Rest weg: Fotos, die es nicht sehen können, bekommen keine Tiefenkarte, und die dichte Punktwolke und die Produkte enden an seinem Rand. Tiefenkarten rechnen läuft so oder so.',
+    use: 'Flugumriss verwenden',
+    taken: 'Die Region ist jetzt der Flugumriss. Ändern oder entfernen unter Werkzeuge ▸ Modell ▸ Region.',
+  },
   quality: {
     label: 'Qualität',
     low: { label: 'Niedrig', blurb: '⅛ Original · am schnellsten' },
@@ -79,9 +85,6 @@ export default {
   },
   notice: {
     start: 'Starten',
-    about: 'etwa {time}',
-    atLeast: 'mindestens {time}',
-    unknownTime: 'unbekannt',
     cpu: {
       title: 'Die Tiefenkarten werden auf dem Prozessor gerechnet',
       message:
@@ -99,22 +102,6 @@ export default {
       message:
         'Die Methode Full wird auf der Grafikkarte {time} dauern. Für die Methode Fast stellen Sie unter Tiefenkarten rechnen die Methode auf Fast. Mit Auto rechnet der Lauf mit Full.',
     },
-  },
-  moved: {
-    title: 'Tiefenkarten auf den Prozessor verlegt',
-    cause: {
-      'gpu-errors': 'Die Grafikkarte ist bei zwei Karten hintereinander gescheitert.',
-      'device-lost': 'Der Browser hat die Grafikkarte verloren.',
-      'gpu-check': 'Die Ergebnisse der Grafikkarte stimmten nicht mit denen des Prozessors überein.',
-      'shader': 'Die Grafikkarte konnte das Programm für die Tiefenkarten nicht übersetzen.',
-      'too-small': 'Die Grafikkarte ist für diese Karten zu klein.',
-      'no-adapter': 'Die Grafikkarte ist nicht mehr verfügbar.',
-    },
-    message:
-      '{cause} Der Lauf macht mit der Methode {method, select, full {Full} other {Fast}} auf dem Prozessor weiter. ' +
-      '{known, select, yes {Restdauer: {time}.} other {Die Restdauer wird nach der ersten Karte dort angezeigt.}} ' +
-      'Abbrechen behält die fertigen Karten, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.' +
-      '{method, select, full { Ein Wechsel zur Methode Fast beginnt wieder bei null.} other {}}',
   },
   cannotContinue: {
     title: 'Der angehaltene Lauf kann nicht fortgesetzt werden',

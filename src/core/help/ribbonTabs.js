@@ -750,7 +750,7 @@ const ALL_TABS = [
                 label: 'Region…',
                 icon: 'region',
                 needs: ['sparse'],
-                blurb: 'A box that limits depth maps, fusion, mesh and DEM',
+                blurb: 'A box or outline that limits depth maps, fusion, mesh and DEM',
               },
               {
                 id: 'orient-model',

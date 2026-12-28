@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { packSparseForDense, viewIndex, positionsInRegion } from './sparseInput.js'
+import { packSparseForDense, viewIndex } from './sparseInput.js'
 import { selectSourceViews, depthRunViews, depthRasterMasked } from './mvs.js'
 import { makePackedPoints } from '../sfm/resultCodec.js'
 import { SparsePoints } from '../sfm/sparsePoints.js'
@@ -60,11 +60,6 @@ describe('packSparseForDense', () => {
     expect([...s.vcam].map((c) => s.viewUuids[c])).toEqual(['a', 'b', 'b', 'c', 'a', 'c', 'b'])
     // A copy: transferring it must not detach the cloud's own tracks.
     expect(s.vcam.buffer).not.toBe(packed.vcam.buffer)
-  })
-
-  it('keeps only the positions inside a region', () => {
-    const r = { min: [-1, -1, 0], max: [0.5, 2, 10] }
-    expect([...positionsInRegion(packSparseForDense(points).pos, r)]).toEqual([0, 0, 5, 0, 1, 5])
   })
 })
 

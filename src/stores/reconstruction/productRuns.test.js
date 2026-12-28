@@ -131,14 +131,20 @@ describe('the raster size before the run', () => {
     },
   }
 
-  it('estimates the DEM the worker grids from every point', async () => {
+  // A Region that cut the points is the extent: no Dense core trim of what it leaves.
+  const site = { min: [-1, -2001, -1], max: [5000, 501, 2] }
+  it.each([
+    ['the dense core of every point', null],
+    ['every point a Region leaves', site],
+  ])('estimates the DEM the worker grids from %s', async (_, region) => {
     const cloud = siteCloud()
-    const runsFrame = createProductRuns({ ...runsDeps(cloud), effectiveFrameSpec: async () => similarity })
+    const deps = { ...runsDeps(cloud), activeRegion: () => region, effectiveFrameSpec: async () => similarity }
+    const runsFrame = createProductRuns(deps)
     const est = await runsFrame.estimateRasterSize('dem', { crs: 'local', extent: 'core' })
     // The worker: every point, its core extent, demGeometry over the points inside.
     const { coreExtent, demGeometry } = await import('../../core/products/dem.js')
     const { pointView } = await import('../../core/products/pointView.ts')
-    const bounds = coreExtent(cloud.pos, cloud.count)
+    const bounds = region ? undefined : coreExtent(cloud.pos, cloud.count)
     const run = demGeometry(pointView(cloud), { bounds })
     expect(est.approx).toBe(true)
     expect(Math.abs(est.width - run.width) / run.width).toBeLessThan(0.02)

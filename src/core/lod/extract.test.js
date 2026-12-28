@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { memoryOctree } from './octree.testutil.js'
 import { planExtract, extractPoints, countInRegion } from './extract.js'
 import { regionClassCounts } from '../products/exportFilter.js'
+import { normalizeRegion } from '../products/region.js'
 
 async function terrainLod(n) {
   let s = 4
@@ -50,10 +51,23 @@ describe('extract from an octree', () => {
     const n = 50_000
     const { lod, reader } = await terrainLod(n)
     const box = { min: [5200, 7300, 0], max: [5700, 7600, 100] }
+    // A triangle over the box's lower half: its bounds read the nodes, its outline counts.
+    const ring = [
+      [5200, 7300, 0],
+      [5700, 7300, 0],
+      [5450, 7600, 0],
+    ]
+    const polygon = normalizeRegion({ polygon: { up: [0, 0, 1], ring, heights: [0, 100] } })
     const whole = await extractPoints(reader, planExtract(reader.nodes, lod), lod)
-    const counted = await countInRegion(reader, lod, box)
-    expect(counted).toEqual(regionClassCounts(whole, box))
-    expect([counted.inside > 0, counted.byClass.size]).toEqual([true, 2])
+    const counts = []
+    for (const region of [box, polygon]) {
+      const counted = await countInRegion(reader, lod, region)
+      expect(counted).toEqual(regionClassCounts(whole, region))
+      expect(counted.byClass.size).toBe(2)
+      counts.push(counted.inside)
+    }
+    expect(counts[1]).toBeLessThan(counts[0])
+    expect(counts[1]).toBeGreaterThan(0)
   })
 
   it('meets a budget by stopping at a level: an even thinning, not a cut', async () => {

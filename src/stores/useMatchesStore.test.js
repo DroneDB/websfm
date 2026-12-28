@@ -718,7 +718,7 @@ describe('a second run over matched pairs', () => {
     const said = useLog()
       .entries.value.filter((l) => l.source === 'Matching')
       .map((l) => l.message)
-    expect(said.some((text) => /3 pairs not matched again keep their earlier matches/.test(text))).toBe(true)
+    expect(said.some((text) => /0\/3 done, 3 pairs not matched again keep their earlier matches/.test(text))).toBe(true)
   })
 
   it('a photo whose features change meanwhile does not get the old features’ matches back', async () => {

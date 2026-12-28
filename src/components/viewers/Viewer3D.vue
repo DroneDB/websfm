@@ -67,13 +67,13 @@ const props = defineProps({
   // dense/mesh cloud — which carries no cameras of its own — still frames level (see
   // estimateUpFromCameras). null ⇒ fall back to the viewer's own cameras, else +Z.
   sceneUp: { type: Array, default: null },
-  // The reconstruction region box to draw ({ min, max } in model coordinates) —
+  // The reconstruction region to draw ({ min, max, polygon? } in model coordinates) —
   // the live draft while the Region toolbox is open, else the saved region. null ⇒ none.
   regionBox: { type: Object, default: null },
   // Drawn grey and dim when the saved region no longer matches the model.
   regionStale: { type: Boolean, default: false },
-  // The Region toolbox is open: the box gets drag handles, and a drag emits
-  // `region-change` with the new { min, max } (the draft; Apply stores it).
+  // The Region toolbox is open: the region gets drag handles, and a drag emits
+  // `region-change` with the new one (the draft; Apply stores it).
   regionEdit: { type: Boolean, default: false },
   // Point picking for a running tool (point-pair alignment, orient model):
   // { cloudIds?: string[] } restricts which clouds a click can pick. null ⇒ off.

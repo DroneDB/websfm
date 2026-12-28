@@ -11,7 +11,7 @@ export default {
   },
   title: 'Den angehaltenen Lauf fortsetzen?',
   message:
-    '{what} Er wurde nicht beendet: Er wurde abgebrochen, oder der Tab, in dem er lief, wurde geschlossen. Dort fortsetzen, wo er angehalten wurde, oder das Gespeicherte verwerfen und später neu beginnen?',
+    '{what} Er wurde nicht beendet: Er wurde abgebrochen, der Tab, in dem er lief, wurde geschlossen, oder sein letzter Schritt schlug fehl. Dort fortsetzen, wo er angehalten wurde, oder das Gespeicherte verwerfen und später neu beginnen?',
   continue: 'Fortsetzen',
   discard: 'Verwerfen',
 }

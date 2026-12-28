@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMeshTexture } from './meshTexture.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { noteGpuLoss } from '../gpuStep.js'
+import { toasts } from '../../composables/useToasts.js'
 import { photoDecoder, posted } from './orthoRun.testutil.js'
 import { photoUrl } from '../../utils/photoSource.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
@@ -117,7 +118,7 @@ const cameraOf = (k) => {
 }
 
 // A GPU pass as a sound driver gives it: about one pixel in a hundred is not the CPU's.
-// `broken`: a view that it draws wrong all over, and the other from that place. `loses`: the
+// `broken`: a view that it draws wrong all over, and the other from that place, or (true) all. `loses`: the
 // number of renders after which the device is lost. `slow`: render number → its extra ms.
 // A device draws one view at a time; `gone(drawing)` hears when it is destroyed.
 const gpuPass =
@@ -131,7 +132,7 @@ const gpuPass =
       if (ms) await new Promise((done) => setTimeout(done, ms))
       drawing = false
       const depth = rasterizeDepth(projectVertices(P, cam, grid), idx, grid.width, grid.height)
-      const wrong = broken != null && [0, 1].every((i) => cam.t[i] === cameraOf(broken).t[i])
+      const wrong = broken === true || (broken != null && [0, 1].every((i) => cam.t[i] === cameraOf(broken).t[i]))
       return depth.map((z, i) => (wrong || Math.imul(i + 1, 0x9e3779b1) >>> 0 < 0.01 * 2 ** 32 ? 0.8 * z : z))
     },
     destroy: () => gone(drawing),
@@ -144,7 +145,18 @@ const gpuPass =
  *  gone: each one's end, whether it was drawing then } */
 async function texture(
   workers,
-  { backend = 'webgpu', gpuShare = null, plan, fails = () => false, missing = 0, room = null, lose = 0, ...gpu } = {},
+  {
+    backend = 'webgpu',
+    gpuShare = null,
+    plan,
+    fails = () => false,
+    missing = 0,
+    room = null,
+    lose = 0,
+    loseAt = 0,
+    rates = null,
+    ...gpu
+  } = {},
 ) {
   const asked = []
   let devices = 0
@@ -153,22 +165,23 @@ async function texture(
   const rasterize = photoDecoder([], async () => {})
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
-  at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1 }
-  at.lost = lose > 0
+  at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1, rates }
+  at.lost = lose > 0 || loseAt > 0
   at.gpu = (P, idx, { onNull }) => {
     if (++devices !== missing) {
       let done
       gone.push(new Promise((resolve) => (done = resolve)))
-      // The first `lose` devices are lost under their first pass.
-      return gpuPass({ ...gpu, ...(devices <= lose && { loses: 0 }), gone: done })(P, idx)
+      // The first `lose` devices are lost under their first pass, and the one `loseAt`.
+      return gpuPass({ ...gpu, ...((devices <= lose || devices === loseAt) && { loses: 0 }), gone: done })(P, idx)
     }
     onNull('no device')
     return null
   }
-  at.call = async (name, input, { worker = 0, onLog, onProgress } = {}) => {
+  at.call = async (name, input, { worker = 0, onLog, onProgress, onEvent } = {}) => {
     asked.push([name, input.phase, input.side].filter(Boolean).join(' '))
     if (fails(name, input)) throw new Error('cancelled')
-    const emit = (ev, args) => ({ log: onLog, progress: onProgress })[ev]?.(...args)
+    const emit = (ev, args) =>
+      ev === 'log' ? onLog?.(...args) : ev === 'progress' ? onProgress?.(...args) : onEvent?.(ev, args)
     const { result } = await pool[worker][name]([posted(input)], { emit })
     return posted(name === 'textureBegin' ? { ...result, ...room } : result)
   }
@@ -178,18 +191,25 @@ async function texture(
     url: photoUrl(new File([], `photo:${k}:${PHOTO.join(':')}`)),
     meta: { width: PHOTO[0], height: PHOTO[1] },
   }))
-  const lines = []
+  const lines = [],
+    fallbacks = []
+  toasts.value = []
   const { textureGeometry } = createMeshTexture({
     frameModelFor: { value: () => ({}) },
     images: { value: images },
     imagesStore: { whenComputeReady: async () => {} },
-    log: (text) => lines.push(text),
+    log: (text, _level, _source, opts) => {
+      lines.push(text)
+      if (opts?.fallback) fallbacks.push(text)
+    },
     mainSparseCloud: { value: { cameras: new Map(images.map((im, k) => [im.uuid, cameraOf(k)])), points: [] } },
   })
   const made = await textureGeometry(bumpyMesh(), { pageSize: 512, maxPages: 2, useGpu: true })
   const hash = createHash('sha256')
   for (const a of [made.mesh.pos, made.mesh.idx, made.mesh.uv, made.texture.data]) hash.update(a)
-  return { digest: hash.digest('hex'), lines, asked, devices, gone }
+  const told = toasts.value.map(({ detail: { key, params } }) => [key, params.cause.key, params.time.key])
+  const again = toasts.value.map(({ detail: { params } }) => params.again)
+  return { digest: hash.digest('hex'), lines, fallbacks, told, again, asked, devices, gone, made: made.summary.made }
 }
 
 beforeAll(() => {
@@ -246,6 +266,69 @@ describe('a mesh texture over the pool', () => {
     const { digest, devices } = await texture(1, { lose })
     expect(digest).toBe((await texture(1, same)).digest)
     expect(devices).toBe(2)
+  })
+
+  it.each([
+    ['that is lost twice', { lose: 4 }, 'device-lost'], // (by each of two workers)
+    ['that gives an error', { loses: 1 }, 'gpu-failed'],
+  ])('says that it starts again on the CPU after a GPU %s, and for how long', async (_, how, cause) => {
+    noteGpuLoss(null)
+    const known = await texture(1, { ...how, rates: { gpu: 100, cpu: 2 } })
+    const notice = (time) => ['leftGpu.texture.message', `leftGpu.cause.${cause}`, `runTime.${time}`]
+    expect(known.told).toEqual([notice('about')])
+    expect(known.made).toEqual({ gpu: 0, cpu: VIEWS })
+    noteGpuLoss(null)
+    expect((await texture(1, { ...how, rates: { gpu: 100, cpu: null, atMost: { cpu: 2 } } })).told).toEqual([
+      notice('atLeast'),
+    ])
+    // No speed known: after the first photo on each worker.
+    noteGpuLoss(null)
+    const measured = await texture(2, how)
+    expect(measured.told).toEqual([notice('unknown'), notice('about')])
+    // Each failure and each notice is a line that a problem report lists.
+    expect(measured.fallbacks.length).toBeGreaterThan(measured.told.length)
+    expect(measured.lines.some((l) => /depth pass on the CPU: 0 photos on the GPU, 16 on the CPU/.test(l))).toBe(true)
+  })
+
+  it('says nothing of the processor after a first lost device, nor where nothing fails', async () => {
+    noteGpuLoss(null)
+    const once = await texture(1, { lose: 1 })
+    // (the far view covers too little to check the GPU by, and is the CPU's)
+    expect([once.told, once.made, once.fallbacks.length]).toEqual([[], { gpu: VIEWS - 1, cpu: 1 }, 1])
+    const whole = await texture(1)
+    expect([whole.told, whole.fallbacks]).toEqual([[], []])
+  })
+
+  it.each([1, 2, 8])(
+    'says that it moved to the CPU when the check fails in every part: %i workers',
+    async (workers) => {
+      const known = await texture(workers, { broken: true, rates: { gpu: 100, cpu: 2 } })
+      expect(known.told).toEqual([['leftGpu.texture.message', 'leftGpu.cause.gpu-check', 'runTime.about']])
+      expect(known.again).toEqual(['no'])
+      expect([known.made, known.fallbacks.length]).toEqual([{ gpu: 0, cpu: VIEWS }, 1])
+      // With one part to a worker the run is over before the others could give a speed.
+      if (workers === 8) return
+      expect((await texture(workers, { broken: true })).told.map(([, , time]) => time)).toEqual([
+        'runTime.unknown',
+        'runTime.about',
+      ])
+    },
+  )
+
+  it.each([
+    ['on the CPU, as the GPU fails', { missing: 6 }, ['gpu-failed', 'yes']],
+    ['on a new device, whose checks fail too', { loseAt: 6 }, ['gpu-check', 'no']],
+  ])('says it again where all parts start again after failed checks: %s', async (_, how, then) => {
+    noteGpuLoss(null)
+    const { told, again } = await texture(1, { broken: true, rates: { gpu: 100, cpu: 2 }, ...how })
+    expect(told.map(([, cause], i) => [cause.split('.').at(-1), again[i]])).toEqual([['gpu-check', 'no'], then])
+  })
+
+  it.each([0, 2])('only logs a part whose check fails (view %i), which its worker makes on the CPU', async (broken) => {
+    for (const workers of [1, 2, 8]) {
+      const { told, made, fallbacks } = await texture(workers, { broken })
+      expect([told, made.gpu > made.cpu, made.gpu + made.cpu, fallbacks.length]).toEqual([[], true, VIEWS, 1])
+    }
   })
 
   it('plans the parts of the visibility and the pages of the bake each beside its own workers', async () => {

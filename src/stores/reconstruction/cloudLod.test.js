@@ -24,7 +24,7 @@ vi.mock('../../utils/opfs.js', () => ({
   }),
   lodDir: async () => ({}),
   lodBuildLock: (name) => name,
-  pruneLodFiles: async () => 0,
+  pruneLodFiles: vi.fn(async () => 0),
   removeLodBuildFiles: vi.fn(async () => true),
 }))
 vi.mock('../../workers/computeClient.js', () => ({
@@ -55,7 +55,7 @@ const memory = await import('../memory.js')
 const { toasts } = await import('../../composables/useToasts.js')
 const { planTiledEdit } = await import('../../core/lod/transform.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
-const { removeLodBuildFiles } = await import('../../utils/opfs.js')
+const { removeLodBuildFiles, pruneLodFiles } = await import('../../utils/opfs.js')
 const { makeLodOps } = await import('../../workers/ops/lod.js')
 const { createCloudEdits } = await import('./cloudEdits.js')
 const { createFusionRun } = await import('./fusionRun.js')
@@ -142,6 +142,23 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(Array.from(got.pos)).toEqual(Array.from(whole.pos))
       expect(got.attributes).toEqual(whole.attributes)
       expect(held - memory.pageHeld().bytes).toBe(25 * n)
+    } finally {
+      reset()
+    }
+  })
+
+  it('are still read, and their files kept, once the cloud they were made from is removed', async () => {
+    const { clouds, store } = await keptCloud()
+    const source = { id: 's', kind: 'dense', count: 2, pos: null, keptInOctree: true, lod: { ...lod, points: 2 } }
+    const [made] = clouds.value
+    clouds.value = [source, { ...made, derived: true, basedOn: [{ id: 's', kind: 'dense', createdAt: null }] }]
+    worker.readLodRun = async (input) => (await makeLodOps().readLodRun([input], {})).result
+    try {
+      clouds.value = clouds.value.filter((c) => c.id !== 's')
+      await store.pruneLod()
+      const keep = vi.mocked(pruneLodFiles).mock.lastCall[1]()
+      expect([...keep].sort()).toEqual(['a.hier', 'a.lod'])
+      expect(await store.withCloudPoints([clouds.value[0]], (of) => of(clouds.value[0]).count)).toBe(n)
     } finally {
       reset()
     }
@@ -266,8 +283,10 @@ describe('a computed dense cloud', () => {
 
   it.each([
     ['is kept in its octree alone once that holds it', {}, true],
+    ['is kept in its octree alone when it is an edit of such a cloud', { derived: true }, true],
     ['keeps its arrays when it was imported', { imported: true }, false],
-    ['keeps its arrays when it is an edit of another', { derived: true }, false],
+    // Doubles: a merge with an import is such a cloud, and is not marked imported.
+    ['keeps its arrays when it holds imported points', { derived: true, pos: new Float64Array(6) }, false],
   ])('%s', async (_, extra, lets) => {
     const saved = kept()
     try {
@@ -336,7 +355,32 @@ describe('a computed dense cloud', () => {
   })
 
   // A build that fails leaves the cloud as it was: its users go on with its arrays.
-  it('shares its build and the progress of it, and is not built again for each after a failure', async () => {
+  it.each([
+    ['a computed cloud', {}],
+    ['an edit of one', { derived: true }],
+  ])('keeps the arrays of %s until a build that a Cancel took down has run again', async (_, extra) => {
+    const saved = kept()
+    const build = worker.buildLod
+    const held = [] // whether the cloud had its arrays as each build began
+    try {
+      const { clouds, store } = setup(computed(extra))
+      worker.buildLod = vi.fn(async (...args) => {
+        held.push(!!clouds.value[0].pos)
+        if (held.length === 1) throw abort()
+        return build(...args)
+      })
+      expect(await store.keepInOctree('c')).toBe(true)
+      expect(held).toEqual([true, true])
+      expect(saved).toEqual([false])
+    } finally {
+      reset()
+    }
+  })
+
+  it.each([
+    ['a computed cloud', {}],
+    ['an edit of one', { derived: true }],
+  ])('shares the build of %s and its progress, and tries no more after a failure', async (_, extra) => {
     kept()
     let fail, report
     worker.buildLod = vi.fn(
@@ -347,7 +391,7 @@ describe('a computed dense cloud', () => {
         }),
     )
     try {
-      const { clouds, log, store } = setup(computed())
+      const { clouds, log, store } = setup(computed(extra))
       const first = store.buildCloudLod('c')
       const heard = vi.fn()
       const second = store.keepInOctree('c', heard)
@@ -416,6 +460,32 @@ describe('a computed dense cloud', () => {
     } finally {
       reset()
     }
+  })
+})
+
+// The history holds the points an edit replaced as they were when it began.
+describe('undo of a mask edit of a cloud whose arrays go while it runs', () => {
+  it('puts them back', async () => {
+    const pos = Float32Array.from([0, 0, 0, 1, 1, 1])
+    const cloud = { id: 'd', name: 'Mine', kind: 'dense', derived: true, count: 2, pos }
+    const { clouds, store } = setup(cloud)
+    const edits = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      save: async () => {},
+      withCloudPoints: store.withCloudPoints,
+    })
+    worker.editCloud = async ({ clouds: [input] }) => {
+      // As cloudLod.js release, when the background build ends meanwhile.
+      Object.assign(clouds.value[0], { pos: null, lod, keptInOctree: true })
+      return { cloud: { count: 2, pos: input.pos.slice() } }
+    }
+    const mask = { mask: new Uint8Array(2).fill(1), drawnOn: pos, keepSelected: false }
+    await edits.editClouds({ mode: 'mask', sourceIds: ['d'], settings: mask })
+    await edits.undoCloudEdit()
+    expect(clouds.value[0].pos).toBe(pos)
   })
 })
 

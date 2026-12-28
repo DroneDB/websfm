@@ -213,11 +213,15 @@ export function createCloudLod({
     return opfs.pruneLodFiles(pid, keptLodFiles, { building: building.size > 0 })
   }
 
-  // A computed dense cloud is kept in its octree alone once that holds its points, normals
-  // included: its arrays are let go, and what needs them reads them for as long as it runs
+  // A dense cloud WebSfM made (computed, or edited, classified or merged from computed
+  // ones) is kept in its octree alone once that holds its points, normals included: its
+  // arrays are let go, and what needs them reads them for as long as it runs
   // (withCloudPoints). So a product is made from the same points however long ago the
-  // cloud was: never from the arrays the fusion handed over.
-  const toBeKept = (c) => c.kind === 'dense' && !c.imported && !c.derived && !!c.pos && c.count > 0 && !!projectId()
+  // cloud was: never from the arrays it was made with. One that holds the user's own
+  // points keeps its arrays: an import, and what is made from one, whose positions are
+  // doubles (a merge with an import too), which the octree would round.
+  const toBeKept = (c) =>
+    c.kind === 'dense' && !c.imported && !!c.pos && !(c.pos instanceof Float64Array) && c.count > 0 && !!projectId()
 
   const octreeHolds = (c) =>
     !!c.lod &&

@@ -869,6 +869,94 @@ describe('a DEM of a cloud kept in its octree', () => {
   })
 })
 
+// An edit of a computed cloud is kept in its octree alone, as that cloud is: what reads it
+// reads its points from there.
+describe('a cloud made by an edit, kept in its octree', () => {
+  const n = 2000
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) =>
+    i % 3 === 0 ? (Math.floor(i / 3) % 50) / 10 : i % 3 === 1 ? Math.floor(i / 150) / 10 : 1,
+  )
+  const eye = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  let store
+  beforeEach(async () => {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'edits'
+    const images = useImagesStore()
+    images.images = [{ id: 'a', uuid: 'a', name: 'a.jpg', meta: { width: 1000, height: 1000 } }]
+    store = useReconstructionStore()
+    const files = {}
+    vi.spyOn(images, 'whenComputeReady').mockResolvedValue()
+    vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} })
+    vi.spyOn(opfs, 'lodDir').mockResolvedValue({ removeEntry: async () => {} })
+    vi.spyOn(opfs, 'pruneLodFiles').mockResolvedValue(0)
+    vi.spyOn(opfs, 'loadLodFile').mockImplementation(async (_, name) => files[name])
+    vi.spyOn(workers, 'buildLod').mockImplementation(async ({ cloud, name }) => {
+      const octree = await memoryOctree(cloud, { leafMax: 500 })
+      Object.assign(files, { [`${name}.lod`]: octree.files.data, [`${name}.hier`]: octree.files.hierarchy })
+      return { ...octree.lod, name, dataFile: `${name}.lod`, hierarchyFile: `${name}.hier` }
+    })
+    vi.spyOn(workers, 'readLodRun').mockImplementation(
+      async (input) => (await makeLodOps().readLodRun([input], {})).result,
+    )
+    const cameras = new Map([['a', { R: eye, t: [0, 0, 0], K: { fx: 1000, fy: 1000, cx: 500, cy: 500 } }]])
+    const points = SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: [['a', 0]] }])
+    const dense = (id, extra) => ({
+      id,
+      name: id,
+      kind: 'dense',
+      createdAt: 1,
+      count: n,
+      pos: pos.slice(),
+      col: new Uint8Array(3 * n).fill(7),
+      nrm: Float32Array.from({ length: 3 * n }, (_, i) => (i % 3 === 2 ? 1 : 0)),
+      attributes: { classification: new Uint8Array(n).fill(6) },
+      ...extra,
+    })
+    store.clouds = [
+      { id: 's', name: 's', kind: 'sparse', createdAt: 1, cameras, points },
+      dense('d', { derived: true }),
+      dense('o', {}),
+    ]
+    store.mainSparseId = 's'
+    store.selectCloud('d')
+    for (const id of ['d', 'o']) await store.buildCloudLod(id)
+    for (const cloud of store.clouds.slice(1)) expect([cloud.pos, cloud.keptInOctree]).toEqual([null, true])
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  const settings = { methods: ['sor'], sor: { k: 8, stdRatio: 2 } }
+  const edit = (mode, sourceIds) => (s) => s.editClouds({ mode, sourceIds, settings })
+  const exported = (format) => (s) => cloudFileBlob(s.clouds[1], { format, includeColor: true }, { log: () => {} })
+  const read = (cloud) => [cloud.count, cloud.pos.length / 3, cloud.attributes.classification.length]
+  it.each([
+    ['a DEM', 'generateDem', (s) => s.generateDem({ crs: 'local', extent: 'all' }), (i) => i.points.count, n],
+    // Classified, though none of its points is ground.
+    [
+      'a DEM of its buildings',
+      'generateDem',
+      (s) => s.generateDem({ crs: 'local', extent: 'all', points: 'classes', classes: [6] }),
+      (i) => i.points.count,
+      n,
+    ],
+    ['a mesh', 'meshPrepare', (s) => s.generateMesh({}), (i) => [i.dense.pos.length, i.dense.nrm.length], [6000, 6000]],
+    ['a filter', 'editCloud', edit('filter', ['d']), (i) => read(i.clouds[0]), [n, n, n]],
+    ['a ground classification', 'editCloud', edit('classify-ground', ['d']), (i) => i.clouds[0].count, n],
+    ['a merge', 'editCloud', edit('merge', ['d', 'o']), (i) => i.clouds.map((c) => c.count), [n, n]],
+    ['a PLY export', 'exportCloudFile', exported('ply'), (i) => [i.cloud.count, i.cloud.pos.length], [n, 6000]],
+  ])('gives %s every point', async (_, op, start, got, want) => {
+    const worker = vi.spyOn(workers, op).mockRejectedValue(Object.assign(new Error('enough'), { name: 'AbortError' }))
+    await Promise.resolve(start(store)).catch((err) => expect(err.name).toBe('AbortError'))
+    expect(worker).toHaveBeenCalled()
+    expect(got(worker.mock.calls[0][0])).toEqual(want)
+  })
+})
+
 // A depth run over storage in memory, its maps made by a stand-in for the worker.
 describe('saved depth maps whose files are gone', () => {
   const uuids = ['a', 'b', 'c']

@@ -15,7 +15,8 @@ import {
 } from '../utils/persistence.js'
 import * as workers from '../workers/computeClient.js'
 import { PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
-import { DEPTH_BIN_KEYS, planeBytes } from '../core/dense/depthMapCodec.js'
+import { DEPTH_BIN_KEYS, encodeDepth, planeBytes } from '../core/dense/depthMapCodec.js'
+import { readDepthFiles, readDepthOnly } from '../core/dense/depthFileReader.js'
 import { maskKeyOf } from '../core/maskKey.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { toasts } from '../composables/useToasts.js'
@@ -26,6 +27,7 @@ import { atEveryRefusal, atEveryRefusedWrite, statesDuring } from './testCrash.j
 import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
 import { useExternalStore } from './useExternalStore.js'
 import { useImagesStore } from './useImagesStore.js'
+import { useLog } from '../composables/useLog.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useReconstructionStore } from './useReconstructionStore.js'
 import { useSensorsStore } from './useSensorsStore.js'
@@ -605,6 +607,147 @@ it('a depth map whose photo went as the storage was full is no map of the projec
   await settled()
   root.disk.refuse = null
   expect((await depthContents(await open(root)))[0]).toBe(1)
+})
+
+// The Full method: a first pass, the geometric pass, which reads the first pass of each map and
+// of its sources, and the filter, which reads every map. The workers' maps are made of what
+// they read, so a map that is made again from a wrong plane has other bytes.
+describe('a depth run', () => {
+  const uuids = ['a', 'b', 'c', 'd']
+  const sourcesOf = { a: ['b'], b: ['a', 'c'], c: ['b', 'd'], d: ['c'] }
+  // Not the order of the photos: a plane is then freed by another map than the one before it.
+  const turns = [2, 0, 1, 3]
+  const settings = { method: 'full', useGpu: false, maxDim: SIZE, keepMaps: false, _journalMs: 0 }
+  let stopBefore, acked
+
+  async function mapOf(uuid, geomFrom) {
+    const x = uuids.indexOf(uuid)
+    const camera = { R: cameras().get('a').R, t: [x, 0, 0], K: cameras().get('a').K }
+    const map = { uuid, width: 2, height: 1, ...camera, sources: sourcesOf[uuid], rgb: new Uint8Array(6).fill(x) }
+    if (!geomFrom) {
+      const depth = Float32Array.of(x + 1, x + 2)
+      return { ...map, depth, cost: Float32Array.of(0.1, 0.2), normals: Int16Array.of(x, x, x, x) }
+    }
+    const own = await readDepthFiles(geomFrom.get(uuid))
+    let near = 0
+    for (const source of sourcesOf[uuid]) near += (await readDepthOnly(geomFrom.get(source))).depth[0]
+    return {
+      ...map,
+      depth: own.depth.map((d) => d + near / 10),
+      cost: own.cost.map((c) => c + 0.05),
+      normals: own.normals.map((n) => n + 100),
+    }
+  }
+
+  beforeEach(() => {
+    stopBefore = () => false
+    vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: false })
+    vi.spyOn(workers, 'depthAck').mockImplementation(async () => acked())
+    vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
+      const geomFrom = input.geomFrom && new Map(input.geomFrom.map((e) => [e.uuid, e]))
+      const wanted = new Set(input.refs ?? turns)
+      for (const i of turns.filter((i) => wanted.has(i))) {
+        const { uuid } = input.images[i]
+        if (stopBefore(geomFrom ? 'geometric' : 'first', uuid))
+          throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+        const map = await mapOf(uuid, geomFrom)
+        await new Promise((resolve) => {
+          acked = resolve
+          onEvent('map', [map])
+        })
+      }
+      return { maps: [], summary: { nMaps: wanted.size, gpuFallbacks: 0 }, loopShare: 0 }
+    })
+    vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps: entries }, { onEvent }) => {
+      if (stopBefore('filter', 'the start')) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      const depths = []
+      for (const entry of entries) depths.push((await readDepthOnly(entry)).depth)
+      const sum = depths.reduce((s, d) => s + d[0], 0)
+      entries.forEach(({ uuid }, i) => {
+        const depth = encodeDepth(depths[i].map((d) => d + sum / 100))
+        onEvent('filtered', [{ uuid, depth, coverage: {} }])
+      })
+      return { stats: entries.map(() => ({ keptPct: 100 })), ms: 0 }
+    })
+  })
+
+  async function prepare({ images, recon }) {
+    images.images = uuids.map((uuid) => ({
+      ...{ id: uuid, uuid, name: `${uuid}.jpg`, url: `blob:${uuid}`, kpStatus: null },
+      meta: { width: SIZE, height: SIZE },
+    }))
+    images.whenComputeReady = async () => {}
+    await images.save()
+    for (const uuid of uuids) await opfs.saveImage(PROJECT, uuid, new Blob([uuid]))
+    const views = uuids.map((uuid) => [uuid, 0])
+    const points = SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views }])
+    const posed = new Map(uuids.map((uuid, x) => [uuid, { ...cameras().get('a'), t: [x, 0, 0] }]))
+    recon.clouds = [{ id: 's', kind: 'sparse', name: 'Sparse', createdAt: 1, cameras: posed, points }]
+    recon.mainSparseId = 's'
+    recon.renameCloud('s', 'Model')
+    await flushPersistence()
+  }
+  const run = ({ images, recon }, options) => {
+    images.whenComputeReady = async () => {}
+    return recon.computeDepthMaps(settings, null, options)
+  }
+  // The maps of the project, once a run that was stopped is continued as the app offers it.
+  async function contents(tab, root) {
+    const [journal] = await opfs.loadRunJournals(PROJECT)
+    useLog().clear()
+    if (journal) await run(tab, { resume: journal })
+    const said = useLog()
+      .entries.value.map((e) => e.message)
+      .filter((m) => /cannot continue|failed/.test(m))
+    expect(said).toEqual([])
+    if (!tab.recon.depthMapCount) return []
+    const found = await opfs.loadDepthFiles(PROJECT, tab.recon.depthMapsMeta)
+    expect((await filesOf(root)).filter((path) => /\.[gf]\.\w+\.bin$/.test(path))).toEqual([])
+    return Promise.all(
+      found.map(async (m) => [
+        m.uuid,
+        ...(await Promise.all(DEPTH_BIN_KEYS.map(async (k) => new Uint8Array(await m.files[k].arrayBuffer()).join()))),
+      ]),
+    )
+  }
+
+  it('that stops at any moment ends with the same maps', async () => {
+    await endsAnywhere({ prepare, step: run, contents, refusable: true })
+  }, 60_000)
+
+  it('never holds two sets of the maps on disk', async () => {
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    const states = await statesDuring(root, async () => run(await open(root)))
+    const staged = []
+    for (const state of states) staged.push((await filesOf(state)).filter((path) => /\.g\.\w+\.bin$/.test(path)).length)
+    // A second set would be the depth, cost and normals of every map.
+    expect(Math.max(...staged)).toBeGreaterThan(0)
+    expect(Math.max(...staged)).toBeLessThanOrEqual(uuids.length + 2)
+  })
+
+  it.each([
+    ...uuids.flatMap((uuid) => [
+      ['first', uuid],
+      ['geometric', uuid],
+    ]),
+    ['filter', 'the start'],
+  ])('cancelled in the %s pass at %s and continued ends with the same maps', async (pass, uuid) => {
+    const whole = memoryDirectory()
+    await prepare(await open(whole))
+    const root = whole.copy()
+    await run(await open(whole))
+    const after = await contents(await open(whole), whole)
+    stopBefore = (at, map) => at === pass && map === uuid
+    await run(await open(root))
+    await settled()
+    stopBefore = () => false
+    const computed = workers.computeDepthMaps.mock.calls.length
+    expect(await opfs.loadRunJournals(PROJECT)).toHaveLength(1)
+    expect(await contents(await open(root), root)).toEqual(after)
+    // Each map that was saved stays: the passes that are left are all that runs.
+    expect(workers.computeDepthMaps.mock.calls.length - computed).toBe({ first: 2, geometric: 1, filter: 0 }[pass])
+  })
 })
 
 describe('a dense cloud with its octree', () => {

@@ -79,6 +79,7 @@ import { roughDuration } from '../../core/runTimes.js'
 import { showToast } from '../../composables/useToasts.js'
 import { decisionText } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
+import { createFirstPassRelease } from './depthRelease.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -214,11 +215,9 @@ export function createDepthRun({
         log(`${pluralize(n - journal.done.length, 'saved depth map')} gone: computed again`, 'warn', 'Dense')
       return journal
     }
-    const promoting = { promote: 'g', promoteFilter: 'f' }[journal.phase]
-    const whole =
-      journal.metas?.every((m) => present(m.uuid, promoting)) &&
-      (journal.phase !== 'pass2' || journal.done.every((m) => present(`${m.uuid}.g`)))
-    if (whole) return journal
+    // Staged planes count: they take their places while the geometric pass still runs.
+    const promoting = { pass2: 'g', promote: 'g', promoteFilter: 'f' }[journal.phase]
+    if (journal.metas?.every((m) => present(m.uuid, promoting))) return journal
     log('The stopped depth-map run cannot continue (saved depth maps are gone); starting again', 'warn', 'Dense')
     return null
   }
@@ -933,13 +932,22 @@ export function createDepthRun({
             journalFailure = err
             throw err
           })
+          // It is on disk: what it lists frees first-pass planes. A release that fails is
+          // made up by the promotion after the pass.
+          if (j.phase === 'pass2')
+            live?.release
+              ?.release(j.done.map((m) => m.uuid))
+              .catch((err) =>
+                log(`Depth maps: a plane stays staged until the pass ends (${err?.message ?? err})`, 'debug', 'Dense'),
+              )
         }
         writer = journalWriter(save, {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,
         })
         await writer.flush(journal)
-        live = { run, journal, writer, staged: [] }
+        // `release`: of the first-pass planes, in the geometric pass (depthRelease.js).
+        live = { run, journal, writer, staged: [], release: null }
         depthGpu.keep(journal.vramLimit, (vramBytes) => {
           journal.vramLimit = vramBytes
           writer.touch(journal)
@@ -1072,8 +1080,18 @@ export function createDepthRun({
           await setPhase(settings.geomPass && run.metas.length > 1 ? 'pass2' : 'filter')
         }
         // Full method, last stage (ACMP): the geometric-consistency pass over the saved first
-        // pass. Its maps are written staged and promoted once all exist (utils/opfs/depth.js).
+        // pass. Its maps are written staged and promoted as their first pass goes unread
+        // (depthRelease.js).
         if (settings.geomPass && run.metas.length > 1 && !reached('pass2')) {
+          live.release = createFirstPassRelease({
+            metas: journal.metas,
+            kept: keptUuids,
+            promote: (uuids, keys) =>
+              run.saveOrMove(() => opfs.promoteStagedDepthPlanes(run.projectId, uuids, 'g', keys)),
+          })
+          // A continued pass first ends what its journal frees: a tab can die between the
+          // removal of a plane and the move of the one that replaces it.
+          if (phase === 'pass2') await live.release.release(journal.done.map((m) => m.uuid))
           const entries = await opfs.loadDepthFiles(run.projectId, run.metas)
           const at = new Map(run.metas.map((m, k) => [m.uuid, k]))
           // A continued pass 2 keeps the staged maps its journal lists.
@@ -1109,8 +1127,12 @@ export function createDepthRun({
                 if (at.has(uuid)) run.metas[at.get(uuid)] = meta
                 staged.push(
                   run
-                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, buffers))
-                    .then(() => saved(meta, gpu))
+                    // The colours are the first pass's, which stay.
+                    .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, { ...buffers, rgb: null }))
+                    .then(() => {
+                      saved(meta, gpu)
+                      writer.flush(journal) // at once: the planes that this map frees go
+                    })
                     .catch((err) => {
                       stageFailure ??= err
                     })
@@ -1127,6 +1149,8 @@ export function createDepthRun({
             }
           }
           await Promise.all(staged)
+          await writer.settled()
+          await live.release.settled()
           if (stageFailure) throw stageFailure
           await setPhase('promote')
         }
@@ -1222,6 +1246,7 @@ export function createDepthRun({
         // Of the second pass too: a map that is being written is not made again.
         await Promise.all([live.run.settled().catch(() => {}), ...live.staged])
         await live.writer.flush(live.journal).catch(() => {})
+        await live.release?.settled()
       }
       if (!writeFailure && cancelled(err, 'Depth maps', 'Dense')) {
         if (live) await saveStopped()

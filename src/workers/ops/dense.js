@@ -476,8 +476,11 @@ export function makeDenseOps({ rasterize }) {
     // depths. The next maps' are read while this one matches.
     const readGeomInputs = async (i) => {
       const entry = geomFrom.get(images[i].uuid)
+      // A map without first-pass planes is not made (depthBackend.js), and reads none: its
+      // sources' can be gone already (stores/reconstruction/depthRelease.js).
+      if (!entry) return { ph: null, srcDepth: [] }
       const [ph, srcDepth] = await Promise.all([
-        entry ? readDepthFiles(entry) : null,
+        readDepthFiles(entry),
         Promise.all(srcUuidsByImg.get(i).map(firstPassDepth)),
       ])
       // The kernel takes Float32 normals, about 30 ms of decoding a megapixel map.

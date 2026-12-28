@@ -45,6 +45,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **A stopped depth run that cannot go on no longer keeps its half-made maps in storage.** Opening the project removes the temporary files of a second pass or a filter that no run continues from; a run that can be continued keeps them.
 - **A selection edit of an edited streamed cloud keeps the cloud.** Each edit made a new one in its place, which lost its note and its place as the main cloud, and left what was made from it unmarked as outdated. Deleting every point of a streamed cloud now says that nothing would be left, and changes nothing.
 - **Undo takes back more than the last selection edit of a streamed cloud.** A second edit dropped the steps before it, so only one could be undone.
 - **A model that cannot be saved says so.** An error names the cloud that stops the save, and the saved project stays as it was; before, nothing was written and nothing was said.

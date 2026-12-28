@@ -1196,6 +1196,24 @@ describe('saved depth maps whose files are gone', () => {
     expect([await there('a.g.depth'), await there('a.depth'), store.depthMapCount]).toEqual([false, true, 3])
   })
 
+  it('opened again, lose what a run without a journal left: staged planes and orthophoto files', async () => {
+    await store.computeDepthMaps(settings)
+    await opfs.saveStagedDepthPlane('depth', 'a', await planesOf(store.depthMapsMeta[0]))
+    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('websfm')
+    const tmp = await root.getDirectoryHandle('tmp', { create: true })
+    await tmp.getDirectoryHandle('ortho-closed-tab', { create: true })
+    // Any edit of the model saves it, so that it is on disk as after the run that made it.
+    store.setRegion({ min: [-9, -9, -9], max: [9, 9, 9] })
+    await vi.waitFor(async () => expect(await opfs.loadReconstruction('depth')).toBeTruthy())
+    forgetRuns() // as in a new tab
+    await store.restore({ projectId: 'depth' })
+    await vi.waitFor(async () => {
+      expect(await opfs.getProjectFile('depth', 'depthmaps/a.g.depth.bin')).toBeNull()
+      await expect(tmp.getDirectoryHandle('ortho-closed-tab')).rejects.toThrow()
+    })
+    expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
+  })
+
   it('continues once after a worker crash, from the maps already saved', async () => {
     let crashed = false
     leaveGpu = (onEvent) => {

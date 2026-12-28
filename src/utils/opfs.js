@@ -89,6 +89,7 @@ export {
   forgetDepthMap,
   saveStagedDepthPlane,
   promoteStagedDepthPlanes,
+  removeOrphanStagedDepthPlanes,
 } from './opfs/depth.js'
 export {
   deleteExternalAll,

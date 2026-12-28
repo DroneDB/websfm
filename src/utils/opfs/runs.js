@@ -57,6 +57,19 @@ export async function loadRunJournal(projectId, stage) {
   return dir ? ((await readJson(dir, nameOf(stage))) ?? null) : null
 }
 
+/** Whether the journal file of `stage` is there, also one that cannot be read just now. */
+export async function hasRunJournal(projectId, stage) {
+  const dir = await runsDir(projectId)
+  if (!dir) return false
+  try {
+    await dir.getFileHandle(nameOf(stage))
+    return true
+  } catch (error) {
+    ignoreMissing(error)
+    return false
+  }
+}
+
 // Every journal in the project: the runs that stopped without finishing.
 export async function loadRunJournals(projectId) {
   const dir = await runsDir(projectId)

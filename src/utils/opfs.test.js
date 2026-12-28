@@ -337,12 +337,16 @@ describe('octree files', () => {
     vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: fakeLocks() })
     await opfs.saveGcps('t1', { gcps: [] }) // makes the project
     const tmp = await (await root.getDirectoryHandle('websfm')).getDirectoryHandle('tmp', { create: true })
-    for (const n of ['build-a1', 'edit-b2', 'lod-c3']) await tmp.getDirectoryHandle(n, { create: true })
-    // Another tab builds b2 (holds its lock); a1 and c3 were left by a tab that closed.
+    for (const n of ['build-a1', 'edit-b2', 'lod-c3', 'ortho-d4']) await tmp.getDirectoryHandle(n, { create: true })
+    // Another tab builds b2 (holds its lock) and an orthophoto runs; a1, c3 and d4 (the photos of
+    // an orthophoto) were left by a tab that closed.
     const release = holdLock(opfs.lodBuildLock('b2'))
+    const spill = orthoSpillFolder('e5')
+    await tmp.getDirectoryHandle(spill.name, { create: true })
     await tick()
     await opfs.pruneLodFiles('t1', () => new Set())
-    expect([...tmp.dirs.keys()]).toEqual(['edit-b2'])
+    expect([...tmp.dirs.keys()]).toEqual(['edit-b2', 'ortho-e5'])
+    await spill.remove()
     release()
     await tick()
     await opfs.pruneLodFiles('t1', () => new Set())
@@ -383,6 +387,23 @@ describe('octree files', () => {
     expect([...tmp.dirs.keys()]).toEqual([])
     expect(await late).toBe('refused')
     expect(asked).toHaveLength(1)
+  })
+})
+
+describe('staged depth planes', () => {
+  it.each([
+    ['go with no journal of a depth run', null, ['a.depth.bin']],
+    ['stay for the run that its journal continues', 'depth', ['a.depth.bin', 'a.g.depth.bin', 'b.f.cost.bin']],
+  ])('%s', async (_, stage, left) => {
+    await opfs.saveDepthPlane('s1', 'a', { depth: new ArrayBuffer(4) })
+    await opfs.saveStagedDepthPlane('s1', 'a', { depth: new ArrayBuffer(4) })
+    await opfs.saveStagedDepthPlane('s1', 'b', { cost: new ArrayBuffer(4) }, 'f')
+    if (stage) await opfs.saveRunJournal('s1', { stage, startedAt: 1 })
+    await opfs.removeOrphanStagedDepthPlanes('s1')
+    const dir = await (await opfs.getOpfsProjectDir('s1')).getDirectoryHandle('depthmaps')
+    const names = []
+    for await (const name of dir.keys()) names.push(name)
+    expect(names.sort()).toEqual(left)
   })
 })
 

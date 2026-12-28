@@ -561,6 +561,37 @@ describe('undo of a streamed cloud’s point edits', () => {
   })
 })
 
+describe('an edit of a cloud kept in its octree', () => {
+  const kept = () => ({ id: 'k', name: 'Dense', kind: 'dense', count: 4, pos: null, keptInOctree: true, lod: {} })
+  it.each([
+    ['of the points selected on the octree edits the octree', 'mask', { selection: [{ kind: 'rect' }] }, false],
+    ['of any other kind reads its arrays, and keeps the cloud as it was', 'normals', {}, true],
+  ])('%s', async (_, mode, settings, reads) => {
+    const clouds = ref([kept()])
+    const read = []
+    const editStreamedCloud = vi.fn(async () => null)
+    const { editClouds } = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      makeCloudId: () => 'new',
+      save: async () => {},
+      editStreamedCloud,
+      withCloudPoints: (list, use) => {
+        read.push(...list.map((c) => c.id))
+        return use((c) => (list.includes(c) ? { ...c, pos: new Float32Array(12) } : c))
+      },
+    })
+    editCalls.length = 0
+    await editClouds({ mode, sourceIds: ['k'], settings })
+    expect(read).toEqual(reads ? ['k'] : [])
+    expect(editStreamedCloud).toHaveBeenCalledTimes(reads ? 0 : 1)
+    expect(editCalls.map((c) => c.clouds[0].pos.length)).toEqual(reads ? [12] : [])
+    expect(clouds.value[0].pos).toBeNull()
+  })
+})
+
 describe('what an adjustment of the sparse model takes from its run', () => {
   const R = [
     [1, 0, 0],

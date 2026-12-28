@@ -95,6 +95,25 @@ describe('Build Mesh over the pool', () => {
     ])
   })
 
+  it('meshes a cloud kept in its octree from the arrays read for the run', async () => {
+    const lod = { layout: { normals: true } }
+    const kept = { id: 'd', name: 'Dense', kind: 'dense', count: 1, pos: null, keptInOctree: true, lod }
+    const arrays = { pos: new Float32Array([1, 2, 3]), col: null, nrm: new Float32Array([0, 0, 1]) }
+    const read = []
+    const { run } = setup({
+      clouds: ref([kept]),
+      meshSources: ref([kept]),
+      meshSource: ref(kept),
+      withCloudPoints: (list, use) => {
+        read.push(...list)
+        return use((c) => ({ ...c, ...arrays }))
+      },
+    })
+    await run.generateMesh(budget(12))
+    expect(read).toEqual([kept])
+    expect(pool.inputs[0].dense.pos).toEqual(arrays.pos)
+  })
+
   it('reserves the input and the solves that run at once', async () => {
     let reserved
     pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })

@@ -1,9 +1,10 @@
 import { msg } from '../../core/i18n/msg.js'
-import { markRaw, shallowRef, watch } from 'vue'
+import { markRaw, shallowRef, toRaw, watch } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import {
   buildLod as workerBuildLod,
   extractLod as workerExtractLod,
+  readLodRun as workerReadLodRun,
   exportLod as workerExportLod,
   transformLod as workerTransformLod,
   planLodEdit as workerPlanLodEdit,
@@ -19,8 +20,11 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
+import { planRuns, pointArrays, pointRange, putPoints } from '../../core/lod/extract.js'
+import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
 import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
 import { isSharedArray, postableCopy } from '../../core/bigArray.js'
+import { heldArrays } from '../../core/memLedger.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -29,7 +33,7 @@ import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
 import { memoryNotice } from '../../core/memLedger.js'
-import { freeMemory, holdMemory, releaseMemory, reserveFor, showReduced } from '../memory.js'
+import { freeMemory, holdMemory, registerHolder, releaseMemory, reserveFor, showReduced } from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool, each worker holding one tile at
@@ -658,6 +662,85 @@ export function createCloudLod({
     )
   }
 
+  // Every point of a cloud's octree in memory, in the order of its nodes, read on the
+  // pool: each worker a run of nodes into its part of the same shared arrays (copied in
+  // by this thread where the page has no shared memory). → { count, pos, col, attributes }
+  async function readCloudPoints(cloud) {
+    const pid = projectId()
+    if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
+    const lod = JSON.parse(JSON.stringify(cloud.lod))
+    const { data, hierarchy } = await lodFiles(pid, lod)
+    const source = await openCloudSource(lod, { data, hierarchy })
+    const runs = planRuns([...source.nodes.values()], POOL_SIZE)
+    source.close()
+    const Pos = positionArray(cloud)
+    const points = pointArrays(
+      lod.layout,
+      runs.reduce((n, r) => n + r.count, 0),
+      Pos,
+    )
+    const shared = isSharedArray(points.pos)
+    await Promise.all(
+      runs.map(async (run, worker) => {
+        const into = shared ? pointRange(points, run) : null
+        const wide = Pos === Float64Array
+        const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide }, { worker })
+        if (!shared) putPoints(points, part, run.at)
+      }),
+    )
+    return points
+  }
+
+  // The arrays read for the runs going on, held on the page like the project's own.
+  const read = new Set()
+  registerHolder('octreePoints', () =>
+    heldArrays(
+      [...read].flatMap((p) => [p, p.attributes]),
+      isSharedArray,
+    ),
+  )
+
+  // `use(pointsOf)` with the arrays of the clouds of `list` that are kept in their octree
+  // alone (core/lod/streamed.js isKeptInOctree), read from there for as long as it runs.
+  // pointsOf(cloud): a copy of the cloud that has them, or the cloud itself. Without such a
+  // cloud `use` is called at once. A project closed or a cloud replaced while it was read
+  // ends as a Cancel does.
+  function withCloudPoints(list, use) {
+    const kept = list.filter(isKeptInOctree)
+    return kept.length ? readFor(kept, use) : use((cloud) => cloud)
+  }
+  async function readFor(kept, use) {
+    const pid = projectId()
+    const copies = new Map() // the cloud → it with its arrays
+    const held = []
+    try {
+      for (const cloud of kept) {
+        const t0 = performance.now()
+        const { count, pos, col, attributes } = await readCloudPoints(cloud)
+        const points = { count, pos: markRaw(pos), col: col ? markRaw(col) : null, attributes: markRaw(attributes) }
+        read.add(points)
+        held.push(points)
+        // No attributes are no `attributes`, as on a cloud that has its arrays.
+        copies.set(toRaw(cloud), {
+          ...toRaw(cloud),
+          ...points,
+          attributes: Object.keys(attributes).length ? points.attributes : undefined,
+        })
+        log(
+          `"${cloud.name}": ${count.toLocaleString('en')} points read from its octree in ` +
+            `${((performance.now() - t0) / 1000).toFixed(1)} s`,
+          'info',
+          'Products',
+        )
+      }
+      if (projectId() !== pid || !kept.every((c) => clouds.value.some((x) => toRaw(x) === toRaw(c))))
+        throw new DOMException('the cloud was replaced or its project closed while it was read', 'AbortError')
+      return await use((cloud) => copies.get(toRaw(cloud)) ?? cloud)
+    } finally {
+      for (const points of held) read.delete(points)
+    }
+  }
+
   // A cloud written from its octree (a streamed cloud's export): → { blob, count }
   // `sim` (a georeference) with `crsCode` places a LAS, LAZ or E57 in the project's CRS
   // (`crsWkt` names it in an E57); `filter` ({ excludeClasses, region }) keeps only the
@@ -896,6 +979,7 @@ export function createCloudLod({
         derived: true,
         basedOn: [stampOf(source)],
         ...(source.imported ? { imported: true } : {}),
+        ...(source.keptInOctree ? { keptInOctree: true } : {}),
         cameras: markRaw(new Map()),
         count: meta.points,
         pos: null,
@@ -926,6 +1010,7 @@ export function createCloudLod({
     importStreamedCloud,
     importCopcCloud,
     extractCloudPoints,
+    withCloudPoints,
     exportCloudLod,
     exportCloudTiles,
     editStreamedCloud,

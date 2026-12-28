@@ -1181,6 +1181,8 @@ export const buildLod = streamingOp('buildLod')
 // Points of an octree into memory (core/lod/extract.js): { lod, data: File, hierarchy:
 // File, box?, maxPoints?, minSpacing?, classes?, fields? } → { cloud, plan }.
 export const extractLod = streamingOp('extractLod')
+// One run of a whole read of an octree into (shared) arrays (core/lod/extract.js planRuns).
+export const readLodRun = streamingOp('readLodRun')
 
 // A streamed cloud to a LAS / binary PLY / XYZ file, node by node
 // (core/lod/exportStream.js): { lod, data, hierarchy, format, color } → { blob, count }.

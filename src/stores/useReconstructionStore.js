@@ -708,6 +708,7 @@ export const useReconstructionStore = registerProjectStore(
       activeRegion,
       // Created just below; resolved when a mesh run starts.
       withLodBuildsHeld: (...args) => withLodBuildsHeld(...args),
+      withCloudPoints: (...args) => withCloudPoints(...args),
     })
 
     // Level-of-detail octrees of big clouds (reconstruction/cloudLod.js).
@@ -718,6 +719,7 @@ export const useReconstructionStore = registerProjectStore(
       importStreamedCloud,
       importCopcCloud,
       extractCloudPoints,
+      withCloudPoints,
       exportCloudLod,
       exportCloudTiles,
       editStreamedCloud,
@@ -762,6 +764,7 @@ export const useReconstructionStore = registerProjectStore(
       upsertSparseCloud,
       sensors,
       extractCloudPoints,
+      withCloudPoints,
       editStreamedCloud,
       // Created below with the sparse run; resolved when an edit runs.
       surveyConstraintInput: (opts) => surveyConstraintInput(opts),
@@ -890,6 +893,7 @@ export const useReconstructionStore = registerProjectStore(
       sparseCameras,
       withPreviewUrl,
       extractCloudPoints,
+      withCloudPoints,
       validGeoref,
       clouds,
       withLodBuildsHeld,
@@ -1051,6 +1055,8 @@ export const useReconstructionStore = registerProjectStore(
       importStreamedCloud,
       importCopcCloud,
       exportCloudLod,
+      // The arrays of a cloud kept in its octree, for as long as a reader runs (cloudLod.js).
+      withCloudPoints,
       // Delete the octree files no cloud and no undo step names (cloudLod.js).
       pruneLod,
       exportCloudTiles,

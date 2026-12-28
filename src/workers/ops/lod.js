@@ -5,7 +5,7 @@ import { openLasStream } from '../../core/io/lasStream.js'
 import { blobSource, blobChunks } from '../../utils/blobParts.js'
 import { openCloudSource, isCopcLod } from '../../core/lod/cloudSource.js'
 import { readCopcMeta } from '../../core/lod/copc.js'
-import { planExtract, extractPoints } from '../../core/lod/extract.js'
+import { planExtract, extractPoints, pointArrays, readRun } from '../../core/lod/extract.js'
 import { transferList } from '../../core/bigArray.js'
 import { lodToLas, lodToText, lodToE57, lasPlanFor, newTally } from '../../core/lod/exportStream.js'
 import { lodToCopc, copcBlob, lodWkt } from '../../core/lod/copcWrite.js'
@@ -504,6 +504,21 @@ export function makeLodOps({ lazCodec = null } = {}) {
     return { result: { cloud, plan: { ...summary, nodes: nodes.length } }, transfer }
   }
 
+  // One run of a whole read (core/lod/extract.js planRuns) into `into`, views of shared
+  // arrays; without them into arrays of its own, returned.
+  // input { lod, data, hierarchy, run, into?, wide (Float64 positions) } → the arrays
+  async function readLodRun([{ lod, data, hierarchy, run, into = null, wide = false }]) {
+    const reader = await openSource(lod, { data, hierarchy })
+    try {
+      const points = into ?? pointArrays(lod.layout, run.count, wide ? Float64Array : Float32Array)
+      await readRun(reader, run, points)
+      if (into) return { result: null }
+      return { result: points, transfer: transferList([points.pos, points.col, ...Object.values(points.attributes)]) }
+    } finally {
+      reader.close()
+    }
+  }
+
   // A streamed cloud to a file, node by node (core/lod/exportStream.js).
   // input { lod, data: File, hierarchy: File, format: 'las' | 'laz' | 'copc' | 'e57' | 'ply' |
   // 'ply-ascii' | 'xyz', color, filter?: { excludeClasses, region }, name?, crsWkt? }
@@ -743,6 +758,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
   return {
     buildLod,
     extractLod,
+    readLodRun,
     exportLod,
     transformLod,
     importCopc,

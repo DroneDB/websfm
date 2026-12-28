@@ -4,7 +4,15 @@ import { cloudBounds } from '../products/cloudEdit.js'
 // memory, imported straight into its level-of-detail octree. It has `lod` and a
 // count but no resident points (`pos` null), so a tool that needs every point in
 // memory must leave it out, or refuse it with this reason.
-export const isStreamed = (c) => c?.kind === 'dense' && !c.pos && !!c.lod
+export const isStreamed = (c) => c?.kind === 'dense' && !c.pos && !!c.lod && !c.keptInOctree
+
+// A dense cloud whose points are kept in its octree alone though they fit memory: what
+// needs them reads them for as long as it runs (the store's withCloudPoints). It is not
+// streamed: every tool of a cloud in memory takes it.
+export const isKeptInOctree = (c) => c?.kind === 'dense' && !c.pos && !!c.lod && !!c.keptInOctree
+
+// Whether a cloud has a normal a point, in memory or in its octree.
+export const hasNormals = (c) => c?.nrm?.length >= 3 * c?.count || (isKeptInOctree(c) && !!c.lod.layout?.normals)
 
 export const streamedRefusal = (c, tool) =>
   `${tool}: "${c?.name ?? 'cloud'}" is streamed from its octree ` +

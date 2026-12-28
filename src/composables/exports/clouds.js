@@ -1,6 +1,6 @@
 import { crsWkt } from '../../core/crsRegistry.js'
 import { toRaw } from 'vue'
-import { isStreamed } from '../../core/lod/streamed.js'
+import { isStreamed, isKeptInOctree } from '../../core/lod/streamed.js'
 import { useReconstructionStore } from '../../stores/useReconstructionStore.js'
 import {
   exportCloudFile,
@@ -102,11 +102,15 @@ function logExportFrame(log, what, frame) {
 // The file of a point cloud (`format`: ply, ply-ascii, las, las14, laz, copc, xyz, e57),
 // for a download or a publication. `region`: keep only the points inside it (null: all).
 // `signal`: ends a wait for the cloud's octree. → Blob
-export async function cloudFileBlob(
-  cloud,
-  { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null },
-  { exportSimilarity, log, signal = null },
-) {
+export async function cloudFileBlob(cloud, options, context) {
+  // A cloud kept in its octree alone is read for the file: the writers of the arrays do
+  // what the octree's cannot.
+  if (isKeptInOctree(cloud))
+    return useReconstructionStore().withCloudPoints([cloud], (pointsOf) =>
+      cloudFileBlob(pointsOf(cloud), options, context),
+    )
+  const { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null } = options
+  const { exportSimilarity, log, signal = null } = context
   const filtering = excludeClasses.length > 0 || !!region
   // A streamed cloud (core/lod/streamed.js) is written from its octree, node by node,
   // in its own coordinates (an imported LAS's own quantisation and projection).
@@ -647,7 +651,12 @@ export function createCloudExports({
     }
 
     const raw =
-      cloud.kind === 'dense' ? { count: cloud.count, pos: cloud.pos, col: cloud.col } : cloud.points.flatCopy()
+      cloud.kind === 'dense'
+        ? await useReconstructionStore().withCloudPoints([cloud], (pointsOf) => {
+            const { count, pos, col } = pointsOf(cloud)
+            return { count, pos, col }
+          })
+        : cloud.points.flatCopy()
     // Georeference first: a tileset is only placeable in the project CRS.
     const src = toFlatCloud(prepareCloudForExport(raw, { sim: g?.sim ?? null, cell: 0, onLog: log }))
 

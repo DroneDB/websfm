@@ -48,6 +48,8 @@ export function createMeshRun({
   upsertMeshCloud,
   // As in productRuns.js: it may wait, so the run reads its inputs before it.
   withLodBuildsHeld = (step) => step(),
+  // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
+  withCloudPoints = (_, use) => use((cloud) => cloud),
 }) {
   // Build Mesh ▸ Auto depth's inputs for the dialog (core/products/mesh.js meshDepthBasis):
   // a strided sample of the source, clipped by the Region as generateMesh clips it, with
@@ -95,15 +97,26 @@ export function createMeshRun({
   // step's working memory.
   // `heldWithin`: a budget that is one step's working memory has never been the tiles' alone.
   // The texture's it has been, so that keeps what a run of its own would get.
+  // A source kept in its octree is read before the step takes its allowance, and held on the
+  // page meanwhile, as the arrays of a cloud in memory are.
   const generateMesh = (settings = {}, onProgress) => {
-    const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
-    const options = { source: 'Products', heldWithin: true, takesFree: true }
-    return withMemoryStep('mesh', settings, options, (step) =>
-      runMesh(step, { memBudgetBytes, ramBudgetBytes }, onProgress),
-    )
+    const source = pickSource(settings.sourceId)
+    return withCloudPoints(source ? [source] : [], (pointsOf) => {
+      const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
+      const options = { source: 'Products', heldWithin: true, takesFree: true }
+      return withMemoryStep('mesh', settings, options, (step) =>
+        runMesh(step, { memBudgetBytes, ramBudgetBytes }, pointsOf, onProgress),
+      )
+    })
   }
 
-  async function runMesh(step, textureBudget, onProgress) {
+  // The cloud a mesh run takes: `sourceId`'s when given, else `meshSource`.
+  function pickSource(sourceId) {
+    const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
+    return pick ? (clouds.value.find((c) => c.id === pick.id) ?? null) : null
+  }
+
+  async function runMesh(step, textureBudget, pointsOf, onProgress) {
     const tRun = performance.now()
     // replaceMain: Mesh ▸ Replace the main mesh (where the mesh goes, not how it is built).
     // texture: Texture Mesh's run settings (Build Mesh ▸ Texture), or null for vertex
@@ -112,8 +125,8 @@ export function createMeshRun({
     // The budget is this run's alone: the mesh's record keeps the settings without it.
     const meshSettings = withoutBudget(given)
     const texture = textureAsked && { ...textureAsked, ...budgetWithin(step.settings), ...textureBudget }
-    const pick = sourceId != null ? meshSources.value.find((s) => s.id === sourceId) : meshSource.value
-    const dense = pick ? clouds.value.find((c) => c.id === pick.id) : null
+    const record = pickSource(sourceId)
+    const dense = record && pointsOf(record)
     if (!dense?.count) {
       log(
         sourceId != null

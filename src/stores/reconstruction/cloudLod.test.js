@@ -1,9 +1,18 @@
 import { describe, it, expect, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 
-const worker = vi.hoisted(() => ({ buildLod: null, extractLod: null, run: null, filesMissing: true, pool: 1 }))
+const worker = vi.hoisted(() => ({
+  buildLod: null,
+  extractLod: null,
+  readLodRun: null,
+  run: null,
+  filesMissing: true,
+  files: null, // by name, where a test reads an octree
+  pool: 1,
+}))
 vi.mock('../../utils/opfs.js', () => ({
-  loadLodFile: vi.fn(async () => {
+  loadLodFile: vi.fn(async (_, name) => {
+    if (worker.files) return worker.files[name]
     if (!worker.filesMissing) return {}
     const e = new Error('not found')
     e.name = 'NotFoundError'
@@ -26,6 +35,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   releaseLodSource: vi.fn(async () => true),
   buildLod: (...args) => worker.buildLod(...args),
   extractLod: (...args) => worker.extractLod(...args),
+  readLodRun: (...args) => worker.readLodRun(...args),
   isAbort: (err) => err?.name === 'AbortError',
   runSignal: () => worker.run.signal,
 }))
@@ -37,6 +47,10 @@ const { toasts } = await import('../../composables/useToasts.js')
 const { planTiledEdit } = await import('../../core/lod/transform.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
+const { makeLodOps } = await import('../../workers/ops/lod.js')
+const { planExtract, extractPoints } = await import('../../core/lod/extract.js')
+const { memoryOctree } = await import('../../core/lod/octree.testutil.js')
+const { bigArrayCaps, setBigArrayCaps, isSharedArray } = await import('../../core/bigArray.js')
 const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
 const { createWorkflow } = await import('../../core/workflow.js')
 
@@ -54,6 +68,58 @@ function setup(cloud) {
   })
   return { clouds, log, store }
 }
+
+describe('the arrays of a cloud kept in its octree', () => {
+  const n = 30_000
+  const pos = Float32Array.from({ length: 3 * n }, (_, i) => ((i * 7919) % 1000) / 8)
+  const col = Uint8Array.from({ length: 3 * n }, (_, i) => i % 251)
+  const classification = Uint8Array.from({ length: n }, (_, i) => i % 7)
+
+  it.each([
+    ['into shared memory', true],
+    ['on a page without shared memory', false],
+  ])('are every point in the order of the nodes, read on the pool %s', async (_, shared) => {
+    const octree = await memoryOctree({ count: n, pos, col, attributes: { classification } }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.pool = 3
+    const workers = []
+    worker.readLodRun = async (input, { worker: w }) => {
+      workers.push(w)
+      return (await makeLodOps().readLodRun([input], {})).result
+    }
+    setBigArrayCaps(shared ? null : { ...bigArrayCaps(), shared: false })
+    try {
+      const { clouds, store } = setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+      const [got, held] = await store.withCloudPoints([clouds.value[0]], (pointsOf) => [
+        pointsOf(clouds.value[0]),
+        memory.pageHeld().bytes,
+      ])
+      const source = await octree.open()
+      const whole = await extractPoints(source, planExtract(source.nodes, lod), lod)
+      expect(isSharedArray(got.pos)).toBe(shared)
+      expect(got.pos).toEqual(Float32Array.from(whole.pos))
+      expect(got.col).toEqual(whole.col)
+      expect(got.attributes).toEqual(whole.attributes)
+      expect(workers).toEqual([0, 1, 2])
+      // Held on the page while it is read from, and not afterwards. A shared memory is
+      // whole pages.
+      const bytes = shared ? got.pos.buffer.byteLength : 16 * n
+      expect(bytes).toBeGreaterThanOrEqual(16 * n)
+      expect(held - memory.pageHeld().bytes).toBe(bytes)
+    } finally {
+      setBigArrayCaps()
+      Object.assign(worker, { files: null, pool: 1 })
+    }
+  })
+
+  it('are those of the cloud itself where it holds them, without a wait', () => {
+    const { clouds, store } = setup({ id: 'c', kind: 'dense', count: 2, pos: new Float32Array(6), lod })
+    let got = null
+    store.withCloudPoints([clouds.value[0]], (pointsOf) => (got = pointsOf(clouds.value[0])))
+    expect(got).toBe(clouds.value[0])
+  })
+})
 
 describe('openCloudLod with unreadable octree files', () => {
   it('drops the octree of a resident cloud so it is drawn whole and rebuilt', async () => {

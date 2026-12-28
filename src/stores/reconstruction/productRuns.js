@@ -15,7 +15,7 @@ import { gridGeometry } from '../../core/products/surface.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { photoGsd } from '../../core/products/photoGsd.js'
 import { pointView } from '../../core/products/pointView.ts'
-import { isStreamed } from '../../core/lod/streamed.js'
+import { isStreamed, isKeptInOctree } from '../../core/lod/streamed.js'
 import { regionContains } from '../../core/products/region.js'
 import {
   generateDem as workerGenerateDem,
@@ -106,6 +106,8 @@ export function createProductRuns({
   // Runs a step with no octree build beside it (cloudLod.js). It may wait first, so a step
   // reads what it works on before it, and the user's clicks meanwhile change nothing.
   withLodBuildsHeld = (step) => step(),
+  // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
+  withCloudPoints = (_, use) => use((cloud) => cloud),
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
   // logged as one, the status back to idle — not an error.
@@ -142,6 +144,9 @@ export function createProductRuns({
       ? src.count * DEM_POINT_BYTES + DEM_ONE_BLOCK_BYTES
       : src.count * DEM_STAGE_BYTES_PER_POINT
     const fitsMemory = src.count <= MAX_FLOAT64_XYZ_POINTS && stageBytes <= budgetBytes
+    const classesKnown =
+      !!src.attributes?.classification ||
+      (isKeptInOctree(src) && !!src.lod.layout?.attributes?.some((a) => a.name === 'classification'))
     const fromOctree =
       isStreamed(src) ||
       (!fitsMemory &&
@@ -149,7 +154,7 @@ export function createProductRuns({
         // Only a saved project has where to build an octree.
         isPersisting() &&
         src.kind === 'dense' &&
-        (!classified || !!src.attributes?.classification))
+        (!classified || classesKnown))
     return { budgetBytes, fromOctree, maxPoints: Math.floor((budgetBytes * 3) / 4 / DEM_POINT_BYTES) }
   }
 
@@ -183,10 +188,18 @@ export function createProductRuns({
     )
   }
 
-  const generateDem = (settings = {}, onProgress) =>
-    withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress))
+  // A cloud kept in its octree alone that the run grids from memory is read before the
+  // step takes its allowance, and held on the page meanwhile, as a cloud in memory is.
+  const generateDem = (settings = {}, onProgress) => {
+    const classes = demPointClasses(settings)
+    const cloud = (classes ? groundSource.value : demSource.value)?.cloud
+    const whole = isKeptInOctree(cloud) && !demStagePlan(cloud, stepSettings(settings), !!classes).fromOctree
+    return withCloudPoints(whole ? [cloud] : [], (pointsOf) =>
+      withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, pointsOf)),
+    )
+  }
 
-  async function runDemStage(step, onProgress) {
+  async function runDemStage(step, onProgress, pointsOf) {
     const settings = step.settings
     const tRun = performance.now()
     const sparse = mainSparseCloud.value
@@ -200,8 +213,8 @@ export function createProductRuns({
       return
     }
     // Single source of truth for "which cloud" — the same getter the modal shows.
-    const source = classes ? groundSource.value : demSource.value
-    if (!source) {
+    const picked = classes ? groundSource.value : demSource.value
+    if (!picked) {
       log(
         classes
           ? `${label}: classify the points of a dense cloud first (Tools ▸ Point Cloud ▸ Classify points)`
@@ -211,6 +224,8 @@ export function createProductRuns({
       )
       return
     }
+    // The picked cloud, with its arrays where they were read for this run.
+    const source = { ...picked, cloud: pointsOf(picked.cloud) }
     const src = source.cloud
     log(
       `DEM: source is the ${source.kind} cloud` +
@@ -569,8 +584,10 @@ export function createProductRuns({
         return null
       }
     } else if (cloud) {
-      const srcPos = cloud.kind === 'dense' ? cloud.pos : cloud.points?.pos
-      if (srcPos) ({ pos, n } = strided(srcPos, total))
+      await withCloudPoints([cloud], (pointsOf) => {
+        const srcPos = cloud.kind === 'dense' ? pointsOf(cloud).pos : cloud.points?.pos
+        if (srcPos) ({ pos, n } = strided(srcPos, total))
+      })
     }
     // A mesh surface with no cloud to sample: its own vertices place the frame.
     if (!n && id === 'mesh' && meshCloud.value?.pos) {
@@ -1311,7 +1328,8 @@ export function createProductRuns({
   async function demSample(src, classes) {
     const r = src.imported ? null : activeRegion()
     const inRegion = r ? (x, y, z) => regionContains(r, x, y, z) : null
-    if (isStreamed(src)) {
+    // A cloud with no arrays (streamed, or kept in its octree) is sampled by the octree.
+    if (!src.pos && src.lod) {
       if (!extractCloudPoints) return null
       const { cloud: flat, plan } = await extractCloudPoints(src, {
         classes,

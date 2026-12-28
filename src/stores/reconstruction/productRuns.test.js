@@ -323,6 +323,27 @@ describe('the source of a DEM', () => {
     expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })
   })
 
+  it('grids a cloud kept in its octree from the arrays read for the run', async () => {
+    workerGenerateDem.mockClear()
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const cloud = { id: 'c', kind: 'dense', count: 10, pos: null, keptInOctree: true, lod: {} }
+    const extract = vi.fn()
+    const withCloudPoints = vi.fn((list, use) => use((c) => (list.includes(c) ? { ...c, ...flatCloud(10) } : c)))
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count: cloud.count },
+      extract,
+      overrides: {
+        effectiveFrameSpec: async () => local,
+        putRasterProduct: (r) => ({ ...r, name: 'DEM' }),
+        withCloudPoints,
+      },
+    })
+    await runs.generateDem({})
+    expect(withCloudPoints.mock.calls[0][0]).toEqual([cloud])
+    expect(extract).not.toHaveBeenCalled()
+    expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: flatCloud(10).pos, count: 10 })
+  })
+
   it('says that an Auto cell is made from part of the points', async () => {
     workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
     const cloud = { id: 'c', kind: 'dense', count: 100_000_000, pos: new Float32Array(3) }

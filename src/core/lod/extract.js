@@ -9,7 +9,8 @@
 
 import { MAX_FLOAT64_XYZ_POINTS, POS_CHUNK_POINTS } from '../bufferLimit.js'
 import { nodeCube } from './octree.js'
-import { sharedArray } from '../bigArray.js'
+import { arrayOfType } from './nodeCodec.js'
+import { sharedArray, sharedArrays } from '../bigArray.js'
 
 const intersects = (cube, box) =>
   [0, 1, 2].every(
@@ -182,4 +183,75 @@ function compactNode(pts, keep, { wantCol, attrs, xyz = true }) {
     for (const a of attrs) attributes[a.name][k] = pts.attributes[a.name][i]
   }
   return { count: n, pos, col, attributes }
+}
+
+// ── A whole read by several workers ──
+// Every point of an octree in the order extractPoints reads them, that of the hierarchy's
+// nodes, each node's place known from the counts before it: several workers fill their
+// parts of the same arrays.
+
+/**
+ * The nodes cut into at most `parts` runs of about equal points.
+ * → [{ from, to (places in `nodes`), at (the run's first point), count }]
+ */
+export function planRuns(nodes, parts) {
+  const total = nodes.reduce((n, node) => n + node.count, 0)
+  const runs = []
+  let from = 0,
+    at = 0,
+    count = 0
+  nodes.forEach((node, i) => {
+    count += node.count
+    if (at + count < (total * (runs.length + 1)) / parts && i < nodes.length - 1) return
+    if (count) runs.push({ from, to: i + 1, at, count })
+    from = i + 1
+    at += count
+    count = 0
+  })
+  return runs
+}
+
+/**
+ * Empty arrays for `count` points of an octree of `layout`, positions of type `Pos`, in
+ * shared memory where the page has it. → { count, pos, col: Uint8Array | null, attributes }
+ */
+export function pointArrays(layout, count, Pos) {
+  const attrs = layout.attributes ?? []
+  const [pos, col, ...values] = sharedArrays(
+    [[Pos, 3 * count], [Uint8Array, layout.colour ? 3 * count : 0], ...attrs.map((a) => [arrayOfType(a.type), count])],
+    { minBytes: 0 },
+  )
+  return {
+    count,
+    pos,
+    col: layout.colour ? col : null,
+    attributes: Object.fromEntries(attrs.map((a, k) => [a.name, values[k]])),
+  }
+}
+
+/** The arrays of points [at, at + count) of `points`, as views of the same memory. */
+export function pointRange({ pos, col, attributes }, { at, count }) {
+  return {
+    count,
+    pos: pos.subarray(3 * at, 3 * (at + count)),
+    col: col?.subarray(3 * at, 3 * (at + count)) ?? null,
+    attributes: Object.fromEntries(Object.entries(attributes).map(([k, a]) => [k, a.subarray(at, at + count)])),
+  }
+}
+
+/** `part` (a run read on its own) into `points` from point `at` on. */
+export function putPoints(points, part, at) {
+  points.pos.set(part.pos, 3 * at)
+  points.col?.set(part.col, 3 * at)
+  for (const [name, values] of Object.entries(points.attributes)) values.set(part.attributes[name], at)
+}
+
+/** Reads a run's nodes of `reader` (core/lod/cloudSource.js) into `into`, from its start. */
+export async function readRun(reader, { from, to }, into) {
+  let o = 0
+  for (const node of [...reader.nodes.values()].slice(from, to)) {
+    const part = await reader.read(node, { as: 'absolute' })
+    putPoints(into, part, o)
+    o += part.count
+  }
 }

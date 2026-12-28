@@ -74,3 +74,26 @@ export function mergeDepthSummaries(parts, { totalMs, nImages }) {
     budgetBytes: sums('budgetBytes'),
   }
 }
+
+/**
+ * The parts of one pass over the depth maps, run one after another (a run that went back to
+ * the GPU ends a pass early and runs the rest), as one result: counts summed, medians over
+ * every image, and the most memory and maps in flight of any part.
+ */
+export function joinDepthParts(parts) {
+  if (parts.length === 1) return parts[0]
+  const most = (key) => Math.max(...parts.map((p) => p.summary?.[key] ?? 0))
+  const totalMs = parts.reduce((s, p) => s + (p.summary?.totalMs ?? 0), 0)
+  return {
+    maps: [],
+    summary: {
+      ...mergeDepthSummaries(parts, { totalMs, nImages: parts[0].summary?.nImages }),
+      workers: most('workers') || 1,
+      inFlight: most('inFlight') || 1,
+      projectedPeakBytes: most('projectedPeakBytes'),
+      budgetBytes: most('budgetBytes'),
+    },
+    perImage: parts.flatMap((p) => p.perImage ?? []),
+    loopShare: parts.at(-1).loopShare,
+  }
+}

@@ -23,12 +23,28 @@ export const depthThreads = (settings) =>
 // A line about a failure of the GPU: the page logs it as one that a problem report lists.
 export const fallback = (emit, text) => emit('fallback', [text, 'warn'])
 
-// The rest of the run goes on on the CPU; the page is told once, with the cause.
-export function leaveGpu(bk, cause, emit) {
+// The rest of the run goes on on the CPU; the page is told once, with the cause, and with
+// `returns` where the run goes back once the browser gives a GPU again (gpuIsBack).
+export function leaveGpu(bk, cause, emit, returns = false) {
   bk.backend = undefined
   if (bk.left) return
   bk.left = cause
-  emit('leftGpu', [cause])
+  bk.waits = returns
+  emit('leftGpu', [cause, returns])
+}
+
+// A run that waits for the GPU it lost asks the browser for one between its maps, here, where
+// the device is: a message would wait behind maps that keep the worker busy for minutes each.
+// It waits for the answer, which is an event, so that a GPU that is given costs no map; a
+// refusal comes at once, and the wait ends with the limit of a request (gpu/device.js). A
+// Cancel ends the worker. → true once the browser gave a GPU, which the page is told: the pass
+// ends there.
+export async function gpuIsBack(bk, emit) {
+  if (!bk.waits) return false
+  const state = await ensureDevice({ again: true })
+  if (!state || gpuBroken.has(state.device)) return false
+  emit('gpuBack', [])
+  return true
 }
 
 // The backend a run starts on, logged: `backend` the GPU depth-map function or undefined
@@ -37,8 +53,8 @@ export function leaveGpu(bk, cause, emit) {
 // changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
 // `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
 // `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
-// timed for the page.
-export async function chooseDepthBackend(settings, emit, leftGpu = null) {
+// timed for the page. `waits`: the run waits for the GPU it left (gpuIsBack).
+export async function chooseDepthBackend(settings, emit, leftGpu = null, waits = false) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
   const bk = {
     backend: undefined,
@@ -48,6 +64,7 @@ export async function chooseDepthBackend(settings, emit, leftGpu = null) {
     gpuMaps: 0,
     byGpu: 0,
     left: leftGpu,
+    waits,
     timed: false,
   }
   if (settings.useGpu) {
@@ -157,9 +174,9 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
 // again on the CPU and keeps the rest of the run there. `job` is the map: its frame and
 // sources, the hooks for its log and progress, `settingsFor(backend)` its settings on
 // either backend, and `geomInputs` (the geometric pass: its first-pass planes and the
-// sources' depths). `lost(err)`: the device was lost, true when this map is computed again,
-// within the lower limit of a new plan (depthVram.js); its settings then carry that plan
-// (`gpuPlan`). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
+// sources' depths). `lost(err)`: the device was lost, true when this map is computed again
+// by what the run has from here (depthVram.js): a new device, within the lower limit of a new
+// plan, which its settings then carry (`gpuPlan`), or the CPU. → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
 // for the next map. The first map that ran wholly on the CPU of a run that left the GPU is
 // timed for the page.
 export async function depthMapOnBackend(bk, job) {
@@ -177,7 +194,7 @@ export async function depthMapOnBackend(bk, job) {
   const onGpu = gpuRan && ((gray, w, h, K, srcs, opts) => gpuRan(gray, w, h, K, srcs, { ...opts, plan: gpuPlan }))
   let dm
   let gpuFailed = false // this map failed on the GPU (gpuErrorOn)
-  // Ends: a second loss soon after is no reason to go on, and each other halves the limit.
+  // Ends: each loss halves the limit or takes the run off the GPU.
   const again = (err) => !!err?.deviceLost && !!job.lost?.(err)
   if (geomInputs) {
     const { ph, srcDepth } = await geomInputs()

@@ -284,7 +284,7 @@ describe('computeDepthMapGPU with a device that answers', () => {
     expect([bk.backend, bk.gpuFallbacks]).toEqual([computeDepthMapGPU, 0])
   })
 
-  it('takes the next map to the new device after a second loss soon after', async () => {
+  it('computes the map on the CPU at once at a second loss soon after, and the maps after it too', async () => {
     const devices = [fakeState(), fakeState(), fakeState()]
     let lost = 0
     ensureDevice.mockImplementation(async () => devices[lost].state)
@@ -307,9 +307,9 @@ describe('computeDepthMapGPU with a device that answers', () => {
       fake.lose()
     }
     await first
-    expect([cpuMaps.length, bk.backend]).toEqual([1, computeDepthMapGPU])
+    expect([cpuMaps.length, bk.backend]).toEqual([1, undefined])
     await mapOf(2)
-    expect([cpuMaps.length, devices[2].calls]).toEqual([1, 1])
+    expect([cpuMaps.length, devices[2].calls]).toEqual([2, 0])
   })
 
   // Half of the sources look from the side and half from below, from near ground to far: a tile's crops

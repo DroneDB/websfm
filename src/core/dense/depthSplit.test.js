@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from './depthSplit.js'
+import { contiguousChunks, depthWorkerCount, filterSplit, joinDepthParts, mergeDepthSummaries } from './depthSplit.js'
 
 it('uses the pool, but keeps a few maps per worker and stays in the memory budget', () => {
   const base = { poolSize: 8, budget: 6e9, perWorkerBytes: 50e6 }
@@ -45,6 +45,25 @@ it("merges the workers' summaries as one run would report them", () => {
     budgetBytes: 2000,
     settings: { maxDim: 600 },
   })
+})
+
+it('joins the parts of one pass, run one after another: counts summed, the most of the memory', () => {
+  const part = (nMaps, ms, peak) => ({
+    summary: { nMaps, nImages: nMaps + 1, totalMs: 10, projectedPeakBytes: peak, budgetBytes: 1000, inFlight: 1 },
+    perImage: ms.map((v) => ({ ms: v })),
+    loopShare: nMaps / 10,
+  })
+  const joined = joinDepthParts([part(2, [10, 30], 300), part(1, [20], 100)])
+  expect(joined.summary).toMatchObject({
+    nMaps: 3,
+    nImages: 3,
+    totalMs: 20,
+    medianMsPerImage: 20,
+    projectedPeakBytes: 300,
+    budgetBytes: 1000,
+    workers: 1,
+  })
+  expect([joined.perImage.length, joined.loopShare]).toEqual([3, 0.1])
 })
 
 describe('filterSplit', () => {

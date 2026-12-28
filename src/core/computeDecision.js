@@ -51,6 +51,7 @@ export const REASONS = Object.freeze({
   noRate: 'no-rate', // neither measured a rate in its time limit
   onlyRate: 'only-rate', // the other did not finish its unit in the time limit
   gpuFaster: 'gpu-faster',
+  gpuBack: 'gpu-back', // a run that began without the GPU it had lost, and then got one
   cpuFaster: 'cpu-faster',
   equalRates: 'equal-rates',
   keptChoice: 'kept-choice', // measured with another number of workers: as it was made

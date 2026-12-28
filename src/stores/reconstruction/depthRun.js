@@ -35,6 +35,8 @@ import {
   computeDepthMaps as workerComputeDepthMaps,
   depthAck as workerDepthAck,
   depthBackend as workerDepthBackend,
+  depthGpuAgain as workerDepthGpuAgain,
+  depthStop as workerDepthStop,
   measureDepthMaps as workerMeasureDepthMaps,
   POOL_SIZE,
   cancelRun,
@@ -49,7 +51,13 @@ import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import { depthPreflight, sizeOfMaps } from '../../core/dense/depthPreflight.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes, workingPixels } from '../../core/dense/memBudget.js'
-import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from '../../core/dense/depthSplit.js'
+import {
+  contiguousChunks,
+  depthWorkerCount,
+  filterSplit,
+  joinDepthParts,
+  mergeDepthSummaries,
+} from '../../core/dense/depthSplit.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -67,7 +75,7 @@ import { roughDuration, timeFor } from '../../core/runTimes.js'
 import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
-import { decisionText } from '../stepDecision.js'
+import { decisionText, machineFor } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
 import { createFirstPassRelease } from './depthRelease.js'
 
@@ -435,7 +443,7 @@ export function createDepthRun({
         )
       // Packed typed arrays, transferred (core/dense/sparseInput.js) — not an object
       // plus a views array per point, structured-cloned.
-      const sparse = packSparseForDense(cloud.points)
+      let sparse = packSparseForDense(cloud.points)
 
       // The image's depth preview (display PNG), then drop it from the map.
       let previews = 0
@@ -489,11 +497,12 @@ export function createDepthRun({
       // holds that stage's memory. Before the backend below, never after it: the GPU device
       // it prepares lives in its worker.
       endIdleWorkers()
-      const info = await workerDepthBackend(0, { gpu: !!settings.useGpu })
+      // A continued run that waited for its GPU asks a new worker as one that lost a device.
+      let info = await workerDepthBackend(0, { gpu: !!settings.useGpu, again: !!journal?.gpuAway })
       const useGpu = !!(settings.useGpu && info.gpu)
       // What the maps plan with on the GPU: its limits, and its memory, measured once for a
       // computer. A limit that a lost device lowered holds for a continued run too.
-      const depthGpu = await createGpuRunLimits({ useGpu, log, source: 'Dense' })
+      let depthGpu = await createGpuRunLimits({ useGpu, log, source: 'Dense' })
       depthGpu.keep(journal?.vramLimit)
       // Smaller tiles than the run's own, for want of GPU memory: they can change the maps.
       const saySmallerTiles = ({ tilePx, over, needBytes, limitBytes }, limits) => {
@@ -816,23 +825,24 @@ export function createDepthRun({
       // Where the maps that a stopped run still has to compute fit at its size, by what the
       // worker refuses a pass by: { gpu, cpu, refusal }. A continued run never changes the size
       // and drops no map: where it fits nowhere it is refused, before anything is changed.
-      const roomForRest = (method) => {
+      // The tightest of the passes that are left, on the GPU or the CPU.
+      const restOn = (method, onGpu) => {
         const saved = new Set(journal.done.map((m) => m.uuid)),
           final = new Set(journal.kept)
         const passes = [
           mapsWithout(saved, final),
           ...(journal.phase === 'pass1' && method === 'full' ? [mapsWithout(final)] : []),
         ]
-        const worst = (onGpu) => {
-          const { resolved, gpu } = planFor(method, onGpu)
-          // The GPU's texture side can lower the size, and its memory hold no tile of it: then the
-          // run does not fit there. A smaller tile is no reason to leave it, as in one run.
-          if (gpu?.tooSmall || (journal.maxDim > 0 && resolved.maxDim !== journal.maxDim))
-            return { over: true, need: Infinity }
-          return tightestPass(passes, { ...resolved, streamMaps: true }, onGpu)
-        }
-        const gpu = useGpu ? worst(true) : null,
-          cpu = worst(false)
+        const { resolved, gpu } = planFor(method, onGpu)
+        // The GPU's texture side can lower the size, and its memory hold no tile of it: then the
+        // run does not fit there. A smaller tile is no reason to leave it, as in one run.
+        if (gpu?.tooSmall || (journal.maxDim > 0 && resolved.maxDim !== journal.maxDim))
+          return { over: true, need: Infinity }
+        return tightestPass(passes, { ...resolved, streamMaps: true }, onGpu)
+      }
+      const roomForRest = (method) => {
+        const gpu = useGpu ? restOn(method, true) : null,
+          cpu = restOn(method, false)
         const least = gpu?.over && gpu.need < cpu.need ? gpu : cpu
         const refusal = () => step.refusal(least.need, 'depthContinue', least.available)
         if ((!gpu || gpu.over) && cpu.over) throw refusal()
@@ -871,6 +881,8 @@ export function createDepthRun({
       const plan = planFor(method, onGpu)
       const { resolved } = plan
       if (plan.gpu) depthGpu.leave(plan.gpu.room)
+      // What a plan on the GPU starts from, also one made later, when the run goes back there.
+      const unresolved = settings
       settings = resolved
       let { vramTilePx } = plan
       const kept = keptFor(method, plan)
@@ -910,8 +922,12 @@ export function createDepthRun({
           'info',
           'Dense',
         )
+      // A continued run whose stopped part waited for the GPU after lost devices, and that the
+      // browser still gives none: it goes on waiting, and says so in place of the notice.
+      const stillWaits = matches && !!journal?.gpuAway && !!asked.useGpu && !useGpu && isPersisting()
       const notice =
         matches &&
+        !stillWaits &&
         depthNotice({
           method,
           backend: choice.backend,
@@ -965,6 +981,10 @@ export function createDepthRun({
       // phase. Phases: pass1 → pass2 (Full method) → promote → filter → promoteFilter.
       let writer = null,
         journalFailure = null // of the last write of the journal
+      const writeLimit = (vramBytes) => {
+        journal.vramLimit = vramBytes
+        writer.touch(journal)
+      }
       const continues = !!journal
       // The maps each processor computed, in all passes and, by the journal, in the parts of
       // the run before it was continued: for the run's summary and its last line.
@@ -985,6 +1005,7 @@ export function createDepthRun({
           journal.maxDim = resolved.maxDim ?? null
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
+        if (!stillWaits) delete journal.gpuAway
         const save = async (j) => {
           journalFailure = null
           // As the planes are saved: a full storage waits for the answer to its question.
@@ -1012,10 +1033,7 @@ export function createDepthRun({
         if (journalFailure) throw journalFailure
         // `release`: of the first-pass planes, in the geometric pass (depthRelease.js).
         live = { run, journal, writer, staged: [], release: null, region }
-        depthGpu.keep(journal.vramLimit, (vramBytes) => {
-          journal.vramLimit = vramBytes
-          writer.touch(journal)
-        })
+        depthGpu.keep(journal.vramLimit, writeLimit)
       }
       // A run that leaves the GPU goes on with the same method on the CPU: said at once, with
       // the time left from the CPU's speed, the profile's or that of its first map there.
@@ -1034,7 +1052,96 @@ export function createDepthRun({
             laneRate,
             rates: choice.rates,
           }),
+        backTimeLeft: () => {
+          const { now, later } = unitsLeft()
+          return timeFor(choice.rates, 'gpu', now + later)
+        },
       })
+      // After a second lost device (ops/depthVram.js) a run whose maps are saved waits on the
+      // CPU for the browser to give a GPU again. The first worker computes on the GPU, so its
+      // device is the one that counts: it asks between its maps (ops/depthBackend.js
+      // gpuIsBack), and is asked from here after a map of another worker of a split pass, which
+      // it answers at once where its own maps are done. Once it has a GPU, the workers end
+      // their pass after the maps under way, and the rest is a pass on the GPU.
+      let waiting = false
+      let returned = false // it went back once: another loss keeps it on the CPU
+      let offered = false // the first worker has a GPU, which is not yet taken
+      let endPass = null // ends the pass under way early
+      const wait = (on) => {
+        waiting = on
+        if (on) journal.gpuAway = true
+        else delete journal.gpuAway
+        writer.touch(journal)
+      }
+      const offer = () => {
+        if (!waiting || offered) return
+        offered = true
+        endPass?.()
+      }
+      // Not waited for: the worker's requests are shared there (gpu/device.js), and one that is
+      // never answered holds up nothing here.
+      const askFirst = () => {
+        if (!waiting || offered) return
+        workerDepthGpuAgain(0)
+          .then((found) => found.gpu && offer())
+          .catch(() => {}) // a Cancel, which the run hears of by itself
+      }
+      // The rest of the run on the GPU that is back: planned as at its start, within the limit
+      // that the lost devices left. Where it does not fit that, the run stays on the CPU.
+      const takeGpu = async () => {
+        if (!offered) return
+        offered = false
+        // The other workers of a split pass end their maps first, which takes a while: the
+        // device may be lost again meanwhile, and then the run goes on waiting.
+        const found = await workerDepthBackend(0, { gpu: true, again: true })
+        if (!found.gpu) return
+        const { maxTextureDim, adapter } = found
+        info = { ...info, maxTextureDim }
+        // Those workers hold their photos, which the plan of the pass on the GPU does not
+        // count: they go, one that other work keeps busy once that ends.
+        endIdleWorkers({ keep: [0], busyToo: true })
+        // A continued run that began without a GPU has no limits of one yet.
+        if (!depthGpu.limits) {
+          depthGpu = await createGpuRunLimits({ useGpu: true, log, source: 'Dense', probe: false, again: true })
+          depthGpu.keep(journal.vramLimit, writeLimit)
+        }
+        const onCpu = settings
+        settings = unresolved
+        const back = planFor(method, true)
+        const fits = !restOn(method, true).over
+        wait(false)
+        if (!fits) {
+          settings = onCpu
+          log(
+            'Depth maps: the browser gives a GPU again, but the rest of this run does not fit it, so it stays on ' +
+              'the CPU',
+            'warn',
+            'Dense',
+            { fallback: true },
+          )
+          return
+        }
+        if (back.gpu) depthGpu.leave(back.gpu.room)
+        settings = back.resolved
+        if (back.vramTilePx !== vramTilePx) {
+          vramTilePx = back.vramTilePx
+          journal.vramTilePx = vramTilePx
+          back.report()
+        }
+        // A run that began without a GPU names the one that makes its maps from here.
+        if (!choice.adapter) {
+          const { name } = await machineFor(info.engine, adapter ? { info: adapter } : null)
+          choice = { ...choice, adapter: name, reason: REASONS.gpuBack }
+        }
+        returned = true
+        left = null
+        leaving.returned()
+      }
+      if (stillWaits && run) {
+        left = 'no-adapter'
+        leaving.leave(left, { returns: true })
+        wait(true)
+      }
       const gpuEvents = {
         // A lost device alone: the run goes on on a new one, within less (ops/depthVram.js).
         gpuLoss: (loss) => depthGpu.lost(loss),
@@ -1047,12 +1154,16 @@ export function createDepthRun({
           }
           saySmallerTiles(tiles, depthGpu.limits)
         },
-        leftGpu: (cause) => {
+        leftGpu: (cause, returns) => {
           if (left) return
           left = cause
           settings.useGpu = false // a later pass starts on the CPU
-          leaving.leave(cause)
+          // Without saved maps the pass cannot be ended early: it stays on the CPU.
+          const again = !!returns && !!run
+          leaving.leave(cause, { returns: again })
+          if (again) wait(true)
         },
+        gpuBack: offer,
         cpuRate: leaving.rate,
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
@@ -1100,12 +1211,37 @@ export function createDepthRun({
       let pass1 = { maps: [], summary: null, loopShare: journal?.loopShare ?? 0 }
       const saved1 = new Set(run && phase === 'pass1' ? run.metas.map((m) => m.uuid) : [])
       const refs1 = remaining(saved1)
+      // One pass over the maps `refs` (null: every photo's), in more than one part where the
+      // run goes back to the GPU in it, each part on what the run has by then.
+      const runPass = async (phase, refs, onMap, extra = {}) => {
+        const parts = []
+        for (let rest = refs; ;) {
+          await takeGpu()
+          throwIfCancelled()
+          startedOnGpu = settings.useGpu
+          // A part before this one took the sparse input with it.
+          if (sparse.n && !sparse.pos.byteLength) sparse = packSparseForDense(cloud.points)
+          const gpu = returned ? { ...depthGpu.limits, returned } : depthGpu.limits
+          const part = await runDepthMaps(
+            inputImages,
+            sparse,
+            { ...settings, region, gpu, streamMaps: !!run },
+            withPhase(offset(nMaps - (rest?.length ?? nMaps)), phase),
+            onMap,
+            { ...extra, leftGpu: left, ...(waiting && { awaitGpu: true }), ...(rest ? { refs: rest } : {}) },
+            gpuEvents,
+            { onEnder: (end) => (endPass = end), onOtherMap: askFirst },
+          )
+          endPass = null
+          parts.push(part)
+          if (!part.rest?.length) return joinDepthParts(parts)
+          rest = part.rest
+        }
+      }
       if (!reached('pass1') && (!refs1 || refs1.length)) {
-        pass1 = await runDepthMaps(
-          inputImages,
-          sparse,
-          { ...settings, region, gpu: depthGpu.limits, streamMaps: !!run },
-          withPhase(offset(saved1.size), 'pass1'),
+        pass1 = await runPass(
+          'pass1',
+          refs1,
           run
             ? (m, ack) => {
                 takePreview(m)
@@ -1113,8 +1249,6 @@ export function createDepthRun({
                 run.add(m, (meta) => saved(meta, gpu)).finally(ack)
               }
             : null,
-          refs1 ? { refs: refs1 } : {},
-          gpuEvents,
         )
         const { nMaps = 0, gpuMaps = 0 } = pass1.summary ?? {}
         inFlight = pass1.summary?.inFlight ?? 1
@@ -1173,12 +1307,9 @@ export function createDepthRun({
             cancelRun(err.message)
           }
           if (!refs2 || refs2.length) {
-            startedOnGpu = settings.useGpu
-            const pass2 = await runDepthMaps(
-              inputImages,
-              sparse,
-              { ...settings, region, gpu: depthGpu.limits, streamMaps: true },
-              withPhase(offset(saved2.size), 'pass2'),
+            const pass2 = await runPass(
+              'pass2',
+              refs2,
               (m, ack) => {
                 takePreview(m)
                 let laid
@@ -1215,8 +1346,7 @@ export function createDepthRun({
                     .finally(ack),
                 )
               },
-              { geomFrom: entries, leftGpu: left, ...(refs2 ? { refs: refs2 } : {}) },
-              gpuEvents,
+              { geomFrom: entries },
             )
             inFlight = Math.max(inFlight, pass2.summary?.inFlight ?? 1)
             if (stageSummary && pass2.summary) {
@@ -1375,19 +1505,26 @@ export function createDepthRun({
   // on the page until the tab's buffer pool ran out.
   // `extra.refs` (indices into `images`) computes only those maps, every image still a
   // candidate source view: how a run continues after a tab died (core/runJournal.js).
-  async function runDepthMaps(images, sparse, settings, onProgress, onMap, extraIn = {}, events = {}) {
+  // A streamed run hands `onEnder` what ends it early: the workers start no further map, and
+  // the result's `rest` are the images of the maps not made. Only the first worker waits for a
+  // GPU (`extra.awaitGpu`); `onOtherMap` is told of each map of another one.
+  async function runDepthMaps(images, sparse, settings, onProgress, onMap, extraIn = {}, events = {}, control = {}) {
     const { refs: only = null, ...extra } = extraIn
     const n = only ? only.length : images.length
     const onLog = (m, l, c) => log(m, l, c ?? 'Dense')
     const runToken = crypto.randomUUID()
     const onEventFor = (w) => (ev, args) => {
-      if (ev === 'map' && onMap) onMap(args[0], () => workerDepthAck(`${runToken}:${w}`, w).catch(() => {}))
-      else events[ev]?.(...args)
+      if (ev === 'map' && onMap) {
+        onMap(args[0], () => workerDepthAck(`${runToken}:${w}`, w).catch(() => {}))
+        if (w) control.onOtherMap?.()
+      } else events[ev]?.(...args)
     }
     const withAck = (s, w) => (onMap ? { ...s, ackToken: `${runToken}:${w}` } : s)
+    const stopOn = (w) => workerDepthStop(`${runToken}:${w}`, w).catch(() => {}) // the run ended
     const { workers, perWorkerBytes, budget } =
       onMap && !settings.useGpu ? cpuDepthWorkers(images, n, settings) : { workers: 1 }
     if (workers > 1) reserveFor({ step: 'depth', bytes: workers * perWorkerBytes })
+    if (onMap) control.onEnder?.(() => Array.from({ length: workers }, (_, w) => stopOn(w)))
     if (workers === 1) {
       return workerComputeDepthMaps(
         { images, sparse, ...(only ? { refs: only } : {}), settings: withAck(settings, 0), ...extra },
@@ -1425,6 +1562,7 @@ export function createDepthRun({
             split: true,
             settings: withAck({ ...settings, memBudgetBytes: budget / workers }, w),
             ...extra,
+            ...(w && { awaitGpu: false }),
           },
           {
             worker: w,
@@ -1447,10 +1585,14 @@ export function createDepthRun({
       cancelRun(String(err?.message ?? err))
       throw err
     })
+    // In image order, as one worker would take them.
+    const rest = parts.flatMap((p) => p.rest ?? []).sort((a, b) => a - b)
     return {
       maps: [],
       summary: mergeDepthSummaries(parts, { totalMs: performance.now() - t0, nImages: n }),
+      perImage: parts.flatMap((p) => p.perImage ?? []),
       loopShare: parts.reduce((x, p) => x + p.loopShare, 0) / workers,
+      ...(rest.length && { rest }),
     }
   }
 

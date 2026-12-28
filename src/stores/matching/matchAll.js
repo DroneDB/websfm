@@ -267,7 +267,13 @@ export function createMatchAll({
         if (isCancelled()) return
         const [a, b] = work[cursor++]
         try {
-          await matchPair(a, b, repairSettings, tally, cache, gpuRun)
+          // The kept outcome is back in the store in the same step: a save between the two
+          // would write the worse retry.
+          const done = (pid, entry) => {
+            tally(pid, entry)
+            keepBetter(pid)
+          }
+          await matchPair(a, b, repairSettings, done, cache, gpuRun)
         } finally {
           keepBetter(pairId(a.uuid, b.uuid))
         }
@@ -728,7 +734,17 @@ export function createMatchAll({
       matchSteps({ retrieval, rescue: canRescue, bridge: bridgeRounds > 0, gap: gapPossible, turn: turnPossible })
 
     journalAt ??= journalIn(projects.currentProjectId)
-    const saveJournal = holdingWrites(journalAt.save, settings._holdAt)
+    // A stopped run that waited for a GPU after lost devices goes on waiting (gpuMatchRun.js),
+    // where the run does continue it, and the journal says so for as long as the run does.
+    const takeWait = (stopped) => {
+      if (!stopped.gpuAway || !settings.useGpu) return
+      Object.assign(lostGpu, { away: true, resumed: true })
+      lostGpu.vramLimit ??= stopped.vramLimit ?? null
+    }
+    const saveJournal = holdingWrites(
+      (j) => journalAt.save({ ...j, gpuAway: lostGpu.away || undefined }),
+      settings._holdAt,
+    )
     // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
     let journalWarned = false
     const journalFailed = (err) => {
@@ -772,6 +788,7 @@ export function createMatchAll({
       const { key, changed } = resume.again
       const verdict = canContinue({ key }, passesKey(changed))
       if (verdict.ok) {
+        takeWait(resume)
         onProgress?.(0, 0, undefined, 0, `${resume.again.pass}-detect`, runSteps(false))
         const previous = matchRun.value
         matchRun.value = resume.record ?? null
@@ -1183,7 +1200,7 @@ export function createMatchAll({
     let journal = null
     if (resume && projects.isPersisting) {
       const verdict = canContinue(resume, key)
-      if (verdict.ok) journal = structuredClone(resume)
+      if (verdict.ok) takeWait((journal = structuredClone(resume)))
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
@@ -1205,6 +1222,7 @@ export function createMatchAll({
       ? await createGpuRunLimits({
           useGpu: true,
           worker: GPU_MATCH_WORKER,
+          again: !!lostGpu.away,
           log: (msg, level) => log(msg, level, 'Matching'),
           source: 'Matching',
         })
@@ -1246,7 +1264,12 @@ export function createMatchAll({
             gpuLimits.lost(loss)
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
+          lostGpu,
           onLeft: processors.leave,
+          onBack: (init) => {
+            processors.back()
+            reserveFor({ step: 'match', vramBytes: init.plannedBytes })
+          },
           onRefused: (cause) => (refused = cause),
           client: {
             begin: matchGpuBegin,
@@ -1453,8 +1476,8 @@ export function createMatchAll({
       const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
-    // Which processor matched each pair of the list, for the journal: written with the matches
-    // that it is of, once they are on disk.
+    // Which processor matched each pair of the list, for the journal: taken of the matches as
+    // they are written, and recorded once they are on disk.
     const journalSides = () => sidesOf(pairs.map(outcomeOf))
     // The passes after the pair loop write no checkpoint: the journal follows each save of the
     // matches that comes while they run (a run saves them now and then, useMatchesStore.js).
@@ -1462,9 +1485,10 @@ export function createMatchAll({
     const followSaves = async () => {
       following = true
       for (;;) {
-        await nextSaved()
+        const sides = await nextSaved(journalSides)
         if (!following) return
-        journal.sides = journalSides()
+        if (sides === undefined) continue
+        journal.sides = sides
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       }
     }
@@ -1782,7 +1806,7 @@ export function createMatchAll({
   // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
   // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
   // stays as it is until then. `lostGpu`: the GPU memory that lost devices left the run and
-  // those inside it ({ vramLimit }). `previous`: the record of the run before this one, which stays
+  // those inside it (gpuMatchRun.js `lostGpu`). `previous`: the record of the run before this one, which stays
   // when a pass matches nothing or is cancelled: the run is not finished then, and a workflow must
   // not go on. `uncounted`: the pairs of the store without an outcome of this run, which failed (and
   // can have earlier matches) or were not in its list; undefined in the journal of an earlier build.

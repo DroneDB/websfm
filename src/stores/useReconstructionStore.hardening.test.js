@@ -22,6 +22,7 @@ import { planDepthRun } from '../core/dense/depthMap.js'
 import { buildLocalFrame } from '../core/products/projection.js'
 import { shownToasts as toasts } from '../composables/toasts.testutil.js'
 import { useLog } from '../composables/useLog.js'
+import * as preflight from '../core/dense/depthPreflight.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 import { _resetGpuForTests } from './gpuStep.js'
 import { cloudFileBlob } from '../composables/exports/clouds.js'
@@ -1218,6 +1219,260 @@ describe('saved depth maps whose files are gone', () => {
   })
 
   // Within 2 GiB the maps of these photos fit at 3,150 px on the GPU and at 4,050 on the CPU.
+  describe('after a second lost device', () => {
+    const MiB = 2 ** 20
+    const eight = [...'abcdefgh']
+    const full = { ...settings, method: 'full', useGpu: true, _journalMs: 0 }
+    const lossOf = (vramBytes, returns) => [
+      ['gpuLoss', [{ at: Date.now(), vramBytes }]],
+      ['leftGpu', ['device-lost', returns]],
+    ]
+    let gives, lose, made, asked
+    const named = { vendor: 'v', architecture: 'a' } // the GPU that comes back
+    beforeEach(() => {
+      useImagesStore().images = eight.map((uuid) => ({
+        id: uuid,
+        uuid,
+        name: `${uuid}.jpg`,
+        url: `blob:${uuid}`,
+        meta: { width: 100, height: 100 },
+      }))
+      store.clouds = [
+        {
+          ...store.clouds[0],
+          cameras: new Map(eight.map((uuid) => [uuid, structuredClone(pose)])),
+          points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: eight.map((uuid) => [uuid, 0]) }]),
+        },
+      ]
+      gives = () => false // whether the browser gives a GPU when asked
+      lose = () => null // the events of a lost device before a map, of (maps made, on the GPU)
+      made = []
+      asked = 0
+      const stops = new Set()
+      spies.push(
+        vi.spyOn(workers, 'depthStop').mockImplementation(async (token) => void stops.add(token)),
+        // The first worker asked from the page, after a map of another one.
+        vi
+          .spyOn(workers, 'depthGpuAgain')
+          .mockImplementation(async () => ({ gpu: gives(), maxTextureDim: null, adapter: named })),
+        vi.spyOn(workers, 'endIdleWorkers'),
+      )
+      // A worker asked again, as before a pass on the GPU: it answers what the browser gives.
+      workers.depthBackend.mockImplementation(async (_, { gpu, again }) => {
+        const usable = gpu && (again && made.length ? gives() : worker.gpu)
+        return { gpu: usable, engine: worker.engine, maxTextureDim: null, ...(usable && { adapter: named }) }
+      })
+      // The stand-in: a map at a time, and no further one once it is told to stop, or once it
+      // waits for a GPU and the browser gives one, which it asks between its maps.
+      workers.computeDepthMaps.mockImplementation(async (input, { onEvent }) => {
+        inputs.push(input)
+        const refs = input.refs ?? input.images.map((_, i) => i)
+        let gpu = input.settings.useGpu
+        let waits = !!input.awaitGpu
+        let k = 0
+        for (; k < refs.length && !stops.has(input.settings.ackToken); k++) {
+          if (waits && (asked++, gives())) {
+            onEvent('gpuBack', [])
+            break
+          }
+          const lost = lose(made.length, gpu)
+          if (lost) {
+            for (const [ev, args] of lost) {
+              onEvent(ev, args)
+              if (ev === 'leftGpu') waits = args[1]
+            }
+            gpu = false
+          }
+          const { uuid } = input.images[refs[k]]
+          made.push({ uuid, gpu })
+          const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+          onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(pose), ...planes, gpu }])
+          // The other workers of a split pass go on meanwhile.
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        const rest = k < refs.length && { rest: refs.slice(k) }
+        return { maps: [], summary: { nMaps: k, gpuFallbacks: 0 }, loopShare: 0, ...rest }
+      })
+      toasts.value = []
+    })
+    const passes = () => inputs.map((i) => [i.settings.useGpu, i.refs, !!i.settings.gpu?.returned, !!i.geomFrom])
+    const keys = () => toasts.value.map((t) => t.detail.key).filter((key) => /^(depthMaps|leftGpu)\./.test(key))
+
+    it('has the workers ask for the GPU between maps, ends the pass once one has it and runs the rest there', async () => {
+      lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
+      gives = () => made.length >= 3
+      await store.computeDepthMaps(full)
+      expect(passes()).toEqual([
+        [true, undefined, false, false],
+        [true, [3, 4, 5, 6, 7], true, false],
+        [true, undefined, true, true],
+      ])
+      expect(inputs[1].settings.gpu.vramBytes).toBe(150 * MiB)
+      expect(asked).toBe(2)
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
+      expect(lastLine()).toContain('14 maps computed on the GPU, 2 on the CPU')
+      expect(journals.some((j) => j.gpuAway && j.vramLimit === 150 * MiB)).toBe(true)
+      expect(journals.at(-1).gpuAway).toBeUndefined()
+      expect(store.depthMapCount).toBe(8)
+    })
+
+    it('stays on the CPU after one more loss, and asks no more', async () => {
+      lose = (n, gpu) => (gpu && (n === 1 || n === 4) ? lossOf(n === 1 ? 150 * MiB : null, n === 1) : null)
+      gives = () => made.length >= 3
+      await store.computeDepthMaps(full)
+      expect(inputs.slice(2).map((i) => i.settings.useGpu)).not.toContain(true)
+      expect(asked).toBe(2)
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back', 'leftGpu.depth.message'])
+      expect(lastLine()).toContain('2 maps computed on the GPU, 14 on the CPU')
+    })
+
+    it('goes on asking when it is continued, stops every worker of a split pass and goes back', async () => {
+      await store.computeDepthMaps(full)
+      const stopped = { ...journals[0], done: [], metas: [], gpuAway: true, vramLimit: 150 * MiB }
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      inputs.length = 0
+      made = []
+      toasts.value = []
+      worker.gpu = false // the browser gives none as the run starts
+      gives = () => made.length >= 2
+      workers.depthBackend.mockClear()
+      await store.computeDepthMaps(full, null, { resume: stopped })
+      const split = Math.min(2, workers.POOL_SIZE)
+      expect(inputs.slice(0, split).map((i) => i.settings.useGpu)).toEqual(Array(split).fill(false))
+      expect(workers.depthStop.mock.calls.map(([, w]) => w).sort()).toEqual([...Array(split).keys()])
+      // Only the first worker asks, and the others are ended before it plans for the GPU.
+      expect(inputs.slice(0, split).map((i) => !!i.awaitGpu)).toEqual([true, ...Array(split - 1).fill(false)])
+      expect(workers.endIdleWorkers).toHaveBeenCalledWith({ keep: [0], busyToo: true })
+      // A new worker knows of no loss: the continued run says so as it first asks.
+      expect(workers.depthBackend.mock.calls[0][1].again).toBe(true)
+      const back = inputs[split]
+      expect([back.settings.useGpu, back.settings.gpu.vramBytes, back.settings.maxDim]).toEqual([true, 150 * MiB, 100])
+      // Each map once, on one processor or the other.
+      const onCpu = made.filter((m) => !m.gpu).map((m) => m.uuid)
+      expect([...onCpu, ...back.refs.map((i) => eight[i])].sort()).toEqual(eight)
+      // Begun without a GPU, the run names the one that made its maps.
+      expect(lastLine()).toContain('adapter v a, 1 workers')
+      expect(lastLine()).toContain('(reason gpu-back)')
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
+    })
+
+    it('transfers the sparse input as before, and packs it again for the part on the GPU', async () => {
+      const given = [] // of each call: the positions it got, and the buffers it took
+      const make = workers.computeDepthMaps.getMockImplementation()
+      workers.computeDepthMaps.mockImplementation((input, hooks) => {
+        given.push([input.sparse.pos.length, hooks.transfer.length])
+        for (const buffer of hooks.transfer) structuredClone(buffer, { transfer: [buffer] }) // as postMessage
+        return make(input, hooks)
+      })
+      lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
+      gives = () => made.length >= 3
+      await store.computeDepthMaps({ ...full, method: 'fast' })
+      expect(given).toEqual([
+        [3, 3],
+        [3, 3],
+      ])
+    })
+
+    it('stays on the CPU where the pass after the one under way does not fit the GPU', async () => {
+      await store.computeDepthMaps(full)
+      const metas = structuredClone(store.depthMapsMeta)
+      // One map is kept: the second pass has the seven others, what is left of the first fewer.
+      const stopped = { ...journals[0], done: metas.slice(0, 1), kept: ['a'], metas: [], gpuAway: true }
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      const real = preflight.depthPreflight
+      spies.push(
+        vi
+          .spyOn(preflight, 'depthPreflight')
+          .mockImplementation((plan) => ({ ...real(plan), ...(plan.onGpu && plan.nMaps === 7 && { over: true }) })),
+      )
+      inputs.length = 0
+      made = []
+      toasts.value = []
+      worker.gpu = false
+      gives = () => made.length >= 5
+      await store.computeDepthMaps(full, null, { resume: stopped })
+      expect(inputs.map((i) => i.settings.useGpu)).not.toContain(true)
+      expect(keys()).toEqual(['leftGpu.depth.message'])
+      expect(store.depthMapCount).toBe(8)
+    })
+
+    it('does not say it is back where the device is lost again before the pass can end', async () => {
+      lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
+      gives = () => made.length >= 3
+      let lost = true // at the first look after the pass ended
+      const answer = workers.depthBackend.getMockImplementation()
+      workers.depthBackend.mockImplementation(async (w, options) => {
+        const found = await answer(w, options)
+        if (!options.again || !found.gpu || !lost) return found
+        lost = false
+        return { ...found, gpu: false }
+      })
+      await store.computeDepthMaps({ ...full, method: 'fast' })
+      // The part after the first look is on the CPU, and one more look brings it back.
+      expect(passes().map(([gpu, , returned]) => [gpu, returned])).toEqual([
+        [true, false],
+        [false, false],
+        [true, true],
+      ])
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
+    })
+
+    // Two workers, each with a `device.js` of its own, which holds off after a refusal. The
+    // first one computes on the GPU: its answer counts, whoever else could get a device.
+    it('goes back once the first worker has a device, though it was refused a moment ago', async () => {
+      await store.computeDepthMaps(full)
+      const stopped = { ...journals[0], done: [], metas: [], gpuAway: true, vramLimit: 150 * MiB }
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      let browser = false // whether it gives an adapter
+      const device = { limits: {}, lost: new Promise(() => {}) }
+      const adapter = { limits: {}, info: {}, requestDevice: async () => device }
+      navigator.gpu = { requestAdapter: async () => (browser ? adapter : null) }
+      vi.stubGlobal('name', 'compute no-gpu-adapter') // one request at a time, with no pauses
+      const workerDevices = []
+      for (let w = 0; w < 2; w++) {
+        vi.resetModules()
+        workerDevices.push(await import('../workers/gpu/device.js'))
+      }
+      const has = async (w, again) => !!(await workerDevices[w].ensureDevice({ again }))
+      const answer = async (w, again) => ({ gpu: await has(w, again), maxTextureDim: null, engine: 'e' })
+      workers.depthGpuAgain.mockImplementation((w) => answer(w, true))
+      workers.depthBackend.mockImplementation((w, { gpu, again }) => (gpu ? answer(w, again) : { gpu: false }))
+      workers.gpuDescribe.mockImplementation(async ({ worker: w }) =>
+        (await has(w)) ? { vendor: 'v', architecture: 'a', engine: 'e' } : null,
+      )
+      const stops = new Set()
+      workers.depthStop.mockImplementation(async (token) => void stops.add(token))
+      workers.computeDepthMaps.mockImplementation(async (input, { onEvent, worker: w = 0 }) => {
+        inputs.push(input)
+        const refs = input.refs ?? input.images.map((_, i) => i)
+        const gpu = input.settings.useGpu && (await has(w))
+        if (input.settings.useGpu && !gpu) onEvent('leftGpu', ['no-adapter', false])
+        let k = 0
+        for (; k < refs.length && !stops.has(input.settings.ackToken); k++) {
+          // The first worker is in the middle of a map all along: it does not get to ask.
+          if (input.awaitGpu && w && (await has(w, true))) {
+            onEvent('gpuBack', [{ maxTextureDim: null }])
+            break
+          }
+          const { uuid } = input.images[refs[k]]
+          made.push({ uuid, gpu })
+          const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+          onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(pose), ...planes, gpu }])
+          browser = true
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        const rest = k < refs.length && { rest: refs.slice(k) }
+        return { maps: [], summary: { nMaps: k, gpuFallbacks: 0 }, loopShare: 0, ...rest }
+      })
+      inputs.length = 0
+      made = []
+      toasts.value = []
+      await store.computeDepthMaps(full, null, { resume: stopped })
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
+      expect(made.filter((m) => m.gpu).length).toBeGreaterThan(8) // the rest, and the second pass
+    })
+  })
+
   describe('of a run continued on another processor or in less memory', () => {
     const GiB = 1024 ** 3
     const within = (useGpu, gib, maxDim = null) => ({

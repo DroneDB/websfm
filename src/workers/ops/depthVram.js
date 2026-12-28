@@ -2,7 +2,7 @@
 // takes within the device's limits and the run's GPU memory, or the CPU where none fits,
 // and what a lost device does to it.
 
-import { limitAfterLoss, planDepthVram } from '../../core/vramPlan.js'
+import { afterLoss, planDepthVram } from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
 import { fallback, leaveGpu } from './depthBackend.js'
 
@@ -10,7 +10,8 @@ import { fallback, leaveGpu } from './depthBackend.js'
  * @param {object} a
  * @param {object} a.bk  the run's backend (depthBackend.js): `fit` leaves the GPU in it, and
  *   the page is told once, with the cause
- * @param {{vramBytes, atLeastBytes, lastLossAt}} [a.gpu]  settings.gpu of the run (stores/gpuStep.js)
+ * @param {{vramBytes, atLeastBytes, lastLossAt, returned}} [a.gpu]  settings.gpu of the run
+ *   (stores/gpuStep.js); `returned`: it is back on the GPU after a second lost device
  * @param {object} a.map  the run's maps, of planDepthVram (core/dense/depthVramMap.js)
  * @param {number} a.tilePx  the run's own tile (0: whole maps)
  * @returns {{tilePx, bytes, bufferBytes, vramBytes, plan, fit(), lost(err): boolean}} `tilePx`
@@ -24,6 +25,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
   let vramBytes = gpu?.vramBytes ?? null
   let lastLossAt = gpu?.lastLossAt ?? null
   const handled = new WeakSet() // the losses counted: two maps under way see one
+  let counted = false // this run has counted a loss
   const run = {
     tilePx,
     bytes: 0,
@@ -63,32 +65,45 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       run.maxBindingBytes = most < Infinity ? most : 0
       run.maxCallBytes = vramBytes ?? 0
     },
-    // The device was lost (`err.loss`: what the browser said of that device): true when the
-    // run goes on on the GPU, within half the memory; false after a second loss soon after.
+    // The device was lost (`err.loss`: what the browser said of that device): the run goes on
+    // on a new device within half the memory, or on the CPU (core/vramPlan.js afterLoss): a
+    // second loss soon after until the browser gives a GPU again, a later one to the end.
     lost(err) {
-      if (err?.loss && handled.has(err.loss)) return true
+      // Off the GPU there is no further loss: maps under way can name none, as where the
+      // browser gives no new device.
+      if (bk.left || (err?.loss && handled.has(err.loss))) return true
+      // After a counted loss, an error that names no device is a request for a new one that
+      // was refused or failed: no further loss. The run waits, with the limit as it is.
+      if (counted && !err?.loss) {
+        run.plan = { state: null, alone: true }
+        leaveGpu(bk, 'device-lost', emit, true)
+        bk.gpuFallbacks++
+        return true
+      }
+      counted = true
       const at = now()
-      const next = limitAfterLoss({
+      const { vramBytes: half, next } = afterLoss({
         limitBytes: vramBytes,
         plannedBytes: Math.max(run.bytes, run.plannedBytes),
         atLeastBytes: gpu?.atLeastBytes,
         lastLossAt,
+        returned: !!gpu?.returned,
         now: at,
       })
       lastLossAt = at
-      emit('gpuLoss', [{ at, vramBytes: next }])
-      // The maps under way keep the old plan, whose calls no other device takes. Also after a
-      // second loss, so that a map that tries the GPU again gets the device there is then.
-      run.plan = { state: null, alone: true }
-      if (next == null) return false
       if (err?.loss) handled.add(err.loss)
-      vramBytes = next
-      fallback(
-        emit,
-        `Depth maps: the GPU device was lost — the rest of this run plans within ${formatBytes(next)} of GPU ` +
-          'memory, on a new device',
-      )
-      run.fit('device-lost')
+      if (half) vramBytes = half
+      emit('gpuLoss', [{ at, vramBytes: half }])
+      // The maps under way keep the old plan, whose calls no other device takes.
+      run.plan = { state: null, alone: true }
+      if (next === 'device') {
+        fallback(
+          emit,
+          `Depth maps: the GPU device was lost — the rest of this run plans within ${formatBytes(half)} of GPU ` +
+            'memory, on a new device',
+        )
+        run.fit('device-lost')
+      } else leaveGpu(bk, 'device-lost', emit, next === 'wait')
       if (!bk.backend) bk.gpuFallbacks++ // the run leaves the GPU
       return true
     },

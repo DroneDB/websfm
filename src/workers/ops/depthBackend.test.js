@@ -15,11 +15,13 @@ vi.mock('../../core/dense/mvs.js', async (original) => ({
   }),
   geomDepthMapForImage: vi.fn(async () => ({ ok: true })),
 }))
-vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: async () => ({}) }))
+// What the browser answers a request for a device with.
+let ensureDevice = async () => ({})
+vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: (options) => ensureDevice(options) }))
 vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDepthMapGPU: vi.fn() }))
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
-const { chooseDepthBackend, depthMapOnBackend } = await import('./depthBackend.js')
+const { chooseDepthBackend, depthMapOnBackend, gpuIsBack } = await import('./depthBackend.js')
 const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
 async function runMaps(names, bk, emit = () => {}) {
@@ -120,5 +122,42 @@ describe('depthMapOnBackend in the geometric pass', () => {
     await depthMapOnBackend({ backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }, job(planes, [null]))
     expect(geomDepthMapForImage).toHaveBeenCalledTimes(1)
     geomDepthMapForImage.mockClear()
+  })
+})
+
+describe('gpuIsBack, between two maps of a run that waits for its GPU', () => {
+  const state = { device: {}, limits: {}, info: { vendor: 'v' } }
+  let asks, told
+  // What it answers, or 'open' while it has not.
+  const at = (asked) => {
+    let answer = 'open'
+    asked.then((a) => (answer = a))
+    return async (ms) => (await vi.advanceTimersByTimeAsync(ms), answer)
+  }
+  const run = () => ({ waits: true })
+  const emit = (ev, [a]) => told.push([ev, a])
+  beforeEach(() => {
+    vi.useFakeTimers()
+    asks = []
+    told = []
+    ensureDevice = () => new Promise((answer) => asks.push(answer))
+    return () => {
+      vi.useRealTimers()
+      ensureDevice = async () => ({})
+    }
+  })
+
+  it('waits for the answer, so that a GPU that is given costs no map', async () => {
+    const after = at(gpuIsBack(run(), emit))
+    expect(await after(60_000)).toBe('open') // the limit is the device's (gpu/device.js)
+    asks[0](state)
+    expect(await after(0)).toBe(true)
+    expect(told).toEqual([['gpuBack', undefined]])
+  })
+
+  it('goes on at once where the browser refuses', async () => {
+    const after = at(gpuIsBack(run(), emit))
+    asks[0](null)
+    expect(await after(0)).toBe(false)
   })
 })

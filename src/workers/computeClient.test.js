@@ -249,6 +249,12 @@ describe('endIdleWorkers of a run that is over', () => {
     expect(made.at(-1).dead).toBe(false)
   })
 
+  it('leaves the slots that it is to keep as they are', () => {
+    const { pool } = poolWithJobs([{ worker: 1 }])
+    client.endIdleWorkers({ keep: [0], busyToo: true })
+    pool.forEach((w, i) => expect(w.dead).toBe(i > 1))
+  })
+
   it('ends such a worker with a cancel, or with the signal its job is given up by', async () => {
     for (const end of ['cancel', 'signal', 'reset']) {
       const stop = new AbortController()

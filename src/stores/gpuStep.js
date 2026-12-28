@@ -98,7 +98,7 @@ async function measuredVram(info, { log, source, worker, limitS }) {
     measured = await gpuProbeVram(
       {
         ceilingBytes: CEILING_BYTES[integrated ? 'integrated' : 'dedicated'],
-        limitMs: COMPUTE_TUNING.measureLimitS * 1000,
+        limitMs: limitS * 1000,
       },
       { worker },
     )

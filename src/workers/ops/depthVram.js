@@ -24,6 +24,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     tilePx,
     bytes: 0,
     bufferBytes: 0,
+    maxBindingBytes: 0, // the largest buffer the device binds; 0 on the CPU
     get vramBytes() {
       return vramBytes
     },
@@ -44,7 +45,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
         )
         bk.backend = undefined
         run.tilePx = tilePx
-        run.bytes = run.bufferBytes = 0
+        run.bytes = run.bufferBytes = run.maxBindingBytes = 0
         return
       }
       if (plan.tile !== run.tilePx)
@@ -56,6 +57,8 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       run.tilePx = plan.tile
       run.bytes = plan.bytes
       run.bufferBytes = plan.bufferBytes
+      const most = Math.min(limits.bindingBytes ?? Infinity, limits.bufferBytes ?? Infinity)
+      run.maxBindingBytes = most < Infinity ? most : 0
     },
     // The device was lost (`err.loss`: what the browser said of that device): true when the
     // run goes on on the GPU, within half the memory; false after a second loss soon after.

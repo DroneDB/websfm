@@ -646,6 +646,7 @@ export function makeDenseOps({ rasterize }) {
           priorIterations: settings.priorIterations,
           tilePx,
           wasmPlanes,
+          maxBindingBytes: backend ? vram.maxBindingBytes : 0,
           onQueued: () => gpuFree(),
         })
         // The reference's colours where its photo was kept without them.

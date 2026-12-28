@@ -40,6 +40,32 @@ export function planDepthTiles(w, h, tilePx, overlap = 0) {
   return tiles
 }
 
+// Below this side a tile is not made smaller for its sources' depth layers.
+const MIN_LAYER_TILE_PX = 256
+
+// What the sources' depth planes of a tile take as the kernel holds them: one layer a
+// source that sees the tile, all as wide as the widest crop and as high as the highest,
+// 4 B a pixel.
+function depthLayerBytes(rects) {
+  const seen = rects.filter(Boolean)
+  const w = Math.max(0, ...seen.map((r) => r.x1 - r.x0)),
+    h = Math.max(0, ...seen.map((r) => r.y1 - r.y0))
+  return 4 * w * h * seen.length
+}
+
+// planDepthTiles, each tile with `rects`, where each source can match it (`rectsOf(tile)`).
+// With `maxLayerBytes` (the geometric pass, whose sources carry depth planes that one
+// buffer holds) the side is `tilePx` or, where a tile's layers would pass it, a smaller one
+// that fits: how far a tile's crops reach depends on the poses, so only the map's own
+// sources say.
+export function planSourceTiles(w, h, tilePx, overlap, rectsOf, maxLayerBytes = 0) {
+  for (let side = tilePx; ; side = Math.floor((3 * side) / 4)) {
+    const tiles = planDepthTiles(w, h, side, overlap).map((T) => ({ ...T, rects: rectsOf(T) }))
+    if (!(maxLayerBytes > 0) || side <= MIN_LAYER_TILE_PX) return tiles
+    if (tiles.every((T) => depthLayerBytes(T.rects) <= maxLayerBytes)) return tiles
+  }
+}
+
 // The K of a crop starting at (x0, y0).
 export function cropK(K, x0, y0) {
   return { ...K, cx: K.cx - x0, cy: K.cy - y0 }

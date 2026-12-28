@@ -25,7 +25,7 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planDepthTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { planSourceTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
 
@@ -257,6 +257,8 @@ function tilingOf(settings, window, depthMin, depthMax) {
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
+    // The largest buffer the GPU's kernel binds (workers/ops/depthVram.js; 0: no limit).
+    maxBindingBytes: numOpt(settings.maxBindingBytes, 0, { min: 0 }),
   }
 }
 
@@ -283,7 +285,29 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
       L.srcs,
       kopts.seedNormals ? { ...kopts, seedNormals: asFloatNormals(kopts.seedNormals) } : kopts,
     )
-  const tiles = planDepthTiles(L.w, L.h, tiling.tilePx, tiling.overlap)
+  const rectsOf = (T) =>
+    L.srcs.map((s) =>
+      sourceCropRect({
+        refK: L.K,
+        srcK: s.K,
+        R: s.R,
+        t: s.t,
+        rect: T,
+        dMin: tiling.depthMin,
+        dMax: tiling.depthMax,
+        srcW: s.w,
+        srcH: s.h,
+        margin: tiling.margin,
+      }),
+    )
+  const tiles = planSourceTiles(
+    L.w,
+    L.h,
+    tiling.tilePx,
+    tiling.overlap,
+    rectsOf,
+    kopts.srcDepth ? tiling.maxBindingBytes : 0,
+  )
   const npix = L.w * L.h
   const [depth, cost] = tiling.local
     ? localArrays([
@@ -319,18 +343,7 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
     const srcs = [],
       kept = []
     L.srcs.forEach((s, k) => {
-      const r = sourceCropRect({
-        refK: L.K,
-        srcK: s.K,
-        R: s.R,
-        t: s.t,
-        rect: T,
-        dMin: tiling.depthMin,
-        dMax: tiling.depthMax,
-        srcW: s.w,
-        srcH: s.h,
-        margin: tiling.margin,
-      })
+      const r = T.rects[k]
       if (!r) return
       srcs.push({
         gray: cropPlane(s.gray, s.w, r),

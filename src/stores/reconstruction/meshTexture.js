@@ -353,6 +353,7 @@ export function createMeshTexture({
             'Products',
             { fallback: true },
           )
+          leaving.back() // (the checks can have failed before: all parts are checked anew)
           vis = await gpuPass(mesh)
           lost = vis.find((v) => v.lost)
         }
@@ -363,7 +364,7 @@ export function createMeshTexture({
         })
         viewShares = sharesOf(shares)
         leaving.units(0, V)
-        leaving.back() // (the checks can have failed before: this starts again)
+        leaving.back() // (as above)
         leaving.leave(lost.deviceLost ? 'device-lost' : 'gpu-failed', { again: 'yes' })
         vis = await visibility({ ...mesh, useGpu: false, gpuShare: null })
       }

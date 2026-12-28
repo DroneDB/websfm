@@ -153,6 +153,7 @@ async function texture(
     missing = 0,
     room = null,
     lose = 0,
+    loseAt = 0,
     rates = null,
     ...gpu
   } = {},
@@ -165,13 +166,13 @@ async function texture(
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
   at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1, rates }
-  at.lost = lose > 0
+  at.lost = lose > 0 || loseAt > 0
   at.gpu = (P, idx, { onNull }) => {
     if (++devices !== missing) {
       let done
       gone.push(new Promise((resolve) => (done = resolve)))
-      // The first `lose` devices are lost under their first pass.
-      return gpuPass({ ...gpu, ...(devices <= lose && { loses: 0 }), gone: done })(P, idx)
+      // The first `lose` devices are lost under their first pass, and the one `loseAt`.
+      return gpuPass({ ...gpu, ...((devices <= lose || devices === loseAt) && { loses: 0 }), gone: done })(P, idx)
     }
     onNull('no device')
     return null
@@ -314,12 +315,13 @@ describe('a mesh texture over the pool', () => {
     },
   )
 
-  it('says again that it starts anew, where the GPU fails after its checks did', async () => {
-    const { told, again } = await texture(1, { broken: true, missing: 6, rates: { gpu: 100, cpu: 2 } })
-    expect(told.map(([, cause], i) => [cause, again[i]])).toEqual([
-      ['leftGpu.cause.gpu-check', 'no'],
-      ['leftGpu.cause.gpu-failed', 'yes'],
-    ])
+  it.each([
+    ['on the CPU, as the GPU fails', { missing: 6 }, ['gpu-failed', 'yes']],
+    ['on a new device, whose checks fail too', { loseAt: 6 }, ['gpu-check', 'no']],
+  ])('says it again where all parts start again after failed checks: %s', async (_, how, then) => {
+    noteGpuLoss(null)
+    const { told, again } = await texture(1, { broken: true, rates: { gpu: 100, cpu: 2 }, ...how })
+    expect(told.map(([, cause], i) => [cause.split('.').at(-1), again[i]])).toEqual([['gpu-check', 'no'], then])
   })
 
   it.each([0, 2])('only logs a part whose check fails (view %i), which its worker makes on the CPU', async (broken) => {

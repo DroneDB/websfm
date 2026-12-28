@@ -41,27 +41,37 @@ describe('seedDepthFromSparse', () => {
 })
 
 describe('the depth search with a region', () => {
-  // A subject of 3 % of the points 10 to 12 ahead, before a background at 60 to 100: the
-  // photo's own percentiles leave the subject out.
-  it('reaches a subject that the points behind it outnumber', async () => {
-    const points = []
-    for (let i = 0; i < 97; i++) {
-      const z = 60 + (40 * i) / 96
-      points.push((((i % 9) - 4) * z) / 20, (((i % 7) - 3) * z) / 20, z)
-    }
-    points.push(0, 0, 10, 0.1, 0, 11, 0, 0.1, 12)
-    const pos = Float64Array.from(points)
-    expect(seedDepthFromSparse(cam, pos, 100, 80).depthMin).toBeGreaterThan(12)
+  // A background at 60 to 100 ahead.
+  const background = []
+  for (let i = 0; i < 97; i++) {
+    const z = 60 + (40 * i) / 96
+    background.push((((i % 9) - 4) * z) / 20, (((i % 7) - 3) * z) / 20, z)
+  }
+  async function searchOf(points, region) {
     let searched
     const kernel = async (gray, w, h, K, sources, opts) => {
       searched = [opts.depthMin, opts.depthMax]
       return { depth: new Float32Array(w * h), cost: new Float32Array(w * h), w, h }
     }
     const ref = { gray: new Uint8Array(100 * 80), width: 100, height: 80, K: cam.K, cam }
-    const region = { min: [-2, -2, 9], max: [2, 2, 13] }
-    await depthMapForImage(ref, [], pos, { region, planarPrior: false }, kernel)
+    await depthMapForImage(ref, [], Float64Array.from(points), { region, planarPrior: false }, kernel)
+    return searched
+  }
+
+  // A subject of 3 % of the points 10 to 12 ahead, before the background: the photo's own
+  // percentiles leave the subject out.
+  it('reaches a subject that the points behind it outnumber', async () => {
+    const points = [...background, 0, 0, 10, 0.1, 0, 11, 0, 0.1, 12]
+    expect(seedDepthFromSparse(cam, Float64Array.from(points), 100, 80).depthMin).toBeGreaterThan(12)
+    const searched = await searchOf(points, { min: [-2, -2, 9], max: [2, 2, 13] })
     expect(searched[0]).toBeLessThanOrEqual(10)
     expect(searched[1]).toBeGreaterThanOrEqual(12)
     expect(searched[1]).toBeLessThanOrEqual(13)
+  })
+
+  it('starts in front of a camera inside the region, where no point of the region is seen', async () => {
+    const [near, far] = await searchOf(background, { min: [-2, -2, -2], max: [2, 2, 13] })
+    expect(near).toBeGreaterThan(0)
+    expect([near < 1e-3, far]).toEqual([true, 13])
   })
 })

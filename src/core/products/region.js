@@ -114,7 +114,7 @@ export function regionCopy(r) {
 
 // The rule of the depth search with a Region (core/dense/regionPhotos.js). Raised when the
 // rule changes, so that maps made by an older one are neither kept nor continued.
-const DEPTH_RULE = 3
+const DEPTH_RULE = 4
 
 /** What the keys of depth maps made with a region hold of it: its geometry and the rule. */
 export const regionDepthShape = (r) => ({ ...regionCopy(r), depthRule: DEPTH_RULE })

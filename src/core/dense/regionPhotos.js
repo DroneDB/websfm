@@ -97,9 +97,11 @@ export function positionsInRegion(pos, region) {
  * range, unpadded, it is widened on that side to their padded range: a few points in front
  * of much else lie outside the own percentiles. The result is cut to the depths at which
  * the view (`cam` { R, t }, intrinsics `K` of the `width` × `height` raster) holds the
- * region; where the region holds none of it, it is searched as it is. A range that the
- * points inside do not pass and that lies inside the region's depths stays as it was, so
- * its map is the one made without a region.
+ * region; where the two do not meet, those depths are searched in its place, as the own
+ * range holds no point of the region. A photo that only grazes the region is then searched
+ * over the few depths of that part, and its pixels of anything else, which the region
+ * leaves out, find no true depth. A range that the points inside do not pass and that lies
+ * inside the region's depths stays as it was, so its map is the one made without a region.
  */
 export function regionDepthRange(region, cam, K, width, height, range, inside = null) {
   const both = [
@@ -110,7 +112,7 @@ export function regionDepthRange(region, cam, K, width, height, range, inside = 
   if (!held) return both
   const near = Math.max(both[0], held[0]),
     far = Math.min(both[1], held[1])
-  return far > near ? [near, far] : both
+  return far > near ? [near, far] : held
 }
 
 /**

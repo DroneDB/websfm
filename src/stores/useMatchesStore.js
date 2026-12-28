@@ -16,6 +16,7 @@ import {
   planMatchReads,
   matchByteRange,
 } from '../core/features/matchStorage.js'
+import { runOrder, waitingEntry, WAITING } from '../core/features/pairOrder.js'
 import { createByteLru } from '../utils/byteLru.js'
 import { useLog } from '../composables/useLog.js'
 import { siblingCanonicalMap } from '../core/features/orientationSiblings.js'
@@ -259,14 +260,14 @@ export const useMatchesStore = registerProjectStore(
     // ── Persistence: the whole store is ONE packed document ────────────────────────
     // (core/features/matchStorage.js; one JSON file per pair before). Writes are
     // coalesced: one in flight, one trailing re-run that picks up whatever changed
-    // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, or a
-    // pair is added or removed; a save at the version of the last commit (excluding a
-    // pair) rewrites only the marks of the pairs (their flags) and reuses that commit's
-    // other buffers. The marks stand row by row beside those buffers, so they are only
-    // reused for the very pairs they were written for, in the same order, whatever the
-    // version says. Inside matchAll (`batchDepth` > 0) pairs save periodically and once at
-    // the end; a lone matchPair saves before it returns, so a superseded result never
-    // resurrects.
+    // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, a
+    // pair is added or removed, or the order of the pairs changes (placePairs); a save at
+    // the version of the last commit (excluding a pair) rewrites only the marks of the pairs
+    // (their flags) and reuses that commit's other buffers. The marks stand row by row beside
+    // those buffers, so they are only reused for the very pairs they were written for, in the
+    // same order, whatever the version says. Inside matchAll (`batchDepth` > 0) pairs save
+    // periodically and once at the end; a lone matchPair saves before it returns, so a
+    // superseded result never resurrects.
     let heavyVersion = 0
     let committed = null // { projectId, heavyVersion, meta, files, pairs: the entries it holds }
     let saving = null, // a save asked for, with the question of a full storage
@@ -477,6 +478,21 @@ export const useMatchesStore = registerProjectStore(
     const bumpGeneration = () => {
       restoreGeneration++
     }
+    // The places of a run's pairs (core/features/pairOrder.js), taken before the first pair
+    // is matched. placePairs is the only code that changes the order of stored pairs.
+    // → the pairs in front of the run's, for the journal of the run.
+    function placePairs(ids, before = null) {
+      const placed = runOrder(matchStore.value, ids, before)
+      const was = new Map(matchStore.value)
+      matchStore.value.clear()
+      for (const pid of placed.order) matchStore.value.set(pid, was.get(pid) ?? waitingEntry(pid))
+      markHeavy()
+      return placed.before
+    }
+    // The places nobody took (a cancelled run).
+    function dropPlaces(ids) {
+      for (const pid of ids) if (matchStore.value.get(pid)?.status === WAITING) matchStore.value.delete(pid)
+    }
     const { matchAll } = createMatchAll({
       log,
       matchPair,
@@ -492,6 +508,8 @@ export const useMatchesStore = registerProjectStore(
       bumpGeneration,
       holdMatches,
       readPairMatches,
+      placePairs,
+      dropPlaces,
     })
 
     // Drop every pair involving `uuid`. Re-detecting an image (or clearing its

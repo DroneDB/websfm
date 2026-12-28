@@ -74,6 +74,8 @@ export function createMatchAll({
   bumpGeneration,
   holdMatches,
   readPairMatches,
+  placePairs,
+  dropPlaces,
 }) {
   // Camera positions (project CRS) from imported poses, keyed by image **uuid** —
   // the key every preselect step downstream uses (pairId is uuid-based). Poses link
@@ -1144,8 +1146,19 @@ export function createMatchAll({
         'Matching',
       )
     }
+    // The run's pairs in the order of its list, behind the ones that were in front of them
+    // when it first started: a continued run leaves the store in the order of one that never
+    // stopped. Behind them the pairs that bridge repair had added to it.
+    const places = [
+      ...pairs.map(([a, b]) => pairId(a.uuid, b.uuid)),
+      ...(journal?.bridge ?? []).flatMap((plan) =>
+        plan.pairs.filter((p) => p.source === 'new').map((p) => pairId(p.idA, p.idB)),
+      ),
+    ]
+    const before = placePairs(places, journal?.before)
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
+      journal.before = before
       await saveJournal(journal).catch(journalFailed)
     }
     if (kept.size) {
@@ -1397,6 +1410,7 @@ export function createMatchAll({
       }
     } finally {
       endBatch()
+      dropPlaces(places)
       // Flush matchPair's throttled reactivity so everything reading the store's
       // computeds after the run sees the final state.
       touch()

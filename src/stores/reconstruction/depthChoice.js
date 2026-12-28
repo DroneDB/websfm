@@ -18,7 +18,8 @@ import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
  * @param {object} o.info       the depth worker's { engine, maxBufferBytes }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
- * @param {Function} [o.measure] (method, processor, limitMs) → { ms, done, failed, units }.
+ * @param {Function} [o.measure] (method, processor, limitMs) → { ms, done, failed, units,
+ *        limitMs } (`limitMs`: what of it was left for these units, where not all).
  *        Without it nothing is measured: the choice follows what the profile has.
  * @returns {Promise<{ method, backend, reason, rates, adapter, decision }>} `rates`: what
  *        is known of the method's speed (computeDecision.js ratesFor), or null
@@ -72,7 +73,7 @@ export async function chooseDepthRun({
     }
     // The CPU's lanes compute one map each.
     const parallel = side === 'cpu' ? works[method].workers : 1
-    const rate = rateOf([timed], { units: timed.units, parallel, limitMs })
+    const rate = rateOf([timed], { units: timed.units, parallel, limitMs: timed.limitMs ?? limitMs })
     const processor = side.toUpperCase()
     if (!rate) log(`Depth maps: the ${processor} could not be measured (${timed.failed})`, 'warn', 'Dense')
     if (!rate && side === 'cpu') return void cpuFailed.add(method)

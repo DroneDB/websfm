@@ -48,17 +48,19 @@ const pos = new Float64Array(
 )
 
 describe('depthCrops', () => {
-  it('doubles the side around the points up to the whole photo', () => {
-    const sizes = depthCrops(view, pos).map((r) => [r.x1 - r.x0, r.y1 - r.y0])
+  it.each([
+    ['many points', pos],
+    ['two, far apart', new Float64Array([-0.9, -0.5, 1, 0.9, 0.5, 2])],
+  ])('doubles the side up to the whole photo, over the depth range of the photo: %s', (_, points) => {
+    const { crops, depthRange } = depthCrops(view, points)
+    const sizes = crops.map((r) => [r.x1 - r.x0, r.y1 - r.y0])
     expect(sizes).toEqual([
       [128, 128],
       [256, 256],
       [512, 512],
       [1000, 600],
     ])
-  })
-  it('leaves out a crop with too few points to give a depth range, never the whole photo', () => {
-    expect(depthCrops(view, new Float64Array([0, 0, 1]))).toEqual([{ x0: 0, y0: 0, x1: 1000, y1: 600 }])
+    expect(depthRange.depthMax).toBeGreaterThan(depthRange.depthMin)
   })
 })
 

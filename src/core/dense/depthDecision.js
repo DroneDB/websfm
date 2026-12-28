@@ -9,6 +9,7 @@ import { scoped } from '../i18n/msg.js'
 import { roughDuration } from '../runTimes.js'
 import { project } from './denseGeometry.js'
 import { cropK, cropPlane } from './depthTiles.js'
+import { depthRangeOf } from './depthMap.js'
 import { projectDensePeakBytes } from './memBudget.js'
 
 const D = scoped('depthMaps')
@@ -70,15 +71,14 @@ export function depthWork(method, { maps, settings, processors, workers = 1 }) {
   }
 }
 
-// The sparse points a crop must hold to give it a depth range and seeds, as a map's own do.
-const CROP_POINTS = 20
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 
 /**
  * The crops a measurement tries, smallest first: a square around the middle of the photo's
  * sparse points (`pos`, flat xyz) whose side doubles from `first` px up to the whole photo.
- * A crop that holds too few points is left out. `ref`: { width, height, K, cam }.
- * → [{ x0, y0, x1, y1 }] (end exclusive)
+ * However few points a crop holds, it is searched over the photo's own depth range, so the
+ * first one is always small. `ref`: { width, height, K, cam }.
+ * → { crops: [{ x0, y0, x1, y1 }] (end exclusive), depthRange: { depthMin, depthMax } }
  */
 export function depthCrops(ref, pos, first = DENSE_TUNING.depthMeasurePx) {
   const { width, height, K, cam } = ref
@@ -91,17 +91,15 @@ export function depthCrops(ref, pos, first = DENSE_TUNING.depthMeasurePx) {
   const median = (values) => values.sort((a, b) => a - b)[values.length >> 1]
   const u = seen.length ? median(seen.map((p) => p.u)) : width / 2
   const v = seen.length ? median(seen.map((p) => p.v)) : height / 2
-  const out = []
+  const depthRange = depthRangeOf(seen.map((p) => p.depth))
+  const crops = []
   for (let side = first; ; side *= 2) {
     const w = Math.min(side, width),
       h = Math.min(side, height)
     const x0 = Math.round(clamp(u - w / 2, 0, width - w)),
       y0 = Math.round(clamp(v - h / 2, 0, height - h))
-    const rect = { x0, y0, x1: x0 + w, y1: y0 + h }
-    const whole = w === width && h === height
-    const inside = () => seen.filter((p) => p.u >= x0 && p.v >= y0 && p.u < rect.x1 && p.v < rect.y1).length
-    if (whole || inside() >= CROP_POINTS) out.push(rect)
-    if (whole) return out
+    crops.push({ x0, y0, x1: x0 + w, y1: y0 + h })
+    if (w === width && h === height) return { crops, depthRange }
   }
 }
 

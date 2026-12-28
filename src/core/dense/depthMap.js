@@ -121,13 +121,20 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
     if (!(seed[at] > 0) || p.depth < seed[at]) seed[at] = p.depth
     depths.push(p.depth)
   }
-  if (depths.length < 2) return { seedDepth: seed, depthMin: 0, depthMax: 0 }
+  const range = depthRangeOf(depths)
+  return { seedDepth: seed, ...range, ...(range.depthMax > 0 && { seeded: depths.length }) }
+}
+
+/** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
+ *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax } */
+export function depthRangeOf(depths) {
+  if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
   const at = (q) => depths[Math.min(depths.length - 1, Math.max(0, Math.round(q * (depths.length - 1))))]
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { seedDepth: seed, depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, seeded: depths.length }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -407,7 +414,9 @@ export async function depthMapForImage(
   // A region narrows the depth search to the sparse points inside it.
   const region = normalizeRegion(settings.region)
   const seedPos = region ? positionsInRegion(pos, region) : pos
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  const { seeded, ...own } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
+  const { depthMin, depthMax } = settings.depthRange ?? own
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -564,6 +573,7 @@ export async function depthMapForImage(
           const prior = packPlanarPrior(count(drawPlanarPrior(sup, T)))
           return prior ? { prior } : null
         },
+        onTile: () => hooks.onProgress?.(1),
       })
     } else {
       // `hooks.buildPrior` (packedPlanarPrior's arguments and result) builds it elsewhere.

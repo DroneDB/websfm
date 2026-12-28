@@ -6,6 +6,9 @@ import { COMPUTE_TUNING } from './tuning.js'
 
 const limitOf = (limitMs) => limitMs ?? COMPUTE_TUNING.measureLimitS * 1000
 
+// What a unit's check throws once the time is over: no failure of the unit.
+const TIME_OVER = new Error('the time limit has passed')
+
 // A timer that can be given up.
 function timerAfter(ms) {
   let id
@@ -14,20 +17,24 @@ function timerAfter(ms) {
 }
 
 /**
- * Runs `unit` once. → { ms, done, failed }: `done` false when it did not finish within
+ * Runs `unit(check)` once. → { ms, done, failed }: `done` false when it did not finish within
  * `limitMs` (an asynchronous unit is then left to end by itself; a synchronous one can
- * only be judged once it returns), `failed` the error when it threw.
+ * only be judged once it returns), `failed` the error when it threw. A unit of several parts
+ * calls `check()` between them, which throws once the limit has passed and so ends it there.
  */
 export async function timeUnit(unit, { clock = () => performance.now(), limitMs, after = timerAfter } = {}) {
   const limit = limitOf(limitMs)
   const t0 = clock()
   const timer = after(limit)
+  const check = () => {
+    if (clock() - t0 > limit) throw TIME_OVER
+  }
   try {
-    const finished = await Promise.race([Promise.resolve(unit()).then(() => true), timer.passed.then(() => false)])
+    const finished = await Promise.race([Promise.resolve(unit(check)).then(() => true), timer.passed.then(() => false)])
     const ms = clock() - t0
     return { ms, done: finished && ms <= limit, failed: null }
   } catch (err) {
-    return { ms: clock() - t0, done: false, failed: err?.message ?? String(err) }
+    return { ms: clock() - t0, done: false, failed: err === TIME_OVER ? null : (err?.message ?? String(err)) }
   } finally {
     timer.cancel()
   }
@@ -52,14 +59,17 @@ export async function timeRepeated(unit, { minMs = 0, ...options } = {}) {
 
 /**
  * Runs the unit of growing sizes while a run of it takes less than `minMs`, so a small
- * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending.
- * → timeUnit's result, with the `size` it is for.
+ * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending. The limit
+ * is for all of them together. → timeUnit's result, with the `size` it is for and the time
+ * that was left for it (`limitMs`).
  */
 export async function timeGrowing(unitAt, sizes, { minMs = 1000, ...options } = {}) {
-  let result
+  let limitMs = limitOf(options.limitMs),
+    result
   for (const size of sizes) {
-    result = { ...(await timeUnit(unitAt(size), options)), size }
-    if (!result.done || result.ms >= minMs) break
+    result = { ...(await timeUnit(unitAt(size), { ...options, limitMs })), size, limitMs }
+    limitMs -= result.ms
+    if (!result.done || result.ms >= minMs || limitMs <= 0) break
   }
   return result
 }

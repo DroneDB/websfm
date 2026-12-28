@@ -159,7 +159,10 @@ export async function createGpuMatchRun({
     if (gaveUp) return false
     restarting ??= restart(reason).finally(() => (restarting = null))
     const again = await restarting
-    gaveUp ||= !again
+    if (!again && !gaveUp) {
+      gaveUp = true
+      disable('the GPU device was lost, and is not used again in this run')
+    }
     return again
   }
 

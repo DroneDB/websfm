@@ -36,7 +36,9 @@ import {
   depthBackend as workerDepthBackend,
   POOL_SIZE,
   cancelRun,
+  isAbort,
   isWorkerCrash,
+  runSignal,
   releaseIdleWorkers,
   endIdleWorkers,
   filterDepthMaps as workerFilterDepthMaps,
@@ -62,6 +64,7 @@ import { canContinue, journalKey, journalSettings, journalWriter, startJournal }
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
+import { mayReload, reloadForGpu, sayMovedToCpu } from '../gpuReload.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -204,6 +207,15 @@ export function createDepthRun({
     // The streamed run and its journal once they exist: what a continue after a worker
     // crash starts from.
     let live = null
+    // A second lost device (gpuReload.js): the run is stopped to go on once the page is
+    // loaded again; without that the worker goes on on the CPU.
+    let reloadAsked = false
+    const onSecondLoss = () => {
+      if (reloadAsked) return
+      if (!mayReload(live?.journal)) return sayMovedToCpu('depth', (text, level) => log(text, level, 'Dense'))
+      reloadAsked = true
+      cancelRun('the GPU was lost twice')
+    }
     try {
       // Rebuild every value as plain arrays/objects: cloud cameras + points are
       // reactive Pinia state, and Vue's Proxy wrappers can't be structured-cloned
@@ -382,8 +394,9 @@ export function createDepthRun({
       endIdleWorkers()
       const backend = settings.useGpu ? await workerDepthBackend(0) : null
       const onGpu = !!backend?.gpu
-      depthGpu = await createGpuRunLimits({ useGpu: onGpu, log, source: 'Dense' })
-      const method = resolveDepthMethod(settings.method, onGpu)
+      depthGpu = await createGpuRunLimits({ useGpu: onGpu, log, source: 'Dense', onSecondLoss })
+      // A continued run keeps the method it began with, also where the GPU is gone now.
+      const method = resolveDepthMethod(resume?.method ?? settings.method, onGpu)
       resolved.viewSelection = settings.viewSelection ?? (method === 'full' ? 'acmh' : 'bestk')
       resolved.planarPrior = settings.planarPrior ?? method === 'full'
       resolved.geomPass = settings.geomPass ?? method === 'full'
@@ -598,6 +611,7 @@ export function createDepthRun({
             total: inputImages.length,
             phase: 'pass1',
           })
+          journal.method = method
           // Kept maps are saved maps: a run that stops after this continues with them.
           journal.done = kept.map((m) => ({ ...m }))
           journal.kept = kept.map((m) => m.uuid)
@@ -800,6 +814,22 @@ export function createDepthRun({
       // when the project cannot save, which is why this path exists).
       if (!run) await persistDepthMaps(maps, settings)
     } catch (err) {
+      // Stopped to load the page again: what was made is saved first. Where it is not
+      // loaded again, the run goes on from its journal on the CPU.
+      if (reloadAsked && !writeFailure && isAbort(err) && !runSignal().aborted) {
+        await live.run.settled().catch(() => {})
+        await live.writer.flush(live.journal).catch(() => {})
+        imagesStore.save() // the previews of the maps made so far
+        await reloadForGpu({
+          projectId: live.run.projectId,
+          journal: live.journal,
+          save: (journal) => live.writer.flush(journal),
+          log: (text, level) => log(text, level, 'Dense'),
+        })
+        sayMovedToCpu('depth', (text, level) => log(text, level, 'Dense'))
+        const again = { resume: structuredClone(live.journal), continued: true }
+        return computeDepthMaps({ ...settings, useGpu: false }, onProgress, again)
+      }
       if (!writeFailure && cancelled(err, 'Depth maps', 'Dense')) return
       // A compute worker crashed (a WebAssembly trap, in the worker or one of its threads:
       // rare, and not reproducible on demand). The pool has given its slot a fresh worker;

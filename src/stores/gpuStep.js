@@ -24,7 +24,8 @@ export const noteGpuLoss = (at) => (lastLossAt = at)
  * The limits of one run of a step, as they change: `limits` (of gpuStepLimits, null without
  * a GPU), `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second
  * one soon after), and `keep(vramBytes, save)` for a step with a journal: the limit the
- * journal holds, and where a lower one is written.
+ * journal holds, and where a lower one is written. `onSecondLoss()` hears of a second loss
+ * soon after another.
  */
 export async function createGpuRunLimits(options) {
   let limits = await gpuStepLimits(options)
@@ -42,6 +43,7 @@ export async function createGpuRunLimits(options) {
       if (!limits) return
       limits = { ...limits, lastLossAt: at, ...(vramBytes != null && { vramBytes }) }
       if (vramBytes != null) save?.(vramBytes)
+      else options.onSecondLoss?.()
     },
   }
 }

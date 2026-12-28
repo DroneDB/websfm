@@ -45,6 +45,7 @@ export function useWorkflowRunner({
   const lastOutcome = ref(null)
   let decide = null
   let stopRequested = false
+  let later = [] // the block types still to run after the one running
 
   const paused = computed(() => !!pause.value)
 
@@ -304,7 +305,7 @@ export function useWorkflowRunner({
         setStatus(block.id, 'running')
         onLog(`${spec.label} started`, 'info', 'Workflow')
         // The blocks still to run, so a stage can leave to a later one what it would do.
-        context.later = blocks.filter((b, k) => k > index && active[k]).map((b) => b.type)
+        context.later = later = blocks.filter((b, k) => k > index && active[k]).map((b) => b.type)
         const result = await runAutomated(block.type, { ...block.settings }, context)
         if (stopRequested || result?.cancelled) {
           setStatus(block.id, 'stopped')
@@ -360,5 +361,9 @@ export function useWorkflowRunner({
     return outcome === 'completed'
   }
 
-  return { running, paused, pause, currentBlockId, statuses, lastOutcome, start, respond, stop }
+  // The steps a run under way would still take: what a page loaded again never does
+  // (stores/gpuReload.js). Jumps and gates are not steps.
+  const stepsAfter = () => (running.value ? later.filter((type) => type !== 'goto' && type !== 'gate') : [])
+
+  return { running, paused, pause, currentBlockId, statuses, lastOutcome, start, respond, stop, stepsAfter }
 }

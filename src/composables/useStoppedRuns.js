@@ -12,22 +12,39 @@ import { journalSummary } from '../core/runJournal.js'
 import { msg, render } from '../core/i18n/index.js'
 import { t, tx } from './useI18n.js'
 import { useComputeSettings } from './useComputeSettings.js'
+import { sayReloaded, takeReload } from '../stores/gpuReload.js'
 
 export function useStoppedRuns({ runs, isBusy = () => false }) {
   const { log } = useLog()
   const projects = useProjectsStore()
   const compute = useComputeSettings()
 
+  // Today's memory budget and GPU choice, not the stopped run's (runJournal.js
+  // RUN_ENV_KEYS): it may have stopped for want of memory.
+  const resume = (run, journal) =>
+    run.start(
+      { ...journal.settings, useGpu: compute.useGpu.value, ...compute.memoryRuntime.value },
+      { resume: journal },
+    )
+
   async function offerStoppedRuns(projectId) {
+    // The run the page was loaded again for goes on first, without a question.
+    const reloaded = takeReload(projectId)
     let journals
     try {
       journals = await opfs.loadRunJournals(projectId)
     } catch {
       return
     }
+    journals.sort((a, b) => Number(b.stage === reloaded) - Number(a.stage === reloaded))
     for (const journal of journals) {
       const run = runs[journal.stage]
       if (!run || projects.currentProjectId !== projectId || isBusy()) continue
+      if (journal.stage === reloaded && journal.reload) {
+        sayReloaded(journal, (text, level) => log(text, level, 'Project'))
+        await resume(run, journal)
+        continue
+      }
       const what = journalSummary(journal, journal.stage)
       // The log stays English; the prompt is in the UI language.
       const label = render(msg('stoppedRun.stage', { stage: journal.stage }))
@@ -45,12 +62,7 @@ export function useStoppedRuns({ runs, isBusy = () => false }) {
           log(`${label}: not continued — another run is in progress`, 'warn', 'Project')
           continue
         }
-        // Today's memory budget and GPU choice, not the stopped run's (runJournal.js
-        // RUN_ENV_KEYS): it may have stopped for want of memory.
-        await run.start(
-          { ...journal.settings, useGpu: compute.useGpu.value, ...compute.memoryRuntime.value },
-          { resume: journal },
-        )
+        await resume(run, journal)
       } else if (answer === 'alt') {
         await opfs.deleteRunJournal(projectId, journal.stage)
         log(`${label}: the stopped run was discarded`, 'info', 'Project')

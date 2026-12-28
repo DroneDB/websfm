@@ -61,14 +61,20 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       run.maxBindingBytes = most < Infinity ? most : 0
     },
     // The device was lost (`err.loss`: what the browser said of that device): true when the
-    // run goes on on the GPU, within half the memory; false after a second loss soon after.
+    // run goes on on the GPU, within half the memory; false after a second loss soon after,
+    // with which the run leaves the GPU.
     lost(err) {
       if (err?.loss && handled.has(err.loss)) return true
       const at = now()
       const next = limitAfterLoss({ limitBytes: vramBytes, plannedBytes: run.bytes, lastLossAt, now: at })
       lastLossAt = at
       emit('gpuLoss', [{ at, vramBytes: next }])
-      if (next == null) return false
+      if (next == null) {
+        // Twice soon after one another: the rest of the run is the CPU's.
+        if (bk.backend) bk.gpuFallbacks++
+        bk.backend = undefined
+        return false
+      }
       if (err?.loss) handled.add(err.loss)
       vramBytes = next
       log(

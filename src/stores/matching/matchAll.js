@@ -47,6 +47,7 @@ import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { createGpuRunLimits } from '../gpuStep.js'
+import { mayReload, reloadForGpu, sayMovedToCpu } from '../gpuReload.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
@@ -592,7 +593,11 @@ export function createMatchAll({
     )
   }
 
-  async function runMatch(step, images, onProgress, shouldCancel, { resume = null }) {
+  async function runMatch(step, images, onProgress, userCancel, { resume = null }) {
+    // A second lost device (gpuReload.js) stops the pairs as a Cancel does: what is
+    // matched is saved, and the page is loaded again.
+    let reloadAsked = false
+    const shouldCancel = () => reloadAsked || !!userCancel?.()
     let settings = step.settings
     const tRun = performance.now()
     const requested = journalSettings(structuredClone(toRaw(settings)))
@@ -1045,6 +1050,11 @@ export function createMatchAll({
           worker: GPU_MATCH_WORKER,
           log: (msg, level) => log(msg, level, 'Matching'),
           source: 'Matching',
+          // Where the page is not loaded again, the router goes on on the CPU.
+          onSecondLoss: () => {
+            if (mayReload(journal)) reloadAsked = true
+            else sayMovedToCpu('match', (msg, level) => log(msg, level, 'Matching'))
+          },
         })
       : null
     // A continued run keeps the limit its lost device left (the journal, below).
@@ -1069,7 +1079,7 @@ export function createMatchAll({
           },
           log: (msg, level) => log(msg, level, 'Matching'),
           cacheBudgetBytes: settings.gpuDescCacheMiB * 2 ** 20,
-          shouldCancel: () => !!shouldCancel?.(),
+          shouldCancel,
         })
       : null
     reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
@@ -1301,6 +1311,7 @@ export function createMatchAll({
     const kpBefore = kpStats()
     let backendRecord = lightglue || flexglue ? null : { backend: 'wasm', gpuRequested }
     beginBatch()
+    let committed // whether the last save of the run is on disk
     try {
       await Promise.all(Array.from({ length: concurrency }, drain))
       // The pair loop is done: save it, so a run that stops in the passes below continues
@@ -1432,7 +1443,7 @@ export function createMatchAll({
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
-      const committed = await save()
+      committed = await save()
       // A finished run leaves no journal; one that was cancelled, or could not be saved, keeps
       // it, to continue later.
       if (journal && committed && !cancelled && !shouldCancel?.())
@@ -1474,6 +1485,20 @@ export function createMatchAll({
       'info',
       'Matching',
     )
+    if (reloadAsked && !userCancel?.()) {
+      // In its first pass the journal lists the pairs that the save above holds.
+      if (committed && journal.phase === 'pairs') journal.done = finished.filter(isDone)
+      await reloadForGpu({
+        projectId,
+        journal,
+        save: (j) => saveJournal({ ...j, updatedAt: new Date().toISOString() }),
+        log: (msg, level) => log(msg, level, 'Matching'),
+      })
+      // Not loaded again: the run goes on from its journal, on the CPU.
+      sayMovedToCpu('match', (msg, level) => log(msg, level, 'Matching'))
+      const again = { ...requested, ...budgetWithin(settings), useGpu: false }
+      return matchAll(images, again, onProgress, userCancel, { resume: journal })
+    }
     if (cancelled || shouldCancel?.()) {
       log(`Matching cancelled — ${done}/${pairs.length} done`, 'info', 'Matching')
       return

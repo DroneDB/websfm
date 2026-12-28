@@ -20,6 +20,7 @@ import { useFootprintsStore } from '../stores/useFootprintsStore.js'
 import { usePosesStore } from '../stores/usePosesStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import { useLog } from './useLog.js'
+import { reloadedProject } from '../stores/gpuReload.js'
 import { showToast } from './useToasts.js'
 import { setStorageFullHandler } from '../utils/storageFull.js'
 import { bigImportOffer, folderStorageSupported, isFolderProject, newFolderVerdict } from '../core/io/folderProject.js'
@@ -1152,7 +1153,9 @@ export function useProjectLifecycle({
   // What the app shows once the project index is loaded: the first project's dialog,
   // the last project, or the project list (core/startupMemory.js startupChoice).
   // `projectId`: the address names the project to open instead of the last one.
-  async function openOnStart({ openLast, projectId = null }) {
+  async function openOnStart({ openLast, projectId: requested = null }) {
+    // A page loaded again for the GPU opens the project of the run it goes on with.
+    const projectId = reloadedProject() ?? requested
     const projectIds = visibleProjects.value.map((p) => p.id)
     if (projectId && !projectIds.includes(projectId)) {
       log('The project of the address is not one of yours in this browser', 'warn', 'Project')

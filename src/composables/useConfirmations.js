@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useExternalStore } from '../stores/useExternalStore.js'
 import { useFootprintsStore } from '../stores/useFootprintsStore.js'
@@ -36,6 +36,18 @@ export function askConfirm(opts) {
   // A newer question replaces an unanswered one, which counts as cancelled.
   pendingConfirm.value?.onCancel?.()
   pendingConfirm.value = opts
+}
+
+/** Settles once no question is on the screen: at once when there is none. */
+export function whenNoQuestion() {
+  if (!pendingConfirm.value) return Promise.resolve()
+  return new Promise((resolve) => {
+    const stop = watch(pendingConfirm, (question) => {
+      if (question) return
+      stop()
+      resolve()
+    })
+  })
 }
 
 export function confirmDialog(opts) {

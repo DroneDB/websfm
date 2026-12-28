@@ -127,12 +127,11 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
     bk.gpuErrorsInRow = (bk.gpuErrorsInRow ?? 0) + 1
     if (err?.deviceLost) bk.losses = lossesBefore + 1
   }
-  const retry = bk.gpuErrorsInRow < GPU_ERRORS_IN_A_ROW
+  // A second lost device has already taken the run off the GPU (depthVram.js).
+  const retry = !!bk.backend && bk.gpuErrorsInRow < GPU_ERRORS_IN_A_ROW
   emit('log', [
     `Depth maps: GPU error on ${img.name} (${err?.message ?? err}) — this map on the CPU (WASM); ` +
-      (retry
-        ? 'the next tries the GPU again'
-        : `${GPU_ERRORS_IN_A_ROW} maps in a row failed on the GPU, so the rest of the run stays on the CPU, which is slower`),
+      (retry ? 'the next tries the GPU again' : 'the rest of the run stays on the CPU, which is slower'),
     'warn',
     'Dense',
   ])

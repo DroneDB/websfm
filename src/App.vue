@@ -60,6 +60,9 @@ import { installScriptApi } from './composables/useOperations.js'
 import { useSidebarActions } from './composables/useSidebarActions.js'
 import { afterRun, waitsForRun } from './composables/useRunLock.js'
 import { useBeforeUnload } from './composables/useBeforeUnload.js'
+import { registerReloadHost, reloadingForGpu } from './stores/gpuReload.js'
+import { whenNoQuestion } from './composables/useConfirmations.js'
+import { flushProjectWork } from './composables/dronedb/flushProjectWork.js'
 import { useRunAttention } from './composables/useRunAttention.js'
 import { useProjectPreview } from './composables/useProjectPreview.js'
 import { useReconstructionStore } from './stores/useReconstructionStore.js'
@@ -913,7 +916,14 @@ const workInFlight = computed(
     persistenceFailures.value.length > 0,
 )
 // Also while a project of a dataset holds work the dataset lacks.
-useBeforeUnload(() => !hub?.leaving && (workInFlight.value || !!hub?.unsaved))
+useBeforeUnload(() => !reloadingForGpu() && !hub?.leaving && (workInFlight.value || !!hub?.unsaved))
+// A run that lost the GPU twice has the page loaded again (stores/gpuReload.js).
+registerReloadHost({
+  stepsAfter: () => workflowRunner.stepsAfter(),
+  idle: whenNoQuestion,
+  flush: flushProjectWork,
+  reload: () => window.location.reload(),
+})
 // Which of those holds the tab, as an id UpdatePrompt words ("… once the project is saved").
 const workInFlightReason = computed(() => {
   if (progressOpen.value || dialogRunTitle.value) return 'run'

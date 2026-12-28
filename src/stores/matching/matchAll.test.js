@@ -558,6 +558,55 @@ describe('the GPU memory of a run whose device was lost', () => {
     return [backend, made.gpu, made.cpu]
   }
 
+  it('waits for a GPU after a second lost device, also when cancelled and continued, and goes back within half again', async () => {
+    const imgs = await photos(8)
+    turns = { turn() {}, over: () => false, saved() {} } // no pair waits for another
+    let given = true // whether the browser gives a GPU
+    const begin = workers.matchGpuBegin.getMockImplementation()
+    workers.matchGpuBegin.mockImplementation(async (options) =>
+      given ? begin(options) : { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' },
+    )
+    // The first two devices are each lost under their third call, and then the browser
+    // gives none.
+    const gpu = workers.matchDescriptorsGpu.getMockImplementation()
+    const callsOf = []
+    let losing = true
+    workers.matchDescriptorsGpu.mockImplementation(async (args) => {
+      const device = begun.length
+      callsOf[device] = (callsOf[device] ?? 0) + 1
+      if (!losing || device > 2 || callsOf[device] < 3) return gpu(args)
+      if (device === 2) given = false
+      return { lost: 'device lost' }
+    })
+    // One pair a worker, so that pairs are left to begin once the GPU is back.
+    const held = { ...onGpu, gpuPairsInFlight: 1 }
+    onProgress = (k) => (stopped ||= k >= 12)
+    await run(await open(), imgs, held)
+    const resume = await opfs.loadRunJournal(PROJECT, 'match')
+    expect([begun, resume.vramLimit / MiB, resume.gpuAway]).toEqual([[1000, 500], 250, true])
+
+    stopped = losing = false
+    onProgress = () => {}
+    begun = []
+    toasts.value = []
+    let onCpu = 0
+    const cpu = workers.matchDescriptors.getMockImplementation()
+    workers.matchDescriptors.mockImplementation(async (...args) => {
+      given ||= ++onCpu === 3
+      return cpu(...args)
+    })
+    const store = await open()
+    await run(store, imgs, { ...held, resume })
+    expect(begun).toEqual([250])
+    const said = toasts.value.map((t) => t.detail.key)
+    expect([...new Set(said)]).toEqual(['leftGpu.match.message', 'leftGpu.match.back'])
+    const [backend, gpuPairs, cpuPairs] = madeBy(store)
+    expect([backend, gpuPairs + cpuPairs]).toEqual(['gpu→wasm', 28])
+    expect(gpuPairs).toBeGreaterThan(lettersOf(resume).g)
+    expect(await opfs.loadRunJournal(PROJECT, 'match')).toBeNull()
+    expect(Object.values(await contents(store)).every((p) => p.matches === 150)).toBe(true)
+  })
+
   it('goes on on the CPU when the GPU fails, saying why at once and the time after the pairs in flight', async () => {
     toasts.value = []
     turns.free()

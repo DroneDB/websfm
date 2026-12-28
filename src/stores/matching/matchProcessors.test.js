@@ -80,7 +80,7 @@ describe('createMatchProcessors', () => {
     pairs({})
     expect(run.record(null).backend).toBe('gpu+wasm')
     pairs({ onCpu: true, leftGpu: true })
-    expect(told()).toHaveLength(3)
+    expect(told().slice(1)).toEqual(['leftGpu.match.message', 'leftGpu.match.back', 'leftGpu.match.message'])
   })
 
   it('says no time once the run is cancelled, whose pairs in flight end at once', () => {

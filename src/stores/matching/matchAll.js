@@ -728,7 +728,16 @@ export function createMatchAll({
       matchSteps({ retrieval, rescue: canRescue, bridge: bridgeRounds > 0, gap: gapPossible, turn: turnPossible })
 
     journalAt ??= journalIn(projects.currentProjectId)
-    const saveJournal = holdingWrites(journalAt.save, settings._holdAt)
+    // A stopped run that waited for a GPU after lost devices goes on waiting (gpuMatchRun.js),
+    // and the journal says for as long as the run does.
+    if (resume?.gpuAway && settings.useGpu) {
+      Object.assign(lostGpu, { away: true, resumed: true })
+      lostGpu.vramLimit ??= resume.vramLimit ?? null
+    }
+    const saveJournal = holdingWrites(
+      (j) => journalAt.save({ ...j, gpuAway: lostGpu.away || undefined }),
+      settings._holdAt,
+    )
     // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
     let journalWarned = false
     const journalFailed = (err) => {
@@ -1246,7 +1255,12 @@ export function createMatchAll({
             gpuLimits.lost(loss)
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
+          lostGpu,
           onLeft: processors.leave,
+          onBack: (init) => {
+            processors.back()
+            reserveFor({ step: 'match', vramBytes: init.plannedBytes })
+          },
           onRefused: (cause) => (refused = cause),
           client: {
             begin: matchGpuBegin,
@@ -1782,7 +1796,7 @@ export function createMatchAll({
   // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
   // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
   // stays as it is until then. `lostGpu`: the GPU memory that lost devices left the run and
-  // those inside it ({ vramLimit }). `previous`: the record of the run before this one, which stays
+  // those inside it (gpuMatchRun.js `lostGpu`). `previous`: the record of the run before this one, which stays
   // when a pass matches nothing or is cancelled: the run is not finished then, and a workflow must
   // not go on. `uncounted`: the pairs of the store without an outcome of this run, which failed (and
   // can have earlier matches) or were not in its list; undefined in the journal of an earlier build.

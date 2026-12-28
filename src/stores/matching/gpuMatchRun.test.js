@@ -103,7 +103,7 @@ describe('createGpuMatchRun', () => {
   // The device is lost under the calls `lostAt`.
   it.each([
     ['begins again within half the memory, and matches the pairs the loss cost there', [2, 3], 2, 0, [500]],
-    ['begins no third run after a second loss soon after', [2, 3, 4, 5], 2, 2, [500, null]],
+    ['begins no third run after a second loss soon after', [2, 3, 4, 5], 2, 2, [500, 250]],
   ])('%s', async (_, lostAt, begins, fallbacks, limits) => {
     const onLoss = vi.fn()
     const { client, calls } = fakeClient({
@@ -123,12 +123,99 @@ describe('createGpuMatchRun', () => {
     run.setPairOrder([[{ uuid: 'a' }, { uuid: 'b' }]])
     await run.match(D, D, opts())
     await Promise.all([run.match(D, D, opts()), run.match(D, D, opts())])
-    expect(client.begin).toHaveBeenCalledTimes(begins)
-    expect(client.begin.mock.calls.at(-1)[0].vramBytes).toBe(500)
+    // Without the requests of a run that waits for the GPU.
+    const begun = client.begin.mock.calls.map(([given]) => given).filter((given) => !given.again)
+    expect(begun).toHaveLength(begins)
+    expect(begun.at(-1).vramBytes).toBe(500)
     expect(onLoss.mock.calls.map(([l]) => l.vramBytes)).toEqual(limits)
     // The new device has nothing cached: the descriptors and the pair list go again.
     expect(calls[3]).toMatchObject({ descA: D, order: { ids: ['a', 'b'] } })
     expect((await run.finish()).fallbacks).toBe(fallbacks)
+  })
+
+  // A run whose second lost device within two minutes is its first here: `lose(true)` loses
+  // the device; each request for a GPU is answered by the test.
+  async function waiting(options = {}) {
+    let lost = false
+    const asks = []
+    const { client, calls } = fakeClient({
+      gpu: () => (lost ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }),
+    })
+    client.begin = vi.fn((given) =>
+      given.again ? new Promise((answer) => asks.push({ given, answer })) : Promise.resolve(INIT),
+    )
+    const heard = { onLoss: vi.fn(), onLeft: vi.fn(), onBack: vi.fn() }
+    const lostGpu = {}
+    const run = await createGpuMatchRun({
+      client,
+      log: vi.fn(),
+      cacheBudgetBytes: 2 ** 30,
+      limits: { vramBytes: 1000, lastLossAt: 1 },
+      now: () => 2,
+      lostGpu,
+      ...heard,
+      ...options,
+    })
+    await run.match(D, D, opts())
+    const lose = (yes) => (lost = yes)
+    const onGpu = async () => !!(await run.match(D, D, opts())).onGpu
+    return { run, client, calls, asks, heard, lostGpu, lose, onGpu }
+  }
+  // What the run does of an answer is done once the microtasks are.
+  const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+  it('after a second loss soon after asks for a GPU after each pair, one request at a time, and goes back within half again', async () => {
+    const { calls, client, asks, heard, lostGpu, lose, onGpu, run } = await waiting()
+    lose(true)
+    expect(await onGpu()).toBe(false)
+    expect([heard.onLeft.mock.calls, heard.onLoss.mock.calls[0][0].vramBytes, lostGpu.away]).toEqual([
+      [['device-lost', true]],
+      500,
+      true,
+    ])
+    // Three pairs end while the first request is under way.
+    await Promise.all([onGpu(), onGpu(), onGpu()])
+    expect(asks).toHaveLength(1)
+    asks[0].answer({ ok: false, cause: 'no-adapter' })
+    await settled()
+    expect(await onGpu()).toBe(false)
+    expect([asks.length, asks[1].given.vramBytes, heard.onBack.mock.calls.length]).toEqual([2, 500, 0])
+    lose(false)
+    asks[1].answer(INIT)
+    await settled()
+    expect(heard.onBack).toHaveBeenCalledWith(INIT)
+    expect(await onGpu()).toBe(true)
+    // The new device has nothing cached.
+    expect(calls.at(-1)).toMatchObject({ descA: D, descB: D })
+    // One more loss, however late: the CPU to the end, and nothing is asked.
+    lose(true)
+    expect([await onGpu(), await onGpu()]).toEqual([false, false])
+    expect(heard.onLeft.mock.calls).toEqual([['device-lost', true], ['device-lost']])
+    expect([asks.length, client.begin.mock.calls.length, lostGpu.away]).toEqual([2, 3, false])
+    expect((await run.finish()).backend).toBe('gpu→wasm')
+  })
+
+  it('stops asking once the GPU that the browser gives cannot hold the run', async () => {
+    const { asks, lose, onGpu } = await waiting()
+    lose(true)
+    await onGpu()
+    asks[0].answer({ ok: false, cause: 'too-small', reason: 'a pair needs more' })
+    await settled()
+    await onGpu()
+    expect(asks).toHaveLength(1)
+  })
+
+  it('ends the run on the worker after the request that is under way, which may begin one', async () => {
+    const { asks, client, lose, onGpu, run, heard } = await waiting()
+    lose(true)
+    await onGpu()
+    const finished = run.finish()
+    await settled()
+    expect(client.end).not.toHaveBeenCalled()
+    asks[0].answer(INIT)
+    await finished
+    expect(client.end).toHaveBeenCalledTimes(1)
+    expect(heard.onBack).not.toHaveBeenCalled()
   })
 
   it('sends a pair list with the one next GPU call', async () => {
@@ -233,7 +320,10 @@ describe('createGpuMatchRun', () => {
     const onLeft = vi.fn()
     const log = vi.fn()
     const limits = { vramBytes: 1000, lastLossAt: 1 }
-    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30, onLeft, limits, now: () => 2 })
+    // A run that is back on a GPU it waited for: a lost device now keeps it off to its end.
+    const lostGpu = { returned: true }
+    const given = { client, log, cacheBudgetBytes: 2 ** 30, onLeft, limits, lostGpu }
+    const run = await createGpuMatchRun({ ...given, now: () => 2 })
     const made = []
     for (let k = 0; k < pairs + 3; k++) made.push(!!(await run.match(D, D, opts())).onGpu)
     expect(onLeft.mock.calls).toEqual([[cause]])

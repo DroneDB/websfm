@@ -1,4 +1,5 @@
 import { msg, userError } from '../../core/i18n/msg.js'
+import { cloudPartRuns } from '../../core/dense/cloudParts.js'
 import { distributeLod, buildChunks, finishLod } from '../../core/lod/build.js'
 import { typeName } from '../../core/lod/nodeCodec.js'
 import { openLasStream } from '../../core/io/lasStream.js'
@@ -178,6 +179,58 @@ function arraySource(cloud, batch = 1 << 20) {
           col: col?.subarray(3 * s, 3 * e),
           nrm: nrm?.subarray(3 * s, 3 * e),
           attributes: Object.fromEntries(Object.entries(attrs).map(([k, a]) => [k, a.subarray(s, e)])),
+        }
+      }
+    },
+  }
+}
+
+// The slabs of a dense run (core/dense/cloudParts.js) as the same source: the points in the
+// cloud's order, the same batches, without the cloud ever joined.
+function partsSource(parts, batch = 1 << 20) {
+  const count = parts.reduce((n, p) => n + p.count, 0)
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity]
+  for (const { pos, count: n } of parts)
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < 3; k++) {
+        const v = pos[3 * i + k]
+        if (v < min[k]) min[k] = v
+        if (v > max[k]) max[k] = v
+      }
+  return {
+    count,
+    bounds: { min, max },
+    colour: true,
+    normals: true,
+    attributes: [],
+    async *batches() {
+      let left = count,
+        n = 0,
+        out
+      for (const [part, from, to] of cloudPartRuns(parts)) {
+        for (let at = from; at < to;) {
+          if (!n) {
+            const size = Math.min(batch, left)
+            out = {
+              count: size,
+              pos: new Float32Array(3 * size),
+              col: new Uint8Array(3 * size),
+              nrm: new Float32Array(3 * size),
+              attributes: {},
+            }
+          }
+          const k = Math.min(to - at, out.count - n)
+          out.pos.set(part.pos.subarray(3 * at, 3 * (at + k)), 3 * n)
+          out.col.set(part.col.subarray(3 * at, 3 * (at + k)), 3 * n)
+          out.nrm.set(part.nrm.subarray(3 * at, 3 * (at + k)), 3 * n)
+          n += k
+          at += k
+          if (n === out.count) {
+            left -= n
+            n = 0
+            yield out
+          }
         }
       }
     },
@@ -422,7 +475,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
   // → { name, dataFile, hierarchyFile, root, layout, spacing, nodeCount, dataBytes, points,
   //     levels, bounds, stats, file?: { version, format, laz } }
   async function buildLod([input], { emit, signal }) {
-    const { cloud, file, dir, name } = input
+    const { cloud, parts, file, dir, name } = input
     const t0 = performance.now()
     const log = (m, l, c) => emit('log', [m, l, c])
     let source,
@@ -444,7 +497,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
           data: btoa(String.fromCharCode(...v.data)),
         }))
       fileInfo = { version: `${h.versionMajor}.${h.versionMinor}`, format: h.format, laz: h.isLaz, projection }
-    } else source = arraySource(cloud)
+    } else source = parts ? partsSource(parts) : arraySource(cloud)
     const r = await writeOctree(source, {
       dir,
       name,

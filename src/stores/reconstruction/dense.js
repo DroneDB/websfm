@@ -42,6 +42,7 @@ export function createDense({
   holdCloudPoints,
   extractCloudPoints,
   keepInOctree,
+  buildOctreeOfParts,
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
   // logged as one, the status back to idle — not an error.
@@ -106,6 +107,7 @@ export function createDense({
     upsertDenseCloud,
     withRegion,
     keepInOctree,
+    buildOctreeOfParts,
   })
 
   return {

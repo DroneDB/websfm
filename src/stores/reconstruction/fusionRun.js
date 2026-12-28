@@ -10,6 +10,7 @@ import {
   fusePlanAnswer as workerFusePlanAnswer,
   POOL_SIZE,
   cancelRun,
+  isAbort,
   releaseIdleWorkers,
   endIdleWorkers,
   densify as workerDensify,
@@ -48,6 +49,8 @@ export function createFusionRun({
   withRegion,
   // Keeps a cloud in its octree alone (cloudLod.js): builds the octree and lets the arrays go.
   keepInOctree = async () => false,
+  // The octree of a run's slabs before there is a cloud of them, or null (cloudLod.js).
+  buildOctreeOfParts = async () => null,
 }) {
   // A buffer the browser refused (it arrives from the worker as a plain message) says
   // why and what to change; anything else as it is.
@@ -218,10 +221,7 @@ export function createFusionRun({
       checkMs: sum('checkMs'),
     })
     const { summary } = finishFusion(plan, merged, [], onLog)
-    // Join the slabs, in shared memory where the page is isolated: later workers then read
-    // the cloud uncopied.
-    const cloud = joinCloudParts(parts)
-    const n = cloud.count
+    const n = parts.reduce((total, p) => total + p.count, 0)
     log(
       `Dense cloud: fused ${nM} depth maps → ${n} points in ${((performance.now() - t0) / 1000).toFixed(1)}s ` +
         `(${nT} slabs on ${plan.workers} workers)`,
@@ -229,7 +229,7 @@ export function createFusionRun({
       'Dense',
     )
     onProgress?.(1, 1, msg('progress.label.done'), 1)
-    return { cloud, summary }
+    return { parts, summary }
   }
 
   // Dense Stage B — fuse the Stage A depth maps into a coloured dense cloud.
@@ -284,16 +284,39 @@ export function createFusionRun({
       sparse = mainSparseCloud.value
     const stillCurrent = () => projectId === projects.currentProjectId && sparse === mainSparseCloud.value
     const tRun = performance.now()
-    // What is left of the run once the cloud is made, as a function that densify calls
+    // The cloud of a run that fused in slabs: its octree first, built from the slabs where
+    // they are, so no joined array is made. Where there is none to be had they are joined,
+    // and the cloud is made as any other; so they are on a Cancel, which keeps the cloud.
+    // → the cloud, or null where its project is no longer open
+    const cloudOfParts = async (parts, summarise, onOctreeProgress) => {
+      const replace = !!settings.replaceMain
+      const put = (lod) => {
+        if (projects.currentProjectId !== projectId) return null
+        summarise()
+        return upsertDenseCloud(lod ? { count: lod.points, lod } : joinCloudParts(parts), { replace })
+      }
+      let lod
+      try {
+        lod = await buildOctreeOfParts(parts, onOctreeProgress)
+      } catch (err) {
+        if (isAbort(err)) put(null)
+        throw err
+      }
+      return put(lod)
+    }
+    // What is left of the run once the points are fused, as a function that densify calls
     // outside the fusion's memory: the octree, the run's closing line (docs/conventions.md
-    // ▸ The console) and the save.
-    const finisher = (cloud, nMaps, runSummary) => {
+    // ▸ The console) and the save. `made`: the cloud, or { parts } of one not made yet.
+    const finisher = (made, nMaps, runSummary) => {
       // The run's numbers go with its cloud at once: a Cancel while the octree is stored
       // keeps both. wallMs: the wall clock of the run (the Quality Report's run strip).
       const summarise = () =>
         (denseSummary.value = runSummary ? { ...runSummary, wallMs: performance.now() - tRun } : null)
-      summarise()
+      if (!made.parts) summarise()
       return async (onOctreeProgress) => {
+        const cloud = made.parts ? await cloudOfParts(made.parts, summarise, onOctreeProgress) : made
+        if (!cloud) return
+        // Where the cloud has its arrays yet.
         await keepInOctree(cloud.id, onOctreeProgress)
         log(
           `Dense cloud "${cloud.name}": ${cloud.count.toLocaleString('en')} points from ` +
@@ -398,8 +421,10 @@ export function createFusionRun({
           return
         }
         if (done.refused) return refusedForMemory(step, done.refused)
-        const cloud = upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain })
-        return finisher(cloud, maps.length, done.summary)
+        const made = done.parts
+          ? { parts: done.parts }
+          : upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain })
+        return finisher(made, maps.length, done.summary)
       } catch (err) {
         // Whatever the slab workers still hold goes back to the tab before the next step.
         releaseIdleWorkers()

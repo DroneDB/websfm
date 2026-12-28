@@ -23,12 +23,13 @@ export const depthThreads = (settings) =>
 // A line about a failure of the GPU: the page logs it as one that a problem report lists.
 export const fallback = (emit, text) => emit('fallback', [text, 'warn'])
 
-// The rest of the run goes on on the CPU; the page is told once, with the cause.
-export function leaveGpu(bk, cause, emit) {
+// The rest of the run goes on on the CPU; the page is told once, with the cause, and with
+// `returns` where the run goes back once the browser gives a GPU again.
+export function leaveGpu(bk, cause, emit, returns = false) {
   bk.backend = undefined
   if (bk.left) return
   bk.left = cause
-  emit('leftGpu', [cause])
+  emit('leftGpu', [cause, returns])
 }
 
 // The backend a run starts on, logged: `backend` the GPU depth-map function or undefined
@@ -157,9 +158,9 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
 // again on the CPU and keeps the rest of the run there. `job` is the map: its frame and
 // sources, the hooks for its log and progress, `settingsFor(backend)` its settings on
 // either backend, and `geomInputs` (the geometric pass: its first-pass planes and the
-// sources' depths). `lost(err)`: the device was lost, true when this map is computed again,
-// within the lower limit of a new plan (depthVram.js); its settings then carry that plan
-// (`gpuPlan`). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
+// sources' depths). `lost(err)`: the device was lost, true when this map is computed again
+// by what the run has from here (depthVram.js): a new device, within the lower limit of a new
+// plan, which its settings then carry (`gpuPlan`), or the CPU. → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
 // for the next map. The first map that ran wholly on the CPU of a run that left the GPU is
 // timed for the page.
 export async function depthMapOnBackend(bk, job) {
@@ -177,7 +178,7 @@ export async function depthMapOnBackend(bk, job) {
   const onGpu = gpuRan && ((gray, w, h, K, srcs, opts) => gpuRan(gray, w, h, K, srcs, { ...opts, plan: gpuPlan }))
   let dm
   let gpuFailed = false // this map failed on the GPU (gpuErrorOn)
-  // Ends: a second loss soon after is no reason to go on, and each other halves the limit.
+  // Ends: each loss halves the limit or takes the run off the GPU.
   const again = (err) => !!err?.deviceLost && !!job.lost?.(err)
   if (geomInputs) {
     const { ph, srcDepth } = await geomInputs()

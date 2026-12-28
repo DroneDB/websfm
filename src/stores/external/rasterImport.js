@@ -217,12 +217,18 @@ export function createRasterImport({
     if (isPersisting()) {
       if (plane)
         await opfs
-          .saveExternalPlane(projectId, record.id, plane.buffer)
+          .saveExternalPlane(projectId, opfs.planeFileOf(record), plane.buffer)
           .catch((err) => log(`Reference raster save failed: ${err?.message ?? err}`, 'error', 'Import'))
       // Keep the original file: it's the source of truth a kind flip re-decodes
       // from, and (A-7) what "cache locally" would materialise.
       await opfs
         .saveExternalSource(projectId, record.id, file)
+        .then(async () => {
+          // The project's own copy from now on: the given one can be the file of a photo that
+          // the raster takes the place of.
+          const stored = await opfs.loadExternalSource(projectId, record.id)
+          if (stored && originals.get(record.id) === file) originals.set(record.id, stored)
+        })
         .catch((err) => log(`Reference raster source save failed: ${err?.message ?? err}`, 'warn', 'Import'))
       await save()
     }
@@ -304,7 +310,12 @@ export function createRasterImport({
     // are read from it on demand. Its source is plane-less — never "missing data",
     // and a restyle must not trigger a full-resolution RGBA decode to rebuild a
     // plane it never had.
-    const planeless = meta.kind === 'ortho' && !(await opfs.hasExternalPlane(projects.currentProjectId, id))
+    // Float32 elevations and RGBA pixels are both 4 bytes per pixel. A plane of any other size
+    // was never written whole (its file is there, and named, from before its first byte).
+    const expected = meta.width * meta.height * 4
+    const planeless =
+      meta.kind === 'ortho' &&
+      !(await opfs.hasExternalPlane(projects.currentProjectId, opfs.planeFileOf(meta), expected))
     if (planeless) {
       const source = buildSource(meta, null)
       setSource(id, source)
@@ -319,13 +330,14 @@ export function createRasterImport({
     }
 
     const p = (async () => {
-      const buf = await opfs.loadExternalPlane(projects.currentProjectId, id)
+      const buf = await opfs.loadExternalPlane(projects.currentProjectId, opfs.planeFileOf(meta))
+      // Not written, or not to its end, as the tab died or the storage was full: read from the
+      // original.
+      if (buf?.byteLength !== expected && (await originalFile(id))) return redecodePlane(meta)
       if (!buf) {
         log(`Reference raster "${meta.name}": pixel data is missing — re-import the file.`, 'warn', 'Import')
         return null
       }
-      // Float32 elevations and RGBA pixels are both 4 bytes per pixel.
-      const expected = meta.width * meta.height * 4
       if (buf.byteLength !== expected) {
         // A truncated plane would sample as silently wrong elevations, so refuse
         // it outright rather than serving partial data (cf. the depth-map codec).
@@ -346,6 +358,21 @@ export function createRasterImport({
 
     loading.set(id, p)
     return p
+  }
+
+  // Pixels of a raster in memory that are composed anew: under its present kind and style,
+  // in a file of their own. The record names the file from now on, so the index never says
+  // of older pixels what is true of these; one that is not there is read from the original.
+  async function savePlane(meta, plane) {
+    meta.planeStyleStamp = styleStamp(meta.style)
+    if (!isPersisting()) return
+    meta.planeFile = opfs.newPlaneFile(meta)
+    await opfs
+      .saveExternalPlane(projects.currentProjectId, meta.planeFile, plane.buffer)
+      .catch((err) =>
+        log(`Saving the raster's pixels to project storage failed: ${err?.message ?? err}`, 'warn', 'Import'),
+      )
+    await save()
   }
 
   // Rebuild a raster's full-resolution plane from the retained original, under
@@ -379,15 +406,7 @@ export function createRasterImport({
       })
       const source = buildSource(meta, plane)
       setSource(meta.id, source)
-      meta.planeStyleStamp = styleStamp(meta.style)
-      if (isPersisting()) {
-        await opfs
-          .saveExternalPlane(projects.currentProjectId, meta.id, plane.buffer)
-          .catch((err) =>
-            log(`Saving the raster's pixels to project storage failed: ${err?.message ?? err}`, 'warn', 'Import'),
-          )
-        await save()
-      }
+      await savePlane(meta, plane)
       return source
     } catch (err) {
       log(
@@ -405,6 +424,7 @@ export function createRasterImport({
     flushPendingWork,
     importRaster,
     readRasterWindow,
+    savePlane,
     setSource,
   }
 }

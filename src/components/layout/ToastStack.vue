@@ -88,14 +88,21 @@ import { t, tx } from '../../composables/useI18n.js'
   white-space: nowrap;
 }
 
-/* An error is a sentence, not a copied value: wrap it, up to three lines. */
-.toast.error .toast-detail {
+/* An error or a notice is a sentence, not a copied value: wrap it. */
+.toast.error .toast-detail,
+.toast.info .toast-detail {
   font-family: inherit;
   white-space: normal;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   line-clamp: 3;
+}
+
+/* A notice says why, how long and what to do: more lines than an error. */
+.toast.info .toast-detail {
+  -webkit-line-clamp: 8;
+  line-clamp: 8;
 }
 
 .toast-action {

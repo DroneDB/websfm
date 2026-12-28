@@ -12,11 +12,18 @@ const map = {
   geom: true,
 }
 
-function start({ gpu = { vramBytes: 8192 * MiB }, limits = {} } = {}) {
-  const bk = { backend: 'gpu', limits }
+function start({ gpu = { vramBytes: 8192 * MiB }, limits = {}, holds } = {}) {
+  const bk = { backend: 'gpu', limits, gpuFallbacks: 0 }
   const events = []
   let at = 1
-  const vram = createDepthVram({ bk, gpu, map, tilePx: 0, emit: (ev, [a]) => events.push([ev, a]), now: () => at })
+  const vram = createDepthVram({
+    bk,
+    gpu,
+    map: { ...map, holds },
+    tilePx: 0,
+    emit: (ev, [a]) => events.push([ev, a]),
+    now: () => at,
+  })
   vram.fit()
   return { bk, vram, events, later: (ms) => (at += ms) }
 }
@@ -33,6 +40,20 @@ describe('createDepthVram', () => {
     // The page says that the maps change.
     const told = events.filter(([ev]) => ev === 'depthTiles').map(([, e]) => e.tilePx)
     expect(told).toEqual(tile ? [tile] : [])
+    // And that the run left the GPU, where no tile fits.
+    expect(events.filter(([ev]) => ev === 'leftGpu').map(([, cause]) => cause)).toEqual(backend ? [] : ['too-small'])
+  })
+
+  it('leaves the GPU for the lost device where half of its memory holds no tile', () => {
+    const { vram, bk, events } = start({ gpu: { vramBytes: 120 * MiB } })
+    expect([vram.lost({ loss: {} }), bk.backend, bk.gpuFallbacks]).toEqual([true, undefined, 1])
+    expect(events.filter(([ev]) => ev === 'leftGpu')).toEqual([['leftGpu', 'device-lost']])
+  })
+
+  it('takes no tile in which the maps do not fit the memory budget', () => {
+    const holds = (tile) => tile < 1024
+    const { vram } = start({ gpu: { vramBytes: 1024 * MiB }, holds })
+    expect(vram.tilePx).toBe(768)
   })
 
   it('halves the limit at a lost device, once for the maps under way, not at a second loss soon after', () => {

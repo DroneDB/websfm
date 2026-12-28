@@ -119,16 +119,17 @@ export function depthCallVram({ sizes, tilePx = 0, tileOverlap = 0, prior, geom,
  * fits `limits`, else the largest smaller one that does (planVram). A tile whose crops turn
  * out larger than counted is cut smaller where it runs (dense/depthMap.js), so that `bytes`
  * and `bufferBytes`, the most that a call holds, stay within the limits; `fitted`: whether the
- * GPU memory may do that to a tile of this run.
+ * GPU memory may do that to a tile of this run. `holds(tile)`: whether the pass in such tiles
+ * fits the memory budget (dense/depthPreflight.js): a map in tiles is put together in planes
+ * of its own, so a tile almost as large as the map needs more in all, and a smaller one less.
  */
-export function planDepthVram({ limits = {}, tilePx = 0, ...map }) {
+export function planDepthVram({ limits = {}, tilePx = 0, holds = () => true, ...map }) {
   const side = longest(map.sizes)
   const smaller = DEPTH_TILE_SIDES.filter((t) => (!tilePx || t < tilePx) && t + 2 * (map.tileOverlap ?? 0) < side)
-  const plan = planVram({
-    tiles: [tilePx, ...smaller],
-    limits,
-    need: (tile) => depthCallVram({ ...map, tilePx: tile }),
-  })
+  const planOf = (tiles) =>
+    planVram({ tiles: [tilePx, ...tiles], limits, need: (tile) => depthCallVram({ ...map, tilePx: tile }) })
+  let plan = planOf(smaller)
+  if (plan.gpu && plan.tile !== tilePx && !holds(plan.tile)) plan = planOf(smaller.filter(holds))
   if (!plan.gpu) return { ...plan, fitted: false }
   const most = depthCallVram({ ...map, tilePx: plan.tile, wholeLayers: true })
   const within = (bytes, ...caps) => Math.min(bytes, ...caps.map((cap) => cap || Infinity))

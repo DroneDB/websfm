@@ -9,7 +9,7 @@ import { pluralize } from '../../core/textFormat.js'
 // only the sparse-stamped index. Consumers receive file handles and stream maps
 // in workers (fusion: reference + comparison; ortho: one source). Unsaved maps
 // stay resident so unavailable storage never destroys a computed result.
-export function createDepthMapCache({ isPersisting, currentProjectId, mainSparseCloud, log }) {
+export function createDepthMapCache({ isPersisting, currentProjectId, mainSparseCloud, log, hasPhoto = () => true }) {
   // shallowRef so the large typed-array planes stay PLAIN — a reactive Proxy
   // wrapper can't be structured-cloned to the densify worker.
   const depthMaps = shallowRef(new Map())
@@ -185,7 +185,8 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
       await opfs.deleteDepthPlanes(projectId).catch(() => {})
       return false
     }
-    depthMapsMeta.value = index.maps
+    // A photo removed on a full storage, or as the tab died, can still be in the index.
+    depthMapsMeta.value = index.maps.filter((m) => hasPhoto(m.uuid))
     depthMapsKey.value = index.mapsKey ? { mapsKey: index.mapsKey, cameraKeys: index.cameraKeys ?? {} } : null
     return true
   }
@@ -202,12 +203,7 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
     if (!depthMapsMeta.value.some((m) => m.uuid === uuid)) return
     depthMapsMeta.value = depthMapsMeta.value.filter((m) => m.uuid !== uuid)
     if (!isPersisting()) return
-    const projectId = currentProjectId()
-    const index = await opfs.loadDepthIndex(projectId)
-    if (!index?.maps?.some((m) => m.uuid === uuid) || projectId !== currentProjectId()) return
-    await opfs
-      .commitDepthIndex(projectId, { ...index, maps: index.maps.filter((m) => m.uuid !== uuid) })
-      .catch(() => {})
+    await opfs.forgetDepthMap(currentProjectId(), uuid).catch(() => {})
   }
 
   // Drop the in-memory cache (project switch / clear). Does NOT touch disk.

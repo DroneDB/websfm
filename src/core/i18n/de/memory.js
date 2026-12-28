@@ -49,6 +49,8 @@ export default {
       'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), schalten Sie die Kachelung ein oder erkennen Sie in geringerer Auflösung.',
     budget:
       'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen) oder entfernen Sie andere große Daten des Projekts.',
+    depthContinue:
+      'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), oder verwerfen Sie den angehaltenen Lauf und beginnen Sie mit einer kleineren Größe neu. Die fertigen Karten bleiben, und die Frage kommt beim Öffnen des Projekts wieder.',
     depth: 'Wählen Sie eine niedrigere Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     dense:
       'Erhöhen Sie die Abtastschrittweite, setzen Sie eine Region, berechnen Sie Tiefenkarten in niedrigerer Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',

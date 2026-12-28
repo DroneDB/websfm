@@ -122,13 +122,20 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
     if (!(seed[at] > 0) || p.depth < seed[at]) seed[at] = p.depth
     depths.push(p.depth)
   }
-  if (depths.length < 2) return { seedDepth: seed, depthMin: 0, depthMax: 0 }
+  const range = depthRangeOf(depths)
+  return { seedDepth: seed, ...range, ...(range.depthMax > 0 && { seeded: depths.length }) }
+}
+
+/** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
+ *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax } */
+export function depthRangeOf(depths) {
+  if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
   const at = (q) => depths[Math.min(depths.length - 1, Math.max(0, Math.round(q * (depths.length - 1))))]
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { seedDepth: seed, depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, seeded: depths.length }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -430,7 +437,9 @@ export async function depthMapForImage(
   // A region narrows the depth search to the sparse points inside it.
   const region = normalizeRegion(settings.region)
   const seedPos = region ? positionsInRegion(pos, region) : pos
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  const { seeded, ...own } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
+  const { depthMin, depthMax } = settings.depthRange ?? own
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -587,6 +596,7 @@ export async function depthMapForImage(
           const prior = packPlanarPrior(count(drawPlanarPrior(sup, T)))
           return prior ? { prior } : null
         },
+        onTile: () => hooks.onProgress?.(1),
       })
     } else {
       // `hooks.buildPrior` (packedPlanarPrior's arguments and result) builds it elsewhere.
@@ -658,6 +668,23 @@ export async function depthMapForImage(
 
   // Carry the seeding diagnostics through so the caller can log them.
   return { ...result, depthMin, depthMax, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
+}
+
+/**
+ * Refuses the first-pass planes the geometric pass reads where they are of another size than
+ * this run's photos: `photo` for `ref`, `srcDepth[k]` for `sources[k]` (null: none). The
+ * kernels would leave a seed of another size out and read a source's depths by the wrong row.
+ */
+export function checkFirstPassSize(ref, sources, photo, srcDepth) {
+  const check = (what, px, w, h) => {
+    if (px === w * h) return
+    throw new Error(
+      `the saved depth map of ${what} has ${px.toLocaleString('en')} pixels, and this run works at ` +
+        `${w.toLocaleString('en')}×${h.toLocaleString('en')} px; build the depth maps again`,
+    )
+  }
+  check('a photo', photo.depth.length, ref.width, ref.height)
+  sources.forEach((s, k) => srcDepth[k] && check('a source photo', srcDepth[k].length, s.w, s.h))
 }
 
 // The geometric-consistency pass for one image (ACMP's last stage, Xu & Tao 2020; COLMAP's
@@ -1096,13 +1123,6 @@ export function depthStepDownText({ quality, asked, need, budget, maxDim, fitByt
     ` (≈ ${formatBytes(fitBytes)}).` +
     (raise ? ' Raise the memory budget (Settings ▸ Compute) for a larger size.' : '')
   )
-}
-
-// The method a run uses (DEPTHMAP_DEFAULTS.method): 'full' or 'fast', 'auto' (or blank) =
-// full on the GPU, fast on the CPU, where the full chain costs several times the time.
-export function resolveDepthMethod(setting, onGpu) {
-  if (setting === 'full' || setting === 'fast') return setting
-  return onGpu ? 'full' : 'fast'
 }
 
 // The view selection a call uses when the store did not set it: ACMH on the GPU, best-K on

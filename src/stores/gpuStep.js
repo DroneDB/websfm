@@ -34,7 +34,9 @@ const least = (...sizes) => {
  * The limits of one run of a step, as they change: `limits` (of findGpu, null without a GPU,
  * with `inRam` where the computer's memory is what limits the GPU's), and
  *  - `plan(make)`: what the step plans, `make(limits)` (core/vramPlan.js);
- *  - `leave(bytes)`: a GPU that shares the computer's memory gets no more (memory.js gpuRoom);
+ *  - `within(bytes)`: the limits where the step leaves the GPU `bytes` of a memory they share
+ *    (memory.js gpuRoom; null: they do not), for a plan that may not be taken;
+ *  - `leave(bytes)`: the same for `limits` from here on;
  *  - `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second one soon
  *    after);
  *  - `keep(vramBytes, save)` for a step with a journal: the limit the journal holds, which
@@ -47,9 +49,9 @@ export async function createGpuRunLimits(options) {
   let lowered = null // what lost devices left, in this run or in its journal
   let room = null
   let save = null
-  const limitsOf = (vramBytes) => {
-    const limit = least(vramBytes, lowered, room)
-    return found && { ...found, vramBytes: limit, inRam: room != null && limit === room }
+  const limitsOf = (vramBytes, left = room) => {
+    const limit = least(vramBytes, lowered, left)
+    return found && { ...found, vramBytes: limit, inRam: left != null && limit === left }
   }
   const run = {
     get limits() {
@@ -68,6 +70,7 @@ export async function createGpuRunLimits(options) {
       found = { ...found, ...(await measureAgain()) }
       return make(run.limits)
     },
+    within: (bytes) => limitsOf(found?.vramBytes, bytes),
     leave(bytes) {
       room = bytes
     },

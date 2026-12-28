@@ -7,6 +7,7 @@ import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import { productMapBlocker } from '../core/products/productLayers.js'
 import * as opfs from '../utils/opfs.js'
+import { flushPersistence } from '../utils/persistence.js'
 import { askConfirm } from './useConfirmations.js'
 import { t } from './useI18n.js'
 import { useLog } from './useLog.js'
@@ -23,7 +24,7 @@ export function useRasterTabs({ tabs, openRasterImport }) {
   const { activeTab, openProductTab, openRasterTabRaw, closeTab, closeTabForRaster, closeTabForImage, setTabTitle } =
     tabs
   const { log } = useLog()
-  const { currentProjectId } = storeToRefs(useProjectsStore())
+  const { currentProjectId, isPersisting } = storeToRefs(useProjectsStore())
   const imagesStore = useImagesStore()
   const { imageById, addImages, removeImage } = imagesStore
   const reconstructionStore = useReconstructionStore()
@@ -111,12 +112,33 @@ export function useRasterTabs({ tabs, openRasterImport }) {
       log(`Could not re-read "${meta.name}" to import it as an image — re-add the file.`, 'warn', 'Import')
       return
     }
+    const photo = new File([bytes], meta.name, { type: 'image/tiff' })
+    const uuid = crypto.randomUUID()
+    // A save that fails is an unsaved change, and seen below.
+    await addImages([photo], null, { extras: new Map([[photo, { uuid }]]) }).catch(() => {})
+    // The raster's original is the only stored copy until the photo's is.
+    if (!(await isPhotoStored(uuid, photo.size))) return notReplaced(meta.name)
     // Reachable from the Reference Data right-click too, where the raster may have
     // an open tab — it would otherwise linger showing an empty viewer.
     closeTabForRaster(id)
     await removeRaster(id)
-    addImages([new File([bytes], meta.name, { type: 'image/tiff' })])
   }
+
+  // Whether a photo is on disk: its original of `bytes`, and the list that names it.
+  async function isPhotoStored(uuid, bytes) {
+    if (!isPersisting.value) return true
+    await flushPersistence().catch(() => {})
+    const projectId = currentProjectId.value
+    const original = await opfs.loadImageBlob(projectId, uuid).catch(() => null)
+    return original?.size === bytes && !!(await opfs.readProject(projectId))?.images?.some((r) => r.uuid === uuid)
+  }
+  const notReplaced = (name) =>
+    log(
+      `"${name}" is among the photos and the reference data now: one of them stays until the other is saved. ` +
+        'Remove the one you do not need after that',
+      'warn',
+      'Import',
+    )
 
   // Reference Data ▸ right-click ▸ Convert to source image: unlike the import
   // modal's escape hatch, nothing on screen says what is about to happen.
@@ -168,6 +190,10 @@ export function useRasterTabs({ tabs, openRasterImport }) {
         // DEM-vs-ortho guess has not earned a silent import here.
         const record = await openRasterImport(file, { alwaysConfirm: true })
         if (!record) return // importRaster already logged why; keep the image
+        // The photo's original goes with it: not before the raster has one of its own on disk,
+        // and not while a display copy is still made from the photo's.
+        await externalStore.flushPendingWork()
+        if (!(await externalStore.isStored(record.id, file.size))) return notReplaced(img.name)
         removeImage(imageId, closeTabForImage)
       },
     })

@@ -29,7 +29,8 @@ export default {
   include: {
     heading: 'Mitschicken',
     system: 'Systeminfo',
-    systemHint: 'Browser, Betriebssystem, GPU, Arbeitsspeicher und Ablage. Nichts über Ihr Projekt.',
+    systemHint:
+      'Browser, Betriebssystem, GPU, Arbeitsspeicher und Ablage, und wann ein Schritt die Grafikkarte verlassen hat. Nichts über Ihr Projekt.',
     log: 'Das Protokoll',
     logHint:
       '{n, plural, one {# Zeile} other {# Zeilen}} der Konsole, mit den Dateinamen und Einstellungen dieses Projekts.',

@@ -4,10 +4,12 @@
 
 import { limitAfterLoss, planDepthVram } from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
+import { fallback, leaveGpu } from './depthBackend.js'
 
 /**
  * @param {object} a
- * @param {object} a.bk  the run's backend (depthBackend.js): `fit` leaves the GPU in it
+ * @param {object} a.bk  the run's backend (depthBackend.js): `fit` leaves the GPU in it, and
+ *   the page is told once, with the cause
  * @param {{vramBytes, atLeastBytes, lastLossAt}} [a.gpu]  settings.gpu of the run (stores/gpuStep.js)
  * @param {object} a.map  the run's maps, of planDepthVram (core/dense/depthVramMap.js)
  * @param {number} a.tilePx  the run's own tile (0: whole maps)
@@ -22,7 +24,6 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
   let vramBytes = gpu?.vramBytes ?? null
   let lastLossAt = gpu?.lastLossAt ?? null
   const handled = new WeakSet() // the losses counted: two maps under way see one
-  const log = (text, level = 'info') => emit('log', [text, level, 'Dense'])
   const run = {
     tilePx,
     bytes: 0,
@@ -34,7 +35,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     get vramBytes() {
       return vramBytes
     },
-    fit() {
+    fit(cause = 'too-small') {
       if (!bk.backend) return
       const device = bk.limits ?? {}
       const limits = {
@@ -45,11 +46,11 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       const plan = planDepthVram({ ...map, tilePx, limits })
       const needs = `${formatBytes(plan.bytes)} of GPU memory and a buffer of ${formatBytes(plan.bufferBytes)}`
       if (!plan.gpu) {
-        log(
+        fallback(
+          emit,
           `Depth maps: a call needs ${needs} in the smallest tiles, more than this GPU gives — running on the CPU (WASM)`,
-          'warn',
         )
-        bk.backend = undefined
+        leaveGpu(bk, cause, emit)
         run.tilePx = tilePx
         run.bytes = run.bufferBytes = run.maxBindingBytes = run.maxCallBytes = 0
         return
@@ -82,12 +83,12 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       if (next == null) return false
       if (err?.loss) handled.add(err.loss)
       vramBytes = next
-      log(
+      fallback(
+        emit,
         `Depth maps: the GPU device was lost — the rest of this run plans within ${formatBytes(next)} of GPU ` +
           'memory, on a new device',
-        'warn',
       )
-      run.fit()
+      run.fit('device-lost')
       if (!bk.backend) bk.gpuFallbacks++ // the run leaves the GPU
       return true
     },

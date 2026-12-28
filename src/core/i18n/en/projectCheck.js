@@ -34,6 +34,8 @@ export default {
       '{name, select, none {{what}} other {“{name}”}}: {n, plural, one {a file is} other {# files are}} missing or cut short, so it cannot be opened. {redo}',
     missingPhotos:
       '{n, plural, one {# photo is} other {# photos are}} missing from the project’s storage. Remove {n, plural, one {it} other {them}} from the project and import {n, plural, one {it} other {them}} again.',
+    strayRasters:
+      '{n, plural, one {# file} other {# files}} of reference rasters that are not in the list. {n, plural, one {It is} other {They are}} kept, as nothing else may have what you imported: import the raster again if you miss one.',
     depthIncomplete:
       '{n, plural, one {# depth map is} other {# depth maps are}} incomplete. Take {n, plural, one {it} other {them}} out, then run Depth Maps to make {n, plural, one {it} other {them}} again.',
   },

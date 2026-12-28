@@ -55,7 +55,10 @@ turn it off for that. After a full rebuild, nothing can be kept.
 **Full** adds better view selection, planar priors for plain surfaces between textured
 edges, and a pass that favours depths agreeing with neighbouring maps: a more accurate,
 more complete cloud for 2–3× the time on a GPU, more on the CPU. **Fast** is one pass.
-**Auto** uses Full on the GPU and Fast on the CPU.
+**Auto** uses Full on the GPU and Fast on the CPU. It takes the CPU without a usable GPU,
+and also where the GPU was measured to be slower than the CPU. The method is fixed when
+the run starts. Before a run on the CPU, a message gives the reason and the estimated
+time; before a Full run of more than 30 minutes on the GPU, it says how to choose Fast.
 
 ## Patch window radius
 <!-- param: window  default: 3 -->
@@ -114,14 +117,17 @@ weak-texture surfaces such as water and plain roofs, so raise it in small steps.
 
 ## Compute and memory
 With WebGPU (Settings ▸ Compute), the graphics card computes the maps; otherwise they
-are spread over all CPU workers, each with its share of the memory budget, and the log
-says how many. When the GPU is slow (integrated graphics), one map is also tried on the
-CPU and the run continues on the faster; **Method ▸ Fast** then saves most of the time.
-If the GPU's results on the first map disagree with the CPU's (a faulty driver), the
-run moves to the CPU and the log says so.
+are computed on all CPU cores. The first run measures how fast this computer is, on a
+small crop of a photo, and keeps the result in the browser. When the GPU is slow
+(integrated graphics), the CPU is measured too and the run takes the faster; **Method ▸
+Fast** then saves most of the time.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new
 connection and half the graphics memory, so the maps after that can be in tiles.
+If the GPU fails for good during a run (two maps in a row, a second loss soon after the
+first, or results that disagree with the CPU's), the run goes on with the same method on
+the CPU and says why and how long it will take. **Cancel** keeps the completed maps and
+offers at once to continue, which can use the GPU again.
 Each map is saved as soon as it is done, so the image count doesn't multiply memory.
 If the browser runs out of memory, lower the quality first.
 

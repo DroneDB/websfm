@@ -8,7 +8,6 @@ import {
 import {
   depthRunViews,
   depthRasterMasked,
-  scaleK,
   resolveViewSelection,
   fuseDepthMaps,
   fuseDepthMapsStreamed,
@@ -22,38 +21,45 @@ import {
 } from '../../core/dense/mvs.js'
 import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
-import { depthVramMap, widenedCanvas } from '../../core/dense/depthVramMap.js'
+import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
 import {
-  projectDensePeakBytes,
-  workingPixels,
   keptPhotoBytes,
   depthHelperBytes,
   depthRunExtras,
   formatBytes,
   DEFAULT_BUDGET_BYTES,
-  streamedRetainedMaps,
-  depthMapsUnsavedFor,
   depthRasterBytes,
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
+import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
-import { createRasterCache, createKeptRasters, gridScale, paddedK } from './depthRasters.js'
+import { createRasterCache, createKeptRasters, referenceView, sourceView } from './depthRasters.js'
 import { createDepthHelpers } from './depthHelpers.js'
-import { chooseDepthBackend, warmUpDepthBackend, depthMapOnBackend } from './depthBackend.js'
+import {
+  chooseDepthBackend,
+  warmUpDepthBackend,
+  depthMapOnBackend,
+  depthThreads,
+  gpuBroken,
+  fallback,
+  leaveGpu,
+} from './depthBackend.js'
 import { createDepthVram } from './depthVram.js'
+import { makeDepthMeasureOps } from './depthMeasure.js'
+import { ownSparsePositions } from '../../core/dense/sparseInput.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 import { memoryRefusal } from '../../core/memLedger.js'
 
 // Dense MVS ops (Stage A depth maps + Stage B fusion). `rasterize` (OffscreenCanvas
 // pixel decode) is injected. computeDepthMaps runs Stage A's loop; its parts are
 // depthRasters.js (the rasters in the pinhole frame and their cache), depthBackend.js
-// (GPU or CPU, one map with its fallbacks and the slow-GPU probe), depthMapFinish.js
+// (GPU or CPU, one map with its fallbacks), depthMapFinish.js
 // (a finished map's filtering, preview and log line) and depthHelpers.js (where the
 // preparation and the finishing run).
 
@@ -82,9 +88,17 @@ export function makeDenseOps({ rasterize }) {
   // computeDepthMaps), so the store keeps a GPU run on one worker and splits a CPU run
   // over the pool. The main thread cannot tell: headless Chrome, for one, exposes
   // navigator.gpu with no adapter, and a worker's adapter can differ from the page's.
-  async function depthBackend() {
-    const device = isGpuAvailable() ? await ensureDevice() : null
-    return { result: { gpu: !!device, maxTextureDim: device?.limits?.maxTextureDimension2D ?? null } }
+  // `gpu` false (Settings ▸ Compute): no device is made. `engine`: this worker's build, which
+  // a kept measurement is for.
+  async function depthBackend([{ gpu = true } = {}] = []) {
+    const state = gpu && isGpuAvailable() ? await ensureDevice() : null
+    return {
+      result: {
+        gpu: !!state && !gpuBroken.has(state.device),
+        maxTextureDim: state?.limits?.maxTextureDimension2D ?? null,
+        engine: globalThis.location?.pathname ?? '',
+      },
+    }
   }
 
   // The first pass's photos, for the geometric pass that follows it on this worker.
@@ -151,11 +165,12 @@ export function makeDenseOps({ rasterize }) {
     // that image's source count (clamp(ceil(nSources/2),1,4)) rather than a fixed 3.
     const autoBestKMode = !(bestK > 0)
     // Tiles (core/dense/depthMap.js planDepthRun, set by the store): a map past the GPU's
-    // texture side or its share of the budget runs tile by tile.
-    let tilePx = Number.isInteger(settings.tilePx) && settings.tilePx > 0 ? settings.tilePx : 0
-    // A map past the tab's buffer share (planDepthRun): its tiled planes in this worker's
-    // wasm memory and its finished planes in shared memory, outside the pool.
-    const wasmPlanes = settings.wasmPlanes === true && tilePx > 0 && streamMaps
+    // texture side or its share of the budget runs tile by tile. A map past the tab's
+    // buffer share has its tiled planes in this worker's wasm memory and its finished
+    // planes in shared memory, outside the pool.
+    const tiling = depthTiling(settings)
+    const { wasmPlanes } = tiling
+    let { tilePx } = tiling
 
     const t0 = performance.now()
     const share = input.refs
@@ -169,9 +184,9 @@ export function makeDenseOps({ rasterize }) {
       'Dense',
     ])
 
-    // Backend selection: opt into the (experimental) WebGPU path with settings.useGpu
-    // (depthBackend.js); `bk.backend` can still flip to WASM mid-run on a GPU error.
-    const bk = await chooseDepthBackend(settings, emit)
+    // WebGPU or the CPU, as the run asks with settings.useGpu (depthBackend.js);
+    // `bk.backend` can still flip to WASM mid-run on a GPU error.
+    const bk = await chooseDepthBackend(settings, emit, input.leftGpu)
     {
       const vs = resolveViewSelection(settings.viewSelection, !!bk.backend)
       emit('log', [
@@ -189,20 +204,9 @@ export function makeDenseOps({ rasterize }) {
     // store gave this run one worker for it (DENSE_TUNING.cpuDepthThreads); a split run
     // (`split`, its share in `refs`) keeps one thread per worker. A continued run's
     // `refs` alone, on one worker, keeps the threads.
-    const cpuThreads =
-      !input.split && (settings.cpuDepthThreads ?? DENSE_TUNING.cpuDepthThreads)
-        ? Math.max(1, (globalThis.navigator?.hardwareConcurrency ?? 2) - 1)
-        : 0
-    if (!bk.backend && cpuThreads) emit('log', [`Depth maps: up to ${cpuThreads} threads per map`, 'info', 'Dense'])
+    const cpuThreads = input.split ? 0 : depthThreads(settings)
     const perImage = [] // { ms, coveragePct, costMedian }
 
-    // Pre-flight memory budget (Step 5): project the peak allocation and refuse to
-    // start when it exceeds the budget, rather than letting the browser OOM-kill the
-    // tab mid-run (Safari can't be observed or intercepted). Working dims from each
-    // image's own size (maxDim² when unknown); source count uses maxSources.
-    const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    // With wasm planes the whole run is held to the RAM limit and its buffers to `budget`.
-    const ramBudget = wasmPlanes && settings.ramBudgetBytes > budget ? settings.ramBudgetBytes : budget
     // Each map's source views, chosen once (they also drive the raster cache's
     // refcounts, so it drops a raster the moment no later map needs it), and the rasters
     // each map reads, which the pre-flight replays to charge those held at once.
@@ -211,62 +215,52 @@ export function makeDenseOps({ rasterize }) {
       uses: usesInOrder,
       index: sparseIndex, // image → the points it sees, once per run
     } = depthRunViews({ images, sparse, order, maxSources, minAngleDeg })
-    // A fisheye's widened canvas (undistortRaster) at the photo's working scale, for every
-    // image (a source may be outside this worker's share of the maps).
-    const workPixels = images.map((im) => {
-      const px = workingPixels(im.width, im.height, maxDim)
-      const c = widenedCanvas(im)
-      return c ? Math.round((px * (c.width * c.height)) / (im.width * im.height)) : px
-    })
     // The order the maps run in: along the view graph where that holds fewer rasters at
     // once (core/dense/depthOrder.js). Each map is the same whenever it runs, and the maps
     // are handed back in image order.
     const { perm, uses: rasterUses } = depthRunOrderFor(images, usesInOrder)
     const imageOrder = order
     order = perm.map((k) => imageOrder[k])
+    const preflight = (tile) =>
+      depthPreflight({
+        images,
+        uses: rasterUses,
+        nMaps: order.length,
+        settings: { ...settings, tilePx: tile },
+        onGpu: !!bk.backend,
+      })
+    // What a kernel call holds on the GPU, within the device's limits and the run's GPU
+    // memory: smaller tiles, or the CPU (core/vramPlan.js). The page plans the same before
+    // the start (stores/reconstruction/depthRun.js) and sends the tile, which stays here
+    // until a device is lost.
+    const vram = createDepthVram({
+      bk,
+      gpu: settings.gpu,
+      map: { ...depthVramMap(images, settings), holds: (tile) => !preflight(tile).over },
+      tilePx,
+      emit,
+    })
+    vram.fit()
+    tilePx = vram.tilePx
+    const startedOnGpu = !!bk.backend
+    if (!bk.backend && cpuThreads) emit('log', [`Depth maps: up to ${cpuThreads} threads per map`, 'info', 'Dense'])
+    // Pre-flight memory budget (core/dense/depthPreflight.js): refuse to start when the
+    // projected peak exceeds the budget, rather than letting the browser OOM-kill the
+    // tab mid-run (Safari can't be observed or intercepted).
+    const { proj, bytes, budget, ramBudget, over, need, available, workPixels, unsavedLimit } = preflight(tilePx)
     if (perm.some((k, j) => k !== j)) {
-      const bytes = depthRasterBytes(
+      const held = depthRasterBytes(
         workPixels,
         images.map((im) => !!im.grey),
         images.map(depthRasterMasked),
       )
       emit('log', [
-        `Depth maps: run along the view graph, at most ${formatBytes(peakLiveRasterBytes(bytes, rasterUses))} ` +
-          `of photos held at once (${formatBytes(peakLiveRasterBytes(bytes, usesInOrder))} in image order)`,
+        `Depth maps: run along the view graph, at most ${formatBytes(peakLiveRasterBytes(held, rasterUses))} ` +
+          `of photos held at once (${formatBytes(peakLiveRasterBytes(held, usesInOrder))} in image order)`,
         'info',
         'Dense',
       ])
     }
-    // What a kernel call holds on the GPU, within the device's limits and the run's GPU
-    // memory: smaller tiles, or the CPU (core/vramPlan.js). The page plans the same before
-    // the start (stores/reconstruction/depthRun.js) and sends the tile, which stays here
-    // until a device is lost.
-    const vram = createDepthVram({ bk, gpu: settings.gpu, map: depthVramMap(images, settings), tilePx, emit })
-    vram.fit()
-    tilePx = vram.tilePx
-    const startedOnGpu = !!bk.backend
-    // The finished maps that may wait unsaved on the page (a map's planes, 15 B/px).
-    const unsavedLimit = depthMapsUnsavedFor(15 * Math.max(0, ...workPixels))
-    const proj = projectDensePeakBytes({
-      nImages: order.length,
-      maxDim,
-      nSources: maxSources,
-      backend: bk.backend ? 'gpu' : 'wasm',
-      pixels: workPixels,
-      grey: images.map((im) => !!im.grey),
-      masked: images.map(depthRasterMasked),
-      rasterUses,
-      retainedMaps: streamMaps ? streamedRetainedMaps(unsavedLimit) : order.length,
-      // The in-memory cross-view filter below; streamed maps are filtered by its own pass.
-      filterMaps: geomConsistency && !streamMaps ? order.length : 0,
-      planarPrior: !!settings.planarPrior,
-      geomPass: !!settings.geomPass,
-      geomCacheMaps: DENSE_TUNING.geomDepthCache,
-      tilePx: tilePx,
-      tileOverlap: DENSE_TUNING.depthTileOverlap,
-      wasmPlanes,
-    })
-    const over = proj.total > ramBudget || proj.pool > budget
     emit('log', [
       `Projected peak memory ≈ ${formatBytes(proj.total)} ` +
         `(store ${formatBytes(proj.store)} + raster ${formatBytes(proj.raster)}` +
@@ -287,22 +281,7 @@ export function makeDenseOps({ rasterize }) {
         'error',
         'Dense',
       ])
-      const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
       throw userError(memoryRefusal('depth', need, available, 'depth'))
-    }
-    // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
-    // OWN_SEED_MIN (a range from a handful of points is no range).
-    const OWN_SEED_MIN = 20
-    const ownSparsePositions = (pos, idx) => {
-      if (!idx || idx.length < OWN_SEED_MIN) return pos
-      const out = new Float64Array(3 * idx.length)
-      for (let j = 0; j < idx.length; j++) {
-        const i = 3 * idx[j]
-        out[3 * j] = pos[i]
-        out[3 * j + 1] = pos[i + 1]
-        out[3 * j + 2] = pos[i + 2]
-      }
-      return out
     }
     // What the run adds to the plan above, out of what its budget leaves, never at the cost
     // of the working size (core/dense/memBudget.js depthRunExtras): helpers and a second
@@ -352,9 +331,9 @@ export function makeDenseOps({ rasterize }) {
       aheadBytes: (23 + 4 * maxSources) * largest,
       gpuWanted: onGpu ? Math.min(DENSE_TUNING.depthGpuCacheBytes, gpuWanted) : 0,
     })
-    // Of the plan and the extras, what is GPU memory (a second call's as the first's): the
-    // ledger gets that apart, as `vramBytes`.
-    const gpuBytes = (extras.overlap ? 2 : 1) * proj.onGpu + extras.gpuBytes
+    // Of the extras, what is GPU memory (a second call's as the first's). The ledger gets the
+    // GPU's part of the plan and of the extras apart, as `vramBytes`.
+    const extrasOnGpu = (extras.overlap ? proj.onGpu : 0) + extras.gpuBytes
     // The second map and the kept planes take only the GPU memory the calls leave; neither
     // changes a result.
     const gpuPlan = () => {
@@ -387,7 +366,7 @@ export function makeDenseOps({ rasterize }) {
     emit('reserve', [
       {
         step: 'depth',
-        bytes: proj.total + derivedBytes + heldBytes + extras.bytes - gpuBytes,
+        bytes: bytes + derivedBytes + heldBytes + extras.bytes - extrasOnGpu,
         vramBytes: planned.bytes,
       },
     ])
@@ -413,12 +392,11 @@ export function makeDenseOps({ rasterize }) {
     }
     watchRetries((err) => {
       if (!callsAlone)
-        emit('log', [
+        fallback(
+          emit,
           `Depth maps: a GPU call failed and was made again (${err?.message ?? err}) — ` +
             'one map at a time for the rest of this pass',
-          'warn',
-          'Dense',
-        ])
+        )
       callsAlone = true
     })
     cleanups.push(() => watchRetries(null))
@@ -465,8 +443,8 @@ export function makeDenseOps({ rasterize }) {
     const total = order.length
     const loopFraction = (v) => (total > 0 ? loopShare * (v / total) : 0)
     if (!(await warmUpDepthBackend({ backend: bk.backend, cpuThreads, total, emit }))) {
-      bk.backend = undefined
       bk.gpuFallbacks++
+      leaveGpu(bk, 'shader', emit)
     }
     // The geometric-consistency pass (ACMP's last stage): given `input.geomFrom`, the run's
     // first-pass maps as saved file entries, this call runs each image again against its
@@ -517,15 +495,6 @@ export function makeDenseOps({ rasterize }) {
       return p
     }
     {
-      // A slow GPU (an integrated one): its second map (the first pays the shader's
-      // compilation and the band sizing) took over DENSE_TUNING.gpuProbeMs, so the next is
-      // computed on the CPU to compare, per pixel and source view, and the run goes on with
-      // the faster; the verdict holds for this device for the rest of the session. Only
-      // where the CPU path has its threads (a cross-origin isolated page): on one core it
-      // would rarely win, and the bands keep a slow GPU from freezing the screen anyway.
-      // `bk.probe`: { gpuMsPerUnit, gpu } while the CPU map is under way.
-      const canProbe =
-        cpuThreads > 1 && globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer !== 'undefined'
       // A finished map's filtering, statistics, preview and hand-over run while the next
       // map matches: in a helper, or without one on this thread, pausing between their
       // loops so the next map's GPU bands keep being submitted. The hand-overs are chained,
@@ -536,16 +505,10 @@ export function makeDenseOps({ rasterize }) {
       // already queued: while a helper builds its planar prior, or (geometric pass) while
       // it reads back. Two maps at once at most, their GPU work one call at a time
       // (depthMapGpu.js), and only where the budget holds both (`extras.overlap`). Not
-      // before the GPU is settled on (its check and the slow-GPU probe, on the first maps)
+      // before the GPU is settled on (its check, on the first map)
       // and not after a GPU error or a call made again.
       const mayOverlap = () =>
-        extras.overlap &&
-        helpers.count > 0 &&
-        bk.backend &&
-        !bk.probe &&
-        bk.gpuMaps >= 2 &&
-        !bk.gpuFallbacks &&
-        !callsAlone
+        extras.overlap && helpers.count > 0 && bk.backend && bk.gpuMaps >= 2 && !bk.gpuFallbacks && !callsAlone
       const matching = [] // the maps matching, the older first
       let matchedAt = 0
       let postChain = Promise.resolve(),
@@ -570,33 +533,13 @@ export function makeDenseOps({ rasterize }) {
         const imgBestK = autoBestKMode ? autoBestK(srcUuids.length) : bestK
 
         let gpuFree = () => {}
-        const { r: rRef, gray: refGray, mask: refMask } = await ready(img)
-        const ref = {
-          gray: refGray,
-          width: rRef.width,
-          height: rRef.height,
-          K: scaleK(paddedK(img.K, rRef), gridScale(rRef)),
-          cam: { R: img.R, t: img.t },
-        }
+        const prepared = await ready(img)
+        const { r: rRef, mask: refMask } = prepared
+        const ref = referenceView(img, prepared)
         const sources = []
         for (const u of srcUuids) {
           const s = imageByUuid.get(u)
-          const { r: rs, gray: srcGray, mask: srcMask } = await ready(s)
-          // Source masks (film frame / fiducials) must be excluded from the ZNCC match,
-          // not just from the reference's own depth: otherwise a reference pixel finds a
-          // spurious low-cost match against a neighbour's high-contrast border, leaking
-          // those edges into the depth map. Build the LUT at the source's working size.
-          // The mask is drawn in scan space; move it the same way the raster moved —
-          // the film scan→canonical warp, or the plain distortion map.
-          // A widened fisheye canvas also excludes its pixels off the photo.
-          sources.push({
-            gray: srcGray,
-            w: rs.width,
-            h: rs.height,
-            K: scaleK(paddedK(s.K, rs), gridScale(rs)),
-            cam: { R: s.R, t: s.t },
-            mask: srcMask,
-          })
+          sources.push(sourceView(s, await ready(s)))
         }
 
         // The next map's images decode and warp while this one matches, and the geometric
@@ -655,7 +598,6 @@ export function makeDenseOps({ rasterize }) {
             // it: an occluded point behind a wall widens the depth range and loosens the
             // prior. A photo with too few falls back to the whole cloud.
             sparsePos: ownSparsePositions(sparse.pos, sparseIndex.get(img.uuid)),
-            srcUuids,
             settingsFor,
             logHooks,
             lost,
@@ -667,13 +609,11 @@ export function makeDenseOps({ rasterize }) {
                   return inputs
                 }
               : null,
-            canProbe,
-            settings,
             emit,
           })
         // → () => the finished map (helpers.finish), with its matching time; null: no map.
         const matchMap = async () => {
-          const { dm, imgMs: took } = await match()
+          const { dm, imgMs: took, gpu } = await match()
           // A map that ran beside the one before it is charged only the time after that one.
           const now = performance.now()
           const imgMs = Math.min(took, now - matchedAt)
@@ -700,9 +640,9 @@ export function makeDenseOps({ rasterize }) {
             },
             pause,
           )
-          return { finished, imgMs }
+          return { finished, imgMs, gpu }
         }
-        const handOver = async ({ finished, imgMs }) => {
+        const handOver = async ({ finished, imgMs, gpu }) => {
           const { map, planes, cs, logs, ms } = await finished()
           for (const [ev, args] of logs) emit(ev, args)
           const px = map.width * map.height
@@ -714,7 +654,7 @@ export function makeDenseOps({ rasterize }) {
           pxDone += px
           prepMs.post += ms
           if (streamMaps) {
-            emit('map', [map], planes)
+            emit('map', [{ ...map, gpu }], planes)
             streamed++
             const tWait = performance.now()
             if (input.settings?.ackToken) await untilSaved(input.settings.ackToken, streamed, unsavedLimit)
@@ -836,6 +776,10 @@ export function makeDenseOps({ rasterize }) {
       nMaps: streamMaps ? streamed : maps.length,
       nImages: total,
       backend: startedOnGpu ? (bk.gpuFallbacks ? 'gpu→wasm' : 'gpu') : 'wasm',
+      // The maps of this pass that the GPU computed; the rest were computed on the CPU.
+      gpuMaps: bk.byGpu,
+      // Maps in flight at once.
+      inFlight: extras.overlap && bk.gpuMaps > 2 ? 2 : 1,
       gpuRequested: !!settings.useGpu,
       gpuFallbacks: bk.gpuFallbacks,
       settings: {
@@ -1136,5 +1080,13 @@ export function makeDenseOps({ rasterize }) {
     return { result: { cloud, summary: flat.summary ?? null, refused: flat.refused ?? null, mapBuffers }, transfer }
   }
 
-  return { depthBackend, computeDepthMaps, depthAck, filterDepthMaps, densify, fusePlanAnswer }
+  return {
+    depthBackend,
+    ...makeDepthMeasureOps({ rasterize }),
+    computeDepthMaps,
+    depthAck,
+    filterDepthMaps,
+    densify,
+    fusePlanAnswer,
+  }
 }

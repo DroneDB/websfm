@@ -16,6 +16,9 @@ export const OPEN_ISSUES_API = HUB_BUILD
 /** A new issue on the form made for a pasted report (.github/ISSUE_TEMPLATE/app-report.yml). */
 export const NEW_ISSUE_URL = `${ISSUES_URL}/new?template=app-report.yml`
 
+// The fallbacks a report lists at most: the newest.
+const FALLBACKS_MAX = 20
+
 // GitHub refuses an issue or comment body longer than this many characters.
 export const GITHUB_BODY_MAX = 65536
 // Room left under GitHub's limit for what the user adds on the page.
@@ -44,16 +47,25 @@ const folded = (summary, body) => `<details><summary>${summary}</summary>\n\n${b
  * The report as Markdown for a GitHub issue or comment.
  *   description  what the user wrote ('' leaves the section out)
  *   system       core/systemSummary.js lines, or null
+ *   fallbacks    formatted log lines of the times a step left the GPU, or null
  *   log          formatted log lines (utils/logFormat.js formatLogLines), or null
  *   summary      the Project Summary's Markdown, or null
  *   max          the longest text to return: the log keeps its newest lines to fit
  * → { text, logKept, logTotal }
  */
-export function buildReport({ description = '', system = null, log = null, summary = null, max = GITHUB_BODY_MAX }) {
+export function buildReport({
+  description = '',
+  system = null,
+  fallbacks = null,
+  log = null,
+  summary = null,
+  max = GITHUB_BODY_MAX,
+}) {
   const parts = []
   const what = description.trim()
   if (what) parts.push(`### What happened\n\n${what}`)
   if (system?.length) parts.push(`### System\n\n${fenced(system.join('\n'))}`)
+  if (fallbacks?.length) parts.push(`### Left the GPU\n\n${fenced(fallbacks.slice(-FALLBACKS_MAX).join('\n'))}`)
   if (summary?.trim()) parts.push(folded('Project summary', summary.trim()))
   const head = parts.join('\n\n')
   const logTotal = log?.length ?? 0

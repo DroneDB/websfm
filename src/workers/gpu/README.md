@@ -94,8 +94,8 @@ it holds: they have no plan, and the log says so.
 (`core/vramProbe.js`: pieces are taken until copies slow to half the best speed so far, the
 sign of memory moved out of the card). It takes up to 8 GiB of a GPU that surely has its own
 memory and 2 GiB of any other. A walk that ends there without slowing says "at least", which
-limits no plan (after a lost device half of it does); one that says nothing (a busy GPU, a browser whose waits hide the copies) is
-not kept, and the next step measures again.
+limits no plan (after a lost device, half of it does); one that says nothing (a busy GPU, a
+browser whose waits hide the copies) is not kept, and the next step measures again.
 
 A first lost device halves the step's limit for the rest of its run, on a new device
 (`limitAfterLoss`); a depth or matching journal keeps the lower limit, the machine profile

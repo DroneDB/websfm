@@ -22,6 +22,7 @@ import {
   turnProbeFeatures,
   turnProbeMatch,
   depthBackend,
+  warmMatcher,
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
 import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
@@ -1282,6 +1283,8 @@ export function createMatchAll({
     const byChoice =
       choice?.backend === CPU && (choice.reason === REASONS.forced || (choice.reason === REASONS.cpuFaster && !hadLoss))
     const askGpu = gpuRequested && !byChoice
+    // The check of the first pairs is timed on the CPU: its code has to be ready by then.
+    if (askGpu && !hadLoss && choice?.check) warmMatcher({ avoidWorker: GPU_MATCH_WORKER }).catch(() => {})
     const gpuLimits = askGpu
       ? await createGpuRunLimits({
           useGpu: true,

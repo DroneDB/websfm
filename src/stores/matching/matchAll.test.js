@@ -914,6 +914,7 @@ describe('the processor of a matching run', () => {
     gpuPairs = []
     cpuPairs = []
     vi.spyOn(workers, 'depthBackend').mockResolvedValue({ engine: 'e' })
+    vi.spyOn(workers, 'warmMatcher').mockResolvedValue(true)
     vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' })
     vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
     vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue({ ok: true, geometry, adapter: 'v a', budgetBytes: 1 })
@@ -955,6 +956,8 @@ describe('the processor of a matching run', () => {
     const moved = reason === 'cpu-faster'
     expect(backend).toBe(moved ? 'gpu+wasm' : 'gpu')
     expect([made.gpu + made.cpu, made.cpu > 0]).toEqual([28, moved])
+    // The CPU's matcher was started before the check, away from the GPU's worker.
+    expect(workers.warmMatcher.mock.calls).toEqual([[{ avoidWorker: workers.GPU_MATCH_WORKER }]])
     // The checked pair alone on both processors.
     expect([gpuPairs.length + cpuPairs.length, new Set([...gpuPairs, ...cpuPairs]).size]).toEqual([29, 28])
     expect(await allEqual(store)).toBe(true)

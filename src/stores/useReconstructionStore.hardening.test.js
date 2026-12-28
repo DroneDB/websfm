@@ -28,6 +28,10 @@ import { cloudFileBlob } from '../composables/exports/clouds.js'
 import { memoryOctree } from '../core/lod/octree.testutil.js'
 import { makeLodOps } from '../workers/ops/lod.js'
 
+// A pool of several workers on every computer: with a single one a step makes its whole product
+// in one call, which is another one.
+vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 4 }))
+
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
   useProjectsStore().persistenceAvailable = false

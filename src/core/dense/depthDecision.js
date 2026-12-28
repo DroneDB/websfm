@@ -10,7 +10,6 @@ import { roughDuration } from '../runTimes.js'
 import { project } from './denseGeometry.js'
 import { cropK, cropPlane } from './depthTiles.js'
 import { depthRangeOf } from './depthMap.js'
-import { projectDensePeakBytes } from './memBudget.js'
 
 const D = scoped('depthMaps')
 
@@ -38,29 +37,12 @@ export function depthUnitsLeft(maps, method, { phase = 'pass1', saved = [], kept
 
 /**
  * The `work` of decide() for one method over `maps`: `settings` as the run resolved them
- * for it ({ maxDim, window, windowStep, iterations }), `processors` those that can run
- * here, `workers` the CPU's lanes. A split of the two never pays for depth maps, so the
+ * for it ({ window, windowStep, iterations }), `processors` those that can run here,
+ * `workers` the CPU's lanes, `gpuTooSmall` the word of the plan of the GPU memory (vramPlan.js
+ * planDepthVram). A split of the two never pays for depth maps, so the
  * step has none.
  */
-export function depthWork(method, { maps, settings, processors, workers = 1 }) {
-  const full = method === 'full'
-  const pixels = maps.reduce((m, x) => Math.max(m, x.pixels), 0)
-  const nSources = maps.reduce((m, x) => Math.max(m, x.sources), 0)
-  const { depthTilePx: tilePx, depthTileOverlap: tileOverlap } = DENSE_TUNING
-  // What the GPU holds for one call with the smallest tiles of the run.
-  const vram = projectDensePeakBytes({
-    nImages: 1,
-    pixels: [pixels],
-    maxDim: settings.maxDim,
-    nSources,
-    backend: 'gpu',
-    planarPrior: full,
-    geomPass: full,
-    geomCacheMaps: 0,
-    tilePx,
-    tileOverlap,
-  })
-  const kernelPixels = Math.min(pixels, (tilePx + 2 * tileOverlap) ** 2)
+export function depthWork(method, { maps, settings, processors, workers = 1, gpuTooSmall = false }) {
   // What a unit costs: the window's samples and the sweeps.
   const cost = (Math.floor((2 * settings.window) / (settings.windowStep || 1)) + 1) ** 2 * settings.iterations
   const { now, later } = depthUnitsLeft(maps, method)
@@ -69,9 +51,7 @@ export function depthWork(method, { maps, settings, processors, workers = 1 }) {
     processors,
     workers,
     unitCost: { gpu: cost, cpu: cost },
-    vramItemBytes: vram.gpu + vram.method,
-    // The kernel's state buffer, 16 B a pixel.
-    largestBufferBytes: 16 * kernelPixels,
+    gpuTooSmall,
     equalResults: false,
     split: false,
   }
@@ -169,7 +149,7 @@ export function depthNotice({ method, backend, reason, gpuOff = false, seconds, 
 
 /**
  * What to say when a run leaves the GPU. `cause`: 'gpu-errors' | 'device-lost' |
- * 'gpu-check' | 'shader' | 'no-adapter'. `seconds` null: no time is known until the first
+ * 'gpu-check' | 'shader' | 'too-small' | 'no-adapter'. `seconds` null: no time is known until the first
  * map on the CPU is done.
  */
 export function depthMovedNotice({ cause, method, seconds, atLeast = false }) {

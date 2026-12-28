@@ -222,10 +222,13 @@ export const memoryRefusal = (step, needBytes, availableBytes, remedy, { started
     ...figures(needBytes, availableBytes),
   })
 
-/** A step's result is reduced so that it fits: `change` (a message) says what changes.
- *  Plain data, so a worker can post it ('notice', stores/memory.js shows it). */
-export const memoryNotice = (step, change, needBytes, availableBytes) => ({
+/** A step's result is reduced so that it fits: `change` (a message) says what changes, and
+ *  `limit` what it has to fit: 'memory', or of the GPU its memory ('vram') or the largest
+ *  'buffer' or 'binding'. Plain data, so a worker can post it ('notice', stores/memory.js
+ *  shows it). */
+export const memoryNotice = (step, change, needBytes, availableBytes, limit = 'memory') => ({
   step,
   change,
+  limit,
   ...figures(needBytes, availableBytes),
 })

@@ -15,7 +15,7 @@ import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
  * @param {object} o
  * @param {string} o.selected   Depth Maps ▸ Method: 'auto' | 'full' | 'fast'
  * @param {boolean} o.useGpu    the GPU is asked for and usable here
- * @param {object} o.info       the depth worker's { engine, maxBufferBytes }
+ * @param {object} o.info       the depth worker's { engine }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
  * @param {Function} [o.measure] (method, processor, limitMs) → { ms, done, failed, units,
@@ -52,8 +52,6 @@ export async function chooseDepthRun({
   let profile = knownProfile(key)
   const ratesOf = (method) => ratesFor(depthStep(method), works[method], profile)
   const pick = () => {
-    // The GPU's buffer limit is known before any measurement of it.
-    const gpu = { ...profile?.gpu, maxBufferBytes: profile?.gpu?.maxBufferBytes ?? info.maxBufferBytes }
     // A speed of the CPU alone, from a run with the GPU off, says nothing of the GPU: such a
     // method is not measured, which is not a GPU that passed its limit or failed.
     const known = (method) => {
@@ -62,7 +60,7 @@ export async function chooseDepthRun({
     }
     const rates = { ...profile?.rates }
     for (const method of ['full', 'fast']) if (!known(method)) delete rates[depthStep(method)]
-    return chooseDepthMethod(selected, works, { ...profile, gpu, rates }, budgets)
+    return chooseDepthMethod(selected, works, { ...profile, rates }, budgets)
   }
 
   const cpuFailed = new Set() // the methods the CPU could not be measured on
@@ -107,10 +105,10 @@ export async function chooseDepthRun({
     return r?.gpu > 0 && (1000 * works[method].units) / works[method].maps / r.gpu > slowGpuMs
   }
 
-  // The GPU first, so that nothing is decided without its speed; then the CPU where the run
+  // The GPU first, so that nothing is decided without its speed, unless it is too small; then the CPU where the run
   // goes there (its time) or where it could win.
   const first = selected === 'auto' ? 'full' : selected
-  if (useGpu && budgets[first].forced !== CPU) await measureSide(first, 'gpu')
+  if (useGpu && !works[first].gpuTooSmall && budgets[first].forced !== CPU) await measureSide(first, 'gpu')
   let choice = pick()
   if (choice.decision.backend === CPU || slow(choice.method)) await measureSide(choice.method, 'cpu')
   choice = pick()

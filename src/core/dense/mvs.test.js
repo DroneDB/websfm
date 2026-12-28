@@ -221,6 +221,24 @@ describe('depthMapForImage — coarse-to-fine pyramid (Step 2)', () => {
     expect(nonZero(calls[2].seed)).toBe(calls[2].seed.length)
   })
 
+  it('takes a small photo beside a larger one as one tile, with a crop of the larger one', async () => {
+    const [w, h] = [200, 150]
+    const large = [{ gray: new Uint8Array(w * h), w, h, K: { fx: 40, fy: 40, cx: 100, cy: 75 }, cam: sources[0].cam }]
+    const widest = []
+    const kernel = makeMock().fn
+    const fn = (g, rw, rh, k, srcs, opts) => (
+      widest.push(rw, ...srcs.map((s) => s.w)),
+      kernel(g, rw, rh, k, srcs, opts)
+    )
+    const { pos } = packSparseForDense(points)
+    const settings = { coarseLong: 100, tilePx: 100, tileOverlap: 10 }
+    const out = await depthMapForImage(ref, large, pos, settings, fn)
+    expect([out.width, out.height]).toEqual([W, H])
+    expect(widest).toHaveLength(2)
+    expect(widest[0]).toBe(W)
+    expect(widest[1]).toBeLessThan(w)
+  })
+
   it('runs a single level when the working image is already at the coarse target', async () => {
     const { fn, calls } = makeMock()
     await depthMapForImage(ref, sources, packSparseForDense(points).pos, { coarseLong: 100 }, fn) // 40 ≤ 100

@@ -45,12 +45,14 @@ import { hasWebGpu } from '../../utils/browserCaps.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
+import { createGpuRunLimits, sayNoGpuPlan } from '../gpuStep.js'
+import { planMatchVram } from '../../core/vramPlan.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
 import { useModelsStore } from '../useModelsStore.js'
 import { nounFor, pluralize } from '../../core/textFormat.js'
-import { withMemoryStep, budgetWithin } from '../memory.js'
+import { withMemoryStep, budgetWithin, reserveFor } from '../memory.js'
 import { journalIn } from '../runJournals.js'
 
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
@@ -327,7 +329,7 @@ export function createMatchAll({
       },
       onMatch,
       shouldCancel,
-      { resume: again.part, journalAt: part },
+      { resume: again.part, journalAt: part, lostGpu: book.lostGpu },
     )
     const pairs = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
     matchRun.value = record
@@ -635,7 +637,13 @@ export function createMatchAll({
     )
   }
 
-  async function runMatch(step, images, onProgress, shouldCancel, { resume = null, journalAt = null }) {
+  async function runMatch(
+    step,
+    images,
+    onProgress,
+    shouldCancel,
+    { resume = null, journalAt = null, lostGpu = { vramLimit: null } },
+  ) {
     let settings = step.settings
     const tRun = performance.now()
     const requested = journalSettings(structuredClone(toRaw(settings)))
@@ -720,6 +728,7 @@ export function createMatchAll({
       })
     }
     const passes = {
+      lostGpu,
       images,
       settings,
       requested,
@@ -1137,12 +1146,68 @@ export function createMatchAll({
       count(entry, 1)
     }
 
+    // A stopped run continues only on the same images and features, dialog settings and the
+    // pairs they selected.
+    const key = journalKey({
+      images: ready.map((im) => [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift']),
+      settings: requested,
+      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
+    })
+    let journal = null
+    if (resume && projects.isPersisting) {
+      const verdict = canContinue(resume, key)
+      if (verdict.ok) journal = structuredClone(resume)
+      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
+    }
+
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
     const gpuRequested = !lightglue && !flexglue && !!settings.useGpu
+    const gpuLimits = gpuRequested
+      ? await createGpuRunLimits({
+          useGpu: true,
+          worker: GPU_MATCH_WORKER,
+          log: (msg, level) => log(msg, level, 'Matching'),
+          source: 'Matching',
+        })
+      : null
+    // A continued run keeps the limit its lost device left, and a run inside another that one's.
+    gpuLimits?.keep(journal?.vramLimit)
+    gpuLimits?.keep(lostGpu.vramLimit)
+    if ((lightglue || flexglue) && settings.useGpu && (await hasWebGpu()))
+      sayNoGpuPlan(lightglue ? 'LightGlue' : 'FlexGlue', { log, source: 'Matching' })
+    // The most one image brings to the GPU: stored SIFT is bytes, the others floats.
+    const sift = ready.every((im) => (im.detector ?? 'sift') === 'sift')
+    const largest = {
+      keypoints: ready.reduce((m, im) => Math.max(m, im.kpCount), 0),
+      dim: sift ? 128 : 256,
+      packed: sift,
+    }
+    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
+    // each GPU read on a timer: more pairs in flight, so that it always has work queued.
+    const gpuInFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
+    const ramPlan = (wanted, onGpu) =>
+      matchingConcurrency(ready, {
+        wanted,
+        cacheBytes: settings.descCacheMiB * 2 ** 20,
+        roomBytes: step.ramBytes,
+        orderPairs: onGpu ? pairs.length : 0,
+      })
+    const cacheBudgetBytes = settings.gpuDescCacheMiB * 2 ** 20
+    if (gpuLimits?.limits) {
+      gpuLimits.leave(step.gpuRoom(ramPlan(gpuInFlight, true).bytes))
+      // The worker plans the same: here a measured size is confirmed before it means the CPU.
+      await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
+    }
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
+          limits: gpuLimits.limits,
+          largest,
+          onLoss: (loss) => {
+            gpuLimits.lost(loss)
+            lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
+          },
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
@@ -1150,34 +1215,23 @@ export function createMatchAll({
             cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
           },
           log: (msg, level) => log(msg, level, 'Matching'),
-          cacheBudgetBytes: settings.gpuDescCacheMiB * 2 ** 20,
+          cacheBudgetBytes,
           shouldCancel: () => !!shouldCancel?.(),
         })
       : null
-    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
-    // each GPU read on a timer: keep more pairs in flight so it always has work queued.
-    if (gpuRun) {
-      const inFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
-      if (inFlight > concurrency) {
-        log(
-          `GPU matching: ${en(inFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
-          'info',
-          'Matching',
-        )
-        concurrency = inFlight
-      }
+    reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
+    if (gpuRun && gpuInFlight > concurrency) {
+      log(
+        `GPU matching: ${en(gpuInFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
+        'info',
+        'Matching',
+      )
+      concurrency = gpuInFlight
     }
     // A learned matcher's own memory is not known before it runs: it keeps the whole
     // allowance reserved.
     if (!lightglue && !flexglue) {
-      const cacheBytes = settings.descCacheMiB * 2 ** 20
-      const orderPairs = gpuRun ? pairs.length : 0
-      const plan = matchingConcurrency(ready, {
-        wanted: concurrency,
-        cacheBytes,
-        roomBytes: step.ramBytes,
-        orderPairs,
-      })
+      const plan = ramPlan(concurrency, !!gpuRun)
       if (plan.concurrency < concurrency)
         log(
           `${pluralize(plan.concurrency, 'image pair')} at once instead of ${en(concurrency)}, within the memory ` +
@@ -1197,19 +1251,7 @@ export function createMatchAll({
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
     // every MATCH_TUNING.journalIntervalMs and the journal lists the pairs that save
-    // holds, so a tab that dies loses at most that much. Keyed by the images and their
-    // features, the dialog's settings and the pairs they selected.
-    const key = journalKey({
-      images: ready.map((im) => [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift']),
-      settings: requested,
-      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
-    })
-    let journal = null
-    if (resume && projects.isPersisting) {
-      const verdict = canContinue(resume, key)
-      if (verdict.ok) journal = structuredClone(resume)
-      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
-    }
+    // holds, so a tab that dies loses at most that much.
     // Pairs a continued run keeps: those its last save held, or all once the loop was done.
     // Only those with a stored result: a pair that errored or was cancelled in flight
     // has none, whatever an older journal listed, and is matched again.
@@ -1263,6 +1305,14 @@ export function createMatchAll({
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
     }
+    // A limit a lost device lowers is written at once, past a checkpoint under way.
+    gpuLimits?.keep(journal?.vramLimit, (vramBytes) => {
+      if (!journal) return
+      journal.vramLimit = vramBytes
+      Promise.resolve(checkpointing)
+        .then(() => saveJournal({ ...journal, updatedAt: new Date().toISOString() }))
+        .catch(journalFailed)
+    })
     const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
     const finished = [...kept]
     let lastSaveAt = performance.now(),
@@ -1632,7 +1682,8 @@ export function createMatchAll({
   // They go on in the run's journal, which ends with them. `journal.again`: the pass under
   // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
   // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
-  // stays as it is until then.
+  // stays as it is until then. `lostGpu`: the GPU memory that lost devices left the run and
+  // those inside it ({ vramLimit }).
   async function repairPhotos({
     images,
     ready,
@@ -1644,15 +1695,18 @@ export function createMatchAll({
     journalFailed,
     passesKey,
     lost = [],
+    lostGpu,
     gapPossible,
     turnPossible,
     barAt,
     onProgress,
     shouldCancel,
   }) {
+    lostGpu.vramLimit ??= journal?.vramLimit ?? null
     const stopped = journal?.again ?? null
     let changed = stopped?.changed ?? []
     const book = {
+      lostGpu,
       stopped: (pass) => (stopped?.pass === pass ? stopped : null),
       begin(pass, photos, plan) {
         changed = [...new Set([...changed, ...photos.map((im) => im.uuid)])]
@@ -1660,7 +1714,9 @@ export function createMatchAll({
       },
       async save(again) {
         if (!journal || lost.length) return
+        const { vramLimit } = lostGpu
         Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value) })
+        if (vramLimit) journal.vramLimit = vramLimit
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       },
       lose(until) {

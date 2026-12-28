@@ -40,6 +40,29 @@ export function planDepthTiles(w, h, tilePx, overlap = 0) {
   return tiles
 }
 
+// Below this side a tile is not made smaller for its sources' layers.
+const MIN_LAYER_TILE_PX = 256
+
+// The layers that a kernel call over a tile holds its sources in: one a source that sees the
+// tile, all as wide as the widest crop and as high as the highest. → { layerPixels, sources }
+export function sourceLayers(rects) {
+  const seen = rects.filter(Boolean)
+  const w = Math.max(0, ...seen.map((r) => r.x1 - r.x0)),
+    h = Math.max(0, ...seen.map((r) => r.y1 - r.y0))
+  return { layerPixels: w * h, sources: seen.length }
+}
+
+// planDepthTiles, each tile with `rects`, where each source can match it (`rectsOf(tile)`).
+// `fits(tile)`: whether what a call over it holds fits the GPU. The side is `tilePx` or,
+// where a tile does not fit, a smaller one that does: how far a tile's crops reach depends on
+// the poses and the depth range, so only the map's own sources say.
+export function planSourceTiles(w, h, tilePx, overlap, rectsOf, fits = null) {
+  for (let side = tilePx; ; side = Math.floor((3 * side) / 4)) {
+    const tiles = planDepthTiles(w, h, side, overlap).map((T) => ({ ...T, rects: rectsOf(T) }))
+    if (!fits || side <= MIN_LAYER_TILE_PX || tiles.every(fits)) return tiles
+  }
+}
+
 // The K of a crop starting at (x0, y0).
 export function cropK(K, x0, y0) {
   return { ...K, cx: K.cx - x0, cy: K.cy - y0 }

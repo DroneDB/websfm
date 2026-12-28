@@ -36,10 +36,10 @@ describe('depthUnitsLeft', () => {
 describe('depthWork', () => {
   const settings = { maxDim: 2000, window: 3, windowStep: 1, iterations: 5 }
   const work = (method, extra) => depthWork(method, { maps: [map('a', 3e6, 10)], settings, processors: [], ...extra })
-  it('costs a unit by the window and the sweeps, offers no split, and asks the GPU for more for Full', () => {
+  it('costs a unit by the window and the sweeps, offers no split, and hands the word of the GPU plan on', () => {
     expect(work('fast').unitCost).toEqual({ gpu: 245, cpu: 245 })
     expect([work('fast').split, work('fast').equalResults]).toEqual([false, false])
-    expect(work('full').vramItemBytes).toBeGreaterThan(work('fast').vramItemBytes)
+    expect([work('full').gpuTooSmall, work('full', { gpuTooSmall: true }).gpuTooSmall]).toEqual([false, true])
   })
 })
 
@@ -130,7 +130,7 @@ describe('depthNotice', () => {
       'ram-limit',
       'forced',
     ]
-    const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'no-adapter']
+    const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'too-small', 'no-adapter']
     for (const lang of ['en', 'de']) {
       const texts = [
         ...[...reasons, 'off', 'no-rate'].map(

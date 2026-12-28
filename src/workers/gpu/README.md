@@ -79,6 +79,46 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   WASM on a failed check, and falls back per pair on any error (the worker tries a
   pair that a GPU error ended once more first).
 
+## GPU memory and a lost device
+
+Each step works out its GPU memory and largest buffer before it starts
+(`core/vramPlan.js`): smaller tiles, then fewer items in flight, then the CPU. The limits
+are the device's and the usable GPU memory of the machine profile. Depth maps take smaller
+tiles, which changes the maps, so the run says it, and _Keep valid depth maps_ compares the
+tile; matching takes a smaller descriptor cache and the texture fewer copies of the mesh,
+both with the same results. The texture's z-buffer has no smaller tile: its size is part of
+the result. The learned detectors and matchers run in ONNX Runtime, which does not tell what
+it holds: they have no plan, and the log says so.
+
+`vramProbe.js` measures the usable memory once for a computer, in one tab at a time and
+without what idle workers hold (`core/vramProbe.js`: pieces are taken until copies slow to
+half the best speed so far, the sign of memory moved out of the card). It takes up to 8 GiB
+of a GPU that surely has its own memory and 2 GiB of any other. A walk that ends there
+without slowing says "at least", which limits no plan (after a lost device, half of it
+does); one that says nothing (a busy GPU, a browser whose waits hide the copies) is not
+kept, and is not tried again before the next session. Any size is the word of one moment, in
+which another program may have held the memory: before a plan gives other maps or goes to
+the CPU because of it, it is measured again, once a session, and the larger one counts
+(`stores/gpuStep.js` `plan`).
+
+The GPU of a processor takes its memory from the computer's: what a step plans there counts
+in the memory ledger, and gets no more than the step's own memory leaves.
+
+A tile's sources are crops, as large as the poses and the depth range make them. The plan
+counts them roughly, and each map cuts its tiles smaller until what a call really holds fits
+(`core/dense/depthTiles.js` `planSourceTiles`).
+
+A first lost device halves the step's limit for the rest of its run, on a new device
+(`limitAfterLoss`); a depth or matching journal keeps the lower limit (and a depth journal
+the tile), the machine profile does not. A second loss within two minutes is answered as any GPU error is. A depth-map plan
+belongs to one device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is
+computed again from its start with the new plan, and no call of the old one reaches the new
+device.
+
+To test a small GPU on a large one, set `compute.gpuBindingMiB`, `gpuBufferMiB` and
+`gpuVramMiB` (Debug ▸ Flags, or `"flags"` in a bench config). A bench config's `crashGpu`
+ends the GPU process at a log line.
+
 ## Testing
 
 WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.

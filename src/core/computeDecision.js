@@ -7,12 +7,13 @@
 //   units            items to process (the unit the step's rates count)
 //   processors       which of 'webgpu' and 'wasm' can run it here (default both): the step
 //                    has no other path, there is no GPU, or the user turned it off
-//   workers, batch, tilePx   passed on; the batch shrinks to what the VRAM holds
+//   workers, batch, tilePx   passed on
 //   unitCost         { gpu, cpu }: what one unit costs each processor, where that changes
 //                    from project to project and not alike for the two (for texture, the
 //                    pixels of a z-buffer and the faces of the mesh). Rates measured at
 //                    another cost are converted, and hold only near it (ratesFor)
-//   vramItemBytes, largestBufferBytes   what the GPU needs at once, with the smallest tiles
+//   gpuTooSmall      the step's plan of the GPU memory (vramPlan.js) found no way to run there,
+//                    also in the smallest tiles
 //   ramBytes         { gpu, cpu }: what each processor's part holds in RAM
 //   equalResults     both processors give the same bytes, so the units may come from one
 //                    queue (gpuShare null) and move while the step runs; otherwise a split
@@ -105,10 +106,6 @@ export function ratesFor(step, work, profile) {
   }
 }
 
-const gpuTooSmall = (work, gpu) =>
-  (gpu?.usableVramBytes > 0 && work.vramItemBytes > gpu.usableVramBytes) ||
-  (gpu?.maxBufferBytes > 0 && work.largestBufferBytes > gpu.maxBufferBytes)
-
 const FASTER = { [GPU]: REASONS.gpuFaster, [CPU]: REASONS.cpuFaster }
 
 /** Whether a decision with `keepsChoice` is one to keep: not that of a limit, or unmeasured. */
@@ -154,16 +151,12 @@ export function decide(step, work, profile, budget = {}) {
   if (!hasGpu && !hasCpu) throw new Error(`decide: no processor for "${step}"`)
 
   const answer = (backend, reason, { gpuShare = null, probe = false, rate = null, bound = null } = {}) => {
-    const vram = profile?.gpu?.usableVramBytes
-    let batch = work.batch ?? 1
-    if (backend !== CPU && vram > 0 && work.vramItemBytes > 0)
-      batch = Math.max(1, Math.min(batch, Math.floor(vram / work.vramItemBytes)))
     const known = rate ?? bound
     return {
       backend,
       gpuShare,
       workers: work.workers ?? 1,
-      batch,
+      batch: work.batch ?? 1,
       tilePx: work.tilePx ?? null,
       estimateS: known > 0 ? work.units / known : null,
       atLeast: !(rate > 0) && bound > 0,
@@ -192,7 +185,7 @@ export function decide(step, work, profile, budget = {}) {
   const kept = work.keepsChoice && !entry && isMeasured(profile, step, work) ? chosenFor(profile, step, work) : null
   const probe = !entry && pays && !kept
   if (!hasGpu) return one(CPU, unavailable ?? REASONS.noGpu, { probe })
-  if (gpuTooSmall(work, profile?.gpu) && hasCpu) return one(CPU, unavailable ?? REASONS.gpuTooSmall, { probe })
+  if (work.gpuTooSmall && hasCpu) return one(CPU, unavailable ?? REASONS.gpuTooSmall, { probe })
   if (!hasCpu) return one(GPU, unavailable ?? REASONS.noCpu, { probe })
 
   const ram = { gpu: work.ramBytes?.gpu ?? 0, cpu: work.ramBytes?.cpu ?? 0 }

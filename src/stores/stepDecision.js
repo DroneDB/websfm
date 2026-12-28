@@ -3,7 +3,7 @@
 // of rates the profile lacks. The profile stays in this browser's storage.
 
 import { BOTH, CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
-import { profileKey, readProfile, withChosen, withRates } from '../core/machineProfile.js'
+import { profileKey, readProfile, withChosen, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
@@ -44,11 +44,21 @@ async function browserVersion() {
   return describeBrowser(globalThis.navigator?.userAgent, hints).browser
 }
 
+/** The key of this computer's profile: `gpu` { vendor, architecture } and `engine`, the
+ *  build of the compute workers. */
+export const machineKey = async ({ vendor, architecture }, engine) =>
+  profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+
+/** Keep what was measured of the GPU under `key` (core/machineProfile.js withGpu). */
+export function saveGpu(key, gpu) {
+  saveProfile(withGpu(loadProfile(key), key, gpu, new Date().toISOString()))
+}
+
 /** The GPU's name (`adapter` null: none) and the key this computer's profile is kept under. */
 export async function machineFor(engine, adapter) {
   const { vendor, architecture } = adapter ? adapterFields(adapter.info) : {}
   const name = adapter ? [vendor, architecture].filter(Boolean).join(' ') || 'unnamed' : null
-  const key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+  const key = await machineKey({ vendor, architecture }, engine)
   return { name, key }
 }
 

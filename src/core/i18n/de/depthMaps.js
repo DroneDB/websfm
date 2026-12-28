@@ -107,6 +107,7 @@ export default {
       'device-lost': 'Der Browser hat die Grafikkarte verloren.',
       'gpu-check': 'Die Ergebnisse der Grafikkarte stimmten nicht mit denen des Prozessors überein.',
       'shader': 'Die Grafikkarte konnte das Programm für die Tiefenkarten nicht übersetzen.',
+      'too-small': 'Die Grafikkarte ist für diese Karten zu klein.',
       'no-adapter': 'Die Grafikkarte ist nicht mehr verfügbar.',
     },
     message:

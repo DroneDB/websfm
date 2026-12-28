@@ -70,7 +70,8 @@ export function createProbe({ now = Date.now, measureGpu = false } = {}) {
       if (result?.gpuTimes) gpu.push({ worker, ...result.gpuTimes })
       if (op === 'computeDepthMaps' && result?.summary)
         depth.push({ backend: result.summary.backend, maps: result.summary.nMaps })
-      if (op === 'textureVisibility' && result?.gpu) texture.push(result.gpu.state)
+      // A share that lost its GPU is done again: what it says of its backend does not count.
+      if (op === 'textureVisibility' && result?.gpu && !result.lost) texture.push(result.gpu.state)
     },
 
     /**

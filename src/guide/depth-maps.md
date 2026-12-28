@@ -19,7 +19,7 @@ cross-view check before fusion.
 **Medium** works at a quarter of the native resolution and is the normal start. **Low**
 is a preview; **High** and **Ultra** keep finer detail at a steep cost in time and
 memory. A photo too large for one pass (past the GPU's texture limit or its memory)
-runs in tiles, with no loss of quality. If the quality still doesn't fit the memory
+runs in tiles, which can change the map slightly; a notice says so. If the quality still doesn't fit the memory
 budget, the run works at the largest size that does and says so in the log; on very
 large photos, a higher limit in Settings ▸ Compute allows a larger size.
 
@@ -46,7 +46,7 @@ views, 1–4.
 ## Keep valid depth maps
 <!-- param: keepMaps  default: on -->
 Keeps saved maps whose camera and neighbours haven't moved or changed their mask, and
-whose settings are unchanged, and computes only the others: after [Add to the model](guide:sparse-reconstruction) with
+whose settings (and tiles) are unchanged, and computes only the others: after [Add to the model](guide:sparse-reconstruction) with
 fixed cameras, only the new images. Kept maps don't get the new images as neighbours;
 turn it off for that. After a full rebuild, nothing can be kept.
 
@@ -121,10 +121,13 @@ are computed on all CPU cores. The first run measures how fast this computer is,
 small crop of a photo, and keeps the result in the browser. When the GPU is slow
 (integrated graphics), the CPU is measured too and the run takes the faster; **Method ▸
 Fast** then saves most of the time.
-If the GPU fails during a run (two maps in a row, a lost graphics card, or results that
-disagree with the CPU's), the run goes on with the same method on the CPU and says why
-and how long it will take. **Cancel** keeps the completed maps and offers at once to
-continue, which can use the GPU again.
+A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
+where no tile fits. If the browser loses the graphics card, the run goes on with a new
+connection and half the graphics memory, so the maps after that can be in tiles.
+If the GPU fails for good during a run (two maps in a row, a second loss soon after the
+first, or results that disagree with the CPU's), the run goes on with the same method on
+the CPU and says why and how long it will take. **Cancel** keeps the completed maps and
+offers at once to continue, which can use the GPU again.
 Each map is saved as soon as it is done, so the image count doesn't multiply memory.
 If the browser runs out of memory, lower the quality first.
 

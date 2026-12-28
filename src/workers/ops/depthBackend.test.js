@@ -22,7 +22,6 @@ vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDe
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
 const { chooseDepthBackend, depthMapOnBackend, gpuIsBack } = await import('./depthBackend.js')
-const { ANSWER_LIMIT_MS } = await import('../gpu/deviceAdapter.js')
 const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
 async function runMaps(names, bk, emit = () => {}) {
@@ -150,27 +149,15 @@ describe('gpuIsBack, between two maps of a run that waits for its GPU', () => {
 
   it('waits for the answer, so that a GPU that is given costs no map', async () => {
     const after = at(gpuIsBack(run(), emit))
-    expect(await after(ANSWER_LIMIT_MS - 1)).toBe('open')
+    expect(await after(60_000)).toBe('open') // the limit is the device's (gpu/device.js)
     asks[0](state)
     expect(await after(0)).toBe(true)
-    expect(told).toEqual([['gpuBack', { maxTextureDim: null, adapter: { vendor: 'v' } }]])
+    expect(told).toEqual([['gpuBack', undefined]])
   })
 
   it('goes on at once where the browser refuses', async () => {
     const after = at(gpuIsBack(run(), emit))
     asks[0](null)
     expect(await after(0)).toBe(false)
-  })
-
-  it('goes on after the limit of a request where none answers, and takes a late answer at the next one', async () => {
-    const bk = run()
-    const first = at(gpuIsBack(bk, emit))
-    expect(await first(ANSWER_LIMIT_MS)).toBe(false)
-    // The next boundary makes a request of its own.
-    const second = at(gpuIsBack(bk, emit))
-    expect([await second(ANSWER_LIMIT_MS), asks.length]).toEqual([false, 2])
-    asks[0](state)
-    await vi.advanceTimersByTimeAsync(0)
-    expect([await at(gpuIsBack(bk, emit))(0), asks.length]).toEqual([true, 2])
   })
 })

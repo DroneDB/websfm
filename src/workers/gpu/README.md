@@ -108,20 +108,20 @@ A tile's sources are crops, as large as the poses and the depth range make them.
 counts them roughly, and each map cuts its tiles smaller until what a call really holds fits
 (`core/dense/depthTiles.js` `planSourceTiles`).
 
-A first lost device halves the step's limit for the rest of its run, on a new device
+A lost device halves the step's limit for the rest of its run, on a new device
 (`core/vramPlan.js` `afterLoss`); a depth or matching journal keeps the lower limit (and a
-depth journal the tile), the machine profile does not. After a second loss within two
-minutes, or where the browser gives no new device after a first, depth maps and matching go
-on on the CPU and ask for a GPU again after each unit, with no timer that decides when:
-depth maps between their maps, in the worker that would compute them
+depth journal the tile), the machine profile does not. After a second loss within two minutes,
+depth maps and matching go on on the CPU and ask for a GPU again after each unit, with no
+timer that decides when: depth maps between their maps, in the worker that would compute them
 (`workers/ops/depthBackend.js` `gpuIsBack`), which waits for the answer so that a GPU that is
 given costs no map; matching after each pair (`stores/matching/gpuMatchRun.js`), which goes on
-meanwhile. A request that is not answered within `ANSWER_LIMIT_MS` (`deviceAdapter.js`) holds
-up no run and is shared with no later caller. Chrome gave none for about two minutes after
-two ended GPU processes. The one they get halves the limit again, and one more loss keeps
-the run on the CPU. The texture starts again on the CPU. A depth-map plan belongs to one
-device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is computed again
-from its start with the new plan, and no call of the old one reaches the new device.
+meanwhile. A browser that gives no new device after a first loss makes them wait the same way,
+with the limit halved once: a refused or failed request is no loss. Once a GPU is given the
+run goes back within its limit, and one more loss keeps it on the CPU. The texture starts
+again on the CPU. After a loss no request is waited for longer than `ANSWER_LIMIT_MS`
+(`device.js` `ensureDevice`, `again`). A depth-map plan belongs to one device (`opts.plan` of
+`depthMapGpu.js`): after a loss each map under way is computed again from its start with the
+new plan, and no call of the old one reaches the new device.
 
 To test a small GPU on a large one, set `compute.gpuBindingMiB`, `gpuBufferMiB` and
 `gpuVramMiB` (Debug ▸ Flags, or `"flags"` in a bench config). A bench config's `crashGpu`

@@ -9,8 +9,9 @@ export function makeGpuOps() {
   // → null without a GPU, else { vendor, architecture, engine, bufferBytes, bindingBytes,
   // maxBufferBytes }: the device's limits and, past any artificial one, the adapter's
   // largest buffer. `engine`: the build of the workers.
-  async function gpuDescribe() {
-    const state = await ensureDevice()
+  // `again`: of a run that lost a device (gpu/device.js).
+  async function gpuDescribe([{ again = false } = {}] = []) {
+    const state = await ensureDevice({ again })
     if (!state) return { result: null }
     const { vendor, architecture } = adapterFields(state.info)
     const { maxBufferSize, maxStorageBufferBindingSize } = state.device.limits

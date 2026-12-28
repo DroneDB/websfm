@@ -1250,8 +1250,13 @@ describe('saved depth maps whose files are gone', () => {
         vi
           .spyOn(workers, 'depthGpuAgain')
           .mockImplementation(async () => ({ gpu: gives(), maxTextureDim: null, adapter: named })),
-        vi.spyOn(workers, 'releaseIdleWorkers'),
+        vi.spyOn(workers, 'endIdleWorkers'),
       )
+      // A worker asked again, as before a pass on the GPU: it answers what the browser gives.
+      workers.depthBackend.mockImplementation(async (_, { gpu, again }) => {
+        const usable = gpu && (again && made.length ? gives() : worker.gpu)
+        return { gpu: usable, engine: worker.engine, maxTextureDim: null, ...(usable && { adapter: named }) }
+      })
       // The stand-in: a map at a time, and no further one once it is told to stop, or once it
       // waits for a GPU and the browser gives one, which it asks between its maps.
       workers.computeDepthMaps.mockImplementation(async (input, { onEvent }) => {
@@ -1262,7 +1267,7 @@ describe('saved depth maps whose files are gone', () => {
         let k = 0
         for (; k < refs.length && !stops.has(input.settings.ackToken); k++) {
           if (waits && (asked++, gives())) {
-            onEvent('gpuBack', [{ maxTextureDim: null, adapter: named }])
+            onEvent('gpuBack', [])
             break
           }
           const lost = lose(made.length, gpu)
@@ -1325,13 +1330,16 @@ describe('saved depth maps whose files are gone', () => {
       toasts.value = []
       worker.gpu = false // the browser gives none as the run starts
       gives = () => made.length >= 2
+      workers.depthBackend.mockClear()
       await store.computeDepthMaps(full, null, { resume: stopped })
       const split = Math.min(2, workers.POOL_SIZE)
       expect(inputs.slice(0, split).map((i) => i.settings.useGpu)).toEqual(Array(split).fill(false))
       expect(workers.depthStop.mock.calls.map(([, w]) => w).sort()).toEqual([...Array(split).keys()])
       // Only the first worker asks, and the others are ended before it plans for the GPU.
       expect(inputs.slice(0, split).map((i) => !!i.awaitGpu)).toEqual([true, ...Array(split - 1).fill(false)])
-      expect(workers.releaseIdleWorkers).toHaveBeenCalledWith({ keep: [0] })
+      expect(workers.endIdleWorkers).toHaveBeenCalledWith({ keep: [0], busyToo: true })
+      // A new worker knows of no loss: the continued run says so as it first asks.
+      expect(workers.depthBackend.mock.calls[0][1].again).toBe(true)
       const back = inputs[split]
       expect([back.settings.useGpu, back.settings.gpu.vramBytes, back.settings.maxDim]).toEqual([true, 150 * MiB, 100])
       // Each map once, on one processor or the other.
@@ -1383,6 +1391,27 @@ describe('saved depth maps whose files are gone', () => {
       expect(store.depthMapCount).toBe(8)
     })
 
+    it('does not say it is back where the device is lost again before the pass can end', async () => {
+      lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
+      gives = () => made.length >= 3
+      let lost = true // at the first look after the pass ended
+      const answer = workers.depthBackend.getMockImplementation()
+      workers.depthBackend.mockImplementation(async (w, options) => {
+        const found = await answer(w, options)
+        if (!options.again || !found.gpu || !lost) return found
+        lost = false
+        return { ...found, gpu: false }
+      })
+      await store.computeDepthMaps({ ...full, method: 'fast' })
+      // The part after the first look is on the CPU, and one more look brings it back.
+      expect(passes().map(([gpu, , returned]) => [gpu, returned])).toEqual([
+        [true, false],
+        [false, false],
+        [true, true],
+      ])
+      expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
+    })
+
     // Two workers, each with a `device.js` of its own, which holds off after a refusal. The
     // first one computes on the GPU: its answer counts, whoever else could get a device.
     it('goes back once the first worker has a device, though it was refused a moment ago', async () => {
@@ -1402,7 +1431,7 @@ describe('saved depth maps whose files are gone', () => {
       const has = async (w, again) => !!(await workerDevices[w].ensureDevice({ again }))
       const answer = async (w, again) => ({ gpu: await has(w, again), maxTextureDim: null, engine: 'e' })
       workers.depthGpuAgain.mockImplementation((w) => answer(w, true))
-      workers.depthBackend.mockImplementation((w, { gpu }) => (gpu ? answer(w, false) : { gpu: false }))
+      workers.depthBackend.mockImplementation((w, { gpu, again }) => (gpu ? answer(w, again) : { gpu: false }))
       workers.gpuDescribe.mockImplementation(async ({ worker: w }) =>
         (await has(w)) ? { vendor: 'v', architecture: 'a', engine: 'e' } : null,
       )

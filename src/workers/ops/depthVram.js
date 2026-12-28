@@ -25,6 +25,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
   let vramBytes = gpu?.vramBytes ?? null
   let lastLossAt = gpu?.lastLossAt ?? null
   const handled = new WeakSet() // the losses counted: two maps under way see one
+  let counted = false // this run has counted a loss
   const run = {
     tilePx,
     bytes: 0,
@@ -71,6 +72,15 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
       // Off the GPU there is no further loss: maps under way can name none, as where the
       // browser gives no new device.
       if (bk.left || (err?.loss && handled.has(err.loss))) return true
+      // After a counted loss, an error that names no device is a request for a new one that
+      // was refused or failed: no further loss. The run waits, with the limit as it is.
+      if (counted && !err?.loss) {
+        run.plan = { state: null, alone: true }
+        leaveGpu(bk, 'device-lost', emit, true)
+        bk.gpuFallbacks++
+        return true
+      }
+      counted = true
       const at = now()
       const { vramBytes: half, next } = afterLoss({
         limitBytes: vramBytes,

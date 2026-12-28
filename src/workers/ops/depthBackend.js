@@ -5,8 +5,6 @@
 
 import { startThreadPool } from '../../core/sfm/reconstruction.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
-import { withinLimit } from '../gpu/deviceAdapter.js'
-import { adapterFields } from '../gpu/softwareAdapter.js'
 import { computeDepthMapGPU, prepareDepthMapGPU } from '../gpu/depthMapGpu.js'
 import { checkFirstPassSize, depthMapForImage, geomDepthMapForImage } from '../../core/dense/mvs.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
@@ -35,30 +33,17 @@ export function leaveGpu(bk, cause, emit, returns = false) {
   emit('leftGpu', [cause, returns])
 }
 
-/** What the page is told of the device `state`: the GPU's name and its largest texture. */
-export const gpuOf = (state) => ({
-  maxTextureDim: state.limits?.maxTextureDimension2D ?? null,
-  adapter: adapterFields(state.info),
-})
-
 // A run that waits for the GPU it lost asks the browser for one between its maps, here, where
 // the device is: a message would wait behind maps that keep the worker busy for minutes each.
 // It waits for the answer, which is an event, so that a GPU that is given costs no map; a
-// refusal comes at once. It waits no longer than the limit of a request (deviceAdapter.js): a
-// request that gets no answer holds up no run, the next boundary makes a new one, and an
-// answer that comes after all is taken at the next boundary. A Cancel ends the worker, so it
-// waits for none. → true once the browser gave a GPU, which the page is told: the pass ends.
+// refusal comes at once, and the wait ends with the limit of a request (gpu/device.js). A
+// Cancel ends the worker. → true once the browser gave a GPU, which the page is told: the pass
+// ends there.
 export async function gpuIsBack(bk, emit) {
   if (!bk.waits) return false
-  if (!bk.offered)
-    await withinLimit(
-      ensureDevice({ again: true }).then((state) => {
-        bk.offered ??= state
-      }),
-    )
-  const state = bk.offered
+  const state = await ensureDevice({ again: true })
   if (!state || gpuBroken.has(state.device)) return false
-  emit('gpuBack', [gpuOf(state)])
+  emit('gpuBack', [])
   return true
 }
 

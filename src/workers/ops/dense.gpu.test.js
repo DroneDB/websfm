@@ -233,7 +233,7 @@ describe('computeDepthMaps with two maps in flight', () => {
 })
 
 describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
-  const back = ['gpuBack', { maxTextureDim: null, adapter: {} }]
+  const back = ['gpuBack', undefined]
 
   it('asks for it before each map, and ends there once it has it, naming the maps it left', async () => {
     gpu.gives = (n) => n === 3
@@ -242,7 +242,7 @@ describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
     expect(events).toContainEqual(back)
   })
 
-  it('halves the limit twice, not more, where the browser gives no device after a first loss', async () => {
+  it('halves the limit once, and waits, where the browser gives no device after a first loss', async () => {
     gpu.gives = () => false
     const { fail } = atFirstPair(() => {
       gpu.losses++
@@ -251,7 +251,7 @@ describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
     })
     const settings = { streamMaps: true, gpu: { vramBytes: 1024 ** 3, lastLossAt: null } }
     const { events, made } = await run(fail, settings)
-    expect(events.filter(([ev]) => ev === 'gpuLoss').map(([, loss]) => loss.vramBytes)).toEqual([2 ** 29, 2 ** 28])
+    expect(events.filter(([ev]) => ev === 'gpuLoss').map(([, loss]) => loss.vramBytes)).toEqual([2 ** 29])
     expect(events.filter(([ev]) => ev === 'leftGpu')).toEqual([['leftGpu', 'device-lost']])
     expect(made).toHaveLength(7)
   })

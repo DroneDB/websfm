@@ -735,10 +735,11 @@ export function createMatchAll({
 
     journalAt ??= journalIn(projects.currentProjectId)
     // A stopped run that waited for a GPU after lost devices goes on waiting (gpuMatchRun.js),
-    // and the journal says for as long as the run does.
-    if (resume?.gpuAway && settings.useGpu) {
+    // where the run does continue it, and the journal says so for as long as the run does.
+    const takeWait = (stopped) => {
+      if (!stopped.gpuAway || !settings.useGpu) return
       Object.assign(lostGpu, { away: true, resumed: true })
-      lostGpu.vramLimit ??= resume.vramLimit ?? null
+      lostGpu.vramLimit ??= stopped.vramLimit ?? null
     }
     const saveJournal = holdingWrites(
       (j) => journalAt.save({ ...j, gpuAway: lostGpu.away || undefined }),
@@ -787,6 +788,7 @@ export function createMatchAll({
       const { key, changed } = resume.again
       const verdict = canContinue({ key }, passesKey(changed))
       if (verdict.ok) {
+        takeWait(resume)
         onProgress?.(0, 0, undefined, 0, `${resume.again.pass}-detect`, runSteps(false))
         const previous = matchRun.value
         matchRun.value = resume.record ?? null
@@ -1198,7 +1200,7 @@ export function createMatchAll({
     let journal = null
     if (resume && projects.isPersisting) {
       const verdict = canContinue(resume, key)
-      if (verdict.ok) journal = structuredClone(resume)
+      if (verdict.ok) takeWait((journal = structuredClone(resume)))
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
@@ -1220,6 +1222,7 @@ export function createMatchAll({
       ? await createGpuRunLimits({
           useGpu: true,
           worker: GPU_MATCH_WORKER,
+          again: !!lostGpu.away,
           log: (msg, level) => log(msg, level, 'Matching'),
           source: 'Matching',
         })

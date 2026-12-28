@@ -2,7 +2,6 @@ import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
 import { afterLoss } from '../../core/vramPlan.js'
-import { withinLimit } from '../../workers/gpu/deviceAdapter.js'
 import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
@@ -150,6 +149,7 @@ export async function createGpuMatchRun({
         'info',
       )
   }
+  let toTell = null // the answer the run is back with, until a call is sent there
   if (init?.ok) {
     // A GPU that an earlier part of the matching run waited for.
     const backInThisRun = lostGpu.away && !resumed
@@ -157,7 +157,7 @@ export async function createGpuMatchRun({
     describeBackend()
     if (backInThisRun) {
       lostGpu.returned = true
-      onBack(init)
+      toTell = init
     }
   } else onLeft(init?.cause ?? 'no-adapter', true)
 
@@ -192,6 +192,15 @@ export async function createGpuMatchRun({
     order = lastPairs && indexPairs(lastPairs)
     generation++
   }
+  // The pairs are matched on the CPU until the browser gives a GPU again; `what`: why.
+  const waitForGpu = (what) => {
+    lostGpu.away = true
+    logFailure(
+      `${what}: the pairs are matched on the CPU (WASM) until the browser gives a GPU again, and there within ` +
+        `${formatBytes(vramBytes)} of GPU memory`,
+    )
+    onLeft('device-lost', true)
+  }
   const restart = async (reason) => {
     const at = now()
     const { vramBytes: half, next } = afterLoss({
@@ -210,11 +219,7 @@ export async function createGpuMatchRun({
     if (wait) lostGpu.away = true
     onLoss({ at, vramBytes: half })
     if (wait) {
-      logFailure(
-        `The GPU device was lost again (${reason}): the pairs are matched on the CPU (WASM) until the browser gives ` +
-          `a GPU again, and there within ${formatBytes(half)} of GPU memory`,
-      )
-      onLeft('device-lost', true)
+      waitForGpu(`The GPU device was lost again (${reason})`)
       return false
     }
     if (next !== 'device') {
@@ -227,11 +232,16 @@ export async function createGpuMatchRun({
     )
     await client.end({ runId }).catch(() => null)
     const answer = await begin()
-    // No new device after this loss: the run waits for one, as after a second.
-    if (!answer?.ok) return forGood(answer) ? false : restart(answer?.reason)
-    init = answer
-    startAfresh()
-    return true
+    if (answer?.ok) {
+      init = answer
+      startAfresh()
+      return true
+    }
+    // A request that was refused or failed is no further loss: the run waits with the limit
+    // it has. One that a Cancel ended changes nothing.
+    if (!shouldCancel() && !disabledReason && !forGood(answer))
+      waitForGpu(`The browser gave no new GPU device (${answer?.reason ?? 'no reason given'})`)
+    return false
   }
   // While the run waits for the GPU: asked after each pair matched on WASM, one request at a
   // time. The pairs under way end where they are.
@@ -239,29 +249,28 @@ export async function createGpuMatchRun({
   let ended = false
   const askAgain = () => {
     if (!lostGpu.away || asking || ended) return
-    const answered = begin(true).then((answer) => {
-      if (ended) {
-        // The request was still open as the run ended: the run it began is ended too.
-        if (answer?.ok) client.end({ runId }, { cancelled: true }).catch(() => null)
-        return
-      }
-      if (!lostGpu.away) return
-      if (answer?.ok) {
-        init = answer
-        startAfresh()
-        errorsInARow = 0
-        gaveUp = false
-        lostGpu.away = false
-        lostGpu.returned = true
-        describeBackend()
-        onBack(init)
-      } else if (forGood(answer)) {
-        disable(`the GPU that the browser gives again cannot run it: ${answer.reason}`, answer.cause)
-      }
-    })
-    // One that is not answered within the limit of a request is followed by another; its
-    // answer counts all the same.
-    asking = withinLimit(answered).finally(() => (asking = null))
+    asking = begin(true)
+      .then((answer) => {
+        if (ended) {
+          // The request was still open as the run ended: the run it began is ended too.
+          if (answer?.ok) client.end({ runId }, { cancelled: true }).catch(() => null)
+          return
+        }
+        if (!lostGpu.away) return
+        if (answer?.ok) {
+          init = answer
+          startAfresh()
+          errorsInARow = 0
+          gaveUp = false
+          lostGpu.away = false
+          lostGpu.returned = true
+          describeBackend()
+          toTell = init
+        } else if (forGood(answer)) {
+          disable(`the GPU that the browser gives again cannot run it: ${answer.reason}`, answer.cause)
+        }
+      })
+      .finally(() => (asking = null))
   }
   const recover = async (of, reason) => {
     if (of !== generation) return true
@@ -372,6 +381,10 @@ export async function createGpuMatchRun({
             ...(order && { order }),
           }
           order = null
+          if (toTell) {
+            onBack(toTell)
+            toTell = null
+          }
           const answer = await client.gpuMatch(first, hooks)
           if (!answer?.needs) return answer
           resends++

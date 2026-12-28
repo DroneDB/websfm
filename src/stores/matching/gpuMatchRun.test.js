@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createGpuMatchRun } from './gpuMatchRun.js'
-import { ANSWER_LIMIT_MS } from '../../workers/gpu/deviceAdapter.js'
 
 const INIT = {
   ok: true,
@@ -189,8 +188,10 @@ describe('createGpuMatchRun', () => {
     lose(false)
     asks[1].answer(INIT)
     await settled()
-    expect(heard.onBack).toHaveBeenCalledWith(INIT)
+    // Said by the first call that goes to the GPU: none may be left to go there.
+    expect(heard.onBack).not.toHaveBeenCalled()
     expect(await onGpu()).toBe(true)
+    expect(heard.onBack.mock.calls).toEqual([[INIT]])
     // The new device has nothing cached.
     expect(calls.at(-1)).toMatchObject({ descA: D, descB: D })
     // One more loss, however late: the CPU to the end, and nothing is asked.
@@ -223,20 +224,16 @@ describe('createGpuMatchRun', () => {
     expect(heard.onBack).not.toHaveBeenCalled()
   })
 
-  it('asks anew where a request is not answered within its limit, and takes that answer all the same', async () => {
+  // The worker ends a request at its limit (gpu/device.js): two would each begin a run there.
+  it('makes no second request while one is under way, however long that takes', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      const { asks, lose, onGpu, heard } = await waiting()
+      const { asks, lose, onGpu } = await waiting()
       lose(true)
       await onGpu()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
       await onGpu()
       expect(asks).toHaveLength(1)
-      await vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
-      await onGpu()
-      expect(asks).toHaveLength(2)
-      asks[0].answer(INIT)
-      await settled()
-      expect(heard.onBack).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()
     }
@@ -263,7 +260,9 @@ describe('createGpuMatchRun', () => {
     await onGpu()
     expect(stopped.away).toBe(true)
     client.begin.mockImplementationOnce(async () => INIT)
-    await inner()
+    const run = await inner()
+    lose(false)
+    await run.match(D, D, opts())
     expect([heard.onBack.mock.calls.length, stopped.returned]).toEqual([1, true])
   })
 
@@ -285,13 +284,23 @@ describe('createGpuMatchRun', () => {
     expect([asks.length, heard.onBack.mock.calls.length, lostGpu.ended]).toEqual([1, 0, true])
   })
 
-  it('waits for a GPU where the browser gives no new device right after a first loss', async () => {
-    const { asks, client, lose, onGpu, heard } = await waiting({ limits: { vramBytes: 1000 } })
-    client.begin.mockImplementationOnce(async () => ({ ok: false, cause: 'no-adapter', reason: 'none' }))
+  it.each([
+    ['was refused: the run waits, with the limit halved once', false, [['device-lost', true]], 1, true],
+    ['was cut off by a Cancel: nothing is to wait for', true, [], 0, false],
+  ])('halves no further where the new device after a first loss %s', async (_, cancels, left, asked, away) => {
+    let cancelled = false
+    const { asks, client, lose, onGpu, heard, lostGpu } = await waiting({
+      limits: { vramBytes: 1000 },
+      shouldCancel: () => cancelled,
+    })
+    client.begin.mockImplementationOnce(async () => {
+      cancelled = cancels
+      return { ok: false, cause: cancels ? undefined : 'no-adapter', reason: 'none' }
+    })
     lose(true)
-    expect(await onGpu()).toBe(false)
-    expect(heard.onLoss.mock.calls.map(([loss]) => loss.vramBytes)).toEqual([500, 250])
-    expect([heard.onLeft.mock.calls, asks.length]).toEqual([[['device-lost', true]], 1])
+    await onGpu().catch(() => {}) // a cancelled run rejects
+    expect(heard.onLoss.mock.calls.map(([loss]) => loss.vramBytes)).toEqual([500])
+    expect([heard.onLeft.mock.calls, asks.length, lostGpu.away]).toEqual([left, asked, away])
   })
 
   it('sends a pair list with the one next GPU call', async () => {

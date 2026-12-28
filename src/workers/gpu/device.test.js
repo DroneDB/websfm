@@ -89,46 +89,98 @@ describe('a failed acquisition', () => {
   })
 })
 
-describe('a request that the browser does not answer', () => {
+describe('a request after a lost device that the browser does not answer', () => {
   afterEach(() => vi.useRealTimers())
 
+  // The `held`-th request for an adapter or a device is answered by the test; → the realm.
+  async function realm({ hangs = 'requestAdapter', held = 1 } = {}) {
+    vi.resetModules()
+    vi.useFakeTimers()
+    const fake = fakeGpu()
+    let answer
+    const open = new Promise((resolve) => (answer = resolve))
+    const asked = { requestAdapter: 0, requestDevice: 0 }
+    const hold = (kind, give) => (++asked[kind] === held && hangs === kind ? open.then(give) : give())
+    const request = fake.gpu.requestAdapter
+    const adapter = async () => {
+      const found = await request()
+      const give = found.requestDevice
+      found.requestDevice = () => hold('requestDevice', give)
+      return found
+    }
+    vi.stubGlobal('navigator', { userAgent: '', gpu: { requestAdapter: () => hold('requestAdapter', adapter) } })
+    const device = await import('./device.js')
+    const { ANSWER_LIMIT_MS } = await import('./deviceAdapter.js')
+    // What `asking` has answered after `ms`: 'open' where it has not.
+    const after = async (asking, ms = ANSWER_LIMIT_MS) => {
+      let given = 'open'
+      asking.then((state) => (given = state))
+      await vi.advanceTimersByTimeAsync(ms)
+      return given
+    }
+    return { device, fake, answer, asked, after }
+  }
+
   it.each(['requestAdapter', 'requestDevice'])(
-    'is not the next caller’s after its limit, and gives the device if it answers: %s',
+    'answers none after the limit, and the next call asks anew; a later device is the realm’s: %s',
     async (hangs) => {
-      vi.resetModules()
-      vi.useFakeTimers()
-      const fake = fakeGpu()
-      let answer,
-        requests = 0
-      const held = new Promise((resolve) => (answer = resolve))
-      const request = fake.gpu.requestAdapter
-      const open = async () => {
-        const adapter = await request()
-        const give = adapter.requestDevice
-        adapter.requestDevice = () => (hangs === 'requestDevice' && requests === 1 ? held.then(give) : give())
-        return adapter
-      }
-      vi.stubGlobal('navigator', {
-        gpu: {
-          requestAdapter: () => {
-            if (++requests > 1) return Promise.resolve(null)
-            return hangs === 'requestAdapter' ? held.then(open) : open()
-          },
-        },
-      })
-      const device = await import('./device.js')
-      const { ANSWER_LIMIT_MS } = await import('./deviceAdapter.js')
-      const first = device.ensureDevice({ again: true })
-      expect(device.ensureDevice({ again: true })).toBe(first)
-      await vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
-      expect(await device.ensureDevice({ again: true })).toBeNull()
-      expect(requests).toBe(2)
+      const { device, fake, answer, asked, after } = await realm({ hangs })
+      expect(await after(device.ensureDevice({ again: true }))).toBeNull()
+      device.ensureDevice({ again: true })
+      expect(asked.requestAdapter).toBe(2)
       answer()
-      const state = await first
-      expect(state.device).toBe(fake.devices[0])
-      expect(await device.ensureDevice()).toBe(state)
+      await vi.advanceTimersByTimeAsync(0)
+      expect((await device.ensureDevice()).device).toBeDefined()
+      expect(fake.devices.length).toBeGreaterThan(0)
     },
   )
+
+  it('is what every acquisition of a realm that lost a device is, also one that does not say so', async () => {
+    const { device, fake, after } = await realm({ held: 2 })
+    const first = await device.ensureDevice()
+    fake.devices[0].lose('unknown', 'GPU process crashed')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(first.lossInfo).not.toBeNull()
+    expect(await after(device.ensureDevice())).toBeNull()
+  })
+
+  it('waits for the first device of a run that lost none', async () => {
+    const { device, after } = await realm()
+    expect(await after(device.ensureDevice(), 10 * 60_000)).toBe('open')
+  })
+
+  it.each([
+    [
+      'depth maps',
+      () => import('../ops/dense.js'),
+      (ops) => ops.makeDenseOps({}).depthBackend([{ gpu: true, again: true }]),
+      { gpu: false },
+    ],
+    [
+      'matching',
+      () => import('../ops/match.js'),
+      (ops) => ops.makeMatchOps().matchGpuBegin([{ runId: 'r', cacheBudgetBytes: 1, again: true }]),
+      { ok: false, cause: 'no-adapter' },
+    ],
+  ])('lets the job of %s that asks for it end, so that none stays on its worker', async (_, load, job, answer) => {
+    const { after } = await realm()
+    const ops = await load()
+    expect(await after(job(ops))).toMatchObject({ result: answer })
+  })
+
+  it('destroys a device that comes once the realm holds another', async () => {
+    const { device, fake, answer, after } = await realm()
+    const destroyed = []
+    expect(await after(device.ensureDevice({ again: true }))).toBeNull()
+    const second = await device.ensureDevice({ again: true })
+    const push = fake.devices.push.bind(fake.devices)
+    fake.devices.push = (made) => push(Object.assign(made, { destroy: () => destroyed.push(made) }))
+    answer()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(destroyed).toHaveLength(1)
+    expect(destroyed[0]).not.toBe(second.device)
+    expect(await device.ensureDevice()).toBe(second)
+  })
 })
 
 describe('timestamp-query', () => {

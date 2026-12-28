@@ -462,12 +462,13 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
 // the state of a run between two of its calls.
 // `busyToo`: a worker with a job leaves the pool as well, and ends once its last job settles:
 // after a run whose workers all hold a part of it, also one that background work keeps busy.
-export function endIdleWorkers({ since = Infinity, busyToo = false } = {}) {
+// `keep`: the slots that stay as they are.
+export function endIdleWorkers({ since = Infinity, busyToo = false, keep = [] } = {}) {
   if (!workers) return 0
   const busy = busyWorkers()
   let ended = 0
   workers.forEach((w, i) => {
-    if (!w || (busy.has(w) && !busyToo) || workedSince(w, since)) return
+    if (!w || keep.includes(i) || (busy.has(w) && !busyToo) || workedSince(w, since)) return
     workers[i] = null
     leaving.add(w)
     ended++
@@ -784,7 +785,7 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
 // caller's per-run cache stays usable for a resend or a WASM fallback.
 export const GPU_MATCH_WORKER = 0
 // The limits of a worker's device, and the measurement of its GPU memory (ops/gpu.js).
-export const gpuDescribe = ({ worker = 0 } = {}) => call('gpuDescribe', [], { worker })
+export const gpuDescribe = ({ worker = 0, again = false } = {}) => call('gpuDescribe', [{ again }], { worker })
 export const gpuProbeVram = (limits, { worker = 0 } = {}) => call('gpuProbeVram', [limits], { worker })
 
 // `again` (a run that waits for the GPU asks for it) as background work, so that it takes no

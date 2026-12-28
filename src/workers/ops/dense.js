@@ -23,6 +23,7 @@ import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMa
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
+import { adapterFields } from '../gpu/softwareAdapter.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
 import {
@@ -50,7 +51,6 @@ import {
   fallback,
   leaveGpu,
   gpuIsBack,
-  gpuOf,
 } from './depthBackend.js'
 import { createDepthVram } from './depthVram.js'
 import { makeDepthMeasureOps } from './depthMeasure.js'
@@ -106,7 +106,8 @@ export function makeDenseOps({ rasterize }) {
     return {
       result: {
         gpu: !!state && !gpuBroken.has(state.device),
-        ...(state ? gpuOf(state) : { maxTextureDim: null }),
+        maxTextureDim: state?.limits?.maxTextureDimension2D ?? null,
+        ...(state && { adapter: adapterFields(state.info) }),
         engine: globalThis.location?.pathname ?? '',
       },
     }

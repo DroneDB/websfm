@@ -4,6 +4,7 @@ import { makeThumbnail } from '../../workers/thumbnailClient.js'
 import { createKeyedQueue, QueueCancelled } from '../../utils/keyedQueue.js'
 import { photoAt } from '../../utils/photoSource.js'
 import { THUMB_MAX_DIM, SOURCE_UNREADABLE } from '../../utils/thumbnail.js'
+import { writeOnceAnswered } from '../../utils/persistence.js'
 import { IMPORT_TUNING } from '../../core/tuning.js'
 
 // Per-image list thumbnails, composed into useImagesStore. Lists,
@@ -91,10 +92,13 @@ export function createImageThumbnails({
     if (!img || stale()) return null
     attach(img, blob)
     if (persist && currentProjectId() === pid) {
+      const write = async () => {
+        if (imageById(id) || currentProjectId() !== pid) await storage.saveImageDerived(pid, uuid, 'thumb', blob)
+      }
       trackWrite(
-        storage
-          .saveImageDerived(pid, uuid, 'thumb', blob)
-          .catch((err) => log(`Saving the thumbnail of ${img.name} failed: ${err?.message ?? err}`, 'warn', 'Images')),
+        writeOnceAnswered(write).catch((err) =>
+          log(`Saving the thumbnail of ${img.name} failed: ${err?.message ?? err}`, 'warn', 'Images'),
+        ),
       )
     }
     return img.thumb

@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue'
 import { isStorageFull } from './opfs/base.js'
-import { askToMove, clearStorageFullDecline, isAsking } from './storageFull.js'
+import { askToMove, clearStorageFullDecline, isAsking, storageAnswered } from './storageFull.js'
 
 export const pendingPersistence = shallowRef(0)
 export const persistenceFailures = shallowRef([])
@@ -106,6 +106,9 @@ export function expectWrites(work) {
   work.then(done, done)
   return work
 }
+
+/** Begin `write` once no storage-full question is open; it counts as pending from now. */
+export const writeOnceAnswered = (write) => expectWrites(storageAnswered().then(write))
 
 export async function flushPersistence() {
   while (pending.size || expected.size) await Promise.allSettled([...pending, ...expected])

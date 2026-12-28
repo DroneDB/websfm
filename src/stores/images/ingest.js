@@ -14,8 +14,8 @@ import { IMPORT_TUNING } from '../../core/tuning.js'
 import { announceImport } from '../../composables/useImportSummary.js'
 import { photosLocation } from '../../core/places.js'
 import { createKeyedQueue } from '../../utils/keyedQueue.js'
-import { expectWrites } from '../../utils/persistence.js'
-import { askToMove, isAsking } from '../../utils/storageFull.js'
+import { expectWrites, writeOnceAnswered } from '../../utils/persistence.js'
+import { storageAnswered } from '../../utils/storageFull.js'
 
 const READ_BACK_CONCURRENCY = IMPORT_TUNING.readBackConcurrency
 
@@ -125,14 +125,6 @@ export function createIngest({
   const isRemoved = (projectId, uuid) =>
     projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
 
-  // A photo whose turn comes while the storage-full question is open waits here. A write begun
-  // then fails instead of waiting for the answer (utils/persistence.js), and one that lands
-  // while the project is copied to its folder makes that copy differ from the original, which
-  // stops the move.
-  async function storageAnswered() {
-    while (isAsking()) await askToMove().catch(() => {})
-  }
-
   // One photo's turn in the queue of the copies.
   async function storeOriginal({ projectId, uuid, file, stored }) {
     await storageAnswered()
@@ -144,6 +136,18 @@ export function createIngest({
         .catch((err) =>
           log(`Saving ${file.name} to project storage failed: ${err?.message ?? err}`, 'error', 'Images'),
         ),
+    )
+  }
+
+  // A file made from the photo's original (`what` it is, for the log), for the next open.
+  function saveDerived({ projectId, uuid, file }, kind, what, blob) {
+    const write = async () => {
+      if (!isRemoved(projectId, uuid)) await opfs.saveImageDerived(projectId, uuid, kind, blob)
+    }
+    return trackWrite(
+      writeOnceAnswered(write).catch((err) =>
+        log(`Saving the ${what} of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
+      ),
     )
   }
 
@@ -414,6 +418,7 @@ export function createIngest({
             found.computeUrl = photoUrl(computeBlob)
             await keepDecodedSize(found, { width, height })
             resolveComputeReady(item.uuid)
+            if (!images.value.includes(found)) return // removed meanwhile
             // No preview event (an older worker): fall back to the display JPEG.
             if (!found.thumb) thumbnails.requestThumbnail(found)
             log(`Decoded TIFF: ${file.name} — ${width}×${height}`, 'debug', 'Images')
@@ -463,22 +468,10 @@ export function createIngest({
                 'Images',
               )
               batchWrites.push(
-                trackWrite(
-                  opfs
-                    .saveImageDerived(projectId, item.uuid, 'display', displayBlob)
-                    .catch((err) =>
-                      log(`Saving the display copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                    ),
-                ),
+                saveDerived({ projectId, uuid: item.uuid, file }, 'display', 'display copy', displayBlob),
               )
               batchWrites.push(
-                trackWrite(
-                  opfs
-                    .saveImageDerived(projectId, item.uuid, 'compute', computeBlob)
-                    .catch((err) =>
-                      log(`Saving the working copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                    ),
-                ),
+                saveDerived({ projectId, uuid: item.uuid, file }, 'compute', 'working copy', computeBlob),
               )
             }
           } catch (err) {
@@ -554,24 +547,8 @@ export function createIngest({
       'Images',
     )
     if (persistImport) {
-      batchWrites.push(
-        trackWrite(
-          opfs
-            .saveImageDerived(projectId, item.uuid, 'display', pyr.displayBlob)
-            .catch((err) =>
-              log(`Saving the display copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-            ),
-        ),
-      )
-      batchWrites.push(
-        trackWrite(
-          opfs
-            .saveImageDerived(projectId, item.uuid, 'pyramid', pyr.blob)
-            .catch((err) =>
-              log(`Saving the image pyramid of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-            ),
-        ),
-      )
+      batchWrites.push(saveDerived({ projectId, uuid: item.uuid, file }, 'display', 'display copy', pyr.displayBlob))
+      batchWrites.push(saveDerived({ projectId, uuid: item.uuid, file }, 'pyramid', 'image pyramid', pyr.blob))
     }
   }
 

@@ -12,7 +12,7 @@ const fallbackBudget = (deviceMemoryGB) => Math.min(1024, deviceMemoryGB > 0 ? d
 
 // A photo can have no size after its import too: its header does not say it, and it may decode
 // all the same, at any size. What it needs cannot be planned, so it is never beside another job.
-const isSized = ({ meta }) => meta?.width > 0 && meta?.height > 0
+export const isSized = ({ meta }) => meta?.width > 0 && meta?.height > 0
 
 /** The photos that can be detected side by side, and those that each run alone. */
 export function splitBySize(images) {

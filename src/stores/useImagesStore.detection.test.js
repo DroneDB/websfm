@@ -6,13 +6,14 @@ import { useMatchesStore } from './useMatchesStore.js'
 import { useModelsStore } from './useModelsStore.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useLog } from '../composables/useLog.js'
-import { detectKeypoints, resetRun, stopRun } from '../workers/computeClient.js'
+import { detectKeypoints, resetRun, stopRun, transcodeTiff } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
 import { featureStem, photoOfStem } from '../core/features/featureFiles.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
   ...(await importOriginal()),
   POOL_SIZE: 4,
   detectKeypoints: vi.fn(),
+  transcodeTiff: vi.fn(),
 }))
 // No thumbnail worker in Node; an import only asks for one.
 vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn() }))
@@ -103,6 +104,36 @@ describe('while an import still reads its photos', () => {
     expect(Math.max(...jobs.slice(0, 5).map((job) => job.beside))).toBe(4)
     expect(jobs.slice(5).map((job) => job.beside)).toEqual([1, 1])
     expect(store.images.map((img) => img.kpStatus)).toEqual(['done', 'done', 'error', 'done', 'done', 'done', 'done'])
+  })
+
+  it('the check of the files before a workflow does not wait for them', async () => {
+    const { store, read, added } = importing()
+    const lost = await store.probeImageSources()
+    read()
+    await added
+    expect(lost).toEqual([])
+  })
+
+  it('waits for the pixels of TIFFs whose header says no size, then detects them side by side', async () => {
+    let decode
+    const pixels = new Promise((resolve) => (decode = resolve))
+    transcodeTiff.mockReturnValue(pixels)
+    const store = useImagesStore()
+    const added = store.addImages(['a.tif', 'b.tif'].map((name) => new File([new Uint8Array(10)], name)))
+    let active = 0,
+      peak = 0
+    detectKeypoints.mockImplementation(async () => {
+      peak = Math.max(peak, ++active)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      active--
+      return result()
+    })
+    const run = store.detectAll({ maxDim: 1200 })
+    await vi.waitFor(() => expect(store.images.every((img) => !img.loading)).toBe(true))
+    decode({ displayBlob: new Blob(['d']), computeBlob: new Blob(['c']), width: 1200, height: 1200 })
+    await Promise.all([run, added])
+    expect(store.images.map((img) => img.kpStatus)).toEqual(['done', 'done'])
+    expect(peak).toBe(2)
   })
 
   it('Cancel ends the wait: nothing is detected, and the import goes on', async () => {

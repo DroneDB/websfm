@@ -96,6 +96,18 @@ describe('Masks ▸ Rules: the preview and the run', () => {
     expect(linesSince(n).some((l) => l.level === 'success')).toBe(true)
   })
 
+  it('a run of a workflow masks a photo that an import is still reading', async () => {
+    const { store, updateMask, run } = setup()
+    const [photo] = store.images
+    const { meta } = photo
+    photo.meta = null
+    vi.spyOn(store, 'whenMetadataRead').mockImplementation(async (list) => {
+      if (list[0] === photo) photo.meta = meta
+    })
+    await run.runAutoMask(REQ)
+    expect(updateMask).toHaveBeenCalledWith('image-1', { masked: 'image-1' })
+  })
+
   it('closing the dialog with no preview running stops no rule', () => {
     const { run } = setup()
     run.cancelPreview()

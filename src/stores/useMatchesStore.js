@@ -1,5 +1,5 @@
 import { msg } from '../core/i18n/msg.js'
-import { shallowRef, triggerRef, computed, markRaw } from 'vue'
+import { ref, shallowRef, triggerRef, computed, markRaw } from 'vue'
 import { defineStore } from 'pinia'
 import * as opfs from '../utils/opfs.js'
 import { createPairMatcher } from './matching/pairMatch.js'
@@ -521,7 +521,7 @@ export const useMatchesStore = registerProjectStore(
     function dropPlaces(ids) {
       for (const pid of ids) if (matchStore.value.get(pid)?.status === WAITING) matchStore.value.delete(pid)
     }
-    const { matchAll } = createMatchAll({
+    const { matchAll: runMatchAll } = createMatchAll({
       log,
       matchPair,
       matchRun,
@@ -540,6 +540,18 @@ export const useMatchesStore = registerProjectStore(
       placePairs,
       dropPlaces,
     })
+
+    // Whether a run goes on: the entries do not tell, as a pair matched again shows its earlier
+    // result until the new one is there.
+    const matching = ref(false)
+    async function matchAll(...args) {
+      matching.value = true
+      try {
+        return await runMatchAll(...args)
+      } finally {
+        matching.value = false
+      }
+    }
 
     // Drop every pair involving `uuid`. Re-detecting an image (or clearing its
     // keypoints) renumbers its keypoint indices, so any stored match referencing
@@ -810,6 +822,7 @@ export const useMatchesStore = registerProjectStore(
     return {
       matchStore,
       matchRun,
+      matching,
       pairId,
       getMatch,
       verifiedPairs,

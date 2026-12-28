@@ -689,7 +689,7 @@ describe('a second run over matched pairs', () => {
     expect(inliers()).toEqual({ 'a--b': 30, 'a--c': 20, 'b--c': 30 })
     expect(store.residentPairMatches('a--c')).toHaveLength(40)
     expect(store.matchRun).toMatchObject({ nPairs: 3, accepted: 2, inliers: 60 })
-    expect(line('success').message).toMatch(/2 accepted.*1 failed \(earlier matches kept for 1\)/)
+    expect(line('success').message).toMatch(/2 accepted.*1 failed \(1 with their earlier matches/)
     // The journal does not take the kept result for this run's, in either phase.
     const failedAt = 1 // a–c, the second of the exhaustive pairs
     for (const j of journals.filter((x) => x.phase === 'pairs')) expect(j.done).not.toContain(failedAt)

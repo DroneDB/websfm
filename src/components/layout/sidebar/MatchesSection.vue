@@ -9,7 +9,7 @@ defineProps({
   open: { type: Boolean, default: true },
 })
 const emit = defineEmits(['toggle'])
-// sidebar.matchStats — pairwise-match summary: { total, verified, running, error, used?, excluded? }
+// sidebar.matchStats — pairwise-match summary: { total, verified, matching, error, used?, excluded? }
 const sidebar = useSidebar()
 const { t } = useI18n()
 
@@ -26,7 +26,7 @@ function fromMenu(fn) {
   fn()
 }
 function ctxRemoveMatches() {
-  if (sidebar.matchStats.running) return
+  if (sidebar.matchStats.matching) return
   sidebar.removeMatches()
   closeMenu()
 }
@@ -37,7 +37,7 @@ function ctxRemoveMatches() {
     <button class="section-hd" @click="emit('toggle')">
       <span class="chevron">{{ open ? '▾' : '▸' }}</span>
       <span class="section-name">{{ t('sidebar.matches.title') }}</span>
-      <span v-if="sidebar.matchStats.running" class="status-dot running"></span>
+      <span v-if="sidebar.matchStats.matching" class="status-dot running"></span>
       <span v-else-if="sidebar.matchStats.verified" class="badge">{{ sidebar.matchStats.verified }}</span>
     </button>
     <ul v-if="open" class="item-list">
@@ -92,7 +92,7 @@ function ctxRemoveMatches() {
           </div>
         </li>
       </template>
-      <li v-else-if="sidebar.matchStats.running" class="empty">{{ t('sidebar.matches.running') }}</li>
+      <li v-else-if="sidebar.matchStats.matching" class="empty">{{ t('sidebar.matches.running') }}</li>
       <li v-else class="empty">{{ t('sidebar.matches.empty') }}</li>
     </ul>
 
@@ -110,9 +110,9 @@ function ctxRemoveMatches() {
       <div class="ctx-sep"></div>
       <button
         class="ctx-item danger"
-        :class="{ 'ctx-disabled': sidebar.matchStats.running }"
-        :disabled="!!sidebar.matchStats.running"
-        :title="sidebar.matchStats.running ? t('sidebar.matches.menu.removeRunning') : ''"
+        :class="{ 'ctx-disabled': sidebar.matchStats.matching }"
+        :disabled="!!sidebar.matchStats.matching"
+        :title="sidebar.matchStats.matching ? t('sidebar.matches.menu.removeRunning') : ''"
         @click="ctxRemoveMatches"
       >
         {{ t('sidebar.matches.menu.remove') }}

@@ -144,19 +144,24 @@ describe('a reference raster', () => {
     await flushPersistence()
     return out
   }
-  const imported = async ({ external }) => {
-    await external.importRaster(new File(['tiff'], 'a.tif'), { forceKind: 'dem' })
-    await external.importRaster(new File(['tiff'], 'b.tif'), { forceKind: 'dem' })
-  }
+  const imported =
+    (kind) =>
+    async ({ external }) => {
+      await external.importRaster(new File(['tiff'], 'a.tif'), { forceKind: kind })
+      await external.importRaster(new File(['tiff'], 'b.tif'), { forceKind: 'dem' })
+    }
 
-  it('is a DEM with heights or an orthophoto with colours', async () => {
+  it.each([
+    ['dem', 'ortho'],
+    ['ortho', 'dem'],
+  ])('that was %s and becomes %s has the pixels of what it is', async (was, becomes) => {
     const { after } = await endsAnywhere({
-      prepare: imported,
-      step: ({ external }) => external.setRasterKind(external.rasters[0].id, 'ortho'),
+      prepare: imported(was),
+      step: ({ external }) => external.setRasterKind(external.rasters[0].id, becomes),
       contents,
     })
     expect(after).toEqual([
-      ['a.tif', 'ortho'],
+      ['a.tif', becomes],
       ['b.tif', 'dem'],
     ])
   })
@@ -167,7 +172,7 @@ describe('a reference raster', () => {
       (await filesOf(root)).filter((p) => /\.src$/.test(p)).length,
     ]
     const { after } = await endsAnywhere({
-      prepare: imported,
+      prepare: imported('dem'),
       step: ({ external }) => external.removeRaster(external.rasters[0].id),
       contents: files,
     })

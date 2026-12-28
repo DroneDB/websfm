@@ -14,24 +14,31 @@ export async function statesDuring(root, work) {
 }
 
 /**
- * `attempt(root, { at, free })` for every write that a step makes, each time over a new copy
- * of `before` whose storage is full from that write on, until `free()` is called; with
- * `once`, that write alone fails. Ends with the attempt whose writes are all accepted.
+ * `attempt({ refuse, at, free })` for every write that a step makes in turn, whose storage calls
+ * `refuse` (testOpfs.js): full from that write on, until `free()` is called; with `once`, that
+ * write alone fails. Ends with the attempt whose writes are all accepted.
  * → how many writes failed in turn
  */
-export async function atEveryRefusedWrite(before, attempt, { once = false } = {}) {
+export async function atEveryRefusal(attempt, { once = false } = {}) {
   for (let k = 0; ; k++) {
-    const root = before.copy()
     let writes = 0
     let refused = null
     let free = false
-    root.disk.refuse = (name) => {
+    const refuse = (name) => {
       if (free || writes++ < k || (once && refused)) return
       refused ??= name
       throw new DOMException('The storage is full', 'QuotaExceededError')
     }
     const at = () => `write ${k + 1}, ${refused ?? 'none refused'}`
-    await attempt(root, { at, free: () => (free = true) })
+    await attempt({ refuse, at, free: () => (free = true) })
     if (!refused) return k
   }
 }
+
+/** `attempt(root, { at, free })` as above, each time over a new copy of `before`. */
+export const atEveryRefusedWrite = (before, attempt, options) =>
+  atEveryRefusal(({ refuse, ...full }) => {
+    const root = before.copy()
+    root.disk.refuse = refuse
+    return attempt(root, full)
+  }, options)

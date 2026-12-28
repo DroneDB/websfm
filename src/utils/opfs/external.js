@@ -17,7 +17,6 @@ import { getSubDir, readBin, readJson, removeFileIn, writeBin, writeFileIn, writ
 //   plane is RGBA — the interpretations are NOT interchangeable in memory, so a
 //   flip is a re-decode, not a relabel). Same arrangement as an ingested TIFF,
 //   whose original stays in OPFS behind the derived display/compute blobs.
-
 //
 // A file that changes is written under a new name, and the index that names it follows. A
 // file goes only once the index on disk no longer names it (pruneExternalFiles).
@@ -33,7 +32,7 @@ export async function saveExternalIndex(projectId, index) {
 export const planeFileOf = (raster) => raster.planeFile ?? `${raster.id}.bin`
 
 /** A name for a raster's plane that no file has yet. */
-export const newPlaneFile = (raster) => `${raster.id}.${crypto.randomUUID()}.bin`
+export const newPlaneFile = (raster) => `${raster.id}-${crypto.randomUUID()}.bin`
 
 export async function loadExternalIndex(projectId) {
   try {

@@ -1,0 +1,526 @@
+// The steps and edits that write a project, each ended at any moment, as the tab dies or the
+// storage is full (crash.features.test.js does the same for detection and matching). Whatever
+// is on disk then opens, names no file that is not there, and says of each file what is in it:
+// it is the project of before the step or the one after it, or lacks what can be made again.
+// The storage is in memory, and the workers are fakes.
+import { createPinia, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as opfs from '../utils/opfs.js'
+import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
+import * as workers from '../workers/computeClient.js'
+import { PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
+import { DEPTH_BIN_KEYS, planeBytes } from '../core/dense/depthMapCodec.js'
+import { SparsePoints } from '../core/sfm/sparsePoints.js'
+import { useIntermediateFiles } from '../composables/useIntermediateFiles.js'
+import { atEveryRefusal, atEveryRefusedWrite, statesDuring } from './testCrash.js'
+import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
+import { useExternalStore } from './useExternalStore.js'
+import { useImagesStore } from './useImagesStore.js'
+import { useProjectsStore } from './useProjectsStore.js'
+import { useReconstructionStore } from './useReconstructionStore.js'
+import { useSensorsStore } from './useSensorsStore.js'
+
+vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 1 }))
+vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
+vi.mock('../composables/useConfirmations.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  confirmDialog: vi.fn(async () => true),
+}))
+// The folders of folder projects: IndexedDB is a browser API, and part of what a tab leaves.
+let handles, handleChanged
+vi.mock('../utils/handleStore.js', () => ({
+  saveProjectHandle: async (id, handle) => void (handles.set(id, handle), handleChanged()),
+  loadProjectHandle: async (id) => handles.get(id) ?? null,
+  deleteProjectHandle: async (id) => void (handles.delete(id), handleChanged()),
+}))
+
+const PROJECT = 'p1'
+const settled = () => flushPersistence().catch(() => {})
+beforeEach(() => {
+  handles = new Map()
+  handleChanged = () => {}
+  discardAllPersistenceFailures()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+// The project of `root` in a new tab.
+async function open(root) {
+  vi.stubGlobal('navigator', storageNavigator(root))
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.projects = [{ id: PROJECT, name: 'test', sceneType: 'aerial', crs: 'local' }]
+  projects.currentProjectId = PROJECT
+  await useSensorsStore().restoreSensors(PROJECT)
+  const images = useImagesStore()
+  const saved = await opfs.readProject(PROJECT)
+  if (saved) await images.restoreImages(saved.images, PROJECT)
+  const recon = useReconstructionStore()
+  await recon.restore({ projectId: PROJECT })
+  const external = useExternalStore()
+  await external.restore({ projectId: PROJECT })
+  await settled()
+  return { pinia, projects, images, recon, external }
+}
+const filesOf = async (root) =>
+  Object.keys(await treeOf(root)).map((path) => path.replace(`websfm/projects/${PROJECT}/`, ''))
+
+/**
+ * `step(tab)` over the project that `prepare(tab)` leaves, ended at every change of the storage
+ * and at every refused write. `contents(tab, root)` is what the project holds, and throws when
+ * that does not fit together; `also(contents, before, after)`: whether it may be neither.
+ * `refusable`: the step can end with an error, as its own files do not fit, which Retry does not undo.
+ */
+async function endsAnywhere({ prepare = async () => {}, step, contents, also = () => false, refusable = false }) {
+  const start = memoryDirectory()
+  await prepare(await open(start), start)
+  await flushPersistence()
+  const reopened = async (root) => contents(await open(root), root)
+  const before = await reopened(start.copy())
+  const whole = start.copy()
+  const states = await statesDuring(whole, async () => {
+    const tab = await open(whole)
+    await step(tab)
+  })
+  const after = await reopened(whole)
+  expect(after).not.toEqual(before)
+  const fits = (found, at) => {
+    if (!also(found, before, after)) expect([before, after], at).toContainEqual(found)
+  }
+  for (const [i, state] of states.entries()) fits(await reopened(state), `change ${i + 1} of ${states.length}`)
+  for (const once of [false, true])
+    await atEveryRefusedWrite(
+      start,
+      async (root, { at, free }) => {
+        discardAllPersistenceFailures()
+        const tab = await open(root)
+        await step(tab)
+        await settled()
+        const closing = root.copy()
+        // There is room again, and the user presses Retry.
+        free()
+        await retryPersistence()
+        const retried = await reopened(root)
+        if (refusable) fits(retried, `${at()}, then Retry`)
+        else expect(retried, `${at()}, then Retry`).toEqual(after)
+        // Or the tab is closed.
+        fits(await reopened(closing), at())
+      },
+      { once },
+    )
+  return { states, before, after }
+}
+
+// ── Reference rasters ──
+
+describe('a reference raster', () => {
+  const HEIGHTS = Float32Array.of(11, 12, 13, 14)
+  const COLOURS = Uint8Array.from({ length: 16 }, (_, i) => 200 + i)
+  const planeOf = (kind) => (kind === 'dem' ? HEIGHTS : COLOURS).slice()
+  beforeEach(() => {
+    vi.spyOn(workers, 'parseRasterFile').mockImplementation(async (_file, name, { forceKind }) => ({
+      meta: {
+        ...{ kind: forceKind, name, width: 2, height: 2, crs: null, style: null, previewDataUrl: 'data:,' },
+        geoTransform: { originX: 0, originY: 2, scaleX: 1, scaleY: -1 },
+      },
+      plane: planeOf(forceKind),
+    }))
+    vi.spyOn(workers, 'prepareRasterCog').mockImplementation(async (file) => ({ file, reused: true, ms: 0 }))
+  })
+  // Each raster's kind, with the pixels that a sampler gets.
+  async function contents({ external }) {
+    const out = []
+    for (const { id, name, kind } of external.rasters) {
+      const source = await external.ensureRasterLoaded(id)
+      const pixels = source.unsafePlane() ?? source.rgba()
+      // An orthophoto without a plane of its own is drawn and read from the original.
+      if (pixels || kind === 'dem') expect([name, ...pixels]).toEqual([name, ...planeOf(kind)])
+      out.push([name, kind])
+    }
+    await flushPersistence()
+    return out
+  }
+  const imported = async ({ external }) => {
+    await external.importRaster(new File(['tiff'], 'a.tif'), { forceKind: 'dem' })
+    await external.importRaster(new File(['tiff'], 'b.tif'), { forceKind: 'dem' })
+  }
+
+  it('is a DEM with heights or an orthophoto with colours', async () => {
+    const { after } = await endsAnywhere({
+      prepare: imported,
+      step: ({ external }) => external.setRasterKind(external.rasters[0].id, 'ortho'),
+      contents,
+    })
+    expect(after).toEqual([
+      ['a.tif', 'ortho'],
+      ['b.tif', 'dem'],
+    ])
+  })
+
+  it('is there with its files, or gone with them', async () => {
+    const files = async (tab, root) => [
+      await contents(tab),
+      (await filesOf(root)).filter((p) => /\.src$/.test(p)).length,
+    ]
+    const { after } = await endsAnywhere({
+      prepare: imported,
+      step: ({ external }) => external.removeRaster(external.rasters[0].id),
+      contents: files,
+    })
+    expect(after).toEqual([[['b.tif', 'dem']], 1])
+  })
+})
+
+// ── Photos ──
+
+it('a removed photo is there with its files, or gone', async () => {
+  await endsAnywhere({
+    async prepare({ images }) {
+      const dims = { width: 100, height: 100 }
+      const files = ['a', 'b'].map((name) => new File([`${name} pixels`], `${name}.jpg`, { type: 'image/jpeg' }))
+      await images.addImages(files, null, { extras: new Map(files.map((file) => [file, { dims }])) })
+      const entries = images.images.map(({ uuid }) => ({
+        ...{ uuid, keypoints: [{ x: 1, y: 2 }], descriptors: new Uint8Array(128) },
+      }))
+      await images.importFeatures(entries)
+      for (const img of images.images) await images.updateMask(img.id, new Blob(['mask']))
+    },
+    step: async ({ images }) => images.removeImage(images.images[0].id),
+    async contents({ images }) {
+      const out = []
+      for (const img of images.images) {
+        const original = await (await opfs.loadImageBlob(PROJECT, img.uuid)).text()
+        const mask = img.mask && (await (await opfs.loadMaskFile(PROJECT, img.uuid)).text())
+        out.push([img.name, original, img.kpStatus, (await images.readKeypoints(img))?.length, mask])
+      }
+      return out
+    },
+  })
+})
+
+// ── Depth maps, clouds and products ──
+
+const SIZE = 2
+const cameras = () =>
+  new Map(
+    ['a', 'b'].map((uuid, x) => [
+      uuid,
+      {
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [x, 0, 0],
+        K: { fx: 1, fy: 1, cx: 1, cy: 1 },
+      },
+    ]),
+  )
+const maps = ['a', 'b'].map((uuid) => ({ uuid, width: SIZE, height: SIZE, ...cameras().get(uuid), hasNormals: false }))
+const depthIndex = (version) => ({ version: 3, sparseCloudId: 's', sparseCreatedAt: 1, settings: { version }, maps })
+const planes = (version) =>
+  Object.fromEntries(DEPTH_BIN_KEYS.map((k) => [k, new Uint8Array(planeBytes(SIZE, SIZE)[k]).fill(version)]))
+
+async function solved({ images, recon }) {
+  images.images = ['a', 'b'].map((uuid) => ({
+    ...{ id: uuid, uuid, name: `${uuid}.jpg`, url: `blob:${uuid}`, kpStatus: null },
+    meta: { width: SIZE, height: SIZE },
+  }))
+  await images.save()
+  for (const uuid of ['a', 'b']) await opfs.saveImage(PROJECT, uuid, new Blob([uuid]))
+  const points = SparsePoints.fromRecords([
+    {
+      x: 0,
+      y: 0,
+      z: 5,
+      views: [
+        ['a', 0],
+        ['b', 0],
+      ],
+    },
+  ])
+  recon.clouds = [{ id: 's', kind: 'sparse', name: 'Sparse', createdAt: 1, cameras: cameras(), points }]
+  recon.mainSparseId = 's'
+  recon.renameCloud('s', 'Model')
+  await flushPersistence()
+  for (const uuid of ['a', 'b']) await opfs.saveDepthPlane(PROJECT, uuid, planes(1))
+  await opfs.commitDepthIndex(PROJECT, depthIndex(1))
+  recon.depthMapsMeta = maps
+}
+// The maps that the project says it has: their files are there, all of one run.
+async function depthContents({ recon }) {
+  const found = recon.depthMapCount ? await opfs.loadDepthFiles(PROJECT, recon.depthMapsMeta) : []
+  const runs = new Set()
+  for (const m of found)
+    for (const key of DEPTH_BIN_KEYS) for (const v of new Uint8Array(await m.files[key].arrayBuffer())) runs.add(v)
+  return [found.length, ...runs]
+}
+
+it('depth maps saved at once are of one run, or none', async () => {
+  const run = (version) =>
+    opfs.saveDepthPlanes(
+      PROJECT,
+      depthIndex(version),
+      ['a', 'b'].map((uuid) => ({ uuid, buffers: planes(version) })),
+    )
+  await endsAnywhere({
+    prepare: solved,
+    step: () => run(2).catch(() => {}),
+    contents: depthContents,
+    also: ([n]) => n === 0,
+  })
+})
+
+describe('a dense cloud with its octree', () => {
+  let made
+  const cloudOf = (n) => ({ count: 2, pos: Float32Array.of(n, n, n, n + 1, n, n), col: new Uint8Array(6).fill(n) })
+  const octree = async ({ dir, name }) => {
+    const names = { dataFile: `${name}.lod`, hierarchyFile: `${name}.hier` }
+    await opfs.writeFileAt(dir, names.dataFile, `points of ${name}`)
+    await opfs.writeFileAt(dir, names.hierarchyFile, `nodes of ${name}`)
+    return { ...names, points: 2, layout: { colour: true } }
+  }
+  beforeEach(() => {
+    made = 0
+    vi.spyOn(workers, 'densify').mockImplementation(async () => ({ cloud: cloudOf(++made), summary: { made } }))
+    vi.spyOn(workers, 'buildLod').mockImplementation(octree)
+  })
+  // The clouds in the order of the list, each with an octree that is there or none; only a
+  // streamed one has nothing else.
+  async function contents({ recon }, root) {
+    const files = await filesOf(root)
+    const out = []
+    for (const c of recon.clouds.filter((c) => c.kind === 'dense')) {
+      const lod = c.lod ? [c.lod.dataFile, c.lod.hierarchyFile].map((name) => files.includes(`lod/${name}`)) : null
+      if (lod) expect([c.name, ...lod]).toEqual([c.name, true, true])
+      out.push([c.name, c.pos ? c.pos[0] : 'streamed', !!lod])
+    }
+    return out
+  }
+  const built = async ({ recon }) => {
+    await recon.densify({ replaceMain: true })
+    const dense = recon.clouds.find((c) => c.kind === 'dense')
+    await recon.buildCloudLod(dense.id)
+  }
+
+  it('is the old one or the new one, with or without an octree', async () => {
+    await endsAnywhere({
+      async prepare(tab) {
+        await solved(tab)
+        await built(tab)
+      },
+      step: async (tab) => {
+        made = 1
+        await built(tab)
+      },
+      contents,
+      also: ([cloud, more]) => !more && cloud[1] === 2 && !cloud[2],
+      // A large cloud without one gets it in the background, at the next open too.
+      refusable: true,
+    })
+  })
+
+  it('keeps the octree of a streamed cloud as long as the project on disk has the cloud', async () => {
+    const add = ({ recon }, name) => recon.importStreamedCloud(new File(['las'], name))
+    await endsAnywhere({
+      async prepare(tab) {
+        await solved(tab)
+        await add(tab, 'one.las')
+      },
+      async step(tab) {
+        tab.recon.removeCloud(tab.recon.clouds.find((c) => c.kind === 'dense').id)
+        await add(tab, 'two.las')
+      },
+      contents,
+      also: (clouds) => clouds.length === 0,
+      refusable: true,
+    })
+  })
+})
+
+describe('raster products', () => {
+  let heights
+  beforeEach(() => {
+    heights = 1
+    vi.spyOn(workers, 'generateDem').mockImplementation(async () => ({
+      ...{ width: 2, height: 1, gsd: 1, originX: 0, originY: 1, zMin: 0, zMax: 9 },
+      data: new Float32Array(2).fill(heights),
+      mask: new Uint8Array(2).fill(1),
+      previewBlob: new Blob([`preview ${heights}`]),
+    }))
+    vi.spyOn(workers, 'generateOrtho').mockImplementation(async () => ({
+      ...{ width: 2, height: 1, gsd: 1, originX: 0, originY: 1 },
+      cog: new Blob([`ortho ${heights}`]),
+      previewBlob: new Blob([`preview ${heights}`]),
+    }))
+  })
+  const contents = async ({ recon }) =>
+    Promise.all(
+      recon.rasterProducts.map(async (p) => {
+        const what = p.kind === 'dem' ? p.data[0] : Number((await p.cog.text()).at(-1))
+        const preview = await (await fetch(p.previewUrl)).text()
+        expect(preview).toBe(`preview ${what}`)
+        return [p.kind, what]
+      }),
+    )
+  const build = async ({ recon }) => {
+    await recon.generateDem({ crs: 'local', replaceMain: true })
+    await recon.generateOrtho({ crs: 'local', surface: 'dem', replaceMain: true })
+  }
+  const prepare = async (tab) => {
+    await solved(tab)
+    tab.recon.importCloud({ count: 3, pos: Float64Array.of(0, 0, 1, 1, 0, 1, 0, 1, 1) }, 'ground.las')
+    heights = 1
+    await build(tab)
+  }
+
+  it('are each the old one or the new one', async () => {
+    const { after } = await endsAnywhere({
+      prepare,
+      step: async (tab) => {
+        heights = 2
+        await build(tab)
+      },
+      contents,
+      also: (found) => found.length === 2 && found.every(([, what]) => what === 1 || what === 2),
+    })
+    expect(after.map(([kind, what]) => `${kind} ${what}`).sort()).toEqual(['dem 2', 'ortho 2'])
+  })
+
+  it('are there or gone when one is removed', async () => {
+    await endsAnywhere({
+      prepare,
+      step: ({ recon }) => recon.removeProduct(recon.dem.id),
+      contents,
+    })
+  })
+})
+
+it('intermediate files are deleted with what names them, and nothing else goes', async () => {
+  await endsAnywhere({
+    async prepare(tab) {
+      await solved(tab)
+      await tab.images.importFeatures(
+        ['a', 'b'].map((uuid) => ({ uuid, keypoints: [{ x: 1, y: 2 }], descriptors: new Uint8Array(128) })),
+      )
+      // As detected here, so that they can be detected again.
+      for (const img of tab.images.images)
+        Object.assign(img, { detectScale: 1, detectSettings: { maxDim: SIZE, maskKey: null } })
+      await tab.images.save()
+    },
+    step: () => useIntermediateFiles().requestDeletion(),
+    async contents(tab) {
+      const features = []
+      for (const img of tab.images.images) features.push([img.kpStatus, (await tab.images.readKeypoints(img)).length])
+      return { features, clouds: tab.recon.clouds.length, maps: (await depthContents(tab))[0] }
+    },
+    also: ({ features, clouds, maps }, before) =>
+      maps === 0 && clouds === before.clouds && JSON.stringify(features) === JSON.stringify(before.features),
+  })
+})
+
+// ── The list of projects ──
+
+describe('the list of projects', () => {
+  let folder
+  const granted = (dir) => Object.assign(dir, { queryPermission: async () => 'granted' })
+  // A tab that has just started, over what another one left.
+  async function start({ root, inFolders, dir }) {
+    vi.stubGlobal('navigator', storageNavigator(root))
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    handles = new Map(inFolders)
+    folder = dir
+    for (const id of ['one', 'two']) opfs.clearProjectRoot(id)
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    await projects.loadIndex()
+    return projects
+  }
+  const TREE = { 'images/x': 'pixels', 'data/gcps.json': '{}', 'keypoints/x.bin': 'keypoints' }
+  // What the tab leaves: its storage, the handles that it keeps, and the folder.
+  const leftBy = (root) => {
+    const dir = granted(folder.copy())
+    return { root: root.copy(), inFolders: [...handles].map(([id]) => [id, dir]), dir }
+  }
+  async function before() {
+    const root = memoryDirectory()
+    const projects = await start({ root, inFolders: [], dir: granted(memoryDirectory('survey')) })
+    projects.projects = []
+    for (const id of ['one', 'two']) {
+      await opfs.writeProject(id, { id, name: id, formatVersion: PROJECT_FORMAT_VERSION, images: [], crs: 'local' })
+      for (const [path, text] of Object.entries(TREE)) await opfs.writeProjectFile(id, path, text)
+      projects.projects.push({ id, name: id, crs: 'local' })
+    }
+    await projects.touchProject()
+    await opfs.writeIndex({ version: 1, lastOpenedId: null, projects: projects.projects })
+    return leftBy(root)
+  }
+  // Every project of the list opens, and has all its files.
+  async function contents(projects) {
+    const out = []
+    for (const { id, name, crs, storage } of projects.visibleProjects) {
+      expect([id, (await projects.openPlan(id)).action]).toEqual([id, 'open'])
+      const data = await opfs.readProject(id)
+      if (!data) {
+        out.push([name, 'without files'])
+        continue
+      }
+      expect([id, data?.name]).toEqual([id, name])
+      const files = {}
+      for await (const { relPath, file } of opfs.walkProjectFiles(id)) files[relPath] = await file.text()
+      expect([id, files]).toEqual([id, expect.objectContaining(TREE)])
+      out.push([name, crs, storage ?? 'opfs'])
+    }
+    return out
+  }
+  const toFolder = (projects) => projects.moveProjectToFolder('one', folder)
+
+  it.each([
+    ['a move to a folder', null, toFolder],
+    ['a move back to the browser', toFolder, (projects) => projects.moveProjectToBrowser('one')],
+    // A project leaves the list only once its files are gone: with the list first, they could
+    // stay for ever, with nothing left to delete them by.
+    ['a deletion', null, (projects) => projects.deleteProjectById('one'), true],
+    ['a copy', null, (projects) => projects.duplicateProject('one')],
+  ])('leads to every project at any moment of %s', async (_name, first, step, canLackFiles = false) => {
+    let left = await before()
+    if (first) {
+      expect(await first(await start(left))).toMatchObject({ ok: true })
+      left = leftBy(left.root)
+    }
+    const old = await contents(await start({ ...left, root: left.root.copy() }))
+    const root = left.root.copy()
+    const projects = await start({ ...left, root })
+    const states = []
+    const changed = () => states.push(leftBy(root))
+    root.disk.onChange = folder.disk.onChange = handleChanged = changed
+    await step(projects)
+    await flushPersistence()
+    root.disk.onChange = folder.disk.onChange = null
+    handleChanged = () => {}
+    const now = await contents(await start(leftBy(root)))
+    expect(now).not.toEqual(old)
+    const allowed = [old, now, ...(canLackFiles ? [[['one', 'without files'], old[1]]] : [])]
+    for (const [i, state] of states.entries())
+      expect(allowed, `change ${i + 1} of ${states.length}`).toContainEqual(await contents(await start(state)))
+    for (const once of [false, true])
+      await atEveryRefusal(
+        async ({ refuse, at }) => {
+          discardAllPersistenceFailures()
+          const full = { ...left, root: left.root.copy(), dir: granted(left.dir.copy()) }
+          full.inFolders = left.inFolders.map(([id]) => [id, full.dir])
+          const tab = await start(full)
+          full.root.disk.refuse = full.dir.disk.refuse = refuse
+          await step(tab).catch(() => {})
+          await settled()
+          expect(allowed, at()).toContainEqual(await contents(await start(leftBy(full.root))))
+        },
+        { once },
+      )
+  })
+})

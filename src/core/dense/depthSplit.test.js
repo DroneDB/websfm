@@ -1,11 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import {
-  contiguousChunks,
-  depthBackendName,
-  depthWorkerCount,
-  filterSplit,
-  mergeDepthSummaries,
-} from './depthSplit.js'
+import { contiguousChunks, depthBackendName, depthWorkerCount, filterSplit, mergeDepthSummaries } from './depthSplit.js'
 
 it('uses the pool, but keeps a few maps per worker and stays in the memory budget', () => {
   const base = { poolSize: 8, budget: 6e9, perWorkerBytes: 50e6 }

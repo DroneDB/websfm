@@ -128,10 +128,13 @@ const qualityNote = computed(() => {
 // the run's, from what this computer's profile has; until that is read, by the GPU).
 const autoMethod = ref(null)
 watch(
-  [gpuOn, useGpu],
+  [gpuOn, useGpu, () => settings.value.quality, () => settings.value.maxDim, () => settings.value.maxSources],
   async () => {
     try {
-      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value })
+      const sizes = props.images.flatMap(({ meta }) =>
+        meta?.width > 0 ? [{ width: meta.width, height: meta.height }] : [],
+      )
+      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value, sizes, settings: { ...settings.value } })
     } catch {
       autoMethod.value = null // no worker to ask: by the GPU
     }

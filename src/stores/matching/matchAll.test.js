@@ -8,10 +8,12 @@ import { keypointsFromObjects } from '../../core/features/keypoints.js'
 import { memoryDirectory, storageNavigator } from '../testOpfs.js'
 import { MATCH_INDEX_KEYS, packMatchMarks } from '../../core/features/matchStorage.js'
 import { useLog } from '../../composables/useLog.js'
+import { toasts } from '../../composables/useToasts.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
 import { noteGpuLoss } from '../gpuStep.js'
+import { ledger } from '../memory.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { flushPersistence, retryPersistence } from '../../utils/persistence.js'
 
@@ -521,7 +523,7 @@ describe('the GPU memory of a run whose device was lost', () => {
       if (stopped) throw new Error('matching cancelled')
       const needs = [!descA && idA, !descB && idB].filter(Boolean)
       if (needs.length) return { needs }
-      const n = found(uuidsOf(8)[descA[0]] + uuidsOf(8)[descB[0]], 'full')
+      const n = found(uuidsOf(8)[descA[0]] + uuidsOf(8)[descB[0]], descA.length === KEYPOINTS * DIM ? 'full' : 'sample')
       return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n }
     })
   })
@@ -543,6 +545,164 @@ describe('the GPU memory of a run whose device was lost', () => {
     await run(store, imgs, { ...onGpu, resume: { ...resume, vramLimit: 5000 * MiB } })
     await run(store, imgs, { ...onGpu, resume })
     expect(begun).toEqual([1000, 1000, 500])
+  })
+
+  // How many pairs of each processor a journal has.
+  const lettersOf = ({ sides }) => ({ g: sides.split('g').length - 1, c: sides.split('c').length - 1 })
+
+  // The pairs of each processor, by the run's record and its last line.
+  const madeBy = (store) => {
+    const { backend, made } = store.matchRun.backend
+    const line = useLog().entries.value.findLast((e) => /image pairs matched on the GPU/.test(e.message)).message
+    expect(line).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
+    return [backend, made.gpu, made.cpu]
+  }
+
+  it('goes on on the CPU when the GPU fails, saying why at once and the time after the pairs in flight', async () => {
+    toasts.value = []
+    turns.free()
+    const gpu = workers.matchDescriptorsGpu.getMockImplementation()
+    workers.matchDescriptorsGpu.mockImplementation(async (args) => {
+      if (calls >= 5) throw new Error('no buffer')
+      return gpu(args)
+    })
+    let saidAt = null // the pairs matched when the time is said
+    onProgress = (k) => (saidAt ??= toasts.value.length > 1 ? k : null)
+    const store = await open()
+    await run(store, await photos(8), onGpu)
+    // After about as many as the CPU has workers, not as many as are in flight.
+    expect(saidAt).toBeLessThan(28 - 8)
+    expect(toasts.value.map(({ detail: { key, params } }) => [key, params.cause.key, params.known])).toEqual(
+      ['no', 'yes'].map((known) => ['leftGpu.match.message', 'leftGpu.cause.gpu-errors', known]),
+    )
+    const [backend, gpuPairs, cpuPairs] = madeBy(store)
+    expect([backend, gpuPairs + cpuPairs]).toEqual(['gpu→wasm', 28])
+    // The matches are those of a run on one processor.
+    expect(Object.values(await contents(store)).every((p) => p.matches === 150)).toBe(true)
+  })
+
+  it('asks for the GPU again when it is continued, and counts the pairs of both parts', async () => {
+    const imgs = await photos(8) // more pairs than are matched at once
+    onProgress = (k) => (stopped ||= k >= 2)
+    await run(await open(), imgs, { useGpu: false, subsetGate: false })
+    const resume = await opfs.loadRunJournal(PROJECT, 'match')
+    stopped = false
+    onProgress = () => {}
+    turns.free()
+    const store = await open()
+    await run(store, imgs, { ...onGpu, resume })
+    expect(begun).toHaveLength(1)
+    const [backend, gpuPairs, cpuPairs] = madeBy(store)
+    expect([backend, gpuPairs + cpuPairs, lettersOf(resume)]).toEqual(['gpu+wasm', 28, { g: 0, c: cpuPairs }])
+    expect(gpuPairs).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['why, where it was on the GPU', true, 'too-small', ['leftGpu.cause.too-small', 'leftGpu.cause.too-small']],
+    ['nothing of it, where it never was', false, 'no-adapter', []],
+  ])('says of a continued run that gets no GPU %s, and counts no pair twice', async (_, useGpu, cause, told) => {
+    const imgs = await photos(8)
+    turns.free()
+    onProgress = (k) => (stopped ||= k >= 10)
+    await run(await open(), imgs, { ...onGpu, useGpu })
+    const resume = await opfs.loadRunJournal(PROJECT, 'match')
+    const kept = resume.done.length
+    expect(lettersOf(resume)).toEqual(useGpu ? { g: kept, c: 0 } : { g: 0, c: kept })
+    stopped = false
+    onProgress = () => {}
+    toasts.value = []
+    workers.matchGpuBegin.mockResolvedValue({ ok: false, cause, reason: 'given' })
+    const store = await open()
+    await run(store, imgs, { ...onGpu, resume })
+    expect(toasts.value.map((t) => t.detail.params.cause.key)).toEqual(told)
+    expect(madeBy(store)).toEqual(useGpu ? ['gpu+wasm', kept, 28 - kept] : ['wasm', 0, 28])
+  })
+
+  // The GPU works in the pair loop, and no more in the pass after it. [the pairs of each
+  // processor in the end, and the CPU's when it is stopped]
+  it.each([
+    [
+      'the gate rescue',
+      { subsetGate: true, subsetGateRescueDegree: 2 },
+      (pair, how) => (how === 'sample' && pair.includes('e') ? 1 : 150),
+      ...[6, 4, 2],
+    ],
+    [
+      // a–c is weak, does worse in the repair and keeps its first result.
+      'bridge repair',
+      { subsetGate: false, repairSplits: true, minMatches: 30 },
+      (pair, how) => (pair === 'ac' && how !== 'repair' ? 20 : /ab|[cde]{2}/.test(pair) ? 150 : 5),
+      ...[5, 5, 1],
+    ],
+  ])('counts a pair that %s matches again once, also when it stops there and is continued', async (_, ...row) => {
+    const [settings, finds, onTheGpu, onTheCpu, then] = row
+    const gpu = workers.matchDescriptorsGpu.getMockImplementation()
+    const cpu = workers.matchDescriptors.getMockImplementation()
+    // `dies`: after these answers the tab does, once a save for another reason has written them.
+    const whole = async (imgs, { answers = Infinity, resume = null, dies = false } = {}) => {
+      let after = !!resume
+      let dead
+      const death = new Promise((resolve) => (dead = resolve))
+      onProgress = (_k, _n, _label, _f, phase) => (after ||= phase !== 'pairs')
+      workers.matchDescriptorsGpu.mockImplementation(async (args) => {
+        if (after) throw new Error('no buffer')
+        return gpu(args)
+      })
+      workers.matchDescriptors.mockImplementation((dA, ...rest) => {
+        if (after && dA.length === KEYPOINTS * DIM && --answers < 0) {
+          if (!dies) stopped = true
+          else if (answers === -1) store.importMatches([{ uuidA: 'x', uuidB: 'y', matches: [[1, 1]] }]).then(dead)
+          if (dies) return new Promise(() => {})
+        }
+        return cpu(dA, ...rest)
+      })
+      turns.free()
+      const store = await open()
+      await Promise.race([run(store, imgs, { useGpu: true, ...settings, resume }), death])
+      return store
+    }
+    found = finds
+    const store = await whole(await photos(5))
+    expect(madeBy(store)).toEqual(['gpu→wasm', onTheGpu, onTheCpu])
+    const expected = await contents(store)
+
+    for (const dies of [false, true]) {
+      vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+      const imgs = await photos(5)
+      const held = vi.spyOn(ledger, 'hold')
+      await whole(imgs, { answers: 2, dies })
+      for (const [tag] of [...held.mock.calls]) ledger.hold(tag) // a dead tab holds no memory
+      const resume = await opfs.loadRunJournal(PROJECT, 'match')
+      expect([resume.phase, resume.sides.length, lettersOf(resume).c]).toEqual(['post', 10, then])
+      stopped = false
+      const again = await whole(imgs, { resume })
+      expect(madeBy(again)).toEqual(['gpu→wasm', onTheGpu, onTheCpu])
+      const { 'x--y': _added, ...pairs } = await contents(again)
+      expect(pairs).toEqual(expected)
+    }
+  })
+
+  it('has the processors of the pairs matched again in its journal before a pass that detects photos', async () => {
+    const imgs = (await photos(6)).map((im) => ({ ...im, detectScale: 0.5, meta: { width: 100, height: 100 } }))
+    found = (pair) => (/[a-d]{2}|ef/.test(pair) ? 150 : 10)
+    turns.free()
+    const gpu = workers.matchDescriptorsGpu.getMockImplementation()
+    let inRepair = false
+    onProgress = (_k, _n, _label, _f, phase) => (inRepair ||= phase !== 'pairs')
+    workers.matchDescriptorsGpu.mockImplementation(async (args) => {
+      if (inRepair) throw new Error('no buffer')
+      return gpu(args)
+    })
+    const store = await open()
+    const planned = [] // the journal's pairs of the CPU when the pass begins
+    vi.spyOn(useImagesStore(), 'detectAll').mockImplementation(async () => void (stopped = true))
+    const save = opfs.saveRunJournal.getMockImplementation()
+    opfs.saveRunJournal.mockImplementation((project, journal) => {
+      if (journal.phase === 'post') planned.push(lettersOf(journal).c)
+      return save(project, journal)
+    })
+    await run(store, imgs, { ...onGpu, repairSplits: true, turnSearch: false })
+    expect([planned[0], planned.at(-1) > 0]).toEqual([0, true])
   })
 
   it('holds for the photos matched again inside the run', async () => {

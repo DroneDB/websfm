@@ -15,7 +15,8 @@ import { trackPersistence } from './persistence.js'
 //   • Tracked as one operation, so flushPersistence() waits for the re-runs too,
 //     not just the write that happened to be pending when it looked.
 //
-// `build()` returns the document; `write(projectId, doc)` stores it. `onError(err)`
+// `build()` returns the document; `write(projectId, doc)` stores it, by saves of utils/opfs
+// that are tracked themselves. `onError(err)`
 // (optional) receives a failed write; without it, save() rejects.
 export function createDocumentSaver({ label, currentProjectId, isPersisting = () => true, build, write, onError }) {
   let inFlight = null,
@@ -35,11 +36,11 @@ export function createDocumentSaver({ label, currentProjectId, isPersisting = ()
       return inFlight.then(save, save)
     }
     inFlightProject = projectId
-    const run = trackPersistence(`${label}:${projectId}`, async () => {
+    const run = trackPersistence(`${label}:${projectId}`, async (awaiting) => {
       do {
         again = false
         if (currentProjectId() !== projectId) return
-        await write(projectId, build())
+        await awaiting(write(projectId, build()))
       } while (again)
     })
     inFlight = run.finally(() => {

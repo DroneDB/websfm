@@ -816,7 +816,7 @@ describe('saved depth maps whose files are gone', () => {
   })
 
   // Before the start: what is told, and whether the run waits for an answer.
-  const notices = () => toasts.value.filter((t) => t.detail?.key?.startsWith('depthMaps.'))
+  const notices = () => toasts.value.filter((t) => /^(depthMaps|leftGpu)\./.test(t.detail?.key))
   const full = { ...settings, method: 'auto', useGpu: true }
   const lastLine = () =>
     useLog()
@@ -1354,7 +1354,7 @@ describe('saved depth maps whose files are gone', () => {
         onEvent('leftGpu', ['device-lost'])
       }
       await store.computeDepthMaps({ ...onGpu, keepMaps: false })
-      expect(saidOf()).toEqual(['depthMaps.moved.message'])
+      expect(saidOf()).toEqual(['leftGpu.depth.message'])
     })
 
     it('takes smaller tiles where the GPU shares a memory that the maps leave too little of', async () => {

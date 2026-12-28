@@ -129,9 +129,9 @@ export function makeTextureOps({ rasterize } = {}) {
   // them for a share that was measured (textureMeasure) → { parts, gpu }: the visibility of
   // the views in each of `viewLists`, one part (faceCandidatesPart) for each. The GPU check
   // runs in every part, so what a part holds does not depend on the parts this worker got
-  // with it; `gpu` says how the checks went and how many z-buffers the GPU made, for the
-  // log. `gpuShare` (null: all the GPU's, or none without `useGpu`) is the GPU's share of a
-  // split, by view. Without its GPU, or once that fails, a share ends with `lost`, the
+  // with it; one that fails is told at once ('gpuCheckFailed'), and `gpu` says how the checks
+  // went and how many z-buffers the GPU made, for the log. `gpuShare` (null: all the GPU's, or
+  // none without `useGpu`) is the GPU's share of a split, by view. Without its GPU, or once that fails, a share ends with `lost`, the
   // cause, and no parts: the run then takes all its z-buffers from the CPU. With
   // `deviceLost` it may first take them from a new device (vramPlan.js).
   async function textureVisibilityOp([input], { emit }) {
@@ -176,7 +176,7 @@ export function makeTextureOps({ rasterize } = {}) {
     share.hooks = viewHooks(views, settings, rasterize, log)
     share.geom = meshGeometry(pos, idx)
     share.core = coreViewsOf(views)
-    share.depth = depthPass(share, log)
+    share.depth = depthPass(share, log, () => share.emit('gpuCheckFailed', []))
     return share
   }
 
@@ -326,7 +326,8 @@ function nearOf(geom) {
 // The z-buffers of a share of the views, on the GPU or the CPU. use({ useGpu, gpuShare })
 // says where they come from: with `useGpu` the GPU, or its share of them by view (onGpuUnit).
 // The GPU's are checked against the CPU's on the first view of each part that covers enough
-// to judge (workers/gpu/README ▸ Invariants). The GPU's mesh stays loaded between the parts.
+// to judge (workers/gpu/README ▸ Invariants); `onCheckFailed` hears of one that fails. The
+// GPU's mesh stays loaded between the parts.
 //
 // Before use(), the two can be timed on the first views of the share, together with the
 // other workers: timeStart(side, limitMs) makes everything ready and the first view, which
@@ -336,7 +337,7 @@ function nearOf(geom) {
 // z-buffers that this made, so the measuring adds only those of the processor that is not
 // chosen. (They are the memory that the photo images take later: nothing else of a view is
 // there yet.)
-function depthPass({ geom, idx, core, o, viewLists }, log) {
+function depthPass({ geom, idx, core, o, viewLists }, log, onCheckFailed) {
   let useGpu = false,
     gpuShare = null
   let gpu = null,
@@ -402,6 +403,7 @@ function depthPass({ geom, idx, core, o, viewLists }, log) {
             'warn',
           )
           leaveGpu()
+          onCheckFailed()
           return cpu
         }
         agreed = Math.min(agreed ?? 1, agree)

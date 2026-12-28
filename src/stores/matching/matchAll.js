@@ -23,6 +23,7 @@ import {
   turnProbeMatch,
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
+import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
 import { createDescriptorCache } from '../../core/features/descriptorCache.js'
 import { matchingConcurrency } from '../../core/features/detectConcurrency.js'
 import { formatBytes } from '../../core/formatBytes.js'
@@ -1114,6 +1115,7 @@ export function createMatchAll({
     // the outer list.
     let steps = runSteps(retrievalRan)
     const progress = (k, n, span, label, phase) => {
+      processors.units(k, n)
       barAt = Math.max(barAt, spanFraction(span, k, n))
       onProgress?.(k, n, label, barAt, phase, steps ?? undefined)
       steps = null
@@ -1131,6 +1133,7 @@ export function createMatchAll({
       retried = new Set(),
       worse = new Set()
     const tally = (pid, entry) => {
+      processors.pair(entry)
       // Removed while it was matched: it counts for nothing.
       if (!matchStore.value.has(pid)) {
         for (const list of [settled, failed, retried]) list.delete(pid)
@@ -1184,6 +1187,16 @@ export function createMatchAll({
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
+    // How many pairs each processor matched, and what is said when the run leaves the GPU.
+    const processors = createMatchProcessors({
+      matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
+      log,
+      results: () => pairs.map(outcomeOf),
+      before: journal?.sides,
+      // (With the GPU more pairs are in flight than the CPU has workers for.)
+      inFlight: () => Math.min(concurrency, POOL_SIZE),
+      stopping: () => !!shouldCancel?.(),
+    })
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
@@ -1224,6 +1237,7 @@ export function createMatchAll({
       // The worker plans the same: here a measured size is confirmed before it means the CPU.
       await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
     }
+    let refused = null // why the run gets no GPU
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
           limits: gpuLimits.limits,
@@ -1232,13 +1246,15 @@ export function createMatchAll({
             gpuLimits.lost(loss)
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
+          onLeft: processors.leave,
+          onRefused: (cause) => (refused = cause),
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
             gpuMatch: matchDescriptorsGpu,
             cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
           },
-          log: (msg, level) => log(msg, level, 'Matching'),
+          log: (msg, level, opts) => log(msg, level, 'Matching', opts),
           cacheBudgetBytes,
           shouldCancel: () => !!shouldCancel?.(),
         })
@@ -1271,6 +1287,7 @@ export function createMatchAll({
         ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
         : 'the WebGPU matcher needs a GPU, and none was found here'
       log(`Backend = WASM (CPU)${gpuRequested ? '' : ` — ${gpuHint}`}`, 'info', 'Matching')
+      if (refused) processors.refused(refused)
     }
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
@@ -1332,7 +1349,10 @@ export function createMatchAll({
         const [a, b] = pairs[i]
         const pid = pairId(a.uuid, b.uuid)
         const entry = matchStore.value.get(pid)
-        if (entry) tallyKept(pid, entry)
+        if (!entry) continue
+        // (Only new pairs: a result of another run has no processor in this one.)
+        keepSide(entry, journal?.sides?.[i])
+        tallyKept(pid, entry)
       }
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
@@ -1356,7 +1376,8 @@ export function createMatchAll({
     const checkpoint = () => {
       if (!journal || checkpointing) return
       if (intervalMs > 0 && performance.now() - lastSaveAt < Math.max(intervalMs, 10 * saveMs)) return
-      const held = [...finished]
+      const held = [...finished],
+        sides = journalSides()
       const t0 = performance.now()
       touch()
       checkpointing = save()
@@ -1371,7 +1392,7 @@ export function createMatchAll({
             'debug',
             'Matching',
           )
-          journal.done = held
+          Object.assign(journal, { done: held, sides })
           return saveJournal({ ...journal, updatedAt: new Date().toISOString() })
         })
         .catch(journalFailed)
@@ -1432,6 +1453,21 @@ export function createMatchAll({
       const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
+    // Which processor matched each pair of the list, for the journal: written with the matches
+    // that it is of, once they are on disk.
+    const journalSides = () => sidesOf(pairs.map(outcomeOf))
+    // The passes after the pair loop write no checkpoint: the journal follows each save of the
+    // matches that comes while they run (a run saves them now and then, useMatchesStore.js).
+    let following = false
+    const followSaves = async () => {
+      following = true
+      for (;;) {
+        await nextSaved()
+        if (!following) return
+        journal.sides = journalSides()
+        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+      }
+    }
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
@@ -1468,11 +1504,13 @@ export function createMatchAll({
         if (await save()) {
           journal.phase = 'post'
           journal.done = []
+          journal.sides = journalSides()
           journal.failed = pairs.flatMap((pair, i) => (outcomeOf(pair) ? [] : [i]))
           journal.rescue = canRescue ? planRescue() : null
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }
       }
+      if (journal?.phase === 'post') followSaves()
       // Gate rescue. The subset gate's sample count scales with the pair's TRUE match
       // count, so a real pair with a few hundred matches reads as ~0–2 sampled
       // putatives and is vetoed — the side-lap pairs of a film block. Iceland 1980
@@ -1593,6 +1631,7 @@ export function createMatchAll({
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
+      following = false
       committed = await save()
       // A finished run leaves no journal; one that was cancelled keeps it, to continue later,
       // and one that could not be saved until it is. The passes below end it where they can
@@ -1600,9 +1639,10 @@ export function createMatchAll({
       const ended = !cancelled && !shouldCancel?.()
       if (journal && !gapPossible && !turnPossible && ended)
         await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
-      // Stopped, it lists what the last save holds, not what the last checkpoint did.
-      if (journal?.phase === 'pairs' && committed && !ended) {
-        journal.done = finished
+      // Else it says what the last save holds, not what the last checkpoint did.
+      else if (journal && committed) {
+        if (journal.phase === 'pairs') journal.done = finished
+        journal.sides = journalSides()
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       }
       const dc = descCache.stats()
@@ -1618,6 +1658,7 @@ export function createMatchAll({
       // Always release the GPU-side descriptor cache, unless Cancel already
       // terminated the pool (and with it the cache).
       if (gpuRun) backendRecord = await gpuRun.finish({ cancelled: cancelled || !!shouldCancel?.() })
+      processors.close()
     }
     const timings = {
       wallMs: performance.now() - runStarted,
@@ -1646,7 +1687,7 @@ export function createMatchAll({
     if (cancelled || shouldCancel?.()) {
       const kept = countPairs((pid) => !settled.has(pid) && matchStore.value.get(pid)?.status === 'done')
       log(
-        `Matching cancelled — ${done}/${pairs.length} done` +
+        `Matching cancelled — ${countPairs((pid) => settled.has(pid))}/${pairs.length} done` +
           (kept
             ? `, ${pluralize(kept, 'pair')} not matched again ${kept === 1 ? 'keeps its' : 'keep their'} earlier matches`
             : ''),
@@ -1688,8 +1729,8 @@ export function createMatchAll({
       strategy,
       matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
       // Brute-force backend actually used: 'wasm' | 'gpu' | 'gpu→wasm' (+ the GPU
-      // validation verdicts, fallback count and cache counters). null for LightGlue and FlexGlue.
-      backend: backendRecord,
+      // validation verdicts, fallback count and cache counters), and the pairs of each processor.
+      backend: processors.record(backendRecord),
       nImages: ready.length,
       nPairs: pairs.length,
       ...outcomeCounts(stats),

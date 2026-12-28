@@ -52,8 +52,10 @@ const opts = (o = {}) => ({ dim: 16, ratioThreshold: 0.75, crossCheck: true, idA
 describe('createGpuMatchRun', () => {
   it('returns null (and says why) when the GPU is unavailable', async () => {
     const log = vi.fn()
-    const { client } = fakeClient({ init: { ok: false, reason: 'no WebGPU adapter' } })
-    expect(await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30 })).toBeNull()
+    const { client } = fakeClient({ init: { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' } })
+    const onRefused = vi.fn()
+    expect(await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30, onRefused })).toBeNull()
+    expect(onRefused.mock.calls).toEqual([['no-adapter']])
     expect(log.mock.calls[0][0]).toMatch(/not available \(no WebGPU adapter\)/)
     expect(log.mock.calls[0][1]).toBe('warn')
   })
@@ -212,6 +214,34 @@ describe('createGpuMatchRun', () => {
     expect(log.mock.calls.filter(([m]) => /GPU matching failed on a pair: device lost/.test(m))).toHaveLength(1)
     const rec = await run.finish()
     expect(rec).toMatchObject({ backend: 'gpu→wasm', fallbacks: 2, disabledReason: null, firstError: 'device lost' })
+  })
+
+  it.each([
+    // [cause, the GPU call after the first, or the first; the calls that end it; whether the first is on the GPU]
+    ['gpu-errors', (n) => (n > 1 ? 'throws' : AGREE), 4, true],
+    ['device-lost', (n) => (n > 1 ? 'lost' : AGREE), 4, true],
+    ['gpu-failed', () => 'throws', 1, false],
+    ['gpu-check', () => DISAGREE, 1, false],
+  ])('says once why it leaves the GPU: %s', async (cause, answer, pairs, firstOnGpu) => {
+    const { client } = fakeClient({
+      gpu: (_, n) => {
+        const matches = answer(n)
+        if (matches === 'throws') throw new Error('no buffer')
+        return matches === 'lost' ? { lost: 'device lost' } : { matches, count: matches.length }
+      },
+    })
+    const onLeft = vi.fn()
+    const log = vi.fn()
+    const limits = { vramBytes: 1000, lastLossAt: 1 }
+    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30, onLeft, limits, now: () => 2 })
+    const made = []
+    for (let k = 0; k < pairs + 3; k++) made.push(!!(await run.match(D, D, opts())).onGpu)
+    expect(onLeft.mock.calls).toEqual([[cause]])
+    expect(made).toEqual([firstOnGpu, ...Array(pairs + 2).fill(false)])
+    // A problem report lists each failure that the log tells.
+    const failures = log.mock.calls.filter(([, level]) => level === 'warn')
+    expect(failures.length).toBeGreaterThan(0)
+    for (const [, , given] of failures.filter(([m]) => !/summary/.test(m))) expect(given).toEqual({ fallback: true })
   })
 
   it('after three GPU errors in a row the rest of the run stops trying the GPU', async () => {

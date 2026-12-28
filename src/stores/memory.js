@@ -223,9 +223,10 @@ export function freeMemory(tag = null) {
  * parts of a run hold side by side is one figure. → whether it is inside the allowance
  * (true where no such step runs: a worker op called on its own).
  */
-export function reserveFor({ step: id, bytes }) {
+export function reserveFor({ step: id, bytes, vramBytes }) {
   const step = running.findLast((s) => s.id === id)
-  return step ? step.reserve(bytes) : true
+  step?.planGpu(vramBytes)
+  return step && bytes != null ? step.reserve(bytes) : true
 }
 
 const stepName = (id) => render(msg(`memory.step.${id}`))
@@ -302,7 +303,8 @@ export function openStep(
       sync()
     }
   }
-  const entry = { id, reserve: null, wasm: 0, since: workerPool.clock() }
+  let gpuPlan = 0 // the largest GPU memory the step's own plan holds (core/vramPlan.js)
+  const entry = { id, reserve: null, planGpu: null, wasm: 0, since: workerPool.clock() }
   running.push(entry)
   const step = {
     settings: a.settings,
@@ -317,6 +319,10 @@ export function openStep(
       outer?.raise?.(planned, a.vramBytes)
       sync()
       return true
+    },
+    /** The GPU memory the step's plan holds, for the log. */
+    planGpu(bytes) {
+      gpuPlan = Math.max(gpuPlan, bytes || 0)
     },
     /** A reduced result, said before it starts, with the figures of the limit it passed. */
     reduced: (change, needBytes, availableBytes = most) =>
@@ -342,13 +348,15 @@ export function openStep(
           `${planned == null ? `at most ${reserved}` : planOf}; ` +
           `the browser gives no measured peak for the tab` +
           (entry.wasm >= bytes / 2 ? `, the workers' WebAssembly memories alone took ${formatBytes(entry.wasm)}` : '') +
-          (a.vramBytes ? `; planned GPU memory ${formatBytes(a.vramBytes)}, counted against the budget` : ''),
+          (gpuPlan ? `; planned GPU memory ${formatBytes(gpuPlan)}` : '') +
+          (a.vramBytes ? `; ${formatBytes(a.vramBytes)} of GPU memory counted against the budget` : ''),
         'info',
         source,
       )
     },
   }
   entry.reserve = step.reserve
+  entry.planGpu = step.planGpu
   return step
 }
 

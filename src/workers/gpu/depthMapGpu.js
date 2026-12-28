@@ -227,7 +227,8 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) 
         ? new Error(err.message + lost, { cause: err })
         : err
     // For the count of GPU errors (workers/ops/depthBackend.js): one loss is one error.
-    if (state.lossInfo && said instanceof Object) said.deviceLost = true
+    // `loss`: which device, so that the calls under way on it are one loss (ops/depthVram.js).
+    if (state.lossInfo && said instanceof Object) Object.assign(said, { deviceLost: true, loss: state.lossInfo })
     throw said
   } finally {
     for (const r of owned) r.destroy()

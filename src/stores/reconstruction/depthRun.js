@@ -61,6 +61,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
+import { createGpuRunLimits } from '../gpuStep.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
 // from every worker.
@@ -91,6 +92,9 @@ export function createDepthRun({
   // cloud whose points carry view-tracks; these are now persisted, so a restored
   // project works without rebuilding (legacy models saved before this still need
   // a Reconstruct re-run).
+  // What the running stage's maps plan with on the GPU (gpuStep.js createGpuRunLimits).
+  let depthGpu = null
+
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt
   // on open). Its saved maps are kept and only the rest are computed.
   // The frame lookups a depth run needs: each image's lens and composed self-cal bag
@@ -376,6 +380,8 @@ export function createDepthRun({
       // holds that stage's memory. Before the backend below, never after it: the GPU device
       // it prepares lives in its worker.
       endIdleWorkers()
+      // Before the backend: it sets the debug limits the device is made with.
+      depthGpu = await createGpuRunLimits({ useGpu: !!settings.useGpu, log, source: 'Dense' })
       const backend = settings.useGpu ? await workerDepthBackend(0) : null
       const onGpu = !!backend?.gpu
       const method = resolveDepthMethod(settings.method, onGpu)
@@ -603,6 +609,11 @@ export function createDepthRun({
         })
         await writer.flush(journal)
         live = { run, journal, writer }
+        // A limit a lost device lowered holds for the rest of the run, a continued one too.
+        depthGpu.keep(journal.vramLimit, (vramBytes) => {
+          journal.vramLimit = vramBytes
+          writer.touch(journal)
+        })
       }
       const phase = journal?.phase ?? 'pass1'
       const order = ['pass1', 'pass2', 'promote', 'filter', 'promoteFilter']
@@ -827,12 +838,14 @@ export function createDepthRun({
   // candidate source view: how a run continues after a tab died (core/runJournal.js).
   async function runDepthMaps(images, sparse, settings, onProgress, onMap, extraIn = {}) {
     const { refs: only = null, ...extra } = extraIn
+    settings = { ...settings, gpu: depthGpu?.limits ?? null }
     const n = only ? only.length : images.length
     const onLog = (m, l, c) => log(m, l, c ?? 'Dense')
     const runToken = crypto.randomUUID()
     const onEventFor =
       (w) =>
       (ev, [m]) => {
+        if (ev === 'gpuLoss') depthGpu?.lost(m)
         if (ev === 'map' && onMap) onMap(m, () => workerDepthAck(`${runToken}:${w}`, w).catch(() => {}))
       }
     const withAck = (s, w) => (onMap ? { ...s, ackToken: `${runToken}:${w}` } : s)

@@ -27,7 +27,8 @@ vi.mock('../gpu/depthMapGpu.js', async () => {
       try {
         gpu.fail?.(together)
         await turn()
-        if (gpu.losses !== losses) throw Object.assign(new Error('device lost'), { deviceLost: true })
+        if (gpu.losses !== losses)
+          throw Object.assign(new Error('device lost'), { deviceLost: true, loss: gpu.lossInfo })
         return await computeDepthMap(...args)
       } finally {
         gpu.running--
@@ -126,6 +127,7 @@ async function run(fail) {
     maxSources: 2,
     iterations: 1,
     useGpu: true,
+    gpu: { vramBytes: 1024 ** 3, lastLossAt: null },
     planarPrior: true,
     viewSelection: 'bestk',
     cpuDepthThreads: false,
@@ -176,12 +178,11 @@ describe('computeDepthMaps with two maps in flight', () => {
     expect(log.some((l) => l.includes('the next tries the GPU again'))).toBe(true)
   })
 
-  it('stays on the GPU after one lost device that fails both maps under way', async () => {
-    const { hit, fail } = atFirstPair(() => gpu.losses++)
+  it('computes both maps under way again on the GPU after one lost device, one map at a time', async () => {
+    const { fail } = atFirstPair(() => (gpu.losses++, (gpu.lossInfo = { reason: 'unknown' })))
     const { summary, log } = await run(fail)
-    expect(log.filter((l) => l.includes('GPU error on'))).toHaveLength(2)
-    expect(log.filter((l) => l.includes('stays on the CPU'))).toEqual([])
-    expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 2])
-    expect(gpu.seen.length).toBeGreaterThan(hit.at + 2)
+    expect(log.filter((l) => l.includes('the GPU device was lost'))).toHaveLength(1)
+    expect([summary.nMaps, summary.gpuFallbacks, summary.backend]).toEqual([7, 0, 'gpu'])
+    expect(atTheEnd()).toBe(1)
   })
 })

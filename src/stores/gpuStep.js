@@ -21,6 +21,32 @@ let lastLossAt = null
 export const noteGpuLoss = (at) => (lastLossAt = at)
 
 /**
+ * The limits of one run of a step, as they change: `limits` (of gpuStepLimits, null without
+ * a GPU), `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second
+ * one soon after), and `keep(vramBytes, save)` for a step with a journal: the limit the
+ * journal holds, and where a lower one is written.
+ */
+export async function createGpuRunLimits(options) {
+  let limits = await gpuStepLimits(options)
+  let save = null
+  return {
+    get limits() {
+      return limits
+    },
+    keep(vramBytes, write) {
+      save = write
+      if (limits && vramBytes > 0) limits = { ...limits, vramBytes }
+    },
+    lost({ at, vramBytes }) {
+      noteGpuLoss(at)
+      if (!limits) return
+      limits = { ...limits, lastLossAt: at, ...(vramBytes != null && { vramBytes }) }
+      if (vramBytes != null) save?.(vramBytes)
+    },
+  }
+}
+
+/**
  * → null without a GPU (or with `useGpu` off), else { vramBytes, bufferBytes, bindingBytes,
  * lastLossAt }: `vramBytes` null where it could not be measured. Also sets the artificial
  * limits of the debug flags on the workers, for the jobs that follow. `worker`: the one the

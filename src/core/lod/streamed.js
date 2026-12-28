@@ -10,6 +10,11 @@ export const streamedRefusal = (c, tool) =>
   `${tool}: "${c?.name ?? 'cloud'}" is streamed from its octree ` +
   '(too large to hold in memory), and this tool needs all of its points in memory'
 
+// The type of a cloud's positions in memory: an imported survey keeps its projected
+// coordinates exact, a computed cloud is Float32 around its own origin. What reads a
+// cloud from its octree gives the same type as the cloud it was built from.
+export const positionArray = (c) => (c?.imported ? Float64Array : Float32Array)
+
 // A cloud's box as cloudEdit.js `cloudBounds` gives it ({ minX, …, maxZ }), from its
 // points or, for a streamed cloud, from its octree.
 export function anyCloudBounds(c) {

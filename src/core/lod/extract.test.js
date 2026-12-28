@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildLod } from './build.js'
-import { openLodReader } from './reader.js'
+import { memoryOctree } from './octree.testutil.js'
 import { planExtract, extractPoints } from './extract.js'
 
 async function terrainLod(n) {
@@ -16,52 +15,8 @@ async function terrainLod(n) {
     pos[3 * i + 2] = 50 + Math.sin(x / 80) * 4
     cls[i] = x < 500 ? 2 : 6
   }
-  const files = new Map(),
-    data = []
-  let size = 0
-  const tmp = {
-    async append(name, u8) {
-      ;(files.get(name) ?? files.set(name, []).get(name)).push(u8)
-    },
-    async size(name) {
-      return (files.get(name) ?? []).reduce((a, b) => a + b.length, 0)
-    },
-    async read(name, offset, length) {
-      let o = 0
-      for (const b of files.get(name)) {
-        if (offset < o + b.length) return b.subarray(offset - o, offset - o + length)
-        o += b.length
-      }
-      return new Uint8Array(0)
-    },
-    async remove(name) {
-      files.delete(name)
-    },
-  }
-  const out = {
-    async write(u8) {
-      const at = size
-      data.push(u8)
-      size += u8.length
-      return at
-    },
-  }
-  const res = await buildLod(
-    {
-      count: n,
-      bounds: { min: [5000, 7000, 45], max: [6000, 8000, 55] },
-      colour: false,
-      attributes: [{ name: 'classification', type: 'uint8' }],
-      async *batches() {
-        yield { count: n, pos, attributes: { classification: cls } }
-      },
-    },
-    tmp,
-    out,
-    { leafMax: 4000 },
-  )
-  const { hierarchy, ...lod } = res
-  return { lod, reader: await openLodReader(lod, { data: new Blob(data), hierarchy: new Blob([hierarchy]) }), pos, cls }
+  const { lod, open } = await memoryOctree({ count: n, pos, attributes: { classification: cls } }, { leafMax: 4000 })
+  return { lod, reader: await open(), pos, cls }
 }
 
 describe('extract from an octree', () => {

@@ -77,6 +77,7 @@ import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
 import { cloudPart } from './cloudPart.js'
+import { cloudPoints } from './cloudPoints.js'
 import { positionsInSolve, solveRecord, UNKNOWN_POSITIONS } from './positions.js'
 import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
@@ -655,16 +656,21 @@ async function depthDigest() {
   return keyedDigest(entries)
 }
 
+// Every read of a point cloud's points: from its arrays or its octree (cloudPoints.js).
+const pointsOf = (c) => cloudPoints(c ? toRaw(c) : null, (cloud) => recon.openCloudLod(cloud))
+
+// The main dense cloud's points, kept while a run takes them part by part, so that a cloud
+// read from its octree is read once.
+let paged = null
+async function pagedPoints(c) {
+  if (paged?.cloud !== c) paged = { cloud: c, points: await pointsOf(c) }
+  return paged.points
+}
+const pagesTaken = () => (paged = null)
+
 async function denseDigest() {
-  const c = recon.mainDenseCloud
-  if (!c?.pos) return null // streamed from its octree: no points in memory
-  return pointSetDigest({
-    count: c.count,
-    pos: toRaw(c.pos),
-    col: c.col ? toRaw(c.col) : null,
-    nrm: c.nrm ? toRaw(c.nrm) : null,
-    attributes: c.attributes ? toRaw(c.attributes) : null,
-  })
+  const points = await pointsOf(recon.mainDenseCloud)
+  return points && pointSetDigest(points)
 }
 
 const octreeNamed = (name) => recon.clouds.find((c) => c.lod?.dataFile === `${name}.lod`)?.lod ?? null
@@ -1384,9 +1390,9 @@ window.bench = {
     const max = [0, 1, 2].map((k) => (k === 2 ? hi[k] : hi[k] - ((hi[k] - lo[k]) * (1 - fraction)) / 2))
     return { ok: recon.setRegion({ min, max }), min, max }
   },
-  regionCheck() {
+  async regionCheck() {
     const r = recon.region,
-      d = recon.mainDenseCloud
+      d = await pointsOf(recon.mainDenseCloud)
     if (!r || !d) return { error: 'no region or dense cloud' }
     let outside = 0
     for (let i = 0; i < d.count; i++) {
@@ -1877,13 +1883,15 @@ window.bench = {
 
   // The fused dense cloud's positions, `n` points from `start`, as base64 Float32 xyz —
   // the runner pulls it in chunks for a node-side comparison (scripts/bench/score/eth3d.mjs).
-  denseInfo() {
+  async denseInfo() {
     const c = recon.mainDenseCloud
-    return c ? { count: c.count, posType: c.pos.constructor.name } : null
+    const points = c && (await pagedPoints(c))
+    return points ? { count: points.count, posType: points.pos.constructor.name } : null
   },
-  denseChunk(start, n) {
-    const c = recon.mainDenseCloud
+  async denseChunk(start, n) {
+    const c = await pagedPoints(recon.mainDenseCloud)
     const f = new Float32Array(c.pos.subarray(3 * start, 3 * Math.min(c.count, start + n)))
+    if (start + n >= c.count) pagesTaken()
     const u8 = new Uint8Array(f.buffer)
     let s = ''
     for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000))
@@ -1894,8 +1902,8 @@ window.bench = {
   // the last reconstruction's positionCheck ENU frame, every
   // `stride`-th point so at most `maxPoints` come back (base64 Float32 e,n,u), for the
   // node-side LiDAR check (scripts/bench/score/lidar.mjs). Null without a GPS fit.
-  densePointsEnu(maxPoints = 1_000_000) {
-    const c = recon.mainDenseCloud
+  async densePointsEnu(maxPoints = 1_000_000) {
+    const c = await pointsOf(recon.mainDenseCloud)
     // A run that reopened a project and only fused has no reconstruction of its own: fit
     // the restored model's cameras.
     const pc = (lastPositionCheck ??= positionCheckOf(recon.mainSparseCloud))
@@ -1925,7 +1933,7 @@ window.bench = {
     if (!project) return null
     const { frame, crs } = project
     const sparse = recon.clouds.find((x) => x.kind === 'sparse' && !x.imported)
-    const c = kind === 'sparse' ? sparse : recon.mainDenseCloud
+    const c = kind === 'sparse' ? sparse : recon.mainDenseCloud && (await pagedPoints(recon.mainDenseCloud))
     if (!c) return null
     const sp = kind === 'sparse' ? c.points : null
     const xyz = (i) => (sp ? sp.xyz(i) : [c.pos[3 * i], c.pos[3 * i + 1], c.pos[3 * i + 2]])
@@ -1933,6 +1941,7 @@ window.bench = {
       { totalPoints: sp ? sp.length : c.count, maxPoints, width: sp ? 4 : 3, start, count },
       (i) => [...frame.fromSfm(xyz(i)).slice(0, 3), ...(sp ? [sp.viewCount(i)] : [])],
     )
+    if (start + count >= part.points) pagesTaken()
     return { ...part, crs, b64: toBase64(new Uint8Array(values.buffer)) }
   },
 
@@ -2679,7 +2688,7 @@ window.bench = {
     const src = recon.clouds.find((c) => c.kind === 'dense' && !c.imported && !c.derived)
     if (!ref || !src) throw new Error('alignCheck: needs an imported dense reference and a computed dense cloud')
     const n = src.count,
-      P = src.pos
+      P = (await pointsOf(src)).pos
     const lo = [Infinity, Infinity, Infinity],
       hi = [-Infinity, -Infinity, -Infinity],
       c0 = [0, 0, 0]
@@ -2721,7 +2730,7 @@ window.bench = {
         ic = i
       }
     }
-    const at = (c, i) => [c.pos[i * 3], c.pos[i * 3 + 1], c.pos[i * 3 + 2]]
+    const at = (pos, i) => [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]
     // A click lands near the feature, not on it: a fixed offset of pickNoiseFrac × the
     // scene size per pair (alternating signs), so ICP has a real residual to remove.
     const noise = [
@@ -2729,8 +2738,9 @@ window.bench = {
       [-0.5, 1, -1],
       [1, 0.5, 1],
     ].map((v) => v.map((x) => x * pickNoiseFrac * diag))
+    const movedPos = (await pointsOf(moved)).pos
     const fit = fitPointPairs(
-      [ia, ib, ic].map((i, k) => ({ src: at(moved, i), dst: at(src, i).map((v, j) => v + noise[k][j]) })),
+      [ia, ib, ic].map((i, k) => ({ src: at(movedPos, i), dst: at(P, i).map((v, j) => v + noise[k][j]) })),
       { scale: false },
     )
     const paired = await editClouds({
@@ -2766,9 +2776,10 @@ window.bench = {
       for (let i = 0; i < n; i += step) r.push(Math.sqrt(d2i(A, P, i)))
       return r.sort((a, b) => a - b)
     }
-    const res = residuals(aligned.pos),
-      resPaired = residuals(paired.pos)
-    const pairRes = [ia, ib, ic].map((i) => Math.sqrt(d2i(paired.pos, P, i)))
+    const pairedPos = (await pointsOf(paired)).pos
+    const res = residuals((await pointsOf(aligned)).pos),
+      resPaired = residuals(pairedPos)
+    const pairRes = [ia, ib, ic].map((i) => Math.sqrt(d2i(pairedPos, P, i)))
     return {
       seconds: (performance.now() - t0) / 1000,
       srcPoints: n,
@@ -2919,7 +2930,7 @@ window.bench = {
   async cloudTools({ splits = [true, false] } = {}) {
     const { FILTER_CLOUD_DEFAULTS: F, NORMALS_DEFAULTS: N } = await import('/src/core/defaults.user.js')
     const src = recon.clouds.find((c) => c.kind === 'dense' && !c.imported && !c.derived)
-    if (!src?.pos) throw new Error('cloudTools: no resident computed dense cloud')
+    if (!src) throw new Error('cloudTools: no computed dense cloud')
     const out = []
     const results = {}
     for (const split of splits) {
@@ -2935,8 +2946,8 @@ window.bench = {
       }
     }
     // The split normals against one worker's: the share of points whose normal differs.
-    const a = results['normals-true']?.nrm,
-      b = results['normals-false']?.nrm
+    const a = (await pointsOf(results['normals-true']))?.nrm,
+      b = (await pointsOf(results['normals-false']))?.nrm
     if (a && b) {
       let differ = 0
       for (let i = 0; i < a.length; i += 3)

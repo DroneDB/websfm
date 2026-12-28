@@ -2687,8 +2687,9 @@ nothing feeds back into the solve.
   eight photos in capture order, links at ≥ 0.8 (a move under about 2 % of the frame)
   join runs, and all but the sharpest of a run are flagged.
 - **Region** (`region.js`): a box in the model frame, or a prism over a polygon between two
-  heights along the vertical. Depth maps seed their depth range only from sparse points
-  inside it, fusion drops points outside it, and mesh and DEM inputs are clipped to it.
+  heights along the vertical. A depth map searches the range of the points its photo sees,
+  cut to the depths at which the view holds the region's volume, fusion drops points outside
+  it, and mesh and DEM inputs are clipped to it.
   A photo gets no depth map when its view, widened by 2 % of the frame, holds no part of the
   volume (`core/dense/regionPhotos.js`: the faces clipped against the four sides of the view;
   occlusion is not asked). Such a photo stays a source view: its pixels can put no point in

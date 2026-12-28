@@ -125,7 +125,8 @@ If the browser runs out of memory, lower the quality first.
 ## Limit the area
 With a **Region** set (**Tools ▸ Model ▾ ▸ Region**, see
 [Image Quality, Region and Orientation](guide:model-tools)), photos that cannot see it get
-no depth map, depths are searched only inside it, and fusion drops what lies outside.
+no depth map, the depth search does not go past the far side of the region, and fusion
+drops what lies outside.
 Where the photos see much more ground than the flight outline holds, the dialog offers
 that outline as the region. You can run without answering.
 

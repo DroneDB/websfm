@@ -38,9 +38,8 @@ without blur.
 above between a lowest and a highest height. It bounds the dense stages:
 
 - **Depth maps** are made only for the photos that can see the region. The others get
-  none, but the photos beside them are still matched against them. Depths are searched
-  only in the range of the tie points inside the region, so the far background is not
-  searched at all.
+  none, but the photos beside them are still matched against them. Where the far
+  background lies behind the region, the depth search stops at its far side.
 - **Fusion** never keeps a point outside the region.
 - **Mesh** and **DEM** only use the points inside the region.
 

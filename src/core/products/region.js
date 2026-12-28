@@ -3,9 +3,9 @@
 // Pure, no Vue/Pinia/OPFS/DOM.
 //
 // What it does, per consumer:
-//   - depth maps: a photo that cannot see it gets no depth map
-//     (core/dense/regionPhotos.js), and only sparse points inside it seed each image's
-//     depth range, so PatchMatch does not search the far background;
+//   - depth maps: a photo that cannot see it gets no depth map, and the depth search of
+//     the others is cut to the depths at which their view holds it, so PatchMatch does
+//     not search the far background (core/dense/regionPhotos.js);
 //   - fusion: a fused point outside it is never accumulated;
 //   - mesh / DEM: their input points are clipped to it.
 // It never moves or deletes anything already computed — it shapes what the next

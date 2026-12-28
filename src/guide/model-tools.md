@@ -34,18 +34,39 @@ it (0.3) when scenes vary a lot, such as water and land, since open water scores
 without blur.
 
 ## Region
-**Tools ▸ Model ▾ ▸ Region** sets a box that bounds the dense stages:
+**Tools ▸ Model ▾ ▸ Region** sets the area of interest: a box, or an outline seen from
+above between a lowest and a highest height. It bounds the dense stages:
 
-- **Depth maps** only search the depth range of the tie points inside the box,
-  so the far background is not searched at all.
-- **Fusion** never keeps a point outside the box.
-- **Mesh** and **DEM** only use the points inside the box.
+- **Depth maps** are made only for the photos that can see the region. The others get
+  none, but the photos beside them are still matched against them. Depths are searched
+  only in the range of the tie points inside the region, so the far background is not
+  searched at all.
+- **Fusion** never keeps a point outside the region.
+- **Mesh** and **DEM** only use the points inside the region.
 
-**Fit to sparse** or **Fit to dense** fits the box (ignoring stray points), or type the
-bounds or drag the face handles in the 3D view, then **Apply**. The region shapes the
-next run; nothing already computed is cut. **Remove region** goes back to unbounded
-runs. A region belongs to its sparse model and is ignored after a new reconstruction
-until applied again.
+A box: **Fit to sparse** or **Fit to dense** fits it (ignoring stray points), or type the
+bounds, or drag the face handles in the 3D view. An outline:
+
+- **From the flight** takes the outline of the camera positions, widened by half a photo
+  on the ground, which is about what the outer photos see straight below them. The
+  console does the same with `region outline`.
+- **From a shape** takes an area measured in the 3D view (**Tools ▸ Measure ▸ Measure in
+  3D**, then **Area**), or, in a georeferenced project, a polygon of a map layer (an
+  imported GeoJSON, KML, Shapefile or GeoPackage file).
+
+Drag a corner of the outline in the 3D view, drag the middle of an edge to add a corner,
+or the centre to move it all. The two heights are fitted to the tie points inside the
+outline, with room above and below; widen them where something tall is missing.
+
+Then **Apply**. The region shapes the next run; nothing already computed is cut.
+**Remove region** goes back to unbounded runs. A region belongs to its sparse model and
+is ignored after a new reconstruction until applied again. Depth maps made with a region
+do not cover what was left out: after you remove or enlarge it, build them again before
+the dense cloud.
+
+Where the photos see much more ground than the flight outline holds, **Build Depth Maps**
+offers the outline as the region, and the log says the same when the maps start in a
+workflow. The run goes on either way.
 
 ## Orient model
 A project without a georeference has no natural "up". WebSfM then guesses it from the

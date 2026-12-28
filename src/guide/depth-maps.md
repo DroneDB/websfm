@@ -124,9 +124,10 @@ If the browser runs out of memory, lower the quality first.
 
 ## Limit the area
 With a **Region** set (**Tools ▸ Model ▾ ▸ Region**, see
-[Image Quality, Region and Orientation](guide:model-tools)), depths are searched only
-inside it, images that see little of it are skipped, and fusion drops what lies
-outside.
+[Image Quality, Region and Orientation](guide:model-tools)), photos that cannot see it get
+no depth map, depths are searched only inside it, and fusion drops what lies outside.
+Where the photos see much more ground than the flight outline holds, the dialog offers
+that outline as the region. You can run without answering.
 
 ## For experts
 <!-- methods: 7-dense-multi-view-stereo -->

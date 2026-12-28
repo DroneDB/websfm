@@ -61,7 +61,7 @@ import { memoryRefusal } from '../../core/memLedger.js'
 // Dense MVS ops (Stage A depth maps + Stage B fusion). `rasterize` (OffscreenCanvas
 // pixel decode) is injected. computeDepthMaps runs Stage A's loop; its parts are
 // depthRasters.js (the rasters in the pinhole frame and their cache), depthBackend.js
-// (GPU or CPU, one map with its fallbacks and the slow-GPU probe), depthMapFinish.js
+// (GPU or CPU, one map with its fallbacks), depthMapFinish.js
 // (a finished map's filtering, preview and log line) and depthHelpers.js (where the
 // preparation and the finishing run).
 

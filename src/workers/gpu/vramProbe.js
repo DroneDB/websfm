@@ -7,19 +7,25 @@ import { writeBufferChunked } from './upload.js'
 const MiB = 2 ** 20
 const PIECE_BYTES = 256 * MiB
 const CHUNK_BYTES = 16 * MiB // one copy
-const ROUND_BYTES = 512 * MiB // the copies of one measurement, spread over the pieces
 const TRANSFER_BYTES = 64 * MiB // of the upload and the readback
-// Past this wait for an empty queue (Firefox answers on a 100 ms timer) a copy cannot be
-// timed, and Firefox loses the device on a card that is full: nothing is measured.
+// Past this wait for an empty queue (Firefox answers on a 100 ms timer, and a GPU that
+// another program keeps busy answers late) a copy cannot be timed, and Firefox loses the
+// device on a card that is full: nothing is measured.
 const MAX_WAIT_MS = 20
+// The copies of one measurement, spread over the pieces: from the first number, twice as
+// many until they take long beside the wait for the queue and the clock's steps, which would
+// else make most of what is read on a fast card.
+const ROUND_BYTES = { least: 512 * MiB, most: 8192 * MiB }
+const ROUND_MS = 5
+const ROUND_WAITS = 10
 
-const UNKNOWN = { usableVramBytes: null, uploadBps: null, readbackBps: null }
+const UNKNOWN = { usableVramBytes: null, atLeast: false, uploadBps: null, readbackBps: null }
 
 /**
  * @param {GPUDevice} device
  * @param {{ceilingBytes: number, limitMs: number}} limits  see walkVram
- * @returns {Promise<{usableVramBytes, uploadBps, readbackBps}>} null where it could not
- *   be measured
+ * @returns {Promise<{usableVramBytes, atLeast, uploadBps, readbackBps}>} null where it
+ *   could not be measured; `atLeast`: the card was not full at that size
  */
 export async function probeVram(device, { ceilingBytes, limitMs }) {
   const done = () => device.queue.onSubmittedWorkDone()
@@ -50,7 +56,19 @@ export async function probeVram(device, { ceilingBytes, limitMs }) {
   const pieces = []
   try {
     const scratch = buffer(CHUNK_BYTES, GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC)
-    const { usableBytes } = await walkVram({
+    const copies = (bytes) =>
+      timed(async () => {
+        const perPiece = pieceBytes / CHUNK_BYTES
+        submit((enc) => {
+          for (let i = 0; i < bytes / CHUNK_BYTES; i++) {
+            const at = (Math.floor(i / pieces.length) % perPiece) * CHUNK_BYTES
+            enc.copyBufferToBuffer(pieces[i % pieces.length], at, scratch, 0, CHUNK_BYTES)
+          }
+        })
+        await done()
+      })
+    let roundBytes = ROUND_BYTES.least
+    const { usableBytes, atLeast } = await walkVram({
       pieceBytes,
       ceilingBytes,
       limitMs,
@@ -64,18 +82,17 @@ export async function probeVram(device, { ceilingBytes, limitMs }) {
         pieces.push(piece)
         return true
       },
+      drop: async () => {
+        pieces.pop().destroy()
+        await done()
+      },
       speed: async () => {
-        const perPiece = pieceBytes / CHUNK_BYTES
-        const ms = await timed(async () => {
-          submit((enc) => {
-            for (let i = 0; i < ROUND_BYTES / CHUNK_BYTES; i++) {
-              const at = (Math.floor(i / pieces.length) % perPiece) * CHUNK_BYTES
-              enc.copyBufferToBuffer(pieces[i % pieces.length], at, scratch, 0, CHUNK_BYTES)
-            }
-          })
-          await done()
-        })
-        return perSecond(ROUND_BYTES, ms)
+        for (;;) {
+          const ms = await copies(roundBytes)
+          if (ms >= Math.max(ROUND_MS, ROUND_WAITS * wait) || roundBytes >= ROUND_BYTES.most)
+            return perSecond(roundBytes, ms)
+          roundBytes *= 2
+        }
       },
     })
     if (!usableBytes) return UNKNOWN
@@ -92,6 +109,7 @@ export async function probeVram(device, { ceilingBytes, limitMs }) {
     })
     return {
       usableVramBytes: usableBytes,
+      atLeast,
       uploadBps: perSecond(bytes, uploadMs),
       readbackBps: perSecond(bytes, readMs),
     }

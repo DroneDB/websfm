@@ -160,6 +160,30 @@ describe('GPU memory where the GPU shares the computer’s', () => {
     for (const step of [match, texture, cpu]) step.release()
     setTuningOverride('memory', ['sharedGpuBytes'], undefined)
   })
+
+  it('counts what a step plans on the GPU, also inside another step, until the outer one ends', () => {
+    setTuningOverride('memory', ['sharedGpuBytes'], GiB)
+    pageHeld()
+    const before = ledger.used()
+    const outer = openStep('mesh', budget)
+    outer.reserve(GiB)
+    const inner = openStep('texture', budgetWithin(outer.settings), { gpu: true })
+    inner.reserve(GiB)
+    expect(ledger.used() - before).toBe(2 * GiB) // the fixed figure, until the plan is known
+    reserveFor({ step: 'texture', vramBytes: 3 * GiB })
+    expect(ledger.used() - before).toBe(4 * GiB)
+    inner.release()
+    expect(ledger.used() - before).toBe(4 * GiB)
+    outer.release()
+    expect(ledger.used()).toBe(before)
+    setTuningOverride('memory', ['sharedGpuBytes'], undefined)
+    // A card's own memory is not the computer's.
+    const step = openStep('texture', budget, { gpu: true })
+    step.reserve(GiB)
+    reserveFor({ step: 'texture', vramBytes: 3 * GiB })
+    expect(ledger.used() - before).toBe(GiB)
+    step.release()
+  })
 })
 
 describe('the WebAssembly memory of the workers', () => {

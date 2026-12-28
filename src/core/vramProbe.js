@@ -4,29 +4,65 @@
 // are much slower; elsewhere the piece is refused. Pure: workers/gpu/vramProbe.js holds
 // the pieces.
 
+const UNKNOWN = { usableBytes: null, atLeast: false }
+// Rounds at the start until one is no faster than the best before it by this share.
+const WARM_GAIN = 0.1
+
 /**
  * @param {object} a
  * @param {() => Promise<boolean>} a.add  take one more piece; false: none to be had
+ * @param {() => Promise<void>} a.drop  give the last piece back
  * @param {() => Promise<number>} a.speed  bytes a second of copies from every piece held
  * @param {number} a.pieceBytes
  * @param {number} a.ceilingBytes  no more than this is taken
  * @param {number} a.limitMs  no piece is taken after this long
- * @param {number} [a.stopShare]  stop when the speed is under this share of the first piece's
- * @returns {Promise<{usableBytes: number|null, copyBps: number|null}>} the pieces held
- *   before the speed fell, and the speed with one piece; null: not even one was to be had
+ * @param {number} [a.stopShare]  stop when the speed is under this share of the best so far
+ * @returns {Promise<{usableBytes: number|null, atLeast: boolean}>} the pieces held before
+ *   the speed fell or one was refused; `atLeast`: neither happened, so there may be more.
+ *   Null where that says nothing of the card: it ended at the first piece, or the copies
+ *   were as slow without the last one, so that something else kept the GPU busy
  */
-export async function walkVram({ add, speed, pieceBytes, ceilingBytes, limitMs, stopShare = 0.5, now = Date.now }) {
+export async function walkVram({
+  add,
+  drop,
+  speed,
+  pieceBytes,
+  ceilingBytes,
+  limitMs,
+  stopShare = 0.5,
+  now = Date.now,
+}) {
   const from = now()
-  let held = 0,
-    first = null
-  while ((held + 1) * pieceBytes <= ceilingBytes && now() - from < limitMs) {
-    if (!(await add())) break
-    let bps = await speed()
-    // Another program's work on the GPU also slows one measurement: ask once more.
-    if (first != null && bps < stopShare * first) bps = await speed()
-    if (first == null) first = bps
-    else if (bps < stopShare * first) break
-    held++
+  const inTime = () => now() - from < limitMs
+  // The best speed so far: the clocks of an idle GPU rise while it works.
+  let best = 0
+  const warmUp = async () => {
+    for (let faster = true; faster && inTime();) {
+      const bps = await speed()
+      faster = bps > (1 + WARM_GAIN) * best
+      best = Math.max(best, bps)
+    }
   }
-  return { usableBytes: held ? held * pieceBytes : null, copyBps: first }
+  const isSlow = async () => {
+    const bps = await speed()
+    best = Math.max(best, bps)
+    return bps < stopShare * best
+  }
+  // Another program's work on the GPU also slows one measurement: ask once more.
+  const staysSlow = async () => (await isSlow()) && (await isSlow())
+
+  let held = 0,
+    full = false
+  while (!full && (held + 1) * pieceBytes <= ceilingBytes && inTime()) {
+    if (!(await add())) full = true
+    else if (!held) {
+      await warmUp()
+      held++
+    } else if (await staysSlow()) {
+      await drop()
+      if (await staysSlow()) return UNKNOWN
+      full = true
+    } else held++
+  }
+  return held > 1 ? { usableBytes: held * pieceBytes, atLeast: !full } : UNKNOWN
 }

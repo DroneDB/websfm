@@ -26,6 +26,7 @@ vi.mock('../../workers/computeClient.js', () => {
       ]),
     ),
     isAbort: () => false,
+    runSignal: () => undefined,
     throwIfCancelled: () => {},
     setGpuCaps: () => {},
     gpuDescribe: async () => ({

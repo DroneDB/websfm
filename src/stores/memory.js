@@ -44,6 +44,8 @@ const yielding = new Set() // tags of background work, which makes room for a st
 let runtime = () => ({})
 let computer = {}
 let seq = 0
+// Whether the GPU that the steps run on surely takes its memory from the computer's.
+let gpuShared = false
 // When the first of the running steps opened (workers/noticeBus.js workerPool): a worker
 // that took a job since is one of the steps' own.
 let stepsSince = Infinity
@@ -57,6 +59,10 @@ export function setMemoryRuntime(provider, known = {}) {
   runtime = provider
   computer = known
 }
+
+/** What stores/gpuStep.js finds of the GPU (core/integratedGpu.js): an integrated one's
+ *  planned memory counts in the ledger. */
+export const setGpuShared = (shared) => (gpuShared = shared)
 
 /**
  * Memory something takes outside a step until it is released. `yields`: work in the
@@ -316,13 +322,18 @@ export function openStep(
     reserve(bytes) {
       if (!(bytes <= most)) return false
       planned = Math.max(planned ?? 0, bytes)
-      outer?.raise?.(planned, a.vramBytes)
+      outer?.raise?.(planned, vram)
       sync()
       return true
     },
-    /** The GPU memory the step's plan holds, for the log. */
+    /** The GPU memory the step's plan holds: for the log, and part of the reservation where
+     *  the GPU shares the computer's memory. */
     planGpu(bytes) {
       gpuPlan = Math.max(gpuPlan, bytes || 0)
+      if (!gpuShared && !(memoryTuning().sharedGpuBytes > 0)) return
+      vram = Math.max(vram, gpuPlan)
+      outer?.raise?.(planned ?? 0, vram)
+      sync()
     },
     /** A reduced result, said before it starts, with the figures of the limit it passed. */
     reduced: (change, needBytes, availableBytes = most) =>
@@ -349,7 +360,7 @@ export function openStep(
           `the browser gives no measured peak for the tab` +
           (entry.wasm >= bytes / 2 ? `, the workers' WebAssembly memories alone took ${formatBytes(entry.wasm)}` : '') +
           (gpuPlan ? `; planned GPU memory ${formatBytes(gpuPlan)}` : '') +
-          (a.vramBytes ? `; ${formatBytes(a.vramBytes)} of GPU memory counted against the budget` : ''),
+          (vram ? `; ${formatBytes(vram)} of GPU memory counted against the budget` : ''),
         'info',
         source,
       )

@@ -77,3 +77,7 @@ reaching the GPU*). The traps below each cost a run before they were written dow
   run but not the streamed filter's workers: the "off" runs came out bit-identical to "on".
   Measure a filter change against a worktree at the base commit (copy the untracked
   `configs/sb-*` in), and check its log line says what you set.
+- A kept `profile` also keeps the machine profile (the measured speeds and GPU memory), and a
+  fresh one measures again in the first run: about 3 s in the depth maps and 1 s in the
+  matching on a fast GPU. Compare runs that both have it or both lack it.
+- Freeze a build into a new folder. A run that is under way serves the old one.

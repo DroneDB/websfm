@@ -27,3 +27,11 @@ Read [README.md](README.md) ▸ *Invariants* before touching the maths.
   bounds-checked function memory: `match.wgsl`'s 4×4 micro-tile as `array<array<f32,4>,4>`
   ran ~6× slower there than in Chrome. Hold per-thread tiles in named `vec4` registers,
   and time a kernel change in Firefox too (`gpu-match-check.mjs --firefox` for results).
+- `match.wgsl` does not compile alone: `matchGpu.js` puts the element part (bytes or floats)
+  before it. Distances of byte descriptors stay below 2²⁴, so they are exact as `f32`; keep
+  that bound when a descriptor or its scale changes.
+- `computeDepthMapGPU` gives up its turn before the readback only where the browser reports
+  finished work at once. Uploads and error scopes stay before that point, and a call that
+  failed is repeated alone.
+- A new buffer of a kernel also goes into that step's need in `src/core/vramPlan.js`: the plan
+  decides about tiles, and about the processor, by it.

@@ -783,6 +783,10 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
 // this slot while a GPU run is active. No transfer: descriptors are cloned so the
 // caller's per-run cache stays usable for a resend or a WASM fallback.
 export const GPU_MATCH_WORKER = 0
+// The limits of a worker's device, and the measurement of its GPU memory (ops/gpu.js).
+export const gpuDescribe = ({ worker = 0 } = {}) => call('gpuDescribe', [], { worker })
+export const gpuProbeVram = (limits, { worker = 0 } = {}) => call('gpuProbeVram', [limits], { worker })
+
 export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
 // After a Cancel too (`cancelled`), as background work: it neither takes the Cancel that
 // waits for the run's next job nor is ended by one. Without a pool nothing is held.

@@ -3,7 +3,7 @@
 // of rates the profile lacks. The profile stays in this browser's storage.
 
 import { BOTH, CPU, GPU, decide } from '../core/computeDecision.js'
-import { profileKey, readProfile, withRates } from '../core/machineProfile.js'
+import { profileKey, readProfile, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
@@ -52,6 +52,16 @@ async function browserVersion() {
   return describeBrowser(globalThis.navigator?.userAgent, hints).browser
 }
 
+/** The key of this computer's profile: `gpu` { vendor, architecture } and `engine`, the
+ *  build of the compute workers. */
+export const machineKey = async ({ vendor, architecture }, engine) =>
+  profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+
+/** Keep what was measured of the GPU under `key` (core/machineProfile.js withGpu). */
+export function saveGpu(key, gpu) {
+  prefSet(PROFILE_KEY, JSON.stringify(withGpu(loadProfile(key), key, gpu, new Date().toISOString())))
+}
+
 /**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs })` → the
@@ -77,7 +87,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   if (adapter) {
     const { vendor, architecture } = adapterFields(adapter.info)
     name = [vendor, architecture].filter(Boolean).join(' ') || 'unnamed'
-    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+    key = await machineKey({ vendor, architecture }, engine)
   }
   let profile = key && loadProfile(key)
   let decision = decide(step, stepWork, profile, budget)

@@ -72,6 +72,13 @@ export function readProfile(text, key) {
   return { profile: p.key === key ? p : null, broken: false }
 }
 
+/** `profile` (or a new one for `key`) with what was measured of the GPU ({ usableVramBytes,
+ *  uploadBps, readbackBps, maxBufferBytes, probedAt }). */
+export function withGpu(profile, key, gpu, measuredAt) {
+  const kept = profile?.key === key ? profile : null
+  return { key, measuredAt, gpu, rates: kept?.rates ?? {} }
+}
+
 /**
  * `profile` (or a new one for `key`) with the measured rates of `step`. `work` = { workers,
  * unitCost }: what they were measured with, where the step says it. They take the place of

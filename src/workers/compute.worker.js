@@ -15,6 +15,7 @@
 import { installBrowserCoreIo } from '../utils/installCoreIo.js'
 import { transferList } from '../core/bigArray.js'
 import { makeDetectOps } from './ops/detect.js'
+import { makeGpuOps } from './ops/gpu.js'
 import { makeMatchOps } from './ops/match.js'
 import { makeSfmOps } from './ops/sfm.js'
 import { makeDenseOps } from './ops/dense.js'
@@ -52,6 +53,7 @@ const lazCodec = makeLazCodec()
 
 const ops = {
   ...makeDetectOps({ rasterize }),
+  ...makeGpuOps(),
   ...makeMatchOps({ rasterize }),
   ...makeSfmOps(),
   ...makeDenseOps({ rasterize }),

@@ -83,8 +83,8 @@ export function planClassifyTiles({ count, budgetBytes, poolSize, copyBytes = 0 
 const framedShare = ({ cloud, frame, from, to }) =>
   framedChunks(cloud.pos.subarray(3 * from, 3 * to), to - from, frame && frameFromSpec(frame))
 
-// The dense core reads the points three times (dem.js coreExtent), the cloth twice.
-const CLOTH_READS = { core: 5, all: 2 }
+// The dense core reads the points five times, at times six (dem.js coreExtent), the cloth twice.
+const CLOTH_READS = { core: 7, all: 2 }
 const READ_SHARE = 0.3
 
 // Lay the cloth. `frame`, `cameras`: the settings' (a local frame is derived from the

@@ -121,6 +121,117 @@ export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUD
   return { pos, count, total }
 }
 
+// The first box of coreExtent: each axis's [q, 1−q] quantiles, from a histogram of every
+// point and not from a sample picked by position in the list. The edges are bin edges,
+// which a quantile needs no finer than this: the density passes work inside them. Where
+// far flyers leave the two quantiles in a small part of the range, that part is counted
+// once more. The loops have no call for each point: they run over every point.
+const QUANTILE_BINS = 1 << 16
+const QUANTILE_FINE = 1 / 64
+
+// The finite points' smallest and largest x and y, and how many there are. One pass for
+// both axes, as countAxes: the points do not fit a cache.
+function xyRange(chunks, count) {
+  let x0 = Infinity,
+    x1 = -Infinity,
+    y0 = Infinity,
+    y1 = -Infinity,
+    n = 0
+  for (let ci = 0, left = count; left > 0 && ci < chunks.length; ci++) {
+    const c = chunks[ci],
+      m = Math.min(left, c.length / 3)
+    for (let j = 0; j < 3 * m; j += 3) {
+      const x = c[j],
+        y = c[j + 1]
+      if (x - x !== 0 || y - y !== 0) continue // NaN or infinite
+      n++
+      if (x < x0) x0 = x
+      if (x > x1) x1 = x
+      if (y < y0) y0 = y
+      if (y > y1) y1 = y
+    }
+    left -= m
+  }
+  return {
+    ranges: [
+      { from: x0, to: x1 },
+      { from: y0, to: y1 },
+    ],
+    n,
+  }
+}
+
+// One pass: the finite points' x in [from, to] of `axes[0]`, and y of `axes[1]`, counted
+// into the axis's `bins`, equal parts of the range (the last takes `to`), and how many
+// lie below it.
+function countAxes(chunks, count, axes) {
+  const [ax, ay] = axes
+  const last = QUANTILE_BINS - 1
+  const xs = QUANTILE_BINS / (ax.to - ax.from),
+    ys = QUANTILE_BINS / (ay.to - ay.from)
+  let xBelow = 0,
+    yBelow = 0
+  for (let ci = 0, left = count; left > 0 && ci < chunks.length; ci++) {
+    const c = chunks[ci],
+      m = Math.min(left, c.length / 3)
+    for (let j = 0; j < 3 * m; j += 3) {
+      const x = c[j],
+        y = c[j + 1]
+      if (x - x !== 0 || y - y !== 0) continue
+      if (x < ax.from) xBelow++
+      else if (x <= ax.to) {
+        const b = ((x - ax.from) * xs) | 0
+        ax.bins[b < last ? b : last]++
+      }
+      if (y < ay.from) yBelow++
+      else if (y <= ay.to) {
+        const b = ((y - ay.from) * ys) | 0
+        ay.bins[b < last ? b : last]++
+      }
+    }
+    left -= m
+  }
+  ax.below = xBelow
+  ay.below = yBelow
+}
+
+// Narrows the axis's range to the bins of the two ranks. → whether that is fine enough.
+function narrowToRanks(axis, ranks) {
+  const { bins, below, from, to } = axis
+  const binOfRank = (rank) => {
+    let seen = below,
+      b = 0
+    while (b < bins.length - 1 && seen + bins[b] <= rank) seen += bins[b++]
+    return b
+  }
+  const width = (to - from) / bins.length
+  axis.from = from + binOfRank(ranks[0]) * width
+  axis.to = from + (binOfRank(ranks[1]) + 1) * width
+  return axis.to - axis.from >= (to - from) * QUANTILE_FINE
+}
+
+// → [minX, maxX, minY, maxY], each axis's [q, 1−q] quantiles widened to their bins, or
+// null when an axis has no extent.
+function quantileBox(chunks, count, q) {
+  const { ranges, n } = xyRange(chunks, count)
+  if (!ranges.every((a) => a.to > a.from)) return null
+  const ranks = [Math.floor(q * (n - 1)), Math.ceil((1 - q) * (n - 1))]
+  const axes = ranges.map((a) => ({ ...a, bins: new Uint32Array(QUANTILE_BINS), below: 0 }))
+  countAxes(chunks, count, axes)
+  const fine = axes.map((a) => narrowToRanks(a, ranks))
+  if (!fine.every(Boolean)) {
+    // A second count; an axis that was fine already keeps its range.
+    const again = axes.map((a) => ({ ...a, bins: a.bins.fill(0) }))
+    countAxes(chunks, count, again)
+    again.forEach((a, k) => {
+      if (fine[k]) return
+      narrowToRanks(a, ranks)
+      axes[k] = a
+    })
+  }
+  return axes.flatMap((a) => [a.from, a.to])
+}
+
 // The DENSE CORE of a cloud's footprint: the box a product covers by default.
 // The raw min/max is not it — an oblique capture sees far past its site (St
 // Nazaire's −26° frames reach nearly to the horizon), and a handful of far points
@@ -135,17 +246,16 @@ export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUD
 //      field goes. Not a cell percentile: when thin background occupies most
 //      cells, any cell percentile is itself background and the test cuts nothing;
 //      and not the max, which one dense blob would inflate until it cut the site.
+// Every step counts all the points and none depends on where a point comes in the
+// list, so a cloud gives the same box in any order (in memory, or read from its
+// octree).
 // pos: interleaved xyz in FRAME coordinates (only x, y are read); count points.
 // → { minX, minY, maxX, maxY, inside } or null for degenerate input.
-export function coreExtent(
-  pos,
-  count,
-  { bins = 128, quantile = 0.001, densityFraction = 0.02, maxSamples = 200_000 } = {},
-) {
+export function coreExtent(pos, count, { bins = 128, quantile = 0.001, densityFraction = 0.02 } = {}) {
   if (!(count >= 2)) return null
   // `pos`: one buffer or chunks (core/bufferLimit.js posChunks); `eachXY` visits the
-  // first `count` points in order.
-  const { chunks, shift, mask } = posChunks(pos)
+  // first `count` points.
+  const { chunks } = posChunks(pos)
   const eachXY = (fn) => {
     let left = count
     for (const c of chunks) {
@@ -155,21 +265,8 @@ export function coreExtent(
       if (!left) break
     }
   }
-  const stride = Math.max(1, Math.floor(count / maxSamples))
-  const m = Math.ceil(count / stride)
-  const xs = new Float64Array(m),
-    ys = new Float64Array(m)
-  for (let i = 0, k = 0; i < count && k < m; i += stride, k++) {
-    const c = chunks[i >>> shift],
-      j = (i & mask) * 3
-    xs[k] = c[j]
-    ys[k] = c[j + 1]
-  }
-  xs.sort()
-  ys.sort()
-  const lo = Math.floor(quantile * (m - 1)),
-    hi = Math.ceil((1 - quantile) * (m - 1))
-  if (!(xs[hi] > xs[lo]) || !(ys[hi] > ys[lo])) return null
+  const quantiles = quantileBox(chunks, count, quantile)
+  if (!quantiles) return null
 
   // One density pass over a box → the dense sub-box (+1 cell margin). Run twice:
   // the first box spans any far field, so its cells are coarse; the second, over
@@ -223,7 +320,7 @@ export function coreExtent(
       by0 + Math.min(bins, r1 + 2) * ch,
     ]
   }
-  const first = densePass(xs[lo], xs[hi], ys[lo], ys[hi])
+  const first = densePass(...quantiles)
   if (!first) return null
   const box = densePass(...first) ?? first
   const [minX, maxX, minY, maxY] = box

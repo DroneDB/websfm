@@ -106,7 +106,8 @@ describe('the raster size before the run', () => {
     const n = 400_000,
       pos = new Float64Array(n * 3)
     for (let i = 0; i < n; i++) {
-      const far = i % 200 === 0
+      // An odd period: the estimate's sample (every 2nd point) holds the fringe's share.
+      const far = i % 201 === 0
       pos[i * 3] = far ? 3000 + (i % 977) : ((i * 7919) % 100_000) / 100
       pos[i * 3 + 1] = far ? -2000 : ((i * 104_729) % 50_000) / 100
       pos[i * 3 + 2] = (i % 13) * 0.1
@@ -340,6 +341,24 @@ describe('the source of a DEM', () => {
       'Only part of the points of the cloud are read, so that the step fits in memory: 4.0 GB needed, 2.0 GB available.',
     )
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/Auto cell is larger/), 'warn', 'Products')
+  })
+
+  // The octree's coarse levels are a thinned cloud: they stand in for it only where the
+  // budget does not hold every point.
+  it.each([
+    ['every level of a cloud whose points fit', 1e6, 0],
+    ['levels down to half the cell of a cloud whose points do not', 100e6, 5],
+  ])('reads from the octree %s', async (_, count, minSpacing) => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const cloud = { id: 'c', kind: 'dense', count, pos: null, lod: {} }
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count },
+      extract,
+      overrides: { effectiveFrameSpec: async () => local, putRasterProduct: (r) => ({ ...r, name: 'DEM' }) },
+    })
+    await runs.generateDem({ gsd: 10, memBudgetBytes: 2 * GiB })
+    expect(extract.mock.calls[0][1]).toMatchObject({ minSpacing })
   })
 
   it.each([

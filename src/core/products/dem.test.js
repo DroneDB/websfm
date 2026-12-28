@@ -254,6 +254,25 @@ describe('coreExtent', () => {
     expect(coreExtent(splitChunks(flat, 1024), pts.length)).toEqual(coreExtent(flat, pts.length))
   })
 
+  // The order a cloud's points come in is not part of the cloud: an octree has another.
+  it('finds the same core whatever the order of the points', () => {
+    const n = 500_000
+    const pts = Array.from({ length: n }, (_, i) =>
+      i % 50 ? [rnd() * 20, rnd() * 20] : [rnd() * 400 - 190, -20 - 2000 * rnd() ** 2],
+    )
+    const e = coreExtent(pack(pts), n)
+    expect(coreExtent(pack([...pts].reverse()), n)).toEqual(e)
+  })
+
+  it('keeps the site when a flyer lies a million site widths away', () => {
+    const pts = Array.from({ length: 40000 }, () => [rnd() * 20, rnd() * 20])
+    for (let i = 0; i < 20; i++) pts.push([2e7, -2e7])
+    const e = coreExtent(pack(pts), pts.length)
+    expect(e.minX).toBeGreaterThan(-1)
+    expect(e.maxX).toBeLessThan(21)
+    expect(e.inside).toBeGreaterThan(40000 * 0.99)
+  })
+
   it('loses nothing from a uniform cloud', () => {
     const pts = Array.from({ length: 20000 }, () => [rnd() * 100, rnd() * 50])
     const e = coreExtent(pack(pts), pts.length)

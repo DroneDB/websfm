@@ -2309,8 +2309,9 @@ raw box: an oblique capture sees to the horizon, and a thin far field would set 
 size and GSD. Background thins out per unit area, so the core is found by density: trim at
 the 0.1/99.9 % quantiles, histogram on a 128×128 grid, keep the box of cells holding ≥ 2 %
 of the point-weighted median cell count, and repeat inside it. (A cell percentile fails
-when background fills most cells.) The quantiles come from every n-th point, so the box
-follows the order of the points, which fusion fixes (§7.4). Points outside are left out and counted (warning above
+when background fills most cells.) The quantiles come from a 65,536-bin histogram of every
+point on each axis, so the box does not depend on the order of the points: a cloud read
+from its octree gives the same one as in memory. Points outside are left out and counted (warning above
 5 %). Extent ▸ All points restores the raw box; a Region (§8.6) bounds the input first.
 
 ### 8.2 DEM

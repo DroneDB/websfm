@@ -743,11 +743,8 @@ later PnP registers against a tight model and the final BA starts near the optim
 are **spaced geometrically**: the next waits until the model has grown by
 `interimBaGrowth` (2, doubled) since the last, like COLMAP's `ba_global_images_ratio`. Each
 solve costs the whole model, so a fixed spacing makes registration quadratic in the image
-count. Because the global solves lie far apart, each registration is followed by a local BA
-(`localBaWindow`: the new camera and its 9 most co-visible neighbours free, the cameras that
-share their points held). Without it a flight line resected one photo from the next can
-bend the block before the next global solve sees it: subsets of Waterbury came out 3 to 11 m
-wrong (RMS of the camera centres) while their residuals looked normal.
+count. Local BA between global solves (a new camera and its most co-visible neighbours
+free) is available but off: it bought nothing measurable.
 
 ### 4.6 Self-calibration
 

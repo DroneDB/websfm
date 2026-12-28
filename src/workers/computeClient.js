@@ -72,6 +72,7 @@ function handleMessage(e) {
   pending.delete(id)
   if (entry.signal?.aborted) stopped.add(entry.worker)
   noteWasmMemory(entry.worker, e.data.wasmBytes)
+  if (e.data.gpu) gpuHolders.add(entry.worker)
   entry.onTiming?.({
     postMessageMs: entry.postMessageMs,
     workerMs: e.data.workerMs ?? 0,
@@ -95,6 +96,8 @@ function handleMessage(e) {
 // workers one by one would else show the last one alone, and one that puts fresh workers in a
 // slot counts it once.
 const wasmBytesOf = new WeakMap()
+// The workers that have said they hold a GPU device (endIdleWorkers).
+const gpuHolders = new WeakSet()
 const answeredLast = [] // slot → the worker that answered in it last
 function noteWasmMemory(worker, bytes) {
   if (!(bytes >= 0)) return
@@ -462,12 +465,15 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
 // the state of a run between two of its calls.
 // `busyToo`: a worker with a job leaves the pool as well, and ends once its last job settles:
 // after a run whose workers all hold a part of it, also one that background work keeps busy.
-export function endIdleWorkers({ since = Infinity, busyToo = false } = {}) {
+// `gpuOnly`: only those that hold a GPU device, for what wants the GPU's memory alone; the
+// others stay warm (a fresh worker compiles its WebAssembly again, and its first long call
+// runs before the optimised code is there).
+export function endIdleWorkers({ since = Infinity, busyToo = false, gpuOnly = false } = {}) {
   if (!workers) return 0
   const busy = busyWorkers()
   let ended = 0
   workers.forEach((w, i) => {
-    if (!w || (busy.has(w) && !busyToo) || workedSince(w, since)) return
+    if (!w || (busy.has(w) && !busyToo) || workedSince(w, since) || (gpuOnly && !gpuHolders.has(w))) return
     workers[i] = null
     leaving.add(w)
     ended++

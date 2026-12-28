@@ -201,10 +201,10 @@ async function measurements(info, options) {
 }
 
 // One measurement, or null where it says nothing of the GPU (core/vramProbe.js). Idle workers
-// go first: their devices and model sessions hold GPU memory.
+// with a device go first: what they made on it holds GPU memory.
 async function probe({ kind, log, source, worker = 0, limitS, holdsState = false }) {
   if (holdsState) endIdleBesideSteps()
-  else endIdleWorkers()
+  else endIdleWorkers({ gpuOnly: true })
   const ceilingBytes = CEILING_BYTES[kind] ?? CEILING_BYTES.other
   if (kind !== 'dedicated') holdMemory(PROBE, { vram: ceilingBytes })
   const from = performance.now()

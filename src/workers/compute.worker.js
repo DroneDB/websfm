@@ -43,6 +43,17 @@ import { rasterize } from './rasterize.js'
 // What this worker's WebAssembly memories take, told with every answer (computeClient.js).
 const wasmMeter = meterWasmMemory()
 
+// Whether this worker has asked for a GPU device, for a kernel of the engine or a model
+// session (both ask the adapter for it): told with every answer (computeClient.js).
+let holdsGpu = false
+if (typeof GPUAdapter !== 'undefined') {
+  const { requestDevice } = GPUAdapter.prototype
+  GPUAdapter.prototype.requestDevice = function (...args) {
+    holdsGpu = true
+    return requestDevice.apply(this, args)
+  }
+}
+
 // The network and app storage for the core modules that need them (core/coreIo.js).
 installBrowserCoreIo()
 
@@ -103,7 +114,14 @@ self.onmessage = async (e) => {
     const started = performance.now()
     const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere, signal })
     self.postMessage(
-      { id, ok: true, result, workerMs: performance.now() - started, wasmBytes: wasmMeter.takePeak() },
+      {
+        id,
+        ok: true,
+        result,
+        workerMs: performance.now() - started,
+        wasmBytes: wasmMeter.takePeak(),
+        gpu: holdsGpu,
+      },
       transferList(transfer),
     )
   } catch (err) {
@@ -124,6 +142,7 @@ self.onmessage = async (e) => {
       errorMsg: err?.msg ?? null,
       errorCode: err?.code ?? null,
       wasmBytes: wasmMeter.takePeak(),
+      gpu: holdsGpu,
       fatal,
     })
   } finally {

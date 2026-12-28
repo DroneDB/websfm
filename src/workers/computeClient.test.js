@@ -195,6 +195,18 @@ describe('endIdleWorkers', () => {
   })
 })
 
+describe('endIdleWorkers for the memory of the GPU', () => {
+  it('ends only the idle workers that have said they hold a device', async () => {
+    if (client.POOL_SIZE < 2) return
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }, { worker: 1 }])
+    reply(pool[0], 0, { ok: true, result: 'done', gpu: true })
+    reply(pool[1], 0, { ok: true, result: 'done', gpu: false })
+    await Promise.all(jobs)
+    expect(client.endIdleWorkers({ gpuOnly: true })).toBe(1)
+    pool.forEach((w, i) => expect(w.dead).toBe(i === 0))
+  })
+})
+
 describe('endIdleWorkers of a run that is over', () => {
   it('takes a worker that is still at a job out of the pool, and ends it once its last one settles', async () => {
     const { pool, jobs } = poolWithJobs([{ worker: 0 }, { worker: 0 }])

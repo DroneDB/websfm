@@ -73,10 +73,8 @@ describe('createGpuLeave', () => {
     const run = start(options)
     const back = () =>
       shownToasts.value.filter((t) => t.detail.key === 'leftGpu.match.back').map((t) => t.detail.params.known)
-    run.returned() // never left
     run.units(10, 100)
     run.leave('device-lost')
-    run.returned()
     run.returned()
     run.at.ms = 1
     run.units(11, 100)

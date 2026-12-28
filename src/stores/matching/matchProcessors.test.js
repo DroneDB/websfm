@@ -81,6 +81,10 @@ describe('createMatchProcessors', () => {
     expect(run.record(null).backend).toBe('gpu+wasm')
     pairs({ onCpu: true, leftGpu: true })
     expect(told().slice(1)).toEqual(['leftGpu.match.message', 'leftGpu.match.back', 'leftGpu.match.message'])
+    // A pass that detects photos again starts on the GPU that the run waited for.
+    start({ matcher: 'bruteforce' }).run.back()
+    expect(told().at(-1)).toBe('leftGpu.match.back')
+    expect(told()).toHaveLength(5)
   })
 
   it('says no time once the run is cancelled, whose pairs in flight end at once', () => {

@@ -135,17 +135,19 @@ describe('createGpuMatchRun', () => {
 
   // A run whose second lost device within two minutes is its first here: `lose(true)` loses
   // the device; each request for a GPU is answered by the test.
-  async function waiting(options = {}) {
+  async function waiting({ unchecked = false, ...options } = {}) {
     let lost = false
     const asks = []
     const { client, calls } = fakeClient({
       gpu: () => (lost ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }),
     })
-    client.begin = vi.fn((given) =>
-      given.again ? new Promise((answer) => asks.push({ given, answer })) : Promise.resolve(INIT),
-    )
+    let first = !!options.lostGpu?.resumed
+    client.begin = vi.fn((given) => {
+      if (!given.again || first) return ((first = false), Promise.resolve(INIT))
+      return new Promise((answer) => asks.push({ given, answer }))
+    })
     const heard = { onLoss: vi.fn(), onLeft: vi.fn(), onBack: vi.fn() }
-    const lostGpu = {}
+    const lostGpu = options.lostGpu ?? {}
     const run = await createGpuMatchRun({
       client,
       log: vi.fn(),
@@ -156,10 +158,13 @@ describe('createGpuMatchRun', () => {
       ...heard,
       ...options,
     })
-    await run.match(D, D, opts())
+    if (!unchecked) await run.match(D, D, opts())
     const lose = (yes) => (lost = yes)
     const onGpu = async () => !!(await run.match(D, D, opts())).onGpu
-    return { run, client, calls, asks, heard, lostGpu, lose, onGpu }
+    // Another run inside the same matching run: a pass that detected photos again.
+    const inner = () =>
+      createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, lostGpu, now: () => 2, ...heard })
+    return { run, client, calls, asks, heard, lostGpu, lose, onGpu, inner }
   }
   // What the run does of an answer is done once the microtasks are.
   const settled = () => new Promise((resolve) => setImmediate(resolve))
@@ -205,17 +210,68 @@ describe('createGpuMatchRun', () => {
     expect(asks).toHaveLength(1)
   })
 
-  it('ends the run on the worker after the request that is under way, which may begin one', async () => {
+  it('ends without the request under way, and ends the run that a later answer began', async () => {
     const { asks, client, lose, onGpu, run, heard } = await waiting()
     lose(true)
     await onGpu()
-    const finished = run.finish()
-    await settled()
-    expect(client.end).not.toHaveBeenCalled()
-    asks[0].answer(INIT)
-    await finished
+    await run.finish()
     expect(client.end).toHaveBeenCalledTimes(1)
+    asks[0].answer(INIT)
+    await settled()
+    expect(client.end).toHaveBeenCalledTimes(2)
     expect(heard.onBack).not.toHaveBeenCalled()
+  })
+
+  it('keeps the runs inside it off the GPU too, after a loss of the one it came back to', async () => {
+    const { asks, client, lose, onGpu, inner } = await waiting()
+    lose(true)
+    await onGpu()
+    asks[0].answer(INIT)
+    await settled()
+    await onGpu()
+    const begun = client.begin.mock.calls.length
+    expect(await inner()).toBeNull()
+    expect(client.begin).toHaveBeenCalledTimes(begun)
+  })
+
+  it('shows a return that a run inside it starts with, also in one that is continued', async () => {
+    const stopped = { away: true, resumed: true }
+    const { lose, onGpu, inner, heard, client } = await waiting({ lostGpu: stopped })
+    // Continued with a GPU at once: no return of this run. It waits again at the next loss.
+    expect(heard.onBack).not.toHaveBeenCalled()
+    lose(true)
+    await onGpu()
+    expect(stopped.away).toBe(true)
+    client.begin.mockImplementationOnce(async () => INIT)
+    await inner()
+    expect([heard.onBack.mock.calls.length, stopped.returned]).toEqual([1, true])
+  })
+
+  it('asks no more once a check of its results, under way at the loss, fails', async () => {
+    let check
+    const held = new Promise((answer) => (check = answer))
+    const { asks, lose, run, heard, lostGpu, client } = await waiting({ unchecked: true })
+    client.cpuMatch.mockImplementationOnce(() => held)
+    const checked = run.match(D, D, opts())
+    await settled()
+    lose(true)
+    await run.match(D, D, opts())
+    expect(asks).toHaveLength(1)
+    check({ matches: DISAGREE, count: DISAGREE.length })
+    await checked
+    asks[0].answer(INIT)
+    await settled()
+    await run.match(D, D, opts())
+    expect([asks.length, heard.onBack.mock.calls.length, lostGpu.ended]).toEqual([1, 0, true])
+  })
+
+  it('waits for a GPU where the browser gives no new device right after a first loss', async () => {
+    const { asks, client, lose, onGpu, heard } = await waiting({ limits: { vramBytes: 1000 } })
+    client.begin.mockImplementationOnce(async () => ({ ok: false, cause: 'no-adapter', reason: 'none' }))
+    lose(true)
+    expect(await onGpu()).toBe(false)
+    expect(heard.onLoss.mock.calls.map(([loss]) => loss.vramBytes)).toEqual([500, 250])
+    expect([heard.onLeft.mock.calls, asks.length]).toEqual([[['device-lost', true]], 1])
   })
 
   it('sends a pair list with the one next GPU call', async () => {

@@ -80,9 +80,9 @@ export function createGpuLeave({
       move = null
       said = false
     },
-    /** The same, and told: a run that waited on the processor is back on the GPU. */
+    /** The same, and told: a run that waited on the processor is back on the GPU. Also
+     *  where it did not leave it here, as in a pass of a run that waited before it. */
     returned() {
-      if (!cause) return
       cause = null
       moved({
         level: 'info',

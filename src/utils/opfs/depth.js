@@ -77,10 +77,11 @@ export async function saveDepthPlane(projectId, uuid, buffers) {
   })
 }
 
-// The geometric-consistency pass (stores/reconstruction/depthRun.js) writes a map's new planes
-// beside its first-pass ones, as `<uuid>.g.<key>.bin`: later maps of the same pass still
-// read the first-pass planes (and a File read after its file was rewritten fails). An
-// interrupted run leaves only `<uuid>.g` names, which commitDepthIndex's stale sweep drops.
+// The geometric-consistency pass (stores/reconstruction/depthRun.js) writes the planes that it
+// changes beside the first-pass ones, as `<uuid>.g.<key>.bin`: later maps of the same pass still
+// read first-pass planes (and a File read after its file was rewritten fails). Each takes its
+// place once no map reads the one before it (stores/reconstruction/depthRelease.js). What an
+// interrupted run leaves staged, commitDepthIndex's stale sweep drops.
 // The cross-view filter stages its planes the same way, as `<uuid>.f.<key>.bin`
 // (tag 'f'), so a filter that stops partway leaves every saved map unfiltered and
 // can simply run again.
@@ -88,15 +89,14 @@ export async function saveStagedDepthPlane(projectId, uuid, buffers, tag = 'g') 
   return saveDepthPlane(projectId, `${uuid}.${tag}`, buffers)
 }
 
-// Once every map of the pass is written: each staged plane replaces its first-pass one
-// (a rename where OPFS has FileSystemFileHandle.move, else a copy). Idempotent: a plane
-// already promoted has no staged file left, so a promotion that stopped partway can run
-// again.
-export async function promoteStagedDepthPlanes(projectId, uuids, tag = 'g') {
+// Once no map reads it, a staged plane replaces the one before it (a rename where OPFS has
+// FileSystemFileHandle.move, else a copy). Idempotent: a plane already promoted has no staged
+// file left, so a promotion that stopped partway can run again.
+export async function promoteStagedDepthPlanes(projectId, uuids, tag = 'g', keys = DEPTH_BIN_KEYS) {
   return trackPersistence('promoteStagedDepthPlanes:' + String(projectId), async () => {
     const dir = await getSubDir(projectId, 'depthmaps')
     for (const uuid of uuids) {
-      for (const key of DEPTH_BIN_KEYS) {
+      for (const key of keys) {
         const staged = `${uuid}.${tag}.${key}.bin`,
           name = `${uuid}.${key}.bin`
         try {

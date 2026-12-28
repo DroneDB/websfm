@@ -2057,9 +2057,12 @@ enters the cost; a candidate depth is projected into the source, the source's de
 projected back, and the forward–backward reprojection error e (capped) adds λ·e to that
 view's cost. The photometric cost is still handed on for the downstream NCC gates. The pass
 is staged: it reads its sources from the saved first-pass maps (an LRU of 24 depth planes
-per worker) and writes `<uuid>.g.<key>.bin`, which replaces the first pass only once every
-map is done (`promoteStagedDepthPlanes`), so memory does not grow with the image count. On
-Fast (best-K) maps it lowered F1, which is why it belongs to Full only.
+per worker), so memory does not grow with the image count, and writes the planes it changes
+(depth, cost, normals) as `<uuid>.g.<key>.bin`. Each replaces its first-pass plane as soon
+as no map still reads that one (`depthRelease.js`: cost and normals once the map's own
+geometric planes are in the run journal, the depth once those of every map that it is a
+source of are too), so the disk does not hold two sets of maps. On Fast (best-K) maps it
+lowered F1, which is why it belongs to Full only.
 
 ### 7.3 Cross-view consistency filter
 

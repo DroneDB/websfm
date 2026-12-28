@@ -1443,6 +1443,15 @@ export const DENSE_TUNING = {
   // stores/reconstruction/depthRun.js. The journal of 2,000 maps is about 5 MB, 8 ms of the
   // page's thread a write.
   releasesPerPass: 128,
+  // The second pass of a depth-map run acknowledges a staged map without waiting for the
+  // journal or for the first-pass planes to make way, so a disk that falls behind holds more
+  // and more maps of both passes. Past this many maps staged and not yet in place (twice the
+  // maps between two journal writes where that is more), each acknowledgement waits for both.
+  // Higher lets a slow disk hold more before the pass slows; a disk that keeps up stays
+  // under it.
+  //
+  // stores/reconstruction/depthRun.js.
+  stagedMapsAtLeast: 8,
   // The long side (px) of the coarsest pyramid level depth maps start from; the run adds
   // levels up to the working resolution. Lower adds levels: a coarser start that can help
   // large plain surfaces, at a little more time.

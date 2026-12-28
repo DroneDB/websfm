@@ -1164,7 +1164,14 @@ export function createDepthRun({
           const refs2 = remaining(saved2)
           const { staged } = live
           const writeEvery = Math.ceil(inputImages.length / DENSE_TUNING.releasesPerPass)
+          const stagedAtMost = Math.max(DENSE_TUNING.stagedMapsAtLeast, 2 * writeEvery)
           let stageFailure = null
+          // No map after one that cannot be kept, as in the first pass.
+          const stageFailed = (err) => {
+            if (stageFailure) return
+            stageFailure = writeFailure = err
+            cancelRun(err.message)
+          }
           if (!refs2 || refs2.length) {
             startedOnGpu = settings.useGpu
             const pass2 = await runDepthMaps(
@@ -1179,9 +1186,8 @@ export function createDepthRun({
                   laid = serializeDepthMap(m)
                 } catch (err) {
                   // Thrown, the worker would wait for an acknowledgement that never comes.
-                  stageFailure ??= err
                   ack()
-                  cancelRun(err.message)
+                  stageFailed(err)
                   return
                 }
                 const { meta, buffers } = laid
@@ -1197,8 +1203,14 @@ export function createDepthRun({
                       // Each write is the whole journal: not after every one of very many maps.
                       if (journal.done.length % writeEvery === 0) writer.flush(journal)
                     })
-                    .catch((err) => {
-                      stageFailure ??= err
+                    .catch(stageFailed)
+                    // A disk that falls behind: the worker waits until what this map frees is
+                    // gone, or it would fill the disk. Outside saveOrMove, so that the question
+                    // about a full storage does not wait for itself.
+                    .then(async () => {
+                      if (journal.done.length - live.release.placed() <= stagedAtMost) return
+                      await writer.flush(journal)
+                      await live.release.settled()
                     })
                     .finally(ack),
                 )
@@ -1339,6 +1351,12 @@ export function createDepthRun({
           continued: true,
           region: live.region,
         })
+      }
+      // Of the second pass: nothing is written or moved any more once the run has ended.
+      if (writeFailure && live?.staged.length) {
+        await Promise.all(live.staged)
+        await live.writer.settled()
+        await live.release.settled()
       }
       log(`Depth maps failed: ${(writeFailure ?? err)?.message ?? err}`, 'error', 'Dense')
       showRefusal(err)

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { fakeDir } from '../../utils/opfs/fakeOpfs.testutil.js'
 import { cloudToLasParts } from '../../core/io/las.js'
 import { makeLodOps } from '../../workers/ops/lod.js'
+import * as opfs from '../../utils/opfs.js'
 
 // The store over the workers' real operations, on a pool: only the messages between them
 // are missing. Chunks of 2,000 points, so that a small cloud has many.
@@ -15,7 +16,9 @@ vi.mock('../../core/lod/build.js', async (original) => {
     distributeShared: (ranges, ops) => real.distributeShared(ranges, ops, { chunkMax: 2000 }),
   }
 })
-const at = vi.hoisted(() => ({ ops: null, ranges: 0, chunks: 0, tiles: 0 }))
+// `pool`: its size. `held`: whether the jobs of a build wait for each other and end in the
+// reverse of the order they started in; `ended`: the kinds of job, as they ended.
+const at = vi.hoisted(() => ({ ops: null, pool: 3, held: null, ended: [], chunks: 0, tiles: 0 }))
 vi.mock('../../workers/computeClient.js', () => {
   const op =
     (name) =>
@@ -23,20 +26,36 @@ vi.mock('../../workers/computeClient.js', () => {
       const emit = (ev, args) => (ev === 'log' ? onLog : onProgress)?.(...args)
       return (await at.ops[name]([input], { emit, signal })).result
     }
-  const names = [
-    'buildLod',
-    'describeLodRange',
-    'splitLodChunk',
-    'finishLodPool',
-    'transformLod',
-    'extractLod',
-    'readLodRun',
-  ]
+  // One at a time, the last started first: the answers come in another order than the jobs.
+  let releasing = false
+  async function release() {
+    releasing = true
+    while (at.held.length) await at.held.pop()()
+    releasing = false
+  }
+  const heldOp =
+    (name) =>
+    (...args) => {
+      if (!at.held) return op(name)(...args)
+      const job = args[0].suffix ?? args[0].index ?? args[0].chunk.key.join('-')
+      return new Promise((resolve, reject) => {
+        at.held.push(() =>
+          op(name)(...args)
+            .then(resolve, reject)
+            .finally(() => at.ended.push([name, job])),
+        )
+        if (!releasing) queueMicrotask(() => releasing || release())
+      })
+    }
+  const names = ['buildLod', 'describeLodRange', 'finishLodPool', 'transformLod', 'extractLod', 'readLodRun']
   return {
-    POOL_SIZE: 3,
+    get POOL_SIZE() {
+      return at.pool
+    },
     ...Object.fromEntries(names.map((name) => [name, op(name)])),
-    distributeLodRange: (...args) => (at.ranges++, op('distributeLodRange')(...args)),
-    buildLodChunk: (...args) => (at.chunks++, op('buildLodChunk')(...args)),
+    distributeLodRange: heldOp('distributeLodRange'),
+    splitLodChunk: heldOp('splitLodChunk'),
+    buildLodChunk: (...args) => (at.chunks++, heldOp('buildLodChunk')(...args)),
     // Tiles of a size for this cloud, which the store does not go down to.
     planLodEdit: (input) => op('planLodEdit')({ ...input, tilePoints: 8000 }),
     editLodTile: (...args) => (at.tiles++, op('editLodTile')(...args)),
@@ -50,7 +69,7 @@ const { createCloudLod } = await import('./cloudLod.js')
 beforeEach(() => {
   const root = fakeDir()
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } })
-  Object.assign(at, { ops: makeLodOps(), ranges: 0, chunks: 0, tiles: 0 })
+  Object.assign(at, { ops: makeLodOps(), pool: 3, held: null, ended: [], chunks: 0, tiles: 0 })
 })
 afterEach(() => vi.unstubAllGlobals())
 
@@ -67,30 +86,47 @@ const storeOf = (clouds, errors) => {
 }
 
 describe('a cloud in memory, sorted into chunks over the pool', () => {
-  it('is kept in an octree that holds every point once', async () => {
-    const count = 20000
+  const count = 20000
+  // Every fifth point in a corner of a few metres: its chunk has to be split.
+  const cloudOf = (id, { colour, normals }) => {
     const pos = new Float32Array(3 * count),
-      col = new Uint8Array(3 * count)
+      col = new Uint8Array(3 * count),
+      nrm = new Float32Array(3 * count)
     for (let i = 0; i < count; i++) {
-      pos.set([i % 100, Math.floor(i / 100), Math.sin(i % 9)], 3 * i)
-      col.set([i & 255, i >> 8, 0], 3 * i) // the point's index
+      const near = i % 5 === 0
+      pos.set(near ? [(i % 97) / 40, (i % 89) / 40, (i % 83) / 40] : [i % 100, Math.floor(i / 100), 0], 3 * i)
+      col.set([i & 255, i >> 8, 0], 3 * i)
+      nrm.set([Math.sin(i), Math.cos(i), 0], 3 * i)
     }
-    const clouds = ref([{ id: 'c1', kind: 'dense', name: 'Dense cloud', count, pos, col, cameras: new Map() }])
+    const arrays = { pos, col: colour ? col : null, ...(normals ? { nrm } : {}) }
+    return { id, kind: 'dense', name: 'Dense cloud', count, ...arrays, cameras: new Map() }
+  }
+  // The files of the octree a store builds of it.
+  async function filesOf(cloud) {
+    const clouds = ref([cloud])
     const errors = []
-    const store = storeOf(clouds, errors)
-    const meta = await store.buildCloudLod('c1')
+    const meta = await storeOf(clouds, errors).buildCloudLod(cloud.id)
     expect(errors).toEqual([])
-    expect(at.ranges).toBe(3) // a range a worker
-    expect(at.chunks).toBeGreaterThan(1)
     expect(meta.points).toBe(count)
-    const [cloud] = clouds.value
-    expect(cloud.pos).toBeNull()
-    const seen = new Uint8Array(count)
-    await store.withCloudPoints([cloud], (pointsOf) => {
-      const read = pointsOf(cloud)
-      for (let k = 0; k < count; k++) seen[read.col[3 * k] | (read.col[3 * k + 1] << 8)]++
-    })
-    expect(seen.every((v) => v === 1)).toBe(true)
+    expect(clouds.value[0].pos).toBeNull()
+    const bytes = async (name) => new Uint8Array(await (await opfs.loadLodFile('p1', name)).arrayBuffer())
+    return [await bytes(meta.dataFile), await bytes(meta.hierarchyFile)]
+  }
+
+  it.each([
+    ['with colour', { colour: true, normals: false }],
+    ['with normals and without colour', { colour: false, normals: true }],
+  ])('%s, is the octree a pool of one builds, byte for byte, in whatever order its jobs end', async (_, has) => {
+    at.pool = 1
+    const one = await filesOf(cloudOf('c1', has))
+    expect(at.chunks).toBe(0)
+    Object.assign(at, { pool: 3, held: [] })
+    const pooled = await filesOf(cloudOf('c2', has))
+    const ended = (kind) => at.ended.filter(([name]) => name === kind).map(([, job]) => job)
+    expect(ended('distributeLodRange')).toEqual(['.r2', '.r1', '.r0'])
+    expect(ended('splitLodChunk').length).toBeGreaterThan(0)
+    expect(ended('buildLodChunk').slice(0, 2)).toEqual([2, 1]) // then the ones that took their places
+    expect(pooled).toEqual(one)
   })
 })
 

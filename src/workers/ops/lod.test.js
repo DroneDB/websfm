@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { makeLodOps } from './lod.js'
 import { fakeDir } from '../../utils/opfs/fakeOpfs.testutil.js'
-import { CHUNK_MAX } from '../../core/lod/build.js'
+import { CHUNK_MAX, lodFrame } from '../../core/lod/build.js'
 
 let root, dir, made
 beforeEach(() => {
@@ -41,6 +41,18 @@ describe('an octree build in parts', () => {
     const build = (context) => ops.buildLod([{ cloud: cloud(), dir, name: 'a', pool: { tmpDir: 'build-a' } }], context)
     expect(await giveUpAt(/^c/, build)).toBe('stopped')
     expect([...folders().keys()]).toEqual([])
+
+    // The pool's sort: a range into chunk files, then a chunk split into its children.
+    const { cloud: _, ...source } = (await ops.describeLodRange([{ cloud: cloud() }])).result
+    const frame = lodFrame(source)
+    const input = { cloud: cloud(), frame, tmpDir: 'build-a', suffix: '.r0' }
+    const range = (context) => ops.distributeLodRange([input], context)
+    expect(await giveUpAt(/^c/, range)).toBe('stopped')
+    await (await tmp()).removeEntry('build-a')
+    const sorted = (await range({ emit: () => {} })).result
+    const split = (context) => ops.splitLodChunk([{ chunk: sorted.chunks[0], frame, tmpDir: 'build-a' }], context)
+    expect(await giveUpAt(/^c2-/, split)).toBe('stopped')
+    await (await tmp()).removeEntry('build-a')
 
     const { pooled: state } = (await build({ emit: () => {} })).result
     expect(state.chunks.length).toBeGreaterThan(1)

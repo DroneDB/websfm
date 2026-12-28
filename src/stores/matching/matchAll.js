@@ -1262,8 +1262,8 @@ export function createMatchAll({
         ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
         : 'the WebGPU matcher needs a GPU, and none was found here'
       log(`Backend = WASM (CPU)${gpuRequested ? '' : ` — ${gpuHint}`}`, 'info', 'Matching')
-      // A continued run that had the GPU, and gets none now.
-      if (gpuRequested && journal?.made?.gpu) processors.leave('no-adapter')
+      // A continued run that asks for the GPU again, and gets none.
+      if (gpuRequested && journal) processors.leave('no-adapter')
     }
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved

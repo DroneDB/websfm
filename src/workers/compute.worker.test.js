@@ -13,6 +13,15 @@ vi.mock('./ops/lod.js', () => ({
     },
   }),
 }))
+// ONNX Runtime, whose WebAssembly traps in the session.
+vi.mock('../core/features/ort.js', async (original) => ({
+  ...(await original()),
+  resolveBackend: async () => 'webgpu',
+  createSession: async () => {
+    throw new WebAssembly.RuntimeError('unreachable')
+  },
+}))
+vi.mock('../core/models/modelCache.js', () => ({ modelBytes: async () => new Uint8Array(1) }))
 vi.stubGlobal('self', { postMessage: vi.fn() })
 afterAll(() => vi.unstubAllGlobals())
 
@@ -31,5 +40,15 @@ describe('the message loop of a compute worker', () => {
     await send({ id: 3, op: 'buildLod', args: ['c'] })
     expect(at.signals.get('c')).toBeUndefined()
     expect(answers().map((m) => m.id)).toEqual([1, 3])
+  })
+
+  // (computeClient.test.js: `fatal` has the worker replaced.)
+  it('says that a trap under FlexGlue is fatal, and an error of the GPU', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await import('./compute.worker.js')
+    self.postMessage.mockClear()
+    const photo = { key: 'a', kpts: Float32Array.of(1, 1), size: [1, 1] }
+    await self.onmessage({ data: { id: 9, op: 'matchFlexGlue', args: [{ a: photo, b: photo }] } })
+    expect(self.postMessage.mock.calls.at(-1)[0]).toMatchObject({ id: 9, ok: false, fatal: true, errorCode: 'gpu' })
   })
 })

@@ -220,8 +220,10 @@ async function onGpu(work) {
   try {
     return await work()
   } catch (cause) {
-    // (ORT throws bare numbers too, and a DOMException's own code cannot be set.)
-    throw Object.assign(new Error(cause?.message ?? String(cause), { cause }), { code: GPU_ERROR })
+    // The same error: its class says whether the worker can go on (compute.worker.js). (ORT
+    // throws bare numbers too, and the `code` of a DOMException cannot be assigned.)
+    const err = cause instanceof Error ? cause : new Error(String(cause))
+    throw Object.defineProperty(err, 'code', { value: GPU_ERROR })
   }
 }
 

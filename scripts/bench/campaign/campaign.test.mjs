@@ -281,25 +281,6 @@ describe('runs that fail', () => {
     expect(memory.records[3].result.state).toBe('ok')
   })
 
-  it('takes no time of an octree that was built while the project was still opening', async () => {
-    const measured = async (stage, mode, overlapSeconds) => {
-      const built = (n) => ({ seconds: 100, overlapSeconds: n === 4 ? overlapSeconds : 1 })
-      const runs = (n) => ({ result: { browserVersion: '150', adapter: 'x', stages: { octree: built(n) } } })
-      const w = world({ mode, runs })
-      w.options.plan.input = { set: 's', stage, version: 1 }
-      expect(await w.run()).toMatchObject({ state: 'done' })
-      return w.records[3].result
-    }
-    expect(await measured('octree', 'time', 30)).toMatchObject({
-      state: 'rejected-noise',
-      reason: expect.stringContaining('30.0 % of octree'),
-    })
-    expect(await measured('octree', 'time', null)).toMatchObject({ state: 'rejected-noise' })
-    // An octree of another stage's run, and a figure of memory, may have it.
-    expect((await measured('dense', 'time', 30)).state).toBe('ok')
-    expect((await measured('octree', 'memory', 30)).state).toBe('ok')
-  })
-
   it('gives up after three rejected attempts', async () => {
     const w = world({ runs: (n) => (n > 2 ? { samples: [] } : null) })
     expect(await w.run()).toMatchObject({ state: 'failed', reason: expect.stringContaining('no readings') })

@@ -3,17 +3,19 @@
 //   node scripts/bench/inputs/make.mjs <set>… --build <frozen build> --version <n>
 //        [--extra <config.json>] [--port <p>] [--dry]
 //
-// `<set>`: a name of sets.json, or `all`. One run exports a project file before each stage,
-// a second runs the same stages without stopping; the inputs are published only when both
-// give the same digest for every stage. `--dry` prints the runs, the folders and the disk
-// estimate, and starts no browser.
+// `<set>`: a name of sets.json, or `all`. A trial of the exporting run on a few photos
+// comes first. Then one run exports a project file before each stage, a second runs the same
+// stages without stopping; the inputs are published only when both give the same digest for
+// every stage. `--dry` prints the runs, the folders and the disk estimate, and starts no
+// browser.
 
 import { readFileSync, readdirSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describeBuild } from '../campaign/build.mjs'
 import { photoList } from '../lib/record.mjs'
-import { refuseLaterContent, withoutOctree } from './archive.mjs'
+import { refuseLaterContent } from './archive.mjs'
 import { estimateDisk } from './disk.mjs'
 import {
   CHAIN,
@@ -34,6 +36,7 @@ import {
   makingRuns,
   runBench,
   heldDigest,
+  refuseTrial,
   runFolder,
   setConfig,
   stageDigests,
@@ -59,7 +62,8 @@ async function photosOf(set) {
 function manifestOf({ set, stage, reference, build, config, digests }) {
   const depth = reference.stages.depth
   const hasOctree = !!reference.stages.octree
-  const after = upstreamOf(stage).includes('dense')
+  // The input of a stage after `dense` holds the octree that stage built.
+  const octree = !!hasOctree && upstreamOf(stage).includes('dense')
   const { files, sha256 } = photoList(config.images, config)
   return {
     build: { path: build.path, ...build.about },
@@ -73,12 +77,9 @@ function manifestOf({ set, stage, reference, build, config, digests }) {
     },
     maxDim: depth?.maxDim ?? null,
     demSource: reference.stages.dem?.demSource ?? null,
-    octree: !after || !hasOctree ? 'none' : stage === 'octree' ? 'left out' : 'built',
+    octree: octree ? 'built' : 'none',
     digests: Object.fromEntries(
-      [...upstreamOf(stage), ...(after && hasOctree && stage !== 'octree' ? ['octree'] : [])].map((s) => [
-        s,
-        heldDigest(reference, s, stage),
-      ]),
+      [...upstreamOf(stage), ...(octree ? ['octree'] : [])].map((s) => [s, heldDigest(reference, s, stage)]),
     ),
     ...(set.keep
       ? {
@@ -122,7 +123,15 @@ async function make(set, { build, version, extra, port, dry }) {
 
   const dir = runFolder(set.id, `make-v${version}`)
   const results = {}
-  for (const run of runs) results[run.label] = await runBench({ dir, ...run, build: build.path, port })
+  for (const run of runs) {
+    const result = (results[run.label] = await runBench({ dir, ...run, build: build.path, port }))
+    if (run.label !== 'trial') continue
+    await refuseTrial(result).catch((e) => {
+      throw new Error(`${set.id}: nothing is published, ${e.message}`, { cause: e })
+    })
+    for (const [stage, { files }] of Object.entries(result.stages))
+      if (stage.startsWith('export:')) await rm(files[0].file)
+  }
   const exported = results.export
   const reference = results.complete ?? exported
   const digests = stageDigests(reference)
@@ -141,19 +150,12 @@ async function make(set, { build, version, extra, port, dry }) {
   }
 
   const archiveOf = (stage) => exported.stages[`export:${stage}`].files[0].file
-  const inputs = []
-  for (const stage of stages) {
-    if (stage === 'octree' && !reference.stages.octree) {
-      console.log(`   no octree input: the dense cloud is below the size that gets one`)
-      continue
-    }
-    // The octree's input is the DEM's, which holds the finished octree, without it.
-    const archive = stage === 'octree' ? join(dir, 'octree.websfm') : archiveOf(stage)
-    if (stage === 'octree' && !(await withoutOctree(archiveOf('dem'), archive)))
-      throw new Error(`${set.id}: the project after the dense stage has no octree to leave out`)
-    inputs.push({ stage, archive, manifest: manifestOf({ set, stage, reference, build, config, digests }) })
-  }
-  // Every archive is checked before the first is moved: stripping reads the DEM's.
+  const inputs = stages.map((stage) => ({
+    stage,
+    archive: archiveOf(stage),
+    manifest: manifestOf({ set, stage, reference, build, config, digests }),
+  }))
+  // Every archive is checked before the first is moved.
   for (const input of inputs)
     await refuseLaterContent(input).catch((e) => {
       throw new Error(`${set.id}: nothing is published, ${e.message}`, { cause: e })

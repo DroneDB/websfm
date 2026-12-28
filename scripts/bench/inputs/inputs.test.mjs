@@ -6,20 +6,20 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { zipParts, readZipIndex, zipEntryBlob } from '../../../src/utils/zip.js'
+import { zipParts } from '../../../src/utils/zip.js'
 import { tempDir } from '../campaign/tempDir.testutil.mjs'
-import { fileSource, laterContent, refuseLaterContent, withoutOctree } from './archive.mjs'
+import { laterContent, refuseLaterContent } from './archive.mjs'
+import { CHAIN, inputArgs, latestVersion, openInput, publish, refuseStageBudgets, upstreamOf } from './inputs.mjs'
 import {
-  CHAIN,
-  STAGES,
-  inputArgs,
-  latestVersion,
-  openInput,
-  publish,
-  refuseStageBudgets,
-  upstreamOf,
-} from './inputs.mjs'
-import { heldDigest, chooseSets, differences, inputStages, makingRuns, setConfig } from './runs.mjs'
+  TRIAL_PHOTOS,
+  heldDigest,
+  chooseSets,
+  differences,
+  inputStages,
+  makingRuns,
+  refuseTrial,
+  setConfig,
+} from './runs.mjs'
 import { verdictOf } from './verdict.mjs'
 
 // A project file as the app lays one out, with these clouds and files.
@@ -50,12 +50,6 @@ describe('what an input may hold', () => {
       'products/dem.json',
     ])
     expect(await laterContent(path, 'detect')).toContain('keypoints/a.bin')
-    expect(await laterContent(path, 'octree')).toEqual([
-      'the octree of "Dense cloud"',
-      'textured mesh "Mesh"',
-      'lod/c.lod',
-      'products/dem.json',
-    ])
   })
 
   it('lets a depth input hold the maps its manifest names, no other number of them', async () => {
@@ -73,38 +67,6 @@ describe('what an input may hold', () => {
     await expect(refuseLaterContent(await input(['lod/c.lod'], { expect: { keptMaps: 2 } }))).rejects.toThrow(/lod/)
     // The input of a complete run holds none.
     await expect(refuseLaterContent(await input([], { expected: 'd' }))).rejects.toThrow(/a\.depth\.bin/)
-  })
-
-  it('leaves the octree out of a copy, and keeps every other byte', async () => {
-    const dir = tempDir('lod-')
-    const from = await archive(dir, [sparse, dense], ['lod/c.lod', 'lod/c.hier', 'depthmaps/a.depth.bin'])
-    const to = join(dir, 'octree.websfm')
-    expect(await withoutOctree(from, to)).toBe(1)
-    const source = fileSource(to)
-    const entries = await readZipIndex(source)
-    expect(entries.map((e) => e.name)).toEqual([
-      'manifest.json',
-      'reconstruction/reconstruction.json',
-      'depthmaps/a.depth.bin',
-    ])
-    const text = async (name) =>
-      new TextDecoder().decode(
-        await (
-          await zipEntryBlob(
-            source,
-            entries.find((e) => e.name === name),
-          )
-        ).arrayBuffer(),
-      )
-    expect(JSON.parse(await text('reconstruction/reconstruction.json')).clouds).toEqual([
-      sparse,
-      { kind: 'dense', name: 'Dense cloud' },
-    ])
-    expect(await text('depthmaps/a.depth.bin')).toBe('bytes of depthmaps/a.depth.bin')
-    expect(await laterContent(to, 'octree')).toEqual([])
-    // A streamed cloud has nothing but its octree.
-    const streamed = await archive(dir, [{ ...dense, streamed: true }], [], 's.websfm')
-    await expect(withoutOctree(streamed, join(dir, 't.websfm'))).rejects.toThrow(/streamed/)
   })
 })
 
@@ -155,14 +117,13 @@ describe('publishing and opening', () => {
 describe('a run from an input', () => {
   const manifest = { set: 's', stage: 'depth', version: 2, sha256: 'x' }
 
-  it('opens the archive and runs that stage alone, the octree none', () => {
+  it('opens the archive and runs that stage alone', () => {
     const stagesOf = (stage) => {
       const args = inputArgs({ dir: '/d', file: '/d/input.websfm', manifest: { ...manifest, stage } })
       return args[args.indexOf('--stages') + 1]
     }
-    expect([stagesOf('depth'), stagesOf('octree')]).toEqual(['openproject,depth', 'openproject'])
+    expect(stagesOf('depth')).toBe('openproject,depth')
     expect(upstreamOf('dense')).toEqual(['detect', 'match', 'recon', 'depth'])
-    expect(upstreamOf('octree')).toEqual(upstreamOf('dem'))
   })
 
   it('takes no memory budget of one stage', () => {
@@ -201,42 +162,29 @@ describe('verify', () => {
     const checks = JSON.parse(readFileSync(join(root, 'exp', report), 'utf8'))
     return { status, stdout, checks, problemOf: (s) => checks.find((c) => c.stage === s)?.problems.join() }
   }
-  const publishOne = async (root, stage, version, octree) => {
+  const publishOne = async (root, stage, version) => {
     const archive = join(root, 'a.websfm')
     writeFileSync(archive, stage)
     const build = { path: join(root, 'no-build') }
-    await publish(join(root, 'inputs'), 'aukerman', version, [{ stage, archive, manifest: { build, octree } }])
+    await publish(join(root, 'inputs'), 'aukerman', version, [{ stage, archive, manifest: { build } }])
   }
 
-  it('checks every stage of one version, a missing input too, and skips only an octree that never was', async () => {
+  it('checks every stage of one version, a missing input too', async () => {
     const root = tempDir('verify-')
     await publishOne(root, 'depth', 1)
-    await publishOne(root, 'dem', 2, 'none')
+    await publishOne(root, 'dem', 2)
     const { status, checks, problemOf } = verify(root)
     expect(status).toBe(1)
     expect(checks.map((c) => [c.stage, c.version])).toEqual(CHAIN.map((stage) => [stage, 2]))
     expect(problemOf('depth')).toMatch(/no input in/) // version 1 is another set of inputs
     expect(problemOf('dem')).toMatch(/no build in/)
   })
-
-  it.each([
-    ['the cloud has an octree', 'built', 1, /no input in/],
-    ['nothing says that it has none', undefined, 1, /no input in/],
-    ['the cloud has none, and nothing else is checked', 'none', 0, null],
-  ])('fails for the octree input alone when %s', async (_, octree, count, problem) => {
-    const root = tempDir('verify-')
-    await publishOne(root, 'dem', 1, octree)
-    const { status, checks, problemOf } = verify(root, '--stage', 'octree', '--version', '1')
-    expect(status).toBe(1)
-    expect(checks).toHaveLength(count)
-    if (problem) expect(problemOf('octree')).toMatch(problem)
-  })
 })
 
 describe('heldDigest', () => {
   it('gives the stages after matching the features that matching left', () => {
     const stages = { detect: { digest: 'd' }, match: { digest: 'm', featuresDigest: 'd2' } }
-    expect(['match', 'recon', 'octree'].map((s) => heldDigest({ stages }, 'detect', s))).toEqual(['d', 'd2', 'd2'])
+    expect(['match', 'recon', 'dem'].map((s) => heldDigest({ stages }, 'detect', s))).toEqual(['d', 'd2', 'd2'])
     expect(heldDigest({ stages }, 'match', 'recon')).toBe('m')
     expect(heldDigest({ stages: { detect: { digest: 'd' }, match: {} } }, 'detect', 'recon')).toBe('d')
   })
@@ -252,14 +200,15 @@ describe('the runs that make a set', () => {
   }
   const [whole, few] = chooseSets(['all', 'few'], sets, { data: '/data' })
 
-  it('export before each stage, and run the same stages once without', () => {
-    const [complete, exporting] = makingRuns(whole, setConfig(whole))
+  it('export before each stage, after a trial of that on a few photos, and run the same stages once without', () => {
+    const [trial, complete, exporting] = makingRuns(whole, setConfig(whole))
+    expect(trial).toEqual({ ...exporting, label: 'trial', config: { ...exporting.config, limit: TRIAL_PHOTOS } })
     expect(exporting.stages.filter((s) => !s.startsWith('export:'))).toEqual(complete.stages)
     expect(exporting.stages.slice(0, 3)).toEqual(['export:detect', 'detect', 'export:match'])
     expect(complete.config.images).toBe('/data/a')
     expect(complete.config.mesh).toEqual({ texture: false })
     expect(complete.config).not.toHaveProperty('export:detect')
-    expect(inputStages(whole)).toBe(STAGES)
+    expect(inputStages(whole)).toBe(CHAIN)
   })
 
   it('make a keep set for the depth stage alone, the maps of some photos missing', () => {
@@ -269,11 +218,33 @@ describe('the runs that make a set', () => {
     expect(inputStages(few)).toEqual(['depth'])
   })
 
+  // A trial run's result: a digest a stage, and the project exported before it.
+  const trialOf = async (digests, atDense) => {
+    const projects = tempDir('trial-')
+    const stages = {}
+    for (const stage of CHAIN) {
+      const file = await archive(projects, [], stage === 'dense' ? atDense : [], `${stage}.websfm`)
+      stages[stage] = { digest: stage in digests ? digests[stage] : 'd' }
+      stages[`export:${stage}`] = { files: [{ file }] }
+    }
+    return { stages }
+  }
+
+  it.each([
+    ['holds', {}, [], null],
+    ['has a stage without a digest', { ortho: null }, [], /no digest for ortho/],
+    ['has a project that holds what its stage makes', {}, ['lod/c.lod'], /input of dense holds lod/],
+  ])('refuses a trial that shows what would stop the publication: %s', async (_, digests, atDense, problem) => {
+    const trial = refuseTrial(await trialOf(digests, atDense))
+    if (problem) await expect(trial).rejects.toThrow(problem)
+    else await expect(trial).resolves.toBeUndefined()
+  })
+
   it('differ in a stage with another digest or with none', () => {
     const result = (over) => ({
       stages: Object.fromEntries(
-        Object.entries({ ...Object.fromEntries(STAGES.map((s) => [s, 'd'])), ...over }).flatMap(([s, digest]) =>
-          digest === undefined ? [] : [[s, { digest }]],
+        Object.entries({ ...Object.fromEntries([...CHAIN, 'octree'].map((s) => [s, 'd'])), ...over }).flatMap(
+          ([s, digest]) => (digest === undefined ? [] : [[s, { digest }]]),
         ),
       ),
     })

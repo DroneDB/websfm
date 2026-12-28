@@ -163,8 +163,7 @@ const stages = String(cfg.stages ?? 'detect,match,recon')
 const opened = stages[0] === 'openproject'
 if (cfg.input) {
   if (!opened) throw new Error('input: the first stage of a run from a frozen input is openproject')
-  // The octree is built by itself while the project opens; every other stage is run.
-  if (cfg.input.stage !== 'octree' && !stages.includes(cfg.input.stage))
+  if (!stages.includes(cfg.input.stage))
     throw new Error(`input: the run of the input of ${cfg.input.stage} has no ${cfg.input.stage} stage`)
   refuseStageBudgets(cfg)
 }
@@ -1008,7 +1007,7 @@ try {
     }
     numbers.upstream = upstream
     await waitForOctrees()
-    if (stage !== 'octree' && octreeBuilds.length)
+    if (octreeBuilds.length)
       throw new Error('the project of the input got a new octree while it opened: the input is not whole')
     await page.evaluate(() => window.bench.collect())
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
@@ -1725,8 +1724,6 @@ try {
   }
   await closeEntry()
   const background = await addOctreeStages()
-  if (cfg.input?.stage === 'octree' && !result.stages.octree)
-    throw new Error('the project of the input got no octree while it opened')
   for (const work of later.splice(0)) await work()
   // Stages and gaps must add up to the run (accounting.js).
   const timed = Object.fromEntries(

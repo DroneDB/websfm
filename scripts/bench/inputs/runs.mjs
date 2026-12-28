@@ -9,7 +9,8 @@ import { parseArgs } from 'node:util'
 import { outcomeOf } from '../campaign/records.mjs'
 import { DATA, EVAL, EXP, checkOut, expDir, repo } from '../lib/paths.mjs'
 import { withRoots } from '../suites/gate-sets.mjs'
-import { CHAIN, MIN_FREE_BYTES, STAGES, upstreamOf } from './inputs.mjs'
+import { refuseLaterContent } from './archive.mjs'
+import { CHAIN, MIN_FREE_BYTES, upstreamOf } from './inputs.mjs'
 
 const RUN_BENCH = join(repo, 'scripts/bench/websfm/run-bench.mjs')
 const SETS = join(repo, 'scripts/bench/inputs/sets.json')
@@ -55,12 +56,16 @@ export const setConfig = (set, extra = {}) => ({
 })
 
 /** The stage a set's inputs are made for. */
-export const inputStages = (set) => (set.keep ? ['depth'] : STAGES)
+export const inputStages = (set) => (set.keep ? ['depth'] : CHAIN)
+
+/** The photos of the trial run: enough for a model, few enough to take minutes. */
+export const TRIAL_PHOTOS = 20
 
 /**
  * The runs that make a set's inputs: `{ label, stages, config }`. A set is exported by one
  * run, a project file before each stage, and the same stages run a second time without any
- * export, to compare. A `keep` set has the exporting run alone.
+ * export, to compare. Before the two, the exporting run is tried on a few photos
+ * (refuseTrial). A `keep` set has the exporting run alone.
  */
 export function makingRuns(set, config) {
   const file = { kind: 'project', settings: { includeDerived: true }, minFreeBytes: MIN_FREE_BYTES }
@@ -81,14 +86,29 @@ export function makingRuns(set, config) {
       },
     ]
   }
+  const exported = {
+    label: 'export',
+    stages: CHAIN.flatMap((s) => [`export:${s}`, s]),
+    config: { ...config, ...exporting(CHAIN) },
+  }
   return [
+    { ...exported, label: 'trial', config: { ...exported.config, limit: TRIAL_PHOTOS } },
     { label: 'complete', stages: CHAIN, config },
-    {
-      label: 'export',
-      stages: CHAIN.flatMap((s) => [`export:${s}`, s]),
-      config: { ...config, ...exporting(CHAIN) },
-    },
+    exported,
   ]
+}
+
+/**
+ * Throws when the trial run shows what would stop the inputs from being published: a stage
+ * without a digest, or a project file that holds what its stage must make. Found in minutes,
+ * not after the hours of the complete chain.
+ */
+export async function refuseTrial(result) {
+  const digests = stageDigests(result)
+  for (const stage of CHAIN) {
+    if (!digests[stage]) throw new Error(`the trial run gave no digest for ${stage}`)
+    await refuseLaterContent({ stage, archive: result.stages[`export:${stage}`].files[0].file, manifest: {} })
+  }
 }
 
 /** A new folder for one command's runs, in today's experiment of the set; its own also beside a command that starts in the same second. */
@@ -132,9 +152,13 @@ export async function runBench({ dir, label, config, stages, build, port, args =
   return result
 }
 
-/** The digest a run gave for each stage that has one. */
+// What a run gives a digest of: the stages, and the octree of the dense cloud, which the
+// dense stage builds.
+const DIGESTED = [...CHAIN, 'octree']
+
+/** The digest a run gave for each stage, and the octree, that has one. */
 export const stageDigests = (result) =>
-  Object.fromEntries(STAGES.flatMap((s) => (result.stages[s]?.digest ? [[s, result.stages[s].digest]] : [])))
+  Object.fromEntries(DIGESTED.flatMap((s) => (result.stages[s]?.digest ? [[s, result.stages[s].digest]] : [])))
 
 /**
  * How the exporting run differs from the uninterrupted one: one line a stage. A stage
@@ -143,7 +167,7 @@ export const stageDigests = (result) =>
  */
 export function differences(complete, exported) {
   const [a, b] = [stageDigests(complete), stageDigests(exported)]
-  return STAGES.flatMap((stage) => {
+  return DIGESTED.flatMap((stage) => {
     if (stage === 'octree' && !complete.stages.octree && !exported.stages.octree) return []
     if (a[stage] && a[stage] === b[stage]) return []
     return [`${stage}: ${a[stage] ?? 'no digest'} in the uninterrupted run, ${b[stage] ?? 'no digest'} while exporting`]

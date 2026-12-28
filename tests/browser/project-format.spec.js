@@ -231,7 +231,8 @@ for (const [format, openBeside] of [
   })
 }
 
-test('a project of another format in a folder starts again into another folder', async ({ page }) => {
+test('a project of another format in a folder starts again into another folder', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'folders on disk are Chromium-only')
   await page.goto('/')
   await page.waitForFunction(() => document.querySelector('#app')?.__vue_app__?._instance?.setupState)
   // The folders are directories of this origin's storage, which the picker hands out: the

@@ -357,7 +357,8 @@ test('waits out a 429 and lists a failed file for Retry', async ({ page }) => {
   expect(requests.filter((p) => p === PHOTOS[0])).toHaveLength(1)
 })
 
-test('a launch is opened by one tab, also while it waits for an answer', async ({ page, context }) => {
+test('a launch is opened by one tab, also while it waits for an answer', async ({ page, context, browserName }) => {
+  test.skip(browserName !== 'chromium', 'folders on disk, which it asks about, are Chromium-only')
   await launch(page, { size: 2 ** 30 }) // 5 GiB: large enough to ask for a folder
   const question = page.getByRole('dialog', { name: 'Keep the project in a folder?' })
   await expect(question).toBeVisible()

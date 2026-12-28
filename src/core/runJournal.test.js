@@ -104,7 +104,8 @@ describe('journalWriter', () => {
     writer.touch(j) // within the interval again: remembered
     await writer.flush() // the remembered one
     await writer.settled()
-    expect(writes).toEqual([1, 4, 5])
+    // The flush brought the second write, which had not begun, up to date: no third one.
+    expect(writes).toEqual([1, 5])
     expect(maxOpen).toBe(1)
   })
 

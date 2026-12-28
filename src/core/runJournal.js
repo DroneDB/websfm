@@ -151,19 +151,30 @@ export function holdingWrites(write, holdAt) {
 /**
  * Saves a journal at most once per `intervalMs` while units finish, and at once when
  * asked (`flush`): a run of thousands of short units must not rewrite it thousands of
- * times. `write(journal)` returns a promise; writes never overlap. `holdAt`: see
- * holdingWrites (tests only).
+ * times. `write(journal)` returns a promise; writes never overlap, and a flush brings the last
+ * write that waits its turn up to date in place of adding one. `holdAt`: see holdingWrites
+ * (tests only).
  */
 export function journalWriter(write, { intervalMs = 15_000, now = () => Date.now(), holdAt = null } = {}) {
   write = holdingWrites(write, holdAt)
   let last = 0
   let pending = null
+  let waiting = null // the last write in line, while it has not begun: { journal }
   let inFlight = Promise.resolve()
-  const run = (journal) => {
+  const snapshot = (journal) => {
     pending = null
     last = now()
-    const snapshot = { ...journal, updatedAt: new Date(last).toISOString(), done: [...journal.done] }
-    inFlight = inFlight.then(() => write(snapshot)).catch(() => {})
+    return { ...journal, updatedAt: new Date(last).toISOString(), done: [...journal.done] }
+  }
+  const run = (journal) => {
+    const next = { journal: snapshot(journal) }
+    waiting = next
+    inFlight = inFlight
+      .then(() => {
+        if (waiting === next) waiting = null
+        return write(next.journal)
+      })
+      .catch(() => {})
     return inFlight
   }
   return {
@@ -175,7 +186,10 @@ export function journalWriter(write, { intervalMs = 15_000, now = () => Date.now
     },
     // Save now (a phase change, the end of a stage).
     flush(journal = pending) {
-      return journal ? run(journal) : inFlight
+      if (!journal) return inFlight
+      if (!waiting) return run(journal)
+      waiting.journal = snapshot(journal)
+      return inFlight
     },
     settled: () => inFlight,
   }

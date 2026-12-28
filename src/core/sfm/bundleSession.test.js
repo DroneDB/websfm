@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { controlNote } from './bundleSession.js'
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { beforeAll, describe, expect, it } from 'vitest'
+import initRecon from '../../wasm/reconstruction/reconstruction.js'
+import { RECONSTRUCT_DEFAULTS } from '../defaults.user.js'
+import { SFM_TUNING } from '../tuning.js'
+import { controlNote, createBundleSession } from './bundleSession.js'
+import { createTrackStore, makeImageIds } from './trackStore.js'
+import { wholeDisagreement } from './verdict.js'
 
 // The control a solve weighed less: a DEM-held solve lists its held tie points first
 // among the anchors and its GCPs after them, and the line must not call a held tie point
@@ -59,5 +66,121 @@ describe('controlNote', () => {
       "1 camera position (IMG_9) weighed less: their residual is past 5.7 σ, far beyond the others'",
     )
     expect(line).toContain('The control check after the solve tests them')
+  })
+})
+
+// What a refused position solve says about the model and the positions as a whole.
+describe('positions that disagree with the model as a whole', () => {
+  beforeAll(async () => {
+    const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
+    await initRecon({ module_or_path: await readFile(fileURLToPath(wasmUrl)) })
+  })
+
+  const FEET = 3.280839895
+  // Two strips flown towards each other over uneven ground, the cameras and the points
+  // where they are. `offset`: metres each position is off along its own strip's direction
+  // of flight (a time offset between camera and GNSS). `perMetre`: the positions' unit.
+  function session({ offset, perMetre = 1 }) {
+    const K = { fx: 1000, fy: 1000, cx: 500, cy: 500 }
+    const R = [
+      [1, 0, 0],
+      [0, -1, 0],
+      [0, 0, -1],
+    ]
+    const centres = [0, 1].flatMap((strip) => [0, 1, 2, 3, 4].map((i) => [20 * i, 30 * strip, 100]))
+    const uuids = centres.map((_, i) => `c${i}`)
+    const cameras = new Map(
+      centres.map((C, i) => [uuids[i], { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K }]),
+    )
+    let seed = 7
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const points = Array.from({ length: 300 }, () => [rnd() * 100 - 10, rnd() * 70 - 20, rnd() * 15])
+    const pixel = (i, X) => {
+      const p = R.map((r, k) => r[0] * X[0] + r[1] * X[1] + r[2] * X[2] + cameras.get(uuids[i]).t[k])
+      return { x: (K.fx * p[0]) / p[2] + K.cx, y: (K.fy * p[1]) / p[2] + K.cy }
+    }
+    const inside = ({ x, y }) => x >= 0 && x <= 1000 && y >= 0 && y <= 1000
+    const sets = uuids.map((_, i) => ({
+      n: points.length,
+      xy: Float64Array.from(points.flatMap((X) => Object.values(pixel(i, X)))),
+    }))
+    const tracks = createTrackStore(uuids.map(() => points.length))
+    points.forEach((X, k) => {
+      const seenBy = uuids.map((_, i) => i).filter((i) => inside(pixel(i, X)))
+      if (seenBy.length < 2) return
+      const p = tracks.addPoint(...X)
+      for (const i of seenBy) tracks.addView(p, i, k)
+    })
+    const bundles = createBundleSession({
+      cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING, cameraPriorRefineIntrinsics: 'none', gcpRefineIntrinsics: 'none' },
+      cameras,
+      tracks,
+      ids: makeImageIds(uuids),
+      keypointsAt: (i) => sets[i],
+      imageByUuid: (u) => ({ name: u }),
+      sensorIntByUuid: new Map(uuids.map((u) => [u, 0])),
+      intrinsicsRecord: new Map(),
+      selfCalRecord: { passes: [], adjustments: [] },
+      selfCal: { baLensOf: () => null, groupOf: () => 'sensor:0' },
+      cameraPriors: centres.map(([x, y, z], i) => ({
+        uuid: uuids[i],
+        x: (x + (i < 5 ? offset : -offset)) * perMetre,
+        y: y * perMetre,
+        z: z * perMetre,
+        accuracyX: 0.03 * perMetre,
+        accuracyY: 0.03 * perMetre,
+        accuracyZ: 0.05 * perMetre,
+        ...(perMetre !== 1 ? { unitsPerMetre: perMetre } : {}),
+      })),
+      gcps: [
+        [0, 0, 2],
+        [60, 5, 8],
+        [20, 35, 3],
+        [70, 30, 12],
+      ].map((X, n) => ({
+        name: `G${n}`,
+        x: X[0] * perMetre,
+        y: X[1] * perMetre,
+        z: X[2] * perMetre,
+        accuracyX: 0.02 * perMetre,
+        accuracyY: 0.02 * perMetre,
+        accuracyZ: 0.03 * perMetre,
+        observations: uuids
+          .map((uuid, i) => ({ uuid, at: pixel(i, X) }))
+          .filter((o) => inside(o.at))
+          .map(({ uuid, at }) => ({ uuid, px: at.x, py: at.y })),
+      })),
+      modelReprojStats: () => ({ median: 0, mean: 0, p95: 0 }),
+      log: () => {},
+    })
+    return { bundles, uuids }
+  }
+
+  it.each([
+    ['a time offset of 15 m, positions in metres', 15, 1, true],
+    ['the same in feet', 15, FEET, true],
+    // 2 m is 6.6 feet: the limit is in metres, whatever the positions' unit.
+    ['a time offset of 2 m, positions in feet', 2, FEET, false],
+  ])('%s', async (_, offset, perMetre, whole) => {
+    const { bundles } = session({ offset, perMetre })
+    await bundles.runCameraPriorBundleAdjust()
+    const [refused] = bundles.refusedSolves()
+    expect(refused.kind).toBe('positions')
+    expect(refused.misfit.median).toBeGreaterThan(0.5 * offset)
+    expect(refused.misfit.median).toBeLessThan(1.5 * offset)
+    expect(refused.misfit.accuracy).toBeCloseTo(0.03)
+    expect(!!wholeDisagreement(bundles.refusedSolves())).toBe(whole)
+  })
+
+  it('says nothing of it once a solve held to GCPs is kept', async () => {
+    const { bundles, uuids } = session({ offset: 15 })
+    await bundles.runCameraPriorBundleAdjust()
+    expect(wholeDisagreement(bundles.refusedSolves())).toBeDefined()
+    // The control check leaves the failing positions out before the GCPs hold the block.
+    bundles.excludePositions(uuids)
+    await bundles.runGcpAnchoredBundleAdjust()
+    expect(bundles.controlHeld()).toBe(true)
+    expect(bundles.refusedSolves()).toHaveLength(1)
+    expect(wholeDisagreement(bundles.refusedSolves())).toBeUndefined()
   })
 })

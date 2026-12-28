@@ -57,6 +57,18 @@ const worst = (a, b) => (a === 'red' || b === 'red' ? 'red' : a === 'yellow' || 
 // skip (ok / missing prerequisite ⇒ no finding).
 const toneToLevel = (t) => (t === 'bad' ? 'red' : t === 'warn' ? 'yellow' : null)
 
+// The refused solve, if any, whose cameras sit far from their positions as a whole, by far
+// more than the positions' accuracy: the model and the positions disagree, not a few of
+// them. Which of the two is wrong cannot be told from the distances.
+export const wholeDisagreement = (refused) =>
+  refused?.find((r) => r.misfit?.accuracy > 0 && r.misfit.median > Math.max(5, 10 * r.misfit.accuracy))
+
+export const disagreementText = ({ misfit }) =>
+  `the model and the recorded camera positions disagree as a whole (after the best fit half the cameras sit more than ` +
+  `${misfit.median.toFixed(1)} m from their positions, accuracy ${misfit.accuracy.toFixed(2)} m): either the model is ` +
+  'bent or in pieces, or the positions are wrong as a whole (a time offset between camera and GNSS, positions ' +
+  'matched to the wrong photos)'
+
 const pct = (v) => (v == null ? '—' : `${v.toFixed(0)}%`)
 const px = (v) => (v == null ? '—' : `${v.toFixed(1)} px`)
 
@@ -222,7 +234,15 @@ export function buildVerdict(snapshot = {}) {
   //     reference DEM raised the reprojection error past the safety bound and was not
   //     kept (bundleSession.js refusedSolves). The model is as the photos alone shaped
   //     it at that step, whatever the control says.
-  if (s.refusedSolves?.length) {
+  const whole = wholeDisagreement(s.refusedSolves)
+  if (whole) {
+    add(
+      'red',
+      'control-refused',
+      `Holding the model to the camera positions was refused: ${disagreementText(whole)}.`,
+      'Do not use the products until one of the two is ruled out. Check the positions first (their times, and which photo each belongs to), then the camera tracks against a map. If the positions are right, run Sparse Model again with more photos around the weak place, or with the focal length entered.',
+    )
+  } else if (s.refusedSolves?.length) {
     const NAME = { positions: 'camera positions', gcps: 'GCPs', dem: 'reference DEM' }
     const kinds = [...new Set(s.refusedSolves.map((r) => NAME[r.kind] ?? r.kind))]
     const worst = s.refusedSolves.reduce((w, r) => (r.after - r.before > w.after - w.before ? r : w))

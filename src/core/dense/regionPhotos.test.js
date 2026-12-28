@@ -99,18 +99,24 @@ describe('photos that see a region', () => {
 
   // A nadir photo 100 up: the area's surface is between 99 and 101 along its axis.
   const away = square.map(([x, y]) => [x + 900, y, 0])
+  // What the points inside give: their padded range and the percentiles without padding.
+  const inside = (depthMin, lo, hi, depthMax) => ({ depthMin, depthMax, core: [lo, hi] })
+  const subject = inside(99.2, 99.4, 100.6, 100.8)
   it.each([
     ['as it was where the region holds it', square, [99.5, 100.5], null, [99.5, 100.5]],
     ['cut to the region where the background is far behind', square, [99.5, 500], null, [99.5, 101]],
     ['cut to the region on both sides', square, [50, 500], null, [99, 101]],
     // The few points of the area lie in front of the photo's own range.
-    ['widened to the points inside, then cut', square, [200, 500], [99.2, 100.8], [99.2, 101]],
-    ['widened to the points inside past its own', square, [99.5, 100], [99.2, 100.8], [99.2, 100.8]],
+    ['widened to the points inside, then cut', square, [200, 500], subject, [99.2, 101]],
+    ['widened on each side they pass', square, [99.5, 100.5], subject, [99.2, 100.8]],
+    ['widened on one side', square, [99.3, 100.5], subject, [99.3, 100.8]],
+    // Their padding alone reaching past it does not count.
+    ['as it was where only their padding passes it', square, [99.3, 100.7], subject, [99.3, 100.7]],
     ['as it was where the region holds none of it', square, [200, 500], null, [200, 500]],
     ['as it was where the view does not hold the region', away, [90, 110], null, [90, 110]],
-  ])('leaves a depth search %s', (_, ring, range, inside, expected) => {
+  ])('leaves a depth search %s', (_, ring, range, within, expected) => {
     const image = nadir(50, 50)
-    const got = regionDepthRange(prism(ring, [-1, 1]), image, image.K, 1000, 800, range, inside)
+    const got = regionDepthRange(prism(ring, [-1, 1]), image, image.K, 1000, 800, range, within)
     got.forEach((v, k) => expect(v).toBeCloseTo(expected[k], 9))
   })
 

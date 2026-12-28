@@ -92,17 +92,20 @@ export function positionsInRegion(pos, region) {
 
 /**
  * The depth search of one map with a Region. `range` [min, max] is the photo's own, from
- * all its sparse points, and `inside` that of its points inside the region (null: too few
- * for one). The search is the two together, cut to the depths at which the view (`cam`
- * { R, t }, intrinsics `K` of the `width` × `height` raster) holds the region. The range of
- * the points inside counts because a few of them in front of much else lie outside the
- * photo's own range. A depth that both ranges leave out stays out; where the region holds
- * none of the two together, they are searched as they are. A range that lies inside the
- * region's depths, with the points inside within it, stays as it was, so its map is the
- * one made without a region.
+ * all its sparse points, and `inside` what its points inside the region give
+ * (depthMap.js depthRangeOf; null: too few for a range). Where those points pass the own
+ * range, unpadded, it is widened on that side to their padded range: a few points in front
+ * of much else lie outside the own percentiles. The result is cut to the depths at which
+ * the view (`cam` { R, t }, intrinsics `K` of the `width` × `height` raster) holds the
+ * region; where the region holds none of it, it is searched as it is. A range that the
+ * points inside do not pass and that lies inside the region's depths stays as it was, so
+ * its map is the one made without a region.
  */
 export function regionDepthRange(region, cam, K, width, height, range, inside = null) {
-  const both = inside ? [Math.min(range[0], inside[0]), Math.max(range[1], inside[1])] : range
+  const both = [
+    inside && inside.core[0] < range[0] ? Math.min(range[0], inside.depthMin) : range[0],
+    inside && inside.core[1] > range[1] ? Math.max(range[1], inside.depthMax) : range[1],
+  ]
   const held = depthsInView(region, regionFaces(region), cam, viewSides({ K, width, height }, VIEW_MARGIN))
   if (!held) return both
   const near = Math.max(both[0], held[0]),

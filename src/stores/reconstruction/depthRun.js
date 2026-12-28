@@ -987,7 +987,6 @@ export function createDepthRun({
           journal.maxDim = resolved.maxDim ?? null
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
-        if (vramTilePx) journal.vramTilePx = vramTilePx
         writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,

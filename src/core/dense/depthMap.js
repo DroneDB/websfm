@@ -128,7 +128,8 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
 }
 
 /** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
- *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax } */
+ *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax,
+ *  core: the two percentiles without the padding (absent where there is no range) } */
 export function depthRangeOf(depths) {
   if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
@@ -136,13 +137,13 @@ export function depthRangeOf(depths) {
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi] }
 }
 
 // The depth search of one reference and the number of sparse points it came from: the range
-// of the points the photo sees (seedDepthFromSparse); with a Region, widened by that of the
-// points inside it and cut to the depths at which the view holds it (regionPhotos.js
-// regionDepthRange).
+// of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
+// points inside it pass that range and cut to the depths at which the view holds it
+// (regionPhotos.js regionDepthRange).
 function depthSearch(cam, pos, ref, regionSetting) {
   const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
   const region = normalizeRegion(regionSetting)
@@ -155,7 +156,7 @@ function depthSearch(cam, pos, ref, regionSetting) {
     ref.width,
     ref.height,
     [depthMin, depthMax],
-    inside.depthMax > inside.depthMin ? [inside.depthMin, inside.depthMax] : null,
+    inside.core ? inside : null,
   )
   return { depthMin: near, depthMax: far, seeded }
 }

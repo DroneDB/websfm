@@ -267,7 +267,13 @@ export function createMatchAll({
         if (isCancelled()) return
         const [a, b] = work[cursor++]
         try {
-          await matchPair(a, b, repairSettings, tally, cache, gpuRun)
+          // The kept outcome is back in the store in the same step: a save between the two
+          // would write the worse retry.
+          const done = (pid, entry) => {
+            tally(pid, entry)
+            keepBetter(pid)
+          }
+          await matchPair(a, b, repairSettings, done, cache, gpuRun)
         } finally {
           keepBetter(pairId(a.uuid, b.uuid))
         }
@@ -1467,8 +1473,8 @@ export function createMatchAll({
       const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
-    // Which processor matched each pair of the list, for the journal: written with the matches
-    // that it is of, once they are on disk.
+    // Which processor matched each pair of the list, for the journal: taken of the matches as
+    // they are written, and recorded once they are on disk.
     const journalSides = () => sidesOf(pairs.map(outcomeOf))
     // The passes after the pair loop write no checkpoint: the journal follows each save of the
     // matches that comes while they run (a run saves them now and then, useMatchesStore.js).
@@ -1476,9 +1482,10 @@ export function createMatchAll({
     const followSaves = async () => {
       following = true
       for (;;) {
-        await nextSaved()
+        const sides = await nextSaved(journalSides)
         if (!following) return
-        journal.sides = journalSides()
+        if (sides === undefined) continue
+        journal.sides = sides
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       }
     }

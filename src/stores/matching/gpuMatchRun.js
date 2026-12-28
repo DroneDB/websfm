@@ -316,11 +316,11 @@ export async function createGpuMatchRun({
     hooks,
   ) {
     const o = { dim, ratioThreshold, crossCheck }
-    const cpu = () => {
+    const cpu = async () => {
       checkCancel()
-      const made = client.cpuMatch(descA, descB, o, hooks)
-      // Only a run that waits for the GPU asks: every other answer is handed on as it is.
-      return lostGpu.away ? made.then((res) => (askAgain(), res)) : made
+      const res = await client.cpuMatch(descA, descB, o, hooks)
+      askAgain()
+      return res
     }
     checkCancel()
     if (disabledReason || lostGpu.away) return await cpu()

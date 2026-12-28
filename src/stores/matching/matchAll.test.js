@@ -731,6 +731,59 @@ describe('the GPU memory of a run whose device was lost', () => {
     }
   })
 
+  it('records in the journal the processors of the matches as they are written, not as they are once written', async () => {
+    turns = { turn() {}, over: () => false, saved() {} } // no pair waits for another
+    // The gate stops each pair of photo e, which the pass after the pairs matches again, on
+    // the CPU: the GPU fails there.
+    found = (pair, how) => (how === 'sample' && pair.includes('e') ? 1 : 150)
+    let after = false
+    const gpu = workers.matchDescriptorsGpu.getMockImplementation()
+    workers.matchDescriptorsGpu.mockImplementation(async (args) => {
+      if (after) throw new Error('no buffer')
+      return gpu(args)
+    })
+    // A save of the matches reads them before any of those four pairs is done, and ends once
+    // three are; the fourth ends once the journal has followed that save.
+    let read, written, journaled, sides
+    const reading = new Promise((resolve) => (read = resolve))
+    const write = new Promise((resolve) => (written = resolve))
+    const followed = new Promise((resolve) => (journaled = resolve))
+    const store = await open()
+    const save = opfs.saveMatchDocument
+    let answers = 0
+    const cpu = workers.matchDescriptors.getMockImplementation()
+    workers.matchDescriptors.mockImplementation(async (dA, ...rest) => {
+      const res = await cpu(dA, ...rest)
+      if (!after || dA.length !== KEYPOINTS * DIM) return res
+      const n = ++answers
+      await reading
+      if (n === 4) await followed
+      return res
+    })
+    const journalSaved = opfs.saveRunJournal.getMockImplementation()
+    opfs.saveRunJournal.mockImplementation(async (project, journal) => {
+      await journalSaved(project, journal)
+      if (answers === 4 && sides === undefined) {
+        sides = lettersOf(journal).c
+        journaled()
+      }
+    })
+    onProgress = (k, _n, _label, _f, phase) => {
+      after ||= phase !== 'pairs'
+      if (phase === 'rescue' && k === 3) written()
+      if (phase !== 'rescue' || k !== 0) return
+      vi.spyOn(opfs, 'saveMatchDocument').mockImplementationOnce(async (...args) => {
+        read()
+        const done = await save(...args)
+        await write
+        return done
+      })
+      store.importMatches([{ uuidA: 'x', uuidB: 'y', matches: [[1, 1]] }]).catch(() => {})
+    }
+    await run(store, await photos(5), { ...onGpu, subsetGate: true, subsetGateRescueDegree: 2 })
+    expect(sides).toBe(0)
+  })
+
   it('has the processors of the pairs matched again in its journal before a pass that detects photos', async () => {
     const imgs = (await photos(6)).map((im) => ({ ...im, detectScale: 0.5, meta: { width: 100, height: 100 } }))
     found = (pair) => (/[a-d]{2}|ef/.test(pair) ? 150 : 10)

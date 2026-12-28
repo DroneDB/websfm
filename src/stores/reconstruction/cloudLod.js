@@ -307,19 +307,25 @@ export function createCloudLod({
       to: Math.floor(((i + 1) * count) / n),
     }))
     const done = new Array(n).fill(0)
-    const handed = ({ from, to }) => {
-      const cloud = source(from, to)
-      return { cloud, transfer: [cloud.pos, cloud.col, cloud.nrm, ...Object.values(cloud.attributes)] }
-    }
+    // What each range's worker is handed, made once: a copy, where the cloud's memory is
+    // not shared, goes to the first job, comes back with its answer and goes to the sort.
+    const handed = new Map() // range → it
+    const arraysOf = (cloud) => [cloud.pos, cloud.col, cloud.nrm, ...Object.values(cloud.attributes)]
     const state = await distributeShared(ranges, {
       each: (items, job) => onPool(items, job, { signal }),
-      describe: (range, worker) => {
-        const { cloud, transfer } = handed(range)
+      describe: async (range, worker) => {
+        const cloud = source(range.from, range.to)
         // (`tmpDir`, `name`: what watches the build tells it by, tests/bench/probe.js.)
-        return workerDescribeLodRange({ cloud, tmpDir, name }, { transfer, worker, background: true, signal })
+        const { cloud: back, ...described } = await workerDescribeLodRange(
+          { cloud, tmpDir, name },
+          { transfer: arraysOf(cloud), worker, background: true, signal },
+        )
+        handed.set(range, back)
+        return described
       },
       distribute: (range, frame, suffix, worker) => {
-        const { cloud, transfer } = handed(range)
+        const cloud = handed.get(range)
+        handed.delete(range)
         const i = ranges.indexOf(range)
         return workerDistributeLodRange(
           { cloud, frame, tmpDir, suffix },
@@ -329,7 +335,7 @@ export function createCloudLod({
               const all = done.reduce((a, b) => a + b, 0)
               onProgress?.(all, count, label, all / count)
             },
-            transfer,
+            transfer: arraysOf(cloud),
             worker,
             background: true,
             signal,

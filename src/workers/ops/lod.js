@@ -290,10 +290,12 @@ export function makeLodOps({ lazCodec = null } = {}) {
   // A distribution shared over the pool (core/lod/build.js distributeShared): each worker
   // takes a range of a resident cloud, its points going into chunk files of its own
   // (their names end in `suffix`) in OPFS tmp/<tmpDir>.
-  // { cloud (the range) } → its count, bounds and what it carries
+  // { cloud (the range) } → its count, bounds and what it carries, and `cloud` handed back:
+  // a copy made for this worker goes on to the sort, and no second one is made
   async function describeLodRange([{ cloud }]) {
     const { batches: _, ...described } = arraySource(cloud)
-    return { result: described }
+    const { pos, col, nrm, attributes = {} } = cloud
+    return { result: { ...described, cloud }, transfer: transferList([pos, col, nrm, ...Object.values(attributes)]) }
   }
   // { cloud, frame, tmpDir, suffix } → distributeRange's result
   async function distributeLodRange([{ cloud, frame, tmpDir, suffix }], { emit, signal }) {

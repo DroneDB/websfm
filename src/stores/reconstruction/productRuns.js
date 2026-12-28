@@ -16,7 +16,7 @@ import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { photoGsd } from '../../core/products/photoGsd.js'
 import { pointView } from '../../core/products/pointView.ts'
 import { isStreamed } from '../../core/lod/streamed.js'
-import { regionContains } from '../../core/products/region.js'
+import { regionContains, regionCopy } from '../../core/products/region.js'
 import {
   generateDem as workerGenerateDem,
   generateOrtho as workerGenerateOrtho,
@@ -289,7 +289,7 @@ export function createProductRuns({
             shared,
             maxPoints,
             minSpacing,
-            ...(r ? { box: { min: [...r.min], max: [...r.max] } } : {}),
+            ...(r ? { box: regionCopy(r) } : {}),
           },
           (d, t, lbl, f) => {
             const label = lodWait.value ? msg('progress.label.buildingOctree') : msg('progress.label.readingOctree')
@@ -1315,7 +1315,7 @@ export function createProductRuns({
         classes,
         fields: 'xyz',
         maxPoints: SIZE_SAMPLE,
-        ...(r ? { box: { min: [...r.min], max: [...r.max] } } : {}),
+        ...(r ? { box: regionCopy(r) } : {}),
       })
       // The coarse levels thin the cloud uniformly, so the share the class and region
       // filters keep of the nodes read (`plan.estimate`, before them) is the cloud's.

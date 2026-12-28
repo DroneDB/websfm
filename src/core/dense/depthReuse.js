@@ -14,6 +14,7 @@ import { journalKey } from '../runJournal.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { resolveDepthMethod, qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
+import { regionCopy } from '../products/region.js'
 
 // Settings that only say where and how fast the maps are computed, not what they are.
 const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
@@ -37,7 +38,7 @@ export function depthRunShape(
     geomPass: s?.geomPass ?? method === 'full',
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
     sceneType,
-    region: region ? { min: [...region.min], max: [...region.max] } : null,
+    region: region ? regionCopy(region) : null,
   }
 }
 

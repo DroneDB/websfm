@@ -9,6 +9,8 @@
 // viewUuids[vcam[k]] for k in [vstart[i], vstart[i+1]) — what source-view selection
 // scores. Positions are what Stage A projects, so they stay Float64.
 
+import { regionContains } from '../products/region.js'
+
 /** Pack a SparsePoints cloud: copies of its positions and camera tracks (transferred). */
 export function packSparseForDense(points) {
   const n = points?.length ?? 0
@@ -41,15 +43,10 @@ export function viewIndex(sparse) {
   return new Map(viewUuids.map((u, c) => [u, lists[c]]))
 }
 
-/** The positions (flat xyz) inside a region box. */
+/** The positions (flat xyz) inside a region (core/products/region.js). */
 export function positionsInRegion(pos, r) {
   const keep = []
-  for (let i = 0; i < pos.length; i += 3) {
-    const x = pos[i],
-      y = pos[i + 1],
-      z = pos[i + 2]
-    if (x >= r.min[0] && x <= r.max[0] && y >= r.min[1] && y <= r.max[1] && z >= r.min[2] && z <= r.max[2]) keep.push(i)
-  }
+  for (let i = 0; i < pos.length; i += 3) if (regionContains(r, pos[i], pos[i + 1], pos[i + 2])) keep.push(i)
   const out = new Float64Array(3 * keep.length)
   keep.forEach((i, j) => {
     out[3 * j] = pos[i]

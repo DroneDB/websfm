@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeRegion, regionStatus, regionContains, regionMask, regionFromPositions } from './region.js'
+import {
+  normalizeRegion,
+  regionStatus,
+  regionContains,
+  regionMask,
+  regionFromPositions,
+  regionCopy,
+  polygonHeights,
+} from './region.js'
 import { positionsInRegion } from '../dense/sparseInput.js'
 
 const box = { min: [0, 0, 0], max: [10, 5, 2], sourceStamp: { id: 's', createdAt: 7 } }
@@ -20,6 +28,60 @@ describe('region', () => {
     expect(
       regionStatus({ min: [0, 0, 0], max: [0, 1, 1], sourceStamp: box.sourceStamp }, { id: 's', createdAt: 7 }).reason,
     ).toBe('invalid')
+  })
+
+  // An L: the square 0…10 without its upper right quarter, between heights -1 and 3.
+  const ell = [
+    [0, 0, 0],
+    [10, 0, 0],
+    [10, 5, 0],
+    [5, 5, 0],
+    [5, 10, 0],
+    [0, 10, 0],
+  ]
+  const polygon = { up: [0, 0, 2], ring: ell, heights: [-1, 3] }
+
+  it('a polygon is the prism over its outline, between its heights, with the bounds as its box', () => {
+    const r = normalizeRegion({ polygon, sourceStamp: box.sourceStamp })
+    expect(r.polygon.up).toEqual([0, 0, 1])
+    for (const [p, q] of [
+      [r.min, [0, 0, -1]],
+      [r.max, [10, 10, 3]],
+    ])
+      p.forEach((v, k) => expect(v).toBeCloseTo(q[k], 6))
+    const inside = (x, y, z) => regionContains(r, x, y, z)
+    expect([inside(2, 8, 0), inside(8, 2, 3), inside(8, 8, 0), inside(2, 2, 3.1), inside(-1, 2, 0)]).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ])
+    expect(regionStatus(r, { id: 's', createdAt: 7 }).active).toBe(true)
+    // Saved and read back it is the same region, and a copy carries the polygon.
+    expect(normalizeRegion(JSON.parse(JSON.stringify(r)))).toEqual(r)
+    expect(regionCopy(r)).toEqual({ min: r.min, max: r.max, polygon: r.polygon })
+    expect([...positionsInRegion(Float64Array.from([2, 8, 0, 8, 8, 0]), r)]).toEqual([2, 8, 0])
+  })
+
+  it.each([
+    ['two vertices', { ...polygon, ring: ell.slice(0, 2) }],
+    ['no area', { ...polygon, ring: [ell[0], ell[1], [20, 0, 5]] }],
+    ['no up', { ...polygon, up: [0, 0, 0] }],
+    ['no height span', { ...polygon, heights: [1, 1] }],
+    ['a vertex that is no number', { ...polygon, ring: [...ell, [NaN, 0, 0]] }],
+  ])('a polygon with %s is no region', (_, bad) => {
+    expect(normalizeRegion({ min: [0, 0, 0], max: [1, 1, 1], polygon: bad })).toBeNull()
+  })
+
+  it('fits a polygon’s heights to the sparse points inside its outline', () => {
+    const pos = []
+    for (let i = 0; i < 100; i++) pos.push(1 + (i % 5), 1 + (i % 4), 100 + (i % 11))
+    // Outside the outline, and much higher: not counted.
+    for (let i = 0; i < 100; i++) pos.push(30 + (i % 5), 30, 500)
+    const [lo, hi] = polygonHeights(Float64Array.from(pos), { up: [0, 0, 1], ring: ell })
+    expect([lo, hi]).toEqual([97.5, 112.5])
+    expect(polygonHeights(new Float64Array(0), polygon)).toBeNull()
   })
 
   it('tests containment inclusively and masks flat buffers and point objects', () => {

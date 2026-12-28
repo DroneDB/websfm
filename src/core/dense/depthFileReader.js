@@ -34,13 +34,24 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
   const n = w * h * plane.per
   const out = local ? localArray(plane.T, n, { minBytes: limits.localMin }) : new plane.T(n)
   if (!n) return out
-  const decode = plane.decoder(plane.head ? await file.slice(0, plane.head).arrayBuffer() : null)
   const rowBytes = W * plane.bytes,
     rows = Math.max(1, Math.floor(chunkBytes / rowBytes))
+  let decode = null
   for (let v = v0; v <= v1; v += rows) {
     const k = Math.min(rows, v1 - v + 1)
     const from = plane.head + v * rowBytes
-    const chunk = new Uint8Array(await file.slice(from, from + k * rowBytes).arrayBuffer())
+    // The head is read with the rows that follow it: a read of its own takes about as long
+    // as theirs, and a pass reads thousands of planes.
+    const start = v === 0 ? 0 : from
+    const read = new Uint8Array(await file.slice(start, from + k * rowBytes).arrayBuffer())
+    decode ??= plane.decoder(
+      !plane.head
+        ? null
+        : start === 0
+          ? read.buffer.slice(0, plane.head)
+          : await file.slice(0, plane.head).arrayBuffer(),
+    )
+    const chunk = read.subarray(from - start)
     if (w === W) decode(chunk, out, (v - v0) * W * plane.per)
     else
       for (let r = 0; r < k; r++) {
@@ -48,7 +59,7 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
         decode(chunk.subarray(at, at + w * plane.bytes), out, (v - v0 + r) * w * plane.per)
       }
     // Freed now, not at the next collection: fusion reads thousands of planes.
-    chunk.buffer.transfer?.(0)
+    read.buffer.transfer?.(0)
   }
   return out
 }

@@ -10,8 +10,9 @@ const KEYPOINT_BYTES = KP_STRIDE * 4 + 128 + 3
 // Per depth-map pixel: depth (2 bytes), cost (1), normals (3), colour (3), and about a
 // byte for its preview PNG (core/dense/depthMapCodec.js planeBytes).
 const DEPTH_PIXEL_BYTES = 2 + 1 + 3 + 3 + 1
-// Per dense point: position, colour, normal and confidence, and its level-of-detail copy.
-const DENSE_POINT_BYTES = 48
+// Per dense point: position, colour and normal in the cloud's octree (19 B), and the chunk
+// files that stand beside it while it is built.
+const DENSE_POINT_BYTES = 40
 // Per raster cell: a DEM's heights, mask and support with its GeoTIFF and overviews; an
 // orthophoto's RGBA GeoTIFF with overviews, before compression.
 const RASTER_CELL_BYTES = { dem: 4 + 1 + 1 + 4 * 1.34, ortho: 4 * 1.34 }

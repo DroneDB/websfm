@@ -34,10 +34,18 @@ import { PROJECT_FORMAT_MIN, PROJECT_FORMAT_VERSION } from './projectFormat.js'
  * @property {(docs: ProjectDocuments) => ProjectDocuments} migrate
  */
 
-// No steps: until the first public release only the current format opens
-// (core/projectFormat.js).
+// Before the first public release only one earlier format opens (core/projectFormat.js).
 /** @type {FormatMigration[]} */
-export const FORMAT_MIGRATIONS = []
+export const FORMAT_MIGRATIONS = [
+  {
+    from: 1000,
+    note: 'a dense cloud is stored in its octree alone',
+    documents: [],
+    // Nothing to rewrite: a flat cloud is still read, and moves into its octree once that
+    // is built, the new files first.
+    migrate: (docs) => docs,
+  },
+]
 
 /**
  * The steps from version `from` to `to`, in order. Throws when one is missing: a

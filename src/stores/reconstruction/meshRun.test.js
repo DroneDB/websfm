@@ -44,6 +44,7 @@ function setup(extra = {}) {
   const dense = { id: 'd', name: 'Dense', kind: 'dense', count: 1, pos: new Float32Array(3), nrm: new Float32Array(3) }
   const deps = {
     cancelled: (err) => err?.name === 'AbortError',
+    activeRegion: () => null,
     clipToRegion: () => null,
     clouds: ref([dense, { id: 'm', kind: 'mesh' }]),
     denseSummary: ref(null),
@@ -104,9 +105,9 @@ describe('Build Mesh over the pool', () => {
       clouds: ref([kept]),
       meshSources: ref([kept]),
       meshSource: ref(kept),
-      withCloudPoints: (list, use) => {
+      holdCloudPoints: (list, run) => {
         read.push(...list)
-        return use((c) => ({ ...c, ...arrays }))
+        return run(async () => (c) => ({ ...c, ...arrays }))
       },
     })
     await run.generateMesh(budget(12))

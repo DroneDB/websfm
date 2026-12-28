@@ -39,7 +39,9 @@ export function createDense({
   withRegion,
   activeRegion,
   withLodBuildsHeld,
-  withCloudPoints,
+  holdCloudPoints,
+  extractCloudPoints,
+  keepInOctree,
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
   // logged as one, the status back to idle — not an error.
@@ -85,7 +87,8 @@ export function createDense({
     textureForMesh,
     upsertMeshCloud,
     withLodBuildsHeld,
-    withCloudPoints,
+    holdCloudPoints,
+    extractCloudPoints,
   })
   const { densify, densifyParallel } = createFusionRun({
     cancelled,
@@ -102,6 +105,7 @@ export function createDense({
     summary,
     upsertDenseCloud,
     withRegion,
+    keepInOctree,
   })
 
   return {

@@ -34,6 +34,7 @@ export function depthMapSteps({ geomPass = false, filter = true } = {}) {
 export const FUSION_STEPS = [
   { id: 'plan', label: step('plan') },
   { id: 'fuse', label: step('fuse') },
+  { id: 'octree', label: step('octree') },
 ]
 
 /**

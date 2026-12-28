@@ -654,7 +654,8 @@ describe('a step that waits for an octree build to stop', () => {
       model('s2', 2000),
       flat('one', { attributes: classes(1), nrm, pos: new Float32Array([1, 0, 0]) }),
       flat('two', { attributes: classes(1), nrm, pos: new Float32Array([2, 0, 0]) }),
-      flat('built'),
+      // Its build is one the steps need not wait for: it keeps its arrays.
+      flat('built', { derived: true }),
       { ...flat('mesh'), kind: 'mesh', nVerts: 1, idx: new Uint32Array(3) },
     ]
     store.mainSparseId = 's1'

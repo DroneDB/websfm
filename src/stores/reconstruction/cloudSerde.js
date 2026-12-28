@@ -36,7 +36,8 @@ import { isSharedArray, viewAs } from '../../core/bigArray.js'
 // `shared`: the arrays that are in another cloud's sidecars already, left out the same way.
 export function serializeDenseCloud(c, { buffers = true, shared = null } = {}) {
   const N = c.count || 0
-  // A streamed cloud (core/lod/streamed.js): its points live only in its octree.
+  // A cloud without arrays (core/lod/streamed.js: streamed, or kept in its octree): its
+  // points live only in its octree.
   if (!c.pos && c.lod) {
     return {
       id: c.id,
@@ -44,6 +45,7 @@ export function serializeDenseCloud(c, { buffers = true, shared = null } = {}) {
       kind: 'dense',
       createdAt: c.createdAt,
       streamed: true,
+      ...(c.keptInOctree ? { keptInOctree: true } : {}),
       posType: 'f64',
       imported: !!c.imported,
       derived: !!c.derived,
@@ -228,6 +230,7 @@ function deserializeCloudData(c, makeCloudId) {
       ...(Array.isArray(c.basedOn) ? { basedOn: c.basedOn } : {}),
       ...(c.classifiedBy ? { classifiedBy: c.classifiedBy } : {}),
       ...(c.section ? { section: true } : {}),
+      ...(c.keptInOctree ? { keptInOctree: true } : {}),
       count: N,
       pos: null,
       col: null,

@@ -328,18 +328,20 @@ describe('the source of a DEM', () => {
     workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
     const cloud = { id: 'c', kind: 'dense', count: 10, pos: null, keptInOctree: true, lod: {} }
     const extract = vi.fn()
-    const withCloudPoints = vi.fn((list, use) => use((c) => (list.includes(c) ? { ...c, ...flatCloud(10) } : c)))
+    const holdCloudPoints = vi.fn((list, run) =>
+      run(async () => (c) => (list.includes(c) ? { ...c, ...flatCloud(10) } : c)),
+    )
     const { runs } = setup({
       source: { cloud, kind: 'dense', count: cloud.count },
       extract,
       overrides: {
         effectiveFrameSpec: async () => local,
         putRasterProduct: (r) => ({ ...r, name: 'DEM' }),
-        withCloudPoints,
+        holdCloudPoints,
       },
     })
     await runs.generateDem({})
-    expect(withCloudPoints.mock.calls[0][0]).toEqual([cloud])
+    expect(holdCloudPoints.mock.calls[0][0]).toEqual([cloud])
     expect(extract).not.toHaveBeenCalled()
     expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: flatCloud(10).pos, count: 10 })
   })

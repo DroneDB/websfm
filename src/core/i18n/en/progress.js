@@ -203,6 +203,7 @@ export default {
     filter: 'Cross-view filter',
     plan: 'Planning the fusion',
     fuse: 'Fusing the depth maps',
+    octree: 'Storing the point cloud',
     frames: 'Finding the film frames',
     strips: 'Masking the edge strips',
     readText: 'Reading the text',

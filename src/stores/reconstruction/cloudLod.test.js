@@ -4,6 +4,7 @@ import { nextTick, ref } from 'vue'
 const worker = vi.hoisted(() => ({
   buildLod: null,
   extractLod: null,
+  saved: null, // what the store's save saw
   readLodRun: null,
   run: null,
   filesMissing: true,
@@ -63,7 +64,7 @@ function setup(cloud) {
   const store = createCloudLod({
     clouds,
     log,
-    save: vi.fn(),
+    save: vi.fn(() => worker.saved?.(clouds.value)),
     projectId: () => worker.project,
     makeCloudId: () => 'x',
     selectedCloudId: ref(null),
@@ -189,11 +190,93 @@ describe('the arrays of a cloud kept in its octree', () => {
     }
   })
 
+  // A computed cloud whose octree is built still holds the arrays it was made with.
+  it('are read from the octree of a computed cloud, which lets its own arrays go first', async () => {
+    const { clouds, store } = await keptCloud()
+    const [cloud] = clouds.value
+    Object.assign(cloud, { createdAt: 5, pos: pos.slice(), keptInOctree: undefined })
+    cloud.lod = { ...cloud.lod, cloudCreatedAt: 5 }
+    worker.readLodRun = async (input) => (await makeLodOps().readLodRun([input], {})).result
+    try {
+      const got = await store.withCloudPoints([cloud], (pointsOf) => pointsOf(cloud))
+      expect(clouds.value[0]).toMatchObject({ pos: null, keptInOctree: true })
+      // The same points, in the order of the octree's nodes.
+      expect(got.pos).toHaveLength(3 * n)
+      expect(got.pos).not.toEqual(pos)
+    } finally {
+      reset()
+    }
+  })
+
   it('are those of the cloud itself where it holds them, without a wait', () => {
-    const { clouds, store } = setup({ id: 'c', kind: 'dense', count: 2, pos: new Float32Array(6), lod })
+    const imported = { id: 'c', kind: 'dense', imported: true, count: 2, pos: new Float32Array(6), lod }
+    const { clouds, store } = setup(imported)
     let got = null
     store.withCloudPoints([clouds.value[0]], (pointsOf) => (got = pointsOf(clouds.value[0])))
     expect(got).toBe(clouds.value[0])
+  })
+})
+
+describe('a computed dense cloud', () => {
+  const computed = (extra) => ({
+    id: 'c',
+    name: 'Dense',
+    kind: 'dense',
+    createdAt: 5,
+    count: 2,
+    pos: new Float32Array(6),
+    col: new Uint8Array(6),
+    nrm: new Float32Array(6),
+    ...extra,
+  })
+  // The store as a save sees it: whether the cloud still had its arrays.
+  function kept() {
+    const saved = []
+    worker.run = new AbortController()
+    worker.filesMissing = false
+    worker.saved = (clouds) => saved.push(!!clouds[0].pos)
+    worker.buildLod = vi.fn(async () => ({
+      points: 2,
+      nodeCount: 1,
+      levels: 1,
+      layout: { normals: true, attributes: [] },
+      dataFile: 'c.lod',
+      hierarchyFile: 'c.hier',
+    }))
+    return saved
+  }
+  const reset = () => Object.assign(worker, { filesMissing: true, saved: null })
+
+  it.each([
+    ['is kept in its octree alone once that holds it', {}, true],
+    ['keeps its arrays when it was imported', { imported: true }, false],
+    ['keeps its arrays when it is an edit of another', { derived: true }, false],
+  ])('%s', async (_, extra, lets) => {
+    const saved = kept()
+    try {
+      const { clouds, store } = setup(computed(extra))
+      expect(await store.keepInOctree('c')).toBe(lets)
+      expect(!clouds.value[0].pos).toBe(lets)
+      expect(clouds.value[0].keptInOctree).toBe(lets || undefined)
+      expect(clouds.value[0].nrm === undefined).toBe(lets)
+      // Saved once, as it is kept: never with the arrays it has let go.
+      expect(saved).toEqual(lets ? [false] : [])
+      expect(worker.buildLod).toHaveBeenCalledTimes(lets ? 1 : 0)
+    } finally {
+      reset()
+    }
+  })
+
+  it('that an opened project brings in flat files moves into an octree in the background', async () => {
+    const saved = kept()
+    try {
+      const { clouds } = setup({ id: 'none', kind: 'sparse' })
+      clouds.value = [computed()]
+      await vi.waitFor(() => expect(clouds.value[0].pos).toBeNull())
+      expect(saved).toEqual([false])
+    } finally {
+      reset()
+    }
   })
 })
 

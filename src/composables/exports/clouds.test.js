@@ -3,7 +3,13 @@ import { expect, it, vi } from 'vitest'
 import { cloudFileBlob, createCloudExports } from './clouds.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
 
-const store = vi.hoisted(() => ({ buildCloudLod: null, exportCloudTiles: null, whenLodMayBuild: null }))
+const store = vi.hoisted(() => ({
+  buildCloudLod: null,
+  exportCloudTiles: null,
+  whenLodMayBuild: null,
+  // Every cloud here has its arrays.
+  withCloudPoints: (_, use) => use((cloud) => cloud),
+}))
 const worker = vi.hoisted(() => ({ exportPointTiles: null, exportCloudFile: null }))
 vi.mock('../../workers/computeClient.js', async (original) => ({
   ...(await original()),

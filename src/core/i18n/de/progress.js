@@ -196,6 +196,7 @@ export default {
     filter: 'Filter über Ansichten',
     plan: 'Fusion wird geplant',
     fuse: 'Tiefenkarten werden fusioniert',
+    octree: 'Punktwolke wird gespeichert',
     frames: 'Filmrahmen werden gesucht',
     strips: 'Randstreifen werden maskiert',
     readText: 'Text wird gelesen',

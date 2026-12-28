@@ -114,12 +114,17 @@ function logExportFrame(log, what, frame) {
 // for a download or a publication. `region`: keep only the points inside it (null: all).
 // `signal`: ends a wait for the cloud's octree. → Blob
 export async function cloudFileBlob(cloud, options, context) {
-  // A cloud kept in its octree alone is read for the file, unless the file is written from
-  // the octree anyway: the writers of the arrays do what the octree's cannot.
-  if (isKeptInOctree(cloud) && !writtenFromOctree(cloud, options.format, options.downsampleCell ?? 0))
-    return useReconstructionStore().withCloudPoints([cloud], (pointsOf) =>
-      cloudFileBlob(pointsOf(cloud), options, context),
-    )
+  // A dense cloud's points are taken for the whole of the writing (read from its octree
+  // where it holds none), unless the file is written from the octree anyway: the writers of
+  // the arrays do what the octree's cannot.
+  if (cloud.kind !== 'dense' || writtenFromOctree(cloud, options.format, options.downsampleCell ?? 0))
+    return writeCloudFile(cloud, options, context)
+  return useReconstructionStore().withCloudPoints([cloud], (pointsOf) =>
+    writeCloudFile(pointsOf(cloud), options, context),
+  )
+}
+
+async function writeCloudFile(cloud, options, context) {
   const { format, includeColor, applyGeoref, downsampleCell = 0, excludeClasses = [], region = null } = options
   const { exportSimilarity, log, signal = null } = context
   const filtering = excludeClasses.length > 0 || !!region

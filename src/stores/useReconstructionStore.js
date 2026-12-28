@@ -708,7 +708,9 @@ export const useReconstructionStore = registerProjectStore(
       activeRegion,
       // Created just below; resolved when a mesh run starts.
       withLodBuildsHeld: (...args) => withLodBuildsHeld(...args),
-      withCloudPoints: (...args) => withCloudPoints(...args),
+      holdCloudPoints: (...args) => holdCloudPoints(...args),
+      extractCloudPoints: (...args) => extractCloudPoints(...args),
+      keepInOctree: (...args) => keepInOctree(...args),
     })
 
     // Level-of-detail octrees of big clouds (reconstruction/cloudLod.js).
@@ -720,6 +722,8 @@ export const useReconstructionStore = registerProjectStore(
       importCopcCloud,
       extractCloudPoints,
       withCloudPoints,
+      holdCloudPoints,
+      keepInOctree,
       exportCloudLod,
       exportCloudTiles,
       editStreamedCloud,
@@ -893,7 +897,7 @@ export const useReconstructionStore = registerProjectStore(
       sparseCameras,
       withPreviewUrl,
       extractCloudPoints,
-      withCloudPoints,
+      holdCloudPoints,
       validGeoref,
       clouds,
       withLodBuildsHeld,

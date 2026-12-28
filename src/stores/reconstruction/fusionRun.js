@@ -28,6 +28,7 @@ import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
 import { pluralize } from '../../core/textFormat.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
+import { progressShare } from '../../core/runSteps.js'
 import { withMemoryStep, showRefusal, pageHeld } from '../memory.js'
 
 export function createFusionRun({
@@ -45,6 +46,8 @@ export function createFusionRun({
   summary,
   upsertDenseCloud,
   withRegion,
+  // Keeps a cloud in its octree alone (cloudLod.js): builds the octree and lets the arrays go.
+  keepInOctree = async () => false,
 }) {
   // A buffer the browser refused (it arrives from the worker as a plain message) says
   // why and what to change; anything else as it is.
@@ -248,8 +251,25 @@ export function createFusionRun({
   // `heldWithin`: a budget that is one step's working memory has never been fusion's alone.
   // A cloud past the buffer pool sits in the same memory as the one it replaces, and a
   // plan with the whole value beside a 95 M-point cloud peaked at 17.7 GB.
-  const densify = (settings = {}, onProgress) =>
-    withMemoryStep('dense', settings, { source: 'Dense', heldWithin: true }, (step) => runDensify(step, onProgress))
+  // The fusion's share of the bar; the octree, the step's last part, takes the rest.
+  const FUSION_SHARE = 0.75
+
+  // The dense cloud is stored once, in its octree, so building it is part of this step:
+  // what reads the cloud next cannot wait for it. It starts once the fusion's memory is
+  // released.
+  const densify = async (settings = {}, onProgress) => {
+    const done = await withMemoryStep('dense', settings, { source: 'Dense', heldWithin: true }, (step) =>
+      runDensify(step, progressShare(onProgress, 0, FUSION_SHARE)),
+    )
+    if (typeof done !== 'function') return done
+    try {
+      await done(progressShare(onProgress, FUSION_SHARE, 1 - FUSION_SHARE, 'octree'))
+    } catch (err) {
+      if (!cancelled(err, 'Dense cloud', 'Dense')) throw err
+      // The cloud is made: it is saved as it is, and gets its octree in the background.
+      await save()
+    }
+  }
 
   // A plan that does not fit says what it needs (the plan logged the details).
   function refusedForMemory(step, { needBytes, availableBytes }) {
@@ -264,14 +284,22 @@ export function createFusionRun({
       sparse = mainSparseCloud.value
     const stillCurrent = () => projectId === projects.currentProjectId && sparse === mainSparseCloud.value
     const tRun = performance.now()
-    // The run's closing line (docs/conventions.md ▸ The console).
-    const closing = (cloud, nMaps) =>
+    // What is left of the run once the cloud is made, as a function that densify calls
+    // outside the fusion's memory: the octree, the run's closing line (docs/conventions.md
+    // ▸ The console) and the save.
+    const finisher = (cloud, nMaps, runSummary) => async (onOctreeProgress) => {
+      await keepInOctree(cloud.id, onOctreeProgress)
       log(
         `Dense cloud "${cloud.name}": ${cloud.count.toLocaleString('en')} points from ` +
           `${pluralize(nMaps, 'depth map')} in ${((performance.now() - tRun) / 1000).toFixed(1)} s`,
         'success',
         'Dense',
       )
+      // The wall clock of the whole run (the Quality Report's run strip).
+      denseSummary.value = runSummary ? { ...runSummary, wallMs: performance.now() - tRun } : null
+      reconStatus.value = 'done'
+      await save()
+    }
     let input
     try {
       input = await depthMapInput()
@@ -364,11 +392,8 @@ export function createFusionRun({
           return
         }
         if (done.refused) return refusedForMemory(step, done.refused)
-        closing(upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain }), maps.length)
-        // The wall clock of the whole run (the Quality Report's run strip).
-        denseSummary.value = { ...done.summary, wallMs: performance.now() - tRun }
-        reconStatus.value = 'done'
-        await save()
+        const cloud = upsertDenseCloud(done.cloud, { replace: !!settings.replaceMain })
+        return finisher(cloud, maps.length, done.summary)
       } catch (err) {
         // Whatever the slab workers still hold goes back to the tab before the next step.
         releaseIdleWorkers()
@@ -410,10 +435,7 @@ export function createFusionRun({
       if (refused) return refusedForMemory(step, refused)
       // The worker returns the cloud already split (Float32 pos, Uint8 col, Float32
       // world-space normals for the Poisson mesh), assembled from its fusion slabs.
-      closing(upsertDenseCloud(cloud, { replace: !!settings.replaceMain }), maps.length)
-      denseSummary.value = dSummary ?? null
-      reconStatus.value = 'done'
-      await save()
+      return finisher(upsertDenseCloud(cloud, { replace: !!settings.replaceMain }), maps.length, dSummary)
     } catch (err) {
       if (!stillCurrent()) return
       // The buffers were transferred out; if the worker failed before returning them

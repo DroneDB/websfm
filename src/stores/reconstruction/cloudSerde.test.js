@@ -376,6 +376,17 @@ describe('dense cloud round trip', () => {
   })
 })
 
+describe('a dense cloud kept in its octree', () => {
+  it('saves no arrays, and comes back as one kept in its octree', () => {
+    const lod = { dataFile: 'd.lod', hierarchyFile: 'd.hier', points: 2 }
+    const cloud = { id: 'd', name: 'Dense', kind: 'dense', createdAt: 1, count: 2, pos: null, col: null, lod }
+    const saved = serializeCloud({ ...cloud, keptInOctree: true })
+    expect(saved.buffers.pos ?? null).toBeNull()
+    const back = deserializeCloud(saved, makeCloudId)
+    expect(back).toMatchObject({ pos: null, keptInOctree: true, lod, count: 2 })
+  })
+})
+
 describe('mesh cloud round trip', () => {
   const mesh = {
     id: 'm1',

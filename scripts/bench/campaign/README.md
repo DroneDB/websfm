@@ -225,7 +225,8 @@ A `time` campaign samples only the machine (throttling, temperatures, clocks), s
 resource fields are `null`: reading a browser's memory takes a lock in the process that is
 being timed. `memory` campaigns give them; `quality` campaigns sample nothing.
 
-The record also has `driver` and `followApp`, and in `environment` the locked clock, the lowest
+The record also has `driver` and `followApp`, and in `environment` how the page got the
+photos (`photoSource`, [../README.md](../README.md#the-run-record)), the locked clock, the lowest
 and highest clock seen (`gpuClockSeenMHz`) and whether the GPU held it while it worked
 (`gpuClockHeld`).
 

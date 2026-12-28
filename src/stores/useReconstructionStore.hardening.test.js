@@ -13,6 +13,7 @@ import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
+import { buildLocalFrame } from '../core/products/projection.js'
 import { toasts } from '../composables/useToasts.js'
 import { useLog } from '../composables/useLog.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
@@ -1037,24 +1038,61 @@ describe('saved depth maps whose files are gone', () => {
   })
 
   // With a Region: cameras along x that look at z = 5, 'c' far off, and a box they see or not.
-  const box = (x) => ({ min: [0, -0.5, 4], max: [x, 0.5, 6] })
-  it.each([
-    ['the same Region goes on with the rest', box(1), [['b']]],
-    ['another Region starts again', box(101), [uuids]],
-  ])('a stopped run continued with %s', async (_, then, expected) => {
-    const at = (x) => ({ ...structuredClone(pose), t: [-x, 0, 0], K: { fx: 100, fy: 100, cx: 50, cy: 50 } })
-    const cameras = new Map(uuids.map((uuid, i) => [uuid, at([0, 1, 100][i])]))
-    store.clouds = [{ ...store.clouds[0], cameras }]
-    store.setRegion(box(1))
-    await store.computeDepthMaps(settings)
-    // Only the photos that see it get a map; every photo stays a source.
-    expect([computed, inputs[0].images.length, journals[0].total]).toEqual([[['a', 'b']], 3, 2])
-    const stopped = { ...journals[0], done: structuredClone(store.depthMapsMeta).slice(0, 1) }
-    await opfs.removeProjectFile('depth', 'depthmaps/index.json')
-    computed.length = 0
-    store.setRegion(then)
-    await store.computeDepthMaps(settings, null, { resume: stopped })
-    expect(computed).toEqual(expected)
+  describe('with a Region', () => {
+    const box = (x) => ({ min: [0, -0.5, 4], max: [x, 0.5, 6] })
+    beforeEach(() => {
+      const at = (x) => ({ ...structuredClone(pose), t: [-x, 0, 0], K: { fx: 100, fy: 100, cx: 50, cy: 50 } })
+      const cameras = new Map(uuids.map((uuid, i) => [uuid, at([0, 1, 100][i])]))
+      store.clouds = [{ ...store.clouds[0], cameras }]
+      store.setRegion(box(1))
+    })
+
+    it('makes and keeps the maps of the photos that see it, and records it', async () => {
+      // A preview of an earlier run of the photo that does not see it.
+      useImagesStore().images[2].hasDepthRecord = true
+      await store.computeDepthMaps(settings)
+      // Every photo stays a source.
+      expect([computed, inputs[0].images.length, journals[0].total]).toEqual([[['a', 'b']], 3, 2])
+      expect(inputs[0].settings.region).toMatchObject(box(1))
+      expect(store.depthSummary.region.key).toEqual(expect.any(String))
+      expect(useImagesStore().images[2].hasDepthRecord).toBe(false)
+      // All kept is all of those that see it.
+      expect(await store.computeDepthMaps(settings)).toEqual({ unchanged: true })
+      // Another Region: the maps are made again.
+      store.setRegion(box(101))
+      await store.computeDepthMaps(settings)
+      expect(computed).toEqual([['a', 'b'], uuids])
+    })
+
+    it.each([
+      ['the same Region goes on with the rest', box(1), [['b']]],
+      ['another Region starts again', box(101), [uuids]],
+    ])('continues a stopped run: %s', async (_, then, expected) => {
+      await store.computeDepthMaps(settings)
+      const stopped = { ...journals[0], done: structuredClone(store.depthMapsMeta).slice(0, 1) }
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      computed.length = 0
+      store.setRegion(then)
+      await store.computeDepthMaps(settings, null, { resume: stopped })
+      expect(computed).toEqual(expected)
+    })
+
+    it.each([
+      ['removed', null, '1 photo'],
+      ['enlarged', box(101), '1 photo'],
+      ['made smaller', box(0.5), null],
+    ])('says at fusion which photos have no map once the Region is %s', async (_, then, missing) => {
+      await store.computeDepthMaps(settings)
+      if (then) store.setRegion(then)
+      else store.clearRegion()
+      const from = useLog().entries.value.length
+      await store.densify({})
+      const said = useLog()
+        .entries.value.slice(from)
+        .map((e) => e.message)
+        .filter((m) => m.includes('no depth map, as'))
+      expect(said.map((m) => m.match(/\d+ photos?/)[0])).toEqual(missing ? [missing] : [])
+    })
   })
 
   it('measures a photo that has sources, though most have none', async () => {
@@ -1318,4 +1356,36 @@ it('retries a failed save with the model as it is, also where a file it would re
     [4, 5, 6],
   ])
   vi.unstubAllGlobals()
+})
+
+// The Region's outline stands along the same up as the local frame of the products.
+describe('the up of the model without a georeference', () => {
+  const unit = (v) => v.map((x) => x / Math.hypot(...v))
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+  // A camera at C that looks `deg` off the vertical, flying along +x.
+  const camera = (C, deg) => {
+    const z = [0, Math.sin((deg * Math.PI) / 180), -Math.cos((deg * Math.PI) / 180)]
+    const x = [1, 0, 0]
+    const R = [x, cross(z, x), z].map(unit)
+    return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K: { fx: 1, fy: 1, cx: 1, cy: 1 } }
+  }
+  const strip = (n, deg) => Array.from({ length: n }, (_, i) => camera([i * 9, 0, 10], deg))
+
+  it.each([
+    ['mostly oblique photos', [...strip(12, 60), ...strip(4, 2)]],
+    ['oblique photos only', strip(12, 60)],
+  ])('is that of the products for %s', (_, list) => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const points = SparsePoints.fromRecords(
+      Array.from({ length: 400 }, (_, i) => ({ x: (i % 20) * 6, y: Math.floor(i / 20) * 3, z: (i % 7) / 20 })),
+    )
+    const cameras = new Map(list.map((cam, i) => [`c${i}`, cam]))
+    store.clouds = [{ id: 's', kind: 'sparse', name: 'Sparse cloud', createdAt: 1, cameras, points }]
+    store.mainSparseId = 's'
+    const up = buildLocalFrame(list, points).up
+    store.modelUp().forEach((v, k) => expect(v).toBeCloseTo(up[k], 6))
+    expect(up[2]).toBeGreaterThan(0.99)
+  })
 })

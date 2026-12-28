@@ -98,20 +98,19 @@ describe('photos that see a region', () => {
   })
 
   // A nadir photo 100 up: the area's surface is between 99 and 101 along its axis.
+  const away = square.map(([x, y]) => [x + 900, y, 0])
   it.each([
-    ['as it was where the region holds it', square, [99.5, 100.5], [99.5, 100.5]],
-    ['cut to the region where the background is far behind', square, [99.5, 500], [99.5, 101]],
-    ['cut to the region on both sides', square, [50, 500], [99, 101]],
-    ['as it was where the two do not meet', square, [200, 500], [200, 500]],
-    [
-      'as it was where the view does not hold the region',
-      square.map(([x, y]) => [x + 900, y, 0]),
-      [90, 110],
-      [90, 110],
-    ],
-  ])('leaves a depth search %s', (_, ring, range, expected) => {
+    ['as it was where the region holds it', square, [99.5, 100.5], null, [99.5, 100.5]],
+    ['cut to the region where the background is far behind', square, [99.5, 500], null, [99.5, 101]],
+    ['cut to the region on both sides', square, [50, 500], null, [99, 101]],
+    // The few points of the area lie in front of the photo's own range.
+    ['widened to the points inside, then cut', square, [200, 500], [99.2, 100.8], [99.2, 101]],
+    ['widened to the points inside past its own', square, [99.5, 100], [99.2, 100.8], [99.2, 100.8]],
+    ['as it was where the region holds none of it', square, [200, 500], null, [200, 500]],
+    ['as it was where the view does not hold the region', away, [90, 110], null, [90, 110]],
+  ])('leaves a depth search %s', (_, ring, range, inside, expected) => {
     const image = nadir(50, 50)
-    const got = regionDepthRange(prism(ring, [-1, 1]), image, image.K, 1000, 800, range)
+    const got = regionDepthRange(prism(ring, [-1, 1]), image, image.K, 1000, 800, range, inside)
     got.forEach((v, k) => expect(v).toBeCloseTo(expected[k], 9))
   })
 

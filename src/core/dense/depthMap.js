@@ -7,7 +7,7 @@ import { computeDepthMap, planeCosts } from '../sfm/reconstruction.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { normalizeRegion } from '../products/region.js'
 import { viewIndex } from './sparseInput.js'
-import { regionDepthRange } from './regionPhotos.js'
+import { regionDepthRange, positionsInRegion } from './regionPhotos.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { levelPerturbStarts } from './refineSchedule.js'
 import { cameraCenter, triangulationAngle, toScaledPx } from '../sfm/geometry.js'
@@ -140,13 +140,23 @@ export function depthRangeOf(depths) {
 }
 
 // The depth search of one reference and the number of sparse points it came from: the range
-// of the points the photo sees (seedDepthFromSparse), which a Region cuts to the depths at
-// which the view holds it (regionPhotos.js regionDepthRange).
+// of the points the photo sees (seedDepthFromSparse); with a Region, widened by that of the
+// points inside it and cut to the depths at which the view holds it (regionPhotos.js
+// regionDepthRange).
 function depthSearch(cam, pos, ref, regionSetting) {
   const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
   const region = normalizeRegion(regionSetting)
   if (!region || !(depthMax > depthMin)) return { depthMin, depthMax, seeded }
-  const [near, far] = regionDepthRange(region, cam, ref.K, ref.width, ref.height, [depthMin, depthMax])
+  const inside = seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
+  const [near, far] = regionDepthRange(
+    region,
+    cam,
+    ref.K,
+    ref.width,
+    ref.height,
+    [depthMin, depthMax],
+    inside.depthMax > inside.depthMin ? [inside.depthMin, inside.depthMax] : null,
+  )
   return { depthMin: near, depthMax: far, seeded }
 }
 

@@ -28,11 +28,9 @@ import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
 import { pluralize } from '../../core/textFormat.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
-import { photosWithoutMaps } from '../../core/dense/regionPhotos.js'
 import { withMemoryStep, showRefusal, pageHeld } from '../memory.js'
 
 export function createFusionRun({
-  activeRegion,
   cancelled,
   denseSummary,
   depthMapInput,
@@ -42,6 +40,7 @@ export function createFusionRun({
   loadDepthIndexIntoMeta,
   log,
   mainSparseCloud,
+  photosWithoutDepthMap,
   projects,
   reconStatus,
   save,
@@ -289,11 +288,15 @@ export function createFusionRun({
       return
     }
     // Maps made for a Region leave out the photos that did not see it.
-    const without = photosWithoutMaps(depthSummary?.value?.region, activeRegion?.() ?? null)
+    const without =
+      photosWithoutDepthMap?.(
+        depthSummary?.value?.region,
+        input.maps.map((m) => m.uuid),
+      ) ?? 0
     if (without)
       log(
-        `Dense cloud: ${pluralize(without, 'photo')} got no depth map because the depth maps were made for ` +
-          'another region; build the depth maps again to cover all of this one',
+        `Dense cloud: ${pluralize(without, 'photo')} of the area to cover ${without === 1 ? 'has' : 'have'} no depth ` +
+          'map, as the depth maps were made for another region; build the depth maps again',
         'warn',
         'Dense',
       )

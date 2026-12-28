@@ -51,26 +51,27 @@ export function createDense({
   }
   // Depth maps, meshing and fusion,
   // each in its own file beside this one.
-  const { computeDepthMaps, depthCameraKeys, depthPhotoCount, filterSavedDepthMaps } = createDepthRun({
-    activeRegion,
-    areaSuggestion,
-    beginStreamedDepthMaps,
-    cancelled,
-    depthMaps,
-    depthMapsMeta,
-    depthSummary,
-    images,
-    imagesStore,
-    isPersisting,
-    log,
-    mainSparseCloud,
-    persistDepthMaps,
-    projects,
-    reconStatus,
-    sensors,
-    summary,
-    withRegion,
-  })
+  const { computeDepthMaps, depthCameraKeys, depthPhotoCount, photosWithoutDepthMap, filterSavedDepthMaps } =
+    createDepthRun({
+      activeRegion,
+      areaSuggestion,
+      beginStreamedDepthMaps,
+      cancelled,
+      depthMaps,
+      depthMapsMeta,
+      depthSummary,
+      images,
+      imagesStore,
+      isPersisting,
+      log,
+      mainSparseCloud,
+      persistDepthMaps,
+      projects,
+      reconStatus,
+      sensors,
+      summary,
+      withRegion,
+    })
   const { generateMesh, meshDepthInputs } = createMeshRun({
     activeRegion,
     cancelled,
@@ -88,7 +89,6 @@ export function createDense({
     withLodBuildsHeld,
   })
   const { densify, densifyParallel } = createFusionRun({
-    activeRegion,
     cancelled,
     denseSummary,
     depthMapInput,
@@ -98,6 +98,7 @@ export function createDense({
     loadDepthIndexIntoMeta,
     log,
     mainSparseCloud,
+    photosWithoutDepthMap,
     projects,
     reconStatus,
     save,

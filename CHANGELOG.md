@@ -41,7 +41,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
-- **A Region no longer loses detail near its border.** Depth Maps searched only the depth range of the tie points inside the Region, which cut off tree canopies near its edge and left some photos there without a map. It now searches the depths at which a photo's view holds the Region.
+- **A Region no longer loses detail near its border.** Depth Maps searched only the depth range of the tie points inside the Region, which cut off tree canopies near its edge and left some photos there without a map. It now searches the depth range of all the points a photo sees, widened by that of its points inside the Region, as far as the Region reaches. A DEM of a Region takes all the points inside it, without trimming its corners as the dense core did.
 - **Intermediate files are deleted only once the results are saved.** After a workflow, the depth maps and descriptors could be deleted while the orthophoto made from them was still being written, or although it could not be saved. They now stay until it is.
 - **Retry saves what the project holds now.** After a failed save, **Retry** could bring back a DEM or orthophoto that was deleted meanwhile, or say that the clouds were saved when they were not.
 - **A stopped matching run continues where it detects photos again.** Match Features detects some photos again at full size, or turned, and matches their pairs again. When the tab closed or crashed meanwhile, those pairs were gone and stayed so.

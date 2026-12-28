@@ -62,7 +62,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
-import { photosSeeingRegion, mapsToMake, regionKey } from '../../core/dense/regionPhotos.js'
+import { photosSeeingRegion, mapsToMake, regionKey, photosWithoutMap } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
@@ -211,6 +211,14 @@ export function createDepthRun({
   // saved index (the depth dialog's effect line).
   function depthCameraKeys() {
     return Object.fromEntries(posedPhotos().map((photo) => [photo.uuid, depthCameraKey(photo)]))
+  }
+  // How many photos that see the present Region (every photo without one) have no map in
+  // `uuids`, where the maps were made for another Region (`made`: the depth summary's
+  // record, absent for maps made without one); else 0.
+  function photosWithoutDepthMap(made, uuids) {
+    const region = activeRegion()
+    if (!made || made.key === regionKey(region)) return 0
+    return photosWithoutMap(posedPhotos(), region, new Set(uuids))
   }
   // How many photos a run gives a map, for the dialog's effect lines: with a Region, those
   // that see it.
@@ -396,9 +404,11 @@ export function createDepthRun({
         )
         log(`Applying self-calibrated distortion from the sparse run — ${parts.join('; ')}`, 'info', 'Dense')
       }
+      // The Region, read once: the photos, the keys and both passes of this run go by it,
+      // also where it is changed while the run is under way.
+      const { region } = withRegion({})
       // The photos that get a map. With a Region, those that cannot see it get none; every
       // photo stays a source view (core/dense/regionPhotos.js).
-      const region = activeRegion()
       const inView = region ? photosSeeingRegion(inputImages, region) : null
       const seeing = inView && inView.length < inputImages.length ? inView : null
       // Their indices into `inputImages`: what the estimates, the passes and the counts are of.
@@ -1079,7 +1089,7 @@ export function createDepthRun({
         pass1 = await runDepthMaps(
           inputImages,
           sparse,
-          withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: !!run }),
+          { ...settings, region, gpu: depthGpu.limits, streamMaps: !!run },
           withPhase(offset(saved1.size), 'pass1'),
           run
             ? (m, ack) => {
@@ -1131,7 +1141,7 @@ export function createDepthRun({
             const pass2 = await runDepthMaps(
               inputImages,
               sparse,
-              withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: true }),
+              { ...settings, region, gpu: depthGpu.limits, streamMaps: true },
               withPhase(offset(saved2.size), 'pass2'),
               (m, ack) => {
                 takePreview(m)
@@ -1229,10 +1239,16 @@ export function createDepthRun({
           ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: nMaps - keptUuids.size }),
           ...(vramTilePx && { settings: { ...stageSummary.settings, tilePx: vramTilePx } }),
         }
+      // With the Region the maps were made for: fusion says when it has changed since.
       depthSummary.value =
-        stageSummary && notSeeing
-          ? { ...stageSummary, region: { key: regionKey(region), skipped: notSeeing } }
-          : stageSummary
+        stageSummary && region ? { ...stageSummary, region: { key: regionKey(region) } } : stageSummary
+      // A photo that does not see the Region has no map now: its preview of an earlier run goes.
+      for (const photo of inputImages) {
+        const im = imgByUuid.get(photo.uuid)
+        if (inRun.has(photo.uuid) || !(im?.depth || im?.hasDepthRecord)) continue
+        imagesStore.updateDepth(im.id, null, { quiet: true, persistSync: false })
+        previews++
+      }
       if (previews && isPersisting()) imagesStore.save()
       if (anyMade) {
         const plan = {
@@ -1550,5 +1566,5 @@ export function createDepthRun({
     )
   }
 
-  return { computeDepthMaps, depthCameraKeys, depthPhotoCount, filterSavedDepthMaps }
+  return { computeDepthMaps, depthCameraKeys, depthPhotoCount, photosWithoutDepthMap, filterSavedDepthMaps }
 }

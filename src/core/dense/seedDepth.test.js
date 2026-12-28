@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { seedDepthFromSparse } from './depthMap.js'
+import { seedDepthFromSparse, depthMapForImage } from './depthMap.js'
 
 // A camera at the origin looking down +z (x = R·X + t, R = I, t = 0), 100 × 80 px.
 const cam = {
@@ -37,5 +37,31 @@ describe('seedDepthFromSparse', () => {
     // 5th 10.5, 95th 19.5, padded by a quarter of the spread (2.25) either side.
     expect(depthMin).toBeCloseTo(8.25, 6)
     expect(depthMax).toBeCloseTo(21.75, 6)
+  })
+})
+
+describe('the depth search with a region', () => {
+  // A subject of 3 % of the points 10 to 12 ahead, before a background at 60 to 100: the
+  // photo's own percentiles leave the subject out.
+  it('reaches a subject that the points behind it outnumber', async () => {
+    const points = []
+    for (let i = 0; i < 97; i++) {
+      const z = 60 + (40 * i) / 96
+      points.push((((i % 9) - 4) * z) / 20, (((i % 7) - 3) * z) / 20, z)
+    }
+    points.push(0, 0, 10, 0.1, 0, 11, 0, 0.1, 12)
+    const pos = Float64Array.from(points)
+    expect(seedDepthFromSparse(cam, pos, 100, 80).depthMin).toBeGreaterThan(12)
+    let searched
+    const kernel = async (gray, w, h, K, sources, opts) => {
+      searched = [opts.depthMin, opts.depthMax]
+      return { depth: new Float32Array(w * h), cost: new Float32Array(w * h), w, h }
+    }
+    const ref = { gray: new Uint8Array(100 * 80), width: 100, height: 80, K: cam.K, cam }
+    const region = { min: [-2, -2, 9], max: [2, 2, 13] }
+    await depthMapForImage(ref, [], pos, { region, planarPrior: false }, kernel)
+    expect(searched[0]).toBeLessThanOrEqual(10)
+    expect(searched[1]).toBeGreaterThanOrEqual(12)
+    expect(searched[1]).toBeLessThanOrEqual(13)
   })
 })

@@ -9,7 +9,7 @@
 // photo that fails this has no pixel whose point can lie in the region, so it adds nothing
 // to a cloud cut to the region and no view of it can confirm or reject a point there.
 
-import { regionFaces, regionCopy, regionContains } from '../products/region.js'
+import { regionFaces, regionContains, regionDepthShape } from '../products/region.js'
 import { journalKey } from '../runJournal.js'
 import { fisheyeCanvas } from '../products/undistort.js'
 import { hasDistortion } from '../sfm/distortion.js'
@@ -78,19 +78,36 @@ function depthsInView(region, faces, { R, t }, sides) {
   return [regionContains(region, ...C) ? 0 : near, far]
 }
 
+/** The positions (flat xyz) inside a region. */
+export function positionsInRegion(pos, region) {
+  const out = new Float64Array(pos.length)
+  let n = 0
+  for (let i = 0; i < pos.length; i += 3) {
+    if (!regionContains(region, pos[i], pos[i + 1], pos[i + 2])) continue
+    out.set([pos[i], pos[i + 1], pos[i + 2]], n)
+    n += 3
+  }
+  return out.subarray(0, n)
+}
+
 /**
- * The depth search of one map with a Region: `range` [min, max], the photo's own from its
- * sparse points, cut to the depths at which its view (`cam` { R, t }, intrinsics `K` of
- * the `width` × `height` raster) holds the region. A surface inside the region is never
- * cut off, and a range that lies inside those depths is left as it was, so its map is the
- * one made without a region. `range` as it is when the two do not meet.
+ * The depth search of one map with a Region. `range` [min, max] is the photo's own, from
+ * all its sparse points, and `inside` that of its points inside the region (null: too few
+ * for one). The search is the two together, cut to the depths at which the view (`cam`
+ * { R, t }, intrinsics `K` of the `width` × `height` raster) holds the region. The range of
+ * the points inside counts because a few of them in front of much else lie outside the
+ * photo's own range. A depth that both ranges leave out stays out; where the region holds
+ * none of the two together, they are searched as they are. A range that lies inside the
+ * region's depths, with the points inside within it, stays as it was, so its map is the
+ * one made without a region.
  */
-export function regionDepthRange(region, cam, K, width, height, range) {
+export function regionDepthRange(region, cam, K, width, height, range, inside = null) {
+  const both = inside ? [Math.min(range[0], inside[0]), Math.max(range[1], inside[1])] : range
   const held = depthsInView(region, regionFaces(region), cam, viewSides({ K, width, height }, VIEW_MARGIN))
-  if (!held) return range
-  const near = Math.max(range[0], held[0]),
-    far = Math.min(range[1], held[1])
-  return far > near ? [near, far] : range
+  if (!held) return both
+  const near = Math.max(both[0], held[0]),
+    far = Math.min(both[1], held[1])
+  return far > near ? [near, far] : both
 }
 
 /**
@@ -119,11 +136,13 @@ export function mapsToMake(images, seeing, saved) {
 }
 
 /** What a run journal and the depth summary know a region by; null for no region. */
-export const regionKey = (region) => (region ? journalKey(regionCopy(region)) : null)
+export const regionKey = (region) => (region ? journalKey(regionDepthShape(region)) : null)
 
 /**
- * How many photos have no depth map because the maps were made for another Region than
- * the one that applies now (`region`, or null): `made` is the depth summary's record,
- * { key, skipped } (null or absent: every photo has one).
+ * How many of `images` see the region that applies now (`region`; null: all of them) and
+ * have no depth map (`mapped`: the uuids that have one).
  */
-export const photosWithoutMaps = (made, region) => (made && made.key !== regionKey(region) ? made.skipped : 0)
+export function photosWithoutMap(images, region, mapped) {
+  const seeing = region ? photosSeeingRegion(images, region) : images.map((_, i) => i)
+  return seeing.filter((i) => !mapped.has(images[i].uuid)).length
+}

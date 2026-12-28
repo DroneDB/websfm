@@ -14,7 +14,7 @@ import { journalKey } from '../runJournal.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
-import { regionCopy } from '../products/region.js'
+import { regionDepthShape } from '../products/region.js'
 
 // Settings that only say where and how fast the maps are computed, not what they are.
 const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
@@ -39,7 +39,7 @@ export function depthRunShape(
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
     sceneType,
     ...(vramTilePx > 0 && { tilePx: vramTilePx }),
-    region: region ? regionCopy(region) : null,
+    region: region ? regionDepthShape(region) : null,
   }
 }
 

@@ -37,6 +37,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **Intermediate files are deleted only once the results are saved.** After a workflow, the depth maps and descriptors could be deleted while the orthophoto made from them was still being written, or although it could not be saved. They now stay until it is.
 - **Retry saves what the project holds now.** After a failed save, **Retry** could bring back a DEM or orthophoto that was deleted meanwhile, or say that the clouds were saved when they were not.
 - **A stopped matching run continues where it detects photos again.** Match Features detects some photos again at full size, or turned, and matches their pairs again. When the tab closed or crashed meanwhile, those pairs were gone and stayed so.
 - **A stopped Detect Features run continues with every photo.** After the tab closed or crashed, a photo could keep its features of before under the new settings, or was never detected again.

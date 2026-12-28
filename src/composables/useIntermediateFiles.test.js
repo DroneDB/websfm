@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { memoryDirectory, storageNavigator, treeOf } from '../stores/testOpfs.js'
 import * as opfs from '../utils/opfs.js'
+import { discardAllPersistenceFailures, flushPersistence, persistenceLock } from '../utils/persistence.js'
 import { useImagesStore } from '../stores/useImagesStore.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
@@ -16,11 +17,26 @@ import { stagesWorkflow } from '../core/help/console.js'
 import { useUiSettings } from './useUiSettings.js'
 
 vi.mock('./useConfirmations.js', async (importOriginal) => ({ ...(await importOriginal()), confirmDialog: vi.fn() }))
+vi.mock('../utils/persistence.js', async (importOriginal) => {
+  const real = await importOriginal()
+  return { ...real, flushPersistence: vi.fn(real.flushPersistence) }
+})
 
 const completed = {
   outcome: 'completed',
   selection: false,
   blocks: ['compute-depth', 'dense'].map((type) => ({ type, status: 'completed' })),
+}
+
+async function saveInputs() {
+  for (const uuid of ['own', 'imported']) {
+    await opfs.saveDescriptors('p1', uuid, new Uint8Array(128))
+    await opfs.saveKeypoints('p1', uuid, { data: new Float32Array(6) })
+  }
+  await opfs.saveDepthPlane('p1', 'own', { depth: new Uint8Array(40), cost: new Uint8Array(10) })
+  await opfs.commitDepthIndex('p1', { version: 1, maps: [{ uuid: 'own' }] })
+  await opfs.saveDepth('p1', 'own', new Blob(['preview']))
+  await opfs.saveRunJournal('p1', { stage: 'depth', done: [] })
 }
 
 let root
@@ -45,19 +61,13 @@ beforeEach(async () => {
     { id: 'i1', uuid: 'own', name: 'own.jpg', ...record },
     { id: 'i2', uuid: 'imported', name: 'imported.jpg', ...record, detectSettings: { source: 'colmap' } },
   ]
-  for (const uuid of ['own', 'imported']) {
-    await opfs.saveDescriptors('p1', uuid, new Uint8Array(128))
-    await opfs.saveKeypoints('p1', uuid, { data: new Float32Array(6) })
-  }
-  await opfs.saveDepthPlane('p1', 'own', { depth: new Uint8Array(40), cost: new Uint8Array(10) })
-  await opfs.commitDepthIndex('p1', { version: 1, maps: [{ uuid: 'own' }] })
-  await opfs.saveDepth('p1', 'own', new Blob(['preview']))
-  await opfs.saveRunJournal('p1', { stage: 'depth', done: [] })
+  await saveInputs()
 })
 afterEach(() => {
   stepRunning.value = false
   useUiSettings().setDeleteIntermediates(false)
   vi.unstubAllGlobals()
+  discardAllPersistenceFailures()
 })
 
 const files = async () =>
@@ -121,6 +131,42 @@ describe('after a complete workflow', () => {
     useUiSettings().setDeleteIntermediates(true)
     await useIntermediateFiles().afterWorkflow(completed)
     expect(confirmDialog).not.toHaveBeenCalled()
+    expect(await files()).toEqual(KEPT)
+  })
+  it.each(['the setting', 'a yes'])('lets the inputs of an orthophoto go by %s only once it is on disk', async (by) => {
+    const left = []
+    root = memoryDirectory('', { onChange: (dir) => left.push(dir.copy()) })
+    vi.stubGlobal('navigator', storageNavigator(root))
+    await saveInputs()
+    vi.mocked(confirmDialog).mockResolvedValue(true)
+    useUiSettings().setDeleteIntermediates(by === 'the setting')
+    const { afterWorkflow, offer } = useIntermediateFiles()
+    left.length = 0
+    // As its step leaves it: still being written, for as long as nobody waits for it.
+    let write
+    const held = new Promise((resolve) => (write = resolve))
+    persistenceLock('product:p1:ortho-1', () => held)
+    const wait = vi.mocked(flushPersistence).getMockImplementation()
+    vi.mocked(flushPersistence).mockImplementationOnce(() => (write(), wait()))
+    opfs.saveProduct('p1', 'ortho', { id: 'ortho-1', width: 1, height: 1, cog: new Blob(['cog']) })
+    await (by === 'the setting' ? afterWorkflow(completed) : offer())
+    write()
+    const crashes = await Promise.all(left.map((dir) => treeOf(dir)))
+    const has = (tree, path) => `websfm/projects/p1/${path}` in tree
+    expect(crashes.some((tree) => !has(tree, 'depthmaps/own.depth.bin'))).toBe(true)
+    for (const tree of crashes)
+      expect(has(tree, 'products/ortho-1.json') || has(tree, 'depthmaps/own.depth.bin')).toBe(true)
+  })
+  it('keeps the inputs of a product that could not be saved, except for the command', async () => {
+    useUiSettings().setDeleteIntermediates(true)
+    vi.mocked(confirmDialog).mockResolvedValue(true)
+    await expect(opfs.saveProduct('p1', 'ortho', { id: 'ortho-1' })).rejects.toThrow()
+    const { afterWorkflow, offer, requestDeletion } = useIntermediateFiles()
+    await afterWorkflow(completed)
+    await offer()
+    expect(confirmDialog).not.toHaveBeenCalled()
+    expect(await files()).toEqual(all())
+    expect(await requestDeletion()).toBe(true)
     expect(await files()).toEqual(KEPT)
   })
   it('keeps the maps of a step typed alone, which the next one may read', async () => {

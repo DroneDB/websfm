@@ -654,7 +654,8 @@ export function createMatchAll({
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The pairs it lists are kept as saved; only the rest are matched.
-  // → { matched, failed } pairs, of a run that went through them all.
+  // → { matched, failed } pairs, of a run that went through them all; `unfinished`: it left its
+  // journal, to be continued (repairPhotos).
   async function matchAll(images, settings = {}, onProgress, shouldCancel, options = {}) {
     // The GPU here is brute force and the learned matchers alike.
     return withMemoryStep('match', settings, { gpu: !!settings.useGpu, source: 'Matching' }, (step) =>
@@ -754,7 +755,6 @@ export function createMatchAll({
       journalAt,
       journalFailed,
       passesKey,
-      readyWith,
       onProgress,
       shouldCancel,
     }
@@ -770,7 +770,7 @@ export function createMatchAll({
           ready: readyWith(changed),
           journal: structuredClone(resume),
           previous,
-          outside: resume.outside,
+          uncounted: resume.uncounted,
           gapPossible,
           turnPossible,
           barAt: 0,
@@ -1670,18 +1670,18 @@ export function createMatchAll({
       },
     }
     if (gapPossible || turnPossible) {
-      const inRun = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
-      await repairPhotos({
+      const passed = await repairPhotos({
         ...passes,
         ready,
         journal,
         previous,
-        outside: [...matchStore.value.keys()].filter((pid) => !inRun.has(pid)),
+        uncounted: [...matchStore.value.keys()].filter((pid) => !settled.has(pid)),
         lost: committed ? [] : [nextSaved()],
         gapPossible,
         turnPossible,
         barAt,
       })
+      return { ...outcome, ...passed }
     }
     return outcome
   }
@@ -1691,8 +1691,10 @@ export function createMatchAll({
   // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
   // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
   // stays as it is until then. `previous`: the record of the run before this one, which stays
-  // when a pass matches nothing: the run is not finished then, and a workflow must not go on.
-  // `outside`: the pairs in the store that this run had not listed, which its record leaves out.
+  // when a pass matches nothing or is cancelled: the run is not finished then, and a workflow must
+  // not go on. `uncounted`: the pairs of the store without an outcome of this run, which failed (and
+  // can have earlier matches) or were not in its list; undefined in the journal of an earlier build.
+  // → { unfinished: true } when a pass matched nothing.
   async function repairPhotos({
     images,
     ready,
@@ -1703,10 +1705,9 @@ export function createMatchAll({
     journalAt,
     journalFailed,
     passesKey,
-    readyWith,
     lost = [],
     previous,
-    outside = [],
+    uncounted,
     gapPossible,
     turnPossible,
     barAt,
@@ -1723,21 +1724,24 @@ export function createMatchAll({
       },
       async save(again) {
         if (!journal || lost.length) return
-        Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value), outside })
+        Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value), uncounted })
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       },
       lose(until) {
         lost.push(until)
       },
-      // The counts of the run's record, once pairs were matched again. (A failed pair is not in a
-      // project that was opened again: the number of pairs does not go down.)
+      // The counts of the run's record, once pairs were matched again: of every pair of a photo
+      // detected again, as all of those are new, and of the others without the `uncounted`. (A
+      // failed pair is not in a project that was opened again: the number of pairs does not go
+      // down.)
       recount() {
-        const notOurs = new Set(outside)
-        const ours = new Set(readyWith(changed).map((im) => im.uuid))
-        const stats = noOutcomes()
+        if (!uncounted) return
+        const again = new Set(changed)
+        const without = new Set(uncounted)
         let n = 0
+        const stats = noOutcomes()
         for (const [pid, entry] of matchStore.value) {
-          if (notOurs.has(pid) || !ours.has(entry.idA) || !ours.has(entry.idB)) continue
+          if (without.has(pid) && !again.has(entry.idA) && !again.has(entry.idB)) continue
           n++
           if (entry.status === 'done') countOutcome(stats, completeOutcome(entry, settings), 1)
         }
@@ -1748,11 +1752,11 @@ export function createMatchAll({
     const unfinished = () => {
       matchRun.value = previous
       log(
-        'The pairs of the photos detected again could not be matched, so the run is not finished; ' +
-          'open the project again to continue it from there',
+        'The pairs of the photos detected again could not be matched: the run is not finished, and can be continued',
         'error',
         'Matching',
       )
+      return { unfinished: true }
     }
     // What is left of the bar: halves when both later passes can run.
     const gapSpan = [barAt, turnPossible ? barAt + (1 - barAt) / 2 : 1]
@@ -1770,7 +1774,11 @@ export function createMatchAll({
       if (turned?.nothing) return unfinished()
       if (turned) matchRun.value = { ...matchRun.value, turnSearch: turned }
     }
-    if (!journal || shouldCancel?.()) return
+    if (shouldCancel?.()) {
+      matchRun.value = previous
+      return
+    }
+    if (!journal) return
     if (!(await save())) lost.push(nextSaved())
     await endSaved(journalAt, journal, lost)
   }

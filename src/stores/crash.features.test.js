@@ -405,6 +405,53 @@ it('a pair that fails after its photo was detected again does not keep the match
   expect((await contents(await open(root))).pairs.map(([pid]) => pid)).not.toContain('a--b')
 })
 
+it('counts a pair outside the list of a run once it is matched again with its photo', async () => {
+  const root = memoryDirectory()
+  const project = await open(root)
+  project.images.images = photos().filter((im) => !im.apart)
+  await project.images.detectAll({ detector: 'sift', maxDim: 400 })
+  const list = (n) => Array.from({ length: n }, (_, i) => [i, i])
+  // From before: b–d, which stays as it is, and pairs across without a result. Bridge repair of
+  // the run tries the best of these, a–f, and that of the photos detected again another one.
+  const across = ['ae', 'be', 'bf', 'ce', 'cf', 'df', 'af']
+  await project.matches.importMatches([
+    { uuidA: 'b', uuidB: 'd', matches: list(120), F },
+    ...across.map(([uuidA, uuidB]) => ({
+      ...{ uuidA, uuidB, matches: list(3), inlierCount: 0, rawCount: uuidA + uuidB === 'af' ? 40 : 3 },
+    })),
+  ])
+  fails = (pair) => pair === 'cd'
+  await match(project, { ...OLDER, bridgePerComponent: 1 })
+  const { pairs } = await contents(project)
+  expect(counts(project)).toEqual(countsOf({ pairs }, ['b--d']))
+})
+
+it('a pair that failed and keeps its earlier matches is not counted after photos were detected again', async () => {
+  const { root, project } = await prepared('match')
+  await match(project, { gapRedetect: false })
+  more = 10
+  fails = (pair) => pair === 'bc'
+  const states = await statesDuring(root, () => match(project, { onlyNewPairs: false }))
+  const holds = await contents(project)
+  expect(holds.pairs.find(([pid]) => pid === 'b--c')).toEqual(['b--c', 'done', 120, 120])
+  const [pairs, ...others] = countsOf(holds, ['b--c'])
+  const counted = [pairs + 1, ...others]
+  expect(counts(project)).toEqual(counted)
+  let continuedOnes = 0
+  for (const left of states) {
+    const tab = await open(left)
+    const [journal] = await opfs.loadRunJournals(PROJECT)
+    if (journal?.phase !== 'again') continue
+    continuedOnes++
+    // Every third is one of an earlier build, which did not list what is not counted.
+    const older = continuedOnes % 3 === 0
+    if (older) delete journal.uncounted
+    await match(tab, { onlyNewPairs: false }, journal)
+    expect(counts(tab)).toEqual(older ? counts({ matches: { matchRun: journal.record } }) : counted)
+  }
+  expect(continuedOnes).toBeGreaterThan(5)
+})
+
 it.each([
   ['at full size', { detector: 'sift', maxDim: 400 }],
   ['turned', { detector: 'aliked', maxDim: 400 }],
@@ -425,8 +472,14 @@ it.each([
   const detectNow = workers.detectKeypoints.getMockImplementation()
   let again = false
   workers.detectKeypoints.mockImplementation((...args) => ((again = true), detectNow(...args)))
+  // Cancelled at first, as it detects photos again: the run is not finished then either.
+  await project.matches.matchAll(project.images.images, MATCH, null, () => again)
+  expect([again, project.matches.matchRun === earlier]).toEqual([true, true])
+  again = false
   fails = () => again
-  await match(project)
+  // (every photo is there, so that nothing but the matching is left to do)
+  const [stopped] = await opfs.loadRunJournals(PROJECT)
+  expect(await match(project, {}, stopped)).toEqual({ unfinished: true })
   // What a workflow looks at to go on, and what the user is asked to continue.
   expect(again).toBe(true)
   expect(project.matches.matchRun).toBe(earlier)

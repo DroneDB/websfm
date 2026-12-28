@@ -304,7 +304,7 @@ export function createPersistence({
     const generation = restoreGeneration
     const isCurrentRestore = () => generation === restoreGeneration && projectId === projects.currentProjectId
     // What a depth run that cannot be continued left staged, whatever the model reads as.
-    opfs.removeOrphanStagedDepthPlanes(projectId).catch(() => {})
+    opfs.removeOrphanStagedDepthPlanes(projectId) // never rejects
     const phases = []
     let lapStart = performance.now()
     const lap = (phase) => {

@@ -3,6 +3,7 @@ import * as opfs from './opfs.js'
 import { fakeLocks } from './webLocks.testutil.js'
 import { orthoSpill, orthoSpillFolder } from './opfs/orthoSpill.js'
 import { shouldArchivePath } from '../core/io/projectArchive.js'
+import { discardFailuresUnder, flushPersistence, persistenceFailures } from './persistence.js'
 
 // Small log segments, so a roll-over and the retention run on a few lines.
 vi.mock('../core/projectLayout.js', async (importOriginal) => ({
@@ -391,19 +392,84 @@ describe('octree files', () => {
 })
 
 describe('staged depth planes', () => {
-  it.each([
-    ['go with no journal of a depth run', null, ['a.depth.bin']],
-    ['stay for the run that its journal continues', 'depth', ['a.depth.bin', 'a.g.depth.bin', 'b.f.cost.bin']],
-  ])('%s', async (_, stage, left) => {
-    await opfs.saveDepthPlane('s1', 'a', { depth: new ArrayBuffer(4) })
-    await opfs.saveStagedDepthPlane('s1', 'a', { depth: new ArrayBuffer(4) })
-    await opfs.saveStagedDepthPlane('s1', 'b', { cost: new ArrayBuffer(4) }, 'f')
-    if (stage) await opfs.saveRunJournal('s1', { stage, startedAt: 1 })
-    await opfs.removeOrphanStagedDepthPlanes('s1')
-    const dir = await (await opfs.getOpfsProjectDir('s1')).getDirectoryHandle('depthmaps')
+  const plane = () => ({ depth: new ArrayBuffer(4) })
+  const projectOf = (id) => opfs.getOpfsProjectDir(id)
+  const depthmaps = async (id) => (await projectOf(id)).getDirectoryHandle('depthmaps')
+  const runs = async (id) => {
+    const internal = await (await projectOf(id)).getDirectoryHandle('internal', { create: true })
+    return internal.getDirectoryHandle('runs', { create: true })
+  }
+  const namesIn = async (dir) => {
     const names = []
     for await (const name of dir.keys()) names.push(name)
-    expect(names.sort()).toEqual(left)
+    return names.sort()
+  }
+  const journal = (id) => opfs.saveRunJournal(id, { stage: 'depth', startedAt: 1 })
+  // A journal whose bytes are these: one that cannot be read, or not yet.
+  const journalOf = (text) => async (id) => {
+    const file = await (await runs(id)).getFileHandle('depth.json', { create: true })
+    const writable = await file.createWritable()
+    await writable.write(text)
+    await writable.close()
+  }
+  const all = ['a.depth.bin', 'a.g.depth.bin', 'b.f.cost.bin']
+
+  it.each([
+    ['go with no journal of a depth run', () => {}, ['a.depth.bin']],
+    ['stay for the run that its journal continues', journal, all],
+    ['stay where the journal is cut short', journalOf('{'), all],
+    ['stay where the journal is empty', journalOf(''), all],
+    [
+      'stay where the journal cannot be looked for',
+      async (id) => {
+        const dir = await runs(id)
+        vi.spyOn(dir, 'getFileHandle').mockRejectedValue(Object.assign(new Error('held'), { name: 'NotReadableError' }))
+      },
+      all,
+    ],
+    [
+      'stay where a run starts to stage while the folder is listed',
+      async (id) => {
+        const dir = await depthmaps(id)
+        const keys = dir.keys.bind(dir)
+        dir.keys = async function* () {
+          dir.keys = keys
+          await journal(id)
+          await opfs.saveStagedDepthPlane(id, 'c', plane())
+          yield* keys()
+        }
+      },
+      [...all, 'c.g.depth.bin'],
+    ],
+  ])('%s', async (name, arrange, left) => {
+    const id = name.replaceAll(' ', '-')
+    await opfs.saveDepthPlane(id, 'a', plane())
+    await opfs.saveStagedDepthPlane(id, 'a', plane())
+    await opfs.saveStagedDepthPlane(id, 'b', { cost: new ArrayBuffer(4) }, 'f')
+    await arrange(id)
+    await opfs.removeOrphanStagedDepthPlanes(id)
+    expect(await namesIn(await depthmaps(id))).toEqual(left)
+  })
+
+  it('leaves a plane that cannot be removed for the next open, with no failed save', async () => {
+    discardFailuresUnder('') // what earlier tests failed to save
+    for (const uuid of ['a', 'b', 'c']) await opfs.saveStagedDepthPlane('held', uuid, plane())
+    const dir = await depthmaps('held')
+    const remove = dir.removeEntry.bind(dir)
+    vi.spyOn(dir, 'removeEntry').mockImplementation(async (name) => {
+      if (name.startsWith('a.')) throw Object.assign(new Error('open'), { name: 'NoModificationAllowedError' })
+      return remove(name)
+    })
+    await opfs.removeOrphanStagedDepthPlanes('held')
+    expect(await namesIn(dir)).toEqual(['a.g.depth.bin'])
+    await flushPersistence()
+    expect(persistenceFailures.value).toEqual([])
+  })
+
+  it('makes no folder for depth maps where there is none', async () => {
+    await opfs.saveGcps('bare', { gcps: [] })
+    await opfs.removeOrphanStagedDepthPlanes('bare')
+    await expect(depthmaps('bare')).rejects.toMatchObject({ name: 'NotFoundError' })
   })
 })
 

@@ -151,10 +151,11 @@ function adapterLabel(state) {
  * The cache is what `cacheBudgetBytes` allows within the device's limits and `vramBytes`
  * (core/vramPlan.js planMatchVram) for the run's `largest` image ({ keypoints, dim,
  * packed }); where not even a pair fits, there is no run.
+ * `again`: the run lost its device and asks for one now (device.js ensureDevice).
  * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, cause, reason}>}
  */
-export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null }) {
-  const state = await ensureDevice()
+export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null, again = false }) {
+  const state = await ensureDevice({ again })
   if (!state) return { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' }
   const { device } = state
   device.pushErrorScope('validation')

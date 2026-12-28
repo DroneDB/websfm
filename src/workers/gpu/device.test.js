@@ -77,12 +77,15 @@ describe('a failed acquisition', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(await device.ensureDevice()).toBeNull()
     expect(adapters).toBe(3) // within the pause: the failure stands
+    // A run that waits for the GPU asks now, once.
+    expect(await device.ensureDevice({ again: true })).toBeNull()
+    expect(adapters).toBe(4)
     gone = false
     await vi.advanceTimersByTimeAsync(30_000)
     expect(await device.ensureDevice()).toMatchObject({ device: fake.devices[0] })
-    expect(adapters).toBe(4)
-    await device.ensureDevice()
-    expect(adapters).toBe(4) // a device in hand is kept
+    expect(adapters).toBe(5)
+    await device.ensureDevice({ again: true })
+    expect(adapters).toBe(5) // a device in hand is kept
   })
 })
 

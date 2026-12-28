@@ -3,8 +3,9 @@
 // in software (softwareAdapter.js) counts as no GPU. Reads nothing but `navigator.gpu`
 // and the worker's name, so core/features/ort.js may import it.
 //
-// Kept for good: a browser without the API, and a software adapter. An empty answer is
-// not: a first request can come back empty while the browser's GPU process starts.
+// Kept: a browser without the API for good, and a software adapter until a run asks `again`.
+// An empty answer is not: a first request can come back empty while the browser's GPU
+// process starts.
 
 import { isSoftwareRenderer } from './softwareAdapter.js'
 
@@ -53,10 +54,14 @@ async function ask(now) {
  * @param {object} [options]
  * @param {boolean} [options.allowSoftware]  take a software adapter too, for a check that
  *        runs a kernel on one; never from a stored setting
+ * @param {boolean} [options.again]  ask now, once, whatever was found before: a run that lost
+ *        its device waits for the browser to give one again
  * @param {() => number} [options.now]
  */
-export async function requestGpuAdapter({ allowSoftware = false, now = Date.now } = {}) {
-  if (!globalThis.navigator?.gpu || (softwareOnly && !allowSoftware)) return null
+export async function requestGpuAdapter({ allowSoftware = false, again = false, now = Date.now } = {}) {
+  if (!globalThis.navigator?.gpu || (softwareOnly && !allowSoftware && !again)) return null
+  // As where the page said that it found none: one request, with no pauses.
+  if (again) missedAt = -Infinity
   if (missedAt !== null && now() - missedAt < RETRY_AFTER_MS) return null
   inFlight ??= ask(now).finally(() => (inFlight = null))
   const adapter = await inFlight

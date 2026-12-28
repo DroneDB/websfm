@@ -787,7 +787,10 @@ export const GPU_MATCH_WORKER = 0
 export const gpuDescribe = ({ worker = 0 } = {}) => call('gpuDescribe', [], { worker })
 export const gpuProbeVram = (limits, { worker = 0 } = {}) => call('gpuProbeVram', [limits], { worker })
 
-export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
+// `again` (a run that waits for the GPU asks for it) as background work, so that it takes no
+// Cancel from the run's next job.
+export const matchGpuBegin = (opts) =>
+  call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER, background: !!opts.again })
 // After a Cancel too (`cancelled`), as background work: it neither takes the Cancel that
 // waits for the run's next job nor is ended by one. Without a pool nothing is held.
 export const matchGpuEnd = (opts, { cancelled = false } = {}) =>
@@ -1033,6 +1036,12 @@ export function depthAck(token, worker) {
 export const computeDepthMaps = streamingOp('computeDepthMaps')
 // Whether a depth-map run on `worker` would use the GPU: resolves to { gpu }.
 export const depthBackend = (worker = 0, options = {}) => call('depthBackend', [options], { worker })
+// The same, asked now by a run on the CPU that waits for the GPU it lost: as background work,
+// so that it takes no Cancel from the run's next job.
+export const depthGpuAgain = (worker = 0) =>
+  call('depthBackend', [{ gpu: true, again: true }], { worker, background: true })
+// The run `token` on `worker` starts no further map: it returns the ones it left as `rest`.
+export const depthStop = (token, worker) => call('depthStop', [token], { worker, background: true })
 export const measureDepthMaps = (input, worker = 0) => call('measureDepthMaps', [input], { worker })
 
 // The cross-view filter over SAVED depth maps (file handles, read on demand). Emits

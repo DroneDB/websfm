@@ -62,6 +62,30 @@ describe('createGpuLeave', () => {
     expect(run.said().at(-1)).toEqual(['gpu-errors', 'runTime.about'])
   })
 
+  it.each([
+    ['by the speed known before', { backTimeLeft: () => ({ seconds: 90 }) }, ['yes']],
+    ['else by the first units made there', {}, ['no', 'yes']],
+  ])('says once that the run is back on the GPU, and the time left %s', (_, options, known) => {
+    const run = start(options)
+    const back = () =>
+      toasts.value.filter((t) => t.detail.key === 'leftGpu.match.back').map((t) => t.detail.params.known)
+    run.returned() // never left
+    run.units(10, 100)
+    run.leave('device-lost')
+    run.returned()
+    run.returned()
+    run.at.ms = 1
+    run.units(11, 100)
+    run.at.ms = 1001
+    run.units(12, 100)
+    run.units(13, 100)
+    expect(back()).toEqual(known)
+    // In the problem report's list, as the leave is.
+    expect(run.log.mock.calls.filter(([m]) => /back on the graphics card/.test(m))).toEqual(
+      known.map(() => [expect.any(String), 'info', 'Matching', { fallback: true }]),
+    )
+  })
+
   it('counts another pass anew, and tells a leave again after the run was back on the GPU', () => {
     const run = start({ enough: () => 2 })
     run.units(98, 100)

@@ -58,14 +58,15 @@ export function isGpuAvailable() {
 // and a worker lives for the session. Not on every call, so a machine without a usable
 // GPU does not ask for an adapter per image. When an adapter is asked for, and that a
 // software one is none, is deviceAdapter.js; `allowSoftware` (a check on a software GPU)
-// counts only for the call that acquires the device, which later calls share.
+// counts only for the call that acquires the device, which later calls share. `again` asks
+// now, without the hold-off: a run that lost its device waits for one (deviceAdapter.js).
 let failedAt = 0
-export function ensureDevice({ now = Date.now, allowSoftware = false } = {}) {
+export function ensureDevice({ now = Date.now, allowSoftware = false, again = false } = {}) {
   if (!isGpuAvailable()) return Promise.resolve(null)
-  if (devicePromise && failedAt && now() - failedAt >= RETRY_AFTER_MS) devicePromise = null
+  if (devicePromise && failedAt && (again || now() - failedAt >= RETRY_AFTER_MS)) devicePromise = null
   if (!devicePromise) {
     failedAt = 0
-    devicePromise = initDevice({ now, allowSoftware }).then((state) => {
+    devicePromise = initDevice({ now, allowSoftware, again }).then((state) => {
       if (!state) failedAt = now()
       return state
     })

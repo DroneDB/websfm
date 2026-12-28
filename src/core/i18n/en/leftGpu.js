@@ -14,15 +14,25 @@ export default {
     message:
       '{cause} The run goes on with the {method, select, full {Full} other {Fast}} method on the processor. ' +
       '{known, select, yes {Time left: {time}.} other {The time left is shown after the first map there.}} ' +
+      '{returns, select, yes {It goes back to the graphics card as soon as the browser gives one. } other {}}' +
       'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
       '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',
+    backTitle: 'Depth maps back on the graphics card',
+    back:
+      'The graphics card is available again, so the run goes on there.' +
+      '{known, select, yes { Time left: {time}.} other {}}',
   },
   match: {
     title: 'Matching moved to the processor',
     message:
       '{cause} The run goes on with the same matcher on the processor. ' +
       '{known, select, yes {Time left for these image pairs: {time}.} other {The time left is shown after the first image pairs there.}} ' +
+      '{returns, select, yes {It goes back to the graphics card as soon as the browser gives one. } other {}}' +
       'Cancel keeps the matched pairs, and a continued run can use the graphics card again.',
+    backTitle: 'Matching is back on the graphics card',
+    back:
+      'The graphics card is available again, so the run goes on there. ' +
+      '{known, select, yes {Time left for these image pairs: {time}.} other {The time left is shown after the first image pairs there.}}',
   },
   texture: {
     title: 'The texture moved to the processor',

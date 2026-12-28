@@ -12,6 +12,7 @@ import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
 import { toasts } from '../composables/useToasts.js'
+import { render } from '../core/i18n/index.js'
 import { useLog } from '../composables/useLog.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
@@ -772,4 +773,24 @@ describe('saved depth maps whose files are gone', () => {
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
   })
+})
+
+it('says so when a cloud cannot be written, and leaves the saved model as it was', async () => {
+  const root = memoryDirectory()
+  vi.stubGlobal('navigator', storageNavigator(root))
+  setActivePinia(createPinia())
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.currentProjectId = 'broken'
+  const store = useReconstructionStore()
+  store.importCloud({ count: 1, pos: new Float64Array([1, 2, 3]) }, 'first.las')
+  await vi.waitFor(async () => expect((await opfs.loadReconstruction('broken'))?.clouds).toHaveLength(1))
+  toasts.value = []
+  const [cloud] = store.clouds
+  cloud.pos = null
+  store.renameCloud(cloud.id, 'renamed')
+  await vi.waitFor(() => expect(toasts.value.map((t) => t.kind)).toContain('error'))
+  expect(render(toasts.value.at(-1).detail)).toContain('neither its points nor an octree')
+  expect((await opfs.loadReconstruction('broken')).clouds[0].name).not.toBe('renamed')
+  vi.unstubAllGlobals()
 })

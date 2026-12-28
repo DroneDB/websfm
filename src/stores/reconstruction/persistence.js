@@ -136,7 +136,16 @@ export function createPersistence({
         const list = clouds.value
         const reuse = full ? null : list.map((c) => savedCloudFiles.lookup(c, projectId))
         const shared = full ? null : list.map((c, i) => (reuse[i] ? null : savedCloudFiles.shared(c, projectId)))
-        const res = await opfs.saveReconstruction(projectId, serialize(reuse, shared))
+        let model
+        try {
+          model = serialize(reuse, shared)
+        } catch (err) {
+          // Nothing is written, so the saved model stays as it was.
+          log(`The reconstruction was not saved: ${err?.message ?? err}`, 'error', 'Sparse')
+          showToast(msg('toast.reconNotSaved'), { detail: String(err?.message ?? err), kind: 'error', ms: 15_000 })
+          return false
+        }
+        const res = await opfs.saveReconstruction(projectId, model)
         if (res?.ok === false) {
           savedCloudFiles.clear()
           continue

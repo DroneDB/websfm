@@ -4,6 +4,7 @@ import { fixedHoldBits } from '../../core/sfm/selfCalHolds.js'
 import {
   isStreamed,
   isKeptInOctree,
+  isInOctreeOnly,
   streamedRefusal,
   anyCloudBounds,
   STREAMED_ICP_SAMPLE_POINTS,
@@ -251,15 +252,16 @@ export function createCloudEdits({
         if (source) source.visible = true
         selectedCloudId.value = source?.id ?? clouds.value[0]?.id ?? null
         shown = source ?? null
-        // A streamed copy keeps its octree (held on disk); a resident one is rebuilt.
-        const streamedCopy = isStreamed(copy)
+        // A copy without arrays keeps its octree (held on disk), which is all it has; one
+        // with them gets it built again.
+        const octreeCopy = isInOctreeOnly(copy)
         back({
           kind: 'unfork',
-          cloud: streamedCopy ? copy : withoutLod(copy),
+          cloud: octreeCopy ? copy : withoutLod(copy),
           sourceId: entry.sourceId,
           label: entry.label,
           bytes: heavyBytes(copy),
-          streamed: streamedCopy,
+          streamed: octreeCopy,
         })
       }
     } else if (entry.kind === 'unfork') {

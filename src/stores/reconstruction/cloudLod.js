@@ -20,11 +20,10 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
-import { planRuns, pointArrays, pointRange, putPoints } from '../../core/lod/extract.js'
+import { planRuns, pointArrays, pointBytes, pointRange, putPoints } from '../../core/lod/extract.js'
 import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
 import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
-import { isSharedArray, postableCopy } from '../../core/bigArray.js'
-import { heldArrays } from '../../core/memLedger.js'
+import { bigArrayCaps, isSharedArray, postableCopy } from '../../core/bigArray.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
 import { clothNote, classCountsLine } from '../../core/lod/clothNote.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
@@ -32,8 +31,18 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
-import { memoryNotice } from '../../core/memLedger.js'
-import { freeMemory, holdMemory, registerHolder, releaseMemory, reserveFor, showReduced } from '../memory.js'
+import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
+import { userError } from '../../core/i18n/msg.js'
+import {
+  freeMemory,
+  holdMemory,
+  registerHolder,
+  releaseMemory,
+  reserveFor,
+  showRefusal,
+  showReduced,
+  stepSettings,
+} from '../memory.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool, each worker holding one tile at
@@ -664,10 +673,31 @@ export function createCloudLod({
     )
   }
 
+  // What the reads going on take, held on the page like the project's own arrays from
+  // before they are allocated until their run has ended.
+  const reading = new Set() // { bytes, pool }
+  registerHolder('octreePoints', () =>
+    [...reading].reduce((sum, r) => ({ bytes: sum.bytes + r.bytes, pool: sum.pool + r.pool }), { bytes: 0, pool: 0 }),
+  )
+
+  // Holds `bytes` of arrays about to be made, refused where they do not fit beside what the
+  // tab holds; → the function that lets them go.
+  function reserveRead(bytes) {
+    // Shared arrays are outside the tab's ArrayBuffer pool.
+    const shared = bigArrayCaps().shared
+    const { memBudgetBytes, ramBudgetBytes } = stepSettings()
+    const available = shared ? ramBudgetBytes : memBudgetBytes
+    if (bytes > available) throw userError(memoryRefusal('points', bytes, available, 'budget'))
+    const held = { bytes, pool: shared ? 0 : bytes }
+    reading.add(held)
+    return () => reading.delete(held)
+  }
+
   // Every point of a cloud's octree in memory, in the order of its nodes, read on the
   // pool: each worker a run of nodes into its part of the same shared arrays (copied in
-  // by this thread where the page has no shared memory). → { count, pos, col, attributes }
-  async function readCloudPoints(cloud) {
+  // by this thread where an array is not shared). `reserve(bytes)` is called before they
+  // are made. → { count, pos, col, nrm, attributes }
+  async function readCloudPoints(cloud, reserve) {
     const pid = projectId()
     if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
     const lod = JSON.parse(JSON.stringify(cloud.lod))
@@ -676,37 +706,32 @@ export function createCloudLod({
     const runs = planRuns([...source.nodes.values()], POOL_SIZE)
     source.close()
     const Pos = positionArray(cloud)
-    const points = pointArrays(
-      lod.layout,
-      runs.reduce((n, r) => n + r.count, 0),
-      Pos,
-    )
-    const shared = isSharedArray(points.pos)
-    await Promise.all(
+    const count = runs.reduce((n, r) => n + r.count, 0)
+    reserve(count * pointBytes(lod.layout, Pos))
+    const points = pointArrays(lod.layout, count, Pos)
+    // A plain array posted to a worker is a copy: all of them shared, or none written there.
+    const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]
+    const shared = arrays.every((a) => !a || isSharedArray(a))
+    const wide = Pos === Float64Array
+    // Every run ends before an error goes on: none still writes into the arrays.
+    const done = await Promise.allSettled(
       runs.map(async (run, worker) => {
         const into = shared ? pointRange(points, run) : null
-        const wide = Pos === Float64Array
         const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide }, { worker })
         if (!shared) putPoints(points, part, run.at)
       }),
     )
+    const failed = done.find((r) => r.status === 'rejected')
+    if (failed) throw failed.reason
     return points
   }
-
-  // The arrays read for the runs going on, held on the page like the project's own.
-  const read = new Set()
-  registerHolder('octreePoints', () =>
-    heldArrays(
-      [...read].flatMap((p) => [p, p.attributes]),
-      isSharedArray,
-    ),
-  )
 
   // `use(pointsOf)` with the arrays of the clouds of `list` that are kept in their octree
   // alone (core/lod/streamed.js isKeptInOctree), read from there for as long as it runs.
   // pointsOf(cloud): a copy of the cloud that has them, or the cloud itself. Without such a
-  // cloud `use` is called at once. A project closed or a cloud replaced while it was read
-  // ends as a Cancel does.
+  // cloud `use` is called at once. Cloud arrays that do not fit are refused; a project
+  // closed or a cloud replaced while it was read ends as a Cancel does. Called before a
+  // step takes its memory, which then leaves these arrays out.
   function withCloudPoints(list, use) {
     const kept = list.filter(isKeptInOctree)
     return kept.length ? readFor(kept, use) : use((cloud) => cloud)
@@ -714,25 +739,21 @@ export function createCloudLod({
   async function readFor(kept, use) {
     const pid = projectId()
     const copies = new Map() // the cloud → it with its arrays
-    const held = []
+    const releases = []
     try {
       for (const cloud of kept) {
         const t0 = performance.now()
-        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud)
-        const points = {
+        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud, (bytes) =>
+          releases.push(reserveRead(bytes)),
+        )
+        // No attributes are no `attributes`, as on a cloud that has its arrays.
+        copies.set(toRaw(cloud), {
+          ...toRaw(cloud),
           count,
           pos: markRaw(pos),
           col: col ? markRaw(col) : null,
           ...(nrm ? { nrm: markRaw(nrm) } : {}),
-          attributes: markRaw(attributes),
-        }
-        read.add(points)
-        held.push(points)
-        // No attributes are no `attributes`, as on a cloud that has its arrays.
-        copies.set(toRaw(cloud), {
-          ...toRaw(cloud),
-          ...points,
-          attributes: Object.keys(attributes).length ? points.attributes : undefined,
+          attributes: Object.keys(attributes).length ? markRaw(attributes) : undefined,
         })
         log(
           `"${cloud.name}": ${count.toLocaleString('en')} points read from its octree in ` +
@@ -744,8 +765,11 @@ export function createCloudLod({
       if (projectId() !== pid || !kept.every((c) => clouds.value.some((x) => toRaw(x) === toRaw(c))))
         throw new DOMException('the cloud was replaced or its project closed while it was read', 'AbortError')
       return await use((cloud) => copies.get(toRaw(cloud)) ?? cloud)
+    } catch (err) {
+      showRefusal(err)
+      throw err
     } finally {
-      for (const points of held) read.delete(points)
+      for (const release of releases) release()
     }
   }
 

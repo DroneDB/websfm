@@ -363,7 +363,7 @@ const MIXED_LOOK_DEG = 25
 const OBLIQUE_ONLY_DEG = 40
 const VIEW_GROUP_DEG = 25 // directions within this of a group's seed belong to it
 const GROUND_FLAT_RATIO = 0.3
-const GROUND_SAMPLE = 20000 // points read for the plane (an even stride)
+const GROUND_SAMPLE = 20000 // points read for the plane (about that many)
 const GROUND_TRIM = 0.9 // the nearest share of them around the median centre
 
 const angleDeg = (a, b) => (Math.acos(Math.min(1, Math.max(-1, dot3(a, b)))) * 180) / Math.PI
@@ -392,6 +392,30 @@ export function viewGroups(dirs) {
   return groups.filter((g) => g.mean)
 }
 
+// A sample of `points` (an iterable of { x, y, z }) that does not depend on their order: a
+// point is taken by a hash of its own coordinates, about GROUND_SAMPLE of `n`, and the
+// sample is sorted, so that sums over it run in one order too. A product's cloud comes in
+// no fixed order (in memory, or in the order of its octree's nodes).
+function sampleByValue(points, n) {
+  const limit = Math.min(1, GROUND_SAMPLE / n) * 2 ** 32
+  const value = new Float32Array(3),
+    word = new Uint32Array(value.buffer)
+  const taken = []
+  let i = 0
+  for (const p of points) {
+    if (i++ >= n) break
+    value[0] = p.x
+    value[1] = p.y
+    value[2] = p.z
+    // Multiply-xor mix of the three words, finished as MurmurHash3 does.
+    let h = Math.imul(word[0], 0x85ebca6b) ^ Math.imul(word[1], 0xc2b2ae35) ^ Math.imul(word[2], 0x27d4eb2f)
+    h = Math.imul(h ^ (h >>> 16), 0x85ebca6b)
+    h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35)
+    if ((h ^ (h >>> 16)) >>> 0 < limit) taken.push([p.x, p.y, p.z])
+  }
+  return taken.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2])
+}
+
 // The ground plane's normal, pointing at the cameras, or null where the cloud is not
 // clearly a plane. `points`: SparsePoints ({ pos }, flat xyz), [{ x, y, z }], or any
 // iterable of { x, y, z } with a `length` (the products worker's pointView).
@@ -400,21 +424,13 @@ export function groundUp(points, cameras) {
   // SparsePoints' pos may hold spare capacity past `length`.
   const n = Math.min(points?.length ?? 0, flat ? Math.floor(flat.length / 3) : Infinity)
   if (n < 20 || !cameras?.length) return null
-  const step = Math.max(1, Math.floor(n / GROUND_SAMPLE))
-  const P = []
-  const keep = (x, y, z) => {
-    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) P.push([x, y, z])
-  }
-  if (flat) for (let i = 0; i < n; i += step) keep(flat[3 * i], flat[3 * i + 1], flat[3 * i + 2])
-  else if (Array.isArray(points)) for (let i = 0; i < n; i += step) keep(points[i].x, points[i].y, points[i].z)
-  else {
-    let i = 0
-    for (const p of points) {
-      if (i >= n) break
-      if (i % step === 0) keep(p.x, p.y, p.z)
-      i++
-    }
-  }
+  let P = []
+  if (flat) {
+    // The sparse model's own points, in the order its solve gave them: an even stride.
+    const step = Math.max(1, Math.floor(n / GROUND_SAMPLE))
+    for (let i = 0; i < n; i += step) P.push([flat[3 * i], flat[3 * i + 1], flat[3 * i + 2]])
+  } else P = sampleByValue(points, n)
+  P = P.filter((p) => p.every(Number.isFinite))
   if (P.length < 20) return null
   const med = [0, 1, 2].map((k) => {
     const v = P.map((p) => p[k]).sort((a, b) => a - b)

@@ -288,15 +288,13 @@ export function createProductRuns({
       let staged
       step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
-        // From the octree (core/lod): every point where the budget holds them all, so that
-        // the DEM does not depend on whether the cloud is read from here or from memory.
-        // A larger cloud is read down to half the cell size when one is set, within
-        // maxPoints (demStagePlan). The ground class for a DTM, the region as the read
-        // box. The cell size is in the output frame's units and the octree in the model's:
-        // a georeferenced 10 m DEM of a TMA block (scale 3,339 m a unit) read 8,270 of
-        // 60 M points.
+        // From the octree (core/lod): down to half the cell size when one is set (finer
+        // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
+        // class for a DTM, the region as the read box. The cell size
+        // is in the output frame's units and the octree in the model's: a georeferenced
+        // 10 m DEM of a TMA block (scale 3,339 m a unit) read 8,270 of 60 M points.
         const unitsPerModel = frameSpec?.scale > 0 ? frameSpec.scale : 1
-        const minSpacing = src.count > maxPoints && settings.gsd > 0 ? settings.gsd / 2 / unitsPerModel : 0
+        const minSpacing = settings.gsd > 0 ? settings.gsd / 2 / unitsPerModel : 0
         const { cloud: flat, plan } = await extractCloudPoints(
           src,
           {
@@ -490,7 +488,9 @@ export function createProductRuns({
   // built in, but there may be no DEM at all now. It's resolved exactly as
   // generateDem does, so the two products stay co-registered.
   // `quiet`: no log lines (the dialogs' size estimate builds the same payload).
-  async function orthoSurfacePayload(settings, resolved, { quiet = false } = {}) {
+  // `pointsOf`: the clouds' arrays as a run read them before its step (withCloudPoints);
+  // without it they are read here.
+  async function orthoSurfacePayload(settings, resolved, { quiet = false, pointsOf = null } = {}) {
     const log = quiet ? () => {} : logLine
     const id = settings.surface ?? 'dem'
     const opt = orthoSurfaces.value.find((s) => s.id === id)
@@ -584,10 +584,12 @@ export function createProductRuns({
         return null
       }
     } else if (cloud) {
-      await withCloudPoints([cloud], (pointsOf) => {
-        const srcPos = cloud.kind === 'dense' ? pointsOf(cloud).pos : cloud.points?.pos
+      const sample = (of) => {
+        const srcPos = cloud.kind === 'dense' ? of(cloud).pos : cloud.points?.pos
         if (srcPos) ({ pos, n } = strided(srcPos, total))
-      })
+      }
+      if (pointsOf) sample(pointsOf)
+      else await withCloudPoints([cloud], sample)
     }
     // A mesh surface with no cloud to sample: its own vertices place the frame.
     if (!n && id === 'mesh' && meshCloud.value?.pos) {
@@ -675,10 +677,17 @@ export function createProductRuns({
   // Orthorectify a surface using the cached depth maps (occlusion via their depth
   // planes, colour from their RGB planes). Needs depth maps and a surface — which
   // is a DEM only when the user picks one (see orthoSurfaces).
-  const generateOrtho = (settings = {}, onProgress) =>
-    withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress))
+  // A plane or mesh surface is placed by a sample of the cloud: a cloud kept in its octree
+  // is read for it before the step takes its allowance.
+  const generateOrtho = (settings = {}, onProgress) => {
+    const cloud = demSource.value?.cloud
+    const sampled = (settings.surface ?? 'dem') !== 'dem' && isKeptInOctree(cloud)
+    return withCloudPoints(sampled ? [cloud] : [], (pointsOf) =>
+      withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress, pointsOf)),
+    )
+  }
 
-  async function runOrthoStage(step, onProgress) {
+  async function runOrthoStage(step, onProgress, pointsOf) {
     const settings = step.settings
     const tRun = performance.now()
     const projectId = projects.currentProjectId,
@@ -706,7 +715,7 @@ export function createProductRuns({
       return
     }
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
-    const surface = await orthoSurfacePayload(settings, resolved)
+    const surface = await orthoSurfacePayload(settings, resolved, { pointsOf })
     if (!surface) return
     // The source photo per map, for full-resolution colour (the depth maps then only
     // decide visibility): the same image + frame-model join dense used to build them.

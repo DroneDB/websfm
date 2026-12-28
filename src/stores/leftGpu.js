@@ -1,0 +1,74 @@
+// A run that leaves the GPU says so at once, waits for no answer and goes on: the cause and
+// the time that is left on the processor, from the speed that is known of it, or else, once
+// more, from the first units it makes there (core/leftGpu.js).
+
+import { leftGpuNotice } from '../core/leftGpu.js'
+import { render } from '../core/i18n/index.js'
+import { timeFor } from '../core/runTimes.js'
+import { showToast } from '../composables/useToasts.js'
+
+// How long a notice about the run's time or processor stays (ms): long enough to be read
+// by someone who looks up from other work; the log keeps the text.
+export const NOTICE_MS = 60_000
+
+/**
+ * @param {object} o
+ * @param {'depth'|'match'|'texture'} o.step
+ * @param {string} o.source  the log area
+ * @param {object} [o.params]  the message's own fields (leftGpuNotice)
+ * @param {(rate: number|null, left: number) => { seconds: number|null, atLeast: boolean }} [o.timeLeft]
+ *   the time of the `left` units at `rate` a second, what the run measured there, or (null) at
+ *   the speed known before it. Without it nothing is known before.
+ * @param {() => number} [o.enough]  the units made there that give the speed: those that are
+ *   made side by side, as less says how long one takes, not how many there are in a second
+ */
+export function createGpuLeave({
+  step,
+  source,
+  log,
+  params = {},
+  timeLeft = (rate, left) => timeFor({ cpu: rate }, 'cpu', left),
+  enough = () => 1,
+  now = () => performance.now(),
+}) {
+  let cause = null
+  let said = false // the time
+  let at = { done: 0, total: 0 }
+  let from = null // where the units made there are counted from
+  const say = (rate = null) => {
+    const time = timeLeft(rate, at.total - at.done)
+    said = time.seconds != null
+    const { title, message } = leftGpuNotice({ step, cause, ...params, ...time })
+    // `fallback`: listed by Report a problem (core/bugReport.js).
+    log(`${render(title)}. ${render(message)}`, 'warn', source, { fallback: true })
+    showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
+  }
+  const rate = (perSecond) => {
+    if (cause && !said && perSecond > 0) say(perSecond)
+  }
+  return {
+    /** The GPU is left; told once until the run is back on it. */
+    leave(why) {
+      if (cause) return
+      cause = why
+      from = { ...at, ms: now() }
+      say()
+    },
+    /** The run is on the GPU again: another leave is told again. */
+    back() {
+      cause = null
+      said = false
+    },
+    /** The units a second that the run was measured to make on the processor. */
+    rate,
+    /** Where the run is, told all along: the speed after it left is that of these units. */
+    units(done, total) {
+      at = { done, total }
+      if (!cause || said) return
+      // Another pass counts anew.
+      if (total !== from.total || done < from.done) from = { ...at, ms: now() }
+      const ms = now() - from.ms
+      if (total > done && done - from.done >= enough() && ms > 0) rate((1000 * (done - from.done)) / ms)
+    },
+  }
+}

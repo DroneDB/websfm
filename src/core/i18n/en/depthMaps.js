@@ -79,9 +79,6 @@ export default {
   },
   notice: {
     start: 'Start',
-    about: 'about {time}',
-    atLeast: 'at least {time}',
-    unknownTime: 'unknown',
     cpu: {
       title: 'Depth maps will run on the processor',
       message:
@@ -99,22 +96,6 @@ export default {
       message:
         'The Full method will take {time} on the graphics card. To use the Fast method instead, set Method to Fast in Build Depth Maps. With Auto the run uses Full.',
     },
-  },
-  moved: {
-    title: 'Depth maps moved to the processor',
-    cause: {
-      'gpu-errors': 'The graphics card failed on two maps in a row.',
-      'device-lost': 'The browser lost the graphics card.',
-      'gpu-check': "The graphics card's results did not match the processor's.",
-      'shader': 'The graphics card could not compile the depth-map program.',
-      'too-small': 'The graphics card is too small for these maps.',
-      'no-adapter': 'The graphics card is no longer available.',
-    },
-    message:
-      '{cause} The run goes on with the {method, select, full {Full} other {Fast}} method on the processor. ' +
-      '{known, select, yes {Time left: {time}.} other {The time left is shown after the first map there.}} ' +
-      'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
-      '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',
   },
   cannotContinue: {
     title: 'The stopped run cannot continue',

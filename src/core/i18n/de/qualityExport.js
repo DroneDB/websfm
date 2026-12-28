@@ -39,6 +39,7 @@ export default {
     dense: 'Dense-Modell',
     dem: 'DEM',
     ortho: 'Orthofoto',
+    texture: 'Mesh texturieren',
     mixed: '(Fotos mit unterschiedlichen Einstellungen erkannt)',
     lastRun: '(letzter Lauf: {n, plural, one {# Foto} other {# Fotos}})',
   },

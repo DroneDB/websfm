@@ -1,4 +1,5 @@
 import { msg } from '../../core/i18n/msg.js'
+import { featureStem } from '../../core/features/featureFiles.js'
 import { orientationNumber } from '../../core/io/metadata.js'
 import { toRaw } from 'vue'
 import { photoSourceOf } from '../../utils/image.js'
@@ -266,7 +267,8 @@ export function createSfmProjectExports({
           const source = imgByUuid.get(im.uuid)
           let descriptors = null
           if (source && (source.detector ?? 'sift') === 'sift') {
-            const root = source.descriptors ?? (projectId ? await opfs.loadDescriptors(projectId, im.uuid) : null)
+            const root =
+              source.descriptors ?? (projectId ? await opfs.loadDescriptors(projectId, featureStem(source)) : null)
             // Stored bytes are COLMAP's encoding already and go as they are.
             if (root?.length === im.keypoints.length * 128) descriptors = rootSiftToU8(root)
           }

@@ -21,6 +21,8 @@ import { writeProjectSource } from '../utils/opfs/projects.js'
 import { createPixelLoader } from './images/pixels.js'
 import { withoutLocalFields } from '../core/dronedb/projectState.js'
 import { createDocumentSaver } from '../utils/documentSaver.js'
+import { createFeatureSaves } from './images/featureSaves.js'
+import { featureRecord, featureStem } from '../core/features/featureFiles.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
 import { mapConcurrent } from '../utils/concurrency.js'
@@ -210,10 +212,22 @@ export const useImagesStore = defineStore('images', () => {
   function save(expectedProjectId = projects.currentProjectId) {
     if (!isPersisting() || projects.currentProjectId !== expectedProjectId) return Promise.resolve()
     pendingWorkCount.value++
-    return saveProjectDocument().finally(() => {
+    const saved = saveProjectDocument().finally(() => {
       pendingWorkCount.value--
     })
+    // Many callers do not wait: a failed save is a failed operation (persistence.js), and no
+    // unhandled rejection beside it.
+    saved.catch(() => {})
+    return saved
   }
+
+  const {
+    savedFeatures,
+    saveFeatures,
+    dropFeatures,
+    pruneFeatures,
+    reset: forgetFeatureSaves,
+  } = createFeatureSaves({ projects, save })
 
   // A restored photo whose files are still loading (restoreImages): its mask and depth
   // preview are not on the record yet, only the saved flags.
@@ -239,6 +253,7 @@ export const useImagesStore = defineStore('images', () => {
       images: images.value.map((img) => {
         // eslint-disable-next-line no-unused-vars
         const { raw: _raw, ...metaToSave } = img.meta ?? {}
+        const features = savedFeatures(img)
         return {
           id: img.id,
           uuid: img.uuid,
@@ -247,14 +262,16 @@ export const useImagesStore = defineStore('images', () => {
           // A photo that is an entry of a dataset: its name and path there, and the
           // entry's hash. Absent ⇒ not from a dataset.
           ...(img.datasetPath ? { originalName: img.originalName, datasetPath: img.datasetPath, hash: img.hash } : {}),
-          kpStatus: restingStatus(img),
-          kpCount: img.kpCount,
-          kpMs: img.kpMs,
-          detector: img.detector ?? null,
-          descDim: img.descDim ?? null,
-          descNorm: img.descNorm ?? null,
-          detectScale: img.detectScale ?? null,
-          detectSettings: img.detectSettings ?? null,
+          kpStatus: restingStatus(features),
+          kpCount: features.kpCount,
+          kpMs: features.kpMs,
+          detector: features.detector ?? null,
+          descDim: features.descDim ?? null,
+          descNorm: features.descNorm ?? null,
+          detectScale: features.detectScale ?? null,
+          detectSettings: features.detectSettings ?? null,
+          // Which files hold them (core/features/featureFiles.js); absent ⇒ named by the photo alone.
+          ...(features.featuresId ? { featuresId: features.featuresId } : {}),
           // Tools ▸ Images ▾ ▸ Image quality; absent ⇒ never measured.
           quality: img.quality ?? null,
           // Right-click ▸ Note… (core/notes.js); absent ⇒ none.
@@ -353,11 +370,9 @@ export const useImagesStore = defineStore('images', () => {
       const pid = projects.currentProjectId
       opfs.deleteImage(pid, img.uuid).catch(() => {})
       opfs.deleteImageDerived(pid, img.uuid).catch(() => {})
-      opfs.deleteKeypoints(pid, img.uuid).catch(() => {})
-      opfs.deleteDescriptors(pid, img.uuid).catch(() => {})
       opfs.deleteMask(pid, img.uuid).catch(() => {})
       opfs.deleteDepth(pid, img.uuid).catch(() => {})
-      save()
+      dropFeatures(img.uuid, featureRecord(img)).catch(() => {})
     }
     onRemoved?.(id)
     return true
@@ -831,6 +846,8 @@ export const useImagesStore = defineStore('images', () => {
     projects,
     readKeypoints,
     save,
+    saveFeatures,
+    dropFeatures,
     whenComputeReady,
   })
 
@@ -844,6 +861,7 @@ export const useImagesStore = defineStore('images', () => {
     for (const img of images.value) releaseImageUrls(img)
     thumbnails.reset()
     resetKeypointCache()
+    forgetFeatureSaves()
     images.value = []
     imageGroups.value = []
     detectRun.value = null
@@ -885,6 +903,7 @@ export const useImagesStore = defineStore('images', () => {
     descNorm: record.descNorm ?? null,
     detectScale: record.detectScale ?? null,
     detectSettings: record.detectSettings ?? null,
+    featuresId: record.featuresId ?? null,
     quality: record.quality ?? null,
     note: typeof record.note === 'string' && record.note ? record.note : null,
     mask: null,
@@ -935,6 +954,7 @@ export const useImagesStore = defineStore('images', () => {
     for (const img of images.value) releaseImageUrls(img)
     thumbnails.reset()
     resetKeypointCache()
+    forgetFeatureSaves()
     images.value = []
     imageGroups.value = normalizeImageGroups(groups)
     detectRun.value = lastDetect?.wallMs > 0 ? { ...lastDetect } : null
@@ -959,10 +979,14 @@ export const useImagesStore = defineStore('images', () => {
       ? await opfs.listKeypointFiles(projectId)
       : new Set()
     if (generation !== restoreGeneration) return
-    if (isPersisting()) writeImageIndex(projectId, records)
+    if (isPersisting()) {
+      writeImageIndex(projectId, records)
+      // Upkeep, not state the project needs: off the blocking open path.
+      pruneFeatures(projectId, images.value).catch(() => {})
+    }
     const missingKp = []
     records.forEach((record, index) => {
-      if (restingStatus(record) !== 'done' || kpFiles.has(record.uuid)) return
+      if (restingStatus(record) !== 'done' || kpFiles.has(featureStem(record))) return
       missingKp.push(record.name)
       // The store's proxy, not the raw entry in `restored` (see the loader below).
       Object.assign(images.value[index], { kpStatus: 'error', kpCount: 0 })

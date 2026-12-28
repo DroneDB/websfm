@@ -5,5 +5,5 @@ import * as opfs from '../utils/opfs.js'
 /** The journal's own file, as every run has it that a user starts. */
 export const journalIn = (projectId) => ({
   save: (journal) => opfs.saveRunJournal(projectId, journal),
-  end: (journal) => opfs.deleteRunJournal(projectId, journal.stage),
+  end: (journal) => opfs.deleteRunJournal(projectId, journal.stage, journal),
 })

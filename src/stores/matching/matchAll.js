@@ -69,6 +69,7 @@ export function createMatchAll({
   projects,
   save,
   touch,
+  nextSaved,
   beginBatch,
   endBatch,
   bumpGeneration,
@@ -306,7 +307,7 @@ export function createMatchAll({
         { resume: again.part, journalAt: part },
       )
       if (shouldCancel?.()) return { cancelled: true }
-      if (run?.saved === false) book.lose()
+      if (run?.saved === false) book.lose(run.lastSaved)
       again.at++
       again.part = null
       await book.save(again)
@@ -713,7 +714,7 @@ export function createMatchAll({
       const again = new Set(changed)
       return journalKey({
         images: readyWith(changed).map((im) =>
-          again.has(im.uuid) ? [im.uuid] : [im.uuid, im.kpCount, im.detector ?? 'sift'],
+          again.has(im.uuid) ? [im.uuid] : [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift'],
         ),
         settings: requested,
       })
@@ -1199,7 +1200,7 @@ export function createMatchAll({
     // holds, so a tab that dies loses at most that much. Keyed by the images and their
     // features, the dialog's settings and the pairs they selected.
     const key = journalKey({
-      images: ready.map((im) => [im.uuid, im.kpCount, im.detector ?? 'sift']),
+      images: ready.map((im) => [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift']),
       settings: requested,
       pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
     })
@@ -1235,14 +1236,13 @@ export function createMatchAll({
     }
     // The run's pairs in the order of its list, behind the ones that were in front of them
     // when it first started: a continued run leaves the store in the order of one that never
-    // stopped. Behind them the pairs that bridge repair had added to it.
-    const places = [
-      ...pairs.map(([a, b]) => pairId(a.uuid, b.uuid)),
-      ...(journal?.bridge ?? []).flatMap((plan) =>
-        plan.pairs.filter((p) => p.source === 'new').map((p) => pairId(p.idA, p.idB)),
-      ),
-    ]
-    const before = placePairs(places, journal?.before)
+    // stopped. The pairs that bridge repair had added to it come last, as they did then.
+    const listed = pairs.map(([a, b]) => pairId(a.uuid, b.uuid))
+    const added = (journal?.bridge ?? []).flatMap((plan) =>
+      plan.pairs.filter((p) => p.source === 'new').map((p) => pairId(p.idA, p.idB)),
+    )
+    const before = placePairs(listed, journal?.before, added)
+    const places = [...listed, ...added]
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
       journal.before = before
@@ -1505,10 +1505,11 @@ export function createMatchAll({
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
       committed = await save()
-      // A finished run leaves no journal; one that was cancelled, or could not be saved, keeps
-      // it, to continue later. The passes below end it where they can follow.
-      if (journal && committed && !gapPossible && !turnPossible && !cancelled && !shouldCancel?.())
-        await journalAt.end(journal).catch(() => {})
+      // A finished run leaves no journal; one that was cancelled keeps it, to continue later,
+      // and one that could not be saved until it is. The passes below end it where they can
+      // follow.
+      if (journal && !gapPossible && !turnPossible && !cancelled && !shouldCancel?.())
+        await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
       const dc = descCache.stats()
       const kpAfter = kpStats()
       log(
@@ -1616,13 +1617,22 @@ export function createMatchAll({
       },
     }
     if (gapPossible || turnPossible)
-      await repairPhotos({ ...passes, ready, journal, lost: !committed, gapPossible, turnPossible, barAt })
+      await repairPhotos({
+        ...passes,
+        ready,
+        journal,
+        lost: committed ? [] : [nextSaved()],
+        gapPossible,
+        turnPossible,
+        barAt,
+      })
   }
 
   // The passes after a run's own pairs that detect photos again: at full size, then turned.
   // They go on in the run's journal, which ends with them. `journal.again`: the pass under
   // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
-  // continues from it. `lost`: something is not on disk, so the journal stays as it is.
+  // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
+  // stays as it is until then.
   async function repairPhotos({
     images,
     ready,
@@ -1633,7 +1643,7 @@ export function createMatchAll({
     journalAt,
     journalFailed,
     passesKey,
-    lost = false,
+    lost = [],
     gapPossible,
     turnPossible,
     barAt,
@@ -1649,12 +1659,12 @@ export function createMatchAll({
         return { pass, ...plan, changed, key: passesKey(changed), at: 0, part: null }
       },
       async save(again) {
-        if (!journal || lost) return
+        if (!journal || lost.length) return
         Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value) })
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       },
-      lose() {
-        lost = true
+      lose(until) {
+        lost.push(until)
       },
     }
     // What is left of the bar: halves when both later passes can run.
@@ -1671,7 +1681,16 @@ export function createMatchAll({
       })
       if (turned) matchRun.value = { ...matchRun.value, turnSearch: turned }
     }
-    if (journal && !shouldCancel?.() && (await save()) && !lost) await journalAt.end(journal).catch(() => {})
+    if (!journal || shouldCancel?.()) return
+    if (!(await save())) lost.push(nextSaved())
+    await endSaved(journalAt, journal, lost)
+  }
+
+  // The end of a run whose results may not all be on disk: a journal left behind after a Retry
+  // would do the run again, over what came after it. Not waited for, when it is for a Retry.
+  async function endSaved(journalAt, journal, lost) {
+    const ended = Promise.all(lost).then(() => journalAt.end(journal).catch(() => {}))
+    if (!lost.length) await ended
   }
 
   return { positionsByUuid, footprintRingsByUuid, matchAll }

@@ -28,7 +28,9 @@ photo sees**.
 With **Use GPU** on (Settings ▸ Compute), the graphics card can find what each photo
 sees. It then holds one copy of the mesh for each worker, and fewer where its memory is
 small; a mesh too large for it is checked on the CPU. If the card fails for good during
-the run, this part starts again on the CPU, and a message says why and how long it takes.
+the run, this part starts again on the CPU, and a message says why and how long it takes. Where the
+card's results do not match the CPU's, the CPU finds what those photos see; a message says
+so when that is half of the photos or more.
 
 ## Use masks
 <!-- param: useMasks default: On -->

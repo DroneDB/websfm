@@ -11,8 +11,8 @@ it('words every step and cause in every language, with a known time and without'
     { step: 'depth', cause, method: 'fast', seconds: null },
     { step: 'match', cause, seconds: 90, atLeast: true },
     { step: 'match', cause, seconds: null },
-    { step: 'texture', cause, seconds: 90 },
-    { step: 'texture', cause, seconds: null },
+    { step: 'texture', cause, again: 'yes', seconds: 90 },
+    { step: 'texture', cause, again: 'no', seconds: null },
   ])
   for (const lang of ['en', 'de']) {
     const texts = cases.map((c) => Object.values(leftGpuNotice(c)).map((m) => render(m, lang)))

@@ -296,8 +296,19 @@ export function createMeshTexture({
           timeFor(rate ? { cpu: rate } : plan.rates, 'cpu', rate ? left : (left * plan.workers) / viewShares.length),
         enough: () => viewShares.length,
       })
+      // A part whose check fails goes on on the CPU, and the next one asks the GPU again. One
+      // alone can be its view's fault and costs little: a line in the log. With half of them
+      // the run takes the CPU's time, which is said. The same parts fail on any number of
+      // workers, so whether it is said does not depend on that.
+      let failedParts = 0
+      const mostFailed = () => 2 * failedParts >= viewParts.length
+      const checkFailed = () => {
+        failedParts++
+        if (mostFailed()) leaving.leave('gpu-check', { again: 'no' })
+      }
       const visibility = (input) => {
         leaving.units(0, V)
+        failedParts = 0
         const seen = new Array(viewShares.length).fill(0)
         const tickVis = () => {
           const d = seen.reduce((a, b) => a + b, 0)
@@ -315,6 +326,7 @@ export function createMeshTexture({
                   seen[k] = d
                   tickVis()
                 },
+                onEvent: (ev) => ev === 'gpuCheckFailed' && checkFailed(),
               },
             ),
           ),
@@ -351,12 +363,13 @@ export function createMeshTexture({
         })
         viewShares = sharesOf(shares)
         leaving.units(0, V)
-        leaving.leave(lost.deviceLost ? 'device-lost' : 'gpu-failed')
+        leaving.back() // (the checks can have failed before: this starts again)
+        leaving.leave(lost.deviceLost ? 'device-lost' : 'gpu-failed', { again: 'yes' })
         vis = await visibility({ ...mesh, useGpu: false, gpuShare: null })
       }
       const gpu = vis.map((v) => v.gpu)
       // A part whose check failed went on on the CPU (workers/ops/texture.js says how far off).
-      if (!lost && backend !== 'wasm' && gpu.some((g) => g.state === 'off'))
+      if (!lost && !mostFailed() && backend !== 'wasm' && gpu.some((g) => g.state === 'off'))
         log(
           "Texture: the GPU's results did not match the CPU's in a part of the photos, which the CPU made",
           'warn',

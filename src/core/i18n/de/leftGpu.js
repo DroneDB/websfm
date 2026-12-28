@@ -2,7 +2,7 @@
 export default {
   cause: {
     'gpu-failed': 'Die Grafikkarte hat einen Fehler gemeldet.',
-    'gpu-errors': 'Die Grafikkarte ist mehrmals hintereinander gescheitert.',
+    'gpu-errors': 'Die Grafikkarte ist wiederholt gescheitert.',
     'device-lost': 'Der Browser hat die Grafikkarte verloren.',
     'gpu-check': 'Die Ergebnisse der Grafikkarte stimmten nicht mit denen des Prozessors überein.',
     'shader': 'Der Browser konnte das Programm für die Grafikkarte nicht übersetzen.',
@@ -27,7 +27,8 @@ export default {
   texture: {
     title: 'Die Textur wird auf dem Prozessor gerechnet',
     message:
-      '{cause} Was jedes Foto vom Mesh sieht, wird vom ersten Foto an neu bestimmt, auf dem Prozessor und mit denselben Einstellungen. ' +
+      '{cause} {again, select, yes {Was jedes Foto vom Mesh sieht, wird vom ersten Foto an neu bestimmt, auf dem Prozessor und mit denselben Einstellungen.} ' +
+      'other {Wo sie abweichen, bestimmt der Prozessor, was die Fotos vom Mesh sehen, mit denselben Einstellungen.}} ' +
       '{known, select, yes {Dauer dieses Teils: {time}.} other {Die Dauer dieses Teils wird nach den ersten Fotos angezeigt.}} ' +
       'Abbrechen behält nichts von der Textur.',
   },

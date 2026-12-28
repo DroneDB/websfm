@@ -14,7 +14,8 @@ const L = scoped('leftGpu')
  *   'device-lost' | 'gpu-check' (its results differ) | 'shader' | 'too-small' | 'no-adapter'
  * @param {number|null} o.seconds  what is left; null: not known until the first units there
  * @param {boolean} [o.atLeast]  `seconds` is a lower bound
- * @returns {{ title, message }} the other fields are the message's own (depth: `method`)
+ * @returns {{ title, message }} the other fields are the message's own (depth: `method`; texture:
+ *   `again` 'yes' where it starts again from the first photo)
  */
 export const leftGpuNotice = ({ step, cause, seconds, atLeast = false, ...params }) => ({
   title: L(`${step}.title`),

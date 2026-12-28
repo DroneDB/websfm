@@ -2,7 +2,7 @@
 export default {
   cause: {
     'gpu-failed': 'The graphics card gave an error.',
-    'gpu-errors': 'The graphics card failed several times in a row.',
+    'gpu-errors': 'The graphics card failed repeatedly.',
     'device-lost': 'The browser lost the graphics card.',
     'gpu-check': "The graphics card's results did not match the processor's.",
     'shader': 'The browser could not compile the program for the graphics card.',
@@ -27,7 +27,8 @@ export default {
   texture: {
     title: 'The texture moved to the processor',
     message:
-      '{cause} What each photo sees of the mesh is worked out again from the first photo, on the processor and with the same settings. ' +
+      '{cause} {again, select, yes {What each photo sees of the mesh is worked out again from the first photo, on the processor and with the same settings.} ' +
+      'other {Where they differ, the processor works out what the photos see of the mesh, with the same settings.}} ' +
       '{known, select, yes {Time for this part: {time}.} other {The time for this part is shown after the first photos.}} ' +
       'Cancel keeps nothing of the texture.',
   },

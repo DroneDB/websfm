@@ -100,31 +100,59 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  // Stored SIFT is bytes, which both processors match bit for bit; float descriptors can
+  // differ in a match or two, as these two matchers do.
+  const BYTES = new Uint8Array(16)
+  const SIFT = many(200)
+  const ONE_OFF = SIFT.map((m, i) => (i ? m : { ...m, ib: 999 }))
   it.each([
-    ['sends the pairs not yet matched to the CPU', 'wasm', false, [['cpu-faster']]],
-    ['stays on the GPU', 'webgpu', true, []],
-  ])('weighs a check that passed and %s', async (_, processor, onGpuAfter, left) => {
+    ['byte descriptors to the CPU once it is weighed faster', BYTES, 'wasm', 2, ONE_OFF, [['cpu-faster']]],
+    ['byte descriptors on a GPU weighed faster', BYTES, 'webgpu', 2, SIFT, []],
+    ['float descriptors, which it does not weigh, on the GPU', D, 'wasm', 0, SIFT, []],
+  ])('keeps or sends %s', async (_, desc, processor, weighings, last, left) => {
     let finishCheck
-    const { client, calls, cpuCalls } = fakeClient({
-      cpu: (n) =>
-        n > 1
-          ? { matches: AGREE, count: AGREE.length }
-          : new Promise((resolve) => (finishCheck = () => resolve({ matches: AGREE, count: AGREE.length }))),
+    const { client, cpuCalls } = fakeClient({
+      gpu: () => ({ matches: SIFT, count: 200, gpuMs: 1 }),
+      cpu: (n) => {
+        cpuCalls.at(-1).hooks.onTiming?.({ workerMs: 200 })
+        const answer = { matches: ONE_OFF, count: 200 }
+        return n > 1 ? answer : new Promise((resolve) => (finishCheck = () => resolve(answer)))
+      },
     })
-    const onChecked = vi.fn(() => processor)
+    const heard = [] // [checks, answers] at each weighing
+    const onWeigh = vi.fn(({ checks, answers }) => {
+      heard.push([checks.length, answers.length])
+      return answers.length < 2 ? null : processor
+    })
     const onLeft = vi.fn()
-    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onChecked, onLeft })
-    const held = ['b', 'c', 'd'].map((idB) => run.match(D, D, opts({ idB })))
+    let at = 0
+    const now = () => (at += 100)
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onWeigh, onLeft, now })
+    const match = (idB, kind) => run.match(desc, desc, opts({ idB, kind }))
+    // `b` is checked on both; the GPU answers `x` while that check runs.
+    const early = [match('b'), match('x')]
     for (let k = 0; k < 10; k++) await Promise.resolve()
-    cpuCalls[0].hooks.onTiming({ workerMs: 200 })
     finishCheck()
-    // What the GPU had answered by then is used, and not matched again.
-    expect((await Promise.all(held)).map((r) => !!r.onGpu)).toEqual([true, true, true])
-    const [[{ checks, answers }]] = onChecked.mock.calls
-    expect([checks, answers.length]).toEqual([[{ units: 16, gpuMs: 1, cpuMs: 200 }], 3])
-    expect(!!(await run.match(D, D, opts({ idB: 'e' }))).onGpu).toBe(onGpuAfter)
-    expect([calls.length, cpuCalls.length, onChecked.mock.calls.length]).toEqual(onGpuAfter ? [4, 1, 1] : [3, 2, 1])
-    expect(onLeft.mock.calls).toEqual(left)
+    await Promise.all(early)
+    await match('c', 'gate') // no full match: neither a check nor an answer that counts
+    await match('d')
+    await match('e')
+    // Weighed with the check, of the worker's own time, and each answer after it.
+    expect(heard).toEqual(
+      weighings
+        ? [
+            [1, 1],
+            [1, 2],
+          ]
+        : [],
+    )
+    if (weighings) expect(onWeigh.mock.calls[0][0].checks).toEqual([{ units: 16, gpuMs: 1, cpuMs: 200 }])
+    expect((await match('f')).matches).toEqual(last)
+    expect([run.moved, onLeft.mock.calls]).toEqual([left.length > 0, left])
+    // Where the pairs move, the GPU's worker is free for them.
+    expect(cpuCalls.at(-1).hooks.moved).toBe(left.length > 0)
+    // A pair of float descriptors stays on the GPU also after a move.
+    expect((await run.match(D, D, opts({ idB: 'g' }))).onGpu).toBe(true)
     expect((await run.finish()).backend).toBe('gpu')
   })
 
@@ -163,7 +191,7 @@ describe('createGpuMatchRun', () => {
 
   // A run whose second lost device within two minutes is its first here: `lose(true)` loses
   // the device; each request for a GPU is answered by the test.
-  async function waiting({ unchecked = false, ...options } = {}) {
+  async function waiting({ unchecked = false, desc = D, ...options } = {}) {
     let lost = false
     const asks = []
     const { client, calls } = fakeClient({
@@ -186,9 +214,9 @@ describe('createGpuMatchRun', () => {
       ...heard,
       ...options,
     })
-    if (!unchecked) await run.match(D, D, opts())
+    if (!unchecked) await run.match(desc, desc, opts())
     const lose = (yes) => (lost = yes)
-    const onGpu = async () => !!(await run.match(D, D, opts())).onGpu
+    const onGpu = async () => !!(await run.match(desc, desc, opts())).onGpu
     // Another run inside the same matching run: a pass that detected photos again.
     const inner = () =>
       createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, lostGpu, now: () => 2, ...heard })
@@ -231,23 +259,24 @@ describe('createGpuMatchRun', () => {
   })
 
   it('weighs nothing on a GPU that a wait got back, nor on the new one after a first loss', async () => {
-    const onChecked = vi.fn(() => 'wasm')
-    const { asks, lose, onGpu } = await waiting({ unchecked: true, onChecked })
+    const desc = new Uint8Array(16)
+    const onWeigh = vi.fn(() => 'wasm')
+    const { asks, lose, onGpu } = await waiting({ unchecked: true, desc, onWeigh })
     lose(true)
     await onGpu()
     lose(false)
     asks[0].answer(INIT)
     await settled()
-    expect([await onGpu(), await onGpu()]).toEqual([true, true])
+    expect([await onGpu(), await onGpu(), await onGpu()]).toEqual([true, true, true])
 
     const { client } = fakeClient({
       gpu: (_, n) => (n === 1 ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }),
     })
     const limits = { vramBytes: 1000 }
-    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, limits, onChecked })
-    expect((await run.match(D, D, opts())).onGpu).toBe(true)
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, limits, onWeigh })
+    for (const idB of ['b', 'c', 'd']) expect((await run.match(desc, desc, opts({ idB }))).onGpu).toBe(true)
     expect(client.begin).toHaveBeenCalledTimes(2)
-    expect(onChecked).not.toHaveBeenCalled()
+    expect(onWeigh).not.toHaveBeenCalled()
   })
 
   it('stops asking once the GPU that the browser gives cannot hold the run', async () => {

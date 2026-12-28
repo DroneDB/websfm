@@ -78,28 +78,35 @@ describe('rates', () => {
   })
 })
 
-// A run's check of its first units on both processors. A checked unit of 1,000,000 took one
-// worker 200 ms and the GPU 10 ms, and the CPU has 8 workers: 8 × 5,000,000 = 40,000,000 units
-// a second against 100,000,000.
+// A run's check of its first units on both processors, and the GPU's answers after it. A
+// checked unit of 1,000,000 took one worker 200 ms and the GPU 10 ms, and the CPU counts 8
+// workers: 40,000,000 units a second against 100,000,000.
 describe('rateOfChecks', () => {
   const checked = { units: 1e6, gpuMs: 10, cpuMs: 200 }
-  const answered = (...times) => times.map((at) => ({ units: 1e6, at }))
+  const answered = (...times) => times.map((at) => ({ units: 1e7, at }))
+  const rates = ({ checks = [checked], answers }) =>
+    rateOfChecks({ checks, answers, lanes: 8, minMs: 100, minAnswers: 3, minSpanMs: 100 })
   it.each([
-    ['the CPU as its workers together, the GPU by its checked unit', [checked], [], 1e8],
-    // Three answers in 15 ms after the first.
-    ['the GPU by the flow of its answers, many at once', [checked], answered(0, 5, 10, 15), 2e8],
-    ['the checked unit where the answers came slower than that', [checked], answered(0, 500, 1000), 1e8],
-    ['the checked unit where one answer followed the first', [checked], answered(0, 1), 1e8],
-    ['both checked units, where one was too short to count alone', [checked, { ...checked, cpuMs: 40 }], [], 1e8],
-  ])('takes %s', (_, checks, answers, gpu) => {
-    const units = checks.reduce((a, c) => a + c.units, 0)
-    const cpuMs = checks.reduce((a, c) => a + c.cpuMs, 0)
-    const got = rateOfChecks({ checks, answers, lanes: 8, minMs: 100 })
-    expect([got.gpu.rate, got.cpu.rate]).toEqual([gpu, (8 * units * 1000) / cpuMs])
+    // Three answers after the first in 150 ms: 200,000,000 a second.
+    ['the GPU by the flow of its answers, many at once', answered(0, 50, 100, 150), 2e8],
+    ['the checked unit where the answers came slower than that', answered(0, 500, 1000, 1500), 1e8],
+  ])('takes %s', (_, answers, gpu) => {
+    const got = rates({ answers })
+    expect([got.gpu.rate, got.cpu.rate]).toEqual([gpu, 4e7])
   })
 
-  it('gives nothing until the checked units took long enough on a worker', () => {
-    const of = (cpuMs) => rateOfChecks({ checks: [{ ...checked, cpuMs }], answers: [], lanes: 8, minMs: 100 })
-    expect([of(99), of(100) && 'rates']).toEqual([null, 'rates'])
+  it('counts the checked units together', () => {
+    const got = rates({ checks: [checked, { ...checked, cpuMs: 40 }], answers: answered(0, 500, 1000, 1500) })
+    expect([got.gpu.rate, got.cpu.rate]).toEqual([1e8, (8 * 2e6 * 1000) / 240])
+  })
+
+  it.each([
+    ['the checked unit took too short on a worker', { checks: [{ ...checked, cpuMs: 99 }] }],
+    ['too few answers followed the first', { answers: answered(0, 500, 1000) }],
+    // A browser that hands answers over in bunches.
+    ['the answers came within too short a time', { answers: answered(0, 0, 0, 99) }],
+    ['the answers came all at once', { answers: answered(0, 0, 0, 0) }],
+  ])('gives nothing where %s', (_, given) => {
+    expect(rates({ answers: answered(0, 50, 100, 150), ...given })).toBeNull()
   })
 })

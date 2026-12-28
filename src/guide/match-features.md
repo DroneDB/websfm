@@ -260,12 +260,13 @@ SIFT features need none of it.
 
 ## GPU acceleration
 With **Use GPU** on (Settings ▸ Compute), brute-force matching runs on the graphics
-card, typically 10–100× faster with the same matches. The first pair is checked
-against the CPU, and the run falls back to the CPU on any disagreement or error.
-The check also times the two, once for this computer: where the processor is at least
-1.7 times as fast as the graphics card, the pairs that are left and later runs are
-matched there, and the log says which and why. The measurement is made again after an
-update of WebSfM or the browser, or with another graphics card.
+card, typically 10–100× faster. SIFT gets the same matches on both; learned features
+can differ in a few borderline ones. The first pair is checked against the CPU, and the
+run falls back to the CPU on any disagreement or error.
+With SIFT, each run also times the two after that check. Where the processor is at least
+1.7 times as fast as the graphics card, the pairs that are left are matched there, with
+the same matches, and the log says which and why. Nothing of this is kept: the next run
+starts on the graphics card again.
 Geometric verification stays on the CPU. With fast GPU matching, consider turning the
 subset gate off.
 On a graphics card with little memory, fewer descriptors stay on it at a time, which costs

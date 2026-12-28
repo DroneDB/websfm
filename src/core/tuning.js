@@ -1961,11 +1961,22 @@ export const COMPUTE_TUNING = {
   // both, its speeds are estimates from a few pairs, and a wrong move to the processor costs
   // most of the step's time.
   switchMargin: 0.7,
-  // Matching takes the speeds of the two processors from the pairs that it checks on both,
-  // once they took one worker of the processor this long (ms). Below it the time is mostly
-  // the worker's start and the clock's grain, and the run stays on the graphics card. A
-  // larger value measures fewer projects with small photos.
+  // Each matching run of SIFT features weighs the two processors after its check: the
+  // processor by the checked pairs, the graphics card by the matches that it answers next.
+  // Nothing of it is kept. The run stays on the graphics card until all of these hold.
+  //
+  // The checked pairs took one worker of the processor this long (ms). Below it the time is
+  // mostly the worker's start and the clock's grain. A larger value weighs fewer projects
+  // with small photos.
   matchSampleMs: 100,
+  // Full matches that the graphics card answered after the first one since the check. As
+  // many as the pool has workers at most, so that one large or small pair, or one bunch of
+  // answers, is a small part of what is weighed.
+  matchMinAnswers: 8,
+  // The time from the first of those answers to the last (ms). Firefox hands answers over
+  // ten times a second: within this many ticks the time is right to about a fifth, well
+  // inside the margin.
+  matchMinSpanMs: 500,
   // What measuring the two processors is taken to cost (seconds). A run that could not win
   // this much is not measured and uses the graphics card. A larger value measures fewer runs.
   //

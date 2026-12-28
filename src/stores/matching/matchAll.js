@@ -21,7 +21,6 @@ import {
   GPU_MATCH_WORKER,
   turnProbeFeatures,
   turnProbeMatch,
-  depthBackend,
   warmMatcher,
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
@@ -55,8 +54,8 @@ import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { COMPUTE_TUNING, MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { createGpuRunLimits, sayNoGpuPlan } from '../gpuStep.js'
-import { planStep } from '../stepDecision.js'
-import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
+import { FORCED } from '../stepDecision.js'
+import { CPU, GPU, REASONS, decide, decideAfterCheck } from '../../core/computeDecision.js'
 import { rateEntry, rateOfChecks } from '../../core/rateProbe.js'
 import { planMatchVram } from '../../core/vramPlan.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
@@ -92,23 +91,6 @@ export function createMatchAll({
   placePairs,
   dropPlaces,
 }) {
-  // → computeDecision.js's decision for a brute-force run over `pairs` ([image, image]), with
-  // `check` where this computer's speeds are to be measured (stores/stepDecision.js planStep).
-  // The work is the multiply-adds of all pairs. It starts on the GPU, and moves only to a CPU
-  // that is clearly faster.
-  async function chooseMatchRun({ pairs, dim, lanes, useGpu }) {
-    // The build of the workers, asked without making a device there; the machine profile
-    // holds for it. Without a GPU in the browser there is nothing to ask it for.
-    const engine =
-      useGpu && (await hasWebGpu()) ? (await depthBackend(GPU_MATCH_WORKER, { gpu: false })).engine : undefined
-    const units = pairs.reduce((n, [a, b]) => n + a.kpCount * b.kpCount * dim, 0)
-    return planStep(
-      'match',
-      { units, workers: lanes, equalResults: true, stays: GPU },
-      { engine, useGpu, log, source: 'Matching' },
-    )
-  }
-
   // Camera positions (project CRS) from imported poses, keyed by image **uuid** —
   // the key every preselect step downstream uses (pairId is uuid-based). Poses link
   // to images by image.id (the name/size composite), so bridge id→uuid via the image
@@ -1226,23 +1208,19 @@ export function createMatchAll({
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
-    // Which processor brute force takes (core/computeDecision.js), known below; `lanes`, the
-    // pairs that the CPU matches side by side.
+    // Which processor brute force takes (core/computeDecision.js): the decision as the run
+    // goes, for its last line. Nothing of it is kept for another run. `lanes`, the pairs that
+    // the CPU matches side by side; `gpuPairs`, those in flight with the GPU.
     let choice = null,
       lanes = 1,
       gpuPairs = 1
-    // Whether the matching run waits for a lost GPU as this part of it begins, and whether it
-    // has lost one at all: no speed then keeps it from the GPU, and none is measured.
-    const waits = !!lostGpu.away
-    const hadLoss = waits || !!lostGpu.returned || !!(lostGpu.vramLimit ?? journal?.vramLimit)
-    // The choice as it stands at the end, for the run's last line.
-    const decided = () => {
-      if (!choice) return null
-      // A run that began while it waited has the GPU back by now, or has not.
-      const late = lostGpu.away ? { backend: CPU, reason: REASONS.noGpu } : { backend: GPU, reason: REASONS.gpuBack }
-      const now = waits && choice.reason !== REASONS.forced ? { ...choice, ...late } : choice
-      return { ...now, ...(now.backend === CPU ? { workers: lanes } : { workers: 1, batch: gpuPairs }) }
-    }
+    const decided = () =>
+      choice && { ...choice, ...(choice.backend === CPU ? { workers: lanes } : { workers: 1, batch: gpuPairs }) }
+    // A matching run that has lost a device is not weighed: the GPU would not be the same.
+    const hadLoss = !!(lostGpu.away || lostGpu.returned || (lostGpu.vramLimit ?? journal?.vramLimit))
+    // Why the run has no GPU, as the decision function names it.
+    const leftFor = (cause) =>
+      ({ 'too-small': REASONS.gpuTooSmall, 'no-adapter': REASONS.noGpu })[cause] ?? REASONS.gpuFailed
     // How many pairs each processor matched, and what is said when the run leaves the GPU.
     const processors = createMatchProcessors({
       matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
@@ -1275,14 +1253,21 @@ export function createMatchAll({
         roomBytes: step.ramBytes,
         orderPairs: onGpu ? pairs.length : 0,
       })
+    // The work of the run in multiply-adds, and what the flags say of it.
+    const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', 'Matching'))
+    const forced = FORCED[flags.force.match] ?? null
+    let work = null
     if (!lightglue && !flexglue) {
       lanes = ramPlan(concurrency, false).concurrency
-      choice = await chooseMatchRun({ pairs, dim: largest.dim, lanes, useGpu: gpuRequested })
+      const units = pairs.reduce((n, [a, b]) => n + a.kpCount * b.kpCount * largest.dim, 0)
+      work = { units, equalResults: true, stays: GPU, switchMargin: flags.switchMargin }
+      const processors = gpuRequested ? [GPU, CPU] : [CPU]
+      choice = decide('match', { ...work, processors }, null, { forced })
+      // A run inside the matching run goes where that was weighed to.
+      if (gpuRequested && !forced && lostGpu.weighed === CPU)
+        choice = { ...choice, backend: CPU, reason: REASONS.cpuFaster }
     }
-    // The CPU by the flag, or by speeds measured earlier.
-    const byChoice =
-      choice?.backend === CPU && (choice.reason === REASONS.forced || (choice.reason === REASONS.cpuFaster && !hadLoss))
-    const askGpu = gpuRequested && !byChoice
+    const askGpu = gpuRequested && choice?.backend !== CPU
     // The check of the first pairs runs on the CPU while the GPU's answers wait for it, and it
     // is timed: the CPU's code has to be ready by then.
     if (askGpu) warmMatcher({ avoidWorker: GPU_MATCH_WORKER }).catch(() => {})
@@ -1307,18 +1292,24 @@ export function createMatchAll({
       await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
     }
     let refused = null // why the run gets no GPU
-    // The check's pairs ran on both processors: what they say of the two is kept for this
-    // computer and decides the rest of the run (gpuMatchRun.js `onChecked`).
+    // Weighed once in a matching run, after its check; not where the processor is forced, nor
+    // after a lost device, nor with a pool of one worker, which has none beside the GPU's.
+    const weighs = askGpu && !forced && !hadLoss && !lostGpu.weighed && POOL_SIZE > 1
     const weigh = ({ checks, answers }) => {
-      const { matchSampleMs: minMs } = applyTuningOverrides('compute', COMPUTE_TUNING)
-      const rates = rateOfChecks({ checks, answers, lanes, minMs })
+      const { matchSampleMs: minMs, matchMinAnswers: minAnswers, matchMinSpanMs: minSpanMs } = flags
+      // One worker's speed counts for no more workers than the computer has cores, taken as
+      // half of its threads: the two threads of a core do not match twice as fast, and a CPU
+      // that is understated only leaves the run on the GPU.
+      const counted = Math.min(lanes, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)))
+      const rates = rateOfChecks({ checks, answers, lanes: counted, minMs, minAnswers, minSpanMs })
       if (!rates) return null
-      const next = choice.check(rateEntry(rates), GPU)
+      const next = decideAfterCheck('match', work, { rates: { match: rateEntry(rates) } }, {}, GPU)
       choice = { ...next, adapter: choice.adapter }
+      lostGpu.weighed = next.backend
       const perS = ({ rate }) => (rate / 1e9).toLocaleString('en', { maximumSignificantDigits: 3 })
       log(
-        `Measured on the first pairs, billion multiply-adds a second: GPU ${perS(rates.gpu)}, CPU ` +
-          `${perS(rates.cpu)} with ${pluralize(lanes, 'worker')}; the pairs left on the ` +
+        `Weighed on the first pairs, billion multiply-adds a second: GPU ${perS(rates.gpu)}, CPU ` +
+          `${perS(rates.cpu)} counted for ${pluralize(counted, 'worker')}; the pairs left on the ` +
           `${next.backend === GPU ? 'GPU' : 'CPU'} (reason ${next.reason})`,
         'info',
         'Matching',
@@ -1334,20 +1325,26 @@ export function createMatchAll({
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
           lostGpu,
-          onLeft: processors.leave,
+          // The choice follows the GPU; a run weighed to the CPU keeps that reason.
+          onLeft: (cause, returns) => {
+            if (lostGpu.weighed !== CPU) choice = { ...choice, backend: CPU, reason: leftFor(cause) }
+            processors.leave(cause, returns)
+          },
           onBack: (init) => {
-            // A run that began without a GPU names the one that matches from here.
-            if (choice && !choice.adapter) choice = { ...choice, adapter: init.adapter }
+            if (lostGpu.weighed !== CPU)
+              choice = { ...choice, backend: GPU, reason: REASONS.gpuBack, adapter: init.adapter }
             processors.back()
             reserveFor({ step: 'match', vramBytes: init.plannedBytes })
           },
           onRefused: (cause) => (refused = cause),
-          onChecked: !hadLoss && choice?.check ? weigh : null,
+          onWeigh: weighs ? weigh : null,
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
             gpuMatch: matchDescriptorsGpu,
-            cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
+            // After a move by the weighing the GPU's worker matches too.
+            cpuMatch: (a, b, o, { moved, ...hooks }) =>
+              matchDescriptors(a, b, o, { ...hooks, avoidWorker: moved ? undefined : GPU_MATCH_WORKER }),
           },
           log: (msg, level, opts) => log(msg, level, 'Matching', opts),
           cacheBudgetBytes,
@@ -1355,11 +1352,9 @@ export function createMatchAll({
         })
       : null
     reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
-    // The GPU was chosen and gives no run: the choice names why.
-    if (askGpu && !gpuRun && choice?.backend === GPU) {
-      const reason = { 'too-small': REASONS.gpuTooSmall, 'no-adapter': REASONS.noGpu }[refused] ?? REASONS.gpuFailed
-      choice = { ...choice, backend: CPU, reason }
-    }
+    // The GPU that the run has, or why it has none.
+    if (gpuRun) choice = { ...choice, adapter: gpuRun.adapter }
+    else if (askGpu) choice = { ...choice, backend: CPU, reason: leftFor(refused) }
     if (gpuRun && gpuInFlight > concurrency) {
       log(
         `GPU matching: ${en(gpuInFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
@@ -1384,14 +1379,9 @@ export function createMatchAll({
       step.reserve(plan.bytes)
       gpuPairs = concurrency
     }
-    if (byChoice) {
-      const why =
-        choice.reason === REASONS.forced
-          ? 'as compute.force.match says'
-          : 'which was measured to match faster than this GPU (compute.force.match overrides)'
+    if (gpuRequested && !askGpu) {
+      const why = forced ? 'as compute.force.match says' : 'as the matching run was weighed'
       log(`Backend = WASM (CPU), ${why} (reason ${choice.reason})`, 'info', 'Matching')
-      // Where the run that this one continues was on the GPU, that is said.
-      if (choice.reason === REASONS.cpuFaster) processors.refused(choice.reason)
     } else if (!lightglue && !flexglue && !gpuRun) {
       const gpuHint = (await hasWebGpu())
         ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'

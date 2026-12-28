@@ -24,8 +24,6 @@ export const leftGpuNotice = ({ step, cause, seconds, atLeast = false, returns =
   message: L(`${step}.message`, {
     ...params,
     cause: L(`cause.${cause}`),
-    // Then a continued run starts on the processor too.
-    faster: cause === 'cpu-faster' ? 'yes' : 'no',
     returns: returns ? 'yes' : 'no',
     ...timeFields(seconds, atLeast),
   }),

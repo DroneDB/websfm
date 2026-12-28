@@ -29,7 +29,7 @@ export default {
       '{cause} The run goes on with the same matcher on the processor. ' +
       '{known, select, yes {Time left for these image pairs: {time}.} other {The time left is shown after the first image pairs there.}} ' +
       '{returns, select, yes {It goes back to the graphics card as soon as the browser gives one. } other {}}' +
-      '{faster, select, yes {Cancel keeps the matched pairs.} other {Cancel keeps the matched pairs, and a continued run can use the graphics card again.}}',
+      'Cancel keeps the matched pairs, and a continued run can use the graphics card again.',
     backTitle: 'Matching is back on the graphics card',
     back:
       'The graphics card is available again, so the run goes on there. ' +

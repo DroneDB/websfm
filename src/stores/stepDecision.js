@@ -2,16 +2,7 @@
 // profile this browser keeps (core/machineProfile.js), the debug flags, and the measuring
 // of rates the profile lacks. The profile stays in this browser's storage.
 
-import {
-  CPU,
-  GPU,
-  decide,
-  decideAfterCheck,
-  isChoice,
-  leastCpuRate,
-  measuringPays,
-  ratesFor,
-} from '../core/computeDecision.js'
+import { CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
 import { profileKey, readProfile, withChosen, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
@@ -107,10 +98,6 @@ export function keepRates(key, step, rates, work, profile) {
  * `keepsChoice` the processor of the work is kept too.
  * → the decision, with `adapter` (the GPU's name, or null), `measured` (the rates
  * just measured, or null) and `rates` (what is known of the speed for this work, or null).
- * A step that measures on units of its own run gives no `measure`: where the profile has
- * nothing, the decision has `check(rates, started)`, which keeps `rates` (an entry, as
- * `measure` gives) → the decision for the units that remain, `started` the processor the run
- * began on (computeDecision.js decideAfterCheck).
  */
 export async function planStep(step, work, { engine, useGpu, measure, log, source }) {
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', source))
@@ -134,7 +121,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   if (found) profile = { ...profile, key, rates: { ...profile?.rates, [step]: found } }
   let decision = decide(step, stepWork, profile, budget)
   let measured = null
-  if (decision.probe && key && measure) {
+  if (decision.probe && key) {
     const leastCpu = (gpu) => leastCpuRate(step, stepWork, profile, gpu)
     measured = await measure({ limitMs: flags.measureLimitS * 1000, leastCpu })
     if (measured) {
@@ -144,15 +131,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   }
   if (key && work.keepsChoice && isChoice(decision))
     saveProfile(withChosen(loadProfile(key) ?? profile, step, decision.backend, work))
-  const check = (rates, started) =>
-    decideAfterCheck(step, stepWork, keepRates(key, step, rates, work, profile), budget, started)
-  return {
-    ...decision,
-    adapter: name,
-    measured,
-    rates: ratesFor(step, stepWork, profile),
-    ...(decision.probe && key && !measure && { check }),
-  }
+  return { ...decision, adapter: name, measured, rates: ratesFor(step, stepWork, profile) }
 }
 
 /** What a step's log line says of its decision, after the units each processor took. */

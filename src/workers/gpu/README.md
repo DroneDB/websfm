@@ -81,15 +81,20 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
 
 ## Which processor matches
 
-Brute force asks the decision function (`core/computeDecision.js`) as depth maps and the
-texture do (`stores/stepDecision.js`, `compute.force.match`). With nothing measured it
-starts on the GPU, and the checks of the first pairs are the measurement: the rates of
-both (`core/rateProbe.js` `rateOfChecks`, in multiply-adds a second) go into the machine
-profile and decide the pairs not yet sent. The run keeps to the GPU unless the CPU is
-faster by `compute.switchMargin`. No pair is matched again for it: what the GPU has
-answered or holds is used. A run that has lost a device weighs nothing and is not kept
-from the GPU by a speed, and a profile of another build, browser or adapter is not read,
-so the next run starts on the GPU again.
+Brute force starts on the GPU and asks the decision function (`core/computeDecision.js`)
+as depth maps and the texture do, but keeps nothing for another run: every GPU run checks
+its first pairs on both processors anyway, so each weighs them itself (`compute.force.match`
+forces one). Only full matches of byte descriptors count and move, as only those are the
+same bit for bit on both. The CPU's rate is that of the checked pair's worker times the
+workers, no more of them than half the computer's threads; the GPU's, what it answered
+after the check over the time from the first such answer to the last
+(`core/rateProbe.js` `rateOfChecks`, which also says how many answers and how long a
+time it takes). The pairs not yet sent move only to a CPU faster by
+`compute.switchMargin`, the GPU's worker then matching too; what the GPU has answered or
+holds is used, so no pair is matched again. The runs inside a matching run go where it was
+weighed to. A run that has lost a device weighs nothing, nor does a pool of one worker.
+The check's CPU match is timed, so the CPU's matcher is started ahead of it
+(`warmMatcher`): a worker's first call runs unoptimised WebAssembly for all of it.
 
 ## GPU memory and a lost device
 

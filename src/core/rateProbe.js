@@ -78,31 +78,28 @@ export function rateOf(times, { units = times.length, parallel = 1, wallMs, limi
 /**
  * The rates of a step whose check of its first units runs them on both processors, from what
  * the run makes anyway. `checks`: the checked units, [{ units, gpuMs, cpuMs }], `cpuMs` the
- * time of one worker; `answers`: every answer of the GPU so far, [{ units, at }] in the order
- * they came; `lanes`: the workers that the CPU works with. → { gpu, cpu } of rateOf, or null
- * until the checked units took `minMs` on a worker.
+ * time of one worker; `answers`: what the GPU answered after the check, [{ units, at }] in
+ * the order it came; `lanes`: the workers that the CPU rate is counted for. → { gpu, cpu } of
+ * rateOf, or null until the checked units took `minMs` on a worker, and `minAnswers` answers
+ * followed the first one over `minSpanMs` or longer.
  *
  * The CPU's rate is that of one worker times `lanes`, as if none slowed another. The GPU
- * works on many units at once: its rate is what it answered after its first answer by the
- * time from the first answer to the last, or that of the checked units alone where that is
- * more. Both understate the GPU (a wait between two answers, the queue before a checked unit)
- * and the CPU's is at its best, so a run that leaves the GPU asks for a margin.
+ * works on many units at once: its rate is what it answered after the first answer by the
+ * time from that one to the last, or that of the checked units alone where that is more. A
+ * browser can hand answers over in bunches (Firefox, ten times a second): a bunch within one
+ * tick would read as a rate far too high, and a span of several ticks averages it out.
  */
-export function rateOfChecks({ checks, answers, lanes, minMs }) {
+export function rateOfChecks({ checks, answers, lanes, minMs, minAnswers, minSpanMs }) {
   const sum = (list, key) => list.reduce((a, x) => a + x[key], 0)
   const cpuMs = sum(checks, 'cpuMs')
-  if (!(cpuMs >= minMs)) return null
+  const span = answers.length > minAnswers ? answers.at(-1).at - answers[0].at : 0
+  if (!(cpuMs >= minMs && span > 0 && span >= minSpanMs)) return null
   const took = (ms) => [{ ms, done: true, failed: null }]
   const units = sum(checks, 'units')
   const cpu = rateOf(took(cpuMs), { units, parallel: lanes })
-  let gpu = rateOf(took(sum(checks, 'gpuMs')), { units })
-  // One answer after the first has no time between answers to go by.
-  const span = answers.length > 2 ? answers.at(-1).at - answers[0].at : 0
-  if (span > 0) {
-    const flow = rateOf(took(span), { units: sum(answers.slice(1), 'units') })
-    if (flow.rate > gpu.rate) gpu = flow
-  }
-  return { gpu, cpu }
+  const alone = rateOf(took(sum(checks, 'gpuMs')), { units })
+  const flow = rateOf(took(span), { units: sum(answers.slice(1), 'units') })
+  return { gpu: flow.rate > alone.rate ? flow : alone, cpu }
 }
 
 /** { gpu, cpu } of rateOf → the machine profile's entry of a step. `failed` = { gpu }: why

@@ -37,22 +37,15 @@ import { makeTiles3dOps } from './ops/tiles3d.js'
 import { makeWebTilesOps } from './ops/webTiles.js'
 import { makeReflectanceOps } from './ops/reflectance.js'
 import { meterWasmMemory } from './wasmMeter.js'
+import { watchDeviceRequests } from './deviceWatch.js'
 import { setDeviceCaps } from './gpu/device.js'
 import { rasterize } from './rasterize.js'
 
 // What this worker's WebAssembly memories take, told with every answer (computeClient.js).
 const wasmMeter = meterWasmMemory()
 
-// Whether this worker has asked for a GPU device, for a kernel of the engine or a model
-// session (both ask the adapter for it): told with every answer (computeClient.js).
-let holdsGpu = false
-if (typeof GPUAdapter !== 'undefined') {
-  const { requestDevice } = GPUAdapter.prototype
-  GPUAdapter.prototype.requestDevice = function (...args) {
-    holdsGpu = true
-    return requestDevice.apply(this, args)
-  }
-}
+// Whether this worker has asked for a GPU device: told with every answer (computeClient.js).
+const holdsGpu = watchDeviceRequests()
 
 // The network and app storage for the core modules that need them (core/coreIo.js).
 installBrowserCoreIo()
@@ -120,7 +113,7 @@ self.onmessage = async (e) => {
         result,
         workerMs: performance.now() - started,
         wasmBytes: wasmMeter.takePeak(),
-        gpu: holdsGpu,
+        gpu: holdsGpu(),
       },
       transferList(transfer),
     )
@@ -142,7 +135,7 @@ self.onmessage = async (e) => {
       errorMsg: err?.msg ?? null,
       errorCode: err?.code ?? null,
       wasmBytes: wasmMeter.takePeak(),
-      gpu: holdsGpu,
+      gpu: holdsGpu(),
       fatal,
     })
   } finally {

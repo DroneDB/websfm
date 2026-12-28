@@ -47,10 +47,13 @@ const ORTHO_WATCHED_OPS = new Set([
 ])
 
 function handleMessage(e) {
-  const { id, ok, result, error, ev, args, fatal, messageError, ready } = e.data
+  const { id, ok, result, error, ev, args, fatal, messageError, ready, gpu } = e.data
   // The worker's script loaded (compute.worker.js): a later error is a crash in a job or
   // in one of its threads, even before the worker answers its first job.
   if (ready) return void answered.add(e.target)
+  // Read before the job is looked up: an answer to a job that has already failed says it
+  // too. A worker that could not read a message may hold a device it can no longer say of.
+  if (gpu || messageError) gpuHolders.add(e.target)
   // The worker could not read a message it was sent (worker-side onmessageerror): which
   // job is unknown, so every job on that worker fails rather than wait forever.
   if (messageError) return failWorkerJobs(e.target, new Error('a compute worker could not read its job'))
@@ -72,7 +75,6 @@ function handleMessage(e) {
   pending.delete(id)
   if (entry.signal?.aborted) stopped.add(entry.worker)
   noteWasmMemory(entry.worker, e.data.wasmBytes)
-  if (e.data.gpu) gpuHolders.add(entry.worker)
   entry.onTiming?.({
     postMessageMs: entry.postMessageMs,
     workerMs: e.data.workerMs ?? 0,
@@ -96,7 +98,7 @@ function handleMessage(e) {
 // workers one by one would else show the last one alone, and one that puts fresh workers in a
 // slot counts it once.
 const wasmBytesOf = new WeakMap()
-// The workers that have said they hold a GPU device (endIdleWorkers).
+// The workers that hold a GPU device, or may (endIdleWorkers).
 const gpuHolders = new WeakSet()
 const answeredLast = [] // slot → the worker that answered in it last
 function noteWasmMemory(worker, bytes) {
@@ -268,7 +270,10 @@ function spawn(index) {
     }
   }
   // A reply that could not be deserialized: its job is unknown, fail the worker's jobs.
-  w.onmessageerror = () => failWorkerJobs(w, new Error('a reply from a compute worker could not be read'))
+  w.onmessageerror = () => {
+    gpuHolders.add(w)
+    failWorkerJobs(w, new Error('a reply from a compute worker could not be read'))
+  }
   return w
 }
 

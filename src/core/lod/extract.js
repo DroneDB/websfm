@@ -218,24 +218,33 @@ export async function countInRegion(reader, lod, region) {
 // ── A whole read by several workers ──
 // Every point of an octree in the order extractPoints reads them, that of the hierarchy's
 // nodes, each node's place known from the counts before it: several workers fill their
-// parts of the same arrays.
+// parts of the same arrays. Each takes a stretch of the data file, which holds the nodes in
+// another order, so it reads large pieces of it and not node by node.
 
 /**
- * The nodes cut into at most `parts` runs of about equal points.
- * → [{ from, to (places in `nodes`), at (the run's first point), count }]
+ * The nodes cut into at most `parts` runs of about equal points, by their place in the data
+ * file. → [{ nodes: [node with `at` (its first point in the whole read) and `own` (in the
+ * run)], count }]
  */
 export function planRuns(nodes, parts) {
-  const total = nodes.reduce((n, node) => n + node.count, 0)
+  let total = 0
+  const placed = nodes.map((node) => {
+    const at = total
+    total += node.count
+    return { ...node, at }
+  })
+  placed.sort((a, b) => a.offset - b.offset)
   const runs = []
-  let from = 0,
-    at = 0,
+  let own = [],
+    before = 0,
     count = 0
-  nodes.forEach((node, i) => {
+  placed.forEach((node, i) => {
+    own.push({ ...node, own: count })
     count += node.count
-    if (at + count < (total * (runs.length + 1)) / parts && i < nodes.length - 1) return
-    if (count) runs.push({ from, to: i + 1, at, count })
-    from = i + 1
-    at += count
+    if (before + count < (total * (runs.length + 1)) / parts && i < placed.length - 1) return
+    if (count) runs.push({ nodes: own, count })
+    before += count
+    own = []
     count = 0
   })
   return runs
@@ -306,12 +315,12 @@ export function putPoints(points, part, at) {
   for (const [name, values] of Object.entries(points.attributes)) values.set(part.attributes[name], at)
 }
 
-/** Reads a run's nodes of `reader` (core/lod/cloudSource.js) into `into`, from its start. */
-export async function readRun(reader, { from, to }, into) {
-  let o = 0
-  for (const node of [...reader.nodes.values()].slice(from, to)) {
-    const part = await reader.read(node, { as: 'absolute' })
-    putPoints(into, part, o)
-    o += part.count
-  }
+/**
+ * Reads a run's nodes (planRuns) from `reader` (core/lod/cloudSource.js) into `into`: each
+ * at its place in the whole read, or, where `into` holds the run alone (`own`), in the run.
+ */
+export async function readRun(reader, run, into, { own = false } = {}) {
+  const take = (node, part) => putPoints(into, part, own ? node.own : node.at)
+  if (reader.readEach) return reader.readEach(run.nodes, { as: 'absolute' }, take)
+  for (const node of run.nodes) take(node, await reader.read(node, { as: 'absolute' }))
 }

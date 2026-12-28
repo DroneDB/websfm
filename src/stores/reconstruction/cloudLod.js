@@ -887,9 +887,11 @@ export function createCloudLod({
     // Every run ends before an error goes on: none still writes into the arrays.
     const done = await Promise.allSettled(
       runs.map(async (run, worker) => {
-        const into = shared ? pointRange(points, run) : null
+        const into = shared ? points : null
         const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide, layout }, { worker })
-        if (!shared) putPoints(points, part, run.at)
+        if (!shared)
+          for (const node of run.nodes)
+            putPoints(points, pointRange(part, { at: node.own, count: node.count }), node.at)
       }),
     )
     const failed = done.find((r) => r.status === 'rejected')

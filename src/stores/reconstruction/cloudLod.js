@@ -24,6 +24,7 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
+import { READ_PIECE_BYTES } from '../../core/lod/reader.js'
 import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
 import { isKeptInOctree, positionArray, tooLargeToDrawWhole } from '../../core/lod/streamed.js'
 import {
@@ -134,6 +135,10 @@ function untilCancelled(promise, signal = runSignal()) {
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
   })
 }
+
+// What the workers of a whole read of an octree (readCloudPoints) hold of its data file at
+// once: one piece each, never more than the file.
+export const readPieceBytes = (lod) => Math.min(POOL_SIZE * READ_PIECE_BYTES, lod.dataBytes ?? Infinity)
 
 export function createCloudLod({
   clouds,
@@ -897,13 +902,15 @@ export function createCloudLod({
 
   // Holds `bytes` of arrays about to be made before a step, refused where they do not fit
   // beside what the tab holds; → the function that lets them go. Shared arrays are outside
-  // the tab's ArrayBuffer pool.
-  function reserveRead(bytes) {
+  // the tab's ArrayBuffer pool; `pieces`, what the workers hold of the file while they read
+  // (readPieceBytes), is inside it.
+  function reserveRead(bytes, pieces) {
     const { memBudgetBytes, ramBudgetBytes } = stepSettings()
     const shared = bigArrayCaps().shared
     const available = shared ? ramBudgetBytes : memBudgetBytes
-    if (bytes > available) throw userError(memoryRefusal('points', bytes, available, 'budget'))
-    const held = { bytes, pool: shared ? 0 : bytes }
+    const all = bytes + pieces
+    if (all > available) throw userError(memoryRefusal('points', all, available, 'budget'))
+    const held = { bytes: all, pool: pieces + (shared ? 0 : bytes) }
     reading.add(held)
     return () => reading.delete(held)
   }
@@ -1009,7 +1016,11 @@ export function createCloudLod({
       return (cloud) => copies.get(toRaw(cloud)) ?? asTaken(cloud)
     }
     try {
-      if (!want.heldByStep) for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
+      if (!want.heldByStep) {
+        // The clouds are read one after another: the pieces of one read at a time.
+        const pieces = Math.max(...wanted.map((c) => readPieceBytes(c.lod)))
+        wanted.forEach((cloud, i) => held.push(reserveRead(bytesOf(cloud), i ? 0 : pieces)))
+      }
       return await run(read)
     } catch (err) {
       showRefusal(err)

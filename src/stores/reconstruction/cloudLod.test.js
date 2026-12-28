@@ -116,8 +116,9 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(got.nrm).toEqual(whole.nrm)
       expect(got.attributes).toEqual(whole.attributes)
       expect(workers).toEqual([0, 1, 2])
-      // Held on the page while it is read from, and not afterwards.
-      expect(held - memory.pageHeld().bytes).toBe(28 * n)
+      // Held on the page while it is read from, and not afterwards: the arrays, and the pieces
+      // of the data file that the workers read, here never more than the file.
+      expect(held - memory.pageHeld().bytes).toBe(28 * n + lod.dataBytes)
     } finally {
       setBigArrayCaps()
       Object.assign(worker, { files: null, pool: 1 })
@@ -142,7 +143,7 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(got.pos).toBeInstanceOf(Float64Array)
       expect(Array.from(got.pos)).toEqual(Array.from(whole.pos))
       expect(got.attributes).toEqual(whole.attributes)
-      expect(held - memory.pageHeld().bytes).toBe(25 * n)
+      expect(held - memory.pageHeld().bytes).toBe(25 * n + lod.dataBytes)
     } finally {
       reset()
     }
@@ -217,7 +218,7 @@ describe('the arrays of a cloud kept in its octree', () => {
       read.catch(() => {}).finally(() => (over = true))
       await vi.waitFor(() => expect(runs).toHaveLength(3))
       // Held from before the arrays were made.
-      expect(memory.pageHeld().bytes - before).toBe(12 * n)
+      expect(memory.pageHeld().bytes - before).toBe(12 * n + clouds.value[0].lod.dataBytes)
       await end(runs, () => over, clouds)
       await expect(read).rejects.toMatchObject({ name })
       expect(use).not.toHaveBeenCalled()

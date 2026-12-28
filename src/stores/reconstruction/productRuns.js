@@ -9,7 +9,7 @@ import {
   DEM_BIN_BYTES_PER_POINT,
 } from '../../core/products/dem.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
-import { lodWait } from './cloudLod.js'
+import { lodWait, readPieceBytes } from './cloudLod.js'
 import { demGridFor, orthoGridFor, orthoDemSurface } from '../../core/products/rasterSize.js'
 import { gridGeometry } from '../../core/products/surface.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
@@ -140,11 +140,13 @@ export function createProductRuns({
   // one block being made (demGridInBlocks).
   const DEM_POINT_BYTES = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
   const DEM_ONE_BLOCK_BYTES = demBlockBytes({ blockSize: 2048, halo: 2 })
+  // The array of `count` points that a DEM in one plane grids, with what reading it takes
+  // beside it where the cloud is kept in its octree.
+  const demPointsBytes = (src, count) =>
+    count * DEM_STAGE_BYTES_PER_POINT + (isKeptInOctree(src) ? readPieceBytes(src.lod) : 0)
   function demStagePlan(src, settings, classified, blocks = false) {
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    const stageBytes = blocks
-      ? src.count * DEM_POINT_BYTES + DEM_ONE_BLOCK_BYTES
-      : src.count * DEM_STAGE_BYTES_PER_POINT
+    const stageBytes = blocks ? src.count * DEM_POINT_BYTES + DEM_ONE_BLOCK_BYTES : demPointsBytes(src, src.count)
     const fitsMemory = src.count <= MAX_FLOAT64_XYZ_POINTS && stageBytes <= budgetBytes
     const classesKnown =
       !!src.attributes?.classification ||
@@ -275,7 +277,7 @@ export function createProductRuns({
     let cloud = picked.cloud
     if (!stage.fromOctree) {
       // The array about to be read, where it is the one gridded (held before it is made).
-      const bytes = picked.count * DEM_STAGE_BYTES_PER_POINT
+      const bytes = demPointsBytes(cloud, picked.count)
       if (isKeptInOctree(cloud) && !classes && !region && !step.reserve(bytes)) throw step.refusal(bytes, 'dem')
       cloud = (await read())(cloud)
     }

@@ -184,4 +184,15 @@ describe('a change', () => {
     const build = both(faster)[0].map((r) => ({ ...r, build: { contentSha256: `${r.side}2` } }))
     expect(() => judge([both({})[1], build])).toThrow(/same two builds/)
   })
+
+  it('refuses runs that got their photos in different ways', () => {
+    const given = (photoSource, records) => records.map((r) => ({ ...r, environment: { photoSource } }))
+    const [time, memory] = both(faster)
+    // Records that name no way are of runs that downloaded them.
+    expect(() => judge([given('disk', time), memory])).toThrow(/different ways/)
+    expect(() => compare([...given('disk', memory.slice(0, 2)), ...given('download', memory.slice(2))])).toThrow(
+      /different ways/,
+    )
+    expect(judge([given('disk', time), given('disk', memory)]).verdict).toBe('accept')
+  })
 })

@@ -114,6 +114,7 @@ function digestState(runs, stage) {
  * @param {{ limit?: number }} [o] another loss limit for every metric (0.02 = 2 %)
  */
 export function compare(records, { limit } = {}) {
+  refuseMixedPhotoSources(records)
   const pairs = pairsOf(records)
   const first = records[0]
   const mode = first?.mode
@@ -179,6 +180,20 @@ const datasetOf = (r) =>
     .filter(Boolean)
     .join(' ')
 
+// Records from before the run named how the page got its photos downloaded them. A run from a
+// frozen input adds none.
+const photoSourceOf = (r) => r.environment?.photoSource ?? (r.input ? 'none' : 'download')
+
+/**
+ * Throws when runs that got their photos in different ways are compared: a downloaded photo stays
+ * in the memory of the browser process, so their figures are not of the same thing.
+ */
+function refuseMixedPhotoSources(records) {
+  const sources = new Set(records.filter(ok).map(photoSourceOf))
+  sources.delete('none')
+  if (sources.size > 1) throw new Error(`the runs got their photos in different ways: ${[...sources].join(' and ')}`)
+}
+
 /**
  * Whether a change may be accepted for its time, memory and disk, from one or more campaigns
  * of the same two builds: a time and a memory campaign on each dataset. The losses count on
@@ -194,6 +209,7 @@ export function judgeChange(campaigns, { kind, stage = null }) {
   const records = campaigns.flat()
   if (!records.length) throw new Error('no run records')
   if (new Set(records.map(buildsOf)).size > 2) throw new Error('the campaigns are not of the same two builds')
+  refuseMixedPhotoSources(records)
   const against = [],
     open = [],
     notes = []

@@ -121,6 +121,13 @@ describe('the code that measures', () => {
     expect(w.locked).toBe(false)
   })
 
+  it('ends the campaign when a run got its photos another way than the runs before', async () => {
+    const result = (photoSource) => ({ browserVersion: '150', adapter: 'x', photoSource, stages: {} })
+    const w = world({ runs: (n) => ({ result: result(n === 4 ? 'download' : 'disk') }) })
+    expect(await w.run()).toMatchObject({ state: 'failed', reason: expect.stringMatching(/campaign: photoSource/) })
+    expect(w.sides).toHaveLength(4)
+  })
+
   it('is the runner with all it imports, the sampler, and the page of each build', () => {
     const driver = fileURLToPath(new URL('../websfm/run-bench.mjs', import.meta.url))
     const names = moduleFiles([driver]).map((f) => f.split('/').at(-1))

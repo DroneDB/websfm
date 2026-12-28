@@ -47,6 +47,7 @@ Notable changes to WebSfM. The format follows
 ### Fixed
 - **A model that cannot be saved says so.** An error names the cloud that stops the save, and the saved project stays as it was; before, nothing was written and nothing was said.
 - **A Region no longer loses detail near its border.** Depth Maps searched only the depth range of the tie points inside the Region, which cut off tree canopies near its edge and left some photos there without a map. It now searches the depth range of all the points a photo sees, widened where its points inside the Region lie beyond it, as far as the Region reaches. A DEM of a Region takes all the points inside it, without trimming its corners as the dense core did.
+- **The 3D view says when the browser lost the graphics card.** It stayed white without a word. It mostly comes back by itself, and otherwise after the page is loaded again.
 - **The 3D view stays where it is after an edit of a large cloud.** Deleting, keeping or reclassifying selected points of a cloud drawn from its octree moved the camera back to the start view.
 - **Intermediate files are deleted only once the results are saved.** After a workflow, the depth maps and descriptors could be deleted while the orthophoto made from them was still being written, or although it could not be saved. They now stay until it is.
 - **Retry saves what the project holds now.** After a failed save, **Retry** could bring back a DEM or orthophoto that was deleted meanwhile, or say that the clouds were saved when they were not.

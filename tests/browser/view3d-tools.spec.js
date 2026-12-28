@@ -46,6 +46,19 @@ test('number keys pick the camera presets', async ({ page }) => {
   expect(oblique).toBeLessThan(0.95)
 })
 
+test('a view that lost the graphics card says so until it is back', async ({ page }) => {
+  await setup(page)
+  const word = page.getByText('The browser lost the graphics card', { exact: false })
+  await expect(word).toHaveCount(0)
+  await page.locator('.viewer canvas').evaluate((canvas) => {
+    window.__context = canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+    window.__context.loseContext()
+  })
+  await expect(word).toBeVisible()
+  await page.evaluate(() => window.__context.restoreContext())
+  await expect(word).toHaveCount(0)
+})
+
 test('a double-click orbits about the point under the pointer', async ({ page }) => {
   await setup(page)
   // Where the point (10, 0, 0) is on screen now.

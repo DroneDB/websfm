@@ -475,6 +475,10 @@ function init() {
   renderer.setPixelRatio(window.devicePixelRatio)
   renderer.setSize(w, h)
   el.appendChild(renderer.domElement)
+  // A graphics card that fails takes the context with it. three.js draws again once the browser
+  // gives it back; after repeated failures it does not, until the page is loaded again.
+  renderer.domElement.addEventListener('webglcontextlost', () => (glError.value = msg('view3d.glLost')))
+  renderer.domElement.addEventListener('webglcontextrestored', () => (glError.value = ''))
 
   scene = new THREE.Scene()
   scene.background = new THREE.Color(backgroundColor())

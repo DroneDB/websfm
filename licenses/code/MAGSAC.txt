@@ -1,6 +1,6 @@
-The Graph-Cut RANSAC, MAGSAC and MAGSAC++ algorithms are licensed under the new BSD license. 
-Note that this text refers only to the license for Graph-Cut RANSAC, MAGSAC and MAGSAC++ itself, 
-independent of their dependencies, which are separately licensed. Building Graph-Cut RANSAC, 
+The Graph-Cut RANSAC, MAGSAC and MAGSAC++ algorithms are licensed under the new BSD license.
+Note that this text refers only to the license for Graph-Cut RANSAC, MAGSAC and MAGSAC++ itself,
+independent of their dependencies, which are separately licensed. Building Graph-Cut RANSAC,
 MAGSAC and MAGSAC++ with these dependencies may affect the resulting license.
 
 Redistribution and use in source and binary forms, with or without

@@ -5,6 +5,7 @@ import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
 import { useModelsStore } from './useModelsStore.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
+import { useLog } from '../composables/useLog.js'
 import { detectKeypoints } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
 import { featureStem, photoOfStem } from '../core/features/featureFiles.js'
@@ -352,4 +353,29 @@ describe('detecting again in a tab that dies', () => {
     expect(await onDisk(0)).toEqual([2, 2])
     expect([...useMatchesStore().matchStore.keys()]).toEqual([])
   })
+})
+
+// One closing line per run (docs/conventions.md ▸ The console): what came of the photos.
+it('counts only the photos with features, and a run without any as failed', async () => {
+  const last = () =>
+    useLog()
+      .entries.value.filter((l) => l.source === 'Detection')
+      .at(-1)
+  let store = setup(5)
+  let n = 0
+  detectKeypoints.mockImplementation(async () => {
+    if (n++ < 2) throw new Error('the photo cannot be read')
+    return result()
+  })
+  await store.detectAll({ maxDim: 1200 })
+  expect(last()).toMatchObject({ level: 'success' })
+  expect(last().message).toMatch(/features on 3 of 5 images in .*; 2 failed/)
+  expect(store.detectRun).toMatchObject({ images: 3 })
+  setActivePinia(createPinia())
+  useProjectsStore().persistenceAvailable = false
+  store = setup(5)
+  detectKeypoints.mockRejectedValue(new Error('the photo cannot be read'))
+  await store.detectAll({ maxDim: 1200 })
+  expect(last()).toMatchObject({ level: 'error' })
+  expect(last().message).toMatch(/none of 5 images got features/)
 })

@@ -163,108 +163,190 @@ function jacobiEig(Ain) {
   return { values: order.map((i) => vals[i]), vectors: order.map((i) => V.map((r) => r[i])) }
 }
 
-// Real eigenvalues of a general real matrix, by the QR algorithm as Golub & Van Loan
-// describe it (Matrix Computations, 4th ed., §7.4–7.5): Householder reflectors take the
-// matrix to Hessenberg form, then each step sweeps a bulge down the unreduced block at
-// the bottom, for both eigenvalues of its trailing 2×2 as shifts, until that block is a
-// 1×1 or a 2×2. Complex pairs are dropped.
-const QR_MAX_STEPS = 60 // per eigenvalue; a block settles in 2–4
-const QR_ODD_STEP = 10 // every so many steps, shifts that break a cycle
-const PAIR_IMAG_TOL = 1e-9 // a double root split by rounding into a pair this close is real
+// Real eigenvalues of a general real matrix: Householder reduction to Hessenberg form,
+// then Francis double-shift QR. Ported from JAMA 1.0.3 (The MathWorks and NIST, public
+// domain; EigenvalueDecomposition.java, orthes and hqr2, themselves after EISPACK), less
+// what only the eigenvectors need. Complex pairs are dropped, except a pair so close to
+// the real axis that rounding split a double root. Throws when QR does not converge.
+const QR_EPS = 2 ** -52
+const QR_MAX_ITERATIONS = 60 // per eigenvalue; JAMA has no limit
+const PAIR_IMAG_TOL = 1e-9
 
-// Reflect the rows, then the columns, of `H` that start at `k` so that the vector `v`
-// (2 or 3 entries, or more) becomes a multiple of e₁: H ← P·H·P with P = I − β·w·wᵀ.
-// Only columns from `c0` and rows up to `r1` hold anything.
-function reflect(H, k, v, c0, r1) {
-  const m = v.length
-  let top = 0
-  for (const x of v) top = Math.max(top, Math.abs(x))
-  if (top === 0) return
-  const w = v.map((x) => x / top)
-  let norm2 = 0
-  for (const x of w) norm2 += x * x
-  w[0] += w[0] < 0 ? -Math.sqrt(norm2) : Math.sqrt(norm2)
-  let ww = 0
-  for (const x of w) ww += x * x
-  const beta = 2 / ww
-  for (let c = c0; c < H.length; c++) {
-    let dot = 0
-    for (let i = 0; i < m; i++) dot += w[i] * H[k + i][c]
-    dot *= beta
-    for (let i = 0; i < m; i++) H[k + i][c] -= dot * w[i]
-  }
-  for (let r = 0; r <= r1; r++) {
-    const row = H[r]
-    let dot = 0
-    for (let i = 0; i < m; i++) dot += w[i] * row[k + i]
-    dot *= beta
-    for (let i = 0; i < m; i++) row[k + i] -= dot * w[i]
-  }
+export function realEigenvalues(A) {
+  const H = A.map((r) => Float64Array.from(r))
+  toHessenberg(H)
+  return hessenbergEigenvalues(H)
 }
 
-// One double-shift step on the unreduced block lo…hi (three rows or more).
-function francisStep(H, lo, hi, odd) {
-  // The shifts enter as their sum and product: the trace and determinant of the 2×2.
-  let sum = H[hi - 1][hi - 1] + H[hi][hi]
-  let product = H[hi - 1][hi - 1] * H[hi][hi] - H[hi - 1][hi] * H[hi][hi - 1]
-  if (odd) {
-    const size = Math.abs(H[hi][hi - 1]) + Math.abs(H[hi - 1][hi - 2])
-    sum = 1.5 * size
-    product = size * size
-  }
-  // First column of (H − σ₁I)(H − σ₂I), which has three entries.
-  const [h00, h01] = [H[lo][lo], H[lo][lo + 1]]
-  const [h10, h11] = [H[lo + 1][lo], H[lo + 1][lo + 1]]
-  let v = [h00 * (h00 - sum) + product + h01 * h10, h10 * (h00 + h11 - sum), h10 * H[lo + 2][lo + 1]]
-  for (let k = lo; k < hi; k++) {
-    reflect(H, k, v, Math.max(k - 1, 0), Math.min(k + 3, hi))
-    if (k > lo) for (let r = k + 1; r < k + v.length; r++) H[r][k - 1] = 0
-    v = []
-    for (let r = k + 1; r <= Math.min(k + 3, hi); r++) v.push(H[r][k])
-  }
-}
-
-export function realEigenvalues(M) {
-  const n = M.length
-  const H = M.map((r) => Float64Array.from(r))
-  for (let k = 0; k < n - 2; k++) {
-    const below = H.slice(k + 1).map((r) => r[k])
-    reflect(H, k + 1, below, k, n - 1)
-    for (let r = k + 2; r < n; r++) H[r][k] = 0
-  }
-  let size = 0
-  for (const r of H) for (const x of r) size = Math.max(size, Math.abs(x))
-  const real = []
-  let hi = n - 1
-  let steps = 0
-  while (hi >= 0) {
-    // The unreduced block that ends at `hi` starts below the last negligible subdiagonal.
-    let lo = hi
-    while (lo > 0) {
-      const beside = Math.abs(H[lo - 1][lo - 1]) + Math.abs(H[lo][lo]) || size
-      if (Math.abs(H[lo][lo - 1]) <= Number.EPSILON * beside) break
-      lo--
+// JAMA's orthes, in place.
+function toHessenberg(H) {
+  const n = H.length
+  const u = new Float64Array(n)
+  for (let m = 1; m < n - 1; m++) {
+    let scale = 0
+    for (let i = m; i < n; i++) scale += Math.abs(H[i][m - 1])
+    if (scale === 0) continue
+    let h = 0
+    for (let i = n - 1; i >= m; i--) {
+      u[i] = H[i][m - 1] / scale
+      h += u[i] * u[i]
     }
-    if (hi - lo >= 2) {
-      if (++steps > QR_MAX_STEPS) throw new Error('five-point: QR did not converge')
-      francisStep(H, lo, hi, steps % QR_ODD_STEP === 0)
+    const g = u[m] > 0 ? -Math.sqrt(h) : Math.sqrt(h)
+    h -= u[m] * g
+    u[m] -= g
+    // H = (I − u·uᵀ/h)·H·(I − u·uᵀ/h)
+    for (let j = m; j < n; j++) {
+      let f = 0
+      for (let i = n - 1; i >= m; i--) f += u[i] * H[i][j]
+      f /= h
+      for (let i = m; i < n; i++) H[i][j] -= f * u[i]
+    }
+    for (let i = 0; i < n; i++) {
+      let f = 0
+      for (let j = n - 1; j >= m; j--) f += u[j] * H[i][j]
+      f /= h
+      for (let j = m; j < n; j++) H[i][j] -= f * u[j]
+    }
+    H[m][m - 1] = scale * g
+    for (let i = m + 1; i < n; i++) H[i][m - 1] = 0
+  }
+}
+
+// JAMA's hqr2 up to its back-substitution, on rows and columns l…n of the active block
+// only: the rest of the Schur form serves the eigenvectors. Destroys H.
+function hessenbergEigenvalues(H) {
+  const real = []
+  let norm = 0
+  for (let i = 0; i < H.length; i++) for (let j = Math.max(i - 1, 0); j < H.length; j++) norm += Math.abs(H[i][j])
+
+  let n = H.length - 1
+  let shifted = 0 // what the exceptional shifts have taken off the diagonal so far
+  let iter = 0
+  while (n >= 0) {
+    // A single small subdiagonal element splits the active block off at l. (JAMA tests
+    // with <, which never ends on a zero matrix.)
+    let l = n
+    while (l > 0) {
+      const s = Math.abs(H[l - 1][l - 1]) + Math.abs(H[l][l]) || norm
+      if (Math.abs(H[l][l - 1]) <= QR_EPS * s) break
+      l--
+    }
+
+    if (l === n) {
+      real.push(H[n][n] + shifted)
+      n--
+      iter = 0
       continue
     }
-    if (hi === lo) real.push(H[hi][hi])
-    else {
-      // λ = d + μ, with μ² − 2·half·μ − b·c = 0; the larger root first, the other from
-      // their product, so neither is a difference of close numbers.
-      const [a, b, c, d] = [H[lo][lo], H[lo][hi], H[hi][lo], H[hi][hi]]
-      const half = (a - d) / 2
-      const disc = half * half + b * c
-      const mean = d + half
-      if (disc >= 0) {
-        const mu = half + (half < 0 ? -Math.sqrt(disc) : Math.sqrt(disc))
-        real.push(d + mu, mu === 0 ? d : d - (b * c) / mu)
-      } else if (Math.sqrt(-disc) <= PAIR_IMAG_TOL * (1 + Math.abs(mean))) real.push(mean, mean)
+    if (l === n - 1) {
+      const w = H[n][n - 1] * H[n - 1][n]
+      const p = (H[n - 1][n - 1] - H[n][n]) / 2
+      const q = p * p + w
+      const x = H[n][n] + shifted
+      let z = Math.sqrt(Math.abs(q))
+      if (q >= 0) {
+        z = p >= 0 ? p + z : p - z
+        real.push(x + z, z !== 0 ? x - w / z : x)
+      } else if (z <= PAIR_IMAG_TOL * (1 + Math.abs(x + p))) real.push(x + p, x + p)
+      n -= 2
+      iter = 0
+      continue
     }
-    hi = lo - 1
-    steps = 0
+
+    if (iter === QR_MAX_ITERATIONS) throw new Error('five-point: QR did not converge')
+    let x = H[n][n]
+    let y = H[n - 1][n - 1]
+    let w = H[n][n - 1] * H[n - 1][n]
+    if (iter === 10) {
+      // Wilkinson's exceptional shift
+      shifted += x
+      for (let i = 0; i <= n; i++) H[i][i] -= x
+      const s = Math.abs(H[n][n - 1]) + Math.abs(H[n - 1][n - 2])
+      x = y = 0.75 * s
+      w = -0.4375 * s * s
+    }
+    if (iter === 30) {
+      // MATLAB's exceptional shift
+      const half = (y - x) / 2
+      let s = half * half + w
+      if (s > 0) {
+        s = y < x ? -Math.sqrt(s) : Math.sqrt(s)
+        s = x - w / (half + s)
+        for (let i = 0; i <= n; i++) H[i][i] -= s
+        shifted += s
+        x = y = w = 0.964
+      }
+    }
+    iter++
+
+    // Two consecutive small subdiagonal elements let the step start at m > l.
+    let p = 0
+    let q = 0
+    let r = 0
+    let m = n - 2
+    for (; m >= l; m--) {
+      const z = H[m][m]
+      const dx = x - z
+      const dy = y - z
+      p = (dx * dy - w) / H[m + 1][m] + H[m][m + 1]
+      q = H[m + 1][m + 1] - z - dx - dy
+      r = H[m + 2][m + 1]
+      const s = Math.abs(p) + Math.abs(q) + Math.abs(r)
+      p /= s
+      q /= s
+      r /= s
+      if (m === l) break
+      const beside = Math.abs(H[m - 1][m - 1]) + Math.abs(z) + Math.abs(H[m + 1][m + 1])
+      if (Math.abs(H[m][m - 1]) * (Math.abs(q) + Math.abs(r)) < QR_EPS * Math.abs(p) * beside) break
+    }
+    for (let i = m + 2; i <= n; i++) {
+      H[i][i - 2] = 0
+      if (i > m + 2) H[i][i - 3] = 0
+    }
+
+    // Double QR step on rows l…n and columns m…n
+    for (let k = m; k < n; k++) {
+      const three = k !== n - 1 // the last reflector spans two rows
+      let size = 1
+      if (k !== m) {
+        p = H[k][k - 1]
+        q = H[k + 1][k - 1]
+        r = three ? H[k + 2][k - 1] : 0
+        size = Math.abs(p) + Math.abs(q) + Math.abs(r)
+        if (size === 0) continue
+        p /= size
+        q /= size
+        r /= size
+      }
+      const s = (p < 0 ? -1 : 1) * Math.sqrt(p * p + q * q + r * r)
+      if (s === 0) continue
+      if (k !== m) H[k][k - 1] = -s * size
+      else if (l !== m) H[k][k - 1] = -H[k][k - 1]
+      p += s
+      const vx = p / s
+      const vy = q / s
+      const vz = r / s
+      q /= p
+      r /= p
+      for (let j = k; j <= n; j++) {
+        let f = H[k][j] + q * H[k + 1][j]
+        if (three) {
+          f += r * H[k + 2][j]
+          H[k + 2][j] -= f * vz
+        }
+        H[k][j] -= f * vx
+        H[k + 1][j] -= f * vy
+      }
+      for (let i = l; i <= Math.min(n, k + 3); i++) {
+        let f = vx * H[i][k] + vy * H[i][k + 1]
+        if (three) {
+          f += vz * H[i][k + 2]
+          H[i][k + 2] -= f * r
+        }
+        H[i][k] -= f
+        H[i][k + 1] -= f * q
+      }
+    }
   }
   return real
 }

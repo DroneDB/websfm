@@ -30,6 +30,7 @@ import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
 import { memoryNotice } from '../../core/memLedger.js'
 import { freeMemory, holdMemory, releaseMemory, reserveFor, showReduced } from '../memory.js'
+import { showToast } from '../../composables/useToasts.js'
 
 // A neighbourhood edit of a streamed cloud (Filter, Classify ground) runs tile by tile;
 // with more than one tile the tiles go to the whole pool, each worker holding one tile at
@@ -477,12 +478,27 @@ export function createCloudLod({
       await save()
       return cloud
     } catch (err) {
-      log(`Cloud import of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Import')
-      return null
+      return importFailed(file, err)
     } finally {
       endBuilding(name)
       await prune().catch(() => {})
     }
+  }
+
+  // Cancel ended it, or it failed, which the user is told.
+  function importFailed(file, err) {
+    if (isAbort(err)) {
+      log(`Cloud import of ${file.name} cancelled`, 'info', 'Import')
+      return null
+    }
+    const detail = String(err?.message ?? err)
+    log(`Cloud import of ${file.name} failed: ${detail}`, 'error', 'Import')
+    showToast(msg('toast.readFailed', { what: msg('toast.read.cloud') }), {
+      detail: `${file.name}: ${detail}`,
+      kind: 'error',
+      ms: 6000,
+    })
+    return null
   }
 
   // A COPC file (core/lod/copc.js) imported as it is: it already is a level-of-detail
@@ -548,8 +564,7 @@ export function createCloudLod({
       await save()
       return cloud
     } catch (err) {
-      log(`Cloud import of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Import')
-      return null
+      return importFailed(file, err)
     } finally {
       endBuilding(name)
       await prune().catch(() => {})

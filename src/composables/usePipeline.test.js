@@ -285,3 +285,18 @@ it('tells photos that all have their features from no photo at all', async () =>
   await p.runDetect({}, { resume })
   expect(detectAll.mock.calls[0].at(-1)).toEqual({ resume })
 })
+
+it('stopping a run that waits for its model files closes the question and ends it as cancelled', async () => {
+  setActivePinia(createPinia())
+  vi.stubGlobal('caches', { open: async () => ({ match: async () => undefined }) })
+  const { useModelsStore } = await import('../stores/useModelsStore.js')
+  const detectAll = stub()
+  const p = usePipeline({ images: ref([{ id: 'a', enabled: true }]), detectAll })
+  const run = p.runDetect({ detector: 'disk' })
+  await vi.waitFor(() => expect(useModelsStore().request).not.toBeNull())
+  p.cancelRun()
+  expect(await run).toMatchObject({ ok: false, cancelled: true })
+  expect(useModelsStore().request).toBeNull()
+  expect(detectAll).not.toHaveBeenCalled()
+  vi.unstubAllGlobals()
+})

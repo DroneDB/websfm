@@ -312,23 +312,24 @@ it('goes on from any moment of a detection that replaces the features of matched
 // ── What comes after ──
 
 const pairsOf = ({ pairs }, uuid) => pairs.filter(([pid]) => pid.includes(uuid))
-const detectAgain = ({ images }) => images.detectOne('id-a', { ...DETECT, maxDim: 800 })
+// `b`, which the matching before did not detect again.
+const detectAgain = ({ images }) => images.detectOne('id-b', { ...DETECT, maxDim: 800 })
 
 it('Retry does not put descriptors of an earlier detection beside the keypoints of a later one', async () => {
   const { root, project } = await prepared('detect')
-  const [a] = project.images.images
-  await opfs.deleteDescriptors(PROJECT, featureStem(a))
+  const b = project.images.images[1]
+  await opfs.deleteDescriptors(PROJECT, featureStem(b))
   root.disk.refuse = () => {
     throw new DOMException('The storage is full', 'QuotaExceededError')
   }
-  expect(await project.images.restoreDescriptors([a])).toMatchObject({ made: 0, failed: ['a.jpg'] })
+  expect(await project.images.restoreDescriptors([b])).toMatchObject({ made: 0, failed: ['b.jpg'] })
   root.disk.refuse = null
   await (
     await detectAgain(project)
   ).saved
   expect.soft(persistenceFailures.value).toEqual([])
   await retryPersistence()
-  expect((await contents(await open(root))).photos[0][2]).toBe(1)
+  expect((await contents(await open(root))).photos[1][2]).toBe(1)
 })
 
 it.each([
@@ -336,18 +337,18 @@ it.each([
     'whose detection failed before',
     async () => vi.mocked(workers.detectKeypoints).mockRejectedValueOnce(new Error('x')),
   ],
-  ['whose keypoints were not there', ({ images }) => void (images.images[0].kpStatus = 'error')],
+  ['whose keypoints were not there', ({ images }) => void (images.images[1].kpStatus = 'error')],
 ])('a photo %s keeps no pairs of its old keypoints', async (_name, first) => {
   const { root, project } = await prepared('detect')
   await first(project)
-  if (project.images.images[0].kpStatus === 'done') await detectAgain(project)
-  expect(project.images.images[0].kpStatus).toBe('error')
+  if (project.images.images[1].kpStatus === 'done') await detectAgain(project)
+  expect(project.images.images[1].kpStatus).toBe('error')
   await (
     await detectAgain(project)
   ).saved
   await flushPersistence()
   for (const holds of [await contents(project), await contents(await open(root))])
-    expect([holds.photos[0][2], pairsOf(holds, 'a')]).toEqual([1, []])
+    expect([holds.photos[1][2], pairsOf(holds, 'b')]).toEqual([1, []])
 })
 
 // As in a project from before detections had IDs, which its documents say nothing of.

@@ -64,6 +64,30 @@ export function metricVerdict(r, limit) {
   return r.low > 1 ? 'worse' : 'not proved'
 }
 
+// What a run made, of which fewer may be why it was faster.
+const COUNTS = ['points', 'triangles']
+
+const meanOf = (values) => values.reduce((a, b) => a + b, 0) / values.length
+
+// The counts of a stage of which B made fewer than A: [{ stage, count, a, b }], a and b the
+// means over the pairs that have both.
+function fewerOf(pairs, stage) {
+  return COUNTS.flatMap((count) => {
+    const both = pairs
+      .map((pair) => [pair.a, pair.b].map((r) => r.stages[stage]?.metrics?.[count]))
+      .filter((values) => values.every(Number.isFinite))
+    if (!both.length) return []
+    const [a, b] = [0, 1].map((side) => Math.round(meanOf(both.map((values) => values[side]))))
+    return b < a ? [{ stage, count, a, b }] : []
+  })
+}
+
+/** The lower counts beside the time of a row, in words; '' where there is none. */
+export const fewerText = ({ fewer = [] }) =>
+  fewer
+    .map((f) => `, fewer ${f.stage} ${f.count}: ${f.b.toLocaleString('en')} for ${f.a.toLocaleString('en')}`)
+    .join('')
+
 /** The stages of which a run takes a digest. */
 const DIGESTED = [
   ...['detect', 'match', 'recon', 'depth', 'dense', 'octree'],
@@ -124,7 +148,17 @@ export function compare(records, { limit } = {}) {
       const r = ratioOf(pairs, stage, metric)
       const short = !r || r.pairs < (first.pairs ?? r.pairs)
       const verdict = short ? 'not proved' : metricVerdict(r, limit ?? LOSS_LIMIT[resource])
-      rows.push({ stage, metric, resource, ...(r ?? { pairs: 0, ratio: null, low: null, high: null }), short, verdict })
+      const row = {
+        stage,
+        metric,
+        resource,
+        ...(r ?? { pairs: 0, ratio: null, low: null, high: null }),
+        short,
+        verdict,
+      }
+      // Beside a time: the chain's holds those of all its stages.
+      const fewer = resource === 'time' ? (stage === 'total' ? stages : [stage]).flatMap((s) => fewerOf(pairs, s)) : []
+      rows.push(fewer.length ? { ...row, fewer } : row)
     }
     for (const metric of INFORMATION[mode] ?? []) {
       const r = ratioOf(pairs, stage, metric)
@@ -165,7 +199,9 @@ const percent = (ratio) => `${ratio >= 1 ? '+' : ''}${(100 * (ratio - 1)).toFixe
 const told = (r) =>
   r.ratio == null
     ? `${r.metric}: no pair with both values`
-    : `${r.metric} ${percent(r.ratio)}` + (r.high == null ? '' : ` [${percent(r.low)}, ${percent(r.high)}]`)
+    : `${r.metric} ${percent(r.ratio)}` +
+      (r.high == null ? '' : ` [${percent(r.low)}, ${percent(r.high)}]`) +
+      fewerText(r)
 
 const buildsOf = (r) => JSON.stringify([r.side, r.build.contentSha256, r.build.flags ?? [], r.build.env ?? {}])
 const datasetOf = (r) =>

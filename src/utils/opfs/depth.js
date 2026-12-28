@@ -1,5 +1,5 @@
 // Depth-map planes (Stage A) and their index.
-import { trackPersistence, ignoreMissing } from '../persistence.js'
+import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DEPTH_BIN_KEYS, planeBytes } from '../../core/dense/depthMapCodec.js'
 import { getSubDir, moveFile, readJson, removeFileIn, writeBin, writeJson } from './base.js'
@@ -113,6 +113,18 @@ export async function commitDepthIndex(projectId, index) {
     await writeJson(dir, 'index.json', index)
     await removeStaleDepthBins(dir, new Set(index.maps.map((m) => m.uuid)))
   })
+}
+
+// Take a photo's map out of the index. One after another: each writes the index that the one
+// before it left, or the last of several photos removed at once would name the maps of the others.
+export async function forgetDepthMap(projectId, uuid) {
+  return trackPersistence(`forgetDepthMap:${projectId}:${uuid}`, () =>
+    persistenceLock(`depth-index:${projectId}`, async () => {
+      const index = await loadDepthIndex(projectId)
+      if (!index?.maps?.some((m) => m.uuid === uuid)) return
+      await commitDepthIndex(projectId, { ...index, maps: index.maps.filter((m) => m.uuid !== uuid) })
+    }),
+  )
 }
 
 export async function loadDepthIndex(projectId) {

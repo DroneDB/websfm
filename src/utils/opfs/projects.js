@@ -1,6 +1,6 @@
 // Storage availability, the project index, app-level JSON, project records, the
 // whole-project walk, binary documents and directory-handle utilities.
-import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
+import { expectWrites, trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
 import {
   getProjectDir,
   getRoot,
@@ -474,17 +474,19 @@ export async function writeProjectFile(projectId, relPath, data) {
 // migration has to hold BOTH roots at once — the registry can only name one.
 
 export async function writeFileAt(dirHandle, relPath, data) {
-  return trackPersistence('writeFileAt:' + String(relPath), async () => {
-    const parts = String(relPath)
-      .split('/')
-      .filter((p) => p !== '' && p !== '.')
-    if (!parts.length || parts.some((p) => p === '..')) {
-      throw new Error(`writeFileAt: unsafe path "${relPath}"`)
-    }
-    let dir = dirHandle
-    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true })
-    await writeFileIn(dir, parts[parts.length - 1], data)
-  })
+  return trackPersistence('writeFileAt:' + String(relPath), () => putFileAt(dirHandle, relPath, data))
+}
+
+async function putFileAt(dirHandle, relPath, data) {
+  const parts = String(relPath)
+    .split('/')
+    .filter((p) => p !== '' && p !== '.')
+  if (!parts.length || parts.some((p) => p === '..')) {
+    throw new Error(`writeFileAt: unsafe path "${relPath}"`)
+  }
+  let dir = dirHandle
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true })
+  await writeFileIn(dir, parts[parts.length - 1], data)
 }
 
 export async function readJsonAt(dirHandle, filename) {
@@ -507,19 +509,21 @@ export async function getOpfsProjectDir(projectId, create = false) {
 
 // Copy every file under `from` into `to`, preserving the layout. Returns
 // { files, bytes }. Verified by the caller (byte totals) before it deletes the
-// source — a half-copied project must never be the only copy.
+// source — a half-copied project must never be the only copy. A copy that fails is the
+// caller's to undo, so it is no failed save: a Retry would copy for nobody.
 export async function copyTree(from, to, { onProgress = null, skip = null } = {}) {
-  return trackPersistence('copyTree:' + String(from), async () => {
+  const copy = async () => {
     let files = 0
     let bytes = 0
     for await (const { relPath, file } of walkDir(from, '', skip)) {
-      await writeFileAt(to, relPath, file)
+      await putFileAt(to, relPath, file)
       files++
       bytes += file.size
       onProgress?.({ files, bytes, label: relPath })
     }
     return { files, bytes }
-  })
+  }
+  return expectWrites(copy())
 }
 
 // Total file count + byte size of a tree, for verifying a copy.

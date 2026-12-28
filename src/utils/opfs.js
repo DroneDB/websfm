@@ -84,6 +84,7 @@ export {
   loadDepthIndex,
   saveDepthPlane,
   saveDepthPlanes,
+  forgetDepthMap,
   saveStagedDepthPlane,
   promoteStagedDepthPlanes,
 } from './opfs/depth.js'

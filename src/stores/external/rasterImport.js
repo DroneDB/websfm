@@ -223,6 +223,12 @@ export function createRasterImport({
       // from, and (A-7) what "cache locally" would materialise.
       await opfs
         .saveExternalSource(projectId, record.id, file)
+        .then(async () => {
+          // The project's own copy from now on: the given one can be the file of a photo that
+          // the raster takes the place of.
+          const stored = await opfs.loadExternalSource(projectId, record.id)
+          if (stored && originals.get(record.id) === file) originals.set(record.id, stored)
+        })
         .catch((err) => log(`Reference raster source save failed: ${err?.message ?? err}`, 'warn', 'Import'))
       await save()
     }
@@ -304,8 +310,12 @@ export function createRasterImport({
     // are read from it on demand. Its source is plane-less — never "missing data",
     // and a restyle must not trigger a full-resolution RGBA decode to rebuild a
     // plane it never had.
+    // Float32 elevations and RGBA pixels are both 4 bytes per pixel. A plane of any other size
+    // was never written whole (its file is there, and named, from before its first byte).
+    const expected = meta.width * meta.height * 4
     const planeless =
-      meta.kind === 'ortho' && !(await opfs.hasExternalPlane(projects.currentProjectId, opfs.planeFileOf(meta)))
+      meta.kind === 'ortho' &&
+      !(await opfs.hasExternalPlane(projects.currentProjectId, opfs.planeFileOf(meta), expected))
     if (planeless) {
       const source = buildSource(meta, null)
       setSource(id, source)
@@ -321,14 +331,13 @@ export function createRasterImport({
 
     const p = (async () => {
       const buf = await opfs.loadExternalPlane(projects.currentProjectId, opfs.planeFileOf(meta))
-      // Never written, as the tab died or the storage was full: read from the original.
-      if (!buf && (await originalFile(id))) return redecodePlane(meta)
+      // Not written, or not to its end, as the tab died or the storage was full: read from the
+      // original.
+      if (buf?.byteLength !== expected && (await originalFile(id))) return redecodePlane(meta)
       if (!buf) {
         log(`Reference raster "${meta.name}": pixel data is missing — re-import the file.`, 'warn', 'Import')
         return null
       }
-      // Float32 elevations and RGBA pixels are both 4 bytes per pixel.
-      const expected = meta.width * meta.height * 4
       if (buf.byteLength !== expected) {
         // A truncated plane would sample as silently wrong elevations, so refuse
         // it outright rather than serving partial data (cf. the depth-map codec).

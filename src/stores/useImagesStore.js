@@ -226,9 +226,14 @@ export const useImagesStore = defineStore('images', () => {
     saveFeatures,
     saveDescriptorsAgain,
     dropFeatures,
+    keepFiles,
     pruneFeatures,
     reset: forgetFeatureSaves,
-  } = createFeatureSaves({ projects, save })
+  } = createFeatureSaves({
+    projects,
+    save,
+    photoOf: (uuid) => images.value.find((img) => img.uuid === uuid),
+  })
 
   // A restored photo whose files are still loading (restoreImages): its mask and depth
   // preview are not on the record yet, only the saved flags.
@@ -345,6 +350,7 @@ export const useImagesStore = defineStore('images', () => {
     activeImports,
     images,
     isPersisting,
+    keepFiles,
     log,
     markComputePending,
     pendingWorkCount,
@@ -932,6 +938,7 @@ export const useImagesStore = defineStore('images', () => {
   // project: the entry there and what was read of them, not what that project computed.
   // Opening the project is what finds them missing and downloads them.
   function addAbsentPhotos(records) {
+    for (const { uuid } of records) keepFiles(uuid)
     images.value.push(
       ...records.map(({ id, uuid, name, sourceName, originalName, datasetPath, hash, meta, enabled }) => ({
         ...imageFromRecord(

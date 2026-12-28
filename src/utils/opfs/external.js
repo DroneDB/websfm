@@ -1,6 +1,6 @@
 // External reference rasters: the index, height planes, sources and COGs.
 import { trackPersistence, ignoreMissing } from '../persistence.js'
-import { getSubDir, readBin, readJson, removeFileIn, writeBin, writeFileIn, writeJson } from './base.js'
+import { getSubDir, readBin, removeFileIn, writeBin, writeFileIn, writeJson } from './base.js'
 
 // ── External reference rasters ────────────────────────────────────────────────
 // Imported georeferenced DEMs / orthophotos: evidence the user brought in, which
@@ -34,13 +34,21 @@ export const planeFileOf = (raster) => raster.planeFile ?? `${raster.id}.bin`
 /** A name for a raster's plane that no file has yet. */
 export const newPlaneFile = (raster) => `${raster.id}-${crypto.randomUUID()}.bin`
 
+// Null when there is none: no file, or an empty one of a tab that died before its first write.
+// Throws when it is there and cannot be read: what it names is unknown then, not nothing.
 export async function loadExternalIndex(projectId) {
+  let handle
   try {
-    const dir = await getSubDir(projectId, 'external')
-    return await readJson(dir, 'index.json')
-  } catch {
+    handle = await (await getSubDir(projectId, 'external')).getFileHandle('index.json')
+  } catch (error) {
+    ignoreMissing(error)
     return null
   }
+  const text = await (await handle.getFile()).text()
+  if (!text) return null
+  const index = JSON.parse(text)
+  if (!Array.isArray(index?.rasters)) throw new Error('it holds no list')
+  return index
 }
 
 // Write one raster's plane (`name`: planeFileOf). Does not detach `buffer`, so the
@@ -61,12 +69,12 @@ export async function loadExternalPlane(projectId, name) {
   }
 }
 
-// Existence only — an ortho imported for tiled display has no plane by design,
+// Whether it is there, whole (`bytes`) — an ortho imported for tiled display has no plane by design,
 // and reading hundreds of MB just to learn that one exists would undo lazy loading.
-export async function hasExternalPlane(projectId, name) {
+export async function hasExternalPlane(projectId, name, bytes) {
   try {
-    await (await getSubDir(projectId, 'external')).getFileHandle(name)
-    return true
+    const handle = await (await getSubDir(projectId, 'external')).getFileHandle(name)
+    return (await handle.getFile()).size === bytes
   } catch {
     return false
   }
@@ -103,18 +111,19 @@ export async function loadExternalSource(projectId, id) {
   }
 }
 
-// Drop every file (plane, original, tiled display) that belongs to none of `rasters`: those
-// of the index on disk and, where they differ, of the store.
+// Drop every file (plane, original, tiled display) that belongs to none of `rasters()`: those
+// of the index on disk and, where they differ, of the store, asked for right before each file
+// goes, as one can be added meanwhile.
 export async function pruneExternalFiles(projectId, rasters) {
   return trackPersistence('pruneExternalFiles:' + String(projectId), async () => {
-    const keep = new Set(rasters.flatMap((r) => [planeFileOf(r), `${r.id}.src`, `${r.id}.cog`]))
+    const isOf = (name) => (r) => [planeFileOf(r), `${r.id}.src`, `${r.id}.cog`].includes(name)
     try {
       const dir = await getSubDir(projectId, 'external')
       const stale = []
       for await (const name of dir.keys()) {
-        if (/\.(?:bin|src|cog)$/.test(name) && !keep.has(name)) stale.push(name)
+        if (/\.(?:bin|src|cog)$/.test(name)) stale.push(name)
       }
-      for (const name of stale) await removeFileIn(dir, name)
+      for (const name of stale) if (!rasters().some(isOf(name))) await removeFileIn(dir, name)
     } catch (error) {
       ignoreMissing(error)
     }
@@ -126,7 +135,7 @@ export async function deleteExternalAll(projectId) {
     try {
       const dir = await getSubDir(projectId, 'external')
       await removeFileIn(dir, 'index.json')
-      await pruneExternalFiles(projectId, [])
+      await pruneExternalFiles(projectId, () => [])
     } catch (error) {
       ignoreMissing(error)
     }

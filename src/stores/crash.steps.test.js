@@ -3,16 +3,23 @@
 // is on disk then opens, names no file that is not there, and says of each file what is in it:
 // it is the project of before the step or the one after it, or lacks what can be made again.
 // The storage is in memory, and the workers are fakes.
+import { ref } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as opfs from '../utils/opfs.js'
-import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
+import {
+  discardAllPersistenceFailures,
+  flushPersistence,
+  persistenceFailures,
+  retryPersistence,
+} from '../utils/persistence.js'
 import * as workers from '../workers/computeClient.js'
 import { PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { DEPTH_BIN_KEYS, planeBytes } from '../core/dense/depthMapCodec.js'
 import { maskKeyOf } from '../core/maskKey.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { toasts } from '../composables/useToasts.js'
+import { useRasterTabs } from '../composables/useRasterTabs.js'
 import { useIntermediateFiles } from '../composables/useIntermediateFiles.js'
 import { atEveryRefusal, atEveryRefusedWrite, statesDuring } from './testCrash.js'
 import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
@@ -27,9 +34,11 @@ vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () 
 vi.mock('../composables/useConfirmations.js', async (importOriginal) => ({
   ...(await importOriginal()),
   confirmDialog: vi.fn(async () => true),
+  // The answer is a yes at once; what it starts is `confirmed`.
+  askConfirm: vi.fn(({ onConfirm }) => (confirmed = onConfirm())),
 }))
 // The folders of folder projects: IndexedDB is a browser API, and part of what a tab leaves.
-let handles, handleChanged
+let handles, handleChanged, confirmed
 vi.mock('../utils/handleStore.js', () => ({
   saveProjectHandle: async (id, handle) => void (handles.set(id, handle), handleChanged()),
   loadProjectHandle: async (id) => handles.get(id) ?? null,
@@ -159,9 +168,22 @@ describe('a reference raster', () => {
     ['dem', 'ortho'],
     ['ortho', 'dem'],
   ])('that was %s and becomes %s has the pixels of what it is', async (was, becomes) => {
-    const { after } = await endsAnywhere({
+    const flip = ({ external }) => external.setRasterKind(external.rasters[0].id, becomes)
+    const { after } = await endsAnywhere({ prepare: imported(was), step: flip, contents })
+    // Its opacity is saved while the pixels are still being written.
+    const write = opfs.saveExternalPlane
+    await endsAnywhere({
       prepare: imported(was),
-      step: ({ external }) => external.setRasterKind(external.rasters[0].id, becomes),
+      async step(tab) {
+        vi.spyOn(opfs, 'saveExternalPlane').mockImplementationOnce(async (project, name, buffer) => {
+          await (await opfs.getOpfsProjectDir(project)).getDirectoryHandle('external').then(async (dir) => {
+            await dir.getFileHandle(name, { create: true })
+            await tab.external.setRasterOpacity(tab.external.rasters[0].id, 0.5)
+          })
+          return write(project, name, buffer)
+        })
+        await flip(tab)
+      },
       contents,
     })
     expect(after).toEqual([
@@ -170,17 +192,125 @@ describe('a reference raster', () => {
     ])
   })
 
-  it('is there with its files, or gone with them', async () => {
-    const files = async (tab, root) => [
-      await contents(tab),
-      (await filesOf(root)).filter((p) => /\.src$/.test(p)).length,
-    ]
+  it.each([
+    ['one of two', ({ external }) => external.importRaster(new File(['tiff'], 'b.tif'), { forceKind: 'dem' })],
+    ['the last one', async () => {}],
+  ])('%s is there with its files, or gone with them', async (_name, second) => {
+    const files = async (tab, root) => {
+      const rasters = await contents(tab)
+      const sources = (await filesOf(root)).filter((path) => /\.src$/.test(path))
+      return [rasters, sources.length]
+    }
     const { after } = await endsAnywhere({
-      prepare: imported('dem'),
+      async prepare(tab) {
+        await tab.external.importRaster(new File(['tiff'], 'a.tif'), { forceKind: 'dem' })
+        await second(tab)
+      },
       step: ({ external }) => external.removeRaster(external.rasters[0].id),
       contents: files,
     })
-    expect(after).toEqual([[['b.tif', 'dem']], 1])
+    expect(after[1]).toBe(after[0].length)
+  })
+
+  it('keeps its files when it comes while those of another one go', async () => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    await imported('dem')(tab)
+    const dir = await (await opfs.getOpfsProjectDir(PROJECT)).getDirectoryHandle('external')
+    const list = dir.keys
+    let importing
+    dir.keys = async function* () {
+      dir.keys = list
+      const write = opfs.saveExternalSource
+      await new Promise((stored) => {
+        vi.spyOn(opfs, 'saveExternalSource').mockImplementationOnce((...args) => write(...args).then(stored))
+        importing = tab.external.importRaster(new File(['tiff'], 'c.tif'), { forceKind: 'dem' })
+      })
+      yield* list()
+    }
+    await tab.external.removeRaster(tab.external.rasters[0].id)
+    await importing
+    await flushPersistence()
+    expect((await filesOf(root)).filter((path) => /\.src$/.test(path))).toHaveLength(2)
+  })
+
+  it.each([
+    ['held by another program', true],
+    ['damaged', false],
+  ])('stays when its list is %s, and nothing is written over that', async (_name, held) => {
+    const root = memoryDirectory()
+    await imported('dem')(await open(root))
+    await flushPersistence()
+    const dir = await (await opfs.getOpfsProjectDir(PROJECT)).getDirectoryHandle('external')
+    const index = await dir.getFileHandle('index.json')
+    const text = await (await index.getFile()).text()
+    const files = await filesOf(root)
+    const read = held && vi.spyOn(index, 'getFile').mockRejectedValue(new DOMException('held', 'NotReadableError'))
+    if (!held) await opfs.writeFileAt(dir, 'index.json', text.slice(0, 20))
+    const tab = await open(root)
+    expect(toasts.value.map((toast) => toast.title.key)).toContain('toast.rasterListUnreadable')
+    await tab.external.importRaster(new File(['tiff'], 'c.tif'), { forceKind: 'dem' })
+    await expect(flushPersistence()).rejects.toThrow()
+    if (held) read.mockRestore()
+    expect(await filesOf(root)).toEqual(expect.arrayContaining(files))
+    // It can be read again, and Retry saves the new one beside the others.
+    if (held) expect(await (await index.getFile()).text()).toBe(text)
+    else await opfs.writeFileAt(dir, 'index.json', text)
+    await retryPersistence()
+    expect((await contents(await open(root))).map(([name]) => name)).toEqual(['a.tif', 'b.tif', 'c.tif'])
+  })
+
+  // One of the two always has the original, whatever becomes of the other.
+  describe('and a photo take the place of each other', () => {
+    const tabs = Object.fromEntries(
+      ['openProductTab', 'openRasterTabRaw', 'closeTab', 'closeTabForRaster', 'closeTabForImage', 'setTabTitle'].map(
+        (name) => [name, () => {}],
+      ),
+    )
+    const converter = ({ external }) =>
+      useRasterTabs({
+        tabs: { activeTab: ref(null), ...tabs },
+        openRasterImport: (file) => external.importRaster(file, { forceKind: 'dem' }),
+      })
+    const originals = async ({ images, external }) => {
+      const out = []
+      for (const img of images.images) {
+        const blob = await opfs.loadImageBlob(PROJECT, img.uuid).catch(() => null)
+        if (blob) out.push(['photo', await blob.text()])
+      }
+      for (const { id } of external.rasters) {
+        const blob = await opfs.loadExternalSource(PROJECT, id)
+        if (blob) out.push(['raster', await blob.text()])
+      }
+      expect(out.map(([, text]) => text)).toContain('scan')
+      return out
+    }
+    const both = (found) => found.length === 2
+
+    it('from a photo to a raster', async () => {
+      const { after } = await endsAnywhere({
+        prepare: ({ images }) => images.addImages([new File(['scan'], 'scan.jpg', { type: 'image/jpeg' })]),
+        async step(tab) {
+          await converter(tab).convertImageToRaster(tab.images.images[0].id)
+          await confirmed
+        },
+        contents: originals,
+        also: both,
+        refusable: true,
+      })
+      expect(after).toEqual([['raster', 'scan']])
+    })
+
+    it('from a raster to a photo', async () => {
+      const { after } = await endsAnywhere({
+        prepare: ({ external }) => external.importRaster(new File(['scan'], 'scan.jpg'), { forceKind: 'dem' }),
+        step: (tab) => converter(tab).onRasterImportAsImage({ id: tab.external.rasters[0].id }),
+        contents: originals,
+        also: both,
+        refusable: true,
+      })
+      expect(after).toEqual([['photo', 'scan']])
+    })
   })
 })
 
@@ -215,6 +345,41 @@ it('a removed photo is there with its files, or gone', async () => {
       JSON.stringify([...a.slice(0, 2), a[4], rest]) === JSON.stringify([...was.slice(0, 2), was[4], others]) &&
       a[2] === 'error',
   })
+})
+
+// As Import ▸ Project into this project brings a photo that was here before.
+async function importedAgain({ images }, uuid) {
+  const file = new File(['a pixels'], 'a.jpg', { type: 'image/jpeg' })
+  const adding = images.addImages([file], null, { extras: new Map([[file, { uuid }]]) })
+  await adding
+  await images.importFeatures([{ uuid, keypoints: [{ x: 1, y: 2 }], descriptors: new Uint8Array(128) }])
+  await images.updateMask(images.images.find((img) => img.uuid === uuid).id, new Blob(['mask']))
+}
+
+it.each([
+  ['after its removal could not be saved', true],
+  ['while its removal is being saved', false],
+])('a photo imported again %s keeps its files', async (_name, refused) => {
+  const root = memoryDirectory()
+  const tab = await open(root)
+  await withPhotos(tab)
+  await flushPersistence()
+  const { id, uuid } = tab.images.images[0]
+  if (refused)
+    root.disk.refuse = () => {
+      throw new DOMException('The storage is full', 'QuotaExceededError')
+    }
+  tab.images.removeImage(id)
+  if (refused) await settled()
+  root.disk.refuse = null
+  await importedAgain(tab, uuid)
+  await settled()
+  await retryPersistence()
+  const next = await open(root)
+  const img = next.images.images.find((im) => im.uuid === uuid)
+  expect([await (await opfs.loadImageBlob(PROJECT, uuid)).text(), img.kpStatus]).toEqual(['a pixels', 'done'])
+  expect((await next.images.readKeypoints(img)).length).toBe(1)
+  expect(await opfs.loadMaskFile(PROJECT, uuid)).not.toBeNull()
 })
 
 // ── Depth maps, clouds and products ──
@@ -289,6 +454,28 @@ it('depth maps saved at once are of one run, or none', async () => {
     contents: depthContents,
     also: ([n]) => n === 0,
   })
+})
+
+it('photos removed at once all leave the index of the depth maps', async () => {
+  const root = memoryDirectory()
+  const tab = await open(root)
+  await solved(tab)
+  for (const { id } of [...tab.images.images]) tab.images.removeImage(id)
+  await flushPersistence()
+  expect((await opfs.loadDepthIndex(PROJECT)).maps).toEqual([])
+})
+
+it('a depth map whose photo went as the storage was full is no map of the project', async () => {
+  const root = memoryDirectory()
+  const tab = await open(root)
+  await solved(tab)
+  root.disk.refuse = (name) => {
+    if (name === 'index.json') throw new DOMException('The storage is full', 'QuotaExceededError')
+  }
+  tab.images.removeImage(tab.images.images[0].id)
+  await settled()
+  root.disk.refuse = null
+  expect((await depthContents(await open(root)))[0]).toBe(1)
 })
 
 describe('a dense cloud with its octree', () => {
@@ -677,6 +864,21 @@ describe('a storage that takes nothing more', () => {
       ok: true,
     })
     expect((await opfs.readIndex()).projects[0]).toMatchObject({ storage: 'folder' })
+    opfs.clearProjectRoot(PROJECT)
+  })
+
+  it('leaves nothing in the browser of a move back that has no room', async () => {
+    const root = memoryDirectory()
+    const tab = await open(root)
+    await withPhotos(tab)
+    await tab.projects.touchProject()
+    await flushPersistence()
+    const folder = Object.assign(memoryDirectory('survey'), { queryPermission: async () => 'granted' })
+    await tab.projects.moveProjectToFolder(PROJECT, folder)
+    full(root).forGood()
+    expect(await tab.projects.moveProjectToBrowser(PROJECT)).toMatchObject({ ok: false })
+    expect(persistenceFailures.value).toEqual([])
+    expect(await has(root, /^(images|masks|keypoints|project)/)).toBe(false)
     opfs.clearProjectRoot(PROJECT)
   })
 

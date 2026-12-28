@@ -24,6 +24,7 @@ export default {
   listRecoveredDetail:
     'It was put together again from what is stored in this browser, with {n, plural, one {# project} other {# projects}}. Projects in a folder on your disk may have to be opened again from there.',
   listUnreadable: 'The list of projects cannot be read',
+  rasterListUnreadable: 'The list of reference rasters cannot be read',
   reconUnreadable: 'Saved reconstruction could not be read',
   modelFailed: 'Model download failed',
   contoursAdded: 'Contours added to the map',

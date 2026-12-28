@@ -170,7 +170,12 @@ export const useProjectsStore = defineStore('projects', () => {
         'warn',
         'Project',
       )
-      if (kept) showToast(msg('toast.listRecovered'), { detail: msg('toast.listRecoveredDetail', { n }), kind: 'info', ms: 12000 })
+      if (kept)
+        showToast(msg('toast.listRecovered'), {
+          detail: msg('toast.listRecoveredDetail', { n }),
+          kind: 'info',
+          ms: 12000,
+        })
       else
         showToast(msg('toast.listUnreadable'), { detail: msg('error.projectListUnreadable'), kind: 'error', ms: 12000 })
       return { index, recovered: { kept, error } }
@@ -839,7 +844,13 @@ export const useProjectsStore = defineStore('projects', () => {
     // What a move that was cut short left there is no part of the project.
     await opfs.deleteOpfsProjectTree(id)
     const target = await opfs.getOpfsProjectDir(id, true)
-    const copied = await opfs.copyTree(source, target, { onProgress, skip: isLogFile })
+    let copied
+    try {
+      copied = await opfs.copyTree(source, target, { onProgress, skip: isLogFile })
+    } catch (err) {
+      await opfs.deleteOpfsProjectTree(id)
+      return { ok: false, error: String(err?.message ?? err) }
+    }
     if (!copyVerified(before, copied)) {
       await opfs.deleteOpfsProjectTree(id)
       return {

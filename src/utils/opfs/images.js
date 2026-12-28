@@ -42,8 +42,7 @@ export async function writeImageIndex(projectId, text) {
 export async function deleteImage(projectId, uuid) {
   return trackPersistence('deleteImage:' + String(projectId) + ':' + String(uuid), async () => {
     try {
-      const dir = await getSubDir(projectId, 'images')
-      await dir.removeEntry(uuid)
+      await removeFileIn(await getSubDir(projectId, 'images'), uuid)
     } catch (error) {
       ignoreMissing(error)
     }
@@ -128,7 +127,7 @@ export async function deleteMask(projectId, uuid, { layers = true } = {}) {
         await removeFileIn(dir, layerName(uuid, 'base'))
         await removeFileIn(dir, layerName(uuid, 'paint'))
       }
-      await dir.removeEntry(uuid + '.png')
+      await removeFileIn(dir, uuid + '.png')
     } catch (error) {
       ignoreMissing(error)
     }

@@ -1162,7 +1162,10 @@ export function createCloudLod({
   // An edit of a streamed cloud (core/lod/transform.js): its points go through the
   // edit into a new octree, and so a NEW streamed cloud, as every edit is non-destructive.
   // mode 'crop' (invert) | 'mask' | 'classify' | 'filter' | 'classify-ground'. → the cloud, or null
-  async function editStreamedCloud(source, { mode, settings = {}, name }, onProgress) {
+  // `added(cloud)`: what else changes with the new cloud (its source hidden or replaced), done in
+  // the same step, before it is saved: a view that saw the two apart would take the result of an
+  // edit for a new import and move the camera (core/products/editFraming.js).
+  async function editStreamedCloud(source, { mode, settings = {}, name, added = null }, onProgress) {
     const pid = projectId()
     if (!source?.lod || !pid) return null
     const id = makeCloudId()
@@ -1223,6 +1226,7 @@ export function createCloudLod({
       }
       clouds.value.push(cloud)
       selectedCloudId.value = cloud.id
+      added?.(clouds.value.at(-1))
       await save()
       return cloud
     } finally {

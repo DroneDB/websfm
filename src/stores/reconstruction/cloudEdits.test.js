@@ -354,8 +354,9 @@ describe('an alignment of a streamed source', () => {
       }
     }
     const streamedEdits = []
-    const editStreamedCloud = async (source, edit) => {
+    const editStreamedCloud = async (source, { added, ...edit }) => {
       streamedEdits.push({ source, edit })
+      added()
       return { id: 'moved', name: edit.name, kind: 'dense', count: source.count, pos: null, lod: {} }
     }
     const logs = []
@@ -511,9 +512,10 @@ describe('undo of a streamed cloud’s point edits', () => {
     const clouds = ref([first])
     let n = 0
     // As cloudLod.js editStreamedCloud: a new derived cloud with an octree of its own.
-    const editStreamedCloud = async (source, { name }) => {
+    const editStreamedCloud = async (source, { name, added }) => {
       const cloud = { id: `e${++n}`, name, kind: 'dense', derived: true, count: 5, pos: null, lod: lod(`e${n}`) }
       clouds.value.push(cloud)
+      added(cloud)
       return cloud
     }
     const edits = createCloudEdits({

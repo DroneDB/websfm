@@ -1353,6 +1353,37 @@ export function createCloudEdits({
         // new one takes its place, and the old octree's files are pruned once no cloud
         // names them (the next octree build, or the project's next open).
         const refine = selection && streamed.derived
+        const undoLabel = editLabel(mode, settings.keepSelected)
+        const added = (cloud) => {
+          if (mode === 'classify-ground') {
+            cloud.style = { field: 'attribute:classification' }
+            cloud.classifiedBy = classifiedBy(settings)
+          }
+          if (refine) {
+            history.record({
+              kind: 'swap',
+              cloudId: cloud.id,
+              cloud: streamed,
+              label: undoLabel,
+              bytes: 0,
+              streamed: true,
+              diskBytes: octreeBytes(streamed),
+            })
+            clouds.value = clouds.value.filter((c) => c !== streamed)
+          } else if (selection || REPLACES_SOURCE_VIEW.has(mode)) {
+            streamed.visible = false
+            if (selection)
+              history.record({
+                kind: 'fork',
+                cloudId: cloud.id,
+                sourceId: streamed.id,
+                label: undoLabel,
+                bytes: 0,
+                streamed: true,
+              })
+          }
+          if (selection) syncHistory()
+        }
         const cloud = await editStreamedCloud(
           streamed,
           {
@@ -1361,43 +1392,10 @@ export function createCloudEdits({
             name: refine
               ? streamed.name
               : name || (selection ? `${streamed.name} (${label})` : resultName(mode, streamed, settings)),
+            added,
           },
           onProgress,
         )
-        if (cloud && mode === 'classify-ground') {
-          cloud.style = { field: 'attribute:classification' }
-          cloud.classifiedBy = classifiedBy(settings)
-        }
-        const undoLabel = editLabel(mode, settings.keepSelected)
-        if (cloud && refine) {
-          clouds.value = clouds.value.filter((c) => c !== streamed)
-          history.record({
-            kind: 'swap',
-            cloudId: cloud.id,
-            cloud: streamed,
-            label: undoLabel,
-            bytes: 0,
-            streamed: true,
-            diskBytes: octreeBytes(streamed),
-          })
-          syncHistory()
-        } else if (cloud && (selection || REPLACES_SOURCE_VIEW.has(mode))) {
-          streamed.visible = false
-          if (selection) {
-            history.record({
-              kind: 'fork',
-              cloudId: cloud.id,
-              sourceId: streamed.id,
-              label: undoLabel,
-              bytes: 0,
-              streamed: true,
-            })
-            syncHistory()
-          }
-        }
-        // editStreamedCloud saved the new cloud as it added it; what is set on it and on
-        // its source since (the classes' colouring, the source hidden) is saved here.
-        if (cloud) await save()
         reconStatus.value = cloud ? 'done' : 'error'
         if (cloud)
           log(
@@ -1536,14 +1534,11 @@ export function createCloudEdits({
             mode: 'transform',
             settings: { transform: extra.transform },
             name: name || resultName('icp', streamedSource),
+            // The aligned copy shows in place of its source, and stays so after a reload.
+            added: () => (streamedSource.visible = false),
           },
           barPart(1 - barAt),
         )
-        if (cloud) {
-          // The aligned copy shows in place of its source, and stays so after a reload.
-          streamedSource.visible = false
-          await save()
-        }
         reconStatus.value = cloud ? 'done' : 'error'
         if (cloud)
           log(

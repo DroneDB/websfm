@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 const worker = vi.hoisted(() => ({
   buildLod: null,
@@ -426,6 +426,7 @@ describe('undo and redo of a selection edit that went into an octree', () => {
   it.each([
     ['a streamed cloud', {}],
     ['a cloud kept in its octree', { keptInOctree: true }],
+    ['a copy of an earlier edit', { derived: true }],
   ])('keeps the octree of the edit of %s', async (_, kept) => {
     worker.filesMissing = false
     worker.transformLod = async ({ name }) => ({
@@ -444,8 +445,14 @@ describe('undo and redo of a selection edit that went into an octree', () => {
       save: async () => {},
       editStreamedCloud: store.editStreamedCloud,
     })
+    // What a view gets to draw: the edit in place of its source, never beside it, which would be
+    // a new import to it and move the camera.
+    const drawn = []
+    const stop = watch(clouds, (list) => drawn.push(list.filter((c) => c.visible !== false).length), { deep: true })
     try {
       await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: { selection: [{}], keepSelected: false } })
+      stop()
+      expect(new Set(drawn)).toEqual(new Set([1]))
       const made = clouds.value.find((c) => c.id === 'x').lod
       await edits.undoCloudEdit()
       expect(clouds.value.map((c) => c.id)).toEqual(['c'])

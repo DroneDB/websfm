@@ -43,6 +43,7 @@ export default {
     height: 'Height',
     heightMin: 'Lowest height',
     heightMax: 'Highest height',
+    badHeights: 'Give both heights, the lowest below the highest',
     corners: 'Outline with {n} corners',
     fitFlight: 'From the flight',
     fitFlightTitle: 'The outline of the camera positions, widened by half a photo on the ground',

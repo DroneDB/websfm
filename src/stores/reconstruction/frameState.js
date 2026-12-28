@@ -9,15 +9,14 @@
 
 import { ref, computed, toRaw } from 'vue'
 import { normalizeRegion, regionStatus, regionMask, regionCopy, polygonHeights } from '../../core/products/region.js'
-import { flightArea, SUGGEST_AREA_RATIO } from '../../core/products/flightArea.js'
-import { sceneUpFromCameras } from '../../core/products/projection.js'
-import { estimateUpFromCameras } from '../../core/sfm/geometry.js'
+import { flightArea, suggestsArea } from '../../core/products/flightArea.js'
+import { sceneUp } from '../../core/products/projection.js'
 import { selectPoints } from '../../core/products/cloudEdit.js'
 import { normalizeOrientation, orientationStatus, orientationBasis } from '../../core/products/orientation.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
 import { makeView, nextViewName, renameView, viewName, viewStale } from '../../core/savedViews.js'
 
-export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
+export function createFrameState({ log, mainSparseCloud, save, validGeoref, sceneType = () => null }) {
   // The reconstruction REGION (Tools ▸ Model ▾ ▸ Region, core/products/region.js):
   // a model-frame box or polygon that bounds depth maps, fusion, mesh and DEM input.
   // Stamped with the main sparse model; a stale region is ignored, never reinterpreted.
@@ -65,28 +64,29 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     save()
     return true
   }
-  // The model's vertical, as products take it: the georeference's, else the user's
-  // orientation, else what the cameras say.
-  function modelUp() {
+  // The vertical the model states: the georeference's, else the user's orientation; null
+  // where it states none.
+  function statedUp() {
     const g = validGeoref.value
     if (g?.sim?.R) return [...g.sim.R[2]]
     const basis = activeOrientationBasis()
-    if (basis) return [...basis.up]
-    const c = mainSparseCloud.value
-    if (!c) return null
-    const cameras = [...toRaw(c.cameras).values()]
-    // Cameras that look at one another cancel out: their image axes still say which way is up.
-    return sceneUpFromCameras(cameras).up ?? estimateUpFromCameras(cameras)
+    return basis ? [...basis.up] : null
   }
-  // The flight's area (core/products/flightArea.js), read once per model and vertical.
+  // The model's vertical, as products take it (core/products/projection.js sceneUp where
+  // the model states none).
+  function modelUp() {
+    const c = mainSparseCloud.value
+    return statedUp() ?? (c ? sceneUp(toRaw(c.cameras).values(), toRaw(c.points)).up : null)
+  }
+  // The flight's area (core/products/flightArea.js). It takes a fifth of a second for two
+  // thousand photos, so it is kept per model and stated vertical.
   let flight = { key: null, value: null }
   function areaOfFlight() {
     const c = mainSparseCloud.value
-    const up = c && modelUp()
-    if (!up) return null
-    const key = `${c.id}:${c.createdAt}:${up.join(',')}`
+    if (!c) return null
+    const key = `${c.id}:${c.createdAt}:${statedUp()?.join(',') ?? ''}`
     if (flight.key !== key)
-      flight = { key, value: flightArea({ cameras: toRaw(c.cameras), points: toRaw(c.points), up }) }
+      flight = { key, value: flightArea({ cameras: toRaw(c.cameras), points: toRaw(c.points), up: modelUp() }) }
     return flight.value
   }
   /** Set the Region to the outline of the flight with its margin. */
@@ -94,12 +94,13 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     const area = areaOfFlight()
     return area ? setRegion({ polygon: area.polygon }, { fromFlight: true }) : false
   }
-  // How many times the ground inside the flight's area the photos see, where that is much
-  // more and no region applies; else null. An area of interest is then worth offering.
+  // How many times the ground inside the flight's area the photos see, where an area of
+  // interest is worth offering (flightArea.js suggestsArea) and no region applies; else
+  // null. An object capture has no flight: nothing is offered there.
   function areaSuggestion() {
-    if (activeRegion()) return null
-    const ratio = areaOfFlight()?.seenRatio
-    return ratio >= SUGGEST_AREA_RATIO ? ratio : null
+    if (activeRegion() || sceneType() === 'object') return null
+    const area = areaOfFlight()
+    return suggestsArea(area) ? area.seenRatio : null
   }
   // A copy of a flat cloud ({ count, pos, col?, nrm? }) cut to the active region,
   // or null when no region applies — the region is model-frame data, so an

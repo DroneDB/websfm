@@ -156,6 +156,7 @@ export const useReconstructionStore = registerProjectStore(
       mainSparseCloud: lateRef(() => mainSparseCloud),
       save: late(() => save),
       validGeoref: lateRef(() => validGeoref),
+      sceneType: () => projects.currentSceneType,
     })
 
     // Quality summaries from the last sparse / dense run (Q3). Small, persisted in

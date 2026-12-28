@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { flightArea, SUGGEST_AREA_RATIO } from './flightArea.js'
+import { flightArea, suggestsArea, SUGGEST_AREA_RATIO } from './flightArea.js'
 import { normalizeRegion, regionContains } from './region.js'
 
 // A grid of nadir cameras 10 above level ground over 0…40 × 0…20 (1000 × 800 px at
@@ -51,8 +51,30 @@ describe('the area of a flight', () => {
     expect(area.seenRatio).toBeLessThan(1.2)
   })
 
-  it('says so when the photos see much more ground than that', () => {
-    expect(flightArea(flight(25)).seenRatio).toBeGreaterThan(SUGGEST_AREA_RATIO)
+  it('offers itself when the photos see much more ground than that and aim into it', () => {
+    const area = flightArea(flight(25))
+    expect(area.seenRatio).toBeGreaterThan(SUGGEST_AREA_RATIO)
+    expect(suggestsArea(area)).toBe(true)
+    expect(suggestsArea(flightArea(flight(4)))).toBe(false)
+  })
+
+  // Every camera turned 60 degrees to the side: what the photos aim at lies 17 ahead, past
+  // the outline, however much more ground they see.
+  it('does not offer an outline that the photos aim past', () => {
+    const f = flight(25)
+    const a = Math.PI / 3
+    for (const cam of f.cameras.values()) {
+      const C = [0, 1, 2].map((k) => -(cam.R[0][k] * cam.t[0] + cam.R[1][k] * cam.t[1] + cam.R[2][k] * cam.t[2]))
+      cam.R = [
+        [1, 0, 0],
+        [0, -Math.cos(a), Math.sin(a)],
+        [0, -Math.sin(a), -Math.cos(a)],
+      ]
+      cam.t = cam.R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2]))
+    }
+    const area = flightArea(f)
+    expect(area.aimed).toBeLessThan(0.5)
+    expect(suggestsArea(area)).toBe(false)
   })
 
   it('needs no georeference: any up will do', () => {

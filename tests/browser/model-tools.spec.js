@@ -300,8 +300,8 @@ test('An outline Region comes from the flight, is edited in the 3D view and is s
   await expect(region.getByText(/Outline with \d+ corners/)).toBeVisible()
   // Looked at along the model's z, the outline's up (the 3D view's own up is the photos'
   // image axis here).
+  // The view jumps there (reducedMotion, playwright.config.js).
   await viewer.evaluate((el) => el.__vueParentComponent.setupState.setView('front'))
-  await page.waitForTimeout(300)
   const ring = () => viewer.evaluate((el) => el.__vueParentComponent.props.regionBox.polygon.ring.map((v) => [...v]))
   const screenOf = (p) =>
     viewer.evaluate((el, p) => {
@@ -339,7 +339,18 @@ test('An outline Region comes from the flight, is edited in the 3D view and is s
   const mid = [(moved[e][0] + moved[(e + 1) % n][0]) / 2, (moved[e][1] + moved[(e + 1) % n][1]) / 2, height]
   await drag(await screenOf(mid), await screenOf([mid[0] * 1.3, mid[1] * 1.3, height]))
   expect(await ring()).toHaveLength(n + 1)
-  await region.getByRole('button', { name: 'Apply', exact: true }).click()
+  // An emptied height is refused: the field says so and Apply waits for a number.
+  const lowest = region.getByRole('spinbutton', { name: 'Lowest height' })
+  const apply = region.getByRole('button', { name: 'Apply', exact: true })
+  const was = await lowest.inputValue()
+  await lowest.fill('')
+  await lowest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'true')
+  await expect(apply).toBeDisabled()
+  await lowest.fill(was)
+  await lowest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'false')
+  await apply.click()
   const saved = () => store(page, (s) => ({ corners: s.region?.polygon?.ring.length, active: s.regionState.active }))
   expect(await saved()).toEqual({ corners: n + 1, active: true })
   // Kept with the project.

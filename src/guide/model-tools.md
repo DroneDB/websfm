@@ -63,9 +63,11 @@ is ignored after a new reconstruction until applied again. Depth maps made with 
 do not cover what was left out: after you remove or enlarge it, build them again before
 the dense cloud.
 
-Where the photos see much more ground than the flight outline holds, **Build Depth Maps**
-offers the outline as the region, and the log says the same when the maps start in a
-workflow. The run goes on either way.
+Where the photos see much more ground than the flight outline holds, and aim mostly into
+it, **Build Depth Maps** offers the outline as the region, and the log says the same when
+the maps start in a workflow. The run goes on either way. Object-capture projects get no
+such offer. A shape with holes gives an outline without them: the region covers what lies
+in them too, and the log says so.
 
 ## Orient model
 A project without a georeference has no natural "up". WebSfM then guesses it from the

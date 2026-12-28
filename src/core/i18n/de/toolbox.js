@@ -44,6 +44,7 @@ export default {
     height: 'Höhe',
     heightMin: 'Unterste Höhe',
     heightMax: 'Oberste Höhe',
+    badHeights: 'Beide Höhen angeben, die unterste unter der obersten',
     corners: 'Umriss mit {n} Ecken',
     fitFlight: 'Aus dem Flug',
     fitFlightTitle: 'Der Umriss der Kamerapositionen, um ein halbes Foto am Boden erweitert',

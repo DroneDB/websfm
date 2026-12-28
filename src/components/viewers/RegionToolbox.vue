@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import FloatingToolbox from './FloatingToolbox.vue'
 import { useI18n } from '../../composables/useI18n.js'
 import { normalizeRegion } from '../../core/products/region.js'
@@ -29,14 +29,23 @@ function set(which, axis, value) {
   next[which][axis] = v
   emit('update:modelValue', next)
 }
+// A height as typed where it makes no region (empty, or not below the other one): the
+// field keeps it and says so, and Apply waits.
+const refused = ref([null, null])
+watch(
+  () => props.modelValue,
+  () => (refused.value = [null, null]),
+)
 // A polygon's lower (0) or upper (1) height along its up.
 function setHeight(end, value) {
   const { polygon } = props.modelValue
   const heights = [...polygon.heights]
-  heights[end] = Number(value)
+  heights[end] = value.trim() === '' ? NaN : Number(value)
   const next = normalizeRegion({ polygon: { ...polygon, heights } })
   if (next) emit('update:modelValue', next)
+  else refused.value = refused.value.map((typed, k) => (k === end ? value : typed))
 }
+const badHeights = computed(() => !!props.modelValue.polygon && refused.value.some((typed) => typed !== null))
 function chooseShape(event) {
   if (event.target.value) emit('shape', event.target.value)
   event.target.value = ''
@@ -68,7 +77,8 @@ const fmt = (v) => Number(v.toPrecision(6))
         class="tb-input"
         type="number"
         step="any"
-        :value="fmt(modelValue.polygon.heights[end])"
+        :value="refused[end] ?? fmt(modelValue.polygon.heights[end])"
+        :aria-invalid="refused[end] !== null"
         :aria-label="t(end ? 'toolbox.region.heightMax' : 'toolbox.region.heightMin')"
         @change="setHeight(end, $event.target.value)"
       />
@@ -128,8 +138,8 @@ const fmt = (v) => Number(v.toPrecision(6))
     <div class="tb-row">
       <button
         class="tb-textbtn primary"
-        :disabled="!valid"
-        :title="valid ? null : t('toolbox.region.noSize')"
+        :disabled="!valid || badHeights"
+        :title="badHeights ? t('toolbox.region.badHeights') : valid ? null : t('toolbox.region.noSize')"
         @click="emit('apply')"
       >
         {{ t('toolbox.region.apply') }}
@@ -159,6 +169,9 @@ const fmt = (v) => Number(v.toPrecision(6))
 .corners {
   grid-column: 2 / -1;
   color: var(--text-dim);
+}
+.tb-input[aria-invalid='true'] {
+  border-color: var(--tone-bad);
 }
 .shape {
   flex: 1;

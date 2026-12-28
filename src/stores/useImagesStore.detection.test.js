@@ -6,7 +6,7 @@ import { useMatchesStore } from './useMatchesStore.js'
 import { useModelsStore } from './useModelsStore.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useLog } from '../composables/useLog.js'
-import { detectKeypoints } from '../workers/computeClient.js'
+import { detectKeypoints, resetRun, stopRun } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
 import { featureStem, photoOfStem } from '../core/features/featureFiles.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
@@ -14,6 +14,8 @@ vi.mock('../workers/computeClient.js', async (importOriginal) => ({
   POOL_SIZE: 4,
   detectKeypoints: vi.fn(),
 }))
+// No thumbnail worker in Node; an import only asks for one.
+vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn() }))
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.resetAllMocks()
@@ -53,6 +55,60 @@ it('runs four SIFT jobs at once and reports each completion once', async () => {
   expect(progress.mock.calls.map((c) => c[0])).toEqual([1, 2, 3, 4, 5, 6])
   expect(store.images.every((i) => i.kpStatus === 'done')).toBe(true)
 })
+
+describe('while an import still reads its photos', () => {
+  afterEach(() => resetRun())
+
+  // Five JPEGs of 1200 × 1200 px as far as their size goes, and one file that is no photo, being
+  // imported: nothing of them is read before `read()`.
+  function importing() {
+    const jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0x04, 0xb0, 0x04, 0xb0, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2]
+    let read
+    const gate = new Promise((resolve) => (read = resolve))
+    const files = Array.from({ length: 6 }, (_, i) => {
+      const file = new File([new Uint8Array(i === 1 ? [0] : jpeg)], `${i}.jpg`)
+      const slice = file.slice.bind(file)
+      file.slice = (...range) => ({ arrayBuffer: () => gate.then(() => slice(...range).arrayBuffer()) })
+      return file
+    })
+    const store = useImagesStore()
+    return { store, read, added: store.addImages(files) }
+  }
+
+  it('waits for their sizes, then detects each at its own on all workers', async () => {
+    const { store, read, added } = importing()
+    const progress = vi.fn()
+    const jobs = []
+    detectKeypoints.mockImplementation((_, settings) => new Promise((resolve) => jobs.push({ settings, resolve })))
+    const run = store.detectAll({ maxDim: 2400, maxDimMode: 'auto' }, undefined, progress)
+    expect(progress.mock.lastCall).toMatchObject([0, 6, { params: { n: 0, total: 6 } }, 0])
+    read()
+    await vi.waitFor(() => expect(jobs).toHaveLength(4))
+    expect(progress.mock.lastCall).toMatchObject([0, 6, { params: { n: 6, total: 6 } }, 0])
+    // The file without a size is tried too, and its detection says what is wrong with it.
+    detectKeypoints.mockImplementation(async (_, settings) => (jobs.push({ settings }), result()))
+    jobs.forEach(({ resolve }, i) => resolve(i === 1 ? Promise.reject(new Error('no photo')) : result()))
+    await Promise.all([run, added])
+    expect(jobs.map((job) => job.settings.maxDim)).toEqual([1200, 2400, 1200, 1200, 1200, 1200])
+    expect(store.images.map((img) => img.kpStatus)).toEqual(['done', 'error', 'done', 'done', 'done', 'done'])
+  })
+
+  it('Cancel ends the wait: nothing is detected, and the import goes on', async () => {
+    const { store, read, added } = importing()
+    const progress = vi.fn()
+    detectKeypoints.mockImplementation(async () => result())
+    const run = store.detectAll({ maxDim: 1200 }, undefined, progress)
+    stopRun('detection cancelled')
+    await expect(run).rejects.toMatchObject({ name: 'AbortError', message: 'detection cancelled' })
+    const told = progress.mock.calls.length
+    read()
+    await added
+    expect(progress).toHaveBeenCalledTimes(told)
+    expect(detectKeypoints).not.toHaveBeenCalled()
+    expect(store.images.map((img) => img.meta?.width)).toEqual([1200, undefined, 1200, 1200, 1200, 1200])
+  })
+})
+
 it('leaves a photo whose original is missing as it was', async () => {
   const store = setup(2)
   Object.assign(store.images[0], { sourceMissing: true, kpStatus: 'done', kpCount: 7 })

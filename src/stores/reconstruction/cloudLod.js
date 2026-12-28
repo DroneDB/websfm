@@ -42,6 +42,7 @@ import { pluralize } from '../../core/textFormat.js'
 import { stampOf } from '../../core/products/productSet.js'
 import { progressShare } from '../../core/runSteps.js'
 import { holdLock } from '../../utils/heldLock.js'
+import { untilAborted } from '../../utils/concurrency.js'
 import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
 import { userError } from '../../core/i18n/msg.js'
 import {
@@ -111,16 +112,8 @@ function held(id) {
  */
 export const holdLodBuilds = ({ stop = false } = {}) => takeHold({ around: true, stop })
 
-// `promise`, or the running run's Cancel (an AbortError) if that comes first: for a run
-// that waits for work which is not its own, and so goes on after the Cancel.
-function untilCancelled(promise, signal = runSignal()) {
-  return new Promise((resolve, reject) => {
-    const cancel = () => reject(signal.reason)
-    if (signal.aborted) return cancel()
-    signal.addEventListener('abort', cancel, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
-  })
-}
+// `promise`, or the running run's Cancel (an AbortError) if that comes first.
+const untilCancelled = (promise, signal = runSignal()) => untilAborted(promise, signal)
 
 export function createCloudLod({
   clouds,

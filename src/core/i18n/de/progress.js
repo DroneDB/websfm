@@ -49,6 +49,7 @@ export default {
     gcpBundle: 'An GCPs verankerte Bündelausgleichung…',
     demHold: 'Modell wird am Referenz-DEM gehalten…',
     finalising: 'Modell wird abgeschlossen…',
+    photoSizes: 'Die Größe der Fotos wird gelesen ({n, number}/{total, number})…',
     gapDetect: '{name} wird in voller Größe neu erkannt',
     descriptorsAgain: 'Die Deskriptoren von {name} werden neu berechnet',
     retrievalPct: 'Ähnliche Bilder werden gesucht ({f, number, ::percent})',

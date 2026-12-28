@@ -65,7 +65,21 @@ describe('fiducialDetectionConcurrency', () => {
     // 3,000 × 2,400 px: 58 MB per scan, 18 in the 1 GB fallback.
     expect(fiducialDetectionConcurrency(scans(3000, 2400), 8, { deviceMemoryGB: 8 })).toBe(8)
   })
-  it('stays serial when any size is unknown', () => {
-    expect(fiducialDetectionConcurrency([img(3000, 2400), { meta: {} }], 8, { memBudgetBytes: 1024 ** 4 })).toBe(1)
+})
+
+// 6,000 × 4,000 px: 499 MB a photo to detect at 2,400 px, 192 MB a scan to search.
+describe('photos of unknown size', () => {
+  const known = { meta: { width: 6000, height: 4000 } }
+  const small = { meta: { width: 1200, height: 800 } }
+  const unread = { meta: null }
+  const memBudgetBytes = 2e9
+  it.each([
+    { what: 'one among known ones', images: [known, small, unread, small, small, small], detect: 4, search: 6 },
+    { what: 'the first', images: [unread, known, small, small, small, small], detect: 4, search: 6 },
+    { what: 'one with no width', images: [known, { meta: { width: 0, height: 4000 } }, known], detect: 3, search: 3 },
+    { what: 'every one', images: [unread, { meta: {} }], detect: 1, search: 1 },
+  ])('$what: planned as the largest known', ({ images, detect, search }) => {
+    expect(detectionConcurrency(images, { maxDim: 2400, memBudgetBytes }, 8)).toBe(detect)
+    expect(fiducialDetectionConcurrency(images, 8, { memBudgetBytes })).toBe(search)
   })
 })

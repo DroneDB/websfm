@@ -31,6 +31,17 @@ export async function mapConcurrent(items, limit, mapper) {
   return results
 }
 
+// `promise`, or the reason of `signal` once that is aborted, if it comes first: for a run that
+// waits for work which is not its own, and so goes on after the run's Cancel.
+export function untilAborted(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
 // Give the browser one chance to paint before more synchronous work. A progress
 // label set inside a long main-thread task is never drawn: the frame only renders
 // once the task yields. rAF waits for the next frame, the timeout lets it present.

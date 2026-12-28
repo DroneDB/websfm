@@ -206,18 +206,19 @@ describe('addImages with many photos', () => {
     expect(copies.begun).not.toContain('p19.jpg')
   })
 
-  it('begins no copy while the storage-full question is open', async () => {
+  it('begins no copy while the storage-full question is open, but reads every photo', async () => {
     const copies = project()
     let answer
     setStorageFullHandler(() => new Promise((resolve) => (answer = resolve)))
     const asked = askToMove()
     const store = useImagesStore()
-    const done = store.addImages(photos(3))
+    const n = 2 * IMPORT_TUNING.photosInFlight + 1
+    const done = store.addImages(photos(n))
     await vi.waitFor(() => expect(store.images.every((img) => img.meta)).toBe(true))
     expect(copies.begun).toEqual([])
     answer(true)
     await Promise.all([asked, done])
-    expect(copies.begun).toHaveLength(3)
+    expect(copies.begun).toHaveLength(n)
   })
 
   it('a save during the import waits for every photo, those not yet begun too', async () => {

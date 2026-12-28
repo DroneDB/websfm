@@ -53,6 +53,7 @@ export function createDetection({
   saveDescriptorsAgain,
   dropFeatures,
   whenComputeReady,
+  whenMetadataRead,
 }) {
   // The project's scene type rides along: auto resolution picks its band by it
   // (core/features/detectResolution.js detectBand). A caller's own value wins.
@@ -348,6 +349,10 @@ export function createDetection({
         'Detection',
       )
     const total = pending.length
+    // A run typed, scripted or started by a workflow can begin while an import still reads its
+    // photos. Their sizes decide how many are detected at once and, where the resolution
+    // follows the photo, what is found.
+    await whenMetadataRead(pending, (n) => onProgress?.(0, total, msg('progress.label.photoSizes', { n, total }), 0))
     let writer = null
     if (isPersisting()) {
       journalAt ??= journalIn(projects.currentProjectId)

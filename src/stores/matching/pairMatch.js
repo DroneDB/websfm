@@ -120,6 +120,9 @@ export function createPairMatcher({
       // re-match keeps it (setPairEnabled).
       enabled: matchStore.value.get(pid)?.enabled !== false,
       weak: false,
+      // Whether any of its matching ran on the CPU: until the run has counted it
+      // (matchProcessors.js).
+      onCpu: false,
     }
     entry.timing = {
       descriptorLoadMs: 0,
@@ -140,10 +143,13 @@ export function createPairMatcher({
     // caches descriptors by image id and falls back to WASM per pair), else WASM.
     // While a GPU run is active, WASM work keeps off the GPU-pinned worker.
     const avoidWorker = gpuRun ? GPU_MATCH_WORKER : undefined
-    const bruteForce = (dA, dB, opts, kind, ids = [null, null]) =>
-      gpuRun
+    const bruteForce = async (dA, dB, opts, kind, ids = [null, null]) => {
+      const res = await (gpuRun
         ? gpuRun.match(dA, dB, { ...opts, kind, idA: ids[0], idB: ids[1] }, timing('matchingMs'))
-        : matchDescriptors(dA, dB, opts, timing('matchingMs'))
+        : matchDescriptors(dA, dB, opts, timing('matchingMs')))
+      entry.onCpu ||= !res?.onGpu
+      return res
+    }
     // Supersedes the old result before any early exit (gated, failed or cancelled):
     // the next save writes this entry, never the old one — nor keeps its matches.
     matchStore.value.set(pid, entry)
@@ -399,6 +405,8 @@ export function createPairMatcher({
           },
           { ...timing('matchingMs'), onLog: (msg, level = 'info') => log(msg, level, 'Matching') },
         )
+        entry.onCpu = res.runBackend !== 'webgpu'
+        entry.leftGpu = !!res.leftGpu
         // SIFT detected with secondary orientations: one index per physical feature, as below.
         const sib = canonicalizeMatches(res.matches, canonFor(kpsA), canonFor(kpsB))
         raw = sib.matches

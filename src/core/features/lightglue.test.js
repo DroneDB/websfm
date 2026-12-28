@@ -175,6 +175,8 @@ describe('matchLightGlue', () => {
     const second = await lg.matchLightGlue(args(pair, { useGpu: true }))
     expect(first.matches.length).toBeGreaterThan(0)
     expect(second.matches).toEqual(first.matches)
+    // The pair at which the run left the GPU says so, and no other.
+    expect([first.leftGpu, second.leftGpu, first.runBackend]).toEqual([true, undefined, 'wasm'])
     expect(fake.sessions).toEqual(['webgpu', 'wasm']) // no second GPU attempt
     expect(fake.runs.map((r) => r.backend)).toEqual(['wasm', 'wasm'])
   })

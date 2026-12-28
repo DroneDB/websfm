@@ -265,7 +265,10 @@ Geometric verification stays on the CPU. With fast GPU matching, consider turnin
 subset gate off.
 On a graphics card with little memory, fewer descriptors stay on it at a time, which costs
 time but gives the same matches. If the browser loses the graphics card, matching goes on
-with a new connection and half its memory.
+with a new connection and half its memory. If the card fails for good, matching goes on
+with the same matcher on the CPU and says why and how long it will take; **Cancel** then
+offers at once to continue, which can use the GPU again. FlexGlue cannot run on the CPU:
+its pairs then fail, and a message says so.
 
 ## Read the timing report
 After matching, the log gives wall time and the summed time of each stage (loading,

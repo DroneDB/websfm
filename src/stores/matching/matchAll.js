@@ -17,6 +17,7 @@ import {
   turnProbeMatch,
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
+import { createMatchProcessors } from './matchProcessors.js'
 import { createDescriptorCache } from '../../core/features/descriptorCache.js'
 import { matchingConcurrency } from '../../core/features/detectConcurrency.js'
 import { formatBytes } from '../../core/formatBytes.js'
@@ -1083,6 +1084,7 @@ export function createMatchAll({
     // the outer list.
     let steps = runSteps(retrievalRan)
     const progress = (k, n, span, label, phase) => {
+      processors.units(k, n)
       barAt = Math.max(barAt, spanFraction(span, k, n))
       onProgress?.(k, n, label, barAt, phase, steps ?? undefined)
       steps = null
@@ -1133,7 +1135,10 @@ export function createMatchAll({
         if (entry.degenerate) stats.degenerate += by
       } else stats.rejected += by
     }
-    const tally = (_pid, entry) => count(entry, 1)
+    const tally = (_pid, entry) => {
+      processors.pair(entry)
+      count(entry, 1)
+    }
     const untally = (entry) => count(entry, -1)
     // An entry read back from the project: what it does not keep of its outcome follows from
     // what it does.
@@ -1160,6 +1165,14 @@ export function createMatchAll({
       else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
+    // How many pairs each processor matched, and what is said when the run leaves the GPU.
+    const processors = createMatchProcessors({
+      matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
+      log,
+      before: journal?.made,
+      inFlight: () => concurrency,
+      stopping: () => !!shouldCancel?.(),
+    })
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
@@ -1208,13 +1221,14 @@ export function createMatchAll({
             gpuLimits.lost(loss)
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
+          onLeft: processors.leave,
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
             gpuMatch: matchDescriptorsGpu,
             cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
           },
-          log: (msg, level) => log(msg, level, 'Matching'),
+          log: (msg, level, opts) => log(msg, level, 'Matching', opts),
           cacheBudgetBytes,
           shouldCancel: () => !!shouldCancel?.(),
         })
@@ -1288,6 +1302,7 @@ export function createMatchAll({
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
       journal.before = before
+      journal.made = processors.made
       await saveJournal(journal).catch(journalFailed)
     }
     if (kept.size) {
@@ -1573,6 +1588,7 @@ export function createMatchAll({
       // Always release the GPU-side descriptor cache, unless Cancel already
       // terminated the pool (and with it the cache).
       if (gpuRun) backendRecord = await gpuRun.finish({ cancelled: cancelled || !!shouldCancel?.() })
+      processors.close()
     }
     const timings = {
       wallMs: performance.now() - runStarted,
@@ -1625,8 +1641,8 @@ export function createMatchAll({
       strategy,
       matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
       // Brute-force backend actually used: 'wasm' | 'gpu' | 'gpu→wasm' (+ the GPU
-      // validation verdicts, fallback count and cache counters). null for LightGlue and FlexGlue.
-      backend: backendRecord,
+      // validation verdicts, fallback count and cache counters), and the pairs of each processor.
+      backend: processors.record(backendRecord),
       nImages: ready.length,
       nPairs: pairs.length,
       accepted: stats.matched,

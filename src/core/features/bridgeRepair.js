@@ -15,6 +15,7 @@
 //      overlap first, from `scoreUnmatched`;
 //   3. the remaining rejected pairs, most putatives first.
 //
+// Pairs of equal evidence go in the order of the images, whatever the order of `entries`.
 // At most `perComponent` pairs per piece and `maxPairs` in all, the larger pieces
 // served first. A pair the user excluded is never proposed, nor one in `tried` (pair
 // keys from bridgeKey: matched again by an earlier round already).
@@ -134,7 +135,15 @@ export function planBridgeRepair({ imageIds, entries, scoreUnmatched = null, tri
         }
     })
 
-  const queues = tiers.map((t) => t.flatMap((list) => list.sort((p, q) => q.score - p.score)).slice(0, perComponent))
+  const place = new Map(imageIds.map((id, i) => [id, i]))
+  const ends = ({ idA, idB }) => [place.get(idA), place.get(idB)].sort((p, q) => p - q)
+  const byImages = (p, q) => {
+    const [a, b] = ends(p),
+      [c, d] = ends(q)
+    return a - c || b - d
+  }
+  const best = (list) => list.sort((p, q) => q.score - p.score || byImages(p, q))
+  const queues = tiers.map((t) => t.flatMap(best).slice(0, perComponent))
   // Round robin over the pieces (largest first), so one big piece cannot take every slot.
   for (let round = 0; out.pairs.length < maxPairs; round++) {
     let any = false

@@ -105,6 +105,14 @@ describe('planBridgeRepair', () => {
     expect(r.pairs.map((p) => `${p.idA}${p.idB}`)).toEqual(expect.arrayContaining(['a1b1', 'a2d0']))
   })
 
+  it('takes pairs of equal evidence in the order of the images, whatever the order of the entries', () => {
+    const entries = [...base, rejected('c', 'x', 20), rejected('a', 'y', 20), rejected('b', 'x', 20)]
+    for (const list of [entries, [...entries].reverse()]) {
+      const { pairs } = planBridgeRepair({ imageIds, entries: list, opts: { perComponent: 2 } })
+      expect(pairs.map((p) => p.idA + p.idB)).toEqual(['ay', 'bx'])
+    }
+  })
+
   it('leaves out pairs an earlier round tried', () => {
     const entries = [...base, rejected('a', 'x', 30), rejected('c', 'x', 12)]
     const r = planBridgeRepair({ imageIds, entries, tried: new Set([bridgeKey('x', 'a')]) })

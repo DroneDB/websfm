@@ -1,6 +1,7 @@
 import { ensureProjection, isGeographic, metresPerCrsUnit, transform } from '../../core/crs.js'
 import { WGS84_A, WGS84_F } from '../../core/constants.js'
 import { isGroundControl } from '../../core/io/gcp.js'
+import { featureStem } from '../../core/features/featureFiles.js'
 import { isImageEnabled, disabledUuids } from '../../core/imageEnabled.js'
 import { precisionFromGcp } from '../../core/gcpAccuracy.js'
 import { surveyFrameFor, gcpToSurveyFrame, normalizeLeverArm, buildCameraPriors } from '../../core/sfm/cameraPriors.js'
@@ -875,7 +876,7 @@ export function createSparseRun({
           const img = imgs[i]
           if ((img.detector ?? 'sift') !== 'sift' || (img.descDim ?? 128) !== 128) continue
           const d = isPersisting()
-            ? ((await opfs.loadDescriptors(projects.currentProjectId, img.uuid)) ?? img.descriptors)
+            ? ((await opfs.loadDescriptors(projects.currentProjectId, featureStem(img))) ?? img.descriptors)
             : img.descriptors
           if (!d || d.length !== img.kpCount * 128) continue
           // Stored bytes are this encoding already; the image's own in-memory copy (a

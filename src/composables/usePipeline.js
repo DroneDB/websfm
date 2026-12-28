@@ -381,7 +381,8 @@ export function usePipeline({
       return refused('No photo to detect features in')
     }
     const pending = only || settings.overwrite ? asked : asked.filter((img) => img.kpStatus !== 'done')
-    if (pending.length === 0) {
+    // A stopped run with nothing left still has to end.
+    if (pending.length === 0 && !opts.resume) {
       useLog().log('Every image already has keypoints — nothing to detect in Append mode', 'info', 'Detection')
       return { ok: true, unchanged: true }
     }

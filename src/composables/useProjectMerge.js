@@ -1,6 +1,7 @@
 import { msg, userError } from '../core/i18n/msg.js'
 import { toRaw } from 'vue'
 import * as opfs from '../utils/opfs.js'
+import { featureStem } from '../core/features/featureFiles.js'
 import { planProjectMerge } from '../core/io/projectMerge.js'
 import { alignModels, mergeModels } from '../core/sfm/modelMerge.js'
 import { triangulateAllGcps } from '../core/sfm/gcpTriangulation.js'
@@ -187,10 +188,10 @@ export function useProjectMerge() {
       const entries = []
       for (const { image } of batch) {
         if (image.kpStatus !== 'done') continue
-        const data32 = await opfs.loadKeypoints(sourceId, image.uuid)
+        const data32 = await opfs.loadKeypoints(sourceId, featureStem(image))
         if (!data32) continue
-        const rgb = await opfs.loadColors(sourceId, image.uuid)
-        const descriptors = await opfs.loadDescriptors(sourceId, image.uuid).catch(() => null)
+        const rgb = await opfs.loadColors(sourceId, featureStem(image))
+        const descriptors = await opfs.loadDescriptors(sourceId, featureStem(image)).catch(() => null)
         entries.push({ uuid: image.uuid, keypoints: asKeypoints({ data: data32, rgb }), descriptors, record: image })
       }
       if (entries.length) await imagesStore.importFeatures(entries, { invalidateMatches: false })
@@ -220,6 +221,7 @@ export function useProjectMerge() {
     const pairs = await matches.adoptProjectPairs(
       sourceId,
       (a, b) => plan.keepPair(a, b) && arrived.has(a) && arrived.has(b),
+      data.images,
     )
 
     // GCP marks (joined by name) and imported positions, from the other project's CRS, on

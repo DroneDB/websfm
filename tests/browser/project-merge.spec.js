@@ -89,6 +89,7 @@ test('a project imported into another brings photos, features, matches and marks
     const { useSensorsStore } = await import('/src/stores/useSensorsStore.js')
     const { useGcpsStore } = await import('/src/stores/useGcpsStore.js')
     const opfs = await import('/src/utils/opfs.js')
+    const { featureStem } = await import('/src/core/features/featureFiles.js')
     const images = useImagesStore().images
     const projects = useProjectsStore()
     // The matches are this project's own once saved: read back from its document.
@@ -98,9 +99,9 @@ test('a project imported into another brings photos, features, matches and marks
       images: images.length,
       done: images.filter((im) => im.kpStatus === 'done').length,
       keypoints: images.map((im) => im.kpCount).sort(),
-      onDisk: (await Promise.all(images.map((im) => opfs.loadKeypoints(projects.currentProjectId, im.uuid)))).filter(
-        Boolean,
-      ).length,
+      onDisk: (
+        await Promise.all(images.map((im) => opfs.loadKeypoints(projects.currentProjectId, featureStem(im))))
+      ).filter(Boolean).length,
       pairs: useMatchesStore().matchStore.size,
       savedPairs: !!doc,
       sensors: useSensorsStore().sensors.length,

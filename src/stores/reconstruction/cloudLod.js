@@ -346,12 +346,14 @@ export function createCloudLod({
     const sourceBytes = [
       [cloud.pos, 3 * cloud.count],
       [cloud.col, 3 * cloud.count],
+      [cloud.nrm, 3 * cloud.count],
       ...own.map(([, a]) => [a, cloud.count]),
     ].reduce((sum, [a, n]) => sum + (a && !isSharedArray(a) ? a.subarray(0, n).byteLength : 0), 0)
     const source = () => ({
       count: cloud.count,
       pos: postableCopy(cloud.pos, 3 * cloud.count),
       col: cloud.col ? postableCopy(cloud.col, 3 * cloud.count) : null,
+      nrm: cloud.nrm ? postableCopy(cloud.nrm, 3 * cloud.count) : null,
       attributes: Object.fromEntries(own.map(([k, a]) => [k, postableCopy(a, cloud.count)])),
     })
     const stop = new AbortController()
@@ -373,7 +375,7 @@ export function createCloudLod({
             {
               onLog: (m, l, c) => log(m, l, c ?? 'Products'),
               onProgress: (d, t, lbl, f) => report?.(d, t, lbl, f),
-              transfer: [points.pos, points.col, ...Object.values(points.attributes)],
+              transfer: [points.pos, points.col, points.nrm, ...Object.values(points.attributes)],
               background: true,
               signal: stop.signal,
             },
@@ -716,8 +718,14 @@ export function createCloudLod({
     try {
       for (const cloud of kept) {
         const t0 = performance.now()
-        const { count, pos, col, attributes } = await readCloudPoints(cloud)
-        const points = { count, pos: markRaw(pos), col: col ? markRaw(col) : null, attributes: markRaw(attributes) }
+        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud)
+        const points = {
+          count,
+          pos: markRaw(pos),
+          col: col ? markRaw(col) : null,
+          ...(nrm ? { nrm: markRaw(nrm) } : {}),
+          attributes: markRaw(attributes),
+        }
         read.add(points)
         held.push(points)
         // No attributes are no `attributes`, as on a cloud that has its arrays.

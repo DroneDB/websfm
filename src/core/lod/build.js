@@ -11,9 +11,11 @@
 // 4. Lift the levels above the chunks from the kept roots, write them.
 // Memory stays bounded by one chunk plus the roots, not by the cloud.
 //
-// source  { count, bounds: { min, max }, colour: bool, attributes: [{ name, type }],
+// source  { count, bounds: { min, max }, colour: bool, normals?: bool,
+//           attributes: [{ name, type }],
 //           batches(): async iterator of { count, pos (Float32|Float64 3n, the
-//           cloud's frame), col?: Uint8Array 3n, attributes?: { name: TypedArray } } }
+//           cloud's frame), col?: Uint8Array 3n, nrm?: Float32Array 3n or oct?:
+//           Int16Array 2n (with `normals`), attributes?: { name: TypedArray } } }
 // tmp     { append(name, u8), size(name), read(name, offset, length) → u8, remove(name) }
 // out     { write(u8) → byte offset }  (sequential: the data file)
 // opts.checkpoint  awaited between the parts of the work: a caller that has to stop the
@@ -22,6 +24,7 @@
 import { msg } from '../i18n/msg.js'
 import { rootCube, buildSubtree, liftLevels, keyString, GRID } from './octree.js'
 import { encodeNode, decodeNode } from './nodeCodec.js'
+import { encodeOctNormals } from '../dense/octNormals.js'
 import { encodeHierarchy } from './hierarchy.js'
 
 // The most points of one chunk built in memory. The levels above the chunks are lifted from
@@ -40,14 +43,21 @@ const MAX_CHUNK_LEVEL = 12
  * (exact); otherwise the offset is the bounds' min and the scale the power of ten
  * that spans the extent with about 10⁸ steps (0.01 mm on a 1 km cloud).
  */
-export function chooseLayout({ bounds, colour, attributes = [], offset, scale }) {
+export function chooseLayout({ bounds, colour, normals = false, attributes = [], offset, scale }) {
   if (!offset || !scale) {
     const size = Math.max(...[0, 1, 2].map((k) => bounds.max[k] - bounds.min[k])) || 1
     const s = Number(`1e${Math.floor(Math.log10(size / 1e8))}`) // exactly the decimal step
     scale = [s, s, s]
     offset = bounds.min.map((v) => Math.floor(v / s) * s)
   }
-  return { offset: [...offset], scale: [...scale], colour: !!colour, attributes: attributes.map((a) => ({ ...a })) }
+  return {
+    offset: [...offset],
+    scale: [...scale],
+    colour: !!colour,
+    // Absent without normals: the layout of such an octree is what it was before them.
+    ...(normals && { normals: true }),
+    attributes: attributes.map((a) => ({ ...a })),
+  }
 }
 
 /** The chunk level whose cubes hold about `chunkMax / 2` points on 2.5D data. */
@@ -83,7 +93,8 @@ async function* readBlocks(tmp, name, layout) {
   }
 }
 
-// Growable columns of points (absolute Float64 positions, colour, attributes).
+// Growable columns of points (absolute Float64 positions, colour, octahedral normals,
+// attributes).
 function columns(layout, capacity) {
   const T = (a) =>
     ({
@@ -100,6 +111,7 @@ function columns(layout, capacity) {
     count: 0,
     pos: new Float64Array(3 * capacity),
     col: layout.colour ? new Uint8Array(3 * capacity) : null,
+    oct: layout.normals ? new Int16Array(2 * capacity) : null,
     attributes: Object.fromEntries(layout.attributes.map((a) => [a.name, new (T(a))(capacity)])),
   }
   c.reserve = (extra) => {
@@ -113,6 +125,7 @@ function columns(layout, capacity) {
     }
     c.pos = grow(c.pos, 3)
     if (c.col) c.col = grow(c.col, 3)
+    if (c.oct) c.oct = grow(c.oct, 2)
     for (const k of Object.keys(c.attributes)) c.attributes[k] = grow(c.attributes[k], 1)
   }
   // Append points `idx` of `src` (or all of it).
@@ -129,6 +142,10 @@ function columns(layout, capacity) {
         c.col[3 * j] = src.col[3 * i]
         c.col[3 * j + 1] = src.col[3 * i + 1]
         c.col[3 * j + 2] = src.col[3 * i + 2]
+      }
+      if (c.oct) {
+        c.oct[2 * j] = src.oct[2 * i]
+        c.oct[2 * j + 1] = src.oct[2 * i + 1]
       }
       for (const [name, arr] of Object.entries(c.attributes)) arr[j] = src.attributes[name][i]
     }
@@ -228,7 +245,8 @@ export async function distributeLod(source, tmp, opts = {}) {
       }
       if (name === 'classification') for (let i = 0; i < b.count; i++) classes[arr[i]] = (classes[arr[i]] ?? 0) + 1
     }
-    const q = { count: b.count, pos: new Float64Array(3 * b.count), col: b.col, attributes: b.attributes }
+    const oct = layout.normals ? (b.oct ?? encodeOctNormals(b.nrm.subarray(0, 3 * b.count))) : null
+    const q = { count: b.count, pos: new Float64Array(3 * b.count), col: b.col, oct, attributes: b.attributes }
     for (let i = 0; i < b.count; i++) {
       const x = (q.pos[3 * i] = Math.round((b.pos[3 * i] - ox) / sx) * sx + ox)
       const y = (q.pos[3 * i + 1] = Math.round((b.pos[3 * i + 1] - oy) / sy) * sy + oy)
@@ -315,7 +333,7 @@ export async function buildChunks(chunks, tmp, out, state, opts = {}) {
     roots.push({
       key: chunk.key,
       hasChildren: sub.length > 1,
-      points: { count: kept.count, pos: kept.pos, col: kept.col, attributes: kept.attributes },
+      points: { count: kept.count, pos: kept.pos, col: kept.col, oct: kept.oct, attributes: kept.attributes },
     })
     built += chunk.count
     onProgress(built, total, msg('progress.label.buildingOctree'))
@@ -347,7 +365,7 @@ export async function finishLod(state, parts, out, opts = {}) {
       })
     }
   }
-  const keptPts = { count: kept.count, pos: kept.pos, col: kept.col, attributes: kept.attributes }
+  const keptPts = { count: kept.count, pos: kept.pos, col: kept.col, oct: kept.oct, attributes: kept.attributes }
   liftLevels(keptPts, roots, root, { grid })
   for (const n of roots.values()) {
     await checkpoint()

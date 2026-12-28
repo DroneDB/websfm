@@ -15,6 +15,7 @@ import {
 import { screenSelectMask } from '../products/screenSelect.js'
 import { classifyCloudGround } from '../products/groundFilter.js'
 import { filterCloud, outlierLimit } from '../products/cloudEdit.js'
+import { asFloatNormals } from '../dense/octNormals.js'
 
 function stores() {
   const files = new Map(),
@@ -190,6 +191,64 @@ describe('editing a streamed cloud', () => {
       expect(got.max[k]).toBeLessThanOrEqual(want.max[k] + 1e-3)
     }
   })
+
+  // A normal a point, told by where the point is, so it can be checked wherever it ends up.
+  const normalAtPlace = (x, y) => {
+    const n = [Math.sin(x / 7), Math.cos(y / 11), 1.5]
+    return n.map((v) => v / Math.hypot(...n))
+  }
+  async function withNormals() {
+    const c = scene()
+    const nrm = new Float32Array(3 * c.count)
+    for (let i = 0; i < c.count; i++) nrm.set(normalAtPlace(c.pos[3 * i], c.pos[3 * i + 1]), 3 * i)
+    const source = {
+      count: c.count,
+      bounds: boundsOf(c),
+      colour: false,
+      normals: true,
+      attributes: [{ name: 'classification', type: 'uint8' }],
+      async *batches() {
+        yield { ...c, nrm }
+      },
+    }
+    return build(source, { offset: [1000, 2000, 0], scale: [0.001, 0.001, 0.001] })
+  }
+  // The largest angle (degrees) between the points' normals and `want(x, y)` of them.
+  async function largestError(reader, want) {
+    let worst = 0
+    for (const p of await allPoints(reader)) {
+      const nrm = asFloatNormals(p.oct)
+      for (let i = 0; i < p.count; i++) {
+        const w = want(p.pos[3 * i], p.pos[3 * i + 1])
+        const dot = w[0] * nrm[3 * i] + w[1] * nrm[3 * i + 1] + w[2] * nrm[3 * i + 2]
+        worst = Math.max(worst, (Math.acos(Math.min(1, dot)) * 180) / Math.PI)
+      }
+    }
+    return worst
+  }
+
+  // Positions are millimetres, so a normal read back from them is a little off its own.
+  it('keeps each point its normal, and turns the normals with the points', async () => {
+    const { lod, reader } = await withNormals()
+    expect(await largestError(reader, normalAtPlace)).toBeLessThan(0.05)
+    const cropped = await edited(reader, lod, 'crop', { min: [1050, null, null], max: [1100, 2100, null] })
+    expect(await largestError(cropped.reader, normalAtPlace)).toBeLessThan(0.05)
+    const filtered = await pooled(reader, lod, 'filter', {
+      methods: ['sor'],
+      sor: { k: 12, stdRatio: 2 },
+      tilePoints: 60_000,
+    })
+    expect(filtered.plan.tiles.length).toBeGreaterThan(2)
+    expect(await largestError(filtered.reader, normalAtPlace)).toBeLessThan(0.05)
+    // A quarter turn about z: (x, y) → (−y, x), for the points and the normals.
+    const matrix = [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    const turned = await build(streamedEditSource(reader, lod, 'transform', { matrix }), {})
+    const want = (x, y) => {
+      const n = normalAtPlace(y, -x)
+      return [-n[1], n[0], n[2]]
+    }
+    expect(await largestError(turned.reader, want)).toBeLessThan(0.05)
+  }, 60_000)
 
   it('tiles cover every point once', () => {
     const lod = { bounds: { min: [0, 0, 0], max: [1000, 600, 10] }, points: 6_000_000 }

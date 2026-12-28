@@ -5,10 +5,10 @@ import { typeName } from './nodeCodec.js'
 import { openCloudSource } from './cloudSource.js'
 
 /**
- * The octree of `cloud` ({ count, pos, col?, attributes? }). `opts`: buildLod's.
+ * The octree of `cloud` ({ count, pos, col?, nrm?, attributes? }). `opts`: buildLod's.
  * → { lod, files: { data, hierarchy }, open() → the octree as a source }
  */
-export async function memoryOctree({ count, pos, col = null, attributes = {} }, opts = {}) {
+export async function memoryOctree({ count, pos, col = null, nrm = null, attributes = {} }, opts = {}) {
   const chunks = new Map(),
     data = []
   let size = 0
@@ -51,9 +51,10 @@ export async function memoryOctree({ count, pos, col = null, attributes = {} }, 
       count,
       bounds: { min, max },
       colour: !!col,
+      normals: !!nrm,
       attributes: Object.entries(attributes).map(([name, a]) => ({ name, type: typeName(a) })),
       async *batches() {
-        yield { count, pos, col, attributes }
+        yield { count, pos, col, nrm, attributes }
       },
     },
     tmp,

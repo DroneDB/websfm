@@ -149,7 +149,7 @@ async function dataWriter(dir, name) {
 
 // A resident cloud as a batch source (views, no copies).
 function arraySource(cloud, batch = 1 << 20) {
-  const { count, pos, col } = cloud
+  const { count, pos, col, nrm } = cloud
   const attrs = cloud.attributes ?? {}
   let bounds = cloud.bounds
   if (!bounds) {
@@ -167,6 +167,7 @@ function arraySource(cloud, batch = 1 << 20) {
     count,
     bounds,
     colour: !!col,
+    normals: !!nrm,
     attributes: Object.entries(attrs).map(([name, arr]) => ({ name, type: typeName(arr) })),
     async *batches() {
       for (let s = 0; s < count; s += batch) {
@@ -175,6 +176,7 @@ function arraySource(cloud, batch = 1 << 20) {
           count: e - s,
           pos: pos.subarray(3 * s, 3 * e),
           col: col?.subarray(3 * s, 3 * e),
+          nrm: nrm?.subarray(3 * s, 3 * e),
           attributes: Object.fromEntries(Object.entries(attrs).map(([k, a]) => [k, a.subarray(s, e)])),
         }
       }
@@ -303,7 +305,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const transfer = []
     for (const root of r.roots) {
       const p = root.points
-      transfer.push(p.pos.buffer, ...(p.col ? [p.col.buffer] : []), ...Object.values(p.attributes).map((a) => a.buffer))
+      transfer.push(...transferList([p.pos, p.col, p.oct, ...Object.values(p.attributes)]))
     }
     return { result: r, transfer }
   }
@@ -498,6 +500,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     const transfer = transferList([
       ...(Array.isArray(cloud.pos) ? cloud.pos : [cloud.pos]),
       cloud.col,
+      cloud.nrm,
       ...Object.values(cloud.attributes),
     ])
     const { nodes, ...summary } = plan
@@ -513,7 +516,8 @@ export function makeLodOps({ lazCodec = null } = {}) {
       const points = into ?? pointArrays(lod.layout, run.count, wide ? Float64Array : Float32Array)
       await readRun(reader, run, points)
       if (into) return { result: null }
-      return { result: points, transfer: transferList([points.pos, points.col, ...Object.values(points.attributes)]) }
+      const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]
+      return { result: points, transfer: transferList(arrays) }
     } finally {
       reader.close()
     }

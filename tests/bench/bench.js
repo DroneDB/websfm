@@ -76,6 +76,7 @@ import { openRaster, readWindowBytes } from '/src/workers/cogRead.js'
 import { meshMeasure } from '/src/core/products/meshEdit.js'
 import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
+import { asFloatNormals } from '/src/core/dense/octNormals.js'
 import { cloudPart } from './cloudPart.js'
 import { cloudPoints } from './cloudPoints.js'
 import { positionsInSolve, solveRecord, UNKNOWN_POSITIONS } from './positions.js'
@@ -694,7 +695,10 @@ async function octreeDigest(name) {
   if (!reader) return null
   const lod = octreeNamed(name)
   const set = createPointSet()
-  for (const node of reader.nodes.values()) set.add(await reader.read(node, { as: 'absolute' }))
+  for (const node of reader.nodes.values()) {
+    const { oct, ...points } = await reader.read(node, { as: 'absolute' })
+    set.add({ ...points, nrm: oct && asFloatNormals(oct) })
+  }
   const { root, layout, spacing, bounds, stats, points } = lod
   return set.digest({ root, layout, spacing, bounds, stats, points })
 }

@@ -74,12 +74,13 @@ describe('the arrays of a cloud kept in its octree', () => {
   const pos = Float32Array.from({ length: 3 * n }, (_, i) => ((i * 7919) % 1000) / 8)
   const col = Uint8Array.from({ length: 3 * n }, (_, i) => i % 251)
   const classification = Uint8Array.from({ length: n }, (_, i) => i % 7)
+  const nrm = Float32Array.from({ length: 3 * n }, (_, i) => (i % 3 === 2 ? 1 : 0))
 
   it.each([
     ['into shared memory', true],
     ['on a page without shared memory', false],
   ])('are every point in the order of the nodes, read on the pool %s', async (_, shared) => {
-    const octree = await memoryOctree({ count: n, pos, col, attributes: { classification } }, { leafMax: 2000 })
+    const octree = await memoryOctree({ count: n, pos, col, nrm, attributes: { classification } }, { leafMax: 2000 })
     const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
     worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
     worker.pool = 3
@@ -100,12 +101,13 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(isSharedArray(got.pos)).toBe(shared)
       expect(got.pos).toEqual(Float32Array.from(whole.pos))
       expect(got.col).toEqual(whole.col)
+      expect(got.nrm).toEqual(whole.nrm)
       expect(got.attributes).toEqual(whole.attributes)
       expect(workers).toEqual([0, 1, 2])
       // Held on the page while it is read from, and not afterwards. A shared memory is
       // whole pages.
-      const bytes = shared ? got.pos.buffer.byteLength : 16 * n
-      expect(bytes).toBeGreaterThanOrEqual(16 * n)
+      const bytes = shared ? got.pos.buffer.byteLength : 28 * n
+      expect(bytes).toBeGreaterThanOrEqual(28 * n)
       expect(held - memory.pageHeld().bytes).toBe(bytes)
     } finally {
       setBigArrayCaps()

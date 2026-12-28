@@ -8,28 +8,32 @@ const S = 32767
 
 export const isOct = (normals) => normals instanceof Int16Array
 
-// Encode `count` normals of a Float32 plane (3 a pixel) into a new Int16 plane (2 a
-// pixel). A zero or non-finite normal (a pixel without depth) encodes as (0, 0, 1).
-export function encodeOctNormals(f32) {
-  const n = (f32.length / 3) | 0
-  const out = new Int16Array(2 * n)
-  for (let i = 0; i < n; i++) {
-    const x = f32[3 * i],
-      y = f32[3 * i + 1],
-      z = f32[3 * i + 2]
-    const l1 = Math.abs(x) + Math.abs(y) + Math.abs(z)
-    if (!(l1 > 0)) continue // (0, 0) decodes to (0, 0, 1)
-    let px = x / l1,
-      py = y / l1
+// The normal (x, y, z) as the two values from `out[at]` on. A zero or non-finite normal
+// (a pixel without depth) encodes as (0, 0), which decodes to (0, 0, 1).
+export function encodeOct(x, y, z, out, at) {
+  const l1 = Math.abs(x) + Math.abs(y) + Math.abs(z)
+  let px = 0,
+    py = 0
+  if (l1 > 0) {
+    px = x / l1
+    py = y / l1
     if (z < 0) {
       const ax = Math.abs(px),
         ay = Math.abs(py)
       px = (1 - ay) * (px >= 0 ? 1 : -1)
       py = (1 - ax) * (py >= 0 ? 1 : -1)
     }
-    out[2 * i] = Math.round(px * S)
-    out[2 * i + 1] = Math.round(py * S)
   }
+  out[at] = Math.round(px * S)
+  out[at + 1] = Math.round(py * S)
+}
+
+// Encode `count` normals of a Float32 plane (3 a pixel) into a new Int16 plane (2 a
+// pixel).
+export function encodeOctNormals(f32) {
+  const n = (f32.length / 3) | 0
+  const out = new Int16Array(2 * n)
+  for (let i = 0; i < n; i++) encodeOct(f32[3 * i], f32[3 * i + 1], f32[3 * i + 2], out, 2 * i)
   return out
 }
 
@@ -54,6 +58,13 @@ export function normalAt(normals, i, out) {
   out[0] = x / len
   out[1] = y / len
   out[2] = z / len
+  return out
+}
+
+// The `oct` plane decoded into the Float32 plane `out` (3 a point) from point `at` on.
+export function decodeOctInto(oct, out, at = 0) {
+  const v = [0, 0, 0]
+  for (let i = 0; i < oct.length >> 1; i++) out.set(normalAt(oct, i, v), 3 * (at + i))
   return out
 }
 

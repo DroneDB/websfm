@@ -47,6 +47,24 @@ export function roughDuration(seconds) {
 }
 
 /**
+ * The time `units` take on a processor (`side`: 'gpu' or 'cpu') at the rates the profile has
+ * (computeDecision.js ratesFor) → { seconds: null when nothing is known, atLeast: the processor
+ * did not end its unit in the time limit, so the time is a lower bound }.
+ */
+export function timeFor(rates, side, units) {
+  const rate = rates?.[side],
+    bound = rates?.atMost?.[side]
+  if (rate > 0) return { seconds: units / rate, atLeast: false }
+  return bound > 0 ? { seconds: units / bound, atLeast: true } : { seconds: null, atLeast: false }
+}
+
+/** timeFor's time in words: "about 5 min", "at least 5 min" or "unknown". */
+export const timeText = ({ seconds, atLeast }) =>
+  seconds == null
+    ? msg('runTime.unknown')
+    : msg(atLeast ? 'runTime.atLeast' : 'runTime.about', { time: roughDuration(seconds) })
+
+/**
  * What to say before Run, from the step's last time in this project.
  * @param {{ seconds: number, n: number, sig: string } | null} entry the last run
  * @param {{ n: number, sig: string }} now the photos and settings of this run

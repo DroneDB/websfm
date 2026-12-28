@@ -213,11 +213,25 @@ function serialized(fn) {
   return p
 }
 
+/** The `code` of an error of the GPU (its adapter, a session on it or a run there), by which
+ *  the page knows it from one of a photo or of a model file. */
+export const GPU_ERROR = 'gpu'
+async function onGpu(work) {
+  try {
+    return await work()
+  } catch (cause) {
+    // The same error: its class says whether the worker can go on (compute.worker.js). (ORT
+    // throws bare numbers too, and the `code` of a DOMException cannot be assigned.)
+    const err = cause instanceof Error ? cause : new Error(String(cause))
+    throw Object.defineProperty(err, 'code', { value: GPU_ERROR })
+  }
+}
+
 function session(id, onLog) {
   if (!sessions.has(id)) {
     const p = (async () => {
       const bytes = await modelBytes(modelUrl(id), onLog, 'FlexGlue')
-      return createSession(bytes, {}, onLog, 'webgpu')
+      return onGpu(() => createSession(bytes, {}, onLog, 'webgpu'))
     })()
     // A failed load is not kept: the next pair tries again (after the user supplies a file).
     p.catch(() => sessions.delete(id))
@@ -253,9 +267,10 @@ export async function matchFlexGlue(args) {
   const { a, b, loadInput, depth = 'full', minConf = 0.1, maxDistancePx = 1, cacheSize = 64, onLog } = args
   if (!a.kpts.length || !b.kpts.length) return { matches: [], covisibility: NaN, described: 0 }
   return serialized(async () => {
-    if ((await resolveBackend()) !== 'webgpu') {
-      throw new Error('FlexGlue needs WebGPU (a Chromium browser with a GPU); this browser offers none')
-    }
+    await onGpu(async () => {
+      if ((await resolveBackend()) !== 'webgpu')
+        throw new Error('FlexGlue needs WebGPU (a Chromium browser with a GPU); this browser offers none')
+    })
     const first = !sessions.size
     if (first) onLog?.(`FlexGlue: loading the image features and the ${depth} matcher on WebGPU…`)
     // One after the other: ORT's WebGPU backend refuses to create two sessions at once.
@@ -269,9 +284,12 @@ export async function matchFlexGlue(args) {
         return f
       }
       const input = await loadInput(side)
-      const out = await desc.run({ image: await tensor('float32', input, [1, 3, FLEXGLUE_INPUT, FLEXGLUE_INPUT]) })
-      const t = out.features ?? out[desc.outputNames[0]]
-      const f = await t.getData() // a GPU tensor is read back; the cache keeps CPU copies
+      const image = await tensor('float32', input, [1, 3, FLEXGLUE_INPUT, FLEXGLUE_INPUT])
+      const f = await onGpu(async () => {
+        const out = await desc.run({ image })
+        // a GPU tensor is read back; the cache keeps CPU copies
+        return (out.features ?? out[desc.outputNames[0]]).getData()
+      })
       remember(img.key, f, cacheSize)
       described++
       return f
@@ -292,11 +310,16 @@ export async function matchFlexGlue(args) {
       max_distance_px: await scalar(maxDistancePx),
       min_covisibility: await scalar(0),
     }
-    const out = await matcher.run(feeds)
     const names = matcher.outputNames
-    const m0 = await (out.matches0 ?? out[names[0]]).getData()
-    const s0 = await (out.mscores0 ?? out[names[1]]).getData()
-    const covisibility = Number((await (out.covisibility_score ?? out[names[2]]).getData())[0])
+    const [m0, s0, covisible] = await onGpu(async () => {
+      const out = await matcher.run(feeds)
+      return [
+        await (out.matches0 ?? out[names[0]]).getData(),
+        await (out.mscores0 ?? out[names[1]]).getData(),
+        await (out.covisibility_score ?? out[names[2]]).getData(),
+      ]
+    })
+    const covisibility = Number(covisible[0])
     const matches = parseFlexGlueOutput(m0, s0)
     const ms = Math.round(performance.now() - t0)
     const line =

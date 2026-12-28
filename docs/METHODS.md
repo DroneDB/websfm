@@ -2695,20 +2695,23 @@ nothing feeds back into the solve.
 - **Region** (`region.js`): a box in the model frame, or a prism over a polygon between two
   heights along the vertical. A depth map searches the range of the points its photo sees,
   widened on a side where the unpadded range of its points inside the region passes it, and
-  cut to the depths at which the view holds the region's volume; fusion drops points outside it, and mesh and DEM inputs are
-  clipped to it (a DEM's extent is then that of every point left, not its dense core).
+  cut to the depths at which the view holds the region's volume; fusion drops points outside it, and mesh and DEM
+  inputs are clipped to it (a DEM's extent is then that of every point left, not its dense
+  core).
   A photo gets no depth map when its view, widened by 2 % of the frame, holds no part of the
   volume (`core/dense/regionPhotos.js`: the faces clipped against the four sides of the view;
   occlusion is not asked). Such a photo stays a source view: its pixels can put no point in
-  the region, and it can neither confirm nor reject one there.
+  the region, and it can neither confirm nor reject one there. The index of the saved maps
+  keeps the region they were made for: the dense cloud and the orthophoto say how many photos
+  see the present one and not that one.
 - **Flight outline** (`core/products/flightArea.js`): the convex hull of the camera positions
   seen from above, widened by half the ground width of a photo (the median distance to the
   points a photo sees, times half its shorter side over the focal length). The area is offered
   where the ground that sparse points cover, in cells of a quarter of that half width with 3 or
-  more points, is at least 1.5 times the part of it inside, and holds at least half of the
+  more points, is at least 1.5 times the part of it inside, and holds at least 90 % of the
   points seen in the middle half of the frames; never in an object-capture project. On five
-  aerial and object-capture sets the outline held 97–100 % of the sparse points and the ratio
-  was 1.00–1.13.
+  aerial and object-capture sets the outline held 97–100 % of the sparse points and 99.8–100 %
+  of those in the middle of the frames, and the ratio was 1.00–1.13.
 - **Orientation** (`orientation.js`): a user basis (up from a three-point ground plane
   turned to the cameras' side, an origin, a heading) for the local product frame. Like the
   scale (§6.8) it lives in the frame, never in the coordinates, and a georeference outranks

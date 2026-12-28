@@ -103,6 +103,8 @@ export function createProductRuns({
   extractCloudPoints = null,
   validGeoref = null,
   clouds = null,
+  // Says which photos the depth maps leave out (depthRun.js).
+  warnPhotosLeftOut = null,
   // Runs a step with no octree build beside it (cloudLod.js). It may wait first, so a step
   // reads what it works on before it, and the user's clicks meanwhile change nothing.
   withLodBuildsHeld = (step) => step(),
@@ -694,6 +696,8 @@ export function createProductRuns({
       log('Orthophoto: compute depth maps first', 'warn', 'Products')
       return
     }
+    // Only a photo with a map gives colour.
+    warnPhotosLeftOut?.('Orthophoto', 'Products')
     const resolved = await effectiveFrameSpec({ crs: settings.crs })
     const surface = await orthoSurfacePayload(settings, resolved)
     if (!surface) return

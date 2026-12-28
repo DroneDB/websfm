@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useReconstructionStore } from './useReconstructionStore.js'
 import { useImagesStore } from './useImagesStore.js'
+import { useSensorsStore } from './useSensorsStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
 import { forgetRuns } from '../utils/opfs/runs.js'
@@ -699,7 +700,7 @@ describe('saved depth maps whose files are gone', () => {
     K: { fx: 1, fy: 1, cx: 0, cy: 0 },
   }
   const settings = { method: 'fast', useGpu: false, geomConsistency: false, maxDim: 100 }
-  let store, spies, computed, journals, inputs, leaveGpu
+  let store, spies, computed, journals, inputs, leaveGpu, failing
   // What the stand-in for the depth worker offers and measures: a GPU 100 times the CPU. It
   // says how fast the first map on the CPU was in a pass after the GPU was left.
   const worker = { gpu: true, rates: { webgpu: 1e5, wasm: 1e3 } }
@@ -734,6 +735,7 @@ describe('saved depth maps whose files are gone', () => {
     journals = []
     inputs = []
     leaveGpu = null
+    failing = new Set() // the photos that no map can be made of
     worker.gpu = true
     worker.maxTextureDim = null
     worker.engine = 'e'
@@ -765,7 +767,7 @@ describe('saved depth maps whose files are gone', () => {
         if (input.leftGpu) onEvent('cpuRate', [worker.rates.wasm])
         const wanted = (input.refs ?? input.images.map((_, i) => i)).map((i) => input.images[i].uuid)
         computed.push(wanted)
-        for (const uuid of wanted) {
+        for (const uuid of wanted.filter((u) => !failing.has(u))) {
           const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
           onEvent('map', [
             { uuid, width: 2, height: 1, ...structuredClone(pose), ...planes, gpu: input.settings.useGpu },
@@ -1054,7 +1056,7 @@ describe('saved depth maps whose files are gone', () => {
       // Every photo stays a source.
       expect([computed, inputs[0].images.length, journals[0].total]).toEqual([[['a', 'b']], 3, 2])
       expect(inputs[0].settings.region).toMatchObject(box(1))
-      expect(store.depthSummary.region.key).toEqual(expect.any(String))
+      expect((await opfs.loadDepthIndex('depth')).region).toEqual(box(1))
       expect(useImagesStore().images[2].hasDepthRecord).toBe(false)
       // All kept is all of those that see it.
       expect(await store.computeDepthMaps(settings)).toEqual({ unchanged: true })
@@ -1077,21 +1079,86 @@ describe('saved depth maps whose files are gone', () => {
       expect(computed).toEqual(expected)
     })
 
-    it.each([
-      ['removed', null, '1 photo'],
-      ['enlarged', box(101), '1 photo'],
-      ['made smaller', box(0.5), null],
-    ])('says at fusion which photos have no map once the Region is %s', async (_, then, missing) => {
+    it('goes on with its own Region after a worker crash, though it was changed meanwhile', async () => {
+      leaveGpu = (onEvent) => {
+        leaveGpu = null
+        const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+        onEvent('map', [{ uuid: 'a', width: 2, height: 1, ...structuredClone(pose), ...planes }])
+        store.setRegion(box(101))
+        throw Object.assign(new Error('unreachable'), { workerCrashed: true })
+      }
       await store.computeDepthMaps(settings)
+      expect(inputs.map((i) => [i.refs, i.settings.region.max[0]])).toEqual([
+        [[0, 1], 1],
+        [[1], 1],
+      ])
+      expect((await opfs.loadDepthIndex('depth')).region).toEqual(box(1))
+    })
+
+    // The project opened again: after the run, only the run itself saved something.
+    const reopen = async () => {
+      const { images } = useImagesStore()
+      const { sensors } = useSensorsStore()
+      setActivePinia(createPinia())
+      Object.assign(useProjectsStore(), { persistenceAvailable: true, currentProjectId: 'depth' })
+      useImagesStore().images = images
+      useSensorsStore().sensors = sensors
+      store = useReconstructionStore()
+      await store.restore({ projectId: 'depth' })
+    }
+    // Far off with 'c', a film scan that a run leaves out as it has no film frame; and 'b',
+    // which sees every Region here, gives no map.
+    const withoutMaps = () => {
+      const images = useImagesStore()
+      images.images = [...images.images, { ...images.images[2], id: 'film', uuid: 'film', sensorId: 'film' }]
+      useSensorsStore().sensors = [{ id: 'film', kind: 'film', fiducialCalibration: { marks: [{}, {}, {}, {}] } }]
+      const [cloud] = store.clouds
+      store.clouds = [{ ...cloud, cameras: new Map([...cloud.cameras, ['film', cloud.cameras.get('c')]]) }]
+      failing.add('b')
+    }
+    it.each([
+      ['removed', null, 1],
+      ['enlarged', box(101), 1],
+      ['made smaller', box(0.5), 0],
+      ['the same', box(1), 0],
+    ])('says to fusion and the orthophoto how many photos it left out once it is %s', async (_, then, missing) => {
+      withoutMaps()
+      discardAllPersistenceFailures() // of the tests before
+      store.setRegion(box(1)) // saves the project
+      await flushPersistence()
+      await store.computeDepthMaps(settings)
+      await reopen()
+      expect(store.depthMapCount).toBe(1)
       if (then) store.setRegion(then)
       else store.clearRegion()
       const from = useLog().entries.value.length
       await store.densify({})
+      await store.generateOrtho({ surface: 'plane' })
       const said = useLog()
         .entries.value.slice(from)
-        .map((e) => e.message)
-        .filter((m) => m.includes('no depth map, as'))
-      expect(said.map((m) => m.match(/\d+ photos?/)[0])).toEqual(missing ? [missing] : [])
+        .filter((e) => e.message.includes('no depth map, as'))
+        .map((e) => [e.source, Number(e.message.match(/(\d+) photo/)[1])])
+      expect(said).toEqual(
+        missing
+          ? [
+              ['Dense', missing],
+              ['Products', missing],
+            ]
+          : [],
+      )
+    })
+
+    it('says that there is no flight outline to take', () => {
+      const [cloud] = store.clouds
+      store.clouds = [{ ...cloud, cameras: new Map([...cloud.cameras].slice(0, 1)) }]
+      const from = useLog().entries.value.length
+      expect(store.setRegionFromFlight()).toBe(false)
+      expect(
+        useLog()
+          .entries.value.slice(from)
+          .map((e) => e.level),
+      ).toEqual(['warn'])
+      expect(store.region).toMatchObject(box(1))
     })
   })
 

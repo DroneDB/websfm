@@ -29,8 +29,8 @@ function set(which, axis, value) {
   next[which][axis] = v
   emit('update:modelValue', next)
 }
-// A height as typed where it makes no region (empty, or not below the other one): the
-// field keeps it and says so, and Apply waits.
+// The heights as typed where the two make no region (one is empty, or the lower is not
+// below the upper): their fields keep them and say so, and Apply waits.
 const refused = ref([null, null])
 watch(
   () => props.modelValue,
@@ -39,11 +39,14 @@ watch(
 // A polygon's lower (0) or upper (1) height along its up.
 function setHeight(end, value) {
   const { polygon } = props.modelValue
-  const heights = [...polygon.heights]
-  heights[end] = value.trim() === '' ? NaN : Number(value)
+  const typed = refused.value.map((was, k) => (k === end ? value : was))
+  // What both fields show.
+  const heights = polygon.heights.map((h, k) =>
+    typed[k] === null ? h : typed[k].trim() === '' ? NaN : Number(typed[k]),
+  )
   const next = normalizeRegion({ polygon: { ...polygon, heights } })
   if (next) emit('update:modelValue', next)
-  else refused.value = refused.value.map((typed, k) => (k === end ? value : typed))
+  else refused.value = typed
 }
 const badHeights = computed(() => !!props.modelValue.polygon && refused.value.some((typed) => typed !== null))
 function chooseShape(event) {

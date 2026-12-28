@@ -88,6 +88,7 @@ export const useReconstructionStore = registerProjectStore(
       depthMaps,
       depthMapsMeta,
       depthMapsKey,
+      depthMapsRegion,
       depthMapCount,
       persistDepthMaps,
       beginStreamedDepthMaps,
@@ -135,7 +136,7 @@ export const useReconstructionStore = registerProjectStore(
       setRegion,
       setRegionFromFlight,
       areaSuggestion,
-      areaOfFlight,
+      flightOutline,
       modelUp,
       clipToRegion,
       withRegion,
@@ -684,7 +685,15 @@ export const useReconstructionStore = registerProjectStore(
         isSharedArray,
       ),
     )
-    const { computeDepthMaps, depthCameraKeys, depthPhotoCount, densify, generateMesh, meshDepthInputs } = createDense({
+    const {
+      computeDepthMaps,
+      depthCameraKeys,
+      depthPhotoCount,
+      warnPhotosLeftOut,
+      densify,
+      generateMesh,
+      meshDepthInputs,
+    } = createDense({
       beginStreamedDepthMaps,
       clipToRegion,
       clouds,
@@ -692,6 +701,7 @@ export const useReconstructionStore = registerProjectStore(
       depthMapInput,
       depthMaps,
       depthMapsMeta,
+      depthMapsRegion,
       depthSummary,
       images,
       imagesStore,
@@ -899,6 +909,7 @@ export const useReconstructionStore = registerProjectStore(
       extractCloudPoints,
       validGeoref,
       clouds,
+      warnPhotosLeftOut,
       withLodBuildsHeld,
     })
     // Products ▸ Reflectance map (reconstruction/reflectanceRun.js).
@@ -1068,7 +1079,7 @@ export const useReconstructionStore = registerProjectStore(
       setRegion,
       setRegionFromFlight,
       areaSuggestion,
-      areaOfFlight,
+      flightOutline,
       modelUp,
       clearRegion,
       // Tools ▸ Model ▾ ▸ Orient model (core/products/orientation.js).

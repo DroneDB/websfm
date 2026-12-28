@@ -46,8 +46,8 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
   // make it the outline of the flight with its margin.
   function fitRegionDraft(what) {
     if (what === 'flight') {
-      const area = reconstructionStore.areaOfFlight()
-      if (area) regionDraft.value = normalizeRegion({ polygon: area.polygon })
+      const polygon = reconstructionStore.flightOutline()
+      if (polygon) regionDraft.value = normalizeRegion({ polygon })
       return
     }
     let positions

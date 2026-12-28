@@ -89,10 +89,21 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref, scen
       flight = { key, value: flightArea({ cameras: toRaw(c.cameras), points: toRaw(c.points), up: modelUp() }) }
     return flight.value
   }
-  /** Set the Region to the outline of the flight with its margin. */
-  function setRegionFromFlight() {
+  /** The outline of the flight with its margin, a Region's polygon; null, said, where there is none. */
+  function flightOutline() {
     const area = areaOfFlight()
-    return area ? setRegion({ polygon: area.polygon }, { fromFlight: true }) : false
+    if (!area)
+      log(
+        'Region: there is no flight outline; it takes a sparse model with 2 or more cameras and tie points they see',
+        'warn',
+        'Sparse',
+      )
+    return area?.polygon ?? null
+  }
+  /** Set the Region to the outline of the flight. */
+  function setRegionFromFlight() {
+    const polygon = flightOutline()
+    return polygon ? setRegion({ polygon }, { fromFlight: true }) : false
   }
   // How many times the ground inside the flight's area the photos see, where an area of
   // interest is worth offering (flightArea.js suggestsArea) and no region applies; else
@@ -253,7 +264,7 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref, scen
     setRegion,
     setRegionFromFlight,
     areaSuggestion,
-    areaOfFlight,
+    flightOutline,
     modelUp,
     clipToRegion,
     withRegion,

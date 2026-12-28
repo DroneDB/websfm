@@ -138,14 +138,18 @@ export function mapsToMake(images, seeing, saved) {
   return (seeing ?? images.map((_, i) => i)).filter((i) => !saved.has(images[i].uuid))
 }
 
-/** What a run journal and the depth summary know a region by; null for no region. */
+/** What a run journal knows a region by; null for no region. */
 export const regionKey = (region) => (region ? journalKey(regionDepthShape(region)) : null)
 
 /**
  * How many of `images` see the region that applies now (`region`; null: all of them) and
- * have no depth map (`mapped`: the uuids that have one).
+ * have no depth map because the maps were made for a region that they do not see (`made`;
+ * null: for none, so that no photo was left out). A photo that sees both was tried by that
+ * run: a map that it lacks has another cause.
  */
-export function photosWithoutMap(images, region, mapped) {
+export function photosLeftOut(images, made, region) {
+  if (!made) return 0
+  const tried = new Set(photosSeeingRegion(images, made))
   const seeing = region ? photosSeeingRegion(images, region) : images.map((_, i) => i)
-  return seeing.filter((i) => !mapped.has(images[i].uuid)).length
+  return seeing.filter((i) => !tried.has(i)).length
 }

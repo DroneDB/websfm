@@ -136,8 +136,8 @@ With a **Region** set (**Tools ▸ Model ▾ ▸ Region**, see
 [Image Quality, Region and Orientation](guide:model-tools)), photos that cannot see it get
 no depth map, the depth search does not go past the far side of the region, and fusion
 drops what lies outside.
-Where the photos see much more ground than the flight outline holds, and aim mostly into
-it, the dialog offers that outline as the region (not in object-capture projects). You can
+Where the photos see much more ground than the flight outline holds, and aim almost only
+into it, the dialog offers that outline as the region (not in object-capture projects). You can
 run without answering.
 
 ## For experts

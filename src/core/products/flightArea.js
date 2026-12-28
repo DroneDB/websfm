@@ -21,8 +21,8 @@ export const OUTLINE_MARGIN = 1
 export const SUGGEST_AREA_RATIO = 1.5
 // The share of the points near the photos' centres that the area must hold to be offered:
 // an oblique flight aimed past its own outline sees much more than it too, and there the
-// outline would cut away the subject.
-export const SUGGEST_AIMED_SHARE = 0.5
+// outline would cut away the subject. On the same five sets it is 99.8 to 100 %.
+export const SUGGEST_AIMED_SHARE = 0.9
 
 // Points of one photo that are enough for its distance to the ground.
 const DEPTH_SAMPLES = 200

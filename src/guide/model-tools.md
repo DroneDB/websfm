@@ -61,10 +61,10 @@ Then **Apply**. The region shapes the next run; nothing already computed is cut.
 **Remove region** goes back to unbounded runs. A region belongs to its sparse model and
 is ignored after a new reconstruction until applied again. Depth maps made with a region
 do not cover what was left out: after you remove or enlarge it, build them again before
-the dense cloud.
+the dense cloud and the orthophoto, which say in the log how many photos lack a map.
 
-Where the photos see much more ground than the flight outline holds, and aim mostly into
-it, **Build Depth Maps** offers the outline as the region, and the log says the same when
+Where the photos see much more ground than the flight outline holds, and aim almost only
+into it, **Build Depth Maps** offers the outline as the region, and the log says the same when
 the maps start in a workflow. The run goes on either way. Object-capture projects get no
 such offer. A shape with holes gives an outline without them: the region covers what lies
 in them too, and the log says so.

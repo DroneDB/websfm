@@ -35,17 +35,16 @@ export function createFusionRun({
   denseSummary,
   depthMapInput,
   depthMaps,
-  depthSummary,
   images,
   loadDepthIndexIntoMeta,
   log,
   mainSparseCloud,
-  photosWithoutDepthMap,
   projects,
   reconStatus,
   save,
   summary,
   upsertDenseCloud,
+  warnPhotosLeftOut,
   withRegion,
 }) {
   // A buffer the browser refused (it arrives from the worker as a plain message) says
@@ -287,19 +286,7 @@ export function createFusionRun({
       log('Compute depth maps before building the dense cloud', 'warn', 'Dense')
       return
     }
-    // Maps made for a Region leave out the photos that did not see it.
-    const without =
-      photosWithoutDepthMap?.(
-        depthSummary?.value?.region,
-        input.maps.map((m) => m.uuid),
-      ) ?? 0
-    if (without)
-      log(
-        `Dense cloud: ${pluralize(without, 'photo')} of the area to cover ${without === 1 ? 'has' : 'have'} no depth ` +
-          'map, as the depth maps were made for another region; build the depth maps again',
-        'warn',
-        'Dense',
-      )
+    warnPhotosLeftOut?.('Dense cloud', 'Dense')
     // Stage B pre-flight: fusion itself measures the merged cell count (at the real
     // merge cell, step and region) and refuses over budget before its consistency
     // pass, returning the transferred buffers home — a pixel-count guess here could

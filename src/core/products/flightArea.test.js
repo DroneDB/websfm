@@ -58,11 +58,15 @@ describe('the area of a flight', () => {
     expect(suggestsArea(flightArea(flight(4)))).toBe(false)
   })
 
-  // Every camera turned 60 degrees to the side: what the photos aim at lies 17 ahead, past
-  // the outline, however much more ground they see.
-  it('does not offer an outline that the photos aim past', () => {
+  // Every camera turned to the side: what the photos aim at lies 17 ahead at 60 degrees, past
+  // the outline, and 6 ahead at 30, where the outline cuts away a part of it, however much
+  // more ground they see.
+  it.each([
+    [60, 0, 0.5],
+    [30, 0.5, 0.9],
+  ])('does not offer an outline that the photos aim past, turned %d degrees', (degrees, least, most) => {
     const f = flight(25)
-    const a = Math.PI / 3
+    const a = (degrees * Math.PI) / 180
     for (const cam of f.cameras.values()) {
       const C = [0, 1, 2].map((k) => -(cam.R[0][k] * cam.t[0] + cam.R[1][k] * cam.t[1] + cam.R[2][k] * cam.t[2]))
       cam.R = [
@@ -73,7 +77,9 @@ describe('the area of a flight', () => {
       cam.t = cam.R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2]))
     }
     const area = flightArea(f)
-    expect(area.aimed).toBeLessThan(0.5)
+    expect(area.seenRatio).toBeGreaterThan(SUGGEST_AREA_RATIO)
+    expect(area.aimed).toBeGreaterThanOrEqual(least)
+    expect(area.aimed).toBeLessThan(most)
     expect(suggestsArea(area)).toBe(false)
   })
 

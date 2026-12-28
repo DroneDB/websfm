@@ -62,7 +62,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
-import { photosSeeingRegion, mapsToMake, regionKey, photosWithoutMap } from '../../core/dense/regionPhotos.js'
+import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
@@ -126,6 +126,7 @@ export function createDepthRun({
   cancelled,
   depthMaps,
   depthMapsMeta,
+  depthMapsRegion,
   depthSummary,
   images,
   imagesStore,
@@ -195,6 +196,7 @@ export function createDepthRun({
     height: fid?.frame?.height ?? im.meta?.height ?? 0,
   })
   // Every enabled photo of the main model, with its camera as a run hands it to the worker.
+  // A film scan without its film frame is left out, as in a run.
   function posedPhotos() {
     const cloud = mainSparseCloud.value
     if (!cloud) return []
@@ -202,7 +204,7 @@ export function createDepthRun({
     const frames = depthFrames()
     return [...cloud.cameras].flatMap(([uuid, cam]) => {
       const im = imgByUuid.get(uuid)
-      if (!im || !isImageEnabled(im)) return []
+      if (!im || !isImageEnabled(im) || frames.frameModel(im).filmMissing) return []
       const camera = depthCamera(uuid, cam, im, frames)
       return [{ uuid, ...camera, ...frameSize(camera.fid, im) }]
     })
@@ -212,13 +214,19 @@ export function createDepthRun({
   function depthCameraKeys() {
     return Object.fromEntries(posedPhotos().map((photo) => [photo.uuid, depthCameraKey(photo)]))
   }
-  // How many photos that see the present Region (every photo without one) have no map in
-  // `uuids`, where the maps were made for another Region (`made`: the depth summary's
-  // record, absent for maps made without one); else 0.
-  function photosWithoutDepthMap(made, uuids) {
-    const region = activeRegion()
-    if (!made || made.key === regionKey(region)) return 0
-    return photosWithoutMap(posedPhotos(), region, new Set(uuids))
+  // Said where depth maps are read (`product`, `source`: the log's): how many photos that
+  // see the present Region (every photo without one) they leave out, as they were made for
+  // another one.
+  function warnPhotosLeftOut(product, source) {
+    const made = depthMapsRegion.value
+    const n = made ? photosLeftOut(posedPhotos(), made, activeRegion()) : 0
+    if (n)
+      log(
+        `${product}: ${pluralize(n, 'photo')} of the area to cover ${n === 1 ? 'has' : 'have'} no depth map, as the ` +
+          'depth maps were made for another region; build the depth maps again',
+        'warn',
+        source,
+      )
   }
   // How many photos a run gives a map, for the dialog's effect lines: with a Region, those
   // that see it.
@@ -251,7 +259,8 @@ export function createDepthRun({
   }
 
   // `continued`: this call is the one continue after a worker crash (below), so a second
-  // crash ends the run. → { unchanged: true } when every saved map is still valid and kept.
+  // crash ends the run; `region` is then the Region of the run it continues.
+  // → { unchanged: true } when every saved map is still valid and kept.
   // `confirmStart(notice)` → false to not start: asked where a person started the run and
   // there is something to tell before it (core/dense/depthDecision.js depthNotice). Without
   // it the notice is shown and the run goes on. → { declined: true } when not started.
@@ -260,7 +269,11 @@ export function createDepthRun({
       runDepthStage(step, onProgress, options),
     )
 
-  async function runDepthStage(step, onProgress, { resume = null, continued = false, confirmStart = null }) {
+  async function runDepthStage(
+    step,
+    onProgress,
+    { resume = null, continued = false, region: ofRun = null, confirmStart = null },
+  ) {
     let settings = step.settings
     const tRun = performance.now()
     // Debug ▸ Flags / `set depth.…` (consoleSettings.js): merged into the settings, so they
@@ -405,8 +418,8 @@ export function createDepthRun({
         log(`Applying self-calibrated distortion from the sparse run — ${parts.join('; ')}`, 'info', 'Dense')
       }
       // The Region, read once: the photos, the keys and both passes of this run go by it,
-      // also where it is changed while the run is under way.
-      const { region } = withRegion({})
+      // also where it is changed while the run is under way, before a worker crash too.
+      const region = continued ? ofRun : withRegion({}).region
       // The photos that get a map. With a Region, those that cannot see it get none; every
       // photo stays a source view (core/dense/regionPhotos.js).
       const inView = region ? photosSeeingRegion(inputImages, region) : null
@@ -992,7 +1005,7 @@ export function createDepthRun({
           holdAt: settings._holdAt,
         })
         await writer.flush(journal)
-        live = { run, journal, writer, staged: [] }
+        live = { run, journal, writer, staged: [], region }
         depthGpu.keep(journal.vramLimit, (vramBytes) => {
           journal.vramLimit = vramBytes
           writer.touch(journal)
@@ -1220,12 +1233,13 @@ export function createDepthRun({
             ),
           )
         }
-        await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys })
+        await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region })
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {
         depthMaps.value = new Map(maps.map((m) => [m.uuid, m]))
         depthMapsMeta.value = [] // the fresh maps supersede any restored index
+        depthMapsRegion.value = region
         for (const m of maps) takePreview(m)
       }
       const anyMade = made.gpu + made.cpu > 0
@@ -1238,9 +1252,7 @@ export function createDepthRun({
           ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: nMaps - keptUuids.size }),
           ...(vramTilePx && { settings: { ...stageSummary.settings, tilePx: vramTilePx } }),
         }
-      // With the Region the maps were made for: fusion says when it has changed since.
-      depthSummary.value =
-        stageSummary && region ? { ...stageSummary, region: { key: regionKey(region) } } : stageSummary
+      depthSummary.value = stageSummary
       // A photo that does not see the Region has no map now: its preview of an earlier run goes.
       for (const photo of inputImages) {
         const im = imgByUuid.get(photo.uuid)
@@ -1273,7 +1285,7 @@ export function createDepthRun({
       reconStatus.value = 'done'
       // In memory only: save before densify can transfer the buffers away (a no-op
       // when the project cannot save, which is why this path exists).
-      if (!run) await persistDepthMaps(maps, settings)
+      if (!run) await persistDepthMaps(maps, settings, region)
     } catch (err) {
       // What was computed stays: the journal lists it before the run ends, so that Continue,
       // offered at once after a Cancel, computes only the rest.
@@ -1300,7 +1312,11 @@ export function createDepthRun({
           'warn',
           'Dense',
         )
-        return computeDepthMaps(asked, onProgress, { resume: structuredClone(live.journal), continued: true })
+        return computeDepthMaps(asked, onProgress, {
+          resume: structuredClone(live.journal),
+          continued: true,
+          region: live.region,
+        })
       }
       log(`Depth maps failed: ${(writeFailure ?? err)?.message ?? err}`, 'error', 'Dense')
       showRefusal(err)
@@ -1565,5 +1581,5 @@ export function createDepthRun({
     )
   }
 
-  return { computeDepthMaps, depthCameraKeys, depthPhotoCount, photosWithoutDepthMap, filterSavedDepthMaps }
+  return { computeDepthMaps, depthCameraKeys, depthPhotoCount, warnPhotosLeftOut, filterSavedDepthMaps }
 }

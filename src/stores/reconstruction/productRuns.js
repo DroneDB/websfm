@@ -190,9 +190,12 @@ export function createProductRuns({
     )
   }
 
-  // A cloud kept in its octree alone that the run grids from memory is read before the
-  // step takes its allowance, and held on the page meanwhile, as a cloud in memory is. The
-  // DEM reads positions alone (and the classes it picks by), into the array it grids.
+  // A cloud kept in its octree alone that the run grids from memory is read once the run
+  // has decided so (demStagePlan). The DEM reads positions alone (and the classes it picks
+  // by). Where every point is gridded, the array read is the one gridded, and the step counts
+  // it as that; where a Region or classes leave points out, the copy of those kept stands
+  // beside it, so it is held on the page before the step takes its allowance, as a cloud in
+  // memory is.
   const demWant = (classes) => ({
     colour: false,
     normals: false,
@@ -202,11 +205,11 @@ export function createProductRuns({
   const generateDem = (settings = {}, onProgress) => {
     const classes = demPointClasses(settings)
     const cloud = (classes ? groundSource.value : demSource.value)?.cloud
-    const whole = !!cloud && !demStagePlan(cloud, stepSettings(settings), !!classes).fromOctree
+    const handedOn = !classes && !!cloud && !regionOf(cloud)
     return holdCloudPoints(
-      whole ? [cloud] : [],
+      cloud ? [cloud] : [],
       (read) => withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, read)),
-      demWant(classes),
+      { ...demWant(classes), heldByStep: handedOn },
     )
   }
 
@@ -265,8 +268,15 @@ export function createProductRuns({
     const region = regionOf(picked.cloud)
     if (region && settings.extent !== 'all')
       log('DEM: the Region bounds the extent, so every point inside it is gridded', 'info', 'Products')
-    // The picked cloud, with its arrays where they were read for this run.
-    const source = { ...picked, cloud: (await read())(picked.cloud) }
+    // The picked cloud with its arrays, where the run grids them.
+    let cloud = picked.cloud
+    if (!stage.fromOctree) {
+      // The array about to be read, where it is the one gridded (held before it is made).
+      const bytes = picked.count * DEM_STAGE_BYTES_PER_POINT
+      if (isKeptInOctree(cloud) && !classes && !region && !step.reserve(bytes)) throw step.refusal(bytes, 'dem')
+      cloud = (await read())(cloud)
+    }
+    const source = { ...picked, cloud }
     const src = source.cloud
     return withLodBuildsHeld(
       () =>

@@ -83,7 +83,10 @@ function sparseRows(cloud, { imageCount, summary }) {
 
 function denseRows(cloud) {
   const storage = cloud.lod && !cloud.pos ? (cloud.lod.format === 'copc' ? 'copc' : 'octree') : 'memory'
-  const attrs = Object.keys(cloud.attributes ?? {})
+  // Without its arrays a cloud's octree says what its points carry.
+  const attrs = cloud.attributes
+    ? Object.keys(cloud.attributes)
+    : (cloud.pos ? [] : (cloud.lod?.layout?.attributes ?? [])).map((a) => a.name)
   return [
     row('points', num(cloud.count ?? 0)),
     row('colours', yesNo(cloud.col || cloud.lod)),

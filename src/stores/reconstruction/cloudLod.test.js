@@ -224,12 +224,12 @@ describe('the arrays of a cloud kept in its octree', () => {
 
   // A computed cloud whose octree is built still holds the arrays it was made with.
 
-  it('are those of the cloud itself where it holds them, without a wait', () => {
+  it('are the arrays of the cloud itself where it holds them, without a wait', () => {
     const imported = { id: 'c', kind: 'dense', imported: true, count: 2, pos: new Float32Array(6), lod }
     const { clouds, store } = setup(imported)
     let got = null
     store.withCloudPoints([clouds.value[0]], (pointsOf) => (got = pointsOf(clouds.value[0])))
-    expect(got).toBe(clouds.value[0])
+    expect(got.pos).toBe(clouds.value[0].pos)
   })
 })
 
@@ -261,7 +261,8 @@ describe('a computed dense cloud', () => {
     }))
     return saved
   }
-  const reset = () => Object.assign(worker, { filesMissing: true, saved: null })
+  // A later test's cloud is not built by this one's stand-in.
+  const reset = () => Object.assign(worker, { filesMissing: true, saved: null, buildLod: null })
 
   it.each([
     ['is kept in its octree alone once that holds it', {}, true],
@@ -278,6 +279,19 @@ describe('a computed dense cloud', () => {
       // Saved once, as it is kept: never with the arrays it has let go.
       expect(saved).toEqual(lets ? [false] : [])
       expect(worker.buildLod).toHaveBeenCalledTimes(lets ? 1 : 0)
+    } finally {
+      reset()
+    }
+  })
+
+  // As after an earlier session whose build was cut off, or failed.
+  it('that comes with its arrays is kept in its octree in the background, however small', async () => {
+    const saved = kept()
+    try {
+      const { clouds } = setup({ id: 'none', kind: 'sparse' })
+      clouds.value = [computed()]
+      await vi.waitFor(() => expect(clouds.value[0].pos).toBeNull())
+      expect(saved).toEqual([false])
     } finally {
       reset()
     }

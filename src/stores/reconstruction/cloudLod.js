@@ -677,9 +677,7 @@ export function createCloudLod({
     running = true
     try {
       for (;;) {
-        const next = clouds.value.find(
-          (c) => c.kind === 'dense' && !c.lod && c.count >= LOD_MIN_POINTS && c.pos && !attempted.has(c),
-        )
+        const next = clouds.value.find((c) => needsOctree(c) && !attempted.has(c))
         if (!next) break
         // Held: it has not been tried yet, so it is looked for again afterwards.
         const wait = mayStart(next.id)
@@ -699,6 +697,10 @@ export function createCloudLod({
       running = false
     }
   }
+  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, as
+  // one whose build was cut off or failed in an earlier session, to be kept in its octree.
+  const needsOctree = (c) =>
+    c.kind === 'dense' && !c.lod && !!c.pos && (c.count >= LOD_MIN_POINTS || (toBeKept(c) && !unbuildable.has(c)))
   watch(
     () => clouds.value.map((c) => (c.lod ? null : c.count)),
     () => {
@@ -802,21 +804,26 @@ export function createCloudLod({
 
   const positionsOf = (cloud, { wide }) => (wide ? Float64Array : positionArray(cloud))
 
-  // The arrays of the clouds of `list` that are kept in their octree alone
-  // (core/lod/streamed.js isKeptInOctree), for as long as `run(read)` goes on. What they
-  // take is held from the call, before a step takes its memory, which then leaves it out.
-  // `read()` reads them and gives `pointsOf` (a promise of it where there is something to
-  // read): pointsOf(cloud) is a copy of the cloud that has its arrays, or the cloud itself.
-  // So a run takes its other inputs first and reads where it would wait anyway. Arrays that
-  // do not fit are refused; a project closed or a cloud replaced while it was read ends as
-  // a Cancel does.
-  // `want`: what the run takes of each point (core/lod/extract.js partLayout, all of it by
-  // default), and `wide`: its positions in doubles. A copy that was read is the run's own
+  // The points of the clouds of `list` for as long as `run(read)` goes on. `read()` gives
+  // `pointsOf` (a promise of it where there is something to read): pointsOf(cloud) is the
+  // cloud with its arrays, as a copy of its record that the run keeps.
+  //   - One that has its arrays is copied at the call. A computed cloud lets them go as soon
+  //     as its octree is built, at any moment; the arrays themselves are never written over.
+  //   - One kept in its octree alone (core/lod/streamed.js isKeptInOctree) is read. What
+  //     that takes is held from the call, before a step takes its memory, which then leaves
+  //     it out. So a run takes its other inputs first and reads where it would wait anyway.
+  //     Arrays that do not fit are refused; a project closed or a cloud replaced while it
+  //     was read ends as a Cancel does.
+  // `want`: what the run takes of each point read (core/lod/extract.js partLayout, all of it
+  // by default), `wide`: its positions in doubles, and `heldByStep`: the run's step counts
+  // what is read, so it is not held here as well. A copy that was read is the run's own
   // (`readCopy`).
-  const itself = (cloud) => cloud
   function holdCloudPoints(list, run, want = {}) {
+    const taken = new Map()
+    for (const cloud of list) if (cloud.pos) taken.set(toRaw(cloud), { ...toRaw(cloud) })
+    const asTaken = (cloud) => taken.get(toRaw(cloud)) ?? cloud
     const wanted = list.filter(isKeptInOctree)
-    return wanted.length ? holdFor(wanted, run, want) : run(() => itself)
+    return wanted.length ? holdFor(wanted, run, want, asTaken) : run(() => asTaken)
   }
   // `use(pointsOf)` with those arrays; at once where there is nothing to read.
   const withCloudPoints = (list, use, want) =>
@@ -829,7 +836,7 @@ export function createCloudLod({
       want,
     )
 
-  async function holdFor(wanted, run, want) {
+  async function holdFor(wanted, run, want, asTaken) {
     const pid = projectId()
     const held = [] // the releases of what their arrays take
     const bytesOf = (cloud) => cloud.count * pointBytes(partLayout(cloud.lod.layout, want), positionsOf(cloud, want))
@@ -858,10 +865,10 @@ export function createCloudLod({
       }
       if (projectId() !== pid || !wanted.every((c) => clouds.value.some((x) => toRaw(x) === toRaw(c))))
         throw new DOMException('the cloud was replaced or its project closed while it was read', 'AbortError')
-      return (cloud) => copies.get(toRaw(cloud)) ?? cloud
+      return (cloud) => copies.get(toRaw(cloud)) ?? asTaken(cloud)
     }
     try {
-      for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
+      if (!want.heldByStep) for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
       return await run(read)
     } catch (err) {
       showRefusal(err)

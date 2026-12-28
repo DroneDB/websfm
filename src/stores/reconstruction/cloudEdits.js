@@ -10,6 +10,7 @@ import {
   STREAMED_ICP_SAMPLE_POINTS,
 } from '../../core/lod/streamed.js'
 import { lodFileNames } from '../../core/lod/cloudSource.js'
+import { nodeBytes } from '../../core/lod/nodeCodec.js'
 import { markRaw, ref, toRaw, watch } from 'vue'
 import { DECIMATE_MESH_DEFAULTS } from '../../core/defaults.user.js'
 import { createEditHistory } from '../../core/editHistory.js'
@@ -53,6 +54,7 @@ const {
   undoSteps: CLOUD_UNDO_STEPS,
   undoBytes: CLOUD_UNDO_BYTES,
   undoStreamedSteps: CLOUD_UNDO_STREAMED_STEPS,
+  undoStreamedBytes: CLOUD_UNDO_STREAMED_BYTES,
 } = CLOUD_EDIT_TUNING
 // The most slabs or blocks an edit is split in. Not the number of workers: where the parts
 // meet is in the result (a normal's neighbours, the triangles left along a seam), so a
@@ -174,7 +176,7 @@ export function createCloudEdits({
   const history = createEditHistory({
     maxEntries: CLOUD_UNDO_STEPS,
     maxBytes: CLOUD_UNDO_BYTES,
-    limits: [{ match: (e) => !!e.streamed, max: CLOUD_UNDO_STREAMED_STEPS }],
+    limits: [{ match: (e) => !!e.streamed, keep: CLOUD_UNDO_STREAMED_STEPS, maxBytes: CLOUD_UNDO_STREAMED_BYTES }],
   })
   // The octree files the held steps keep alive (cloudLod.js prune keeps them too).
   const heldLodFiles = () =>
@@ -213,6 +215,8 @@ export function createCloudEdits({
     const { lod: _lod, ...rest } = c
     return rest
   }
+  // What the octree a step keeps of a cloud takes on disk.
+  const octreeBytes = (c) => (c.lod?.layout ? nodeBytes(c.count, c.lod.layout) : 0)
   const flatOf = (c) => ({ count: c.count, pos: c.pos, col: c.col, nrm: c.nrm, attributes: c.attributes })
   // What a step undoes, as a message (the toolbox shows it in the user's language, the
   // log in English).
@@ -236,7 +240,7 @@ export function createCloudEdits({
         clouds.value = next
         selectedCloudId.value = entry.cloud.id
         shown = entry.cloud
-        back({ ...entry, cloudId: entry.cloud.id, cloud: current })
+        back({ ...entry, cloudId: entry.cloud.id, cloud: current, diskBytes: octreeBytes(current) })
       }
     } else if (entry.kind === 'replace') {
       const current = clouds.value.find((c) => c.id === entry.cloudId)
@@ -262,6 +266,7 @@ export function createCloudEdits({
           label: entry.label,
           bytes: heavyBytes(copy),
           streamed: octreeCopy,
+          diskBytes: octreeCopy ? octreeBytes(copy) : 0,
         })
       }
     } else if (entry.kind === 'unfork') {
@@ -1161,13 +1166,13 @@ export function createCloudEdits({
   async function editClouds(request, onProgress) {
     cloudEditsRunning.value++
     try {
-      // The other clouds kept in their octree are read for the edit, before it takes its
-      // allowance, and held on the page meanwhile, as a cloud in memory is.
-      // A mask is read by no one else: it goes with the arrays it was drawn on, and a
-      // cloud moved into its octree for the edit would have another order.
-      const read = (request.settings?.mask ? [] : (request.sourceIds ?? []))
+      // The edit's clouds as they are now; those kept in their octree are read for it, before
+      // it takes its allowance, and held on the page meanwhile, as a cloud in memory is.
+      // A mask goes with the arrays it was drawn on, so nothing is read for it: the points
+      // out of an octree are in another order.
+      const read = (request.sourceIds ?? [])
         .map((id) => clouds.value.find((c) => c.id === id))
-        .filter((c) => c && !editsOctree(c, request.settings))
+        .filter((c) => c && !editsOctree(c, request.settings) && (!request.settings?.mask || c.pos))
       return await withCloudPoints(read, async (pointsOf) => {
         // The edits that plan by the memory budget take it as a step.
         if (request.mode !== 'classify-ground' && request.mode !== 'filter')
@@ -1373,6 +1378,7 @@ export function createCloudEdits({
             label: undoLabel,
             bytes: 0,
             streamed: true,
+            diskBytes: octreeBytes(streamed),
           })
           syncHistory()
         } else if (cloud && (selection || REPLACES_SOURCE_VIEW.has(mode))) {
@@ -1451,7 +1457,7 @@ export function createCloudEdits({
     // A selection is one answer a point of the arrays it was drawn on (`drawnOn`, the
     // cloud's positions as the view had them), so it is applied to those and no others.
     // A cloud replaced meanwhile, or moved into its octree, has its points in another order.
-    if ((mode === 'mask' || mode === 'classify') && !drawnOnIt(sources[0], settings)) {
+    if ((mode === 'mask' || mode === 'classify') && !drawnOnIt(pointsOf(sources[0]), settings)) {
       log('Selection edit: the selection no longer matches the cloud — select again', 'warn', 'Products')
       return null
     }

@@ -7,7 +7,9 @@ import { lodToLas, lodToText, lodToE57, lasPlanFor, newTally } from './exportStr
 import { readE57 } from '../../../tests/fixtures/e57Readback.js'
 import { applySimilarity } from '../products/georef.js'
 import { parseLas, readLasHeader } from '../io/las.js'
-import { parseLaz } from '../io/laz.js'
+import { cloudToLaz, parseLaz } from '../io/laz.js'
+import { lodToCopc } from './copcWrite.js'
+import { openCopcSource, readCopcMeta } from './copc.js'
 import initLaz from '../../wasm/lazcodec/lazcodec.js'
 import { makeLazCodec } from '../../workers/ops/laz.js'
 
@@ -384,5 +386,85 @@ describe('streamed cloud export', () => {
     expect(got).toEqual(want.keys)
     expect(colours).toBe(want.keys.size)
     expect(e.xml).toContain('LOCAL_CS["x"]')
+  })
+})
+
+// The sort moves whole records, so each point keeps what is its own.
+describe('LAZ and COPC with each block in scan order', () => {
+  const n = 20_000
+  // A point as one line: position, colour, class and returns.
+  const lines = (pos, col, attrs, count) =>
+    Array.from({ length: count }, (_, i) =>
+      [
+        key(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]),
+        col[3 * i],
+        col[3 * i + 1],
+        attrs.classification[i],
+        attrs.returnNumber?.[i] ?? 1,
+        attrs.numberOfReturns?.[i] ?? 1,
+      ].join(' '),
+    ).sort()
+  const bytesOf = async (parts) => new Uint8Array(await new Blob(parts).arrayBuffer())
+  const gather = async (parts) => {
+    const out = []
+    for await (const p of parts) out.push(p)
+    return out
+  }
+
+  it.each([
+    [
+      'the LAZ writer of a cloud in memory',
+      async (codec, { pos, col, attrs }) => {
+        const cloud = { count: n, pos, col, attributes: attrs }
+        const laz = cloudToLaz(cloud, { createCompressor: codec.createCompressor, scanOrder: true, parts: true })
+        return parseLaz(await bytesOf(laz), { decompress: codec.decompress })
+      },
+    ],
+    [
+      'the LAZ writer of an octree',
+      async (codec, { lod, reader }) => {
+        const compressor = codec.createCompressor(lasPlanFor(lod).format, lasPlanFor(lod).recordLength)
+        const laz = lodToLas(reader, lod, { compressor, scanOrder: true })
+        const parts = await gather(laz.parts)
+        const { header, first, tail } = laz.lazEnds()
+        return parseLaz(await bytesOf([header, first, ...parts, tail]), { decompress: codec.decompress })
+      },
+    ],
+    [
+      'the COPC writer',
+      async (codec, { lod, reader }) => {
+        const copc = lodToCopc(reader, lod, { createEncoder: codec.createCopcEncoder, scanOrder: true })
+        const parts = await gather(copc.parts)
+        const { header, first, tail, evlr } = copc.ends()
+        const bytes = await bytesOf([header, first, ...parts, tail, evlr])
+        const source = { size: bytes.length, read: async (a, b) => bytes.subarray(a, b) }
+        const meta = await readCopcMeta(source, { createChunkDecoder: codec.createChunkDecoder })
+        const file = await openCopcSource(meta, source, { createChunkDecoder: codec.createChunkDecoder })
+        const back = {
+          count: 0,
+          pos: [],
+          col: [],
+          attributes: { classification: [], returnNumber: [], numberOfReturns: [] },
+        }
+        for (const node of file.nodes.values()) {
+          const p = await file.read(node, { as: 'absolute' })
+          back.count += p.count
+          back.pos.push(...p.pos)
+          back.col.push(...p.col)
+          for (const [name, values] of Object.entries(back.attributes))
+            values.push(...(p.attributes[name] ?? new Array(p.count).fill(1)))
+        }
+        return back
+      },
+    ],
+  ])('keeps every point with its colour, class and returns: %s', async (_, write) => {
+    await initLaz({
+      module_or_path: await readFile(fileURLToPath(new URL('../../wasm/lazcodec/lazcodec_bg.wasm', import.meta.url))),
+    })
+    const codec = makeLazCodec()
+    const source = await lodOf({ n })
+    const back = await write(codec, source)
+    expect(back.count).toBe(n)
+    expect(lines(back.pos, back.col, back.attributes, n)).toEqual(lines(source.pos, source.col, source.attrs, n))
   })
 })

@@ -1,4 +1,5 @@
 <script setup>
+import { cameraParts, dropArrays } from './heldArrays.js'
 import { relativePositions } from '../../core/products/pointView.ts'
 import { MAX_BUFFER_BYTES } from '../../core/bufferLimit.js'
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -790,7 +791,7 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   legendLayers.value = [...cloudLayers].map(([id, layer]) => ({ id, name: layer.source.name, legend: layer.legend }))
   updateLayerBounds()
   updateGrid()
-  const cameraClouds = visible.filter((c) => c.cameras)
+  const cameraClouds = cameraParts(visible)
   const residualsChanged =
     cameraClouds.length !== lastCameraClouds.length ||
     cameraClouds.some((c, i) => c.points !== lastCameraClouds[i].points)
@@ -817,18 +818,13 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   requestRender()
 }
 
-// Clouds that let their arrays go (kept in their octree) while this view was hidden: what
-// holds those arrays here is dropped, and the next setCloudLayers draws them anew.
+// Clouds that let their arrays go while this view was hidden (heldArrays.js): their layers
+// are dropped, and the next setCloudLayers draws them anew.
 function letArraysGo(released) {
-  const now = new Map(released.map((c) => [c.id, c]))
-  lastClouds = lastClouds.map((c) => now.get(c.id) ?? c)
-  for (const id of now.keys()) {
-    const layer = cloudLayers.get(id)
-    if (!layer) continue
+  lastClouds = dropArrays(lastClouds, cloudLayers, released, (layer) => {
     scene.remove(layer.object)
     disposeLayer(layer)
-    cloudLayers.delete(id)
-  }
+  })
   pruneSelections()
 }
 

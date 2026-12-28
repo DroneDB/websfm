@@ -163,9 +163,6 @@ async function writeCloudFile(cloud, options, context) {
   // The points the filters keep, found on the store's own arrays (a dense cloud) or on
   // the sparse model's small copy; the export then copies only those.
   const sparseCopy = cloud.kind === 'dense' ? null : exportCloudCopy(cloud)
-  // A cloud kept in its octree has its points in the order of the nodes: the LAZ writers
-  // sort them for the coder. Others keep the order they have.
-  const scanOrder = !!cloud.keptInOctree
   // A dense cloud that goes through its octree even whole (below) is filtered there,
   // node by node in the worker: no pass over every point here first.
   const octreeExport = writtenFromOctree(cloud, format, cell)
@@ -219,7 +216,9 @@ async function writeCloudFile(cloud, options, context) {
       vertical,
       crsWkt: (format === 'e57' || format === 'las14') && crsCode ? await crsWkt(crsCode) : null,
       filter,
-      scanOrder,
+      // Asked now: the build waited for above may have let the arrays go. A cloud kept in
+      // its octree has its points in the order of the nodes, which the LAZ writers sort.
+      scanOrder: !!cloud.keptInOctree,
     })
     if (filter) {
       // Filtered in the octree: its count is what the filters kept.
@@ -278,7 +277,8 @@ async function writeCloudFile(cloud, options, context) {
       crsWkt: ['copc', 'e57', 'las14'].includes(format) && crsCode ? await crsWkt(crsCode) : null,
       name: cloud.name,
       geographic: crsCode === 4326,
-      scanOrder,
+      // Points read from an octree are in the order of its nodes: LAZ and COPC sort them.
+      scanOrder: !!cloud.keptInOctree,
     },
     { onLog: (msg, l, c) => log(msg, l, c ?? 'Export') },
   )

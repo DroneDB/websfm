@@ -1,4 +1,5 @@
 <script setup>
+import { letGoSince } from '../viewers/heldArrays.js'
 import { t } from '../../composables/useI18n.js'
 import { computed, defineAsyncComponent, ref, toRaw, watch } from 'vue'
 import { storeToRefs } from 'pinia'
@@ -288,7 +289,7 @@ watch(sceneClouds, (now, before) => {
   if (activeTabId.value === 'viewer') return flushScene()
   // The hidden view still has what it was last handed: the arrays of a cloud that has let
   // them go since must not stay there.
-  const released = now.filter((c) => !c.pos && c.kind === 'dense' && before.some((b) => b.id === c.id && b.pos))
+  const released = letGoSince(now, before)
   if (released.length) viewerRef.value?.letArraysGo(released)
 })
 watch(viewerRef, () => {

@@ -32,6 +32,19 @@ describe('createProbe', () => {
     expect(probe.take().octree).toEqual([])
   })
 
+  it('times a build whose points the pool sorts, from the first range to the join', () => {
+    const probe = createProbe({ now: clock() })
+    probe.onPost(0, { id: 1, op: 'describeLodRange', args: [{ tmpDir: 'build-a', name: 'a' }] })
+    probe.onPost(1, { id: 2, op: 'describeLodRange', args: [{ tmpDir: 'build-a', name: 'a' }] })
+    probe.onReply(0, ok(1, {}))
+    probe.onReply(1, ok(2, {}))
+    for (const [id, op] of ['distributeLodRange', 'splitLodChunk', 'buildLodChunk', 'finishLodPool'].entries()) {
+      probe.onPost(0, { id: id + 3, op, args: [{ tmpDir: 'build-a' }] })
+      probe.onReply(0, ok(id + 3, {}))
+    }
+    expect(probe.take().octree.map((b) => [b.name, b.ok])).toEqual([['a', true]])
+  })
+
   it('ends a build the app gave up between two chunks, at its last message', () => {
     const probe = createProbe({ now: clock() })
     probe.onPost(0, { id: 1, op: 'buildLod', args: [{ name: 'a', pool: { tmpDir: 'build-a' } }] })

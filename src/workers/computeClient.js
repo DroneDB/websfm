@@ -1218,7 +1218,11 @@ export const planLodEdit = streamingOp('planLodEdit')
 export const editLodTile = streamingOp('editLodTile')
 export const releaseLodSource = (worker) => call('releaseLodSource', [], { worker })
 // An octree build on the pool (workers/ops/lod.js): buildLod / transformLod with `pool`
-// sort the points into chunks; then each chunk's subtree on any worker, and the join.
+// sort the points into chunks; then each chunk's subtree on any worker, and the join. A
+// resident cloud is sorted over the pool too (core/lod/build.js distributeShared).
+export const describeLodRange = streamingOp('describeLodRange')
+export const distributeLodRange = streamingOp('distributeLodRange')
+export const splitLodChunk = streamingOp('splitLodChunk')
 export const buildLodChunk = streamingOp('buildLodChunk')
 export const finishLodPool = streamingOp('finishLodPool')
 

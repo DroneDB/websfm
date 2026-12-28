@@ -11,9 +11,11 @@ vi.mock('../../core/lod/build.js', async (original) => {
   return {
     ...real,
     distributeLod: (source, tmp, opts) => real.distributeLod(source, tmp, { ...opts, chunkMax: 2000 }),
+    RANGE_MIN_POINTS: 5000,
+    distributeShared: (ranges, ops) => real.distributeShared(ranges, ops, { chunkMax: 2000 }),
   }
 })
-const at = vi.hoisted(() => ({ ops: null, chunks: 0, tiles: 0 }))
+const at = vi.hoisted(() => ({ ops: null, ranges: 0, chunks: 0, tiles: 0 }))
 vi.mock('../../workers/computeClient.js', () => {
   const op =
     (name) =>
@@ -21,10 +23,19 @@ vi.mock('../../workers/computeClient.js', () => {
       const emit = (ev, args) => (ev === 'log' ? onLog : onProgress)?.(...args)
       return (await at.ops[name]([input], { emit, signal })).result
     }
-  const names = ['buildLod', 'finishLodPool', 'transformLod', 'extractLod']
+  const names = [
+    'buildLod',
+    'describeLodRange',
+    'splitLodChunk',
+    'finishLodPool',
+    'transformLod',
+    'extractLod',
+    'readLodRun',
+  ]
   return {
     POOL_SIZE: 3,
     ...Object.fromEntries(names.map((name) => [name, op(name)])),
+    distributeLodRange: (...args) => (at.ranges++, op('distributeLodRange')(...args)),
     buildLodChunk: (...args) => (at.chunks++, op('buildLodChunk')(...args)),
     // Tiles of a size for this cloud, which the store does not go down to.
     planLodEdit: (input) => op('planLodEdit')({ ...input, tilePoints: 8000 }),
@@ -39,9 +50,49 @@ const { createCloudLod } = await import('./cloudLod.js')
 beforeEach(() => {
   const root = fakeDir()
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } })
-  Object.assign(at, { ops: makeLodOps(), chunks: 0, tiles: 0 })
+  Object.assign(at, { ops: makeLodOps(), ranges: 0, chunks: 0, tiles: 0 })
 })
 afterEach(() => vi.unstubAllGlobals())
+
+const storeOf = (clouds, errors) => {
+  let ids = 0
+  return createCloudLod({
+    clouds,
+    log: (text, level) => level === 'error' && errors.push(text),
+    save: async () => {},
+    projectId: () => 'p1',
+    makeCloudId: () => `c${++ids}`,
+    selectedCloudId: ref(null),
+  })
+}
+
+describe('a cloud in memory, sorted into chunks over the pool', () => {
+  it('is kept in an octree that holds every point once', async () => {
+    const count = 20000
+    const pos = new Float32Array(3 * count),
+      col = new Uint8Array(3 * count)
+    for (let i = 0; i < count; i++) {
+      pos.set([i % 100, Math.floor(i / 100), Math.sin(i % 9)], 3 * i)
+      col.set([i & 255, i >> 8, 0], 3 * i) // the point's index
+    }
+    const clouds = ref([{ id: 'c1', kind: 'dense', name: 'Dense cloud', count, pos, col, cameras: new Map() }])
+    const errors = []
+    const store = storeOf(clouds, errors)
+    const meta = await store.buildCloudLod('c1')
+    expect(errors).toEqual([])
+    expect(at.ranges).toBe(3) // a range a worker
+    expect(at.chunks).toBeGreaterThan(1)
+    expect(meta.points).toBe(count)
+    const [cloud] = clouds.value
+    expect(cloud.pos).toBeNull()
+    const seen = new Uint8Array(count)
+    await store.withCloudPoints([cloud], (pointsOf) => {
+      const read = pointsOf(cloud)
+      for (let k = 0; k < count; k++) seen[read.col[3 * k] | (read.col[3 * k + 1] << 8)]++
+    })
+    expect(seen.every((v) => v === 1)).toBe(true)
+  })
+})
 
 describe('a streamed cloud of several chunks, over the pool', () => {
   it('is imported, cropped and filtered with every point it should keep', async () => {
@@ -52,15 +103,7 @@ describe('a streamed cloud of several chunks, over the pool', () => {
     const file = new File([...cloudToLasParts({ count, pos })], 'site.las')
     const clouds = ref([])
     const errors = []
-    let ids = 0
-    const store = createCloudLod({
-      clouds,
-      log: (text, level) => level === 'error' && errors.push(text),
-      save: async () => {},
-      projectId: () => 'p1',
-      makeCloudId: () => `c${++ids}`,
-      selectedCloudId: ref(null),
-    })
+    const store = storeOf(clouds, errors)
     const pooled = async (step) => {
       at.chunks = 0
       const cloud = await step()

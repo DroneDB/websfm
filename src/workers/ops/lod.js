@@ -1,5 +1,5 @@
 import { msg, userError } from '../../core/i18n/msg.js'
-import { distributeLod, buildChunks, finishLod } from '../../core/lod/build.js'
+import { distributeLod, distributeRange, splitChunk, buildChunks, finishLod } from '../../core/lod/build.js'
 import { typeName } from '../../core/lod/nodeCodec.js'
 import { openLasStream } from '../../core/io/lasStream.js'
 import { blobSource, blobChunks } from '../../utils/blobParts.js'
@@ -135,6 +135,15 @@ async function dataWriter(dir, name) {
       pendingBytes += u8.length
       size += u8.length
       if (pendingBytes >= WRITE_BUFFER) await flush()
+      return at
+    },
+    // A whole file after what was written (→ where it landed): the browser copies it,
+    // without this thread reading it.
+    async append(file) {
+      await flush()
+      const at = size
+      await writable.write(file)
+      size += file.size
       return at
     },
     async close() {
@@ -278,6 +287,38 @@ export function makeLodOps({ lazCodec = null } = {}) {
     }
   }
 
+  // A distribution shared over the pool (core/lod/build.js distributeShared): each worker
+  // takes a range of a resident cloud, its points going into chunk files of its own
+  // (their names end in `suffix`) in OPFS tmp/<tmpDir>.
+  // { cloud (the range) } → its count, bounds and what it carries
+  async function describeLodRange([{ cloud }]) {
+    const { batches: _, ...described } = arraySource(cloud)
+    return { result: described }
+  }
+  // { cloud, frame, tmpDir, suffix } → distributeRange's result
+  async function distributeLodRange([{ cloud, frame, tmpDir, suffix }], { emit, signal }) {
+    const onProgress = (done, total, label) => emit('progress', [done, total, label, done / total])
+    const opts = { suffix, onProgress, checkpoint: checkpointOf(signal) }
+    // Small batches: every worker holds one, quantised, while it sorts it.
+    return { result: await inTmp(tmpDir, (tmp) => distributeRange(arraySource(cloud, 1 << 18), tmp, frame, opts)) }
+  }
+  // { chunk, frame, tmpDir } → its children (core/lod/build.js splitChunk)
+  async function splitLodChunk([{ chunk, frame, tmpDir }], { signal } = {}) {
+    const opts = { checkpoint: checkpointOf(signal) }
+    return { result: await inTmp(tmpDir, (tmp) => splitChunk(chunk, tmp, frame, opts)) }
+  }
+  // A step of the distribution in the build's temporary folder.
+  async function inTmp(tmpDir, step) {
+    const tmp = await tmpStore(tmpDir)
+    try {
+      return await step(tmp)
+    } catch (err) {
+      throw new Error(`sorting points into chunks: ${err?.message ?? err}`, { cause: err })
+    } finally {
+      tmp.closeAll()
+    }
+  }
+
   // One chunk of a pooled build (writeOctree ▸ pooled): its subtree into the part file
   // `part-<index>.bin` beside the chunk files. input { tmpDir, state, chunk, index }
   // → { entries (offsets in the part), roots } (the chunk root's points transferred)
@@ -331,12 +372,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
           continue
         }
         const file = await (await folder.getFileHandle(`part-${p.index}.bin`)).getFile()
-        let base = null
-        for (let o = 0; o < file.size; o += 32 << 20) {
-          const at = await out.write(new Uint8Array(await file.slice(o, o + (32 << 20)).arrayBuffer()))
-          if (base == null) base = at
-        }
-        placed.push({ ...p, base: base ?? 0 })
+        placed.push({ ...p, base: await out.append(file) })
         emit('progress', [++done, parts.length, msg('progress.label.joiningOctree'), done / parts.length])
       }
       const res = await finishLod(state, placed, out, { checkpoint })
@@ -787,6 +823,9 @@ export function makeLodOps({ lazCodec = null } = {}) {
     planLodEdit,
     editLodTile,
     releaseLodSource,
+    describeLodRange,
+    distributeLodRange,
+    splitLodChunk,
     buildLodChunk,
     finishLodPool,
   }

@@ -3,6 +3,9 @@ import { markRaw, shallowRef, toRaw, watch } from 'vue'
 import * as opfs from '../../utils/opfs.js'
 import {
   buildLod as workerBuildLod,
+  describeLodRange as workerDescribeLodRange,
+  distributeLodRange as workerDistributeLodRange,
+  splitLodChunk as workerSplitLodChunk,
   extractLod as workerExtractLod,
   readLodRun as workerReadLodRun,
   countLodRegion as workerCountLodRegion,
@@ -23,7 +26,13 @@ import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
 import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
 import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
-import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
+import {
+  LOD_MIN_POINTS,
+  CHUNK_MAX,
+  CHUNK_BYTES_PER_POINT,
+  RANGE_MIN_POINTS,
+  distributeShared,
+} from '../../core/lod/build.js'
 import { bigArrayCaps, isSharedArray, postableCopy } from '../../core/bigArray.js'
 import { regionCopy } from '../../core/products/region.js'
 import { EDIT_BYTES_PER_POINT, outlierLimit } from '../../core/products/cloudEdit.js'
@@ -253,10 +262,91 @@ export function createCloudLod({
     for (const f of lodFileNames(meta)) await dir.removeEntry(f).catch(() => {})
   }
 
-  // An octree build over the pool: the points sorted into chunks (one worker: one pass over
-  // the source), then each chunk's subtree on any worker, one chunk at a time each. The
-  // chunks are the same on any pool and budget (core/lod/build.js CHUNK_MAX); the budget
-  // decides how many are built at once. `first(pool)` runs the op that reads the source
+  // Each item's job on a worker of the pool, one at a time each; the results in the items'
+  // order. `admits(item, running)`: whether it may start beside the running ones (one
+  // always runs). `round(running)`: after each round of starts. Every job started has
+  // ended before this returns or throws, and none starts after a failure or `signal`.
+  async function onPool(items, job, { signal, admits = () => true, round = () => {} } = {}) {
+    const results = new Array(items.length)
+    const idle = Array.from({ length: Math.min(POOL_SIZE, items.length) }, (_, w) => w)
+    const jobs = new Set(),
+      running = new Set()
+    let next = 0,
+      failure = null
+    async function run(index, worker) {
+      try {
+        results[index] = await job(items[index], index, worker)
+      } catch (err) {
+        failure ??= { err }
+      } finally {
+        running.delete(items[index])
+        idle.push(worker)
+      }
+    }
+    const start = () => {
+      while (!failure && !signal?.aborted && next < items.length && idle.length) {
+        if (jobs.size && !admits(items[next], running)) break
+        running.add(items[next])
+        const one = run(next++, idle.shift()).then(() => jobs.delete(one))
+        jobs.add(one)
+      }
+      round(running)
+    }
+    for (start(); jobs.size; start()) await Promise.race(jobs)
+    if (failure) throw failure.err
+    signal?.throwIfAborted()
+    return results
+  }
+
+  // A resident cloud's points sorted into chunks over the pool, each worker a range of
+  // them (`source(from, to)`: what it is handed). → as a pooled buildLod's answer
+  async function distributeOnPool(source, count, { tmpDir, name, signal }, onProgress) {
+    const n = Math.min(POOL_SIZE, Math.floor(count / RANGE_MIN_POINTS))
+    const ranges = Array.from({ length: n }, (_, i) => ({
+      from: Math.floor((i * count) / n),
+      to: Math.floor(((i + 1) * count) / n),
+    }))
+    const done = new Array(n).fill(0)
+    const handed = ({ from, to }) => {
+      const cloud = source(from, to)
+      return { cloud, transfer: [cloud.pos, cloud.col, cloud.nrm, ...Object.values(cloud.attributes)] }
+    }
+    const state = await distributeShared(ranges, {
+      each: (items, job) => onPool(items, job, { signal }),
+      describe: (range, worker) => {
+        const { cloud, transfer } = handed(range)
+        // (`tmpDir`, `name`: what watches the build tells it by, tests/bench/probe.js.)
+        return workerDescribeLodRange({ cloud, tmpDir, name }, { transfer, worker, background: true, signal })
+      },
+      distribute: (range, frame, suffix, worker) => {
+        const { cloud, transfer } = handed(range)
+        const i = ranges.indexOf(range)
+        return workerDistributeLodRange(
+          { cloud, frame, tmpDir, suffix },
+          {
+            onProgress: (d, t, label) => {
+              done[i] = d
+              const all = done.reduce((a, b) => a + b, 0)
+              onProgress?.(all, count, label, all / count)
+            },
+            transfer,
+            worker,
+            background: true,
+            signal,
+          },
+        )
+      },
+      split: (chunk, frame, worker) =>
+        workerSplitLodChunk({ chunk, frame, tmpDir }, { worker, background: true, signal }),
+    })
+    return { pooled: state }
+  }
+
+  // An octree build over the pool: the points sorted into chunks (a resident cloud over
+  // the pool too, distributeOnPool; else one worker, one pass over the source), then each
+  // chunk's subtree on any worker, one chunk at a time each. The chunks are the same on
+  // any pool and budget (core/lod/build.js CHUNK_MAX); the budget decides how many are
+  // built at once. `first(pool)` runs the op that reads the source
   // (buildLod or transformLod, with `pool` when the pool has more than one worker); when
   // it comes back with chunks, every worker builds the next one until none is left, and
   // one worker joins them into the data file. `report`: the log line's kind, as the op
@@ -300,48 +390,27 @@ export function createCloudLod({
     const chunkBar = progressShare(onProgress, readShare, chunkShare)
     const joinBar = progressShare(onProgress, readShare + chunkShare, 1 - readShare - chunkShare)
     const { chunks, ...state } = r.pooled
-    const n = chunks.length
     const total = chunks.reduce((a, c) => a + c.count, 0)
-    const parts = new Array(n)
-    const idle = Array.from({ length: Math.min(POOL_SIZE, n) }, (_, w) => w)
-    const jobs = new Set()
-    let next = 0,
-      built = 0,
-      points = 0, // of the chunks being built
-      workers = 0, // the most at once
-      failure = null
-    async function buildChunk(index, worker) {
-      const { count } = chunks[index]
-      try {
-        const part = await workerBuildLodChunk(
-          { tmpDir, state, chunk: chunks[index], index },
-          { worker, background, signal },
-        )
-        parts[index] = { index, ...part }
-        built += count
+    const pointsOfAll = (running) => [...running].reduce((a, c) => a + c.count, 0)
+    let built = 0,
+      workers = 0 // the most at once
+    const parts = await onPool(
+      chunks,
+      async (chunk, index, worker) => {
+        const part = await workerBuildLodChunk({ tmpDir, state, chunk, index }, { worker, background, signal })
+        built += chunk.count
         chunkBar(built, total, msg('progress.label.buildingOctree'), built / total)
-      } catch (err) {
-        failure ??= { err }
-      } finally {
-        points -= count
-        idle.push(worker)
-      }
-    }
-    const startChunks = () => {
-      while (!failure && !signal?.aborted && next < n && idle.length) {
-        const { count } = chunks[next]
-        if (jobs.size && (points + count) * CHUNK_BYTES_PER_POINT > memory.room()) break
-        points += count
-        const job = buildChunk(next++, idle.shift()).then(() => jobs.delete(job))
-        jobs.add(job)
-      }
-      workers = Math.max(workers, jobs.size)
-      memory.hold(points)
-    }
-    // Every worker's chunk has ended before this returns or throws: the caller removes
-    // the files they write.
-    for (startChunks(); jobs.size; startChunks()) await Promise.race(jobs)
-    if (failure) throw failure.err
+        return { index, ...part }
+      },
+      {
+        signal,
+        admits: (chunk, running) => (pointsOfAll(running) + chunk.count) * CHUNK_BYTES_PER_POINT <= memory.room(),
+        round: (running) => {
+          workers = Math.max(workers, running.size)
+          memory.hold(pointsOfAll(running))
+        },
+      },
+    )
     signal?.throwIfAborted()
     memory.hold(CHUNK_MAX)
     return workerFinishLodPool(
@@ -412,13 +481,16 @@ export function createCloudLod({
       [cloud.nrm, 3 * cloud.count],
       ...own.map(([, a]) => [a, cloud.count]),
     ].reduce((sum, [a, n]) => sum + (a && !isSharedArray(a) ? a.subarray(0, n).byteLength : 0), 0)
-    const source = () => ({
-      count: cloud.count,
-      pos: postableCopy(cloud.pos, 3 * cloud.count),
-      col: cloud.col ? postableCopy(cloud.col, 3 * cloud.count) : null,
-      nrm: cloud.nrm ? postableCopy(cloud.nrm, 3 * cloud.count) : null,
-      attributes: Object.fromEntries(own.map(([k, a]) => [k, postableCopy(a, cloud.count)])),
-    })
+    const source = (from = 0, to = cloud.count) => {
+      const part = (a, width = 3) => (a ? postableCopy(from ? a.subarray(width * from) : a, width * (to - from)) : null)
+      return {
+        count: to - from,
+        pos: part(cloud.pos),
+        col: part(cloud.col),
+        nrm: part(cloud.nrm),
+        attributes: Object.fromEntries(own.map(([k, a]) => [k, part(a, 1)])),
+      }
+    }
     const stop = new AbortController()
     let finished
     const attempt = { cloud, stop, done: new Promise((resolve) => (finished = resolve)) }
@@ -432,6 +504,8 @@ export function createCloudLod({
           // Not before the build goes on: a build that starts between two steps is often
           // stopped by the second one before its worker has any work.
           stop.signal.throwIfAborted()
+          if (pool && cloud.count >= 2 * RANGE_MIN_POINTS)
+            return distributeOnPool(source, cloud.count, { ...pool, name, signal: stop.signal }, report)
           const points = source()
           return workerBuildLod(
             { cloud: points, dir, name, pool },

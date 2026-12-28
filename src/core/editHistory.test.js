@@ -71,6 +71,20 @@ describe('edit history', () => {
     expect(h.entries().map((x) => x.diskBytes)).toEqual([80, 80])
   })
 
+  it('drops with a step between others those of the same line beyond it, on either side', () => {
+    const h = createEditHistory({ limits: [{ match: (x) => x.disk, keep: 1 }], lineOf: (x) => x.line })
+    const step = (label, line, disk = false) => ({ label, line, disk })
+    for (const s of [step('a1', 'a'), step('b1', 'b'), step('a2', 'a', true), step('a3', 'a'), step('a4', 'a', true)])
+      h.record(s)
+    // Without a2, undoing a1 would jump over it.
+    expect(h.entries().map((x) => x.label)).toEqual(['b1', 'a3', 'a4'])
+    // The redo side holds the step furthest from the present first: c3 cannot be redone
+    // once c2 cannot.
+    h.clear()
+    for (const s of [step('c3 again', 'c'), step('c2 again', 'c', true), step('c1 again', 'c', true)]) h.undone(s)
+    expect(h.entries().map((x) => x.label)).toEqual(['c1 again'])
+  })
+
   it('bounds one kind of step more tightly, the oldest of it first', () => {
     const h = createEditHistory({ limits: [{ match: (x) => x.disk, keep: 2 }] })
     h.record({ label: 'd1', disk: true })

@@ -389,7 +389,7 @@ export function useWorkflowWiring({ ready, pipeline, openInteractive, afterRun }
     if (kind === 'mesh') context.meshId = made.id
     else if (mode !== 'section') context.cloudId = made.id
     // The slice is a side product: the chain keeps the cloud it was cut from.
-    if (mode === 'section') cloudToolRequests.downloadSectionProfile(made, request.settings, download)
+    if (mode === 'section') await cloudToolRequests.downloadSectionProfile(made, request.settings, download)
     return {
       ok: true,
       cancelled: false,

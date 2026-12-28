@@ -28,9 +28,10 @@ A dense cloud that **Dense Cloud** computes is stored in its octree alone, whate
 size: the run builds it as its last part, and a step or an export that needs every point
 reads them from it for as long as it runs. So is a cloud you edit, classify or merge from
 computed clouds, its octree built once the edit is done. Positions and normals are stored a
-little rounded, and the points come in the order of the nodes. An imported cloud, and one
-made from it (a merge with it too), keeps its points in memory as they are, and gets an
-octree for drawing from 4 million points. An octree is saved with the project, so it is
+little rounded, and the points come in the order of the nodes. A cloud whose positions are
+in double precision keeps its points in memory as they are, and gets an octree for drawing
+from 4 million points: an imported cloud, one made from it (a merge with it too), and a
+cloud you transform or align, which may be in the coordinates of a reference system. An octree is saved with the project, so it is
 built only once; an edit that changes the points (a selection deleted or reclassified)
 builds another. A LAS or LAZ file too large to hold in
 memory goes straight into an octree as it is read: a *streamed* cloud, whose points exist

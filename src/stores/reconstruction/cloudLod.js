@@ -111,6 +111,19 @@ function held(id) {
  */
 export const holdLodBuilds = ({ stop = false } = {}) => takeHold({ around: true, stop })
 
+// Holds on the arrays of the clouds: while a view works on points by their place in them
+// (a selection being drawn), no cloud lets its arrays go into its octree. Builds go on.
+const arrayHolds = shallowRef(0)
+/** Take such a hold; → the function that lets it go. */
+export function holdCloudArrays() {
+  arrayHolds.value++
+  let holding = true
+  return () => {
+    if (holding) arrayHolds.value--
+    holding = false
+  }
+}
+
 // `promise`, or the running run's Cancel (an AbortError) if that comes first: for a run
 // that waits for work which is not its own, and so goes on after the Cancel.
 function untilCancelled(promise, signal = runSignal()) {
@@ -217,9 +230,10 @@ export function createCloudLod({
   // ones) is kept in its octree alone once that holds its points, normals included: its
   // arrays are let go, and what needs them reads them for as long as it runs
   // (withCloudPoints). So a product is made from the same points however long ago the
-  // cloud was: never from the arrays it was made with. One that holds the user's own
-  // points keeps its arrays: an import, and what is made from one, whose positions are
-  // doubles (a merge with an import too), which the octree would round.
+  // cloud was: never from the arrays it was made with. An import keeps its arrays, and so
+  // does a cloud whose positions are doubles, which the octree would round: what is made
+  // from an import (a merge with one too), and a cloud transformed or aligned, which may
+  // be in the coordinates of a reference system.
   const toBeKept = (c) =>
     c.kind === 'dense' && !c.imported && !!c.pos && !(c.pos instanceof Float64Array) && c.count > 0 && !!projectId()
 
@@ -238,6 +252,25 @@ export function createCloudLod({
     delete cloud.attributes
     cloud.keptInOctree = true
   }
+  // The clouds whose octree was built while a view held the arrays: only those let them
+  // go later, their files just written (one of an earlier session is not taken on trust).
+  const waitingToLetGo = new WeakSet() // the records
+  // The cloud's octree takes the place of its arrays now, or once no view holds them.
+  // → whether it did now
+  function letGoOfArrays(cloud) {
+    if (!toBeKept(cloud) || !octreeHolds(cloud)) return false
+    if (arrayHolds.value) {
+      waitingToLetGo.add(toRaw(cloud))
+      return false
+    }
+    release(cloud)
+    return true
+  }
+  watch(arrayHolds, (holding) => {
+    if (holding) return
+    const waited = clouds.value.filter((c) => waitingToLetGo.delete(toRaw(c)))
+    if (waited.map(letGoOfArrays).includes(true)) save()
+  })
 
   // → whether the cloud is now kept in its octree: its octree built, or waited for, and its
   // arrays let go. It keeps them where no octree can be had (no saved project, a build that
@@ -543,7 +576,7 @@ export function createCloudLod({
       cloud.lod = markRaw({ ...meta, cloudCreatedAt: cloud.createdAt ?? null })
       // Only an octree that holds all the cloud has takes its place.
       if (toBeKept(cloud)) {
-        if (octreeHolds(cloud)) release(cloud)
+        if (octreeHolds(cloud)) letGoOfArrays(cloud)
         else unbuildable.add(cloud)
       }
       await save()
@@ -1163,13 +1196,21 @@ export function createCloudLod({
     )
   }
 
-  // An edit of a streamed cloud (core/lod/transform.js): its points go through the
-  // edit into a new octree, and so a NEW streamed cloud, as every edit is non-destructive.
-  // mode 'crop' (invert) | 'mask' | 'classify' | 'filter' | 'classify-ground'. → the cloud, or null
-  async function editStreamedCloud(source, { mode, settings = {}, name }, onProgress) {
+  // An edit of a cloud in its octree (core/lod/transform.js): its points go through the
+  // edit into a new octree. mode 'crop' (invert) | 'mask' | 'classify' | 'filter' |
+  // 'classify-ground' | 'transform'.
+  // `refines`: the result is the source itself with its new points: its record, with a new
+  // generation (what was made from it is outdated). Else a new cloud beside it, as every
+  // other edit is non-destructive.
+  // `added(cloud, replaced)`: what else changes with it (its source hidden, its undo step),
+  // done in the same turn, before it is saved: a view that saw the two apart would take the
+  // result of an edit for a new import and move the camera (core/products/editFraming.js).
+  // → the cloud; undefined where no point would be left (said, and nothing changes); null
+  // where it could not be made.
+  async function editStreamedCloud(source, { mode, settings = {}, name, refines = false, added = null }, onProgress) {
     const pid = projectId()
     if (!source?.lod || !pid) return null
-    const id = makeCloudId()
+    const id = refines ? source.id : makeCloudId()
     const fileName = `${id}-${Date.now().toString(36)}`
     startBuilding(fileName)
     try {
@@ -1209,24 +1250,41 @@ export function createCloudLod({
         log(`Cloud edit: "${name}" was not added — its project was closed while the edit ran`, 'warn', 'Products')
         return null
       }
-      const cloud = {
-        id,
-        name,
-        kind: 'dense',
-        createdAt: Date.now(),
-        derived: true,
-        basedOn: [stampOf(source)],
-        ...(source.imported ? { imported: true } : {}),
-        ...(source.keptInOctree ? { keptInOctree: true } : {}),
-        cameras: markRaw(new Map()),
-        count: meta.points,
-        pos: null,
-        col: null,
-        lod: markRaw(meta),
-        ...(source.style ? { style: JSON.parse(JSON.stringify(source.style)) } : {}),
+      if (!meta.points) {
+        await discard(dir, meta)
+        log('Cloud edit: the result is empty — nothing was added', 'warn', 'Products')
+        return undefined
       }
-      clouds.value.push(cloud)
+      const points = { createdAt: Date.now(), count: meta.points, pos: null, col: null, lod: markRaw(meta) }
+      let cloud, replaced
+      if (refines) {
+        // As it is now: renamed or restyled while the edit ran, or removed.
+        const at = clouds.value.findIndex((c) => c.id === source.id)
+        if (at < 0) {
+          await discard(dir, meta)
+          log('Selection edit: the cloud was removed while the edit ran', 'warn', 'Products')
+          return undefined
+        }
+        replaced = clouds.value[at]
+        clouds.value.splice(at, 1, { ...toRaw(replaced), ...points })
+        cloud = clouds.value[at]
+      } else {
+        clouds.value.push({
+          id,
+          name,
+          kind: 'dense',
+          derived: true,
+          basedOn: [stampOf(source)],
+          ...(source.imported ? { imported: true } : {}),
+          ...(source.keptInOctree ? { keptInOctree: true } : {}),
+          cameras: markRaw(new Map()),
+          ...points,
+          ...(source.style ? { style: JSON.parse(JSON.stringify(source.style)) } : {}),
+        })
+        cloud = clouds.value.at(-1)
+      }
       selectedCloudId.value = cloud.id
+      added?.(cloud, replaced)
       await save()
       return cloud
     } finally {

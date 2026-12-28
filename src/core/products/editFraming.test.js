@@ -28,8 +28,12 @@ describe('settleEditLatch', () => {
     expect([...r.pending]).toEqual([])
   })
 
-  it('in-place refinement (same id, new buffer) settles the latch', () => {
-    const r = settleEditLatch(new Set(['a']), [{ ...cloudA, pos: posA2 }], drawn(cloudA), false)
+  const octree = { id: 'a', pos: null, count: 1, lod: {} }
+  it.each([
+    ['a new buffer', cloudA, { ...cloudA, pos: posA2 }],
+    ['a new octree, with as many points', octree, { ...octree, lod: {} }],
+  ])('in-place refinement (same id, %s) settles the latch', (_, before, after) => {
+    const r = settleEditLatch(new Set(['a']), [after], drawn(before), false)
     expect(r.editResult).toBe(true)
     expect(r.pending.size).toBe(0)
   })

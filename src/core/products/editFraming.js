@@ -4,7 +4,7 @@
 // ids of the clouds it will rewrite, and each layer update settles the latch here.
 //
 // An edited id is settled by the update that carries its result:
-//   • in-place refinement (a derived cloud): same id, new buffers;
+//   • in-place refinement (a derived cloud): same id, new buffers, or a new octree;
 //   • fork (a computed/imported source): a new derived cloud appears and the source
 //     is hidden in the same commit — or the source was removed meanwhile.
 // A failed or cancelled edit never settles; the next update that adds a cloud
@@ -32,7 +32,9 @@ export function settleEditLatch(pending, clouds, previous, addedCloud) {
         (prev.pos !== cloud.pos ||
           prev.points !== cloud.points ||
           prev.idx !== cloud.idx ||
-          prev.count !== cloud.count))
+          prev.count !== cloud.count ||
+          // A cloud in its octree has no buffers, and a reclassification keeps its count.
+          (!prev.pos && !cloud.pos && prev.lod !== cloud.lod)))
     if (settled) editResult = true
     else remaining.add(id)
   }

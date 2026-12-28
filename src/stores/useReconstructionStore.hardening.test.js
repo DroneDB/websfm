@@ -25,6 +25,8 @@ import { useLog } from '../composables/useLog.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 import { _resetGpuForTests } from './gpuStep.js'
 import { cloudFileBlob } from '../composables/exports/clouds.js'
+import { useCloudToolRequests } from '../composables/useCloudToolRequests.js'
+import * as downloads from '../utils/download.js'
 import { memoryOctree } from '../core/lod/octree.testutil.js'
 import { makeLodOps } from '../workers/ops/lod.js'
 
@@ -955,6 +957,17 @@ describe('a cloud made by an edit, kept in its octree', () => {
     expect(worker).toHaveBeenCalled()
     expect(got(worker.mock.calls[0][0])).toEqual(want)
   })
+
+  // The section tool works out its line before the run, and writes its profile after it.
+  it('gives a section its line, and its profile every point', async () => {
+    const written = vi.spyOn(downloads, 'downloadBlob').mockImplementation(() => {})
+    const tools = useCloudToolRequests()
+    const asked = { line: [0, 0, 0, 0], thickness: 0, extend: true }
+    const { settings, reason } = await tools.sectionRequest(store.clouds[1], asked)
+    expect(reason).toBeUndefined()
+    await tools.downloadSectionProfile(store.clouds[1], { ...settings, thickness: 1e6 }, 'csv')
+    expect(written.mock.calls[0][1].trim().split('\n')).toHaveLength(n + 1)
+  })
 })
 
 // A depth run over storage in memory, its maps made by a stand-in for the worker.
@@ -1134,8 +1147,9 @@ describe('saved depth maps whose files are gone', () => {
       [false, true],
     ])
     // Said at once without a time, as the CPU was not measured (the GPU was certain to win),
-    // then with the time from its first map, which is of the second pass.
-    expect(notices().map((t) => t.detail.params.known)).toEqual(['no', 'yes'])
+    // then with the time from its first map, which is of the second pass: that notice takes
+    // the place of the first.
+    expect(notices().map((t) => t.detail.params.known)).toEqual(['yes'])
     // The report and the last line name what made the maps of both passes.
     expect(store.depthSummary).toMatchObject({ backend: 'gpu+wasm', nMaps: 3 })
     expect(lastLine()).toContain('3 maps computed on the GPU, 3 on the CPU')

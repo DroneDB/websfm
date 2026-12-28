@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
 
 const worker = vi.hoisted(() => ({
   buildLod: null,
@@ -22,7 +22,7 @@ vi.mock('../../utils/opfs.js', () => ({
     e.name = 'NotFoundError'
     throw e
   }),
-  lodDir: async () => ({}),
+  lodDir: async () => ({ removeEntry: async () => {} }),
   lodBuildLock: (name) => name,
   pruneLodFiles: vi.fn(async () => 0),
   removeLodBuildFiles: vi.fn(async () => true),
@@ -50,7 +50,7 @@ vi.mock('../../workers/computeClient.js', () => ({
 }))
 const abort = () => Object.assign(new Error('cancelled'), { name: 'AbortError' })
 
-const { createCloudLod, holdLodBuilds, lodWait } = await import('./cloudLod.js')
+const { createCloudLod, holdLodBuilds, holdCloudArrays, lodWait } = await import('./cloudLod.js')
 const memory = await import('../memory.js')
 const { toasts } = await import('../../composables/useToasts.js')
 const { planTiledEdit } = await import('../../core/lod/transform.js')
@@ -285,8 +285,8 @@ describe('a computed dense cloud', () => {
     ['is kept in its octree alone once that holds it', {}, true],
     ['is kept in its octree alone when it is an edit of such a cloud', { derived: true }, true],
     ['keeps its arrays when it was imported', { imported: true }, false],
-    // Doubles: a merge with an import is such a cloud, and is not marked imported.
-    ['keeps its arrays when it holds imported points', { derived: true, pos: new Float64Array(6) }, false],
+    // As a merge with an import, or a cloud transformed or aligned: none is marked imported.
+    ['keeps its arrays when its positions are doubles', { derived: true, pos: new Float64Array(6) }, false],
   ])('%s', async (_, extra, lets) => {
     const saved = kept()
     try {
@@ -299,6 +299,24 @@ describe('a computed dense cloud', () => {
       expect(saved).toEqual(lets ? [false] : [])
       expect(worker.buildLod).toHaveBeenCalledTimes(lets ? 1 : 0)
     } finally {
+      reset()
+    }
+  })
+
+  // A selection is drawn on its points by their place in the arrays.
+  it('keeps its arrays while a view holds them, and lets them go once it does not', async () => {
+    const saved = kept()
+    const letGo = holdCloudArrays()
+    try {
+      const { clouds, store } = setup(computed({ derived: true }))
+      expect(await store.keepInOctree('c')).toBe(false)
+      expect([clouds.value[0].pos?.length, !!clouds.value[0].lod]).toEqual([6, true])
+      letGo()
+      await nextTick()
+      expect([clouds.value[0].pos, clouds.value[0].keptInOctree]).toEqual([null, true])
+      expect(saved).toEqual([true, false])
+    } finally {
+      letGo()
       reset()
     }
   })
@@ -493,37 +511,97 @@ describe('undo of a mask edit of a cloud whose arrays go while it runs', () => {
 // and the files must be held while only the history names them.
 describe('undo and redo of a selection edit that went into an octree', () => {
   const layout = { offset: [0, 0, 0], scale: [1, 1, 1], colour: false, attributes: [] }
-  it.each([
-    ['a streamed cloud', {}],
-    ['a cloud kept in its octree', { keptInOctree: true }],
-  ])('keeps the octree of the edit of %s', async (_, kept) => {
+  // The store and the edits over one cloud, the workers' edit giving `points` of its two.
+  function editing(extra, points = 1) {
     worker.filesMissing = false
     worker.transformLod = async ({ name }) => ({
-      points: 1,
+      points,
       layout,
       dataFile: `${name}.lod`,
       hierarchyFile: `${name}.hier`,
     })
-    const source = { id: 'c', name: 'Big', kind: 'dense', count: 2, pos: null, lod: { ...lod, layout }, ...kept }
-    const { clouds, store } = setup(source)
+    const source = { id: 'c', name: 'Big', kind: 'dense', count: 2, pos: null, lod: { ...lod, layout }, ...extra }
+    const { clouds, log, store } = setup(source)
     const edits = createCloudEdits({
       clouds,
       selectedCloudId: ref(null),
       reconStatus: ref('idle'),
-      log: vi.fn(),
+      log,
       save: async () => {},
       editStreamedCloud: store.editStreamedCloud,
     })
+    const mask = () =>
+      edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: { selection: [{}], keepSelected: false } })
+    return { clouds, log, edits, source, mask }
+  }
+  // What a copy of an earlier edit holds beside its points.
+  const copy = {
+    derived: true,
+    createdAt: 1,
+    note: 'trees cut',
+    classifiedBy: 'ground',
+    section: true,
+    basedOn: [{ id: 's', kind: 'dense', createdAt: 1 }],
+  }
+
+  it.each([
+    ['a streamed cloud', {}, 'x'],
+    ['a cloud kept in its octree', { keptInOctree: true }, 'x'],
+    // A copy of an earlier edit is refined: it stays the cloud it was.
+    ['a copy of an earlier edit', copy, 'c'],
+  ])('keeps the octree of the edit of %s', async (_, extra, id) => {
+    const { clouds, edits, source, mask } = editing(extra)
+    // What a view gets to draw: the edit in place of its source, never beside it, which would be
+    // a new import to it and move the camera.
+    const drawn = []
+    const stop = watch(clouds, (list) => drawn.push(list.filter((c) => c.visible !== false).length), { deep: true })
+    const shown = () => clouds.value.at(-1)
     try {
-      await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: { selection: [{}], keepSelected: false } })
-      const made = clouds.value.find((c) => c.id === 'x').lod
+      await mask()
+      stop()
+      expect(new Set(drawn)).toEqual(new Set([1]))
+      expect([shown().id, shown().count]).toEqual([id, 1])
+      const made = shown().lod
+      expect(made.dataFile).not.toBe(source.lod.dataFile)
+      if (id === 'c') {
+        expect(clouds.value).toHaveLength(1)
+        const { name, note, classifiedBy, section, basedOn } = shown()
+        expect({ name, note, classifiedBy, section, basedOn }).toEqual({
+          name: 'Big',
+          note: copy.note,
+          classifiedBy: copy.classifiedBy,
+          section: true,
+          basedOn: copy.basedOn,
+        })
+        // A new generation: what was made from the points before is outdated.
+        expect(shown().createdAt).toBeGreaterThan(1)
+        // Set after the edit, and left by undo and redo.
+        shown().name = 'Renamed'
+      }
       await edits.undoCloudEdit()
-      expect(clouds.value.map((c) => c.id)).toEqual(['c'])
+      expect(clouds.value.map((c) => [c.id, c.count, c.lod.dataFile])).toEqual([['c', 2, source.lod.dataFile]])
+      if (id === 'c') expect([shown().name, shown().createdAt]).toEqual(['Renamed', 1])
       expect(edits.heldLodFiles()).toEqual([made.dataFile, made.hierarchyFile])
       await edits.redoCloudEdit()
-      const redone = clouds.value.find((c) => c.id === 'x')
-      expect(redone.lod).toEqual(made)
-      expect(redone.keptInOctree).toBe(kept.keptInOctree)
+      expect([shown().id, shown().lod, shown().keptInOctree]).toEqual([id, made, extra.keptInOctree])
+      if (id === 'c') expect(shown().name).toBe('Renamed')
+    } finally {
+      worker.filesMissing = true
+    }
+  })
+
+  it.each([
+    ['a cloud kept in its octree', { keptInOctree: true }],
+    ['a copy of an earlier edit', copy],
+  ])('changes nothing where the edit of %s would leave no point', async (_, extra) => {
+    const { clouds, log, edits, source, mask } = editing(extra, 0)
+    try {
+      expect(await mask()).toBeNull()
+      expect(clouds.value.map((c) => [c.id, c.count, c.lod.dataFile, c.visible])).toEqual([
+        ['c', 2, source.lod.dataFile, undefined],
+      ])
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('the result is empty'), 'warn', 'Products')
+      expect(edits.cloudHistory.value).toEqual({ undo: null, redo: null })
     } finally {
       worker.filesMissing = true
     }

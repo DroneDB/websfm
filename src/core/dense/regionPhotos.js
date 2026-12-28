@@ -4,7 +4,7 @@
 // own map is not made. Pure.
 //
 // "Can see" errs on the side of seeing. A photo sees the region when its frame, widened by
-// DENSE_TUNING.regionViewMargin, holds any part of the region's volume: the faces of the
+// VIEW_MARGIN, holds any part of the region's volume: the faces of the
 // box or prism are clipped against the four sides of the view. Occlusion is not asked. A
 // photo that fails this has no pixel whose point can lie in the region, so it adds nothing
 // to a cloud cut to the region and no view of it can confirm or reject a point there.
@@ -13,7 +13,10 @@ import { regionFaces, regionCopy } from '../products/region.js'
 import { journalKey } from '../runJournal.js'
 import { fisheyeCanvas } from '../products/undistort.js'
 import { hasDistortion } from '../sfm/distortion.js'
-import { DENSE_TUNING } from '../tuning.js'
+
+// How far a frame is widened on each side, in shares of its longer side: room for the
+// shift that a rolling-shutter or refraction correction leaves against the camera's pose.
+const VIEW_MARGIN = 0.02
 
 // The part of a polygon (camera coordinates) on the inner side n·p ≥ 0 of a plane
 // through the camera centre (Sutherland–Hodgman). Empty when none of it is.
@@ -58,7 +61,7 @@ function viewSides({ K, width, height, dist, selfCal, fid }, margin) {
  * dist?, selfCal?, fid? }], a depth run's (stores/reconstruction/depthRun.js). An image of
  * unknown size counts as seeing it.
  */
-export function photosSeeingRegion(images, region, { margin = DENSE_TUNING.regionViewMargin } = {}) {
+export function photosSeeingRegion(images, region, { margin = VIEW_MARGIN } = {}) {
   const faces = regionFaces(region)
   const seeing = []
   images.forEach((im, i) => {

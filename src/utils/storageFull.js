@@ -25,6 +25,15 @@ export function setStorageFullHandler(fn) {
 // True while the question (and the move it may start) is under way.
 export const isAsking = () => !!answer
 
+/**
+ * Resolves once no question is open: for a write that has yet to begin. Begun meanwhile it
+ * would fail instead of waiting for the answer (utils/persistence.js), or, landing while the
+ * project is copied to its folder, make that copy differ from the original, which stops the move.
+ */
+export async function storageAnswered() {
+  while (answer) await answer.catch(() => {})
+}
+
 export function clearStorageFullDecline() {
   declined = false
 }

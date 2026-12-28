@@ -31,6 +31,7 @@ import { createFeatureSaves } from './images/featureSaves.js'
 import { featureRecord, featureStem } from '../core/features/featureFiles.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
+import { isSized } from '../core/features/detectConcurrency.js'
 import { mapConcurrent, untilAborted } from '../utils/concurrency.js'
 import { normalizeImageGroups } from '../utils/imageGroups.js'
 import { createImageThumbnails } from './images/thumbnails.js'
@@ -180,10 +181,16 @@ export const useImagesStore = defineStore('images', () => {
   // photo that cannot be read ends too. Absent ⇒ read. Plain Map, as computeReady.
   const metadataReads = new Map()
   // For a run that plans by the sizes of `list`, or whose result depends on them: resolves when
-  // none is left to read, and throws the run's Cancel if that comes first.
+  // none is left to read, and throws the run's Cancel if that comes first. A TIFF whose header
+  // says no size gets it from its pixels, so what is still being decoded is waited for too.
   // `onProgress(read, total)`: while it waits.
   async function whenMetadataRead(list, onProgress) {
-    const reads = list.map((img) => metadataReads.get(img.uuid)).filter(Boolean)
+    const isUnread = (img) => metadataReads.has(img.uuid) || (!isSized(img) && computeReady.has(img.uuid))
+    const sizeRead = async (img) => {
+      await metadataReads.get(img.uuid)
+      if (!isSized(img)) await whenComputeReady(img)
+    }
+    const reads = list.filter(isUnread).map(sizeRead)
     if (!reads.length) return
     log(
       `Waiting until ${pluralize(reads.length, 'more photo')} ${reads.length === 1 ? 'is' : 'are'} read`,
@@ -613,10 +620,13 @@ export const useImagesStore = defineStore('images', () => {
   // its pixels, possibly an hour in. One small read per image, the same test the
   // heal uses; an unreadable image goes through the <img> error path, so it is
   // healed from project storage where it can be and flagged lost where it cannot.
+  // A photo an import is still reading is left to it: the run waits for that itself, with its
+  // progress line and Cancel.
   // → the images that will fail
   async function probeImageSources() {
     const lost = []
-    await mapConcurrent([...images.value], 8, async (img) => {
+    const imported = images.value.filter((img) => !metadataReads.has(img.uuid))
+    await mapConcurrent(imported, 8, async (img) => {
       if (img.previewFailReason === 'source-lost') {
         lost.push(img)
         return
@@ -1292,6 +1302,7 @@ export const useImagesStore = defineStore('images', () => {
     moveImageGroup,
     reportImageLoadError,
     probeImageSources,
+    whenMetadataRead,
     // List thumbnails (stores/images/thumbnails.js).
     requestThumbnail: thumbnails.requestThumbnail,
     reportThumbnailError: thumbnails.reportThumbnailError,

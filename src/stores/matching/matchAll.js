@@ -1687,7 +1687,7 @@ export function createMatchAll({
     if (cancelled || shouldCancel?.()) {
       const kept = countPairs((pid) => !settled.has(pid) && matchStore.value.get(pid)?.status === 'done')
       log(
-        `Matching cancelled — ${done}/${pairs.length} done` +
+        `Matching cancelled — ${countPairs((pid) => settled.has(pid))}/${pairs.length} done` +
           (kept
             ? `, ${pluralize(kept, 'pair')} not matched again ${kept === 1 ? 'keeps its' : 'keep their'} earlier matches`
             : ''),

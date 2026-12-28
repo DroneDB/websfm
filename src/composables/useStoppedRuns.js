@@ -1,7 +1,7 @@
 // A long run that did not finish (cancelled, ended without a result, or its tab closed,
-// crashed or was killed by the browser for memory) leaves its journal in the project (core/runJournal.js). At once
-// after its end, and when the project opens, ask whether to continue it from where it
-// stopped or to discard it.
+// crashed or was killed by the browser for memory) leaves its journal in the project
+// (core/runJournal.js). At once after its end, and when the project opens, ask whether to
+// continue it from where it stopped or to discard it.
 //
 // Injected: `runs` maps a journal's stage to { start(settings, { resume }) },
 // e.g. depth → runComputeDepthMaps; `isBusy` refuses to start one over another run;

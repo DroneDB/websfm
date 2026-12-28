@@ -89,7 +89,11 @@ same bit for bit on both. The CPU's rate is that of the checked pair's worker ti
 workers, no more of them than half the computer's threads; the GPU's, what it answered
 after the check over the time from the first such answer to the last
 (`core/rateProbe.js` `rateOfChecks`, which also says how many answers and how long a
-time it takes). The pairs not yet sent move only to a CPU faster by
+time it takes). An answer counts only while the GPU still has as many full matches of
+byte descriptors to answer as there are workers counted; where it has fewer, the time
+starts again, so a GPU that the run does not keep busy is never read as a slow one. That
+count and the time are the GPU worker's own, which a page that is held up does not
+stretch. The pairs not yet sent move only to a CPU faster by
 `compute.switchMargin`, the GPU's worker then matching too; what the GPU has answered or
 holds is used, so no pair is matched again. The runs inside a matching run go where it was
 weighed to. A run that has lost a device weighs nothing, nor does a pool of one worker.

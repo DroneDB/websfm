@@ -263,8 +263,9 @@ With **Use GPU** on (Settings ▸ Compute), brute-force matching runs on the gra
 card, typically 10–100× faster. SIFT gets the same matches on both; learned features
 can differ in a few borderline ones. The first pair is checked against the CPU, and the
 run falls back to the CPU on any disagreement or error.
-With SIFT, each run also times the two after that check. Where the processor is at least
-1.7 times as fast as the graphics card, the pairs that are left are matched there, with
+With SIFT, each run also times the two after that check, as long as the graphics card has
+pairs waiting. Where the processor is at least 1.7 times as fast as the graphics card,
+the pairs that are left are matched there, with
 the same matches, and the log says which and why. Nothing of this is kept: the next run
 starts on the graphics card again.
 Geometric verification stays on the CPU. With fast GPU matching, consider turning the

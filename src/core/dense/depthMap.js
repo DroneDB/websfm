@@ -127,9 +127,6 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
   return { seedDepth: seed, ...range, ...(range.depthMax > 0 && { seeded: depths.length }) }
 }
 
-// Where a depth search starts at the earliest: a camera inside a region sees it from 0 on.
-const MIN_DEPTH = 1e-4
-
 /** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
  *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax,
  *  core: the two percentiles without the padding (absent where there is no range) } */
@@ -140,13 +137,12 @@ export function depthRangeOf(depths) {
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { depthMin: Math.max(MIN_DEPTH, lo - pad), depthMax: hi + pad, core: [lo, hi] }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi] }
 }
 
 // The depth search of one reference and the number of sparse points it came from: the range
 // of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
-// points inside it pass that range and cut to the depths at which the view holds it, or
-// those depths where the two do not meet
+// points inside it pass that range and cut to the depths at which the view holds it
 // (regionPhotos.js regionDepthRange).
 function depthSearch(cam, pos, ref, regionSetting) {
   const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
@@ -162,7 +158,7 @@ function depthSearch(cam, pos, ref, regionSetting) {
     [depthMin, depthMax],
     inside.core ? inside : null,
   )
-  return { depthMin: Math.max(MIN_DEPTH, near), depthMax: far, seeded }
+  return { depthMin: near, depthMax: far, seeded }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────

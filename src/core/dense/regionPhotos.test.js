@@ -112,9 +112,7 @@ describe('photos that see a region', () => {
     ['widened on one side', square, [99.3, 100.5], subject, [99.3, 100.8]],
     // Their padding alone reaching past it does not count.
     ['as it was where only their padding passes it', square, [99.3, 100.7], subject, [99.3, 100.7]],
-    // No point of the area to go by: its own depths, on whichever side they lie.
-    ['moved to the region in front of it', square, [200, 500], null, [99, 101]],
-    ['moved to the region behind it', square, [20, 50], null, [99, 101]],
+    ['as it was where the region holds none of it', square, [200, 500], null, [200, 500]],
     ['as it was where the view does not hold the region', away, [90, 110], null, [90, 110]],
   ])('leaves a depth search %s', (_, ring, range, within, expected) => {
     const image = nadir(50, 50)

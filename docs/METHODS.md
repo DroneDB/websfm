@@ -2695,8 +2695,7 @@ nothing feeds back into the solve.
 - **Region** (`region.js`): a box in the model frame, or a prism over a polygon between two
   heights along the vertical. A depth map searches the range of the points its photo sees,
   widened on a side where the unpadded range of its points inside the region passes it, and
-  cut to the depths at which the view holds the region's volume (where the two do not meet,
-  those depths are searched instead); fusion drops points outside it, and mesh and DEM
+  cut to the depths at which the view holds the region's volume; fusion drops points outside it, and mesh and DEM
   inputs are clipped to it (a DEM's extent is then that of every point left, not its dense
   core).
   A photo gets no depth map when its view, widened by 2 % of the frame, holds no part of the

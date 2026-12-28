@@ -28,6 +28,28 @@ describe('forecastRunBytes', () => {
     )
   })
 
+  // What complete runs grew the disk by at most in the step: the photos the model placed, their
+  // size, the working size, the orthophoto's grid.
+  it.each([
+    ['49', 4896, 3672, 1224, [6158, 4754], 0.57e9, 0.97e9],
+    ['77', 4896, 3672, 1224, [6094, 4795], 1.06e9, 1.38e9],
+    ['145', 4896, 3672, 1224, [6489, 12898], 1.93e9, 4.45e9],
+    ['243', 4896, 3672, 1224, [7131, 13297], 3.25e9, 7.26e9],
+    ['263', 4000, 3000, 1000, [4629, 8012], 2.37e9, 2.62e9],
+    ['861', 4000, 3000, 1000, [7313, 13870], 8.69e9, 10.65e9],
+  ])('covers what the maps and the orthophoto of %s photos took', (n, w, h, maxDim, grid, depth, ortho) => {
+    const photos = Array.from({ length: +n }, () => ({ width: w, height: h }))
+    const needs = (bytes) => storageShortfall(bytes, null).needBytes
+    expect(needs(forecastRunBytes('depth', { sizes: photos, maxDim }))).toBeGreaterThan(depth)
+    expect(needs(forecastRunBytes('ortho', { width: grid[0], height: grid[1], photos }))).toBeGreaterThan(ortho)
+  })
+
+  it('counts less of the photos for an orthophoto of coarser cells, never more than all', () => {
+    const at = (gsd) => forecastRunBytes('ortho', { photos: [{ width: 4000, height: 3000 }], gsd, photoGsd: 0.02 })
+    expect(at(0.08)).toBe(at(0.04) / 4)
+    expect(at(0.01)).toBe(at(0.04))
+  })
+
   it('says nothing for a step it does not know or an empty input', () => {
     expect(forecastRunBytes('mesh', {})).toBe(0)
     expect(forecastRunBytes('depth', {})).toBe(0)

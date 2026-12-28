@@ -326,10 +326,13 @@ test('An outline Region comes from the flight, is edited in the 3D view and is s
   const n = before.length
   const i = before.reduce((best, v, k) => (v[0] > before[best][0] ? k : best), 0)
   const corner = [before[i][0], before[i][1], height]
-  await drag(await screenOf(corner), await screenOf([corner[0] + 2, corner[1], height]))
+  const [from, to] = [await screenOf(corner), await screenOf([corner[0] + 2, corner[1], height])]
+  await drag(from, to)
   const moved = await ring()
   expect(moved).toHaveLength(n)
-  expect(moved[i][0]).toBeCloseTo(before[i][0] + 2, 1)
+  // To the pixel: Firefox puts the mouse on whole ones, at both ends of the drag.
+  const pixel = 2 / Math.hypot(to[0] - from[0], to[1] - from[1])
+  expect(Math.abs(moved[i][0] - (before[i][0] + 2))).toBeLessThan(1.5 * pixel)
   expect(
     moved.filter((v, k) => Math.abs(v[0] - before[k][0]) > 1e-6 || Math.abs(v[1] - before[k][1]) > 1e-6),
   ).toHaveLength(1)

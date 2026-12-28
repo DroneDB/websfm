@@ -20,7 +20,7 @@ import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
 import { buildLocalFrame } from '../core/products/projection.js'
-import { toasts } from '../composables/useToasts.js'
+import { shownToasts as toasts } from '../composables/toasts.testutil.js'
 import { useLog } from '../composables/useLog.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 import { _resetGpuForTests } from './gpuStep.js'
@@ -29,6 +29,10 @@ import { useCloudToolRequests } from '../composables/useCloudToolRequests.js'
 import * as downloads from '../utils/download.js'
 import { memoryOctree } from '../core/lod/octree.testutil.js'
 import { makeLodOps } from '../workers/ops/lod.js'
+
+// A pool of several workers on every computer: with a single one a step makes its whole product
+// in one call, which is another one.
+vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 4 }))
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -1153,8 +1157,8 @@ describe('saved depth maps whose files are gone', () => {
     ])
     // Said at once without a time, as the CPU was not measured (the GPU was certain to win),
     // then with the time from its first map, which is of the second pass: that notice takes
-    // the place of the first.
-    expect(notices().map((t) => t.detail.params.known)).toEqual(['yes'])
+    // the place of the first, so both are read as they were shown.
+    expect(notices().map((t) => t.detail.params.known)).toEqual(['no', 'yes'])
     // The report and the last line name what made the maps of both passes.
     expect(store.depthSummary).toMatchObject({ backend: 'gpu+wasm', nMaps: 3 })
     expect(lastLine()).toContain('3 maps computed on the GPU, 3 on the CPU')

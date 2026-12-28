@@ -234,13 +234,18 @@ export function createProductRuns({
       )
     }
     const stage = demStagePlan(src, settings, !!classes, await demGridInBlocks(src, settings, !!classes))
-    const region = src.imported ? null : activeRegion()
+    const region = regionOf(src)
+    if (region && settings.extent !== 'all')
+      log('DEM: the Region bounds the extent, so every point inside it is gridded', 'info', 'Products')
     return withLodBuildsHeld(
       () =>
         buildDem({ step, settings, tRun, sparse, source, classes, what, label, resolved, stage, region }, onProgress),
       { reads: stage.fromOctree ? src.id : null },
     )
   }
+
+  // The Region that cuts a source's points: none for an imported cloud, in its own frame.
+  const regionOf = (src) => (src.imported ? null : activeRegion())
 
   // generateDem's run, on the inputs it read when it was started.
   async function buildDem(
@@ -375,6 +380,9 @@ export function createProductRuns({
           frame: frameSpec,
           settings: {
             ...settings,
+            // Where a Region cut the points, they are the extent: Dense core would trim
+            // the corners of the area that was asked for.
+            ...(r && { extent: 'all' }),
             memBudgetBytes: budgetBytes,
             style: dem.value?.style ?? null,
             // The heights' datum, tagged in the GeoTIFF (geotiff.js geoKeysForEpsg).
@@ -1230,6 +1238,7 @@ export function createProductRuns({
       settings.surface ?? null,
       settings.crs ?? null,
       settings.extent ?? null,
+      kind === 'dem' && src ? regionOf(src) : null,
       settings.points ?? null,
       classes,
       settings.surfaceGsd ?? 0,
@@ -1257,7 +1266,8 @@ export function createProductRuns({
       if (!sample) return { unavailable: msg('raster.sizeLater.sample') }
       if (!sample.n) return null
       const frame = frameFromSpec(resolved.frameSpec, cameras, pointView({ pos: sample.pos, count: sample.n }))
-      const box = sampleBox(frame, sample.pos, sample.n, settings.extent)
+      // As the run: every point, where a Region cuts them.
+      const box = sampleBox(frame, sample.pos, sample.n, regionOf(src) ? 'all' : settings.extent)
       if (!box) return null
       // The run grids what it staged: every kept point, or from the octree at most maxPoints.
       const { fromOctree, maxPoints } = demStagePlan(src, settings, !!classes)
@@ -1307,7 +1317,7 @@ export function createProductRuns({
   // and how many points the run keeps (`kept`). Null when the cloud has no positions here
   // and no octree to read.
   async function demSample(src, classes) {
-    const r = src.imported ? null : activeRegion()
+    const r = regionOf(src)
     const inRegion = r ? (x, y, z) => regionContains(r, x, y, z) : null
     if (isStreamed(src)) {
       if (!extractCloudPoints) return null

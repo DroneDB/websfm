@@ -79,6 +79,25 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   WASM on a failed check, and falls back per pair on any error (the worker tries a
   pair that a GPU error ended once more first).
 
+## GPU memory and a lost device
+
+Each step works out its GPU memory and largest buffer before it starts
+(`core/vramPlan.js`): smaller tiles, then fewer items in flight, then the CPU. The limits
+are the device's and the usable GPU memory of the machine profile, which
+`vramProbe.js` measures once (`core/vramProbe.js`: pieces are taken until copies slow to
+half, the sign of memory moved out of the card). Depth maps take smaller tiles, which
+changes the maps; matching a smaller descriptor cache and the texture fewer copies of the
+mesh, both with the same results. The texture's z-buffer has no smaller tile: its size is
+part of the result.
+
+A first lost device halves the step's limit for the rest of its run, on a new device
+(`limitAfterLoss`); a depth or matching journal keeps the lower limit, the machine profile
+does not. A second loss within two minutes is answered as any GPU error is.
+
+To test a small GPU on a large one, set `compute.gpuBindingMiB`, `gpuBufferMiB` and
+`gpuVramMiB` (Debug ▸ Flags, or `"flags"` in a bench config). A bench config's `crashGpu`
+ends the GPU process at a log line.
+
 ## Testing
 
 WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.

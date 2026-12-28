@@ -16,16 +16,17 @@ const FAILED_IN_A_ROW = 3
  * @param {object} o
  * @param {'bruteforce'|'lightglue'|'flexglue'} o.matcher
  * @param {(text, level, source, opts?) => void} o.log
+ * @param {(uuidA, uuidB) => string} o.pairId
  * @param {{ gpu: number, cpu: number }} [o.before]  the pairs matched before the run was
  *   continued, by its journal
  * @param {() => number} o.inFlight  the pairs matched side by side
  * @param {() => boolean} o.stopping  the run was cancelled: a pair cut off is no failure
  */
-export function createMatchProcessors({ matcher, log, before = null, inFlight, stopping, now }) {
-  // One object all along, as the journal holds it.
+export function createMatchProcessors({ matcher, log, pairId, before = null, inFlight, stopping, now }) {
   const made = { gpu: before?.gpu ?? 0, cpu: before?.cpu ?? 0 }
   const earlier = { ...made }
   const leaving = createGpuLeave({ step: 'match', source: 'Matching', log, enough: inFlight, now })
+  const by = new Map() // pair id → 'gpu' or 'cpu', of this part
   let failed = 0 // in a row
   let gone = false
   let left = false
@@ -34,7 +35,14 @@ export function createMatchProcessors({ matcher, log, before = null, inFlight, s
     leaving.leave(cause)
   }
   return {
-    made,
+    /** The pairs that each processor matched so far, with those before the run was continued;
+     *  of this part only `listed` (pair ids), where the journal does not have them all yet. */
+    made(listed = null) {
+      if (!listed) return { ...made }
+      const of = { ...earlier }
+      for (const pid of listed) if (by.has(pid)) of[by.get(pid)]++
+      return of
+    },
     leave,
     back: leaving.back,
     units: leaving.units,
@@ -48,7 +56,9 @@ export function createMatchProcessors({ matcher, log, before = null, inFlight, s
       delete entry.leftGpu
       if (onCpu === undefined) return
       if (status === 'done') {
-        made[onCpu ? 'cpu' : 'gpu']++
+        const side = onCpu ? 'cpu' : 'gpu'
+        made[side]++
+        by.set(pairId(entry.idA, entry.idB), side)
         failed = 0
       } else if (!stopping()) failed++
       if (leftGpu) leave('gpu-failed')
@@ -67,7 +77,7 @@ export function createMatchProcessors({ matcher, log, before = null, inFlight, s
     },
     /** The run's last word, a cancelled one's too. */
     close() {
-      if (made.gpu + made.cpu) log(`Matching: ${madeText(made, 'image pairs matched')}`, 'info', 'Matching')
+      if (made.gpu + made.cpu) log(madeText(made, 'image pairs matched'), 'info', 'Matching')
     },
   }
 }

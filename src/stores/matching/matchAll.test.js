@@ -416,7 +416,7 @@ describe('the GPU memory of a run whose device was lost', () => {
   const madeBy = (store) => {
     const { backend, made } = store.matchRun.backend
     const line = useLog().entries.value.findLast((e) => /image pairs matched on the GPU/.test(e.message)).message
-    expect(line).toBe(`Matching: ${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
+    expect(line).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
     return [backend, made.gpu, made.cpu]
   }
 
@@ -453,6 +453,23 @@ describe('the GPU memory of a run whose device was lost', () => {
     const [backend, gpuPairs, cpuPairs] = madeBy(store)
     expect([backend, gpuPairs + cpuPairs, resume.made]).toEqual(['gpu+wasm', 28, { gpu: 0, cpu: cpuPairs }])
     expect(gpuPairs).toBeGreaterThan(0)
+  })
+
+  it('says that a continued run gets no GPU any more, and counts no pair twice', async () => {
+    const imgs = await photos(8)
+    turns.free()
+    onProgress = (k) => (stopped ||= k >= 10)
+    await run(await open(), imgs, onGpu)
+    const resume = await opfs.loadRunJournal(PROJECT, 'match')
+    expect(resume.made).toEqual({ gpu: resume.done.length, cpu: 0 })
+    stopped = false
+    onProgress = () => {}
+    toasts.value = []
+    workers.matchGpuBegin.mockResolvedValue({ ok: false, reason: 'no WebGPU adapter' })
+    const store = await open()
+    await run(store, imgs, { ...onGpu, resume })
+    expect(toasts.value[0].detail.params.cause.key).toBe('leftGpu.cause.no-adapter')
+    expect(madeBy(store)).toEqual(['gpu+wasm', resume.done.length, 28 - resume.done.length])
   })
 
   it('holds for the photos matched again inside the run', async () => {

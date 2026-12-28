@@ -1169,6 +1169,7 @@ export function createMatchAll({
     const processors = createMatchProcessors({
       matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
       log,
+      pairId,
       before: journal?.made,
       inFlight: () => concurrency,
       stopping: () => !!shouldCancel?.(),
@@ -1261,6 +1262,8 @@ export function createMatchAll({
         ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
         : 'the WebGPU matcher needs a GPU, and none was found here'
       log(`Backend = WASM (CPU)${gpuRequested ? '' : ` — ${gpuHint}`}`, 'info', 'Matching')
+      // A continued run that had the GPU, and gets none now.
+      if (gpuRequested && journal?.made?.gpu) processors.leave('no-adapter')
     }
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
@@ -1302,7 +1305,7 @@ export function createMatchAll({
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
       journal.before = before
-      journal.made = processors.made
+      journal.made = processors.made()
       await saveJournal(journal).catch(journalFailed)
     }
     if (kept.size) {
@@ -1339,7 +1342,8 @@ export function createMatchAll({
     const checkpoint = () => {
       if (!journal || checkpointing) return
       if (intervalMs > 0 && performance.now() - lastSaveAt < Math.max(intervalMs, 10 * saveMs)) return
-      const held = [...finished]
+      const held = [...finished],
+        made = processors.made(held.map((i) => pairId(pairs[i][0].uuid, pairs[i][1].uuid)))
       const t0 = performance.now()
       touch()
       checkpointing = save()
@@ -1354,7 +1358,7 @@ export function createMatchAll({
             'debug',
             'Matching',
           )
-          journal.done = held
+          Object.assign(journal, { done: held, made })
           return saveJournal({ ...journal, updatedAt: new Date().toISOString() })
         })
         .catch(journalFailed)
@@ -1447,6 +1451,7 @@ export function createMatchAll({
         if (await save()) {
           journal.phase = 'post'
           journal.done = []
+          journal.made = processors.made()
           journal.rescue = canRescue ? planRescue() : null
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }

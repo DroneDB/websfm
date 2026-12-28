@@ -6,6 +6,7 @@ import { useReconstructionStore } from './useReconstructionStore.js'
 import { useImagesStore } from './useImagesStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
+import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
@@ -772,4 +773,38 @@ describe('saved depth maps whose files are gone', () => {
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
   })
+})
+
+it('retries a failed save with the model as it is, also where a file it would reuse is gone', async () => {
+  discardAllPersistenceFailures()
+  const root = memoryDirectory()
+  vi.stubGlobal('navigator', storageNavigator(root))
+  setActivePinia(createPinia())
+  const projects = useProjectsStore()
+  projects.persistenceAvailable = true
+  projects.currentProjectId = 'retry'
+  const store = useReconstructionStore()
+  store.importCloud({ count: 1, pos: new Float64Array([1, 2, 3]) }, 'first.las')
+  await flushPersistence()
+  const project = await (await root.getDirectoryHandle('websfm')).getDirectoryHandle('projects')
+  const dir = await (await project.getDirectoryHandle('retry')).getDirectoryHandle('reconstruction')
+  const full = vi.spyOn(dir, 'getFileHandle').mockImplementation(async (name, options) => {
+    if (options?.create) throw new Error('disk full')
+    return dir.children.get(name)
+  })
+  store.importCloud({ count: 1, pos: new Float64Array([4, 5, 6]) }, 'second.las')
+  await expect(flushPersistence()).rejects.toThrow('disk full')
+  full.mockRestore()
+  for (const name of [...dir.children.keys()]) if (name.endsWith('.bin')) dir.children.delete(name)
+  await retryPersistence()
+
+  setActivePinia(createPinia())
+  useProjectsStore().currentProjectId = 'retry'
+  const reopened = useReconstructionStore()
+  await reopened.restore({ projectId: 'retry' })
+  expect(reopened.clouds.map((c) => [...c.pos])).toEqual([
+    [1, 2, 3],
+    [4, 5, 6],
+  ])
+  vi.unstubAllGlobals()
 })

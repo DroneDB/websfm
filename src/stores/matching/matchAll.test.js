@@ -238,6 +238,7 @@ it.each([
   expect(good(await contents(store))).toBe(then)
   await run(store, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
   expect(await contents(store)).toEqual(expected)
+  expect([...store.matchStore.keys()]).toEqual([...whole.matchStore.keys()])
   expect(totals(store)).toEqual(totals(whole))
 })
 

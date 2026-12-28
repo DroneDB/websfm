@@ -814,6 +814,7 @@ try {
     dense: 'dense',
     lod: 'lod',
     pruneclouds: 'pruneclouds',
+    octreeonly: 'octreeOnly',
     dem: 'dem',
     mesh: 'mesh',
     decimate: 'decimate',

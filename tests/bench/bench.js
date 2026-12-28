@@ -1558,6 +1558,24 @@ window.bench = {
     return { ...run, points: recon.mainDenseCloud?.count ?? 0 }
   },
 
+  // The main dense cloud as one the project keeps in its octree alone: its arrays let go,
+  // then read once from the octree, timed (stage `octreeonly`). The stages after it read
+  // the cloud from there as each needs it.
+  async octreeOnly() {
+    const c = recon.mainDenseCloud
+    if (!c?.lod) throw new Error('octreeOnly: the dense cloud has no octree')
+    c.pos = null
+    c.col = null
+    delete c.nrm
+    c.keptInOctree = true
+    const t0 = performance.now()
+    const bytes = await recon.withCloudPoints([c], (points) => {
+      const { pos, col, attributes } = points(c)
+      return [pos, col, ...Object.values(attributes ?? {})].reduce((n, a) => n + (a?.byteLength ?? 0), 0)
+    })
+    return { points: c.count, seconds: (performance.now() - t0) / 1000, bytes, shared: self.crossOriginIsolated }
+  },
+
   // Remove every dense cloud and mesh but the main dense cloud (and the meshes when
   // `meshes`), so a bench project that repeated runs filled with clouds is measured as a
   // user's would be. `all`: the main dense cloud too. A reopened profile that fuses again

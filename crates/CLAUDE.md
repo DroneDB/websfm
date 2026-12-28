@@ -20,3 +20,10 @@ Read [README.md](README.md) ▸ *The build ritual* before the first change here.
 - `mesh`: `src/core/products/meshHeap.js` replays what the solver allocates to plan its
   memory. A change to its tables, arrays or their order changes the replay too, and the
   heaps measured in `mesh.test.js` with it.
+- After a change to `sift` or `matching`, run their tests as wasm too (README): a native
+  build compares nothing with the SIMD path. Keep constants that reach `exp` or `powi` as
+  written bits: inlining decides who evaluates them, and the last bit differs.
+- `mesh`: a parallel loop keeps the order of the plain loop in every sum. A thread of the
+  pool that fails must trap, so that its worker can report it, and never wait.
+- Every kernel of `ortho` has a JavaScript twin that gives the same bits: change both
+  (`src/core/products/orthoKernel.test.js` compares them).

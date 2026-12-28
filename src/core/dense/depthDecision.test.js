@@ -109,6 +109,7 @@ describe('depthNotice', () => {
   it.each([
     ['Full on the GPU past the limit', run, 'long'],
     ['within it', { ...run, seconds: 1800 }, null],
+    ['on the GPU, where alone the maps fit', { ...run, reason: 'ram-limit' }, 'onlyGpu'],
     ['Fast, however long', { ...run, method: 'fast' }, null],
     ['on the CPU, however short', { ...run, method: 'fast', backend: CPU, reason: 'no-gpu', seconds: 5 }, 'cpu'],
     ['on the CPU with no time known', { ...run, backend: CPU, reason: 'cpu-faster', seconds: null }, 'cpu'],
@@ -119,17 +120,27 @@ describe('depthNotice', () => {
   // Every case the messages choose between renders in every language.
   it('words every cause in every language', async () => {
     await loadLanguage('de')
-    const reasons = ['no-gpu', 'gpu-too-small', 'gpu-failed', 'cpu-faster', 'equal-rates', 'only-rate', 'forced']
+    const reasons = [
+      'no-gpu',
+      'gpu-too-small',
+      'gpu-failed',
+      'cpu-faster',
+      'equal-rates',
+      'only-rate',
+      'ram-limit',
+      'forced',
+    ]
     const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'no-adapter']
     for (const lang of ['en', 'de']) {
       const texts = [
-        ...[...reasons, 'off', 'ram-limit'].map(
+        ...[...reasons, 'off', 'no-rate'].map(
           (reason) =>
             depthNotice({ method: 'fast', backend: CPU, reason, gpuOff: reason === 'off', seconds: 90 }).message,
         ),
         ...causes.map((cause) => depthMovedNotice({ cause, method: 'full', seconds: 90 })),
         depthMovedNotice({ cause: 'shader', method: 'fast', seconds: null }),
         depthNotice({ ...run, atLeast: true }).message,
+        depthNotice({ ...run, reason: 'ram-limit' }).message,
       ].map((m) => render(m, lang))
       for (const text of texts) expect(text).not.toMatch(/[{}]|depthMaps\./)
       // Each reason has words of its own.

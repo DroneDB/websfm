@@ -3,7 +3,7 @@
 // measured on, and what the user is told about the time. Pure; the run measures and shows
 // (stores/reconstruction/depthChoice.js, depthRun.js, workers/ops/depthMeasure.js).
 
-import { CPU, GPU } from '../computeDecision.js'
+import { CPU, GPU, REASONS } from '../computeDecision.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { scoped } from '../i18n/msg.js'
 import { roughDuration } from '../runTimes.js'
@@ -149,8 +149,8 @@ const timeOf = ({ seconds, atLeast }) =>
 
 /**
  * What to tell before a run starts → { title, message }, or null when there is nothing:
- * the maps run on the CPU (why, the method, the time), or the Full method takes long on
- * the GPU (the time). `gpuOff`: the GPU is turned off in the settings.
+ * the maps run on the CPU (why, the method, the time), a continued run's fit in memory only on
+ * the GPU, or the Full method takes long on the GPU (the time). `gpuOff`: the GPU is turned off in the settings.
  */
 export function depthNotice({ method, backend, reason, gpuOff = false, seconds, atLeast = false }) {
   const time = timeOf({ seconds, atLeast })
@@ -160,6 +160,8 @@ export function depthNotice({ method, backend, reason, gpuOff = false, seconds, 
       // A message's choices cannot hold a hyphen.
       message: D('notice.cpu.message', { why: gpuOff ? 'off' : reason.replaceAll('-', '_'), method, time }),
     }
+  if (reason === REASONS.ramLimit)
+    return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, time }) }
   if (method === 'full' && seconds > DENSE_TUNING.depthLongRunS)
     return { title: D('notice.long.title'), message: D('notice.long.message', { time }) }
   return null

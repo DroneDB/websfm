@@ -85,9 +85,14 @@ export default {
     cpu: {
       title: 'Die Tiefenkarten werden auf dem Prozessor gerechnet',
       message:
-        '{why, select, off {Die Grafikkarte ist abgeschaltet (Einstellungen, Tab Rechnen).} no_gpu {Dieser Browser bietet keine Grafikkarte zum Rechnen.} gpu_too_small {Die Grafikkarte ist für diese Karten zu klein.} gpu_failed {Die Grafikkarte hat beim Ausprobieren einen Fehler gemeldet.} cpu_faster {Der Prozessor ist für diese Karten schneller als diese Grafikkarte.} equal_rates {Der Prozessor ist für diese Karten so schnell wie diese Grafikkarte.} only_rate {Die Grafikkarte ist mit einem kleinen Test nicht in der Zeitgrenze fertig geworden.} forced {Der Prozessor wurde unter Debug, Flags gewählt.} other {Die Grafikkarte kann diese Karten nicht rechnen.}} ' +
+        '{why, select, off {Die Grafikkarte ist abgeschaltet (Einstellungen, Tab Rechnen).} no_gpu {Dieser Browser bietet keine Grafikkarte zum Rechnen.} gpu_too_small {Die Grafikkarte ist für diese Karten zu klein.} gpu_failed {Die Grafikkarte hat beim Ausprobieren einen Fehler gemeldet.} cpu_faster {Der Prozessor ist für diese Karten schneller als diese Grafikkarte.} equal_rates {Der Prozessor ist für diese Karten so schnell wie diese Grafikkarte.} ram_limit {Die fertigen Karten sind in diesem Speicherbudget für die Grafikkarte zu groß.} only_rate {Die Grafikkarte ist mit einem kleinen Test nicht in der Zeitgrenze fertig geworden.} forced {Der Prozessor wurde unter Debug, Flags gewählt.} other {Die Grafikkarte kann diese Karten nicht rechnen.}} ' +
         'Methode: {method, select, full {Full} other {Fast}}. Geschätzte Dauer: {time}.' +
         '{method, select, full {} other { Für die Methode Full, die auf dem Prozessor viel länger dauert, stellen Sie unter Tiefenkarten rechnen die Methode auf Full.}}',
+    },
+    onlyGpu: {
+      title: 'Die Tiefenkarten gehen auf der Grafikkarte weiter',
+      message:
+        'Die fertigen Karten sind in diesem Speicherbudget für den Prozessor zu groß. Methode: {method, select, full {Full} other {Fast}}. Geschätzte Dauer: {time}.',
     },
     long: {
       title: 'Die Tiefenkarten werden lange dauern',
@@ -110,10 +115,10 @@ export default {
       'Abbrechen behält die fertigen Karten, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.' +
       '{method, select, full { Ein Wechsel zur Methode Fast beginnt wieder bei null.} other {}}',
   },
-  again: {
-    title: 'Die Tiefenkarten beginnen von vorn',
-    message:
-      'Die fertigen Tiefenkarten haben {px, number} px, und diese Größe passt dort nicht in den Speicher, wo der Lauf weitergeht. Alle Karten werden in einer passenden Größe neu gerechnet.',
+  cannotContinue: {
+    title: 'Der angehaltene Lauf kann nicht fortgesetzt werden',
+    sizes:
+      'Seine fertigen Tiefenkarten haben verschiedene Größen und passen nicht zusammen. Verwerfen Sie den angehaltenen Lauf und rechnen Sie die Tiefenkarten neu. Es wurde nichts geändert.',
   },
   keep: {
     off: 'Aus: Jede Tiefenkarte wird neu gerechnet.',

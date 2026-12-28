@@ -85,9 +85,14 @@ export default {
     cpu: {
       title: 'Depth maps will run on the processor',
       message:
-        '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} only_rate {The graphics card did not finish a small test in the time limit.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
+        '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} ram_limit {The completed maps are too large for the graphics card in this memory budget.} only_rate {The graphics card did not finish a small test in the time limit.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
         'Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.' +
         '{method, select, full {} other { For the Full method, which takes much longer on the processor, set Method to Full in Build Depth Maps.}}',
+    },
+    onlyGpu: {
+      title: 'Depth maps go on on the graphics card',
+      message:
+        'The completed maps are too large for the processor in this memory budget. Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.',
     },
     long: {
       title: 'Depth maps will take a long time',
@@ -110,10 +115,10 @@ export default {
       'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
       '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',
   },
-  again: {
-    title: 'Depth maps start again',
-    message:
-      'The completed depth maps are {px, number} px, and that size does not fit in memory where the run goes on. All maps are computed again at a size that fits.',
+  cannotContinue: {
+    title: 'The stopped run cannot continue',
+    sizes:
+      'Its completed depth maps have different sizes and do not fit together. Discard the stopped run and build the depth maps again. Nothing was changed.',
   },
   keep: {
     off: 'Off: every depth map is computed again.',

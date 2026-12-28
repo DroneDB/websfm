@@ -6,6 +6,7 @@ import { useReconstructionStore } from './useReconstructionStore.js'
 import { useImagesStore } from './useImagesStore.js'
 import * as workers from '../workers/computeClient.js'
 import * as opfs from '../utils/opfs.js'
+import { forgetRuns } from '../utils/opfs/runs.js'
 import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { isSharedArray } from '../core/bigArray.js'
@@ -474,6 +475,7 @@ describe('the idle workers a run ends', () => {
     await store.computeDepthMaps({
       maxDim,
       method: 'fast',
+      maxSources: 6,
       useGpu: true,
       memBudgetBytes: budget,
       ramBudgetBytes: budget,
@@ -914,23 +916,18 @@ describe('saved depth maps whose files are gone', () => {
   // Within 2 GiB the maps of these photos fit at 3,150 px on the GPU and at 4,050 on the CPU.
   describe('of a run continued on another processor or in less memory', () => {
     const GiB = 1024 ** 3
-    const within = (useGpu, gib) => ({
+    const within = (useGpu, gib, maxDim = null) => ({
       ...settings,
-      maxDim: null,
+      maxDim,
       quality: 'ultra',
+      maxSources: 6,
       method: 'full',
       useGpu,
       memBudgetBytes: gib * GiB,
       ramBudgetBytes: gib * GiB,
     })
-    it.each([
-      // [case, phase, the run that stopped, the run that continues it, the maps it computes, whether it says why]
-      ['of the GPU on the CPU, keep their size', 'pass1', [true, 2], [false, 2], [[2], uuids], false],
-      ['of the GPU on the CPU, in the second pass', 'pass2', [true, 2], [false, 2], [[1, 2]], false],
-      ['too large for the GPU, are all made again', 'pass2', [false, 2], [true, 2], [uuids, uuids], true],
-      ['too large for a lower budget, are all made again', 'pass1', [true, 2], [true, 1], [uuids, uuids], true],
-      ['with nothing left to compute, fit anywhere', 'promote', [true, 2], [false, 0.5], [], false],
-    ])('%s', async (_, phase, was, now, passes, said) => {
+    // A run of `was` stopped in `phase` with some of its maps. → its journal and working size.
+    const stop = async (was, phase) => {
       const images = useImagesStore()
       images.images = images.images.map((im) => ({ ...im, meta: { width: 8000, height: 6000 } }))
       await store.computeDepthMaps(within(...was))
@@ -942,22 +939,93 @@ describe('saved depth maps whose files are gone', () => {
       for (const m of phase === 'pass1' ? [] : metas)
         await opfs.saveStagedDepthPlane('depth', m.uuid, await planesOf(m))
       await opfs.removeProjectFile('depth', 'depthmaps/index.json')
-      inputs.length = 0
+      forgetRuns() // as in a new tab
+      await opfs.saveRunJournal('depth', stopped)
+      inputs.length = journals.length = 0
       toasts.value = []
+      return { stopped, size }
+    }
 
+    it.each([
+      // [case, phase, the run that stopped, the run that continues it, where, the maps it computes, what it tells]
+      ['of the GPU on the CPU', 'pass1', [true, 2], [false, 2], false, [[2], uuids], 'off'],
+      ['of the GPU on the CPU, in the second pass', 'pass2', [true, 2], [false, 2], false, [[1, 2]], 'off'],
+      ['too large for the GPU, on the CPU', 'pass2', [false, 2], [true, 2], false, [[1, 2]], 'ram_limit'],
+      ['of a size set by hand', 'pass1', [false, 2, 4000], [true, 2, 4000], false, [[2], uuids], 'ram_limit'],
+      ['with nothing left to compute, anywhere', 'promote', [true, 2], [false, 0.5], false, [], null],
+    ])('go on at their size: %s', async (_, phase, was, now, useGpu, passes, told) => {
+      const { stopped, size } = await stop(was, phase)
       await store.computeDepthMaps(within(...now), null, { resume: stopped })
-      const refs = (i) => (i.refs ? i.refs : uuids)
-      expect(inputs.map(refs)).toEqual(passes)
-      const sizes = new Set(inputs.map((i) => i.settings.maxDim))
-      if (said) {
-        expect(sizes.size).toBe(1)
-        expect([...sizes][0]).toBeLessThan(size)
-      } else if (passes.length) expect([...sizes]).toEqual([size])
-      // Nor is a run told to be on the CPU that has nothing left to compute there.
-      const told = [said && 'depthMaps.again.message', passes.length && !now[0] && 'depthMaps.notice.cpu.message']
-      expect(notices().map((t) => t.detail.key)).toEqual(told.filter(Boolean))
+      expect(inputs.map((i) => i.refs ?? uuids)).toEqual(passes)
+      for (const i of inputs) expect([i.settings.maxDim, i.settings.useGpu]).toEqual([size, useGpu])
+      expect(notices().map((t) => t.detail.params.why)).toEqual(told ? [told] : [])
       expect(store.depthMapCount).toBe(3)
     })
+
+    it.each([
+      ['at the size of its quality', [true, 2], [true, 0.5]],
+      // A plan for such a size answers with it, whether or not it fits.
+      ['at a size set by hand', [true, 2, 3000], [true, 0.5, 3000]],
+    ])('stay as they are where they fit nowhere, %s', async (_, was, now) => {
+      const { stopped } = await stop(was, 'pass1')
+      await store.computeDepthMaps(within(...now), null, { resume: stopped })
+      expect([inputs.length, journals.length, store.reconStatus]).toEqual([0, 0, 'error'])
+      expect(await opfs.loadRunJournals('depth')).toEqual([stopped])
+      expect(await opfs.loadDepthFiles('depth', stopped.metas)).toHaveLength(3)
+      const { detail } = toasts.value.find((t) => t.kind === 'error')
+      expect(detail.params).toMatchObject({ remedy: { key: 'memory.remedy.depthContinue' }, available: '512 MB' })
+    })
+
+    // The stand-in's maps are 2×1 px: photos of 4×2 at a working size of 2 px.
+    it.each([
+      ['is that of its maps', { width: 2, height: 1 }, 2],
+      ['is none where its maps differ', { width: 4, height: 2 }, null],
+    ])('the size of a journal that names none %s', async (_, last, size) => {
+      const images = useImagesStore()
+      images.images = images.images.map((im) => ({ ...im, meta: { width: 4, height: 2 } }))
+      await store.computeDepthMaps(within(false, 2))
+      const stopped = structuredClone(journals[0])
+      const [a, b] = structuredClone(store.depthMapsMeta)
+      Object.assign(stopped, { done: [a, { ...b, ...last }] })
+      delete stopped.maxDim
+      delete stopped.method
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      forgetRuns() // as in a new tab
+      await opfs.saveRunJournal('depth', stopped)
+      inputs.length = 0
+      await store.computeDepthMaps(within(false, 2), null, { resume: stopped })
+      expect(inputs.map((i) => i.settings.maxDim)).toEqual(size ? [size, size] : [])
+      if (size) return
+      expect(toasts.value.at(-1).detail.key).toBe('depthMaps.cannotContinue.sizes')
+      expect(await opfs.loadRunJournals('depth')).toEqual([stopped])
+    })
+  })
+
+  it('measures a photo that has sources, though most have none', async () => {
+    // Two photos beside each other see the points from two sides; five see none of them.
+    const images = useImagesStore()
+    const all = ['a', 'b', ...Array.from({ length: 5 }, (_, i) => `alone${i}`)]
+    images.images = all.map((uuid) => ({ ...images.images[0], id: uuid, uuid, name: uuid, url: uuid }))
+    const at = (x) => ({ ...structuredClone(pose), t: [x, 0, 0], K: { fx: 100, fy: 100, cx: 50, cy: 50 } })
+    const point = (k) => ({
+      x: k / 30,
+      y: 0,
+      z: 5,
+      views: [
+        ['a', k],
+        ['b', k],
+      ],
+    })
+    store.clouds = [
+      {
+        ...store.clouds[0],
+        cameras: new Map(all.map((uuid, i) => [uuid, at(-i)])),
+        points: SparsePoints.fromRecords(Array.from({ length: 30 }, (_, k) => point(k))),
+      },
+    ]
+    await store.computeDepthMaps(full)
+    const [{ ref, sources }] = workers.measureDepthMaps.mock.calls[0]
+    expect([['a', 'b'].includes(ref.uuid), sources.length]).toEqual([true, 1])
   })
 })
 

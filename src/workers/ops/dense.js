@@ -21,25 +21,20 @@ import {
 } from '../../core/dense/mvs.js'
 import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
-import { hasDistortion } from '../../core/sfm/distortion.js'
-import { fisheyeCanvas } from '../../core/products/undistort.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
 import {
-  projectDensePeakBytes,
-  workingPixels,
   keptPhotoBytes,
   depthHelperBytes,
   depthRunExtras,
   formatBytes,
   DEFAULT_BUDGET_BYTES,
-  streamedRetainedMaps,
-  depthMapsUnsavedFor,
   depthRasterBytes,
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
+import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
@@ -169,11 +164,9 @@ export function makeDenseOps({ rasterize }) {
     // that image's source count (clamp(ceil(nSources/2),1,4)) rather than a fixed 3.
     const autoBestKMode = !(bestK > 0)
     // Tiles (core/dense/depthMap.js planDepthRun, set by the store): a map past the GPU's
-    // texture side or its share of the budget runs tile by tile.
-    const tilePx = Number.isInteger(settings.tilePx) && settings.tilePx > 0 ? settings.tilePx : 0
-    // A map past the tab's buffer share (planDepthRun): its tiled planes in this worker's
+    // texture side or its share of the budget runs tile by tile. A map past the tab's buffer share (planDepthRun): its tiled planes in this worker's
     // wasm memory and its finished planes in shared memory, outside the pool.
-    const wasmPlanes = settings.wasmPlanes === true && tilePx > 0 && streamMaps
+    const { tilePx, wasmPlanes } = depthTiling(settings)
 
     const t0 = performance.now()
     const share = input.refs
@@ -212,13 +205,6 @@ export function makeDenseOps({ rasterize }) {
     const startedOnGpu = !!bk.backend
     const perImage = [] // { ms, coveragePct, costMedian }
 
-    // Pre-flight memory budget (Step 5): project the peak allocation and refuse to
-    // start when it exceeds the budget, rather than letting the browser OOM-kill the
-    // tab mid-run (Safari can't be observed or intercepted). Working dims from each
-    // image's own size (maxDim² when unknown); source count uses maxSources.
-    const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
-    // With wasm planes the whole run is held to the RAM limit and its buffers to `budget`.
-    const ramBudget = wasmPlanes && settings.ramBudgetBytes > budget ? settings.ramBudgetBytes : budget
     // Each map's source views, chosen once (they also drive the raster cache's
     // refcounts, so it drops a raster the moment no later map needs it), and the rasters
     // each map reads, which the pre-flight replays to charge those held at once.
@@ -227,19 +213,22 @@ export function makeDenseOps({ rasterize }) {
       uses: usesInOrder,
       index: sparseIndex, // image → the points it sees, once per run
     } = depthRunViews({ images, sparse, order, maxSources, minAngleDeg })
-    // A fisheye's widened canvas (undistortRaster) at the photo's working scale, for every
-    // image (a source may be outside this worker's share of the maps).
-    const workPixels = images.map((im) => {
-      const px = workingPixels(im.width, im.height, maxDim)
-      const c = !im.fid && !hasDistortion(im.selfCal) ? fisheyeCanvas(im.K, im.dist, im.width, im.height) : null
-      return c ? Math.round((px * (c.width * c.height)) / (im.width * im.height)) : px
-    })
     // The order the maps run in: along the view graph where that holds fewer rasters at
     // once (core/dense/depthOrder.js). Each map is the same whenever it runs, and the maps
     // are handed back in image order.
     const { perm, uses: rasterUses } = depthRunOrderFor(images, usesInOrder)
     const imageOrder = order
     order = perm.map((k) => imageOrder[k])
+    // Pre-flight memory budget (core/dense/depthPreflight.js): refuse to start when the
+    // projected peak exceeds the budget, rather than letting the browser OOM-kill the
+    // tab mid-run (Safari can't be observed or intercepted).
+    const { proj, budget, ramBudget, over, need, available, workPixels, unsavedLimit } = depthPreflight({
+      images,
+      uses: rasterUses,
+      nMaps: order.length,
+      settings,
+      onGpu: !!bk.backend,
+    })
     if (perm.some((k, j) => k !== j)) {
       const bytes = depthRasterBytes(
         workPixels,
@@ -253,28 +242,6 @@ export function makeDenseOps({ rasterize }) {
         'Dense',
       ])
     }
-    // The finished maps that may wait unsaved on the page (a map's planes, 15 B/px).
-    const unsavedLimit = depthMapsUnsavedFor(15 * Math.max(0, ...workPixels))
-    const proj = projectDensePeakBytes({
-      nImages: order.length,
-      maxDim,
-      nSources: maxSources,
-      backend: bk.backend ? 'gpu' : 'wasm',
-      pixels: workPixels,
-      grey: images.map((im) => !!im.grey),
-      masked: images.map(depthRasterMasked),
-      rasterUses,
-      retainedMaps: streamMaps ? streamedRetainedMaps(unsavedLimit) : order.length,
-      // The in-memory cross-view filter below; streamed maps are filtered by its own pass.
-      filterMaps: geomConsistency && !streamMaps ? order.length : 0,
-      planarPrior: !!settings.planarPrior,
-      geomPass: !!settings.geomPass,
-      geomCacheMaps: DENSE_TUNING.geomDepthCache,
-      tilePx: tilePx,
-      tileOverlap: DENSE_TUNING.depthTileOverlap,
-      wasmPlanes,
-    })
-    const over = proj.total > ramBudget || proj.pool > budget
     emit('log', [
       `Projected peak memory ≈ ${formatBytes(proj.total)} ` +
         `(store ${formatBytes(proj.store)} + raster ${formatBytes(proj.raster)}` +
@@ -295,7 +262,6 @@ export function makeDenseOps({ rasterize }) {
         'error',
         'Dense',
       ])
-      const [need, available] = proj.total > ramBudget ? [proj.total, ramBudget] : [proj.pool, budget]
       throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
     // What the run adds to the plan above, out of what its budget leaves, never at the cost

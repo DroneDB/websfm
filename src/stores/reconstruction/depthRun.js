@@ -3,7 +3,8 @@
 //
 // Moved verbatim from the store: everything it shares comes in by name.
 
-import { msg } from '../../core/i18n/msg.js'
+import { msg, userError } from '../../core/i18n/msg.js'
+import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
 import { render } from '../../core/i18n/index.js'
 import { toRaw } from 'vue'
 import { depthMapSteps } from '../../core/runSteps.js'
@@ -46,14 +47,8 @@ import {
 import * as opfs from '../../utils/opfs.js'
 import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
-import {
-  DEFAULT_BUDGET_BYTES,
-  formatBytes,
-  projectDensePeakBytes,
-  workingPixels,
-  streamedRetainedMaps,
-  depthMapsUnsavedFor,
-} from '../../core/dense/memBudget.js'
+import { depthPreflight, sizeOfMaps } from '../../core/dense/depthPreflight.js'
+import { DEFAULT_BUDGET_BYTES, formatBytes, workingPixels } from '../../core/dense/memBudget.js'
 import {
   contiguousChunks,
   depthBackendName,
@@ -109,22 +104,14 @@ const cpuThreadsHere = () =>
 function cpuDepthWorkers(images, n, settings) {
   const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
   if (n <= 1 || cpuThreadsHere() || settings.wasmPlanes) return { workers: 1, perWorkerBytes: 0, budget }
-  const nSources = Math.min(16, settings.maxSources ?? 6)
   // One worker's peak: its raster cache plus the run's shared inputs (counted whole).
-  const perWorkerBytes = projectDensePeakBytes({
-    nImages: images.length,
-    maxDim: settings.maxDim,
-    nSources,
-    backend: 'wasm',
-    pixels: images.map((im) => workingPixels(im.width, im.height, settings.maxDim)),
-    grey: images.map((im) => !!im.grey),
-    retainedMaps: streamedRetainedMaps(
-      depthMapsUnsavedFor(15 * Math.max(0, ...images.map((im) => workingPixels(im.width, im.height, settings.maxDim)))),
-    ),
-    filterMaps: 0,
-    tilePx: settings.tilePx ?? 0,
-    tileOverlap: DENSE_TUNING.depthTileOverlap,
-  }).total
+  const { need: perWorkerBytes } = depthPreflight({
+    images,
+    uses: null,
+    nMaps: images.length,
+    settings: { ...settings, streamMaps: true },
+    onGpu: false,
+  })
   return { workers: depthWorkerCount({ n, poolSize: POOL_SIZE, budget, perWorkerBytes }), perWorkerBytes, budget }
 }
 
@@ -458,8 +445,7 @@ export function createDepthRun({
       // settings it hands the worker, and `report()`, which says what was changed to fit.
       // The method: Full is ACMH + planar prior + geometric pass, Fast best-K in one pass.
       // An explicit low-level choice (bench, console) still wins. The maps of one run have one
-      // size: a continued run works at the one it began with, wherever it runs now (`fits`:
-      // whether that holds in the budget here).
+      // size: a continued run works at the one it began with, wherever it runs now.
       const planFor = (method, onGpu) => {
         const notes = []
         const resolved = {
@@ -495,7 +481,7 @@ export function createDepthRun({
             uses,
             backend: onGpu ? 'gpu' : 'wasm',
             texLimit: onGpu ? info.maxTextureDim : null,
-            nSources: Math.min(16, settings.maxSources ?? 6),
+            nSources: Math.min(16, viewsMax),
             streamMaps: isPersisting(),
             geomConsistency: settings.geomConsistency !== false,
             full: resolved.planarPrior || resolved.geomPass,
@@ -535,7 +521,6 @@ export function createDepthRun({
           })
         }
         resolved.wasmPlanes = !!fit?.wasmPlanes
-        const fits = !fit || fit.proj.total <= (fit.wasmPlanes ? ramBudget : budget)
         if (resolved.wasmPlanes)
           notes.push(() =>
             log(
@@ -557,9 +542,10 @@ export function createDepthRun({
           // Each tile starts from its own random planes, so a map in tiles is not the map in one
           // piece. Nothing is said where every map is within one tile, or where a set size
           // does not fit in tiles either, which the worker's pre-flight refuses.
+          const fits = fit?.proj.total <= (fit?.wasmPlanes ? ramBudget : budget)
           const { maxDim, tilePx } = resolved
           notes.push(() => {
-            if (why.startsWith('too large') && fits && fit?.proj.tiles > 0)
+            if (why.startsWith('too large') && fits && fit.proj.tiles > 0)
               step.reduced(msg('memory.change.depthTiles'), plan(resolved.quality, Infinity, 0).proj.total)
             log(
               why === 'set to'
@@ -587,7 +573,7 @@ export function createDepthRun({
             resolved.maxDim = tex.maxDim
           }
         }
-        return { resolved, fits, report: () => notes.forEach((note) => note()) }
+        return { resolved, report: () => notes.forEach((note) => note()) }
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
       const mapWork = (maxDim) =>
@@ -615,7 +601,10 @@ export function createDepthRun({
       // The speed of one crop of a photo of the usual number of sources, with all of them.
       const measureMethod = (method, processor, limitMs) => {
         const byUuid = new Map(inputImages.map((im) => [im.uuid, im]))
-        const bySources = inputImages.map((_, i) => i).sort((a, b) => views.get(a).length - views.get(b).length)
+        const bySources = inputImages
+          .map((_, i) => i)
+          .filter((i) => views.get(i).length)
+          .sort((a, b) => views.get(a).length - views.get(b).length)
         const i = bySources[bySources.length >> 1]
         const ref = inputImages[i]
         return workerMeasureDepthMaps(
@@ -632,11 +621,13 @@ export function createDepthRun({
       }
       // The method is fixed at the start: a continued run keeps the one it began with. The
       // processor is asked again, so a run that left the GPU can go back to it.
-      const selected = journal?.method ?? requested.method ?? 'auto'
-      const choose = (measure) =>
+      // One whose journal does not name it, in a pass that only Full has, is Full.
+      const full = journal?.phase === 'pass2' || journal?.phase === 'promote' ? 'full' : null
+      const selected = journal?.method ?? full ?? requested.method ?? 'auto'
+      const choose = (measure, canGpu = useGpu) =>
         chooseDepthRun({
           selected,
-          useGpu,
+          useGpu: canGpu,
           info,
           work: workOf,
           measure,
@@ -680,12 +671,66 @@ export function createDepthRun({
         reconStatus.value = 'done'
         return true
       }
+      // A run that stopped before its journal kept the size of its maps: theirs.
+      const listed = journal && [...journal.done, ...(journal.metas ?? [])]
+      if (listed?.length && !(journal.maxDim > 0)) {
+        journal.maxDim = sizeOfMaps(inputImages, listed)
+        if (!journal.maxDim) {
+          const message = msg('depthMaps.cannotContinue.sizes')
+          showToast(msg('depthMaps.cannotContinue.title'), { detail: message, kind: 'error', ms: 15_000 })
+          throw userError(message)
+        }
+      }
+      // Where the maps that a stopped run still has to compute fit at its size, by what the
+      // worker refuses a pass by: { gpu, cpu, refusal }. A continued run never changes the size
+      // and drops no map: where it fits nowhere it is refused, before anything is changed.
+      const roomForRest = (method) => {
+        const saved = new Set(journal.done.map((m) => m.uuid)),
+          final = new Set(journal.kept)
+        const without = (...sets) => inputImages.flatMap((im, i) => (sets.some((s) => s.has(im.uuid)) ? [] : [i]))
+        // Each pass that is left, as the indices of its maps.
+        const passes = [
+          without(saved, final),
+          ...(journal.phase === 'pass1' && method === 'full' ? [without(final)] : []),
+        ]
+        const worst = (onGpu) => {
+          const settings = { ...planFor(method, onGpu).resolved, streamMaps: true }
+          return passes
+            .filter((maps) => maps.length)
+            .map((maps) => {
+              const { uses } = depthRunOrderFor(
+                inputImages,
+                maps.map((i) => usesInOrder[i]),
+              )
+              return depthPreflight({ images: inputImages, uses, nMaps: maps.length, settings, onGpu })
+            })
+            .reduce((a, b) => (a.need / a.available >= b.need / b.available ? a : b), {
+              over: false,
+              need: 0,
+              available: 1,
+            })
+        }
+        const gpu = useGpu ? worst(true) : null,
+          cpu = worst(false)
+        const least = gpu?.over && gpu.need < cpu.need ? gpu : cpu
+        const refusal = () => step.refusal(least.need, 'depthContinue', least.available)
+        if ((!gpu || gpu.over) && cpu.over) throw refusal()
+        return { gpu: !!gpu && !gpu.over, cpu: !cpu.over, refusal }
+      }
       // Nothing is measured for a run that has nothing to compute, or only maps to filter.
       const expected = await choose(null)
       if (allKept(keptFor(expected.method, planFor(expected.method, expected.backend === 'webgpu').resolved)))
         return { unchanged: true }
       const matches = !journal || hasMatching(journal.phase)
-      const choice = await choose(matches ? measureMethod : null)
+      const canMeasure = matches && inputImages.some((_, i) => views.get(i).length)
+      const room = journal && matches ? roomForRest(expected.method) : null
+      let choice = await choose(canMeasure ? measureMethod : null, useGpu && (!room || room.gpu))
+      if (room && useGpu && !room.gpu) choice = { ...choice, reason: REASONS.ramLimit }
+      else if (room && choice.backend === CPU && !room.cpu) {
+        // Not on a GPU that cannot compute the maps either.
+        if (!useGpu || [REASONS.gpuFailed, REASONS.gpuTooSmall].includes(choice.reason)) throw room.refusal()
+        choice = { ...choice, backend: GPU, reason: REASONS.ramLimit }
+      }
       throwIfCancelled()
       const { method } = choice
       const onGpu = choice.backend === 'webgpu'
@@ -695,16 +740,8 @@ export function createDepthRun({
         'info',
         'Dense',
       )
-      let plan = planFor(method, onGpu)
-      if (journal && !plan.fits && matches) {
-        const message = msg('depthMaps.again.message', { px: journal.maxDim })
-        log(`${render(msg('depthMaps.again.title'))}. ${render(message)}`, 'warn', 'Dense')
-        showToast(msg('depthMaps.again.title'), { detail: message, kind: 'info', ms: NOTICE_MS })
-        journal = null
-        plan = planFor(method, onGpu)
-      }
-      const { resolved } = plan
-      plan.report()
+      const { resolved, report } = planFor(method, onGpu)
+      report()
       settings = resolved
       const { mapsKey, kept } = keptFor(method, resolved)
       if (allKept({ kept })) return { unchanged: true }

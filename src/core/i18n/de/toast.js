@@ -20,6 +20,7 @@ export default {
   coregFailed: 'Co-Registrierung fehlgeschlagen',
   targetsFailed: 'Zielmarken erkennen fehlgeschlagen',
   reconUnreadable: 'Gespeicherte Rekonstruktion konnte nicht gelesen werden',
+  reconNotSaved: 'Die Rekonstruktion wurde nicht gespeichert',
   modelFailed: 'Modell-Download fehlgeschlagen',
   contoursAdded: 'Höhenlinien zur Karte hinzugefügt',
   contoursWhere:

@@ -21,6 +21,7 @@ export default {
   coregFailed: 'Co-registration failed',
   targetsFailed: 'Detect targets failed',
   reconUnreadable: 'Saved reconstruction could not be read',
+  reconNotSaved: 'The reconstruction was not saved',
   modelFailed: 'Model download failed',
   contoursAdded: 'Contours added to the map',
   contoursWhere:

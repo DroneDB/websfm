@@ -59,6 +59,7 @@ export function serializeDenseCloud(c, { buffers = true, shared = null } = {}) {
       buffers: null,
     }
   }
+  if (N && !c.pos) throw new Error(`the cloud "${c.name}" has neither its points nor an octree`)
   const meta = {
     id: c.id,
     name: c.name,

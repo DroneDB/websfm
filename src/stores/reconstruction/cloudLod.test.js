@@ -48,6 +48,7 @@ const { planTiledEdit } = await import('../../core/lod/transform.js')
 const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
 const { makeLodOps } = await import('../../workers/ops/lod.js')
+const { createCloudEdits } = await import('./cloudEdits.js')
 const { planExtract, extractPoints } = await import('../../core/lod/extract.js')
 const { memoryOctree } = await import('../../core/lod/octree.testutil.js')
 const { bigArrayCaps, setBigArrayCaps, isSharedArray } = await import('../../core/bigArray.js')
@@ -118,6 +119,47 @@ describe('the arrays of a cloud kept in its octree', () => {
     let got = null
     store.withCloudPoints([clouds.value[0]], (pointsOf) => (got = pointsOf(clouds.value[0])))
     expect(got).toBe(clouds.value[0])
+  })
+})
+
+// Such an edit goes into a new octree. Undone and redone, its cloud must still have it,
+// and the files must be held while only the history names them.
+describe('undo and redo of a selection edit that went into an octree', () => {
+  const layout = { offset: [0, 0, 0], scale: [1, 1, 1], colour: false, attributes: [] }
+  it.each([
+    ['a streamed cloud', {}],
+    ['a cloud kept in its octree', { keptInOctree: true }],
+  ])('keeps the octree of the edit of %s', async (_, kept) => {
+    worker.filesMissing = false
+    worker.transformLod = async ({ name }) => ({
+      points: 1,
+      layout,
+      dataFile: `${name}.lod`,
+      hierarchyFile: `${name}.hier`,
+    })
+    const source = { id: 'c', name: 'Big', kind: 'dense', count: 2, pos: null, lod: { ...lod, layout }, ...kept }
+    const { clouds, store } = setup(source)
+    const edits = createCloudEdits({
+      clouds,
+      selectedCloudId: ref(null),
+      reconStatus: ref('idle'),
+      log: vi.fn(),
+      save: async () => {},
+      editStreamedCloud: store.editStreamedCloud,
+    })
+    try {
+      await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: { selection: [{}], keepSelected: false } })
+      const made = clouds.value.find((c) => c.id === 'x').lod
+      await edits.undoCloudEdit()
+      expect(clouds.value.map((c) => c.id)).toEqual(['c'])
+      expect(edits.heldLodFiles()).toEqual([made.dataFile, made.hierarchyFile])
+      await edits.redoCloudEdit()
+      const redone = clouds.value.find((c) => c.id === 'x')
+      expect(redone.lod).toEqual(made)
+      expect(redone.keptInOctree).toBe(kept.keptInOctree)
+    } finally {
+      worker.filesMissing = true
+    }
   })
 })
 

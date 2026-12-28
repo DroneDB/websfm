@@ -328,7 +328,7 @@ describe('recheckRegistrations', () => {
       const p = tracks.addPoint(x, y, z)
       s.order.forEach((_, img) => views(img, k) && tracks.addView(p, img, k))
     })
-    prepare(tracks)
+    prepare(tracks, s)
     for (const [u, dy] of Object.entries(off)) move(s, u, dy)
     const solves = [],
       warned = []
@@ -349,8 +349,8 @@ describe('recheckRegistrations', () => {
       },
       photosOut: () => s.cams.size < s.order.length,
       // A camera taken out comes back in its place.
-      reregister: async () => {
-        if (!comesBack(s)) return
+      reregister: async (how = {}) => {
+        if (!comesBack(s, how)) return
         for (const [u, t] of truth) if (!s.cams.has(u)) s.cams.set(u, { ...scene().cams.get(u), t })
       },
       ...more,
@@ -485,6 +485,19 @@ describe('recheckRegistrations', () => {
     const still = await recheck({ off, comesBack, onSolve: (n, s) => n > 2 && s.cams.has('c5') && move(s, 'c5', FAR) })
     expect(still.record).toMatchObject({ dropped: ['c5'], readmitted: [], returned: [] })
     expect(still.s.cams.has('c5')).toBe(false)
+  })
+
+  it('tries once more, from its pairs too, for a photo without a camera, and holds it to the check', async () => {
+    const without = (more) =>
+      recheck({ prepare: (_, s) => s.cams.delete('c5'), comesBack: (_, how) => how.placeFromPairs, ...more })
+    const back = await without()
+    expect(back.record).toMatchObject({ returned: ['c5'], readmitted: [], dropped: [] })
+    expect(back.astray).toEqual([])
+    expect(back.solves).toHaveLength(1)
+
+    const off = await without({ onSolve: (_, s) => s.cams.has('c5') && move(s, 'c5', FAR) })
+    expect(off.record.returned).toBeUndefined()
+    expect(off.s.cams.has('c5')).toBe(false)
   })
 
   it('after a move, drops what does not fit the new place, adds what does, and solves', async () => {

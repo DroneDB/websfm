@@ -598,6 +598,14 @@ nor repairs that. A camera whose resection disagrees or fails is named in a warn
 photos of a camera rig share one pose per capture and are not placed again; a reference photo
 that the last check flags is named in a warning.
 
+At the end, moved or not, the photos still without a camera get one last try on the finished
+model: resected, or placed from their pairs, which the registration sweeps of the check leave
+out. A removal drops the points only that camera supported, so its own photo can come up short
+of correspondences it had before. A photo that comes back is held to the epipolar test and is
+left out where it fails it. On 240 subsets of Waterbury (5 % of the 248 photos left out, no
+camera positions) the last try registered 45 more photos and lost none; they lie 0.58 m from
+their recorded positions at the median and 2.0 m at most, and no camera came to be misplaced.
+
 Measured on 60 subsets of Waterbury (5 % of the 248 photos left out, no camera positions).
 Four had cameras farther from their place than ten times the median error, 34 cameras, up to
 76 m; with this step none has, no camera in its place was moved, no photo was lost and five

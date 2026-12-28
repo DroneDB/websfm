@@ -454,7 +454,7 @@ export async function registerImages(ctx) {
   let placedTotal = 0
   const placeTried = new Map() // `${partners}:${anchors}` at the last attempt
   async function placeStalled() {
-    if (cfg.placeFromPairs === false || finalSweep) return 0
+    if (cfg.placeFromPairs === false || (finalSweep && ctx.placeInFinalSweep !== true)) return 0
     const essThreshPx = (cfg.initEssentialThreshPx ?? 1.5) * (cfg.detectScaleFactor ?? 1)
     let placed = 0
     for (const img of imgs) {

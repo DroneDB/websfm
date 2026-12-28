@@ -1160,6 +1160,8 @@ describe('saved depth maps whose files are gone', () => {
   })
 
   it('stops with the maps of the second pass that were being written in its journal', async () => {
+    // Cameras side by side, so that each map reads the two others.
+    for (const [x, uuid] of uuids.entries()) store.clouds[0].cameras.get(uuid).t = [-x, 0, 0]
     const save = opfs.saveStagedDepthPlane
     let write, reach
     const written = new Promise((resolve) => (write = resolve))
@@ -1184,6 +1186,14 @@ describe('saved depth maps whose files are gone', () => {
     write()
     await running
     expect(journals.at(-1)).toMatchObject({ phase: 'pass2', done: [{ uuid: 'a' }] })
+    // Of the first pass, only what no map reads any more is gone by then: the cost of `a`, and
+    // not its depth, which the maps still to be made read.
+    const there = async (name) => !!(await opfs.getProjectFile('depth', `depthmaps/${name}.bin`))
+    expect([await there('a.g.cost'), await there('a.g.depth'), await there('b.cost')]).toEqual([false, true, true])
+    // The run continued ends with the second pass's planes in their place, none beside them.
+    leaveGpu = null
+    await store.computeDepthMaps(full, null, { resume: journals.at(-1) })
+    expect([await there('a.g.depth'), await there('a.depth'), store.depthMapCount]).toEqual([false, true, 3])
   })
 
   it('continues once after a worker crash, from the maps already saved', async () => {

@@ -7,7 +7,8 @@ import initRecon from '../../wasm/reconstruction/reconstruction.js'
 // does what the test says: `gpu.fail(together)` at the start of a call, `together` the
 // calls under way with it. A call under way while `gpu.losses` moves fails as on a lost
 // device. Helpers run the jobs here, each prior after the next map has
-// had the time of one turn of the event loop to reach its kernel call.
+// had the time of one turn of the event loop to reach its kernel call. Nothing in the run
+// waits for a timer, so the calls come in the same order on a busy computer.
 const gpu = { running: 0, losses: 0, seen: [], fail: null, retried: null }
 const turn = () => new Promise((resolve) => setImmediate(resolve))
 vi.mock('../gpu/device.js', () => ({
@@ -45,7 +46,9 @@ vi.mock('./depthHelpers.js', async () => {
       count: 3,
       prepare: (job) => prepareRaster(rasterize, job),
       prior: async (...args) => (await turn(), packedPlanarPrior(...args)),
-      finish: (job, pause) => () => finishDepthMapJob(job, pause),
+      // Without the pauses the page's finishing gives the matching: a helper's work holds
+      // nothing up, and a pause is a timer, which a slow map lets in before the next call.
+      finish: (job) => () => finishDepthMapJob(job, async () => {}),
       close() {},
     }),
   }
@@ -57,6 +60,8 @@ const { SparsePoints } = await import('../../core/sfm/sparsePoints.js')
 
 // The preview PNG needs a canvas, which Node lacks: a stand-in that encodes nothing.
 beforeAll(async () => {
+  // The helpers and the second map in flight follow the cores: not those of this computer.
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
   const wasm = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
   await initRecon({ module_or_path: await readFile(fileURLToPath(wasm)) })
   vi.stubGlobal(

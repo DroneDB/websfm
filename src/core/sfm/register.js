@@ -103,6 +103,10 @@ export async function registerImages(ctx) {
   // WS3 final second-chance sweep runs with rescue OFF (the rescue path already ran in
   // the main registration; a re-admission sweep only wants the plain PnP retries).
   const finalSweep = ctx.finalSweep === true
+  // The last try on the finished model places from pairs too, and where it brings no photo in
+  // it leaves the model as it is: nothing solves or filters after it.
+  const lastTry = finalSweep && ctx.lastTry === true
+  const camerasAtStart = cameras.size
 
   // ── Incremental registration ───────────────────────────────────────────
   // R2: the PnP inlier gate is now *fixed* (reprjThreshold, capped at a small
@@ -454,7 +458,7 @@ export async function registerImages(ctx) {
   let placedTotal = 0
   const placeTried = new Map() // `${partners}:${anchors}` at the last attempt
   async function placeStalled() {
-    if (cfg.placeFromPairs === false || (finalSweep && ctx.placeInFinalSweep !== true)) return 0
+    if (cfg.placeFromPairs === false || (finalSweep && !lastTry)) return 0
     const essThreshPx = (cfg.initEssentialThreshPx ?? 1.5) * (cfg.detectScaleFactor ?? 1)
     let placed = 0
     for (const img of imgs) {
@@ -831,7 +835,7 @@ export async function registerImages(ctx) {
 
       // R4: after each sweep, fold every one-endpoint-assigned match between two
       // registered images into its existing track (raises the ≥3-view share).
-      const foldedPass = foldOneEndpointMatches(pnpThresh)
+      const foldedPass = lastTry && cameras.size === camerasAtStart ? 0 : foldOneEndpointMatches(pnpThresh)
       if (foldedPass)
         log(
           `Pass ${pass} folded ` + `${pluralize(foldedPass, 'one-endpoint observation')} into existing tracks`,

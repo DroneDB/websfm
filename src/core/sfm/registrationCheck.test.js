@@ -489,7 +489,7 @@ describe('recheckRegistrations', () => {
 
   it('tries once more, from its pairs too, for a photo without a camera, and holds it to the check', async () => {
     const without = (more) =>
-      recheck({ prepare: (_, s) => s.cams.delete('c5'), comesBack: (_, how) => how.placeFromPairs, ...more })
+      recheck({ prepare: (_, s) => s.cams.delete('c5'), comesBack: (_, how) => how.lastTry, ...more })
     const back = await without()
     expect(back.record).toMatchObject({ returned: ['c5'], readmitted: [], dropped: [] })
     expect(back.astray).toEqual([])

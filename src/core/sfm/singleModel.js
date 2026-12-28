@@ -164,7 +164,7 @@ export async function recheckRegistrations({
   async function lastTry() {
     if (!photosOut()) return
     const before = new Set(cameras.keys())
-    await reregister({ placeFromPairs: true })
+    await reregister({ lastTry: true })
     const back = new Set([...cameras.keys()].filter((u) => !before.has(u)))
     if (!back.size) return
     await solveAgain('post-check bundle adjustment (photos registered at the end)')
@@ -985,9 +985,8 @@ export async function reconstructSingleModel(input, hooks = {}) {
       log,
       runBundleAdjust: bundles.runBundleAdjust,
       lastSolve: bundles.lastSolve,
-      // `placeFromPairs`: the sweep also places from its pairs a photo it cannot resect.
-      reregister: ({ placeFromPairs = false } = {}) =>
-        registerImages({ ...registrationCtx, finalSweep: true, placeInFinalSweep: placeFromPairs }),
+      // `lastTry`: the one on the finished model (register.js).
+      reregister: ({ lastTry = false } = {}) => registerImages({ ...registrationCtx, finalSweep: true, lastTry }),
     })
 
     // Survey-constrained solves (bundleSession.js): camera positions, then GCPs. An

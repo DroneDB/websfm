@@ -1,5 +1,11 @@
 // Raster products (DEM, orthophoto).
-import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
+import {
+  trackPersistence,
+  persistenceLock,
+  ignoreMissing,
+  discardPersistenceFailure,
+  discardFailuresUnder,
+} from '../persistence.js'
 import { writeBinaryDocument, readBinaryDocument } from '../binaryDocument.js'
 import { dataUrlToBlob } from '../../utils/maskCanvas.js'
 import { getProjectDir, getSubDir, readBin, readJson, removeFileIn, writeBin, writeJson } from './base.js'
@@ -43,10 +49,12 @@ function validateProduct(kind, product) {
   }
 }
 
+const saveKey = (projectId, stem = '') => `saveProduct:${projectId}:${stem}`
+
 // → the committed { key: { name, bytes } } files (the store records the ortho's cog).
 export async function saveProduct(projectId, kind, product) {
   const stem = product.id ?? kind
-  return trackPersistence('saveProduct:' + String(projectId) + ':' + String(stem), async () => {
+  return trackPersistence(saveKey(projectId, stem), async () => {
     validateProduct(kind, product)
     return persistenceLock(`product:${projectId}:${stem}`, async () => {
       const dir = await getSubDir(projectId, 'products')
@@ -150,6 +158,8 @@ export async function deleteProduct(projectId, stem) {
         for await (const name of dir.keys()) {
           if (name.startsWith(`${stem}.json.`) && name.endsWith('.bin')) await removeFileIn(dir, name)
         }
+      // Retry would write it again.
+      discardPersistenceFailure(saveKey(projectId, stem))
     }),
   )
 }
@@ -201,5 +211,7 @@ export async function deleteProducts(projectId) {
       .sort()
       .reduceRight((inner, stem) => () => persistenceLock(`product:${projectId}:${stem}`, inner), remove)
     await locked()
+    // Retry would write them again.
+    discardFailuresUnder(saveKey(projectId))
   })
 }

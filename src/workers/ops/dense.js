@@ -23,6 +23,7 @@ import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMa
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
+import { adapterFields } from '../gpu/softwareAdapter.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { keepSourcePlanes, watchRetries } from '../gpu/depthMapGpu.js'
 import {
@@ -49,6 +50,7 @@ import {
   gpuBroken,
   fallback,
   leaveGpu,
+  gpuIsBack,
 } from './depthBackend.js'
 import { createDepthVram } from './depthVram.js'
 import { makeDepthMeasureOps } from './depthMeasure.js'
@@ -80,6 +82,14 @@ export function makeDenseOps({ rasterize }) {
     a.wake = null
   }
 
+  // The streamed runs that the page ends early (computeClient depthStop), the other workers'
+  // of a split pass once one has its GPU again: they start no further map.
+  const stopped = new Set()
+  function depthStop([token]) {
+    stopped.add(token)
+    return { result: null }
+  }
+
   // Stage A — Build Depth Maps. Rasterises each registered image (and its source
   // neighbours), runs PatchMatch MVS, and returns one depth map per reference image
   // (raw depth/cost planes + colours for fusion, plus a display PNG). Pure compute
@@ -90,12 +100,14 @@ export function makeDenseOps({ rasterize }) {
   // navigator.gpu with no adapter, and a worker's adapter can differ from the page's.
   // `gpu` false (Settings ▸ Compute): no device is made. `engine`: this worker's build, which
   // a kept measurement is for.
-  async function depthBackend([{ gpu = true } = {}] = []) {
-    const state = gpu && isGpuAvailable() ? await ensureDevice() : null
+  // `again`: a run that lost its device asks for one now (gpu/device.js).
+  async function depthBackend([{ gpu = true, again = false } = {}] = []) {
+    const state = gpu && isGpuAvailable() ? await ensureDevice({ again }) : null
     return {
       result: {
         gpu: !!state && !gpuBroken.has(state.device),
         maxTextureDim: state?.limits?.maxTextureDimension2D ?? null,
+        ...(state && { adapter: adapterFields(state.info) }),
         engine: globalThis.location?.pathname ?? '',
       },
     }
@@ -116,7 +128,10 @@ export function makeDenseOps({ rasterize }) {
     } finally {
       for (const cleanup of cleanups) cleanup()
       const token = args?.[0]?.settings?.ackToken
-      if (token) acks.delete(token)
+      if (token) {
+        acks.delete(token)
+        stopped.delete(token)
+      }
     }
   }
   async function runDepthMaps([input], { emit }, cleanups) {
@@ -186,7 +201,7 @@ export function makeDenseOps({ rasterize }) {
 
     // WebGPU or the CPU, as the run asks with settings.useGpu (depthBackend.js);
     // `bk.backend` can still flip to WASM mid-run on a GPU error.
-    const bk = await chooseDepthBackend(settings, emit, input.leftGpu)
+    const bk = await chooseDepthBackend(settings, emit, input.leftGpu, input.awaitGpu)
     {
       const vs = resolveViewSelection(settings.viewSelection, !!bk.backend)
       emit('log', [
@@ -423,6 +438,7 @@ export function makeDenseOps({ rasterize }) {
 
     const maps = []
     const transfer = []
+    let rest // the images of the maps not made, where the page ended the run early
     let streamed = 0
     // Stage A is a per-image loop FOLLOWED by the cross-view filter, which needs every
     // map before it can start. The loop therefore owns only the first slice of the bar
@@ -522,6 +538,11 @@ export function makeDenseOps({ rasterize }) {
         while (handingOver.length > extras.lag) await handingOver.shift()
         while (matching.length > 1) await matching.shift().catch(() => {}) // its chain reports it
         if (postError) throw postError
+        // A streamed run can end here: told to, or back on the GPU it waited for.
+        if (stopped.has(input.settings?.ackToken) || (streamMaps && (await gpuIsBack(bk, emit)))) {
+          rest = order.slice(k)
+          break
+        }
         const i = order[k]
         const img = images[i]
         if (k > 0) updateLoopShare(k)
@@ -821,7 +842,8 @@ export function makeDenseOps({ rasterize }) {
     if (geomConsistency && streamMaps) updateLoopShare(total)
     const gpuTimes = await takeGpuTimes() // a measurement run's pass times, else null
     const loop = streamMaps && geomConsistency ? loopShare : 1
-    return { result: { maps, summary, perImage, loopShare: loop, ...(gpuTimes && { gpuTimes }) }, transfer }
+    const result = { maps, summary, perImage, loopShare: loop, ...(rest && { rest }), ...(gpuTimes && { gpuTimes }) }
+    return { result, transfer }
   }
 
   // The cross-view consistency filter over SAVED depth maps: file handles in, read on
@@ -1088,6 +1110,7 @@ export function makeDenseOps({ rasterize }) {
     ...makeDepthMeasureOps({ rasterize }),
     computeDepthMaps,
     depthAck,
+    depthStop,
     filterDepthMaps,
     densify,
     fusePlanAnswer,

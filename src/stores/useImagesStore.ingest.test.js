@@ -255,11 +255,10 @@ describe('addImages with many photos', () => {
     const store = useImagesStore()
     const done = store.addImages(photos(3))
     for (let i = 0; i < 5; i++) await tick()
-    expect(copies.begun).toEqual([])
-    expect(reads.begun.size).toBe(0)
-    expect(opfs.writeProject).not.toHaveBeenCalled()
+    const meanwhile = [copies.begun.length, reads.begun.size, opfs.writeProject.mock.calls.length]
     answer(true)
     await Promise.all([asked, done])
+    expect(meanwhile).toEqual([0, 0, 0])
     expect(copies.begun).toHaveLength(3)
     expect(store.images.every((img) => img.meta?.width === 80)).toBe(true)
   })

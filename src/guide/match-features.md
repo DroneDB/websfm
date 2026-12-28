@@ -268,8 +268,12 @@ On a graphics card with little memory, fewer descriptors stay on it at a time, w
 time but gives the same matches. If the browser loses the graphics card, matching goes on
 with a new connection and half its memory. If the card fails for good, matching goes on
 with the same matcher on the CPU and says why and how long it will take; **Cancel** then
-offers at once to continue, which can use the GPU again. FlexGlue cannot run on the CPU:
-its pairs then fail, and a message says so.
+offers at once to continue, which can use the GPU again. After a second loss within two
+minutes, brute-force matching moves to the CPU at once, asks the browser for the card again
+after each image pair, and goes back to it when the browser gives one, with half the memory
+once more; one more loss keeps it on the CPU to its end. LightGlue stays on the CPU after
+its first graphics card error. FlexGlue cannot run on the CPU: its pairs then fail, and a
+message says so.
 
 ## Read the timing report
 After matching, the log gives wall time and the summed time of each stage (loading,

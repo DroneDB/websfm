@@ -333,8 +333,8 @@ export function createMeshTexture({
         )
       }
       // Workers that measured have their share of the mesh already, for the views they measured.
-      const { backend, gpuShare } = plan
-      const gpuPass = (of) => visibility({ ...of, useGpu: backend !== 'wasm', gpuShare })
+      const { backend } = plan
+      const gpuPass = (of) => visibility({ ...of, useGpu: backend !== 'wasm' })
       let vis = await gpuPass(plan.loaded ? { runId } : mesh)
       let lost = vis.find((v) => v.lost)
       // A first lost device: the z-buffers again on new ones, within half the memory.
@@ -366,7 +366,7 @@ export function createMeshTexture({
         leaving.units(0, V)
         leaving.back() // (as above)
         leaving.leave(lost.deviceLost ? 'device-lost' : 'gpu-failed', { again: 'yes' })
-        vis = await visibility({ ...mesh, useGpu: false, gpuShare: null })
+        vis = await visibility({ ...mesh, useGpu: false })
       }
       const gpu = vis.map((v) => v.gpu)
       // A part whose check failed went on on the CPU (workers/ops/texture.js says how far off).
@@ -464,8 +464,7 @@ export function createMeshTexture({
   }
 
   // Where the z-buffers of the visibility run. GPU and CPU do not give the same ones (the
-  // rasterisers differ along edges), so the run is never split by its own speed. The CPU's
-  // share of a split would also take the workers that feed the GPU, so no split is chosen.
+  // rasterisers differ along edges), so a work keeps the processor it was made with.
   // → planStep's plan, with `loaded`: the workers have `mesh` from the measurement.
   async function planTexture(mesh, viewShares, engine, { onLog, onMeasure }) {
     const { runId, idx, views, settings } = mesh
@@ -477,7 +476,6 @@ export function createMeshTexture({
       workers: viewShares.length,
       tilePx,
       equalResults: false,
-      split: false,
       keepsChoice: true,
       slowGpuRate: TEXTURE_TUNING.slowGpuPxPerS,
     }

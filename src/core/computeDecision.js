@@ -1,7 +1,7 @@
-// Which processor a step runs on: the GPU, the CPU (WASM), or both at once. Pure: the
-// step's work, the machine profile (machineProfile.js) and the budget go in, the decision
-// comes out, and the same inputs always give the same one. Measuring the rates is
-// rateProbe.js; a run reaches this through stores/stepDecision.js.
+// Which processor a step runs on: the GPU or the CPU (WASM). Pure: the step's work, the
+// machine profile (machineProfile.js) and the budget go in, the decision comes out, and the
+// same inputs always give the same one. Measuring the rates is rateProbe.js; a run reaches
+// this through stores/stepDecision.js.
 //
 // `work` says what the step has to do, in numbers the caller knows before it starts:
 //   units            items to process (the unit the step's rates count)
@@ -14,25 +14,21 @@
 //                    another cost are converted, and hold only near it (ratesFor)
 //   gpuTooSmall      the step's plan of the GPU memory (vramPlan.js) found no way to run there,
 //                    also in the smallest tiles
-//   ramBytes         { gpu, cpu }: what each processor's part holds in RAM
-//   equalResults     both processors give the same bytes, so the units may come from one
-//                    queue (gpuShare null) and move while the step runs; otherwise a split
-//                    has a fixed share, and no unit moves once the first has started
-//   split            false: the step cannot run both at once
+//   ramBytes         { gpu, cpu }: what the step holds in RAM on each processor
+//   equalResults     both processors give the same bytes, so the units that remain may move
+//                    to the other one while the step runs (decideAfterCheck)
 //   keepsChoice      the results differ, and a work stays on the processor it was made with:
 //                    only rates of this very work count, none converted, and the other
 //                    processor must be faster by `switchMargin`
 //   slowGpuRate      what a slow GPU does, in `unitCost.gpu` a second: how long the run can
 //                    take at the worst follows from it with nothing measured (measuringPays)
-// `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' | 'both', gpuShare }: the
-// forced processor, and the GPU's share of a forced split.
+// `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' }.
 
 import { chosenFor, entriesOf, isMeasured, reachOf, workDistance } from './machineProfile.js'
 import { COMPUTE_TUNING } from './tuning.js'
 
 export const GPU = 'webgpu'
 export const CPU = 'wasm'
-export const BOTH = 'both'
 
 export const STEPS = ['match', 'depth-full', 'depth-fast', 'ortho', 'texture', 'sift', 'fusion']
 
@@ -51,16 +47,13 @@ export const REASONS = Object.freeze({
   noRate: 'no-rate', // neither measured a rate in its time limit
   onlyRate: 'only-rate', // the other did not finish its unit in the time limit
   gpuFaster: 'gpu-faster',
+  gpuBack: 'gpu-back', // a run that began without the GPU it had lost, and then got one
   cpuFaster: 'cpu-faster',
   equalRates: 'equal-rates',
   keptChoice: 'kept-choice', // measured with another number of workers: as it was made
   withinMargin: 'within-margin', // the other is faster, but not by enough to change the result
-  splitFaster: 'split-faster',
   resultsDiffer: 'results-differ', // measured once units had started: the next run follows
 })
-
-/** Whether unit `i` of a fixed split is the GPU's: `gpuShare` of any run of units, evenly. */
-export const onGpuUnit = (i, gpuShare) => Math.floor((i + 1) * gpuShare) > Math.floor(i * gpuShare)
 
 /**
  * Whether measuring the processors can pay for this run. Without it the run goes to the GPU,
@@ -100,7 +93,6 @@ export function ratesFor(step, work, profile) {
   const here = ({ gpu, cpu }) => ({ gpu: convert(gpu, 'gpu'), cpu: convert(cpu, 'cpu') })
   return {
     ...here(entry),
-    ...(entry.both && { both: here(entry.both) }),
     ...(entry.atMost && { atMost: here(entry.atMost) }),
     ...(entry.failed && { failed: entry.failed }),
   }
@@ -137,7 +129,7 @@ function fasterOf({ gpu, cpu }, step, work, profile) {
 }
 
 /**
- * → { backend, gpuShare, workers, batch, tilePx, estimateS, atLeast, probe, reason }.
+ * → { backend, workers, batch, tilePx, estimateS, atLeast, probe, reason }.
  * `probe`: the profile has nothing on this step and measuring can pay, so this is where to
  * start and measure, not a decision (never for a forced processor).
  * `atLeast`: the estimate is a lower bound, as the unit did not finish in its time limit.
@@ -150,11 +142,14 @@ export function decide(step, work, profile, budget = {}) {
     hasCpu = processors.includes(CPU)
   if (!hasGpu && !hasCpu) throw new Error(`decide: no processor for "${step}"`)
 
-  const answer = (backend, reason, { gpuShare = null, probe = false, rate = null, bound = null } = {}) => {
+  // The processor, with what the profile knows of its speed.
+  const one = (backend, reason, { probe = false } = {}) => {
+    const side = backend === GPU ? 'gpu' : 'cpu'
+    const rate = entry?.[side] ?? null,
+      bound = entry?.atMost?.[side] ?? null
     const known = rate ?? bound
     return {
       backend,
-      gpuShare,
       workers: work.workers ?? 1,
       batch: work.batch ?? 1,
       tilePx: work.tilePx ?? null,
@@ -164,18 +159,9 @@ export function decide(step, work, profile, budget = {}) {
       reason,
     }
   }
-  // One processor, with what the profile knows of its speed.
-  const one = (backend, reason, extra) => {
-    const side = backend === GPU ? 'gpu' : 'cpu'
-    return answer(backend, reason, { rate: entry?.[side] ?? null, bound: entry?.atMost?.[side] ?? null, ...extra })
-  }
 
   // A forced processor comes first, over every estimate and size.
   const { forced = null } = budget
-  if (forced === BOTH && hasGpu && hasCpu) {
-    const share = Math.min(1, Math.max(0, budget.gpuShare ?? 0.5))
-    return answer(BOTH, REASONS.forced, { gpuShare: share })
-  }
   if (forced === GPU && hasGpu) return one(GPU, REASONS.forced)
   if (forced === CPU && hasCpu) return one(CPU, REASONS.forced)
   const unavailable = forced ? REASONS.forcedUnavailable : null
@@ -207,19 +193,6 @@ export function decide(step, work, profile, budget = {}) {
   // Too small to be measured by itself: rates that a larger run left do not change its result.
   if (!pays) return one(GPU, REASONS.smallRun)
 
-  const best = Math.max(gpu, cpu)
-  if (work.split !== false && ram.gpu + ram.cpu <= free) {
-    // The rates while both work, where they were measured; else the two single ones.
-    const both = entry.both ?? entry
-    if (both.gpu > 0 && both.cpu > 0) {
-      const rate = both.gpu + both.cpu
-      const gain = (work.splitGain ?? COMPUTE_TUNING.splitGain) - 1e-9
-      if (rate - best >= gain * best) {
-        const gpuShare = work.equalResults ? null : both.gpu / rate
-        return answer(BOTH, REASONS.splitFaster, { gpuShare, rate })
-      }
-    }
-  }
   return one(...fasterOf(entry, step, work, profile))
 }
 
@@ -239,7 +212,6 @@ export function decideAfterCheck(step, work, profile, budget, started) {
   return {
     ...next,
     backend: started,
-    gpuShare: null,
     estimateS: work.units / rate,
     atLeast: false,
     reason: REASONS.resultsDiffer,

@@ -121,6 +121,13 @@ describe('the code that measures', () => {
     expect(w.locked).toBe(false)
   })
 
+  it('ends the campaign when a run got its photos another way than the runs before', async () => {
+    const result = (photoSource) => ({ browserVersion: '150', adapter: 'x', photoSource, stages: {} })
+    const w = world({ runs: (n) => ({ result: result(n === 4 ? 'download' : 'disk') }) })
+    expect(await w.run()).toMatchObject({ state: 'failed', reason: expect.stringMatching(/campaign: photoSource/) })
+    expect(w.sides).toHaveLength(4)
+  })
+
   it('is the runner with all it imports, the sampler, and the page of each build', () => {
     const driver = fileURLToPath(new URL('../websfm/run-bench.mjs', import.meta.url))
     const names = moduleFiles([driver]).map((f) => f.split('/').at(-1))
@@ -279,25 +286,6 @@ describe('runs that fail', () => {
     const memory = world({ mode: 'memory', runs: slow })
     await memory.run()
     expect(memory.records[3].result.state).toBe('ok')
-  })
-
-  it('takes no time of an octree that was built while the project was still opening', async () => {
-    const measured = async (stage, mode, overlapSeconds) => {
-      const built = (n) => ({ seconds: 100, overlapSeconds: n === 4 ? overlapSeconds : 1 })
-      const runs = (n) => ({ result: { browserVersion: '150', adapter: 'x', stages: { octree: built(n) } } })
-      const w = world({ mode, runs })
-      w.options.plan.input = { set: 's', stage, version: 1 }
-      expect(await w.run()).toMatchObject({ state: 'done' })
-      return w.records[3].result
-    }
-    expect(await measured('octree', 'time', 30)).toMatchObject({
-      state: 'rejected-noise',
-      reason: expect.stringContaining('30.0 % of octree'),
-    })
-    expect(await measured('octree', 'time', null)).toMatchObject({ state: 'rejected-noise' })
-    // An octree of another stage's run, and a figure of memory, may have it.
-    expect((await measured('dense', 'time', 30)).state).toBe('ok')
-    expect((await measured('octree', 'memory', 30)).state).toBe('ok')
   })
 
   it('gives up after three rejected attempts', async () => {

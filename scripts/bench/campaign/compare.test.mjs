@@ -82,6 +82,23 @@ describe('compare', () => {
     expect(report.rows.some((r) => /Bytes/.test(r.metric))).toBe(false)
   })
 
+  it('says beside a time that B made fewer points or triangles', () => {
+    const made = (b) =>
+      campaign({
+        mode: 'time',
+        edit: (r) => (r.stages.depth.metrics = r.side === 'A' ? { points: 1000, triangles: 500 } : b),
+      })
+    const fewer = made({ points: 900, triangles: 500 })
+    const report = compare(fewer)
+    for (const stage of ['depth', 'total'])
+      expect(rowOf(report, stage, 'engineSeconds').fewer).toEqual([
+        { stage: 'depth', count: 'points', a: 1000, b: 900 },
+      ])
+    expect(judgeChange([fewer], { kind: 'defect' }).notes.join()).toContain('fewer depth points: 900 for 1,000')
+    const more = compare(made({ points: 1100, triangles: 500 }))
+    expect(more.rows.some((r) => r.fewer)).toBe(false)
+  })
+
   it('leaves out a block that is incomplete or spans two nights', () => {
     const records = campaign()
     expect(compare(records.slice(0, -1)).pairs).toBe(4)
@@ -183,5 +200,16 @@ describe('a change', () => {
     expect(judge([...both(faster), ...slower]).reasons.join()).toMatch(/waterbury.*worse/)
     const build = both(faster)[0].map((r) => ({ ...r, build: { contentSha256: `${r.side}2` } }))
     expect(() => judge([both({})[1], build])).toThrow(/same two builds/)
+  })
+
+  it('refuses runs that got their photos in different ways', () => {
+    const given = (photoSource, records) => records.map((r) => ({ ...r, environment: { photoSource } }))
+    const [time, memory] = both(faster)
+    // Records that name no way are of runs that downloaded them.
+    expect(() => judge([given('disk', time), memory])).toThrow(/different ways/)
+    expect(() => compare([...given('disk', memory.slice(0, 2)), ...given('download', memory.slice(2))])).toThrow(
+      /different ways/,
+    )
+    expect(judge([given('disk', time), given('disk', memory)]).verdict).toBe('accept')
   })
 })

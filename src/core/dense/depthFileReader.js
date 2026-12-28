@@ -23,7 +23,8 @@ const corrupt = (entry, what) => new Error(`Corrupt depth map ${entry.uuid}${wha
 // all of it), row-major. A missing file, or one of another size than the dimensions say (a
 // truncated write, a half-deleted project), must surface as "recompute the depth maps",
 // never as planes that fuse into a silently wrong dense cloud.
-async function readPlane(entry, key, { box, local = false, chunkBytes = limits.chunkBytes } = {}) {
+// `headed`: the head is read with the first rows, not by itself.
+async function readPlane(entry, key, { box, local = false, chunkBytes = limits.chunkBytes, headed = false } = {}) {
   const { width: W, height: H } = entry
   const plane = DEPTH_PLANES[key],
     file = entry.files?.[key]
@@ -34,13 +35,22 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
   const n = w * h * plane.per
   const out = local ? localArray(plane.T, n, { minBytes: limits.localMin }) : new plane.T(n)
   if (!n) return out
-  const decode = plane.decoder(plane.head ? await file.slice(0, plane.head).arrayBuffer() : null)
   const rowBytes = W * plane.bytes,
     rows = Math.max(1, Math.floor(chunkBytes / rowBytes))
+  let decode = null
   for (let v = v0; v <= v1; v += rows) {
     const k = Math.min(rows, v1 - v + 1)
     const from = plane.head + v * rowBytes
-    const chunk = new Uint8Array(await file.slice(from, from + k * rowBytes).arrayBuffer())
+    const start = headed && v === 0 ? 0 : from
+    const read = new Uint8Array(await file.slice(start, from + k * rowBytes).arrayBuffer())
+    decode ??= plane.decoder(
+      !plane.head
+        ? null
+        : start === 0
+          ? read.buffer.slice(0, plane.head)
+          : await file.slice(0, plane.head).arrayBuffer(),
+    )
+    const chunk = read.subarray(from - start)
     if (w === W) decode(chunk, out, (v - v0) * W * plane.per)
     else
       for (let r = 0; r < k; r++) {
@@ -48,7 +58,7 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
         decode(chunk.subarray(at, at + w * plane.bytes), out, (v - v0 + r) * w * plane.per)
       }
     // Freed now, not at the next collection: fusion reads thousands of planes.
-    chunk.buffer.transfer?.(0)
+    read.buffer.transfer?.(0)
   }
   return out
 }
@@ -84,10 +94,13 @@ export async function readDepthOnly(entry, { local = false } = {}) {
 // A map for the orthophoto: its camera and only the planes asked for. Its passes test
 // visibility against the depth, read the cost for the blends and the gate that use it, and
 // the map's own colour only where a photo is missing or the survey samples it.
+// A depth plane's head is read with its rows: the orthophoto reads thousands of planes, and
+// in its workers a read of the head alone took longer than that of the rows. The depth run's
+// reads stay as they were: how many of its planes wait to be moved follows from their pace.
 export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false } = {}) {
   return {
     ...cameraOf(entry),
-    depth: depth ? await readPlane(entry, 'depth') : null,
+    depth: depth ? await readPlane(entry, 'depth', { headed: true }) : null,
     cost: cost ? await readPlane(entry, 'cost') : null,
     rgb: rgb ? await readPlane(entry, 'rgb') : null,
   }

@@ -2,7 +2,7 @@
 // computeDecision.js chooseDepthMethod), measuring what the machine profile lacks first.
 // The profile stays in this browser (stores/stepDecision.js).
 
-import { BOTH, CPU, GPU, REASONS, chooseDepthMethod, ratesFor } from '../../core/computeDecision.js'
+import { CPU, GPU, REASONS, chooseDepthMethod, ratesFor } from '../../core/computeDecision.js'
 import { depthStep } from '../../core/dense/depthDecision.js'
 import { qualityToMaxDim } from '../../core/dense/depthMap.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
@@ -42,17 +42,8 @@ export async function chooseDepthRun({
   const { name, key } = await machineFor(info.engine, await requestGpuAdapter())
   const processors = useGpu ? [GPU, CPU] : [CPU]
   const works = { full: { ...work('full'), processors }, fast: { ...work('fast'), processors } }
-  // The debug flags; a split of GPU and CPU does not exist for depth maps (it never pays).
-  const forced = (flag) => {
-    if (FORCED[flags.force[flag]] !== BOTH) return FORCED[flags.force[flag]] ?? null
-    log(
-      `Depth maps: compute.force.${flag} = both is not built for depth maps — the processor is chosen`,
-      'warn',
-      'Dense',
-    )
-    return null
-  }
-  const budgets = { full: { forced: forced('depthFull') }, fast: { forced: forced('depthFast') } }
+  const forced = (flag) => ({ forced: FORCED[flags.force[flag]] ?? null }) // the debug flags
+  const budgets = { full: forced('depthFull'), fast: forced('depthFast') }
   let profile = knownProfile(key)
   const ratesOf = (method) => ratesFor(depthStep(method), works[method], profile)
   const pick = () => {

@@ -124,10 +124,15 @@ Fast** then saves most of the time.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new
 connection and half the graphics memory, so the maps after that can be in tiles.
-If the GPU fails for good during a run (two maps in a row, a second loss soon after the
-first, or results that disagree with the CPU's), the run goes on with the same method on
-the CPU and says why and how long it will take. **Cancel** keeps the completed maps and
-offers at once to continue, which can use the GPU again.
+If the GPU fails for good during a run (two maps in a row, or results that disagree with
+the CPU's), the run goes on with the same method on the CPU and says why and how long it
+will take. **Cancel** keeps the completed maps and offers at once to continue, which can
+use the GPU again.
+A second loss within two minutes also moves the run to the CPU at once. There the run asks
+the browser for the graphics card again after each map, and goes back to it when the
+browser gives one, with half the graphics memory once more; browsers can refuse it for a
+few minutes. A message says so each time. One more loss keeps the run on the CPU to its
+end.
 Each map is saved as soon as it is done, so the image count doesn't multiply memory.
 If the browser runs out of memory, lower the quality first.
 

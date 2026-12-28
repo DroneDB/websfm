@@ -59,6 +59,7 @@ import {
   usedBackend,
   wrongBackend,
 } from './expectation.js'
+import { filesFromDisk } from './diskPhotos.js'
 import { accountRun, mergeGpuTimes, octreeStages, stageTiming } from './accounting.js'
 import { checkFollowApp, followsApp } from './follow.js'
 import { applyPhotoVariant } from './variant.js'
@@ -163,8 +164,7 @@ const stages = String(cfg.stages ?? 'detect,match,recon')
 const opened = stages[0] === 'openproject'
 if (cfg.input) {
   if (!opened) throw new Error('input: the first stage of a run from a frozen input is openproject')
-  // The octree is built by itself while the project opens; every other stage is run.
-  if (cfg.input.stage !== 'octree' && !stages.includes(cfg.input.stage))
+  if (!stages.includes(cfg.input.stage))
     throw new Error(`input: the run of the input of ${cfg.input.stage} has no ${cfg.input.stage} stage`)
   refuseStageBudgets(cfg)
 }
@@ -692,6 +692,15 @@ try {
     else await work()
   }
 
+  // Files on disk for the URLs that the page is about to ask for; a set that the browser does not
+  // take is downloaded, and then the run counts as one with downloads.
+  const givePhotos = async (id, list) => {
+    const typed = list.map((f) => ({ ...f, type: MIME[extname(f.path).toLowerCase()] ?? 'application/octet-stream' }))
+    const { source, reason } = await filesFromDisk(page, id, typed)
+    if (reason) console.warn(`== photos: downloaded by the page, not read from disk (${reason})`)
+    if (result.photoSource !== 'download') result.photoSource = source
+  }
+
   const t0 = Date.now()
   // The project is there already: a kept profile's, or the file the first stage opens.
   const reuse = opened || (!!cfg.profile && stages[0] === 'reopen')
@@ -702,9 +711,16 @@ try {
       '== reference:',
       JSON.stringify(await page.evaluate((r) => window.bench.setReference(r), await loadReference(cfg.reference))),
     )
-  // In batches, so the page never holds the whole dataset as blobs at once.
+  // In batches, so the app gets the photos as a few drops of files and not as one.
   let added = 0
   const list = files.map((f) => ({ url: `${base}/__bench_data/${encodeURIComponent(f)}`, name: baseName(f) }))
+  // How the page got them (diskPhotos.js): records that differ in it are not comparable.
+  result.photoSource = 'none'
+  if (!reuse && list.length)
+    await givePhotos(
+      'bench-photo-files',
+      files.map((f, i) => ({ url: list[i].url, path: join(cfg.images, f) })),
+    )
   // `holdBack`: the last N images wait for the `ingestRest` stage.
   let heldBack = cfg.holdBack > 0 ? list.splice(Math.max(0, list.length - cfg.holdBack)) : []
   // Under the same crash/stall watchdog as the stages: a renderer that dies mid-ingest
@@ -778,8 +794,13 @@ try {
       console.log(`== hist footprints: ${JSON.stringify(fp)}`)
     }
     if (h.maskFiles) {
+      const masks = h.maskFiles.map((f) => ({ url: `${base}/__bench_masks/${encodeURIComponent(f)}`, name: f }))
+      await givePhotos(
+        'bench-mask-files',
+        masks.map((m) => ({ url: m.url, path: join(cfg.hist.masks, m.name) })),
+      )
       const m = await page.evaluate((x) => window.bench.importMasks(x), {
-        files: h.maskFiles.map((f) => ({ url: `${base}/__bench_masks/${encodeURIComponent(f)}`, name: f })),
+        files: masks,
         existing: cfg.hist.maskExisting,
       })
       console.log(`== hist masks: ${JSON.stringify(m)}`)
@@ -1008,7 +1029,7 @@ try {
     }
     numbers.upstream = upstream
     await waitForOctrees()
-    if (stage !== 'octree' && octreeBuilds.length)
+    if (octreeBuilds.length)
       throw new Error('the project of the input got a new octree while it opened: the input is not whole')
     await page.evaluate(() => window.bench.collect())
     await writeFile(`${outPrefix}.json`, JSON.stringify(result, null, 2))
@@ -1725,8 +1746,6 @@ try {
   }
   await closeEntry()
   const background = await addOctreeStages()
-  if (cfg.input?.stage === 'octree' && !result.stages.octree)
-    throw new Error('the project of the input got no octree while it opened')
   for (const work of later.splice(0)) await work()
   // Stages and gaps must add up to the run (accounting.js).
   const timed = Object.fromEntries(

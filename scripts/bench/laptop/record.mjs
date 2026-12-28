@@ -121,6 +121,7 @@ export function laptopRecord({
       headless: !config.headed,
       driver: state.drivers.find((d) => DRIVER_NAME[gpu].test(d.name))?.driver ?? null,
       adapter: result?.adapter ?? null,
+      photoSource: result?.photoSource ?? null,
       powerMode: done.power?.set ?? null,
       formerPowerMode: done.power?.former ?? null,
       powerModeAtEnd: done.end?.powerScheme ?? null,

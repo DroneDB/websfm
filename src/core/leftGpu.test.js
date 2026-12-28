@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { backendName, leftGpuNotice } from './leftGpu.js'
+import { backendName, backOnGpuNotice, leftGpuNotice } from './leftGpu.js'
 import { loadLanguage, render } from './i18n/index.js'
 import en from './i18n/en/leftGpu.js'
 
@@ -13,11 +13,20 @@ it('words every step and cause in every language, with a known time and without'
     { step: 'match', cause, seconds: null },
     { step: 'texture', cause, again: 'yes', seconds: 90 },
     { step: 'texture', cause, again: 'no', seconds: null },
+    { step: 'depth', cause, method: 'full', seconds: 90, returns: true },
+    { step: 'match', cause, seconds: null, returns: true },
+  ])
+  const back = ['depth', 'match'].flatMap((step) => [
+    { step, seconds: 90 },
+    { step, seconds: null },
   ])
   for (const lang of ['en', 'de']) {
     const texts = cases.map((c) => Object.values(leftGpuNotice(c)).map((m) => render(m, lang)))
     for (const text of texts.flat()) expect(text).not.toMatch(/[{}]|leftGpu\.|runTime\./)
     expect(new Set(texts.map(([, message]) => message)).size).toBe(cases.length)
+    const returned = back.map((c) => Object.values(backOnGpuNotice(c)).map((m) => render(m, lang)))
+    for (const text of returned.flat()) expect(text).not.toMatch(/[{}]|leftGpu\.|runTime\./)
+    expect(new Set(returned.map(([, message]) => message)).size).toBe(back.length)
   }
 })
 

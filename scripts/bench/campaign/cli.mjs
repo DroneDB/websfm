@@ -19,7 +19,7 @@ import { checkOut, EXP, expDir, repo } from '../lib/paths.mjs'
 import { fileHash, machine, photoList } from '../lib/record.mjs'
 import { checkSamePage, describeBuild, freeze } from './build.mjs'
 import { runCampaign } from './campaign.mjs'
-import { CLASSES, compare, judgeChange, METRICS, ratioOf } from './compare.mjs'
+import { CLASSES, compare, fewerText, judgeChange, METRICS, ratioOf } from './compare.mjs'
 import { driverHash } from './driver.mjs'
 import { createClockLock, releaseAtEnd } from './gpu-lock.mjs'
 import { changedKey, readPlan } from './plan.mjs'
@@ -219,7 +219,7 @@ function ratio(path, flags) {
   for (const r of report.rows)
     console.log(
       `${r.stage.padEnd(14)} ${r.metric.padEnd(15)} ${fixed(r.ratio)}  [${fixed(r.low)}, ${fixed(r.high)}]  ` +
-        `n=${r.pairs}  ${r.information ? 'information' : r.verdict}`,
+        `n=${r.pairs}  ${r.information ? 'information' : r.verdict}${fewerText(r)}`,
     )
   const digests = Object.entries(report.digests)
   if (digests.length) console.log(`digests: ${digests.map(([stage, state]) => `${stage} ${state}`).join(', ')}`)

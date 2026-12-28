@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { planStep } from './stepDecision.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
-import { BOTH, CPU, GPU, REASONS } from '../core/computeDecision.js'
+import { CPU, GPU, REASONS } from '../core/computeDecision.js'
 
 const at = vi.hoisted(() => ({ kept: new Map(), adapter: null }))
 vi.mock('../utils/localPrefs.js', async (original) => ({
@@ -13,7 +13,7 @@ vi.mock('../utils/localPrefs.js', async (original) => ({
 vi.mock('../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () => at.adapter }))
 
 const KEY = 'websfm.compute.machineProfile'
-const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, split: false, keepsChoice: true }
+const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, keepsChoice: true }
 const LARGE = { unitCost: { gpu: 1, cpu: 5e6 } }
 const kept = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
 
@@ -180,13 +180,11 @@ describe('planStep', () => {
   })
 
   it.each([
-    ['gpu', { backend: GPU, gpuShare: null, reason: REASONS.forced }],
-    ['cpu', { backend: CPU, gpuShare: null, reason: REASONS.forced }],
-    ['both', { backend: BOTH, gpuShare: 0.25, reason: REASONS.forced }],
+    ['gpu', { backend: GPU, reason: REASONS.forced }],
+    ['cpu', { backend: CPU, reason: REASONS.forced }],
     ['auto', { backend: GPU, reason: REASONS.noProfile }],
   ])('the flag compute.force.texture = %s', async (value, expected) => {
     setTuningOverride('compute', ['force', 'texture'], value)
-    setTuningOverride('compute', ['forceGpuShare'], 0.25)
     const { got, measure } = await plan()
     expect(got).toMatchObject(expected)
     expect(measure).toHaveBeenCalledTimes(value === 'auto' ? 1 : 0)

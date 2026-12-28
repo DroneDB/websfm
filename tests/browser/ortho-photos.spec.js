@@ -118,7 +118,7 @@ const install = async (page) => {
       tmp,
       lines,
       client,
-      prune: () => opfs.pruneLodFiles('p', new Set()),
+      prune: () => opfs.pruneLodFiles('p', () => new Set()),
       spillFolder: orthoSpillFolder,
       async run(settings) {
         lines.length = 0

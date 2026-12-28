@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   LOSS_WINDOW_MS,
+  afterLoss,
   depthCallVram,
   limitAfterLoss,
   planDepthVram,
@@ -107,5 +108,16 @@ describe('limitAfterLoss', () => {
     ['halves again once the window is past', { limitBytes: 8000, lastLossAt: -LOSS_WINDOW_MS }, 4000],
   ])('%s', (_, state, expected) => {
     expect(limitAfterLoss({ ...state, now: 2 })).toBe(expected)
+  })
+})
+
+describe('afterLoss', () => {
+  it.each([
+    ['goes on on a new device after a first loss', {}, [4000, 'device']],
+    ['waits for a GPU after a second one soon after, to go on within half again', { lastLossAt: 1 }, [4000, 'wait']],
+    ['stays on the processor after a loss of the GPU it came back to', { returned: true }, [null, 'processor']],
+  ])('%s', (_, state, expected) => {
+    const { vramBytes, next } = afterLoss({ limitBytes: 8000, ...state, now: 2 })
+    expect([vramBytes, next]).toEqual(expected)
   })
 })

@@ -6,12 +6,22 @@
 // dense cloud's previous points are hundreds of MB), the oldest dropped first. `limits`
 // [{ match(entry), keep, maxBytes }] bound one kind more tightly, steps that hold files on
 // disk (`diskBytes`): `keep` of them whatever they hold, and more only while what they all
-// hold stays within its `maxBytes`. A new edit clears the redo side, as in every editor.
+// hold stays within its `maxBytes`. `lineOf(entry)`: what a step changes. A bound of one
+// kind may drop a step between others, and those of the same line beyond it then go too:
+// undoing one of them would jump over what was dropped. A new edit clears the redo side,
+// as in every editor.
 
-export function createEditHistory({ maxEntries = 10, maxBytes = 2 ** 30, limits = [] } = {}) {
+export function createEditHistory({ maxEntries = 10, maxBytes = 2 ** 30, limits = [], lineOf = null } = {}) {
   let undo = []
   let redo = []
   const bytesOf = (list) => list.reduce((n, e) => n + (e.bytes ?? 0), 0)
+  // The step at `at` goes, and those of its line that lie further from the present (both
+  // sides hold the next step to take last).
+  function drop(list, at) {
+    const [gone] = list.splice(at, 1)
+    if (!lineOf) return
+    for (let i = at - 1; i >= 0; i--) if (lineOf(list[i]) === lineOf(gone)) list.splice(i, 1)
+  }
   function trim() {
     while (undo.length > maxEntries) undo.shift()
     while (undo.length > 1 && bytesOf(undo) + bytesOf(redo) > maxBytes) undo.shift()
@@ -22,8 +32,8 @@ export function createEditHistory({ maxEntries = 10, maxBytes = 2 ** 30, limits 
       // With no room of their own they are held to `keep` steps.
       while (most ? over(held()) : held().length > keep) {
         const i = undo.findIndex(match)
-        if (i >= 0) undo.splice(i, 1)
-        else redo.splice(redo.findIndex(match), 1)
+        if (i >= 0) drop(undo, i)
+        else drop(redo, redo.findIndex(match))
       }
     }
   }

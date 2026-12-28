@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
-import { toasts } from '../../composables/useToasts.js'
+import { shownToasts as toasts } from '../../composables/toasts.testutil.js'
 
 // A run whose clock the test moves; `pairs` end one after another, the results of those done.
 const start = (options = {}) => {
@@ -80,7 +80,11 @@ describe('createMatchProcessors', () => {
     pairs({})
     expect(run.record(null).backend).toBe('gpu+wasm')
     pairs({ onCpu: true, leftGpu: true })
-    expect(told()).toHaveLength(3)
+    expect(told().slice(1)).toEqual(['leftGpu.match.message', 'leftGpu.match.back', 'leftGpu.match.message'])
+    // A pass that detects photos again starts on the GPU that the run waited for.
+    start({ matcher: 'bruteforce' }).run.back()
+    expect(told().at(-1)).toBe('leftGpu.match.back')
+    expect(told()).toHaveLength(5)
   })
 
   it('says no time once the run is cancelled, whose pairs in flight end at once', () => {

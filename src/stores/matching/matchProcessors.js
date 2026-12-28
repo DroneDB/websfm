@@ -1,7 +1,8 @@
 // Which processor matches the pairs of a run: how many each one matched, and what is said when
-// the run leaves the GPU (stores/leftGpu.js), for every matcher. Brute force leaves it by its
-// router (gpuMatchRun.js), LightGlue in its worker (core/features/lightglue.js); FlexGlue has
-// no way on the processor, so its pairs fail, which is said once.
+// the run leaves the GPU or goes back to it (stores/leftGpu.js), for every matcher. Brute
+// force leaves it by its router (gpuMatchRun.js), LightGlue in its worker
+// (core/features/lightglue.js); FlexGlue has no way on the processor, so its pairs fail, which
+// is said once.
 //
 // The processor of a pair is on its entry, with the result it is of: `onCpu`, whether any of
 // its matching ran there. So a pair that is matched again, keeps its first result or is removed
@@ -41,9 +42,10 @@ export function createMatchProcessors({ matcher, log, results, before = '', inFl
   let failed = 0 // in a row
   let gone = false
   let left = false
-  const leave = (cause) => {
+  /** `returns`: the run goes back once the browser gives a GPU again. */
+  const leave = (cause, returns = false) => {
     left = true
-    if (!stopping()) leaving.leave(cause)
+    if (!stopping()) leaving.leave(cause, { returns })
   }
   /** A continued run did not get the GPU (gpuMatchRun.js): said where it was on it before. */
   const refused = (cause) => {
@@ -60,7 +62,7 @@ export function createMatchProcessors({ matcher, log, results, before = '', inFl
     /** The run is on the GPU again: its record does not say that it left it. */
     back() {
       left = false
-      leaving.back()
+      if (!stopping()) leaving.returned()
     },
     units(done, total) {
       if (!stopping()) leaving.units(done, total)

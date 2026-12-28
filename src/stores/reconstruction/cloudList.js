@@ -84,13 +84,15 @@ export function createCloudList({
   // Same contract as demSource — DemModal renders it, generateDem consumes it. The
   // viewer-selected one wins, then the newest: a classified cloud is a derived copy
   // made for exactly this.
+  // A cloud kept in its octree is classified where its points say so, as where it held
+  // them; a streamed one, whose every import has the attribute, where it has ground.
+  const isClassified = (c) => {
+    if (isKeptInOctree(c)) return !!c.lod.layout?.attributes?.some((a) => a.name === 'classification')
+    if (c.attributes?.classification?.length === c.count) return true
+    return !c.pos && (c.lod?.stats?.classes?.[2] ?? 0) > 0
+  }
   const groundSource = computed(() => {
-    const list = clouds.value.filter(
-      (c) =>
-        c.kind === 'dense' &&
-        c.count > 0 &&
-        (c.attributes?.classification?.length === c.count || (!c.pos && (c.lod?.stats?.classes?.[2] ?? 0) > 0)),
-    )
+    const list = clouds.value.filter((c) => c.kind === 'dense' && c.count > 0 && isClassified(c))
     if (!list.length) return null
     const pick =
       list.find((c) => c.id === mainDenseCloud.value?.id) ??

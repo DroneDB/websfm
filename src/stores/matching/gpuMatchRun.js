@@ -1,7 +1,7 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
-import { limitAfterLoss } from '../../core/vramPlan.js'
+import { afterLoss } from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
@@ -28,8 +28,12 @@ import { formatBytes } from '../../core/formatBytes.js'
 //     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
 //     a full cache drops what is used furthest ahead.
 //   • A LOST DEVICE: the run begins again on a new one with half the GPU memory
-//     (core/vramPlan.js limitAfterLoss), and the pairs it cost are matched there. After a
-//     second loss soon after, its pairs fall back as after any GPU error.
+//     (core/vramPlan.js afterLoss), and the pairs it cost are matched there. After a second
+//     loss soon after, its pairs are matched on WASM, and after each of them the browser is
+//     asked for a GPU again, without a pause or a timer and one request at a time: the run
+//     goes back to it once it gives one, within half the memory again. A loss after that
+//     keeps the run on WASM to its end, the runs inside it too. So does a browser that
+//     gives no new device after a first loss: that run waits for one as well.
 //
 // A match that the GPU answered comes back with `onGpu`.
 //
@@ -72,7 +76,15 @@ export async function createGpuMatchRun({
   limits = null,
   largest = null,
   onLoss = () => {},
-  // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`).
+  // Where lost devices left the whole matching run, shared with the runs inside it (the
+  // passes that detect photos again): `vramLimit`; `away`, on the CPU until the browser gives
+  // a GPU again; `returned`, it had done so; `ended`, it stays on the CPU. `resumed`: `away`
+  // is that of the stopped run that this one continues.
+  lostGpu = {},
+  // Hears that the run is on the GPU again, with what `client.begin` answered.
+  onBack = () => {},
+  // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`), and
+  // whether the run goes back once the browser gives a GPU again.
   onLeft = () => {},
   // Hears why the run gets no GPU at all (the same causes), which then is null.
   onRefused = () => {},
@@ -80,43 +92,74 @@ export async function createGpuMatchRun({
 }) {
   // A failure of the GPU, which Report a problem lists.
   const logFailure = (text) => log(text, 'warn', { fallback: true })
-  let vramBytes = limits?.vramBytes ?? null
+  // Without its limits (no GPU to read them from), the one that lost devices left.
+  let vramBytes = limits?.vramBytes ?? lostGpu.vramLimit ?? null
   let lastLossAt = limits?.lastLossAt ?? null
-  const begin = async () => {
+  // `again`: a run that waits for the GPU asks the browser for it now.
+  const begin = async (again = false) => {
     try {
       return await client.begin({
         runId,
         cacheBudgetBytes,
         ...(vramBytes && { vramBytes }),
         ...(largest && { largest }),
+        ...(again && { again }),
       })
     } catch (err) {
       return { ok: false, reason: err?.message ?? String(err) }
     }
   }
-  let init = await begin()
-  if (!init?.ok) {
+  if (lostGpu.ended) {
+    log('The lost GPU keeps this matching run on the CPU (WASM) to its end', 'info')
+    onRefused('device-lost')
+    return null
+  }
+  // Asking later changes nothing of this.
+  const forGood = (answer) => answer?.cause === 'too-small' || answer?.cause === 'shader'
+  // Only the first run of a continued one starts on the wait of the stopped run.
+  const resumed = lostGpu.resumed
+  lostGpu.resumed = false
+  let init = await begin(!!lostGpu.away)
+  if (!init?.ok && (!lostGpu.away || forGood(init))) {
+    lostGpu.ended = !!lostGpu.away
+    lostGpu.away = false
     logFailure(
       `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
     )
     onRefused(init?.cause ?? 'gpu-failed')
     return null
   }
-  const g = init.geometry
-  log(
-    `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
-      `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
-      `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
-      `(requested ${Math.round(cacheBudgetBytes / MiB)} MB), stored SIFT as bytes with integer dot products ` +
-      `(${init.byteDot}); ratio test and mutual nearest neighbours in JS. ` +
-      'Verification stays on WASM.',
-    'info',
-  )
-  if (init.plannedBytes)
+  let described = false
+  const describeBackend = () => {
+    if (described) return
+    described = true
+    const g = init.geometry
     log(
-      `GPU matching: planned GPU memory ${formatBytes(init.plannedBytes)}, largest buffer ${formatBytes(init.bufferBytes)}`,
+      `GPU matching: backend = WebGPU (${init.adapter}) — brute-force nearest neighbours on ${g.tileA}×${g.tileB} tiles ` +
+        `(${g.workgroup} threads, ${g.microTile} per thread, k-chunk ${g.kChunk}), ` +
+        `≤${(init.macPerDispatch / 1e9).toFixed(1)} GMAC per dispatch; descriptor cache ${Math.round(init.budgetBytes / MiB)} MB ` +
+        `(requested ${Math.round(cacheBudgetBytes / MiB)} MB), stored SIFT as bytes with integer dot products ` +
+        `(${init.byteDot}); ratio test and mutual nearest neighbours in JS. ` +
+        'Verification stays on WASM.',
       'info',
     )
+    if (init.plannedBytes)
+      log(
+        `GPU matching: planned GPU memory ${formatBytes(init.plannedBytes)}, largest buffer ${formatBytes(init.bufferBytes)}`,
+        'info',
+      )
+  }
+  let toTell = null // the answer the run is back with, until a call is sent there
+  if (init?.ok) {
+    // A GPU that an earlier part of the matching run waited for.
+    const backInThisRun = lostGpu.away && !resumed
+    lostGpu.away = false
+    describeBackend()
+    if (backInThisRun) {
+      lostGpu.returned = true
+      toTell = init
+    }
+  } else onLeft(init?.cause ?? 'no-adapter', true)
 
   const sent = new Set()
   const gates = { full: null, gate: null }
@@ -143,33 +186,96 @@ export async function createGpuMatchRun({
   let generation = 0
   let restarting = null
   let gaveUp = false
+  // What the worker holds of the descriptors and the pair list goes to the new run again.
+  const startAfresh = () => {
+    sent.clear()
+    order = lastPairs && indexPairs(lastPairs)
+    generation++
+  }
+  // The pairs are matched on the CPU until the browser gives a GPU again; `what`: why.
+  const waitForGpu = (what) => {
+    lostGpu.away = true
+    logFailure(
+      `${what}: the pairs are matched on the CPU (WASM) until the browser gives a GPU again, and there within ` +
+        `${formatBytes(vramBytes)} of GPU memory`,
+    )
+    onLeft('device-lost', true)
+  }
   const restart = async (reason) => {
     const at = now()
-    const next = limitAfterLoss({
+    const { vramBytes: half, next } = afterLoss({
       limitBytes: vramBytes,
       plannedBytes: init.plannedBytes,
       atLeastBytes: limits?.atLeastBytes,
       lastLossAt,
+      returned: !!lostGpu.returned,
       now: at,
     })
     lastLossAt = at
-    onLoss({ at, vramBytes: next })
-    if (next == null) return false
-    vramBytes = next
+    if (half) vramBytes = half
+    // A run that GPU errors took off the GPU before does not wait for it.
+    const wait = next === 'wait' && !disabledReason
+    // Before the limit is told, so that the journal gets both at once.
+    if (wait) lostGpu.away = true
+    onLoss({ at, vramBytes: half })
+    if (wait) {
+      waitForGpu(`The GPU device was lost again (${reason})`)
+      return false
+    }
+    if (next !== 'device') {
+      lostGpu.ended ||= next === 'processor'
+      disable(`the GPU device was lost again (${reason})`, 'device-lost')
+      return false
+    }
     logFailure(
-      `The GPU device was lost (${reason}): matching goes on on a new one, within ${formatBytes(next)} of GPU memory`,
+      `The GPU device was lost (${reason}): matching goes on on a new one, within ${formatBytes(half)} of GPU memory`,
     )
     await client.end({ runId }).catch(() => null)
-    init = await begin()
-    if (!init?.ok) return false
-    sent.clear()
-    order = lastPairs && indexPairs(lastPairs)
-    generation++
-    return true
+    const answer = await begin()
+    if (answer?.ok) {
+      init = answer
+      startAfresh()
+      return true
+    }
+    // A request that was refused or failed is no further loss: the run waits with the limit
+    // it has. One that a Cancel ended changes nothing.
+    if (!shouldCancel() && !disabledReason && !forGood(answer))
+      waitForGpu(`The browser gave no new GPU device (${answer?.reason ?? 'no reason given'})`)
+    return false
+  }
+  // While the run waits for the GPU: asked after each pair matched on WASM, one request at a
+  // time. The pairs under way end where they are.
+  let asking = null
+  let ended = false
+  const askAgain = () => {
+    if (!lostGpu.away || asking || ended) return
+    asking = begin(true)
+      .then((answer) => {
+        if (ended) {
+          // The request was still open as the run ended: the run it began is ended too.
+          if (answer?.ok) client.end({ runId }, { cancelled: true }).catch(() => null)
+          return
+        }
+        if (!lostGpu.away) return
+        if (answer?.ok) {
+          init = answer
+          startAfresh()
+          errorsInARow = 0
+          gaveUp = false
+          lostGpu.away = false
+          lostGpu.returned = true
+          describeBackend()
+          toTell = init
+        } else if (forGood(answer)) {
+          disable(`the GPU that the browser gives again cannot run it: ${answer.reason}`, answer.cause)
+        }
+      })
+      .finally(() => (asking = null))
   }
   const recover = async (of, reason) => {
     if (of !== generation) return true
-    if (gaveUp) return false
+    // One loss for all the calls that see it, also where no new device follows it.
+    if (gaveUp || lostGpu.away) return false
     restarting ??= restart(reason).finally(() => (restarting = null))
     const again = await restarting
     gaveUp ||= !again
@@ -199,6 +305,11 @@ export async function createGpuMatchRun({
   const disable = (reason, cause) => {
     if (disabledReason) return
     disabledReason = reason
+    // A run that waited for the GPU stops: this one is not to be used.
+    if (lostGpu.away) {
+      lostGpu.away = false
+      lostGpu.ended = true
+    }
     logFailure(`GPU matching failed: ${reason}; the rest of this run matches on the CPU (WASM)`)
     onLeft(cause)
   }
@@ -238,12 +349,14 @@ export async function createGpuMatchRun({
     hooks,
   ) {
     const o = { dim, ratioThreshold, crossCheck }
-    const cpu = () => {
+    const cpu = async () => {
       checkCancel()
-      return client.cpuMatch(descA, descB, o, hooks)
+      const res = await client.cpuMatch(descA, descB, o, hooks)
+      askAgain()
+      return res
     }
     checkCancel()
-    if (disabledReason) return await cpu()
+    if (disabledReason || lostGpu.away) return await cpu()
     // The validator of its kind: the first pair, or a later one when a check was
     // inconclusive. Its WASM match starts at once, beside its GPU call.
     let check = null
@@ -268,6 +381,10 @@ export async function createGpuMatchRun({
             ...(order && { order }),
           }
           order = null
+          if (toTell) {
+            onBack(toTell)
+            toTell = null
+          }
           const answer = await client.gpuMatch(first, hooks)
           if (!answer?.needs) return answer
           resends++
@@ -289,7 +406,11 @@ export async function createGpuMatchRun({
             `GPU matching failed on a pair: ${msg}; the pair is matched on the CPU (WASM), later failures are counted, not logged`,
           )
         }
-        if (check)
+        // A device that is waited for is no error of the pair, and a check that it cut off
+        // is made again on a later pair.
+        if (lostGpu.away) {
+          if (check) gates[kind] = null
+        } else if (check)
           disable(
             `GPU failed on its first ${kind === 'gate' ? 'subset-gate' : 'full'} match`,
             gaveUp ? 'device-lost' : 'gpu-failed',
@@ -303,7 +424,9 @@ export async function createGpuMatchRun({
           )
         const checked = check ? await check : null
         checkCancel()
-        return checked?.res ?? (await cpu())
+        if (!checked?.res) return await cpu()
+        askAgain()
+        return checked.res
       }
       // A GPU answer is used once its kind has passed the check; until then it waits for
       // the verdict, and is answered on WASM if the check failed.
@@ -364,8 +487,10 @@ export async function createGpuMatchRun({
   // that held none lives on with the run's buffers, so the run is ended there all the same
   // (computeClient matchGpuEnd).
   async function finish({ cancelled = false } = {}) {
+    // Not waited for, a request under way may never be answered, also after a Cancel.
+    ended = true
     const cache = await client.end({ runId }, { cancelled }).catch(() => null)
-    const backend = fallbacks || disabledReason ? 'gpu→wasm' : 'gpu'
+    const backend = fallbacks || disabledReason || lostGpu.away || lostGpu.returned ? 'gpu→wasm' : 'gpu'
     const parts = [
       `${counts.full} full + ${counts.gate} subset-gate ${nounFor(counts.full + counts.gate, 'match', 'matches')} on GPU`,
     ]
@@ -386,7 +511,7 @@ export async function createGpuMatchRun({
     return {
       backend,
       gpuRequested: true,
-      adapter: init.adapter,
+      adapter: init?.adapter,
       gpuMatches: { ...counts },
       fallbacks,
       firstError,
@@ -396,5 +521,5 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { plannedBytes: init.plannedBytes, setPairOrder, match, finish }
+  return { plannedBytes: init?.plannedBytes, setPairOrder, match, finish }
 }

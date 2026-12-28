@@ -34,6 +34,7 @@ import { useMatchesStore } from './useMatchesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useReconstructionStore } from './useReconstructionStore.js'
 import { useSensorsStore } from './useSensorsStore.js'
+import { DENSE_TUNING } from '../core/tuning.js'
 
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 1 }))
 vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
@@ -822,6 +823,84 @@ describe('a depth run', () => {
     // A second set would be the depth, cost and normals of every map.
     expect(Math.max(...staged)).toBeGreaterThan(0)
     expect(Math.max(...staged)).toBeLessThanOrEqual(uuids.length + 2)
+  })
+
+  // With a limit of 2 for these maps, whose journal is written after each.
+  async function withStagedLimit(run) {
+    const { stagedMapsAtLeast } = DENSE_TUNING
+    DENSE_TUNING.stagedMapsAtLeast = 1
+    try {
+      await run()
+    } finally {
+      DENSE_TUNING.stagedMapsAtLeast = stagedMapsAtLeast
+    }
+  }
+
+  it('computes no further map of the second pass while too many wait to be put in place', async () => {
+    const { root, after } = await uninterrupted()
+    let letGo
+    const held = new Promise((resolve) => (letGo = resolve))
+    const promote = opfs.promoteStagedDepthPlanes
+    vi.spyOn(opfs, 'promoteStagedDepthPlanes').mockImplementation(async (...args) => {
+      await held
+      return promote(...args)
+    })
+    const sent = []
+    stopBefore = (pass, map) => {
+      if (pass === 'geometric') sent.push(map)
+      return false
+    }
+    await withStagedLimit(async () => {
+      const running = run(await open(root))
+      try {
+        // Two maps are acknowledged, the third waits: nothing follows until the first is in
+        // place.
+        await vi.waitFor(() => expect(sent).toHaveLength(3))
+        await settled()
+        expect(sent).toHaveLength(3)
+      } finally {
+        letGo()
+        await running
+      }
+    })
+    expect(sent).toHaveLength(uuids.length)
+    expect(await contents(await open(root), root)).toEqual(after)
+  })
+
+  it('does not wait for a journal that finds no room', async () => {
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    const sent = []
+    stopBefore = (pass, map) => {
+      if (pass !== 'geometric') return false
+      sent.push(map)
+      root.disk.refuse = (name) => name === 'depth.json' && noRoom()
+      return false
+    }
+    await withStagedLimit(async () => run(await open(root)))
+    expect(sent).toHaveLength(uuids.length)
+    root.disk.refuse = null
+    discardAllPersistenceFailures()
+  })
+
+  it('stops the second pass at the first map that cannot be saved', async () => {
+    const root = memoryDirectory()
+    await prepare(await open(root))
+    vi.spyOn(opfs, 'saveStagedDepthPlane').mockRejectedValue(new Error('the disk broke'))
+    // As the worker does: no further map once its job is cancelled.
+    const cancel = vi.spyOn(workers, 'cancelRun')
+    const sent = []
+    stopBefore = (pass, map) => {
+      if (pass !== 'geometric') return false
+      if (cancel.mock.calls.length) return true
+      sent.push(map)
+      return false
+    }
+    const tab = await open(root)
+    useLog().clear()
+    await run(tab)
+    expect([sent.length, tab.recon.reconStatus]).toEqual([1, 'error'])
+    expect(useLog().entries.value.map((e) => e.message)).toContain('Depth maps failed: the disk broke')
   })
 
   it.each([

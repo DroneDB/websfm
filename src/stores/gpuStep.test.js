@@ -13,12 +13,12 @@ const at = vi.hoisted(() => ({
   measured: null,
   gpu: null,
   during: null,
-  ended: 0,
+  ended: [],
 }))
 vi.mock('../workers/computeClient.js', () => ({
   isAbort: () => false,
   runSignal: () => undefined,
-  endIdleWorkers: () => at.ended++,
+  endIdleWorkers: (which) => void at.ended.push(which),
   setGpuCaps: (caps) => at.caps.push(caps),
   gpuDescribe: async () => ({ vendor: 'v', architecture: 'a', engine: 'e', bufferBytes: 2, bindingBytes: 1 }),
   gpuProbeVram: async (limits) => {
@@ -44,8 +44,8 @@ const limits = async () => (await start()).limits
 describe('createGpuRunLimits', () => {
   beforeEach(() => {
     at.kept.clear()
-    at.probes.length = at.caps.length = 0
-    Object.assign(at, { measured: MEASURED, gpu: null, during: null, ended: 0 })
+    at.probes.length = at.caps.length = at.ended.length = 0
+    Object.assign(at, { measured: MEASURED, gpu: null, during: null })
     _resetFlagsForTests()
     _resetGpuForTests()
   })
@@ -53,7 +53,8 @@ describe('createGpuRunLimits', () => {
 
   it('measures the GPU memory once for a computer, without what idle workers hold', async () => {
     expect([(await limits()).vramBytes, (await limits()).vramBytes, at.probes.length]).toEqual([5000, 5000, 1])
-    expect(at.ended).toBe(1)
+    // Only those that hold a device: the others keep what they have loaded.
+    expect(at.ended).toEqual([{ gpuOnly: true }])
   })
 
   // What a step that needs `bytes` plans: smaller tiles, or the CPU.

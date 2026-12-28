@@ -133,6 +133,10 @@ logged an error.
 | `worse` | the whole interval is above 1, and it ends beyond the limit |
 | `not proved` | anything else, fewer pairs than planned, or no pair with both values |
 
+Beside a time, `ratio` and `verdict` name a number of points or triangles that B made fewer of
+than A (means over the pairs; the chain's line has those of every stage): a run that makes less
+can be faster for that alone.
+
 `verdict` judges a change as a whole, from a `time` and a `memory` campaign of the same two
 builds on each dataset (all folders in one command), and ends with 0 (`accept`), 1 (`reject`)
 or 2 (`not proved`). It looks at the whole chain: no loss on any dataset, a gain on one.
@@ -221,7 +225,8 @@ A `time` campaign samples only the machine (throttling, temperatures, clocks), s
 resource fields are `null`: reading a browser's memory takes a lock in the process that is
 being timed. `memory` campaigns give them; `quality` campaigns sample nothing.
 
-The record also has `driver` and `followApp`, and in `environment` the locked clock, the lowest
+The record also has `driver` and `followApp`, and in `environment` how the page got the
+photos (`photoSource`, [../README.md](../README.md#the-run-record)), the locked clock, the lowest
 and highest clock seen (`gpuClockSeenMHz`) and whether the GPU held it while it worked
 (`gpuClockHeld`).
 

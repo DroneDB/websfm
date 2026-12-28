@@ -48,15 +48,27 @@ export function planVram({ tiles = [0], items = [1], need, limits = {} }) {
 export const LOSS_WINDOW_MS = 120_000
 
 /**
- * The VRAM limit a step's run goes on with after a lost device: half of the one it had. Where
- * the computer's is not known, half of what it surely has: what the run planned, or the size
- * at which the measurement ended with room left (`atLeastBytes`), if that is more. Null when an earlier loss
- * (`lastLossAt`) is less than LOSS_WINDOW_MS old.
+ * What a run of matching or depth maps does after a lost device → { vramBytes, next }.
+ * `vramBytes`: half of the limit it had. Where the computer's is not known, half of what it
+ * surely has: what the run planned, or the size at which the measurement ended with room left
+ * (`atLeastBytes`), if that is more. `next`:
+ *  - 'device': it goes on on a new device, within that;
+ *  - 'wait': another loss (`lastLossAt`) is less than LOSS_WINDOW_MS old: it goes on on the
+ *    processor until the browser gives a GPU again, and there within that;
+ *  - 'processor': it had come back to the GPU like that (`returned`): it stays on the processor
+ *    to its end, and `vramBytes` is null.
  */
-export function limitAfterLoss({ limitBytes, plannedBytes, atLeastBytes = null, lastLossAt = null, now }) {
-  if (lastLossAt != null && now - lastLossAt < LOSS_WINDOW_MS) return null
+export function afterLoss({ limitBytes, plannedBytes, atLeastBytes = null, lastLossAt = null, returned = false, now }) {
+  if (returned) return { vramBytes: null, next: 'processor' }
   const had = limitBytes > 0 ? limitBytes : Math.max(plannedBytes, atLeastBytes ?? 0)
-  return Math.max(1, Math.floor(had / 2))
+  const soon = lastLossAt != null && now - lastLossAt < LOSS_WINDOW_MS
+  return { vramBytes: Math.max(1, Math.floor(had / 2)), next: soon ? 'wait' : 'device' }
+}
+
+/** The limit of a step that only goes on on a new device (afterLoss), or null. */
+export function limitAfterLoss(loss) {
+  const { vramBytes, next } = afterLoss(loss)
+  return next === 'device' ? vramBytes : null
 }
 
 // ── Depth maps (workers/gpu/depthMapGpu.js depthMapOnDevice) ────────────────

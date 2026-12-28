@@ -111,12 +111,12 @@ The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's 
 | `units` | match: pairs matched on the GPU and on the CPU |
 | `gpuPasses`, `gpuIdleMs` | with `measureGpu`: per kind of pass its count and GPU ms; the ms between passes (null when more than one worker ran them) |
 | `gpuPassesDropped` | how many passes could not be timed, when any: the times above are then only a part |
-| `digest` | `sha256:…` of what the stage made (below) |
+| `digest` | `sha256:…` of what the stage made (below); null with `digestError`, the reason, where none could be made |
 | `metrics` | the stage's plain numbers |
 | `content` | what a product shows, for the gate to compare: DEM heights and orthophoto and texture colours on a coarse grid of the ground, small grey patches of the orthophoto (`tests/bench/content.js`) |
 | `ok`, `error` | `ok: false` for a stage that ended and says it failed: an octree build, an import, an export without its file |
 
-and for the run `totalSeconds`, `engineSeconds` (the app's time in all stages, a time that two
+and for the run `photoSource` (below), `totalSeconds`, `engineSeconds` (the app's time in all stages, a time that two
 share counted once), `gaps` (the time in no stage, each with the stage it
 follows), `adapter`, `browserVersion`, `loggedErrors` (each line the app logged as an error,
 and each exception in the page, with the stage: the run goes on, but the gate and a campaign
@@ -131,6 +131,16 @@ inventory or hashes, since the page that would do this also hands out the build'
 wait is in the gap after the stage, so the next stage starts with the octree there. A cloud
 that is left without an octree is an `octree` stage with `ok: false`; a build that something
 stopped and the app began again is `octree-stopped`.
+
+The photos and masks of a run reach the app as files on disk, as those a user picks
+(`websfm/diskPhotos.js`; any frozen build, the page is the same): `photoSource: "disk"`. A
+file the page downloads instead is a Blob that the browser process holds in memory as long as
+the app holds the photo, up to 2 GiB, which is no part of the app's need. Where the browser
+does not take the files, the page downloads them, the run says why (`== photos:`) and the
+record says `"download"`; `"none"` is a run that adds no photo. A campaign ends when a run
+differs in it, and `ratio` and the verdict refuse such records; a record without the field
+was made with downloads. A video comes from disk in the same way, and a `.websfm` that
+`openproject` opens was always read from disk.
 
 In the app the next step of a workflow does not wait for the octree. `followApp: true` (or
 `--followApp`) runs the stages as the app does, each at once after the one before, and does
@@ -641,10 +651,9 @@ points (`demSource`) and whether the project has its octree (`octree`). It lives
 `$WEBSFM_EVAL/inputs/<set>/<stage>/v<n>/`, and a published version is never written again.
 
 The stages are `detect` (the photos alone), `match`, `recon`, `depth`, `dense`, `dem`,
-`ortho`, `mesh`, `texture` and `octree`. The octree's input is the project after the dense
-stage without its `lod/` files: the app builds the octree while it opens, and that build is
-the stage. A cloud too small for an octree has no such input: the manifest of its `dem` input
-says `octree: "none"`.
+`ortho`, `mesh` and `texture`. The octree of the dense cloud has no input of its own: it is
+part of the `dense` stage, whose run builds and times it. No input before `dem` holds one,
+and the manifests of the inputs after `dense` record its digest.
 
 ```sh
 node scripts/bench/campaign/cli.mjs freeze <tree> <build>
@@ -654,8 +663,10 @@ node scripts/bench/inputs/verify.mjs aukerman                                  #
 ```
 
 The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
-`make` runs the complete chain once without stopping and once with a project export before
-each stage, and publishes only when both give the same digest for every stage. It refuses to
+`make` first tries the run with the exports on 20 photos, and stops there if a stage gives no
+digest or a project holds what its stage must make. It then runs the complete chain once
+without stopping and once with a project export before each stage, and publishes only when
+both give the same digest for every stage. It refuses to
 start, and each export refuses to go on, when less than 200 GB would stay free. Every input
 holds the photos, because a project file has no other way to carry them. When the publication
 fails, the exports stay in the folder of the runs and no input of that version is there.
@@ -663,7 +674,7 @@ fails, the exports stay in the folder of the runs and no input of that version i
 `verify` runs each stage from its input in a new profile and compares the digest and what the
 opened project holds. It takes one version of the whole set, the highest that any stage has or
 `--version`. An input that is missing or cannot be read is a failed check and the other stages
-are still run; only the octree input of a cloud without one is left out. Its `verify.json`, in
+are still run. Its `verify.json`, in
 the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
 several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
 1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless

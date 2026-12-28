@@ -127,6 +127,27 @@ describe('computeDepthMaps, a geometric pass after the first one', () => {
   })
 })
 
+describe('computeDepthMaps of a run that the page ends early', () => {
+  it('starts no further map, and names the ones it left', async () => {
+    const ops = makeDenseOps({ rasterize })
+    const made = []
+    const emit = (ev, [a]) => {
+      if (ev !== 'map') return
+      made.push(a.uuid)
+      ops.depthStop(['t'])
+      ops.depthAck(['t'])
+    }
+    const run = { images, sparse: sparse(), settings: { ...settings, streamMaps: true, ackToken: 't' } }
+    const { result } = await ops.computeDepthMaps([run], { emit })
+    expect(result.rest.length).toBeGreaterThan(0)
+    expect([...made, ...result.rest.map((i) => images[i].uuid)].sort()).toEqual(images.map((im) => im.uuid))
+    expect(result.summary.nMaps).toBe(made.length)
+    // The token is not stopped for good.
+    const again = await ops.computeDepthMaps([{ ...run, refs: result.rest }], { emit: () => ops.depthAck(['t']) })
+    expect(again.result.rest).toBeUndefined()
+  })
+})
+
 describe('filterDepthMaps over saved maps', () => {
   const bytes = (buffer) => new Uint8Array(buffer)
 

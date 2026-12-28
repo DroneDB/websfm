@@ -3,13 +3,17 @@
 // in software (softwareAdapter.js) counts as no GPU. Reads nothing but `navigator.gpu`
 // and the worker's name, so core/features/ort.js may import it.
 //
-// Kept for good: a browser without the API, and a software adapter. An empty answer is
-// not: a first request can come back empty while the browser's GPU process starts.
+// Kept: a browser without the API for good, and a software adapter until a run asks `again`.
+// An empty answer is not: a first request can come back empty while the browser's GPU
+// process starts.
 
 import { isSoftwareRenderer } from './softwareAdapter.js'
 
 // An empty answer is asked again after these pauses: three requests within 3 s.
 const PAUSES_MS = [500, 1500]
+// How long a request made after a lost device is waited for (device.js): as long as the
+// pauses of those three requests together.
+export const ANSWER_LIMIT_MS = PAUSES_MS.reduce((a, b) => a + b)
 // Then "no adapter" stands this long, after which one request asks again.
 export const RETRY_AFTER_MS = 30_000
 // The mark in a worker's name by which the page says that it found no adapter.
@@ -20,6 +24,14 @@ const NO_ADAPTER = 'no-gpu-adapter'
 let missedAt = globalThis.name?.endsWith?.(NO_ADAPTER) ? -Infinity : null
 let softwareOnly = false
 let inFlight = null
+
+/** What `answer` gives, or `late` where it has not within ANSWER_LIMIT_MS; it is not given
+ *  up, and still comes to whoever holds `answer`. */
+export function withinLimit(answer, late) {
+  let timer
+  const limit = new Promise((resolve) => (timer = setTimeout(resolve, ANSWER_LIMIT_MS, late)))
+  return Promise.race([answer, limit]).finally(() => clearTimeout(timer))
+}
 
 /** The name of a new worker: `name`, marked when this realm found no adapter. */
 export const workerName = (name) => (missedAt === null ? name : `${name} ${NO_ADAPTER}`)
@@ -53,12 +65,18 @@ async function ask(now) {
  * @param {object} [options]
  * @param {boolean} [options.allowSoftware]  take a software adapter too, for a check that
  *        runs a kernel on one; never from a stored setting
+ * @param {boolean} [options.again]  ask now, once, whatever was found before: a run that lost
+ *        its device waits for the browser to give one again
  * @param {() => number} [options.now]
  */
-export async function requestGpuAdapter({ allowSoftware = false, now = Date.now } = {}) {
-  if (!globalThis.navigator?.gpu || (softwareOnly && !allowSoftware)) return null
+export async function requestGpuAdapter({ allowSoftware = false, again = false, now = Date.now } = {}) {
+  if (!globalThis.navigator?.gpu || (softwareOnly && !allowSoftware && !again)) return null
+  // As where the page said that it found none: one request, with no pauses.
+  if (again) missedAt = -Infinity
   if (missedAt !== null && now() - missedAt < RETRY_AFTER_MS) return null
-  inFlight ??= ask(now).finally(() => (inFlight = null))
-  const adapter = await inFlight
+  // One made `again` is a request of its own, which its caller holds (device.js): one that is
+  // never answered is shared with nobody.
+  const asking = again ? ask(now) : (inFlight ??= ask(now).finally(() => (inFlight = null)))
+  const adapter = await asking
   return adapter && (allowSoftware || !isSoftwareRenderer(adapter)) ? adapter : null
 }

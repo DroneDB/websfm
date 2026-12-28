@@ -49,6 +49,24 @@ describe('requestGpuAdapter', () => {
     expect(await answer(helper, { allowSoftware: true })).toBe(adapter)
   })
 
+  it('asks once and at once for a run that waits for its GPU, whatever was found before', async () => {
+    vi.useFakeTimers()
+    const software = { info: { architecture: 'swiftshader' } }
+    const helper = await realm([null, null, null, null, software, gpu])
+    expect(await answer(helper)).toBeNull() // three requests, after which "none" stands
+    // No timer is run: no pause and no hold-off.
+    for (const found of [null, null, gpu]) expect(await helper.requestGpuAdapter({ again: true })).toBe(found)
+    expect(helper.requestAdapter).toHaveBeenCalledTimes(6)
+  })
+
+  it('makes a request made again its own, so that one never answered holds no later one', async () => {
+    vi.useFakeTimers()
+    const helper = await realm([new Promise(() => {}), gpu])
+    helper.requestGpuAdapter({ again: true })
+    expect(await helper.requestGpuAdapter({ again: true })).toBe(gpu)
+    expect(helper.requestAdapter).toHaveBeenCalledTimes(2)
+  })
+
   it('lets the workers of a page that found no adapter ask once', async () => {
     vi.useFakeTimers()
     const page = await realm([null])

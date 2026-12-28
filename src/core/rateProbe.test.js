@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { measureStep, rateEntry, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
+import { rateEntry, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
 
 // A clock the units move themselves, and a time limit that passes only when a unit moved
 // the clock past it (or never ends).
@@ -60,34 +60,11 @@ describe('rates', () => {
 
   it('gives no rate of 0, which a kept profile cannot hold', () => {
     const none = rateOf([done(10)], { units: 0 })
-    expect(rateEntry({ gpu: none, cpu: { rate: 5 }, both: { gpu: none, cpu: none } })).toEqual({
+    expect(rateEntry({ gpu: none, cpu: { rate: null, atMost: 1 } })).toEqual({
       gpu: null,
-      cpu: 5,
-      both: { gpu: null, cpu: null },
+      cpu: null,
+      atMost: { cpu: 1 },
     })
-  })
-
-  it('measures each processor alone, then both at once', async () => {
-    const t = fakeTime()
-    let running = 0
-    // Alone 10 and 100 ms; a unit that starts while the other runs takes twice as long.
-    const unit = (ms) => async () => {
-      const shared = running++ > 0 ? 2 : 1
-      await null
-      t.advance(ms * shared)
-      running--
-    }
-    const entry = await measureStep({ gpu: unit(10), cpu: unit(100) }, t.options)
-    expect(entry.gpu).toBe(100)
-    expect(entry.cpu).toBe(10)
-    expect(entry.both.gpu).toBeGreaterThan(0)
-    expect(entry.both.cpu).toBeLessThan(entry.cpu)
-  })
-
-  it('gives a processor over its limit no rate and no part in a split', async () => {
-    const t = fakeTime()
-    const entry = await measureStep({ gpu: () => t.advance(10), cpu: () => t.advance(5000) }, t.options)
-    expect(entry).toEqual({ gpu: 100, cpu: null, atMost: { cpu: 1 } })
   })
 
   it('grows the unit until it takes long enough to be timed', async () => {

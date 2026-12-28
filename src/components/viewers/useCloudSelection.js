@@ -2,12 +2,13 @@
 // and what is done with a selection (delete, keep only, assign a class). `view` reads
 // the viewer's renderer state live; `cloudLayers` is its layer map.
 import * as THREE from 'three'
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { gesture } from '../../core/help/shortcuts.js'
 import { useViewerSettings } from '../../composables/useViewerSettings.js'
 import { resolveCloudStyle } from '../../core/products/cloudStyle.js'
 import { screenSelectMask, maskIndices } from '../../core/products/screenSelect.js'
 import { disposeObject } from './threeResources.js'
+import { holdCloudArrays } from '../../stores/reconstruction/cloudLod.js'
 
 export function useCloudSelection({ view, container, cloudLayers, pointerPx, requestRender, emit, onEditPending }) {
   const { pointSize } = useViewerSettings()
@@ -28,6 +29,24 @@ export function useCloudSelection({ view, container, cloudLayers, pointerPx, req
   const drawShape = ref(null) // { kind, points:[x,y,…] } in container px, for the SVG
   const selections = new Map() // cloudId → { mask, selected, pos, overlay }
   let drawing = null // { op, startX, startY, pts }
+
+  // A mask answers for the points by their place in the arrays, so no cloud lets its
+  // arrays go while one can be drawn or waits (cloudLod.js).
+  let letArraysGo = null
+  const releaseArrays = () => {
+    letArraysGo?.()
+    letArraysGo = null
+  }
+  watch(
+    () => !!selectTool.value || selectionCount.value > 0,
+    (selecting) => {
+      if (selecting) letArraysGo ??= holdCloudArrays()
+      else releaseArrays()
+    },
+    // In the same turn: a build may end before the view's next update.
+    { flush: 'sync' },
+  )
+  onScopeDispose(releaseArrays)
 
   // A streamed cloud (no points in memory) is selectable through its octree layer: its
   // selection is the shapes drawn, replayed on every point by the edit.

@@ -24,8 +24,9 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
+import { READ_PIECE_BYTES } from '../../core/lod/reader.js'
 import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
-import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
+import { isKeptInOctree, positionArray, tooLargeToDrawWhole } from '../../core/lod/streamed.js'
 import {
   LOD_MIN_POINTS,
   CHUNK_MAX,
@@ -112,8 +113,30 @@ function held(id) {
  */
 export const holdLodBuilds = ({ stop = false } = {}) => takeHold({ around: true, stop })
 
+// Holds on the arrays of the clouds: while a view works on points by their place in them
+// (a selection being drawn), no cloud lets its arrays go into its octree. Builds go on.
+const arrayHolds = shallowRef(0)
+/** Take such a hold; → the function that lets it go. */
+export function holdCloudArrays() {
+  arrayHolds.value++
+  let holding = true
+  return () => {
+    if (holding) arrayHolds.value--
+    holding = false
+  }
+}
+
 // `promise`, or the running run's Cancel (an AbortError) if that comes first.
 const untilCancelled = (promise, signal = runSignal()) => untilAborted(promise, signal)
+
+// The pieces of its data file that a whole read of an octree (readCloudPoints) holds at once.
+// `pieceBytes`, what each worker takes in one read: its share of `room`, what a budget leaves
+// beside the arrays read, at most READ_PIECE_BYTES; 0: node by node, one node at a time.
+// `bytes`, all of them together: never more than the file.
+export function readPieces(lod, room) {
+  const pieceBytes = Math.max(0, Math.min(READ_PIECE_BYTES, Math.floor(room / POOL_SIZE)))
+  return { pieceBytes, bytes: Math.min(POOL_SIZE * pieceBytes, lod.dataBytes ?? Infinity) }
+}
 
 export function createCloudLod({
   clouds,
@@ -206,11 +229,16 @@ export function createCloudLod({
     return opfs.pruneLodFiles(pid, keptLodFiles, { building: building.size > 0 })
   }
 
-  // A computed dense cloud is kept in its octree alone once that holds its points, normals
-  // included: its arrays are let go, and what needs them reads them for as long as it runs
+  // A dense cloud WebSfM made (computed, or edited, classified or merged from computed
+  // ones) is kept in its octree alone once that holds its points, normals included: its
+  // arrays are let go, and what needs them reads them for as long as it runs
   // (withCloudPoints). So a product is made from the same points however long ago the
-  // cloud was: never from the arrays the fusion handed over.
-  const toBeKept = (c) => c.kind === 'dense' && !c.imported && !c.derived && !!c.pos && c.count > 0 && !!projectId()
+  // cloud was: never from the arrays it was made with. An import keeps its arrays, and so
+  // does a cloud whose positions are doubles, which the octree would round: what is made
+  // from an import (a merge with one too), and a cloud transformed or aligned, which may
+  // be in the coordinates of a reference system.
+  const toBeKept = (c) =>
+    c.kind === 'dense' && !c.imported && !!c.pos && !(c.pos instanceof Float64Array) && c.count > 0 && !!projectId()
 
   const octreeHolds = (c) =>
     !!c.lod &&
@@ -227,6 +255,26 @@ export function createCloudLod({
     delete cloud.attributes
     cloud.keptInOctree = true
   }
+  // The clouds whose octree was built while a view held the arrays: only those let them
+  // go later, their files just written (one of an earlier session is not taken on trust).
+  const waitingToLetGo = new WeakSet() // the records
+  // The cloud's octree takes the place of its arrays now, or once no view holds them. One
+  // too large to be drawn whole is not held: nothing is drawn on its arrays, and it can be
+  // selected only on its octree once they are gone. → whether it did now
+  function letGoOfArrays(cloud) {
+    if (!toBeKept(cloud) || !octreeHolds(cloud)) return false
+    if (arrayHolds.value && !tooLargeToDrawWhole(cloud)) {
+      waitingToLetGo.add(toRaw(cloud))
+      return false
+    }
+    release(cloud)
+    return true
+  }
+  watch(arrayHolds, (holding) => {
+    if (holding) return
+    const waited = clouds.value.filter((c) => waitingToLetGo.delete(toRaw(c)))
+    if (waited.map(letGoOfArrays).includes(true)) save()
+  })
 
   // → whether the cloud is now kept in its octree: its octree built, or waited for, and its
   // arrays let go. It keeps them where no octree can be had (no saved project, a build that
@@ -532,7 +580,7 @@ export function createCloudLod({
       cloud.lod = markRaw({ ...meta, cloudCreatedAt: cloud.createdAt ?? null })
       // Only an octree that holds all the cloud has takes its place.
       if (toBeKept(cloud)) {
-        if (octreeHolds(cloud)) release(cloud)
+        if (octreeHolds(cloud)) letGoOfArrays(cloud)
         else unbuildable.add(cloud)
       }
       await save()
@@ -785,10 +833,16 @@ export function createCloudLod({
       running = false
     }
   }
-  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, as
-  // one whose build was cut off or failed in an earlier session, to be kept in its octree.
-  const needsOctree = (c) =>
-    c.kind === 'dense' && !c.lod && !!c.pos && (c.count >= LOD_MIN_POINTS || (toBeKept(c) && !unbuildable.has(c)))
+  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, to
+  // be kept in its octree: one whose build was cut off or failed in an earlier session, or
+  // whose project closed while a view held them. The octree such a cloud came with is not
+  // taken on trust: it gets a new one.
+  const needsOctree = (c) => {
+    if (c.kind !== 'dense' || !c.pos) return false
+    const toKeep = toBeKept(c) && !unbuildable.has(c)
+    if (c.lod) return toKeep && !waitingToLetGo.has(toRaw(c))
+    return toKeep || c.count >= LOD_MIN_POINTS
+  }
   watch(
     () => clouds.value.map((c) => (c.lod ? null : c.count)),
     () => {
@@ -844,24 +898,28 @@ export function createCloudLod({
     [...reading].reduce((sum, r) => ({ bytes: sum.bytes + r.bytes, pool: sum.pool + r.pool }), { bytes: 0, pool: 0 }),
   )
 
+  function holdBytes(bytes, pool) {
+    const held = { bytes, pool }
+    reading.add(held)
+    return () => reading.delete(held)
+  }
+
   // Holds `bytes` of arrays about to be made before a step, refused where they do not fit
-  // beside what the tab holds; → the function that lets them go. Shared arrays are outside
-  // the tab's ArrayBuffer pool.
+  // beside what the tab holds; → { release: lets them go, room: what the budget leaves beside
+  // them }. Shared arrays are outside the tab's ArrayBuffer pool.
   function reserveRead(bytes) {
     const { memBudgetBytes, ramBudgetBytes } = stepSettings()
     const shared = bigArrayCaps().shared
     const available = shared ? ramBudgetBytes : memBudgetBytes
     if (bytes > available) throw userError(memoryRefusal('points', bytes, available, 'budget'))
-    const held = { bytes, pool: shared ? 0 : bytes }
-    reading.add(held)
-    return () => reading.delete(held)
+    return { release: holdBytes(bytes, shared ? 0 : bytes), room: available - bytes }
   }
 
   // Every point of a cloud's octree in memory, in the order of its nodes, read on the
   // pool: each worker a run of nodes into its part of the same shared arrays (copied in
   // by this thread where an array is not shared). `want` as for holdCloudPoints.
-  // → { count, pos, col, nrm, attributes }
-  async function readCloudPoints(cloud, want) {
+  // `pieceBytes`: of readPieces. → { count, pos, col, nrm, attributes }
+  async function readCloudPoints(cloud, want, pieceBytes) {
     const pid = projectId()
     if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
     const lod = JSON.parse(JSON.stringify(cloud.lod))
@@ -880,9 +938,12 @@ export function createCloudLod({
     // Every run ends before an error goes on: none still writes into the arrays.
     const done = await Promise.allSettled(
       runs.map(async (run, worker) => {
-        const into = shared ? pointRange(points, run) : null
-        const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide, layout }, { worker })
-        if (!shared) putPoints(points, part, run.at)
+        const into = shared ? points : null
+        const input = { lod, data, hierarchy, run, into, wide, layout, pieceBytes }
+        const part = await workerReadLodRun(input, { worker })
+        if (!shared)
+          for (const node of run.nodes)
+            putPoints(points, pointRange(part, { at: node.own, count: node.count }), node.at)
       }),
     )
     const failed = done.find((r) => r.status === 'rejected')
@@ -928,12 +989,19 @@ export function createCloudLod({
     const pid = projectId()
     const held = [] // the releases of what their arrays take
     const bytesOf = (cloud) => cloud.count * pointBytes(partLayout(cloud.lod.layout, want), positionsOf(cloud, want))
-    async function read() {
+    let left = 0 // what the budget leaves beside the arrays held here
+    // `room`: that of the run's step, where the step holds the arrays.
+    async function read(room = left) {
       const copies = new Map() // the cloud → it with its arrays
       for (const cloud of wanted) {
         const raw = toRaw(cloud)
         const t0 = performance.now()
-        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud, want)
+        const pieces = readPieces(cloud.lod, room)
+        // Held while the read goes on alone: held for the whole run, they would come out of
+        // what its step may plan.
+        const release = want.heldByStep ? null : holdBytes(pieces.bytes, pieces.bytes)
+        const points = await readCloudPoints(cloud, want, pieces.pieceBytes).finally(() => release?.())
+        const { count, pos, col, nrm, attributes } = points
         // No attributes are no `attributes`, as on a cloud that has its arrays.
         copies.set(raw, {
           ...toRaw(cloud),
@@ -956,7 +1024,12 @@ export function createCloudLod({
       return (cloud) => copies.get(toRaw(cloud)) ?? asTaken(cloud)
     }
     try {
-      if (!want.heldByStep) for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
+      if (!want.heldByStep)
+        for (const cloud of wanted) {
+          const { release, room } = reserveRead(bytesOf(cloud))
+          held.push(release)
+          left = room
+        }
       return await run(read)
     } catch (err) {
       showRefusal(err)
@@ -1152,13 +1225,21 @@ export function createCloudLod({
     )
   }
 
-  // An edit of a streamed cloud (core/lod/transform.js): its points go through the
-  // edit into a new octree, and so a NEW streamed cloud, as every edit is non-destructive.
-  // mode 'crop' (invert) | 'mask' | 'classify' | 'filter' | 'classify-ground'. → the cloud, or null
-  async function editStreamedCloud(source, { mode, settings = {}, name }, onProgress) {
+  // An edit of a cloud in its octree (core/lod/transform.js): its points go through the
+  // edit into a new octree. mode 'crop' (invert) | 'mask' | 'classify' | 'filter' |
+  // 'classify-ground' | 'transform'.
+  // `refines`: the result is the source itself with its new points: its record, with a new
+  // generation (what was made from it is outdated). Else a new cloud beside it, as every
+  // other edit is non-destructive.
+  // `added(cloud, replaced)`: what else changes with it (its source hidden, its undo step),
+  // done in the same turn, before it is saved: a view that saw the two apart would take the
+  // result of an edit for a new import and move the camera (core/products/editFraming.js).
+  // → the cloud; undefined where no point would be left (said, and nothing changes); null
+  // where it could not be made.
+  async function editStreamedCloud(source, { mode, settings = {}, name, refines = false, added = null }, onProgress) {
     const pid = projectId()
     if (!source?.lod || !pid) return null
-    const id = makeCloudId()
+    const id = refines ? source.id : makeCloudId()
     const fileName = `${id}-${Date.now().toString(36)}`
     startBuilding(fileName)
     try {
@@ -1198,24 +1279,41 @@ export function createCloudLod({
         log(`Cloud edit: "${name}" was not added — its project was closed while the edit ran`, 'warn', 'Products')
         return null
       }
-      const cloud = {
-        id,
-        name,
-        kind: 'dense',
-        createdAt: Date.now(),
-        derived: true,
-        basedOn: [stampOf(source)],
-        ...(source.imported ? { imported: true } : {}),
-        ...(source.keptInOctree ? { keptInOctree: true } : {}),
-        cameras: markRaw(new Map()),
-        count: meta.points,
-        pos: null,
-        col: null,
-        lod: markRaw(meta),
-        ...(source.style ? { style: JSON.parse(JSON.stringify(source.style)) } : {}),
+      if (!meta.points) {
+        await discard(dir, meta)
+        log('Cloud edit: the result is empty — nothing was added', 'warn', 'Products')
+        return undefined
       }
-      clouds.value.push(cloud)
+      const points = { createdAt: Date.now(), count: meta.points, pos: null, col: null, lod: markRaw(meta) }
+      let cloud, replaced
+      if (refines) {
+        // As it is now: renamed or restyled while the edit ran, or removed.
+        const at = clouds.value.findIndex((c) => c.id === source.id)
+        if (at < 0) {
+          await discard(dir, meta)
+          log('Selection edit: the cloud was removed while the edit ran', 'warn', 'Products')
+          return undefined
+        }
+        replaced = clouds.value[at]
+        clouds.value.splice(at, 1, { ...toRaw(replaced), ...points })
+        cloud = clouds.value[at]
+      } else {
+        clouds.value.push({
+          id,
+          name,
+          kind: 'dense',
+          derived: true,
+          basedOn: [stampOf(source)],
+          ...(source.imported ? { imported: true } : {}),
+          ...(source.keptInOctree ? { keptInOctree: true } : {}),
+          cameras: markRaw(new Map()),
+          ...points,
+          ...(source.style ? { style: JSON.parse(JSON.stringify(source.style)) } : {}),
+        })
+        cloud = clouds.value.at(-1)
+      }
       selectedCloudId.value = cloud.id
+      added?.(cloud, replaced)
       await save()
       return cloud
     } finally {

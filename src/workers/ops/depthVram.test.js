@@ -21,7 +21,7 @@ function start({ gpu = { vramBytes: 8192 * MiB }, limits = {}, holds } = {}) {
     gpu,
     map: { ...map, holds },
     tilePx: 0,
-    emit: (ev, [a]) => events.push([ev, a]),
+    emit: (ev, args) => events.push([ev, ...args]),
     now: () => at,
   })
   vram.fit()
@@ -47,7 +47,7 @@ describe('createDepthVram', () => {
   it('leaves the GPU for the lost device where half of its memory holds no tile', () => {
     const { vram, bk, events } = start({ gpu: { vramBytes: 120 * MiB } })
     expect([vram.lost({ loss: {} }), bk.backend, bk.gpuFallbacks]).toEqual([true, undefined, 1])
-    expect(events.filter(([ev]) => ev === 'leftGpu')).toEqual([['leftGpu', 'device-lost']])
+    expect(events.filter(([ev]) => ev === 'leftGpu')).toEqual([['leftGpu', 'device-lost', false]])
   })
 
   it('takes no tile in which the maps do not fit the memory budget', () => {
@@ -56,8 +56,11 @@ describe('createDepthVram', () => {
     expect(vram.tilePx).toBe(768)
   })
 
-  it('halves the limit at a lost device, once for the maps under way, not at a second loss soon after', () => {
-    const { vram, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
+  const leftOf = (events) => events.filter(([ev]) => ev === 'leftGpu').map(([, ...args]) => args)
+  const limitsOf = (events) => events.filter(([ev]) => ev === 'gpuLoss').map(([, e]) => e.vramBytes)
+
+  it('halves the limit at a lost device, once for the maps under way, and leaves the GPU at a second loss soon after', () => {
+    const { vram, bk, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
     const loss = {}
     const { plan } = vram
     expect([vram.lost({ loss }), vram.lost({ loss }), vram.vramBytes]).toEqual([true, true, 1024 * MiB])
@@ -66,15 +69,36 @@ describe('createDepthVram', () => {
     expect(vram.plan).toEqual({ state: null, alone: true })
     expect(vram.plan).not.toBe(plan)
     later(1000)
-    const second = vram.plan
-    expect(vram.lost({ loss: {} })).toBe(false)
-    // A map that still tries the GPU is not held to the device that is gone.
-    expect(vram.plan).toEqual({ state: null, alone: true })
-    expect(vram.plan).not.toBe(second)
-    expect(vram.vramBytes).toBe(1024 * MiB)
+    const second = {}
+    // Computed again on the CPU, at once; the run waits for a GPU, then within half again.
+    expect([vram.lost({ loss: second }), vram.lost({ loss: second }), bk.backend]).toEqual([true, true, undefined])
+    expect([leftOf(events), limitsOf(events), bk.gpuFallbacks]).toEqual([
+      [['device-lost', true]],
+      [1024 * MiB, 512 * MiB],
+      1,
+    ])
+  })
+
+  // Maps under way when the browser gives no new device: their errors name no loss.
+  it('halves no further where the browser gives no new device after a loss: the run waits', () => {
+    const { vram, bk, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
+    const loss = {}
+    vram.lost({ loss })
+    vram.lost({ loss })
+    later(1000)
+    expect([vram.lost({}), vram.lost({}), bk.backend, bk.gpuFallbacks]).toEqual([true, true, undefined, 1])
+    expect([leftOf(events), limitsOf(events), vram.vramBytes]).toEqual([
+      [['device-lost', true]],
+      [1024 * MiB],
+      1024 * MiB,
+    ])
+  })
+
+  it('stays on the CPU after a loss of the GPU that the run came back to, however late', () => {
+    const { vram, bk, later, events } = start({ gpu: { vramBytes: 1024 * MiB, returned: true } })
     later(LOSS_WINDOW_MS)
-    expect(vram.lost({ loss: {} })).toBe(true)
-    expect(events.filter(([ev]) => ev === 'gpuLoss').map(([, e]) => e.vramBytes)).toEqual([1024 * MiB, null, 512 * MiB])
+    expect([vram.lost({ loss: {} }), bk.backend]).toEqual([true, undefined])
+    expect([leftOf(events), limitsOf(events)]).toEqual([[['device-lost', false]], [null]])
   })
 
   // The size at which the measurement ended is no limit, but the GPU surely has it.

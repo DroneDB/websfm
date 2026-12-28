@@ -367,9 +367,13 @@ export const useMatchesStore = registerProjectStore(
       writing = Promise.resolve().then(() => writeAll(projectId))
       return writing
     }
-    const waitingForSave = []
-    /** When the matches are next on disk, by a Retry or a later save. */
-    const nextSaved = () => new Promise((resolve) => waitingForSave.push(resolve))
+    const waitingForSave = [] // { take, taken, resolve }
+    /**
+     * When the matches are next on disk, by a Retry or a later save. `take()` is called as
+     * that write reads the matches, and what it says of them is the answer: the matches can
+     * change again while they are written. Undefined where the write had read them already.
+     */
+    const nextSaved = (take) => new Promise((resolve) => waitingForSave.push({ take, resolve }))
     async function writeAll(projectId) {
       try {
         do {
@@ -379,6 +383,7 @@ export const useMatchesStore = registerProjectStore(
           if (projectId !== projects.currentProjectId) return false
           const version = heavyVersion
           const pairs = [...matchStore.value.values()].filter(persistable)
+          for (const waiting of waitingForSave) waiting.taken = waiting.take?.()
           // Never an empty document over one that could not be read (restore).
           if (projectId === unreadableProjectId && !pairs.length) break
           const reuse =
@@ -413,7 +418,7 @@ export const useMatchesStore = registerProjectStore(
             await adoptCommit(projectId, res.files, layout)
           }
         } while (saveAgain)
-        for (const resolve of waitingForSave.splice(0)) resolve()
+        for (const { resolve, taken } of waitingForSave.splice(0)) resolve(taken)
         return true
       } finally {
         writing = null // with the last look at saveAgain: a save asked for now is a new one

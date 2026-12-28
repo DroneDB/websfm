@@ -12,9 +12,10 @@ import { isAsking } from '../../utils/storageFull.js'
 /**
  * `reads`: Map of each map that the pass makes (uuid) to the uuids of its sources; a map that
  * is final already is none of them. `promote(uuids, keys)` moves staged planes into place.
- * → { release(stored), settled() }. `release` takes the uuids that the journal on disk
- * lists and settles once what that frees is in place, one call after another; `settled` once
- * every call made so far has ended.
+ * → { release(stored), settled(), placed() }. `release` takes the uuids that the journal on
+ * disk lists and settles once what that frees is in place, one call after another; `settled`
+ * once every call made so far has ended; `placed` is the number of maps whose own planes are
+ * in place.
  */
 export function createFirstPassRelease({ reads, promote }) {
   const releasedOwn = new Set(),
@@ -36,5 +37,5 @@ export function createFirstPassRelease({ reads, promote }) {
     last = next.catch(() => {})
     return next
   }
-  return { release, settled: () => last }
+  return { release, settled: () => last, placed: () => releasedOwn.size }
 }

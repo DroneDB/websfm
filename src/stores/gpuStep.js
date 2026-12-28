@@ -41,6 +41,7 @@ const least = (...sizes) => {
  *    after);
  *  - `keep(vramBytes, save)` for a step with a journal: the limit the journal holds, which
  *    counts where it is the lower one, and where a lower one is written.
+ * `again` of the options: the run waits for the GPU that it lost (gpu/device.js).
  * `holdsState` of the options: the step's workers already hold a part of it. `probe` false:
  * only what is kept, nothing is measured.
  */
@@ -101,7 +102,7 @@ export async function createGpuRunLimits(options) {
  * one the step runs on.
  */
 async function findGpu(options) {
-  const { useGpu, log, source, worker = 0 } = options
+  const { useGpu, log, source, worker = 0, again = false } = options
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING)
   const bytes = (mib) => (mib > 0 ? mib * MiB : null)
   const buffer = bytes(flags.gpuBufferMiB),
@@ -115,7 +116,7 @@ async function findGpu(options) {
   if (!useGpu) return null
   let info
   try {
-    info = await gpuDescribe({ worker })
+    info = await gpuDescribe({ worker, again })
   } catch (err) {
     // The step goes on with its own checks: it is only planned without the limits.
     if (isAbort(err)) throw err
@@ -201,10 +202,10 @@ async function measurements(info, options) {
 }
 
 // One measurement, or null where it says nothing of the GPU (core/vramProbe.js). Idle workers
-// go first: their devices and model sessions hold GPU memory.
+// with a device go first: what they made on it holds GPU memory.
 async function probe({ kind, log, source, worker = 0, limitS, holdsState = false }) {
   if (holdsState) endIdleBesideSteps()
-  else endIdleWorkers()
+  else endIdleWorkers({ gpuOnly: true })
   const ceilingBytes = CEILING_BYTES[kind] ?? CEILING_BYTES.other
   if (kind !== 'dedicated') holdMemory(PROBE, { vram: ceilingBytes })
   const from = performance.now()

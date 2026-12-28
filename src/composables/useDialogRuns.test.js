@@ -10,6 +10,8 @@ const jobs = vi.hoisted(() => ({
   tool: vi.fn(),
   video: vi.fn(),
 }))
+const roomForRun = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('./useStorageForecast.js', () => ({ useStorageForecast: () => ({ roomForRun }) }))
 vi.mock('./useDemCoregistration.js', () => ({ useDemCoregistration: () => ({ run: jobs.coregister }) }))
 vi.mock('./useProjectMerge.js', () => ({ useProjectMerge: () => ({ importProjectInto: jobs.importProject }) }))
 vi.mock('./useDetectTargets.js', () => ({ useDetectTargets: () => ({ run: jobs.targets }) }))
@@ -73,4 +75,20 @@ it('no job on the bare progress card starts over another run, nor ends its card'
   for (const job of started) expect(job).not.toHaveBeenCalled()
   await run.close(false)
   expect(runLocked.value).toBe(false)
+})
+
+it('an orthophoto asks for room for its grid and for the photos the model places', async () => {
+  const recon = useReconstructionStore()
+  const size = (width, height) => ({ meta: { width, height } })
+  useImagesStore().images = [
+    { uuid: 'a', ...size(4000, 3000) },
+    { uuid: 'b', ...size(800, 600) },
+  ]
+  recon.clouds = [{ id: 's', kind: 'sparse', cameras: new Map([['a', {}]]), points: [] }]
+  const grid = { width: 600, height: 400, gsd: 0.08, photoGsd: 0.02 }
+  vi.spyOn(recon, 'estimateRasterSize').mockResolvedValue({ ...grid, unit: 'm' })
+  const run = vi.spyOn(recon, 'generateOrtho')
+  await useDialogRuns({ pipeline: usePipelineHost().pipeline }).onOrthoRun({})
+  expect(roomForRun).toHaveBeenCalledWith('ortho', { ...grid, photos: [{ width: 4000, height: 3000 }] })
+  expect(run).not.toHaveBeenCalled()
 })

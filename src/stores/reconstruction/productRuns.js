@@ -9,7 +9,7 @@ import {
   DEM_BIN_BYTES_PER_POINT,
 } from '../../core/products/dem.js'
 import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
-import { lodWait } from './cloudLod.js'
+import { lodWait, readPieces } from './cloudLod.js'
 import { demGridFor, orthoGridFor, orthoDemSurface } from '../../core/products/rasterSize.js'
 import { gridGeometry } from '../../core/products/surface.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
@@ -275,9 +275,15 @@ export function createProductRuns({
     let cloud = picked.cloud
     if (!stage.fromOctree) {
       // The array about to be read, where it is the one gridded (held before it is made).
-      const bytes = picked.count * DEM_STAGE_BYTES_PER_POINT
-      if (isKeptInOctree(cloud) && !classes && !region && !step.reserve(bytes)) throw step.refusal(bytes, 'dem')
-      cloud = (await read())(cloud)
+      // The pieces of the file that it is read in take what the step has left.
+      let room
+      if (isKeptInOctree(cloud) && !classes && !region) {
+        const bytes = picked.count * DEM_STAGE_BYTES_PER_POINT
+        if (!step.reserve(bytes)) throw step.refusal(bytes, 'dem')
+        room = step.ramBytes - bytes
+        step.reserve(bytes + readPieces(cloud.lod, room).bytes)
+      }
+      cloud = (await read(room))(cloud)
     }
     const source = { ...picked, cloud }
     const src = source.cloud

@@ -47,10 +47,13 @@ const ORTHO_WATCHED_OPS = new Set([
 ])
 
 function handleMessage(e) {
-  const { id, ok, result, error, ev, args, fatal, messageError, ready } = e.data
+  const { id, ok, result, error, ev, args, fatal, messageError, ready, gpu } = e.data
   // The worker's script loaded (compute.worker.js): a later error is a crash in a job or
   // in one of its threads, even before the worker answers its first job.
   if (ready) return void answered.add(e.target)
+  // Read before the job is looked up: an answer to a job that has already failed says it
+  // too. A worker that could not read a message may hold a device it can no longer say of.
+  if (gpu || messageError) gpuHolders.add(e.target)
   // The worker could not read a message it was sent (worker-side onmessageerror): which
   // job is unknown, so every job on that worker fails rather than wait forever.
   if (messageError) return failWorkerJobs(e.target, new Error('a compute worker could not read its job'))
@@ -95,6 +98,8 @@ function handleMessage(e) {
 // workers one by one would else show the last one alone, and one that puts fresh workers in a
 // slot counts it once.
 const wasmBytesOf = new WeakMap()
+// The workers that hold a GPU device, or may (endIdleWorkers).
+const gpuHolders = new WeakSet()
 const answeredLast = [] // slot → the worker that answered in it last
 function noteWasmMemory(worker, bytes) {
   if (!(bytes >= 0)) return
@@ -265,7 +270,10 @@ function spawn(index) {
     }
   }
   // A reply that could not be deserialized: its job is unknown, fail the worker's jobs.
-  w.onmessageerror = () => failWorkerJobs(w, new Error('a reply from a compute worker could not be read'))
+  w.onmessageerror = () => {
+    gpuHolders.add(w)
+    failWorkerJobs(w, new Error('a reply from a compute worker could not be read'))
+  }
   return w
 }
 
@@ -462,12 +470,16 @@ export function releaseIdleWorkers({ keep = [] } = {}) {
 // the state of a run between two of its calls.
 // `busyToo`: a worker with a job leaves the pool as well, and ends once its last job settles:
 // after a run whose workers all hold a part of it, also one that background work keeps busy.
-export function endIdleWorkers({ since = Infinity, busyToo = false } = {}) {
+// `gpuOnly`: only those that hold a GPU device, for what wants the GPU's memory alone; the
+// others stay warm (a fresh worker compiles its WebAssembly again, and its first long call
+// runs before the optimised code is there). `keep`: the slots that stay as they are.
+export function endIdleWorkers({ since = Infinity, busyToo = false, gpuOnly = false, keep = [] } = {}) {
   if (!workers) return 0
   const busy = busyWorkers()
   let ended = 0
   workers.forEach((w, i) => {
-    if (!w || (busy.has(w) && !busyToo) || workedSince(w, since)) return
+    if (!w || keep.includes(i) || (busy.has(w) && !busyToo) || workedSince(w, since)) return
+    if (gpuOnly && !gpuHolders.has(w)) return
     workers[i] = null
     leaving.add(w)
     ended++
@@ -784,10 +796,13 @@ export function matchDescriptors(descA, descB, options = {}, { onTiming, avoidWo
 // caller's per-run cache stays usable for a resend or a WASM fallback.
 export const GPU_MATCH_WORKER = 0
 // The limits of a worker's device, and the measurement of its GPU memory (ops/gpu.js).
-export const gpuDescribe = ({ worker = 0 } = {}) => call('gpuDescribe', [], { worker })
+export const gpuDescribe = ({ worker = 0, again = false } = {}) => call('gpuDescribe', [{ again }], { worker })
 export const gpuProbeVram = (limits, { worker = 0 } = {}) => call('gpuProbeVram', [limits], { worker })
 
-export const matchGpuBegin = (opts) => call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER })
+// `again` (a run that waits for the GPU asks for it) as background work, so that it takes no
+// Cancel from the run's next job.
+export const matchGpuBegin = (opts) =>
+  call('matchGpuBegin', [opts], { worker: GPU_MATCH_WORKER, background: !!opts.again })
 // After a Cancel too (`cancelled`), as background work: it neither takes the Cancel that
 // waits for the run's next job nor is ended by one. Without a pool nothing is held.
 export const matchGpuEnd = (opts, { cancelled = false } = {}) =>
@@ -1033,6 +1048,12 @@ export function depthAck(token, worker) {
 export const computeDepthMaps = streamingOp('computeDepthMaps')
 // Whether a depth-map run on `worker` would use the GPU: resolves to { gpu }.
 export const depthBackend = (worker = 0, options = {}) => call('depthBackend', [options], { worker })
+// The same, asked now by a run on the CPU that waits for the GPU it lost: as background work,
+// so that it takes no Cancel from the run's next job.
+export const depthGpuAgain = (worker = 0) =>
+  call('depthBackend', [{ gpu: true, again: true }], { worker, background: true })
+// The run `token` on `worker` starts no further map: it returns the ones it left as `rest`.
+export const depthStop = (token, worker) => call('depthStop', [token], { worker, background: true })
 export const measureDepthMaps = (input, worker = 0) => call('measureDepthMaps', [input], { worker })
 
 // The cross-view filter over SAVED depth maps (file handles, read on demand). Emits

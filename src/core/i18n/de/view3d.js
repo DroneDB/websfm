@@ -15,6 +15,8 @@ export default {
   },
   glError:
     'Die 3D-Ansicht ist nicht verfügbar: Dieser Browser oder diese Umgebung konnte keinen WebGL-Kontext erstellen. Das passiert oft über Remotedesktop oder wenn die Hardwarebeschleunigung in den Browsereinstellungen ausgeschaltet ist. Der Rest der App ist nicht betroffen.',
+  glLost:
+    'Der Browser hat die Grafikkarte verloren, deshalb ist die 3D-Ansicht leer. Meist kommt sie von selbst zurück. Wenn nicht, laden Sie die Seite neu, sobald kein Schritt mehr läuft. Das Projekt ist nicht betroffen.',
   measure: {
     title: 'In 3D messen',
     close: 'Messen beenden',

@@ -15,7 +15,6 @@ import {
   rasterizeDepth,
   viewGrid,
 } from '../../core/products/texture/visibility.js'
-import { onGpuUnit } from '../../core/computeDecision.js'
 import { timeUnit } from '../../core/rateProbe.js'
 import { bakeViews, pieceBlocks, pasteBlocks } from '../../core/products/texture/bake.js'
 import { makeSampleMap } from '../../core/sfm/displayFrame.js'
@@ -125,15 +124,14 @@ export function makeTextureOps({ rasterize } = {}) {
     return { result: { pos, idx, maxPages, shares, bakeShares, perShare, engine }, transfer: [pos.buffer, idx.buffer] }
   }
 
-  // { runId, useGpu, gpuShare } with { pos, idx, views, settings, viewLists }, or without
+  // { runId, useGpu } with { pos, idx, views, settings, viewLists }, or without
   // them for a share that was measured (textureMeasure) → { parts, gpu }: the visibility of
   // the views in each of `viewLists`, one part (faceCandidatesPart) for each. The GPU check
   // runs in every part, so what a part holds does not depend on the parts this worker got
   // with it; one that fails is told at once ('gpuCheckFailed'), and `gpu` says how the checks
-  // went and how many z-buffers the GPU made, for the log. `gpuShare` (null: all the GPU's, or
-  // none without `useGpu`) is the GPU's share of a split, by view. Without its GPU, or once that fails, a share ends with `lost`, the
-  // cause, and no parts: the run then takes all its z-buffers from the CPU. With
-  // `deviceLost` it may first take them from a new device (vramPlan.js).
+  // went and how many z-buffers the GPU made, for the log. Without its GPU, or once that fails,
+  // a share ends with `lost`, the cause, and no parts: the run then takes all its z-buffers
+  // from the CPU. With `deviceLost` it may first take them from a new device (vramPlan.js).
   async function textureVisibilityOp([input], { emit }) {
     const share = measured.get(input.runId) ?? openShare(input)
     measured.delete(input.runId)
@@ -323,11 +321,10 @@ function nearOf(geom) {
   return Math.max(1e-9, ext * 1e-7)
 }
 
-// The z-buffers of a share of the views, on the GPU or the CPU. use({ useGpu, gpuShare })
-// says where they come from: with `useGpu` the GPU, or its share of them by view (onGpuUnit).
-// The GPU's are checked against the CPU's on the first view of each part that covers enough
-// to judge (workers/gpu/README ▸ Invariants); `onCheckFailed` hears of one that fails. The
-// GPU's mesh stays loaded between the parts.
+// The z-buffers of a share of the views, on the GPU or the CPU. use({ useGpu }) says where
+// they come from. The GPU's are checked against the CPU's on the first view of each part that
+// covers enough to judge (workers/gpu/README ▸ Invariants); `onCheckFailed` hears of one that
+// fails. The GPU's mesh stays loaded between the parts.
 //
 // Before use(), the two can be timed on the first views of the share, together with the
 // other workers: timeStart(side, limitMs) makes everything ready and the first view, which
@@ -338,8 +335,7 @@ function nearOf(geom) {
 // chosen. (They are the memory that the photo images take later: nothing else of a view is
 // there yet.)
 function depthPass({ geom, idx, core, o, viewLists }, log, onCheckFailed) {
-  let useGpu = false,
-    gpuShare = null
+  let useGpu = false
   let gpu = null,
     state = 'off',
     gpuLeft = false, // a part went on without it
@@ -388,7 +384,7 @@ function depthPass({ geom, idx, core, o, viewLists }, log, onCheckFailed) {
 
   async function render(vi, grid, cam) {
     const cpuDepth = take('cpu', vi)
-    if (state === 'off' || (gpuShare != null && !onGpuUnit(vi, gpuShare))) return cpuDepth ?? null
+    if (state === 'off') return cpuDepth ?? null
     try {
       await timed // a pass over its limit still has the device, and its z-buffer may be this one
       const depth = take('gpu', vi) ?? (await draw(cam, grid))
@@ -440,7 +436,6 @@ function depthPass({ geom, idx, core, o, viewLists }, log, onCheckFailed) {
     timeRun: time,
     use: (chosen) => {
       useGpu = !!chosen.useGpu
-      gpuShare = chosen.gpuShare ?? null
       if (useGpu) return
       gpuLeft = true
       free()

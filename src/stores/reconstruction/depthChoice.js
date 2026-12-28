@@ -40,7 +40,11 @@ export async function chooseDepthRun({
   // The debug flags; a split of GPU and CPU does not exist for depth maps (it never pays).
   const forced = (flag) => {
     if (FORCED[flags.force[flag]] !== BOTH) return FORCED[flags.force[flag]] ?? null
-    log(`Depth maps: compute.force.${flag} = both is not built for depth maps — the processor is chosen`, 'warn', 'Dense')
+    log(
+      `Depth maps: compute.force.${flag} = both is not built for depth maps — the processor is chosen`,
+      'warn',
+      'Dense',
+    )
     return null
   }
   const budgets = { full: { forced: forced('depthFull') }, fast: { forced: forced('depthFast') } }

@@ -838,6 +838,20 @@ describe('saved depth maps whose files are gone', () => {
     expect(notices().map((t) => t.detail.params.known)).toEqual(['no'])
   })
 
+  it('continues once after a worker crash, from the maps already saved', async () => {
+    let crashed = false
+    leaveGpu = (onEvent) => {
+      if (crashed) return
+      crashed = true
+      const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+      onEvent('map', [{ uuid: 'a', width: 2, height: 1, ...structuredClone(pose), ...planes }])
+      throw Object.assign(new Error('unreachable'), { workerCrashed: true })
+    }
+    await store.computeDepthMaps(settings)
+    expect(inputs.map((i) => i.refs ?? 'all')).toEqual(['all', [1, 2]])
+    expect(store.depthMapCount).toBe(3)
+  })
+
   it('asks for the processor again when a run that left the GPU is continued', async () => {
     await store.computeDepthMaps({ ...full, useGpu: false, method: 'full' })
     const stopped = { ...journals[0], phase: 'pass1', done: [], method: 'full' }

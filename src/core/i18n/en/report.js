@@ -28,7 +28,8 @@ export default {
   include: {
     heading: 'Include',
     system: 'System info',
-    systemHint: 'Browser, operating system, GPU, memory and storage, and when a step left the graphics card. Nothing about your project.',
+    systemHint:
+      'Browser, operating system, GPU, memory and storage, and when a step left the graphics card. Nothing about your project.',
     log: 'The log',
     logHint: "{n, plural, one {# line} other {# lines}} of the console, with this project's file names and settings.",
     logDetail: 'With detail lines',

@@ -20,8 +20,7 @@ describe('depthMapsKey of depthRunShape', () => {
     expect(key({ ...s, quality: 'high' })).not.toBe(key(s))
   })
   it('keys Auto by the method that ran', () => {
-    for (const method of ['full', 'fast'])
-      expect(key({ method: 'auto' }, { method })).toBe(key({ method }, { method }))
+    for (const method of ['full', 'fast']) expect(key({ method: 'auto' }, { method })).toBe(key({ method }, { method }))
     expect(key({ method: 'auto' }, { method: 'full' })).not.toBe(key({ method: 'auto' }, { method: 'fast' }))
   })
   it('keys the resolution the run used, the region and the scene type', () => {

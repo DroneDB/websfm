@@ -292,7 +292,6 @@ describe('quality presets & derived params (Step 3)', () => {
     expect(resolveViewSelection('bestk', true)).toBe('bestk')
   })
 
-
   it('autoBestK is ceil(nSources/2) clamped to [1,4]', () => {
     expect(autoBestK(1)).toBe(1)
     expect(autoBestK(2)).toBe(1)

@@ -887,6 +887,7 @@ export function createCloudLod({
       filter = null,
       name,
       crsWkt = null,
+      scanOrder = false,
     } = {},
     onProgress,
   ) {
@@ -905,6 +906,7 @@ export function createCloudLod({
         geographic,
         vertical,
         filter: filter ? JSON.parse(JSON.stringify(filter)) : null,
+        scanOrder,
         name: name ?? cloud.name,
         crsWkt,
       },

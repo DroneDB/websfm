@@ -1073,3 +1073,54 @@ export async function parseLasSource(source, { onLog, chunkBytes = 8 * 1024 * 10
   )
   return cloud
 }
+
+/**
+ * `records` (LAS point records, X and Y their first two Int32) read row by row, as a
+ * scanner reads, in rows about as wide as the points are apart. LASzip codes each point
+ * by its difference from the one before, and the order of an octree jumps all over a node:
+ * sorted so inside each block that is coded, the file is nearly as small as one of points
+ * in the order they were made. → a sorted copy
+ */
+export function inScanOrder(records, recordLength) {
+  const n = records.length / recordLength
+  const view = new DataView(records.buffer, records.byteOffset, records.byteLength)
+  const x = new Int32Array(n),
+    y = new Int32Array(n)
+  let x0 = Infinity,
+    x1 = -Infinity,
+    y0 = Infinity,
+    y1 = -Infinity
+  for (let i = 0; i < n; i++) {
+    x[i] = view.getInt32(i * recordLength, true)
+    y[i] = view.getInt32(i * recordLength + 4, true)
+    x0 = Math.min(x0, x[i])
+    x1 = Math.max(x1, x[i])
+    y0 = Math.min(y0, y[i])
+    y1 = Math.max(y1, y[i])
+  }
+  const spanX = x1 - x0 + 1,
+    spanY = y1 - y0 + 1
+  const rows = Math.max(1, Math.min(65536, Math.round(Math.sqrt((n * spanY) / spanX))))
+  // The row and, along it, the X, 16 bits each; a radix sort of the two halves.
+  const keys = new Uint32Array(n)
+  for (let i = 0; i < n; i++)
+    keys[i] = Math.floor(((y[i] - y0) / spanY) * rows) * 65536 + Math.floor(((x[i] - x0) / spanX) * 65536)
+  let order = Uint32Array.from(keys, (_, i) => i),
+    next = new Uint32Array(n)
+  const at = new Uint32Array(65536)
+  for (const shift of [0, 16]) {
+    at.fill(0)
+    for (let i = 0; i < n; i++) at[(keys[i] >>> shift) & 0xffff]++
+    for (let k = 0, sum = 0; k < at.length; k++) {
+      const count = at[k]
+      at[k] = sum
+      sum += count
+    }
+    for (const i of order) next[at[(keys[i] >>> shift) & 0xffff]++] = i
+    ;[order, next] = [next, order]
+  }
+  const out = new Uint8Array(records.length)
+  for (let j = 0; j < n; j++)
+    out.set(records.subarray(order[j] * recordLength, (order[j] + 1) * recordLength), j * recordLength)
+  return out
+}

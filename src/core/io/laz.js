@@ -24,6 +24,7 @@ import {
   planLasAttributes,
   sliceLasPlan,
   extraBytesVlr,
+  inScanOrder,
   pointsByReturn,
   gpsTimeIsStandard,
 } from './las.js'
@@ -58,7 +59,7 @@ export const LAZ_CHUNK_POINTS = 50_000
 // uncompressed .las under a .laz name would be worse.
 /**
  * @param {*} points
- * @param {{ crsCode?: number | null, geographic?: boolean, vertical?: { datum?: string | null, unit?: string | null } | null, attributes?: boolean, compress?: Function, createCompressor?: Function, onLog?: (msg: string, level?: string, source?: string) => void, parts?: boolean }} [opts]
+ * @param {{ crsCode?: number | null, geographic?: boolean, vertical?: { datum?: string | null, unit?: string | null } | null, attributes?: boolean, compress?: Function, createCompressor?: Function, onLog?: (msg: string, level?: string, source?: string) => void, parts?: boolean, scanOrder?: boolean }} [opts]
  */
 export function cloudToLaz(
   points,
@@ -71,6 +72,8 @@ export function cloudToLaz(
     createCompressor,
     onLog,
     parts = false,
+    // The points are not in the order they were made (an octree's): sorted in each block.
+    scanOrder = false,
   } = {},
 ) {
   if (typeof compress !== 'function' && typeof createCompressor !== 'function') {
@@ -100,7 +103,7 @@ export function cloudToLaz(
     const pointBytes = encoder ? null : new Uint8Array(n * recordLength)
     for (let start = 0; start < n; start += LAZ_CHUNK_POINTS) {
       const len = Math.min(LAZ_CHUNK_POINTS, n - start)
-      const chunk = encodeLasPoints({
+      const records = encodeLasPoints({
         n: len,
         getX: (i) => getX(start + i),
         getY: (i) => getY(start + i),
@@ -110,6 +113,7 @@ export function cloudToLaz(
         offset,
         ...sliceLasPlan(plan, start, len),
       })
+      const chunk = scanOrder ? inScanOrder(records, recordLength) : records
       if (encoder) encoder.push(chunk)
       else pointBytes.set(chunk, start * recordLength)
     }

@@ -563,6 +563,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         t0,
         place: { sim, crsCode, geographic, vertical },
         filter: input.filter ?? null,
+        scanOrder: !!input.scanOrder,
         name: input.name ?? 'points',
         // E57 names its CRS: the project's when placed, else the one the source file names.
         crsWkt: input.crsWkt ?? (sim ? null : lodWkt(lod)),
@@ -571,7 +572,10 @@ export function makeLodOps({ lazCodec = null } = {}) {
       reader.close()
     }
   }
-  async function writeLodExport(reader, { lod, format, color, emit, t0, place = {}, filter = null, name, crsWkt }) {
+  async function writeLodExport(
+    reader,
+    { lod, format, color, emit, t0, place = {}, filter = null, scanOrder = false, name, crsWkt },
+  ) {
     if (place.sim && !['las', 'las14', 'laz', 'e57'].includes(format))
       throw new Error(`a georeferenced octree export writes LAS, LAZ or E57, not ${format}`)
     const onProgress = (done, total) =>
@@ -614,6 +618,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
         createEncoder: (f, size) => (encoder = lazCodec.createCopcEncoder(f, size)),
         wkt: lodWkt(lod),
         color,
+        scanOrder,
         onProgress,
         filter,
         tally,
@@ -636,7 +641,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
       const lasPlan = lasPlanFor(lod)
       const compressor = lazCodec.createCompressor(lasPlan.format, lasPlan.recordLength)
       try {
-        const laz = lodToLas(reader, lod, { onProgress, compressor, filter, tally, ...place })
+        const laz = lodToLas(reader, lod, { onProgress, compressor, filter, tally, scanOrder, ...place })
         if (laz.dropped.length) {
           emit('log', [
             `LAZ export: ${laz.dropped.join(', ')} not written — no LAS extra-bytes type holds it`,

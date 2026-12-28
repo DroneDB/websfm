@@ -106,6 +106,8 @@ export function makeExportOps({ lazCodec = null } = {}) {
         geographic = false,
         vertical = null,
         name = 'points',
+        // LAZ and COPC of a cloud read from its octree: sorted for the coder.
+        scanOrder = false,
       },
     ],
     { emit },
@@ -129,6 +131,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
           createCompressor: lazCodec.createCompressor,
           onLog,
           parts: true,
+          scanOrder,
         }),
         { type: 'application/octet-stream' },
       )
@@ -152,6 +155,7 @@ export function makeExportOps({ lazCodec = null } = {}) {
         createEncoder: (f, size) => (encoder = lazCodec.createCopcEncoder(f, size)),
         wkt,
         color,
+        scanOrder,
       })
       try {
         if (out.dropped.length)

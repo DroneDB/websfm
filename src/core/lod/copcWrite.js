@@ -15,18 +15,7 @@
 // points stream through: the caller puts `header, first` before the parts and `tail,
 // evlr` after them, as for LAZ (exportStream.js lodToLas).
 
-import {
-  encodeLas14Points,
-  writeLas14Header,
-  writeEvlr,
-  extraBytesVlr,
-  NATIVE_FIELDS_14,
-  LAS_RECORD_F6,
-  LAS_RECORD_F7,
-  LAS_VLR_HEADER_SIZE,
-  LAS_EVLR_HEADER_SIZE,
-  gpsTimeIsStandard,
-} from '../io/las.js'
+import { encodeLas14Points, writeLas14Header, writeEvlr, extraBytesVlr, NATIVE_FIELDS_14, LAS_RECORD_F6, LAS_RECORD_F7, LAS_VLR_HEADER_SIZE, LAS_EVLR_HEADER_SIZE, gpsTimeIsStandard, inScanOrder } from '../io/las.js'
 import { LASZIP_VLR_USER_ID, LASZIP_VLR_RECORD_ID } from '../io/laz.js'
 import { COPC_USER_ID, COPC_INFO_RECORD } from './copc.js'
 import { chooseLayout } from './build.js'
@@ -96,7 +85,8 @@ const vlrBytes = (v) => LAS_VLR_HEADER_SIZE + v.data.length
 export function lodToCopc(
   reader,
   lod,
-  { createEncoder, wkt = null, color = true, onProgress, filter = null, tally = newTally() } = {},
+  // `scanOrder`: each node's points are sorted for the coder (core/io/las.js inScanOrder).
+  { createEncoder, wkt = null, color = true, onProgress, filter = null, tally = newTally(), scanOrder = false } = {},
 ) {
   const colour = !!(color && lod.layout.colour)
   const plan = copcPlanFor(lod.layout.attributes ?? [], lod.stats?.ranges ?? {}, colour)
@@ -147,7 +137,7 @@ export function lodToCopc(
         if (pts.pos[i] < seen.lo[k]) seen.lo[k] = pts.pos[i]
         if (pts.pos[i] > seen.hi[k]) seen.hi[k] = pts.pos[i]
       }
-    const records = encodeLas14Points({
+    const made = encodeLas14Points({
       n: pts.count,
       getX: (i) => pts.pos[3 * i],
       getY: (i) => pts.pos[3 * i + 1],
@@ -160,6 +150,7 @@ export function lodToCopc(
       native,
       extra: plan.extra.map((e) => ({ ...e, values: pts.attributes[e.source] })),
     })
+    const records = scanOrder ? inScanOrder(made, plan.recordLength) : made
     const start = encoder.position()
     const step = Math.floor(MAX_PUSH / plan.recordLength) * plan.recordLength
     for (let o = 0; o < records.length; o += step) encoder.push(records.subarray(o, o + step))

@@ -43,6 +43,21 @@ export function viewIndex(sparse) {
   return new Map(viewUuids.map((u, c) => [u, lists[c]]))
 }
 
+// A depth range from fewer points than this is no range: a photo's own points are then
+// given up for the whole cloud's, and a Region's for the photo's.
+export const MIN_SEED_POINTS = 20
+
+/**
+ * What seeds a map's depth range with a Region (core/products/region.js): the positions
+ * inside it, or all of them where those are too few, as for a photo that only sees a strip
+ * of the region at its edge. Without a region, all of them.
+ */
+export function seedPositions(pos, region) {
+  if (!region) return pos
+  const inside = positionsInRegion(pos, region)
+  return inside.length >= 3 * MIN_SEED_POINTS ? inside : pos
+}
+
 /** The positions (flat xyz) inside a region (core/products/region.js). */
 export function positionsInRegion(pos, r) {
   const keep = []

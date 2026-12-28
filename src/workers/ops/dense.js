@@ -41,6 +41,7 @@ import {
   peakLiveRasterBytes,
 } from '../../core/dense/memBudget.js'
 import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
+import { MIN_SEED_POINTS } from '../../core/dense/sparseInput.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
@@ -284,10 +285,9 @@ export function makeDenseOps({ rasterize }) {
       throw userError(memoryRefusal('depth', need, available, 'depth'))
     }
     // The flat xyz of the points a photo sees; the whole cloud when it sees fewer than
-    // OWN_SEED_MIN (a range from a handful of points is no range).
-    const OWN_SEED_MIN = 20
+    // MIN_SEED_POINTS.
     const ownSparsePositions = (pos, idx) => {
-      if (!idx || idx.length < OWN_SEED_MIN) return pos
+      if (!idx || idx.length < MIN_SEED_POINTS) return pos
       const out = new Float64Array(3 * idx.length)
       for (let j = 0; j < idx.length; j++) {
         const i = 3 * idx[j]

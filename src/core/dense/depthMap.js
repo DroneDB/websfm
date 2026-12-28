@@ -6,7 +6,7 @@
 import { computeDepthMap, planeCosts } from '../sfm/reconstruction.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { normalizeRegion } from '../products/region.js'
-import { viewIndex, positionsInRegion } from './sparseInput.js'
+import { viewIndex, seedPositions } from './sparseInput.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { levelPerturbStarts } from './refineSchedule.js'
 import { cameraCenter, triangulationAngle, toScaledPx } from '../sfm/geometry.js'
@@ -405,8 +405,7 @@ export async function depthMapForImage(
   // Depth range is view-space (resolution-invariant): derive it once from the
   // working-res projection (most sparse points visible → tightest percentiles).
   // A region narrows the depth search to the sparse points inside it.
-  const region = normalizeRegion(settings.region)
-  const seedPos = region ? positionsInRegion(pos, region) : pos
+  const seedPos = seedPositions(pos, normalizeRegion(settings.region))
   const { depthMin, depthMax, seeded } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
@@ -654,8 +653,7 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const region = normalizeRegion(settings.region)
-  const seedPos = region ? positionsInRegion(pos, region) : pos
+  const seedPos = seedPositions(pos, normalizeRegion(settings.region))
   const { depthMin, depthMax, seeded } = seedDepthFromSparse(
     { R: ref.cam.R, t: ref.cam.t, K: ref.K },
     seedPos,

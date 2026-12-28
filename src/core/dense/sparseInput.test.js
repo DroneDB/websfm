@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { packSparseForDense, viewIndex, positionsInRegion } from './sparseInput.js'
+import { packSparseForDense, viewIndex, positionsInRegion, seedPositions, MIN_SEED_POINTS } from './sparseInput.js'
 import { selectSourceViews, depthRunViews, depthRasterMasked } from './mvs.js'
 import { makePackedPoints } from '../sfm/resultCodec.js'
 import { SparsePoints } from '../sfm/sparsePoints.js'
@@ -124,4 +124,18 @@ it('depthRasterMasked: a mask file, or the off-photo pixels of an undistorted ph
   // A film scan warps its mask only when it has one.
   expect(depthRasterMasked({ fid: {}, dist: {} })).toBe(false)
   expect(depthRasterMasked({ fid: {}, mask: {} })).toBe(true)
+})
+
+describe('what seeds a depth range with a region', () => {
+  // `n` points inside a unit box and one far outside it.
+  const pos = (n) => Float64Array.from([...Array.from({ length: n }, () => [0.5, 0.5, 0.5]).flat(), 9, 9, 9])
+  const box = { min: [0, 0, 0], max: [1, 1, 1] }
+
+  it.each([
+    ['the points inside where they are enough', pos(MIN_SEED_POINTS), box, MIN_SEED_POINTS],
+    ['every point where those inside are too few', pos(MIN_SEED_POINTS - 1), box, MIN_SEED_POINTS],
+    ['every point without a region', pos(MIN_SEED_POINTS), null, MIN_SEED_POINTS + 1],
+  ])('takes %s', (_, positions, region, count) => {
+    expect(seedPositions(positions, region).length / 3).toBe(count)
+  })
 })

@@ -1,4 +1,4 @@
-import { extractMetadata } from '../../core/io/metadata.js'
+import { extractMetadata, normalizeExifMetadata } from '../../core/io/metadata.js'
 import { createImage } from '../../utils/image.js'
 import { photoUrl, releasePhotoUrl } from '../../utils/photoSource.js'
 import * as opfs from '../../utils/opfs.js'
@@ -14,8 +14,8 @@ import { IMPORT_TUNING } from '../../core/tuning.js'
 import { announceImport } from '../../composables/useImportSummary.js'
 import { photosLocation } from '../../core/places.js'
 import { createKeyedQueue } from '../../utils/keyedQueue.js'
-import { expectWrites } from '../../utils/persistence.js'
-import { askToMove, isAsking } from '../../utils/storageFull.js'
+import { expectWrites, writeOnceAnswered } from '../../utils/persistence.js'
+import { storageAnswered } from '../../utils/storageFull.js'
 
 const READ_BACK_CONCURRENCY = IMPORT_TUNING.readBackConcurrency
 
@@ -47,10 +47,13 @@ function createPixelBudget(cap) {
 }
 const tiffBudget = createPixelBudget(TIFF_TRANSCODE_PIXEL_BUDGET)
 
-// The size, metadata and copy of a photo, a few photos at a time across every import
-// under way. A waiting photo is only its File handle: nothing of it is read yet. No task
-// here may wait on the TIFF budget or on another queued photo.
-const photoQueue = createKeyedQueue({ concurrency: IMPORT_TUNING.photosInFlight })
+// The size and metadata of a photo, and its copy into the project: each a few photos at a
+// time across every import under way. Apart, because the copies take most of an import and
+// what waits for the sizes (whenMetadataRead, the ribbon) need not wait for them. A waiting
+// photo is only its File handle: nothing of it is read yet. No task here may wait on the TIFF
+// budget or on another queued photo.
+const metadataQueue = createKeyedQueue({ concurrency: IMPORT_TUNING.photosInFlight })
+const copyQueue = createKeyedQueue({ concurrency: IMPORT_TUNING.photosInFlight })
 
 // Adding images, split out of useImagesStore: dedupe against the session, write
 // the originals and derived display/compute copies, read EXIF in the workers, and
@@ -65,6 +68,7 @@ export function createIngest({
   keepFiles,
   log,
   markComputePending,
+  metadataReads,
   pendingWorkCount,
   projects,
   rejectComputeReady,
@@ -121,10 +125,9 @@ export function createIngest({
   const isRemoved = (projectId, uuid) =>
     projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
 
-  async function storeOriginal(projectId, uuid, file, stored) {
-    // A write begun while the storage-full question is open fails instead of waiting for
-    // the answer (utils/persistence.js), so a photo whose turn comes then waits here.
-    while (isAsking()) await askToMove().catch(() => {})
+  // One photo's turn in the queue of the copies.
+  async function storeOriginal({ projectId, uuid, file, stored }) {
+    await storageAnswered()
     if (isRemoved(projectId, uuid)) return
     await trackWrite(
       opfs
@@ -136,18 +139,62 @@ export function createIngest({
     )
   }
 
-  // One photo's turn in the queue. `url` is the one made from the File: a TIFF's preview
-  // may replace the record's before the turn comes.
-  async function importPhoto({ uuid, url, file, projectId, stored, copy, dims, meta }) {
+  // A file made from the photo's original (`what` it is, for the log), for the next open.
+  function saveDerived({ projectId, uuid, file }, kind, what, blob) {
+    const write = async () => {
+      if (!isRemoved(projectId, uuid)) await opfs.saveImageDerived(projectId, uuid, kind, blob)
+    }
+    return trackWrite(
+      writeOnceAnswered(write).catch((err) =>
+        log(`Saving the ${what} of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
+      ),
+    )
+  }
+
+  // One photo's turn in the queue of the metadata, which ends in saves. `url` is the one made
+  // from the File: a TIFF's preview may replace the record's before the turn comes.
+  // `open`: gives the File of a photo that is not one just picked.
+  async function readMetadata({ uuid, url, file, open, projectId, dims, meta }) {
+    await storageAnswered()
     if (isRemoved(projectId, uuid)) return
+    file ??= await open()
     const source = { uuid, url }
     // A TIFF's header gives its real size without the slow pixel decode (readTiffDimensions),
     // so its metadata does not wait for the transcode.
-    const readMetadata = async () =>
-      isTiff(file)
-        ? extractMetadataFor(source, file, projectId, await readTiffDimensions(file).catch(() => null))
-        : extractMetadataFor(source, file, projectId, dims, meta)
-    await Promise.all([copy ? storeOriginal(projectId, uuid, file, stored) : null, readMetadata()])
+    if (isTiff(file))
+      await extractMetadataFor(source, file, projectId, await readTiffDimensions(file).catch(() => null))
+    else await extractMetadataFor(source, file, projectId, dims, meta)
+  }
+
+  // → the read, which a detection waits for.
+  function queueMetadata(photo) {
+    const read = metadataQueue.request(photo, () => readMetadata(photo))
+    metadataReads.set(photo.uuid, read)
+    const ended = () => metadataReads.delete(photo.uuid)
+    read.then(ended, ended)
+    return read
+  }
+
+  // A photo of a project that was closed, or whose tab died, before the import had read it:
+  // from its original in the project.
+  function readMissingMetadata(img, projectId) {
+    const name = img.sourceName ?? img.name
+    const open = async () => new File([await opfs.loadImageBlob(projectId, img.uuid)], name)
+    trackWrite(
+      queueMetadata({ uuid: img.uuid, url: img.url, open, projectId }).catch((err) =>
+        log(`Reading the metadata of ${name} failed: ${err?.message ?? err}`, 'error', 'Images'),
+      ),
+    )
+  }
+
+  // The size of a TIFF from its decoded pixels, where its header did not say it (a tag that
+  // the header's reader refuses and the decoder leaves out).
+  async function keepDecodedSize(found, { width, height }) {
+    await metadataReads.get(found.uuid)
+    if (found.meta?.width > 0 && found.meta?.height > 0) return
+    found.meta = found.meta
+      ? { ...found.meta, width, height }
+      : normalizeExifMetadata({}, { width, height }, found.file?.size ?? null)
   }
 
   // `options` (both optional), for files made in the browser rather than picked:
@@ -260,11 +307,13 @@ export function createIngest({
         file,
         projectId,
         stored,
-        copy: persistImport,
         dims: given?.dims ?? null,
         meta: given?.meta ?? null,
       }
-      const task = photoQueue.request(photo, () => importPhoto(photo))
+      const task = Promise.all([
+        queueMetadata(photo),
+        persistImport ? copyQueue.request(photo, () => storeOriginal(photo)) : null,
+      ])
       // A save waits for the copies still to come, not only for those under way.
       photoTasks.push(persistImport ? expectWrites(task) : task)
 
@@ -367,7 +416,9 @@ export function createIngest({
               found.previewPending = false
             }
             found.computeUrl = photoUrl(computeBlob)
+            await keepDecodedSize(found, { width, height })
             resolveComputeReady(item.uuid)
+            if (!images.value.includes(found)) return // removed meanwhile
             // No preview event (an older worker): fall back to the display JPEG.
             if (!found.thumb) thumbnails.requestThumbnail(found)
             log(`Decoded TIFF: ${file.name} — ${width}×${height}`, 'debug', 'Images')
@@ -417,22 +468,10 @@ export function createIngest({
                 'Images',
               )
               batchWrites.push(
-                trackWrite(
-                  opfs
-                    .saveImageDerived(projectId, item.uuid, 'display', displayBlob)
-                    .catch((err) =>
-                      log(`Saving the display copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                    ),
-                ),
+                saveDerived({ projectId, uuid: item.uuid, file }, 'display', 'display copy', displayBlob),
               )
               batchWrites.push(
-                trackWrite(
-                  opfs
-                    .saveImageDerived(projectId, item.uuid, 'compute', computeBlob)
-                    .catch((err) =>
-                      log(`Saving the working copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-                    ),
-                ),
+                saveDerived({ projectId, uuid: item.uuid, file }, 'compute', 'working copy', computeBlob),
               )
             }
           } catch (err) {
@@ -508,24 +547,8 @@ export function createIngest({
       'Images',
     )
     if (persistImport) {
-      batchWrites.push(
-        trackWrite(
-          opfs
-            .saveImageDerived(projectId, item.uuid, 'display', pyr.displayBlob)
-            .catch((err) =>
-              log(`Saving the display copy of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-            ),
-        ),
-      )
-      batchWrites.push(
-        trackWrite(
-          opfs
-            .saveImageDerived(projectId, item.uuid, 'pyramid', pyr.blob)
-            .catch((err) =>
-              log(`Saving the image pyramid of ${file.name} failed: ${err?.message ?? err}`, 'error', 'Images'),
-            ),
-        ),
-      )
+      batchWrites.push(saveDerived({ projectId, uuid: item.uuid, file }, 'display', 'display copy', pyr.displayBlob))
+      batchWrites.push(saveDerived({ projectId, uuid: item.uuid, file }, 'pyramid', 'image pyramid', pyr.blob))
     }
   }
 
@@ -587,8 +610,7 @@ export function createIngest({
   }
 
   return {
-    extractMetadataFor,
     addImages,
-    addImagesNow,
+    readMissingMetadata,
   }
 }

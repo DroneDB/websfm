@@ -54,6 +54,7 @@ export default {
     gcpBundle: 'GCP-anchored bundle adjustment…',
     demHold: 'Holding the model to the reference DEM…',
     finalising: 'Finalising model…',
+    photoSizes: 'Reading the size of the photos ({n, number}/{total, number})…',
     gapDetect: 'Detecting {name} again at full size',
     descriptorsAgain: 'Making the descriptors of {name} again',
     retrievalPct: 'Finding similar images ({f, number, ::percent})',

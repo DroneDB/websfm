@@ -161,6 +161,8 @@ export function useAutoMaskRun(progress) {
     const req = offeredRules(request)
     const ids = new Set(req.imageIds)
     const images = imagesStore.images.filter((img) => ids.has(img.id))
+    // A workflow can start while an import still reads the photos.
+    await imagesStore.whenMetadataRead(images)
     const sized = images.filter((img) => img.meta?.width > 0 && img.meta?.height > 0)
     const unsized = images.length - sized.length
     const { edges, content, object } = rulesOf(req)

@@ -11,6 +11,8 @@ import {
   trackPersistence,
 } from '../utils/persistence.js'
 import { photoAt } from '../utils/photoSource.js'
+import { transcodeTiff } from '../workers/computeClient.js'
+import { makeThumbnail } from '../workers/thumbnailClient.js'
 import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useImagesStore } from './useImagesStore.js'
@@ -18,6 +20,11 @@ import { useProjectsStore } from './useProjectsStore.js'
 
 // The thumbnail worker does not exist in Node; the ingest only queues a request.
 vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn(async () => ({ blob: new Blob(['t']) })) }))
+
+vi.mock('../workers/computeClient.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  transcodeTiff: vi.fn(),
+}))
 
 // addImages' options for files made in the browser (Import ▸ Video's frames):
 // metadata merged over EXIF, the known size, and — once stored — the record reads
@@ -108,6 +115,18 @@ describe('addImages with extras and fromStorage', () => {
     expect(load).not.toHaveBeenCalled()
   })
 
+  it('takes the size of a TIFF from its pixels where its header cannot be read', async () => {
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = false
+    projects.currentProjectId = null
+    const pixels = { displayBlob: new Blob(['d']), computeBlob: new Blob(['c']), width: 900, height: 600 }
+    transcodeTiff.mockResolvedValue(pixels)
+    const scan = new File([new Uint8Array(10)], 'scan.tif', { type: 'image/tiff' })
+    const store = useImagesStore()
+    await store.addImages([scan])
+    expect(store.images[0].meta).toMatchObject({ width: 900, height: 600, fileSize: 10 })
+  })
+
   it('skips the same file again, or adds it with its own id and label when allowed', async () => {
     const projects = useProjectsStore()
     projects.persistenceAvailable = false
@@ -150,7 +169,26 @@ describe('addImages with many photos', () => {
 
   // JPEGs as far as their size goes: SOI, a 80×48 frame header and the start of a scan.
   const header = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 48, 0, 80, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2])
-  const photos = (n) => Array.from({ length: n }, (_, i) => new File([header], `p${i}.jpg`, { lastModified: i }))
+  // `reads`: the names of the photos whose header was read, and the most read at once.
+  let reads
+  const photos = (n) => {
+    reads = { begun: new Set(), inFlight: 0, peak: 0 }
+    return Array.from({ length: n }, (_, i) => {
+      const file = new File([header], `p${i}.jpg`, { lastModified: i })
+      const slice = file.slice.bind(file)
+      file.slice = (...range) => {
+        reads.begun.add(file.name)
+        const arrayBuffer = async () => {
+          reads.peak = Math.max(reads.peak, ++reads.inFlight)
+          await tick()
+          reads.inFlight--
+          return slice(...range).arrayBuffer()
+        }
+        return Object.assign(slice(...range), { arrayBuffer })
+      }
+      return file
+    })
+  }
   const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
   // A persisting project whose copies go through `save`. → the names of the copied
@@ -181,6 +219,23 @@ describe('addImages with many photos', () => {
     return copies
   }
 
+  // The project in a new tab, on the stored files as they are.
+  function open() {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.projects = [{ id: 'p1', name: 'test', sceneType: 'object' }]
+    projects.currentProjectId = 'p1'
+    return useImagesStore()
+  }
+  const held = () => {
+    let release
+    const promise = new Promise((resolve) => (release = resolve))
+    return { promise, release }
+  }
+  const tiff = (name) => new File([new Uint8Array(10)], name, { type: 'image/tiff' })
+  const decoded = () => ({ displayBlob: new Blob(['d']), computeBlob: new Blob(['c']), width: 900, height: 600 })
+
   it('copies a few at a time, in order, and a failed one holds none back', async () => {
     const copies = project(async (file) => {
       if (file.name === 'p3.jpg') throw new Error('disk error')
@@ -190,6 +245,7 @@ describe('addImages with many photos', () => {
     // Two imports under way share the limit.
     await Promise.all([store.addImages(files.slice(0, 60)), store.addImages(files.slice(60))])
     expect(copies.peak).toBe(IMPORT_TUNING.photosInFlight)
+    expect(reads.peak).toBe(IMPORT_TUNING.photosInFlight)
     expect(copies.begun).toEqual(files.map((f) => f.name))
     expect(store.images.map((img) => img.name)).toEqual(files.map((f) => f.name))
     expect(store.images.every((img) => !img.loading && img.meta?.width === 80)).toBe(true)
@@ -204,20 +260,102 @@ describe('addImages with many photos', () => {
     await done
     expect(copies.begun).toHaveLength(19)
     expect(copies.begun).not.toContain('p19.jpg')
+    expect(reads.begun.size).toBe(19)
+    expect(reads.begun).not.toContain('p19.jpg')
   })
 
-  it('begins no copy while the storage-full question is open', async () => {
+  // The project may be moved to a folder meanwhile: a save then would make its copy differ.
+  it('begins no copy, read or save while the storage-full question is open', async () => {
     const copies = project()
+    const derived = vi.spyOn(opfs, 'saveImageDerived').mockResolvedValue()
+    const store = useImagesStore()
+    // A TIFF that is copied and read before the question; its thumbnail and pixels come during it.
+    const [thumb, pixels] = [held(), held()]
+    makeThumbnail.mockReturnValue(thumb.promise)
+    transcodeTiff.mockImplementation(async (_file, _max, { onThumbnail }) => {
+      await pixels.promise
+      onThumbnail(new Blob(['t']))
+      return decoded()
+    })
+    const scan = store.addImages([tiff('scan.tif')])
+    await vi.waitFor(() => expect([copies.stored, store.images[0].loading]).toEqual([['scan.tif'], false]))
+    await vi.waitFor(() => expect(transcodeTiff).toHaveBeenCalled())
+    await store.save()
+    opfs.writeProject.mockClear()
+
     let answer
     setStorageFullHandler(() => new Promise((resolve) => (answer = resolve)))
     const asked = askToMove()
-    const store = useImagesStore()
     const done = store.addImages(photos(3))
-    await vi.waitFor(() => expect(store.images.every((img) => img.meta)).toBe(true))
-    expect(copies.begun).toEqual([])
+    thumb.release({ blob: new Blob(['t']) })
+    pixels.release()
+    await vi.waitFor(() => expect(store.images[0]).toMatchObject({ meta: { width: 900 }, thumb: {} }))
+    for (let i = 0; i < 5; i++) await tick()
+    const writes = [copies.begun.length - 1, derived.mock.calls.length, opfs.writeProject.mock.calls.length]
+    const meanwhile = [reads.begun.size, ...writes]
     answer(true)
-    await Promise.all([asked, done])
-    expect(copies.begun).toHaveLength(3)
+    await Promise.all([asked, done, scan])
+    await flushPersistence()
+    expect(meanwhile).toEqual([0, 0, 0, 0])
+    expect(copies.begun).toHaveLength(4)
+    expect(store.images.map((img) => img.meta?.width)).toEqual([900, 80, 80, 80])
+    const { uuid } = store.images[0]
+    expect(derived.mock.calls.filter((c) => c[1] === uuid).map((c) => c[2])).toEqual(
+      expect.arrayContaining(['thumb', 'display', 'compute']),
+    )
+  })
+
+  it('keeps no file of a TIFF removed after its decode, while its metadata waits for its turn', async () => {
+    project()
+    const derived = vi.spyOn(opfs, 'saveImageDerived').mockResolvedValue()
+    transcodeTiff.mockResolvedValue(decoded())
+    const store = useImagesStore()
+    // Photos that hold every place in the queue of the reads.
+    const gate = held()
+    const files = photos(IMPORT_TUNING.photosInFlight)
+    for (const file of files) file.slice = () => ({ arrayBuffer: () => gate.promise.then(() => header.buffer) })
+    const done = store.addImages([...files, tiff('scan.tif')])
+    const scan = store.images.at(-1)
+    await vi.waitFor(() => expect(scan.computeUrl).toBeTruthy())
+    store.removeImage(scan.id)
+    gate.release()
+    await done
+    await flushPersistence()
+    expect(derived.mock.calls.filter((c) => c[1] === scan.uuid)).toEqual([])
+  })
+
+  it('reads the metadata of a photo whose missing original arrives', async () => {
+    const store = open()
+    const record = { id: 'a', uuid: 'ua', name: 'a.jpg', datasetPath: 'f/a.jpg', hash: 'h', meta: null }
+    await store.restoreImages([record], 'p1')
+    expect(store.images[0]).toMatchObject({ sourceMissing: true, meta: null })
+    expect(await store.supplyOriginal('ua', new Blob([header]))).toBe(true)
+    await store.flushPendingWork()
+    expect(store.images[0].meta).toMatchObject({ width: 80, height: 48 })
+  })
+
+  it('a project saved during an import, opened again, reads the photos that were not read yet', async () => {
+    const store = open()
+    const files = photos(3)
+    // The tab dies before the header of the last two is read; all three are copied and listed.
+    let end
+    const gone = new Promise((resolve) => (end = resolve))
+    for (const file of files.slice(1)) file.slice = () => ({ arrayBuffer: () => gone.then(() => new ArrayBuffer(0)) })
+    const first = store.addImages(files)
+    await vi.waitFor(async () => {
+      const saved = await opfs.readProject('p1')
+      expect(saved?.images.map((r) => r.meta?.width ?? null)).toEqual([80, null, null])
+      for (const { uuid } of saved.images) expect((await opfs.loadImageBlob('p1', uuid)).size).toBe(header.length)
+    })
+    const again = open()
+    await again.restoreImages((await opfs.readProject('p1')).images, 'p1')
+    await again.flushPendingWork()
+    expect(again.images.map((img) => img.meta?.width)).toEqual([80, 80, 80])
+    await vi.waitFor(async () =>
+      expect((await opfs.readProject('p1')).images.map((r) => r.meta?.width)).toEqual([80, 80, 80]),
+    )
+    end()
+    await first
   })
 
   it('a save during the import waits for every photo, those not yet begun too', async () => {

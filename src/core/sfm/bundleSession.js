@@ -1666,7 +1666,23 @@ export function createBundleSession(ctx) {
     return record
   }
 
+  // → a call that puts back what a plain global solve leaves here and in the run's records.
+  function checkpoint() {
+    const kept = { lastSolve, decentring, readoutVerdict }
+    const adjustments = selfCalRecord.adjustments.length
+    const rows = [...intrinsicsRecord.values()].map((rec) => [rec, { ...rec }])
+    return () => {
+      ;({ lastSolve, decentring, readoutVerdict } = kept)
+      selfCalRecord.adjustments.length = adjustments
+      for (const [rec, was] of rows) {
+        for (const key of Object.keys(rec)) if (!(key in was)) delete rec[key]
+        Object.assign(rec, was)
+      }
+    }
+  }
+
   return {
+    checkpoint,
     runBundleAdjust,
     runLocalBundleAdjust,
     restoreCoarsePoints,

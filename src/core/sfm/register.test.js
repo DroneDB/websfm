@@ -134,11 +134,20 @@ describe('registerImages — stalled-model rescue (WS-A)', () => {
   it.each([
     ['the last try', 0, true],
     ['another sweep of the finished model', 1, false],
-  ])('%s that brings no photo in folds matches %i times', async (_, folds, lastTry) => {
+  ])('%s folds matches into tracks %i times', async (_, folds, lastTry) => {
     const { ctx } = makeCtx()
     let folded = 0
     await registerImages({ ...ctx, finalSweep: true, lastTry, foldOneEndpointMatches: () => (folded++, 0) })
     expect(folded).toBe(folds)
+  })
+
+  it.each([
+    [[], 1],
+    [['c'], 0],
+  ])('the last try told to skip %j tries the other photos, %i times here', async (skip, attempts) => {
+    const { ctx, logs } = makeCtx()
+    await registerImages({ ...ctx, finalSweep: true, lastTry: true, skip: new Set(skip) })
+    expect(logs.filter(([, , m]) => /^c deferred/.test(m))).toHaveLength(attempts)
   })
 
   it('does not rescue a model with no linked unregistered images', async () => {

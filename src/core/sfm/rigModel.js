@@ -117,6 +117,11 @@ export function createRigModel(images, { log = () => {} } = {}) {
         offsets: uuidList.map((u) => offsetOf(u)),
       }
     },
+    // → a call that puts the bands' offsets back as they are now.
+    checkpoint() {
+      const kept = [...bands.values()].map((b) => [b, { captures: undefined, ...b }])
+      return () => kept.forEach(([b, was]) => Object.assign(b, was))
+    },
     // After a global solve: each band's offset is now the same in every capture
     // (R_band·R_refᵀ, t_band − R_o·t_ref); take its mean over the captures where the
     // reference photo is registered too.

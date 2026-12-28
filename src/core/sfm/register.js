@@ -103,10 +103,13 @@ export async function registerImages(ctx) {
   // WS3 final second-chance sweep runs with rescue OFF (the rescue path already ran in
   // the main registration; a re-admission sweep only wants the plain PnP retries).
   const finalSweep = ctx.finalSweep === true
-  // The last try on the finished model places from pairs too, and where it brings no photo in
-  // it leaves the model as it is: nothing solves or filters after it.
+  // The last try on the finished model places from pairs too. It only adds cameras and the
+  // points they see: no solve and no fold, so that the check reads the poses as placed. It
+  // passes over the photos in `ctx.skip`.
   const lastTry = finalSweep && ctx.lastTry === true
-  const camerasAtStart = cameras.size
+  const skip = (lastTry && ctx.skip) || new Set()
+  // What each photo was tried from, over the sweeps of one model.
+  const history = ctx.history ?? { placed: new Map(), resected: new Map() }
 
   // ── Incremental registration ───────────────────────────────────────────
   // R2: the PnP inlier gate is now *fixed* (reprjThreshold, capped at a small
@@ -456,13 +459,13 @@ export async function registerImages(ctx) {
   // photo is, and the sweep runs again so photos linked to it can be resected. Tried once
   // per photo, again only when it has gained partners. Off: SFM_TUNING placeFromPairs.
   let placedTotal = 0
-  const placeTried = new Map() // `${partners}:${anchors}` at the last attempt
+  const placeTried = history.placed // uuid → `${partners}:${anchors}` at the last attempt
   async function placeStalled() {
     if (cfg.placeFromPairs === false || (finalSweep && !lastTry)) return 0
     const essThreshPx = (cfg.initEssentialThreshPx ?? 1.5) * (cfg.detectScaleFactor ?? 1)
     let placed = 0
     for (const img of imgs) {
-      if (registeredUuids.has(img.uuid)) continue
+      if (registeredUuids.has(img.uuid) || skip.has(img.uuid)) continue
       const partners = []
       for (const e of donePairsOf(img.uuid)) {
         const other = e.idA === img.uuid ? e.idB : e.idA
@@ -602,7 +605,7 @@ export async function registerImages(ctx) {
       const corrCache = new Map()
       stale.clear()
       const remaining = imgs
-        .filter((img) => !registeredUuids.has(img.uuid))
+        .filter((img) => !registeredUuids.has(img.uuid) && !skip.has(img.uuid))
         .map((img) => {
           const corr = collectCorrespondences(img)
           corrCache.set(img.uuid, { corr: compact(corr), version: modelVersion })
@@ -636,6 +639,15 @@ export async function registerImages(ctx) {
           const reason = `too few correspondences (${pts3.length}/${minMatchesForRegistration})`
           deferReasons.set(img.uuid, reason)
           log(`${img.name} deferred: ${reason}`, 'debug', 'Sparse')
+          continue
+        }
+        // Out of the model with as many points as it was resected from before: the check took
+        // it out, and the same points give the same pose.
+        if (lastTry && history.resected.get(img.uuid) >= pts3.length) {
+          deferReasons.set(
+            img.uuid,
+            `taken out by the registration check (${pts3.length} correspondences, no more now)`,
+          )
           continue
         }
         // Best next view: a weak photo waits for a pass in which nothing stronger registers
@@ -722,6 +734,7 @@ export async function registerImages(ctx) {
         cameras.set(img.uuid, newCam)
         registeredUuids.add(img.uuid)
         deferReasons.delete(img.uuid)
+        history.resected.set(img.uuid, pts3.length)
         progressed = true
         registeredThisPass++
         // How far over the correspondence floor it came in (registrationMargin.js).
@@ -781,7 +794,7 @@ export async function registerImages(ctx) {
         // Local BA (localBaWindow > 0): refine the new camera's neighbourhood right away, so
         // the global solves can be spaced further apart (interimBaGrowth) without letting
         // fresh cameras drift until the next one.
-        if (localBaWindow > 1 && runLocalBundleAdjust) {
+        if (!lastTry && localBaWindow > 1 && runLocalBundleAdjust) {
           await runLocalBundleAdjust(img.uuid, localBaWindow, localBaIterations)
           modelVersion++
           stale.clear()
@@ -796,6 +809,7 @@ export async function registerImages(ctx) {
         // still to register keeps it.
         const nearlyDone = imgs.length - cameras.size < INTERIM_SKIP_REMAINING * cameras.size
         if (
+          !lastTry &&
           baIterations > 0 &&
           interimBaEvery > 0 &&
           registeredSinceBA >= interimBaEvery &&
@@ -835,7 +849,7 @@ export async function registerImages(ctx) {
 
       // R4: after each sweep, fold every one-endpoint-assigned match between two
       // registered images into its existing track (raises the ≥3-view share).
-      const foldedPass = lastTry && cameras.size === camerasAtStart ? 0 : foldOneEndpointMatches(pnpThresh)
+      const foldedPass = lastTry ? 0 : foldOneEndpointMatches(pnpThresh)
       if (foldedPass)
         log(
           `Pass ${pass} folded ` + `${pluralize(foldedPass, 'one-endpoint observation')} into existing tracks`,

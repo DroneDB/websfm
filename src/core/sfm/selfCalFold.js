@@ -31,6 +31,7 @@ import { mapPositions } from './keypointSet.js'
 import { undistortBrownPixels } from './reconstruction.js'
 import { removeRefraction } from './refraction.js'
 import { capitalize, pluralize } from '../textFormat.js'
+import { keepCollection, restoreAll } from './checkpoint.js'
 
 const kChanged = (a, b) => a.fx !== b.fx || a.fy !== b.fy || a.cx !== b.cx || a.cy !== b.cy
 const LENS_TERMS = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'p1', 'p2', 'b1', 'b2']
@@ -380,7 +381,11 @@ export function createSelfCalFold({
   const refractionSummary = () =>
     [...refractionByUuid].map(([uuid, w]) => ({ uuid, up: [...w.up], k: w.k, cameraM: w.cameraM, groundM: w.groundM }))
 
+  // → a call that puts the lens state back as it is now.
+  const checkpoint = () => restoreAll([lensByGroup, refinedLensGroups, refractionByUuid].map(keepCollection))
+
   return {
+    checkpoint,
     groupOf: selfCalGroupOf,
     kFrameDims,
     fold,

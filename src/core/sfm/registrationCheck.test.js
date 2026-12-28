@@ -10,12 +10,15 @@ import {
   fundamentalFromPoses,
   recheckVerdicts,
   placeDoubtedAgain,
+  placeConfirmed,
 } from './registrationCheck.js'
+import { modelCheckpoint } from './checkpoint.js'
 import { recheckRegistrations } from './singleModel.js'
 import { createTrackStore } from './trackStore.js'
 
 // A ring of cameras looking at a cloud of points; every pair matches every shared point.
-function scene(perturb = null) {
+// Their centres are on one line, but for `raised`.
+function scene(perturb = null, { raised = null } = {}) {
   const K = { fx: 800, fy: 800, cx: 500, cy: 400 }
   const pts = []
   let seed = 7
@@ -29,7 +32,7 @@ function scene(perturb = null) {
         [0, 1, 0],
         [-Math.sin(a), 0, Math.cos(a)],
       ]
-    const C = [c * 0.6 - 1.5, 0, 0]
+    const C = [c * 0.6 - 1.5, `c${c}` === raised ? 0.9 : 0, 0]
     cams.set(`c${c}`, { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K })
   }
   const kp = new Map()
@@ -295,6 +298,59 @@ describe('registrationCheck', () => {
   })
 })
 
+// A camera moved `dx` along the line of the others: towards one of them nothing changes in
+// the pair with it, at any distance.
+const slide = (s, uuid, dx) => {
+  const c = s.cams.get(uuid)
+  s.cams.set(uuid, { ...c, t: c.t.map((v, k) => v - c.R[k][0] * dx) })
+}
+
+describe('placeConfirmed', () => {
+  it.each([
+    ['points that two other cameras hold', true, { partners: ['c4'], points: true }],
+    ['one partner and no such point', false, { partners: ['c4'] }],
+    ['two partners along one line', false, { partners: ['c3', 'c4'] }],
+    ['two partners whose lines cross', true, { partners: ['c3', 'c4'], raised: 'c3' }],
+    ['two partners, one of them placed with it', false, { partners: ['c3', 'c4'], raised: 'c3', except: ['c3'] }],
+  ])('%s: %s', (_, confirmed, { partners, raised, points = false, except = [] }) => {
+    const s = scene(null, { raised })
+    const tracks = createTrackStore(s.order.map(() => 300))
+    if (points)
+      s.pts.forEach(([x, y, z], k) => {
+        const p = tracks.addPoint(x, y, z)
+        s.order.slice(0, 5).forEach((_, img) => tracks.addView(p, img, k))
+      })
+    const pairs = s.pairs.filter((e) => e.idB === 'c5' && partners.includes(e.idA))
+    const agreement = {
+      pointsOf: (u) => (kp) => tracks.pointAt(s.ids.img(u), kp),
+      epiTolPx: 4,
+      agreeFrac: 0.5,
+      minSplit: 20,
+      minMatches: 20,
+    }
+    const read = () =>
+      placeConfirmed({
+        uuid: 'c5',
+        except: new Set(['c5', ...except]),
+        cameras: s.cams,
+        pairs,
+        tracks,
+        ids: { ...s.ids, uuid: (i) => s.order[i] },
+        keypointsAt: s.keypointsAt,
+        agreement,
+        minMatches: 20,
+      })
+    expect(read()).toBe(confirmed)
+    // Far from its place towards c4, the pair with c4 reads as before: only what fixes the
+    // distance tells.
+    if (partners.length === 1) {
+      slide(s, 'c5', -0.3)
+      expect(registrationOutliers({ ...base(s), pairs }).flagged).toEqual([])
+      expect(read()).toBe(false)
+    }
+  })
+})
+
 // The whole check on the ring, with the real resection and a bundle adjustment that only
 // does what a test has it do.
 describe('recheckRegistrations', () => {
@@ -332,6 +388,7 @@ describe('recheckRegistrations', () => {
     for (const [u, dy] of Object.entries(off)) move(s, u, dy)
     const solves = [],
       warned = []
+    const registeredUuids = new Set(s.order)
     const record = await recheckRegistrations({
       cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING },
       cameras: s.cams,
@@ -339,7 +396,8 @@ describe('recheckRegistrations', () => {
       ids: { ...s.ids, uuid: (i) => s.order[i] },
       keypointsAt: s.keypointsAt,
       donePairs: s.pairs,
-      registeredUuids: new Set(s.order),
+      registeredUuids,
+      checkpoint: () => modelCheckpoint({ tracks, images: [], collections: [s.cams, registeredUuids] }),
       refreshTracks: () => tracks.compact(),
       imageByUuid: (u) => ({ name: u }),
       log: (m, level) => level === 'warn' && m.startsWith('  ') && warned.push(m.trim().split(':')[0]),
@@ -351,7 +409,8 @@ describe('recheckRegistrations', () => {
       // A camera taken out comes back in its place.
       reregister: async (how = {}) => {
         if (!comesBack(s, how)) return
-        for (const [u, t] of truth) if (!s.cams.has(u)) s.cams.set(u, { ...scene().cams.get(u), t })
+        for (const [u, t] of truth)
+          if (!s.cams.has(u) && !how.skip?.has(u)) s.cams.set(u, { ...scene().cams.get(u), t })
       },
       ...more,
     })
@@ -498,6 +557,33 @@ describe('recheckRegistrations', () => {
     const off = await without({ onSolve: (_, s) => s.cams.has('c5') && move(s, 'c5', FAR) })
     expect(off.record.returned).toBeUndefined()
     expect(off.s.cams.has('c5')).toBe(false)
+  })
+
+  it('takes back a photo that the last try places at a wrong distance from its one partner', async () => {
+    let tries = 0
+    const at = (dx) =>
+      recheck({
+        // c5 is matched with c4 alone, and no other camera sees what it sees.
+        donePairs: scene().pairs.filter(({ idB, idA }) => idB !== 'c5' || idA === 'c4'),
+        views: (img, k) => (img === 5 ? false : img !== 4 || k < 100),
+        prepare: (tracks, s) => {
+          s.cams.delete('c5')
+          for (let k = 100; k < 300; k++) tracks.removeView(tracks.pointAt(0, k), 4)
+        },
+        comesBack: (s, how) => {
+          if (how.lastTry && !how.skip.has('c5')) {
+            tries++
+            s.cams.set('c5', scene().cams.get('c5'))
+            slide(s, 'c5', dx)
+          }
+          return false
+        },
+      })
+    const off = await at(-0.3)
+    expect(tries).toBe(1) // refused once, not tried again
+    expect(off.s.cams.has('c5')).toBe(false)
+    expect(off.record.returned).toBeUndefined()
+    expect(off.solves).toEqual([])
   })
 
   it('after a move, drops what does not fit the new place, adds what does, and solves', async () => {

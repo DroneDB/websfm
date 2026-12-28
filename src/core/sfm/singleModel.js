@@ -34,7 +34,13 @@ import { createTrackStore, makeImageIds } from './trackStore.js'
 import { scorePairAgreement, PAIR_UNSCORED } from './pairAgreement.js'
 import { resolveScaledPx } from '../scaleContext.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
-import { registrationOutliers, deregisterCamera, recheckVerdicts, placeDoubtedAgain } from './registrationCheck.js'
+import {
+  registrationOutliers,
+  deregisterCamera,
+  recheckVerdicts,
+  placeDoubtedAgain,
+  placeConfirmed,
+} from './registrationCheck.js'
 import { estimateFocalsFromPairs } from './focalFromPairs.js'
 import { isFisheyeModel } from './distortion.js'
 import { numStats, fmtStats, modelResiduals as residualsOf, trackHist } from './modelStats.js'
@@ -61,6 +67,7 @@ import { surveyRotationFromOpk } from './cameraPriors.js'
 import { focalHeightCheck } from './focalHeight.js'
 import { trackPositions } from './baObservations.js'
 import { sparseSnapshot, createSnapshotPacer } from './liveSnapshot.js'
+import { modelCheckpoint } from './checkpoint.js'
 
 // ── Geometry helpers ────────────────────────────────────────────────────────────
 // Depth of world point (x,y,z) along a flat 3×4 projection matrix's principal
@@ -71,9 +78,11 @@ function projDepth(P, x, y, z) {
 }
 
 // Score, take out, re-register, re-check, then a second look at the cameras still in doubt
-// (see the call site), and one more try for the photos without a camera. `protect`: cameras not judged; `inRig(uuid)`: a photo of a camera rig,
-// which is named, not placed again, in the second look; `photosOut()`: whether a photo has no
-// camera. Exported for its tests. Returns the run record:
+// (see the call site). Between the two, one more try for the photos without a camera.
+// `protect`: cameras not judged; `inRig(uuid)`: a photo of a camera rig, which is named, not
+// placed again, in the second look; `photosOut()`: whether a photo has no camera;
+// `checkpoint()`: a call that puts the model back as it is now. Exported for its tests.
+// Returns the run record:
 // { median, limit, flagged: [{ name, px, overruled?, scored? }], readmitted: [name], dropped: [name],
 //   returned?: [name] (registered after a move), rounds?: moves made and checked,
 //   doubted?: [{ name, support, resected, verdict }] (only with such cameras;
@@ -95,6 +104,8 @@ export async function recheckRegistrations({
   runBundleAdjust,
   lastSolve,
   reregister,
+  checkpoint,
+  foldMatches = () => 0,
 }) {
   // The pair check's own test (pairAgreement.js).
   const agreement = {
@@ -152,36 +163,78 @@ export async function recheckRegistrations({
   const solveAgain = (label) =>
     runBundleAdjust(label, cfg.baIterations, calMode, { warm: true, lensSigma: calMode !== 'none' })
   const replace = first.flagged.length > 0 && cameras.size - first.flagged.length >= 2
-  await secondLook(replace ? await placeFlaggedAgain() : scored)
-  await lastTry()
+  const seen = replace ? await placeFlaggedAgain() : scored
+  // The second look judges the photos the last try brings back as it judges the others.
+  await secondLook((await lastTry()) ?? seen)
   return record
 
-  // The photos still without a camera, on the finished model: resected, or placed from their
-  // pairs, which the sweeps before leave to the registration. A photo short of points when
-  // the sweeps reached it can have enough now, and one the check took out had lost the points
-  // only it supported. One that comes back is held to the check's own test, and stays out
-  // where it is off.
+  // The photos still without a camera, on the model as registered: resected, or placed from
+  // their pairs, which the sweeps before leave to the registration. A photo short of points
+  // when the sweeps reached it can have enough now, and one the check took out had lost the
+  // points only it supported. One that comes back stays only when something that fixes its
+  // distance confirms it (registrationCheck.js placeConfirmed) and the epipolar test passes
+  // it, before the model is solved with it and after. Otherwise the model is put back as it
+  // was, and the try runs again without it. → the check of the model with the photos that
+  // came back, or null (none did: the model is as before)
   async function lastTry() {
-    if (!photosOut()) return
-    const before = new Set(cameras.keys())
-    await reregister({ lastTry: true })
-    const back = new Set([...cameras.keys()].filter((u) => !before.has(u)))
-    if (!back.size) return
-    await solveAgain('post-check bundle adjustment (photos registered at the end)')
-    const off = check()
-      .flagged.filter((f) => f.reason === 'epipolar' && back.has(f.uuid))
-      .map((f) => f.uuid)
-    if (off.length) {
-      await leaveOut(off)
-      for (const u of off) back.delete(u)
+    const refused = new Set()
+    while (photosOut()) {
+      const restore = checkpoint()
+      const before = new Set(cameras.keys())
+      await reregister({ lastTry: true, skip: refused })
+      const back = new Set([...cameras.keys()].filter((u) => !before.has(u)))
+      if (!back.size) {
+        restore()
+        return null
+      }
+      const failing = (judged) => {
+        const off = new Set(judged.flagged.filter((f) => f.reason === 'epipolar').map((f) => f.uuid))
+        return [...back].filter(
+          (uuid) =>
+            off.has(uuid) ||
+            !placeConfirmed({
+              uuid,
+              except: back,
+              cameras,
+              pairs: donePairs,
+              tracks,
+              ids,
+              keypointsAt,
+              agreement,
+              minMatches: cfg.minMatchesForRegistration,
+              minSupport: cfg.registrationCheck?.minSupport,
+            }),
+        )
+      }
+      let judged = check(),
+        failed = failing(judged)
+      if (!failed.length) {
+        refreshTracks()
+        foldMatches()
+        await solveAgain('post-check bundle adjustment (photos registered at the end)')
+        judged = check()
+        failed = failing(judged)
+      }
+      if (!failed.length) {
+        cameBack(back)
+        log(
+          `Registration check: ${pluralize(back.size, 'photo')} registered on the finished model ` +
+            `(${[...back].map(nameOf).join(', ')})`,
+          'info',
+          'Sparse',
+        )
+        return judged
+      }
+      restore()
+      for (const uuid of failed) refused.add(uuid)
+      log(
+        `Registration check: ${failed.map(nameOf).join(', ')} left out after all: the pairs disagree with where ` +
+          'the last try placed it, or nothing else fixes its distance',
+        'warn',
+        'Sparse',
+      )
     }
-    if (!back.size) return
-    cameBack(back)
-    log(
-      `Registration check: ${pluralize(back.size, 'photo')} registered on the finished model (${[...back].map(nameOf).join(', ')})`,
-      'info',
-      'Sparse',
-    )
+    return null
   }
 
   // The record of photos that came in after the check had judged the model.
@@ -296,7 +349,7 @@ export async function recheckRegistrations({
       log(
         `Registration check: ${pluralize(moved.size, 'camera')} placed again in ${pluralize(rounds, 'round')}, ` +
           `${pluralize(returned.size, 'photo')} registered after it` +
-          `${returned.size ? ` (${record.returned.join(', ')})` : ''}, ` +
+          `${returned.size ? ` (${[...returned].map(nameOf).join(', ')})` : ''}, ` +
           `${((performance.now() - start) / 1000).toFixed(1)} s`,
         'info',
         'Sparse',
@@ -929,6 +982,7 @@ export async function reconstructSingleModel(input, hooks = {}) {
       reportPhase: (local, label, counts) => report('register', local, label, counts),
       // Each photo PnP registers, with its correspondence count (registrationMargin.js).
       marginPhotos: [],
+      history: { placed: new Map(), resected: new Map() },
     }
     await registerImages(registrationCtx)
     snapshots.tick({ force: true })
@@ -985,8 +1039,19 @@ export async function reconstructSingleModel(input, hooks = {}) {
       log,
       runBundleAdjust: bundles.runBundleAdjust,
       lastSolve: bundles.lastSolve,
-      // `lastTry`: the one on the finished model (register.js).
-      reregister: ({ lastTry = false } = {}) => registerImages({ ...registrationCtx, finalSweep: true, lastTry }),
+      // `lastTry`: the one on the finished model, without the photos `skip` (register.js).
+      reregister: ({ lastTry = false, skip } = {}) =>
+        registerImages({ ...registrationCtx, finalSweep: true, lastTry, skip }),
+      foldMatches: () => foldOneEndpointMatches(cfg.filterMaxReprojPx),
+      checkpoint: () =>
+        modelCheckpoint({
+          tracks,
+          images,
+          gcps,
+          collections: [cameras, registeredUuids, Kmap, ...Object.values(registrationCtx.history)],
+          lists: [registrationCtx.marginPhotos],
+          parts: [selfCal, bundles, rig],
+        }),
     })
 
     // Survey-constrained solves (bundleSession.js): camera positions, then GCPs. An

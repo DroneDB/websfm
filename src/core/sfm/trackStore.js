@@ -111,6 +111,11 @@ class MapTrackStore {
       for (const [img, kp] of this.pts[p].views) this.index[img].set(kp, p)
     })
   }
+  // → a call, to run at most once, that puts the store back as it is now.
+  snapshot() {
+    const kept = structuredClone({ ...this })
+    return () => Object.assign(this, kept)
+  }
   compact() {
     this.pts = this.pts.filter(Boolean)
     this.reindex()
@@ -314,6 +319,11 @@ class TypedTrackStore {
       if (!this.live[p]) continue
       for (let o = this.head[p]; o !== EMPTY; o = this.obsNext[o]) this.claim(this.obsImg[o], this.obsKp[o], p)
     }
+  }
+  // → a call, to run at most once, that puts the store back as it is now.
+  snapshot() {
+    const kept = structuredClone({ ...this })
+    return () => Object.assign(this, kept)
   }
   // Renumber the live points 0..n−1 in order, and pack their observations in order
   // (which also empties the free list). Ids held by callers are invalid afterwards.

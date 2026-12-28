@@ -39,12 +39,18 @@
 // placed photo can stay below (a model that is wrong around it, repeated structure, a photo
 // taken while the camera turned).
 //
+//
+// A photo registered on the finished model, after all of that, is read the other way round:
+// it stays only when something that fixes its distance confirms it (placeConfirmed). The
+// tests above cannot: along the ray to a single partner every distance fits that partner.
+//
 // Pure apart from `deregisterCamera` and `placeDoubtedAgain`, which edit the model in place.
 
 import { asPairList } from './matchCodec.js'
-import { scorePairAgreement, PAIR_CONFLICTS, PAIR_UNSCORED } from './pairAgreement.js'
+import { scorePairAgreement, PAIR_AGREES, PAIR_CONFLICTS, PAIR_UNSCORED } from './pairAgreement.js'
 import { hasKp, kpX, kpY } from './keypointSet.js'
-import { projectWithDepth } from './geometry.js'
+import { cameraCenter, projectWithDepth } from './geometry.js'
+import { PLACEMENT_TUNING } from './relativePlacement.js'
 import { mul3 } from '../mat3.js'
 
 export const REGISTRATION_CHECK_DEFAULTS = {
@@ -221,6 +227,13 @@ function support(uuid, pairs, scored, except) {
 
 const partner = (e, uuid) => (e.idA === uuid ? e.idB : e.idA)
 
+// The pairs of camera `uuid` that can speak for its place: verified, with a registered
+// partner.
+const pairsInModel = (uuid, pairs, cameras) =>
+  pairs.filter(
+    (e) => !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(partner(e, uuid)),
+  )
+
 // The cameras under `minSupport`, least supported first. Each one taken stops counting
 // against the others, as do those already flagged, so a good neighbour of a misplaced
 // camera is not named for the pairs it has with it. Last, those most of whose matches are with
@@ -336,9 +349,7 @@ export async function placeDoubtedAgain({
   const out = []
   for (const { uuid, always, stay } of suspects) {
     const camera = cameras.get(uuid)
-    const own = pairs.filter(
-      (e) => !e.weak && e.inlierCount > 0 && (e.idA === uuid || e.idB === uuid) && cameras.has(partner(e, uuid)),
-    )
+    const own = pairsInModel(uuid, pairs, cameras)
     const shareWith = (cam) =>
       support(uuid, own, scorePairs(own, new Map(cameras).set(uuid, cam), ids, keypointsAt, agreement), except).share
     const row = { uuid, support: shareWith(camera), resected: null, verdict: 'unclear' }
@@ -361,6 +372,43 @@ export async function placeDoubtedAgain({
     } else if (posesApartPx(camera, placed, pts3) <= agreement.epiTolPx) row.verdict = 'confirmed'
   }
   return out
+}
+
+// Whether something that fixes the distance confirms the place of camera `uuid`, the
+// cameras `except` (registered with it) not counting. Either at least `minMatches` points
+// that two or more other cameras hold, `minSupport` of them seen from there; or two
+// partners whose pairs agree with the model and whose lines to the camera cross at
+// `minRayDeg` or more (the angle that placing from pairs asks, relativePlacement.js).
+export function placeConfirmed({
+  uuid,
+  except,
+  cameras,
+  pairs,
+  tracks,
+  ids,
+  keypointsAt,
+  agreement,
+  minMatches,
+  minSupport = REGISTRATION_CHECK_DEFAULTS.minSupport,
+  minRayDeg = PLACEMENT_TUNING.minRayAngleDeg,
+}) {
+  const camera = cameras.get(uuid)
+  const own = pairsInModel(uuid, pairs, cameras).filter((e) => !except.has(partner(e, uuid)))
+  const points = pointsSeenBy(uuid, own, { tracks, ids, keypointsAt, except })
+  if (points.pts3.length >= minMatches && seenShare(camera, points, agreement.epiTolPx) >= minSupport) return true
+  const at = cameraCenter(camera)
+  const lines = [...scorePairs(own, cameras, ids, keypointsAt, agreement)]
+    .filter(([, score]) => score.status === PAIR_AGREES)
+    .map(([e]) => {
+      const d = cameraCenter(cameras.get(partner(e, uuid))).map((v, k) => v - at[k])
+      const length = Math.hypot(...d)
+      return d.map((v) => v / length)
+    })
+  // Lines, not directions: partners on both sides of the camera fix nothing along them.
+  const parallel = Math.cos((minRayDeg * Math.PI) / 180)
+  return lines.some((a, i) =>
+    lines.slice(i + 1).some((b) => Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) < parallel),
+  )
 }
 
 // After the flagged cameras were taken out and placed again: which stay and which are

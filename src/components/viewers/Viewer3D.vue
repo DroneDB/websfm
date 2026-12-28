@@ -1,7 +1,7 @@
 <script setup>
 import { cameraParts, dropArrays } from './heldArrays.js'
 import { relativePositions } from '../../core/products/pointView.ts'
-import { MAX_BUFFER_BYTES } from '../../core/bufferLimit.js'
+import { tooLargeToDrawWhole } from '../../core/lod/streamed.js'
 import { computed, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -27,7 +27,7 @@ import {
 } from '../../core/products/cloudStyle.js'
 import { viewerClipping } from '../../core/products/viewerClipping.js'
 import { pickNearestPoint } from '../../core/products/screenPick.js'
-import { settleEditLatch } from '../../core/products/editFraming.js'
+import { settleEditLatch, newClouds } from '../../core/products/editFraming.js'
 import { viewerMayHandleKey } from '../../utils/keyRouting.js'
 import { gesture, matches } from '../../core/help/shortcuts.js'
 import { texturePageBlobs } from '../../stores/reconstruction/meshTexture.js'
@@ -146,7 +146,7 @@ function applyCameraColours() {
 watch(cameraColour, applyCameraColours)
 // A sparse model's tie point measures landed: restyle the layers that wait for them.
 watch(tieMetricsVersion, () => lastClouds.length && setCloudLayers(lastClouds))
-let knownCloudIds = new Set()
+let knownCloudIds = new Set() // the clouds seen (editFraming.js newClouds)
 // The cloud ids a committed selection edit will rewrite: its result (a derived
 // fork of a computed/imported source, or the derived cloud refined in place)
 // replaces the one the user was zoomed into, so it must not re-frame the scene the
@@ -478,7 +478,10 @@ function init() {
   // A graphics card that fails takes the context with it. three.js draws again once the browser
   // gives it back; after repeated failures it does not, until the page is loaded again.
   renderer.domElement.addEventListener('webglcontextlost', () => (glError.value = msg('view3d.glLost')))
-  renderer.domElement.addEventListener('webglcontextrestored', () => (glError.value = ''))
+  renderer.domElement.addEventListener('webglcontextrestored', () => {
+    glError.value = ''
+    requestRender() // the view is drawn on demand, and nothing else asks
+  })
 
   scene = new THREE.Scene()
   scene.background = new THREE.Color(backgroundColor())
@@ -524,10 +527,6 @@ const reconStore = useReconstructionStore()
 const { log } = useLog()
 const { t, tx } = useI18n()
 const needsAllPoints = () => !!selectTool.value || !!props.pickMode
-// A cloud past 178 M points (its positions in shared memory, core/bigArray.js) cannot be
-// drawn whole: the GPU copy would be one Float32 buffer over the browser's 2 GiB. It is
-// drawn through its octree only, and not at all until the octree is built.
-const tooLargeToDrawWhole = (cloud) => cloud.kind === 'dense' && 12 * (cloud.count ?? 0) > MAX_BUFFER_BYTES
 const usesLod = (cloud) =>
   cloud.kind === 'dense' &&
   !!cloud.lod &&
@@ -717,11 +716,11 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   stopReplay()
   hideRays()
   const hadContent = cloudLayers.size > 0 || frustumGroup.children.length > 0
-  const addedCloud = clouds.some((c) => c.visible !== false && !knownCloudIds.has(c.id))
+  const { added: addedCloud, known } = newClouds(knownCloudIds, clouds)
   // Read against the layers as last drawn, before this update reconciles them.
   const edit = settleEditLatch(editPendingIds, clouds, (id) => cloudLayers.get(id)?.source, addedCloud)
   editPendingIds = edit.pending
-  knownCloudIds = new Set(clouds.map((c) => c.id))
+  knownCloudIds = known
   const visible = clouds.filter((c) => c.visible !== false)
   const elevationRange = sharedElevationRange(clouds, cachedElevationRange)
   const ids = new Set(visible.map((c) => c.id))

@@ -1,4 +1,5 @@
 import { cloudBounds } from '../products/cloudEdit.js'
+import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 
 // A streamed cloud (dev/planning/plan-lod.md ▸ L4): a LAS/LAZ too large to hold in
 // memory, imported straight into its level-of-detail octree. It has `lod` and a
@@ -18,6 +19,11 @@ export const isInOctreeOnly = (c) => c?.kind === 'dense' && !c.pos && !!c.lod
 // Whether a dense cloud's points can be had as arrays: it holds them, or they are read for
 // as long as a run takes them. What the tools that need every point take.
 export const hasPoints = (c) => !!c?.pos || isKeptInOctree(c)
+
+// A cloud past 178 M points (its positions in shared memory, core/bigArray.js) cannot be
+// drawn whole: the GPU copy would be one Float32 buffer over the browser's 2 GiB. It is
+// drawn through its octree only, and not at all until the octree is built.
+export const tooLargeToDrawWhole = (c) => c.kind === 'dense' && 12 * (c.count ?? 0) > MAX_BUFFER_BYTES
 
 // Whether a cloud has a normal a point, in memory or in its octree.
 export const hasNormals = (c) => c?.nrm?.length >= 3 * c?.count || (isKeptInOctree(c) && !!c.lod.layout?.normals)

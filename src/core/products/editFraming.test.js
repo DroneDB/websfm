@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { settleEditLatch } from './editFraming.js'
+import { settleEditLatch, newClouds } from './editFraming.js'
 
 const posA = new Float32Array(3),
   posA2 = new Float32Array(3),
@@ -75,5 +75,31 @@ describe('settleEditLatch', () => {
     const r = settleEditLatch(new Set(['a']), [], drawn(cloudA), false)
     expect(r.editResult).toBe(true)
     expect(r.pending.size).toBe(0)
+  })
+})
+
+describe('newClouds', () => {
+  const list = (...ids) => ids.map((id) => ({ id }))
+  // Each update's answer, the view remembering from one to the next.
+  const added = (...updates) => {
+    let known = new Set()
+    return updates.map((clouds) => {
+      const got = newClouds(known, clouds)
+      known = got.known
+      return got.added
+    })
+  }
+
+  it.each([
+    ['a cloud that arrives', [list('a'), list('a', 'b')], [true, true]],
+    [
+      'an edit undone and redone: its copy is not new',
+      [list('a', 'copy'), list('a'), list('a', 'copy')],
+      [true, false, false],
+    ],
+    ['another project, and back', [list('a'), list('p'), list('a')], [true, true, true]],
+    ['a hidden one', [list('a'), [...list('a'), { id: 'b', visible: false }]], [true, false]],
+  ])('%s', (_, updates, expected) => {
+    expect(added(...updates)).toEqual(expected)
   })
 })

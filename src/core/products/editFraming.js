@@ -41,3 +41,14 @@ export function settleEditLatch(pending, clouds, previous, addedCloud) {
   if (addedCloud && !editResult) remaining.clear()
   return { editResult, pending: remaining }
 }
+
+// Which clouds are new to the view, so that it frames them: → { added: whether a visible
+// one is, known: the ids to give next time }. One that was seen and comes back (the copy
+// of an undone edit, redone) is not new, for as long as the view has seen a cloud of the
+// list; a list of other clouds (another project) starts again.
+export function newClouds(known, clouds) {
+  const seen = clouds.some((c) => known.has(c.id)) ? new Set(known) : new Set()
+  const added = clouds.some((c) => c.visible !== false && !seen.has(c.id))
+  for (const c of clouds) seen.add(c.id)
+  return { added, known: seen }
+}

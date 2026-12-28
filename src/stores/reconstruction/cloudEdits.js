@@ -248,6 +248,11 @@ export function createCloudEdits({
     }
     return made
   }
+  // A reclassification shows its classes; what else is set on the colouring stays.
+  const showClasses = (cloud) => {
+    if (cloud.style?.field !== 'attribute:classification')
+      cloud.style = { ...(cloud.style || {}), field: 'attribute:classification' }
+  }
   const flatOf = (c) => ({ count: c.count, pos: c.pos, col: c.col, nrm: c.nrm, attributes: c.attributes })
   // What a step undoes, as a message (the toolbox shows it in the user's language, the
   // log in English).
@@ -1383,10 +1388,8 @@ export function createCloudEdits({
         const undoLabel = editLabel(mode, settings.keepSelected)
         // `replaced`: the record a refinement took the place of.
         const added = (cloud, replaced) => {
-          if (mode === 'classify-ground') {
-            cloud.style = { field: 'attribute:classification' }
-            cloud.classifiedBy = classifiedBy(settings)
-          }
+          if (mode === 'classify' || mode === 'classify-ground') showClasses(cloud)
+          if (mode === 'classify-ground') cloud.classifiedBy = classifiedBy(settings)
           if (refine) history.record({ kind: 'swap', cloudId: cloud.id, label: undoLabel, ...heldOf(replaced) })
           else if (selection || REPLACES_SOURCE_VIEW.has(mode)) {
             streamed.visible = false
@@ -1599,9 +1602,7 @@ export function createCloudEdits({
           'success',
           'Products',
         )
-        // A reclassification shows its classes.
-        if (mode === 'classify' && cloud.style?.field !== 'attribute:classification')
-          cloud.style = { ...(cloud.style || {}), field: 'attribute:classification' }
+        if (mode === 'classify') showClasses(cloud)
       } else {
         const opts = {
           name:
@@ -1618,13 +1619,9 @@ export function createCloudEdits({
           : addDerivedCloud(result, opts)
         // A tool may start its result on a colouring (distance → a diverging ramp);
         // a function sees the worker's small result record (e.g. the distance spread).
-        const startStyle =
-          mode === 'classify'
-            ? { field: 'attribute:classification' }
-            : typeof style === 'function'
-              ? style(extra ?? null)
-              : style
-        if (startStyle) cloud.style = startStyle
+        const startStyle = typeof style === 'function' ? style(extra ?? null) : style
+        if (mode === 'classify') showClasses(cloud)
+        else if (startStyle) cloud.style = startStyle
         else if (KEEPS_SOURCE_STYLE.has(mode) && sources[0].style) cloud.style = copyStyle(sources[0].style)
         if (mode === 'classify-ground') cloud.classifiedBy = classifiedBy(settings)
         // A section's slice is a side product: a workflow's tool chain never picks it up.

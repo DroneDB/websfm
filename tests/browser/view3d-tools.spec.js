@@ -57,6 +57,10 @@ test('a view that lost the graphics card says so until it is back', async ({ pag
   await expect(word).toBeVisible()
   await page.evaluate(() => window.__context.restoreContext())
   await expect(word).toHaveCount(0)
+  // A new context starts its frame count anew: the view draws itself, unasked.
+  await expect
+    .poll(() => page.locator('.viewer').evaluate((el) => el.__vueParentComponent.setupState.renderer.info.render.frame))
+    .toBeGreaterThan(0)
 })
 
 test('a double-click orbits about the point under the pointer', async ({ page }) => {

@@ -25,7 +25,7 @@ import {
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
 import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
-import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
+import { isKeptInOctree, positionArray, tooLargeToDrawWhole } from '../../core/lod/streamed.js'
 import {
   LOD_MIN_POINTS,
   CHUNK_MAX,
@@ -255,11 +255,12 @@ export function createCloudLod({
   // The clouds whose octree was built while a view held the arrays: only those let them
   // go later, their files just written (one of an earlier session is not taken on trust).
   const waitingToLetGo = new WeakSet() // the records
-  // The cloud's octree takes the place of its arrays now, or once no view holds them.
-  // → whether it did now
+  // The cloud's octree takes the place of its arrays now, or once no view holds them. One
+  // too large to be drawn whole is not held: nothing is drawn on its arrays, and it can be
+  // selected only on its octree once they are gone. → whether it did now
   function letGoOfArrays(cloud) {
     if (!toBeKept(cloud) || !octreeHolds(cloud)) return false
-    if (arrayHolds.value) {
+    if (arrayHolds.value && !tooLargeToDrawWhole(cloud)) {
       waitingToLetGo.add(toRaw(cloud))
       return false
     }
@@ -829,10 +830,16 @@ export function createCloudLod({
       running = false
     }
   }
-  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, as
-  // one whose build was cut off or failed in an earlier session, to be kept in its octree.
-  const needsOctree = (c) =>
-    c.kind === 'dense' && !c.lod && !!c.pos && (c.count >= LOD_MIN_POINTS || (toBeKept(c) && !unbuildable.has(c)))
+  // A big cloud, to be drawn; and a computed one of any size that still has its arrays, to
+  // be kept in its octree: one whose build was cut off or failed in an earlier session, or
+  // whose project closed while a view held them. The octree such a cloud came with is not
+  // taken on trust: it gets a new one.
+  const needsOctree = (c) => {
+    if (c.kind !== 'dense' || !c.pos) return false
+    const toKeep = toBeKept(c) && !unbuildable.has(c)
+    if (c.lod) return toKeep && !waitingToLetGo.has(toRaw(c))
+    return toKeep || c.count >= LOD_MIN_POINTS
+  }
   watch(
     () => clouds.value.map((c) => (c.lod ? null : c.count)),
     () => {

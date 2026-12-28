@@ -25,6 +25,8 @@ import { mapConcurrent } from '../../utils/concurrency.js'
 import { msg } from '../../core/i18n/msg.js'
 import { formatBytes } from '../../core/formatBytes.js'
 import { withMemoryStep } from '../memory.js'
+import { sayNoGpuPlan } from '../gpuStep.js'
+import { hasWebGpu } from '../../utils/browserCaps.js'
 import { nameList, pluralize } from '../../core/textFormat.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
@@ -384,6 +386,8 @@ export function createDetection({
         'warn',
         'Detection',
       )
+    if (learnedSpec && learnedSpec.webgpu !== false && settings.useGpu && (await hasWebGpu()))
+      sayNoGpuPlan(learnedSpec.label, { log, source: 'Detection' })
     const started = performance.now()
     const budgetNote =
       settings.memBudgetBytes > 0 ? ` (memory budget ${(settings.memBudgetBytes / 1024 ** 3).toFixed(1)} GB)` : ''

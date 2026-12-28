@@ -46,7 +46,7 @@ import { hasWebGpu } from '../../utils/browserCaps.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
-import { createGpuRunLimits } from '../gpuStep.js'
+import { createGpuRunLimits, sayNoGpuPlan } from '../gpuStep.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
@@ -1035,6 +1035,20 @@ export function createMatchAll({
       count(entry, 1)
     }
 
+    // A stopped run continues only on the same images and features, dialog settings and the
+    // pairs they selected.
+    const key = journalKey({
+      images: ready.map((im) => [im.uuid, im.kpCount, im.detector ?? 'sift']),
+      settings: requested,
+      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
+    })
+    let journal = null
+    if (resume && projects.isPersisting) {
+      const verdict = canContinue(resume, key)
+      if (verdict.ok) journal = structuredClone(resume)
+      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
+    }
+
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
@@ -1047,8 +1061,10 @@ export function createMatchAll({
           source: 'Matching',
         })
       : null
-    // A continued run keeps the limit its lost device left (the journal, below).
-    gpuLimits?.keep(resume?.vramLimit)
+    // A continued run keeps the limit its lost device left.
+    gpuLimits?.keep(journal?.vramLimit)
+    if ((lightglue || flexglue) && settings.useGpu && (await hasWebGpu()))
+      sayNoGpuPlan(lightglue ? 'LightGlue' : 'FlexGlue', { log, source: 'Matching' })
     // The most one image brings to the GPU: stored SIFT is bytes, the others floats.
     const sift = ready.every((im) => (im.detector ?? 'sift') === 'sift')
     const largest = {
@@ -1116,8 +1132,7 @@ export function createMatchAll({
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
     // every MATCH_TUNING.journalIntervalMs and the journal lists the pairs that save
-    // holds, so a tab that dies loses at most that much. Keyed by the images and their
-    // features, the dialog's settings and the pairs they selected.
+    // holds, so a tab that dies loses at most that much.
     const projectId = projects.currentProjectId
     const saveJournal = holdingWrites((j) => opfs.saveRunJournal(projectId, j), settings._holdAt)
     // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
@@ -1130,17 +1145,6 @@ export function createMatchAll({
         'warn',
         'Matching',
       )
-    }
-    const key = journalKey({
-      images: ready.map((im) => [im.uuid, im.kpCount, im.detector ?? 'sift']),
-      settings: requested,
-      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
-    })
-    let journal = null
-    if (resume && projects.isPersisting) {
-      const verdict = canContinue(resume, key)
-      if (verdict.ok) journal = structuredClone(resume)
-      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
     // Pairs a continued run keeps: those its last save held, or all once the loop was done.
     // Only those with a stored result: a pair that errored or was cancelled in flight

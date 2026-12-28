@@ -111,7 +111,7 @@ The `.json` a run writes holds, per stage (`stages.<key>`), besides the stage's 
 | `units` | match: pairs matched on the GPU and on the CPU |
 | `gpuPasses`, `gpuIdleMs` | with `measureGpu`: per kind of pass its count and GPU ms; the ms between passes (null when more than one worker ran them) |
 | `gpuPassesDropped` | how many passes could not be timed, when any: the times above are then only a part |
-| `digest` | `sha256:…` of what the stage made (below) |
+| `digest` | `sha256:…` of what the stage made (below); null with `digestError`, the reason, where none could be made |
 | `metrics` | the stage's plain numbers |
 | `content` | what a product shows, for the gate to compare: DEM heights and orthophoto and texture colours on a coarse grid of the ground, small grey patches of the orthophoto (`tests/bench/content.js`) |
 | `ok`, `error` | `ok: false` for a stage that ended and says it failed: an octree build, an import, an export without its file |

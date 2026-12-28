@@ -251,9 +251,3 @@ export function createPointSet() {
     digest: (about = null) => partsDigest({ count: points, columns: types, sum: [hi, lo], about }),
   }
 }
-
-export function pointSetDigest(cloud) {
-  const set = createPointSet()
-  set.add(cloud)
-  return set.digest()
-}

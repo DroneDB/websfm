@@ -82,7 +82,7 @@ import { sparseModelStats } from '/src/core/eval/sparseStats.js'
 import { createProbe } from './probe.js'
 import { asFloatNormals } from '/src/core/dense/octNormals.js'
 import { cloudPart } from './cloudPart.js'
-import { cloudPoints } from './cloudPoints.js'
+import { cloudDigest, cloudPoints } from './cloudPoints.js'
 import { positionsInSolve, solveRecord, UNKNOWN_POSITIONS } from './positions.js'
 import { createHeightContent, createOrthoContent, createTextureContent } from './content.js'
 import {
@@ -95,7 +95,6 @@ import {
   modelsDigest,
   pairDigest,
   partsDigest,
-  pointSetDigest,
   sparseDigest,
 } from './digest.js'
 import { usePipelineHost } from '/src/composables/usePipelineHost.js'
@@ -664,7 +663,8 @@ async function depthDigest() {
 }
 
 // Every read of a point cloud's points: from its arrays or its octree (cloudPoints.js).
-const pointsOf = (c) => cloudPoints(c ? toRaw(c) : null, (cloud) => recon.openCloudLod(cloud))
+const openOctree = (cloud) => recon.openCloudLod(cloud)
+const pointsOf = (c) => cloudPoints(c ? toRaw(c) : null, openOctree)
 
 // The main dense cloud's points, kept while a run takes them part by part, so that a cloud
 // read from its octree is read once.
@@ -675,9 +675,9 @@ async function pagedPoints(c) {
 }
 const pagesTaken = () => (paged = null)
 
-async function denseDigest() {
-  const points = await pointsOf(recon.mainDenseCloud)
-  return points && pointSetDigest(points)
+const denseDigest = () => {
+  const cloud = recon.mainDenseCloud
+  return cloud ? cloudDigest(toRaw(cloud), openOctree) : null
 }
 
 const octreeNamed = (name) => recon.clouds.find((c) => c.lod?.dataFile === `${name}.lod`)?.lod ?? null
@@ -923,8 +923,14 @@ async function octreeBuilding() {
 
 window.bench = {
   // `name`: which octree, or the stage that made the textured mesh.
-  stageDigest(stage, name = null) {
-    return STAGE_DIGESTS[stage]?.(name) ?? null
+  // → the digest, or null for a stage that has none; what should have one and gives none
+  // throws, so that the run's log and record say why.
+  async stageDigest(stage, name = null) {
+    const digest = (await STAGE_DIGESTS[stage]?.(name)) ?? null
+    // A mesh is asked for the texture it may have (`name`: the stage that made it).
+    const optional = !STAGE_DIGESTS[stage] || (stage === 'texture' && name)
+    if (!digest && !optional) throw new Error(`the page has no ${stage}${name ? ` "${name}"` : ''} to digest`)
+    return digest
   },
   stageNumbers(stage, name = null) {
     return STAGE_NUMBERS[stage]?.(name) ?? {}

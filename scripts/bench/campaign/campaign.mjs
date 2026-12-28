@@ -12,7 +12,7 @@ export const MAX_ATTEMPTS = 3
 // The wait between two runs, mostly for the load average to fall again.
 const SETTLE_MS = 150_000
 const MARGIN = 1.1
-const SAME_ENVIRONMENT = ['browser', 'driver', 'adapter', 'kernel']
+const SAME_ENVIRONMENT = ['browser', 'driver', 'adapter', 'kernel', 'photoSource']
 
 const nightName = (night) => {
   const d = new Date(night.startMs)
@@ -115,6 +115,7 @@ export async function runCampaign({
         ...(about.input && out.result?.stages?.depth?.maxDim && { maxDim: out.result.stages.depth.maxDim }),
         browser: out.result?.browserVersion ?? null,
         adapter: out.result?.adapter ?? null,
+        photoSource: out.result?.photoSource ?? null,
         load1: reading.load1 ?? null,
         cpuTempC: reading.cpuTempC ?? null,
         gpuTempC: reading.gpuTempC ?? null,

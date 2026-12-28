@@ -932,6 +932,7 @@ export function createBundleSession(ctx) {
     })
     setTrackPositions(ptIds, result.pos)
     rig?.update(cameras)
+    if (constrained) noteSurveyKept()
 
     // Each self-cal group this solve refined → the index of its first camera here.
     const solvedGroups = new Map()
@@ -1118,17 +1119,29 @@ export function createBundleSession(ctx) {
   }
 
   // How far the cameras sit from their positions under the best similarity, and how well
-  // those positions are said to be known: { median, accuracy } in project units. A refused
-  // solve with most cameras far off means the model is wrong (bent, or in pieces), not a
-  // few positions.
+  // those positions are said to be known: { median, accuracy } in metres. A refused solve
+  // with most cameras far off means that model and positions disagree as a whole, not a
+  // few of them (verdict.js wholeDisagreement).
   const positionMisfit = (camList, { priors, fit }) => {
     const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1]
+    // The priors' unit (a ftUS state plane keeps feet; cameraPriors.js unitsPerMetre).
+    const perMetre = cameraPriors.find((p) => p.unitsPerMetre)?.unitsPerMetre ?? 1
     const off = priors.map(({ camIdx, target }) => {
       const centre = cameraCenter(camList[camIdx])
       return fit.scale * Math.hypot(...target.map((v, k) => v - centre[k]))
     })
     const accuracies = cameraPriors.map((p) => p.accuracyX).filter((v) => v > 0)
-    return { median: median(off), accuracy: accuracies.length ? median(accuracies) : null }
+    return {
+      median: median(off) / perMetre,
+      accuracy: accuracies.length ? median(accuracies) / perMetre : null,
+    }
+  }
+  // Whether a survey-held solve was kept. From then on a model that did not agree with its
+  // positions before is held to control, and what was measured then says nothing.
+  let surveyKept = false
+  const noteSurveyKept = () => {
+    surveyKept = true
+    for (const refused of refusedSolves) delete refused.misfit
   }
 
   async function runCameraPriorBundleAdjust() {
@@ -1166,7 +1179,7 @@ export function createBundleSession(ctx) {
       const misfit = positionMisfit(camList, constrained)
       const refusedBefore = refusedSolves.length
       const noteMisfit = () => {
-        if (refusedSolves.length > refusedBefore) refusedSolves.at(-1).misfit = misfit
+        if (!surveyKept && refusedSolves.length > refusedBefore) refusedSolves.at(-1).misfit = misfit
       }
       // Experiment (cameraPriorRefineIntrinsics): let the GNSS-constrained solve re-estimate
       // focal / principal point / distortion. With fixed K a self-calibration that is
@@ -1233,6 +1246,7 @@ export function createBundleSession(ctx) {
       }
       uuidList.forEach((uuid, ci) => cameras.set(uuid, { ...cameras.get(uuid), ...result.cameras[ci] }))
       setTrackPositions(ptIds, result.pos)
+      noteSurveyKept()
       notePrecision('positions', result, { uuidList, fit: constrained.fit, nTies: ptIds.length })
       log(
         `Camera-prior bundle adjustment RMS ${result.costBefore.toFixed(2)}px → ` +
@@ -1389,6 +1403,7 @@ export function createBundleSession(ctx) {
       // Only the original (non-anchor) points are kept — the synthetic anchor
       // points were scratch space for this BA pass, not real SIFT tracks.
       setTrackPositions(ptIds, result.pos)
+      noteSurveyKept()
       notePrecision('gcps', result, { uuidList, fit, nTies: ptIds.length, anchors })
       controlHeld = true
       heldHeights = constrainedCameras?.heights?.held ? { uuidList, frame } : null

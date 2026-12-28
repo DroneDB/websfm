@@ -224,7 +224,7 @@ describe('refused control', () => {
     expect(f.text ?? f.message ?? JSON.stringify(f)).toMatch(/GCPs did not hold the block/)
   })
 
-  it('blames the model, not the positions, when most cameras sit far from them', async () => {
+  it('turns red when most cameras sit far from their positions, by far more than those can be wrong', async () => {
     const { buildVerdict } = await import('./verdict.js')
     for (const [median, level] of [
       [17, 'red'],

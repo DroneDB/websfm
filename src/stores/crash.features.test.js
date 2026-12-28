@@ -325,7 +325,8 @@ const inliers = ({ pairs }) => Object.fromEntries(pairs.map(([pid, , n]) => [pid
 
 it.each([
   ['', () => false],
-  [', one pair of which fails', (pair) => pair === 'bc' || pair === 'cb'],
+  // (the first one, which the first save would list)
+  [', one pair of which fails', (pair) => pair === 'ab' || pair === 'ba'],
 ])('goes on from any moment of a run over matched pairs%s, and loses no pair', async (_name, failing) => {
   const { root, project, before } = await prepared('detect')
   more = 10

@@ -10,6 +10,7 @@
 import { MAX_FLOAT64_XYZ_POINTS, POS_CHUNK_POINTS } from '../bufferLimit.js'
 import { nodeCube } from './octree.js'
 import { sharedArray } from '../bigArray.js'
+import { regionContains } from '../products/region.js'
 
 const intersects = (cube, box) =>
   [0, 1, 2].every(
@@ -57,7 +58,8 @@ export function planExtract(nodes, lod, { box = null, maxPoints = Infinity, minS
 
 /**
  * Read the planned nodes into one flat cloud { count, pos: Float64Array, col?,
- * attributes }. `box` filters points (the nodes only bound it); `classes` (a Set of
+ * attributes }. `box` filters points (the nodes only bound it; a region with a polygon
+ * keeps the points inside the polygon); `classes` (a Set of
  * LAS classes) keeps those; `fields: 'xyz'` reads positions only. `chunked`: `pos` is
  * an array of `chunkPoints`-point chunks (core/bufferLimit.js posChunks), written as
  * the nodes are read, so a read past one buffer's wall holds no second copy. `shared`
@@ -114,6 +116,8 @@ export async function extractPoints(
         y = pts.pos[3 * i + 1],
         z = pts.pos[3 * i + 2]
       if (x < lo[0] || x > hi[0] || y < lo[1] || y > hi[1] || z < lo[2] || z > hi[2]) continue
+      // A polygon region given as the box: its bounds read the nodes, its outline filters.
+      if (box?.polygon && !regionContains(box, x, y, z)) continue
       if (cls && !classes.has(cls[i])) continue
       keep[n++] = i
     }

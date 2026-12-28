@@ -3,6 +3,12 @@
 export default {
   title: 'Tiefenkarten rechnen',
   run: 'Tiefenkarten rechnen',
+  area: {
+    suggestion:
+      'Die Fotos sehen das {ratio, number, ::.0}-Fache des Bodens innerhalb des Flugumrisses. Ein Interessengebiet lässt den Rest weg: Fotos, die es nicht sehen können, bekommen keine Tiefenkarte, und die dichte Punktwolke und die Produkte enden an seinem Rand. Tiefenkarten rechnen läuft so oder so.',
+    use: 'Flugumriss verwenden',
+    taken: 'Die Region ist jetzt der Flugumriss. Ändern oder entfernen unter Werkzeuge ▸ Modell ▸ Region.',
+  },
   quality: {
     label: 'Qualität',
     low: { label: 'Niedrig', blurb: '⅛ Original · am schnellsten' },

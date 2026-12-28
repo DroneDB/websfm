@@ -88,6 +88,7 @@ export const useReconstructionStore = registerProjectStore(
       depthMaps,
       depthMapsMeta,
       depthMapsKey,
+      depthMapsRegion,
       depthMapCount,
       persistDepthMaps,
       beginStreamedDepthMaps,
@@ -133,6 +134,10 @@ export const useReconstructionStore = registerProjectStore(
       regionState,
       activeRegion,
       setRegion,
+      setRegionFromFlight,
+      areaSuggestion,
+      flightOutline,
+      modelUp,
       clipToRegion,
       withRegion,
       orientation,
@@ -152,6 +157,7 @@ export const useReconstructionStore = registerProjectStore(
       mainSparseCloud: lateRef(() => mainSparseCloud),
       save: late(() => save),
       validGeoref: lateRef(() => validGeoref),
+      sceneType: () => projects.currentSceneType,
     })
 
     // Quality summaries from the last sparse / dense run (Q3). Small, persisted in
@@ -679,7 +685,15 @@ export const useReconstructionStore = registerProjectStore(
         isSharedArray,
       ),
     )
-    const { computeDepthMaps, depthCameraKeys, densify, generateMesh, meshDepthInputs } = createDense({
+    const {
+      computeDepthMaps,
+      depthCameraKeys,
+      depthPhotoCount,
+      warnPhotosLeftOut,
+      densify,
+      generateMesh,
+      meshDepthInputs,
+    } = createDense({
       beginStreamedDepthMaps,
       clipToRegion,
       clouds,
@@ -687,6 +701,7 @@ export const useReconstructionStore = registerProjectStore(
       depthMapInput,
       depthMaps,
       depthMapsMeta,
+      depthMapsRegion,
       depthSummary,
       images,
       imagesStore,
@@ -707,6 +722,7 @@ export const useReconstructionStore = registerProjectStore(
       textureForMesh,
       withRegion,
       activeRegion,
+      areaSuggestion,
       // Created just below; resolved when a mesh run starts.
       withLodBuildsHeld: (...args) => withLodBuildsHeld(...args),
     })
@@ -893,6 +909,7 @@ export const useReconstructionStore = registerProjectStore(
       extractCloudPoints,
       validGeoref,
       clouds,
+      warnPhotosLeftOut,
       withLodBuildsHeld,
     })
     // Products ▸ Reflectance map (reconstruction/reflectanceRun.js).
@@ -977,6 +994,7 @@ export const useReconstructionStore = registerProjectStore(
       depthMapsMeta,
       depthMapsKey,
       depthCameraKeys,
+      depthPhotoCount,
       // The region a run applies right now, or null (Keep valid depth maps keys on it).
       activeRegion,
       // Project Settings ▸ Check files reads the depth index again after a repair.
@@ -1059,6 +1077,10 @@ export const useReconstructionStore = registerProjectStore(
       region,
       regionState,
       setRegion,
+      setRegionFromFlight,
+      areaSuggestion,
+      flightOutline,
+      modelUp,
       clearRegion,
       // Tools ▸ Model ▾ ▸ Orient model (core/products/orientation.js).
       orientation,

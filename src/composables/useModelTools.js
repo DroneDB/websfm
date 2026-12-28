@@ -2,12 +2,23 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useReconstructionStore } from '../stores/useReconstructionStore.js'
 import { useProjectsStore } from '../stores/useProjectsStore.js'
-import { normalizeRegion, regionFromPositions } from '../core/products/region.js'
+import {
+  normalizeRegion,
+  regionFromPositions,
+  regionCopy,
+  polygonHeights,
+  ringInModel,
+} from '../core/products/region.js'
+import { frameFromSimilarity } from '../core/products/georef.js'
+import { isFootprintSet } from '../core/products/vectorLayers.js'
+import { useMeasurementsStore } from '../stores/useMeasurementsStore.js'
+import { useFootprintsStore } from '../stores/useFootprintsStore.js'
 import { normalizeOrientation, upFromPlane } from '../core/products/orientation.js'
 import { planeFromThreePoints } from '../core/products/screenPick.js'
 import { matrixFromTransform } from '../core/products/rigidTransform.js'
 import { estimateUpFromCameras, cameraCenter } from '../core/sfm/geometry.js'
 import { useLog } from './useLog.js'
+import { pluralize } from '../core/textFormat.js'
 import { msg } from '../core/i18n/msg.js'
 import { tx } from './useI18n.js'
 
@@ -23,13 +34,22 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
   const reconstructionStore = useReconstructionStore()
   const projects = useProjectsStore()
   const { sparseCameras, selectedCloudId } = storeToRefs(reconstructionStore)
+  const measurements = useMeasurementsStore()
+  const footprints = useFootprintsStore()
 
-  // Tools ▸ Model ▾ ▸ Region: the toolbox edits a draft; Apply stores it.
+  // Tools ▸ Model ▾ ▸ Region: the toolbox edits a draft (a box or a polygon); Apply
+  // stores it.
   const regionEdit = ref(false)
   const regionDraft = ref({ min: [0, 0, 0], max: [1, 1, 1] })
   // Fit the draft around the sparse model's points, or the dense cloud the user is
-  // working on (selected, else the first computed one), ignoring the farthest 2 %.
+  // working on (selected, else the first computed one), ignoring the farthest 2 %; or
+  // make it the outline of the flight with its margin.
   function fitRegionDraft(what) {
+    if (what === 'flight') {
+      const polygon = reconstructionStore.flightOutline()
+      if (polygon) regionDraft.value = normalizeRegion({ polygon })
+      return
+    }
     let positions
     if (what === 'dense') {
       const dense =
@@ -42,6 +62,58 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
     }
     const box = positions ? regionFromPositions(positions) : null
     if (box) regionDraft.value = box
+  }
+  // The shapes there are to make a polygon of: area measurements taken on the model in 3D
+  // and, once it is georeferenced, the polygons of the map's layers. { id, name, holes }.
+  const regionShapes = computed(() => (regionEdit.value ? [...measuredShapes(), ...mapShapes()] : []))
+  function measuredShapes() {
+    // Measured on the main model or on a cloud or mesh made from it that is still current:
+    // anything else is in another frame.
+    const current = (c) =>
+      (c.kind ?? 'sparse') === 'sparse'
+        ? c.id === reconstructionStore.mainSparseCloud?.id
+        : !reconstructionStore.productStatus(c).outdated
+    const ofModel = (m) =>
+      reconstructionStore.clouds.some(
+        (c) => !c.imported && m.source === `cloud:${c.id}` && c.createdAt === m.cloudStamp && current(c),
+      )
+    return measurements.records
+      .filter((m) => m.kind === 'area3d' && m.points3d?.length >= 3 && ofModel(m))
+      .map((m) => ({ id: `measure:${m.id}`, name: m.name, ring: () => m.points3d }))
+  }
+  function mapShapes() {
+    const g = reconstructionStore.validGeoref
+    const points = reconstructionStore.mainSparseCloud?.points
+    if (!g || g.crs !== projects.currentCrs || !points?.length) return []
+    return footprints.sets
+      .filter((set) => !isFootprintSet(set) && set.kind !== 'lines')
+      .flatMap((set) =>
+        set.footprints.map((f, i) => ({
+          id: `layer:${f.id}`,
+          name: set.footprints.length > 1 ? `${set.name} ${i + 1}` : set.name,
+          holes: f.rings.length - 1,
+          ring: () =>
+            ringInModel(f.rings[0], frameFromSimilarity(g.sim, g.crs), points.pos.subarray(0, 3 * points.length)),
+        })),
+      )
+  }
+  function pickRegionShape(id) {
+    const shape = regionShapes.value.find((s) => s.id === id)
+    const points = reconstructionStore.mainSparseCloud?.points
+    const up = reconstructionStore.modelUp()
+    if (!shape || !up || !points?.length) return
+    const polygon = { up, ring: shape.ring().map((v) => [...v]) }
+    const heights = polygonHeights(points.pos.subarray(0, 3 * points.length), polygon)
+    const next = normalizeRegion({ polygon: { ...polygon, heights } })
+    if (!next) return
+    regionDraft.value = next
+    // An outline has no holes: said, as the area then holds what the shape leaves out.
+    if (shape.holes > 0)
+      log(
+        `Region: ${pluralize(shape.holes, 'hole')} of "${shape.name}" left out; the region covers what lies in them too`,
+        'warn',
+        'Sparse',
+      )
   }
   // One 3D tool at a time: opening one closes the others (their picks would compete
   // for the same click). WorkspaceView does the same between these and the 3D view's
@@ -56,8 +128,7 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
     closeModelTools()
     activateTab('viewer')
     const saved = normalizeRegion(reconstructionStore.region)
-    if (saved && reconstructionStore.regionState.active)
-      regionDraft.value = { min: [...saved.min], max: [...saved.max] }
+    if (saved && reconstructionStore.regionState.active) regionDraft.value = regionCopy(saved)
     else fitRegionDraft('sparse')
     regionEdit.value = true
   }
@@ -249,6 +320,8 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
     regionEdit,
     regionDraft,
     fitRegionDraft,
+    regionShapes,
+    pickRegionShape,
     openRegionTool,
     applyRegion,
     removeRegion,

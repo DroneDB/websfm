@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { regionHandles, pickHandle, axisParam, planeHit, dragRegion, createRegionDrag } from './regionGizmo.js'
+import { normalizeRegion } from './region.js'
 
 const box = { min: [0, 0, 0], max: [4, 2, 6] }
 const handle = (id) => regionHandles(box).find((h) => h.id === id)
@@ -71,5 +72,67 @@ describe('region gizmo', () => {
     const moved = drag.move(ray(eye, [5, -1, 3]))
     expect(moved.min.map((v) => +v.toFixed(9))).toEqual([3, -2, 0])
     expect(moved.max.map((v) => +v.toFixed(9))).toEqual([7, 0, 6])
+  })
+
+  // A 10 × 10 square between heights 0 and 4.
+  const square = normalizeRegion({
+    polygon: {
+      up: [0, 0, 1],
+      ring: [
+        [0, 0, 0],
+        [10, 0, 0],
+        [10, 10, 0],
+        [0, 10, 0],
+      ],
+      heights: [0, 4],
+    },
+  })
+
+  it('a polygon has its corners, edges and centre as handles, at half its height', () => {
+    const hs = regionHandles(square)
+    expect(hs.map((h) => h.id)).toEqual(['v0', 'v1', 'v2', 'v3', 'e0', 'e1', 'e2', 'e3', 'move'])
+    expect(hs.find((h) => h.id === 'v2').pos).toEqual([10, 10, 2])
+    expect(hs.find((h) => h.id === 'e1').pos).toEqual([10, 5, 2])
+  })
+
+  it.each([
+    [
+      'v2',
+      [
+        [0, 0],
+        [10, 0],
+        [13, 12],
+        [0, 10],
+      ],
+    ],
+    [
+      'e0',
+      [
+        [0, 0],
+        [8, 2],
+        [10, 0],
+        [10, 10],
+        [0, 10],
+      ],
+    ],
+    [
+      'move',
+      [
+        [3, 2],
+        [13, 2],
+        [13, 12],
+        [3, 12],
+      ],
+    ],
+  ])('dragging %s of a polygon moves it level', (id, ring) => {
+    const h = regionHandles(square).find((x) => x.id === id)
+    // Seen from high above, the pointer goes 3 across and 2 up the screen from the handle.
+    const eye = [5, 5, 100]
+    const drag = createRegionDrag(square, h, [1, 0, 0])
+    drag.begin(ray(eye, h.pos))
+    const next = drag.move(ray(eye, [h.pos[0] + 3, h.pos[1] + 2, h.pos[2]]))
+    expect(next.polygon.ring.map(([x, y]) => [+x.toFixed(9), +y.toFixed(9)])).toEqual(ring)
+    expect(next.polygon.heights).toEqual([0, 4])
+    expect(square.polygon.ring).toHaveLength(4) // not mutated
   })
 })

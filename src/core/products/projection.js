@@ -199,21 +199,25 @@ export function basisFromUp(up) {
   return { east, north, up: u }
 }
 
+// Which way is up where nothing states it (no georeference, no orientation by the user):
+// the cameras' reading with the points (sceneUpFromCameras), else the thinnest axis of the
+// points, else z. The local frame of the products and the Region's outline both take it.
+//   cams: iterable of { R, t }   points: iterable of { x, y, z } with a length
+export function sceneUp(cams, points = []) {
+  const list = [...cams]
+  const { up, source } = sceneUpFromCameras(list, points)
+  if (up) return { up, source }
+  const cloud = estimateUpFromCloud(points, null)
+  return cloud ? { up: cloud, source: 'cloud-pca' } : { up: [0, 0, 1], source: 'default-z' }
+}
+
 // Build the local projection frame from cameras (preferred) and/or points. The
 // origin is the point-cloud centroid (or camera centroid) so local coords stay
 // near zero. `unit:'model'` flags that distances are up-to-scale.
 //   cameras: iterable of { R, t }   points: [{ x, y, z }]
 export function buildLocalFrame(cameras = [], points = []) {
   const cams = [...cameras]
-  let { up, source } = sceneUpFromCameras(cams, points)
-  if (!up) {
-    up = estimateUpFromCloud(points, null)
-    source = 'cloud-pca'
-  }
-  if (!up) {
-    up = [0, 0, 1]
-    source = 'default-z'
-  }
+  const { up, source } = sceneUp(cams, points)
 
   // Origin: centroid of the points if present, else of the camera centres.
   let origin = [0, 0, 0]

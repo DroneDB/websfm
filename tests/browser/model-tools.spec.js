@@ -256,3 +256,134 @@ test('Region box handles drag a face and the whole box in the 3D view', async ({
   expect(saved.max[0]).toBeCloseTo(b2.max[0], 9)
   expect(errors).toEqual([])
 })
+
+test('An outline Region comes from the flight, is edited in the 3D view and is saved', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await createProject(page)
+  // Three cameras 10 above the ground at x = 0, 1, 2, and points seen by them that
+  // reach far past what a photo straight below them sees.
+  await store(page, async (s) => {
+    const { SparsePoints } = await import('/src/core/sfm/sparsePoints.js')
+    const R = [
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 0, -1],
+      ],
+      K = { fx: 500, fy: 500, cx: 250, cy: 250 }
+    const cameras = new Map([0, 1, 2].map((i) => [`cam${i}`, { R, t: [-i, 0, 10], K }]))
+    const points = []
+    for (let x = -10; x <= 30; x += 0.5)
+      for (let y = -15; y <= 15; y += 0.5)
+        points.push({
+          x,
+          y,
+          z: (points.length % 7) / 10,
+          color: [200, 200, 200],
+          views: new Map([[`cam${points.length % 3}`, points.length]]),
+          viewsPx: new Map(),
+        })
+    s.clouds.push({
+      id: 'sparse-1',
+      name: 'Sparse cloud',
+      kind: 'sparse',
+      createdAt: 42,
+      cameras,
+      points: SparsePoints.fromRecords(points),
+    })
+    s.mainSparseId = 'sparse-1'
+  })
+  const viewer = page.locator('.viewer')
+  await openTool(page, 'Model', /^Region/)
+  const region = page.getByRole('toolbar', { name: 'Region' })
+  await region.getByRole('button', { name: 'From the flight', exact: true }).click()
+  await expect(region.getByText(/Outline with \d+ corners/)).toBeVisible()
+  // Looked at along the model's z, the outline's up (the 3D view's own up is the photos'
+  // image axis here).
+  // The view jumps there (reducedMotion, playwright.config.js).
+  await viewer.evaluate((el) => el.__vueParentComponent.setupState.setView('front'))
+  const ring = () => viewer.evaluate((el) => el.__vueParentComponent.props.regionBox.polygon.ring.map((v) => [...v]))
+  const screenOf = (p) =>
+    viewer.evaluate((el, p) => {
+      const s = el.__vueParentComponent.setupState
+      const r = el.getBoundingClientRect()
+      s.camera.updateMatrixWorld()
+      const v = new s.camera.position.constructor(...p).project(s.camera)
+      return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height]
+    }, p)
+  const drag = async (from, to) => {
+    await page.mouse.move(...from)
+    await page.mouse.down()
+    await page.mouse.move(...to, { steps: 8 })
+    await page.mouse.up()
+  }
+  const height = await viewer.evaluate((el) => {
+    const [lo, hi] = el.__vueParentComponent.props.regionBox.polygon.heights
+    return (lo + hi) / 2
+  })
+  // The corner farthest along +x, dragged 2 units further: only that corner moves.
+  const before = await ring()
+  const n = before.length
+  const i = before.reduce((best, v, k) => (v[0] > before[best][0] ? k : best), 0)
+  const corner = [before[i][0], before[i][1], height]
+  await drag(await screenOf(corner), await screenOf([corner[0] + 2, corner[1], height]))
+  const moved = await ring()
+  expect(moved).toHaveLength(n)
+  expect(moved[i][0]).toBeCloseTo(before[i][0] + 2, 1)
+  expect(
+    moved.filter((v, k) => Math.abs(v[0] - before[k][0]) > 1e-6 || Math.abs(v[1] - before[k][1]) > 1e-6),
+  ).toHaveLength(1)
+  // The middle of the longest edge, pulled out: a corner more.
+  const length = (k) => Math.hypot(moved[(k + 1) % n][0] - moved[k][0], moved[(k + 1) % n][1] - moved[k][1])
+  const e = moved.reduce((best, _, k) => (length(k) > length(best) ? k : best), 0)
+  const mid = [(moved[e][0] + moved[(e + 1) % n][0]) / 2, (moved[e][1] + moved[(e + 1) % n][1]) / 2, height]
+  await drag(await screenOf(mid), await screenOf([mid[0] * 1.3, mid[1] * 1.3, height]))
+  expect(await ring()).toHaveLength(n + 1)
+  // An emptied height is refused: the field says so and Apply waits for a number.
+  const lowest = region.getByRole('spinbutton', { name: 'Lowest height' })
+  const apply = region.getByRole('button', { name: 'Apply', exact: true })
+  const was = await lowest.inputValue()
+  await lowest.fill('')
+  await lowest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'true')
+  await expect(apply).toBeDisabled()
+  await lowest.fill(was)
+  await lowest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'false')
+  // A lowest height above the highest waits for it: the two are taken as the fields show them.
+  const highest = region.getByRole('spinbutton', { name: 'Highest height' })
+  const top = Number(await highest.inputValue())
+  await lowest.fill(String(top + 1))
+  await lowest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'true')
+  await highest.fill(String(top + 2))
+  await highest.press('Tab')
+  await expect(lowest).toHaveAttribute('aria-invalid', 'false')
+  expect([await lowest.inputValue(), await highest.inputValue()].map(Number)).toEqual([top + 1, top + 2])
+  await apply.click()
+  const saved = () => store(page, (s) => ({ corners: s.region?.polygon?.ring.length, active: s.regionState.active }))
+  expect(await saved()).toEqual({ corners: n + 1, active: true })
+  // Kept with the project.
+  await store(page, async () => {
+    const { flushPersistence } = await import('/src/utils/persistence.js')
+    await flushPersistence()
+  })
+  await page.reload()
+  await page.locator('.project-main').filter({ hasText: 'My Project' }).click()
+  await expect(page.locator('.loading-overlay')).toHaveCount(0)
+  await expect.poll(saved).toEqual({ corners: n + 1, active: true })
+
+  // Build Depth Maps offers the flight outline once no region applies.
+  await store(page, (s) => s.clearRegion())
+  await page.getByRole('tab', { name: 'Reconstruct', exact: true }).click()
+  await page
+    .locator('.ribbon')
+    .getByRole('button', { name: /Depth\s*Maps/ })
+    .click()
+  const dialog = page.getByRole('dialog', { name: 'Build Depth Maps' })
+  await expect(dialog.getByText(/times the ground inside the flight outline/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Use the flight outline', exact: true }).click()
+  await expect(dialog.getByText(/The Region is now the flight outline/)).toBeVisible()
+  expect((await saved()).active).toBe(true)
+  expect(errors).toEqual([])
+})

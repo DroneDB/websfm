@@ -248,7 +248,12 @@ export const EDITS = [
       set: {
         overwrites: true,
         args: ['numbers6'],
-        help: 'Set the region box in model coordinates: min x y z, then max x y z',
+        help: 'Set the region to a box in model coordinates: min x y z, then max x y z',
+      },
+      outline: {
+        overwrites: true,
+        args: [],
+        help: 'Set the region to the outline of the flight with a margin: photos that cannot see it get no depth map',
       },
       clear: { args: [], help: 'Clear the region: every step uses the whole model again' },
     },

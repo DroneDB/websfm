@@ -1,13 +1,26 @@
-// The reconstruction region in the 3D view (Viewer3D.vue): its box, and while the
+// The reconstruction region in the 3D view (Viewer3D.vue): its box or prism, and while the
 // Region toolbox is open, drag handles that edit the draft (core/products/regionGizmo.js).
 // `view` reads the viewer's renderer state live.
 import * as THREE from 'three'
 import { ref, watch } from 'vue'
 import { regionHandles, pickHandle, createRegionDrag } from '../../core/products/regionGizmo.js'
+import { regionCopy, regionFaces } from '../../core/products/region.js'
 import { disposeObject } from './threeResources.js'
 
 export function useRegionGizmo({ view, props, container, pointerPx, requestRender, emit, otherToolActive }) {
   const raycaster = new THREE.Raycaster()
+
+  // A prism's edges as line segments: its floor and roof outlines and the uprights.
+  function prismLines(region, colour) {
+    const [floor, roof] = regionFaces(region)
+    const points = floor.flatMap((p, i) => {
+      const j = (i + 1) % floor.length
+      return [p, floor[j], roof[i], roof[j], p, roof[i]]
+    })
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(points.flat(), 3))
+    return new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: colour }))
+  }
 
   // ── Region box ────────────────────────────────────────────────────────────────
   // A wireframe of the reconstruction region (Tools ▸ Model ▾ ▸ Region), in the
@@ -29,7 +42,8 @@ export function useRegionGizmo({ view, props, container, pointerPx, requestRende
     if (!view.scene || !b?.min || !b?.max) return
     const box = new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max))
     if (box.isEmpty()) return
-    regionHelper = new THREE.Box3Helper(box, props.regionStale ? 0x888888 : 0xffb020)
+    const colour = props.regionStale ? 0x888888 : 0xffb020
+    regionHelper = b.polygon ? prismLines(b, colour) : new THREE.Box3Helper(box, colour)
     regionHelper.material.depthTest = false
     regionHelper.material.transparent = true
     regionHelper.material.opacity = props.regionStale ? 0.5 : 0.95
@@ -58,7 +72,9 @@ export function useRegionGizmo({ view, props, container, pointerPx, requestRende
       white = new THREE.Color(0xffffff)
     hs.forEach((h, i) => {
       pos.set(h.pos, i * 3)
-      c.setHex(h.axis === null ? 0xffb020 : REGION_AXIS_COLOURS[h.axis])
+      // A polygon's corners in the outline's colour, the middles of its edges paler.
+      if (h.kind) c.setHex(h.kind === 'edge' ? 0xffe0a0 : 0xffb020)
+      else c.setHex(h.axis === null ? 0xffb020 : REGION_AXIS_COLOURS[h.axis])
       if (h.id === regionHover.value) c.lerp(white, 0.6)
       col.set([c.r, c.g, c.b], i * 3)
     })
@@ -113,7 +129,7 @@ export function useRegionGizmo({ view, props, container, pointerPx, requestRende
     if (!handle) return
     e.stopPropagation()
     e.preventDefault()
-    const start = { min: [...props.regionBox.min], max: [...props.regionBox.max] }
+    const start = regionCopy(props.regionBox)
     const forward = new THREE.Vector3()
     view.camera.getWorldDirection(forward)
     const drag = createRegionDrag(start, handle, [forward.x, forward.y, forward.z])

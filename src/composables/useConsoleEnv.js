@@ -200,6 +200,7 @@ export function useConsoleEnv({
           min: [Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1)],
           max: [Math.max(x0, x1), Math.max(y0, y1), Math.max(z0, z1)],
         }),
+      outline: () => void recon.setRegionFromFlight(),
       clear: () => void recon.clearRegion(),
     },
     orientation: {

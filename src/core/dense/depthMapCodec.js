@@ -320,12 +320,14 @@ export function decodePlane(key, stored) {
 // sparse reconstruction invalidates them. The cloud id is NOT enough on its own:
 // `upsertSparseCloud` carries the previous id forward on a rebuild. Its
 // `createdAt` is refreshed by every upsert, so id+createdAt is the fingerprint.
-export function buildDepthIndex(maps, { sparseCloud, settings } = {}) {
+export function buildDepthIndex(maps, { sparseCloud, settings, region = null } = {}) {
   return {
     version: 3,
     sparseCloudId: sparseCloud?.id ?? null,
     sparseCreatedAt: sparseCloud?.createdAt ?? null,
     settings: settings ?? null,
+    // The Region the maps were made for (core/products/region.js), whose photos alone have one.
+    ...(region ? { region } : {}),
     maps: maps.map(depthMapMeta),
   }
 }

@@ -51,4 +51,14 @@ describe('createDepthVram', () => {
     expect(vram.lost({ loss: {} })).toBe(true)
     expect(events.filter(([ev]) => ev === 'gpuLoss').map(([, e]) => e.vramBytes)).toEqual([1024 * MiB, null, 512 * MiB])
   })
+
+  // The size at which the measurement ended is no limit, but the GPU surely has it.
+  it.each([
+    ['what the computer has at least', { atLeastBytes: 8192 * MiB }, 0, 4096],
+    ['all that the run planned', {}, 4000 * MiB, 2000],
+  ])('halves %s where no limit is known', (_, gpu, plannedBytes, mib) => {
+    const { vram } = start({ gpu: { vramBytes: null, ...gpu } })
+    vram.plannedBytes = plannedBytes
+    expect([vram.lost({ loss: {} }), vram.vramBytes, vram.tilePx]).toEqual([true, mib * MiB, 0])
+  })
 })

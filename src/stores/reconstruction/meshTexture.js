@@ -303,8 +303,8 @@ export function createMeshTexture({
       // A first lost device: the z-buffers again on new ones, within half the memory.
       if (lost?.deviceLost && gpuRun?.limits) {
         const at = Date.now()
-        const { vramBytes: limitBytes, lastLossAt } = gpuRun.limits
-        const next = limitAfterLoss({ limitBytes, plannedBytes: fit.bytes, lastLossAt, now: at })
+        const { vramBytes: limitBytes, atLeastBytes, lastLossAt } = gpuRun.limits
+        const next = limitAfterLoss({ limitBytes, plannedBytes: fit.bytes, atLeastBytes, lastLossAt, now: at })
         gpuRun.lost({ at, vramBytes: next })
         fit = next == null ? null : fitCopies()
         if (fit?.gpu) {

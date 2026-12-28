@@ -8,12 +8,12 @@ import { formatBytes } from '../../core/formatBytes.js'
 /**
  * @param {object} a
  * @param {object} a.bk  the run's backend (depthBackend.js): `fit` leaves the GPU in it
- * @param {{vramBytes, lastLossAt}} [a.gpu]  settings.gpu of the run (stores/gpuStep.js)
+ * @param {{vramBytes, atLeastBytes, lastLossAt}} [a.gpu]  settings.gpu of the run (stores/gpuStep.js)
  * @param {object} a.map  the run's maps, of planDepthVram (core/dense/depthVramMap.js)
  * @param {number} a.tilePx  the run's own tile (0: whole maps)
  * @returns {{tilePx, bytes, bufferBytes, vramBytes, plan, fit(), lost(err): boolean}} `tilePx`
  *   the tile the calls take from here on, `bytes` and `bufferBytes` what one call holds
- *   (0 on the CPU). `plan`: what a call planned like this carries (depthMapGpu.js), `state`
+ *   (0 on the CPU), `plannedBytes` all that the run holds, where it says it. `plan`: what a call planned like this carries (depthMapGpu.js), `state`
  *   the device it is for and `alone` whether each call has the GPU to itself. Smaller tiles
  *   are told as 'depthTiles' ({ tilePx, needBytes, limitBytes }), as they change the maps.
  */
@@ -26,6 +26,7 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     tilePx,
     bytes: 0,
     bufferBytes: 0,
+    plannedBytes: 0,
     maxBindingBytes: 0, // the largest buffer the device binds; 0 on the CPU
     plan: { state: null, alone: false },
     get vramBytes() {
@@ -63,7 +64,13 @@ export function createDepthVram({ bk, gpu, map, tilePx, emit, now = Date.now }) 
     lost(err) {
       if (err?.loss && handled.has(err.loss)) return true
       const at = now()
-      const next = limitAfterLoss({ limitBytes: vramBytes, plannedBytes: run.bytes, lastLossAt, now: at })
+      const next = limitAfterLoss({
+        limitBytes: vramBytes,
+        plannedBytes: Math.max(run.bytes, run.plannedBytes),
+        atLeastBytes: gpu?.atLeastBytes,
+        lastLossAt,
+        now: at,
+      })
       lastLossAt = at
       emit('gpuLoss', [{ at, vramBytes: next }])
       if (next == null) return false

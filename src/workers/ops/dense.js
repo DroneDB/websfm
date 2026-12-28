@@ -358,7 +358,8 @@ export function makeDenseOps({ rasterize }) {
       const limit = vram.vramBytes ?? Infinity
       const calls = extras.overlap && 2 * vram.bytes <= limit ? 2 : 1
       const kept = Math.max(0, Math.min(extras.gpuBytes, limit - calls * vram.bytes))
-      return { calls, kept, bytes: bk.backend ? calls * vram.bytes + kept : 0 }
+      vram.plannedBytes = bk.backend ? calls * vram.bytes + kept : 0
+      return { calls, kept, bytes: vram.plannedBytes }
     }
     const planned = gpuPlan()
     extras.overlap &&= planned.calls === 2

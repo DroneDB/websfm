@@ -137,7 +137,13 @@ export async function createGpuMatchRun({
   let gaveUp = false
   const restart = async (reason) => {
     const at = now()
-    const next = limitAfterLoss({ limitBytes: vramBytes, plannedBytes: init.plannedBytes, lastLossAt, now: at })
+    const next = limitAfterLoss({
+      limitBytes: vramBytes,
+      plannedBytes: init.plannedBytes,
+      atLeastBytes: limits?.atLeastBytes,
+      lastLossAt,
+      now: at,
+    })
     lastLossAt = at
     onLoss({ at, vramBytes: next })
     if (next == null) return false

@@ -92,6 +92,8 @@ describe('limitAfterLoss', () => {
   it.each([
     ['halves the computer’s limit', { limitBytes: 8000, plannedBytes: 100 }, 4000],
     ['halves the plan where the limit is unknown', { limitBytes: null, plannedBytes: 100 }, 50],
+    ['or what the computer has at least', { limitBytes: null, plannedBytes: 100, atLeastBytes: 8000 }, 4000],
+    ['or the plan where that is more', { limitBytes: null, plannedBytes: 9000, atLeastBytes: 8000 }, 4500],
     ['gives none after a loss within the window', { limitBytes: 8000, lastLossAt: 1 }, null],
     ['halves again once the window is past', { limitBytes: 8000, lastLossAt: -LOSS_WINDOW_MS }, 4000],
   ])('%s', (_, state, expected) => {

@@ -45,7 +45,8 @@ describe('gpuStepLimits', () => {
 
   it('plans within no limit where the measurement did not fill the GPU, and keeps that', async () => {
     at.measured = { ...MEASURED, atLeast: true }
-    expect([(await limits()).vramBytes, (await limits()).vramBytes, at.probes.length]).toEqual([null, null, 1])
+    for (let i = 0; i < 2; i++) expect(await limits()).toMatchObject({ vramBytes: null, atLeastBytes: 5000 })
+    expect(at.probes).toHaveLength(1)
   })
 
   it('keeps no measurement that says nothing: the next step measures again', async () => {

@@ -48,13 +48,15 @@ export function planVram({ tiles = [0], items = [1], need, limits = {} }) {
 export const LOSS_WINDOW_MS = 120_000
 
 /**
- * The VRAM limit a step's run goes on with after a lost device: half of the one it had,
- * or of what it planned where the computer's limit is not known. Null when an earlier loss
+ * The VRAM limit a step's run goes on with after a lost device: half of the one it had. Where
+ * the computer's is not known, half of what it surely has: what the run planned, or the size
+ * at which the measurement ended with room left (`atLeastBytes`), if that is more. Null when an earlier loss
  * (`lastLossAt`) is less than LOSS_WINDOW_MS old.
  */
-export function limitAfterLoss({ limitBytes, plannedBytes, lastLossAt = null, now }) {
+export function limitAfterLoss({ limitBytes, plannedBytes, atLeastBytes = null, lastLossAt = null, now }) {
   if (lastLossAt != null && now - lastLossAt < LOSS_WINDOW_MS) return null
-  return Math.max(1, Math.floor((limitBytes > 0 ? limitBytes : plannedBytes) / 2))
+  const had = limitBytes > 0 ? limitBytes : Math.max(plannedBytes, atLeastBytes ?? 0)
+  return Math.max(1, Math.floor(had / 2))
 }
 
 // ── Depth maps (workers/gpu/depthMapGpu.js depthMapOnDevice) ────────────────

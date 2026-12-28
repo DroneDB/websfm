@@ -52,10 +52,12 @@ export async function createGpuRunLimits(options) {
 }
 
 /**
- * → null without a GPU (or with `useGpu` off), else { vramBytes, bufferBytes, bindingBytes,
- * lastLossAt }: `vramBytes` null where no limit is known: it could not be measured, or the
- * measurement did not fill the GPU. Also sets the artificial limits of the debug flags on
- * the workers, for the jobs that follow. `worker`: the one the step runs on.
+ * → null without a GPU (or with `useGpu` off), else { vramBytes, atLeastBytes, bufferBytes,
+ * bindingBytes, lastLossAt }: `vramBytes` null where no limit is known: it could not be
+ * measured, or the measurement did not fill the GPU, whose size then is `atLeastBytes`, a
+ * limit only for what follows a lost device (limitAfterLoss). Also sets the artificial
+ * limits of the debug flags on the workers, for the jobs that follow. `worker`: the one the
+ * step runs on.
  */
 export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
   const flags = applyTuningOverrides('compute', COMPUTE_TUNING)
@@ -81,7 +83,11 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
   if (!info) return null
   const kind = await gpuKind()
   setGpuShared(kind === 'integrated')
-  const vramBytes = vram ?? (await measuredVram(info, { kind, log, source, worker, limitS: flags.measureLimitS }))
+  const gpu = vram
+    ? { usableVramBytes: vram }
+    : await measuredGpu(info, { kind, log, source, worker, limitS: flags.measureLimitS })
+  const usable = gpu?.usableVramBytes ?? null
+  const [vramBytes, atLeastBytes] = gpu?.atLeast ? [null, usable] : [usable, null]
   if (buffer || binding || vram)
     log(
       `Artificial GPU limits (Debug ▸ Flags): ${formatBytes(info.bindingBytes)} a binding, ` +
@@ -89,7 +95,7 @@ export async function gpuStepLimits({ useGpu, log, source, worker = 0 }) {
       'warn',
       source,
     )
-  return { vramBytes, bufferBytes: info.bufferBytes, bindingBytes: info.bindingBytes, lastLossAt }
+  return { vramBytes, atLeastBytes, bufferBytes: info.bufferBytes, bindingBytes: info.bindingBytes, lastLossAt }
 }
 
 // 'integrated', 'dedicated', or null for a GPU that nothing certain is known of.
@@ -101,20 +107,16 @@ async function gpuKind() {
   return isIntegratedGpu(gpu) ? 'integrated' : isDedicatedGpu(gpu) ? 'dedicated' : null
 }
 
-// The usable GPU memory as a limit: the profile's, measured where it has none. Null where
-// the measurement ended with room left: more than that may be there, so no plan is held to it.
-async function measuredVram(info, options) {
+// What the profile keeps of the GPU's memory, measured where it has nothing; or null.
+async function measuredGpu(info, options) {
   const key = await machineKey(info, info.engine)
   const kept = () => loadProfile(key)?.gpu
   const has = (gpu) => !!gpu?.probedAt
   // Two measurements at once would each see the other's pieces and copies. Another tab may
   // have kept its own meanwhile.
-  const gpu = has(kept())
-    ? kept()
-    : await whenLockFree(PROBE, async () => (has(kept()) ? kept() : measure(key, info, options)), {
-        signal: runSignal(),
-      })
-  return gpu && !gpu.atLeast ? gpu.usableVramBytes : null
+  if (has(kept())) return kept()
+  const signal = runSignal()
+  return whenLockFree(PROBE, async () => (has(kept()) ? kept() : measure(key, info, options)), { signal })
 }
 
 // Measures the GPU memory and keeps it in the profile, unless it says nothing of the GPU

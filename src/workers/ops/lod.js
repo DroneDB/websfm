@@ -5,7 +5,7 @@ import { openLasStream } from '../../core/io/lasStream.js'
 import { blobSource, blobChunks } from '../../utils/blobParts.js'
 import { openCloudSource, isCopcLod } from '../../core/lod/cloudSource.js'
 import { readCopcMeta } from '../../core/lod/copc.js'
-import { planExtract, extractPoints, pointArrays, readRun } from '../../core/lod/extract.js'
+import { planExtract, extractPoints, pointArrays, readRun, countInRegion } from '../../core/lod/extract.js'
 import { transferList } from '../../core/bigArray.js'
 import { lodToLas, lodToText, lodToE57, lasPlanFor, newTally } from '../../core/lod/exportStream.js'
 import { lodToCopc, copcBlob, lodWkt } from '../../core/lod/copcWrite.js'
@@ -523,6 +523,17 @@ export function makeLodOps({ lazCodec = null } = {}) {
     }
   }
 
+  // The points of an octree inside a box, by class (core/lod/extract.js countInRegion).
+  // input { lod, data, hierarchy, region } → { inside, byClass }
+  async function countLodRegion([{ lod, data, hierarchy, region }]) {
+    const reader = await openSource(lod, { data, hierarchy })
+    try {
+      return { result: await countInRegion(reader, lod, region) }
+    } finally {
+      reader.close()
+    }
+  }
+
   // A streamed cloud to a file, node by node (core/lod/exportStream.js).
   // input { lod, data: File, hierarchy: File, format: 'las' | 'laz' | 'copc' | 'e57' | 'ply' |
   // 'ply-ascii' | 'xyz', color, filter?: { excludeClasses, region }, name?, crsWkt? }
@@ -763,6 +774,7 @@ export function makeLodOps({ lazCodec = null } = {}) {
     buildLod,
     extractLod,
     readLodRun,
+    countLodRegion,
     exportLod,
     transformLod,
     importCopc,

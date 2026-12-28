@@ -1,6 +1,6 @@
 <script setup>
 import { controlReadiness } from '../../core/gcpReadiness.js'
-import { computed, defineAsyncComponent, toRaw } from 'vue'
+import { computed, defineAsyncComponent, shallowRef, toRaw, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { isGroundControl } from '../../core/io/gcp.js'
 import { precisionFromGcp } from '../../core/gcpAccuracy.js'
@@ -375,9 +375,32 @@ const exportRegionState = computed(() => {
 })
 // The points inside the Region, by class, counted when the dialog opens: the save dialog
 // opens right on Run, before any point is read, so an empty export is caught here. A
-// cloud made in the project holds its points in memory (an imported one is not cut).
+// cloud made in the project is counted in memory, or from its octree where it is kept
+// there alone (an imported one is not cut).
+const octreeToCount = computed(() => {
+  const c = exportPointCloud.value
+  if (exportRegionState.value !== 'ok' || c.kind !== 'dense' || c.pos || !c.lod) return null
+  return JSON.stringify([c.id, c.createdAt, reconstructionStore.activeRegion()])
+})
+const octreeCounts = shallowRef(null) // { of: the key counted, counts (null: not to be had) }
+watch(
+  octreeToCount,
+  async (of) => {
+    if (!of) return
+    let counts = null
+    try {
+      counts = await reconstructionStore.countRegion(exportPointCloud.value, reconstructionStore.activeRegion())
+    } catch (err) {
+      console.warn('The points inside the Region could not be counted', err)
+    }
+    if (of === octreeToCount.value) octreeCounts.value = { of, counts }
+  },
+  { immediate: true },
+)
+const exportRegionCounting = computed(() => !!octreeToCount.value && octreeCounts.value?.of !== octreeToCount.value)
 const exportRegionCounts = computed(() => {
   if (exportRegionState.value !== 'ok') return null
+  if (octreeToCount.value) return octreeCounts.value?.of === octreeToCount.value ? octreeCounts.value.counts : null
   const c = toRaw(exportPointCloud.value)
   const flat =
     c.kind === 'dense'
@@ -574,6 +597,7 @@ const exportingFootprints = computed(
       :cloud-classes="exportCloudClasses"
       :region-state="exportRegionState"
       :region-counts="exportRegionCounts"
+      :region-counting="exportRegionCounting"
       :mesh-triangles="exportKind === 'mesh' ? (exportMeshCloud?.count ?? 0) : 0"
       @target="setExportTarget"
       @close="exportKind = null"

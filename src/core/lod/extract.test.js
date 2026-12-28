@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { memoryOctree } from './octree.testutil.js'
-import { planExtract, extractPoints } from './extract.js'
+import { planExtract, extractPoints, countInRegion } from './extract.js'
+import { regionClassCounts } from '../products/exportFilter.js'
 
 async function terrainLod(n) {
   let s = 4
@@ -43,6 +44,16 @@ describe('extract from an octree', () => {
     const g = await extractPoints(reader, plan, lod, { box, classes: new Set([2]), fields: 'xyz' })
     expect(g.count).toBe(ground)
     expect(g.attributes).toEqual({})
+  })
+
+  it('counts the points inside a box by class without holding them, as a flat cloud is counted', async () => {
+    const n = 50_000
+    const { lod, reader } = await terrainLod(n)
+    const box = { min: [5200, 7300, 0], max: [5700, 7600, 100] }
+    const whole = await extractPoints(reader, planExtract(reader.nodes, lod), lod)
+    const counted = await countInRegion(reader, lod, box)
+    expect(counted).toEqual(regionClassCounts(whole, box))
+    expect([counted.inside > 0, counted.byClass.size]).toEqual([true, 2])
   })
 
   it('meets a budget by stopping at a level: an even thinning, not a cut', async () => {

@@ -5,6 +5,7 @@ import {
   buildLod as workerBuildLod,
   extractLod as workerExtractLod,
   readLodRun as workerReadLodRun,
+  countLodRegion as workerCountLodRegion,
   exportLod as workerExportLod,
   transformLod as workerTransformLod,
   planLodEdit as workerPlanLodEdit,
@@ -230,7 +231,7 @@ export function createCloudLod({
   async function keepInOctree(cloudId, onProgress) {
     // The list's own record: what is let go of through it is seen by the views.
     const cloud = clouds.value.find((c) => c.id === cloudId)
-    if (!cloud || !toBeKept(cloud)) return !!cloud && isKeptInOctree(cloud)
+    if (!cloud || !toBeKept(cloud) || unbuildable.has(cloud)) return !!cloud && isKeptInOctree(cloud)
     if (octreeHolds(cloud)) {
       release(cloud)
       await save()
@@ -357,17 +358,29 @@ export function createCloudLod({
   }
 
   // → the cloud's new `lod` metadata, or null (refused, failed). A second call while the
-  // cloud's build runs (an export waiting for the background build) shares that build.
+  // cloud's build runs (an export waiting for the background build) shares that build,
+  // and hears its progress from then on.
   // It belongs to the cloud, not to the run that asked for it or waits for it, so it is
   // background work: a Cancel ends the wait (untilCancelled), not the build. Only a build
   // that shares a worker with a job of the cancelled run goes down with that worker; the
   // cloud still needs its octree, so that one starts over. So does one a hold stopped,
   // once the hold lets it (holdLodBuilds); until then the promise stays open.
-  const inflight = new WeakMap()
+  const inflight = new WeakMap() // cloud → { run, listeners }
+  // The clouds whose arrays an octree could not take the place of: they keep them, and no
+  // step tries again for itself.
+  const unbuildable = new WeakSet()
   function buildCloudLod(cloudId, onProgress) {
     const cloud = clouds.value.find((c) => c.id === cloudId)
     if (!cloud) return Promise.resolve(null)
-    if (inflight.has(cloud)) return inflight.get(cloud)
+    const running = inflight.get(cloud)
+    if (running) {
+      if (onProgress) running.listeners.add(onProgress)
+      return running.run
+    }
+    const listeners = new Set(onProgress ? [onProgress] : [])
+    const report = (...args) => {
+      for (const listener of listeners) listener(...args)
+    }
     const run = (async () => {
       for (;;) {
         // Replaced or removed while it waited or was built.
@@ -377,11 +390,11 @@ export function createCloudLod({
           await wait
           continue
         }
-        const built = await buildCloudLodNow(cloud, onProgress)
+        const built = await buildCloudLodNow(cloud, report)
         if (built !== CANCELLED && built !== STOPPED) return built
       }
     })().finally(() => inflight.delete(cloud))
-    inflight.set(cloud, run)
+    inflight.set(cloud, { run, listeners })
     return run
   }
   const CANCELLED = Symbol('build ended with its worker')
@@ -446,7 +459,10 @@ export function createCloudLod({
       // same points (cloudSerde.js), as an edit renews `createdAt`.
       cloud.lod = markRaw({ ...meta, cloudCreatedAt: cloud.createdAt ?? null })
       // Only an octree that holds all the cloud has takes its place.
-      if (toBeKept(cloud) && octreeHolds(cloud)) release(cloud)
+      if (toBeKept(cloud)) {
+        if (octreeHolds(cloud)) release(cloud)
+        else unbuildable.add(cloud)
+      }
       await save()
       return meta
     } catch (err) {
@@ -461,7 +477,10 @@ export function createCloudLod({
         return STOPPED
       }
       if (isAbort(err) && projectId() === pid && clouds.value.includes(cloud)) return CANCELLED
-      log(`Level of detail failed: ${err?.message ?? err}`, 'error', 'Products')
+      // Where the cloud keeps its arrays, what was asked for goes on with them.
+      const level = toBeKept(cloud) ? 'warn' : 'error'
+      if (toBeKept(cloud)) unbuildable.add(cloud)
+      log(`Level of detail failed: ${err?.message ?? err}`, level, 'Products')
       return null
     } finally {
       if (stopped) await opfs.removeLodBuildFiles(pid, name).catch(() => {})
@@ -722,6 +741,16 @@ export function createCloudLod({
       { lod: JSON.parse(JSON.stringify(octree)), data, hierarchy, ...opts },
       { onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, f) },
     )
+  }
+
+  // The points of a cloud inside the box `region`, by class, from its octree
+  // (regionClassCounts): what the export dialog says of a cloud without its arrays.
+  async function countRegion(cloud, region) {
+    const pid = projectId()
+    if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
+    const lod = JSON.parse(JSON.stringify(cloud.lod))
+    const { data, hierarchy } = await lodFiles(pid, lod)
+    return workerCountLodRegion({ lod, data, hierarchy, region: { min: [...region.min], max: [...region.max] } })
   }
 
   // What the reads going on take, held on the page like the project's own arrays from
@@ -1116,6 +1145,7 @@ export function createCloudLod({
     importStreamedCloud,
     importCopcCloud,
     extractCloudPoints,
+    countRegion,
     withCloudPoints,
     holdCloudPoints,
     keepInOctree,

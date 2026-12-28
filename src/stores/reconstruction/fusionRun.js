@@ -287,18 +287,24 @@ export function createFusionRun({
     // What is left of the run once the cloud is made, as a function that densify calls
     // outside the fusion's memory: the octree, the run's closing line (docs/conventions.md
     // ▸ The console) and the save.
-    const finisher = (cloud, nMaps, runSummary) => async (onOctreeProgress) => {
-      await keepInOctree(cloud.id, onOctreeProgress)
-      log(
-        `Dense cloud "${cloud.name}": ${cloud.count.toLocaleString('en')} points from ` +
-          `${pluralize(nMaps, 'depth map')} in ${((performance.now() - tRun) / 1000).toFixed(1)} s`,
-        'success',
-        'Dense',
-      )
-      // The wall clock of the whole run (the Quality Report's run strip).
-      denseSummary.value = runSummary ? { ...runSummary, wallMs: performance.now() - tRun } : null
-      reconStatus.value = 'done'
-      await save()
+    const finisher = (cloud, nMaps, runSummary) => {
+      // The run's numbers go with its cloud at once: a Cancel while the octree is stored
+      // keeps both. wallMs: the wall clock of the run (the Quality Report's run strip).
+      const summarise = () =>
+        (denseSummary.value = runSummary ? { ...runSummary, wallMs: performance.now() - tRun } : null)
+      summarise()
+      return async (onOctreeProgress) => {
+        await keepInOctree(cloud.id, onOctreeProgress)
+        log(
+          `Dense cloud "${cloud.name}": ${cloud.count.toLocaleString('en')} points from ` +
+            `${pluralize(nMaps, 'depth map')} in ${((performance.now() - tRun) / 1000).toFixed(1)} s`,
+          'success',
+          'Dense',
+        )
+        summarise()
+        reconStatus.value = 'done'
+        await save()
+      }
     }
     let input
     try {

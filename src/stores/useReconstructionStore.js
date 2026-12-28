@@ -722,6 +722,7 @@ export const useReconstructionStore = registerProjectStore(
       importStreamedCloud,
       importCopcCloud,
       extractCloudPoints,
+      countRegion,
       withCloudPoints,
       holdCloudPoints,
       keepInOctree,
@@ -1060,6 +1061,7 @@ export const useReconstructionStore = registerProjectStore(
       importStreamedCloud,
       importCopcCloud,
       exportCloudLod,
+      countRegion,
       // The arrays of a cloud kept in its octree, for as long as a reader runs (cloudLod.js).
       withCloudPoints,
       // Delete the octree files no cloud and no undo step names (cloudLod.js).

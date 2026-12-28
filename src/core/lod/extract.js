@@ -12,6 +12,7 @@ import { nodeCube } from './octree.js'
 import { arrayOfType } from './nodeCodec.js'
 import { decodeOctInto } from '../dense/octNormals.js'
 import { sharedArray, sharedArrays } from '../bigArray.js'
+import { regionClassCounts } from '../products/exportFilter.js'
 
 const intersects = (cube, box) =>
   [0, 1, 2].every(
@@ -192,6 +193,22 @@ function compactNode(pts, keep, { wantCol, wantNormals, attrs, xyz = true }) {
     for (const a of attrs) attributes[a.name][k] = pts.attributes[a.name][i]
   }
   return { count: n, pos, col, oct, attributes }
+}
+
+/**
+ * regionClassCounts (core/products/exportFilter.js) of every point of an octree, a node at
+ * a time: only the nodes the box meets are read, and the cloud is not held.
+ */
+export async function countInRegion(reader, lod, region) {
+  let inside = 0
+  const byClass = new Map()
+  for (const node of reader.nodes.values()) {
+    if (!intersects(nodeCube(lod.root, node.key), region)) continue
+    const part = regionClassCounts(await reader.read(node, { as: 'absolute' }), region)
+    inside += part.inside
+    for (const [value, n] of part.byClass) byClass.set(value, (byClass.get(value) ?? 0) + n)
+  }
+  return { inside, byClass }
 }
 
 // ── A whole read by several workers ──

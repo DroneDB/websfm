@@ -493,8 +493,8 @@ export function createProductRuns({
   // built in, but there may be no DEM at all now. It's resolved exactly as
   // generateDem does, so the two products stay co-registered.
   // `quiet`: no log lines (the dialogs' size estimate builds the same payload).
-  // `read`: of the cloud arrays a run holds (holdCloudPoints); without it they are held
-  // and read here.
+  // `read`: of the cloud arrays a run holds (holdCloudPoints). Without it, as for a dialog's
+  // estimate, nothing is read whole: a cloud without arrays is sampled from its octree.
   async function orthoSurfacePayload(settings, resolved, { quiet = false, read = null } = {}) {
     const log = quiet ? () => {} : logLine
     const id = settings.surface ?? 'dem'
@@ -566,8 +566,8 @@ export function createProductRuns({
     // Point sample from the densest cloud: the plane's fit input, and the local
     // frame's origin/PCA fallback. Subsampled — a plane needs spread, not every
     // point, and 25 M boxed {x,y,z} in the worker is the OOM we avoid everywhere.
-    // A streamed cloud has no positions in memory (pos: null): its sample is read
-    // from the octree's coarse levels instead.
+    // A streamed cloud has no positions in memory (pos: null): its sample is read from the
+    // octree's coarse levels instead, as is that of a kept cloud no run has read.
     const src = demSource.value
     const cloud = src?.cloud ?? null
     const total = src?.count ?? 0
@@ -585,7 +585,7 @@ export function createProductRuns({
     }
     let pos = new Float64Array(0),
       n = 0
-    if (cloud && isStreamed(cloud)) {
+    if (cloud && (isStreamed(cloud) || (!read && !cloud.pos && cloud.lod))) {
       if (!extractCloudPoints) {
         log('Orthophoto: the point cloud is streamed from its octree and cannot be sampled here', 'warn', 'Products')
         return null
@@ -594,7 +594,7 @@ export function createProductRuns({
         const { cloud: flat } = await extractCloudPoints(cloud, { fields: 'xyz', maxPoints: MAX_FIT })
         ;({ pos, n } = strided(flat.pos, flat.count))
       } catch (err) {
-        log(`Orthophoto: reading a sample of the streamed cloud failed: ${err?.message ?? err}`, 'error', 'Products')
+        log(`Orthophoto: reading a sample of the cloud's octree failed: ${err?.message ?? err}`, 'error', 'Products')
         return null
       }
     } else if (cloud) {
@@ -602,8 +602,7 @@ export function createProductRuns({
         const srcPos = cloud.kind === 'dense' ? of(cloud).pos : cloud.points?.pos
         if (srcPos) ({ pos, n } = strided(srcPos, total))
       }
-      if (read) sample(await read())
-      else await holdCloudPoints([cloud], async (readHeld) => sample(await readHeld()))
+      sample(read ? await read() : (c) => c)
     }
     // A mesh surface with no cloud to sample: its own vertices place the frame.
     if (!n && m?.pos) {

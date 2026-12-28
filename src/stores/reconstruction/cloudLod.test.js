@@ -6,6 +6,8 @@ const worker = vi.hoisted(() => ({
   extractLod: null,
   saved: null, // what the store's save saw
   readLodRun: null,
+  editCloud: null,
+  densify: null,
   run: null,
   filesMissing: true,
   files: null, // by name, where a test reads an octree
@@ -36,6 +38,11 @@ vi.mock('../../workers/computeClient.js', () => ({
   transformLod: (...args) => worker.transformLod(...args),
   releaseLodSource: vi.fn(async () => true),
   buildLod: (...args) => worker.buildLod(...args),
+  editCloud: (...args) => worker.editCloud(...args),
+  densify: (...args) => worker.densify(...args),
+  releaseIdleWorkers: () => true,
+  endIdleWorkers: () => 0,
+  cancelRun: () => 0,
   extractLod: (...args) => worker.extractLod(...args),
   readLodRun: (...args) => worker.readLodRun(...args),
   isAbort: (err) => err?.name === 'AbortError',
@@ -51,6 +58,7 @@ const { LOD_MIN_POINTS } = await import('../../core/lod/build.js')
 const { removeLodBuildFiles } = await import('../../utils/opfs.js')
 const { makeLodOps } = await import('../../workers/ops/lod.js')
 const { createCloudEdits } = await import('./cloudEdits.js')
+const { createFusionRun } = await import('./fusionRun.js')
 const { planExtract, extractPoints } = await import('../../core/lod/extract.js')
 const { memoryOctree } = await import('../../core/lod/octree.testutil.js')
 const { bigArrayCaps, setBigArrayCaps, isSharedArray } = await import('../../core/bigArray.js')
@@ -262,6 +270,127 @@ describe('a computed dense cloud', () => {
       // Saved once, as it is kept: never with the arrays it has let go.
       expect(saved).toEqual(lets ? [false] : [])
       expect(worker.buildLod).toHaveBeenCalledTimes(lets ? 1 : 0)
+    } finally {
+      reset()
+    }
+  })
+
+  // The mask is one answer a point of the arrays the view drew, in their order.
+  it('takes a selection on the arrays it was drawn on, and refuses it once they are gone', async () => {
+    const saved = kept()
+    const drawn = Float32Array.from([1, 1, 1, 2, 2, 2])
+    worker.editCloud = vi.fn(async ({ clouds: [c], settings }) => {
+      expect(Object.keys(settings)).toEqual(['mask', 'keepSelected'])
+      return { cloud: { kind: 'dense', count: 1, pos: c.pos.slice(3), col: null } }
+    })
+    try {
+      const { clouds, store } = setup(computed({ pos: drawn }))
+      const log = vi.fn()
+      const edits = createCloudEdits({
+        clouds,
+        selectedCloudId: ref(null),
+        reconStatus: ref('idle'),
+        log,
+        makeCloudId: () => 'edited',
+        save: async () => {},
+        withCloudPoints: store.withCloudPoints,
+      })
+      const settings = { mask: Uint8Array.of(0, 1), drawnOn: drawn, keepSelected: true }
+      const made = await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings })
+      // The points as drawn, not as the octree would order them.
+      expect(worker.editCloud.mock.calls[0][0].clouds[0].pos).toEqual(drawn)
+      expect(made.count).toBe(1)
+
+      await store.keepInOctree('c')
+      expect(clouds.value[0].pos).toBeNull()
+      const again = { mask: Uint8Array.of(0, 1), drawnOn: drawn, keepSelected: true }
+      expect(await edits.editClouds({ mode: 'mask', sourceIds: ['c'], settings: again })).toBeNull()
+      expect(worker.editCloud).toHaveBeenCalledOnce()
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('select again'), 'warn', 'Products')
+      expect(saved.length).toBeGreaterThan(0)
+    } finally {
+      reset()
+    }
+  })
+
+  // A build that fails leaves the cloud as it was: its users go on with its arrays.
+  it('shares its build and the progress of it, and is not built again for each after a failure', async () => {
+    kept()
+    let fail, report
+    worker.buildLod = vi.fn(
+      (_, { onProgress }) =>
+        new Promise((_, reject) => {
+          report = onProgress
+          fail = reject
+        }),
+    )
+    try {
+      const { clouds, log, store } = setup(computed())
+      const first = store.buildCloudLod('c')
+      const heard = vi.fn()
+      const second = store.keepInOctree('c', heard)
+      await vi.waitFor(() => expect(worker.buildLod).toHaveBeenCalled())
+      report(1, 2, 'label', 0.5)
+      expect(heard).toHaveBeenCalled()
+      fail(new Error('no room'))
+      expect([await first, await second]).toEqual([null, false])
+      expect(await store.keepInOctree('c')).toBe(false)
+      expect(worker.buildLod).toHaveBeenCalledOnce()
+      expect(log).toHaveBeenCalledWith('Level of detail failed: no room', 'warn', 'Products')
+      expect(clouds.value[0].pos).toHaveLength(6)
+    } finally {
+      reset()
+    }
+  })
+
+  // The list's watcher starts the build before the dense run asks for it.
+  it('gets its octree as the last part of the dense run, which a Cancel there leaves with its numbers', async () => {
+    kept()
+    let report, end
+    worker.buildLod = vi.fn(
+      (_, { onProgress }) =>
+        new Promise((resolve) => {
+          report = onProgress
+          end = () => resolve({ points: 2, layout: { normals: true, attributes: [] }, dataFile: 'c.lod' })
+        }),
+    )
+    worker.densify = vi.fn(async () => ({ cloud: computed(), summary: { mergeCell: 0.5 } }))
+    try {
+      const { clouds, store } = setup({ id: 'none', kind: 'sparse' })
+      const denseSummary = ref({ mergeCell: 9 })
+      const map = { uuid: 'a', width: 1, height: 1, depth: new Float32Array(1), cost: new Float32Array(1) }
+      const run = createFusionRun({
+        cancelled: (err) => err?.name === 'AbortError',
+        denseSummary,
+        depthMapInput: async () => ({ streamed: false, maps: [{ ...map, rgb: new Uint8Array(3) }] }),
+        depthMaps: ref(new Map()),
+        images: ref([]),
+        log: vi.fn(),
+        mainSparseCloud: ref({}),
+        projects: { currentProjectId: 'p1', currentSceneType: null },
+        reconStatus: ref('idle'),
+        withRegion: (s) => s,
+        upsertDenseCloud: (made) => {
+          clouds.value.push({ ...computed(), ...made })
+          return clouds.value.at(-1)
+        },
+        keepInOctree: store.keepInOctree,
+        save: async () => {},
+      })
+      const bar = []
+      const densify = run.densify({ position: 'own' }, (done, total, label, fraction) => bar.push(fraction))
+      await vi.waitFor(() => expect(worker.buildLod).toHaveBeenCalled())
+      // Heard once the run waits for the build: past the fusion's share of its bar.
+      await vi.waitFor(() => {
+        report(1, 2, 'label', 0.5)
+        expect(bar.at(-1)).toBeGreaterThan(0.75)
+      })
+      worker.run.abort()
+      await densify
+      expect(denseSummary.value).toMatchObject({ mergeCell: 0.5 })
+      expect(clouds.value.at(-1)).toMatchObject({ id: 'c', count: 2 })
+      end()
+      await vi.waitFor(() => expect(clouds.value.at(-1).pos).toBeNull())
     } finally {
       reset()
     }

@@ -1154,6 +1154,8 @@ export function createCloudEdits({
 
   // Whether an edit of `cloud` runs on its octree: a streamed cloud's, and a selection
   // made on the points of the octree a cloud is kept in.
+  const drawnOnIt = (cloud, { mask, drawnOn }) =>
+    mask instanceof Uint8Array && mask.length === cloud.count && !!cloud.pos && toRaw(cloud.pos) === toRaw(drawnOn)
   const editsOctree = (cloud, settings) => isStreamed(cloud) || (isKeptInOctree(cloud) && !!settings?.selection)
 
   async function editClouds(request, onProgress) {
@@ -1161,7 +1163,9 @@ export function createCloudEdits({
     try {
       // The other clouds kept in their octree are read for the edit, before it takes its
       // allowance, and held on the page meanwhile, as a cloud in memory is.
-      const read = (request.sourceIds ?? [])
+      // A mask is read by no one else: it goes with the arrays it was drawn on, and a
+      // cloud moved into its octree for the edit would have another order.
+      const read = (request.settings?.mask ? [] : (request.sourceIds ?? []))
         .map((id) => clouds.value.find((c) => c.id === id))
         .filter((c) => c && !editsOctree(c, request.settings))
       return await withCloudPoints(read, async (pointsOf) => {
@@ -1444,6 +1448,14 @@ export function createCloudEdits({
       log('Cloud edit: choose a reference other than the source', 'warn', 'Products')
       return null
     }
+    // A selection is one answer a point of the arrays it was drawn on (`drawnOn`, the
+    // cloud's positions as the view had them), so it is applied to those and no others.
+    // A cloud replaced meanwhile, or moved into its octree, has its points in another order.
+    if ((mode === 'mask' || mode === 'classify') && !drawnOnIt(sources[0], settings)) {
+      log('Selection edit: the selection no longer matches the cloud — select again', 'warn', 'Products')
+      return null
+    }
+    const { drawnOn: _d, ...sent } = settings
     const transfer = []
     // Classify Points is sent what it reads (classifyReads) and answers with the new classes
     // alone (classifiedCloud).
@@ -1483,15 +1495,7 @@ export function createCloudEdits({
       )
       return { id: c.id, kind: 'dense', count: c.count, pos, col, nrm, attributes }
     })
-    if (mode === 'mask' || mode === 'classify') {
-      // The viewer's selection is stamped with the buffer it was drawn from; a
-      // replaced cloud (re-fuse, another edit) must not receive a stale mask.
-      if (!(settings.mask instanceof Uint8Array) || settings.mask.length !== sources[0].count) {
-        log('Selection edit: the selection no longer matches the cloud — select again', 'warn', 'Products')
-        return null
-      }
-      transfer.push(settings.mask.buffer)
-    }
+    if (mode === 'mask' || mode === 'classify') transfer.push(settings.mask.buffer)
     // The worker's share: all that is left, or with a streamed source to move after it,
     // half of it. Without a read before it, the worker's own fraction is the bar.
     const workerBar = streamedSource
@@ -1506,7 +1510,7 @@ export function createCloudEdits({
         error,
         extra,
       } = await workerEditCloud(
-        { mode, clouds: payload, settings },
+        { mode, clouds: payload, settings: sent },
         {
           onLog: (m, l, c) => log(m, l, c ?? 'Products'),
           onProgress: workerBar,

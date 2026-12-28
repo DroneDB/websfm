@@ -71,7 +71,11 @@ export function createMeshRun({
       keptSampleWanted = key
       extractCloudPoints(cloud, { fields: 'xyz', maxPoints: DEPTH_SAMPLE }).then(
         ({ cloud: flat }) => (keptSample.value = { key, pos: flat.pos }),
-        (err) => log(`Mesh: no sample of "${cloud.name}" for the dialog: ${err?.message ?? err}`, 'debug', 'Products'),
+        (err) => {
+          // Asked for again the next time.
+          keptSampleWanted = null
+          log(`Mesh: no sample of "${cloud.name}" for the dialog: ${err?.message ?? err}`, 'debug', 'Products')
+        },
       )
     }
     return null

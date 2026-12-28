@@ -17,6 +17,7 @@ Notable changes to WebSfM. The format follows
 - **Ground control lists of ODM.** Import reads a `gcp_list.txt` with its coordinate system, photo marks and check points (names that start with `CHK-`). Save to DroneDB and Publish to DroneDB can write one from the marks of the project.
 
 ### Changed
+- **A Region no longer loses detail near its border.** Depth Maps cuts its search to the depths at which a photo's view holds the Region, not to the range of the tie points inside it, which cut off tree canopies and left some photos at the border without a map.
 - **A project from another version is not opened.** This build has a project format of its own: a project saved by the original WebSfM or by an earlier test build is left unchanged, and you can start again from the same photos or delete it.
 - **Depth maps take much less disk space.** A saved depth map takes 9 bytes a pixel in place of 15, and Build Depth Maps, Dense Cloud and Orthophoto write and read that much less.
 - **Depth maps are faster on a graphics card.** Depth Maps now prepares and finishes the photos beside the graphics card instead of between its work, with the same results. Photos stay on the card while it needs them again, and the second pass of the Full method reads no photo a second time.

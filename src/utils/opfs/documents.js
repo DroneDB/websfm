@@ -3,7 +3,7 @@
 // folder (core/projectLayout.js).
 import { trackPersistence, ignoreMissing } from '../persistence.js'
 import { getProjectDir, writeJson, writeFileIn, removeFileIn } from './base.js'
-import { checkNotHeld, loadGuarded } from './unreadable.js'
+import { checkNotHeld, loadGuarded, peekDocument } from './unreadable.js'
 import { DATA_DIR, INTERNAL_DIR, HISTORY_DIR } from '../../core/projectLayout.js'
 import {
   HISTORY_DOCUMENTS,
@@ -97,7 +97,9 @@ export async function listDocumentVersions(projectId) {
 
 /** The document `doc` (gcps.json …) as it is saved now, or null for none. */
 export async function loadDocument(projectId, doc) {
-  return HISTORY_DOCUMENTS.includes(doc) ? loadDoc(projectId, doc) : null
+  if (!HISTORY_DOCUMENTS.includes(doc)) return null
+  const dir = await dataDir(projectId).catch(() => null)
+  return dir && peekDocument(dir, doc)
 }
 
 /** An earlier version's document, or null when it is gone or unreadable. */

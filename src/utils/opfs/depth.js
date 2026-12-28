@@ -24,35 +24,41 @@ async function removeStaleDepthBins(dir, keepUuids) {
   for (const name of stale) await removeFileIn(dir, name)
 }
 
+// Every change of the index is made under this lock: each reads or replaces what the one before
+// it left.
+const indexLock = (projectId, work) => persistenceLock(`depth-index:${projectId}`, work)
+async function writeIndex(dir, index) {
+  await writeJson(dir, 'index.json', index)
+  await removeStaleDepthBins(dir, new Set(index.maps.map((m) => m.uuid)))
+}
+
 // `entries`: [{ uuid, buffers: { depth, cost, nrm, rgb } }] — buffers as
 // ArrayBuffers (writing does not detach them, so the caller's cache stays live).
 export async function saveDepthPlanes(projectId, index, entries) {
-  return trackPersistence('saveDepthPlanes:' + String(projectId), async () => {
-    const dir = await getSubDir(projectId, 'depthmaps')
-    await removeFileIn(dir, 'index.json') // as beginDepthPlanes: no index over half a set
-    const keep = new Set()
-    for (const { uuid, buffers } of entries) {
-      keep.add(uuid)
-      for (const key of DEPTH_BIN_KEYS) {
-        const buf = buffers?.[key]
-        const name = `${uuid}.${key}.bin`
-        if (buf && buf.byteLength) await writeBin(dir, name, buf)
-        else await removeFileIn(dir, name) // e.g. nrm absent
+  return trackPersistence('saveDepthPlanes:' + String(projectId), () =>
+    indexLock(projectId, async () => {
+      const dir = await getSubDir(projectId, 'depthmaps')
+      await removeFileIn(dir, 'index.json') // as beginDepthPlanes: no index over half a set
+      for (const { uuid, buffers } of entries) {
+        for (const key of DEPTH_BIN_KEYS) {
+          const buf = buffers?.[key]
+          const name = `${uuid}.${key}.bin`
+          if (buf && buf.byteLength) await writeBin(dir, name, buf)
+          else await removeFileIn(dir, name) // e.g. nrm absent
+        }
       }
-    }
-    await writeJson(dir, 'index.json', index)
-    await removeStaleDepthBins(dir, keep) // drop planes of images no longer mapped
-  })
+      await writeIndex(dir, index) // and drop planes of images no longer mapped
+    }),
+  )
 }
 
 // Streamed Stage A writes one map's planes as it finishes and the
 // index last, so a run that dies midway never leaves an index pointing at a
 // half-written set; `beginDepthPlanes` drops the old index first for the same reason.
 export async function beginDepthPlanes(projectId) {
-  return trackPersistence('beginDepthPlanes:' + String(projectId), async () => {
-    const dir = await getSubDir(projectId, 'depthmaps')
-    await removeFileIn(dir, 'index.json')
-  })
+  return trackPersistence('beginDepthPlanes:' + String(projectId), () =>
+    indexLock(projectId, async () => removeFileIn(await getSubDir(projectId, 'depthmaps'), 'index.json')),
+  )
 }
 
 // Write the given planes of one map (`{ depth, cost, nrm, rgb }` ArrayBuffers or
@@ -108,21 +114,20 @@ export async function promoteStagedDepthPlanes(projectId, uuids, tag = 'g') {
 
 // Commit a streamed set: the index, then drop planes of images it does not list.
 export async function commitDepthIndex(projectId, index) {
-  return trackPersistence('commitDepthIndex:' + String(projectId), async () => {
-    const dir = await getSubDir(projectId, 'depthmaps')
-    await writeJson(dir, 'index.json', index)
-    await removeStaleDepthBins(dir, new Set(index.maps.map((m) => m.uuid)))
-  })
+  return trackPersistence('commitDepthIndex:' + String(projectId), () =>
+    indexLock(projectId, async () => writeIndex(await getSubDir(projectId, 'depthmaps'), index)),
+  )
 }
 
 // Take a photo's map out of the index. One after another: each writes the index that the one
 // before it left, or the last of several photos removed at once would name the maps of the others.
 export async function forgetDepthMap(projectId, uuid) {
   return trackPersistence(`forgetDepthMap:${projectId}:${uuid}`, () =>
-    persistenceLock(`depth-index:${projectId}`, async () => {
+    indexLock(projectId, async () => {
       const index = await loadDepthIndex(projectId)
       if (!index?.maps?.some((m) => m.uuid === uuid)) return
-      await commitDepthIndex(projectId, { ...index, maps: index.maps.filter((m) => m.uuid !== uuid) })
+      const maps = index.maps.filter((m) => m.uuid !== uuid)
+      await writeIndex(await getSubDir(projectId, 'depthmaps'), { ...index, maps })
     }),
   )
 }
@@ -193,13 +198,15 @@ export async function loadDepthFiles(projectId, metas) {
 }
 
 export async function deleteDepthPlanes(projectId) {
-  return trackPersistence('deleteDepthPlanes:' + String(projectId), async () => {
-    try {
-      const dir = await getSubDir(projectId, 'depthmaps')
-      await removeFileIn(dir, 'index.json')
-      await removeStaleDepthBins(dir, new Set())
-    } catch (error) {
-      ignoreMissing(error)
-    }
-  })
+  return trackPersistence('deleteDepthPlanes:' + String(projectId), () =>
+    indexLock(projectId, async () => {
+      try {
+        const dir = await getSubDir(projectId, 'depthmaps')
+        await removeFileIn(dir, 'index.json')
+        await removeStaleDepthBins(dir, new Set())
+      } catch (error) {
+        ignoreMissing(error)
+      }
+    }),
+  )
 }

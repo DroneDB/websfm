@@ -3,7 +3,11 @@
 // and written over: its bytes are set aside as <stem>.unreadable.json first, and one
 // whose bytes could not even be copied is held (`${projectId}/${path}`): a save or
 // delete of it fails, which the Unsaved changes card shows, until a later open reads it.
-import { readJsonDocument } from './base.js'
+//
+// Only loadGuarded sets or clears that mark, and only who takes what it returns into the store
+// calls it: cleared by a mere look at the file, the next save would write over what the store
+// never had. Any other reader uses peekDocument.
+import { readJson, readJsonDocument } from './base.js'
 
 const held = new Set()
 const unread = new Set() // held, or damaged and set aside, at the last read
@@ -13,7 +17,10 @@ export function onUnreadableDocument(fn) {
   unreadableSink = fn
 }
 
-/** The document `folder`/`name` of a project (`dir` is that folder), or null. */
+/** The document `name` as it is on disk, for a look at it: null when it is not there or cannot be read. */
+export const peekDocument = (dir, name) => readJson(dir, name)
+
+/** The document `folder`/`name` of a project (`dir` is that folder) for its store, or null. */
 export async function loadGuarded(projectId, dir, folder, name) {
   const path = `${folder}/${name}`
   const key = `${projectId}/${path}`
@@ -23,7 +30,9 @@ export async function loadGuarded(projectId, dir, folder, name) {
     unread.delete(key)
     return read.data
   }
-  if (!read.keptAs) held.add(key)
+  // Set aside, it may be written over, also where it was held before.
+  if (read.keptAs) held.delete(key)
+  else held.add(key)
   unread.add(key)
   unreadableSink?.({ name: path, error: read.error, keptAs: read.keptAs })
   return null

@@ -92,7 +92,7 @@ export async function readIndex() {
 
 /**
  * The projects in browser storage by their own project.json, for a list that was lost:
- * [{ id, data }]. One without a readable project.json is left out.
+ * [{ id, data }]; `data` is null for one whose project.json is not there or cannot be read.
  */
 export async function listStoredProjects() {
   const root = await getRoot()
@@ -108,7 +108,7 @@ export async function listStoredProjects() {
   const out = []
   for (const id of ids) {
     const data = await readJson(await projects.getDirectoryHandle(id), 'project.json')
-    if (data && typeof data === 'object') out.push({ id, data })
+    out.push({ id, data: data && typeof data === 'object' ? data : null })
   }
   return out
 }
@@ -483,6 +483,13 @@ export async function getOpfsProjectDir(projectId, create = false) {
   const root = await getRoot()
   const projects = await root.getDirectoryHandle('projects', { create: true })
   return projects.getDirectoryHandle(projectId, { create })
+}
+
+/** When each file of a tree was last written: a Map of path → time, to find those that change. */
+export async function treeStamps(dirHandle, { skip = null } = {}) {
+  const stamps = new Map()
+  for await (const { relPath, file } of walkDir(dirHandle, '', skip)) stamps.set(relPath, file.lastModified)
+  return stamps
 }
 
 // Copy every file under `from` into `to`, preserving the layout. Returns

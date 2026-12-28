@@ -20,6 +20,7 @@ export {
   listStoredProjects,
   loadProjectPreview,
   measureTree,
+  treeStamps,
   readAppJson,
   readDatumGrid,
   readIndex,
@@ -93,13 +94,13 @@ export {
   deleteExternalAll,
   hasExternalPlane,
   isExternalIndexHeld,
-  wasExternalIndexUnread,
+  lostExternalIndex,
+  peekExternalIndex,
   loadExternalCog,
   loadExternalIndex,
   loadExternalPlane,
   loadExternalSource,
   newPlaneFile,
-  planeFileOf,
   pruneExternalFiles,
   saveExternalCog,
   saveExternalIndex,
@@ -148,3 +149,4 @@ export {
   saveReconstruction,
 } from './opfs/reconstruction.js'
 export { deleteProduct, deleteProducts, loadProduct, loadProducts, saveProduct } from './opfs/products.js'
+export { planeFileOf } from '../core/io/rasterFiles.js'

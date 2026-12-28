@@ -12,6 +12,7 @@ import { useImageViewSettings } from './useImageViewSettings.js'
 import { useLog } from './useLog.js'
 import { useDemCoregistration } from './useDemCoregistration.js'
 import { showToast } from './useToasts.js'
+import { confirmDialog } from './useConfirmations.js'
 import { useProjectMerge } from './useProjectMerge.js'
 import { useDetectTargets } from './useDetectTargets.js'
 import { useAutoMaskRun } from './useAutoMaskRun.js'
@@ -152,11 +153,20 @@ export function useDialogRuns({
     openImageTab(id)
     patchImageView({ showDepth: false, showMask: true })
   }
+  // What the run has to tell before it starts (on the processor, or long): the user who
+  // pressed Run decides. A console line, a script or a workflow is told and goes on.
+  const confirmDepthStart = (notice) =>
+    confirmDialog({
+      title: tx(notice.title),
+      message: tx(notice.message),
+      confirmLabel: t('depthMaps.notice.start'),
+      danger: false,
+    })
   async function onDepthMapsRun(settings) {
     depthMapsOpen.value = false
     if (!(await roomForRun('depth', depthInput(settings)))) return
     startRunTime('depth')
-    runComputeDepthMaps(settings)
+    runComputeDepthMaps(settings, { confirmStart: confirmDepthStart })
   }
   async function onDenseRun(settings) {
     denseOpen.value = false

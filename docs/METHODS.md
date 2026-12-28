@@ -2016,7 +2016,10 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
 
 ### 7.2 Method: Fast and Full
 
-`method`, default **auto**: Full on the GPU, Fast on the CPU (`resolveDepthMethod`).
+`method`, default **auto**: Full on the GPU, Fast on the CPU (`computeDecision.js`
+`chooseDepthMethod`). The speed of a processor is measured on a crop of a photo with all
+its sources (`workers/ops/depthMeasure.js`), so that Auto takes Fast on the CPU where the
+CPU would also beat the GPU with Full.
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's
 accuracy and completeness, for ~2–3× Fast's depth time on the GPU. ACMH on the CPU is two orders of

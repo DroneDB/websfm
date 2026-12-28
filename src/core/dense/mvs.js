@@ -34,7 +34,6 @@ export {
   depthMapForImage,
   geomDepthMapForImage,
   resolveViewSelection,
-  resolveDepthMethod,
   filterDepthMap,
   filterDepthMapChunked,
   qualityToMaxDim,

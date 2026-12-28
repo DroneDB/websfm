@@ -1075,13 +1075,6 @@ export function depthStepDownText({ quality, asked, need, budget, maxDim, fitByt
   )
 }
 
-// The method a run uses (DEPTHMAP_DEFAULTS.method): 'full' or 'fast', 'auto' (or blank) =
-// full on the GPU, fast on the CPU, where the full chain costs several times the time.
-export function resolveDepthMethod(setting, onGpu) {
-  if (setting === 'full' || setting === 'fast') return setting
-  return onGpu ? 'full' : 'fast'
-}
-
 // The view selection a call uses when the store did not set it: ACMH on the GPU, best-K on
 // the CPU (the Auto method's choice).
 export function resolveViewSelection(setting, onGpu) {

@@ -692,7 +692,9 @@ describe('saved depth maps whose files are gone', () => {
     K: { fx: 1, fy: 1, cx: 0, cy: 0 },
   }
   const settings = { method: 'fast', useGpu: false, geomConsistency: false, maxDim: 100 }
-  let store, spies, computed, journals
+  let store, spies, computed, journals, inputs, leaveGpu
+  // What the stand-in for the depth worker offers and measures: a GPU 100 times the CPU.
+  const worker = { gpu: true, rates: { webgpu: 1e5, wasm: 1e3 } }
 
   beforeEach(() => {
     vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
@@ -722,15 +724,30 @@ describe('saved depth maps whose files are gone', () => {
     store.mainSparseId = 's1'
     computed = []
     journals = []
+    inputs = []
+    leaveGpu = null
+    worker.gpu = true
     const save = opfs.saveRunJournal
     spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
       vi.spyOn(workers, 'depthAck').mockResolvedValue(),
+      vi.spyOn(workers, 'depthBackend').mockImplementation(async (_, { gpu }) => ({
+        gpu: gpu && worker.gpu,
+        engine: 'e',
+      })),
+      vi.spyOn(workers, 'measureDepthMaps').mockImplementation(async ({ processor }) => ({
+        ms: 1000,
+        done: true,
+        failed: null,
+        units: worker.rates[processor],
+      })),
       vi.spyOn(opfs, 'saveRunJournal').mockImplementation((id, journal) => {
         journals.push(structuredClone(journal))
         return save(id, journal)
       }),
       vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
+        inputs.push(input)
+        leaveGpu?.(onEvent)
         const wanted = (input.refs ?? input.images.map((_, i) => i)).map((i) => input.images[i].uuid)
         computed.push(wanted)
         for (const uuid of wanted) {
@@ -771,5 +788,62 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps(settings, () => {}, { resume: stopped })
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
+  })
+
+  // Before the start: what is told, and whether the run waits for an answer.
+  const notices = () => toasts.value.filter((t) => t.detail?.key?.startsWith('depthMaps.'))
+  const full = { ...settings, method: 'auto', useGpu: true }
+  it.each([
+    // [case, settings, the notice (its key), the method, the GPU asked of the worker]
+    ['on a GPU: nothing to tell', full, null, 'full', true],
+    ['with no GPU: Fast on the CPU', { ...full, useGpu: false }, 'depthMaps.notice.cpu.message', 'fast', false],
+    [
+      'with Full chosen and no GPU',
+      { ...full, method: 'full', useGpu: false },
+      'depthMaps.notice.cpu.message',
+      'full',
+      false,
+    ],
+  ])('a depth run %s', async (_, asked, key, method, useGpu) => {
+    toasts.value = []
+    await store.computeDepthMaps(asked)
+    expect(notices().map((t) => t.detail.key)).toEqual(key ? [key] : [])
+    if (key) expect(notices()[0].detail.params.method).toBe(method)
+    expect(inputs.at(-1).settings).toMatchObject({ useGpu, planarPrior: method === 'full' })
+    expect(journals[0].method).toBe(method)
+  })
+
+  it('does not start when the user declines what it tells, and asks nothing where there is nothing', async () => {
+    const confirmStart = vi.fn(async () => false)
+    expect(await store.computeDepthMaps({ ...full, useGpu: false }, null, { confirmStart })).toEqual({ declined: true })
+    expect([inputs.length, journals.length, store.reconStatus]).toEqual([0, 0, 'idle'])
+    await store.computeDepthMaps(full, null, { confirmStart })
+    expect(confirmStart).toHaveBeenCalledTimes(1)
+    expect(store.depthMapCount).toBe(3)
+  })
+
+  it('goes on with the same method when it leaves the GPU, saying why and how long', async () => {
+    toasts.value = []
+    leaveGpu = (onEvent) => {
+      leaveGpu = null
+      onEvent('leftGpu', ['device-lost'])
+    }
+    await store.computeDepthMaps(full)
+    // The second pass of the Full method starts on the CPU.
+    expect(inputs.map((i) => [i.settings.useGpu, i.settings.planarPrior])).toEqual([
+      [true, true],
+      [false, true],
+    ])
+    // Said at once: the CPU was not measured, as the GPU was certain to win.
+    expect(notices().map((t) => t.detail.params.known)).toEqual(['no'])
+  })
+
+  it('asks for the processor again when a run that left the GPU is continued', async () => {
+    await store.computeDepthMaps({ ...full, useGpu: false, method: 'full' })
+    const stopped = { ...journals[0], phase: 'pass1', done: [], method: 'full' }
+    await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+    inputs.length = 0
+    await store.computeDepthMaps({ ...stopped.settings, method: 'auto', useGpu: true }, null, { resume: stopped })
+    expect(inputs[0].settings).toMatchObject({ useGpu: true, planarPrior: true })
   })
 })

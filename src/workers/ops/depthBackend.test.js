@@ -33,8 +33,6 @@ async function runMaps(names, bk) {
       settingsFor: () => ({}),
       logHooks: {},
       geomInputs: null,
-      canProbe: false,
-      settings: {},
       emit: (_, line) => lines.push(line[0]),
     })
   }
@@ -48,7 +46,7 @@ describe('depthMapOnBackend after a GPU error', () => {
 
   it('computes the failed map on the CPU and tries the GPU again on the next', async () => {
     gpuFails = (n) => n === 'b'
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     const lines = await runMaps(['a', 'b', 'c', 'd'], bk)
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'dG'])
     expect(bk.backend).toBe('gpu')
@@ -63,7 +61,7 @@ describe('depthMapOnBackend after a GPU error', () => {
   ])('counts a lost device once for the maps under way, the second failing with %s', async (_, second) => {
     const lost = Object.assign(new Error('device lost'), { deviceLost: true })
     gpuFails = (n) => (n === 'a' ? lost : n === 'b' ? second : n === 'd')
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     await Promise.all([runMaps(['a'], bk), runMaps(['b'], bk)])
     expect([bk.backend, bk.gpuErrorsInRow, bk.losses]).toEqual(['gpu', 1, 1])
     await runMaps(['d'], bk)
@@ -72,7 +70,7 @@ describe('depthMapOnBackend after a GPU error', () => {
 
   it('keeps the rest on the CPU after two maps in a row fail on the GPU', async () => {
     gpuFails = (n) => n !== 'a'
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     const lines = await runMaps(['a', 'b', 'c', 'd'], bk)
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'cC', 'dC'])
     expect(bk.backend).toBeUndefined()

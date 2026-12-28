@@ -14,7 +14,7 @@ import { applyTuningOverrides } from './tuningOverrides.js'
 const PROFILE_KEY = 'websfm.compute.machineProfile'
 
 // The values of the `compute.force.<step>` flags.
-const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
+export const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
 
 // What this session measured and does not keep, in the shape of a profile: a processor that
 // passed its time limit or failed may have been held up by something else.
@@ -52,6 +52,34 @@ async function browserVersion() {
   return describeBrowser(globalThis.navigator?.userAgent, hints).browser
 }
 
+/** The GPU's name (`adapter` null: none) and the key this computer's profile is kept under. */
+export async function machineFor(engine, adapter) {
+  const { vendor, architecture } = adapter ? adapterFields(adapter.info) : {}
+  const name = adapter ? [vendor, architecture].filter(Boolean).join(' ') || 'unnamed' : null
+  const key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+  return { name, key }
+}
+
+/** The kept profile of `key`, with what this session measured and does not keep. */
+export function knownProfile(key) {
+  const kept = loadProfile(key)
+  if (session?.key !== key) return kept
+  return { ...kept, key, rates: { ...kept?.rates, ...session.rates } }
+}
+
+/**
+ * Keep the measured rates of `step` under `key`: for this session only where a processor
+ * passed its time limit or failed. → `profile` with them.
+ */
+export function keepRates(key, step, rates, work, profile) {
+  if (rates.atMost || rates.failed) {
+    session = withRates(session, key, step, rates, new Date().toISOString(), work)
+    return { ...profile, rates: { ...profile?.rates, ...session.rates } }
+  }
+  if (session?.key === key) delete session.rates[step]
+  return saveRates(key, step, rates, work)
+}
+
 /**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs })` → the
@@ -74,11 +102,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
   let name = null,
     key = null
-  if (adapter) {
-    const { vendor, architecture } = adapterFields(adapter.info)
-    name = [vendor, architecture].filter(Boolean).join(' ') || 'unnamed'
-    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
-  }
+  if (adapter) ({ name, key } = await machineFor(engine, adapter))
   let profile = key && loadProfile(key)
   let decision = decide(step, stepWork, profile, budget)
   let measured = null
@@ -87,10 +111,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
     decision = decide(step, stepWork, { ...profile, rates: session?.rates }, budget)
     if (decision.probe) measured = await measure({ limitMs: flags.measureLimitS * 1000 })
     if (measured) {
-      if (measured.atMost || measured.failed) {
-        session = withRates(session, key, step, measured, new Date().toISOString(), work)
-        profile = { ...profile, rates: session.rates }
-      } else profile = saveRates(key, step, measured, work)
+      profile = keepRates(key, step, measured, work, profile)
       decision = decide(step, stepWork, profile, budget)
     }
   }

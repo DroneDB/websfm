@@ -1392,11 +1392,27 @@ export const DENSE_TUNING = {
   gpuWaitsPerQueue: 4,
   // A fixed wait shorter than this (ms) is left out of the band timing.
   gpuWaitMinMs: 1,
-  // A first GPU map slower than this (ms) has the second map computed on the CPU to
-  // compare, and the run continues on the faster of the two.
+  // Depth maps on a GPU that would take longer than this (ms) for one map have the CPU
+  // measured too, and the run goes to the faster processor. Under it the GPU is certain to
+  // win, so no time is spent on the CPU.
   //
-  // workers/ops/dense.js.
+  // stores/reconstruction/depthChoice.js.
   gpuProbeMs: 8000,
+  // The first side (px) of the crop of a photo that a processor's speed on depth maps is
+  // measured on; the side doubles while a measurement takes less than a second, up to the
+  // whole map. Larger skips the quickest steps; smaller only adds some.
+  //
+  // core/dense/depthDecision.js depthCrops.
+  depthMeasurePx: 128,
+  // The geometric pass of the Full method, as a share of the time of the first pass, for
+  // the estimate of a run's time.
+  //
+  // core/dense/depthDecision.js. Matching on an NVIDIA Blackwell, 225 and 243 photos: 0.27
+  // to 0.31 of the first pass (2026-12-28).
+  geomPassShare: 0.3,
+  // A Full run on the GPU expected to take longer than this (s) says so before it starts,
+  // with how to choose Fast.
+  depthLongRunS: 1800,
   // The GPU check on a run's first map: the median difference between the GPU's matching
   // cost and the CPU's for the same planes. Over gpuCheckWarn the log warns (more than the
   // GPU's rounding explains); over gpuCheckMax the run, and later runs in the session, move
@@ -1414,12 +1430,6 @@ export const DENSE_TUNING = {
   // 5.5e-3–9e-3 (2026-11-04).
   gpuCheckWarn: 1e-3,
   gpuCheckMax: 1e-2,
-  // The CPU map of that comparison gives up after a pyramid level once it is on course
-  // to take this many times the GPU's time for it.
-  //
-  // core/dense/gpuProbe.js. Melville, 10,500 px film scans at High: the GPU map 94 s,
-  // the CPU map 78 min.
-  gpuProbeGiveUp: 2,
   // How often (ms) a depth-map run's journal is rewritten while maps finish: what a closed
   // tab's run can lose and recompute on Continue, against one small write each time.
   //
@@ -1917,6 +1927,8 @@ export const COMPUTE_TUNING = {
   // fixed share. For comparing them.
   force: {
     texture: 'auto',
+    depthFull: 'auto',
+    depthFast: 'auto',
   },
   // The GPU's share of the units (0 to 1) where a step is forced to use both.
   forceGpuShare: 0.5,

@@ -1,0 +1,104 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { chooseDepthRun } from './depthChoice.js'
+import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
+import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
+
+const at = vi.hoisted(() => ({ kept: new Map(), adapter: null }))
+vi.mock('../../utils/localPrefs.js', async (original) => ({
+  ...(await original()),
+  prefGet: (key) => at.kept.get(key) ?? null,
+  prefSet: (key, text) => void at.kept.set(key, text),
+  prefRemove: (key) => void at.kept.delete(key),
+}))
+vi.mock('../../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () => at.adapter }))
+
+// 10 maps of 1000 units each.
+const work = () => ({ units: 10_000, maps: 10, workers: 1, split: false, equalResults: false })
+let build = 0
+
+/** A choice with `rates` units a second as what each processor measures (null: its unit
+ *  passes the time limit). → the choice and what was measured, e.g. 'full gpu'. */
+async function choose({ selected = 'auto', useGpu = true, rates = {}, engine = `e${build}` } = {}) {
+  const measured = []
+  const measure = async (method, processor) => {
+    const side = processor === GPU ? 'gpu' : 'cpu'
+    measured.push(`${method} ${side}`)
+    const rate = rates[side]
+    return rate === null
+      ? { ms: 10_000, done: false, failed: null, units: 100 }
+      : { ms: 1000, done: true, failed: null, units: rate }
+  }
+  const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, log: () => {} })
+  return { ...got, measured }
+}
+
+beforeEach(() => {
+  at.kept.clear()
+  build++
+  at.adapter = { info: { vendor: 'v', architecture: 'a' } }
+  _resetFlagsForTests()
+})
+
+describe('chooseDepthRun', () => {
+  it.each([
+    // [case, what is asked, method, processor, reason, what is measured]
+    [
+      'a GPU that is certain to win: the CPU is not measured',
+      { rates: { gpu: 1000 } },
+      ['full', GPU, REASONS.gpuFaster, ['full gpu']],
+    ],
+    [
+      'a slow GPU that still wins',
+      { rates: { gpu: 100, cpu: 10 } },
+      ['full', GPU, REASONS.gpuFaster, ['full gpu', 'full cpu']],
+    ],
+    [
+      'a CPU faster than the GPU: Auto takes Fast there',
+      { rates: { gpu: 100, cpu: 200 } },
+      ['fast', CPU, REASONS.cpuFaster, ['full gpu', 'full cpu', 'fast cpu']],
+    ],
+    [
+      'Full chosen stays Full where the CPU wins',
+      { selected: 'full', rates: { gpu: 100, cpu: 200 } },
+      ['full', CPU, REASONS.cpuFaster, ['full gpu', 'full cpu']],
+    ],
+    [
+      'no GPU: Fast, and only its speed',
+      { useGpu: false, rates: { cpu: 5 } },
+      ['fast', CPU, REASONS.noGpu, ['fast cpu']],
+    ],
+    [
+      'no GPU, Full chosen',
+      { selected: 'full', useGpu: false, rates: { cpu: 5 } },
+      ['full', CPU, REASONS.noGpu, ['full cpu']],
+    ],
+  ])('%s', async (_, asked, [method, backend, reason, measured]) => {
+    const got = await choose(asked)
+    expect([got.method, got.backend, got.reason, got.measured]).toEqual([method, backend, reason, measured])
+  })
+
+  it('measures each build once, the two methods apart, and reads only without a measure', async () => {
+    const nothing = await chooseDepthRun({ useGpu: true, info: { engine: `e${build}` }, work, log: () => {} })
+    expect([nothing.method, nothing.backend, nothing.rates]).toEqual(['full', GPU, null])
+    await choose({ rates: { gpu: 100, cpu: 200 } })
+    expect((await choose()).measured).toEqual([])
+    expect((await choose({ selected: 'fast', rates: { gpu: 100 } })).measured).toEqual(['fast gpu'])
+    expect((await choose({ engine: 'another', rates: { gpu: 1000 } })).measured).toEqual(['full gpu'])
+  })
+
+  it('gives a processor that passed the time limit a bound, not a rate', async () => {
+    const got = await choose({ useGpu: false, rates: { cpu: null } })
+    expect([got.rates.cpu, got.rates.atMost.cpu]).toEqual([null, 10])
+  })
+
+  it.each([
+    ['depthFull', 'gpu', { useGpu: true }, ['full', GPU]],
+    ['depthFull', 'cpu', { selected: 'full' }, ['full', CPU]],
+    ['depthFast', 'cpu', { selected: 'fast' }, ['fast', CPU]],
+    ['depthFull', 'both', { useGpu: true }, ['full', GPU]],
+  ])('follows compute.force.%s = %s, a split excepted', async (flag, value, asked, expected) => {
+    setTuningOverride('compute', ['force', flag], value)
+    const got = await choose({ ...asked, rates: { gpu: 1000, cpu: 1 } })
+    expect([got.method, got.backend]).toEqual(expected)
+  })
+})

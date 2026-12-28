@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest'
+import { CPU, GPU } from '../computeDecision.js'
+import { render } from '../i18n/index.js'
+import { loadLanguage } from '../i18n/index.js'
+import { depthCrops, depthMovedNotice, depthNotice, depthTime, depthUnitsLeft, depthWork } from './depthDecision.js'
+
+const map = (uuid, pixels = 100, sources = 4) => ({ uuid, pixels, sources })
+const maps = [map('a'), map('b'), map('c')]
+const all = new Set(['a', 'b', 'c'])
+
+describe('depthUnitsLeft', () => {
+  it.each([
+    // [case, method, done, units: 400 a map, the geometric pass 0.3 of a first one]
+    ['Fast: one pass over every map', 'fast', {}, 1200],
+    ['Full: and the geometric pass', 'full', {}, 1560],
+    ['Fast, a map done', 'fast', { done1: new Set(['a']) }, 800],
+    ['Full in the second pass', 'full', { done1: all, done2: new Set(['a']) }, 240],
+    ['all done', 'full', { done1: all, done2: all }, 0],
+  ])('%s', (_, method, done, units) => expect(depthUnitsLeft(maps, method, done)).toBeCloseTo(units))
+})
+
+describe('depthWork', () => {
+  const settings = { maxDim: 2000, window: 3, windowStep: 1, iterations: 5 }
+  const work = (method, extra) => depthWork(method, { maps: [map('a', 3e6, 10)], settings, processors: [], ...extra })
+  it('costs a unit by the window and the sweeps, offers no split, and asks the GPU for more for Full', () => {
+    expect(work('fast').unitCost).toEqual({ gpu: 245, cpu: 245 })
+    expect([work('fast').split, work('fast').equalResults]).toEqual([false, false])
+    expect(work('full').vramItemBytes).toBeGreaterThan(work('fast').vramItemBytes)
+  })
+})
+
+// Points on a grid over the middle of a 1000×600 photo.
+const view = {
+  width: 1000,
+  height: 600,
+  K: { fx: 500, fy: 500, cx: 500, cy: 300 },
+  cam: {
+    R: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    t: [0, 0, 0],
+  },
+}
+const pos = new Float64Array(
+  Array.from({ length: 400 }, (_, i) => [(i % 20) / 40 - 0.25, Math.floor(i / 20) / 60 - 0.17, 1]).flat(),
+)
+
+describe('depthCrops', () => {
+  it('doubles the side around the points up to the whole photo', () => {
+    const sizes = depthCrops(view, pos).map((r) => [r.x1 - r.x0, r.y1 - r.y0])
+    expect(sizes).toEqual([
+      [128, 128],
+      [256, 256],
+      [512, 512],
+      [1000, 600],
+    ])
+  })
+  it('leaves out a crop with too few points to give a depth range, never the whole photo', () => {
+    expect(depthCrops(view, new Float64Array([0, 0, 1]))).toEqual([{ x0: 0, y0: 0, x1: 1000, y1: 600 }])
+  })
+})
+
+describe('depthTime', () => {
+  it.each([
+    ['the rate of the processor', { gpu: 100, cpu: 2 }, CPU, { seconds: 50, atLeast: false }],
+    [
+      'a lower bound where its unit passed the limit',
+      { gpu: 100, cpu: null, atMost: { cpu: 4 } },
+      CPU,
+      { seconds: 25, atLeast: true },
+    ],
+    ['nothing known', { gpu: 100, cpu: null }, CPU, { seconds: null, atLeast: false }],
+    ['nothing measured', null, GPU, { seconds: null, atLeast: false }],
+  ])('%s', (_, rates, backend, time) => expect(depthTime(rates, backend, 100)).toEqual(time))
+})
+
+describe('depthNotice', () => {
+  const run = { method: 'full', backend: GPU, reason: 'gpu-faster', seconds: 1801 }
+  it.each([
+    ['Full on the GPU past the limit', run, 'long'],
+    ['within it', { ...run, seconds: 1800 }, null],
+    ['Fast, however long', { ...run, method: 'fast' }, null],
+    ['on the CPU, however short', { ...run, method: 'fast', backend: CPU, reason: 'no-gpu', seconds: 5 }, 'cpu'],
+    ['on the CPU with no time known', { ...run, backend: CPU, reason: 'cpu-faster', seconds: null }, 'cpu'],
+  ])('%s', (_, args, which) => {
+    expect(depthNotice(args)?.message.key ?? null).toBe(which && `depthMaps.notice.${which}.message`)
+  })
+
+  // Every case the messages choose between renders in every language.
+  it('words every cause in every language', async () => {
+    await loadLanguage('de')
+    const reasons = ['no-gpu', 'gpu-too-small', 'gpu-failed', 'cpu-faster', 'equal-rates', 'forced', 'only-rate']
+    const causes = ['gpu-errors', 'device-lost', 'gpu-check', 'shader', 'no-adapter']
+    for (const lang of ['en', 'de']) {
+      const texts = [
+        ...[...reasons, 'off'].map(
+          (reason) =>
+            depthNotice({ method: 'fast', backend: CPU, reason, gpuOff: reason === 'off', seconds: 90 }).message,
+        ),
+        ...causes.map((cause) => depthMovedNotice({ cause, method: 'full', seconds: 90 })),
+        depthMovedNotice({ cause: 'shader', method: 'fast', seconds: null }),
+        depthNotice({ ...run, atLeast: true }).message,
+      ].map((m) => render(m, lang))
+      for (const text of texts) expect(text).not.toMatch(/[{}]|depthMaps\./)
+      // Each reason has words of its own.
+      expect(new Set(texts.slice(0, reasons.length + 1)).size).toBeGreaterThan(6)
+    }
+  })
+})

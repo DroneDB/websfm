@@ -131,10 +131,14 @@ async function run(fail) {
     cpuDepthThreads: false,
     memBudgetBytes: 1024 ** 3,
   }
+  const events = []
   const { result } = await makeDenseOps({ rasterize }).computeDepthMaps([{ images, sparse: sparse(), settings }], {
-    emit: (ev, [a]) => ev === 'log' && log.push(a),
+    emit: (ev, [a]) => {
+      if (ev === 'log' || ev === 'fallback') log.push(a)
+      if (ev === 'leftGpu' || ev === 'cpuRate') events.push([ev, a])
+    },
   })
-  return { log, summary: result.summary }
+  return { log, events, summary: result.summary }
 }
 
 // Run `what` at the first call that starts while another is under way.
@@ -183,5 +187,18 @@ describe('computeDepthMaps with two maps in flight', () => {
     expect(log.filter((l) => l.includes('stays on the CPU'))).toEqual([])
     expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 2])
     expect(gpu.seen.length).toBeGreaterThan(hit.at + 2)
+  })
+
+  it('leaves a GPU that fails for good once, with the cause, and times the first map on the CPU', async () => {
+    let calls = 0
+    const { events, summary } = await run(() => {
+      if (++calls > 6) throw new Error('gone')
+    })
+    expect(events.map(([ev]) => ev)).toEqual(['leftGpu', 'cpuRate'])
+    expect(events[0][1]).toBe('gpu-errors')
+    expect(events[1][1]).toBeGreaterThan(0)
+    expect(summary.nMaps).toBe(7)
+    expect(summary.gpuMaps).toBeGreaterThan(0)
+    expect(summary.gpuMaps).toBeLessThan(5)
   })
 })

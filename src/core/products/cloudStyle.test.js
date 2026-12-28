@@ -228,6 +228,10 @@ describe('normal direction and triangles', () => {
     const c = { ...cloud(), nrm: Float32Array.of(0, -1, 0, 0, 0, 1, 1, 0, 0) }
     expect([...buildCloudStyle(c, { field: 'normal' }).colors.slice(0, 3)]).toEqual([128, 0, 128])
     expect(styleFields(cloud()).map((f) => f.value)).not.toContain('normal')
+    // Without its arrays the octree says whether it holds them.
+    const inOctree = (normals) => ({ kind: 'dense', count: 1, pos: null, lod: { layout: { normals, attributes: [] } } })
+    expect(styleFields(inOctree(true)).map((f) => f.value)).toContain('normal')
+    expect(styleFields(inOctree(false)).map((f) => f.value)).not.toContain('normal')
   })
 
   it('draws triangles on a mesh only, when asked', () => {

@@ -817,6 +817,21 @@ function setCloudLayers(clouds, { follow = false } = {}) {
   requestRender()
 }
 
+// Clouds that let their arrays go (kept in their octree) while this view was hidden: what
+// holds those arrays here is dropped, and the next setCloudLayers draws them anew.
+function letArraysGo(released) {
+  const now = new Map(released.map((c) => [c.id, c]))
+  lastClouds = lastClouds.map((c) => now.get(c.id) ?? c)
+  for (const id of now.keys()) {
+    const layer = cloudLayers.get(id)
+    if (!layer) continue
+    scene.remove(layer.object)
+    disposeLayer(layer)
+    cloudLayers.delete(id)
+  }
+  pruneSelections()
+}
+
 function zoomToCloud(id) {
   const layer = cloudLayers.get(id)
   if (!layer) return
@@ -1374,6 +1389,7 @@ function exitTools() {
 
 defineExpose({
   setCloudLayers,
+  letArraysGo,
   clearReconstructionData,
   setView,
   resetView,

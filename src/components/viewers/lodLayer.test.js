@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import * as THREE from 'three'
 import { buildLod } from '../../core/lod/build.js'
 import { openLodReader } from '../../core/lod/reader.js'
+import { memoryOctree } from '../../core/lod/octree.testutil.js'
 import { createLodLayer } from './lodLayer.js'
 
 // A real octree (out-of-core build into memory) of a 1 km terrain, read through Blobs.
@@ -147,6 +148,28 @@ describe('level-of-detail layer', () => {
     expect(hit.pos[1]).toBeGreaterThan(2000)
     layer.dispose()
     expect(layer.object.children.length).toBe(0)
+  })
+})
+
+describe('level-of-detail layer of a cloud with normals', () => {
+  it('colours its nodes by the normals the octree holds', async () => {
+    const count = 1000
+    const pos = Float32Array.from({ length: 3 * count }, (_, i) => ((i * 7919) % 1000) / 100)
+    const nrm = Float32Array.from({ length: 3 * count }, (_, i) => (i % 3 === 0 ? 1 : 0)) // +X
+    const octree = await memoryOctree({ count, pos, nrm }, { leafMax: 200 })
+    const cloud = { id: 'n', count, lod: octree.lod, style: { field: 'normal' } }
+    const layer = createLodLayer(cloud, { open: octree.open, material: new THREE.PointsMaterial(), onChange: () => {} })
+    expect(layer.restyle(cloud, null).field).toBe('normal')
+    while (!layer.ready) await settle()
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000)
+    camera.position.set(5, 5, 30)
+    camera.lookAt(5, 5, 5)
+    while (!layer.object.children.length) {
+      layer.update(camera, 1000, 1e6)
+      await settle()
+    }
+    expect([...layer.object.children[0].geometry.getAttribute('color').array.slice(0, 3)]).toEqual([255, 128, 128])
+    layer.dispose()
   })
 })
 

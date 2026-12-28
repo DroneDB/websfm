@@ -82,8 +82,10 @@ export const hasRgb = (cloud) =>
 const attributeNames = (cloud) =>
   lodOnly(cloud) ? (cloud.lod.layout?.attributes ?? []).map((a) => a.name) : Object.keys(cloud?.attributes || {})
 export const hasTexture = (cloud) => !!(cloud?.uv && cloud?.texture?.pages?.length)
-// Normals to colour by: a cloud's own, or a mesh's from its triangles.
-const hasNormals = (cloud) => !lodOnly(cloud) && (cloud?.kind === 'mesh' ? !!(cloud.idx && cloud.pos) : !!cloud?.nrm)
+// Normals to colour by: a cloud's own, in memory or in its octree, or a mesh's from its
+// triangles.
+const hasNormals = (cloud) =>
+  lodOnly(cloud) ? !!cloud.lod.layout?.normals : cloud?.kind === 'mesh' ? !!(cloud.idx && cloud.pos) : !!cloud?.nrm
 
 /** A mesh's vertex normals: each vertex the area-weighted mean of its triangles' normals. */
 export function meshVertexNormals(mesh) {

@@ -281,9 +281,13 @@ function flushScene() {
   scenePending = false
   viewerRef.value.setCloudLayers(sceneClouds.value, { follow: !!reconstructionStore.liveSparse })
 }
-watch(sceneClouds, () => {
+watch(sceneClouds, (now, before) => {
   scenePending = true
-  if (activeTabId.value === 'viewer') flushScene()
+  if (activeTabId.value === 'viewer') return flushScene()
+  // The hidden view still has what it was last handed: the arrays of a cloud that has let
+  // them go since must not stay there.
+  const released = now.filter((c) => !c.pos && c.kind === 'dense' && before.some((b) => b.id === c.id && b.pos))
+  if (released.length) viewerRef.value?.letArraysGo(released)
 })
 watch(viewerRef, () => {
   scenePending = true

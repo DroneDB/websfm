@@ -195,7 +195,9 @@ export function createProductRuns({
   // by). Where every point is gridded, the array read is the one gridded, and the step counts
   // it as that; where a Region or classes leave points out, the copy of those kept stands
   // beside it, so it is held on the page before the step takes its allowance, as a cloud in
-  // memory is.
+  // memory is. That hold is taken only for a run that will read: asked with what the step is
+  // about to get, demStagePlan's answer in the step can differ only towards the octree (a
+  // smaller allowance, or the block lists beside the points), where nothing is read.
   const demWant = (classes) => ({
     colour: false,
     normals: false,
@@ -206,8 +208,9 @@ export function createProductRuns({
     const classes = demPointClasses(settings)
     const cloud = (classes ? groundSource.value : demSource.value)?.cloud
     const handedOn = !classes && !!cloud && !regionOf(cloud)
+    const reads = handedOn || (!!cloud && !demStagePlan(cloud, stepSettings(settings), !!classes).fromOctree)
     return holdCloudPoints(
-      cloud ? [cloud] : [],
+      reads ? [cloud] : [],
       (read) => withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, read)),
       { ...demWant(classes), heldByStep: handedOn },
     )

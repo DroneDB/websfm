@@ -806,37 +806,67 @@ describe('a cloud that lets its arrays go during a run', () => {
   })
 })
 
-// A kept cloud whose positions fit the budget once: the array a DEM reads is the one it
-// grids, so none of its points is left out.
-it('grids every point of a kept cloud whose positions fit the budget', async () => {
+// A DEM of a kept cloud: its store, with the octree in memory and every point ground.
+describe('a DEM of a cloud kept in its octree', () => {
   const n = 200_000
   const pos = Float32Array.from({ length: 3 * n }, (_, i) =>
     i % 3 === 0 ? (Math.floor(i / 3) % 500) / 10 : i % 3 === 1 ? Math.floor(i / 1500) / 10 : 1,
   )
-  const octree = await memoryOctree({ count: n, pos }, { leafMax: 20_000 })
-  const lod = { ...octree.lod, dataFile: 'k.lod', hierarchyFile: 'k.hier' }
-  setActivePinia(createPinia())
-  const projects = useProjectsStore()
-  projects.persistenceAvailable = true
-  projects.currentProjectId = 'kept'
-  const store = useReconstructionStore()
-  const files = { 'k.lod': octree.files.data, 'k.hier': octree.files.hierarchy }
-  vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} })
-  vi.spyOn(opfs, 'loadLodFile').mockImplementation(async (_, name) => files[name])
-  vi.spyOn(workers, 'readLodRun').mockImplementation(
-    async (input) => (await makeLodOps().readLodRun([input], {})).result,
-  )
-  vi.spyOn(workers, 'extractLod').mockImplementation(
-    async (input) => (await makeLodOps().extractLod([input], { emit: () => {} })).result,
-  )
-  const worker = vi
-    .spyOn(workers, 'generateDem')
-    .mockRejectedValue(Object.assign(new Error('enough'), { name: 'AbortError' }))
-  const kept = { id: 'k', name: 'k', kind: 'dense', createdAt: 1, cameras: new Map(), count: n, pos: null, col: null }
-  store.clouds = [{ ...kept, lod, keptInOctree: true }]
-  await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes: 32 * n })
-  expect(worker.mock.calls[0][0].points.count).toBe(n)
-  vi.restoreAllMocks()
+  let store, worker
+  beforeEach(async () => {
+    const attributes = { classification: new Uint8Array(n).fill(2) }
+    const octree = await memoryOctree({ count: n, pos, attributes }, { leafMax: 20_000 })
+    const lod = { ...octree.lod, dataFile: 'k.lod', hierarchyFile: 'k.hier' }
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.currentProjectId = 'kept'
+    store = useReconstructionStore()
+    const files = { 'k.lod': octree.files.data, 'k.hier': octree.files.hierarchy }
+    vi.spyOn(opfs, 'saveReconstruction').mockResolvedValue({ ok: true, files: {} })
+    vi.spyOn(opfs, 'loadLodFile').mockImplementation(async (_, name) => files[name])
+    vi.spyOn(workers, 'readLodRun').mockImplementation(
+      async (input) => (await makeLodOps().readLodRun([input], {})).result,
+    )
+    vi.spyOn(workers, 'extractLod').mockImplementation(
+      async (input) => (await makeLodOps().extractLod([input], { emit: () => {} })).result,
+    )
+    worker = vi
+      .spyOn(workers, 'generateDem')
+      .mockRejectedValue(Object.assign(new Error('enough'), { name: 'AbortError' }))
+    const kept = { id: 'k', name: 'k', kind: 'dense', createdAt: 1, cameras: new Map(), count: n, pos: null, col: null }
+    // (a Region is set on the sparse model)
+    const points = SparsePoints.fromRecords([{ x: 0, y: 0, z: 1, views: [] }])
+    const sparse = { id: 's', name: 's', kind: 'sparse', createdAt: 1, cameras: new Map(), points }
+    store.clouds = [sparse, { ...kept, lod, keptInOctree: true }]
+    store.mainSparseId = 's'
+    store.selectCloud('k')
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  // Positions that fit the budget once: the array read is the one gridded.
+  it('grids every point where its positions fit the budget', async () => {
+    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes: 32 * n })
+    expect(worker.mock.calls[0][0].points.count).toBe(n)
+  })
+
+  // A cloud too large to be read whole: nothing of it is held, and none is refused.
+  it.each([
+    ['with a Region', {}, { min: [-1, -1, 0], max: [60, 20, 2] }],
+    ['of chosen classes', { points: 'ground' }, null],
+  ])('%s, over the budget, is gridded from the octree', async (_, settings, region) => {
+    const memory = await import('./memory.js')
+    memory.setMemoryRuntime(() => ({ memBudgetBytes: 16 * n, ramBudgetBytes: 16 * n }))
+    try {
+      if (region) expect(store.setRegion(region)).toBe(true)
+      await store.generateDem({ crs: 'local', ...settings })
+      expect(workers.extractLod).toHaveBeenCalled()
+      expect(workers.readLodRun).not.toHaveBeenCalled()
+      expect(worker).toHaveBeenCalled()
+    } finally {
+      memory.setMemoryRuntime(() => ({}))
+    }
+  })
 })
 
 // A depth run over storage in memory, its maps made by a stand-in for the worker.

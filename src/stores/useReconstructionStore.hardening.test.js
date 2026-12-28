@@ -1152,8 +1152,8 @@ describe('saved depth maps whose files are gone', () => {
     ])
     // Said at once without a time, as the CPU was not measured (the GPU was certain to win),
     // then with the time from its first map, which is of the second pass: that notice takes
-    // the place of the first.
-    expect(notices().map((t) => t.detail.params.known)).toEqual(['yes'])
+    // the place of the first, so both are read as they were shown.
+    expect(notices().map((t) => t.detail.params.known)).toEqual(['no', 'yes'])
     // The report and the last line name what made the maps of both passes.
     expect(store.depthSummary).toMatchObject({ backend: 'gpu+wasm', nMaps: 3 })
     expect(lastLine()).toContain('3 maps computed on the GPU, 3 on the CPU')

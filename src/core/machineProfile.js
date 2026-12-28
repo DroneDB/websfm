@@ -3,7 +3,7 @@
 // stores/stepDecision.js keeps it. It identifies a computer, so it is never sent anywhere.
 //
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
-//     rates: { <step>: { gpu, cpu, both?: { gpu, cpu }, atMost?: { gpu, cpu },
+//     rates: { <step>: { gpu, cpu, atMost?: { gpu, cpu },
 //                        workers?, unitCost?: { gpu, cpu }, others?: [entry, …] } },
 //     chosen?: { <adapter>: { <step>: [{ backend, unitCost? }, …] } } }
 //
@@ -35,7 +35,6 @@ const isEntry = (e) =>
   isObject(e) &&
   isRate(e.gpu) &&
   isRate(e.cpu) &&
-  isPair(e.both) &&
   isPair(e.atMost) &&
   isCount(e.workers) &&
   isPair(e.unitCost) &&

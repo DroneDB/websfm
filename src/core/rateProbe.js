@@ -75,9 +75,9 @@ export function rateOf(times, { units = times.length, parallel = 1, wallMs, limi
   return { rate: perS(Math.max(wallMs ?? Math.max(...times.map((t) => t.ms)), 0.1)), atMost: null }
 }
 
-/** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. `failed` = { gpu }:
- *  why the GPU could not do its unit. */
-export function rateEntry({ gpu, cpu, both = null, failed = null }) {
+/** { gpu, cpu } of rateOf → the machine profile's entry of a step. `failed` = { gpu }: why
+ *  the GPU could not do its unit. */
+export function rateEntry({ gpu, cpu, failed = null }) {
   const rateOr = (r) => (r?.rate > 0 ? r.rate : null) // 0: nothing was measured
   const atMost = {}
   if (gpu?.atMost) atMost.gpu = gpu.atMost
@@ -85,29 +85,7 @@ export function rateEntry({ gpu, cpu, both = null, failed = null }) {
   return {
     gpu: rateOr(gpu),
     cpu: rateOr(cpu),
-    ...(both && { both: { gpu: rateOr(both.gpu), cpu: rateOr(both.cpu) } }),
     ...(Object.keys(atMost).length && { atMost }),
     ...(failed && { failed }),
   }
-}
-
-/**
- * The profile entry of a step measured alone: the GPU, the CPU, then both at once, as the
- * two share power, memory and threads (`both: false` for a step whose check of its first
- * unit gives only the two single times). `units` = { gpu, cpu }, each a unit of work.
- * Null when a unit failed.
- */
-export async function measureStep(units, { both = true, size = 1, parallel = 1, ...options } = {}) {
-  const rate = (t) => rateOf([t], { units: size, parallel, limitMs: options.limitMs })
-  const gpu = rate(await timeUnit(units.gpu, options))
-  const cpu = rate(await timeUnit(units.cpu, options))
-  if (!gpu || !cpu) return null
-  let together = null
-  // A processor that did not finish alone has no part in a split.
-  if (both && gpu.rate && cpu.rate) {
-    const [g, c] = await Promise.all([timeUnit(units.gpu, options), timeUnit(units.cpu, options)])
-    together = { gpu: rate(g), cpu: rate(c) }
-    if (!together.gpu || !together.cpu) return null
-  }
-  return rateEntry({ gpu, cpu, both: together })
 }

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest'
 import {
-  BOTH,
   CPU,
   GPU,
   REASONS,
@@ -9,13 +8,12 @@ import {
   decideAfterCheck,
   leastCpuRate,
   measuringPays,
-  onGpuUnit,
 } from './computeDecision.js'
 
 const WORK = { units: 100 }
 const rates = (gpu, cpu, extra = {}) => ({ rates: { texture: { gpu, cpu, ...extra } } })
 
-const KEEPS = { split: false, keepsChoice: true }
+const KEEPS = { keepsChoice: true }
 const onCpu = { key: 'v|a|b|e', chosen: { 'v|a': { texture: [{ backend: CPU }] } } }
 
 describe('decide', () => {
@@ -31,7 +29,7 @@ describe('decide', () => {
     ],
     ['the GPU is faster', {}, rates(100, 4), {}, { backend: GPU, estimateS: 1, reason: REASONS.gpuFaster }],
     ['the CPU is faster', {}, rates(4, 100), {}, { backend: CPU, estimateS: 1, reason: REASONS.cpuFaster }],
-    ['equal estimates', { split: false }, rates(50, 50), {}, { backend: CPU, reason: REASONS.equalRates }],
+    ['equal estimates', {}, rates(50, 50), {}, { backend: CPU, reason: REASONS.equalRates }],
     // A work that keeps its processor: only a clear margin (1.7 times) changes it.
     ['keeps: a CPU as fast', KEEPS, rates(50, 50), {}, { backend: GPU, reason: REASONS.equalRates }],
     ['keeps: a CPU a little faster', KEEPS, rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
@@ -80,33 +78,11 @@ describe('decide', () => {
       { backend: CPU, reason: REASONS.gpuFailed },
     ],
     [
-      'a split at exactly 5 %',
-      {},
-      rates(100, 5),
-      {},
-      { backend: BOTH, gpuShare: 100 / 105, estimateS: 100 / 105, reason: REASONS.splitFaster },
-    ],
-    ['a split just under 5 %', {}, rates(100, 4.99), {}, { backend: GPU, reason: REASONS.gpuFaster }],
-    [
-      'equal results: one shared queue',
-      { equalResults: true },
-      rates(60, 40),
-      {},
-      { backend: BOTH, gpuShare: null, estimateS: 1 },
-    ],
-    [
-      'the measured rates of the split, not the sum of the single ones',
-      {},
-      rates(100, 80, { both: { gpu: 70, cpu: 30 } }),
-      {},
-      { backend: GPU, reason: REASONS.gpuFaster },
-    ],
-    [
       'rates of a smaller mesh, near this one: converted',
       { unitCost: { gpu: 1, cpu: 1e6 }, workers: 8 },
       rates(100, 150, { unitCost: { gpu: 1, cpu: 5e5 }, workers: 8 }),
       {},
-      { backend: BOTH, probe: false, gpuShare: 100 / 175 },
+      { backend: GPU, probe: false, estimateS: 1, reason: REASONS.gpuFaster },
     ],
     [
       'rates of a much smaller mesh: measured again',
@@ -117,7 +93,7 @@ describe('decide', () => {
     ],
     [
       'the entry of the mesh nearest to this one',
-      { unitCost: { gpu: 1, cpu: 1e6 }, split: false },
+      { unitCost: { gpu: 1, cpu: 1e6 } },
       rates(9, 1, {
         unitCost: { gpu: 1, cpu: 1.9e6 },
         others: [
@@ -141,14 +117,6 @@ describe('decide', () => {
       rates(4, 100, { workers: 8 }),
       {},
       { backend: GPU, probe: true, reason: REASONS.noProfile },
-    ],
-    ['a step that cannot split', { split: false }, rates(60, 40), {}, { backend: GPU, gpuShare: null }],
-    [
-      'the two do not fit in RAM together',
-      { ramBytes: { gpu: 6, cpu: 6 } },
-      rates(60, 40),
-      { freeRamBytes: 10 },
-      { backend: GPU },
     ],
     [
       'only the CPU fits',
@@ -193,12 +161,11 @@ describe('decide', () => {
       { forced: GPU },
       { backend: GPU, reason: REASONS.forced },
     ],
-    ['a forced split', {}, null, { forced: BOTH, gpuShare: 0.25 }, { backend: BOTH, gpuShare: 0.25 }],
     [
-      'a forced split with no GPU',
+      'a forced processor that is not there',
       { processors: [CPU] },
       null,
-      { forced: BOTH },
+      { forced: GPU },
       { backend: CPU, reason: REASONS.forcedUnavailable },
     ],
     ['no GPU', { processors: [CPU] }, null, {}, { backend: CPU, probe: true, reason: REASONS.noGpu }],
@@ -219,7 +186,7 @@ describe('decide', () => {
       { backend: GPU, batch: 4, workers: 7, tilePx: 512 },
     ],
     [
-      'the CPU did not finish its unit in time: no part in a split',
+      'the CPU did not finish its unit in time: the GPU',
       {},
       rates(10, null, { atMost: { cpu: 0.1 } }),
       {},
@@ -265,7 +232,7 @@ describe('leastCpuRate', () => {
   it.each([
     ['a work that keeps the GPU', KEEPS, null],
     ['a work that keeps the CPU', KEEPS, onCpu],
-    ['any other', { split: false }, null],
+    ['any other', {}, null],
   ])('is where the decision turns: %s', (_, work, profile) => {
     const input = { ...WORK, ...work }
     const least = leastCpuRate('texture', input, profile, 100)
@@ -278,19 +245,19 @@ describe('decideAfterCheck', () => {
   it.each([
     [
       'equal results: the rest move to the faster',
-      { equalResults: true, split: false },
+      { equalResults: true },
       rates(4, 100),
       { backend: CPU, reason: REASONS.cpuFaster },
     ],
     [
       'different results: the run stays where it started',
-      { split: false },
+      {},
       rates(4, 100),
       { backend: GPU, reason: REASONS.resultsDiffer, estimateS: 25 },
     ],
     [
       'different results, but no unit in the time limit: the run leaves it',
-      { split: false },
+      {},
       rates(null, 100, { atMost: { gpu: 0.1 } }),
       { backend: CPU, reason: REASONS.onlyRate, estimateS: 1 },
     ],
@@ -304,7 +271,6 @@ describe('chooseDepthMethod', () => {
   const depth = (gpu, cpu) => ({ rates: { 'depth-full': { gpu, cpu }, 'depth-fast': { gpu, cpu: 10 * cpu } } })
   it.each([
     ['auto, the GPU is faster', 'auto', work, depth(100, 1), {}, 'full', GPU, null],
-    ['auto, both', 'auto', work, depth(100, 50), {}, 'full', BOTH, null],
     ['auto, no profile yet', 'auto', work, null, {}, 'full', GPU, null],
     ['auto, the CPU is faster for Full', 'auto', work, depth(1, 100), {}, 'fast', CPU, REASONS.cpuFaster],
     [
@@ -346,16 +312,5 @@ describe('chooseDepthMethod', () => {
     expect(got).toMatchObject({ method, cause })
     expect(got.decision.backend).toBe(backend)
     if (probe != null) expect(got.decision.probe).toBe(probe)
-  })
-})
-
-describe('onGpuUnit', () => {
-  it.each([0, 0.25, 1 / 3, 0.5, 0.9, 1])('gives the GPU a share of %s of the units, spread evenly', (share) => {
-    const n = 300
-    const flags = Array.from({ length: n }, (_, i) => onGpuUnit(i, share))
-    expect(Math.abs(flags.filter(Boolean).length - share * n)).toBeLessThanOrEqual(1)
-    // Any run of units holds its share too, so no part of the block gets one processor.
-    const part = flags.slice(100, 150).filter(Boolean).length
-    expect(Math.abs(part - share * 50)).toBeLessThanOrEqual(1)
   })
 })

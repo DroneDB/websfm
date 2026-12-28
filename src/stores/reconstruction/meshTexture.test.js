@@ -8,6 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMeshTexture } from './meshTexture.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { noteGpuLoss } from '../gpuStep.js'
+import { madeText } from '../../core/leftGpu.js'
 import { shownToasts as toasts } from '../../composables/toasts.testutil.js'
 import { photoDecoder, posted } from './orthoRun.testutil.js'
 import { photoUrl } from '../../utils/photoSource.js'
@@ -147,7 +148,6 @@ async function texture(
   workers,
   {
     backend = 'webgpu',
-    gpuShare = null,
     plan,
     fails = () => false,
     missing = 0,
@@ -165,7 +165,7 @@ async function texture(
   const rasterize = photoDecoder([], async () => {})
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
-  at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1, rates }
+  at.plan = plan === null ? null : { backend, workers, batch: 1, rates }
   at.lost = lose > 0 || loseAt > 0
   at.gpu = (P, idx, { onNull }) => {
     if (++devices !== missing) {
@@ -238,7 +238,6 @@ describe('a mesh texture over the pool', () => {
     ['all its z-buffers from the GPU', {}],
     // (the digest of the cut into eight parts, on which the check of the GPU depends too)
     ['views that the GPU draws wrong', { broken: 2 }, 'd03a0699'],
-    ['a fixed share of the views on the GPU', { gpuShare: 0.5 }],
     ['all of them from the CPU', { backend: 'wasm' }],
   ])('is the same with any number of workers: %s', async (_, how, digest) => {
     const one = await texture(1, how)
@@ -326,8 +325,10 @@ describe('a mesh texture over the pool', () => {
 
   it.each([0, 2])('only logs a part whose check fails (view %i), which its worker makes on the CPU', async (broken) => {
     for (const workers of [1, 2, 8]) {
-      const { told, made, fallbacks } = await texture(workers, { broken })
+      const { told, made, fallbacks, lines } = await texture(workers, { broken })
       expect([told, made.gpu > made.cpu, made.gpu + made.cpu, fallbacks.length]).toEqual([[], true, VIEWS, 1])
+      // The log says how many each made.
+      expect(lines.filter((line) => line.includes(madeText(made, 'photos')))).toHaveLength(1)
     }
   })
 

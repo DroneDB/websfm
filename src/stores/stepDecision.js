@@ -2,7 +2,7 @@
 // profile this browser keeps (core/machineProfile.js), the debug flags, and the measuring
 // of rates the profile lacks. The profile stays in this browser's storage.
 
-import { BOTH, CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
+import { CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
 import { profileKey, readProfile, withChosen, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
@@ -14,7 +14,7 @@ import { applyTuningOverrides } from './tuningOverrides.js'
 const PROFILE_KEY = 'websfm.compute.machineProfile'
 
 // The values of the `compute.force.<step>` flags.
-export const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
+export const FORCED = { gpu: GPU, cpu: CPU }
 
 // What this session measured and does not keep, in the shape of a profile: a processor that
 // passed its time limit or failed may have been held up by something else.
@@ -105,13 +105,12 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   const stepWork = {
     ...work,
     processors: adapter ? [GPU, CPU] : [CPU],
-    splitGain: flags.splitGain,
     remeasureFactor: flags.remeasureFactor,
     switchMargin: flags.switchMargin,
     measureCostS: flags.measureCostS,
   }
   const flag = step.replace(/-(\w)/g, (_, c) => c.toUpperCase())
-  const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
+  const budget = { forced: FORCED[flags.force[flag]] ?? null }
   let name = null,
     key = null
   if (adapter) ({ name, key } = await machineFor(engine, adapter))

@@ -211,6 +211,13 @@ export function planRuns(nodes, parts) {
   return runs
 }
 
+/** The bytes a point of an octree of `layout` takes in such arrays. */
+export const pointBytes = (layout, Pos) =>
+  3 * Pos.BYTES_PER_ELEMENT +
+  (layout.colour ? 3 : 0) +
+  (layout.normals ? 12 : 0) +
+  (layout.attributes ?? []).reduce((n, a) => n + arrayOfType(a.type).BYTES_PER_ELEMENT, 0)
+
 /**
  * Empty arrays for `count` points of an octree of `layout`, positions of type `Pos`, in
  * shared memory where the page has it. → { count, pos, col: Uint8Array | null, attributes }

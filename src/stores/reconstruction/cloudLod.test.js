@@ -8,6 +8,7 @@ const worker = vi.hoisted(() => ({
   run: null,
   filesMissing: true,
   files: null, // by name, where a test reads an octree
+  project: 'p1',
   pool: 1,
 }))
 vi.mock('../../utils/opfs.js', () => ({
@@ -63,7 +64,7 @@ function setup(cloud) {
     clouds,
     log,
     save: vi.fn(),
-    projectId: () => 'p1',
+    projectId: () => worker.project,
     makeCloudId: () => 'x',
     selectedCloudId: ref(null),
   })
@@ -103,14 +104,86 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(got.col).toEqual(whole.col)
       expect(got.attributes).toEqual(whole.attributes)
       expect(workers).toEqual([0, 1, 2])
-      // Held on the page while it is read from, and not afterwards. A shared memory is
-      // whole pages.
-      const bytes = shared ? got.pos.buffer.byteLength : 16 * n
-      expect(bytes).toBeGreaterThanOrEqual(16 * n)
-      expect(held - memory.pageHeld().bytes).toBe(bytes)
+      // Held on the page while it is read from, and not afterwards.
+      expect(held - memory.pageHeld().bytes).toBe(16 * n)
     } finally {
       setBigArrayCaps()
       Object.assign(worker, { files: null, pool: 1 })
+    }
+  })
+
+  // An octree of `n` positions read on three workers, for a cloud kept in it.
+  async function keptCloud() {
+    const octree = await memoryOctree({ count: n, pos }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.pool = 3
+    return setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+  }
+  const reset = () => Object.assign(worker, { files: null, pool: 1, project: 'p1' })
+
+  // Three runs on the pool; `end` answers them, or changes what they were read for.
+  it.each([
+    [
+      'a worker fails: once every other run has ended',
+      'Error',
+      async (runs, ended) => {
+        runs[0].reject(new Error('boom'))
+        await nextTick()
+        expect(ended()).toBe(false)
+        runs[1].resolve()
+        runs[2].resolve()
+      },
+    ],
+    ['the run is cancelled', 'AbortError', (runs) => runs.forEach((r) => r.reject(abort()))],
+    [
+      'its project is closed meanwhile',
+      'AbortError',
+      (runs) => {
+        worker.project = 'p2'
+        runs.forEach((r) => r.resolve())
+      },
+    ],
+    [
+      'the cloud is replaced meanwhile',
+      'AbortError',
+      (runs, _, clouds) => {
+        clouds.value = [{ ...clouds.value[0] }]
+        runs.forEach((r) => r.resolve())
+      },
+    ],
+  ])('are not handed on, and are let go, when %s', async (_, name, end) => {
+    const runs = []
+    worker.readLodRun = () => new Promise((resolve, reject) => runs.push({ resolve: () => resolve(null), reject }))
+    try {
+      const { clouds, store } = await keptCloud()
+      const before = memory.pageHeld().bytes
+      const use = vi.fn()
+      let over = false
+      const read = store.withCloudPoints([clouds.value[0]], use)
+      read.catch(() => {}).finally(() => (over = true))
+      await vi.waitFor(() => expect(runs).toHaveLength(3))
+      // Held from before the arrays were made.
+      expect(memory.pageHeld().bytes - before).toBe(12 * n)
+      await end(runs, () => over, clouds)
+      await expect(read).rejects.toMatchObject({ name })
+      expect(use).not.toHaveBeenCalled()
+      expect(memory.pageHeld().bytes).toBe(before)
+    } finally {
+      reset()
+    }
+  })
+
+  it('are refused, and nothing read, where they do not fit', async () => {
+    worker.readLodRun = vi.fn()
+    memory.setMemoryRuntime(() => ({ memBudgetBytes: 8 * n, ramBudgetBytes: 8 * n }))
+    try {
+      const { clouds, store } = await keptCloud()
+      await expect(store.withCloudPoints([clouds.value[0]], vi.fn())).rejects.toThrow(/memory/)
+      expect(worker.readLodRun).not.toHaveBeenCalled()
+    } finally {
+      memory.setMemoryRuntime(() => ({}))
+      reset()
     }
   })
 

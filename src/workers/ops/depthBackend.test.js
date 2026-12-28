@@ -2,24 +2,27 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The kernels are stand-ins: a map on the "GPU" fails where the test says so.
 const calls = []
+const planes = { depth: new Float32Array(100), normals: null }
 // false, true (an error of its own) or the error the GPU map fails with.
 let gpuFails = () => false
-vi.mock('../../core/dense/mvs.js', () => ({
+vi.mock('../../core/dense/mvs.js', async (original) => ({
+  checkFirstPassSize: (await original()).checkFirstPassSize,
   depthMapForImage: vi.fn(async (ref, _s, _p, _ds, backend) => {
     calls.push({ img: ref.name, gpu: !!backend })
     const failure = backend && gpuFails(ref.name)
     if (failure) throw failure === true ? new Error('device hiccup') : failure
     return { ok: true }
   }),
-  geomDepthMapForImage: vi.fn(),
+  geomDepthMapForImage: vi.fn(async () => ({ ok: true })),
 }))
 vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: async () => ({}) }))
 vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDepthMapGPU: vi.fn() }))
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
-const { depthMapOnBackend } = await import('./depthBackend.js')
+const { chooseDepthBackend, depthMapOnBackend } = await import('./depthBackend.js')
+const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
-async function runMaps(names, bk) {
+async function runMaps(names, bk, emit = () => {}) {
   const lines = []
   for (const [k, name] of names.entries()) {
     await depthMapOnBackend(bk, {
@@ -33,9 +36,10 @@ async function runMaps(names, bk) {
       settingsFor: () => ({}),
       logHooks: {},
       geomInputs: null,
-      canProbe: false,
-      settings: {},
-      emit: (_, line) => lines.push(line[0]),
+      emit: (ev, line) => {
+        emit(ev, line)
+        lines.push(line[0])
+      },
     })
   }
   return lines
@@ -48,7 +52,7 @@ describe('depthMapOnBackend after a GPU error', () => {
 
   it('computes the failed map on the CPU and tries the GPU again on the next', async () => {
     gpuFails = (n) => n === 'b'
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     const lines = await runMaps(['a', 'b', 'c', 'd'], bk)
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'dG'])
     expect(bk.backend).toBe('gpu')
@@ -63,19 +67,58 @@ describe('depthMapOnBackend after a GPU error', () => {
   ])('counts a lost device once for the maps under way, the second failing with %s', async (_, second) => {
     const lost = Object.assign(new Error('device lost'), { deviceLost: true })
     gpuFails = (n) => (n === 'a' ? lost : n === 'b' ? second : n === 'd')
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     await Promise.all([runMaps(['a'], bk), runMaps(['b'], bk)])
     expect([bk.backend, bk.gpuErrorsInRow, bk.losses]).toEqual(['gpu', 1, 1])
     await runMaps(['d'], bk)
     expect(bk.backend).toBeUndefined()
   })
 
+  it('times the first map of a pass that starts on the CPU after the GPU was left, and only that one', async () => {
+    const timed = async (leftGpu) => {
+      const rates = []
+      const bk = await chooseDepthBackend({ useGpu: false }, () => {}, leftGpu)
+      await runMaps(['a', 'b'], bk, (ev) => ev === 'cpuRate' && rates.push(ev))
+      return rates.length
+    }
+    expect([await timed('device-lost'), await timed(null)]).toEqual([1, 0])
+  })
+
   it('keeps the rest on the CPU after two maps in a row fail on the GPU', async () => {
     gpuFails = (n) => n !== 'a'
-    const bk = { backend: 'gpu', gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+    const bk = { backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }
     const lines = await runMaps(['a', 'b', 'c', 'd'], bk)
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'cC', 'dC'])
     expect(bk.backend).toBeUndefined()
     expect(lines.some((l) => /stays on the CPU/.test(l))).toBe(true)
+  })
+})
+
+describe('depthMapOnBackend in the geometric pass', () => {
+  const job = (ph, srcDepth) => ({
+    k: 1,
+    img: { name: 'a' },
+    ref: { name: 'a', width: 10, height: 10 },
+    sources: [{ w: 10, h: 10 }],
+    sparsePos: new Float64Array(0),
+    settingsFor: () => ({}),
+    logHooks: {},
+    geomInputs: async () => ({ ph, srcDepth }),
+    emit: () => {},
+  })
+  const larger = new Float32Array(121)
+  it.each([
+    ['its own first-pass planes', { ...planes, depth: larger }, [planes.depth]],
+    ["a source's depths", planes, [larger]],
+  ])('refuses %s of another size, on either backend, as no error of the GPU', async (_, ph, srcDepth) => {
+    for (const backend of ['gpu', undefined]) {
+      const bk = { backend, gpuFallbacks: 0, gpuMaps: 0 }
+      await expect(depthMapOnBackend(bk, job(ph, srcDepth))).rejects.toThrow(/this run works at 10×10 px/)
+      expect(bk.gpuFallbacks).toBe(0)
+    }
+    expect(geomDepthMapForImage).not.toHaveBeenCalled()
+    await depthMapOnBackend({ backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }, job(planes, [null]))
+    expect(geomDepthMapForImage).toHaveBeenCalledTimes(1)
+    geomDepthMapForImage.mockClear()
   })
 })

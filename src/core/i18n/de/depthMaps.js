@@ -36,7 +36,7 @@ export default {
     method: {
       label: 'Methode',
       hint: 'Full ist genauer und vollständiger; es dauert auf einer GPU etwa 2–3-mal so lange, ohne eine ein Vielfaches.',
-      auto: 'Auto (Full mit GPU, Fast ohne)',
+      auto: 'Auto (Full auf der Grafikkarte, Fast auf dem Prozessor)',
       full: 'Full (ACMH, planare Priors, geometrischer Durchgang)',
       fast: 'Fast (best-K, ein Durchgang)',
     },
@@ -77,6 +77,49 @@ export default {
       hint: 'Absolute photometrische Untergrenze je Pixel (0–1). Der Kostenfilter der dichten Punktwolke ist darüber nur eine lockere Absicherung.',
     },
   },
+  notice: {
+    start: 'Starten',
+    about: 'etwa {time}',
+    atLeast: 'mindestens {time}',
+    unknownTime: 'unbekannt',
+    cpu: {
+      title: 'Die Tiefenkarten werden auf dem Prozessor gerechnet',
+      message:
+        '{why, select, off {Die Grafikkarte ist abgeschaltet (Einstellungen, Tab Rechnen).} no_gpu {Dieser Browser bietet keine Grafikkarte zum Rechnen.} gpu_too_small {Die Grafikkarte ist für diese Karten zu klein.} gpu_failed {Die Grafikkarte hat beim Ausprobieren einen Fehler gemeldet.} cpu_faster {Der Prozessor ist für diese Karten schneller als diese Grafikkarte.} equal_rates {Der Prozessor ist für diese Karten so schnell wie diese Grafikkarte.} ram_limit {Die fertigen Karten sind für die Grafikkarte zu groß.} only_rate {Die Grafikkarte ist mit einem kleinen Test nicht in der Zeitgrenze fertig geworden.} forced {Der Prozessor wurde unter Debug, Flags gewählt.} other {Die Grafikkarte kann diese Karten nicht rechnen.}} ' +
+        'Methode: {method, select, full {Full} other {Fast}}. Geschätzte Dauer: {time}.' +
+        '{method, select, full {} other { Für die Methode Full, die auf dem Prozessor viel länger dauert, stellen Sie unter Tiefenkarten rechnen die Methode auf Full.}}',
+    },
+    onlyGpu: {
+      title: 'Die Tiefenkarten gehen auf der Grafikkarte weiter',
+      message:
+        'Die fertigen Karten sind in diesem Speicherbudget für den Prozessor zu groß. Methode: {method, select, full {Full} other {Fast}}. Geschätzte Dauer: {time}.',
+    },
+    long: {
+      title: 'Die Tiefenkarten werden lange dauern',
+      message:
+        'Die Methode Full wird auf der Grafikkarte {time} dauern. Für die Methode Fast stellen Sie unter Tiefenkarten rechnen die Methode auf Fast. Mit Auto rechnet der Lauf mit Full.',
+    },
+  },
+  moved: {
+    title: 'Tiefenkarten auf den Prozessor verlegt',
+    cause: {
+      'gpu-errors': 'Die Grafikkarte ist bei zwei Karten hintereinander gescheitert.',
+      'device-lost': 'Der Browser hat die Grafikkarte verloren.',
+      'gpu-check': 'Die Ergebnisse der Grafikkarte stimmten nicht mit denen des Prozessors überein.',
+      'shader': 'Die Grafikkarte konnte das Programm für die Tiefenkarten nicht übersetzen.',
+      'no-adapter': 'Die Grafikkarte ist nicht mehr verfügbar.',
+    },
+    message:
+      '{cause} Der Lauf macht mit der Methode {method, select, full {Full} other {Fast}} auf dem Prozessor weiter. ' +
+      '{known, select, yes {Restdauer: {time}.} other {Die Restdauer wird nach der ersten Karte dort angezeigt.}} ' +
+      'Abbrechen behält die fertigen Karten, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.' +
+      '{method, select, full { Ein Wechsel zur Methode Fast beginnt wieder bei null.} other {}}',
+  },
+  cannotContinue: {
+    title: 'Der angehaltene Lauf kann nicht fortgesetzt werden',
+    sizes:
+      'Seine fertigen Tiefenkarten haben verschiedene Größen und passen nicht zusammen. Verwerfen Sie den angehaltenen Lauf und rechnen Sie die Tiefenkarten neu. Es wurde nichts geändert.',
+  },
   keep: {
     off: 'Aus: Jede Tiefenkarte wird neu gerechnet.',
     none: 'Keine gespeicherte Tiefenkarte kann behalten werden (noch keine, oder ihre Kameras oder Einstellungen haben sich geändert): Alle {n, number} werden gerechnet.',
@@ -101,7 +144,7 @@ export default {
       'Verknüpfungspunkte teilen; je Pixel werden {k} gemittelt. Passt das nicht in das Speicherbudget (Einstellungen, Tab Rechnen), ' +
       'arbeitet der Lauf mit der größten Auflösung, die passt, und meldet das.',
     full: 'Methode Full{auto, select, yes { (auto, mit GPU)} other {}}: ACMH-Ansichtenauswahl, dann ein Durchgang mit planaren Priors über texturlose Flächen, dann einer, der jede Karte mit ihren Nachbarn in Einklang bringt.',
-    fast: 'Methode Fast{auto, select, yes { (auto, ohne GPU)} other {}}: best-K-Ansichtenauswahl, ein Durchgang.',
+    fast: 'Methode Fast{auto, select, yes { (auto, auf dem Prozessor)} other {}}: best-K-Ansichtenauswahl, ein Durchgang.',
     patchMatch:
       'Ein Korrelationsfenster von {d}×{d} px; {sweeps, plural, one {# Ausbreitungsdurchlauf} other {# Ausbreitungsdurchläufe}} auf der feinsten Ebene, ' +
       'mehr auf den gröberen. {method}',

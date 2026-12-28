@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { measureStep, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
+import { measureStep, rateEntry, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
 
 // A clock the units move themselves, and a time limit that passes only when a unit moved
 // the clock past it (or never ends).
@@ -56,6 +56,15 @@ describe('rates', () => {
     ['nothing from a unit that failed', [done(10), { ms: 1, done: false, failed: 'x' }], {}, null],
   ])('%s', (_, times, options, expected) => {
     expect(rateOf(times, { limitMs: 1000, ...options })).toEqual(expected)
+  })
+
+  it('gives no rate of 0, which a kept profile cannot hold', () => {
+    const none = rateOf([done(10)], { units: 0 })
+    expect(rateEntry({ gpu: none, cpu: { rate: 5 }, both: { gpu: none, cpu: none } })).toEqual({
+      gpu: null,
+      cpu: 5,
+      both: { gpu: null, cpu: null },
+    })
   })
 
   it('measures each processor alone, then both at once', async () => {

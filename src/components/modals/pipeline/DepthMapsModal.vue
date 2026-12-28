@@ -1,6 +1,6 @@
 <script setup>
 import { blockRanges, inputRange } from '../../../core/settingRanges.js'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
 import SettingsPresetsMenu from '../ui/SettingsPresetsMenu.vue'
 import { useDialogSettings } from '../../../composables/useDialogSettings.js'
@@ -19,6 +19,7 @@ import { badgePreset } from '../../../core/recommendUi.js'
 import { checkNumberFields } from '../../../utils/numberFields.js'
 import { depthMapEffects, keepMapsEffect } from '../../../core/stepEffects/depthMaps.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps } from '../../../core/dense/depthReuse.js'
+import { expectedDepthMethod } from '../../../stores/reconstruction/depthChoice.js'
 import { depthRunSettings } from '../../../core/runSettings.js'
 import { t, tx } from '../../../composables/useI18n.js'
 
@@ -121,6 +122,25 @@ const qualityNote = computed(() => {
   return t('depthMaps.quality.recommended', { label, reason: rec.reason })
 })
 
+// The method a run takes: the chosen one, or what Auto would run here (the same choice as
+// the run's, from what this computer's profile has; until that is read, by the GPU).
+const autoMethod = ref(null)
+watch(
+  [gpuOn, useGpu],
+  async () => {
+    try {
+      autoMethod.value = await expectedDepthMethod({ useGpu: gpuOn.value })
+    } catch {
+      autoMethod.value = null // no worker to ask: by the GPU
+    }
+  },
+  { immediate: true },
+)
+const method = computed(() => {
+  const chosen = settings.value.method ?? 'auto'
+  return chosen !== 'auto' ? chosen : (autoMethod.value ?? (gpuOn.value ? 'full' : 'fast'))
+})
+
 // What each step does to this project (core/stepEffects/depthMaps.js).
 const nativeLong = computed(() =>
   props.images.reduce((m, im) => Math.max(m, im.meta?.width || 0, im.meta?.height || 0), 0),
@@ -130,7 +150,7 @@ const effects = computed(() =>
     registered: props.registered,
     nativeLong: nativeLong.value,
     sceneType: props.sceneType,
-    gpu: gpuOn.value,
+    method: method.value,
   }),
 )
 // One list of steps (useStepLayout.js): the steps register for the chain; each step's
@@ -160,7 +180,7 @@ const keptMaps = computed(() => {
     // As the run resolves it, short of a memory step-down the run alone can judge.
     key: depthMapsKey(
       depthRunShape(runSettings.value, {
-        onGpu: gpuOn.value,
+        method: method.value,
         nativeLong: nativeLong.value,
         sceneType: props.sceneType,
         region: props.region,

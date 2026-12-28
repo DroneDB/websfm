@@ -14,7 +14,7 @@ import { applyTuningOverrides } from './tuningOverrides.js'
 const PROFILE_KEY = 'websfm.compute.machineProfile'
 
 // The values of the `compute.force.<step>` flags.
-const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
+export const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
 
 // What this session measured and does not keep, in the shape of a profile: a processor that
 // passed its time limit or failed may have been held up by something else.
@@ -44,6 +44,39 @@ async function browserVersion() {
   return describeBrowser(globalThis.navigator?.userAgent, hints).browser
 }
 
+/** The GPU's name (`adapter` null: none) and the key this computer's profile is kept under. */
+export async function machineFor(engine, adapter) {
+  const { vendor, architecture } = adapter ? adapterFields(adapter.info) : {}
+  const name = adapter ? [vendor, architecture].filter(Boolean).join(' ') || 'unnamed' : null
+  const key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
+  return { name, key }
+}
+
+/** The kept profile of `key`, with what this session measured and does not keep. */
+export function knownProfile(key) {
+  const kept = loadProfile(key)
+  if (session?.key !== key) return kept
+  return { ...kept, key, rates: { ...kept?.rates, ...session.rates } }
+}
+
+/**
+ * Keep the measured rates of `step` under `key`: for this session only where a processor
+ * passed its time limit or failed. → `profile` with them, and with all that this session
+ * found of other steps: a step that asks for two of them (the depth methods) decides on both.
+ */
+export function keepRates(key, step, rates, work, profile) {
+  const rated = (profile) => withRates(profile, key, step, rates, new Date().toISOString(), work)
+  let kept = null
+  if (rates.atMost || rates.failed) session = rated(session)
+  else {
+    if (session?.key === key) delete session.rates[step]
+    kept = rated(loadProfile(key))
+    saveProfile(kept)
+  }
+  const found = session?.key === key ? session.rates : null
+  return { ...profile, ...kept, key, rates: { ...profile?.rates, ...kept?.rates, ...found } }
+}
+
 /**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs,
@@ -71,11 +104,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
   const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
   let name = null,
     key = null
-  if (adapter) {
-    const { vendor, architecture } = adapterFields(adapter.info)
-    name = [vendor, architecture].filter(Boolean).join(' ') || 'unnamed'
-    key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
-  }
+  if (adapter) ({ name, key } = await machineFor(engine, adapter))
   let profile = key && loadProfile(key)
   // What this session found of the work; for a run too small to be measured, of any work.
   if (key && session?.key !== key) session = null
@@ -87,21 +116,7 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
     const leastCpu = (gpu) => leastCpuRate(step, stepWork, profile, gpu)
     measured = await measure({ limitMs: flags.measureLimitS * 1000, leastCpu })
     if (measured) {
-      const forSession = !!(measured.atMost || measured.failed)
-      const rated = withRates(
-        forSession ? session : loadProfile(key),
-        key,
-        step,
-        measured,
-        new Date().toISOString(),
-        work,
-      )
-      if (forSession) session = rated
-      else {
-        delete session?.rates[step]
-        saveProfile(rated)
-      }
-      profile = forSession ? { ...profile, key, rates: rated.rates } : rated
+      profile = keepRates(key, step, measured, work, profile)
       decision = decide(step, stepWork, profile, budget)
     }
   }

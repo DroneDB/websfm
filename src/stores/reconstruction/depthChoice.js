@@ -1,0 +1,136 @@
+// Which method and processor a depth-map run takes on this computer (core/
+// computeDecision.js chooseDepthMethod), measuring what the machine profile lacks first.
+// The profile stays in this browser (stores/stepDecision.js).
+
+import { BOTH, CPU, GPU, REASONS, chooseDepthMethod, ratesFor } from '../../core/computeDecision.js'
+import { depthStep } from '../../core/dense/depthDecision.js'
+import { rateEntry, rateOf } from '../../core/rateProbe.js'
+import { COMPUTE_TUNING, DENSE_TUNING } from '../../core/tuning.js'
+import { requestGpuAdapter } from '../../workers/gpu/deviceAdapter.js'
+import { depthBackend, isAbort } from '../../workers/computeClient.js'
+import { applyTuningOverrides } from '../tuningOverrides.js'
+import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
+
+/**
+ * @param {object} o
+ * @param {string} o.selected   Depth Maps ▸ Method: 'auto' | 'full' | 'fast'
+ * @param {boolean} o.useGpu    the GPU is asked for and usable here
+ * @param {object} o.info       the depth worker's { engine, maxBufferBytes }
+ * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
+ *        with `maps`, the number of maps
+ * @param {Function} [o.measure] (method, processor, limitMs) → { ms, done, failed, units,
+ *        limitMs } (`limitMs`: what of it was left for these units, where not all).
+ *        Without it nothing is measured: the choice follows what the profile has.
+ * @returns {Promise<{ method, backend, reason, rates, adapter, decision }>} `rates`: what
+ *        is known of the method's speed (computeDecision.js ratesFor), or null
+ */
+export async function chooseDepthRun({
+  selected = 'auto',
+  useGpu,
+  info,
+  work,
+  measure = null,
+  onMeasure,
+  slowGpuMs = DENSE_TUNING.gpuProbeMs,
+  log,
+}) {
+  const flags = applyTuningOverrides('compute', COMPUTE_TUNING, (m) => log(m, 'info', 'Dense'))
+  const { name, key } = await machineFor(info.engine, await requestGpuAdapter())
+  const processors = useGpu ? [GPU, CPU] : [CPU]
+  const works = { full: { ...work('full'), processors }, fast: { ...work('fast'), processors } }
+  // The debug flags; a split of GPU and CPU does not exist for depth maps (it never pays).
+  const forced = (flag) => {
+    if (FORCED[flags.force[flag]] !== BOTH) return FORCED[flags.force[flag]] ?? null
+    log(
+      `Depth maps: compute.force.${flag} = both is not built for depth maps — the processor is chosen`,
+      'warn',
+      'Dense',
+    )
+    return null
+  }
+  const budgets = { full: { forced: forced('depthFull') }, fast: { forced: forced('depthFast') } }
+  let profile = knownProfile(key)
+  const ratesOf = (method) => ratesFor(depthStep(method), works[method], profile)
+  const pick = () => {
+    // The GPU's buffer limit is known before any measurement of it.
+    const gpu = { ...profile?.gpu, maxBufferBytes: profile?.gpu?.maxBufferBytes ?? info.maxBufferBytes }
+    // A speed of the CPU alone, from a run with the GPU off, says nothing of the GPU: such a
+    // method is not measured, which is not a GPU that passed its limit or failed.
+    const known = (method) => {
+      const r = ratesOf(method)
+      return !useGpu || r?.gpu > 0 || r?.atMost?.gpu > 0 || r?.failed?.gpu
+    }
+    const rates = { ...profile?.rates }
+    for (const method of ['full', 'fast']) if (!known(method)) delete rates[depthStep(method)]
+    return chooseDepthMethod(selected, works, { ...profile, gpu, rates }, budgets)
+  }
+
+  const cpuFailed = new Set() // the methods the CPU could not be measured on
+  const measureSide = async (method, side) => {
+    const known = ratesOf(method)
+    if (!measure || known?.[side] > 0 || known?.atMost?.[side] > 0) return
+    if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
+    onMeasure?.()
+    const limitMs = flags.measureLimitS * 1000
+    let timed
+    try {
+      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs)
+    } catch (err) {
+      if (isAbort(err)) throw err
+      timed = { failed: String(err?.message || err) }
+    }
+    // The CPU's lanes compute one map each.
+    const parallel = side === 'cpu' ? works[method].workers : 1
+    const rate = rateOf([timed], { units: timed.units, parallel, limitMs: timed.limitMs ?? limitMs })
+    const processor = side.toUpperCase()
+    if (!rate) log(`Depth maps: the ${processor} could not be measured (${timed.failed})`, 'warn', 'Dense')
+    if (!rate && side === 'cpu') return void cpuFailed.add(method)
+    const sideOf = (s) => (s === side ? rate : { rate: known?.[s] ?? null, atMost: known?.atMost?.[s] ?? null })
+    // A GPU that failed is left (REASONS.gpuFailed), as in the texture step.
+    const failed = rate ? known?.failed : { gpu: timed.failed }
+    const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu'), failed })
+    profile = keepRates(key, depthStep(method), entry, works[method], profile)
+    if (!rate) return
+    const perS = (r) => (r / 1e6).toLocaleString('en', { maximumSignificantDigits: 3 })
+    log(
+      `Depth maps: measured the ${method === 'full' ? 'Full' : 'Fast'} method on the ${processor}: ` +
+        (rate.rate ? perS(rate.rate) : `under ${perS(rate.atMost)}`) +
+        ' million pixel-views a second',
+      'info',
+      'Dense',
+    )
+  }
+  // A GPU slow enough that the CPU could beat it.
+  const slow = (method) => {
+    const r = ratesOf(method)
+    if (r?.atMost?.gpu > 0) return true
+    return r?.gpu > 0 && (1000 * works[method].units) / works[method].maps / r.gpu > slowGpuMs
+  }
+
+  // The GPU first, so that nothing is decided without its speed; then the CPU where the run
+  // goes there (its time) or where it could win.
+  const first = selected === 'auto' ? 'full' : selected
+  if (useGpu && budgets[first].forced !== CPU) await measureSide(first, 'gpu')
+  let choice = pick()
+  if (choice.decision.backend === CPU || slow(choice.method)) await measureSide(choice.method, 'cpu')
+  choice = pick()
+  // Auto may have gone to Fast by that: its own CPU speed.
+  if (choice.decision.backend === CPU) await measureSide(choice.method, 'cpu')
+  choice = pick()
+
+  const { method, decision, cause } = choice
+  const rates = ratesOf(method)
+  let reason = cause ?? decision.reason
+  // A CPU that was not measured, as the GPU was certain to win.
+  if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.atMost?.cpu > 0)) reason = REASONS.gpuFaster
+  return { method, backend: decision.backend, reason, rates, adapter: name, decision }
+}
+
+/** The method Auto would run here now, from what is already known (nothing is measured):
+ *  what Build Depth Maps shows before Run. `useGpu`: Settings ▸ Compute. */
+export async function expectedDepthMethod({ useGpu }) {
+  const info = await depthBackend(0, { gpu: useGpu })
+  const work = () => ({ units: 1, maps: 1 })
+  const usable = !!(useGpu && info.gpu)
+  return (await chooseDepthRun({ useGpu: usable, info, work, log: () => {} })).method
+}

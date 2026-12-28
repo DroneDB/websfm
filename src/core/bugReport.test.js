@@ -11,6 +11,19 @@ describe('buildReport', () => {
     expect(both).not.toContain('Log')
   })
 
+  it('lists the newest times a step left the GPU, with or without the log', () => {
+    const lines = Array.from({ length: 30 }, (_, i) => `left ${i}`)
+    const { text, logTotal } = buildReport({ fallbacks: lines })
+    expect(text).toContain('### Left the GPU')
+    expect([text.includes('left 9\n'), text.includes('left 10\n'), text.includes('left 29'), logTotal]).toEqual([
+      false,
+      true,
+      true,
+      0,
+    ])
+    expect(buildReport({ fallbacks: [] }).text).toBe('')
+  })
+
   it('puts the log and the project summary in folded sections', () => {
     const { text, logKept, logTotal } = buildReport({ log: ['a', 'b', 'c'], summary: '# Summary\nok' })
     expect(text).toContain('<details><summary>Project summary</summary>\n\n# Summary\nok\n\n</details>')

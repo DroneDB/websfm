@@ -105,6 +105,8 @@ export function useLog() {
       source,
       channel,
       ...(opts.command ? { command: opts.command } : {}),
+      // Listed by Report a problem, with or without the log (core/bugReport.js).
+      ...(opts.fallback ? { fallback: true } : {}),
     }
     if (level === 'error') {
       shared.errors = (shared.errors ?? 0) + 1

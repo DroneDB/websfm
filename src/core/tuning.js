@@ -1381,6 +1381,13 @@ export const RETRIEVAL_TUNING = {
 // DenseModal — the user-facing dense defaults live in defaults.user.js
 // (DEPTHMAP_DEFAULTS / DENSE_FUSE_DEFAULTS). `settings`/`opts` from the caller override.
 export const DENSE_TUNING = {
+  // With a Region, a photo gets a depth map when its frame, widened on each side by this
+  // share of its longer side, holds part of it. Higher makes maps for more photos at the
+  // border; lower risks leaving out one that sees it.
+  //
+  // Room for the shift a rolling-shutter or refraction correction leaves against the
+  // camera's pose. Read by core/dense/regionPhotos.js.
+  regionViewMargin: 0.02,
   // GPU depth maps: how long one GPU command (a band of rows of one pass) may take, in ms.
   // An integrated GPU also draws the screen, and the OS resets one that runs a single
   // command for about 2 s (Windows TDR): long commands froze the display on Intel

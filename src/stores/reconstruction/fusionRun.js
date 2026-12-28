@@ -28,13 +28,16 @@ import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { bufferFailureText } from '../../core/bufferLimit.js'
 import { pluralize } from '../../core/textFormat.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
+import { photosWithoutMaps } from '../../core/dense/regionPhotos.js'
 import { withMemoryStep, showRefusal, pageHeld } from '../memory.js'
 
 export function createFusionRun({
+  activeRegion,
   cancelled,
   denseSummary,
   depthMapInput,
   depthMaps,
+  depthSummary,
   images,
   loadDepthIndexIntoMeta,
   log,
@@ -285,6 +288,15 @@ export function createFusionRun({
       log('Compute depth maps before building the dense cloud', 'warn', 'Dense')
       return
     }
+    // Maps made for a Region leave out the photos that did not see it.
+    const without = photosWithoutMaps(depthSummary?.value?.region, activeRegion?.() ?? null)
+    if (without)
+      log(
+        `Dense cloud: ${pluralize(without, 'photo')} got no depth map because the depth maps were made for ` +
+          'another region; build the depth maps again to cover all of this one',
+        'warn',
+        'Dense',
+      )
     // Stage B pre-flight: fusion itself measures the merged cell count (at the real
     // merge cell, step and region) and refuses over budget before its consistency
     // pass, returning the transferred buffers home — a pixel-count guess here could

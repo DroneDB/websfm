@@ -38,6 +38,7 @@ export function createDense({
   textureForMesh,
   withRegion,
   activeRegion,
+  areaSuggestion,
   withLodBuildsHeld,
 }) {
   // A run's Cancel rejects with an AbortError (computeClient.js cancelRun): a cancel,
@@ -52,6 +53,7 @@ export function createDense({
   // each in its own file beside this one.
   const { computeDepthMaps, depthCameraKeys, filterSavedDepthMaps } = createDepthRun({
     activeRegion,
+    areaSuggestion,
     beginStreamedDepthMaps,
     cancelled,
     depthMaps,
@@ -86,10 +88,12 @@ export function createDense({
     withLodBuildsHeld,
   })
   const { densify, densifyParallel } = createFusionRun({
+    activeRegion,
     cancelled,
     denseSummary,
     depthMapInput,
     depthMaps,
+    depthSummary,
     images,
     loadDepthIndexIntoMeta,
     log,

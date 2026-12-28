@@ -60,6 +60,7 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
+import { photosSeeingRegion, mapsToMake, regionKey } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 
 // The backend lines of a depth run split over the pool (workers/ops/dense.js), the same
@@ -68,6 +69,7 @@ const SAME_ON_EVERY_WORKER = /^Depth maps: (backend = |GPU requested but no adap
 
 export function createDepthRun({
   activeRegion,
+  areaSuggestion,
   beginStreamedDepthMaps,
   cancelled,
   depthMaps,
@@ -320,6 +322,34 @@ export function createDepthRun({
         )
         log(`Applying self-calibrated distortion from the sparse run — ${parts.join('; ')}`, 'info', 'Dense')
       }
+      // The photos that get a map. With a Region, those that cannot see it get none; every
+      // photo stays a source view (core/dense/regionPhotos.js).
+      const region = activeRegion()
+      const inView = region ? photosSeeingRegion(inputImages, region) : null
+      const seeing = inView && inView.length < inputImages.length ? inView : null
+      const nMaps = (seeing ?? inputImages).length
+      const notSeeing = inputImages.length - nMaps
+      if (!nMaps) {
+        log('Depth maps: no photo of the sparse model sees the region; move or clear it', 'error', 'Dense')
+        reconStatus.value = 'error'
+        return
+      }
+      // Said before the maps start, and the run goes on: a workflow is never held.
+      const moreGround = areaSuggestion?.()
+      if (moreGround)
+        log(
+          `The photos see ${moreGround.toFixed(1)} times the ground inside the flight outline. An area of interest ` +
+            'leaves out the rest: Tools ▸ Model ▸ Region ▸ From the flight, or type "region outline"',
+          'info',
+          'Dense',
+        )
+      if (notSeeing)
+        log(
+          `Depth maps: ${nMaps} of ${pluralize(inputImages.length, 'photo')} see the region; the other ` +
+            `${notSeeing} get no depth map and stay source views of their neighbours`,
+          'info',
+          'Dense',
+        )
       // Packed typed arrays, transferred (core/dense/sparseInput.js) — not an object
       // plus a views array per point, structured-cloned.
       const sparse = packSparseForDense(cloud.points)
@@ -343,10 +373,12 @@ export function createDepthRun({
       // The run journal's key: the model, the images and the settings the dialog asked
       // for. A stopped run continues only on the same three (core/runJournal.js).
       const requested = journalSettings(structuredClone(toRaw(settings)))
+      // With a Region, its shape too: a run does not continue once it changed.
       const key = journalKey({
         sparse: [cloud.id, cloud.createdAt ?? null],
         images: inputImages.map((im) => im.uuid),
         settings: requested,
+        ...(region ? { region: regionKey(region) } : {}),
       })
       let journal = null
       if (resume && isPersisting()) {
@@ -521,7 +553,7 @@ export function createDepthRun({
           onGpu,
           nativeLong: nativeLongNow,
           sceneType: resolved.sceneType,
-          region: activeRegion(),
+          region,
           maxDim: resolved.maxDim ?? null,
         }),
       )
@@ -533,7 +565,11 @@ export function createDepthRun({
         // Only maps whose files are there: an index can outlive them.
         const present = await opfs.depthFilesPresent(projects.currentProjectId)
         kept = reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey, cameraKeys }).filter((m) => present(m.uuid))
-        if (kept.length === inputImages.length) {
+        if (seeing) {
+          const made = new Set(seeing.map((i) => inputImages[i].uuid))
+          kept = kept.filter((m) => made.has(m.uuid))
+        }
+        if (kept.length === nMaps) {
           log(
             `All ${pluralize(kept.length, 'depth map')} kept — their cameras and settings are unchanged, so there is nothing to compute`,
             'success',
@@ -544,8 +580,8 @@ export function createDepthRun({
         }
         if (kept.length)
           log(
-            `${pluralize(kept.length, 'depth map')} of ${inputImages.length} kept (cameras and settings unchanged); ` +
-              `computing ${pluralize(inputImages.length - kept.length, 'map')}`,
+            `${pluralize(kept.length, 'depth map')} of ${nMaps} kept (cameras and settings unchanged); ` +
+              `computing ${pluralize(nMaps - kept.length, 'map')}`,
             'info',
             'Dense',
           )
@@ -564,7 +600,7 @@ export function createDepthRun({
       const withPhase = (cb, phase) => cb && ((d, t, lbl, f) => cb(d, t, lbl, f, phase))
       {
         const steps = depthMapSteps({
-          geomPass: !!run && settings.geomPass && inputImages.length > 1,
+          geomPass: !!run && settings.geomPass && nMaps > 1,
           filter: !!run && settings.geomConsistency !== false,
         })
         const from = journal?.phase
@@ -574,7 +610,7 @@ export function createDepthRun({
             : from?.startsWith('filter') || from === 'promoteFilter'
               ? 'filter'
               : 'pass1'
-        onProgress?.(0, inputImages.length, msg('progress.label.startingDepth'), 0, phase, steps)
+        onProgress?.(0, nMaps, msg('progress.label.startingDepth'), 0, phase, steps)
       }
       // The saved index lists only the kept maps from here on: the run overwrites the
       // planes of the others, and a run that stops must not leave an index naming them.
@@ -590,7 +626,7 @@ export function createDepthRun({
             stage: 'depth',
             key,
             settings: requested,
-            total: inputImages.length,
+            total: nMaps,
             phase: 'pass1',
           })
           // Kept maps are saved maps: a run that stops after this continues with them.
@@ -617,18 +653,18 @@ export function createDepthRun({
         await writer.flush(journal)
         throwIfCancelled()
       }
-      // The maps a run with these refs leaves out: those the journal says are saved.
-      const remaining = (saved) =>
-        saved.size ? inputImages.map((_, i) => i).filter((i) => !saved.has(inputImages[i].uuid)) : null
+      // The maps still to make (null: every photo's): not those the journal says are
+      // saved, nor those of photos that do not see the Region.
+      const remaining = (saved) => mapsToMake(inputImages, seeing, saved)
       // A continued run's progress counts the maps already saved.
       const offset = (before) =>
         before
           ? (d, t, lbl, f) => onProgress?.(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
           : onProgress
       if (resume && journal) {
-        const n = journal.phase === 'pass1' ? journal.done.length : inputImages.length
+        const n = journal.phase === 'pass1' ? journal.done.length : nMaps
         log(
-          `Continuing the stopped run — ${pluralize(n, 'depth map')} of ${inputImages.length} already saved` +
+          `Continuing the stopped run — ${pluralize(n, 'depth map')} of ${nMaps} already saved` +
             `${journal.phase === 'pass1' ? '' : ` (from step ${journal.phase})`}`,
           'info',
           'Dense',
@@ -777,7 +813,10 @@ export function createDepthRun({
         depthMapsMeta.value = [] // the fresh maps supersede any restored index
         for (const m of maps) takePreview(m)
       }
-      depthSummary.value = stageSummary
+      depthSummary.value =
+        stageSummary && notSeeing
+          ? { ...stageSummary, region: { key: regionKey(region), skipped: notSeeing } }
+          : stageSummary
       if (previews && isPersisting()) imagesStore.save()
       log(
         `${pluralize(run ? run.metas.length : maps.length, 'depth map')} computed in ` +

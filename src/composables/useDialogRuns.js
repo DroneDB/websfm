@@ -86,16 +86,22 @@ export function useDialogRuns({
   // What each run that writes much will write, for the storage forecast (useStorageForecast.js).
   const { roomForRun } = useStorageForecast({ moveCurrentProjectToFolder })
   const enabledImages = () => images.value.filter(isImageEnabled)
-  function depthInput(settings) {
+  // The sizes of the photos the model places: those that get a depth map and colour an orthophoto.
+  function placedPhotoSizes() {
     const cams = reconstructionStore.mainSparseCloud?.cameras
     const photos = enabledImages().filter((im) => cams?.has(im.uuid))
-    const sizes = photos.map((im) => ({ width: im.meta?.width || 0, height: im.meta?.height || 0 }))
+    return photos.map((im) => ({ width: im.meta?.width || 0, height: im.meta?.height || 0 }))
+  }
+  function depthInput(settings) {
+    const sizes = placedPhotoSizes()
     const nativeLong = sizes.reduce((m, s) => Math.max(m, s.width, s.height), 0)
     return { sizes, maxDim: settings.maxDim > 0 ? settings.maxDim : qualityToMaxDim(settings.quality, nativeLong) }
   }
   async function rasterInput(kind, settings) {
     const size = await reconstructionStore.estimateRasterSize(kind, settings).catch(() => null)
-    return size?.width > 0 ? { width: size.width, height: size.height } : {}
+    if (!(size?.width > 0)) return {}
+    const { width, height, gsd, photoGsd } = size
+    return kind === 'ortho' ? { width, height, gsd, photoGsd, photos: placedPhotoSizes() } : { width, height }
   }
 
   async function onDetectRun(settings) {

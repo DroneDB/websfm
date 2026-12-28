@@ -6,7 +6,7 @@
 //
 // Five neighbouring Aukerman photos at 1,200 px (EXIF kept: GPS, focal length) run
 // through the headless bench: detect, match, sparse, georeference from the camera
-// positions, depth maps at 128 px, dense cloud, DEM, orthophoto, mesh, two markers and
+// positions, depth maps at 200 px, dense cloud, DEM, orthophoto, mesh, two markers and
 // a scale bar, then a project export. The descriptors are dropped from the file to
 // keep it small (only matching reads them). Writes
 // tests/fixtures/projects/v<PROJECT_FORMAT_VERSION>/aukerman-5.websfm and, beside it,
@@ -60,7 +60,7 @@ const config = {
   'crs': 'EPSG:32617',
   'port': 4187,
   'detect': { maxKeypoints: 1500 },
-  'depth': { maxDim: 128 },
+  'depth': { maxDim: 200 },
   'mesh': { depth: 6 },
   'stages': 'detect,match,recon,georef,depth,dense,dem,ortho,mesh,scalebar,export:project',
   'export:project': { kind: 'project', settings: { includeDerived: true } },

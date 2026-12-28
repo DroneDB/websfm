@@ -4,7 +4,7 @@ This repository is DroneDB's fork of [WebSfM](https://github.com/fdahle/websfm) 
 Dahle, under the [MIT License](LICENSE). DroneDB Registry serves a build of it below
 `/websfm/`, on the same origin as its web client (the Hub), so that a user can process the
 photos of a dataset in their own browser. The work is on the branch `master`, which
-starts at upstream v1.2.0.
+starts at upstream v1.2.0 and has v1.2.1 merged.
 
 [README.md](README.md) is upstream's and describes websfm.app.
 
@@ -105,7 +105,7 @@ with the version in `package.json`, so it deploys nothing.
 ## Build number
 
 `HUB_BUILD_NUMBER` in `src/core/dronedb/hubBuild.js` is the DroneDB build. The release is
-`<upstream version>-dronedb.<number>`, for example `1.2.0-dronedb.1`, and About shows it.
+`<upstream version>-dronedb.<number>`, for example `1.2.1-dronedb.1`, and About shows it.
 
 - Raise it with every DroneDB release.
 - Never start again at 1 for a new upstream version.
@@ -125,7 +125,7 @@ and the result beside each line.
 | [ ] | Code: the licence check of 2026-12-25 found two routines after *Numerical Recipes*, whose licences do not permit distribution of the source; both are replaced (`realEigenvalues` in `essential.js`, `erfc` in `magsac.rs`). Search each upstream merge for the name of the book before a release | Developer |
 | [ ] | Satellite map: Google Maps, loaded as the Hub does. Google's terms for a commercial product | Owner |
 | [ ] | Licences in the package: `LICENSE`, `licenses/`, `THIRD_PARTY_NOTICES.txt`. The `NOTICE.md` files of Registry and Hub agree with them | Developer |
-| [ ] | The file at `https://github.com/DroneDB/websfm/releases/download/v1.2.0-dronedb.1/websfm-hub-1.2.0-dronedb.1.tgz` is the exact file whose sha512 is in the Hub lockfile. Download it and compare. Do not rebuild it for the upload | Owner publishes, developer compares |
+| [ ] | The file at `https://github.com/DroneDB/websfm/releases/download/v1.2.1-dronedb.1/websfm-hub-1.2.1-dronedb.1.tgz` is the exact file whose sha512 is in the Hub lockfile. Download it and compare. Do not rebuild it for the upload | Owner publishes, developer compares |
 | [ ] | Runs on real computers, see [below](#runs-on-real-computers) | Owner |
 | [ ] | Time estimate: the time from the first depth maps to the orthophoto is between 0.5 and 2 times the estimate shown then | Owner, during those runs |
 | [ ] | Project folder with the real folder picker and the permission prompts of Chrome: choose, reload, open again, deny once | Developer, by hand |

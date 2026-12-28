@@ -17,7 +17,7 @@ import { featureRecord, featureStem, newFeaturesId } from '../../core/features/f
 import { markRaw, toRaw } from 'vue'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { useMatchesStore } from '../useMatchesStore.js'
-import { detectionConcurrency, detectionJobBytes } from '../../core/features/detectConcurrency.js'
+import { detectionConcurrency, detectionJobBytes, splitBySize } from '../../core/features/detectConcurrency.js'
 import { isLearnedDetector } from '../../core/features/learnedDetectors.js'
 import { siftNeedsTiles } from '../../core/features/detectPlan.js'
 import { canDetectAgain, hadDescriptors, replayDetectSettings } from '../../core/intermediates.js'
@@ -53,6 +53,7 @@ export function createDetection({
   saveDescriptorsAgain,
   dropFeatures,
   whenComputeReady,
+  whenMetadataRead,
 }) {
   // The project's scene type rides along: auto resolution picks its band by it
   // (core/features/detectResolution.js detectBand). A caller's own value wins.
@@ -348,6 +349,10 @@ export function createDetection({
         'Detection',
       )
     const total = pending.length
+    // A run typed, scripted or started by a workflow can begin while an import still reads its
+    // photos. Their sizes decide how many are detected at once and, where the resolution
+    // follows the photo, what is found.
+    await whenMetadataRead(pending, (n) => onProgress?.(0, total, msg('progress.label.photoSizes', { n, total }), 0))
     let writer = null
     if (isPersisting()) {
       journalAt ??= journalIn(projects.currentProjectId)
@@ -390,10 +395,12 @@ export function createDetection({
     const resLabel = band
       ? `auto resolution (${preset}${band.closeRange ? ' close-range' : ''} band, ≥${maxDim}px)`
       : `≤${maxDim}px`
-    const concurrency = detectionConcurrency(pending, settings, POOL_SIZE, navigator.deviceMemory)
+    // The photos of unknown size follow the others, one at a time (detectConcurrency.js).
+    const { sized, unsized } = splitBySize(pending)
+    const concurrency = detectionConcurrency(sized, settings, POOL_SIZE, navigator.deviceMemory)
     // An estimate for scheduling, not a measured peak: a photo past the budget is still
     // detected, one at a time, rather than refused.
-    const jobBytes = isLearnedDetector(detector) ? 0 : detectionJobBytes(pending, settings)
+    const jobBytes = isLearnedDetector(detector) ? 0 : detectionJobBytes(sized, settings)
     if (jobBytes && !step.reserve(concurrency * jobBytes))
       log(
         `One photo takes about ${formatBytes(jobBytes)} and the step may use ${formatBytes(step.ramBytes)}: ` +
@@ -425,7 +432,11 @@ export function createDetection({
     // and on large photos that alone can leave most workers idle: say how to raise it.
     const memoryUnknown =
       !(Number(globalThis.navigator?.deviceMemory) > 0) && !globalThis.performance?.memory?.jsHeapSizeLimit
-    if (memoryUnknown && settings.memBudgetBytes === DEFAULT_BUDGET_BYTES && concurrency < Math.min(POOL_SIZE, total)) {
+    if (
+      memoryUnknown &&
+      settings.memBudgetBytes === DEFAULT_BUDGET_BYTES &&
+      concurrency < Math.min(POOL_SIZE, sized.length)
+    ) {
       log(
         `${pluralize(concurrency, 'photo')} at a time, though ${POOL_SIZE.toLocaleString('en')} workers are free: this ` +
           `browser does not report the computer's memory, so the memory budget is its starting one and a step works with ` +
@@ -445,9 +456,14 @@ export function createDetection({
         'Detection',
       )
     }
+    if (unsized.length)
+      log(
+        `${pluralize(unsized.length, 'photo')} of unknown size: detected one at a time, after the others`,
+        'warn',
+        'Detection',
+      )
     let done = 0 // images tried
     let failed = 0 // of them, those left without features
-    let cursor = 0
     let cancelled = false
     const stop = () => cancelled || (cancelled = !!shouldCancel?.())
     // A photo is done for the journal once its features are on disk: listed before, a tab that
@@ -460,9 +476,9 @@ export function createDetection({
     const lastSaved = new Promise((resolve) => (allSaved = resolve))
     const endJournal = () =>
       cancelled || unsaved.size ? writer.flush(journal) : journalAt.end(journal).catch(() => {})
-    const drain = async () => {
+    const drain = async (queue) => {
       while (!stop()) {
-        const img = pending[cursor++]
+        const img = queue.shift()
         if (!img) return
         unsaved.add(img.uuid)
         const detected = await detectOne(img.id, settings, onDetected, stop, {
@@ -487,7 +503,9 @@ export function createDetection({
         onProgress?.(done, total, img.name)
       }
     }
-    await Promise.all(Array.from({ length: concurrency }, drain))
+    await Promise.all(Array.from({ length: concurrency }, () => drain(sized)))
+    if (unsized.length) step.reserve(step.ramBytes)
+    await drain(unsized)
     const saved = (await Promise.all(saves)).every(Boolean)
     // The pairs that went with the old features, once for all photos: what is on disk until
     // then says which features it numbers, and those pairs do not open (useMatchesStore).

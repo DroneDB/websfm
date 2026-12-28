@@ -6,7 +6,7 @@ import { useMatchesStore } from './useMatchesStore.js'
 import { useModelsStore } from './useModelsStore.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { useLog } from '../composables/useLog.js'
-import { detectKeypoints } from '../workers/computeClient.js'
+import { detectKeypoints, resetRun, stopRun } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
 import { featureStem, photoOfStem } from '../core/features/featureFiles.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
@@ -14,6 +14,8 @@ vi.mock('../workers/computeClient.js', async (importOriginal) => ({
   POOL_SIZE: 4,
   detectKeypoints: vi.fn(),
 }))
+// No thumbnail worker in Node; an import only asks for one.
+vi.mock('../workers/thumbnailClient.js', () => ({ makeThumbnail: vi.fn() }))
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.resetAllMocks()
@@ -53,6 +55,72 @@ it('runs four SIFT jobs at once and reports each completion once', async () => {
   expect(progress.mock.calls.map((c) => c[0])).toEqual([1, 2, 3, 4, 5, 6])
   expect(store.images.every((i) => i.kpStatus === 'done')).toBe(true)
 })
+
+describe('while an import still reads its photos', () => {
+  afterEach(() => resetRun())
+
+  // Five JPEGs of 1200 × 1200 px as far as their size goes, and two files whose header says none,
+  // being imported: nothing of them is read before `read()`.
+  function importing() {
+    const jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0x04, 0xb0, 0x04, 0xb0, 1, 1, 0x11, 0, 0xff, 0xda, 0, 2]
+    let read
+    const gate = new Promise((resolve) => (read = resolve))
+    const files = Array.from({ length: 7 }, (_, i) => {
+      const file = new File([new Uint8Array(i === 1 || i === 2 ? [0] : jpeg)], `${i}.jpg`)
+      const slice = file.slice.bind(file)
+      file.slice = (...range) => ({ arrayBuffer: () => gate.then(() => slice(...range).arrayBuffer()) })
+      return file
+    })
+    const store = useImagesStore()
+    return { store, read, added: store.addImages(files) }
+  }
+
+  it('waits for their sizes, then detects those of known size side by side and each other one alone', async () => {
+    const { store, read, added } = importing()
+    const progress = vi.fn()
+    const jobs = []
+    let active = 0
+    // `beside`: how many jobs ran at once at most while this one did.
+    detectKeypoints.mockImplementation(async (_, { maxDim }) => {
+      const job = { maxDim, beside: 0 }
+      active++
+      jobs.push(job)
+      for (const other of jobs) if (!other.ended) other.beside = Math.max(other.beside, active)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      active--
+      job.ended = true
+      if (jobs.length === 7) throw new Error('no photo')
+      return result()
+    })
+    const run = store.detectAll({ maxDim: 2400, maxDimMode: 'auto' }, undefined, progress)
+    expect(progress.mock.lastCall).toMatchObject([0, 7, { params: { n: 0, total: 7 } }, 0])
+    expect(jobs).toEqual([])
+    read()
+    await Promise.all([run, added])
+    expect(progress.mock.calls.findLast((c) => c[0] === 0)).toMatchObject([0, 7, { params: { n: 7, total: 7 } }, 0])
+    // Scale with image size: 1,200 px is the photo's own size, 2,400 px the setting without one.
+    expect(jobs.map((job) => job.maxDim)).toEqual([1200, 1200, 1200, 1200, 1200, 2400, 2400])
+    expect(Math.max(...jobs.slice(0, 5).map((job) => job.beside))).toBe(4)
+    expect(jobs.slice(5).map((job) => job.beside)).toEqual([1, 1])
+    expect(store.images.map((img) => img.kpStatus)).toEqual(['done', 'done', 'error', 'done', 'done', 'done', 'done'])
+  })
+
+  it('Cancel ends the wait: nothing is detected, and the import goes on', async () => {
+    const { store, read, added } = importing()
+    const progress = vi.fn()
+    detectKeypoints.mockImplementation(async () => result())
+    const run = store.detectAll({ maxDim: 1200 }, undefined, progress)
+    stopRun('detection cancelled')
+    await expect(run).rejects.toMatchObject({ name: 'AbortError', message: 'detection cancelled' })
+    const told = progress.mock.calls.length
+    read()
+    await added
+    expect(progress).toHaveBeenCalledTimes(told)
+    expect(detectKeypoints).not.toHaveBeenCalled()
+    expect(store.images.map((img) => img.meta?.width)).toEqual([1200, undefined, undefined, 1200, 1200, 1200, 1200])
+  })
+})
+
 it('leaves a photo whose original is missing as it was', async () => {
   const store = setup(2)
   Object.assign(store.images[0], { sourceMissing: true, kpStatus: 'done', kpCount: 7 })

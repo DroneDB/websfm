@@ -10,15 +10,26 @@ import { siftNeedsTiles, plannedTileSize } from './detectPlan.js'
 // total, which ran native-resolution SIFT on South Building one image at a time.
 const fallbackBudget = (deviceMemoryGB) => Math.min(1024, deviceMemoryGB > 0 ? deviceMemoryGB * 256 : 512) * 1024 ** 2
 
+// A photo can have no size after its import too: its header does not say it, and it may decode
+// all the same, at any size. What it needs cannot be planned, so it is never beside another job.
+const isSized = ({ meta }) => meta?.width > 0 && meta?.height > 0
+
+/** The photos that can be detected side by side, and those that each run alone. */
+export function splitBySize(images) {
+  return { sized: images.filter(isSized), unsized: images.filter((image) => !isSized(image)) }
+}
+
+// The largest of the jobs, `bytesOf(width, height)` each; 0 when a photo's size is not known.
+function largestJob(images, bytesOf) {
+  if (!images.every(isSized)) return 0
+  return images.reduce((largest, { meta }) => Math.max(largest, bytesOf(meta.width, meta.height)), 0)
+}
+
 // What one detection job holds: the photo decoded (8 B a pixel of it) and the SIFT pyramid
 // (80 B a pixel at the detection size), of one tile where the photo is detected in tiles.
 // 0 when a photo's size is not known.
 export function detectionJobBytes(images, settings) {
-  let largest = 0
-  for (const image of images) {
-    const w = image.meta?.width,
-      h = image.meta?.height
-    if (!(w > 0 && h > 0)) return 0
+  return largestJob(images, (w, h) => {
     const maxDim = resolveDetectMaxDim(Math.max(w, h), settings).maxDim
     const scale = Math.min(1, maxDim > 0 ? maxDim / Math.max(w, h) : 1)
     const tiled = (settings.tiling ?? 'off') !== 'off' || siftNeedsTiles(w, h, settings)
@@ -26,9 +37,8 @@ export function detectionJobBytes(images, settings) {
       ? plannedTileSize({ ...settings, tiling: settings.tiling === 'manual' ? 'manual' : 'auto' }).size
       : 0
     const searched = Math.min(w * h * scale * scale, tile > 0 ? tile * tile : Infinity)
-    largest = Math.max(largest, w * h * 8 + 80 * searched)
-  }
-  return largest
+    return w * h * 8 + 80 * searched
+  })
 }
 
 // `settings.memBudgetBytes` is what the step may hold (core/memLedger.js), injected at
@@ -57,16 +67,7 @@ export function fiducialDetectionConcurrency(images, poolSize, { memBudgetBytes 
 }
 
 /** What one scan being searched holds; 0 when a scan's size is not known. */
-export function fiducialJobBytes(images) {
-  let largest = 0
-  for (const image of images) {
-    const w = image.meta?.width,
-      h = image.meta?.height
-    if (!(w > 0 && h > 0)) return 0
-    largest = Math.max(largest, w * h * 8)
-  }
-  return largest
-}
+export const fiducialJobBytes = (images) => largestJob(images, (w, h) => w * h * 8)
 
 // A pair being matched holds both photos' descriptors in a worker: as posted, widened to
 // floats, and copied into the matcher's memory, which keeps widened bytes a second time as

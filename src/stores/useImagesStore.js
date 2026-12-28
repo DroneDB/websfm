@@ -11,7 +11,13 @@ import { createPhotoText } from './images/photoText.js'
 import { createKeypointCache } from './images/keypointCache.js'
 import { defineStore } from 'pinia'
 import { isTiff, nativeTiffDecodeResult } from '../utils/tiff.js'
-import { POOL_SIZE, imageQuality as imageQualityWorker, maskCompose, maskPaintLayer } from '../workers/computeClient.js'
+import {
+  POOL_SIZE,
+  imageQuality as imageQualityWorker,
+  maskCompose,
+  maskPaintLayer,
+  runSignal,
+} from '../workers/computeClient.js'
 import { encodeSignature, decodeSignature, nearDuplicates } from '../core/features/imageQuality.js'
 import { captureSeconds } from '../core/sfm/rollingShutter.js'
 import { dataUrlToBlob } from '../utils/maskCanvas.js'
@@ -25,7 +31,7 @@ import { createFeatureSaves } from './images/featureSaves.js'
 import { featureRecord, featureStem } from '../core/features/featureFiles.js'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
-import { mapConcurrent } from '../utils/concurrency.js'
+import { mapConcurrent, untilAborted } from '../utils/concurrency.js'
 import { normalizeImageGroups } from '../utils/imageGroups.js'
 import { createImageThumbnails } from './images/thumbnails.js'
 import { pluralize } from '../core/textFormat.js'
@@ -168,6 +174,34 @@ export const useImagesStore = defineStore('images', () => {
   async function whenComputeReady(img) {
     const e = computeReady.get(img?.uuid)
     if (e) await e.promise
+  }
+
+  // Photos whose size and metadata an import or an open has yet to read: uuid → the read, which a
+  // photo that cannot be read ends too. Absent ⇒ read. Plain Map, as computeReady.
+  const metadataReads = new Map()
+  // For a run that plans by the sizes of `list`, or whose result depends on them: resolves when
+  // none is left to read, and throws the run's Cancel if that comes first.
+  // `onProgress(read, total)`: while it waits.
+  async function whenMetadataRead(list, onProgress) {
+    const reads = list.map((img) => metadataReads.get(img.uuid)).filter(Boolean)
+    if (!reads.length) return
+    log(
+      `Waiting until ${pluralize(reads.length, 'more photo')} ${reads.length === 1 ? 'is' : 'are'} read`,
+      'info',
+      'Images',
+    )
+    let read = list.length - reads.length
+    let waiting = true
+    onProgress?.(read, list.length)
+    const count = () => {
+      read++
+      if (waiting) onProgress?.(read, list.length)
+    }
+    try {
+      await untilAborted(Promise.all(reads.map((r) => r.then(count, count))), runSignal())
+    } finally {
+      waiting = false
+    }
   }
 
   // Write the project document with the current image list (project record +
@@ -346,13 +380,14 @@ export const useImagesStore = defineStore('images', () => {
   }
 
   // Adding images (images/ingest.js).
-  const { addImages } = createIngest({
+  const { addImages, readMissingMetadata } = createIngest({
     activeImports,
     images,
     isPersisting,
     keepFiles,
     log,
     markComputePending,
+    metadataReads,
     pendingWorkCount,
     projects,
     rejectComputeReady,
@@ -857,6 +892,7 @@ export const useImagesStore = defineStore('images', () => {
     saveDescriptorsAgain,
     dropFeatures,
     whenComputeReady,
+    whenMetadataRead,
   })
 
   // Reset the in-memory image session. Pass { purge: true } to also persist the
@@ -1081,6 +1117,7 @@ export const useImagesStore = defineStore('images', () => {
       }
     })
     if (generation === restoreGeneration && projectId === projects.currentProjectId) {
+      for (const img of images.value) if (!img.meta && img.url) readMissingMetadata(img, projectId)
       for (const path of missingSources.slice(0, 20))
         log(`Original missing: ${path} — the photo is in the project without its pixels`, 'warn', 'Project')
       if (missingSources.length > 20)
@@ -1120,6 +1157,7 @@ export const useImagesStore = defineStore('images', () => {
     if (projectId !== projects.currentProjectId || !images.value.includes(img)) return false
     urlHeal.delete(uuid)
     Object.assign(img, pixels, { sourceMissing: false, previewFailed: false, previewFailReason: null })
+    if (!img.meta) readMissingMetadata(img, projectId)
     thumbnails.requestThumbnail(img)
     return true
   }

@@ -63,6 +63,9 @@ import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
+import { createGpuRunLimits } from '../gpuStep.js'
+import { planDepthVram } from '../../core/vramPlan.js'
+import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import {
   depthMovedNotice,
   depthNotice,
@@ -431,6 +434,20 @@ export function createDepthRun({
       endIdleWorkers()
       const info = await workerDepthBackend(0, { gpu: !!settings.useGpu })
       const useGpu = !!(settings.useGpu && info.gpu)
+      // What the maps plan with on the GPU: its limits, and its memory, measured once for a
+      // computer. A limit that a lost device lowered holds for a continued run too.
+      const depthGpu = await createGpuRunLimits({ useGpu, log, source: 'Dense' })
+      depthGpu.keep(journal?.vramLimit)
+      // Smaller tiles than the run's own, for want of GPU memory: they can change the maps.
+      const saySmallerTiles = ({ tilePx, over, needBytes, limitBytes }, limits) => {
+        const limit = over === 'vram' && limits?.inRam ? 'memory' : over
+        step.reduced(msg('memory.change.depthTiles'), needBytes, limitBytes, limit)
+        log(
+          `Depth maps: tiles of ${tilePx.toLocaleString('en')} px, so that each kernel call fits the GPU`,
+          'info',
+          'Dense',
+        )
+      }
       // The views the worker will choose (the same rule, inputs and settings): the plan
       // charges the rasters held at once as the run goes, not every photo's.
       const { maxSources: viewsMax, minAngleDeg, window, iterations } = depthMapSettings(settings)
@@ -442,7 +459,9 @@ export function createDepthRun({
       // In the order the worker runs them (core/dense/depthOrder.js).
       const { uses } = depthRunOrderFor(inputImages, usesInOrder)
       // What a run of `method` on the GPU (`onGpu`) or the CPU resolves: `resolved`, the
-      // settings it hands the worker, and `report()`, which says what was changed to fit.
+      // settings it hands the worker, `vramTilePx` the tile that the GPU's memory left it (null:
+      // its own), `gpu` its plan there, and `report()`, which says what was changed to fit. It
+      // is asked several times before the run is decided, so it changes and says nothing.
       // The method: Full is ACMH + planar prior + geometric pass, Fast best-K in one pass.
       // An explicit low-level choice (bench, console) still wins. The maps of one run have one
       // size: a continued run works at the one it began with, wherever it runs now.
@@ -573,7 +592,35 @@ export function createDepthRun({
             resolved.maxDim = tex.maxDim
           }
         }
-        return { resolved, report: () => notes.forEach((note) => note()) }
+        // A tile that the GPU's memory left the run holds for all its maps, as they are one set,
+        // on either processor and whatever this plan would take.
+        let vramTilePx = journal?.vramTilePx ?? null
+        if (vramTilePx) resolved.tilePx = Math.min(resolved.tilePx || Infinity, vramTilePx)
+        // What a kernel call holds must also fit the GPU, and the memory it shares with the rest
+        // of the run (core/vramPlan.js): in smaller tiles, or not at all (`tooSmall`).
+        let gpu = null
+        if (onGpu) {
+          const passIn = (tilePx) =>
+            depthPreflight({
+              images: inputImages,
+              uses,
+              nMaps: inputImages.length,
+              settings: { ...resolved, tilePx, streamMaps: isPersisting() },
+              onGpu,
+            })
+          const { tilePx } = resolved
+          const room = step.gpuRoom(passIn(tilePx).bytes)
+          const map = { ...depthVramMap(inputImages, resolved), tilePx, holds: (tile) => !passIn(tile).over }
+          const planWithin = (limits) => planDepthVram({ ...map, limits })
+          const limits = depthGpu.within(room)
+          const vram = limits && planWithin(limits)
+          gpu = { room, planWithin, tooSmall: !!vram && !vram.gpu }
+          if (vram?.gpu && vram.short) {
+            resolved.tilePx = vramTilePx = vram.tile
+            notes.push(() => saySmallerTiles({ tilePx: vram.tile, ...vram.short }, limits))
+          }
+        }
+        return { resolved, vramTilePx, gpu, report: () => notes.forEach((note) => note()) }
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
       const mapWork = (maxDim) =>
@@ -584,17 +631,22 @@ export function createDepthRun({
       const lanesOf = (resolved) =>
         resolved.useGpu ? 1 : cpuDepthWorkers(inputImages, inputImages.length, resolved).workers
       const workOf = (method, onGpu) => {
-        const { resolved } = planFor(method, onGpu)
+        const { resolved, gpu } = planFor(method, onGpu)
         const maps = mapWork(resolved.maxDim)
         const cpuLanes = lanesOf({ ...resolved, useGpu: false })
         const settingsOfWork = {
-          maxDim: resolved.maxDim,
           window,
           windowStep: settings.windowStep ?? DENSE_TUNING.windowStep,
           iterations,
         }
         return {
-          ...depthWork(method, { maps, settings: settingsOfWork, processors: [], workers: cpuLanes }),
+          ...depthWork(method, {
+            maps,
+            settings: settingsOfWork,
+            processors: [],
+            workers: cpuLanes,
+            gpuTooSmall: !!gpu?.tooSmall,
+          }),
           maps: maps.length,
         }
       }
@@ -646,22 +698,25 @@ export function createDepthRun({
         // Only maps whose files are there: an index can outlive them.
         present = await opfs.depthFilesPresent(projects.currentProjectId)
       }
-      const keptFor = (method, resolved) => {
-        const mapsKey = depthMapsKey(
+      const region = activeRegion()
+      // Of the maps as they are made: a lost device can change the tile on the way.
+      const mapsKeyOf = (method, resolved, vramTilePx) =>
+        depthMapsKey(
           depthRunShape(requested, {
             method,
             nativeLong,
             sceneType,
-            region: activeRegion(),
+            region,
             maxDim: resolved.maxDim ?? null,
+            vramTilePx,
           }),
         )
-        const kept = savedIndex
-          ? reusableDepthMaps({ index: savedIndex, cloud, key: mapsKey, cameraKeys }).filter((m) => present(m.uuid))
-          : []
-        return { mapsKey, kept }
+      const keptFor = (method, { resolved, vramTilePx }) => {
+        if (!savedIndex) return []
+        const key = mapsKeyOf(method, resolved, vramTilePx)
+        return reusableDepthMaps({ index: savedIndex, cloud, key, cameraKeys }).filter((m) => present(m.uuid))
       }
-      const allKept = ({ kept }) => {
+      const allKept = (kept) => {
         if (kept.length !== inputImages.length) return false
         log(
           `All ${pluralize(kept.length, 'depth map')} kept — their cameras and settings are unchanged, so there is nothing to compute`,
@@ -710,9 +765,11 @@ export function createDepthRun({
           ...(journal.phase === 'pass1' && method === 'full' ? [mapsWithout(final)] : []),
         ]
         const worst = (onGpu) => {
-          const { resolved } = planFor(method, onGpu)
-          // The GPU's texture side can lower the size (planFor): then the run does not fit there.
-          if (journal.maxDim > 0 && resolved.maxDim !== journal.maxDim) return { over: true, need: Infinity }
+          const { resolved, gpu } = planFor(method, onGpu)
+          // The GPU's texture side can lower the size, and its memory hold no tile of it: then the
+          // run does not fit there. A smaller tile is no reason to leave it, as in one run.
+          if (gpu?.tooSmall || (journal.maxDim > 0 && resolved.maxDim !== journal.maxDim))
+            return { over: true, need: Infinity }
           return tightestPass(passes, { ...resolved, streamMaps: true }, onGpu)
         }
         const gpu = useGpu ? worst(true) : null,
@@ -723,10 +780,17 @@ export function createDepthRun({
         return { gpu: !!gpu && !gpu.over, cpu: !cpu.over, refusal }
       }
       // Nothing is measured for a run that has nothing to compute, or only maps to filter.
-      const expected = await choose(null)
-      if (allKept(keptFor(expected.method, planFor(expected.method, expected.backend === 'webgpu').resolved)))
-        return { unchanged: true }
       const matches = !journal || hasMatching(journal.phase)
+      if (matches && depthGpu.limits) {
+        // A measured size of the GPU is measured again before it changes the maps or sends them
+        // to the CPU (gpuStep.js plan): here, so that all that follows plans with the same one.
+        const { gpu } = planFor(selected === 'auto' ? 'full' : selected, true)
+        depthGpu.leave(gpu.room)
+        await depthGpu.plan(gpu.planWithin)
+      }
+      const expected = await choose(null)
+      if (allKept(keptFor(expected.method, planFor(expected.method, expected.backend === GPU))))
+        return { unchanged: true }
       const canMeasure = matches && inputImages.some((_, i) => views.get(i).length)
       const room = journal && matches ? roomForRest(expected.method) : null
       let choice = await choose(canMeasure ? measureMethod : null, useGpu && (!room || room.gpu))
@@ -745,11 +809,14 @@ export function createDepthRun({
         'info',
         'Dense',
       )
-      const { resolved, report } = planFor(method, onGpu)
-      report()
+      const plan = planFor(method, onGpu)
+      const { resolved } = plan
+      if (plan.gpu) depthGpu.leave(plan.gpu.room)
       settings = resolved
-      const { mapsKey, kept } = keptFor(method, resolved)
-      if (allKept({ kept })) return { unchanged: true }
+      let { vramTilePx } = plan
+      const kept = keptFor(method, plan)
+      if (allKept(kept)) return { unchanged: true }
+      plan.report()
       // A new run replaces the saved index and a stopped run's journal: one that the worker
       // would refuse is refused here, before that.
       if (!journal && isPersisting()) {
@@ -857,12 +924,18 @@ export function createDepthRun({
           journal.method = method
           journal.maxDim = resolved.maxDim ?? null
         }
+        if (vramTilePx) journal.vramTilePx = vramTilePx
+        if (vramTilePx) journal.vramTilePx = vramTilePx
         writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,
         })
         await writer.flush(journal)
         live = { run, journal, writer, staged: [] }
+        depthGpu.keep(journal.vramLimit, (vramBytes) => {
+          journal.vramLimit = vramBytes
+          writer.touch(journal)
+        })
       }
       // A run that leaves the GPU goes on with the same method on the CPU: said at once, with
       // the time left from the CPU's speed, the profile's or that of its first map there.
@@ -884,6 +957,17 @@ export function createDepthRun({
         showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
       }
       const gpuEvents = {
+        // A lost device alone: the run goes on on a new one, within less (ops/depthVram.js).
+        gpuLoss: (loss) => depthGpu.lost(loss),
+        depthTiles: (tiles) => {
+          if (tiles.tilePx === vramTilePx) return
+          vramTilePx = tiles.tilePx
+          if (journal) {
+            journal.vramTilePx = vramTilePx
+            writer.touch(journal)
+          }
+          saySmallerTiles(tiles, depthGpu.limits)
+        },
         leftGpu: (cause) => {
           if (left) return
           left = cause
@@ -943,7 +1027,7 @@ export function createDepthRun({
         pass1 = await runDepthMaps(
           inputImages,
           sparse,
-          withRegion({ ...settings, streamMaps: !!run }),
+          withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: !!run }),
           withPhase(offset(saved1.size), 'pass1'),
           run
             ? (m, ack) => {
@@ -995,7 +1079,7 @@ export function createDepthRun({
             const pass2 = await runDepthMaps(
               inputImages,
               sparse,
-              withRegion({ ...settings, streamMaps: true }),
+              withRegion({ ...settings, gpu: depthGpu.limits, streamMaps: true }),
               withPhase(offset(saved2.size), 'pass2'),
               (m, ack) => {
                 takePreview(m)
@@ -1075,7 +1159,7 @@ export function createDepthRun({
             ),
           )
         }
-        await run.commit(settings, { mapsKey, cameraKeys })
+        await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys })
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {
@@ -1084,12 +1168,14 @@ export function createDepthRun({
         for (const m of maps) takePreview(m)
       }
       const anyMade = made.gpu + made.cpu > 0
-      // The workers' summary is of the first pass, and of what a continued run still had to do.
+      // The workers' summary is of the first pass, and of what a continued run still had to do;
+      // a device lost after it can change the tile.
       if (stageSummary && anyMade)
         stageSummary = {
           ...stageSummary,
           backend: depthBackendName(made, stageSummary.gpuFallbacks),
           ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: inputImages.length - keptUuids.size }),
+          ...(vramTilePx && { settings: { ...stageSummary.settings, tilePx: vramTilePx } }),
         }
       depthSummary.value = stageSummary
       if (previews && isPersisting()) imagesStore.save()

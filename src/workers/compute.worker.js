@@ -15,6 +15,7 @@
 import { installBrowserCoreIo } from '../utils/installCoreIo.js'
 import { transferList } from '../core/bigArray.js'
 import { makeDetectOps } from './ops/detect.js'
+import { makeGpuOps } from './ops/gpu.js'
 import { makeMatchOps } from './ops/match.js'
 import { makeSfmOps } from './ops/sfm.js'
 import { makeDenseOps } from './ops/dense.js'
@@ -36,6 +37,7 @@ import { makeTiles3dOps } from './ops/tiles3d.js'
 import { makeWebTilesOps } from './ops/webTiles.js'
 import { makeReflectanceOps } from './ops/reflectance.js'
 import { meterWasmMemory } from './wasmMeter.js'
+import { setDeviceCaps } from './gpu/device.js'
 import { rasterize } from './rasterize.js'
 
 // What this worker's WebAssembly memories take, told with every answer (computeClient.js).
@@ -51,6 +53,7 @@ const lazCodec = makeLazCodec()
 
 const ops = {
   ...makeDetectOps({ rasterize }),
+  ...makeGpuOps(),
   ...makeMatchOps({ rasterize }),
   ...makeSfmOps(),
   ...makeDenseOps({ rasterize }),
@@ -83,7 +86,8 @@ const stoppable = new Map()
 
 self.onmessage = async (e) => {
   if (e.data.stop) return void stoppable.get(e.data.stop)?.abort()
-  const { id, op, args } = e.data
+  const { id, op, args, gpuCaps } = e.data
+  if (gpuCaps !== undefined) setDeviceCaps(gpuCaps)
   const handler = ops[op]
   if (!handler) {
     self.postMessage({ id, ok: false, error: `Unknown op: ${op}` })

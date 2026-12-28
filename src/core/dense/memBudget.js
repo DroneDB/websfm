@@ -269,7 +269,8 @@ export function peakLiveRasterBytes(bytes, uses, lag = 1) {
 //     beside its shared ones until they are copied over: `wasm` charges that copy.
 // Working dims are the maxDim² upper bound (longest side = maxDim, other ≤ it).
 // Returns a byte breakdown { store, raster, gpu, filter, method, tiles, wasm, total, pool }:
-// `pool` is the part held in ArrayBuffers, all of `total` unless `wasmPlanes`.
+// `pool` is the part held in ArrayBuffers, all of `total` unless `wasmPlanes`; and `onGpu`,
+// the part of `total` that is GPU memory.
 export function projectDensePeakBytes({
   nImages,
   maxDim,
@@ -311,11 +312,14 @@ export function projectDensePeakBytes({
   const method =
     (planarPrior ? (onGpu ? 32 : 16) * kernel : 0) +
     (geomPass ? 4 * largest * geomCacheMaps + (onGpu ? 4 * kernel * nSources : 0) : 0)
+  // Of these, what is in GPU memory: state, readback and source textures, the prior and the
+  // sources' depths.
+  const gpuPerPx = 32 + 4 * nSources + (planarPrior ? 16 : 0) + (geomPass ? 4 * nSources : 0)
   const tiles = tiled ? 16 * largest : 0
   const wasm = wasmPlanes ? 12 * largest : 0
   const total = store + raster + gpu + filter + method + tiles + wasm
   const pool = wasmPlanes ? raster + gpu + filter + method : total
-  return { store, raster, gpu, filter, method, tiles, wasm, total, pool }
+  return { store, raster, gpu, filter, method, tiles, wasm, total, pool, onGpu: onGpu ? gpuPerPx * kernel : 0 }
 }
 
 // Working pixels of one image when its long side is brought to ≤ maxDim (the dense

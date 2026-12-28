@@ -198,6 +198,10 @@ project:
 Chrome's memory probes): the way to compare a stage's time between the two. Its WebGPU
 reaches the real GPU headless too; `"gpu": false` turns it off (and Settings ▸ Compute ▸
 Use GPU with it).
+
+`"flags"` sets debug flags before the app starts, by group. With `compute.gpuBindingMiB`,
+`gpuBufferMiB` and `gpuVramMiB` a large GPU plans and allocates as a small one does:
+`"flags": { "compute": { "gpuBindingMiB": 128, "gpuBufferMiB": 256, "gpuVramMiB": 2048 } }`.
 Booleans go in a config file: on the command line `--gpu false` is the string "false".
 
 `expect: { "detect": …, "match": …, "depth": …, "texture": … }` names the backend each stage

@@ -7,11 +7,20 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { createPinia, setActivePinia } from 'pinia'
 import { createMeshTexture } from './meshTexture.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
+import { noteGpuLoss } from '../gpuStep.js'
 import { photoDecoder, posted } from './orthoRun.testutil.js'
 import { photoUrl } from '../../utils/photoSource.js'
 import { projectVertices, rasterizeDepth } from '../../core/products/texture/visibility.js'
 
-const at = vi.hoisted(() => ({ workers: 1, call: null, plan: null, least: null, gpu: null, kept: new Map() }))
+const at = vi.hoisted(() => ({
+  workers: 1,
+  call: null,
+  plan: null,
+  least: null,
+  gpu: null,
+  kept: new Map(),
+  lost: false,
+}))
 vi.mock('../../workers/computeClient.js', () => {
   const op = (name) => (input, hooks) => at.call(name, input, hooks)
   return {
@@ -25,9 +34,25 @@ vi.mock('../../workers/computeClient.js', () => {
       ]),
     ),
     isAbort: () => false,
+    runSignal: () => undefined,
+    endIdleWorkers: () => 0,
     throwIfCancelled: () => {},
+    setGpuCaps: () => {},
+    gpuDescribe: async () => ({
+      vendor: 'v',
+      architecture: 'a',
+      engine: '',
+      bufferBytes: 2 ** 30,
+      bindingBytes: 2 ** 30,
+    }),
+    gpuProbeVram: async () => ({ usableVramBytes: 2 ** 32, uploadBps: 1, readbackBps: 1 }),
   }
 })
+// What the browser says of the last device it lost (`at.lost`).
+vi.mock('../../workers/gpu/device.js', async (original) => ({
+  ...(await original()),
+  lossDetailSoon: async () => (at.lost ? '; device lost (unknown)' : ''),
+}))
 // The plan of `at.plan`, or (null) the real one, which measures and keeps what it finds; with
 // `at.least` as the rate from which the CPU's matters.
 vi.mock('../stepDecision.js', async (original) => {
@@ -119,7 +144,7 @@ const gpuPass =
  *  gone: each one's end, whether it was drawing then } */
 async function texture(
   workers,
-  { backend = 'webgpu', gpuShare = null, plan, fails = () => false, missing = 0, room = null, ...gpu } = {},
+  { backend = 'webgpu', gpuShare = null, plan, fails = () => false, missing = 0, room = null, lose = 0, ...gpu } = {},
 ) {
   const asked = []
   let devices = 0
@@ -129,11 +154,13 @@ async function texture(
   const pool = Array.from({ length: workers }, () => makeTextureOps({ rasterize }))
   at.workers = workers
   at.plan = plan === null ? null : { backend, gpuShare, workers, batch: 1 }
+  at.lost = lose > 0
   at.gpu = (P, idx, { onNull }) => {
     if (++devices !== missing) {
       let done
       gone.push(new Promise((resolve) => (done = resolve)))
-      return gpuPass({ ...gpu, gone: done })(P, idx)
+      // The first `lose` devices are lost under their first pass.
+      return gpuPass({ ...gpu, ...(devices <= lose && { loses: 0 }), gone: done })(P, idx)
     }
     onNull('no device')
     return null
@@ -209,6 +236,16 @@ describe('a mesh texture over the pool', () => {
       expect(digest, `${workers} workers`).toBe(cpu.digest)
       expect(devices).toBe(workers)
     }
+  })
+
+  it.each([
+    ['takes all its z-buffers again from a new device after a first lost one', 1, {}],
+    ['takes them from the CPU after a second lost device', 2, { backend: 'wasm' }],
+  ])('%s', async (_, lose, same) => {
+    noteGpuLoss(null)
+    const { digest, devices } = await texture(1, { lose })
+    expect(digest).toBe((await texture(1, same)).digest)
+    expect(devices).toBe(2)
   })
 
   it('plans the parts of the visibility and the pages of the bake each beside its own workers', async () => {

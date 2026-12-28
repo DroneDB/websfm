@@ -107,6 +107,7 @@ export default {
       'device-lost': 'The browser lost the graphics card.',
       'gpu-check': "The graphics card's results did not match the processor's.",
       'shader': 'The graphics card could not compile the depth-map program.',
+      'too-small': 'The graphics card is too small for these maps.',
       'no-adapter': 'The graphics card is no longer available.',
     },
     message:

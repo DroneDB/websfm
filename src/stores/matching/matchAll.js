@@ -1283,8 +1283,9 @@ export function createMatchAll({
     const byChoice =
       choice?.backend === CPU && (choice.reason === REASONS.forced || (choice.reason === REASONS.cpuFaster && !hadLoss))
     const askGpu = gpuRequested && !byChoice
-    // The check of the first pairs is timed on the CPU: its code has to be ready by then.
-    if (askGpu && !hadLoss && choice?.check) warmMatcher({ avoidWorker: GPU_MATCH_WORKER }).catch(() => {})
+    // The check of the first pairs runs on the CPU while the GPU's answers wait for it, and it
+    // is timed: the CPU's code has to be ready by then.
+    if (askGpu) warmMatcher({ avoidWorker: GPU_MATCH_WORKER }).catch(() => {})
     const gpuLimits = askGpu
       ? await createGpuRunLimits({
           useGpu: true,

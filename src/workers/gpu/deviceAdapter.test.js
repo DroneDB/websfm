@@ -59,6 +59,17 @@ describe('requestGpuAdapter', () => {
     expect(helper.requestAdapter).toHaveBeenCalledTimes(6)
   })
 
+  it('shares a request that is not answered with the calls within its limit, and with none after', async () => {
+    vi.useFakeTimers()
+    const helper = await realm([new Promise(() => {}), gpu])
+    const onLate = vi.fn()
+    helper.requestGpuAdapter({ again: true, onLate })
+    helper.requestGpuAdapter({ again: true })
+    await vi.advanceTimersByTimeAsync(helper.ANSWER_LIMIT_MS)
+    expect([helper.requestAdapter.mock.calls.length, onLate.mock.calls.length]).toEqual([1, 1])
+    expect(await helper.requestGpuAdapter({ again: true })).toBe(gpu)
+  })
+
   it('lets the workers of a page that found no adapter ask once', async () => {
     vi.useFakeTimers()
     const page = await realm([null])

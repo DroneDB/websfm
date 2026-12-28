@@ -5,7 +5,7 @@
 // pure/DOM-free). Returns null whenever GPU is unavailable so callers can fall
 // back to the WASM path.
 
-import { RETRY_AFTER_MS, requestGpuAdapter } from './deviceAdapter.js'
+import { RETRY_AFTER_MS, requestGpuAdapter, whenLate } from './deviceAdapter.js'
 import { gpuMeasurement } from './gpuTiming.js'
 import { isSoftwareRenderer } from './softwareAdapter.js'
 
@@ -60,14 +60,21 @@ export function isGpuAvailable() {
 // software one is none, is deviceAdapter.js; `allowSoftware` (a check on a software GPU)
 // counts only for the call that acquires the device, which later calls share. `again` asks
 // now, without the hold-off: a run that lost its device waits for one (deviceAdapter.js).
+// A request that the browser does not answer within its limit is shared with no later call;
+// where its answer comes after all, the device is this realm's.
 let failedAt = 0
 export function ensureDevice({ now = Date.now, allowSoftware = false, again = false } = {}) {
   if (!isGpuAvailable()) return Promise.resolve(null)
   if (devicePromise && failedAt && (again || now() - failedAt >= RETRY_AFTER_MS)) devicePromise = null
   if (!devicePromise) {
     failedAt = 0
-    devicePromise = initDevice({ now, allowSoftware, again }).then((state) => {
-      if (!state) failedAt = now()
+    let asked
+    const onLate = () => devicePromise === asked && (devicePromise = null)
+    asked = devicePromise = initDevice({ now, allowSoftware, again, onLate }).then((state) => {
+      if (state) {
+        devicePromise = asked
+        failedAt = 0
+      } else if (devicePromise === asked) failedAt = now()
       return state
     })
   }
@@ -98,16 +105,21 @@ async function initDevice(options) {
     // A measurement run times its passes (gpuTiming.js). A device refused with that
     // feature is asked for again without it, from a new adapter.
     let device = null
+    const deviceOf = (descriptor) => {
+      const request = Promise.resolve(adapter.requestDevice(descriptor))
+      whenLate(request, () => options.onLate?.())
+      return request
+    }
     if (gpuMeasurement() && adapter.features?.has('timestamp-query')) {
       try {
-        device = await adapter.requestDevice({ requiredLimits, requiredFeatures: ['timestamp-query'] })
+        device = await deviceOf({ requiredLimits, requiredFeatures: ['timestamp-query'] })
       } catch (err) {
         console.warn?.('WebGPU device refused with timestamp-query; asking without it', err)
         adapter = await request()
         if (!adapter) return null
       }
     }
-    device ??= await adapter.requestDevice({ requiredLimits })
+    device ??= await deviceOf({ requiredLimits })
     lastLoss = null // a new device: an earlier loss no longer explains its errors
 
     // Drop the cached promise if this device is lost, so ensureDevice() re-inits.

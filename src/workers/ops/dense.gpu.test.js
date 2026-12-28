@@ -233,7 +233,7 @@ describe('computeDepthMaps with two maps in flight', () => {
 })
 
 describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
-  const back = ['gpuBack', { maxTextureDim: null }]
+  const back = ['gpuBack', { maxTextureDim: null, adapter: {} }]
 
   it('asks for it before each map, and ends there once it has it, naming the maps it left', async () => {
     gpu.gives = (n) => n === 3
@@ -254,12 +254,6 @@ describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
     expect(events.filter(([ev]) => ev === 'gpuLoss').map(([, loss]) => loss.vramBytes)).toEqual([2 ** 29, 2 ** 28])
     expect(events.filter(([ev]) => ev === 'leftGpu')).toEqual([['leftGpu', 'device-lost']])
     expect(made).toHaveLength(7)
-  })
-
-  it('goes on with its maps where the request is never answered', async () => {
-    gpu.gives = () => new Promise(() => {})
-    const { made, rest } = await run(null, { useGpu: false, streamMaps: true }, { awaitGpu: true })
-    expect([gpu.asks, made.length, rest]).toEqual([1, 7, undefined])
   })
 
   it('goes on on the CPU at a second loss soon after, and asks from then on', async () => {

@@ -89,6 +89,48 @@ describe('a failed acquisition', () => {
   })
 })
 
+describe('a request that the browser does not answer', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it.each(['requestAdapter', 'requestDevice'])(
+    'is not the next caller’s after its limit, and gives the device if it answers: %s',
+    async (hangs) => {
+      vi.resetModules()
+      vi.useFakeTimers()
+      const fake = fakeGpu()
+      let answer,
+        requests = 0
+      const held = new Promise((resolve) => (answer = resolve))
+      const request = fake.gpu.requestAdapter
+      const open = async () => {
+        const adapter = await request()
+        const give = adapter.requestDevice
+        adapter.requestDevice = () => (hangs === 'requestDevice' && requests === 1 ? held.then(give) : give())
+        return adapter
+      }
+      vi.stubGlobal('navigator', {
+        gpu: {
+          requestAdapter: () => {
+            if (++requests > 1) return Promise.resolve(null)
+            return hangs === 'requestAdapter' ? held.then(open) : open()
+          },
+        },
+      })
+      const device = await import('./device.js')
+      const { ANSWER_LIMIT_MS } = await import('./deviceAdapter.js')
+      const first = device.ensureDevice({ again: true })
+      expect(device.ensureDevice({ again: true })).toBe(first)
+      await vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
+      expect(await device.ensureDevice({ again: true })).toBeNull()
+      expect(requests).toBe(2)
+      answer()
+      const state = await first
+      expect(state.device).toBe(fake.devices[0])
+      expect(await device.ensureDevice()).toBe(state)
+    },
+  )
+})
+
 describe('timestamp-query', () => {
   // The features each requestDevice asked for, on an adapter that has `features`.
   async function acquire({ measure, features = ['timestamp-query'], refuse = false }) {

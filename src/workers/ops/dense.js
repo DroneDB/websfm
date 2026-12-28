@@ -50,6 +50,7 @@ import {
   fallback,
   leaveGpu,
   gpuIsBack,
+  gpuOf,
 } from './depthBackend.js'
 import { createDepthVram } from './depthVram.js'
 import { makeDepthMeasureOps } from './depthMeasure.js'
@@ -105,7 +106,7 @@ export function makeDenseOps({ rasterize }) {
     return {
       result: {
         gpu: !!state && !gpuBroken.has(state.device),
-        maxTextureDim: state?.limits?.maxTextureDimension2D ?? null,
+        ...(state ? gpuOf(state) : { maxTextureDim: null }),
         engine: globalThis.location?.pathname ?? '',
       },
     }

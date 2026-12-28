@@ -112,9 +112,12 @@ A first lost device halves the step's limit for the rest of its run, on a new de
 (`core/vramPlan.js` `afterLoss`); a depth or matching journal keeps the lower limit (and a
 depth journal the tile), the machine profile does not. After a second loss within two
 minutes, or where the browser gives no new device after a first, depth maps and matching go
-on on the CPU and ask for a GPU again, with no timer: depth maps between their maps, in the
-worker that would compute them (`workers/ops/depthBackend.js` `gpuIsBack`), matching after
-each pair (`stores/matching/gpuMatchRun.js`). Chrome gave none for about two minutes after
+on on the CPU and ask for a GPU again after each unit, with no timer that decides when:
+depth maps between their maps, in the worker that would compute them
+(`workers/ops/depthBackend.js` `gpuIsBack`), which waits for the answer so that a GPU that is
+given costs no map; matching after each pair (`stores/matching/gpuMatchRun.js`), which goes on
+meanwhile. A request that is not answered within `ANSWER_LIMIT_MS` (`deviceAdapter.js`) holds
+up no run and is shared with no later caller. Chrome gave none for about two minutes after
 two ended GPU processes. The one they get halves the limit again, and one more loss keeps
 the run on the CPU. The texture starts again on the CPU. A depth-map plan belongs to one
 device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is computed again

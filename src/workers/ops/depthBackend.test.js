@@ -15,11 +15,14 @@ vi.mock('../../core/dense/mvs.js', async (original) => ({
   }),
   geomDepthMapForImage: vi.fn(async () => ({ ok: true })),
 }))
-vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: async () => ({}) }))
+// What the browser answers a request for a device with.
+let ensureDevice = async () => ({})
+vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: (options) => ensureDevice(options) }))
 vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDepthMapGPU: vi.fn() }))
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
-const { chooseDepthBackend, depthMapOnBackend } = await import('./depthBackend.js')
+const { chooseDepthBackend, depthMapOnBackend, gpuIsBack } = await import('./depthBackend.js')
+const { ANSWER_LIMIT_MS } = await import('../gpu/deviceAdapter.js')
 const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
 async function runMaps(names, bk, emit = () => {}) {
@@ -120,5 +123,54 @@ describe('depthMapOnBackend in the geometric pass', () => {
     await depthMapOnBackend({ backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }, job(planes, [null]))
     expect(geomDepthMapForImage).toHaveBeenCalledTimes(1)
     geomDepthMapForImage.mockClear()
+  })
+})
+
+describe('gpuIsBack, between two maps of a run that waits for its GPU', () => {
+  const state = { device: {}, limits: {}, info: { vendor: 'v' } }
+  let asks, told
+  // What it answers, or 'open' while it has not.
+  const at = (asked) => {
+    let answer = 'open'
+    asked.then((a) => (answer = a))
+    return async (ms) => (await vi.advanceTimersByTimeAsync(ms), answer)
+  }
+  const run = () => ({ waits: true })
+  const emit = (ev, [a]) => told.push([ev, a])
+  beforeEach(() => {
+    vi.useFakeTimers()
+    asks = []
+    told = []
+    ensureDevice = () => new Promise((answer) => asks.push(answer))
+    return () => {
+      vi.useRealTimers()
+      ensureDevice = async () => ({})
+    }
+  })
+
+  it('waits for the answer, so that a GPU that is given costs no map', async () => {
+    const after = at(gpuIsBack(run(), emit))
+    expect(await after(ANSWER_LIMIT_MS - 1)).toBe('open')
+    asks[0](state)
+    expect(await after(0)).toBe(true)
+    expect(told).toEqual([['gpuBack', { maxTextureDim: null, adapter: { vendor: 'v' } }]])
+  })
+
+  it('goes on at once where the browser refuses', async () => {
+    const after = at(gpuIsBack(run(), emit))
+    asks[0](null)
+    expect(await after(0)).toBe(false)
+  })
+
+  it('goes on after the limit of a request where none answers, and takes a late answer at the next one', async () => {
+    const bk = run()
+    const first = at(gpuIsBack(bk, emit))
+    expect(await first(ANSWER_LIMIT_MS)).toBe(false)
+    // The next boundary makes a request of its own.
+    const second = at(gpuIsBack(bk, emit))
+    expect([await second(ANSWER_LIMIT_MS), asks.length]).toEqual([false, 2])
+    asks[0](state)
+    await vi.advanceTimersByTimeAsync(0)
+    expect([await at(gpuIsBack(bk, emit))(0), asks.length]).toEqual([true, 2])
   })
 })

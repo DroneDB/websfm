@@ -75,7 +75,7 @@ import { roughDuration, timeFor } from '../../core/runTimes.js'
 import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
-import { decisionText } from '../stepDecision.js'
+import { decisionText, machineFor } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
 import { createFirstPassRelease } from './depthRelease.js'
 
@@ -1065,7 +1065,6 @@ export function createDepthRun({
       let waiting = false
       let returned = false // it went back once: another loss keeps it on the CPU
       let offered = null // what the first worker said of its GPU, not yet taken
-      let asking = null
       let endPass = null // ends the pass under way early
       const posted = [] // the calls to the workers that are not yet answered
       const wait = (on) => {
@@ -1079,19 +1078,20 @@ export function createDepthRun({
         offered = found
         endPass?.()
       }
-      // Not waited for: a request that is never answered holds up nothing.
+      // Not waited for: the worker's requests are shared there (gpu/device.js), and one that is
+      // never answered holds up nothing here.
       const askFirst = () => {
-        if (!waiting || asking || offered) return
-        asking = workerDepthGpuAgain(0)
+        if (!waiting || offered) return
+        workerDepthGpuAgain(0)
           .then(offer)
           .catch(() => {}) // a Cancel, which the run hears of by itself
-          .finally(() => (asking = null))
       }
       // The rest of the run on the GPU that is back: planned as at its start, within the limit
       // that the lost devices left. Where it does not fit that, the run stays on the CPU.
       const takeGpu = async () => {
         if (!offered) return
-        info = { ...info, maxTextureDim: offered.maxTextureDim }
+        const { maxTextureDim, adapter } = offered
+        info = { ...info, maxTextureDim }
         offered = null
         // The other workers of a split pass still hold their photos, which the plan of the
         // pass on the GPU does not count: they go first, once they have answered.
@@ -1125,6 +1125,11 @@ export function createDepthRun({
           vramTilePx = back.vramTilePx
           journal.vramTilePx = vramTilePx
           back.report()
+        }
+        // A run that began without a GPU names the one that makes its maps from here.
+        if (!choice.adapter) {
+          const { name } = await machineFor(info.engine, adapter ? { info: adapter } : null)
+          choice = { ...choice, adapter: name, reason: REASONS.gpuBack }
         }
         returned = true
         left = null

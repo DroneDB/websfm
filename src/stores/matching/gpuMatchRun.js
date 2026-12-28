@@ -2,6 +2,7 @@ import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
 import { afterLoss } from '../../core/vramPlan.js'
+import { withinLimit } from '../../workers/gpu/deviceAdapter.js'
 import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
@@ -238,28 +239,29 @@ export async function createGpuMatchRun({
   let ended = false
   const askAgain = () => {
     if (!lostGpu.away || asking || ended) return
-    asking = begin(true)
-      .then((answer) => {
-        if (ended) {
-          // The request was still open as the run ended: the run it began is ended too.
-          if (answer?.ok) client.end({ runId }, { cancelled: true }).catch(() => null)
-          return
-        }
-        if (!lostGpu.away) return
-        if (answer?.ok) {
-          init = answer
-          startAfresh()
-          errorsInARow = 0
-          gaveUp = false
-          lostGpu.away = false
-          lostGpu.returned = true
-          describeBackend()
-          onBack(init)
-        } else if (forGood(answer)) {
-          disable(`the GPU that the browser gives again cannot run it: ${answer.reason}`, answer.cause)
-        }
-      })
-      .finally(() => (asking = null))
+    const answered = begin(true).then((answer) => {
+      if (ended) {
+        // The request was still open as the run ended: the run it began is ended too.
+        if (answer?.ok) client.end({ runId }, { cancelled: true }).catch(() => null)
+        return
+      }
+      if (!lostGpu.away) return
+      if (answer?.ok) {
+        init = answer
+        startAfresh()
+        errorsInARow = 0
+        gaveUp = false
+        lostGpu.away = false
+        lostGpu.returned = true
+        describeBackend()
+        onBack(init)
+      } else if (forGood(answer)) {
+        disable(`the GPU that the browser gives again cannot run it: ${answer.reason}`, answer.cause)
+      }
+    })
+    // One that is not answered within the limit of a request is followed by another; its
+    // answer counts all the same.
+    asking = withinLimit(answered).finally(() => (asking = null))
   }
   const recover = async (of, reason) => {
     if (of !== generation) return true

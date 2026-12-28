@@ -1223,6 +1223,7 @@ describe('saved depth maps whose files are gone', () => {
       ['leftGpu', ['device-lost', returns]],
     ]
     let gives, lose, made, asked
+    const named = { vendor: 'v', architecture: 'a' } // the GPU that comes back
     beforeEach(() => {
       useImagesStore().images = eight.map((uuid) => ({
         id: uuid,
@@ -1246,7 +1247,9 @@ describe('saved depth maps whose files are gone', () => {
       spies.push(
         vi.spyOn(workers, 'depthStop').mockImplementation(async (token) => void stops.add(token)),
         // The first worker asked from the page, after a map of another one.
-        vi.spyOn(workers, 'depthGpuAgain').mockImplementation(async () => ({ gpu: gives(), maxTextureDim: null })),
+        vi
+          .spyOn(workers, 'depthGpuAgain')
+          .mockImplementation(async () => ({ gpu: gives(), maxTextureDim: null, adapter: named })),
         vi.spyOn(workers, 'releaseIdleWorkers'),
       )
       // The stand-in: a map at a time, and no further one once it is told to stop, or once it
@@ -1259,7 +1262,7 @@ describe('saved depth maps whose files are gone', () => {
         let k = 0
         for (; k < refs.length && !stops.has(input.settings.ackToken); k++) {
           if (waits && (asked++, gives())) {
-            onEvent('gpuBack', [{ maxTextureDim: null }])
+            onEvent('gpuBack', [{ maxTextureDim: null, adapter: named }])
             break
           }
           const lost = lose(made.length, gpu)
@@ -1334,6 +1337,9 @@ describe('saved depth maps whose files are gone', () => {
       // Each map once, on one processor or the other.
       const onCpu = made.filter((m) => !m.gpu).map((m) => m.uuid)
       expect([...onCpu, ...back.refs.map((i) => eight[i])].sort()).toEqual(eight)
+      // Begun without a GPU, the run names the one that made its maps.
+      expect(lastLine()).toContain('adapter v a, 1 workers')
+      expect(lastLine()).toContain('(reason gpu-back)')
       expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
     })
 

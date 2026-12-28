@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createGpuMatchRun } from './gpuMatchRun.js'
+import { ANSWER_LIMIT_MS } from '../../workers/gpu/deviceAdapter.js'
 
 const INIT = {
   ok: true,
@@ -220,6 +221,25 @@ describe('createGpuMatchRun', () => {
     await settled()
     expect(client.end).toHaveBeenCalledTimes(2)
     expect(heard.onBack).not.toHaveBeenCalled()
+  })
+
+  it('asks anew where a request is not answered within its limit, and takes that answer all the same', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const { asks, lose, onGpu, heard } = await waiting()
+      lose(true)
+      await onGpu()
+      await onGpu()
+      expect(asks).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(ANSWER_LIMIT_MS)
+      await onGpu()
+      expect(asks).toHaveLength(2)
+      asks[0].answer(INIT)
+      await settled()
+      expect(heard.onBack).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps the runs inside it off the GPU too, after a loss of the one it came back to', async () => {

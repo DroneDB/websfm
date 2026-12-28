@@ -13,7 +13,7 @@ export default {
   },
   title: 'Continue the stopped run?',
   message:
-    '{what} It did not finish: it was cancelled, or the tab running it closed. Continue it where it stopped, or discard what it saved and start again later?',
+    '{what} It did not finish: it was cancelled, the tab running it closed, or its last step failed. Continue it where it stopped, or discard what it saved and start again later?',
   continue: 'Continue',
   discard: 'Discard',
 }

@@ -10,18 +10,33 @@ const queues = new Map()
 // Work that has yet to begin its writes (expectWrites).
 const expected = new Set()
 
-// Writes waiting for the storage-full question (askToMove): the move waits for the
-// other writes in flight, never for these, which wait for it.
+// Writes waiting for the storage-full question (askToMove), and saves waiting for another
+// tracked one (`awaiting`), which can be one of these: the move waits for the other writes in
+// flight, never for these, which wait for it.
 const parked = new Set()
-// The others, settled, or after a while: a write may itself wait on a parked one.
-const settleUnparked = () => [
-  Promise.race([
-    Promise.allSettled([...pending].filter((p) => !parked.has(p))),
-    new Promise((resolve) => setTimeout(resolve, 15000)),
-  ]),
-]
+const lookers = new Set()
+const lookAgain = () => lookers.forEach((look) => look())
+// The writes in flight now, each settled or parked; or after a while, for one that waits for a
+// parked one without `awaiting`.
+const settleUnparked = () => {
+  const writes = [...pending]
+  const done = new Promise((resolve) => {
+    const look = () => {
+      if (writes.some((p) => pending.has(p) && !parked.has(p))) return
+      lookers.delete(look)
+      resolve()
+    }
+    lookers.add(look)
+    look()
+  })
+  return [Promise.race([done, new Promise((resolve) => setTimeout(resolve, 15000))])]
+}
 
-/** Register before the first await, including directory lookups and queued writes. */
+/**
+ * Register before the first await, including directory lookups and queued writes.
+ * `work(awaiting)`: where it waits for a save that is tracked itself, it does so as
+ * `await awaiting(save)`, so that the storage-full question does not wait for both.
+ */
 export function trackPersistence(key, work) {
   pendingPersistence.value++
   // Browser storage full: ask to move the project to a folder (utils/storageFull.js);
@@ -29,19 +44,32 @@ export function trackPersistence(key, work) {
   // open (the move's own index write among them) fails as it would without one, so it
   // never waits on the move it is part of; it stays a failed save, retried after the move.
   const duringQuestion = isAsking()
+  const park = (on) => {
+    if (on) parked.add(promise)
+    else parked.delete(promise)
+    lookAgain()
+  }
+  const awaiting = async (save) => {
+    park(true)
+    try {
+      return await save
+    } finally {
+      park(false)
+    }
+  }
   const promise = Promise.resolve()
-    .then(work)
+    .then(() => work(awaiting))
     .catch(async (error) => {
       if (!isStorageFull(error) || duringQuestion) throw error
-      parked.add(promise)
+      park(true)
       let moved
       try {
         moved = await askToMove({ settleFirst: settleUnparked })
       } finally {
-        parked.delete(promise)
+        park(false)
       }
       if (!moved) throw error
-      return work()
+      return work(awaiting)
     })
   pending.add(promise)
   promise
@@ -53,6 +81,7 @@ export function trackPersistence(key, work) {
     )
     .finally(() => {
       pending.delete(promise)
+      lookAgain()
       pendingPersistence.value--
       persistenceFailures.value = [...failures.values()]
       if (!failures.size) clearStorageFullDecline()

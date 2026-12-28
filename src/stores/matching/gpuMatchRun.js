@@ -74,6 +74,8 @@ export async function createGpuMatchRun({
   onLoss = () => {},
   // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`).
   onLeft = () => {},
+  // Hears why the run gets no GPU at all (the same causes), which then is null.
+  onRefused = () => {},
   now = Date.now,
 }) {
   // A failure of the GPU, which Report a problem lists.
@@ -97,6 +99,7 @@ export async function createGpuMatchRun({
     logFailure(
       `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
     )
+    onRefused(init?.cause ?? 'gpu-failed')
     return null
   }
   const g = init.geometry

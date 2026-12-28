@@ -52,8 +52,10 @@ const opts = (o = {}) => ({ dim: 16, ratioThreshold: 0.75, crossCheck: true, idA
 describe('createGpuMatchRun', () => {
   it('returns null (and says why) when the GPU is unavailable', async () => {
     const log = vi.fn()
-    const { client } = fakeClient({ init: { ok: false, reason: 'no WebGPU adapter' } })
-    expect(await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30 })).toBeNull()
+    const { client } = fakeClient({ init: { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' } })
+    const onRefused = vi.fn()
+    expect(await createGpuMatchRun({ client, log, cacheBudgetBytes: 2 ** 30, onRefused })).toBeNull()
+    expect(onRefused.mock.calls).toEqual([['no-adapter']])
     expect(log.mock.calls[0][0]).toMatch(/not available \(no WebGPU adapter\)/)
     expect(log.mock.calls[0][1]).toBe('warn')
   })

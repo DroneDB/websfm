@@ -10,7 +10,7 @@ import {
   GPU_MATCH_WORKER,
 } from '../../workers/computeClient.js'
 import { featureStem } from '../../core/features/featureFiles.js'
-import { flexGlueKeypoints, selectQueryKeypoints } from '../../core/features/flexglue.js'
+import { flexGlueKeypoints, GPU_ERROR, selectQueryKeypoints } from '../../core/features/flexglue.js'
 import { computeSourceOf, photoSourceOf } from '../../utils/image.js'
 import { inlierSpread, packMatchedPoints, qualityOrder } from '../../core/features/verify.js'
 import { makeVerifyMapper, mapVerifyPoints, expandInlierMask } from '../../core/features/verifyFrame.js'
@@ -120,8 +120,7 @@ export function createPairMatcher({
       // re-match keeps it (setPairEnabled).
       enabled: matchStore.value.get(pid)?.enabled !== false,
       weak: false,
-      // Whether any of its matching ran on the CPU: until the run has counted it
-      // (matchProcessors.js).
+      // Whether any of its matching ran on the CPU (matchProcessors.js).
       onCpu: false,
     }
     entry.timing = {
@@ -644,6 +643,7 @@ export function createPairMatcher({
       // pair and return quietly (warn, not error) rather than throwing out of the
       // drain loop.
       entry.status = 'error'
+      entry.gpuFailed = err?.code === GPU_ERROR
       const msg = err?.message ?? String(err)
       const cancelled = /cancel/i.test(msg)
       log(

@@ -23,7 +23,7 @@ import {
   turnProbeMatch,
 } from '../../workers/computeClient.js'
 import { createGpuMatchRun } from './gpuMatchRun.js'
-import { createMatchProcessors } from './matchProcessors.js'
+import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
 import { createDescriptorCache } from '../../core/features/descriptorCache.js'
 import { matchingConcurrency } from '../../core/features/detectConcurrency.js'
 import { formatBytes } from '../../core/formatBytes.js'
@@ -1191,8 +1191,8 @@ export function createMatchAll({
     const processors = createMatchProcessors({
       matcher: lightglue ? 'lightglue' : flexglue ? 'flexglue' : 'bruteforce',
       log,
-      pairId,
-      before: journal?.made,
+      results: () => pairs.map(outcomeOf),
+      before: journal?.sides,
       inFlight: () => concurrency,
       stopping: () => !!shouldCancel?.(),
     })
@@ -1236,6 +1236,7 @@ export function createMatchAll({
       // The worker plans the same: here a measured size is confirmed before it means the CPU.
       await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
     }
+    let refused = null // why the run gets no GPU
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
           limits: gpuLimits.limits,
@@ -1245,6 +1246,7 @@ export function createMatchAll({
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
           onLeft: processors.leave,
+          onRefused: (cause) => (refused = cause),
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
@@ -1284,8 +1286,7 @@ export function createMatchAll({
         ? 'enable "Use GPU" in Settings ▸ Compute for the WebGPU matcher'
         : 'the WebGPU matcher needs a GPU, and none was found here'
       log(`Backend = WASM (CPU)${gpuRequested ? '' : ` — ${gpuHint}`}`, 'info', 'Matching')
-      // A continued run that asks for the GPU again, and gets none.
-      if (gpuRequested && journal) processors.leave('no-adapter')
+      if (refused) processors.refused(refused)
     }
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
@@ -1334,7 +1335,6 @@ export function createMatchAll({
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
       journal.before = before
-      journal.made = processors.made()
       await saveJournal(journal).catch(journalFailed)
     }
     if (kept.size) {
@@ -1348,7 +1348,10 @@ export function createMatchAll({
         const [a, b] = pairs[i]
         const pid = pairId(a.uuid, b.uuid)
         const entry = matchStore.value.get(pid)
-        if (entry) tallyKept(pid, entry)
+        if (!entry) continue
+        // (Only new pairs: a result of another run has no processor in this one.)
+        keepSide(entry, journal?.sides?.[i])
+        tallyKept(pid, entry)
       }
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
@@ -1373,7 +1376,7 @@ export function createMatchAll({
       if (!journal || checkpointing) return
       if (intervalMs > 0 && performance.now() - lastSaveAt < Math.max(intervalMs, 10 * saveMs)) return
       const held = [...finished],
-        made = processors.made(held.map((i) => pairId(pairs[i][0].uuid, pairs[i][1].uuid)))
+        sides = journalSides()
       const t0 = performance.now()
       touch()
       checkpointing = save()
@@ -1388,7 +1391,7 @@ export function createMatchAll({
             'debug',
             'Matching',
           )
-          Object.assign(journal, { done: held, made })
+          Object.assign(journal, { done: held, sides })
           return saveJournal({ ...journal, updatedAt: new Date().toISOString() })
         })
         .catch(journalFailed)
@@ -1449,6 +1452,9 @@ export function createMatchAll({
       const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
+    // Which processor matched each pair of the list, for the journal: written with the matches
+    // that it is of, once they are on disk.
+    const journalSides = () => sidesOf(pairs.map(outcomeOf))
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
@@ -1485,7 +1491,7 @@ export function createMatchAll({
         if (await save()) {
           journal.phase = 'post'
           journal.done = []
-          journal.made = processors.made()
+          journal.sides = journalSides()
           journal.failed = pairs.flatMap((pair, i) => (outcomeOf(pair) ? [] : [i]))
           journal.rescue = canRescue ? planRescue() : null
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
@@ -1618,10 +1624,10 @@ export function createMatchAll({
       const ended = !cancelled && !shouldCancel?.()
       if (journal && !gapPossible && !turnPossible && ended)
         await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
-      // Stopped, it lists what the last save holds, not what the last checkpoint did.
-      if (journal?.phase === 'pairs' && committed && !ended) {
-        journal.done = finished
-        journal.made = processors.made(finished.map((i) => pairId(pairs[i][0].uuid, pairs[i][1].uuid)))
+      // Stopped, it says what the last save holds, not what the last checkpoint did.
+      if (journal && committed && !ended) {
+        if (journal.phase === 'pairs') journal.done = finished
+        journal.sides = journalSides()
         await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
       }
       const dc = descCache.stats()

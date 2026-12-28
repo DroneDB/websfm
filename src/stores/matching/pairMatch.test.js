@@ -34,6 +34,7 @@ vi.mock('../useImagesStore.js', () => ({
 }))
 vi.mock('../useSensorsStore.js', () => ({ useSensorsStore: () => ({ sensors: fake.sensors }) }))
 vi.mock('../../utils/opfs.js', () => ({}))
+const { matchFlexGlue } = await import('../../workers/computeClient.js')
 
 const { createPairMatcher } = await import('./pairMatch.js')
 
@@ -56,6 +57,19 @@ function matcher() {
 const meta = { width: 1000, height: 800 }
 const lens = { id: 'lens', width: 1000, height: 800, focal: 800, focalUnit: 'px', distortionModel: 'brown', k1: -0.3 }
 const plain = { id: 'plain', width: 1000, height: 800, focal: 800, focalUnit: 'px' }
+
+it.each([
+  ['of the GPU', { code: 'gpu' }, true],
+  ['of a photo that cannot be read', {}, false],
+])('says whether a pair failed with an error %s', async (_, own, gpuFailed) => {
+  fake.sensors = []
+  for (const uuid of ['u1', 'u2']) fake.kps.set(uuid, keypointsFromObjects([{ x: 5, y: 5 }]))
+  matchFlexGlue.mockRejectedValueOnce(Object.assign(new Error('failed'), own))
+  const ended = vi.fn()
+  const [a, b] = ['u1', 'u2'].map((uuid) => ({ uuid, name: `${uuid}.jpg`, meta: { width: 10, height: 10 } }))
+  await matcher().matchPairOnce(a, b, { matcher: 'flexglue' }, ended)
+  expect(ended.mock.calls[0][1]).toMatchObject({ status: 'error', gpuFailed })
+})
 
 describe('matchPairOnce: each side verified through its own lens', () => {
   beforeEach(() => {

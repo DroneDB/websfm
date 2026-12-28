@@ -1,62 +1,99 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createMatchProcessors } from './matchProcessors.js'
+import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
 import { toasts } from '../../composables/useToasts.js'
 
+// A run whose clock the test moves; `pairs` end one after another, the results of those done.
 const start = (options = {}) => {
   const log = vi.fn()
-  const pairId = (a, b) => `${a}|${b}`
-  const given = { matcher: 'lightglue', pairId, inFlight: () => 1, stopping: () => false, ...options }
-  const run = createMatchProcessors({ log, ...given })
-  return { run, log, pairs: (...entries) => entries.forEach((e) => run.pair({ status: 'done', onCpu: false, ...e })) }
+  const results = []
+  const at = { ms: 0 }
+  const given = { matcher: 'lightglue', inFlight: () => 1, stopping: () => false, ...options }
+  const run = createMatchProcessors({ log, results: () => results, now: () => at.ms, ...given })
+  const pairs = (...entries) =>
+    entries.forEach((e) => {
+      const entry = { status: 'done', onCpu: false, ...e }
+      if (entry.status === 'done') results.push(entry)
+      run.pair(entry)
+    })
+  return { run, log, results, pairs, at }
 }
 const told = () => toasts.value.map((t) => t.detail.key)
 beforeEach(() => (toasts.value = []))
 
 describe('createMatchProcessors', () => {
-  it('counts each pair once by the processor that matched it, and no pair that was only kept', () => {
-    const { run, pairs, log } = start()
-    const pair = { status: 'done', onCpu: true }
-    run.pair(pair)
-    run.pair(pair) // read again as one that a continued run keeps
-    pairs({}, {}, { status: 'error' })
+  it('counts each pair by the processor its result is of, and none that has another run’s result', () => {
+    const { run, pairs, results, log } = start()
+    pairs({}, {}, { onCpu: true }, { status: 'error' })
+    results.push(null, { status: 'done' })
     expect(run.record(null)).toEqual({ backend: 'gpu+wasm', made: { gpu: 2, cpu: 1 } })
     run.close()
-    // For a journal that lists some of them yet: those, and the pairs before this part.
-    const { run: part, pairs: more } = start({ before: { gpu: 7, cpu: 0 } })
-    more({ idA: 'a', idB: 'b' }, { idA: 'a', idB: 'c', onCpu: true }, { idA: 'b', idB: 'c' })
-    expect([part.made(['a|c', 'b|c', 'kept|before']), part.made()]).toEqual([
-      { gpu: 8, cpu: 1 },
-      { gpu: 9, cpu: 1 },
-    ])
     expect(log.mock.calls[0][0]).toBe('2 image pairs matched on the GPU, 1 on the CPU')
+    // As the journal keeps them, and a continued run reads them.
+    const kept = results.map(() => ({ onCpu: true }))
+    kept.forEach((entry, i) => keepSide(entry, sidesOf(results)[i]))
+    expect(kept.map((e) => e.onCpu)).toEqual([false, false, true, undefined, undefined])
   })
 
   it.each([
-    [{ backend: 'gpu', fallbacks: 0 }, { gpu: 5, cpu: 0 }, 'gpu'],
-    [{ backend: 'gpu', fallbacks: 0 }, { gpu: 0, cpu: 5 }, 'gpu+wasm'],
-    [{ backend: 'wasm' }, { gpu: 5, cpu: 0 }, 'gpu+wasm'],
-    [{ backend: 'gpu→wasm' }, { gpu: 5, cpu: 0 }, 'gpu→wasm'],
+    [{ backend: 'gpu', fallbacks: 0 }, 'ggg-', 'gpu'],
+    [{ backend: 'gpu', fallbacks: 0 }, 'ccc-', 'gpu+wasm'],
+    [{ backend: 'wasm' }, 'ggg-', 'gpu+wasm'],
+    [{ backend: 'gpu→wasm' }, 'ggg-', 'gpu→wasm'],
   ])('names both processors of a run continued on the other: %o after %o', (record, before, backend) => {
-    const { run, pairs } = start({ matcher: 'bruteforce', before })
-    pairs({ onCpu: record.backend === 'wasm' })
+    const { run } = start({ matcher: 'bruteforce', before })
     expect(run.record(record).backend).toBe(backend)
-    expect(run.made().gpu + run.made().cpu).toBe(6)
   })
 
-  it('says that LightGlue left the GPU in its worker', () => {
-    const { run, pairs } = start()
-    pairs({}, { onCpu: true, leftGpu: true }, { onCpu: true })
-    expect(told()).toEqual(['leftGpu.match.message'])
-    expect(run.record(null).backend).toBe('gpu→wasm')
-  })
-
+  // As the run does it: a pair ends (`pair`), and an instant later the run says where it is.
   it.each([
-    ['once, after three of its pairs failed in a row', {}, ['error', 'done', 'error', 'error', 'error', 'error'], true],
-    ['not for pairs that a Cancel cut off', { stopping: () => true }, ['error', 'error', 'error'], false],
-    ['not for another matcher', { matcher: 'lightglue' }, ['error', 'error', 'error'], false],
+    ['a later pair', 40],
+    ['the first pair of a continued run', 0],
+  ])('says that LightGlue left the GPU in its worker at %s, and the time by the pairs after it', (_, before) => {
+    const { run, pairs, at } = start()
+    const ends = (done, entry) => {
+      pairs(entry)
+      at.ms += 1
+      run.units(done, 100)
+    }
+    run.units(10, 100) // kept, or matched by now
+    for (let k = 1; k <= before; k++) ends(10 + k, {})
+    at.ms += 9000
+    ends(11 + before, { onCpu: true, leftGpu: true })
+    expect(told()).toEqual(['leftGpu.match.message'])
+    expect(toasts.value[0].detail.params.known).toBe('no')
+    at.ms += 9999
+    ends(12 + before, { onCpu: true })
+    ends(13 + before, { onCpu: true })
+    expect(told()).toHaveLength(2)
+    // 10 s for a pair.
+    const minutes = Math.round((10 * (88 - before)) / 60)
+    expect(toasts.value[1].detail.params.time.params.time.params).toEqual({ n: minutes })
+    expect(run.record(null).backend).toBe(before ? 'gpu→wasm' : 'wasm')
+  })
+
+  it('says no time once the run is cancelled, whose pairs in flight end at once', () => {
+    let cancelled = false
+    const { run, at } = start({ matcher: 'bruteforce', inFlight: () => 4, stopping: () => cancelled })
+    run.units(20, 100)
+    run.leave('gpu-errors')
+    run.units(21, 100)
+    cancelled = true
+    at.ms = 5
+    for (let done = 22; done <= 30; done++) run.units(done, 100)
+    expect(toasts.value.map((t) => t.detail.params.known)).toEqual(['no'])
+  })
+
+  const lost = { status: 'error', gpuFailed: true }
+  const unreadable = { status: 'error', gpuFailed: false }
+  it.each([
+    ['once, after three of its pairs failed in a row', {}, [lost, {}, lost, lost, lost, lost], true],
+    ['with others between them that failed for another reason', {}, [lost, unreadable, lost, lost], true],
+    ['not for the pairs of a photo that cannot be read', {}, [unreadable, unreadable, unreadable, lost, lost], false],
+    ['not for pairs that a Cancel cut off', { stopping: () => true }, [lost, lost, lost], false],
+    ['not for another matcher', { matcher: 'lightglue' }, [lost, lost, lost], false],
   ])('says that FlexGlue cannot go on without the GPU: %s', (_, options, ends, said) => {
     const { pairs, log } = start({ matcher: 'flexglue', ...options })
-    pairs(...ends.map((status) => ({ status })))
+    pairs(...ends)
     expect(told()).toEqual(said ? ['leftGpu.flexglue.message'] : [])
     expect(log.mock.calls.map(([, , , opts]) => opts)).toEqual(said ? [{ fallback: true }] : [])
   })

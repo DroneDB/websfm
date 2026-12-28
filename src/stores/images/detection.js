@@ -13,6 +13,7 @@ import { applyTuningOverrides, tuningOverrides } from '../tuningOverrides.js'
 import { detectKeypoints, POOL_SIZE } from '../../workers/computeClient.js'
 import { Keypoints, fillNormalized, asKeypoints } from '../../core/features/keypoints.js'
 import * as opfs from '../../utils/opfs.js'
+import { featureRecord, featureStem, newFeaturesId } from '../../core/features/featureFiles.js'
 import { markRaw, toRaw } from 'vue'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { useMatchesStore } from '../useMatchesStore.js'
@@ -25,7 +26,10 @@ import { mapConcurrent } from '../../utils/concurrency.js'
 import { msg } from '../../core/i18n/msg.js'
 import { formatBytes } from '../../core/formatBytes.js'
 import { withMemoryStep } from '../memory.js'
+import { sayNoGpuPlan } from '../gpuStep.js'
+import { hasWebGpu } from '../../utils/browserCaps.js'
 import { nameList, pluralize } from '../../core/textFormat.js'
+import { journalIn } from '../runJournals.js'
 import { DEFAULT_BUDGET_BYTES } from '../../core/dense/memBudget.js'
 
 // Feature detection on the image records, split out of useImagesStore: one image
@@ -45,6 +49,9 @@ export function createDetection({
   projects,
   readKeypoints,
   save,
+  saveFeatures,
+  saveDescriptorsAgain,
+  dropFeatures,
   whenComputeReady,
 }) {
   // The project's scene type rides along: auto resolution picks its band by it
@@ -54,7 +61,11 @@ export function createDetection({
   const withScene = (settings) =>
     settings.sceneType !== undefined ? settings : { ...settings, sceneType: projects.currentSceneType ?? null }
 
-  async function detectOne(id, settings = {}, onDetected, shouldCancel) {
+  // → undefined, or { saved } once the photo has its new features: resolves to whether they
+  // are on disk (featureSaves.js). `onSaved`: called when they are, by a Retry too; `onSettled`:
+  // then, or when the photo gets others or none before.
+  // `inBatch`: the caller saves the matches, of which the stale ones are out.
+  async function detectOne(id, settings = {}, onDetected, shouldCancel, { onSaved, onSettled, inBatch = false } = {}) {
     settings = withScene(settings)
     const img = images.value.find((i) => i.id === id)
     // Without its original there are no pixels to detect in; its saved features stay.
@@ -65,8 +76,7 @@ export function createDetection({
       log(`Detection cancelled — the ${learned.label} model is not available.`, 'warn', 'Detection')
       return
     }
-    // Re-detecting renumbers keypoints, so any existing matches for this image
-    // become stale — invalidate them once detection succeeds (below).
+    // What a cancel or a discarded result puts back.
     const hadKeypoints = img.kpStatus === 'done'
     // Message-text label for the chosen detector (SIFT default, SuperPoint, DISK, ALIKED);
     // the console *source* is the pipeline stage 'Detection', not the detector.
@@ -143,16 +153,13 @@ export function createDetection({
         // Typed (core/features/keypoints.js): the worker's transferred buffers, wrapped,
         // resident and pinned until both sidecars are saved (then evictable like any
         // other image's — they are read back on demand).
-        const pid = projects.currentProjectId
         const persisting = isPersisting()
+        const before = featureRecord(found)
         const kpsNew = new Keypoints(res.keypoints.data, res.keypoints.rgb)
-        holdKeypoints(
-          found,
-          kpsNew,
-          persisting
-            ? Promise.all([opfs.saveKeypoints(pid, found.uuid, kpsNew), opfs.saveColors(pid, found.uuid, kpsNew)])
-            : null,
-        )
+        // `_matchAgain`: the caller matches this image's pairs again (matchAll's Detect gaps again).
+        // Whatever its status said: a detection that failed, or a missing file, leaves the pairs.
+        useMatchesStore().removeMatchesForImage(found.uuid, { quiet: !!settings._matchAgain, later: inBatch })
+        found.featuresId = newFeaturesId()
         found.descriptors = markRaw(res.descriptors) // keep in-memory for non-persistent matching
         found.kpCount = kpsNew.length
         found.kpMs = Math.round(res.ms)
@@ -207,8 +214,6 @@ export function createDetection({
           // LightGlue reads this photo's keypoints turned. Absent ⇒ 0.
           turn: settings.turn || 0,
         }
-        // `_matchAgain`: the caller matches this image's pairs again (matchAll's Detect gaps again).
-        if (hadKeypoints) useMatchesStore().removeMatchesForImage(found.uuid, { quiet: !!settings._matchAgain })
         log(`${tag} done: ${found.name} — ${found.kpCount} keypoints in ${found.kpMs} ms`, 'debug', 'Detection')
         // Detailed diagnostics (debug level): the working resolution actually
         // used, how many features the cap discarded, mask drops, and the response
@@ -254,21 +259,30 @@ export function createDetection({
             )
           }
         }
-        if (persisting) {
-          // A persistent project's matching reads descriptors from OPFS, so the
-          // in-memory copy is dead weight once saved — 1.4 GB at 128 × 25k SIFT
-          // descriptors, enough to fail the sparse memory preflight hours later.
-          // Kept if the save fails: matching falls back to it.
-          const descriptors = res.descriptors
-          opfs
-            .saveDescriptors(pid, found.uuid, descriptors)
-            .then(() => {
-              if (found.descriptors === descriptors) found.descriptors = null
+        const { descriptors } = res
+        const saving = persisting
+          ? saveFeatures(found, before, {
+              keypoints: kpsNew,
+              descriptors,
+              onSaved() {
+                // A persistent project's matching reads descriptors from OPFS, so the
+                // in-memory copy is dead weight once saved — 1.4 GB at 128 × 25k SIFT
+                // descriptors, enough to fail the sparse memory preflight hours later.
+                // Kept if the save fails: matching falls back to it.
+                if (toRaw(found.descriptors) === descriptors) found.descriptors = null
+                onSaved?.()
+              },
+              onSettled,
             })
-            .catch(() => {})
-          save()
-        }
+          : null
+        holdKeypoints(found, kpsNew, saving)
         onDetected?.(id)
+        return {
+          saved: Promise.resolve(saving).then(
+            () => true,
+            () => false,
+          ),
+        }
       }
     } catch (err) {
       const found = images.value.find((i) => i.id === id)
@@ -287,6 +301,9 @@ export function createDetection({
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The images it lists keep their features; only the rest are detected.
+  // `journalAt` (stores/runJournals.js): where the run keeps its journal, its own file unless it is
+  // a part of another run. → { saved, lastSaved }: whether the features of every photo are on disk, and
+  // when they are at last, by a Retry.
   async function detectAll(settings = {}, onDetected, onProgress, shouldCancel, options = {}) {
     const gpu = isLearnedDetector(settings.detector) && !!settings.useGpu
     return withMemoryStep('detect', settings, { gpu, source: 'Detection' }, (step) =>
@@ -294,7 +311,7 @@ export function createDetection({
     )
   }
 
-  async function runDetection(step, onDetected, onProgress, shouldCancel, { resume = null }) {
+  async function runDetection(step, onDetected, onProgress, shouldCancel, { resume = null, journalAt = null }) {
     const settings = withScene(step.settings)
     // Debug ▸ Flags in effect for this run, logged once (each image reads them, siftTuning).
     applyTuningOverrides('detect', {}, (msg) => log(msg, 'warn', 'Detection'))
@@ -333,10 +350,10 @@ export function createDetection({
     const total = pending.length
     let writer = null
     if (isPersisting()) {
-      const pid = projects.currentProjectId
+      journalAt ??= journalIn(projects.currentProjectId)
       journal ??= startJournal({ stage: 'detect', key, settings: requested, total: total + kept.size, phase: 'images' })
       journal.done = [...kept]
-      writer = journalWriter((j) => opfs.saveRunJournal(pid, j), {
+      writer = journalWriter(journalAt.save, {
         intervalMs: settings._journalMs ?? DETECT_TUNING.journalIntervalMs,
         holdAt: settings._holdAt,
       })
@@ -384,6 +401,8 @@ export function createDetection({
         'warn',
         'Detection',
       )
+    if (learnedSpec && learnedSpec.webgpu !== false && settings.useGpu && (await hasWebGpu()))
+      sayNoGpuPlan(learnedSpec.label, { log, source: 'Detection' })
     const started = performance.now()
     const budgetNote =
       settings.memBudgetBytes > 0 ? ` (memory budget ${(settings.memBudgetBytes / 1024 ** 3).toFixed(1)} GB)` : ''
@@ -430,27 +449,54 @@ export function createDetection({
     let cursor = 0
     let cancelled = false
     const stop = () => cancelled || (cancelled = !!shouldCancel?.())
+    // A photo is done for the journal once its features are on disk: listed before, a tab that
+    // dies would leave it with its old ones, and the continued run would keep them. The journal
+    // ends with the last of them, which can be saved by a Retry long after the run.
+    const saves = []
+    const unsaved = new Set()
+    let ended = false
+    let allSaved
+    const lastSaved = new Promise((resolve) => (allSaved = resolve))
+    const endJournal = () =>
+      cancelled || unsaved.size ? writer.flush(journal) : journalAt.end(journal).catch(() => {})
     const drain = async () => {
       while (!stop()) {
         const img = pending[cursor++]
         if (!img) return
-        await detectOne(img.id, settings, onDetected, stop)
+        unsaved.add(img.uuid)
+        const detected = await detectOne(img.id, settings, onDetected, stop, {
+          inBatch: true,
+          onSaved: () => {
+            if (!writer) return
+            journal.done.push(img.uuid)
+            if (!ended) writer.touch(journal)
+          },
+          onSettled: () => {
+            unsaved.delete(img.uuid)
+            if (!ended) return
+            if (writer) endJournal()
+            if (!unsaved.size) allSaved()
+          },
+        })
+        if (detected) saves.push(detected.saved)
+        else unsaved.delete(img.uuid)
         if (stop()) return
-        if (writer && img.kpStatus === 'done') {
-          journal.done.push(img.uuid)
-          writer.touch(journal)
-        }
         done++
         onProgress?.(done, total, img.name)
       }
     }
     await Promise.all(Array.from({ length: concurrency }, drain))
-    // A finished run leaves no journal; a cancelled one keeps it, to continue later.
-    if (writer) {
-      await writer.settled()
-      if (stop()) await writer.flush(journal)
-      else await opfs.deleteRunJournal(projects.currentProjectId, 'detect').catch(() => {})
-    }
+    const saved = (await Promise.all(saves)).every(Boolean)
+    // The pairs that went with the old features, once for all photos: what is on disk until
+    // then says which features it numbers, and those pairs do not open (useMatchesStore).
+    if (isPersisting()) await useMatchesStore().saveMatches()
+    stop()
+    // A finished run leaves no journal; one that was cancelled, or could not save the features
+    // of a photo, keeps it, to continue later.
+    await writer?.settled()
+    ended = true
+    if (writer) await endJournal()
+    if (!unsaved.size) allSaved()
     const seconds = (performance.now() - started) / 1000
     // The Quality Report's Runs show the last finished run's wall time.
     if (!stop() && done && detectRun) {
@@ -465,6 +511,7 @@ export function createDetection({
       stop() ? 'info' : 'success',
       'Detection',
     )
+    return { saved, lastSaved }
   }
 
   // Attach an external feature index to existing images in one batch. The caller
@@ -474,21 +521,16 @@ export function createDetection({
   // `record` (Import ▸ Project into this project: the photo's record in the other
   // project) carries the detection's own fields, which the reprojection gates read.
   async function importFeatures(entries, { invalidateMatches = true } = {}) {
-    const pid = projects.currentProjectId
     let imported = 0
     const writes = []
     for (const entry of entries || []) {
       const img = images.value.find((i) => i.uuid === entry.uuid)
       if (!img || !entry.keypoints || typeof entry.keypoints.length !== 'number') continue
-      if (invalidateMatches) useMatchesStore().removeMatchesForImage(img.uuid)
+      if (invalidateMatches) useMatchesStore().removeMatchesForImage(img.uuid, { later: true })
+      const before = featureRecord(img)
       // An import hands objects ({ x, y, … }) or typed keypoints; the store keeps typed.
       const kps = fillNormalized(asKeypoints(entry.keypoints), img.meta?.width, img.meta?.height)
-      const persist = isPersisting()
-        ? // Colours too: an import without them must not inherit a previous detection's file.
-          Promise.all([opfs.saveKeypoints(pid, img.uuid, kps), opfs.saveColors(pid, img.uuid, kps)])
-        : null
-      if (persist) writes.push(persist)
-      holdKeypoints(img, kps, persist)
+      img.featuresId = newFeaturesId()
       img.descriptors = entry.descriptors ? markRaw(entry.descriptors) : null
       img.kpStatus = 'done'
       img.kpCount = kps.length
@@ -502,10 +544,14 @@ export function createDetection({
       if (r?.quality !== undefined) img.quality = r.quality
       if (r?.fiducialDetections?.length) img.fiducialDetections = structuredClone(r.fiducialDetections)
       imported++
-      if (isPersisting() && img.descriptors) writes.push(opfs.saveDescriptors(pid, img.uuid, img.descriptors))
+      const persist = isPersisting()
+        ? saveFeatures(img, before, { keypoints: kps, descriptors: toRaw(img.descriptors) })
+        : null
+      if (persist) writes.push(persist)
+      holdKeypoints(img, kps, persist)
     }
-    if (writes.length) await Promise.all(writes)
-    if (imported && isPersisting()) await save(pid)
+    if (invalidateMatches && isPersisting()) writes.push(useMatchesStore().saveMatches())
+    await Promise.all(writes)
     log(`Features imported: ${pluralize(imported, 'image')}`, imported ? 'success' : 'warn', 'Import')
     return imported
   }
@@ -513,6 +559,7 @@ export function createDetection({
   function clearKeypoints(id) {
     const img = imageById(id)
     if (!img) return
+    const before = featureRecord(img)
     keypointCache.delete(img.uuid)
     img.kpRev = (img.kpRev ?? 0) + 1
     img.kpCount = 0
@@ -524,14 +571,11 @@ export function createDetection({
     img.detectScale = null
     img.detectSettings = null
     img.descNorm = null
+    img.descriptors = null
+    img.featuresId = null
     log(`Keypoints cleared: ${img.name}`, 'info', 'Detection')
     useMatchesStore().removeMatchesForImage(img.uuid)
-    if (isPersisting()) {
-      const pid = projects.currentProjectId
-      opfs.deleteKeypoints(pid, img.uuid).catch(() => {})
-      opfs.deleteDescriptors(pid, img.uuid).catch(() => {})
-      save()
-    }
+    if (isPersisting()) dropFeatures(img.uuid, before).catch(() => {})
   }
 
   // Descriptors a step needs that are not there (deleted with the intermediate files):
@@ -550,7 +594,7 @@ export function createDetection({
     if (!candidates.length) return result
     const projectId = projects.currentProjectId
     const stored = await opfs.listDescriptorFiles(projectId)
-    let missing = candidates.filter((img) => !stored.has(img.uuid))
+    let missing = candidates.filter((img) => !stored.has(featureStem(img)))
     if (!missing.length) return result
     const without = missing.filter((img) => !canDetectAgain(img))
     if (without.length) {
@@ -580,6 +624,7 @@ export function createDetection({
       await mapConcurrent(missing, concurrency, async (img) => {
         if (result.cancelled || (result.cancelled = !!shouldCancel?.())) return
         try {
+          const stem = featureStem(img)
           await whenComputeReady(img)
           const res = await detectKeypoints(
             photoSourceOf(img),
@@ -589,7 +634,7 @@ export function createDetection({
           const kps = await readKeypoints(img)
           if (!kps || !sameBytes(kps.data, res.keypoints.data)) result.failed.push(img.name)
           else {
-            await opfs.saveDescriptors(projectId, img.uuid, res.descriptors)
+            await saveDescriptorsAgain(img, stem, res.descriptors)
             result.made++
           }
         } catch (err) {

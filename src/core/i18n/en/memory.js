@@ -28,6 +28,9 @@ export default {
     'The photos that do not fit in memory need about {need} of browser storage for temporary files, and {full, select, yes {it is full} other {{free} of it is free}}{why, select, none {} other { ({why})}}. {remedy}',
   refusedOver: 'It needs about {need} of memory and {available} is available. {remedy}',
   reduced: '{change}, so that the step fits in memory: {need} needed, {available} available.',
+  reducedVram: '{change}, so that the step fits in the graphics memory: {need} needed, {available} available.',
+  reducedBuffer:
+    '{change}, as the browser gives no buffer of the size needed on this graphics processor: {need} needed, {available} at most.',
   change: {
     depthSize: 'Depth maps are made at {px, number} px instead of {asked, number} px',
     depthTiles: 'Each depth map is computed in tiles, which can change it slightly',
@@ -45,6 +48,8 @@ export default {
   remedy: {
     detect: 'Raise the memory budget (Settings, Compute tab), turn Tiling on, or detect at a lower resolution.',
     budget: 'Raise the memory budget (Settings, Compute tab), or close the project’s other large data.',
+    depthContinue:
+      'Raise the memory budget (Settings, Compute tab), or discard the stopped run and start again at a smaller size. The completed maps are kept, and the question is asked again when the project is opened.',
     depth: 'Choose a lower Quality, or raise the memory budget (Settings, Compute tab).',
     dense:
       'Raise the point density sample step, set a Region, make depth maps at a lower Quality, or raise the memory budget (Settings, Compute tab).',

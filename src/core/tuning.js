@@ -1392,11 +1392,27 @@ export const DENSE_TUNING = {
   gpuWaitsPerQueue: 4,
   // A fixed wait shorter than this (ms) is left out of the band timing.
   gpuWaitMinMs: 1,
-  // A first GPU map slower than this (ms) has the second map computed on the CPU to
-  // compare, and the run continues on the faster of the two.
+  // Depth maps on a GPU that would take longer than this (ms) for one map have the CPU
+  // measured too, and the run goes to the faster processor. Under it the GPU is certain to
+  // win, so no time is spent on the CPU.
   //
-  // workers/ops/dense.js.
+  // stores/reconstruction/depthChoice.js.
   gpuProbeMs: 8000,
+  // The first side (px) of the crop of a photo that a processor's speed on depth maps is
+  // measured on; the side doubles while a measurement takes less than a second, up to the
+  // whole map. Larger skips the quickest steps; smaller only adds some.
+  //
+  // core/dense/depthDecision.js depthCrops.
+  depthMeasurePx: 128,
+  // The geometric pass of the Full method, as a share of the time of the first pass, for
+  // the estimate of a run's time.
+  //
+  // core/dense/depthDecision.js. Matching on an NVIDIA Blackwell, 225 and 243 photos: 0.27
+  // to 0.31 of the first pass (2026-12-28).
+  geomPassShare: 0.3,
+  // A Full run on the GPU expected to take longer than this (s) says so before it starts,
+  // with how to choose Fast.
+  depthLongRunS: 1800,
   // The GPU check on a run's first map: the median difference between the GPU's matching
   // cost and the CPU's for the same planes. Over gpuCheckWarn the log warns (more than the
   // GPU's rounding explains); over gpuCheckMax the run, and later runs in the session, move
@@ -1414,12 +1430,6 @@ export const DENSE_TUNING = {
   // 5.5e-3–9e-3 (2026-11-04).
   gpuCheckWarn: 1e-3,
   gpuCheckMax: 1e-2,
-  // The CPU map of that comparison gives up after a pyramid level once it is on course
-  // to take this many times the GPU's time for it.
-  //
-  // core/dense/gpuProbe.js. Melville, 10,500 px film scans at High: the GPU map 94 s,
-  // the CPU map 78 min.
-  gpuProbeGiveUp: 2,
   // How often (ms) a depth-map run's journal is rewritten while maps finish: what a closed
   // tab's run can lose and recompute on Continue, against one small write each time.
   //
@@ -1801,6 +1811,11 @@ export const TEXTURE_TUNING = {
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.
   bufferSide: 1536,
+  // Pixels of z-buffer (bufferSide squared for a photo) that a slow GPU makes in a second,
+  // all workers together. With it a run knows how long the pass can take at the worst before
+  // anything is measured. An integrated laptop GPU: about 55 photos a second, its visibility
+  // of 77 photos being 1.0 s longer than with the separate GPU, which takes 0.4 s.
+  slowGpuPxPerS: 1.3e8,
   maxCandidates: 8, // best views kept per face for the view selection
   minCos: 0.1, // faces seen at more than ~84° from their normal are not candidates
   depthTolRel: 0.01, // depth-test slack as a share of depth, on top of the pixel-footprint term
@@ -1911,15 +1926,47 @@ export const COMPUTE_TUNING = {
   measureLimitS: 10,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
-  // is measured too, which costs a few seconds; a larger value measures less often.
+  // is measured too, which costs a few seconds; a larger value measures less often. The mesh
+  // texture measures each mesh for itself.
+  //
+  // The rate of the texture's depth pass on the CPU is not in proportion to the faces: 60.9
+  // photos a second with 1.40 M of them, 5.6 with 2.66 M.
   remeasureFactor: 2,
+  // The graphics card and the processor do not give the same texture, so a step changes from
+  // one to the other only when the other is at least this share faster (0.7: 1.7 times as
+  // fast). A smaller value follows the speed more closely, and the same project may then get
+  // another texture after a new measurement.
+  //
+  // The scatter of the measurement: three on one laptop, same mesh, gave the GPU 185, 194 and
+  // 308 photos a second and the CPU 167, 195 and 185, so the ratio of the two moved from
+  // 0.99 to 1.66. Two processors of equal speed must stay inside the margin. The depth pass
+  // it decides about is below a tenth of the texture step, so a run that stays on the slower
+  // one loses little.
+  switchMargin: 0.7,
+  // What measuring the two processors is taken to cost (seconds). A run that could not win
+  // this much is not measured and uses the graphics card. A larger value measures fewer runs.
+  //
+  // It is what the device, its pipelines and the first views take, about the same for each
+  // mesh. The CPU's views grow with the faces: one for each worker, and up to two more only
+  // where the first ones do not show it as far too slow. measureLimitS ends what takes longer, but a
+  // CPU view that has started is always finished.
+  measureCostS: 1,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.
   force: {
     texture: 'auto',
+    depthFull: 'auto',
+    depthFast: 'auto',
   },
   // The GPU's share of the units (0 to 1) where a step is forced to use both.
   forceGpuShare: 0.5,
+  // Artificial limits of the GPU, to see on a large one what a small one does (0: none).
+  // The largest buffer a shader is bound to (MiB); a browser gives no less than 128.
+  gpuBindingMiB: 0,
+  // The largest buffer (MiB); a browser gives no less than 256.
+  gpuBufferMiB: 0,
+  // The GPU memory the steps may hold (MiB), in place of the measured one.
+  gpuVramMiB: 0,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

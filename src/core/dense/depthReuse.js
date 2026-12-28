@@ -12,23 +12,23 @@
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
 import { BUDGET_KEYS } from '../memLedger.js'
-import { resolveDepthMethod, qualityToMaxDim } from './depthMap.js'
+import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
 
 // Settings that only say where and how fast the maps are computed, not what they are.
 const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
 
 // What a run with the dialog's settings `s` computes, as the store resolves it
-// (stores/reconstruction/depthRun.js): Auto to the method it runs (`onGpu`: a GPU backend
-// actually there), the view selection and passes that method implies, the working
+// (stores/reconstruction/depthRun.js): `method`, the one it runs ('full' or 'fast';
+// core/computeDecision.js chooseDepthMethod), the view selection and passes it implies, the working
 // resolution (`maxDim`: the run's own, after a memory step-down; else derived from
 // Quality over the largest original, `nativeLong`), the scene type a blank "Consistent
-// views" follows, and the region.
+// views" follows, the region, and the tile where the GPU's memory took a smaller one than
+// the run's own (`vramTilePx`; whole maps otherwise, or the tile that was set).
 export function depthRunShape(
   s,
-  { onGpu = false, nativeLong = 0, sceneType = null, region = null, maxDim = null } = {},
+  { method = 'fast', nativeLong = 0, sceneType = null, region = null, maxDim = null, vramTilePx = null } = {},
 ) {
-  const method = resolveDepthMethod(s?.method ?? 'auto', onGpu)
   return {
     ...s,
     method,
@@ -37,6 +37,7 @@ export function depthRunShape(
     geomPass: s?.geomPass ?? method === 'full',
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
     sceneType,
+    ...(vramTilePx > 0 && { tilePx: vramTilePx }),
     region: region ? { min: [...region.min], max: [...region.max] } : null,
   }
 }

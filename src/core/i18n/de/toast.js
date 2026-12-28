@@ -19,8 +19,15 @@ export default {
     'Bänder darstellen… in seinem Menü unter Referenzdaten zeigt jedes Band, ein Komposit oder einen Index wie NDVI.',
   coregFailed: 'Co-Registrierung fehlgeschlagen',
   targetsFailed: 'Zielmarken erkennen fehlgeschlagen',
+  rasterListUnreadable: 'Die Liste der Referenzraster kann nicht gelesen werden',
   reconUnreadable: 'Gespeicherte Rekonstruktion konnte nicht gelesen werden',
-  reconNotSaved: 'Die Rekonstruktion wurde nicht gespeichert',
+  projectListUnread: 'Die Projektliste konnte nicht gelesen werden',
+  projectListUnreadDetail:
+    'Ihre Projekte sind noch gespeichert, und die gefundenen sind aufgelistet. Änderungen an der Liste werden erst gespeichert, wenn sie gelesen werden kann: Laden Sie die Seite neu.',
+  projectListRebuilt: 'Die Projektliste wurde wiederhergestellt',
+  projectListRebuiltDetail:
+    '{n, plural, one {# Projekt} other {# Projekte}} im Browserspeicher gefunden. Ein Projekt in einem Ordner kommt über „Vorhandenes öffnen“, dann „Projektordner“ zurück.',
+  matchesUnreadable: 'Gespeicherte Matches konnten nicht gelesen werden',
   modelFailed: 'Modell-Download fehlgeschlagen',
   contoursAdded: 'Höhenlinien zur Karte hinzugefügt',
   contoursWhere:

@@ -1,5 +1,5 @@
 import { msg } from '../core/i18n/msg.js'
-import { shallowRef, triggerRef, computed, markRaw } from 'vue'
+import { ref, shallowRef, triggerRef, computed, markRaw } from 'vue'
 import { defineStore } from 'pinia'
 import * as opfs from '../utils/opfs.js'
 import { createPairMatcher } from './matching/pairMatch.js'
@@ -9,6 +9,7 @@ import {
   packMatchMarks,
   mendMatchMarks,
   unpackMatchIndex,
+  stalePhotos,
   toMatchArray,
   MATCH_HEAVY_KEYS,
   MATCH_INDEX_KEYS,
@@ -16,8 +17,10 @@ import {
   planMatchReads,
   matchByteRange,
 } from '../core/features/matchStorage.js'
+import { runOrder, waitingEntry, WAITING } from '../core/features/pairOrder.js'
 import { createByteLru } from '../utils/byteLru.js'
 import { useLog } from '../composables/useLog.js'
+import { showToast } from '../composables/useToasts.js'
 import { siblingCanonicalMap } from '../core/features/orientationSiblings.js'
 import { RESIDENT_TUNING } from '../core/tuning.js'
 import { registerProjectStore } from './projectStores.js'
@@ -30,6 +33,7 @@ import { registerHolder } from './memory.js'
 import { trackPersistence } from '../utils/persistence.js'
 
 const EMPTY_MATCHES = new Uint32Array(0)
+const NO_FEATURES = Symbol('no features')
 
 // Project-scoped store: pairwise feature matches. Reads persistence flags from the
 // projects store; restore/clear run through the project-store registry.
@@ -259,14 +263,14 @@ export const useMatchesStore = registerProjectStore(
     // ── Persistence: the whole store is ONE packed document ────────────────────────
     // (core/features/matchStorage.js; one JSON file per pair before). Writes are
     // coalesced: one in flight, one trailing re-run that picks up whatever changed
-    // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, or a
-    // pair is added or removed; a save at the version of the last commit (excluding a
-    // pair) rewrites only the marks of the pairs (their flags) and reuses that commit's
-    // other buffers. The marks stand row by row beside those buffers, so they are only
-    // reused for the very pairs they were written for, in the same order, whatever the
-    // version says. Inside matchAll (`batchDepth` > 0) pairs save periodically and once at
-    // the end; a lone matchPair saves before it returns, so a superseded result never
-    // resurrects.
+    // meanwhile. `heavyVersion` bumps whenever a pair's matches/F/counts change, a
+    // pair is added or removed, or the order of the pairs changes (placePairs); a save at
+    // the version of the last commit (excluding a pair) rewrites only the marks of the pairs
+    // (their flags) and reuses that commit's other buffers. The marks stand row by row beside
+    // those buffers, so they are only reused for the very pairs they were written for, in the
+    // same order, whatever the version says. Inside matchAll (`batchDepth` > 0) pairs save
+    // periodically and once at the end; a lone matchPair saves before it returns, so a
+    // superseded result never resurrects.
     let heavyVersion = 0
     let committed = null // { projectId, heavyVersion, meta, files, pairs: the entries it holds }
     let saving = null, // a save asked for, with the question of a full storage
@@ -290,6 +294,19 @@ export const useMatchesStore = registerProjectStore(
       const [start, end] = matchByteRange(e.src.off, e.nMatches)
       return e.src.column.file.slice(start, end)
     }
+    // Which detection the features of a photo are from (core/features/featureFiles.js), or
+    // undefined for a photo that is not in the project.
+    const featuresOf = (photos = useImagesStore().images) => {
+      const ids = new Map(photos.map((img) => [img.uuid, img.featuresId ?? null]))
+      return (uuid) => ids.get(uuid)
+    }
+    // The same for the pairs of a document that is opened, where a photo without features (never
+    // detected, or its keypoints deleted) has none that they could number.
+    const openedFeaturesOf = (photos = useImagesStore().images) => {
+      const bare = new Set(photos.filter((p) => (p.kpStatus ?? 'idle') === 'idle').map((p) => p.uuid))
+      const idOf = featuresOf(photos)
+      return (uuid) => (bare.has(uuid) ? NO_FEATURES : idOf(uuid))
+    }
     // After a commit: every packed pair now lives at `off` of the new matches column, also
     // when its file cannot be opened yet (a read tries again). Once it is, a pair's resident
     // copy (if any) is no longer the only one.
@@ -306,6 +323,9 @@ export const useMatchesStore = registerProjectStore(
         if (v?.entry === entry) matchCache.unpin(pairId, v)
       }
     }
+    // The project whose saved matches were there but could not be read when it opened.
+    // They stay on disk until new matches replace them: save() declines an empty document.
+    let unreadableProjectId = null
     // → whether all that the store held when it was asked for is on disk.
     function save() {
       if (!isPersisting()) return Promise.resolve(false)
@@ -347,6 +367,9 @@ export const useMatchesStore = registerProjectStore(
       writing = Promise.resolve().then(() => writeAll(projectId))
       return writing
     }
+    const waitingForSave = []
+    /** When the matches are next on disk, by a Retry or a later save. */
+    const nextSaved = () => new Promise((resolve) => waitingForSave.push(resolve))
     async function writeAll(projectId) {
       try {
         do {
@@ -356,6 +379,8 @@ export const useMatchesStore = registerProjectStore(
           if (projectId !== projects.currentProjectId) return false
           const version = heavyVersion
           const pairs = [...matchStore.value.values()].filter(persistable)
+          // Never an empty document over one that could not be read (restore).
+          if (projectId === unreadableProjectId && !pairs.length) break
           const reuse =
             committed?.projectId === projectId &&
             committed.heavyVersion === version &&
@@ -369,7 +394,7 @@ export const useMatchesStore = registerProjectStore(
             buffers = packMatchMarks(pairs)
             for (const key of MATCH_HEAVY_KEYS) buffers[key] = { reuse: committed.files[key] }
           } else {
-            const packed = packMatchDocument(matchStore.value, { matchesOf: documentPart })
+            const packed = packMatchDocument(matchStore.value, { matchesOf: documentPart, featuresOf: featuresOf() })
             meta = packed.meta
             layout = packed.layout
             // One Blob over resident arrays and slices of the previous generation: the
@@ -384,9 +409,11 @@ export const useMatchesStore = registerProjectStore(
           } // a reused file went: write in full
           if (res?.files) {
             committed = { projectId, heavyVersion: version, meta, files: res.files, pairs }
+            unreadableProjectId = null
             await adoptCommit(projectId, res.files, layout)
           }
         } while (saveAgain)
+        for (const resolve of waitingForSave.splice(0)) resolve()
         return true
       } finally {
         writing = null // with the last look at saveAgain: a save asked for now is a new one
@@ -453,8 +480,9 @@ export const useMatchesStore = registerProjectStore(
     })
 
     // Every way out of a pair — accepted, rejected, gated, missing descriptors, an
-    // error — saves, so a superseded result can never resurrect: inside matchAll on
-    // the periodic schedule, alone before returning.
+    // error — saves, so the document holds the result the store does (a replaced one can
+    // never come back at the next open): inside matchAll on the periodic schedule, alone
+    // before returning.
     async function matchPair(...args) {
       const projectId = projects.currentProjectId
       try {
@@ -474,10 +502,26 @@ export const useMatchesStore = registerProjectStore(
     const endBatch = () => {
       batchDepth--
     }
+    let removedUnsaved = false
     const bumpGeneration = () => {
       restoreGeneration++
     }
-    const { matchAll } = createMatchAll({
+    // The places of a run's pairs (core/features/pairOrder.js), taken before the first pair
+    // is matched. placePairs is the only code that changes the order of stored pairs.
+    // → the pairs in front of the run's, for the journal of the run.
+    function placePairs(ids, before = null, added = []) {
+      const placed = runOrder(matchStore.value, ids, before, added)
+      const was = new Map(matchStore.value)
+      matchStore.value.clear()
+      for (const pid of placed.order) matchStore.value.set(pid, was.get(pid) ?? waitingEntry(pid))
+      markHeavy()
+      return placed.before
+    }
+    // The places nobody took (a cancelled run).
+    function dropPlaces(ids) {
+      for (const pid of ids) if (matchStore.value.get(pid)?.status === WAITING) matchStore.value.delete(pid)
+    }
+    const { matchAll: runMatchAll } = createMatchAll({
       log,
       matchPair,
       matchRun,
@@ -486,21 +530,38 @@ export const useMatchesStore = registerProjectStore(
       posesStore,
       projects,
       save,
+      nextSaved,
       touch,
       beginBatch,
       endBatch,
       bumpGeneration,
       holdMatches,
       readPairMatches,
+      placePairs,
+      dropPlaces,
     })
+
+    // Whether a run goes on: the entries do not tell, as a pair matched again shows its earlier
+    // result until the new one is there.
+    const matching = ref(false)
+    async function matchAll(...args) {
+      matching.value = true
+      try {
+        return await runMatchAll(...args)
+      } finally {
+        matching.value = false
+      }
+    }
 
     // Drop every pair involving `uuid`. Re-detecting an image (or clearing its
     // keypoints) renumbers its keypoint indices, so any stored match referencing
     // the old indices is now wrong — invalidate them rather than let stale indices
     // corrupt a later match/reconstruct run.
     // `quiet`: the caller matches the pairs again itself (Detect gaps again), so the
-    // warning would ask for what is already happening.
-    function removeMatchesForImage(uuid, { quiet = false } = {}) {
+    // warning would ask for what is already happening. `later`: the caller saves once for all
+    // its photos (saveMatches), as each save writes every pair; until then the pairs on disk
+    // number features that are no longer the photo's, and do not open (restore).
+    function removeMatchesForImage(uuid, { quiet = false, later = false } = {}) {
       restoreGeneration++
       let removed = 0
       for (const [pid, e] of matchStore.value) {
@@ -510,18 +571,23 @@ export const useMatchesStore = registerProjectStore(
           removed++
         }
       }
-      if (removed) {
-        markHeavy()
-        save()
-        touch()
-        if (!quiet)
-          log(
-            `Matches invalidated: ${pluralize(removed, 'pair')} — keypoints changed, re-match these`,
-            'warn',
-            'Matching',
-          )
-      }
-      return removed
+      if (!removed) return
+      markHeavy()
+      removedUnsaved = true
+      if (!later) saveMatches()
+      touch()
+      if (!quiet)
+        log(
+          `Matches invalidated: ${pluralize(removed, 'pair')} — keypoints changed, re-match these`,
+          'warn',
+          'Matching',
+        )
+    }
+    // The save that removeMatchesForImage left to its caller; nothing when it removed none.
+    async function saveMatches() {
+      if (!removedUnsaved) return
+      removedUnsaved = false
+      await save()
     }
 
     // Bulk import pairs whose feature indices already refer to the current image
@@ -588,21 +654,23 @@ export const useMatchesStore = registerProjectStore(
     // project that `keep(idA, idB)` admits, as they are. Each entry points into that
     // project's matches file (`src`), and the save after it streams those slices into
     // this project's document, so no pair's matches are read into memory. A pair this
-    // project already has keeps its own. → the number adopted.
-    async function adoptProjectPairs(projectId, keep) {
+    // project already has keeps its own. `photos`: that project's records. → the number adopted.
+    async function adoptProjectPairs(projectId, keep, photos) {
       let doc
       try {
         doc = await opfs.loadMatchIndex(projectId, MATCH_INDEX_KEYS)
-      } catch {
+      } catch (err) {
+        log(`Reading the other project's matches failed: ${err?.message ?? err}`, 'warn', 'Matching')
         doc = null
       }
       if (!doc) return 0
       const { buffers } = mendMatchMarks(doc.meta, doc.buffers)
+      const stale = stalePhotos(doc.meta, openedFeaturesOf(photos))
       const entries = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
       const from = doc.matchesFile && newColumn(projectId, doc.files.matches, doc.matchesFile)
       let adopted = 0
       for (const [pid, e] of entries) {
-        if (!keep(e.idA, e.idB) || matchStore.value.has(pid)) {
+        if (!keep(e.idA, e.idB) || stale.has(e.idA) || stale.has(e.idB) || matchStore.value.has(pid)) {
           continue
         }
         e.src = from ? { column: from, off: e.off } : null
@@ -647,11 +715,14 @@ export const useMatchesStore = registerProjectStore(
     // Project-store contract.
     async function restore({ projectId, report = () => {} }) {
       const generation = ++restoreGeneration
+      unreadableProjectId = null
       matchStore.value = new Map()
       matchCache.clear()
       matchLoads.clear()
       committed = null
       column = null
+      waitingForSave.length = 0
+      removedUnsaved = false
       // Project open reads the match graph's INDEX only — pairs, counts, flags, F: every
       // summary the UI and the gates need, ~93 B per pair. Each pair's matches stay in
       // the document's matches column (a File, nothing read) until something asks for
@@ -690,9 +761,29 @@ export const useMatchesStore = registerProjectStore(
           column = from
         } catch (err) {
           restored = []
-          log(`The saved matches cannot be read (${err.message}) — run Match Features again`, 'error', 'Matching')
+          unreadableProjectId = projectId
+          const detail = String(err?.message ?? err)
+          log(
+            `Reading the saved matches failed: ${detail}. They are left on disk unchanged: reopen the project ` +
+              'to try again, or run Match Features to replace them',
+            'error',
+            'Matching',
+          )
+          showToast(msg('toast.matchesUnreadable'), { detail, kind: 'error', ms: 8000 })
         }
       }
+      // Pairs of a photo whose features are not the ones that were matched: it was detected
+      // again, or lost them, and the tab died before the matches were saved without them.
+      const stale = restored.length ? stalePhotos(doc.meta, openedFeaturesOf()) : new Set()
+      const current = stale.size ? restored.filter(([, e]) => !stale.has(e.idA) && !stale.has(e.idB)) : restored
+      if (current.length < restored.length)
+        log(
+          `${pluralize(restored.length - current.length, 'pair')} left out: ${pluralize(stale.size, 'photo')} no longer ` +
+            'have the keypoints that were matched. Match only new pairs in Match Features matches them again',
+          'warn',
+          'Matching',
+        )
+      restored = current
       matchStore.value = new Map(restored)
       if (restored.length > 0) log(`Matches restored: ${pluralize(restored.length, 'pair')}`, 'info', 'Matching')
     }
@@ -708,8 +799,11 @@ export const useMatchesStore = registerProjectStore(
       matchCache.clear()
       matchLoads.clear()
       matchRun.value = null
+      unreadableProjectId = null
       committed = null
       column = null
+      waitingForSave.length = 0
+      removedUnsaved = false
       if (saveTimer != null) {
         clearTimeout(saveTimer)
         saveTimer = null
@@ -728,6 +822,7 @@ export const useMatchesStore = registerProjectStore(
     return {
       matchStore,
       matchRun,
+      matching,
       pairId,
       getMatch,
       verifiedPairs,
@@ -737,6 +832,7 @@ export const useMatchesStore = registerProjectStore(
       importMatches,
       adoptProjectPairs,
       removeMatchesForImage,
+      saveMatches,
       setPairEnabled,
       restore,
       clear,

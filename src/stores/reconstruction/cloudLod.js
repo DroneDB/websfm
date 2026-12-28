@@ -182,9 +182,8 @@ export function createCloudLod({
     }
   }
 
-  async function prune() {
-    const pid = projectId()
-    if (!pid) return 0
+  // The octree files this tab has a use for.
+  function keptLodFiles() {
     const keep = new Set()
     for (const c of clouds.value) if (c.lod) for (const f of lodFileNames(c.lod)) keep.add(f)
     // Octrees an undo step can bring back (cloudEdits.js).
@@ -194,7 +193,12 @@ export function createCloudLod({
       keep.add(`${name}.hier`)
       keep.add(`${name}.copc.laz`)
     }
-    return opfs.pruneLodFiles(pid, keep, { building: building.size > 0 })
+    return keep
+  }
+  async function prune() {
+    const pid = projectId()
+    if (!pid) return 0
+    return opfs.pruneLodFiles(pid, keptLodFiles, { building: building.size > 0 })
   }
 
   // A computed dense cloud is kept in its octree alone once that holds its points, normals
@@ -385,6 +389,8 @@ export function createCloudLod({
   async function buildCloudLodNow(cloud, onProgress) {
     const pid = projectId()
     if (cloud.kind !== 'dense' || !cloud.count || !pid) return null
+    // Without its arrays the cloud is in its octree already.
+    if (!cloud.pos) return cloud.lod ?? null
     const name = `${cloud.id}-${Date.now().toString(36)}`
     // What the worker is handed: copies it may keep, or, of a shared cloud (core/bigArray.js),
     // views, which take nothing more.

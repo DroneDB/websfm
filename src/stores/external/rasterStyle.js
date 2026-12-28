@@ -4,9 +4,8 @@
 // Moved verbatim from the store: everything it shares comes in by name.
 
 import { toRaw } from 'vue'
-import { describeStyle, styleStamp, resolveRasterStyle, bandsUsedBy } from '../../core/io/rasterStyle.js'
+import { describeStyle, resolveRasterStyle, bandsUsedBy } from '../../core/io/rasterStyle.js'
 import { parseRasterFile, restyleRasterPreview } from '../../workers/computeClient.js'
-import * as opfs from '../../utils/opfs.js'
 
 export function createRasterStyle({
   buildSource,
@@ -16,6 +15,7 @@ export function createRasterStyle({
   projects,
   rasterById,
   save,
+  savePlane,
   setSource,
   sources,
   styleRequests,
@@ -77,18 +77,8 @@ export function createRasterStyle({
       // geokeys is re-derived.
       verticalDatum: meta.verticalDatumUserSet ? meta.verticalDatum : next.verticalDatum,
     })
-    // This DID compose the plane, so the cached pixels are current by definition.
-    meta.planeStyleStamp = styleStamp(meta.style)
-
     setSource(id, buildSource(meta, plane))
-    if (isPersisting()) {
-      await opfs
-        .saveExternalPlane(projects.currentProjectId, id, plane.buffer)
-        .catch((err) =>
-          log(`Saving the raster's pixels to project storage failed: ${err?.message ?? err}`, 'warn', 'Products'),
-        )
-      await save()
-    }
+    await savePlane(meta, plane)
     log(`Reference raster "${meta.name}": now treated as ${kind.toUpperCase()}`, 'info', 'Import')
     return true
   }

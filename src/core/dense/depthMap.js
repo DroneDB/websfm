@@ -25,7 +25,8 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planDepthTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { planSourceTiles, sourceCropRect, sourceLayers, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { depthCallBytes } from '../vramPlan.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
 
@@ -121,13 +122,20 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
     if (!(seed[at] > 0) || p.depth < seed[at]) seed[at] = p.depth
     depths.push(p.depth)
   }
-  if (depths.length < 2) return { seedDepth: seed, depthMin: 0, depthMax: 0 }
+  const range = depthRangeOf(depths)
+  return { seedDepth: seed, ...range, ...(range.depthMax > 0 && { seeded: depths.length }) }
+}
+
+/** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
+ *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax } */
+export function depthRangeOf(depths) {
+  if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
   const at = (q) => depths[Math.min(depths.length - 1, Math.max(0, Math.round(q * (depths.length - 1))))]
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { seedDepth: seed, depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, seeded: depths.length }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -240,8 +248,8 @@ function pyramidLevelCount(w, h, coarseLong = DENSE_TUNING.coarseLong) {
   return Math.floor(Math.log2(long / coarseLong)) + 1
 }
 
-// The tiling of a run (settings.tilePx > 0), or null: a level whose crop would pass
-// `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
+// The tiling of a run (settings.tilePx > 0), or null: a level whose crop, or a source of it,
+// would pass `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
 // and the few pixels propagation needs to settle near a crop's edge; the source margin the
 // window's reach through a slanted plane.
 function tilingOf(settings, window, depthMin, depthMax) {
@@ -257,6 +265,10 @@ function tilingOf(settings, window, depthMin, depthMax) {
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
+    // The largest buffer the GPU's kernel binds, and the GPU memory a call may hold
+    // (workers/ops/depthVram.js; 0: no limit).
+    maxBindingBytes: numOpt(settings.maxBindingBytes, 0, { min: 0 }),
+    maxCallBytes: numOpt(settings.maxCallBytes, 0, { min: 0 }),
   }
 }
 
@@ -270,7 +282,9 @@ function tilingOf(settings, window, depthMin, depthMax) {
 // there instead of running the kernel. `onTile(done, total)` follows the tiles. Returns
 // the kernel's { depth, cost, normals?, width, height }, tiled with `tiles` (their count)
 // and `first` (the first tile's inputs and result, for the GPU check).
-const levelTiled = (L, tiling) => !!tiling && Math.max(L.w, L.h) > tiling.tilePx + 2 * tiling.overlap
+// A small photo beside larger ones is one tile, so that its call takes crops of them.
+const levelTiled = (L, tiling) =>
+  !!tiling && Math.max(L.w, L.h, ...L.srcs.flatMap((s) => [s.w, s.h])) > tiling.tilePx + 2 * tiling.overlap
 
 async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null, onTile = null } = {}) {
   // The kernels take Float32 normals; a saved map's may be octahedral (octNormals.js).
@@ -283,7 +297,34 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
       L.srcs,
       kopts.seedNormals ? { ...kopts, seedNormals: asFloatNormals(kopts.seedNormals) } : kopts,
     )
-  const tiles = planDepthTiles(L.w, L.h, tiling.tilePx, tiling.overlap)
+  const rectsOf = (T) =>
+    L.srcs.map((s) =>
+      sourceCropRect({
+        refK: L.K,
+        srcK: s.K,
+        R: s.R,
+        t: s.t,
+        rect: T,
+        dMin: tiling.depthMin,
+        dMax: tiling.depthMax,
+        srcW: s.w,
+        srcH: s.h,
+        margin: tiling.margin,
+      }),
+    )
+  const most = { binding: tiling.maxBindingBytes || Infinity, call: tiling.maxCallBytes || Infinity }
+  const fits = (T) => {
+    const held = depthCallBytes({
+      pixels: (T.x1 - T.x0) * (T.y1 - T.y0),
+      ...sourceLayers(T.rects),
+      acmh: kopts.viewSelection === 'acmh',
+      normals: !!kopts.seedNormals,
+      prior: !!perTile,
+      geom: !!kopts.srcDepth,
+    })
+    return held.bindingBytes <= most.binding && held.bytes <= most.call
+  }
+  const tiles = planSourceTiles(L.w, L.h, tiling.tilePx, tiling.overlap, rectsOf, fits)
   const npix = L.w * L.h
   const [depth, cost] = tiling.local
     ? localArrays([
@@ -319,18 +360,7 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
     const srcs = [],
       kept = []
     L.srcs.forEach((s, k) => {
-      const r = sourceCropRect({
-        refK: L.K,
-        srcK: s.K,
-        R: s.R,
-        t: s.t,
-        rect: T,
-        dMin: tiling.depthMin,
-        dMax: tiling.depthMax,
-        srcW: s.w,
-        srcH: s.h,
-        margin: tiling.margin,
-      })
+      const r = T.rects[k]
       if (!r) return
       srcs.push({
         gray: cropPlane(s.gray, s.w, r),
@@ -407,7 +437,9 @@ export async function depthMapForImage(
   // A region narrows the depth search to the sparse points inside it.
   const region = normalizeRegion(settings.region)
   const seedPos = region ? positionsInRegion(pos, region) : pos
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  const { seeded, ...own } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
+  const { depthMin, depthMax } = settings.depthRange ?? own
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -564,6 +596,7 @@ export async function depthMapForImage(
           const prior = packPlanarPrior(count(drawPlanarPrior(sup, T)))
           return prior ? { prior } : null
         },
+        onTile: () => hooks.onProgress?.(1),
       })
     } else {
       // `hooks.buildPrior` (packedPlanarPrior's arguments and result) builds it elsewhere.
@@ -635,6 +668,23 @@ export async function depthMapForImage(
 
   // Carry the seeding diagnostics through so the caller can log them.
   return { ...result, depthMin, depthMax, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
+}
+
+/**
+ * Refuses the first-pass planes the geometric pass reads where they are of another size than
+ * this run's photos: `photo` for `ref`, `srcDepth[k]` for `sources[k]` (null: none). The
+ * kernels would leave a seed of another size out and read a source's depths by the wrong row.
+ */
+export function checkFirstPassSize(ref, sources, photo, srcDepth) {
+  const check = (what, px, w, h) => {
+    if (px === w * h) return
+    throw new Error(
+      `the saved depth map of ${what} has ${px.toLocaleString('en')} pixels, and this run works at ` +
+        `${w.toLocaleString('en')}×${h.toLocaleString('en')} px; build the depth maps again`,
+    )
+  }
+  check('a photo', photo.depth.length, ref.width, ref.height)
+  sources.forEach((s, k) => srcDepth[k] && check('a source photo', srcDepth[k].length, s.w, s.h))
 }
 
 // The geometric-consistency pass for one image (ACMP's last stage, Xu & Tao 2020; COLMAP's
@@ -1073,13 +1123,6 @@ export function depthStepDownText({ quality, asked, need, budget, maxDim, fitByt
     ` (≈ ${formatBytes(fitBytes)}).` +
     (raise ? ' Raise the memory budget (Settings ▸ Compute) for a larger size.' : '')
   )
-}
-
-// The method a run uses (DEPTHMAP_DEFAULTS.method): 'full' or 'fast', 'auto' (or blank) =
-// full on the GPU, fast on the CPU, where the full chain costs several times the time.
-export function resolveDepthMethod(setting, onGpu) {
-  if (setting === 'full' || setting === 'fast') return setting
-  return onGpu ? 'full' : 'fast'
 }
 
 // The view selection a call uses when the store did not set it: ACMH on the GPU, best-K on

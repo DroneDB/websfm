@@ -17,11 +17,14 @@ export {
   getQuota,
   isAvailable,
   listDatumGrids,
+  listStoredProjects,
   loadProjectPreview,
   measureTree,
+  treeStamps,
   readAppJson,
   readDatumGrid,
   readIndex,
+  readIndexBackup,
   readJsonAt,
   interruptedReplacement,
   readProject,
@@ -60,7 +63,7 @@ export {
 export {
   clearAllMatches,
   deleteDescriptors,
-  deleteKeypoints,
+  deleteFeatures,
   listKeypointFiles,
   loadColors,
   loadDescriptors,
@@ -71,6 +74,7 @@ export {
   saveColors,
   saveDescriptors,
   saveKeypoints,
+  pruneFeatures,
   saveMatchDocument,
 } from './opfs/features.js'
 export {
@@ -82,18 +86,22 @@ export {
   loadDepthIndex,
   saveDepthPlane,
   saveDepthPlanes,
+  forgetDepthMap,
   saveStagedDepthPlane,
   promoteStagedDepthPlanes,
 } from './opfs/depth.js'
 export {
   deleteExternalAll,
-  deleteExternalPlane,
   hasExternalPlane,
+  isExternalIndexHeld,
+  lostExternalIndex,
+  peekExternalIndex,
   loadExternalCog,
   loadExternalIndex,
   loadExternalPlane,
   loadExternalSource,
-  pruneExternalPlanes,
+  newPlaneFile,
+  pruneExternalFiles,
   saveExternalCog,
   saveExternalIndex,
   saveExternalPlane,
@@ -114,7 +122,6 @@ export {
   loadScaleBars,
   loadSensors,
   loadWorkflows,
-  onUnreadableDocument,
   saveFootprints,
   saveGcps,
   saveMeasurements,
@@ -127,6 +134,7 @@ export {
   readDocumentVersion,
   restoreDocumentVersion,
 } from './opfs/documents.js'
+export { onUnreadableDocument } from './opfs/unreadable.js'
 export { appendLog, deleteLog, readLog, readLogTail, truncateLog } from './opfs/log.js'
 export { migrateProjectFormat } from './opfs/formatMigration.js'
 export { deleteRunJournal, loadRunJournal, loadRunJournals, saveRunJournal } from './opfs/runs.js'
@@ -141,3 +149,4 @@ export {
   saveReconstruction,
 } from './opfs/reconstruction.js'
 export { deleteProduct, deleteProducts, loadProduct, loadProducts, saveProduct } from './opfs/products.js'
+export { planeFileOf } from '../core/io/rasterFiles.js'

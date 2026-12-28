@@ -5,6 +5,7 @@ vi.mock('../../utils/opfs.js', () => ({
   saveDepthPlane: vi.fn(),
   commitDepthIndex: vi.fn(async () => {}),
   loadDepthIndex: vi.fn(async () => null),
+  forgetDepthMap: vi.fn(async () => {}),
 }))
 const opfs = await import('../../utils/opfs.js')
 const { createDepthMapCache } = await import('./depthMapCache.js')
@@ -126,11 +127,10 @@ describe('forgetDepthMap (an image removed)', () => {
       ['a', map('a')],
       ['b', map('b')],
     ])
-    opfs.loadDepthIndex.mockResolvedValue({ version: 3, maps: [{ uuid: 'a' }, { uuid: 'b' }, { uuid: 'c' }] })
     await c.forgetDepthMap('b')
     expect(c.depthMapsMeta.value.map((m) => m.uuid)).toEqual(['a', 'c'])
     expect([...c.depthMaps.value.keys()]).toEqual(['a'])
-    expect(opfs.commitDepthIndex).toHaveBeenCalledWith('p', { version: 3, maps: [{ uuid: 'a' }, { uuid: 'c' }] })
+    expect(opfs.forgetDepthMap).toHaveBeenCalledWith('p', 'b')
   })
 
   it('leaves the index alone for an image without a map', async () => {
@@ -138,6 +138,6 @@ describe('forgetDepthMap (an image removed)', () => {
     c.depthMapsMeta.value = [{ uuid: 'a' }]
     await c.forgetDepthMap('x')
     expect(c.depthMapsMeta.value).toEqual([{ uuid: 'a' }])
-    expect(opfs.commitDepthIndex).not.toHaveBeenCalled()
+    expect(opfs.forgetDepthMap).not.toHaveBeenCalled()
   })
 })

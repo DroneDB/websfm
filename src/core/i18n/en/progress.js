@@ -69,6 +69,7 @@ export default {
     packing: 'Packing points…',
     joiningTiles: 'Joining the tiles…',
     timingDepth: 'Timing the graphics card and the processor…',
+    timingMaps: 'Measuring how fast this computer computes depth maps…',
     facePhotos: 'Finding which photos see each face…',
     facePick: 'Choosing a photo per face…',
     decimating: 'Decimating',

@@ -2,7 +2,13 @@ import { acquireProjectLease, projectsOpenElsewhere } from '../utils/projectLeas
 import { announceProjects, onProjectsAnnounced } from '../utils/projectChannel.js'
 import { projectIndexChanges } from '../core/projectIndexChanges.js'
 import { showToast } from '../composables/useToasts.js'
-import { persistenceLock, trackPersistence, flushPersistence, discardPersistenceFailure } from '../utils/persistence.js'
+import {
+  persistenceLock,
+  trackPersistence,
+  flushPersistence,
+  discardPersistenceFailure,
+  persistenceFailures,
+} from '../utils/persistence.js'
 import { mergeProjectIndex } from '../utils/projectIndex.ts'
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
@@ -25,7 +31,7 @@ import {
   newFolderVerdict,
   copyVerified,
 } from '../core/io/folderProject.js'
-import { saveProjectHandle, loadProjectHandle, deleteProjectHandle } from '../utils/handleStore.js'
+import { saveProjectHandle, loadProjectHandle, deleteProjectHandle, listProjectHandles } from '../utils/handleStore.js'
 import { useLog } from '../composables/useLog.js'
 import { createDatasetProjects, linkForNewProject } from './useProjectsStore.dataset.js'
 import { isOwnedBy, ProjectAccessError, withoutLocalFields } from '../core/dronedb/projectState.js'
@@ -47,6 +53,22 @@ import {
 import { APP_BUILD, APP_VERSION } from '../utils/appBuild.js'
 import { rememberCrsDefs, setFetchedDefListener } from '../core/crs.js'
 import { msg, userError } from '../core/i18n/msg.js'
+
+// A project's entry in the list, from its own project.json (rebuildIndex).
+const ENTRY_KEYS = ['crsDefs', 'createdWithVersion', 'location', 'lastExportedAt']
+function listEntryOf(id, data) {
+  const created = data.createdAt ?? data.lastModified ?? new Date().toISOString()
+  const entry = {
+    id,
+    name: data.name || 'Project',
+    sceneType: data.sceneType || 'aerial',
+    crs: data.crs ?? null,
+    createdAt: created,
+    lastModified: data.lastModified ?? created,
+  }
+  for (const key of ENTRY_KEYS) if (data[key] != null) entry[key] = data[key]
+  return entry
+}
 
 // The project index: which projects exist, which one is open, and its metadata
 // (name, scene type, working CRS). Foundational store — most other stores read
@@ -147,9 +169,30 @@ export const useProjectsStore = defineStore('projects', () => {
   const snapshotOf = (value) => JSON.parse(JSON.stringify(value))
 
   async function loadIndex() {
-    const index = await opfs.readIndex()
+    let index
+    try {
+      index = await opfs.readIndex()
+    } catch (err) {
+      // Nothing is taken for deleted: the next save reads the list again and adds to it.
+      log(
+        `Reading the project list failed: ${err?.message ?? err}. The projects are still in storage: ` +
+          'reload the page to list them',
+        'error',
+        'Project',
+      )
+      showToast(msg('toast.projectListUnread'), {
+        detail: msg('toast.projectListUnreadDetail'),
+        kind: 'error',
+        ms: 12000,
+      })
+      // To work with meanwhile; not written, as the list on disk may say more.
+      projects.value = await foundProjects()
+      indexBaseline = snapshotOf(projects.value)
+      return null
+    }
     if (index?.projects) projects.value = index.projects
     indexBaseline = snapshotOf(projects.value)
+    if (!projects.value.length) await rebuildIndex(index)
     const last = index?.lastOpenedId || null
     const other = projects.value.find((p) => p.id === last && !isOwned(p))
     return other ? null : last
@@ -178,14 +221,77 @@ export const useProjectsStore = defineStore('projects', () => {
     return currentUserId.value != null ? { userId: currentUserId.value } : {}
   }
 
+  // The projects without their list: as its last copy had them, those in browser storage that
+  // are still there; then those that it does not know, by their own project.json; and the
+  // folders on the disk that this browser still has a handle of.
+  async function foundProjects() {
+    const stored = await opfs.listStoredProjects().catch(() => [])
+    // By its folder: one whose project.json cannot be read now is still there.
+    const here = new Set(stored.map(({ id }) => id))
+    const known = (await opfs.readIndexBackup()).filter((p) => isFolderProject(p) || here.has(p.id))
+    const ids = new Set(known.map((p) => p.id))
+    const unlisted = stored.filter(({ id }) => !ids.has(id))
+    const others = unlisted.filter(({ data }) => data).map(({ id, data }) => listEntryOf(id, data))
+    const nameless = unlisted.filter(({ data }) => !data).map(({ id }) => id)
+    if (nameless.length)
+      log(
+        `${nameless.join(', ')} in browser storage cannot be listed: project.json is not there or cannot be read`,
+        'warn',
+        'Project',
+      )
+    for (const { id } of others) ids.add(id)
+    const folders = []
+    for (const [id, handle] of await listProjectHandles()) {
+      if (ids.has(id)) continue
+      const allowed = (await handle.queryPermission?.({ mode: 'readwrite' }).catch(() => null)) === 'granted'
+      const data = allowed ? await opfs.readJsonAt(handle, 'project.json') : null
+      const entry = listEntryOf(id, data ?? { name: handle.name })
+      folders.push({ ...entry, storage: STORAGE_FOLDER, folderName: handle.name })
+    }
+    return [...known, ...others, ...folders].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+  }
+
+  // A list that is missing, damaged or empty while browser storage holds projects is made
+  // again from the projects themselves. A folder project that this browser has no handle of
+  // any more is untouched on the disk, and Open existing ▸ Project folder lists it again.
+  async function rebuildIndex(index) {
+    const stored = await foundProjects()
+    if (index?.damaged)
+      log(
+        `The project list was damaged (${index.error?.message ?? index.error}); it is kept as ${index.keptAs}`,
+        'warn',
+        'Project',
+      )
+    if (!stored.length) return
+    projects.value = stored
+    // Where projects have owners, one whose owner only the lost list knew is shown to nobody:
+    // to offer it to whoever is signed in could hand over another user's work.
+    const n = stored.filter((p) => !restrictToUser.value || p.userId != null).length
+    log(
+      `The project list was lost; rebuilt with the ${n.toLocaleString('en')} projects that this browser ` +
+        'knows. Another project kept in a folder comes back with Open existing, then Project folder' +
+        (n < stored.length ? `. ${stored.length - n} more are in storage, of an owner not known, and not shown` : ''),
+      'warn',
+      'Project',
+    )
+    if (n)
+      showToast(msg('toast.projectListRebuilt'), {
+        detail: msg('toast.projectListRebuiltDetail', { n }),
+        kind: 'info',
+        ms: 12000,
+      })
+    await saveIndex().catch((err) => log(`Saving the project list failed: ${err?.message ?? err}`, 'warn', 'Project'))
+  }
+
   function saveIndex() {
     const snapshot = snapshotOf(projects.value)
     const baseline = snapshotOf(indexBaseline)
     const lastOpenedId = currentProjectId.value
     return trackPersistence('project-index', () =>
       persistenceLock('project-index', async () => {
+        // A list damaged since it was read is replaced by what this tab knows of it.
         const latest = await opfs.readIndex()
-        const merged = mergeProjectIndex(latest?.projects ?? [], baseline, snapshot)
+        const merged = mergeProjectIndex(latest?.damaged ? baseline : (latest?.projects ?? []), baseline, snapshot)
         await opfs.writeIndex({ version: 1, lastOpenedId, projects: merged })
         announceProjects('index')
         // Preserve edits made locally while the disk operation was in flight.
@@ -210,7 +316,9 @@ export const useProjectsStore = defineStore('projects', () => {
   // → the changes another tab made (core/projectIndexChanges.js)
   function syncIndex() {
     return persistenceLock('project-index', async () => {
-      const latest = (await opfs.readIndex())?.projects ?? []
+      const index = await opfs.readIndex()
+      if (index?.damaged) return []
+      const latest = index?.projects ?? []
       // No notice names another user's project.
       const changes = projectIndexChanges(indexBaseline.filter(isOwned), latest.filter(isOwned))
       projects.value = mergeProjectIndex(latest, indexBaseline, snapshotOf(projects.value))
@@ -440,7 +548,11 @@ export const useProjectsStore = defineStore('projects', () => {
       opfs.clearProjectRoot(id)
       await deleteProjectHandle(id)
       if (currentProjectId.value === id) currentProjectId.value = null
-      await saveIndex()
+      // The project is gone, whatever becomes of the list: a failed save of it stands as an
+      // unsaved change, and this is a way out of a storage that takes nothing more.
+      await saveIndex().catch((err) =>
+        log(`The project is deleted, but the list could not be saved: ${err?.message ?? err}`, 'warn', 'Project'),
+      )
       if (leasedId === id) {
         releaseLease?.()
         releaseLease = null
@@ -719,7 +831,7 @@ export const useProjectsStore = defineStore('projects', () => {
     dirHandle,
     { confirmed = false, onProgress = null, keepBrowserCopy = false } = {},
   ) {
-    let entry = projectEntry(id)
+    const entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
     if (isFolderProject(entry)) return { ok: false, error: msg('error.folder.alreadyInFolder') }
 
@@ -728,28 +840,76 @@ export const useProjectsStore = defineStore('projects', () => {
     if (!verdict.ok) return verdict
 
     const source = await opfs.getOpfsProjectDir(id)
+    const wasEmpty = await opfs.dirIsEmpty(dirHandle)
+    const moved = await moveFiles(id, source, dirHandle, {
+      onProgress,
+      unverified: 'error.folder.copyUnverifiedBrowser',
+      // What it put into an empty folder goes again, so that the same folder can be tried again.
+      discard: async () => wasEmpty && opfs.clearDirectory(dirHandle),
+      async enter(entry) {
+        await saveProjectHandle(id, dirHandle)
+        entry.storage = STORAGE_FOLDER
+        entry.folderName = dirHandle.name
+        if (keepBrowserCopy) entry.browserCopyLeft = true
+      },
+      leave: () => deleteProjectHandle(id),
+      change: () => opfs.setProjectRoot(id, dirHandle),
+    })
+    if (moved.ok && !keepBrowserCopy) await opfs.deleteOpfsProjectTree(id) // safe: verified, and the tree is ours
+    return moved
+  }
+
+  // The part that both moves share: copy the tree and check it, write down where the project is,
+  // and only then go over to the copy. Until the list is saved all else is written where it
+  // always was, so a move that cannot be written down is undone without a loss: the entry as it
+  // was, and no copy (`discard`). What was written during the move is copied after it.
+  // `enter(entry)` changes the entry, `leave()` undoes what that did beside it, `change()` makes
+  // the copy the project's root.
+  async function moveFiles(id, source, target, { onProgress, unverified, discard, enter, leave = () => {}, change }) {
+    const stamps = await opfs.treeStamps(source, { skip: isLogFile })
     const before = await opfs.measureTree(source, { skip: isLogFile })
-    const copied = await opfs.copyTree(source, dirHandle, { onProgress, skip: isLogFile })
-    if (!copyVerified(before, copied)) {
-      return {
-        ok: false,
-        error: msg('error.folder.copyUnverifiedBrowser', { copied: copied.files, total: before.files }),
-      }
+    let copied
+    try {
+      copied = await opfs.copyTree(source, target, { onProgress, skip: isLogFile })
+    } catch (err) {
+      await discard()
+      return { ok: false, error: String(err?.message ?? err) }
     }
-    await copyLogs(source, dirHandle)
+    if (!copyVerified(before, copied)) {
+      await discard()
+      return { ok: false, error: msg(unverified, { copied: copied.files, total: before.files }) }
+    }
+    await copyLogs(source, target)
 
     // The entry as it is now: another tab's change to the list during the copy replaced
     // the objects (syncIndex), and a change to the old one would never be saved.
-    entry = projectEntry(id)
+    const entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
-    opfs.setProjectRoot(id, dirHandle)
-    await saveProjectHandle(id, dirHandle)
-    entry.storage = STORAGE_FOLDER
-    entry.folderName = dirHandle.name
-    entry.lastModified = new Date().toISOString()
-    if (keepBrowserCopy) entry.browserCopyLeft = true
-    await saveIndex()
-    if (!keepBrowserCopy) await opfs.deleteOpfsProjectTree(id) // safe: verified, and the tree is ours
+    const old = snapshotOf(entry)
+    const wasUnsaved = persistenceFailures.value.some((f) => f.key === 'project-index')
+    try {
+      await enter(entry)
+      entry.lastModified = new Date().toISOString()
+      await saveIndex()
+    } catch (err) {
+      const now = projectEntry(id)
+      if (now) {
+        for (const key of Object.keys(now)) delete now[key]
+        Object.assign(now, old)
+      }
+      await leave()
+      await discard()
+      // The failed save would still write the move. An edit that was unsaved before it stays so.
+      discardPersistenceFailure('project-index')
+      if (wasUnsaved) await saveIndex().catch(() => {})
+      return { ok: false, error: String(err?.message ?? err) }
+    }
+    change()
+    const now = await opfs.treeStamps(source, { skip: isLogFile })
+    const there = await opfs.treeStamps(target, { skip: isLogFile })
+    // Not over what is already written to the new place since the change.
+    const isLate = (relPath) => now.get(relPath) !== stamps.get(relPath) && !(there.get(relPath) > now.get(relPath))
+    await opfs.copyTree(source, target, { skip: (relPath, kind) => kind !== 'directory' && !isLate(relPath) })
     return { ok: true, ...copied }
   }
 
@@ -765,36 +925,28 @@ export const useProjectsStore = defineStore('projects', () => {
 
   const moveProjectToBrowser = (id, options) => keepingSavedState(id, () => moveToBrowserNow(id, options))
   async function moveToBrowserNow(id, { onProgress = null } = {}) {
-    let entry = projectEntry(id)
+    const entry = projectEntry(id)
     if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
     if (!isFolderProject(entry)) return { ok: false, error: msg('error.folder.alreadyInBrowser') }
 
     const plan = await openPlan(id)
     if (plan.action !== 'open') return { ok: false, error: msg('error.folder.connectFirst') }
 
-    const source = plan.handle
-    const before = await opfs.measureTree(source, { skip: isLogFile })
-    const target = await opfs.getOpfsProjectDir(id, true)
-    const copied = await opfs.copyTree(source, target, { onProgress, skip: isLogFile })
-    if (!copyVerified(before, copied)) {
-      await opfs.deleteOpfsProjectTree(id)
-      return {
-        ok: false,
-        error: msg('error.folder.copyUnverifiedFolder', { copied: copied.files, total: before.files }),
-      }
-    }
-    await copyLogs(source, target)
-
-    // The entry as it is now (another tab may have replaced it during the copy).
-    entry = projectEntry(id)
-    if (!entry) return { ok: false, error: msg('error.folder.projectNotFound') }
-    opfs.clearProjectRoot(id)
-    await deleteProjectHandle(id)
-    entry.storage = STORAGE_OPFS
-    delete entry.folderName
-    entry.lastModified = new Date().toISOString()
-    await saveIndex()
-    return { ok: true, ...copied }
+    // What a move that was cut short left there is no part of the project.
+    await opfs.deleteOpfsProjectTree(id)
+    const moved = await moveFiles(id, plan.handle, await opfs.getOpfsProjectDir(id, true), {
+      onProgress,
+      unverified: 'error.folder.copyUnverifiedFolder',
+      discard: () => opfs.deleteOpfsProjectTree(id),
+      enter(entry) {
+        entry.storage = STORAGE_OPFS
+        delete entry.folderName
+      },
+      change: () => opfs.clearProjectRoot(id),
+    })
+    // Only now: until the list says otherwise the project is in the folder.
+    if (moved.ok) await deleteProjectHandle(id)
+    return moved
   }
 
   // ── Duplicate ───────────────────────────────────────────────────────────────

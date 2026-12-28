@@ -37,6 +37,12 @@ import shaderSrc from './match.wgsl?raw'
 import { S_SENTINEL, descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
 import { SIFT_U8_SCALE, descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
 import { evictionVictim, pairPositions } from '../../core/features/descriptorCache.js'
+import {
+  MATCH_MAC_PER_DISPATCH as MAC_PER_DISPATCH,
+  MATCH_MIN_CACHE_BYTES as MIN_CACHE_BYTES,
+  planMatchVram,
+} from '../../core/vramPlan.js'
+import { formatBytes } from '../../core/formatBytes.js'
 
 // Kernel geometry — must agree with the constants in match.wgsl.
 export const MATCH_GPU_GEOMETRY = Object.freeze({
@@ -46,10 +52,6 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   microTile: '4×4',
   kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
-// Upper bound on multiply-adds per dispatch. A pair is split into row-block chunks
-// so no single dispatch approaches the OS GPU watchdog (Windows TDR ≈ 2 s): 2³³
-// MAC is ~9 GMAC — one 8.4k×8.4k×128 pair — i.e. ~0.1 s at a modest 200 GFLOP/s.
-const MAC_PER_DISPATCH = 2 ** 33
 const KCHUNK = 16
 const RECORD = 16 // bytes per vec4<u32> top-2 record
 const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
@@ -58,8 +60,6 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
 const FAILED = Symbol('failed') // a first try that a GPU error ended
-// Descriptors keep at least this much of the budget, however much the working buffers take.
-const MIN_CACHE_BYTES = 16 * 2 ** 20
 
 // The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
 // squared norm as normA / normB hold it: the bits of the float, or the integer.
@@ -148,9 +148,12 @@ function adapterLabel(state) {
 /**
  * Start a run: acquire the device, compile the pipelines (so a shader error
  * surfaces here, before any pair depends on it) and reset the cache.
- * @returns {Promise<{ok:true, adapter, budgetBytes, geometry, macPerDispatch, limits} | {ok:false, reason}>}
+ * The cache is what `cacheBudgetBytes` allows within the device's limits and `vramBytes`
+ * (core/vramPlan.js planMatchVram) for the run's `largest` image ({ keypoints, dim,
+ * packed }); where not even a pair fits, there is no run.
+ * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, reason}>}
  */
-export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
+export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null }) {
   const state = await ensureDevice()
   if (!state) return { ok: false, reason: 'no WebGPU adapter' }
   const { device } = state
@@ -161,10 +164,26 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
   if (run) releaseEntries(run)
   takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
-  const budgetBytes = Math.max(MIN_CACHE_BYTES, Math.min(cacheBudgetBytes, lim.maxBufferSize ?? Infinity))
+  const plan = planMatchVram({
+    keypoints: 0,
+    dim: 128,
+    packed: true,
+    ...largest,
+    cacheBytes: cacheBudgetBytes,
+    limits: { vramBytes, bufferBytes: lim.maxBufferSize, bindingBytes: lim.maxStorageBufferBindingSize },
+  })
+  if (!plan.gpu)
+    return {
+      ok: false,
+      reason:
+        `a pair needs ${formatBytes(plan.bytes)} of GPU memory and a buffer of ${formatBytes(plan.bufferBytes)}, ` +
+        'more than this GPU gives',
+    }
+  const budgetBytes = plan.items
   run = {
     runId,
     device,
+    state,
     order: null,
     inFlight: new Set(), // the calls not yet answered, each { position } in the pair list
     entries: new Map(),
@@ -182,6 +201,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes }) {
     ok: true,
     adapter: adapterLabel(state),
     budgetBytes,
+    plannedBytes: plan.bytes,
+    bufferBytes: plan.bufferBytes,
     byteDot: hasPackedDot() ? 'dot4U8Packed' : 'shifts',
     geometry: MATCH_GPU_GEOMETRY,
     macPerDispatch: MAC_PER_DISPATCH,
@@ -401,7 +422,8 @@ function evict(r, id) {
  * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
  *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
  *   until another is sent
- * @returns {Promise<{needs:string[]} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
+ * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks}>}
+ *   `lost`: the run's device was lost, with what the browser said of it
  */
 export async function matchDescriptorsGpu(pair) {
   const { runId, idA, idB, order } = pair
@@ -423,6 +445,10 @@ export async function matchDescriptorsGpu(pair) {
     // known, and a few errors in a row move the run to the CPU: each is tried once more.
     r.stats.retries++
     return await tryPair(r, call, pair, true)
+  } catch (err) {
+    // A lost device is said as such: the router begins again on a new one.
+    if (r.state?.lossInfo) return { lost: err?.message ?? String(err) }
+    throw err
   } finally {
     r.inFlight.delete(call)
   }

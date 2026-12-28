@@ -27,6 +27,9 @@ export default {
     'Die Fotos, die nicht in den Arbeitsspeicher passen, brauchen etwa {need} Browserspeicher für temporäre Dateien, {full, select, yes {und er ist voll} other {frei sind {free}}}{why, select, none {} other { ({why})}}. {remedy}',
   refusedOver: 'Der Schritt braucht etwa {need} Speicher, verfügbar sind {available}. {remedy}',
   reduced: '{change}, damit der Schritt in den Speicher passt: {need} nötig, {available} verfügbar.',
+  reducedVram: '{change}, damit der Schritt in den Grafikspeicher passt: {need} nötig, {available} verfügbar.',
+  reducedBuffer:
+    '{change}, weil der Browser auf diesem Grafikprozessor keinen Puffer der nötigen Größe anlegt: {need} nötig, höchstens {available} möglich.',
   change: {
     depthSize: 'Die Tiefenkarten werden mit {px, number} px statt {asked, number} px berechnet',
     depthTiles: 'Jede Tiefenkarte wird in Kacheln berechnet, was sie leicht verändern kann',
@@ -47,6 +50,8 @@ export default {
       'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), schalten Sie die Kachelung ein oder erkennen Sie in geringerer Auflösung.',
     budget:
       'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen) oder entfernen Sie andere große Daten des Projekts.',
+    depthContinue:
+      'Erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen), oder verwerfen Sie den angehaltenen Lauf und beginnen Sie mit einer kleineren Größe neu. Die fertigen Karten bleiben, und die Frage kommt beim Öffnen des Projekts wieder.',
     depth: 'Wählen Sie eine niedrigere Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',
     dense:
       'Erhöhen Sie die Abtastschrittweite, setzen Sie eine Region, berechnen Sie Tiefenkarten in niedrigerer Qualität oder erhöhen Sie das Speicherbudget (Einstellungen, Tab Rechnen).',

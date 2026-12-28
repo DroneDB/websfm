@@ -3,7 +3,7 @@
 // (stores/reconstruction/depthRun.js resolves Quality with qualityToMaxDim over the
 // largest original image). Each line is a message (core/i18n); its words are in
 // core/i18n/<lang>/depthMaps.js.
-import { qualityToMaxDim, resolveDepthMethod } from '../dense/depthMap.js'
+import { qualityToMaxDim } from '../dense/depthMap.js'
 import { autoMinConsistent } from '../dense/geomFilter.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { msg, scoped } from '../i18n/msg.js'
@@ -14,8 +14,8 @@ const D = scoped('depthMaps')
 // the fact the dialog's step chain shows ("1,500 px · 8 views"), and `long`, the
 // sentence an open step shows.
 // project: { registered (images with a pose), nativeLong (largest original long side, px),
-//            sceneType (what a blank "Consistent views" resolves to), gpu (Settings ▸ Compute
-//            asks for the GPU: what "auto" view selection resolves to) }
+//            sceneType (what a blank "Consistent views" resolves to), method (the one a run
+//            takes, 'full' or 'fast': core/computeDecision.js chooseDepthMethod) }
 // What Keep valid depth maps does here. kept: the saved maps a run with these settings
 // keeps (core/dense/depthReuse.js reusableDepthMaps).
 export function keepMapsEffect(s, { registered = 0, kept = 0 } = {}) {
@@ -27,7 +27,7 @@ export function keepMapsEffect(s, { registered = 0, kept = 0 } = {}) {
 
 const QUALITIES = ['low', 'medium', 'high', 'ultra']
 
-export function depthMapEffects(s, { registered = 0, nativeLong = 0, sceneType = null, gpu = false } = {}) {
+export function depthMapEffects(s, { registered = 0, nativeLong = 0, sceneType = null, method = 'fast' } = {}) {
   const override = s.maxDim > 0
   const maxDim = override ? s.maxDim : qualityToMaxDim(s.quality, nativeLong)
   const label = QUALITIES.includes(s.quality) ? D(`quality.${s.quality}.label`) : String(s.quality)
@@ -46,7 +46,7 @@ export function depthMapEffects(s, { registered = 0, nativeLong = 0, sceneType =
     : D('effect.resolution', { n: registered, px: maxDim, how, sources: s.maxSources, k })
 
   const d = 2 * s.window + 1
-  const full = resolveDepthMethod(s.method, gpu) === 'full'
+  const full = method === 'full'
   const autoM = (s.method ?? 'auto') === 'auto' ? 'yes' : 'no'
   const patchMatch = D('effect.patchMatch', {
     d,

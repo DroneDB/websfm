@@ -4,8 +4,13 @@
 // and helpers, and `beginBatch` / `endBatch` / `bumpGeneration` its counters.
 import { msg } from '../../core/i18n/msg.js'
 import { toRaw } from 'vue'
-import * as opfs from '../../utils/opfs.js'
-import { matchRunClosing } from '../../core/features/matchSummary.js'
+import {
+  completeOutcome,
+  countOutcome,
+  matchRunClosing,
+  noOutcomes,
+  outcomeCounts,
+} from '../../core/features/matchSummary.js'
 import { canContinue, holdingWrites, journalKey, journalSettings, startJournal } from '../../core/runJournal.js'
 import {
   matchDescriptors,
@@ -46,12 +51,15 @@ import { hasWebGpu } from '../../utils/browserCaps.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
+import { createGpuRunLimits, sayNoGpuPlan } from '../gpuStep.js'
+import { planMatchVram } from '../../core/vramPlan.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
 import { useModelsStore } from '../useModelsStore.js'
 import { nounFor, pluralize } from '../../core/textFormat.js'
-import { withMemoryStep, budgetWithin } from '../memory.js'
+import { withMemoryStep, budgetWithin, reserveFor } from '../memory.js'
+import { journalIn } from '../runJournals.js'
 
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
 const en = (n) => n.toLocaleString('en')
@@ -69,11 +77,14 @@ export function createMatchAll({
   projects,
   save,
   touch,
+  nextSaved,
   beginBatch,
   endBatch,
   bumpGeneration,
   holdMatches,
   readPairMatches,
+  placePairs,
+  dropPlaces,
 }) {
   // Camera positions (project CRS) from imported poses, keyed by image **uuid** —
   // the key every preselect step downstream uses (pairId is uuid-based). Poses link
@@ -134,7 +145,7 @@ export function createMatchAll({
   }
 
   // Match again the pairs planBridgeRepair proposes, then log whether the pieces
-  // joined. Pairs never matched before join `pairs`, so the run's totals include them.
+  // joined. Pairs this run had not matched join `pairs`, so its totals include them.
   // `planned`: the plan of this round that a stopped run had made; else `onPlan` gets the
   // new one, for the journal. A round done twice leaves what it left once.
   // `grew`: fewer images outside the main block or hanging on it by a thread.
@@ -142,10 +153,13 @@ export function createMatchAll({
     ready,
     pairs,
     settings,
-    { round, tried, tally, untally, gpuRun, concurrency, canMatch, isCancelled, onPair, planned, onPlan },
+    { round, tried, tally, untally, disown, gpuRun, concurrency, canMatch, isCancelled, onPair, planned, onPlan },
   ) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
+    // The links of the store, as the solve will use them, here and in the passes that detect
+    // photos again: also those of a pair that failed in this run and keeps its earlier matches,
+    // which are valid.
     const entriesOf = () =>
       [...matchStore.value.values()]
         .filter((e) => byUuid.has(e.idA) && byUuid.has(e.idB))
@@ -213,30 +227,32 @@ export function createMatchAll({
     const work = plan.pairs.map(({ idA, idB }) => [byUuid.get(idA), byUuid.get(idB)])
     if (!(await canMatch(work))) return { cancelled: isCancelled() }
     if (!planned) await onPlan(plan)
-    // A pair matched again keeps its first outcome when the retry does worse: matchPair
-    // replaces the entry before it starts, and a weak bridge (the graph's link to its
-    // piece) retried at these gates can be rejected, fail, or be cancelled mid-pair.
-    const before = new Map()
-    const listed = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
+    // A pair matched again keeps its first outcome when the retry does worse: a weak
+    // bridge (the graph's link to its piece) retried at these gates can be rejected. (One
+    // that fails or is cancelled mid-pair keeps it by itself, matchPairOnce.)
+    const before = new Map() // `own`: the first outcome is of this run, not kept from an earlier one
+    const inRun = new Set(pairs.map(([a, b]) => pairId(a.uuid, b.uuid)))
     for (const [a, b] of work) {
       const pid = pairId(a.uuid, b.uuid)
       const known = matchStore.value.get(pid)
-      if (listed.has(pid)) untally(known)
-      else pairs.push([a, b])
+      if (!inRun.has(pid)) pairs.push([a, b])
       if (!known) continue
+      const own = untally(pid, known)
       if (known.status === 'done' && known.inlierCount > 0) {
         const m = await readPairMatches(pid)
-        if (m?.length) before.set(pid, { entry: known, matches: m.slice() })
+        if (m?.length) before.set(pid, { entry: known, matches: m.slice(), own })
       }
     }
     const keepBetter = (pid) => {
       const old = before.get(pid)
       const now = matchStore.value.get(pid)
-      if (!old || !retryIsWorse(now, old.entry)) return
-      if (now?.status === 'done') untally(now)
+      // (Removed meanwhile, it does not come back.)
+      if (!old || !now || !retryIsWorse(now, old.entry)) return
+      if (now.status === 'done') untally(pid, now)
       matchStore.value.set(pid, old.entry)
       holdMatches(pid, old.entry, old.matches)
-      tally(pid, old.entry)
+      if (old.own) tally(pid, old.entry)
+      else disown(pid)
       touch()
     }
     const cache = createDescriptorCache({ pairs: work, budgetBytes: settings.descCacheMiB * 2 ** 20 })
@@ -278,11 +294,68 @@ export function createMatchAll({
     return { joined, grew: loose(after) < loose(plan) && loose(after) > 0 }
   }
 
+  // Detect the photos of `again.groups` again ({ detect: settings, ids }), one group after
+  // another, and match all their pairs again: runs of their own, whose journals are a part of
+  // this run's (`book`). Detecting a photo deletes its pairs, so the journal says from before
+  // the first deletion until the last pair is matched what is still to be done.
+  // → { pairs, failed }: matched, and not; { cancelled }; or { nothing: true } when none could
+  // be matched, which leaves the journal where it is, to match them when the run is continued.
+  async function detectAndMatchAgain(images, settings, requested, again, { book, onDetect, onMatch, shouldCancel }) {
+    const part = {
+      save: (journal) => {
+        again.part = journal
+        return book.save(again)
+      },
+      end: async () => {},
+    }
+    const ids = again.groups.flatMap((g) => g.ids)
+    while (again.at < again.groups.length) {
+      const group = again.groups[again.at]
+      const before = again.groups.slice(0, again.at).reduce((n, g) => n + g.ids.length, 0)
+      const run = await useImagesStore().detectAll(
+        // `_matchAgain`: no "re-match these" per image.
+        { ...group.detect, onlyIds: group.ids, _matchAgain: true, ...budgetWithin(settings) },
+        null,
+        (k, _n, name) => onDetect(before + k, ids.length, name, group),
+        shouldCancel,
+        { resume: again.part, journalAt: part },
+      )
+      if (shouldCancel?.()) return { cancelled: true }
+      if (run?.saved === false) book.lose(run.lastSaved)
+      again.at++
+      again.part = null
+      await book.save(again)
+    }
+    const record = matchRun.value
+    const outcome = await matchAll(
+      images,
+      {
+        ...requested,
+        // `requested` is without the GPU switch: these pairs go where the run's own may go.
+        useGpu: settings.useGpu,
+        ...budgetWithin(settings),
+        onlyIds: ids,
+        gapRedetect: false,
+        turnSearch: false,
+        onlyNewPairs: false,
+      },
+      onMatch,
+      shouldCancel,
+      { resume: again.part, journalAt: part, lostGpu: book.lostGpu },
+    )
+    matchRun.value = record
+    if (shouldCancel?.()) return { cancelled: true }
+    const { matched = 0, failed = 0 } = outcome ?? {}
+    if (outcome?.matched === undefined || (failed && !matched)) return { nothing: true }
+    book.recount()
+    return { pairs: matched, failed }
+  }
+
   // Detect again at full size the photos of the pieces bridge repair left apart, with
   // their partners in the main block (core/features/gapRedetect.js), and match their
   // pairs again: a run of matchAll on them. → the summary kept on the run record, or
   // null when nothing was apart. `span`: the part of the bar this step fills.
-  async function redetectGaps(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function redetectGaps(images, ready, settings, requested, { onProgress, shouldCancel, span, book }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -295,14 +368,20 @@ export function createMatchAll({
       weakCut: settings.bridgeWeakCut,
     }
     const apartNow = () => graphPieces({ imageIds: ids, entries: entriesOf(), opts: pieceOpts })
-    const before = apartNow()
-    const plan = planGapRedetect({
-      pieces: before.pieces,
-      entries: entriesOf(),
-      images: new Map(ready.map((im) => [im.uuid, { detector: im.detector, detectScale: im.detectScale }])),
-      imageCount: ready.length,
-      opts: { maxScale: settings.gapMaxScale, partnerShare: settings.gapPartnerShare, maxShare: settings.gapMaxShare },
-    })
+    const stopped = book.stopped('gap')
+    const plan =
+      stopped?.plan ??
+      planGapRedetect({
+        pieces: apartNow().pieces,
+        entries: entriesOf(),
+        images: new Map(ready.map((im) => [im.uuid, { detector: im.detector, detectScale: im.detectScale }])),
+        imageCount: ready.length,
+        opts: {
+          maxScale: settings.gapMaxScale,
+          partnerShare: settings.gapPartnerShare,
+          maxShare: settings.gapMaxShare,
+        },
+      })
     if (plan.skipped === 'none') return null
     const apart = `${pluralize(plan.apart, 'image')} ${plan.apart === 1 ? 'is' : 'are'} still apart after bridge repair`
     if (plan.skipped) {
@@ -319,12 +398,18 @@ export function createMatchAll({
       return { skipped: plan.skipped, apart: plan.apart }
     }
     const chosen = [...plan.loose, ...plan.partners].map((u) => byUuid.get(u))
-    const detect = {
-      ...gapDetectSettings(chosen, { maxKeypoints: settings.gapMaxKeypoints }),
-      onlyIds: chosen.map((im) => im.id),
-      _matchAgain: true, // its pairs are matched again below: no "re-match these" per image
-      ...budgetWithin(settings),
-    }
+    const again =
+      stopped ??
+      book.begin('gap', chosen, {
+        plan,
+        groups: [
+          {
+            detect: gapDetectSettings(chosen, { maxKeypoints: settings.gapMaxKeypoints }),
+            ids: chosen.map((im) => im.id),
+          },
+        ],
+      })
+    const { detect } = again.groups[0]
     log(
       `${apart}, detected at ${plan.scale.toFixed(2)}× of their size — detecting ` +
         `${pluralize(plan.loose.length, 'image')} again at full size (≤${detect.maxDim} px, tiled, ` +
@@ -337,30 +422,25 @@ export function createMatchAll({
     const t0 = performance.now()
     // Detection is the long part (Starbuck: 18 of 24 minutes); the matching gets the rest.
     const mid = span[0] + 0.7 * (span[1] - span[0])
-    await useImagesStore().detectAll(
-      detect,
-      null,
-      (k, n, name) =>
+    const {
+      pairs: pairsAgain,
+      failed,
+      cancelled,
+      nothing,
+    } = await detectAndMatchAgain(images, settings, requested, again, {
+      book,
+      onDetect: (k, n, name) =>
         onProgress?.(k, n, msg('progress.label.gapDetect', { name }), spanFraction([span[0], mid], k, n), 'gap-detect'),
+      onMatch: (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
       shouldCancel,
-    )
-    if (shouldCancel?.()) return { cancelled: true }
-    const record = matchRun.value
-    await matchAll(
-      images,
-      { ...requested, ...budgetWithin(settings), onlyIds: detect.onlyIds, gapRedetect: false, onlyNewPairs: false },
-      (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
-      shouldCancel,
-    )
-    const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
-    matchRun.value = record
-    if (shouldCancel?.()) return { cancelled: true }
+    })
+    if (cancelled || nothing) return { cancelled, nothing }
     const after = apartNow()
     const left = after.pieces.reduce((n, p) => n + p.ids.length, 0)
     const seconds = (performance.now() - t0) / 1000
     log(
       `After detecting ${pluralize(chosen.length, 'image')} again at full size and matching ` +
-        `${pluralize(pairsAgain, 'pair')} again, ${pluralize(left, 'image')} ${left === 1 ? 'is' : 'are'} still apart ` +
+        `${pluralize(pairsAgain, 'pair')} again${failed ? ` (${en(failed)} failed)` : ''}, ${pluralize(left, 'image')} ${left === 1 ? 'is' : 'are'} still apart ` +
         `(was ${plan.apart}); ${(seconds / 60).toFixed(1)} min`,
       left < plan.apart ? 'info' : 'info',
       'Matching',
@@ -373,6 +453,7 @@ export function createMatchAll({
       maxDim: detect.maxDim,
       maxKeypoints: detect.maxKeypoints,
       pairs: pairsAgain,
+      failed,
       left,
       seconds,
     }
@@ -384,7 +465,7 @@ export function createMatchAll({
   // photo turned a quarter turn or more is detected again turned, with the settings it
   // was detected with, and its pairs are matched again. Rounds repeat while photos
   // join. → the summary kept on the run record, or null when nothing was apart.
-  async function turnPieces(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function turnPieces(images, ready, settings, requested, { onProgress, shouldCancel, span, book }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -402,15 +483,18 @@ export function createMatchAll({
         weakInliers: settings.bridgeWeakInliers,
       })
     const t0 = performance.now()
-    const rounds = []
+    const stopped = book.stopped('turn')
+    const rounds = [...(stopped?.rounds ?? [])]
     const looks = new Map() // uuid → its SIFT look, kept across rounds
     const turnOf = (u) => byUuid.get(u)?.detectSettings?.turn || 0
-    for (let round = 1; round <= settings.turnRounds; round++) {
+    // A round's photos to detect again, by the probes: → { again } (book.begin), { end } when
+    // there is no further round, or { cancelled }.
+    const planRound = async (round) => {
       const pieces = piecesNow()
-      if (!pieces.length) break
+      if (!pieces.length) return { end: true }
       const apart = new Set(pieces.flat())
       const main = ids.filter((u) => !apart.has(u))
-      if (!main.length) break
+      if (!main.length) return { end: true }
       const probes = planTurnProbes({
         pieces,
         main,
@@ -498,7 +582,7 @@ export function createMatchAll({
           'Matching',
         )
         rounds.push({ apart: apart.size, probes: results.length, convincing, turned: 0 })
-        break
+        return { end: true }
       }
       // Detect again with the settings each photo was detected with, turned: one
       // detectAll per (settings, turn) group.
@@ -518,65 +602,53 @@ export function createMatchAll({
         const key = JSON.stringify(detect)
         ;(groups.get(key) ?? groups.set(key, { detect, ids: [] }).get(key)).ids.push(im.id)
       }
-      const turnedIds = [...groups.values()].flatMap((g) => g.ids)
-      const mid = span[0] + 0.7 * (span[1] - span[0])
-      let detected = 0
-      for (const g of groups.values()) {
-        await useImagesStore().detectAll(
-          {
-            ...g.detect,
-            onlyIds: g.ids,
-            _matchAgain: true,
-            ...budgetWithin(settings),
-          },
-          null,
-          (kk, n, name) =>
-            onProgress?.(
-              detected + kk,
-              turnedIds.length,
-              msg('progress.label.turnDetect', { name, turn: g.detect.turn }),
-              spanFraction([span[0] + 0.2 * (span[1] - span[0]), mid], detected + kk, turnedIds.length),
-              'turn-detect',
-            ),
-          shouldCancel,
-        )
-        detected += g.ids.length
-        if (shouldCancel?.()) return { cancelled: true }
+      const turned = [...decided.turns.keys()].map((u) => byUuid.get(u))
+      return {
+        again: book.begin('turn', turned, {
+          round,
+          rounds: [...rounds],
+          numbers: { apart: apart.size, probes: results.length, convincing },
+          groups: [...groups.values()],
+        }),
       }
-      const record = matchRun.value
-      await matchAll(
-        images,
-        {
-          ...requested,
-          ...budgetWithin(settings),
-          onlyIds: turnedIds,
-          gapRedetect: false,
-          turnSearch: false,
-          onlyNewPairs: false,
-        },
-        (kk, n, label, f) => onProgress?.(kk, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
+    }
+    const mid = span[0] + 0.7 * (span[1] - span[0])
+    for (let round = stopped?.round ?? 1; round <= settings.turnRounds; round++) {
+      const planned = round === stopped?.round ? { again: stopped } : await planRound(round)
+      if (planned.cancelled) return { cancelled: true }
+      if (planned.end) break
+      const { again } = planned
+      const { apart } = again.numbers
+      const {
+        pairs: pairsAgain,
+        failed,
+        cancelled,
+        nothing,
+      } = await detectAndMatchAgain(images, settings, requested, again, {
+        book,
+        onDetect: (k, n, name, group) =>
+          onProgress?.(
+            k,
+            n,
+            msg('progress.label.turnDetect', { name, turn: group.detect.turn }),
+            spanFraction([span[0] + 0.2 * (span[1] - span[0]), mid], k, n),
+            'turn-detect',
+          ),
+        onMatch: (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
         shouldCancel,
-      )
-      const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
-      matchRun.value = record
-      if (shouldCancel?.()) return { cancelled: true }
+      })
+      if (cancelled || nothing) return { cancelled, nothing }
+      const turned = again.groups.reduce((n, g) => n + g.ids.length, 0)
       const left = piecesNow().reduce((n, p) => n + p.length, 0)
       log(
-        `After detecting ${pluralize(turnedIds.length, 'image')} again turned and matching ` +
-          `${pluralize(pairsAgain, 'pair')} again, ${pluralize(left, 'image')} ${left === 1 ? 'is' : 'are'} still apart ` +
-          `(was ${apart.size})`,
-        left < apart.size ? 'info' : 'info',
+        `After detecting ${pluralize(turned, 'image')} again turned and matching ` +
+          `${pluralize(pairsAgain, 'pair')} again${failed ? ` (${en(failed)} failed)` : ''}, ${pluralize(left, 'image')} ${left === 1 ? 'is' : 'are'} still apart ` +
+          `(was ${apart})`,
+        left < apart ? 'info' : 'info',
         'Matching',
       )
-      rounds.push({
-        apart: apart.size,
-        probes: results.length,
-        convincing,
-        turned: turnedIds.length,
-        pairs: pairsAgain,
-        left,
-      })
-      if (left >= apart.size) break
+      rounds.push({ ...again.numbers, turned, pairs: pairsAgain, failed, left })
+      if (left >= apart) break
     }
     if (!rounds.length) return null
     return { rounds, seconds: (performance.now() - t0) / 1000 }
@@ -584,6 +656,8 @@ export function createMatchAll({
 
   // `resume`: the journal a dead tab's run left (core/runJournal.js, the Continue prompt on
   // open). The pairs it lists are kept as saved; only the rest are matched.
+  // → { matched, failed } pairs, of a run that went through them all; `unfinished`: it left its
+  // journal, to be continued (repairPhotos).
   async function matchAll(images, settings = {}, onProgress, shouldCancel, options = {}) {
     // The GPU here is brute force and the learned matchers alike.
     return withMemoryStep('match', settings, { gpu: !!settings.useGpu, source: 'Matching' }, (step) =>
@@ -591,7 +665,13 @@ export function createMatchAll({
     )
   }
 
-  async function runMatch(step, images, onProgress, shouldCancel, { resume = null }) {
+  async function runMatch(
+    step,
+    images,
+    onProgress,
+    shouldCancel,
+    { resume = null, journalAt = null, lostGpu = { vramLimit: null } },
+  ) {
     let settings = step.settings
     const tRun = performance.now()
     const requested = journalSettings(structuredClone(toRaw(settings)))
@@ -645,6 +725,69 @@ export function createMatchAll({
     // run here, sent with the first report, the search for similar photos when it runs.
     const runSteps = (retrieval) =>
       matchSteps({ retrieval, rescue: canRescue, bridge: bridgeRounds > 0, gap: gapPossible, turn: turnPossible })
+
+    journalAt ??= journalIn(projects.currentProjectId)
+    const saveJournal = holdingWrites(journalAt.save, settings._holdAt)
+    // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
+    let journalWarned = false
+    const journalFailed = (err) => {
+      if (journalWarned) return
+      journalWarned = true
+      log(
+        `Saving the matching checkpoint failed: ${err?.message ?? err}; a stopped run will start over`,
+        'warn',
+        'Matching',
+      )
+    }
+    // The photos of the run once some were `changed`: one of those can lack its features now.
+    const readyWith = (changed) => {
+      const known = new Set([...ready.map((im) => im.uuid), ...changed])
+      return images.filter((im) => known.has(im.uuid))
+    }
+    // The passes after the run detect some photos again and match them again. They get a key
+    // of their own, without the features of the photos they `changed`.
+    const passesKey = (changed) => {
+      const again = new Set(changed)
+      return journalKey({
+        images: readyWith(changed).map((im) =>
+          again.has(im.uuid) ? [im.uuid] : [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift'],
+        ),
+        settings: requested,
+      })
+    }
+    const passes = {
+      lostGpu,
+      images,
+      settings,
+      requested,
+      saveJournal,
+      journalAt,
+      journalFailed,
+      passesKey,
+      onProgress,
+      shouldCancel,
+    }
+    if (resume?.again && projects.isPersisting) {
+      const { key, changed } = resume.again
+      const verdict = canContinue({ key }, passesKey(changed))
+      if (verdict.ok) {
+        onProgress?.(0, 0, undefined, 0, `${resume.again.pass}-detect`, runSteps(false))
+        const previous = matchRun.value
+        matchRun.value = resume.record ?? null
+        return repairPhotos({
+          ...passes,
+          ready: readyWith(changed),
+          journal: structuredClone(resume),
+          previous,
+          uncounted: resume.uncounted,
+          gapPossible,
+          turnPossible,
+          barAt: 0,
+        })
+      }
+      log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
+      resume = null
+    }
 
     // LightGlue's weights are trained per detector (SIFT, SuperPoint 256-d, DISK and
     // ALIKED 128-d): refuse a mix, which would silently produce garbage.
@@ -867,7 +1010,7 @@ export function createMatchAll({
     }
     if (pairs.length === 0) {
       log('No image pairs to match — it needs 2 or more images with keypoints', 'warn', 'Matching')
-      return
+      return { matched: 0, failed: 0 }
     }
     // A pair that keeps its result (Match only new pairs) reads nothing here.
     const keepsResult = ([a, b]) =>
@@ -978,68 +1121,117 @@ export function createMatchAll({
     // Tally this run's outcomes for the completion summary. Skipped = too few raw
     // matches to bother verifying; rejected = verified but failed the count/ratio
     // gate; matched = kept (with ≥1 inlier).
-    const stats = {
-      matched: 0,
-      weak: 0,
-      rejected: 0,
-      skipped: 0,
-      gated: 0,
-      inliers: 0,
-      ratios: [],
-      degenerate: 0,
-      siblingMerged: 0,
-      siblingAmbiguous: 0,
-      stationary: 0,
-    }
-    // Count an outcome in (`by` 1), or out again (-1): a pair matched again leaves the count of
-    // its outcome before.
-    const count = (entry, by) => {
-      if (entry?.status !== 'done') return
-      stats.stationary += by * (entry.stationaryDropped ?? 0)
-      stats.siblingMerged += by * (entry.siblingMerged ?? 0)
-      stats.siblingAmbiguous += by * (entry.siblingAmbiguous ?? 0)
-      // Order matters: outcome flags are mutually exclusive but explicit (weak/gated/
-      // skipped) so a decoupled raw-skip floor never misclassifies a reject as a skip.
-      if (entry.gated) stats.gated += by
-      else if (entry.skipped) stats.skipped += by
-      else if (entry.weak) stats.weak += by
-      else if (entry.inlierCount > 0) {
-        stats.matched += by
-        stats.inliers += by * entry.inlierCount
-        if (entry.rawCount) {
-          const ratio = entry.inlierCount / entry.rawCount
-          if (by > 0) stats.ratios.push(ratio)
-          else stats.ratios.splice(stats.ratios.indexOf(ratio), 1)
+    const stats = noOutcomes()
+    // Which pairs have an outcome of this run (`settled`), and which failed without one
+    // (`failed`): a pair keeps its earlier matches when it fails, so the store does not
+    // tell. `retried` are those whose first outcome left the counts for a second try.
+    // `worse`: matched again with a worse result than the earlier one, which they keep.
+    const settled = new Set(),
+      failed = new Set(),
+      retried = new Set(),
+      worse = new Set()
+    const tally = (pid, entry) => {
+      // Removed while it was matched: it counts for nothing.
+      if (!matchStore.value.has(pid)) {
+        for (const list of [settled, failed, retried]) list.delete(pid)
+        return
+      }
+      if (entry.status !== 'done') {
+        // A second try that failed: the pair keeps its first outcome, counted again.
+        const first = retried.delete(pid) ? matchStore.value.get(pid) : null
+        if (first?.status === 'done') count(first, 1)
+        else {
+          settled.delete(pid)
+          failed.add(pid)
         }
-        // H/F degeneracy is a per-pair label (planar scene / pure rotation) that no
-        // count or ratio gate acts on, so it only ever reached the debug log — yet the
-        // run-level SHARE is a first-order diagnostic: how much of the graph is planar
-        // or rotation-dominated, where F is not determined. Counted over ACCEPTED
-        // pairs only, because that is the exact population where H ran: `hSkipBelow`
-        // = minMatches skips H below the accept floor, so any other denominator would
-        // dilute the share with pairs that were never evaluated.
-        if (entry.degenerate) stats.degenerate += by
-      } else stats.rejected += by
-    }
-    const tally = (_pid, entry) => count(entry, 1)
-    const untally = (entry) => count(entry, -1)
-    // An entry read back from the project: what it does not keep of its outcome follows from
-    // what it does.
-    const tallyKept = (entry) => {
-      entry.skipped ??=
-        !entry.gated &&
-        !(entry.inlierCount > 0) &&
-        entry.rawCount < Math.min(settings.rawSkipFloor, settings.minMatches)
-      entry.degenerate ??= entry.hfRatio != null && entry.hfRatio >= settings.hfDegenerateRatio
+        return
+      }
+      retried.delete(pid)
+      failed.delete(pid)
+      settled.add(pid)
       count(entry, 1)
+    }
+    // A pair matched again (gate rescue, bridge repair) leaves its first outcome's count first.
+    // → whether it had one of this run
+    const untally = (pid, entry) => {
+      if (entry?.status !== 'done' || !settled.has(pid)) return false
+      retried.add(pid)
+      count(entry, -1)
+      return true
+    }
+    // A pair that keeps an earlier run's matches after all, uncounted (untally): it did worse here.
+    const disown = (pid) => {
+      retried.delete(pid)
+      settled.delete(pid)
+      failed.delete(pid)
+      worse.add(pid)
+    }
+    // Count an outcome in (`by` 1), or out again (-1).
+    const count = (entry, by) => countOutcome(stats, entry, by)
+    const tallyKept = (pid, entry) => tally(pid, completeOutcome(entry, settings))
+
+    // A stopped run continues only on the same images and features, dialog settings and the
+    // pairs they selected.
+    const key = journalKey({
+      images: ready.map((im) => [im.uuid, im.featuresId ?? im.kpCount, im.detector ?? 'sift']),
+      settings: requested,
+      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
+    })
+    let journal = null
+    if (resume && projects.isPersisting) {
+      const verdict = canContinue(resume, key)
+      if (verdict.ok) journal = structuredClone(resume)
+      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
     }
 
     // WebGPU brute-force (Settings ▸ Compute "Use GPU"): one router per run, which
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
     const gpuRequested = !lightglue && !flexglue && !!settings.useGpu
+    const gpuLimits = gpuRequested
+      ? await createGpuRunLimits({
+          useGpu: true,
+          worker: GPU_MATCH_WORKER,
+          log: (msg, level) => log(msg, level, 'Matching'),
+          source: 'Matching',
+        })
+      : null
+    // A continued run keeps the limit its lost device left, and a run inside another that one's.
+    gpuLimits?.keep(journal?.vramLimit)
+    gpuLimits?.keep(lostGpu.vramLimit)
+    if ((lightglue || flexglue) && settings.useGpu && (await hasWebGpu()))
+      sayNoGpuPlan(lightglue ? 'LightGlue' : 'FlexGlue', { log, source: 'Matching' })
+    // The most one image brings to the GPU: stored SIFT is bytes, the others floats.
+    const sift = ready.every((im) => (im.detector ?? 'sift') === 'sift')
+    const largest = {
+      keypoints: ready.reduce((m, im) => Math.max(m, im.kpCount), 0),
+      dim: sift ? 128 : 256,
+      packed: sift,
+    }
+    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
+    // each GPU read on a timer: more pairs in flight, so that it always has work queued.
+    const gpuInFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
+    const ramPlan = (wanted, onGpu) =>
+      matchingConcurrency(ready, {
+        wanted,
+        cacheBytes: settings.descCacheMiB * 2 ** 20,
+        roomBytes: step.ramBytes,
+        orderPairs: onGpu ? pairs.length : 0,
+      })
+    const cacheBudgetBytes = settings.gpuDescCacheMiB * 2 ** 20
+    if (gpuLimits?.limits) {
+      gpuLimits.leave(step.gpuRoom(ramPlan(gpuInFlight, true).bytes))
+      // The worker plans the same: here a measured size is confirmed before it means the CPU.
+      await gpuLimits.plan((limits) => planMatchVram({ ...largest, cacheBytes: cacheBudgetBytes, limits }))
+    }
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
+          limits: gpuLimits.limits,
+          largest,
+          onLoss: (loss) => {
+            gpuLimits.lost(loss)
+            lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
+          },
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
@@ -1047,34 +1239,23 @@ export function createMatchAll({
             cpuMatch: (a, b, o, hooks) => matchDescriptors(a, b, o, { ...hooks, avoidWorker: GPU_MATCH_WORKER }),
           },
           log: (msg, level) => log(msg, level, 'Matching'),
-          cacheBudgetBytes: settings.gpuDescCacheMiB * 2 ** 20,
+          cacheBudgetBytes,
           shouldCancel: () => !!shouldCancel?.(),
         })
       : null
-    // The GPU matches pairs faster than the pool verifies them, and some browsers answer
-    // each GPU read on a timer: keep more pairs in flight so it always has work queued.
-    if (gpuRun) {
-      const inFlight = Math.min(pairs.length, Math.max(concurrency, settings.gpuPairsInFlight ?? 0))
-      if (inFlight > concurrency) {
-        log(
-          `GPU matching: ${en(inFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
-          'info',
-          'Matching',
-        )
-        concurrency = inFlight
-      }
+    reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
+    if (gpuRun && gpuInFlight > concurrency) {
+      log(
+        `GPU matching: ${en(gpuInFlight)} image pairs in flight, so the GPU has work queued while ${en(POOL_SIZE)} CPU workers verify`,
+        'info',
+        'Matching',
+      )
+      concurrency = gpuInFlight
     }
     // A learned matcher's own memory is not known before it runs: it keeps the whole
     // allowance reserved.
     if (!lightglue && !flexglue) {
-      const cacheBytes = settings.descCacheMiB * 2 ** 20
-      const orderPairs = gpuRun ? pairs.length : 0
-      const plan = matchingConcurrency(ready, {
-        wanted: concurrency,
-        cacheBytes,
-        roomBytes: step.ramBytes,
-        orderPairs,
-      })
+      const plan = ramPlan(concurrency, !!gpuRun)
       if (plan.concurrency < concurrency)
         log(
           `${pluralize(plan.concurrency, 'image pair')} at once instead of ${en(concurrency)}, within the memory ` +
@@ -1094,38 +1275,20 @@ export function createMatchAll({
 
     // The run journal (core/runJournal.js): during the pair loop the matches are saved
     // every MATCH_TUNING.journalIntervalMs and the journal lists the pairs that save
-    // holds, so a tab that dies loses at most that much. Keyed by the images and their
-    // features, the dialog's settings and the pairs they selected.
-    const projectId = projects.currentProjectId
-    const saveJournal = holdingWrites((j) => opfs.saveRunJournal(projectId, j), settings._holdAt)
-    // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
-    let journalWarned = false
-    const journalFailed = (err) => {
-      if (journalWarned) return
-      journalWarned = true
-      log(
-        `Saving the matching checkpoint failed: ${err?.message ?? err}; a stopped run will start over`,
-        'warn',
-        'Matching',
-      )
-    }
-    const key = journalKey({
-      images: ready.map((im) => [im.uuid, im.kpCount, im.detector ?? 'sift']),
-      settings: requested,
-      pairs: journalKey(pairs.map(([a, b]) => pairId(a.uuid, b.uuid))),
-    })
-    let journal = null
-    if (resume && projects.isPersisting) {
-      const verdict = canContinue(resume, key)
-      if (verdict.ok) journal = structuredClone(resume)
-      else log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
-    }
+    // holds, so a tab that dies loses at most that much.
     // Pairs a continued run keeps: those its last save held, or all once the loop was done.
     // Only those with a stored result: a pair that errored or was cancelled in flight
-    // has none, whatever an older journal listed, and is matched again.
+    // has none, whatever an older journal listed, and is matched again. One that failed
+    // while an earlier run's matches were in its place is listed (`failed`).
     const isDone = (i) => matchStore.value.get(pairId(pairs[i][0].uuid, pairs[i][1].uuid))?.status === 'done'
+    const failedBefore = new Set(journal?.failed ?? [])
     const kept = new Set(
-      (journal ? (journal.phase === 'pairs' ? journal.done : pairs.map((_, i) => i)) : []).filter(isDone),
+      (journal
+        ? journal.phase === 'pairs'
+          ? journal.done
+          : pairs.map((_, i) => i).filter((i) => !failedBefore.has(i))
+        : []
+      ).filter(isDone),
     )
     // Match only new pairs: a pair with a result keeps it (re-detecting an image removes
     // its pairs' results, so a kept one belongs to the current features).
@@ -1144,8 +1307,18 @@ export function createMatchAll({
         'Matching',
       )
     }
+    // The run's pairs in the order of its list, behind the ones that were in front of them
+    // when it first started: a continued run leaves the store in the order of one that never
+    // stopped. The pairs that bridge repair had added to it come last, as they did then.
+    const listed = pairs.map(([a, b]) => pairId(a.uuid, b.uuid))
+    const added = (journal?.bridge ?? []).flatMap((plan) =>
+      plan.pairs.filter((p) => p.source === 'new').map((p) => pairId(p.idA, p.idB)),
+    )
+    const before = placePairs(listed, journal?.before, added)
+    const places = [...listed, ...added]
     if (projects.isPersisting) {
       journal ??= startJournal({ stage: 'match', key, settings: requested, total: pairs.length, phase: 'pairs' })
+      journal.before = before
       await saveJournal(journal).catch(journalFailed)
     }
     if (kept.size) {
@@ -1157,12 +1330,21 @@ export function createMatchAll({
         )
       for (const i of kept) {
         const [a, b] = pairs[i]
-        const entry = matchStore.value.get(pairId(a.uuid, b.uuid))
-        if (entry) tallyKept(entry)
+        const pid = pairId(a.uuid, b.uuid)
+        const entry = matchStore.value.get(pid)
+        if (entry) tallyKept(pid, entry)
       }
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
     }
+    // A limit a lost device lowers is written at once, past a checkpoint under way.
+    gpuLimits?.keep(journal?.vramLimit, (vramBytes) => {
+      if (!journal) return
+      journal.vramLimit = vramBytes
+      Promise.resolve(checkpointing)
+        .then(() => saveJournal({ ...journal, updatedAt: new Date().toISOString() }))
+        .catch(journalFailed)
+    })
     const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
     const finished = [...kept]
     let lastSaveAt = performance.now(),
@@ -1209,6 +1391,7 @@ export function createMatchAll({
     // once (each matchPair issues its own pool worker calls). Cancellation is cooperative — stop pulling.
     let cursor = 0
     let cancelled = false
+    let committed // the run's matches are on disk
     const drain = async () => {
       while (true) {
         if (cancelled || shouldCancel?.()) {
@@ -1223,9 +1406,9 @@ export function createMatchAll({
         descCache.release(a.uuid)
         descCache.release(b.uuid)
         done++
-        // A pair that errored, or that Cancel cut off, has no saved result: the journal
-        // must not list it, or Continue would skip it.
-        if (isDone(i)) finished.push(i)
+        // A pair that errored, or that Cancel cut off, has no result of this run: the
+        // journal must not list it, or Continue would skip it.
+        if (settled.has(pairId(a.uuid, b.uuid))) finished.push(i)
         progress(done, pairs.length, pairSpan, undefined, 'pairs')
         checkpoint()
       }
@@ -1238,18 +1421,22 @@ export function createMatchAll({
       (settings.subsetGateNearMiss ?? 0) > 0
         ? Math.ceil(settings.subsetGateNearMiss * settings.subsetGateThreshold)
         : Infinity
-    const entryOf = ([a, b]) => matchStore.value.get(pairId(a.uuid, b.uuid))
+    // A pair's outcome of this run, or null: one that failed can have an earlier run's.
+    const outcomeOf = ([a, b]) => {
+      const pid = pairId(a.uuid, b.uuid)
+      return settled.has(pid) ? (matchStore.value.get(pid) ?? null) : null
+    }
     // Whether the gate stopped the pair and the larger test `by` did not see it yet. The
     // rescue's is the larger of the two, so it is done after the near misses' as well.
     const isUntested = (pair, by) => {
-      const { gated, gatedAgain } = entryOf(pair) ?? {}
+      const { gated, gatedAgain } = outcomeOf(pair) ?? {}
       return !!gated && gatedAgain !== 'low' && (by === 'low' || !gatedAgain)
     }
     const planRescue = () => {
       const degree = new Map()
       const bump = (u) => degree.set(u, (degree.get(u) ?? 0) + 1)
       for (const pair of pairs) {
-        const e = entryOf(pair)
+        const e = outcomeOf(pair)
         if (e?.status !== 'done' || e.gated || !(e.inlierCount > 0)) continue
         for (const im of pair) bump(im.uuid)
       }
@@ -1261,7 +1448,7 @@ export function createMatchAll({
         const few = pair.filter(isLow)
         for (const im of few) photos.add(im.uuid)
         if (few.length) plan.low.push(i)
-        else if (isUntested(pair, 'near') && (entryOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
+        else if (isUntested(pair, 'near') && (outcomeOf(pair).gateScore ?? 0) >= nearMin()) plan.near.push(i)
       })
       plan.photos = photos.size
       return plan
@@ -1281,6 +1468,7 @@ export function createMatchAll({
         if (await save()) {
           journal.phase = 'post'
           journal.done = []
+          journal.failed = pairs.flatMap((pair, i) => (outcomeOf(pair) ? [] : [i]))
           journal.rescue = canRescue ? planRescue() : null
           await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
         }
@@ -1308,7 +1496,8 @@ export function createMatchAll({
         const nNear = near.size
         const nLow = Math.max(...plans.map((plan) => plan.photos))
         const before = { matched: stats.matched, weak: stats.weak }
-        stats.gated -= rescue.length // re-tallied by the rescue run
+        // Counted again by the rescue run.
+        for (const pair of rescue) untally(pairId(pair[0].uuid, pair[1].uuid), outcomeOf(pair))
         log(
           `Gate rescue — ${pluralize(nLow, 'image')} under ${pluralize(rescueDegree, 'accepted pair')}; re-testing their ` +
             `${pluralize(rescue.length - nNear, 'gated pair')} on a ${rescueScale}× larger sample` +
@@ -1376,6 +1565,7 @@ export function createMatchAll({
           tried,
           tally,
           untally,
+          disown,
           gpuRun,
           concurrency,
           canMatch,
@@ -1397,16 +1587,24 @@ export function createMatchAll({
       }
     } finally {
       endBatch()
+      dropPlaces(places)
       // Flush matchPair's throttled reactivity so everything reading the store's
       // computeds after the run sees the final state.
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
-      const committed = await save()
-      // A finished run leaves no journal; one that was cancelled, or could not be saved, keeps
-      // it, to continue later.
-      if (journal && committed && !cancelled && !shouldCancel?.())
-        await opfs.deleteRunJournal(projectId, 'match').catch(() => {})
+      committed = await save()
+      // A finished run leaves no journal; one that was cancelled keeps it, to continue later,
+      // and one that could not be saved until it is. The passes below end it where they can
+      // follow.
+      const ended = !cancelled && !shouldCancel?.()
+      if (journal && !gapPossible && !turnPossible && ended)
+        await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
+      // Stopped, it lists what the last save holds, not what the last checkpoint did.
+      if (journal?.phase === 'pairs' && committed && !ended) {
+        journal.done = finished
+        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+      }
       const dc = descCache.stats()
       const kpAfter = kpStats()
       log(
@@ -1430,8 +1628,8 @@ export function createMatchAll({
       verificationMs: 0,
       roundTripMs: 0,
     }
-    for (const [a, b] of pairs) {
-      const t = matchStore.value.get(pairId(a.uuid, b.uuid))?.timing
+    for (const pair of pairs) {
+      const t = outcomeOf(pair)?.timing
       if (t) for (const key of Object.keys(t)) timings[key] += t[key]
     }
     log(
@@ -1444,19 +1642,36 @@ export function createMatchAll({
       'info',
       'Matching',
     )
+    const countPairs = (test) => pairs.reduce((n, [a, b]) => n + (test(pairId(a.uuid, b.uuid)) ? 1 : 0), 0)
     if (cancelled || shouldCancel?.()) {
-      log(`Matching cancelled — ${done}/${pairs.length} done`, 'info', 'Matching')
+      const kept = countPairs((pid) => !settled.has(pid) && matchStore.value.get(pid)?.status === 'done')
+      log(
+        `Matching cancelled — ${done}/${pairs.length} done` +
+          (kept
+            ? `, ${pluralize(kept, 'pair')} not matched again ${kept === 1 ? 'keeps its' : 'keep their'} earlier matches`
+            : ''),
+        'info',
+        'Matching',
+      )
       return
     }
-    const meanRatio = stats.ratios.length ? stats.ratios.reduce((s, r) => s + r, 0) / stats.ratios.length : 0
-    let failed = 0
-    for (const [a, b] of pairs) if (matchStore.value.get(pairId(a.uuid, b.uuid))?.status === 'error') failed++
+    const outcome = { failed: countPairs((pid) => failed.has(pid)) }
+    outcome.matched = pairs.length - outcome.failed
     const closing = matchRunClosing(pairs.length, stats, {
-      failed,
+      failed: outcome.failed,
+      worse: worse.size,
+      keptEarlier: countPairs((pid) => failed.has(pid) && matchStore.value.get(pid)?.status === 'done'),
       seconds: (performance.now() - tRun) / 1000,
       filterStationary: !!settings.filterStationary,
     })
     log(closing.message, closing.level, 'Matching')
+    // Every pair failed: there is no result to describe, and a workflow's next step must
+    // not go on as if there were (matchRun is the output it looks for).
+    // The passes below, which would have ended the journal, have nothing to go on either.
+    if (closing.level === 'error') {
+      if (journal && (gapPossible || turnPossible)) await endSaved(journalAt, journal, committed ? [] : [nextSaved()])
+      return outcome
+    }
     if (stats.siblingMerged || stats.siblingAmbiguous) {
       log(
         `SIFT orientation siblings: ${pluralize(stats.siblingMerged, 'duplicate putative')} merged onto their dominant ` +
@@ -1466,6 +1681,7 @@ export function createMatchAll({
       )
     }
 
+    const previous = matchRun.value
     matchRun.value = {
       timings,
       date: new Date().toISOString(),
@@ -1476,17 +1692,7 @@ export function createMatchAll({
       backend: backendRecord,
       nImages: ready.length,
       nPairs: pairs.length,
-      accepted: stats.matched,
-      weak: stats.weak,
-      rejected: stats.rejected,
-      skipped: stats.skipped,
-      gated: stats.gated,
-      inliers: stats.inliers,
-      meanInlierRatio: meanRatio,
-      // Degenerate count + its denominator travel together: a bare count is unreadable
-      // without knowing how many pairs H was actually evaluated on (accepted pairs).
-      degenerate: stats.degenerate,
-      degenerateOf: stats.matched,
+      ...outcomeCounts(stats),
       // Orientation-sibling canonicalization (core/features/orientationSiblings.js).
       siblingMerged: stats.siblingMerged,
       siblingAmbiguous: stats.siblingAmbiguous,
@@ -1513,24 +1719,131 @@ export function createMatchAll({
         fgDepth: flexglue ? settings.fgDepth : null,
       },
     }
+    if (gapPossible || turnPossible) {
+      const passed = await repairPhotos({
+        ...passes,
+        ready,
+        journal,
+        previous,
+        uncounted: [...matchStore.value.keys()].filter((pid) => !settled.has(pid)),
+        lost: committed ? [] : [nextSaved()],
+        gapPossible,
+        turnPossible,
+        barAt,
+      })
+      return { ...outcome, ...passed }
+    }
+    return outcome
+  }
+
+  // The passes after a run's own pairs that detect photos again: at full size, then turned.
+  // They go on in the run's journal, which ends with them. `journal.again`: the pass under
+  // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
+  // continues from it. `lost`: what is not on disk (promises of the moment it is): the journal
+  // stays as it is until then. `lostGpu`: the GPU memory that lost devices left the run and
+  // those inside it ({ vramLimit }). `previous`: the record of the run before this one, which stays
+  // when a pass matches nothing or is cancelled: the run is not finished then, and a workflow must
+  // not go on. `uncounted`: the pairs of the store without an outcome of this run, which failed (and
+  // can have earlier matches) or were not in its list; undefined in the journal of an earlier build.
+  // → { unfinished: true } when a pass matched nothing.
+  async function repairPhotos({
+    images,
+    ready,
+    settings,
+    requested,
+    journal,
+    saveJournal,
+    journalAt,
+    journalFailed,
+    passesKey,
+    lost = [],
+    previous,
+    uncounted,
+    lostGpu,
+    gapPossible,
+    turnPossible,
+    barAt,
+    onProgress,
+    shouldCancel,
+  }) {
+    lostGpu.vramLimit ??= journal?.vramLimit ?? null
+    const stopped = journal?.again ?? null
+    let changed = stopped?.changed ?? []
+    const book = {
+      lostGpu,
+      stopped: (pass) => (stopped?.pass === pass ? stopped : null),
+      begin(pass, photos, plan) {
+        changed = [...new Set([...changed, ...photos.map((im) => im.uuid)])]
+        return { pass, ...plan, changed, key: passesKey(changed), at: 0, part: null }
+      },
+      async save(again) {
+        if (!journal || lost.length) return
+        const { vramLimit } = lostGpu
+        Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value), uncounted })
+        if (vramLimit) journal.vramLimit = vramLimit
+        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+      },
+      lose(until) {
+        lost.push(until)
+      },
+      // The counts of the run's record, once pairs were matched again: of every pair of a photo
+      // detected again, as all of those are new, and of the others without the `uncounted`. (A
+      // failed pair is not in a project that was opened again: the number of pairs does not go
+      // down.)
+      recount() {
+        if (!uncounted) return
+        const again = new Set(changed)
+        const without = new Set(uncounted)
+        let n = 0
+        const stats = noOutcomes()
+        for (const [pid, entry] of matchStore.value) {
+          if (without.has(pid) && !again.has(entry.idA) && !again.has(entry.idB)) continue
+          n++
+          if (entry.status === 'done') countOutcome(stats, completeOutcome(entry, settings), 1)
+        }
+        const record = matchRun.value
+        matchRun.value = { ...record, ...outcomeCounts(stats), nPairs: Math.max(n, record?.nPairs ?? 0) }
+      },
+    }
+    const unfinished = () => {
+      matchRun.value = previous
+      log(
+        'The pairs of the photos detected again could not be matched: the run is not finished, and can be continued',
+        'error',
+        'Matching',
+      )
+      return { unfinished: true }
+    }
     // What is left of the bar: halves when both later passes can run.
     const gapSpan = [barAt, turnPossible ? barAt + (1 - barAt) / 2 : 1]
-    if (gapPossible) {
-      const gap = await redetectGaps(images, ready, settings, requested, {
-        onProgress,
-        shouldCancel,
-        span: gapSpan,
-      })
+    const options = { onProgress, shouldCancel, book }
+    if (stopped ? stopped.pass === 'gap' : gapPossible) {
+      const gap = await redetectGaps(images, ready, settings, requested, { ...options, span: gapSpan })
+      if (gap?.nothing) return unfinished()
       if (gap) matchRun.value = { ...matchRun.value, gapRedetect: gap }
     }
-    if (turnPossible) {
+    if (turnPossible && !shouldCancel?.()) {
       const turned = await turnPieces(images, ready, settings, requested, {
-        onProgress,
-        shouldCancel,
+        ...options,
         span: [gapPossible ? gapSpan[1] : barAt, 1],
       })
+      if (turned?.nothing) return unfinished()
       if (turned) matchRun.value = { ...matchRun.value, turnSearch: turned }
     }
+    if (shouldCancel?.()) {
+      matchRun.value = previous
+      return
+    }
+    if (!journal) return
+    if (!(await save())) lost.push(nextSaved())
+    await endSaved(journalAt, journal, lost)
+  }
+
+  // The end of a run whose results may not all be on disk: a journal left behind after a Retry
+  // would do the run again, over what came after it. Not waited for, when it is for a Retry.
+  async function endSaved(journalAt, journal, lost) {
+    const ended = Promise.all(lost).then(() => journalAt.end(journal).catch(() => {}))
+    if (!lost.length) await ended
   }
 
   return { positionsByUuid, footprintRingsByUuid, matchAll }

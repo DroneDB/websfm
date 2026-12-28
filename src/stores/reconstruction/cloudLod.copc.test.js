@@ -12,7 +12,7 @@ vi.mock('../../utils/opfs.js', () => ({
   lodDir: vi.fn(async () => dir),
   lodBuildLock: (name) => `lod-build:${name}`,
   pruneLodFiles: vi.fn(async (pid, keep) => {
-    pruned.push([...keep])
+    pruned.push([...keep()])
     return 0
   }),
   loadLodFile: vi.fn(async (pid, name) => new Blob([name])),

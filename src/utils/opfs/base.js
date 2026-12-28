@@ -38,32 +38,56 @@ export async function readJson(dir, filename) {
  * to `<stem>.unreadable.json` beside it (keptAs, the name, or null when even its bytes
  * could not be read), so a store that goes on without it cannot write over the only copy.
  */
-export async function readJsonDocument(dir, filename, { tries = 3, waitMs = 250 } = {}) {
-  let error = null
-  for (let k = 0; k < tries; k++) {
-    if (k) await new Promise((r) => setTimeout(r, waitMs))
-    let fh
-    try {
-      fh = await dir.getFileHandle(filename)
-    } catch (e) {
-      if (e?.name === 'NotFoundError') return { data: null }
-      error = e
-      continue
-    }
-    try {
-      return { data: JSON.parse(await (await fh.getFile()).text()) }
-    } catch (e) {
-      error = e
-    }
-  }
-  const keptAs = filename.replace(/\.json$/i, '') + '.unreadable.json'
+export async function readJsonDocument(dir, filename, retries) {
+  const read = await tryReadJson(dir, filename, retries)
+  if (!read.error) return read
+  const { error } = read
+  const keptAs = unreadableName(filename)
   try {
     const bytes = await (await (await dir.getFileHandle(filename)).getFile()).arrayBuffer()
+    // The file may have been let go since the last attempt: then it is read, not set aside.
+    try {
+      return { data: JSON.parse(new TextDecoder().decode(bytes)) }
+    } catch {
+      /* its content is damaged */
+    }
     await writeBin(dir, keptAs, bytes)
     return { data: null, error, keptAs }
   } catch {
     return { data: null, error, keptAs: null }
   }
+}
+
+/** The name an unreadable document's bytes are kept under (readJsonDocument). */
+export const unreadableName = (filename) => filename.replace(/\.json$/i, '') + '.unreadable.json'
+
+// → { data } (null when the file is missing) or { error }, after `tries` attempts.
+async function tryReadJson(dir, filename, { tries = 3, waitMs = 250 } = {}) {
+  let error = null
+  for (let k = 0; k < tries; k++) {
+    if (k) await new Promise((r) => setTimeout(r, waitMs))
+    try {
+      const text = await (await (await dir.getFileHandle(filename)).getFile()).text()
+      // Created by a tab that died before its first write: there is none yet.
+      return { data: text ? JSON.parse(text) : null }
+    } catch (e) {
+      if (e?.name === 'NotFoundError') return { data: null }
+      error = e
+    }
+  }
+  return { error }
+}
+
+/**
+ * A JSON file that is read to be written again, or whose absence means "none yet": null
+ * only when it is missing. One that is there but cannot be read, after a few attempts,
+ * throws (a SyntaxError when its content is damaged), so no caller takes it for missing
+ * and writes over it.
+ */
+export async function readJsonStrict(dir, filename, retries) {
+  const { data, error } = await tryReadJson(dir, filename, retries)
+  if (error) throw error
+  return data
 }
 
 // ── Serialized writes ─────────────────────────────────────────────────────────
@@ -136,9 +160,20 @@ export async function writeFileIn(dir, filename, data, { append = false } = {}) 
         throw error
       }
     } catch (error) {
+      await dropEmpty(dir, filename)
       throw isStorageFull(error) || (await outOfSpace(data)) ? storageFullError(filename, error) : error
     }
   })
+}
+
+// A file is created before its first write, so one that failed leaves it empty: a reader would
+// take it for data where there is none yet.
+async function dropEmpty(dir, filename) {
+  try {
+    if (!(await (await dir.getFileHandle(filename)).getFile()).size) await dir.removeEntry(filename)
+  } catch {
+    // Not there, or not to be removed: the error to report is the write's.
+  }
 }
 
 // Out of space: the browser's quota for this site (OPFS), or the disk under it or
@@ -165,8 +200,8 @@ async function outOfSpace(data) {
 function storageFullError(filename, cause) {
   if (cause?.storageFull) return cause
   const err = new Error(
-    'Storage is full: the browser or the disk refused to save project data. Free space (delete ' +
-      'projects you no longer need, or Project settings… ▸ Clear derived data), or move this project to a folder on ' +
+    'Storage is full: the browser or the disk refused to save project data. Free space (Other ▸ Delete ' +
+      'Intermediates, delete projects you no longer need, or Project settings… ▸ Clear derived data), or move this project to a folder on ' +
       `disk, then run the step again. (${filename})`,
   )
   err.name = 'QuotaExceededError'

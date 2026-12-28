@@ -62,6 +62,10 @@ export default {
   clipTooLarge:
     'Der Zuschnitt umfasst {w, number}×{h, number} px des Orthofotos; ein Zuschnitt fasst höchstens {max, number} px. Schneiden Sie einen kleineren Bereich zu oder exportieren Sie das COG und schneiden Sie es in einem GIS zu',
   colmapMissing: 'Keine COLMAP-Datenbank und kein vollständiges Sparse-Modell gefunden',
+  rasterListLost:
+    'Die Liste der Referenzraster war beschädigt oder ist nicht mehr da, deshalb werden die Raster daraus nicht angezeigt. Ihre Dateien bleiben im Projekt: „Dateien prüfen“ in den Projekteinstellungen nennt sie. Importieren Sie die Raster erneut, um sie wieder zu haben.',
+  rasterListUnreadable:
+    'Die Liste der Referenzraster ist vorhanden, kann aber nicht gelesen werden. Sie wird deshalb nicht geändert, und die Dateien bleiben erhalten. Schließen Sie, was die Datei festhalten könnte (ein Synchronisierungsprogramm), und versuchen Sie das Speichern erneut oder öffnen Sie das Projekt noch einmal.',
   projectOpenElsewhere:
     'Dieses Projekt ist bereits in einem anderen Tab geöffnet. Schließen Sie es dort, bevor Sie es hier öffnen.',
   findGcpsLocal:

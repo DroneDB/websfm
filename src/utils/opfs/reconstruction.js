@@ -4,6 +4,7 @@ import { writeBinaryDocument, readBinaryDocument } from '../binaryDocument.js'
 import { mapConcurrent } from '../concurrency.js'
 import { ifLockFree } from '../heldLock.js'
 import { getProjectDir, getRoot, getSubDir, readBin, removeFileIn, writeBin, writeJson } from './base.js'
+import { lodFileNames } from '../../core/lod/cloudSource.js'
 import { RECONSTRUCTION_DIR, RECONSTRUCTION_DOCUMENT } from '../../core/projectLayout.js'
 
 // reconstruction/ in the project folder (core/projectLayout.js).
@@ -61,27 +62,27 @@ const RECON_BIN_KEYS = [
   'pairCheck',
 ]
 
+// The store tracks the save (utils/persistence.js): only it can do a failed one again, as
+// `reuse` can name files that a later save has collected.
 export async function saveReconstruction(projectId, data) {
-  return trackPersistence('saveReconstruction:' + String(projectId), async () => {
-    return persistenceLock(`reconstruction:${projectId}`, async () => {
-      const dir = await reconDir(projectId, true)
-      const { clouds = [], ...rest } = data
-      const meta = { ...rest, version: 3, clouds: [] }
-      const buffers = {}
-      for (const c of clouds) {
-        const { buffers: cloudBuffers, reuse, ...cmeta } = c
-        meta.clouds.push(cmeta)
-        for (const key of RECON_BIN_KEYS) {
-          if (reuse?.[key]) buffers[`${c.id}.${key}`] = { reuse: reuse[key] }
-          else if (cloudBuffers?.[key]) buffers[`${c.id}.${key}`] = cloudBuffers[key]
-        }
+  return persistenceLock(`reconstruction:${projectId}`, async () => {
+    const dir = await reconDir(projectId, true)
+    const { clouds = [], ...rest } = data
+    const meta = { ...rest, version: 3, clouds: [] }
+    const buffers = {}
+    for (const c of clouds) {
+      const { buffers: cloudBuffers, reuse, ...cmeta } = c
+      meta.clouds.push(cmeta)
+      for (const key of RECON_BIN_KEYS) {
+        if (reuse?.[key]) buffers[`${c.id}.${key}`] = { reuse: reuse[key] }
+        else if (cloudBuffers?.[key]) buffers[`${c.id}.${key}`] = cloudBuffers[key]
       }
-      const res = await writeBinaryDocument(dir, DOC, meta, buffers, { writeJson, writeBin })
-      if (res.stale) {
-        return { ok: false, stale: [...new Set(res.stale.map((k) => k.slice(0, k.lastIndexOf('.'))))] }
-      }
-      return { ok: true, files: filesByCloud(res.files) }
-    })
+    }
+    const res = await writeBinaryDocument(dir, DOC, meta, buffers, { writeJson, writeBin })
+    if (res.stale) {
+      return { ok: false, stale: [...new Set(res.stale.map((k) => k.slice(0, k.lastIndexOf('.'))))] }
+    }
+    return { ok: true, files: filesByCloud(res.files) }
   })
 }
 
@@ -205,16 +206,36 @@ export async function removeLodBuildFiles(projectId, name) {
   await Promise.all(files.map(([dir, entry]) => dir.removeEntry(entry, { recursive: true }).catch(() => {})))
 }
 
-// Remove every octree file not named in `keepNames`, and the temporary folders (tmp/,
-// shared by every tab of the origin) of builds no tab is running: a build holds its
-// lodBuildLock, which the browser lets go of when its tab closes. Without Web Locks,
-// tmp/ goes whole unless this tab is `building`.
-export async function pruneLodFiles(projectId, keepNames, { building = false } = {}) {
+// The octree files that the saved document names; null when it is not there or cannot be
+// read. Then nothing is known of what it named, and every octree stays: one can be the only
+// copy of a cloud's points.
+async function savedLodFiles(projectId) {
+  try {
+    const dir = await reconDir(projectId)
+    const doc = JSON.parse(await (await (await dir.getFileHandle(DOC)).getFile()).text())
+    return (doc.clouds ?? []).flatMap((c) => (c.lod ? lodFileNames(c.lod) : []))
+  } catch {
+    return null
+  }
+}
+
+// Remove every octree file named neither in `kept()` nor in the saved document (whose
+// last save may have failed, and a cloud can have nothing else), and the temporary
+// folders (tmp/, shared by every tab of the origin) of builds no tab is running: a build
+// holds its lodBuildLock, which the browser lets go of when its tab closes. Without Web
+// Locks, tmp/ goes whole unless this tab is `building`.
+// `kept` is asked once the files are listed: what a build writes meanwhile is not on the
+// list, and a build that had written some is named by then.
+export async function pruneLodFiles(projectId, kept, { building = false } = {}) {
   return trackPersistence('pruneLodFiles:' + String(projectId), async () => {
     const dir = await getSubDir(projectId, 'lod')
-    const stale = []
-    for await (const name of dir.keys())
-      if (/\.(lod|hier)$|\.copc\.laz$/.test(name) && !keepNames.has(name)) stale.push(name)
+    const saved = await savedLodFiles(projectId)
+    const listed = []
+    for await (const name of dir.keys()) listed.push(name)
+    const names = kept()
+    const stale = saved
+      ? listed.filter((name) => /\.(lod|hier)$|\.copc\.laz$/.test(name) && !names.has(name) && !saved.includes(name))
+      : []
     for (const name of stale) await removeFileIn(dir, name)
     let tmp = null
     try {

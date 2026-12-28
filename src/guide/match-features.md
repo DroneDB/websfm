@@ -113,7 +113,8 @@ faster. Footprints are approximate, so keep a margin.
 Pairs that already have a result keep it, and only the others are matched: after adding
 photos, only the new ones are matched with the rest. A pair that only the quick first
 test stopped can be tested once more. Turn it off to match every pair
-again with these settings. Then run [Sparse Reconstruction](guide:sparse-reconstruction)
+again with these settings; a pair that fails, or that Cancel leaves out, keeps its
+earlier result. Then run [Sparse Reconstruction](guide:sparse-reconstruction)
 with **Add to the model**.
 
 <!-- hub:omit -->
@@ -263,6 +264,9 @@ card, typically 10–100× faster with the same matches. The first pair is check
 against the CPU, and the run falls back to the CPU on any disagreement or error.
 Geometric verification stays on the CPU. With fast GPU matching, consider turning the
 subset gate off.
+On a graphics card with little memory, fewer descriptors stay on it at a time, which costs
+time but gives the same matches. If the browser loses the graphics card, matching goes on
+with a new connection and half its memory.
 
 ## Read the timing report
 After matching, the log gives wall time and the summed time of each stage (loading,

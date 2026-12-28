@@ -1,6 +1,8 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
+import { limitAfterLoss } from '../../core/vramPlan.js'
+import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
 // run, created only when the user enabled the GPU (Settings ▸ Compute) and the
@@ -25,6 +27,9 @@ import { indexPairs } from '../../core/features/descriptorCache.js'
 //     Subset-gate samples are per image too (pairMatch.js gateSample), cached under
 //     `<uuid>@gate<size>`. The worker is told the order of the pairs (setPairOrder), so
 //     a full cache drops what is used furthest ahead.
+//   • A LOST DEVICE: the run begins again on a new one with half the GPU memory
+//     (core/vramPlan.js limitAfterLoss), and the pairs it cost are matched there. After a
+//     second loss soon after, its pairs fall back as after any GPU error.
 //
 // `client` is injected (computeClient in the app, a fake in tests):
 //   { begin(opts), gpuMatch(args, hooks), end(opts), cpuMatch(descA, descB, opts, hooks) }
@@ -60,13 +65,28 @@ export async function createGpuMatchRun({
   cacheBudgetBytes,
   runId = newRunId(),
   shouldCancel = () => false,
+  // Of gpuStep.js, with the largest image of the run (matchGpu.js beginGpuMatchRun) and
+  // what hears of a lost device.
+  limits = null,
+  largest = null,
+  onLoss = () => {},
+  now = Date.now,
 }) {
-  let init
-  try {
-    init = await client.begin({ runId, cacheBudgetBytes })
-  } catch (err) {
-    init = { ok: false, reason: err?.message ?? String(err) }
+  let vramBytes = limits?.vramBytes ?? null
+  let lastLossAt = limits?.lastLossAt ?? null
+  const begin = async () => {
+    try {
+      return await client.begin({
+        runId,
+        cacheBudgetBytes,
+        ...(vramBytes && { vramBytes }),
+        ...(largest && { largest }),
+      })
+    } catch (err) {
+      return { ok: false, reason: err?.message ?? String(err) }
+    }
   }
+  let init = await begin()
   if (!init?.ok) {
     log(
       `The GPU is not available (${init?.reason ?? 'no reason given'}): nearest neighbours are matched on the CPU (WASM)`,
@@ -84,6 +104,11 @@ export async function createGpuMatchRun({
       'Verification stays on WASM.',
     'info',
   )
+  if (init.plannedBytes)
+    log(
+      `GPU matching: planned GPU memory ${formatBytes(init.plannedBytes)}, largest buffer ${formatBytes(init.bufferBytes)}`,
+      'info',
+    )
 
   const sent = new Set()
   const gates = { full: null, gate: null }
@@ -98,8 +123,70 @@ export async function createGpuMatchRun({
   // A pair list not yet sent: it goes with the next GPU call.
   let order = null
   // `pairs`: image records, in the order the run takes them.
+  // The last list's pairs, for a run begun again: the client gives a sent index away.
+  let lastPairs = null
   const setPairOrder = (pairs) => {
+    lastPairs = pairs
     order = indexPairs(pairs)
+  }
+
+  // A lost device: the run begun again on a new one. Calls of the lost run share that
+  // (`generation` counts the runs begun again); false: no new run, the pairs fall back.
+  let generation = 0
+  let restarting = null
+  let gaveUp = false
+  const restart = async (reason) => {
+    const at = now()
+    const next = limitAfterLoss({
+      limitBytes: vramBytes,
+      plannedBytes: init.plannedBytes,
+      atLeastBytes: limits?.atLeastBytes,
+      lastLossAt,
+      now: at,
+    })
+    lastLossAt = at
+    onLoss({ at, vramBytes: next })
+    if (next == null) return false
+    vramBytes = next
+    log(
+      `The GPU device was lost (${reason}): matching goes on on a new one, within ${formatBytes(next)} of GPU memory`,
+      'warn',
+    )
+    await client.end({ runId }).catch(() => null)
+    init = await begin()
+    if (!init?.ok) return false
+    sent.clear()
+    order = lastPairs && indexPairs(lastPairs)
+    generation++
+    return true
+  }
+  const recover = async (of, reason) => {
+    if (of !== generation) return true
+    if (gaveUp) return false
+    restarting ??= restart(reason).finally(() => (restarting = null))
+    const again = await restarting
+    gaveUp ||= !again
+    return again
+  }
+
+  // `send()` on the GPU, once more on the new run where the one it ran on was lost.
+  async function onGpu(send) {
+    for (let tries = 0; ; tries++) {
+      if (restarting) await restarting
+      checkCancel()
+      const of = generation
+      let res
+      try {
+        res = await send()
+      } catch (err) {
+        // A call of a run that was ended to begin again: once more on the new one.
+        if (tries || (of === generation && !restarting)) throw err
+        continue
+      }
+      if (!res?.lost) return res
+      // Recovered before the tries are counted, so that a second loss is heard of too.
+      if (!(await recover(of, res.lost)) || tries) throw new Error(res.lost)
+    }
   }
 
   const disable = (reason) => {
@@ -165,19 +252,21 @@ export async function createGpuMatchRun({
       try {
         const base = { runId, idA, idB, dim, ratioThreshold, crossCheck }
         const needsBuf = (id) => id == null || !sent.has(id)
-        const first = {
-          ...base,
-          descA: needsBuf(idA) ? descA : null,
-          descB: needsBuf(idB) ? descB : null,
-          ...(order && { order }),
-        }
-        order = null
-        res = await client.gpuMatch(first, hooks)
-        if (res?.needs) {
+        res = await onGpu(async () => {
+          const first = {
+            ...base,
+            descA: needsBuf(idA) ? descA : null,
+            descB: needsBuf(idB) ? descB : null,
+            ...(order && { order }),
+          }
+          order = null
+          const answer = await client.gpuMatch(first, hooks)
+          if (!answer?.needs) return answer
           resends++
-          res = await client.gpuMatch({ ...base, descA, descB }, hooks)
-          if (res?.needs) throw new Error(`descriptor cache miss after resend (${res.needs.join(', ')})`)
-        }
+          const second = await client.gpuMatch({ ...base, descA, descB }, hooks)
+          if (second?.needs) throw new Error(`descriptor cache miss after resend (${second.needs.join(', ')})`)
+          return second
+        })
         if (idA != null) sent.add(idA)
         if (idB != null) sent.add(idB)
         errorsInARow = 0
@@ -289,5 +378,5 @@ export async function createGpuMatchRun({
     }
   }
 
-  return { setPairOrder, match, finish }
+  return { plannedBytes: init.plannedBytes, setPairOrder, match, finish }
 }

@@ -17,7 +17,7 @@ import {
   resampleGrey,
   resampleGreyMarked,
 } from '../../core/products/undistort.js'
-import { rgbaToGray } from '../../core/dense/mvs.js'
+import { rgbaToGray, scaleK } from '../../core/dense/mvs.js'
 import { scaleAxes } from '../../core/sfm/geometry.js'
 import { depthColor } from '../../core/products/colormap.js'
 import { createMemLedger, keptPhotoBytes } from '../../core/dense/memBudget.js'
@@ -288,6 +288,31 @@ export async function prepareRaster(rasterize, { url, maxDim, meta, mask }) {
   if (fid) held.fid = fid
   return { r: held, mask: lut, gray, ms }
 }
+
+// The reference of one depth map as PatchMatch reads it, from its camera (`im`) and its
+// prepared raster (prepareRaster).
+export const referenceView = (im, { r, gray }) => ({
+  gray,
+  width: r.width,
+  height: r.height,
+  K: scaleK(paddedK(im.K, r), gridScale(r)),
+  cam: { R: im.R, t: im.t },
+})
+
+// A source of it. Source masks (film frame / fiducials) must be excluded from the ZNCC
+// match, not just from the reference's own depth: otherwise a reference pixel finds a
+// spurious low-cost match against a neighbour's high-contrast border, leaking those edges
+// into the depth map. The mask is on the raster's grid (moved as the raster was: the film
+// scan→canonical warp, or the plain distortion map; a widened fisheye canvas also excludes
+// its pixels off the photo).
+export const sourceView = (im, { r, gray, mask }) => ({
+  gray,
+  w: r.width,
+  h: r.height,
+  K: scaleK(paddedK(im.K, r), gridScale(r)),
+  cam: { R: im.R, t: im.t },
+  mask,
+})
 
 // What a first pass keeps of its prepared photos for the geometric pass over the same
 // photos, so that it decodes none of them again: the grey plane and the mask (the

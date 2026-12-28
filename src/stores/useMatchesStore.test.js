@@ -1,4 +1,4 @@
-import { beforeEach, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useProjectsStore } from './useProjectsStore.js'
 import { useMatchesStore } from './useMatchesStore.js'
@@ -7,6 +7,7 @@ import * as opfs from '../utils/opfs.js'
 import { useLog } from '../composables/useLog.js'
 import { useModelsStore } from './useModelsStore.js'
 import * as ort from '../core/features/ort.js'
+import { memoryDir, memoryPath } from '../utils/testing/memoryFs.js'
 import * as workers from '../workers/computeClient.js'
 import { packMatchDocument, toMatchArray } from '../core/features/matchStorage.js'
 import { keypointsFromObjects as K } from '../core/features/keypoints.js'
@@ -39,7 +40,9 @@ const commit = (entries) => {
 const asIndex = (disk) => ({ meta: disk.meta, buffers: disk.buffers, files: {}, matchesFile: disk.buffers.matches })
 const u32 = async (blob) => [...new Uint32Array(await blob.arrayBuffer())]
 
-it.each(['rejected', 'cancelled', 'missing'])('does not resurrect old matches after %s rematching', async (outcome) => {
+// The store and the saved document always agree on which result a pair has: the new one
+// once there is one, the earlier one while there is not (a failed or cancelled rematch).
+it.each(['rejected', 'cancelled', 'missing'])('a pair matched again: %s', async (outcome) => {
   // The one packed match document (core/features/matchStorage.js), holding the old a–b result.
   let disk = commit(
     new Map([
@@ -50,7 +53,9 @@ it.each(['rejected', 'cancelled', 'missing'])('does not resurrect old matches af
     ]),
   )
   vi.spyOn(opfs, 'saveMatchDocument').mockImplementation(async (_project, meta, buffers) => {
-    disk = { meta, buffers }
+    // A column named by its earlier file is not written again (binaryDocument.js).
+    const written = Object.entries(buffers).map(([key, v]) => [key, 'reuse' in Object(v) ? disk.buffers[key] : v])
+    disk = { meta, buffers: Object.fromEntries(written) }
     return { files: {} }
   })
   vi.spyOn(opfs, 'loadDescriptors').mockResolvedValue(outcome === 'missing' ? null : new Float32Array(128))
@@ -59,6 +64,7 @@ it.each(['rejected', 'cancelled', 'missing'])('does not resurrect old matches af
   if (outcome === 'cancelled') match.mockRejectedValue(new Error('Cancelled'))
   else match.mockResolvedValue({ matches: [] })
   const store = useMatchesStore()
+  await store.restore({ projectId: 'match-test' })
   await store.matchPair(image('a'), image('b'), { subsetGate: false })
   if (outcome === 'rejected') {
     // A rejected pair is kept, as tried, with no matches: the old ones are gone from disk at once.
@@ -67,10 +73,57 @@ it.each(['rejected', 'cancelled', 'missing'])('does not resurrect old matches af
     await store.restore({ projectId: 'match-test' })
     expect(store.getMatch('a', 'b')).toMatchObject({ status: 'done', inlierCount: 0, nMatches: 0 })
   } else {
-    expect(disk.meta.count).toBe(0) // the superseded pair is gone from disk at once
+    expect(store.getMatch('a', 'b')).toMatchObject({ status: 'done', inlierCount: 1 })
+    expect(disk.meta.count).toBe(1)
     await store.restore({ projectId: 'match-test' })
-    expect(store.getMatch('a', 'b')).toBeNull()
+    expect(store.getMatch('a', 'b')).toMatchObject({ status: 'done', inlierCount: 1, nMatches: 1 })
+    expect([...(await store.readPairMatches('a--b'))]).toEqual([0, 0])
   }
+})
+
+describe('saved matches that cannot be read', () => {
+  // The real document in an in-memory project folder, held by another program at open.
+  let dir, store
+  const pair = (idA, idB) => ({
+    idA,
+    idB,
+    rawCount: 1,
+    inlierCount: 1,
+    matches: toMatchArray([[0, 0]]),
+    F: null,
+    status: 'done',
+  })
+  beforeEach(async () => {
+    const project = memoryDir('match-test')
+    opfs.setProjectRoot('match-test', project)
+    dir = await memoryPath(project, 'matches')
+    const { meta, buffers } = commit(new Map([['a--b', pair('a', 'b')]]))
+    await opfs.saveMatchDocument('match-test', meta, buffers)
+    dir.locked.add('matches.json')
+    store = useMatchesStore()
+    await store.restore({ projectId: 'match-test' })
+  })
+  afterEach(() => opfs.clearProjectRoot('match-test'))
+
+  it('stay on disk, whatever is saved without new matches, and read at the next open', async () => {
+    expect(useLog().entries.value.some((l) => l.level === 'error' && /left on disk unchanged/.test(l.message))).toBe(
+      true,
+    )
+    dir.locked.clear()
+    vi.spyOn(opfs, 'loadDescriptors').mockResolvedValue(null) // a run that matches nothing
+    await store.matchPair(image('a'), image('c'), { subsetGate: false })
+    await store.restore({ projectId: 'match-test' })
+    expect(store.getMatch('a', 'b')).toMatchObject({ inlierCount: 1, nMatches: 1 })
+  })
+
+  it('are replaced by the first new match', async () => {
+    dir.locked.clear()
+    vi.spyOn(opfs, 'loadDescriptors').mockResolvedValue(new Float32Array(128))
+    vi.spyOn(workers, 'matchDescriptors').mockResolvedValue({ matches: [] })
+    await store.matchPair(image('a'), image('c'), { subsetGate: false })
+    await store.restore({ projectId: 'match-test' })
+    expect([...store.matchStore.keys()]).toEqual(['a--c'])
+  })
 })
 
 it("posts only the putatives' packed coordinates to verification", async () => {
@@ -575,4 +628,105 @@ it('asks FlexGlue for no descriptors, which it does not read', async () => {
   const match = vi.spyOn(workers, 'matchFlexGlue').mockResolvedValue({ matches: [] })
   await store.matchAll(imgs, { matcher: 'flexglue', repairSplits: false }, () => {}, never)
   expect(match).toHaveBeenCalledTimes(3)
+})
+
+// Matching every pair again (Match only new pairs off) over a matched project.
+describe('a second run over matched pairs', () => {
+  let store, imgs, journals, fail, cancel
+  const line = (level) =>
+    useLog()
+      .entries.value.filter((l) => l.source === 'Matching' && l.level === level)
+      .at(-1)
+  const run = (opts) =>
+    store.matchAll(
+      imgs,
+      { strategy: 'exhaustive', subsetGate: false, _journalMs: 0 },
+      () => {},
+      () => cancel,
+      opts,
+    )
+  const inliers = () => Object.fromEntries([...store.matchStore].map(([pid, e]) => [pid, e.inlierCount]))
+  beforeEach(async () => {
+    vi.spyOn(opfs, 'saveMatchDocument').mockResolvedValue({ files: {} })
+    vi.spyOn(opfs, 'deleteRunJournal').mockResolvedValue()
+    journals = []
+    vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (_p, j) => journals.push(structuredClone(j)))
+    const kps = (dx) => Array.from({ length: 50 }, (_, i) => ({ x: i * 10 + dx, y: (i * 7) % 300, nx: 0, ny: 0 }))
+    imgs = ['a', 'b', 'c'].map((u, k) => ({ ...withKeypoints(u, kps(k)), name: `${u}.jpg` }))
+    const rows = (k) => Float32Array.from({ length: 50 * 128 }, (_, i) => (i % 128 === k ? 1 : 0))
+    vi.spyOn(opfs, 'loadDescriptors').mockImplementation(async (_p, uuid) => rows('abc'.indexOf(uuid)))
+    let n = 20
+    fail = () => false
+    cancel = false
+    vi.spyOn(workers, 'matchDescriptors').mockImplementation(async (dA, dB) => {
+      const pid = [dA, dB]
+        .map((d) => 'abc'[[0, 1, 2].find((k) => d[k] > 0)])
+        .sort()
+        .join('--')
+      if (fail(pid)) throw new Error(cancel ? 'matching cancelled' : 'worker lost')
+      return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })) }
+    })
+    vi.spyOn(workers, 'verifyPointPairs').mockImplementation(async (ptsA) => ({
+      F: [
+        [0, -0.3, 0.2],
+        [0.4, 0, -1.1],
+        [-0.25, 0.9, 0.05],
+      ],
+      inlierMask: new Float32Array(ptsA.length / 2).fill(1),
+      inlierCount: ptsA.length / 2,
+      hInlierCount: 0,
+    }))
+    store = useMatchesStore()
+    await run()
+    expect(inliers()).toEqual({ 'a--b': 20, 'a--c': 20, 'b--c': 20 })
+    n = 30
+    journals.length = 0
+  })
+
+  it('a pair that fails keeps its earlier matches, and the run says so', async () => {
+    fail = (pid) => pid === 'a--c'
+    await run()
+    expect(inliers()).toEqual({ 'a--b': 30, 'a--c': 20, 'b--c': 30 })
+    expect(store.residentPairMatches('a--c')).toHaveLength(40)
+    expect(store.matchRun).toMatchObject({ nPairs: 3, accepted: 2, inliers: 60 })
+    expect(line('success').message).toMatch(/2 accepted.*1 failed \(1 with their earlier matches/)
+    // The journal does not take the kept result for this run's, in either phase.
+    const failedAt = 1 // a–c, the second of the exhaustive pairs
+    for (const j of journals.filter((x) => x.phase === 'pairs')) expect(j.done).not.toContain(failedAt)
+    const post = journals.find((j) => j.phase === 'post')
+    expect(post.failed).toEqual([failedAt])
+    fail = () => false
+    workers.matchDescriptors.mockClear()
+    await run({ resume: post })
+    expect(workers.matchDescriptors).toHaveBeenCalledTimes(1)
+    expect(inliers()).toEqual({ 'a--b': 30, 'a--c': 30, 'b--c': 30 })
+  })
+
+  it('a run in which every pair fails changes nothing and closes as an error', async () => {
+    fail = () => true
+    const summary = store.matchRun
+    await run()
+    expect(store.matchRun).toBe(summary) // no output for a workflow to go on with
+    expect(inliers()).toEqual({ 'a--b': 20, 'a--c': 20, 'b--c': 20 })
+    expect(line('error').message).toMatch(/none of the 3 pairs could be matched.*earlier matches of 3 pairs are kept/)
+  })
+
+  it('a cancelled run leaves the pairs it did not match as they were', async () => {
+    fail = () => (cancel = true)
+    await run()
+    expect(inliers()).toEqual({ 'a--b': 20, 'a--c': 20, 'b--c': 20 })
+    const said = useLog()
+      .entries.value.filter((l) => l.source === 'Matching')
+      .map((l) => l.message)
+    expect(said.some((text) => /3 pairs not matched again keep their earlier matches/.test(text))).toBe(true)
+  })
+
+  it('a photo whose features change meanwhile does not get the old features’ matches back', async () => {
+    fail = (pid) => {
+      if (pid === 'a--c') store.matchStore.delete(pid)
+      return false
+    }
+    await run()
+    expect(inliers()).toEqual({ 'a--b': 30, 'b--c': 30 })
+  })
 })

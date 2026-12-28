@@ -98,6 +98,37 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  // The device is lost under the calls `lostAt`.
+  it.each([
+    ['begins again within half the memory, and matches the pairs the loss cost there', [2, 3], 2, 0, [500]],
+    ['begins no third run after a second loss soon after', [2, 3, 4, 5], 2, 2, [500, null]],
+  ])('%s', async (_, lostAt, begins, fallbacks, limits) => {
+    const onLoss = vi.fn()
+    const { client, calls } = fakeClient({
+      gpu: (args, n) => {
+        // As the app's client does, a pair list is given away with its call.
+        if (args.order) structuredClone(args.order.pairs, { transfer: [args.order.pairs.buffer] })
+        return lostAt.includes(n) ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }
+      },
+    })
+    const run = await createGpuMatchRun({
+      client,
+      log: vi.fn(),
+      cacheBudgetBytes: 2 ** 30,
+      limits: { vramBytes: 1000 },
+      onLoss,
+    })
+    run.setPairOrder([[{ uuid: 'a' }, { uuid: 'b' }]])
+    await run.match(D, D, opts())
+    await Promise.all([run.match(D, D, opts()), run.match(D, D, opts())])
+    expect(client.begin).toHaveBeenCalledTimes(begins)
+    expect(client.begin.mock.calls.at(-1)[0].vramBytes).toBe(500)
+    expect(onLoss.mock.calls.map(([l]) => l.vramBytes)).toEqual(limits)
+    // The new device has nothing cached: the descriptors and the pair list go again.
+    expect(calls[3]).toMatchObject({ descA: D, order: { ids: ['a', 'b'] } })
+    expect((await run.finish()).fallbacks).toBe(fallbacks)
+  })
+
   it('sends a pair list with the one next GPU call', async () => {
     const { client, calls } = fakeClient()
     const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30 })

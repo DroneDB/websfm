@@ -98,6 +98,13 @@ test('Sparse Model, Depth Maps, Dense Cloud and DEM run from their dialogs with 
   await dialog.locator('#maxDim').fill('320')
   await dialog.getByRole('button', { name: 'Build Depth Maps' }).click()
   await expect.poll(() => lastCall(page, 'computeDepthMaps').then((c) => c?.maxDim)).toBe(320)
+  // Without a GPU the maps run on the processor: the run says why, the method and the
+  // time, and waits for Start.
+  const start = page.getByRole('dialog', { name: 'Depth maps will run on the processor' })
+  await expect(start).toContainText(/offers no graphics card.*Method: Fast\. Estimated time: (about|at least) /, {
+    timeout: 120_000,
+  })
+  await start.getByRole('button', { name: 'Start' }).click()
   await succeeded(page, /depth maps?/i)
   await setCoarse(null)
   const depthLog = await page.evaluate(async () => {

@@ -64,6 +64,7 @@ export default {
     packing: 'Punkte werden gepackt…',
     joiningTiles: 'Kacheln werden zusammengefügt…',
     timingDepth: 'Die Geschwindigkeit von Grafikkarte und Prozessor wird gemessen…',
+    timingMaps: 'Es wird gemessen, wie schnell dieser Computer Tiefenkarten rechnet…',
     facePhotos: 'Es wird ermittelt, welche Fotos jede Fläche sehen…',
     facePick: 'Ein Foto je Fläche wird gewählt…',
     decimating: 'Dezimierung',

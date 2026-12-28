@@ -25,6 +25,10 @@ largest, sharpest view while keeping neighbours on the same photo, since every c
 of photo is a seam. Triangles that face away from every photo are handled by **Faces no
 photo sees**.
 
+With **Use GPU** on (Settings ▸ Compute), the graphics card can find what each photo
+sees. It then holds one copy of the mesh for each worker, and fewer where its memory is
+small; a mesh too large for it is checked on the CPU.
+
 ## Use masks
 <!-- param: useMasks default: On -->
 Leaves out the pixels [image masks](guide:masks) exclude, so people, vehicles or sky

@@ -20,7 +20,7 @@ import { pairCheckVerdicts } from '../core/sfm/pairAgreement.js'
 export function useWorkspaceState() {
   const imagesStore = useImagesStore()
   const { images, selectedId, keypointReadyImages } = storeToRefs(imagesStore)
-  const { matchStore } = storeToRefs(useMatchesStore())
+  const { matchStore, matching } = storeToRefs(useMatchesStore())
   const { sets: vectorSets, footprintSet } = storeToRefs(useFootprintsStore())
   const { sensors } = storeToRefs(useSensorsStore())
   const { poses } = storeToRefs(usePosesStore())
@@ -206,8 +206,11 @@ export function useWorkspaceState() {
   })
 
   // Sidebar summary of the pairwise match store (core/eval/usedMatches.js). The used
-  // counts walk every track, so they are read only once a model exists.
-  const matchStats = computed(() => matchPairStats(matchStore.value, hasSparse.value ? usedCountsByPair.value : null))
+  // counts walk every track, so they are read only once a model exists. `matching`: a run goes on.
+  const matchStats = computed(() => {
+    const stats = matchPairStats(matchStore.value, hasSparse.value ? usedCountsByPair.value : null)
+    return { ...stats, matching: matching.value || stats.running > 0 }
+  })
 
   return {
     detectedMaxKeypoints,

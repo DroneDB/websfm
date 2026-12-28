@@ -62,6 +62,7 @@ export function createIngest({
   activeImports,
   images,
   isPersisting,
+  keepFiles,
   log,
   markComputePending,
   pendingWorkCount,
@@ -216,7 +217,10 @@ export function createIngest({
       // Import ▸ Project into this project (stores/projectMerge.js): the photo keeps its
       // uuid, sensor and label from the other project, so its features, matches and
       // marks need no renumbering.
-      if (given?.uuid) item.uuid = given.uuid
+      if (given?.uuid) {
+        item.uuid = given.uuid
+        keepFiles(item.uuid)
+      }
       // Where it came from, set before anything is saved (composables/useProjectMerge.js
       // originOf).
       if (given?.origin) Object.assign(item, given.origin)

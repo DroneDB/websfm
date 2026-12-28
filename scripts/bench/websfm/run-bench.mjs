@@ -35,7 +35,9 @@
 // a build of the octree; the bench's own work waits for the end), openProject (the .websfm
 // that a first stage `openproject` opens; no photo is then added), input ({ set, stage,
 // version, … }: the frozen input that file is, ../inputs/), photoVariant ({ include, exclude, reversePairs }), exportCameras,
-// exportPairs, exportDepthMaps, exportMesh (files for the scorers).
+// exportPairs, exportDepthMaps, exportMesh (files for the scorers), flags (debug flags by
+// group, set before the app starts), crashGpu (a pattern: the first log line that matches it
+// ends the GPU process, to see a lost device).
 //
 // Exit code: 0 done, 3 wrong backend, 1 anything else.
 import { chromium, firefox } from 'playwright'
@@ -455,6 +457,12 @@ try {
     if (off) localStorage.setItem('websfm.compute.useGpu', 'false')
     else localStorage.removeItem('websfm.compute.useGpu')
   }, cfg.gpu === false)
+  // `flags`: debug flags by group, as Debug ▸ Flags keeps them after a reload
+  // ({ "compute": { "gpuBindingMiB": 128 } }); without the key none are kept.
+  await page.addInitScript(
+    (text) => (text ? localStorage.setItem('websfm.flags.v1', text) : localStorage.removeItem('websfm.flags.v1')),
+    cfg.flags ? JSON.stringify({ keep: true, overrides: cfg.flags }) : null,
+  )
   await page.addInitScript((on) => (window.__benchMeasureGpu = on), measureGpu)
   // Worker heap per SfM segment: closed by the solver's `stage "…" took` and
   // `memory mark "…"` debug lines (sfm.js), reported with each recon stage.
@@ -542,6 +550,10 @@ try {
       watchdog.timers.push(t)
     })
   watchdog.timers = []
+  // `crashGpu`: the first log line matching this pattern ends the browser's GPU process,
+  // once, which every WebGPU device sees as a loss.
+  let crashGpu = cfg.crashGpu ? new RegExp(cfg.crashGpu) : null
+  const gpuSession = crashGpu ? await browser.newCDPSession(page) : null
   page.on('console', (msg) => {
     const text = msg.text()
     if (text.startsWith('@@LOG ')) {
@@ -555,6 +567,11 @@ try {
       }
       logOut.write(fmt(e) + '\n')
       if (!quiet.test(e.message) && e.level !== 'debug') console.log(fmt(e))
+      if (crashGpu?.test(e.message)) {
+        crashGpu = null
+        console.log('== crashGpu: ending the GPU process')
+        gpuSession.send('Browser.crashGpuProcess').catch((err) => logError(`crashGpu failed: ${err.message}`))
+      }
       if (e.level === 'error') logError(e.message)
       // Which saved depth maps the stage keeps, for its record.
       const maps = currentStage?.stage === 'depth' && keptMapsInLine(e.message)

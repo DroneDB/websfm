@@ -1,50 +1,67 @@
-// Dense Stage A's backend: WebGPU or the CPU (WASM) for the depth maps, chosen per run
-// from the request, the device and what this session measured on it, and made ready
-// before the first map (the GPU shader compiled, or the CPU threads started). Moved from
-// workers/ops/dense.js (R2).
+// Dense Stage A's backend: WebGPU or the CPU (WASM) for the depth maps, as the run asks
+// (the page decides which: stores/reconstruction/depthChoice.js), made ready before the
+// first map (the GPU shader compiled, or the CPU threads started), and left for the CPU
+// when the GPU cannot go on. Moved from workers/ops/dense.js (R2).
 
 import { startThreadPool } from '../../core/sfm/reconstruction.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { computeDepthMapGPU, prepareDepthMapGPU } from '../gpu/depthMapGpu.js'
-import { depthMapForImage, geomDepthMapForImage } from '../../core/dense/mvs.js'
-import { probeGivesUp } from '../../core/dense/gpuProbe.js'
+import { checkFirstPassSize, depthMapForImage, geomDepthMapForImage } from '../../core/dense/mvs.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { msg } from '../../core/i18n/msg.js'
 
-// Depth maps: GPU or CPU, as measured on a slow GPU (the probe in depthMaps below), per
-// device for the life of this worker: a Full run's second pass and later runs start on
-// the faster. 'broken': the GPU check on a first map failed (its cost is not the CPU's),
-// so they run on the CPU too. GPUDevice → 'cpu' | 'gpu' | 'broken'.
-export const gpuVerdict = new WeakMap()
-// Thrown by the GPU-or-CPU comparison's CPU map when it cannot win (the probe in depthMaps).
-export const PROBE_LOST = Symbol('probe lost')
+// Devices whose matching cost on a first map was not the CPU's (a broken kernel or
+// driver): their depth maps run on the CPU for the life of this worker.
+export const gpuBroken = new WeakSet()
+
+/** The threads each map on the CPU may use: the threaded build's pool, all cores but one. */
+export const depthThreads = (settings) =>
+  (settings.cpuDepthThreads ?? DENSE_TUNING.cpuDepthThreads)
+    ? Math.max(1, (globalThis.navigator?.hardwareConcurrency ?? 2) - 1)
+    : 0
+
+// A line about a failure of the GPU: the page logs it as one that a problem report lists.
+export const fallback = (emit, text) => emit('fallback', [text, 'warn'])
+
+// The rest of the run goes on on the CPU; the page is told once, with the cause.
+export function leaveGpu(bk, cause, emit) {
+  bk.backend = undefined
+  if (bk.left) return
+  bk.left = cause
+  emit('leftGpu', [cause])
+}
 
 // The backend a run starts on, logged: `backend` the GPU depth-map function or undefined
-// (the WASM default), `gpuDevice` the device the verdicts are kept for, and what the
-// run changes: `gpuFallbacks` (times it left the GPU), `probe`, `gpuMaps`.
-export async function chooseDepthBackend(settings, emit) {
-  // Backend selection: opt into the (experimental) WebGPU path with settings.useGpu;
-  // anything that prevents it (no WebGPU, no adapter) silently keeps the WASM path.
+// (the WASM default), `gpuDevice` the device a broken GPU is kept for, `limits` that device's,
+// and what the run
+// changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
+// `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
+// `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
+// timed for the page.
+export async function chooseDepthBackend(settings, emit, leftGpu = null) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
-  let backend
-  let gpuDevice = null
-  if (settings.useGpu && isGpuAvailable()) {
-    const state = await ensureDevice()
-    if (state && gpuVerdict.get(state.device) === 'cpu') {
-      emit('log', [
-        'Depth maps: the CPU was measured faster than this GPU earlier in this session — running on the CPU',
-        'info',
-        'Dense',
-      ])
-    } else if (state && gpuVerdict.get(state.device) === 'broken') {
-      emit('log', [
+  const bk = {
+    backend: undefined,
+    gpuDevice: null,
+    limits: null,
+    gpuFallbacks: 0,
+    gpuMaps: 0,
+    byGpu: 0,
+    left: leftGpu,
+    timed: false,
+  }
+  if (settings.useGpu) {
+    const state = isGpuAvailable() ? await ensureDevice() : null
+    if (state && gpuBroken.has(state.device)) {
+      fallback(
+        emit,
         "Depth maps: this GPU's matching cost differed from the CPU's earlier in this session — running on the CPU",
-        'warn',
-        'Dense',
-      ])
+      )
+      leaveGpu(bk, 'gpu-check', emit)
     } else if (state) {
-      backend = computeDepthMapGPU
-      gpuDevice = state.device
+      bk.backend = computeDepthMapGPU
+      bk.gpuDevice = state.device
+      bk.limits = state.limits
       const id = [
         ...new Set([state.info?.vendor, state.info?.architecture || state.info?.description].filter(Boolean)),
       ].join(' ')
@@ -55,12 +72,13 @@ export async function chooseDepthBackend(settings, emit) {
         'Dense',
       ])
     } else {
-      emit('log', ['Depth maps: GPU requested but no adapter — using WASM (CPU)', 'warn', 'Dense'])
+      fallback(emit, 'Depth maps: GPU requested but no adapter — using WASM (CPU)')
+      leaveGpu(bk, 'no-adapter', emit)
     }
   }
-  if (!backend) emit('log', ['Depth maps: backend = WASM (CPU)', 'info', 'Dense'])
+  if (!bk.backend) emit('log', ['Depth maps: backend = WASM (CPU)', 'info', 'Dense'])
   // The run's backend state; depthMapOnBackend updates it map by map.
-  return { backend, gpuDevice, gpuFallbacks: 0, probe: null, gpuMaps: 0 }
+  return bk
 }
 
 // Make the backend ready before the first map: compile the GPU shader and measure the
@@ -83,11 +101,7 @@ export async function warmUpDepthBackend({ backend, cpuThreads, total, emit }) {
         'Dense',
       ])
     } catch (err) {
-      emit('log', [
-        `Depth maps: the GPU shader did not compile (${err?.message ?? err}) — running on the CPU (WASM)`,
-        'warn',
-        'Dense',
-      ])
+      fallback(emit, `Depth maps: the GPU shader did not compile (${err?.message ?? err}) — running on the CPU (WASM)`)
       shaderOk = false
     }
   }
@@ -126,58 +140,54 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
     if (err?.deviceLost) bk.losses = lossesBefore + 1
   }
   const retry = bk.gpuErrorsInRow < GPU_ERRORS_IN_A_ROW
-  emit('log', [
-    `Depth maps: GPU error on ${img.name} (${err?.message ?? err}) — this map on the CPU (WASM); ` +
+  // The report's line names no photo; the console's debug line does.
+  emit('log', [`Depth maps: ${img.name} computed again on the CPU`, 'debug', 'Dense'])
+  fallback(
+    emit,
+    `Depth maps: GPU error on one map (${err?.message ?? err}) — this map on the CPU (WASM); ` +
       (retry
         ? 'the next tries the GPU again'
         : `${GPU_ERRORS_IN_A_ROW} maps in a row failed on the GPU, so the rest of the run stays on the CPU, which is slower`),
-    'warn',
-    'Dense',
-  ])
-  if (!retry) bk.backend = undefined
+  )
+  if (!retry) leaveGpu(bk, err?.deviceLost ? 'device-lost' : 'gpu-errors', emit)
 }
 
 // One depth map on the run's backend (`bk`, chooseDepthBackend), with its fallbacks: a
-// GPU error computes it again on the CPU (gpuErrorOn), a failed GPU check computes it
-// again on the CPU and keeps the rest of the run there, and on a slow GPU the probe computes one map on the CPU to compare (the CPU
-// map gives up once it cannot win). `job` is the map: its frame and sources, the hooks for
-// its log and progress, `settingsFor(backend)` its settings on either backend, and
-// `geomInputs` (the geometric pass: its first-pass planes and the sources' depths).
-// → { dm, imgMs }; `bk` carries what changed for the next map.
+// GPU error computes it again on the CPU (gpuErrorOn), and a failed GPU check computes it
+// again on the CPU and keeps the rest of the run there. `job` is the map: its frame and
+// sources, the hooks for its log and progress, `settingsFor(backend)` its settings on
+// either backend, and `geomInputs` (the geometric pass: its first-pass planes and the
+// sources' depths). `lost(err)`: the device was lost, true when this map is computed again,
+// within the lower limit of a new plan (depthVram.js); its settings then carry that plan
+// (`gpuPlan`). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
+// for the next map. The first map that ran wholly on the CPU of a run that left the GPU is
+// timed for the page.
 export async function depthMapOnBackend(bk, job) {
-  const { k, total, img, ref, sources, sparsePos, srcUuids, settingsFor, logHooks, geomInputs } = job
-  const { canProbe, settings, emit } = job
-  if (bk.probe) bk.backend = undefined
+  const { k, img, ref, sources, sparsePos, settingsFor, logHooks, geomInputs, emit } = job
   const tImg = performance.now()
   const errorsBefore = bk.gpuFallbacks,
     lossesBefore = bk.losses ?? 0
-  // The probe's CPU map gives up after a pyramid level once it cannot win
-  // (core/dense/gpuProbe.js) against what the GPU would take for this map, from its
-  // time per pixel and source view.
-  const gpuMapMs = bk.probe ? bk.probe.gpuMsPerUnit * ref.width * ref.height * Math.max(1, srcUuids.length) : 0
-  let probeCourseMs = 0
-  const probeHooks = (h) => ({
-    ...h,
-    onProgress: (f) => {
-      const ms = performance.now() - tImg
-      probeCourseMs = ms / Math.max(f, 1e-6)
-      if (probeGivesUp(ms, f, gpuMapMs, settings.gpuProbeGiveUp)) throw PROBE_LOST
-      h.onProgress?.(f)
-    },
-  })
   // The backend this map starts on: another map under way may change `bk.backend`.
   const gpuRan = bk.backend
   // Validate the GPU cost kernel against the CPU reference on the first image only.
   const hooks = { ...logHooks, validate: gpuRan && k === 0 }
   let ds = settingsFor(gpuRan)
+  // Each call of the map on the GPU says which plan it was made in (depthMapGpu.js).
+  const { gpuPlan } = ds
+  const onGpu = gpuRan && ((gray, w, h, K, srcs, opts) => gpuRan(gray, w, h, K, srcs, { ...opts, plan: gpuPlan }))
   let dm
   let gpuFailed = false // this map failed on the GPU (gpuErrorOn)
+  // Ends: a second loss soon after is no reason to go on, and each other halves the limit.
+  const again = (err) => !!err?.deviceLost && !!job.lost?.(err)
   if (geomInputs) {
     const { ph, srcDepth } = await geomInputs()
+    // Before either kernel: planes of another size are no error of the GPU.
+    if (ph) checkFirstPassSize(ref, sources, ph, srcDepth)
     try {
-      dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, gpuRan) : null
+      dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, onGpu) : null
     } catch (err) {
       if (!gpuRan) throw err
+      if (again(err)) return depthMapOnBackend(bk, job)
       gpuErrorOn(bk, img, err, emit, lossesBefore)
       gpuFailed = true
       ds = settingsFor(undefined)
@@ -185,51 +195,36 @@ export async function depthMapOnBackend(bk, job) {
     }
   } else
     try {
-      dm = await depthMapForImage(ref, sources, sparsePos, ds, gpuRan, bk.probe ? probeHooks(hooks) : hooks)
+      dm = await depthMapForImage(ref, sources, sparsePos, ds, onGpu, hooks)
     } catch (err) {
-      if (err === PROBE_LOST) {
-        // The CPU cannot win: this map, and the rest, on the GPU.
-        emit('log', [
-          `Depth maps: the CPU was on course to take ${(probeCourseMs / 1000).toFixed(0)} s for this map, ` +
-            `the GPU ${(gpuMapMs / 1000).toFixed(1)} s — the rest stay on the GPU`,
-          'info',
-          'Dense',
-        ])
-        bk.backend = bk.probe.gpu
-        if (bk.gpuDevice) gpuVerdict.set(bk.gpuDevice, 'gpu')
-        bk.probe = null
-        ds = settingsFor(bk.backend)
-        dm = await depthMapForImage(ref, sources, sparsePos, ds, bk.backend, hooks)
-      } else if (gpuRan) {
-        // A GPU failure mid-run must not abort the whole batch: this map again on the
-        // CPU, and the next on the GPU again (gpuErrorOn).
-        gpuErrorOn(bk, img, err, emit, lossesBefore)
-        gpuFailed = true
-        // Keep streaming the coarse-to-fine plan log on the retry (validate no
-        // longer applies once we've dropped off the GPU path).
-        ds = settingsFor(undefined)
-        dm = await depthMapForImage(ref, sources, sparsePos, ds, undefined, {
-          onLog: hooks.onLog,
-          onProgress: hooks.onProgress,
-        })
-      } else {
-        throw err
-      }
+      if (!gpuRan) throw err
+      if (again(err)) return depthMapOnBackend(bk, job)
+      // A GPU failure mid-run must not abort the whole batch: this map again on the
+      // CPU, and the next on the GPU again (gpuErrorOn).
+      gpuErrorOn(bk, img, err, emit, lossesBefore)
+      gpuFailed = true
+      // Keep streaming the coarse-to-fine plan log on the retry (validate no
+      // longer applies once we've dropped off the GPU path).
+      ds = settingsFor(undefined)
+      dm = await depthMapForImage(ref, sources, sparsePos, ds, undefined, {
+        onLog: hooks.onLog,
+        onProgress: hooks.onProgress,
+      })
     }
   // The GPU check on the run's first map (depthMapForImage hooks.validate): a GPU whose
   // cost is not the Rust cost of the same planes (DENSE_TUNING.gpuCheckMax) computes
   // something else, a broken kernel or driver. This map again, the rest of the run and
-  // later runs in this session on the CPU (gpuVerdict).
+  // later runs in this session on the CPU (gpuBroken).
   if (bk.backend && dm?.gpuCheck && !dm.gpuCheck.ok) {
-    emit('log', [
-      `Depth maps: the GPU's matching cost differs from the CPU's on ${img.name} ` +
+    gpuFailed = true
+    fallback(
+      emit,
+      `Depth maps: the GPU's matching cost differs from the CPU's on the first map ` +
         `(median ${dm.gpuCheck.median.toExponential(1)}) — this run continues on the CPU (WASM), which is slower`,
-      'warn',
-      'Dense',
-    ])
-    bk.backend = undefined
+    )
+    leaveGpu(bk, 'gpu-check', emit)
     bk.gpuFallbacks++
-    if (bk.gpuDevice) gpuVerdict.set(bk.gpuDevice, 'broken')
+    if (bk.gpuDevice) gpuBroken.add(bk.gpuDevice)
     ds = settingsFor(bk.backend)
     dm = await depthMapForImage(ref, sources, sparsePos, ds, bk.backend, {
       onLog: hooks.onLog,
@@ -239,41 +234,14 @@ export async function depthMapOnBackend(bk, job) {
   // A map the GPU finished ends a run of GPU errors, unless one came while it ran.
   if (gpuRan && bk.backend && dm && !gpuFailed && bk.gpuFallbacks === errorsBefore) bk.gpuErrorsInRow = 0
   const imgMs = performance.now() - tImg
-  {
-    // Time per pixel and source view: the two maps compared see different images.
-    const nSrcHere = Math.max(1, srcUuids.length)
-    const units = ref.width * ref.height * nSrcHere
-    const perMp = (msPerUnit) => ((msPerUnit * 1e6 * nSrcHere) / 1000).toFixed(1)
-    if (bk.probe) {
-      const cpuMsPerUnit = imgMs / units
-      const cpuWins = cpuMsPerUnit < bk.probe.gpuMsPerUnit
-      emit('log', [
-        `Depth maps: the GPU took ${perMp(bk.probe.gpuMsPerUnit)} s per megapixel, the CPU ${perMp(cpuMsPerUnit)} s — ` +
-          `${cpuWins ? 'the rest run on the CPU' : 'the rest stay on the GPU'}`,
-        cpuWins ? 'warn' : 'info',
-        'Dense',
-      ])
-      if (cpuWins) bk.gpuFallbacks++
-      else bk.backend = bk.probe.gpu
-      if (bk.gpuDevice) gpuVerdict.set(bk.gpuDevice, cpuWins ? 'cpu' : 'gpu')
-      bk.probe = null
-    } else if (bk.backend) {
-      bk.gpuMaps++
-      if (
-        canProbe &&
-        bk.gpuMaps === 2 &&
-        !gpuVerdict.has(bk.gpuDevice) &&
-        total - k > 2 &&
-        imgMs > (settings.gpuProbeMs ?? DENSE_TUNING.gpuProbeMs)
-      ) {
-        emit('log', [
-          `Depth maps: a map took ${(imgMs / 1000).toFixed(1)} s on the GPU — the next is computed on the CPU to compare`,
-          'info',
-          'Dense',
-        ])
-        bk.probe = { gpuMsPerUnit: imgMs / units, gpu: bk.backend }
-      }
-    }
+  if (gpuRan && bk.backend) bk.gpuMaps++
+  const gpu = !!gpuRan && !gpuFailed && !!dm
+  if (gpu) bk.byGpu = (bk.byGpu ?? 0) + 1
+  if (bk.left && !bk.timed && !gpuRan && dm) {
+    bk.timed = true
+    // Units of depth-map work each second (core/dense/depthDecision.js).
+    const units = ref.width * ref.height * sources.length * (geomInputs ? DENSE_TUNING.geomPassShare : 1)
+    emit('cpuRate', [(1000 * units) / Math.max(imgMs, 1)])
   }
-  return { dm, imgMs }
+  return { dm, imgMs, gpu }
 }

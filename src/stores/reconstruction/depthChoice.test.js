@@ -17,13 +17,15 @@ const work = () => ({ units: 10_000, maps: 10, workers: 1, split: false, equalRe
 let build = 0
 
 /** A choice with `rates` units a second as what each processor measures (null: its unit
- *  passes the time limit). → the choice and what was measured, e.g. 'full gpu'. */
+ *  passes the time limit; an error: it fails). → the choice and what was measured, e.g.
+ *  'full gpu'. */
 async function choose({ selected = 'auto', useGpu = true, rates = {}, engine = `e${build}` } = {}) {
   const measured = []
   const measure = async (method, processor) => {
     const side = processor === GPU ? 'gpu' : 'cpu'
     measured.push(`${method} ${side}`)
     const rate = rates[side]
+    if (rate instanceof Error) throw rate
     return rate === null
       ? { ms: 10_000, done: false, failed: null, units: 100 }
       : { ms: 1000, done: true, failed: null, units: rate }
@@ -72,6 +74,26 @@ describe('chooseDepthRun', () => {
       { selected: 'full', useGpu: false, rates: { cpu: 5 } },
       ['full', CPU, REASONS.noGpu, ['full cpu']],
     ],
+    [
+      'a GPU over its time limit: Auto takes Fast on the CPU, for the same reason to the end',
+      { rates: { gpu: null, cpu: 5 } },
+      ['fast', CPU, REASONS.onlyRate, ['full gpu', 'full cpu', 'fast cpu']],
+    ],
+    [
+      'a GPU that fails: Auto takes Fast on the CPU, not Full there',
+      { rates: { gpu: new Error('no device'), cpu: 5 } },
+      ['fast', CPU, REASONS.gpuFailed, ['full gpu', 'fast cpu']],
+    ],
+    [
+      'Full chosen on a GPU that fails',
+      { selected: 'full', rates: { gpu: new Error('no device'), cpu: 5 } },
+      ['full', CPU, REASONS.gpuFailed, ['full gpu', 'full cpu']],
+    ],
+    [
+      'a CPU that fails beside a slow GPU: the GPU',
+      { rates: { gpu: 100, cpu: new Error('no threads') } },
+      ['full', GPU, REASONS.gpuFaster, ['full gpu', 'full cpu']],
+    ],
   ])('%s', async (_, asked, [method, backend, reason, measured]) => {
     const got = await choose(asked)
     expect([got.method, got.backend, got.reason, got.measured]).toEqual([method, backend, reason, measured])
@@ -84,6 +106,14 @@ describe('chooseDepthRun', () => {
     expect((await choose()).measured).toEqual([])
     expect((await choose({ selected: 'fast', rates: { gpu: 100 } })).measured).toEqual(['fast gpu'])
     expect((await choose({ engine: 'another', rates: { gpu: 1000 } })).measured).toEqual(['full gpu'])
+  })
+
+  it('knows a GPU that failed for the rest of the session, and does not keep it', async () => {
+    const failing = { gpu: new Error('no device'), cpu: 5 }
+    await choose({ rates: failing })
+    const again = await choose()
+    expect([again.method, again.backend, again.measured]).toEqual(['fast', CPU, []])
+    expect([...at.kept.values()].join()).not.toContain('no device')
   })
 
   it('gives a processor that passed the time limit a bound, not a rate', async () => {

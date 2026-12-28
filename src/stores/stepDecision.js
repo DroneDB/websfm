@@ -69,15 +69,18 @@ export function knownProfile(key) {
 
 /**
  * Keep the measured rates of `step` under `key`: for this session only where a processor
- * passed its time limit or failed. → `profile` with them.
+ * passed its time limit or failed. → `profile` with them, and with all that this session
+ * found of other steps: a step that asks for two of them (the depth methods) decides on both.
  */
 export function keepRates(key, step, rates, work, profile) {
-  if (rates.atMost || rates.failed) {
-    session = withRates(session, key, step, rates, new Date().toISOString(), work)
-    return { ...profile, rates: { ...profile?.rates, ...session.rates } }
+  let kept = null
+  if (rates.atMost || rates.failed) session = withRates(session, key, step, rates, new Date().toISOString(), work)
+  else {
+    if (session?.key === key) delete session.rates[step]
+    kept = saveRates(key, step, rates, work)
   }
-  if (session?.key === key) delete session.rates[step]
-  return saveRates(key, step, rates, work)
+  const found = session?.key === key ? session.rates : null
+  return { ...profile, ...kept, key, rates: { ...profile?.rates, ...kept?.rates, ...found } }
 }
 
 /**

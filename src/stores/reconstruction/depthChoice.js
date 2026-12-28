@@ -56,10 +56,11 @@ export async function chooseDepthRun({
     return chooseDepthMethod(selected, works, { ...profile, gpu }, budgets)
   }
 
-  const failed = new Set()
+  const cpuFailed = new Set() // the methods the CPU could not be measured on
   const measureSide = async (method, side) => {
     const known = ratesOf(method)
-    if (!measure || known?.[side] > 0 || known?.atMost?.[side] > 0 || failed.has(`${method} ${side}`)) return
+    if (!measure || known?.[side] > 0 || known?.atMost?.[side] > 0) return
+    if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
     onMeasure?.()
     const limitMs = flags.measureLimitS * 1000
     let timed
@@ -67,20 +68,20 @@ export async function chooseDepthRun({
       timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs)
     } catch (err) {
       if (isAbort(err)) throw err
-      timed = { failed: err?.message ?? String(err) }
+      timed = { failed: String(err?.message || err) }
     }
     // The CPU's lanes compute one map each.
     const parallel = side === 'cpu' ? works[method].workers : 1
     const rate = rateOf([timed], { units: timed.units, parallel, limitMs })
     const processor = side.toUpperCase()
-    if (!rate) {
-      failed.add(`${method} ${side}`)
-      log(`Depth maps: the ${processor} could not be measured (${timed.failed})`, 'warn', 'Dense')
-      return
-    }
+    if (!rate) log(`Depth maps: the ${processor} could not be measured (${timed.failed})`, 'warn', 'Dense')
+    if (!rate && side === 'cpu') return void cpuFailed.add(method)
     const sideOf = (s) => (s === side ? rate : { rate: known?.[s] ?? null, atMost: known?.atMost?.[s] ?? null })
-    const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu') })
+    // A GPU that failed is left (REASONS.gpuFailed), as in the texture step.
+    const failed = rate ? known?.failed : { gpu: timed.failed }
+    const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu'), failed })
     profile = keepRates(key, depthStep(method), entry, works[method], profile)
+    if (!rate) return
     const perS = (r) => (r / 1e6).toLocaleString('en', { maximumSignificantDigits: 3 })
     log(
       `Depth maps: measured the ${method === 'full' ? 'Full' : 'Fast'} method on the ${processor}: ` +

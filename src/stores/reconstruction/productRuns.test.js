@@ -288,16 +288,12 @@ describe('the source of a DEM', () => {
     frameSpec: { origin: [0, 0, 0], east: [1, 0, 0], north: [0, 1, 0], up: [0, 0, 1], crs: 'local', unit: 'model' },
   }
   // `pos` is not read to decide. 24 bytes a point staged; one buffer holds 89,391,104 points.
-  // A cloud kept in its octree takes, beside them, the pieces of the file it is read from.
-  const kept = { pos: null, keptInOctree: true, lod: { dataBytes: 100 } }
   it.each([
     ['53 M points in 4 GiB, no octree yet', 53e6, 4 * GiB, true, {}, false],
     ['53 M points in 4 GiB, with an octree', 53e6, 4 * GiB, true, { lod: {} }, false],
     ['a copy of exactly the budget', 1e6, 24e6, true, { lod: {} }, false],
     ['a copy one byte over the budget', 1e6, 24e6 - 1, true, {}, true],
     ['the same with its octree built', 1e6, 24e6 - 1, true, { lod: {} }, true],
-    ['room for the points of a kept cloud and the read of them', 1e6, 24e6 + 100, true, kept, false],
-    ['one byte less than the two take', 1e6, 24e6 + 99, true, kept, true],
     ['the most points one buffer holds', 89_391_104, 4 * GiB, true, { lod: {} }, false],
     ['one point more, whatever the budget', 89_391_105, 16 * GiB, true, {}, true],
     ['an unsaved project, which can build no octree', 1e6, 24e6 - 1, false, {}, false],
@@ -306,14 +302,8 @@ describe('the source of a DEM', () => {
     const withLodBuildsHeld = vi.fn()
     const { runs } = setup({
       source: { cloud, kind: 'dense', count },
-      // The sample that the grid's size is estimated from, for a cloud without its arrays.
-      extract: async () => ({ cloud: flatCloud(3), plan: { complete: true } }),
-      overrides: {
-        effectiveFrameSpec: async () => local,
-        isPersisting: () => saved,
-        withLodBuildsHeld,
-        holdCloudPoints: (list, run) => run(async () => (c) => c),
-      },
+      extract: vi.fn(),
+      overrides: { effectiveFrameSpec: async () => local, isPersisting: () => saved, withLodBuildsHeld },
     })
     await runs.generateDem({ memBudgetBytes })
     expect(withLodBuildsHeld.mock.calls[0][1]).toEqual({ reads: octree ? 'c' : null })

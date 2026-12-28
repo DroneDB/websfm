@@ -814,12 +814,11 @@ describe('a DEM of a cloud kept in its octree', () => {
   const pos = Float32Array.from({ length: 3 * n }, (_, i) =>
     i % 3 === 0 ? (Math.floor(i / 3) % 500) / 10 : i % 3 === 1 ? Math.floor(i / 1500) / 10 : 1,
   )
-  let store, worker, fileBytes
+  let store, worker
   beforeEach(async () => {
     const attributes = { classification: new Uint8Array(n).fill(2) }
     const octree = await memoryOctree({ count: n, pos, attributes }, { leafMax: 20_000 })
     const lod = { ...octree.lod, dataFile: 'k.lod', hierarchyFile: 'k.hier' }
-    fileBytes = lod.dataBytes
     setActivePinia(createPinia())
     const projects = useProjectsStore()
     projects.persistenceAvailable = true
@@ -847,11 +846,15 @@ describe('a DEM of a cloud kept in its octree', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
-  // Positions that fit the budget once: the array read is the one gridded. Beside it, the
-  // workers hold pieces of the file that they read, here all of it at the most.
-  it('grids every point where its positions fit the budget', async () => {
-    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes: 24 * n + fileBytes })
+  // Positions that fit the budget once: the array read is the one gridded. The pieces of the
+  // file that it is read in take what is left; where that is nothing, it is read node by node.
+  it.each([
+    ['', 32 * n, true],
+    [', with nothing beside them', 24 * n, false],
+  ])('grids every point where its positions fit the budget%s', async (_, memBudgetBytes, pieces) => {
+    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes })
     expect(worker.mock.calls[0][0].points.count).toBe(n)
+    expect(workers.readLodRun.mock.calls[0][0].pieceBytes > 0).toBe(pieces)
   })
 
   // A cloud too large to be read whole: nothing of it is held, and none is refused.

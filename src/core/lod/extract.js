@@ -318,9 +318,10 @@ export function putPoints(points, part, at) {
 /**
  * Reads a run's nodes (planRuns) from `reader` (core/lod/cloudSource.js) into `into`: each
  * at its place in the whole read, or, where `into` holds the run alone (`own`), in the run.
+ * `pieceBytes`: the most of the data file in one read (reader.js readEach).
  */
-export async function readRun(reader, run, into, { own = false } = {}) {
+export async function readRun(reader, run, into, { own = false, pieceBytes } = {}) {
   const take = (node, part) => putPoints(into, part, own ? node.own : node.at)
-  if (reader.readEach) return reader.readEach(run.nodes, { as: 'absolute' }, take)
+  if (reader.readEach) return reader.readEach(run.nodes, { as: 'absolute', pieceBytes }, take)
   for (const node of run.nodes) take(node, await reader.read(node, { as: 'absolute' }))
 }

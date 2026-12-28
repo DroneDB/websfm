@@ -36,6 +36,7 @@ export async function runProjectCheck(projectId) {
     const present = new Set(files.map((f) => f.path))
     const project = await opfs.readProject(projectId).catch(() => null)
     const depthIndex = await opfs.loadDepthIndex(projectId).catch(() => null)
+    const rasters = await readJsonFile(projectId, 'external/index.json')
     // There but not read: what they list is unknown, so nothing they name is removed.
     const unreadable = [
       ...(present.has('project.json') && !project ? ['project.json'] : []),
@@ -50,6 +51,7 @@ export async function runProjectCheck(projectId) {
       depthIndex,
       journals,
       unreadable,
+      rasterIds: opfs.isExternalIndexHeld(projectId) ? null : (rasters?.rasters ?? []).map((r) => r.id),
       now: Date.now(),
     })
     const count = (level) => result.findings.filter((f) => f.level === level).length

@@ -1,13 +1,17 @@
 // Storage availability, the project index, app-level JSON, project records, the
 // whole-project walk, binary documents and directory-handle utilities.
-import { trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
+import { expectWrites, trackPersistence, persistenceLock, ignoreMissing } from '../persistence.js'
 import {
   getProjectDir,
   getRoot,
+  isStorageFull,
   moveFile,
   projectRoots,
   readJson,
+  readJsonDocument,
+  readJsonStrict,
   removeFileIn,
+  writeBin,
   writeFileIn,
   writeJson,
 } from './base.js'
@@ -69,16 +73,86 @@ export async function getQuota() {
 
 // ── Index (project list) ──────────────────────────────────────────────────────
 
+// `index.json`, and the same again in `index.backup.json` once it is written: what the
+// projects' own files do not say (whose a project is, its dataset, its folder) is nowhere else.
+const INDEX = 'index.json'
+const INDEX_BACKUP = 'index.backup.json'
+
+// The list, or null when there is none yet. One that is there but cannot be read just now
+// (held by another program) throws: taken for missing, the next save would write a list
+// without the projects. One whose content is damaged is set aside and answers
+// { damaged: true, error, keptAs }, so the caller can go on from what it knows.
 export async function readIndex() {
   const root = await getRoot()
-  return readJson(root, 'index.json')
+  const { data, error, keptAs } = await readJsonDocument(root, 'index.json')
+  if (!error) return data
+  if (!keptAs) throw new Error(`the project list could not be read: ${error?.message ?? error}`, { cause: error })
+  return { damaged: true, error, keptAs }
+}
+
+/**
+ * The projects in browser storage by their own project.json, for a list that was lost:
+ * [{ id, data }]; `data` is null for one whose project.json is not there or cannot be read.
+ */
+export async function listStoredProjects() {
+  const root = await getRoot()
+  let projects
+  try {
+    projects = await root.getDirectoryHandle('projects')
+  } catch (error) {
+    ignoreMissing(error)
+    return []
+  }
+  const ids = []
+  for await (const [name, handle] of projects.entries()) if (handle.kind === 'directory') ids.push(name)
+  const out = []
+  for (const id of ids) {
+    const data = await readJson(await projects.getDirectoryHandle(id), 'project.json')
+    out.push({ id, data: data && typeof data === 'object' ? data : null })
+  }
+  return out
+}
+
+/** The last copy of the list, for one that was lost: its entries, or [] without it. */
+export async function readIndexBackup() {
+  const backup = await readJson(await getRoot(), INDEX_BACKUP)
+  return Array.isArray(backup?.projects) ? backup.projects : []
 }
 
 // The project store tracks the complete locked read/merge/write transaction.
 // Retrying a bare index snapshot would overwrite edits from another tab.
 export async function writeIndex(data) {
   const root = await getRoot()
-  await writeJson(root, 'index.json', data)
+  try {
+    await writeJson(root, INDEX, data)
+  } catch (error) {
+    if (!isStorageFull(error) || !(await freeReserve(root))) throw error
+    await writeJson(root, INDEX, data)
+  }
+  await writeJson(root, INDEX_BACKUP, data).catch(() => {})
+  await keepReserve(root).catch(() => {})
+}
+
+// Room for the list on a storage that takes nothing more: deleting a project and moving one to
+// a folder are the ways out of it, and both end with a new list.
+const INDEX_RESERVE = 'index.reserve'
+const RESERVE_BYTES = 2 ** 20
+async function keepReserve(root) {
+  try {
+    if ((await (await root.getFileHandle(INDEX_RESERVE)).getFile()).size) return
+  } catch (error) {
+    ignoreMissing(error)
+  }
+  await writeBin(root, INDEX_RESERVE, new Uint8Array(RESERVE_BYTES))
+}
+// → whether there was any.
+async function freeReserve(root) {
+  try {
+    await root.removeEntry(INDEX_RESERVE)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // ── App-level (non-project) JSON ──────────────────────────────────────────────
@@ -159,7 +233,7 @@ export async function removeDatumGrids() {
 export async function readProject(projectId) {
   try {
     const dir = await getProjectDir(projectId)
-    return readJson(dir, 'project.json')
+    return await readJsonStrict(dir, 'project.json')
   } catch {
     return null
   }
@@ -181,12 +255,17 @@ export async function writeProject(projectId, data) {
 }
 
 // Read-modify-write: `update(data)` returns the new document. False when there is
-// no project.json to update, or it is of another format, which is never written to.
+// no project.json to update, it is of another format, which is never written to, or its
+// content is damaged; one that cannot be read just now throws, so the change stays an unsaved
+// one to try again rather than being lost.
 export async function updateProject(projectId, update) {
   return trackPersistence('updateProject:' + String(projectId), () =>
     persistenceLock(`project:${projectId}`, async () => {
       const dir = await getProjectDir(projectId)
-      const data = await readJson(dir, 'project.json')
+      const data = await readJsonStrict(dir, 'project.json').catch((error) => {
+        if (error instanceof SyntaxError) return null
+        throw error
+      })
       if (!data || isOtherFormat(data)) return false
       await writeJson(dir, 'project.json', update(data))
       return true
@@ -373,17 +452,19 @@ export async function writeProjectFile(projectId, relPath, data) {
 // migration has to hold BOTH roots at once — the registry can only name one.
 
 export async function writeFileAt(dirHandle, relPath, data) {
-  return trackPersistence('writeFileAt:' + String(relPath), async () => {
-    const parts = String(relPath)
-      .split('/')
-      .filter((p) => p !== '' && p !== '.')
-    if (!parts.length || parts.some((p) => p === '..')) {
-      throw new Error(`writeFileAt: unsafe path "${relPath}"`)
-    }
-    let dir = dirHandle
-    for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true })
-    await writeFileIn(dir, parts[parts.length - 1], data)
-  })
+  return trackPersistence('writeFileAt:' + String(relPath), () => putFileAt(dirHandle, relPath, data))
+}
+
+async function putFileAt(dirHandle, relPath, data) {
+  const parts = String(relPath)
+    .split('/')
+    .filter((p) => p !== '' && p !== '.')
+  if (!parts.length || parts.some((p) => p === '..')) {
+    throw new Error(`writeFileAt: unsafe path "${relPath}"`)
+  }
+  let dir = dirHandle
+  for (const part of parts.slice(0, -1)) dir = await dir.getDirectoryHandle(part, { create: true })
+  await writeFileIn(dir, parts[parts.length - 1], data)
 }
 
 export async function readJsonAt(dirHandle, filename) {
@@ -404,21 +485,30 @@ export async function getOpfsProjectDir(projectId, create = false) {
   return projects.getDirectoryHandle(projectId, { create })
 }
 
+/** When each file of a tree was last written: a Map of path → time, to find those that change. */
+export async function treeStamps(dirHandle, { skip = null } = {}) {
+  const stamps = new Map()
+  for await (const { relPath, file } of walkDir(dirHandle, '', skip)) stamps.set(relPath, file.lastModified)
+  return stamps
+}
+
 // Copy every file under `from` into `to`, preserving the layout. Returns
 // { files, bytes }. Verified by the caller (byte totals) before it deletes the
-// source — a half-copied project must never be the only copy.
+// source — a half-copied project must never be the only copy. A copy that fails is the
+// caller's to undo, so it is no failed save: a Retry would copy for nobody.
 export async function copyTree(from, to, { onProgress = null, skip = null } = {}) {
-  return trackPersistence('copyTree:' + String(from), async () => {
+  const copy = async () => {
     let files = 0
     let bytes = 0
     for await (const { relPath, file } of walkDir(from, '', skip)) {
-      await writeFileAt(to, relPath, file)
+      await putFileAt(to, relPath, file)
       files++
       bytes += file.size
       onProgress?.({ files, bytes, label: relPath })
     }
     return { files, bytes }
-  })
+  }
+  return expectWrites(copy())
 }
 
 // Total file count + byte size of a tree, for verifying a copy.

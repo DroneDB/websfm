@@ -100,6 +100,7 @@ export const useReconstructionStore = registerProjectStore(
       currentProjectId: () => projects.currentProjectId,
       mainSparseCloud: () => mainSparseCloud.value,
       log,
+      hasPhoto: (uuid) => !images.value.length || images.value.some((img) => img.uuid === uuid),
     })
     // A removed photo's depth map goes with it (useImagesStore onImageRemoved).
     imagesStore.onImageRemoved((uuid) => forgetDepthMap(uuid))

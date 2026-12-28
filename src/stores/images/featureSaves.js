@@ -6,10 +6,11 @@ import * as opfs from '../../utils/opfs.js'
 import { discardPersistenceFailure, trackPersistence } from '../../utils/persistence.js'
 import { featureStem } from '../../core/features/featureFiles.js'
 
-export function createFeatureSaves({ projects, save }) {
+export function createFeatureSaves({ projects, save, photoOf }) {
   // photo → { record: its features on disk, or null once those of the save are; onSettled }
   const pending = new Map()
   const saveKey = (projectId, uuid) => `features:${uuid}:${projectId}`
+  const dropKey = (projectId, uuid) => `dropFeatures:${uuid}:${projectId}`
   const descriptorsKey = (projectId, uuid) => `descriptors:${uuid}:${projectId}`
   // The photo gets other features, or none: what failed to save of these is not saved again.
   function settle(projectId, uuid) {
@@ -70,23 +71,44 @@ export function createFeatureSaves({ projects, save }) {
   }
 
   /** The photo has no features any more (its record says so, or it is gone): the document is
-   *  saved without them, then their files go. */
-  function dropFeatures(uuid, before) {
+   *  saved without them, then their files go, with those that `others` removes. On a storage
+   *  that has no room for the document they make the room: `others(true)` is then asked for
+   *  what can be made again, as the photo's features can, and the rest goes after it.
+   *  A photo that is in the project again when this runs (imported anew, before a Retry) keeps
+   *  what it has now. */
+  function dropFeatures(uuid, before, others = () => []) {
     const projectId = projects.currentProjectId
     const stems = [before, pending.get(uuid)?.record].filter(Boolean).map((r) => featureStem({ ...r, uuid }))
     settle(projectId, uuid)
-    return trackPersistence(`dropFeatures:${uuid}:${projectId}`, async () => {
-      await save(projectId)
-      for (const stem of new Set(stems)) await opfs.deleteFeatures(projectId, stem)
+    const gone = !photoOf(uuid)
+    return trackPersistence(dropKey(projectId, uuid), async () => {
+      const features = () =>
+        [...new Set(stems)]
+          .filter((stem) => !isOf(photoOf(uuid), stem))
+          .map((stem) => opfs.deleteFeatures(projectId, stem))
+      const rest = (again) => (gone && photoOf(uuid) ? [] : others(again))
+      try {
+        await save(projectId)
+      } catch (error) {
+        if (!opfs.isStorageFull(error)) throw error
+        await Promise.all([...features(), ...rest(true)])
+        await save(projectId)
+      }
+      await Promise.all([...features(), ...rest(false)])
     })
   }
+
+  /** A photo comes (back) into the project: what a removal could not delete of it is its own now. */
+  const keepFiles = (uuid) => discardPersistenceFailure(dropKey(projects.currentProjectId, uuid))
+
+  // Whether the feature files `stem` are the photo's, on disk or on their way there.
+  const isOf = (img, stem) =>
+    !!img && (stem === featureStem(img) || stem === featureStem({ ...savedFeatures(img), uuid: img.uuid }))
 
   /** Files that no record names, of detections and removals that a closed tab did not end.
    *  `images()`: the photos of the open project, as they are when a file is looked at. */
   function pruneFeatures(projectId, images) {
     const opened = new Map(images().map((img) => [img.uuid, img]))
-    const isOf = (img, stem) =>
-      !!img && (stem === featureStem(img) || stem === featureStem({ ...savedFeatures(img), uuid: img.uuid }))
     return opfs.pruneFeatures(
       projectId,
       (stem, uuid) =>
@@ -104,6 +126,7 @@ export function createFeatureSaves({ projects, save }) {
     saveFeatures,
     saveDescriptorsAgain,
     dropFeatures,
+    keepFiles,
     pruneFeatures,
     reset: () => pending.clear(),
   }

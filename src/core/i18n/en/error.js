@@ -59,6 +59,10 @@ export default {
   clipTooLarge:
     'The clip area spans {w, number}×{h, number} px of the orthophoto; a clip holds at most {max, number} px. Clip a smaller area, or export the COG and clip it in a GIS',
   colmapMissing: 'No COLMAP database or complete sparse model was found',
+  rasterListLost:
+    'The list of reference rasters was damaged or is gone, so the rasters it named are not shown. Their files are kept in the project: Check files in the project settings names them. Import the rasters again to have them back.',
+  rasterListUnreadable:
+    'The list of reference rasters is there but cannot be read, so it is not changed, and their files are kept. Close what may hold the file (a sync program), then retry the save or open the project again.',
   projectOpenElsewhere: 'This project is already open in another tab. Close it there before opening it here.',
   findGcpsLocal:
     'The polygons of “{name}” are in local coordinates, which do not say where on the ground they lie. Set the project CRS first, or choose Auto as the search area.',

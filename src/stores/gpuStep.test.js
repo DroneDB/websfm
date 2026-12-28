@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { gpuStepLimits } from './gpuStep.js'
+import { createGpuRunLimits, gpuStepLimits } from './gpuStep.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 
 const at = vi.hoisted(() => ({ kept: new Map(), probes: [], caps: [] }))
@@ -30,6 +30,18 @@ describe('gpuStepLimits', () => {
 
   it('measures the GPU memory once for a computer', async () => {
     expect([(await limits()).vramBytes, (await limits()).vramBytes, at.probes.length]).toEqual([5000, 5000, 1])
+  })
+
+  it('keeps a journal’s limit and writes a lower one there, not to the profile', async () => {
+    const run = await createGpuRunLimits({ useGpu: true, log: () => {}, source: 'Dense' })
+    const profile = [...at.kept.values()]
+    const written = []
+    run.keep(3000, (bytes) => written.push(bytes))
+    expect(run.limits.vramBytes).toBe(3000)
+    run.lost({ at: 1, vramBytes: 1500 })
+    run.lost({ at: 2, vramBytes: null })
+    expect([run.limits.vramBytes, run.limits.lastLossAt, written]).toEqual([1500, 2, [1500]])
+    expect([...at.kept.values()]).toEqual(profile)
   })
 
   it('takes the debug flags’ limits, and measures nothing beside a set size', async () => {

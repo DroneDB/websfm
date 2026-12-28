@@ -4,6 +4,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
 import { REMOVED_DOCS, omitForHub } from '../../scripts/hub/vite-plugin.mjs'
 import { hubDistProblems } from '../../scripts/hub/check-dist.mjs'
 
@@ -86,6 +87,20 @@ describe('the Hub build', () => {
     expect(keys('match-features').get('matcher')).toEqual(['bruteforce'])
     expect([...keys('match-features').keys()].filter((k) => /^(lg|fg)/.test(k))).toEqual([])
     expect([...keys('mask-rules').keys()].filter((k) => /^(text|object)/.test(k))).toEqual([])
+  })
+
+  it('answers every call that a step still makes on the store of the models', async () => {
+    setActivePinia(createPinia())
+    const { useModelsStore } = await import('../stubs/modelsStore.js')
+    const called = new Set()
+    for (const folder of ['src/stores', 'src/composables'])
+      for (const name of await readdir(new URL(folder, root), { recursive: true })) {
+        if (!/\.js$/.test(name) || /\.test\.js$/.test(name)) continue
+        const source = await readFile(new URL(`${folder}/${name}`, root), 'utf8')
+        for (const [, call] of source.matchAll(/\b(?:useModelsStore\(\)|modelsStore)\.(\w+)\(/g)) called.add(call)
+      }
+    expect(called.size).toBeGreaterThan(1)
+    expect([...called].filter((name) => typeof useModelsStore()[name] !== 'function')).toEqual([])
   })
 
   it('draws maps of OpenStreetMap and Google only', () => {

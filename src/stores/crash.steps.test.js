@@ -13,10 +13,12 @@ import {
   persistenceFailures,
   retryPersistence,
 } from '../utils/persistence.js'
+import { askToMove, setStorageFullHandler } from '../utils/storageFull.js'
 import * as workers from '../workers/computeClient.js'
 import { PROJECT_FORMAT_VERSION } from '../core/projectFormat.js'
 import { DEPTH_BIN_KEYS, encodeDepth, planeBytes } from '../core/dense/depthMapCodec.js'
 import { readDepthFiles, readDepthOnly } from '../core/dense/depthFileReader.js'
+import { emptyFilterTotals } from '../core/dense/mvs.js'
 import { maskKeyOf } from '../core/maskKey.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { toasts } from '../composables/useToasts.js'
@@ -91,8 +93,8 @@ const filesOf = async (root) =>
  * that does not fit together; `also(contents, before, after)`: whether it may be neither.
  * `refusable`: the step can end with an error, as its own files do not fit, which Retry does not undo.
  */
-async function endsAnywhere({ prepare = async () => {}, step, contents, also = () => false, refusable = false }) {
-  const start = memoryDirectory()
+async function endsAnywhere({ prepare = async () => {}, step, contents, also = () => false, refusable = false, disk }) {
+  const start = memoryDirectory('', disk)
   await prepare(await open(start), start)
   await flushPersistence()
   const reopened = async (root) => contents(await open(root), root)
@@ -658,16 +660,25 @@ describe('a depth run', () => {
       }
       return { maps: [], summary: { nMaps: wanted.size, gpuFallbacks: 0 }, loopShare: 0 }
     })
-    vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps: entries }, { onEvent }) => {
+    // As the worker's filter: every map at once, or (where only some are judged) a first call
+    // that judges and a second one that applies what it said.
+    vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps: entries, refs, apply }, { onEvent }) => {
       if (stopBefore('filter', 'the start')) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
-      const depths = []
-      for (const entry of entries) depths.push((await readDepthOnly(entry)).depth)
-      const sum = depths.reduce((s, d) => s + d[0], 0)
-      entries.forEach(({ uuid }, i) => {
-        const depth = encodeDepth(depths[i].map((d) => d + sum / 100))
-        onEvent('filtered', [{ uuid, depth, coverage: {} }])
-      })
-      return { stats: entries.map(() => ({ keptPct: 100 })), ms: 0 }
+      const depthOf = async (i) => (await readDepthOnly(entries[i])).depth
+      const rewrite = async (i, shift) => {
+        const depth = encodeDepth((await depthOf(i)).map((d) => d + shift))
+        onEvent('filtered', [{ uuid: entries[i].uuid, depth, coverage: {} }])
+      }
+      if (apply) {
+        for (const [k, i] of apply.refs.entries()) await rewrite(i, apply.masks[k][0])
+        return {}
+      }
+      let shift = 0
+      for (const i of entries.keys()) shift += (await depthOf(i))[0] / 100
+      const stats = entries.map(() => ({ considered: 1, keptPct: 100 }))
+      if (refs) return { stats, masks: refs.map(() => Float32Array.of(shift)), totals: emptyFilterTotals() }
+      for (const i of entries.keys()) await rewrite(i, shift)
+      return { stats, ms: 0 }
     })
   })
 
@@ -687,9 +698,22 @@ describe('a depth run', () => {
     recon.renameCloud('s', 'Model')
     await flushPersistence()
   }
-  const run = ({ images, recon }, options) => {
+  // A new run, or the one that `resume` continues, with its settings as the app takes them.
+  const run = ({ images, recon }, { resume = null, keepMaps = false } = {}) => {
     images.whenComputeReady = async () => {}
-    return recon.computeDepthMaps(settings, null, options)
+    const asked = resume ? { ...resume.settings, useGpu: false } : { ...settings, keepMaps }
+    return recon.computeDepthMaps(asked, null, { resume })
+  }
+  // A project as `prepare` leaves it, the maps of an uninterrupted run, and a copy to run in.
+  async function uninterrupted() {
+    const whole = memoryDirectory()
+    await prepare(await open(whole))
+    const root = whole.copy()
+    await run(await open(whole))
+    return { root, after: await contents(await open(whole), whole) }
+  }
+  const noRoom = () => {
+    throw new DOMException('The storage is full', 'QuotaExceededError')
   }
   // The maps of the project, once a run that was stopped is continued as the app offers it.
   async function contents(tab, root) {
@@ -711,9 +735,82 @@ describe('a depth run', () => {
     )
   }
 
-  it('that stops at any moment ends with the same maps', async () => {
-    await endsAnywhere({ prepare, step: run, contents, refusable: true })
+  it.each([
+    ['', {}],
+    [' in a browser that cannot move a file', { moves: false }],
+  ])(
+    'that stops at any moment ends with the same maps%s',
+    async (_name, disk) => {
+      await endsAnywhere({ prepare, step: run, contents, refusable: true, disk })
+    },
+    60_000,
+  )
+
+  it('that keeps maps and stops at any moment ends with the same maps', async () => {
+    const { before, after } = await endsAnywhere({
+      async prepare(tab) {
+        await prepare(tab)
+        await run(tab)
+        // The mask of d changes: its map and c's, which reads it, are made again.
+        await tab.images.updateMask('d', new Blob(['mask']))
+        await flushPersistence()
+      },
+      step: (tab) => run(tab, { keepMaps: true }),
+      contents,
+      // The maps that it keeps are listed from its start, alone until it ends.
+      also: (found, was) => JSON.stringify(found) === JSON.stringify(was.slice(0, 2)),
+      refusable: true,
+    })
+    expect(after.slice(0, 2)).toEqual(before.slice(0, 2))
+    expect(after[2]).not.toEqual(before[2])
   }, 60_000)
+
+  it('whose worker crashes while the journal finds no room is continued later with the same maps', async () => {
+    const { root, after } = await uninterrupted()
+    let crashed = false
+    stopBefore = (pass, map) => {
+      if (pass !== 'geometric') return false
+      // The journal finds no room from the second map on, and the worker crashes at the last.
+      if (map === 'a') root.disk.refuse = (name) => name === 'depth.json' && noRoom()
+      if (map !== 'd' || crashed) return false
+      crashed = true
+      throw Object.assign(new Error('unreachable'), { workerCrashed: true })
+    }
+    await run(await open(root))
+    await settled()
+    // The tab dies.
+    stopBefore = () => false
+    root.disk.refuse = null
+    discardAllPersistenceFailures()
+    expect(await contents(await open(root), root)).toEqual(after)
+  })
+
+  it('goes on where one of its phases ends while the question about a full storage is open', async () => {
+    const { root, after } = await uninterrupted()
+    let answer,
+      asked = 0
+    setStorageFullHandler(() => (asked++ ? Promise.resolve(true) : new Promise((resolve) => (answer = resolve))))
+    const save = opfs.saveRunJournal
+    let opened = false
+    vi.spyOn(opfs, 'saveRunJournal').mockImplementation((id, journal) => {
+      if (journal.phase !== 'promote' || opened) return save(id, journal)
+      // Another write found no room just before, and the journal finds none either.
+      opened = true
+      void askToMove()
+      root.disk.refuse = (name) => name === 'depth.json' && noRoom()
+      const written = save(id, journal)
+      written.catch(() => {
+        root.disk.refuse = null
+        answer(true)
+      })
+      return written
+    })
+    const tab = await open(root)
+    await run(tab)
+    setStorageFullHandler(null)
+    expect([opened, tab.recon.reconStatus]).toEqual([true, 'done'])
+    expect(await contents(await open(root), root)).toEqual(after)
+  })
 
   it('never holds two sets of the maps on disk', async () => {
     const root = memoryDirectory()
@@ -733,11 +830,7 @@ describe('a depth run', () => {
     ]),
     ['filter', 'the start'],
   ])('cancelled in the %s pass at %s and continued ends with the same maps', async (pass, uuid) => {
-    const whole = memoryDirectory()
-    await prepare(await open(whole))
-    const root = whole.copy()
-    await run(await open(whole))
-    const after = await contents(await open(whole), whole)
+    const { root, after } = await uninterrupted()
     stopBefore = (at, map) => at === pass && map === uuid
     await run(await open(root))
     await settled()

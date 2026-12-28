@@ -10,16 +10,13 @@
 import { isAsking } from '../../utils/storageFull.js'
 
 /**
- * `metas`: the first-pass maps. `kept` (Set of uuids): maps that are final already and that
- * the pass does not make. `promote(uuids, keys)` moves staged planes into place.
+ * `reads`: Map of each map that the pass makes (uuid) to the uuids of its sources; a map that
+ * is final already is none of them. `promote(uuids, keys)` moves staged planes into place.
  * → { release(stored), settled() }. `release` takes the uuids that the journal on disk
  * lists and settles once what that frees is in place, one call after another; `settled` once
  * every call made so far has ended.
  */
-export function createFirstPassRelease({ metas, kept, promote }) {
-  const all = metas.map((m) => m.uuid)
-  // A map that does not name its sources may read any.
-  const made = metas.filter((m) => !kept.has(m.uuid)).map((m) => ({ uuid: m.uuid, reads: m.sources ?? all }))
+export function createFirstPassRelease({ reads, promote }) {
   const releasedOwn = new Set(),
     releasedDepth = new Set()
   let last = Promise.resolve()
@@ -28,7 +25,7 @@ export function createFirstPassRelease({ metas, kept, promote }) {
       // Not while the project may be moving to a folder: the next call takes these too.
       if (isAsking()) return
       const listed = new Set(stored)
-      const read = new Set(made.filter((m) => !listed.has(m.uuid)).flatMap((m) => m.reads))
+      const read = new Set([...reads].flatMap(([uuid, sources]) => (listed.has(uuid) ? [] : sources)))
       const own = stored.filter((u) => !releasedOwn.has(u))
       const depth = stored.filter((u) => !read.has(u) && !releasedDepth.has(u))
       if (own.length) await promote(own, ['cost', 'nrm'])

@@ -72,14 +72,15 @@ function fileHandle(parent, name, disk, data = new Blob([])) {
       }
     },
     copy: (dir, itsDisk) => fileHandle(dir, handle.name, itsDisk, data),
-    async move(dir, newName) {
+  }
+  if (disk.moves !== false)
+    handle.move = async (dir, newName) => {
       handle.parent.children.delete(handle.name)
       handle.parent = dir
       handle.name = newName
       dir.children.set(newName, handle)
       disk.onChange?.(disk.root)
-    },
-  }
+    }
   return handle
 }
 
@@ -89,6 +90,7 @@ function fileHandle(parent, name, disk, data = new Blob([])) {
  * then is all that a tab leaves that dies at that moment (`copy()`, at once). `refuse(name, at)`
  * is called when a file is opened for writing ('open'), at each 'write' and at its 'close': each
  * fails with what it throws. `onRemove()` is called after a file or a folder is removed.
+ * `moves: false`: its files cannot be moved, as in a browser without FileSystemHandle.move.
  */
 export const memoryDirectory = (name = '', disk = {}) => directory(name, { onChange: null, refuse: null, ...disk })
 
@@ -118,7 +120,7 @@ function directory(name, disk) {
       disk.onChange?.(disk.root)
     },
     // A directory like this one, whatever is written to this one later, on a disk of its own.
-    copy(_parent = null, itsDisk = { onChange: null, refuse: null }) {
+    copy(_parent = null, itsDisk = { onChange: null, refuse: null, moves: disk.moves }) {
       const twin = directory(name, itsDisk)
       for (const [n, handle] of children) twin.children.set(n, handle.copy(twin, itsDisk))
       return twin

@@ -449,8 +449,8 @@ export function makeDenseOps({ rasterize }) {
     // The geometric-consistency pass (ACMP's last stage): given `input.geomFrom`, the run's
     // first-pass maps as saved file entries, this call runs each image again against its
     // neighbours' first-pass depths (core/dense/depthMap.js geomDepthMapForImage) and emits
-    // the new maps. The store saves them staged and promotes them once every map is done
-    // (utils/opfs/depth.js), so no first-pass plane changes while the pass still reads it.
+    // the new maps. The store saves them staged, and each takes the place of its first-pass
+    // plane once no map of the pass reads that one (stores/reconstruction/depthRelease.js).
     const geomFrom = input.geomFrom ? new Map(input.geomFrom.map((e) => [e.uuid, e])) : null
     if (geomFrom)
       emit('log', [`Depth maps: geometric-consistency pass over ${pluralize(order.length, 'map')}`, 'info', 'Dense'])

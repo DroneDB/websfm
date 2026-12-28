@@ -1435,6 +1435,14 @@ export const DENSE_TUNING = {
   //
   // core/runJournal.js. (A run's `_journalMs` setting overrides it; the tests use 0.)
   journalIntervalMs: 5000,
+  // How many times at least, in the second pass of a depth-map run, the run's journal is
+  // written and the first-pass planes that no map reads any more make way: after every map up
+  // to this many maps, and every few maps above it. More frees them sooner; each time is one
+  // write of the whole journal.
+  //
+  // stores/reconstruction/depthRun.js. The journal of 2,000 maps is about 5 MB, 8 ms of the
+  // page's thread a write.
+  releasesPerPass: 128,
   // The long side (px) of the coarsest pyramid level depth maps start from; the run adds
   // levels up to the working resolution. Lower adds levels: a coarser start that can help
   // large plain surfaces, at a little more time.

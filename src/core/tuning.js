@@ -1916,7 +1916,11 @@ export const COMPUTE_TUNING = {
   measureLimitS: 10,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
-  // is measured too, which costs a few seconds; a larger value measures less often.
+  // is measured too, which costs a few seconds; a larger value measures less often. The mesh
+  // texture measures each mesh for itself.
+  //
+  // The rate of the texture's depth pass on the CPU is not in proportion to the faces: 60.9
+  // photos a second with 1.40 M of them, 5.6 with 2.66 M.
   remeasureFactor: 2,
   // The graphics card and the processor do not give the same texture, so a step changes from
   // one to the other only when the other is at least this share faster (0.7: 1.7 times as

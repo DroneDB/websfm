@@ -15,7 +15,8 @@ import {
 const WORK = { units: 100 }
 const rates = (gpu, cpu, extra = {}) => ({ rates: { texture: { gpu, cpu, ...extra } } })
 
-const chose = (entry) => ({ key: 'v|a|b|e', chosen: { 'v|a': { texture: [entry] } } })
+const KEEPS = { split: false, keepsChoice: true }
+const onCpu = { key: 'v|a|b|e', chosen: { 'v|a': { texture: [{ backend: CPU }] } } }
 
 describe('decide', () => {
   it.each([
@@ -30,37 +31,31 @@ describe('decide', () => {
     ],
     ['the GPU is faster', {}, rates(100, 4), {}, { backend: GPU, estimateS: 1, reason: REASONS.gpuFaster }],
     ['the CPU is faster', {}, rates(4, 100), {}, { backend: CPU, estimateS: 1, reason: REASONS.cpuFaster }],
+    ['equal estimates', { split: false }, rates(50, 50), {}, { backend: CPU, reason: REASONS.equalRates }],
+    // A work that keeps its processor: only a clear margin (1.7 times) changes it.
+    ['keeps: a CPU as fast', KEEPS, rates(50, 50), {}, { backend: GPU, reason: REASONS.equalRates }],
+    ['keeps: a CPU a little faster', KEEPS, rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
+    ['keeps: a CPU clearly faster', KEEPS, rates(100, 171), {}, { backend: CPU, reason: REASONS.cpuFaster }],
     [
-      'equal estimates, equal results',
-      { split: false, equalResults: true },
-      rates(50, 50),
-      {},
-      { backend: CPU, reason: REASONS.equalRates },
-    ],
-    // Results that differ: only a clear margin (1.7 times) changes the processor.
-    ['a CPU as fast', { split: false }, rates(50, 50), {}, { backend: GPU, reason: REASONS.equalRates }],
-    ['a CPU a little faster', { split: false }, rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
-    ['a CPU clearly faster', { split: false }, rates(100, 171), {}, { backend: CPU, reason: REASONS.cpuFaster }],
-    [
-      'chosen before: the CPU, and a GPU a little faster',
-      { split: false },
-      { ...rates(169, 100), ...chose({ backend: CPU }) },
+      'keeps the CPU: a GPU a little faster',
+      KEEPS,
+      { ...rates(169, 100), ...onCpu },
       {},
       { backend: CPU, reason: REASONS.withinMargin },
     ],
     [
-      'chosen before: the CPU, and a GPU clearly faster',
-      { split: false },
-      { ...rates(171, 100), ...chose({ backend: CPU }) },
+      'keeps the CPU: a GPU clearly faster',
+      KEEPS,
+      { ...rates(171, 100), ...onCpu },
       {},
       { backend: GPU, reason: REASONS.gpuFaster },
     ],
     [
-      'chosen before for a much larger mesh',
-      { split: false, unitCost: { gpu: 1, cpu: 1 } },
-      { ...rates(100, 150), ...chose({ backend: CPU, unitCost: { gpu: 1, cpu: 3 } }) },
+      'keeps: rates of a mesh near this one do not count',
+      { ...KEEPS, unitCost: { gpu: 1, cpu: 1.01e6 } },
+      { ...rates(4, 100, { unitCost: { gpu: 1, cpu: 1e6 } }) },
       {},
-      { backend: GPU, reason: REASONS.withinMargin },
+      { backend: GPU, probe: true, reason: REASONS.noProfile },
     ],
     // (100 units of a slow GPU that makes 200 a second: 0.5 s)
     [
@@ -274,15 +269,13 @@ describe('measuringPays', () => {
 
 describe('leastCpuRate', () => {
   it.each([
-    ['results that differ', { split: false }],
-    ['equal results', { split: false, equalResults: true }],
-  ])('is where the CPU chosen before ends for the smallest mesh with these rates: %s', (_, more) => {
-    const mesh = (cpu) => ({ ...WORK, ...more, unitCost: { gpu: 1, cpu } })
-    const least = leastCpuRate(mesh(2), 100)
-    const backendAt = (cpu) => {
-      const profile = { ...chose({ backend: CPU, ...mesh(1) }), ...rates(100, cpu, mesh(2)) }
-      return decide('texture', mesh(1), profile).backend
-    }
+    ['a work that keeps the GPU', KEEPS, null],
+    ['a work that keeps the CPU', KEEPS, onCpu],
+    ['any other', { split: false }, null],
+  ])('is where the decision turns: %s', (_, work, profile) => {
+    const input = { ...WORK, ...work }
+    const least = leastCpuRate('texture', input, profile, 100)
+    const backendAt = (cpu) => decide('texture', input, { ...profile, ...rates(100, cpu) }).backend
     expect([0.99, 1.01].map((f) => backendAt(f * least))).toEqual([GPU, CPU])
   })
 })

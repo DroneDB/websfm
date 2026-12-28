@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { chosenFor, profileKey, readProfile, withChosen, withRates } from './machineProfile.js'
+import { chosenFor, entriesOf, profileKey, readProfile, withChosen, withRates } from './machineProfile.js'
 
 const PARTS = { vendor: 'v', architecture: 'a', browser: 'b1', engine: 'e1' }
 const KEY = profileKey(PARTS)
@@ -42,6 +42,14 @@ describe('machine profile', () => {
     expect(readProfile(JSON.stringify(p), KEY).profile).toEqual(p)
   })
 
+  it('keeps an entry for each work that keeps its processor, however near', () => {
+    const p = [1e5, 1.1e5, 1e5].reduce((q, cpu, gpu) => {
+      const work = { workers: 8, unitCost: { gpu: 1, cpu }, keepsChoice: true }
+      return withRates(q, KEY, 'texture', { gpu: gpu + 1, cpu: 1 }, '2030-01-01', work)
+    }, null)
+    expect(entriesOf(p.rates.texture).map((e) => e.gpu)).toEqual([3, 2])
+  })
+
   it.each([
     ['another adapter', { vendor: 'w' }],
     ['another architecture', { architecture: 'z' }],
@@ -72,25 +80,23 @@ describe('machine profile', () => {
     })
 
     it.each([
-      ['its own, beside a newer one like it', [1e5, 8], 'webgpu'],
-      ['its own with this number of workers', [2e5, 5], 'wasm'],
-      ['the newest of its size for another number of workers', [2e5, 3], 'wasm'],
-      ['the nearest in size', [1.15e5, 8], 'wasm'],
-      ['none for a work far from all', [1e6, 8], null],
-    ])('is found for a work: %s', (_, [cpu, workers], backend) => {
+      ['the newest of its own, whatever the number of workers', 2e5, 'wasm'],
+      ['its own, beside a newer one like it', 1e5, 'webgpu'],
+      ['none for a work like others', 1.05e5, null],
+    ])('is found for a work: %s', (_, cpu, backend) => {
       const p = choose(
         ['wasm', work(1e5)],
-        ['webgpu', work(1e5)], // in place of the first
+        ['webgpu', work(1e5)],
         ['webgpu', work(2e5)],
         ['wasm', work(2e5, 5)],
         ['wasm', work(1.1e5)],
       )
-      expect(chosenFor(p, 'texture', work(cpu, workers))).toBe(backend)
+      expect(chosenFor(p, 'texture', work(cpu))).toBe(backend)
     })
 
     it('drops the works not run for longest', () => {
       const p = choose(...Array.from({ length: 65 }, (_, i) => ['wasm', work(3 ** i)]))
-      expect([0, 1].map((i) => chosenFor(p, 'texture', work(3 ** i, 8)))).toEqual([null, 'wasm'])
+      expect([0, 1].map((i) => chosenFor(p, 'texture', work(3 ** i)))).toEqual([null, 'wasm'])
     })
   })
 

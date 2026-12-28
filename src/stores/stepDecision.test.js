@@ -13,8 +13,7 @@ vi.mock('../utils/localPrefs.js', async (original) => ({
 vi.mock('../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () => at.adapter }))
 
 const KEY = 'websfm.compute.machineProfile'
-const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, equalResults: false, split: false }
-const SMALLER = { unitCost: { gpu: 1, cpu: 6e5 } }
+const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, split: false, keepsChoice: true }
 const LARGE = { unitCost: { gpu: 1, cpu: 5e6 } }
 const kept = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
 
@@ -36,13 +35,18 @@ beforeEach(() => {
 
 describe('planStep', () => {
   const cpuFaster = { gpu: 4, cpu: 100 }
-  const nearly = { gpu: 100, cpu: 150 } // (inside the margin; for SMALLER the CPU makes 250)
+  const nearly = { gpu: 100, cpu: 150 } // (inside the margin)
+  // Two meshes 1.9 times apart whose rates on the CPU are 10.8 times apart, on a slow GPU.
+  const MESH = { unitCost: { gpu: 1, cpu: 1.4e6 } }
+  const meshRates = { gpu: 30, cpu: 60.9 }
+  const FINE = { unitCost: { gpu: 1, cpu: 2.66e6 } }
+  const fineRates = { gpu: 30, cpu: 5.63 }
   it.each([
     // [name, the runs before (each one's plan), this run, its decision, whether it measures]
     ['nothing kept: measures, and follows it at once', [], { rates: cpuFaster }, [CPU, REASONS.cpuFaster], true],
     ['the next run follows what was kept', [{ rates: cpuFaster }], {}, [CPU, REASONS.cpuFaster], false],
     [
-      'kept from a mesh far from this one: measures again',
+      'kept from another mesh: measures this one',
       [{ rates: cpuFaster }],
       { work: LARGE, rates: { gpu: 4, cpu: 1 } },
       [GPU, REASONS.gpuFaster],
@@ -77,25 +81,45 @@ describe('planStep', () => {
       true,
     ],
     [
-      'a smaller mesh measured since, with another choice: keeps its own',
-      [{ rates: nearly }, { engine: 'e2', work: SMALLER, rates: { gpu: 100, cpu: 250 } }],
-      { engine: 'e2' },
-      [GPU, REASONS.withinMargin],
-      false,
+      'a mesh made on the CPU, with a finer one measured first on the next build: its own rates count',
+      [
+        { work: MESH, rates: meshRates },
+        { engine: 'e2', work: FINE, rates: fineRates },
+      ],
+      { engine: 'e2', work: MESH, rates: { gpu: 30, cpu: 40 } },
+      [CPU, REASONS.cpuFaster],
+      true,
     ],
     [
-      'the same size measured with fewer workers since, with another choice: keeps its own',
-      [{ rates: nearly }, { work: { workers: 5 }, rates: { gpu: 100, cpu: 250 } }],
-      {},
-      [GPU, REASONS.withinMargin],
-      false,
+      'a finer mesh after one made on the CPU: measured itself',
+      [{ work: MESH, rates: meshRates }],
+      { work: FINE, rates: fineRates },
+      [GPU, REASONS.gpuFaster],
+      true,
     ],
     [
-      'chosen by the rates of a larger mesh: stays on it when measured itself',
-      [{ rates: nearly }, { work: SMALLER }],
-      { engine: 'e2', work: SMALLER, rates: { gpu: 165, cpu: 100 } },
+      'inside the margin beside a mesh made on the CPU: the GPU, nothing is taken from it',
+      [{ rates: cpuFaster }],
+      { work: { unitCost: { gpu: 1, cpu: 1.01e6 } }, rates: nearly },
+      [GPU, REASONS.withinMargin],
+      true,
+    ],
+    [
+      'measured on the next builds with 3, 8 and 3 workers: only a clear lead changes it',
+      [
+        { work: { workers: 3 }, rates: { gpu: 100, cpu: 80 } },
+        { engine: 'e2', rates: { gpu: 100, cpu: 330 } },
+      ],
+      { engine: 'e3', work: { workers: 3 }, rates: { gpu: 100, cpu: 80 } },
       [CPU, REASONS.withinMargin],
       true,
+    ],
+    [
+      'measured with another number of workers: as it was made, not measured again',
+      [{ rates: cpuFaster }],
+      { work: { workers: 3 } },
+      [CPU, REASONS.keptChoice],
+      false,
     ],
     [
       'the same on another adapter: nothing was chosen there',
@@ -127,14 +151,19 @@ describe('planStep', () => {
   it.each([
     ['passed its time limit', { gpu: null, cpu: 9, atMost: { gpu: 0.1 } }, REASONS.onlyRate],
     ['failed', { gpu: null, cpu: null, failed: { gpu: 'no memory' } }, REASONS.gpuFailed],
-  ])('leaves a GPU that %s, for this session and for such work only', async (_, rates, reason) => {
+  ])('leaves a GPU that %s, for this session, until it is measured on other work', async (_, rates, reason) => {
     const engine = `session ${reason}` // (what an earlier test's session found does not count)
     expect((await plan({ rates, engine })).got).toMatchObject({ backend: CPU, reason })
     expect(kept()).toBe(null)
     const again = await plan({ engine })
     expect(again.got).toMatchObject({ backend: CPU, reason })
     expect(again.measure).not.toHaveBeenCalled()
-    expect((await plan({ engine, work: LARGE })).measure).toHaveBeenCalledTimes(1)
+    // A run too small to be measured has nothing else to go by, also with another mesh.
+    const small = { engine, work: { ...LARGE, slowGpuRate: 1e3 } }
+    expect((await plan(small)).got).toMatchObject({ backend: CPU, reason })
+    // Another mesh is measured, and a GPU that passes is used again.
+    expect((await plan({ engine, work: LARGE, rates: { gpu: 9, cpu: 1 } })).measure).toHaveBeenCalledTimes(1)
+    expect((await plan(small)).got).toMatchObject({ backend: GPU, reason: REASONS.smallRun })
   })
 
   it('keeps nothing of a measurement that failed or was cancelled', async () => {

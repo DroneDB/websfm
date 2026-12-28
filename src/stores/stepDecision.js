@@ -2,7 +2,7 @@
 // profile this browser keeps (core/machineProfile.js), the debug flags, and the measuring
 // of rates the profile lacks. The profile stays in this browser's storage.
 
-import { BOTH, CPU, GPU, decide, isByRates, leastCpuRate } from '../core/computeDecision.js'
+import { BOTH, CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
 import { profileKey, readProfile, withChosen, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
@@ -51,8 +51,8 @@ async function browserVersion() {
  * called, before the processor of any unit is fixed, when the profile has none for work like
  * this and measuring can pay for the run. leastCpu(the GPU's rate): below it the CPU's rate
  * changes nothing. The decision then follows from the entry, which is kept: for this session
- * only where a processor passed its limit or failed. Where the results of the processors
- * differ, the choice of every run that rates decided is kept too.
+ * only where a processor passed its limit or failed, until one passes for another work. With
+ * `keepsChoice` the processor of the work is kept too.
  * → the decision, with `adapter` (the GPU's name, or null) and `measured` (the rates
  * just measured, or null).
  */
@@ -77,15 +77,15 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
     key = profileKey({ vendor, architecture, browser: await browserVersion(), engine: buildOf(engine) })
   }
   let profile = key && loadProfile(key)
+  // What this session found of the work; for a run too small to be measured, of any work.
+  if (key && session?.key !== key) session = null
+  const found = key && ratesFor(step, measuringPays(stepWork) ? stepWork : {}, session)
+  if (found) profile = { ...profile, key, rates: { ...profile?.rates, [step]: found } }
   let decision = decide(step, stepWork, profile, budget)
   let measured = null
   if (decision.probe && key) {
-    if (session?.key !== key) session = null
-    decision = decide(step, stepWork, { ...profile, rates: session?.rates }, budget)
-    if (decision.probe) {
-      const leastCpu = (gpu) => leastCpuRate(stepWork, gpu)
-      measured = await measure({ limitMs: flags.measureLimitS * 1000, leastCpu })
-    }
+    const leastCpu = (gpu) => leastCpuRate(step, stepWork, profile, gpu)
+    measured = await measure({ limitMs: flags.measureLimitS * 1000, leastCpu })
     if (measured) {
       const forSession = !!(measured.atMost || measured.failed)
       const rated = withRates(
@@ -97,12 +97,15 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
         work,
       )
       if (forSession) session = rated
-      else saveProfile(rated)
+      else {
+        delete session?.rates[step]
+        saveProfile(rated)
+      }
       profile = forSession ? { ...profile, key, rates: rated.rates } : rated
       decision = decide(step, stepWork, profile, budget)
     }
   }
-  if (key && !work.equalResults && isByRates(decision))
+  if (key && work.keepsChoice && isChoice(decision))
     saveProfile(withChosen(loadProfile(key) ?? profile, step, decision.backend, work))
   return { ...decision, adapter: name, measured }
 }

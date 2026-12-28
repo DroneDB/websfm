@@ -376,6 +376,7 @@ export function createMeshTexture({
       tilePx,
       equalResults: false,
       split: false,
+      keepsChoice: true,
       slowGpuRate: TEXTURE_TUNING.slowGpuPxPerS,
     }
     let loaded = false

@@ -109,11 +109,16 @@ counts them roughly, and each map cuts its tiles smaller until what a call reall
 (`core/dense/depthTiles.js` `planSourceTiles`).
 
 A first lost device halves the step's limit for the rest of its run, on a new device
-(`limitAfterLoss`); a depth or matching journal keeps the lower limit (and a depth journal
-the tile), the machine profile does not. A second loss within two minutes is answered as any GPU error is. A depth-map plan
-belongs to one device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is
-computed again from its start with the new plan, and no call of the old one reaches the new
-device.
+(`core/vramPlan.js` `afterLoss`); a depth or matching journal keeps the lower limit (and a
+depth journal the tile), the machine profile does not. After a second loss within two
+minutes, or where the browser gives no new device after a first, depth maps and matching go
+on on the CPU and ask for a GPU again, with no timer: depth maps between their maps, in the
+worker that would compute them (`workers/ops/depthBackend.js` `gpuIsBack`), matching after
+each pair (`stores/matching/gpuMatchRun.js`). Chrome gave none for about two minutes after
+two ended GPU processes. The one they get halves the limit again, and one more loss keeps
+the run on the CPU. The texture starts again on the CPU. A depth-map plan belongs to one
+device (`opts.plan` of `depthMapGpu.js`): after a loss each map under way is computed again
+from its start with the new plan, and no call of the old one reaches the new device.
 
 To test a small GPU on a large one, set `compute.gpuBindingMiB`, `gpuBufferMiB` and
 `gpuVramMiB` (Debug ▸ Flags, or `"flags"` in a bench config). A bench config's `crashGpu`

@@ -16,16 +16,16 @@ export function waitingEntry(pairId) {
 
 /**
  * The pairs of a store in the order of a run: some of the pairs that are not the run's, then
- * the run's in the order of its list, then the rest (pairs that bridge repair added to a run
- * before it stopped, or a wider run's).
+ * the run's in the order of its list, then the rest (a wider run's), then the ones that
+ * bridge repair added to the run before it stopped (`added`, in their order).
  * @param {Iterable<[string, {status: string}]>} entries  the store as it is
  * @param {string[]} ids  the pair ids of the run, in its order
  * @param {number|null} [before]  how many saved pairs that are not the run's come first, as
  *   the run found them when it started; null: the ones in front of the run's first pair now
  * @returns {{ order: string[], before: number }}
  */
-export function runOrder(entries, ids, before = null) {
-  const own = new Set(ids)
+export function runOrder(entries, ids, before = null, added = []) {
+  const own = new Set([...ids, ...added])
   const first = [],
     last = []
   let saved = 0,
@@ -39,5 +39,5 @@ export function runOrder(entries, ids, before = null) {
     if (inFront && isPersistedMatchEntry(entry)) saved++
     ;(inFront ? first : last).push(pid)
   }
-  return { order: [...first, ...ids, ...last], before: saved }
+  return { order: [...first, ...ids, ...last, ...added], before: saved }
 }

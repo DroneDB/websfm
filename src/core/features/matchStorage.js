@@ -9,7 +9,9 @@
 // heap.
 //
 // Layout (P pairs, M matches in total):
-//   meta    { version: 1, images: [uuid…], count: P }   — JSON
+//   meta    { version: 1, images: [uuid…], features: [id | null…], count: P }   — JSON;
+//           `features`: the detection whose keypoints the matches of each image number
+//           (featureFiles.js), null, also where it is absent, for one from before there were IDs
 //   pairs   Uint32 2P   image indices (idA, idB) into meta.images, idA < idB by uuid
 //   counts  Uint32 3P   rawCount, inlierCount, match count (in pairs)
 //   flags   Uint8   P   bit 0 excluded (enabled: false) · bit 1 weak · bit 2 has F
@@ -77,11 +79,15 @@ export const hasPairMatches = (e) => e.status === 'done' && countOf(e) > 0
  * @param matchesOf (pairId, entry) → that pair's matches as a part: a Uint32Array of
  *   2·count elements, or anything the caller's writer concatenates (a Blob slice of
  *   the previous document). Default: `entry.matches`.
+ * @param featuresOf (uuid) → the ID of the photo's features
  * @returns { meta, buffers (pairs/counts/F and the marks), matchParts (in pair order),
  *   layout: [{ pairId, entry, off, n }] — each kept pair's element offset in the new
  *   matches column }
  */
-export function packMatchDocument(entries, { matchesOf = (_pid, e) => toMatchArray(e.matches) } = {}) {
+export function packMatchDocument(
+  entries,
+  { matchesOf = (_pid, e) => toMatchArray(e.matches), featuresOf = () => null } = {},
+) {
   const keep = []
   for (const [pairId, e] of entries) if (isPersistedMatchEntry(e)) keep.push([pairId, e])
   const imageIndex = new Map(),
@@ -119,7 +125,7 @@ export function packMatchDocument(entries, { matchesOf = (_pid, e) => toMatchArr
     off += 2 * n
   })
   return {
-    meta: { version: MATCH_DOC_VERSION, images, count: P },
+    meta: { version: MATCH_DOC_VERSION, images, features: images.map((u) => featuresOf(u) ?? null), count: P },
     buffers: {
       pairs,
       counts,
@@ -130,6 +136,17 @@ export function packMatchDocument(entries, { matchesOf = (_pid, e) => toMatchArr
     layout,
     matchElements: off,
   }
+}
+
+/** The photos of a document whose features are others now: the pairs of these number keypoints
+ *  that are gone. `featuresOf`: (uuid) → the ID, undefined for a photo that is not there. */
+export function stalePhotos(meta, featuresOf) {
+  return new Set(
+    meta.images.filter((uuid, i) => {
+      const now = featuresOf(uuid)
+      return now !== undefined && now !== (meta.features?.[i] ?? null)
+    }),
+  )
 }
 
 /** The columns that a save writes also when it reuses the others, in the same pair order. */

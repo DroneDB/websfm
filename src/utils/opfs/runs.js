@@ -1,6 +1,6 @@
 // Run journals (core/runJournal.js): `internal/runs/<stage>.json`, one per long stage
 // while it runs. A journal left in a project is a run a dead tab did not finish.
-import { persistenceLock, trackPersistence, ignoreMissing } from '../persistence.js'
+import { discardPersistenceFailure, persistenceLock, trackPersistence, ignoreMissing } from '../persistence.js'
 import { getProjectDir, readJson, writeJson } from './base.js'
 import { INTERNAL_DIR, RUNS_DIR } from '../../core/projectLayout.js'
 
@@ -24,14 +24,18 @@ const nameOf = (stage) => {
 // journal was deleted), nothing writes it again: not a write that was under way, and not one
 // that had failed and is done again (Retry, or a move to a folder), which would offer to
 // continue a run that is over.
-const lastRun = new Map() // project and stage → the run whose journal this tab saved last
+// A run that a later one of its stage has followed is over in the same way.
+const lastRun = new Map() // project and stage → { run, startedAt } of the latest one this tab saved
 const endedRuns = new Set()
 const slotOf = (projectId, stage) => `${stage}:${projectId}`
+const runOf = (slot, { startedAt }) => `${slot}:${startedAt}`
+const isFollowed = (slot, { startedAt }) => lastRun.get(slot)?.startedAt > startedAt
 
 export async function saveRunJournal(projectId, journal) {
   const slot = slotOf(projectId, journal.stage)
-  const run = `${slot}:${journal.startedAt}`
-  if (journal.startedAt) lastRun.set(slot, run)
+  const run = runOf(slot, journal)
+  if (isFollowed(slot, journal)) endedRuns.add(run)
+  else if (journal.startedAt) lastRun.set(slot, { run, startedAt: journal.startedAt })
   return trackPersistence(`saveRunJournal:${slot}`, () =>
     persistenceLock(`run:${slot}`, async () => {
       if (endedRuns.has(run)) return
@@ -64,13 +68,17 @@ export async function loadRunJournals(projectId) {
   return out
 }
 
-export async function deleteRunJournal(projectId, stage) {
+/** End the journal of `stage`; with `run` (a journal), only if that run's is the one there. */
+export async function deleteRunJournal(projectId, stage, run = null) {
   const slot = slotOf(projectId, stage)
-  if (lastRun.has(slot)) endedRuns.add(lastRun.get(slot))
+  if (run && isFollowed(slot, run)) return void endedRuns.add(runOf(slot, run))
+  if (lastRun.has(slot)) endedRuns.add(lastRun.get(slot).run)
   return trackPersistence(`deleteRunJournal:${slot}`, () =>
     persistenceLock(`run:${slot}`, async () => {
       const dir = await runsDir(projectId)
       await dir?.removeEntry(nameOf(stage)).catch(ignoreMissing)
+      // A write of it that failed has nothing left to save.
+      discardPersistenceFailure(`saveRunJournal:${slot}`)
     }),
   )
 }

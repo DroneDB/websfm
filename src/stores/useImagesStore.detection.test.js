@@ -7,6 +7,7 @@ import { useModelsStore } from './useModelsStore.js'
 import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { detectKeypoints } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
+import { featureStem, photoOfStem } from '../core/features/featureFiles.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
   ...(await importOriginal()),
   POOL_SIZE: 4,
@@ -107,9 +108,9 @@ it('drops the in-memory descriptors once a persistent project has saved them, ke
   let calls = 0
   vi.spyOn(opfs, 'saveKeypoints').mockResolvedValue()
   vi.spyOn(opfs, 'saveColors').mockResolvedValue()
-  vi.spyOn(opfs, 'saveDescriptors').mockImplementation(async (pid, uuid) => {
+  vi.spyOn(opfs, 'saveDescriptors').mockImplementation(async (pid, stem) => {
     if (++calls === 2) settle()
-    if (uuid === failFor) throw new Error('quota')
+    if (photoOfStem(stem) === failFor) throw new Error('quota')
   })
   const store = setup(2)
   detectKeypoints.mockImplementation(async () => result())
@@ -276,10 +277,14 @@ describe('detecting again in a tab that dies', () => {
     return store
   }
   const AGAIN = { overwrite: true, maxDim: 1200, _journalMs: 0 }
-  const onDisk = async (i) => [
-    (await opfs.loadKeypoints(PROJECT, `u${i}`)).length / 6,
-    (await opfs.loadDescriptors(PROJECT, `u${i}`)).length / 128,
-  ]
+  // How many keypoints and descriptors the photo's record leads to.
+  const onDisk = async (i) => {
+    const stem = featureStem((await opfs.readProject(PROJECT)).images[i])
+    return [
+      (await opfs.loadKeypoints(PROJECT, stem)).length / 6,
+      (await opfs.loadDescriptors(PROJECT, stem)).length / 128,
+    ]
+  }
 
   // The tab dies once the journal on disk says `then`.
   const diesWhen = (then) =>
@@ -293,7 +298,9 @@ describe('detecting again in a tab that dies', () => {
   // The write `name` of one photo never ends.
   const hangs = (name, uuid) => {
     const write = opfs[name]
-    vi.spyOn(opfs, name).mockImplementation((p, u, ...rest) => (u === uuid ? never : write(p, u, ...rest)))
+    vi.spyOn(opfs, name).mockImplementation((p, stem, ...rest) =>
+      photoOfStem(stem) === uuid ? never : write(p, stem, ...rest),
+    )
   }
   async function continued() {
     vi.restoreAllMocks()
@@ -336,9 +343,13 @@ describe('detecting again in a tab that dies', () => {
     const store = await detected()
     // The matches without the pairs of the photo do not reach the disk before the tab dies.
     vi.spyOn(opfs, 'saveMatchDocument').mockImplementation(() => never)
-    const wrote = vi.spyOn(opfs, 'saveKeypoints')
-    await new Promise((all) => store.detectAll(AGAIN, null, (n) => n === 3 && all()))
-    expect(wrote).not.toHaveBeenCalled()
-    expect((await onDisk(0))[0]).toBe(1)
+    const dead = diesWhen((done) => done.length === 2)
+    detectKeypoints.mockImplementation(async (url) => (url === 'blob:2' ? never : features(2)))
+    store.detectAll(AGAIN)
+    await dead
+    vi.restoreAllMocks()
+    await open()
+    expect(await onDisk(0)).toEqual([2, 2])
+    expect([...useMatchesStore().matchStore.keys()]).toEqual([])
   })
 })

@@ -7,6 +7,7 @@ import * as opfs from '../utils/opfs.js'
 import { mapConcurrent } from '../utils/concurrency.js'
 import { flushPersistence } from '../utils/persistence.js'
 import { canMakeDescriptorsAgain, completesWorkflow, filesInBoth, intermediateFiles } from '../core/intermediates.js'
+import { featureStem } from '../core/features/featureFiles.js'
 import { pluralize } from '../core/textFormat.js'
 import { msg } from '../core/i18n/msg.js'
 import { cancelPendingConfirm, confirmDialog } from './useConfirmations.js'
@@ -32,7 +33,7 @@ export function useIntermediateFiles() {
 
   // What a deletion would take of `files` ([{ relPath, bytes }] of the open project).
   const select = (files) =>
-    intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map((img) => img.uuid)))
+    intermediateFiles(files, new Set(images.value.filter(canMakeDescriptorsAgain).map(featureStem)))
 
   // The open project's files, as they are now.
   async function listFiles(projectId) {
@@ -48,9 +49,9 @@ export function useIntermediateFiles() {
 
   async function remove(projectId, found) {
     if (found.depthBytes) await recon.deleteDepthMaps()
-    await mapConcurrent(found.descriptorPhotos, 8, (uuid) => opfs.deleteDescriptors(projectId, uuid))
+    await mapConcurrent(found.descriptorPhotos, 8, (stem) => opfs.deleteDescriptors(projectId, stem))
     const gone = new Set(found.descriptorPhotos)
-    for (const img of images.value) if (gone.has(img.uuid)) img.descriptors = null
+    for (const img of images.value) if (gone.has(featureStem(img))) img.descriptors = null
     const photos = found.descriptorPhotos.length
     const what = [
       found.depthMaps && pluralize(found.depthMaps, 'depth map'),

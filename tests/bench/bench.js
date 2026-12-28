@@ -24,6 +24,7 @@ import { usePosesStore } from '/src/stores/usePosesStore.js'
 // Every other registered project store, so a reopen restores what the app restores.
 import { useExternalStore } from '/src/stores/useExternalStore.js'
 import { useFootprintsStore } from '/src/stores/useFootprintsStore.js'
+import { featureStem } from '/src/core/features/featureFiles.js'
 import { parseGeoJson, geoJsonToFootprints, guessNameKey } from '/src/core/io/geojson.js'
 import { useGcpsStore } from '/src/stores/useGcpsStore.js'
 import '/src/stores/useLogStore.js'
@@ -575,7 +576,7 @@ async function detectDigest() {
   const entries = []
   for (const img of images.images.filter((i) => i.kpStatus === 'done')) {
     const kps = await images.readKeypoints(img)
-    const descriptors = await opfs.loadDescriptors(projects.currentProjectId, img.uuid)
+    const descriptors = await opfs.loadDescriptors(projects.currentProjectId, featureStem(img))
     const { detector = null, descDim = null, descNorm = null, detectScale = null } = img
     const about = { detector, descDim, descNorm, detectScale }
     entries.push([img.name, await keypointsDigest({ data: kps?.data, rgb: kps?.rgb, descriptors, about })])
@@ -3265,7 +3266,7 @@ window.bench = {
     const featureDigest = {}
     for (const img of done) {
       const kps = await images.readKeypoints(img)
-      const desc = await opfs.loadDescriptors(projects.currentProjectId, img.uuid)
+      const desc = await opfs.loadDescriptors(projects.currentProjectId, featureStem(img))
       featureDigest[img.name] = `${hashWords(kps?.data)}/${hashWords(desc)}`
     }
     return {

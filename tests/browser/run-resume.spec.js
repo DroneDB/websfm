@@ -305,6 +305,7 @@ test('a matching run killed in the pair loop continues where it stopped', async 
 const keypointFiles = (page, id) =>
   page.evaluate(async (id) => {
     const { useImagesStore } = await import('/src/stores/useImagesStore.js')
+    const { featureStem } = await import('/src/core/features/featureFiles.js')
     const root = await navigator.storage.getDirectory()
     const project = await (
       await (await root.getDirectoryHandle('websfm')).getDirectoryHandle('projects')
@@ -312,7 +313,9 @@ const keypointFiles = (page, id) =>
     const dir = await project.getDirectoryHandle('keypoints')
     const out = {}
     for (const im of useImagesStore().images) {
-      const bytes = new Uint8Array(await (await (await dir.getFileHandle(`${im.uuid}.bin`)).getFile()).arrayBuffer())
+      const bytes = new Uint8Array(
+        await (await (await dir.getFileHandle(`${featureStem(im)}.bin`)).getFile()).arrayBuffer(),
+      )
       let h = 2166136261
       for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619) >>> 0
       out[im.uuid] = { status: im.kpStatus, count: im.kpCount, file: h.toString(16) }

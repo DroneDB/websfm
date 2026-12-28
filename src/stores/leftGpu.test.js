@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createGpuLeave } from './leftGpu.js'
 import { timeFor } from '../core/runTimes.js'
+import { shownToasts } from '../composables/toasts.testutil.js'
 import { toasts } from '../composables/useToasts.js'
 
 // A run of 100 units a second apart, whose clock the test moves.
@@ -8,10 +9,11 @@ function start(options = {}) {
   const at = { ms: 0 }
   const log = vi.fn()
   const leaving = createGpuLeave({ step: 'match', source: 'Matching', log, now: () => at.ms, ...options })
-  const said = () => toasts.value.map(({ detail: { params } }) => [params.cause.key.split('.').at(-1), params.time.key])
+  const said = () =>
+    shownToasts.value.map(({ detail: { params } }) => [params.cause.key.split('.').at(-1), params.time.key])
   return { ...leaving, at, log, said }
 }
-beforeEach(() => (toasts.value = []))
+beforeEach(() => (shownToasts.value = []))
 
 describe('createGpuLeave', () => {
   it('says the cause at once, and the time after the units side by side that follow the one that failed', () => {
@@ -31,6 +33,8 @@ describe('createGpuLeave', () => {
     expect(run.said().slice(1)).toEqual([['gpu-errors', 'runTime.about']])
     // 4 units in 2 s, 75 left.
     expect(toasts.value.at(-1).detail.params.time.params.time.params).toEqual({ n: 40 })
+    // On screen the one with the time took the other's place.
+    expect(toasts.value).toHaveLength(1)
     // Each as a line that a problem report lists.
     expect(run.log.mock.calls.map(([, level, , opts]) => [level, opts])).toEqual(
       Array(2).fill(['warn', { fallback: true }]),
@@ -68,7 +72,7 @@ describe('createGpuLeave', () => {
   ])('says once that the run is back on the GPU, and the time left %s', (_, options, known) => {
     const run = start(options)
     const back = () =>
-      toasts.value.filter((t) => t.detail.key === 'leftGpu.match.back').map((t) => t.detail.params.known)
+      shownToasts.value.filter((t) => t.detail.key === 'leftGpu.match.back').map((t) => t.detail.params.known)
     run.returned() // never left
     run.units(10, 100)
     run.leave('device-lost')

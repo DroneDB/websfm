@@ -17,6 +17,8 @@ export default {
   },
   glError:
     'The 3D view is unavailable: this browser or environment could not create a WebGL context. This often happens over Remote Desktop, or when hardware acceleration is turned off in the browser settings. The rest of the app is unaffected.',
+  glLost:
+    'The browser lost the graphics card, so the 3D view is empty. It mostly comes back by itself; if it does not, load the page again once no step is running. The project is unaffected.',
   measure: {
     title: 'Measure in 3D',
     close: 'Stop measuring',

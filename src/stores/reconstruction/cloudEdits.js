@@ -168,15 +168,18 @@ export function createCloudEdits({
   // A selection edit in the 3D view (delete, keep, classify) can be undone: an edit of
   // a working copy keeps the points it replaced ('replace'), the first edit of a
   // computed or imported cloud the copy it made ('fork': undoing removes the copy and
-  // shows the source again). For this session, within the history's memory cap. A
-  // restored resident cloud has no octree: it is built again, as after any edit
-  // (cloudLod.js). A streamed cloud's step keeps the cloud it replaced, octree and all
-  // ('swap'): its files stay on disk while the step is held (heldLodFiles, which the
-  // octree pruning keeps), so undo puts it back as it was, with nothing to rebuild.
+  // shows the source again). For this session, within the history's memory cap. A step
+  // that takes a cloud out of the list holds it as it is then (heldOf). One with its
+  // arrays comes back without its octree, which is built again (cloudLod.js), as after
+  // any edit. One in its octree alone is held with that ('swap', 'unfork'): the files
+  // stay on disk while the step is held (heldLodFiles, which the octree pruning keeps),
+  // so the step puts it back as it was, with nothing to rebuild.
   const history = createEditHistory({
     maxEntries: CLOUD_UNDO_STEPS,
     maxBytes: CLOUD_UNDO_BYTES,
     limits: [{ match: (e) => !!e.streamed, keep: CLOUD_UNDO_STREAMED_STEPS, maxBytes: CLOUD_UNDO_STREAMED_BYTES }],
+    // The cloud a step changes (an 'unfork' holds it).
+    lineOf: (e) => e.cloudId ?? e.cloud.id,
   })
   // The octree files the held steps keep alive (cloudLod.js prune keeps them too).
   const heldLodFiles = () =>
@@ -194,11 +197,15 @@ export function createCloudEdits({
   // Cloud edits in flight. An undo or redo waits for them: an edit writes a result
   // computed from the cloud as it found it, over whatever an undo put back meanwhile.
   const cloudEditsRunning = ref(0)
-  // A step whose cloud was removed goes. An 'unfork' stays: it is the redo of an undone
-  // fork, and the copy it holds is out of the clouds on purpose (the redo puts it back,
-  // whether or not its source is still there).
+  // A step whose cloud was removed goes. A 'fork' goes with its source too: undoing it
+  // would only take the copy away. An 'unfork' stays: it is the redo of an undone fork,
+  // and the copy it holds is out of the clouds on purpose (the redo puts it back, whether
+  // or not its source is still there), as are the steps of that copy which wait on the
+  // redo side.
   const syncHistory = () => {
-    history.filter((e) => clouds.value.some((c) => c.id === e.cloudId) || e.kind === 'unfork')
+    const known = new Set(clouds.value.map((c) => c.id))
+    for (const e of history.entries()) if (e.kind === 'unfork') known.add(e.cloud.id)
+    history.filter((e) => e.kind === 'unfork' || (known.has(e.cloudId) && (e.kind !== 'fork' || known.has(e.sourceId))))
     cloudHistory.value = history.peek()
   }
   watch(
@@ -217,6 +224,35 @@ export function createCloudEdits({
   }
   // What the octree a step keeps of a cloud takes on disk.
   const octreeBytes = (c) => (c.lod?.layout ? nodeBytes(c.count, c.lod.layout) : 0)
+  // What a step holds of a cloud it takes out of the list, as it is at this moment. One in
+  // its octree alone (streamed, or kept there) holds the octree's files on disk, which are
+  // all it has; one with its arrays goes without its octree, which is built again once it
+  // is back (cloudLod.js).
+  const heldOf = (cloud) => {
+    const octree = isInOctreeOnly(cloud)
+    return {
+      cloud: octree ? cloud : withoutLod(cloud),
+      streamed: octree,
+      bytes: heavyBytes(cloud),
+      diskBytes: octree ? octreeBytes(cloud) : 0,
+    }
+  }
+  // What of a record is its points and says what they are. The rest (name, note, style,
+  // visibility, what it was made from) is the cloud's, and a step leaves it as it is now.
+  const POINT_FIELDS = ['createdAt', 'count', 'pos', 'col', 'nrm', 'attributes', 'lod', 'keptInOctree', 'classifiedBy']
+  const withPointsOf = (cloud, held) => {
+    const made = { ...toRaw(cloud) }
+    for (const key of POINT_FIELDS) {
+      if (held[key] === undefined) delete made[key]
+      else made[key] = held[key]
+    }
+    return made
+  }
+  // A reclassification shows its classes; what else is set on the colouring stays.
+  const showClasses = (cloud) => {
+    if (cloud.style?.field !== 'attribute:classification')
+      cloud.style = { ...(cloud.style || {}), field: 'attribute:classification' }
+  }
   const flatOf = (c) => ({ count: c.count, pos: c.pos, col: c.col, nrm: c.nrm, attributes: c.attributes })
   // What a step undoes, as a message (the toolbox shows it in the user's language, the
   // log in English).
@@ -231,22 +267,28 @@ export function createCloudEdits({
     const back = direction === 'undo' ? (e) => history.undone(e) : (e) => history.redone(e)
     let shown = null
     if (entry.kind === 'swap') {
-      // A streamed cloud: the held one goes back in the current one's place.
+      // The held points go back into the cloud.
       const i = clouds.value.findIndex((c) => c.id === entry.cloudId)
       if (i >= 0) {
         const current = clouds.value[i]
         const next = [...clouds.value]
-        next.splice(i, 1, entry.cloud)
+        next.splice(i, 1, withPointsOf(current, entry.cloud))
         clouds.value = next
-        selectedCloudId.value = entry.cloud.id
-        shown = entry.cloud
-        back({ ...entry, cloudId: entry.cloud.id, cloud: current, diskBytes: octreeBytes(current) })
+        selectedCloudId.value = entry.cloudId
+        shown = clouds.value[i]
+        back({ kind: 'swap', cloudId: entry.cloudId, label: entry.label, ...heldOf(current) })
       }
     } else if (entry.kind === 'replace') {
       const current = clouds.value.find((c) => c.id === entry.cloudId)
       if (current) {
         shown = replaceDerivedCloud(current, flatOf(entry.cloud))
-        back({ ...entry, cloud: current, bytes: heavyBytes(current) })
+        // One that has let its arrays go since the edit has no points to put in place
+        // again: the step back holds it whole, octree and all.
+        back(
+          isInOctreeOnly(current)
+            ? { kind: 'swap', cloudId: entry.cloudId, label: entry.label, ...heldOf(current) }
+            : { ...entry, cloud: current, bytes: heavyBytes(current) },
+        )
       }
     } else if (entry.kind === 'fork') {
       const copy = clouds.value.find((c) => c.id === entry.cloudId)
@@ -256,18 +298,7 @@ export function createCloudEdits({
         if (source) source.visible = true
         selectedCloudId.value = source?.id ?? clouds.value[0]?.id ?? null
         shown = source ?? null
-        // A copy without arrays keeps its octree (held on disk), which is all it has; one
-        // with them gets it built again.
-        const octreeCopy = isInOctreeOnly(copy)
-        back({
-          kind: 'unfork',
-          cloud: octreeCopy ? copy : withoutLod(copy),
-          sourceId: entry.sourceId,
-          label: entry.label,
-          bytes: heavyBytes(copy),
-          streamed: octreeCopy,
-          diskBytes: octreeCopy ? octreeBytes(copy) : 0,
-        })
+        back({ kind: 'unfork', sourceId: entry.sourceId, label: entry.label, ...heldOf(copy) })
       }
     } else if (entry.kind === 'unfork') {
       const source = clouds.value.find((c) => c.id === entry.sourceId)
@@ -1350,62 +1381,50 @@ export function createCloudEdits({
         }[mode]
         const selection = mode === 'mask' || mode === 'classify'
         // A selection edit of a derived cloud refines it (as for a resident cloud): the
-        // new one takes its place, and the old octree's files are pruned once no cloud
-        // names them (the next octree build, or the project's next open).
+        // cloud keeps its record with the new points, and the old octree's files are
+        // pruned once no cloud or undo step names them (the next octree build, or the
+        // project's next open).
         const refine = selection && streamed.derived
+        const undoLabel = editLabel(mode, settings.keepSelected)
+        // `replaced`: the record a refinement took the place of.
+        const added = (cloud, replaced) => {
+          if (mode === 'classify' || mode === 'classify-ground') showClasses(cloud)
+          if (mode === 'classify-ground') cloud.classifiedBy = classifiedBy(settings)
+          if (refine) history.record({ kind: 'swap', cloudId: cloud.id, label: undoLabel, ...heldOf(replaced) })
+          else if (selection || REPLACES_SOURCE_VIEW.has(mode)) {
+            streamed.visible = false
+            if (selection)
+              history.record({
+                kind: 'fork',
+                cloudId: cloud.id,
+                sourceId: streamed.id,
+                label: undoLabel,
+                bytes: 0,
+                streamed: true,
+              })
+          }
+          if (selection) syncHistory()
+        }
         const cloud = await editStreamedCloud(
           streamed,
           {
             mode,
             settings,
-            name: refine
-              ? streamed.name
-              : name || (selection ? `${streamed.name} (${label})` : resultName(mode, streamed, settings)),
+            name: name || (selection ? `${streamed.name} (${label})` : resultName(mode, streamed, settings)),
+            refines: refine,
+            added,
           },
           onProgress,
         )
-        if (cloud && mode === 'classify-ground') {
-          cloud.style = { field: 'attribute:classification' }
-          cloud.classifiedBy = classifiedBy(settings)
-        }
-        const undoLabel = editLabel(mode, settings.keepSelected)
-        if (cloud && refine) {
-          clouds.value = clouds.value.filter((c) => c !== streamed)
-          history.record({
-            kind: 'swap',
-            cloudId: cloud.id,
-            cloud: streamed,
-            label: undoLabel,
-            bytes: 0,
-            streamed: true,
-            diskBytes: octreeBytes(streamed),
-          })
-          syncHistory()
-        } else if (cloud && (selection || REPLACES_SOURCE_VIEW.has(mode))) {
-          streamed.visible = false
-          if (selection) {
-            history.record({
-              kind: 'fork',
-              cloudId: cloud.id,
-              sourceId: streamed.id,
-              label: undoLabel,
-              bytes: 0,
-              streamed: true,
-            })
-            syncHistory()
-          }
-        }
-        // editStreamedCloud saved the new cloud as it added it; what is set on it and on
-        // its source since (the classes' colouring, the source hidden) is saved here.
-        if (cloud) await save()
-        reconStatus.value = cloud ? 'done' : 'error'
+        // (undefined: nothing would be left of the cloud, which is said and changes nothing)
+        reconStatus.value = cloud === null ? 'error' : 'done'
         if (cloud)
           log(
-            `Cloud edit: added "${cloud.name}" (${cloud.count.toLocaleString('en')} points, streamed)`,
+            `Cloud edit: ${refine ? 'updated' : 'added'} "${cloud.name}" (${cloud.count.toLocaleString('en')} points, streamed)`,
             'success',
             'Products',
           )
-        return cloud
+        return cloud ?? null
       } catch (err) {
         if (editCancelled(err, 'Cloud edit')) return null
         log(`Cloud edit failed: ${err?.message ?? err}`, 'error', 'Products')
@@ -1536,14 +1555,11 @@ export function createCloudEdits({
             mode: 'transform',
             settings: { transform: extra.transform },
             name: name || resultName('icp', streamedSource),
+            // The aligned copy shows in place of its source, and stays so after a reload.
+            added: () => (streamedSource.visible = false),
           },
           barPart(1 - barAt),
         )
-        if (cloud) {
-          // The aligned copy shows in place of its source, and stays so after a reload.
-          streamedSource.visible = false
-          await save()
-        }
         reconStatus.value = cloud ? 'done' : 'error'
         if (cloud)
           log(
@@ -1562,9 +1578,11 @@ export function createCloudEdits({
         // edits refine it in place — repeated cleanup must not stack one full copy
         // per stroke in memory and OPFS. Computed and imported clouds stay
         // untouched: their first selection edit forks a derived copy (below).
-        const before = clouds.value.find((c) => c.id === sources[0].id)
+        // The points it replaces: those the run began with, which the cloud may have let
+        // go of into its octree by now.
+        const before = pointsOf(sources[0])
         cloud = replaceDerivedCloud(sources[0], edited)
-        if (cloud && before)
+        if (cloud)
           history.record({
             kind: 'replace',
             cloudId: cloud.id,
@@ -1584,9 +1602,7 @@ export function createCloudEdits({
           'success',
           'Products',
         )
-        // A reclassification shows its classes.
-        if (mode === 'classify' && cloud.style?.field !== 'attribute:classification')
-          cloud.style = { ...(cloud.style || {}), field: 'attribute:classification' }
+        if (mode === 'classify') showClasses(cloud)
       } else {
         const opts = {
           name:
@@ -1603,13 +1619,9 @@ export function createCloudEdits({
           : addDerivedCloud(result, opts)
         // A tool may start its result on a colouring (distance → a diverging ramp);
         // a function sees the worker's small result record (e.g. the distance spread).
-        const startStyle =
-          mode === 'classify'
-            ? { field: 'attribute:classification' }
-            : typeof style === 'function'
-              ? style(extra ?? null)
-              : style
-        if (startStyle) cloud.style = startStyle
+        const startStyle = typeof style === 'function' ? style(extra ?? null) : style
+        if (mode === 'classify') showClasses(cloud)
+        else if (startStyle) cloud.style = startStyle
         else if (KEEPS_SOURCE_STYLE.has(mode) && sources[0].style) cloud.style = copyStyle(sources[0].style)
         if (mode === 'classify-ground') cloud.classifiedBy = classifiedBy(settings)
         // A section's slice is a side product: a workflow's tool chain never picks it up.

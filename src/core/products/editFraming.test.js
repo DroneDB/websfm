@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { settleEditLatch } from './editFraming.js'
+import { settleEditLatch, newClouds } from './editFraming.js'
 
 const posA = new Float32Array(3),
   posA2 = new Float32Array(3),
@@ -28,8 +28,12 @@ describe('settleEditLatch', () => {
     expect([...r.pending]).toEqual([])
   })
 
-  it('in-place refinement (same id, new buffer) settles the latch', () => {
-    const r = settleEditLatch(new Set(['a']), [{ ...cloudA, pos: posA2 }], drawn(cloudA), false)
+  const octree = { id: 'a', pos: null, count: 1, lod: {} }
+  it.each([
+    ['a new buffer', cloudA, { ...cloudA, pos: posA2 }],
+    ['a new octree, with as many points', octree, { ...octree, lod: {} }],
+  ])('in-place refinement (same id, %s) settles the latch', (_, before, after) => {
+    const r = settleEditLatch(new Set(['a']), [after], drawn(before), false)
     expect(r.editResult).toBe(true)
     expect(r.pending.size).toBe(0)
   })
@@ -71,5 +75,31 @@ describe('settleEditLatch', () => {
     const r = settleEditLatch(new Set(['a']), [], drawn(cloudA), false)
     expect(r.editResult).toBe(true)
     expect(r.pending.size).toBe(0)
+  })
+})
+
+describe('newClouds', () => {
+  const list = (...ids) => ids.map((id) => ({ id }))
+  // Each update's answer, the view remembering from one to the next.
+  const added = (...updates) => {
+    let known = new Set()
+    return updates.map((clouds) => {
+      const got = newClouds(known, clouds)
+      known = got.known
+      return got.added
+    })
+  }
+
+  it.each([
+    ['a cloud that arrives', [list('a'), list('a', 'b')], [true, true]],
+    [
+      'an edit undone and redone: its copy is not new',
+      [list('a', 'copy'), list('a'), list('a', 'copy')],
+      [true, false, false],
+    ],
+    ['another project, and back', [list('a'), list('p'), list('a')], [true, true, true]],
+    ['a hidden one', [list('a'), [...list('a'), { id: 'b', visible: false }]], [true, false]],
+  ])('%s', (_, updates, expected) => {
+    expect(added(...updates)).toEqual(expected)
   })
 })

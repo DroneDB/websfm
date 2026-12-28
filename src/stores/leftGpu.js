@@ -6,7 +6,7 @@
 import { backOnGpuNotice, leftGpuNotice } from '../core/leftGpu.js'
 import { render } from '../core/i18n/index.js'
 import { timeFor } from '../core/runTimes.js'
-import { showToast } from '../composables/useToasts.js'
+import { dismissToast, showToast } from '../composables/useToasts.js'
 
 // How long a notice about the run's time or processor stays (ms): long enough to be read
 // by someone who looks up from other work; the log keeps the text.
@@ -44,13 +44,15 @@ export function createGpuLeave({
   let said = false // the time
   let at = { done: 0, total: 0 }
   let from = null // where the units made there are counted from: { done, total, ms }
+  let notice = null // on screen: a later one takes its place
   const say = (rate = null) => {
     const time = move.time(rate, at.total - at.done)
     said = time.seconds != null
     const { title, message } = move.notice(time)
     // `fallback`: listed by Report a problem (core/bugReport.js).
     log(`${render(title)}. ${render(message)}`, move.level, source, { fallback: true })
-    showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
+    dismissToast(notice)
+    notice = showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
   }
   const moved = (next) => {
     move = next

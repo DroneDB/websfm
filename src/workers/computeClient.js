@@ -1036,6 +1036,10 @@ export function depthAck(token, worker) {
 export const computeDepthMaps = streamingOp('computeDepthMaps')
 // Whether a depth-map run on `worker` would use the GPU: resolves to { gpu }.
 export const depthBackend = (worker = 0, options = {}) => call('depthBackend', [options], { worker })
+// The same, asked now by a run on the CPU that waits for the GPU it lost: as background work,
+// so that it takes no Cancel from the run's next job.
+export const depthGpuAgain = (worker = 0) =>
+  call('depthBackend', [{ gpu: true, again: true }], { worker, background: true })
 // The run `token` on `worker` starts no further map: it returns the ones it left as `rest`.
 export const depthStop = (token, worker) => call('depthStop', [token], { worker, background: true })
 export const measureDepthMaps = (input, worker = 0) => call('measureDepthMaps', [input], { worker })

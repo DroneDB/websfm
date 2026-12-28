@@ -256,6 +256,12 @@ describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
     expect(made).toHaveLength(7)
   })
 
+  it('goes on with its maps where the request is never answered', async () => {
+    gpu.gives = () => new Promise(() => {})
+    const { made, rest } = await run(null, { useGpu: false, streamMaps: true }, { awaitGpu: true })
+    expect([gpu.asks, made.length, rest]).toEqual([1, 7, undefined])
+  })
+
   it('goes on on the CPU at a second loss soon after, and asks from then on', async () => {
     gpu.gives = (n) => n === 2
     const { fail } = atFirstPair(() => (gpu.losses++, (gpu.lossInfo = { reason: 'unknown' })))

@@ -33,13 +33,22 @@ export function leaveGpu(bk, cause, emit, returns = false) {
   emit('leftGpu', [cause, returns])
 }
 
-// A run that waits for the GPU it lost asks the browser for one between its maps, with no
-// timer. It asks here, where the device is: a message would wait behind maps that keep the
-// worker busy for minutes each. → true once the browser gives one, which the page is told:
-// the pass ends there.
+// One turn of the event loop, in which an answer that has arrived is heard.
+const turn = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+// A run that waits for the GPU it lost asks the browser for one between its maps, one request
+// at a time. It asks here, where the device is: a message would wait behind maps that keep the
+// worker busy for minutes each. The run does not wait for the answer, as a request may never
+// get one: where it is not there after one turn, it is read before a later map. → true once
+// the browser gave a GPU, which the page is told: the pass ends there.
 export async function gpuIsBack(bk, emit) {
   if (!bk.waits) return false
-  const state = await ensureDevice({ again: true })
+  bk.asking ??= ensureDevice({ again: true }).then((state) => {
+    bk.asking = null
+    bk.offered = state
+  })
+  await Promise.race([bk.asking, turn()])
+  const state = bk.offered
   if (!state || gpuBroken.has(state.device)) return false
   emit('gpuBack', [{ maxTextureDim: state.limits?.maxTextureDimension2D ?? null }])
   return true

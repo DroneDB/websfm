@@ -99,8 +99,9 @@ export function makeDenseOps({ rasterize }) {
   // navigator.gpu with no adapter, and a worker's adapter can differ from the page's.
   // `gpu` false (Settings ▸ Compute): no device is made. `engine`: this worker's build, which
   // a kept measurement is for.
-  async function depthBackend([{ gpu = true } = {}] = []) {
-    const state = gpu && isGpuAvailable() ? await ensureDevice() : null
+  // `again`: a run that lost its device asks for one now (gpu/device.js).
+  async function depthBackend([{ gpu = true, again = false } = {}] = []) {
+    const state = gpu && isGpuAvailable() ? await ensureDevice({ again }) : null
     return {
       result: {
         gpu: !!state && !gpuBroken.has(state.device),

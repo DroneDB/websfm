@@ -62,6 +62,7 @@ const { serializeCloud, deserializeCloud } = await import('./cloudSerde.js')
 const { createFusionRun } = await import('./fusionRun.js')
 const { planExtract, extractPoints } = await import('../../core/lod/extract.js')
 const { memoryOctree } = await import('../../core/lod/octree.testutil.js')
+const { READ_PIECE_BYTES } = await import('../../core/lod/reader.js')
 const { bigArrayCaps, setBigArrayCaps, isSharedArray } = await import('../../core/bigArray.js')
 const { useWorkflowRunner } = await import('../../composables/useWorkflowRunner.js')
 const { createWorkflow } = await import('../../core/workflow.js')
@@ -88,20 +89,32 @@ describe('the arrays of a cloud kept in its octree', () => {
   const classification = Uint8Array.from({ length: n }, (_, i) => i % 7)
   const nrm = Float32Array.from({ length: 3 * n }, (_, i) => (i % 3 === 2 ? 1 : 0))
 
+  // `spare`: what the budget leaves beside the arrays, shared by the three workers.
   it.each([
     ['into shared memory', true],
     ['on a page without shared memory', false],
-  ])('are every point in the order of the nodes, read on the pool %s', async (_, shared) => {
+    ['in smaller pieces under a tight budget', true, 300_000],
+  ])('are every point in the order of the nodes, read on the pool %s', async (_, shared, spare) => {
     const octree = await memoryOctree({ count: n, pos, col, nrm, attributes: { classification } }, { leafMax: 2000 })
     const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
     worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
     worker.pool = 3
-    const workers = []
+    const workers = [],
+      slices = [],
+      during = []
     worker.readLodRun = async (input, { worker: w }) => {
       workers.push(w)
-      return (await makeLodOps().readLodRun([input], {})).result
+      during.push(memory.pageHeld().bytes)
+      const { size } = input.data
+      const data = { size, slice: (a, b) => (slices.push(b - a), input.data.slice(a, b)) }
+      return (await makeLodOps().readLodRun([{ ...input, data }], {})).result
     }
     setBigArrayCaps(shared ? null : { ...bigArrayCaps(), shared: false })
+    if (spare) {
+      const budget = 28 * n + spare
+      memory.setMemoryRuntime(() => ({ memBudgetBytes: budget, ramBudgetBytes: budget }))
+    }
+    const piece = spare ? spare / 3 : READ_PIECE_BYTES
     try {
       const { clouds, store } = setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
       const [got, held] = await store.withCloudPoints([clouds.value[0]], (pointsOf) => [
@@ -116,9 +129,13 @@ describe('the arrays of a cloud kept in its octree', () => {
       expect(got.nrm).toEqual(whole.nrm)
       expect(got.attributes).toEqual(whole.attributes)
       expect(workers).toEqual([0, 1, 2])
-      // Held on the page while it is read from, and not afterwards.
+      // Held on the page while it is read from, and not afterwards: the arrays, and, while the
+      // workers read, their pieces of the data file, never more than the file.
       expect(held - memory.pageHeld().bytes).toBe(28 * n)
+      expect(during[0] - memory.pageHeld().bytes).toBe(28 * n + Math.min(3 * piece, lod.dataBytes))
+      expect(Math.max(...slices)).toBeLessThanOrEqual(piece)
     } finally {
+      memory.setMemoryRuntime(() => ({}))
       setBigArrayCaps()
       Object.assign(worker, { files: null, pool: 1 })
     }
@@ -217,7 +234,7 @@ describe('the arrays of a cloud kept in its octree', () => {
       read.catch(() => {}).finally(() => (over = true))
       await vi.waitFor(() => expect(runs).toHaveLength(3))
       // Held from before the arrays were made.
-      expect(memory.pageHeld().bytes - before).toBe(12 * n)
+      expect(memory.pageHeld().bytes - before).toBe(12 * n + clouds.value[0].lod.dataBytes)
       await end(runs, () => over, clouds)
       await expect(read).rejects.toMatchObject({ name })
       expect(use).not.toHaveBeenCalled()

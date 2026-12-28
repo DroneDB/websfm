@@ -68,7 +68,7 @@ function poolWithJobs(slots) {
   return { pool: made.slice(before), jobs }
 }
 const reply = (w, k = 0, answer = { ok: true, result: 'done' }) =>
-  w.onmessage({ data: { id: w.sent[k].id, ...answer } })
+  w.onmessage({ target: w, data: { id: w.sent[k].id, ...answer } })
 // A given-up job's answer, its files closed.
 const stopped = { ok: false, error: 'sorting points into chunks: aborted' }
 
@@ -192,6 +192,42 @@ describe('endIdleWorkers', () => {
     if (client.POOL_SIZE > 1) expect(made.length).toBe(n + 1)
     reply(pool[0])
     expect(await jobs[0]).toBe('done')
+  })
+})
+
+describe('endIdleWorkers for the memory of the GPU', () => {
+  it('ends only the idle workers that have said they hold a device', async () => {
+    if (client.POOL_SIZE < 2) return
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }, { worker: 1 }])
+    reply(pool[0], 0, { ok: true, result: 'done', gpu: true })
+    reply(pool[1], 0, { ok: true, result: 'done', gpu: false })
+    await Promise.all(jobs)
+    expect(client.endIdleWorkers({ gpuOnly: true })).toBe(1)
+    pool.forEach((w, i) => expect(w.dead).toBe(i === 0))
+  })
+
+  it.each([
+    [
+      'an answer to a job that is no longer waited for',
+      (w) => {
+        reply(w)
+        reply(w, 0, { ok: true, gpu: true })
+      },
+    ],
+    [
+      'a job it could not read',
+      (w) => {
+        w.onmessage({ target: w, data: { messageError: true } })
+        reply(w, 0, { ok: true, gpu: true })
+      },
+    ],
+    ['an answer that could not be read', (w) => w.onmessageerror()],
+  ])('counts a worker as holding one after %s', async (_, happens) => {
+    const { pool, jobs } = poolWithJobs([{ worker: 0 }])
+    happens(pool[0])
+    await Promise.all(jobs)
+    expect(client.endIdleWorkers({ gpuOnly: true })).toBe(1)
+    expect(pool[0].dead).toBe(true)
   })
 })
 

@@ -29,6 +29,7 @@ Notable changes to WebSfM. The format follows
 - **A mesh needs less memory for its surface**, about half for aerial blocks, which at Medium quality now fit the 32-bit solver and its threads. A mesh that was built in tiles or at a lower octree depth for lack of memory may now be built whole or at the depth asked, and then differs from before.
 - **Smaller meshes are solved on several threads.** Where the surface solve fits the 32-bit solver, as at Low mesh quality, it runs on up to 8 threads with the same mesh. A page that is not cross-origin isolated, or a solve whose threads fail, uses one thread.
 - **Matching SIFT on the GPU needs a quarter of the GPU memory.** Descriptors stay bytes on the GPU and are compared with integer arithmetic, with the same matches; where the memory is full, what is needed furthest ahead is dropped first. The working memory of the GPU matcher no longer grows with the number of image pairs in flight.
+- **Less waiting when a step starts.** Matching on a graphics card and the steps that read every point of a dense cloud get under way sooner, with the same results.
 - **Detection and matching start faster.** Detect Features and brute-force matching on the processor no longer spend their first seconds in slow code, with the same results.
 - **Finding and matching features on the processor is faster.** Detect Features, and brute-force matching on the processor, take much less time, with the same results.
 - **SIFT detection is faster where a photo has more keypoints than are kept.** Detect Features now computes descriptors after the mask and the keypoint limit, with the same results. For a photo detected in one piece, only the kept keypoints get one; in tiles, each tile applies them to its own keypoints first, and the limit for the whole photo can still drop some afterwards.
@@ -45,6 +46,7 @@ Notable changes to WebSfM. The format follows
 - **A mark that fits several photos waits for you.** When the photo name of a GCP mark fits more than one photo, WebSfM no longer puts it on the first one. The mark waits under **Control & Markers** in the sidebar until you choose the photo.
 
 ### Fixed
+- **A depth-map run that cannot save a map stops at once, also in its second pass.** The Full method went on to compute every map of that pass before it said so.
 - **The storage warning before an orthophoto counts its temporary files.** The photos an orthophoto decodes go to temporary files when memory does not hold them, several gigabytes for a few hundred photos, and the warning left them out. It also counts a depth map at its measured size on disk.
 - **A selection edit of an edited streamed cloud keeps the cloud.** Each edit made a new one in its place, which lost its note and its place as the main cloud, and left what was made from it unmarked as outdated. Deleting every point of a streamed cloud now says that nothing would be left, and changes nothing.
 - **Undo takes back more than the last selection edit of a streamed cloud.** A second edit dropped the steps before it, so only one could be undone.

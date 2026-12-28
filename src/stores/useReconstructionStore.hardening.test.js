@@ -850,10 +850,15 @@ describe('a DEM of a cloud kept in its octree', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
-  // Positions that fit the budget once: the array read is the one gridded.
-  it('grids every point where its positions fit the budget', async () => {
-    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes: 32 * n })
+  // Positions that fit the budget once: the array read is the one gridded. The pieces of the
+  // file that it is read in take what is left; where that is nothing, it is read node by node.
+  it.each([
+    ['', 32 * n, true],
+    [', with nothing beside them', 24 * n, false],
+  ])('grids every point where its positions fit the budget%s', async (_, memBudgetBytes, pieces) => {
+    await store.generateDem({ crs: 'local', extent: 'all', memBudgetBytes })
     expect(worker.mock.calls[0][0].points.count).toBe(n)
+    expect(workers.readLodRun.mock.calls[0][0].pieceBytes > 0).toBe(pieces)
   })
 
   // A cloud too large to be read whole: nothing of it is held, and none is refused.

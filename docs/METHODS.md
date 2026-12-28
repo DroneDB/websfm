@@ -601,10 +601,21 @@ that the last check flags is named in a warning.
 At the end, moved or not, the photos still without a camera get one last try on the finished
 model: resected, or placed from their pairs, which the registration sweeps of the check leave
 out. A removal drops the points only that camera supported, so its own photo can come up short
-of correspondences it had before. A photo that comes back is held to the epipolar test and is
-left out where it fails it. On 240 subsets of Waterbury (5 % of the 248 photos left out, no
-camera positions) the last try registered 45 more photos and lost none; they lie 0.58 m from
-their recorded positions at the median and 2.0 m at most, and no camera came to be misplaced.
+of correspondences it had before. The epipolar test cannot vouch for a place found from one
+partner, since every distance along the ray to that partner fits their pair. A photo that comes
+back stays only when something else fixes its distance: 20 or more points that two or more
+other cameras hold, 75 % of them seen from there within the pair check's tolerance, or two
+partners whose pairs agree with the model and whose lines to the camera cross at 5° or more. It
+must also pass the epipolar test, before the model is solved with it and after. Otherwise the
+model is put back as it was and the try runs again without that photo; where none stays, the
+result is bit for bit the one without the try. The photos that stay get the second look above.
+
+Measured on 240 subsets of one flight (Waterbury, 5 % of its 248 photos left out, no camera
+positions): the try brought a photo back in 20 of them, five different photos, one of them 13
+times. In the 238 subsets whose model is whole, the returned photos lie 0.58 m from their
+recorded positions at the median and 2.1 m at most. The other 220 subsets are bit for bit as
+without the try. This shows what the try recovers on this flight, not how often it helps on
+others. That no photo was lost follows from how it is built, not from the measurement.
 
 Measured on 60 subsets of Waterbury (5 % of the 248 photos left out, no camera positions).
 Four had cameras farther from their place than ten times the median error, 34 cameras, up to

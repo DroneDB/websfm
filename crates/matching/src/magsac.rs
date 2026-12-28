@@ -47,6 +47,7 @@ use crate::{
     adaptive_iters, fundamental_8pt_w, homography_dlt_w, sample4, sample8, sampson_sq, transfer_sq,
     Xorshift, M3, RANSAC_CONFIDENCE,
 };
+use libm::erfc;
 use std::sync::OnceLock;
 
 /// 0.99 quantile of the χ distribution with 4 degrees of freedom: √13.2767.
@@ -58,25 +59,10 @@ const HARD_ROUNDS: usize = 4;
 /// Loss / weight table resolution over q = r²/r_max² ∈ [0, 1].
 const LUT_N: usize = 4096;
 
-// erfc(x) = 1 − erf(x) for x ≥ 0, with erf from its series of positive terms (Abramowitz &
-// Stegun 7.1.6): erf(x) = 2/√π · e^{−x²} · Σ 2ⁿ·x^{2n+1} / (1·3·5···(2n+1)). The table
-// below needs it up to x = √(K_CHI²/2) ≈ 2.6, where erfc is 3e-4 and some 40 terms give
-// it to 1e-15; the same bits on every run.
-fn erfc(x: f64) -> f64 {
-    let mut term = x;
-    let mut sum = x;
-    let mut odd = 1.0;
-    while term > f64::EPSILON * sum {
-        odd += 2.0;
-        term *= 2.0 * x * x / odd;
-        sum += term;
-    }
-    1.0 - 2.0 / SQRT_PI * (-x * x).exp() * sum
-}
-
 const SQRT_PI: f64 = 1.772_453_850_905_516;
 
-// Γ(3/2, x) = (√π/2)·erfc(√x) + √x·e^{−x}
+// Γ(3/2, x) = (√π/2)·erfc(√x) + √x·e^{−x}. erfc is libm's (musl's, after FreeBSD's
+// msun), compiled in, so it gives the same bits on every run.
 fn upper_gamma_3_2(x: f64) -> f64 {
     let s = x.sqrt();
     0.5 * SQRT_PI * erfc(s) + s * (-x).exp()
@@ -366,11 +352,19 @@ mod tests {
         }
     }
 
-    // Reference values to 15 digits (Abramowitz & Stegun, table 7.1).
+    // Γ(3/2, x) from its series, γ(3/2, x) = x^{3/2}·e^{−x}·Σ xⁿ / (3/2·5/2·…·(3/2+n)):
+    // the closed form is as exact as a double holds over the table's range.
     #[test]
-    fn erfc_matches_the_tables() {
-        for &(x, want) in &[(0.0, 1.0), (0.5, 0.479500122186953), (1.0, 0.157299207050285), (2.0, 0.004677734981047), (2.5, 0.000406952017445)] {
-            assert!((erfc(x) - want).abs() < 2e-15, "erfc({x}): {} vs {want}", erfc(x));
+    fn upper_gamma_matches_its_series() {
+        for i in 0..=100 {
+            let x = K_CHI * K_CHI / 2.0 * i as f64 / 100.0;
+            let (mut term, mut sum) = (1.0 / 1.5, 0.0);
+            for n in 1..200 {
+                sum += term;
+                term *= x / (1.5 + n as f64);
+            }
+            let want = 0.5 * SQRT_PI - x * x.sqrt() * (-x).exp() * sum;
+            assert!((upper_gamma_3_2(x) - want).abs() < 4e-15, "Γ(3/2,{x}): {} vs {want}", upper_gamma_3_2(x));
         }
     }
 

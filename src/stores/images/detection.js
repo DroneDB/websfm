@@ -445,7 +445,8 @@ export function createDetection({
         'Detection',
       )
     }
-    let done = 0
+    let done = 0 // images tried
+    let failed = 0 // of them, those left without features
     let cursor = 0
     let cancelled = false
     const stop = () => cancelled || (cancelled = !!shouldCancel?.())
@@ -481,6 +482,7 @@ export function createDetection({
         if (detected) saves.push(detected.saved)
         else unsaved.delete(img.uuid)
         if (stop()) return
+        if (img.kpStatus !== 'done') failed++ // its own error line says why
         done++
         onProgress?.(done, total, img.name)
       }
@@ -499,15 +501,25 @@ export function createDetection({
     if (!unsaved.size) allSaved()
     const seconds = (performance.now() - started) / 1000
     // The Quality Report's Runs show the last finished run's wall time.
-    if (!stop() && done && detectRun) {
-      detectRun.value = { wallMs: Math.round(seconds * 1000), images: done, workers: concurrency }
+    const withFeatures = done - failed
+    if (!stop() && withFeatures && detectRun) {
+      detectRun.value = { wallMs: Math.round(seconds * 1000), images: withFeatures, workers: concurrency }
       if (isPersisting()) save()
+    }
+    if (!stop() && failed && !withFeatures) {
+      log(
+        `${batchTag} failed: none of ${pluralize(total, 'image')} got features (the errors above say why)`,
+        'error',
+        'Detection',
+      )
+      return { saved, lastSaved }
     }
     log(
       stop()
-        ? `${batchTag} cancelled: ${done.toLocaleString('en')} of ${total.toLocaleString('en')} images done, kept to continue`
-        : `${batchTag}: features on ${done.toLocaleString('en')} of ${total.toLocaleString('en')} images in ` +
-            `${seconds.toFixed(1)} s (${concurrency} workers)`,
+        ? `${batchTag} cancelled: ${withFeatures.toLocaleString('en')} of ${total.toLocaleString('en')} images done, kept to continue`
+        : `${batchTag}: features on ${withFeatures.toLocaleString('en')} of ${total.toLocaleString('en')} images in ` +
+            `${seconds.toFixed(1)} s (${concurrency} workers)` +
+            (failed ? `; ${failed.toLocaleString('en')} failed (the errors above say why)` : ''),
       stop() ? 'info' : 'success',
       'Detection',
     )

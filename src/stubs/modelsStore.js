@@ -12,5 +12,8 @@ export const useModelsStore = defineStore('models', () => {
     return false
   }
 
-  return { ensureReady }
+  /** Nothing to stop: no question about model files is ever open here. */
+  function cancel() {}
+
+  return { ensureReady, cancel }
 })

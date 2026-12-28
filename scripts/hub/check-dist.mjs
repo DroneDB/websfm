@@ -37,7 +37,7 @@ const FORBIDDEN_HOSTS = [
 const REMOVED_MARKS = [
   ['InferenceSession', 'ONNX Runtime'],
   ['anthropic-version', 'the assistant'],
-  ['websfm.assistant.endpoint.', 'the assistant'],
+  ['assistant.error.offlineCustom', 'the assistant'],
   ['SKIP_WAITING', 'the service worker registration'],
   ['serviceWorker.register', 'the service worker registration'],
   ['/v/versions.json', 'the versions panel'],

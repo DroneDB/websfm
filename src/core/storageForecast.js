@@ -7,15 +7,23 @@ import { KP_STRIDE } from './features/keypoints.js'
 
 // Per keypoint: its row (Float32 × KP_STRIDE), a 128-byte descriptor and its colour.
 const KEYPOINT_BYTES = KP_STRIDE * 4 + 128 + 3
-// Per depth-map pixel: depth (2 bytes), cost (1), normals (3), colour (3), and about a
-// byte for its preview PNG (core/dense/depthMapCodec.js planeBytes).
-const DEPTH_PIXEL_BYTES = 2 + 1 + 3 + 3 + 1
+// Per depth-map pixel: depth (2 bytes), cost (1), normals (3), colour (3)
+// (core/dense/depthMapCodec.js planeBytes), and its preview PNG with what else the browser
+// writes: complete runs grew the disk by 10 to 11.5 bytes a pixel, 13.5 at the most while
+// they ran.
+const DEPTH_PIXEL_BYTES = 2 + 1 + 3 + 3 + 2.5
 // Per dense point: position, colour and normal in the cloud's octree (19 B), and the chunk
 // files that stand beside it while it is built.
 const DENSE_POINT_BYTES = 40
 // Per raster cell: a DEM's heights, mask and support with its GeoTIFF and overviews; an
 // orthophoto's RGBA GeoTIFF with overviews, before compression.
 const RASTER_CELL_BYTES = { dem: 4 + 1 + 1 + 4 * 1.34, ortho: 4 * 1.34 }
+// Per pixel of a photo as an orthophoto decodes it: the parts it reads, 3 bytes a pixel, in
+// temporary files once they pass what memory holds (core/products/orthoMemory.js knows that
+// only during the run). Complete runs of 50 to 1,000 photos wrote 0.5 to 1.65.
+const ORTHO_PHOTO_PIXEL_BYTES = 1.75
+// An orthophoto decodes a photo at up to this many of its pixels a cell (workers/ops/ortho.js).
+const PHOTO_PX_PER_CELL = 2
 
 const pixelsAt = ({ width = 0, height = 0 }, maxDim) => {
   const long = Math.max(width, height)
@@ -24,12 +32,19 @@ const pixelsAt = ({ width = 0, height = 0 }, maxDim) => {
   return Math.round(width * f) * Math.round(height * f)
 }
 
+function orthoPhotoBytes({ photos = [], gsd, photoGsd }) {
+  const scale = gsd > 0 && photoGsd > 0 ? Math.min(1, (PHOTO_PX_PER_CELL * photoGsd) / gsd) : 1
+  return photos.reduce((n, p) => n + pixelsAt(p), 0) * scale * scale * ORTHO_PHOTO_PIXEL_BYTES
+}
+
 /**
  * Bytes `stage` will write:
  *   detect  { images, maxKeypoints }
  *   depth   { sizes: [{ width, height }] of the photos to map, maxDim }
  *   dense   { maps: [{ width, height, validPx? }], views } (views: maps that see a point)
- *   dem | ortho  { width, height } of the grid
+ *   dem    { width, height } of the grid
+ *   ortho  { width, height, gsd?, photoGsd?, photos? } of the grid; photos: [{ width, height }]
+ *          it may read, at full size unless both cell sizes say that it needs less
  * → bytes, or 0 when the input says nothing.
  */
 export function forecastRunBytes(stage, input = {}) {
@@ -44,7 +59,10 @@ export function forecastRunBytes(stage, input = {}) {
     }
     case 'dem':
     case 'ortho':
-      return Math.round(Math.max(0, input.width || 0) * Math.max(0, input.height || 0) * RASTER_CELL_BYTES[stage])
+      return Math.round(
+        Math.max(0, input.width || 0) * Math.max(0, input.height || 0) * RASTER_CELL_BYTES[stage] +
+          orthoPhotoBytes(input),
+      )
     default:
       return 0
   }

@@ -260,6 +260,17 @@ describe('a reference raster', () => {
     expect(await filesOf(root)).toEqual(expect.arrayContaining(files))
   })
 
+  it('has no list yet where a tab died before it wrote the first', async () => {
+    const root = memoryDirectory()
+    await open(root)
+    await opfs.writeFileAt(await opfs.getOpfsProjectDir(PROJECT, true), 'external/index.json', '')
+    await imported('dem')(await open(root))
+    await flushPersistence()
+    expect(toasts.value).toEqual([])
+    expect((await contents(await open(root))).length).toBe(2)
+    expect(await filesOf(root)).not.toContain('external/index.unreadable.json')
+  })
+
   it('comes back with its list once that can be read, beside one added meanwhile', async () => {
     const root = memoryDirectory()
     await imported('dem')(await open(root))

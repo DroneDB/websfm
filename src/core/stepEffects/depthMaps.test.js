@@ -39,22 +39,17 @@ describe('depthMapEffects', () => {
     expect(off.crossView.long).toMatch(/^Off/)
   })
 
-  it('names the view selection, auto resolved by the backend', () => {
-    expect(depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, gpu: true }).patchMatch.long).toMatch(
-      /Full method \(auto, on the GPU\)/,
-    )
-    expect(depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, gpu: false }).patchMatch.long).toMatch(
-      /Fast method \(auto, without a GPU\)/,
-    )
-    expect(depthMapEffects({ ...DEPTHMAP_DEFAULTS, method: 'full' }, project).patchMatch.long).toMatch(
-      /Full method: ACMH view selection/,
-    )
+  it('names the view selection of the method the run takes, chosen by itself or not', () => {
+    const patchMatch = (s, method) => depthMapEffects(s, { ...project, method }).patchMatch.long
+    expect(patchMatch(DEPTHMAP_DEFAULTS, 'full')).toMatch(/Full method \(auto, on the GPU\)/)
+    expect(patchMatch(DEPTHMAP_DEFAULTS, 'fast')).toMatch(/Fast method \(auto, on the CPU\)/)
+    expect(patchMatch({ ...DEPTHMAP_DEFAULTS, method: 'full' }, 'full')).toMatch(/Full method: ACMH view selection/)
   })
 })
 
 describe('the step chain', () => {
   it('gives each step a short fact for the chain', () => {
-    const e = depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, gpu: false })
+    const e = depthMapEffects(DEPTHMAP_DEFAULTS, { ...project, method: 'fast' })
     expect(Object.values(e).map((x) => x.short)).toEqual([
       '1,500 px · 10 views',
       '7×7 · 5 sweeps · Fast',

@@ -326,7 +326,7 @@ export const DEPTHMAP_DEFAULTS = {
   iterations: 5, // PatchMatch sweeps
   // The PatchMatch method: 'full' = ACMH view selection, then ACMP's planar prior and
   // geometric-consistency pass (Xu & Tao 2019, 2020); 'fast' = best-K, one pass; 'auto' =
-  // full on the GPU, fast on the CPU (core/dense/depthMap.js resolveDepthMethod). ETH3D
+  // full on the GPU, fast on the CPU (core/computeDecision.js chooseDepthMethod). ETH3D
   // (six scenes, ETH3D's own evaluator, Medium, F1 @2 cm, object defaults): fast 62.0,
   // full 66.2, every scene better; depth time ~2.2–3× on the GPU, more on the CPU
   // (2026-10-26).

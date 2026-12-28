@@ -36,7 +36,7 @@ export default {
     method: {
       label: 'Method',
       hint: 'Full is more accurate and complete; it takes about 2–3× as long on a GPU and several times longer without one.',
-      auto: 'Auto (Full on the GPU, Fast without one)',
+      auto: 'Auto (Full on the GPU, Fast on the CPU)',
       full: 'Full (ACMH, planar prior, geometric pass)',
       fast: 'Fast (best-K, one pass)',
     },
@@ -77,6 +77,49 @@ export default {
       hint: "Absolute photometric floor per pixel (0–1). The dense cloud's cost gate is only a loose backstop above it.",
     },
   },
+  notice: {
+    start: 'Start',
+    about: 'about {time}',
+    atLeast: 'at least {time}',
+    unknownTime: 'unknown',
+    cpu: {
+      title: 'Depth maps will run on the processor',
+      message:
+        '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} ram_limit {The completed maps are too large for the graphics card.} only_rate {The graphics card did not finish a small test in the time limit.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
+        'Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.' +
+        '{method, select, full {} other { For the Full method, which takes much longer on the processor, set Method to Full in Build Depth Maps.}}',
+    },
+    onlyGpu: {
+      title: 'Depth maps go on on the graphics card',
+      message:
+        'The completed maps are too large for the processor in this memory budget. Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.',
+    },
+    long: {
+      title: 'Depth maps will take a long time',
+      message:
+        'The Full method will take {time} on the graphics card. To use the Fast method instead, set Method to Fast in Build Depth Maps. With Auto the run uses Full.',
+    },
+  },
+  moved: {
+    title: 'Depth maps moved to the processor',
+    cause: {
+      'gpu-errors': 'The graphics card failed on two maps in a row.',
+      'device-lost': 'The browser lost the graphics card.',
+      'gpu-check': "The graphics card's results did not match the processor's.",
+      'shader': 'The graphics card could not compile the depth-map program.',
+      'no-adapter': 'The graphics card is no longer available.',
+    },
+    message:
+      '{cause} The run goes on with the {method, select, full {Full} other {Fast}} method on the processor. ' +
+      '{known, select, yes {Time left: {time}.} other {The time left is shown after the first map there.}} ' +
+      'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
+      '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',
+  },
+  cannotContinue: {
+    title: 'The stopped run cannot continue',
+    sizes:
+      'Its completed depth maps have different sizes and do not fit together. Discard the stopped run and build the depth maps again. Nothing was changed.',
+  },
   keep: {
     off: 'Off: every depth map is computed again.',
     none: 'No saved depth map can be kept (none yet, or their cameras or settings changed): all {n, number} are computed.',
@@ -101,7 +144,7 @@ export default {
       'points; per pixel, {k} are averaged. If that does not fit the memory budget (Settings, Compute tab), the ' +
       'run works at the largest size that does, and says so.',
     full: 'Full method{auto, select, yes { (auto, on the GPU)} other {}}: ACMH view selection, then a pass with planar priors spanning textureless areas, then one that makes each map agree with its neighbours.',
-    fast: 'Fast method{auto, select, yes { (auto, without a GPU)} other {}}: best-K view selection, one pass.',
+    fast: 'Fast method{auto, select, yes { (auto, on the CPU)} other {}}: best-K view selection, one pass.',
     patchMatch:
       'A {d}×{d} px correlation window; {sweeps, plural, one {# propagation sweep} other {# propagation sweeps}} at the finest level, ' +
       'more at the coarser ones. {method}',

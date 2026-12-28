@@ -44,6 +44,8 @@ export default {
   remedy: {
     detect: 'Raise the memory budget (Settings, Compute tab), turn Tiling on, or detect at a lower resolution.',
     budget: 'Raise the memory budget (Settings, Compute tab), or close the project’s other large data.',
+    depthContinue:
+      'Raise the memory budget (Settings, Compute tab), or discard the stopped run and start again at a smaller size. The completed maps are kept, and the question is asked again when the project is opened.',
     depth: 'Choose a lower Quality, or raise the memory budget (Settings, Compute tab).',
     dense:
       'Raise the point density sample step, set a Region, make depth maps at a lower Quality, or raise the memory budget (Settings, Compute tab).',

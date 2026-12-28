@@ -233,7 +233,8 @@ export function createMeshTexture({
       const viewShares = runs(viewParts.length, Math.min(shares, viewParts.length)).map(([a, b]) =>
         viewParts.slice(a, b),
       )
-      const plan = await planTexture({ pos, idx, views, settings: shareSettings }, viewShares, begin.engine, {
+      const mesh = { runId, pos, idx, views, settings: shareSettings }
+      const plan = await planTexture(mesh, viewShares, begin.engine, {
         onLog,
         onMeasure: () => onProgress?.(0, V, msg('progress.label.timingDepth'), 0),
       })
@@ -242,7 +243,7 @@ export function createMeshTexture({
         const perS = (rate) => rate?.toLocaleString('en', { maximumSignificantDigits: 3 }) ?? 'none in the time limit'
         log(`Texture: measured the depth pass, photos a second: GPU ${perS(gpu)}, CPU ${perS(cpu)}`, 'info', 'Products')
       }
-      const visibility = ({ useGpu, gpuShare }) => {
+      const visibility = (input) => {
         const seen = new Array(viewShares.length).fill(0)
         const tickVis = () => {
           const d = seen.reduce((a, b) => a + b, 0)
@@ -251,7 +252,7 @@ export function createMeshTexture({
         return Promise.all(
           viewShares.map((viewLists, k) =>
             textureVisibility(
-              { pos, idx, views, settings: { ...shareSettings, useGpu }, viewLists, gpuShare },
+              { ...input, viewLists },
               {
                 worker: k,
                 onLog,
@@ -264,11 +265,13 @@ export function createMeshTexture({
           ),
         )
       }
-      let vis = await visibility({ useGpu: plan.backend !== 'wasm', gpuShare: plan.gpuShare })
+      // Workers that measured have their share of the mesh already.
+      const { backend, gpuShare } = plan
+      let vis = await visibility({ ...(plan.loaded ? { runId } : mesh), useGpu: backend !== 'wasm', gpuShare })
       const lost = vis.find((v) => v.lost)?.lost
       if (lost) {
         log(`Texture: GPU depth pass failed (${lost}); all photos again, using the CPU`, 'warn', 'Products')
-        vis = await visibility({ useGpu: false, gpuShare: null })
+        vis = await visibility({ ...mesh, useGpu: false, gpuShare: null })
       }
       const gpu = vis.map((v) => v.gpu)
       const onGpu = gpu.filter((g) => g.agree != null)
@@ -361,7 +364,9 @@ export function createMeshTexture({
   // Where the z-buffers of the visibility run. GPU and CPU do not give the same ones (the
   // rasterisers differ along edges), so the run is never split by its own speed. The CPU's
   // share of a split would also take the workers that feed the GPU, so no split is chosen.
-  function planTexture({ pos, idx, views, settings }, viewShares, engine, { onLog, onMeasure }) {
+  // → planStep's plan, with `loaded`: the workers have `mesh` from the measurement.
+  async function planTexture(mesh, viewShares, engine, { onLog, onMeasure }) {
+    const { runId, idx, views, settings } = mesh
     const tilePx = settings.bufferSide ?? TEXTURE_TUNING.bufferSide
     const work = {
       units: views.length,
@@ -371,43 +376,67 @@ export function createMeshTexture({
       tilePx,
       equalResults: false,
       split: false,
+      keepsChoice: true,
+      slowGpuRate: TEXTURE_TUNING.slowGpuPxPerS,
     }
-    // All workers at once in every phase, each with the middle view of its share.
-    const measure = async ({ limitMs }) => {
-      const all = (args) =>
-        Promise.all(viewShares.map((lists, k) => textureMeasure(args(lists.flat()), { worker: k, onLog })))
-      const phase = async (args) => {
-        const from = performance.now()
-        const times = await all(() => args)
-        return { times, units: times.reduce((n, t) => n + (t.units ?? 1), 0), wallMs: performance.now() - from }
-      }
-      // → rateOf's rate, or { failed }. A start in the limit whose run is not: the rate of the
-      // start, which is lower, as everything was made ready in it.
-      const rate = async (side) => {
-        const start = await phase({ phase: 'start', side, limitMs })
-        const run = start.times.every((t) => t.done) ? await phase({ phase: 'run', side }) : start
-        const failed = run.times.find((t) => t.failed != null)?.failed
-        if (failed != null) return { failed }
-        const { times, ...by } = run.times.every((t) => t.done) ? run : start
-        return rateOf(times, { ...by, limitMs })
+    let loaded = false
+    // All workers at once in every phase, each with the first views of its share.
+    const measure = async ({ limitMs, leastCpu }) => {
+      const all = (input) =>
+        Promise.all(
+          viewShares.map((viewLists, k) => textureMeasure({ runId, viewLists, ...input }, { worker: k, onLog })),
+        )
+      // → rateOf's rate, or { failed }: that of the timed views, which all workers make one by
+      // one together, so that each has made as many. That of the start, which is lower, as
+      // everything was made ready in it, where no timed view ended in the limit, and where the
+      // rate would still be under `least`.
+      const rate = async (side, least = 0) => {
+        const longest = (times) => Math.max(...times.map((t) => t.ms))
+        let times = await all({ phase: 'start', side, limitMs })
+        let got = rateOf(times, { limitMs })
+        let used = longest(times),
+          wallMs = 0,
+          units = 0
+        while (times.every((t) => t.done) && units < TIMED_VIEWS * times.length && wallMs < TIMED_MS) {
+          if (!units && START_FACTOR * got.rate < least) break
+          // A pass of the CPU cannot be ended at the limit, so one that would pass it is not begun.
+          if (side === 'cpu' && used + longest(times) > limitMs) break
+          times = await all({ phase: 'run', side })
+          if (!times.every((t) => t.done)) break
+          used += longest(times)
+          wallMs += longest(times)
+          units += times.length
+          got = rateOf(times, { units, wallMs, limitMs })
+        }
+        const failed = times.find((t) => t.failed != null)?.failed
+        return failed != null ? { failed } : got
       }
       onMeasure()
       try {
-        await all((list) => ({ phase: 'load', pos, idx, view: views[list[list.length >> 1]], settings }))
+        await all({ phase: 'load', ...mesh })
+        loaded = true
         const gpu = await rate('gpu')
         if (gpu.failed != null) {
           log(`Texture: the GPU could not be timed (${gpu.failed}); using the CPU`, 'warn', 'Products')
           return rateEntry({ failed: { gpu: gpu.failed } })
         }
-        const cpu = await rate('cpu')
+        const cpu = await rate('cpu', gpu.rate ? leastCpu(gpu.rate) : 0)
         if (cpu.failed == null) return rateEntry({ gpu, cpu })
         log(`Texture: the CPU could not be timed (${cpu.failed}); on the GPU`, 'warn', 'Products')
         return null
-      } finally {
-        all(() => ({ phase: 'end' })).catch(() => {})
+      } catch (err) {
+        all({ phase: 'end' }).catch(() => {})
+        throw err
       }
     }
-    return planStep('texture', work, { engine, useGpu: !!settings.useGpu, log, source: 'Products', measure })
+    const plan = await planStep('texture', work, {
+      engine,
+      useGpu: !!settings.useGpu,
+      log,
+      source: 'Products',
+      measure,
+    })
+    return { ...plan, loaded }
   }
 
   return { textureMesh, textureGeometry }
@@ -418,6 +447,15 @@ export function createMeshTexture({
 // from the cut, and so does the view the GPU is checked on: with a part per worker, the
 // texture would depend on their number. As many parts as the pool has workers at most.
 const VISIBILITY_PARTS = 8
+
+// The timing of the depth pass, after the view that starts a processor: views for each worker
+// until these have taken TIMED_MS, which is long against the few ms by which the workers start
+// apart, and at most TIMED_VIEWS, as each is held in memory.
+const TIMED_MS = 100
+const TIMED_VIEWS = 2
+// How much slower the first view on the CPU can be than the next ones, as its code is not
+// compiled yet: 1.1 to 2.0 times for meshes of 10,000 to 2.6 million faces.
+const START_FACTOR = 2.5
 
 // A bake share's weight per photo, besides its texels: about what decoding one costs.
 const BAKE_DECODE_TEXELS = 5e6

@@ -46,6 +46,13 @@ export function contiguousChunks(n, parts) {
   })
 }
 
+/** What a run's summary names as its backend: `made` = { gpu, cpu }, the maps that each
+ *  processor computed in all passes; `fallbacks`, the times the GPU failed on one. */
+export function depthBackendName(made, fallbacks = 0) {
+  if (!made.gpu || !made.cpu) return made.gpu ? 'gpu' : 'wasm'
+  return fallbacks ? 'gpu→wasm' : 'gpu+wasm'
+}
+
 // The upper median, or null for no values.
 const median = (vals) => (vals.length ? upperMedian(vals) : null)
 

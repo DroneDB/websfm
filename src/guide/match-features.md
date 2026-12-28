@@ -160,6 +160,13 @@ it is only the fallback for a pair that cannot be aligned.
 larger tiles and more time per tile; lower it if the GPU runs out of memory.
 <!-- /hub:omit -->
 
+## A lost graphics card
+If the graphics card is lost once during brute-force matching, it goes on with half the
+card's memory. Lost twice within two minutes, the page is saved and loaded again and the
+run goes on by itself, keeping the pairs already matched; the further steps of a workflow
+do not run, and a message names them. This happens once for a run: after it, or when the
+project cannot be saved, the pairs left are matched on the processor.
+
 ## Cross-check (mutual NN)
 <!-- param: crossCheck  default: on -->
 Brute-force keeps a match only when each keypoint is the other's nearest neighbour.

@@ -99,13 +99,18 @@ export function takeReload(projectId) {
   return intent?.projectId === projectId ? intent.stage : null
 }
 
-/** After a reload: the run goes on, and these steps of the workflow did not run. */
-export function sayReloaded(journal, log) {
+/**
+ * After a reload: the run goes on, and these steps of the workflow did not run. `gpu`:
+ * whether the browser gives one again. Chrome refuses a page two lost devices for two
+ * minutes, over a reload by the page too; a reload by the user lifts it.
+ */
+export function sayReloaded(journal, log, { gpu = true } = {}) {
   const notRun = (journal.reload?.notRun ?? []).map((type) => msg(`workflowBuilder.block.${type}`))
   const text = msg('gpuReload.continues', {
     stage: stageName(journal.stage),
     workflow: notRun.length ? 'yes' : 'no',
     steps: notRun,
+    gpu: gpu ? 'yes' : 'no',
   })
   log(render(text), 'warn')
   showToast(msg('gpuReload.title'), { detail: text, kind: 'info', ms: TOAST_MS })

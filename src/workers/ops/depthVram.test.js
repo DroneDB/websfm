@@ -26,12 +26,13 @@ describe('createDepthVram', () => {
   })
 
   it('halves the limit at a lost device, once for the maps under way, not at a second loss soon after', () => {
-    const { vram, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
+    const { bk, vram, later, events } = start({ gpu: { vramBytes: 2048 * MiB } })
     const loss = {}
     expect([vram.lost({ loss }), vram.lost({ loss }), vram.vramBytes]).toEqual([true, true, 1024 * MiB])
     expect(vram.tilePx).toBe(2048)
     later(1000)
     expect(vram.lost({ loss: {} })).toBe(false)
+    expect(bk.backend).toBeUndefined()
     expect(vram.vramBytes).toBe(1024 * MiB)
     later(LOSS_WINDOW_MS)
     expect(vram.lost({ loss: {} })).toBe(true)

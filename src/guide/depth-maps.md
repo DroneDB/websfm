@@ -121,6 +121,11 @@ If the GPU's results on the first map disagree with the CPU's (a faulty driver),
 run moves to the CPU and the log says so.
 Each map is saved as soon as it is done, so the image count doesn't multiply memory.
 If the browser runs out of memory, lower the quality first.
+If the graphics card is lost once, the run goes on with half its memory. Lost twice within
+two minutes, the page is saved and loaded again and the run goes on by itself, keeping the
+maps already made; the further steps of a workflow do not run, and a message names them.
+This happens once for a run: after it, or when the project cannot be saved, the run goes
+on on the processor.
 
 ## Limit the area
 With a **Region** set (**Tools ▸ Model ▾ ▸ Region**, see

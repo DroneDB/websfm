@@ -13,6 +13,7 @@ import { msg, render } from '../core/i18n/index.js'
 import { t, tx } from './useI18n.js'
 import { useComputeSettings } from './useComputeSettings.js'
 import { sayReloaded, takeReload } from '../stores/gpuReload.js'
+import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
 
 export function useStoppedRuns({ runs, isBusy = () => false }) {
   const { log } = useLog()
@@ -41,7 +42,8 @@ export function useStoppedRuns({ runs, isBusy = () => false }) {
       const run = runs[journal.stage]
       if (!run || projects.currentProjectId !== projectId || isBusy()) continue
       if (journal.stage === reloaded && journal.reload) {
-        sayReloaded(journal, (text, level) => log(text, level, 'Project'))
+        const gpu = !compute.useGpu.value || !!(await requestGpuAdapter())
+        sayReloaded(journal, (text, level) => log(text, level, 'Project'), { gpu })
         await resume(run, journal)
         continue
       }

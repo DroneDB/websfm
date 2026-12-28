@@ -1,8 +1,10 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useImagesStore } from './useImagesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
+import { useMatchesStore } from './useMatchesStore.js'
 import { useModelsStore } from './useModelsStore.js'
+import { memoryDirectory, storageNavigator } from './testOpfs.js'
 import { detectKeypoints } from '../workers/computeClient.js'
 import { photoUrl } from '../utils/photoSource.js'
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({
@@ -138,14 +140,16 @@ it('keeps a fresh detection resident and pinned until both keypoint sidecars are
     descriptors: new Float32Array(256),
     ms: 1,
   })
-  await store.detectAll({ maxDim: 1200 })
+  let run
+  await new Promise((detected) => (run = store.detectAll({ maxDim: 1200 }, null, detected)))
   const img = store.images[0]
   expect(img).toMatchObject({ kpStatus: 'done', kpCount: 2, kpRev: 1 })
   expect(img.keypoints).toBeUndefined()
   expect(store.residentKeypoints(img).length).toBe(2)
   expect(store.keypointCacheStats()).toMatchObject({ pinned: 1, pinnedBytes: 48 })
   release()
-  await vi.waitFor(() => expect(store.keypointCacheStats().pinned).toBe(0))
+  await run
+  expect(store.keypointCacheStats().pinned).toBe(0)
   expect(store.residentKeypoints(img).length).toBe(2) // still resident, now evictable
 })
 
@@ -221,4 +225,120 @@ it('detects nothing when no descriptors are missing', async () => {
   vi.spyOn(opfs, 'listDescriptorFiles').mockResolvedValue(new Set(['u0']))
   expect(await store.restoreDescriptors(store.images)).toEqual({ made: 0, failed: [], cancelled: false })
   expect(detectKeypoints).not.toHaveBeenCalled()
+})
+
+// A tab that dies while photos are detected again, over an in-memory storage: what was
+// written until then is all that the next tab finds.
+describe('detecting again in a tab that dies', () => {
+  const PROJECT = 'p1'
+  const never = new Promise(() => {})
+  // `n` keypoints, and descriptors that say so.
+  const features = (n) => ({
+    keypoints: { data: new Float32Array(6 * n).fill(n), rgb: null },
+    descriptors: new Uint8Array(128 * n).fill(n),
+    ms: 1,
+  })
+  let opfs
+  beforeEach(async () => {
+    vi.restoreAllMocks()
+    opfs = await import('../utils/opfs.js')
+    vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+    vi.spyOn(opfs, 'loadImageBlob').mockResolvedValue(new Blob(['pixels'], { type: 'image/jpeg' }))
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:photo')
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  async function open() {
+    setActivePinia(createPinia())
+    const projects = useProjectsStore()
+    projects.persistenceAvailable = true
+    projects.projects = [{ id: PROJECT, name: 'test', sceneType: 'object' }]
+    projects.currentProjectId = PROJECT
+    const store = useImagesStore()
+    const saved = await opfs.readProject(PROJECT)
+    if (saved) await store.restoreImages(saved.images, PROJECT)
+    await useMatchesStore().restore({ projectId: PROJECT })
+    return store
+  }
+  // Three photos with one keypoint each, all matched, and saved.
+  async function detected() {
+    const store = await open()
+    store.images = Array.from({ length: 3 }, (_, i) => ({
+      ...{ id: `i${i}`, uuid: `u${i}`, name: `${i}.jpg`, url: `blob:${i}`, kpStatus: null },
+      meta: { width: 1200, height: 1200 },
+    }))
+    detectKeypoints.mockImplementation(async () => features(1))
+    await store.detectAll({ maxDim: 600 })
+    const pair = (a, b) => ({ uuidA: `u${a}`, uuidB: `u${b}`, matches: [[0, 0]] })
+    await useMatchesStore().importMatches([pair(0, 1), pair(0, 2), pair(1, 2)])
+    detectKeypoints.mockReset()
+    detectKeypoints.mockImplementation(async () => features(2))
+    return store
+  }
+  const AGAIN = { overwrite: true, maxDim: 1200, _journalMs: 0 }
+  const onDisk = async (i) => [
+    (await opfs.loadKeypoints(PROJECT, `u${i}`)).length / 6,
+    (await opfs.loadDescriptors(PROJECT, `u${i}`)).length / 128,
+  ]
+
+  // The tab dies once the journal on disk says `then`.
+  const diesWhen = (then) =>
+    new Promise((dead) => {
+      const save = opfs.saveRunJournal
+      vi.spyOn(opfs, 'saveRunJournal').mockImplementation(async (project, journal) => {
+        await save(project, journal)
+        if (then(journal.done)) dead()
+      })
+    })
+  // The write `name` of one photo never ends.
+  const hangs = (name, uuid) => {
+    const write = opfs[name]
+    vi.spyOn(opfs, name).mockImplementation((p, u, ...rest) => (u === uuid ? never : write(p, u, ...rest)))
+  }
+  async function continued() {
+    vi.restoreAllMocks()
+    vi.spyOn(opfs, 'loadImageBlob').mockResolvedValue(new Blob(['pixels'], { type: 'image/jpeg' }))
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:photo')
+    detectKeypoints.mockReset()
+    detectKeypoints.mockImplementation(async () => features(2))
+    const store = await open()
+    await store.detectAll(AGAIN, null, null, null, { resume: await opfs.loadRunJournal(PROJECT, 'detect') })
+    return store
+  }
+
+  it.each(['saveKeypoints', 'saveDescriptors'])('continues with a photo whose %s had not ended', async (write) => {
+    const store = await detected()
+    hangs(write, 'u1')
+    const dead = diesWhen((done) => done.includes('u1') || done.length === 2)
+    store.detectAll(AGAIN)
+    await dead
+    const next = await continued()
+    expect(detectKeypoints).toHaveBeenCalledTimes(1)
+    for (const i of [0, 1, 2]) expect(await onDisk(i)).toEqual([2, 2])
+    expect(next.images.map((im) => im.kpCount)).toEqual([2, 2, 2])
+    expect(await opfs.loadRunJournal(PROJECT, 'detect')).toBeNull()
+  })
+
+  it('continues with the photos it was detecting when another one was saved', async () => {
+    const store = await detected()
+    let calls = 0
+    detectKeypoints.mockImplementation(async () => (++calls === 1 ? features(2) : never))
+    const dead = diesWhen((done) => done.length === 1)
+    store.detectAll(AGAIN)
+    await dead
+    const next = await continued()
+    expect(detectKeypoints).toHaveBeenCalledTimes(2)
+    for (const i of [0, 1, 2]) expect(await onDisk(i)).toEqual([2, 2])
+    expect(next.images.map((im) => im.kpStatus)).toEqual(['done', 'done', 'done'])
+  })
+
+  it('leaves no pair that numbers the old keypoints of a photo beside its new ones', async () => {
+    const store = await detected()
+    // The matches without the pairs of the photo do not reach the disk before the tab dies.
+    vi.spyOn(opfs, 'saveMatchDocument').mockImplementation(() => never)
+    const wrote = vi.spyOn(opfs, 'saveKeypoints')
+    await new Promise((all) => store.detectAll(AGAIN, null, (n) => n === 3 && all()))
+    expect(wrote).not.toHaveBeenCalled()
+    expect((await onDisk(0))[0]).toBe(1)
+  })
 })

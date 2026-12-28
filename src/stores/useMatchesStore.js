@@ -518,6 +518,7 @@ export const useMatchesStore = registerProjectStore(
     // corrupt a later match/reconstruct run.
     // `quiet`: the caller matches the pairs again itself (Detect gaps again), so the
     // warning would ask for what is already happening.
+    // → once the pairs are off the disk too, whether that worked; null when none are there.
     function removeMatchesForImage(uuid, { quiet = false } = {}) {
       restoreGeneration++
       let removed = 0
@@ -528,18 +529,17 @@ export const useMatchesStore = registerProjectStore(
           removed++
         }
       }
-      if (removed) {
-        markHeavy()
-        save()
-        touch()
-        if (!quiet)
-          log(
-            `Matches invalidated: ${pluralize(removed, 'pair')} — keypoints changed, re-match these`,
-            'warn',
-            'Matching',
-          )
-      }
-      return removed
+      if (!removed) return saving // the other photo of a pair can have taken it, in a save under way
+      markHeavy()
+      const saved = save()
+      touch()
+      if (!quiet)
+        log(
+          `Matches invalidated: ${pluralize(removed, 'pair')} — keypoints changed, re-match these`,
+          'warn',
+          'Matching',
+        )
+      return saved
     }
 
     // Bulk import pairs whose feature indices already refer to the current image

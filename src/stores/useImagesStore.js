@@ -219,6 +219,11 @@ export const useImagesStore = defineStore('images', () => {
   // preview are not on the record yet, only the saved flags.
   const restoringRecord = (img) => img.loading && img.file == null
 
+  // A photo's status without the detection it is in: a record saved then (another photo ended)
+  // says what the photo has, its features of before or none. 'running' in it would outlive
+  // the tab, and no later run would take the photo.
+  const restingStatus = ({ kpStatus, kpCount }) => (kpStatus !== 'running' ? kpStatus : kpCount > 0 ? 'done' : 'idle')
+
   function projectDocument(pid) {
     const proj = projects.projects.find((p) => p.id === pid)
     if (!proj) return null
@@ -242,7 +247,7 @@ export const useImagesStore = defineStore('images', () => {
           // A photo that is an entry of a dataset: its name and path there, and the
           // entry's hash. Absent ⇒ not from a dataset.
           ...(img.datasetPath ? { originalName: img.originalName, datasetPath: img.datasetPath, hash: img.hash } : {}),
-          kpStatus: img.kpStatus,
+          kpStatus: restingStatus(img),
           kpCount: img.kpCount,
           kpMs: img.kpMs,
           detector: img.detector ?? null,
@@ -871,7 +876,7 @@ export const useImagesStore = defineStore('images', () => {
     previewPending: true,
     previewFailed: false,
     previewFailReason: null,
-    kpStatus: record.kpStatus,
+    kpStatus: restingStatus(record),
     kpCount: record.kpCount || 0,
     kpRev: 0,
     kpMs: record.kpMs || 0,
@@ -950,12 +955,14 @@ export const useImagesStore = defineStore('images', () => {
     // Keypoints are NOT read at open (ensureKeypoints / readKeypoints load them per
     // image when something needs them); one directory listing tells which images
     // still have a keypoint file, so a lost sidecar is flagged now, not later.
-    const kpFiles = records.some((r) => r.kpStatus === 'done') ? await opfs.listKeypointFiles(projectId) : new Set()
+    const kpFiles = records.some((r) => restingStatus(r) === 'done')
+      ? await opfs.listKeypointFiles(projectId)
+      : new Set()
     if (generation !== restoreGeneration) return
     if (isPersisting()) writeImageIndex(projectId, records)
     const missingKp = []
     records.forEach((record, index) => {
-      if (record.kpStatus !== 'done' || kpFiles.has(record.uuid)) return
+      if (restingStatus(record) !== 'done' || kpFiles.has(record.uuid)) return
       missingKp.push(record.name)
       // The store's proxy, not the raw entry in `restored` (see the loader below).
       Object.assign(images.value[index], { kpStatus: 'error', kpCount: 0 })

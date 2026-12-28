@@ -113,6 +113,23 @@ test('rectangle and lasso selection edit a dense cloud non-destructively', async
   expect(list[1].name).toMatch(/\(edited\)$/)
   const editedId = list[1].id
 
+  // Undone and redone, the copy goes and comes back without moving the camera.
+  const camera = () => viewer.evaluate((el) => el.__vueParentComponent.setupState.camera.position.toArray())
+  const step = async (action, shown) => {
+    await page.evaluate(async (action) => {
+      const { useReconstructionStore } = await import('/src/stores/useReconstructionStore.js')
+      await useReconstructionStore()[action]()
+    }, action)
+    await expect.poll(async () => (await clouds()).filter((c) => c.visible).map((c) => c.id)).toEqual([shown])
+    await expect
+      .poll(() => viewer.evaluate((el) => [...el.__vueParentComponent.setupState.cloudLayers.keys()]))
+      .toEqual([shown])
+  }
+  const before = await camera()
+  await step('undoCloudEdit', list[0].id)
+  await step('redoCloudEdit', editedId)
+  expect(await camera()).toEqual(before)
+
   // Lasso on the edited copy: keep only the row y = 0 (6 survivors: x = 0, 5..9).
   await selectTool(page, /Select \(lasso\)/)
   await expect.poll(() => viewer.evaluate((el) => el.__vueParentComponent.setupState.cloudLayers.size)).toBe(1)

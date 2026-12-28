@@ -105,8 +105,13 @@ export function useCloudToolRequests() {
   // The slice's 2D profile as a download (CSV or DXF). The profile is recomputed from
   // the (small) slice itself, so the worker's result stays a plain cloud like every
   // other edit; the thickness grows a hair so no kept point falls out on rounding.
-  function downloadSectionProfile(slice, settings, format, fileName = '') {
-    if (!slice?.count || format === 'none') return
+  function downloadSectionProfile(made, settings, format, fileName = '') {
+    if (!made?.count || format === 'none') return
+    // The slice may have let its arrays go into its octree since the run that made it.
+    return recon.withCloudPoints([made], (pointsOf) => writeProfile(pointsOf(made), settings, format, fileName))
+  }
+
+  function writeProfile(slice, settings, format, fileName) {
     const { frame, ...rest } = settings
     const section = sectionCloud(slice, {
       ...rest,

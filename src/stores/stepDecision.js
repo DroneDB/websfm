@@ -3,7 +3,7 @@
 // of rates the profile lacks. The profile stays in this browser's storage.
 
 import { BOTH, CPU, GPU, decide } from '../core/computeDecision.js'
-import { profileKey, readProfile, withRates } from '../core/machineProfile.js'
+import { profileKey, readProfile, withChosen, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
@@ -20,20 +20,10 @@ const FORCED = { gpu: GPU, cpu: CPU, both: BOTH }
 // passed its time limit or failed may have been held up by something else.
 let session = null
 
-/** The kept profile when it is one for `key`, else null. One that cannot be read goes. */
+/** What is kept for `key` (readProfile), or null. A profile that cannot be read goes. */
 export function loadProfile(key) {
   const { profile, broken } = readProfile(prefGet(PROFILE_KEY), key)
   if (broken) prefRemove(PROFILE_KEY)
-  return profile
-}
-
-/**
- * Keep the measured rates of `step` under `key`, with the `workers` and the `unitCost` of the
- * `work` they were measured on. → the profile with them.
- */
-export function saveRates(key, step, rates, work) {
-  const profile = withRates(loadProfile(key), key, step, rates, new Date().toISOString(), work)
-  prefSet(PROFILE_KEY, JSON.stringify(profile))
   return profile
 }
 
@@ -55,9 +45,10 @@ async function browserVersion() {
 /**
  * Where a step runs. `work`: core/computeDecision.js, without `processors`. `engine`: the
  * build of the compute workers. `useGpu`: Settings ▸ Compute. `measure({ limitMs })` → the
- * profile entry of this step, or null when it could not be measured; called, before any unit
- * of the run starts, when the profile has none for work like this. The decision then follows
- * from it, and it is kept: for this session only where a processor passed its limit or failed.
+ * profile entry of this step, or null when it could not be measured; called, before the
+ * processor of any unit is fixed, when the profile has none for work like this and measuring
+ * can pay for the run. The decision then follows from it, and both are kept: for this session
+ * only where a processor passed its limit or failed.
  * → the decision, with `adapter` (the GPU's name, or null) and `measured` (the rates
  * just measured, or null).
  */
@@ -69,6 +60,8 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
     processors: adapter ? [GPU, CPU] : [CPU],
     splitGain: flags.splitGain,
     remeasureFactor: flags.remeasureFactor,
+    switchMargin: flags.switchMargin,
+    measureCostS: flags.measureCostS,
   }
   const flag = step.replace(/-(\w)/g, (_, c) => c.toUpperCase())
   const budget = { forced: FORCED[flags.force[flag]] ?? null, gpuShare: flags.forceGpuShare }
@@ -87,11 +80,22 @@ export async function planStep(step, work, { engine, useGpu, measure, log, sourc
     decision = decide(step, stepWork, { ...profile, rates: session?.rates }, budget)
     if (decision.probe) measured = await measure({ limitMs: flags.measureLimitS * 1000 })
     if (measured) {
-      if (measured.atMost || measured.failed) {
-        session = withRates(session, key, step, measured, new Date().toISOString(), work)
-        profile = { ...profile, rates: session.rates }
-      } else profile = saveRates(key, step, measured, work)
+      const forSession = !!(measured.atMost || measured.failed)
+      const rated = withRates(
+        forSession ? session : loadProfile(key),
+        key,
+        step,
+        measured,
+        new Date().toISOString(),
+        work,
+      )
+      if (forSession) session = rated
+      profile = forSession ? { ...profile, rates: rated.rates } : rated
       decision = decide(step, stepWork, profile, budget)
+      if (!forSession) {
+        const kept = work.equalResults ? profile : withChosen(profile, step, decision.backend, work)
+        prefSet(PROFILE_KEY, JSON.stringify(kept))
+      }
     }
   }
   return { ...decision, adapter: name, measured }

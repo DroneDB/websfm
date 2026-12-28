@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest'
-import { BOTH, CPU, GPU, REASONS, chooseDepthMethod, decide, decideAfterCheck, onGpuUnit } from './computeDecision.js'
+import {
+  BOTH,
+  CPU,
+  GPU,
+  REASONS,
+  chooseDepthMethod,
+  decide,
+  decideAfterCheck,
+  measuringPays,
+  onGpuUnit,
+} from './computeDecision.js'
 
 const WORK = { units: 100 }
 const rates = (gpu, cpu, extra = {}) => ({ rates: { texture: { gpu, cpu, ...extra } } })
@@ -17,7 +27,60 @@ describe('decide', () => {
     ],
     ['the GPU is faster', {}, rates(100, 4), {}, { backend: GPU, estimateS: 1, reason: REASONS.gpuFaster }],
     ['the CPU is faster', {}, rates(4, 100), {}, { backend: CPU, estimateS: 1, reason: REASONS.cpuFaster }],
-    ['equal estimates', { split: false }, rates(50, 50), {}, { backend: CPU, reason: REASONS.equalRates }],
+    [
+      'equal estimates, equal results',
+      { split: false, equalResults: true },
+      rates(50, 50),
+      {},
+      { backend: CPU, reason: REASONS.equalRates },
+    ],
+    // Results that differ: only a clear margin (1.7 times) changes the processor.
+    ['a CPU as fast', { split: false }, rates(50, 50), {}, { backend: GPU, reason: REASONS.equalRates }],
+    ['a CPU a little faster', { split: false }, rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
+    ['a CPU clearly faster', { split: false }, rates(100, 171), {}, { backend: CPU, reason: REASONS.cpuFaster }],
+    [
+      'chosen before: the CPU, and a GPU a little faster',
+      { split: false },
+      { ...rates(169, 100), chosen: { texture: [{ backend: CPU }] } },
+      {},
+      { backend: CPU, reason: REASONS.withinMargin },
+    ],
+    [
+      'chosen before: the CPU, and a GPU clearly faster',
+      { split: false },
+      { ...rates(171, 100), chosen: { texture: [{ backend: CPU }] } },
+      {},
+      { backend: GPU, reason: REASONS.gpuFaster },
+    ],
+    [
+      'chosen before for a much larger mesh',
+      { split: false, unitCost: { gpu: 1, cpu: 1 } },
+      { ...rates(100, 150), chosen: { texture: [{ backend: CPU, unitCost: { gpu: 1, cpu: 3 } }] } },
+      {},
+      { backend: GPU, reason: REASONS.withinMargin },
+    ],
+    // (100 units of a slow GPU that makes 200 a second: 0.5 s)
+    [
+      'too small to be measured',
+      { slowGpuRate: 200 },
+      null,
+      {},
+      { backend: GPU, probe: false, reason: REASONS.smallRun },
+    ],
+    [
+      'too small to be measured, whatever a larger run found',
+      { slowGpuRate: 200 },
+      rates(1, 100),
+      {},
+      { backend: GPU, reason: REASONS.smallRun },
+    ],
+    [
+      'too small to be measured, on a GPU that failed',
+      { slowGpuRate: 200 },
+      rates(null, null, { failed: { gpu: 'no memory' } }),
+      {},
+      { backend: CPU, reason: REASONS.gpuFailed },
+    ],
     [
       'a split at exactly 5 %',
       {},
@@ -187,6 +250,22 @@ describe('decide', () => {
 
   it('refuses a step it does not know', () => {
     expect(() => decide('mesh', WORK, null)).toThrow(/unknown step/)
+  })
+})
+
+describe('measuringPays', () => {
+  // A photo of 1,536 pixels; a slow GPU makes 55 a second.
+  const photos = (units, more) => ({ units, unitCost: { gpu: 1536 ** 2 }, slowGpuRate: 1.3e8, ...more })
+  it.each([
+    ['a small block', photos(77), false],
+    ['a block just too small', photos(133), false],
+    ['a block just large enough', photos(134), true],
+    ['a small block with a larger grid', photos(77, { unitCost: { gpu: 3072 ** 2 } }), true],
+    ['a cheaper measurement', photos(77, { measureCostS: 0.5 }), true],
+    ['a smaller margin wins less', photos(134, { switchMargin: 0.3 }), false],
+    ['a step that knows no slow rate', { units: 1 }, true],
+  ])('%s', (_, work, pays) => {
+    expect(measuringPays(work)).toBe(pays)
   })
 })
 

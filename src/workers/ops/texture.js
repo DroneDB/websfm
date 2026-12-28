@@ -16,7 +16,7 @@ import {
   viewGrid,
 } from '../../core/products/texture/visibility.js'
 import { onGpuUnit } from '../../core/computeDecision.js'
-import { timeRepeated, timeUnit } from '../../core/rateProbe.js'
+import { timeUnit } from '../../core/rateProbe.js'
 import { bakeViews, pieceBlocks, pasteBlocks } from '../../core/products/texture/bake.js'
 import { makeSampleMap } from '../../core/sfm/displayFrame.js'
 import { fisheyeCanvas, sampleRgbaBilinear } from '../../core/products/undistort.js'
@@ -53,10 +53,12 @@ const { gpuAgreeMin: GPU_AGREE_MIN, gpuCheckCoverage: GPU_CHECK_COVERAGE } = TEX
 export function makeTextureOps({ rasterize } = {}) {
   // runId → the run between its steps, on the worker that began it.
   const sessions = new Map()
+  // runId → this worker's share of the visibility between its measurement and its run.
+  const measured = new Map()
   // The run, its log and progress now going to this request's `emit`.
   const sessionOf = (runId, emit) => {
     const r = sessions.get(runId)
-    if (!r) throw new Error('Texture: the run was lost (the worker restarted); run it again')
+    if (!r) throw new Error(RUN_LOST)
     if (emit) bindRun(r, emit)
     return r
   }
@@ -122,63 +124,72 @@ export function makeTextureOps({ rasterize } = {}) {
     return { result: { pos, idx, maxPages, shares, bakeShares, perShare, engine }, transfer: [pos.buffer, idx.buffer] }
   }
 
-  // { pos, idx, views, settings, viewLists, gpuShare } → { parts, gpu }: the visibility of
+  // { runId, useGpu, gpuShare } with { pos, idx, views, settings, viewLists }, or without
+  // them for a share that was measured (textureMeasure) → { parts, gpu }: the visibility of
   // the views in each of `viewLists`, one part (faceCandidatesPart) for each. The GPU check
   // runs in every part, so what a part holds does not depend on the parts this worker got
   // with it; `gpu` says how the checks went and how many z-buffers the GPU made, for the
-  // log. `gpuShare` (null: all the GPU's, or none with settings.useGpu off) is the GPU's
-  // share of a split, by view. Without its GPU, or once that fails, a share ends with `lost`,
-  // the cause, and no parts: the run then takes all its z-buffers from the CPU.
+  // log. `gpuShare` (null: all the GPU's, or none without `useGpu`) is the GPU's share of a
+  // split, by view. Without its GPU, or once that fails, a share ends with `lost`, the
+  // cause, and no parts: the run then takes all its z-buffers from the CPU.
   async function textureVisibilityOp([input], { emit }) {
-    const { pos, idx, views, settings = {}, viewLists, gpuShare = null } = input
-    const log = (m, level = 'info') => emit('log', [m, level, 'Products'])
-    const o = { ...TEXTURE_TUNING, ...TEXTURE_DEFAULTS, ...settings }
-    const hooks = viewHooks(views, settings, rasterize, log, { quietGpu: true, gpuShare })
-    takeGpuTimesNow() // passes of an earlier job are not this share's
+    const share = measured.get(input.runId) ?? openShare(input)
+    measured.delete(input.runId)
+    share.emit = emit
+    const { geom, idx, core, o, hooks, depth, viewLists } = share
     try {
-      const geom = meshGeometry(pos, idx),
-        core = coreViewsOf(views)
+      depth.use(input)
       const total = viewLists.reduce((n, list) => n + list.length, 0)
       const parts = []
       let done = 0
       for (const viewList of viewLists) {
-        hooks.startPart()
+        depth.startPart()
         parts.push(
           await faceCandidatesPart(geom, idx, core, viewList, o, {
             validLut: hooks.validLut,
-            renderDepth: hooks.renderDepth,
+            renderDepth: depth.render,
             viewImage: o.photoConsistency ? hooks.viewImage : undefined,
             onProgress: () => emit('progress', [++done, total]),
           }),
         )
       }
       const gpuTimes = await takeGpuTimes() // a measurement run's pass times, else null
-      const result = { parts, gpu: hooks.gpuStatus(), ...(gpuTimes && { gpuTimes }) }
+      const result = { parts, gpu: depth.status(), ...(gpuTimes && { gpuTimes }) }
       return { result, transfer: parts.flatMap(partBuffers) }
     } catch (err) {
       if (!(err instanceof GpuLost)) throw err
-      return { result: { parts: null, gpu: hooks.gpuStatus(), lost: err.message } }
+      return { result: { parts: null, gpu: depth.status(), lost: err.message } }
     } finally {
-      hooks.destroy()
+      depth.free()
     }
   }
 
+  // A share of the visibility, its mesh ready. Its log goes to the request that works on it.
+  function openShare({ pos, idx, views, settings = {}, viewLists }) {
+    if (!pos) throw new Error(RUN_LOST)
+    takeGpuTimesNow() // passes of an earlier job are not this share's
+    const share = { idx, viewLists, emit: () => {} }
+    const log = (m, level = 'info') => share.emit('log', [m, level, 'Products'])
+    share.o = { ...TEXTURE_TUNING, ...TEXTURE_DEFAULTS, ...settings }
+    share.hooks = viewHooks(views, settings, rasterize, log)
+    share.geom = meshGeometry(pos, idx)
+    share.core = coreViewsOf(views)
+    share.depth = depthPass(share, log)
+    return share
+  }
+
   // The speed of the z-buffers on each processor, in steps that the run gives to all workers
-  // at once, so that they work side by side in each. `phase`: 'load' ({ pos, idx, view,
-  // settings }), then for each `side` ('gpu', 'cpu') 'start' ({ limitMs }) and 'run' →
-  // depthUnits' times, then 'end'.
-  let measured = null
-  async function textureMeasureOp([{ phase, side, limitMs, pos, idx, view, settings }]) {
-    if (phase === 'load' || phase === 'end') {
-      measured?.free()
-      measured = null
+  // at once, so that they work side by side in each: 'load' (textureVisibility's input), then
+  // for each `side` ('gpu', 'cpu') 'start' ({ limitMs }) and 'run' → depthPass's times. The
+  // share stays, with the z-buffers it made, for its textureVisibility; 'end' gives it up.
+  async function textureMeasureOp([{ phase, runId, side, limitMs, ...input }]) {
+    if (phase === 'load') measured.set(runId, openShare(input))
+    if (phase === 'start') return { result: await measured.get(runId).depth.timeStart(side, limitMs) }
+    if (phase === 'run') return { result: await measured.get(runId).depth.timeRun(side) }
+    if (phase === 'end') {
+      measured.get(runId)?.depth.free()
+      measured.delete(runId)
     }
-    if (phase === 'load') {
-      const o = { ...TEXTURE_TUNING, ...TEXTURE_DEFAULTS, ...settings }
-      measured = depthUnits(meshGeometry(pos, idx), idx, coreViewsOf([view])[0], o)
-    }
-    if (phase === 'start') return { result: await measured.start(side, limitMs) }
-    if (phase === 'run') return { result: await measured.run(side) }
     return { result: true }
   }
 
@@ -297,6 +308,8 @@ export function makeTextureOps({ rasterize } = {}) {
   }
 }
 
+const RUN_LOST = 'Texture: the run was lost (the worker restarted); run it again'
+
 // A share whose GPU is missing or failed: what was made on it and what would be made on the
 // CPU do not mix, or the result would follow from which worker it was.
 class GpuLost extends Error {}
@@ -308,36 +321,140 @@ function nearOf(geom) {
   return Math.max(1e-9, ext * 1e-7)
 }
 
-// One view's z-buffer as a unit of work to time on each processor, for a measurement that
-// all workers make together (textureMeasure). → { start(side, limitMs), run(side), free() }:
-// `start` makes everything ready and does the unit once, which builds the GPU's pipelines
-// and compiles the CPU's code; `run` does it for about MEASURE_MS. Both → timeUnit's
-// result, under one time limit from the start of `start`: a device that takes long to come
-// has used up its time like one that takes long to draw.
-const MEASURE_MS = 250
-function depthUnits(geom, idx, view, o) {
-  const cam = localCamera(view, geom.origin)
-  const grid = viewGrid(view, o.bufferSide)
-  const proj = projectVertices(geom.P, cam, grid)
-  const buf = new Float32Array(grid.width * grid.height)
-  let device = null,
-    ends = 0
-  const units = {
-    cpu: () => rasterizeDepth(proj, idx, grid.width, grid.height, buf),
-    gpu: async () => {
+// The z-buffers of a share of the views, on the GPU or the CPU. use({ useGpu, gpuShare })
+// says where they come from: with `useGpu` the GPU, or its share of them by view (onGpuUnit).
+// The GPU's are checked against the CPU's on the first view of each part that covers enough
+// to judge (workers/gpu/README ▸ Invariants). The GPU's mesh stays loaded between the parts.
+//
+// Before use(), the two can be timed on the first views of the share, together with the
+// other workers: timeStart(side, limitMs) makes everything ready and the first view, which
+// builds the GPU's pipelines and compiles the CPU's code, timeRun(side) the TIMED_VIEWS after
+// it. Both → timeUnit's result with how many views it is for (`units`), under one time limit
+// from the start of timeStart: a device that takes long to come has used up its time like
+// one that takes long to draw. The run takes the z-buffers that this made, so the measuring
+// adds only those of the processor that is not chosen. (They are the memory that the photo
+// images take later: nothing else of a view is there yet.)
+const TIMED_VIEWS = 2
+function depthPass({ geom, idx, core, o, viewLists }, log) {
+  let useGpu = false,
+    gpuShare = null
+  let gpu = null,
+    state = 'off',
+    gpuLeft = false, // a part went on without it
+    agreed = null,
+    buffers = 0
+
+  async function draw(cam, grid) {
+    if (!gpu) {
       let why = 'WebGPU unavailable'
-      device ??= await createTextureDepthGpu(geom.P, idx, { onNull: (reason) => (why = reason) })
-      if (!device) throw new Error(why)
-      if (!(await device.render(cam, grid, nearOf(geom)))) throw new Error('the view is larger than the GPU takes')
-    },
+      gpu = await createTextureDepthGpu(geom.P, idx, { onNull: (reason) => (why = reason) })
+      if (!gpu) throw new Error(why)
+    }
+    return gpu.render(cam, grid, nearOf(geom))
   }
+
+  // What the timing made (view → z-buffer), and its last pass, which goes on after its limit.
+  const made = { gpu: new Map(), cpu: new Map() }
+  let timed = Promise.resolve(),
+    ends = 0
+  const take = (side, vi) => {
+    const depth = made[side].get(vi)
+    made[side].delete(vi)
+    return depth
+  }
+  const units = {
+    cpu: ({ grid, proj }) => rasterizeDepth(proj, idx, grid.width, grid.height),
+    gpu: ({ cam, grid }) => draw(cam, grid),
+  }
+  async function time(side, views) {
+    const jobs = views.map((vi) => {
+      const cam = localCamera(core[vi], geom.origin),
+        grid = viewGrid(core[vi], o.bufferSide)
+      // (both processors' runs project the vertices, so it is not part of the time)
+      return { vi, cam, grid, proj: side === 'cpu' ? projectVertices(geom.P, cam, grid) : null }
+    })
+    const make = async () => {
+      for (const job of jobs) {
+        const depth = await units[side](job)
+        if (!depth) throw new Error('the view is larger than the GPU takes')
+        made[side].set(job.vi, depth)
+      }
+    }
+    const pass = () => {
+      const all = make()
+      timed = all.catch(() => {})
+      return all
+    }
+    return { ...(await timeUnit(pass, { limitMs: ends - performance.now() })), units: views.length }
+  }
+  const views = viewLists.flat()
+
+  async function render(vi, grid, cam) {
+    const cpuDepth = take('cpu', vi),
+      gpuDepth = take('gpu', vi)
+    if (state === 'off' || (gpuShare != null && !onGpuUnit(vi, gpuShare))) return cpuDepth ?? null
+    try {
+      await timed
+      const depth = gpuDepth ?? (await draw(cam, grid))
+      if (!depth) return null
+      if (state === 'check') {
+        const cpu = cpuDepth ?? rasterizeDepth(projectVertices(geom.P, cam, grid), idx, grid.width, grid.height)
+        const { agree, coverage } = compareDepth(depth, cpu)
+        if (coverage < GPU_CHECK_COVERAGE) return cpu // too little of the mesh in view to judge
+        if (agree < GPU_AGREE_MIN) {
+          log(
+            `Texture: the GPU pass agrees with the CPU on only ${(100 * agree).toFixed(2)} % of covered pixels; using the CPU`,
+            'warn',
+          )
+          leaveGpu()
+          return cpu
+        }
+        agreed = Math.min(agreed ?? 1, agree)
+        state = 'on'
+      }
+      buffers++
+      return depth
+    } catch (err) {
+      leaveGpu()
+      throw new GpuLost(err?.message ?? String(err))
+    }
+  }
+  function leaveGpu() {
+    gpu?.destroy()
+    gpu = null
+    state = 'off'
+    gpuLeft = true
+  }
+  // Once what the timing left running has ended: a device may still be on its way.
+  const free = () =>
+    timed.then(() => {
+      gpu?.destroy()
+      gpu = null
+    })
+
   return {
-    start: (side, limitMs) => {
+    timeStart: (side, limitMs) => {
       ends = performance.now() + limitMs
-      return timeUnit(units[side], { limitMs })
+      return time(side, views.slice(0, 1))
     },
-    run: (side) => timeRepeated(units[side], { minMs: MEASURE_MS, limitMs: ends - performance.now() }),
-    free: () => device?.destroy(),
+    timeRun: (side) => time(side, views.length > 1 ? views.slice(1, 1 + TIMED_VIEWS) : views),
+    use: (chosen) => {
+      useGpu = !!chosen.useGpu
+      gpuShare = chosen.gpuShare ?? null
+      if (useGpu) return
+      gpuLeft = true
+      made.gpu.clear()
+      free()
+    },
+    startPart: () => {
+      state = useGpu ? 'check' : 'off'
+    },
+    render,
+    // Of all the parts: 'off' when one went on without the GPU, 'on' when the checks passed,
+    // else 'check' (none judged); the lowest agreement of the checks that passed; and the
+    // z-buffers taken from the GPU.
+    status: () => ({ state: gpuLeft ? 'off' : agreed != null ? 'on' : state, agree: agreed, buffers }),
+    free,
   }
 }
 
@@ -377,10 +494,8 @@ function coreViewsOf(views) {
 }
 
 // What the core's per-view steps read from the browser, for `views`: the usable-pixel
-// LUT, the photo in the z-buffer grid, the photo at the texel scale, and the z-buffer on
-// the GPU. `quietGpu`: the GPU check's success is returned (gpuStatus), not logged.
-// `gpuShare`: the share of the views whose z-buffer is the GPU's (onGpuUnit), null for all.
-function viewHooks(views, settings, rasterize, log, { quietGpu = false, gpuShare = null } = {}) {
+// LUT, the photo in the z-buffer grid and the photo at the texel scale.
+function viewHooks(views, settings, rasterize, log) {
   // A rolling-shutter photo (`rs`, RSH-4) is read on its principal row's pose too. Built
   // on first use: a share reads only its own views.
   const maps = new Map()
@@ -509,77 +624,5 @@ function viewHooks(views, settings, rasterize, log, { quietGpu = false, gpuShare
     }
   }
 
-  // The z-buffer on the GPU when asked for and available, checked against the CPU
-  // pass on the first view of each part that covers enough to judge
-  // (workers/gpu/README ▸ Invariants). The GPU's mesh stays loaded between the parts.
-  let gpu = null,
-    gpuState = 'off',
-    gpuLeft = !settings.useGpu, // a part went on without it
-    gpuAgree = null,
-    gpuBuffers = 0
-  function startPart() {
-    gpuState = !settings.useGpu ? 'off' : gpu ? 'check' : 'pending'
-  }
-  function leaveGpu() {
-    gpu?.destroy()
-    gpu = null
-    gpuState = 'off'
-    gpuLeft = true
-  }
-  // Of all the parts: 'off' when one went on without the GPU, 'on' when the checks passed,
-  // else 'pending' (no view asked for) | 'check' (none judged); the lowest agreement of the
-  // checks that passed; and the z-buffers taken from the GPU.
-  const gpuStatus = () => ({
-    state: gpuLeft ? 'off' : gpuAgree != null ? 'on' : gpuState,
-    agree: gpuAgree,
-    buffers: gpuBuffers,
-  })
-  async function renderDepth(vi, grid, cam, geom, idx) {
-    if (gpuState === 'off' || (gpuShare != null && !onGpuUnit(vi, gpuShare))) return null
-    try {
-      if (gpuState === 'pending') {
-        let why = 'WebGPU unavailable'
-        gpu = await createTextureDepthGpu(geom.P, idx, { onNull: (reason) => (why = reason) })
-        if (!gpu) throw new Error(why)
-        gpuState = 'check'
-      }
-      const depth = await gpu.render(cam, grid, nearOf(geom))
-      if (!depth) return null
-      if (gpuState === 'check') {
-        const cpu = rasterizeDepth(projectVertices(geom.P, cam, grid), idx, grid.width, grid.height)
-        const { agree, coverage } = compareDepth(depth, cpu)
-        if (coverage < GPU_CHECK_COVERAGE) return cpu // too little of the mesh in view to judge
-        if (agree < GPU_AGREE_MIN) {
-          log(
-            `Texture: the GPU pass agrees with the CPU on only ${(100 * agree).toFixed(2)} % of covered pixels; using the CPU`,
-            'warn',
-          )
-          leaveGpu()
-          return cpu
-        }
-        gpuAgree = Math.min(gpuAgree ?? 1, agree)
-        if (!quietGpu)
-          log(`Texture: GPU validate ok — ${(100 * agree).toFixed(2)} % of covered pixels agree with the CPU pass`)
-        gpuState = 'on'
-      }
-      gpuBuffers++
-      return depth
-    } catch (err) {
-      leaveGpu()
-      throw new GpuLost(err?.message ?? String(err))
-    }
-  }
-
-  return {
-    validLut,
-    viewImage,
-    loadPhoto,
-    startPart,
-    renderDepth,
-    gpuStatus,
-    destroy: () => {
-      gpu?.destroy()
-      gpu = null
-    },
-  }
+  return { validLut, viewImage, loadPhoto }
 }

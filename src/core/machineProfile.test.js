@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { profileKey, readProfile, withRates } from './machineProfile.js'
+import { profileKey, readProfile, withChosen, withRates } from './machineProfile.js'
 
 const PARTS = { vendor: 'v', architecture: 'a', browser: 'b1', engine: 'e1' }
 const KEY = profileKey(PARTS)
@@ -54,10 +54,28 @@ describe('machine profile', () => {
   })
 
   it.each([
+    ['another browser version and build', { browser: 'b2', engine: 'e2' }, true],
+    ['another adapter', { vendor: 'w' }, false],
+  ])('keeps what was chosen, not the rates, with %s', (_, change, stays) => {
+    const work = (cpu) => ({ unitCost: { gpu: 1, cpu } })
+    const chosen = [
+      ['wasm', work(1e5)],
+      ['webgpu', work(1e6)],
+      ['webgpu', work(1.5e5)], // in place of the first
+    ].reduce((p, [backend, w]) => withChosen(p, 'texture', backend, w), stored)
+    const key = profileKey({ ...PARTS, ...change })
+    const { profile } = readProfile(JSON.stringify(chosen), key)
+    const texture = [1.5e5, 1e6].map((cpu) => ({ backend: 'webgpu', ...work(cpu) }))
+    expect(profile).toEqual(stays ? { key, rates: {}, chosen: { texture } } : null)
+    expect(withRates(profile, key, 'match', { gpu: 1, cpu: 1 }).chosen).toEqual(profile?.chosen)
+  })
+
+  it.each([
     ['text that is not JSON', '{"key":'],
     ['another shape', '[1]'],
     ['no rates', JSON.stringify({ key: KEY })],
     ['a rate that is not a speed', JSON.stringify({ key: KEY, rates: { texture: { gpu: 0, cpu: 1 } } })],
+    ['a choice that is no list', JSON.stringify({ key: KEY, rates: {}, chosen: { texture: 'wasm' } })],
     ['no number of workers', JSON.stringify({ key: KEY, rates: { texture: { gpu: 1, cpu: 1, workers: '8' } } })],
   ])('names %s broken', (_, text) => {
     expect(readProfile(text, KEY)).toEqual({ profile: null, broken: true })

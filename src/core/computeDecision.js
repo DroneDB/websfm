@@ -18,10 +18,12 @@
 //                    queue (gpuShare null) and move while the step runs; otherwise a split
 //                    has a fixed share, and no unit moves once the first has started
 //   split            false: the step cannot run both at once
+//   slowGpuRate      what a slow GPU does, in `unitCost.gpu` a second: how long the run can
+//                    take at the worst follows from it with nothing measured (measuringPays)
 // `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' | 'both', gpuShare }: the
 // forced processor, and the GPU's share of a forced split.
 
-import { entriesOf, workDistance } from './machineProfile.js'
+import { entriesOf, nearestTo } from './machineProfile.js'
 import { COMPUTE_TUNING } from './tuning.js'
 
 export const GPU = 'webgpu'
@@ -39,6 +41,7 @@ export const REASONS = Object.freeze({
   gpuTooSmall: 'gpu-too-small',
   gpuFailed: 'gpu-failed', // it gave an error when it was measured
   noProfile: 'no-profile', // start here and measure
+  smallRun: 'small-run', // a measurement costs more than it can save: the GPU, unmeasured
   ramLimit: 'ram-limit', // only this one fits in the free RAM
   ramShort: 'ram-short', // neither fits: the one that needs less
   noRate: 'no-rate', // neither measured a rate in its time limit
@@ -46,6 +49,7 @@ export const REASONS = Object.freeze({
   gpuFaster: 'gpu-faster',
   cpuFaster: 'cpu-faster',
   equalRates: 'equal-rates',
+  withinMargin: 'within-margin', // the other is faster, but not by enough to change the result
   splitFaster: 'split-faster',
   resultsDiffer: 'results-differ', // measured once units had started: the next run follows
 })
@@ -54,18 +58,28 @@ export const REASONS = Object.freeze({
 export const onGpuUnit = (i, gpuShare) => Math.floor((i + 1) * gpuShare) > Math.floor(i * gpuShare)
 
 /**
+ * Whether measuring the processors can pay for this run. Without it the run goes to the GPU,
+ * so what it can save is a part of what a slow GPU (`work.slowGpuRate`) would take. The run
+ * leaves the GPU for a processor faster by `switchMargin` at least, which saves
+ * margin / (1 + margin) of that time: this must be more than a measurement costs. A step that
+ * gives no slow rate is always measured.
+ */
+export function measuringPays(work) {
+  const { slowGpuRate, unitCost, units } = work
+  if (!(slowGpuRate > 0)) return true
+  const margin = work.switchMargin ?? COMPUTE_TUNING.switchMargin
+  const slowS = (units * (unitCost?.gpu ?? 1)) / slowGpuRate
+  return (slowS * margin) / (1 + margin) > (work.measureCostS ?? COMPUTE_TUNING.measureCostS)
+}
+
+/**
  * What the profile knows of `step` for this work: the entry measured on the work nearest to
  * it, the rates converted to what a unit costs here, or null where there is none from the
  * same number of workers and at most `remeasureFactor` times larger or smaller. A step that
  * gives no `unitCost` takes the rates as they are.
  */
 export function ratesFor(step, work, profile) {
-  let entry = null,
-    distance = work.remeasureFactor ?? COMPUTE_TUNING.remeasureFactor
-  for (const e of entriesOf(profile?.rates?.[step])) {
-    const d = workDistance(e, work)
-    if (d < distance || (!entry && d === distance)) [entry, distance] = [e, d]
-  }
+  const entry = nearestTo(work, entriesOf(profile?.rates?.[step]), work.remeasureFactor)
   if (!entry) return null
   const convert = (rate, side) => {
     const then = entry.unitCost?.[side],
@@ -86,10 +100,29 @@ const gpuTooSmall = (work, gpu) =>
   (gpu?.usableVramBytes > 0 && work.vramItemBytes > gpu.usableVramBytes) ||
   (gpu?.maxBufferBytes > 0 && work.largestBufferBytes > gpu.maxBufferBytes)
 
+const FASTER = { [GPU]: REASONS.gpuFaster, [CPU]: REASONS.cpuFaster }
+
+// → [backend, reason] for the rates of the two processors. Where their results differ, the
+// same project must not get another one because a measurement scattered: the processor chosen
+// before for such work (at first the GPU) stays while the other is not faster by the margin.
+function fasterOf({ gpu, cpu }, step, work, profile) {
+  const rate = { [GPU]: gpu, [CPU]: cpu }
+  let stay = CPU,
+    margin = 0
+  if (!work.equalResults) {
+    stay = nearestTo(work, profile?.chosen?.[step] ?? [], work.remeasureFactor)?.backend === CPU ? CPU : GPU
+    margin = work.switchMargin ?? COMPUTE_TUNING.switchMargin
+  }
+  const other = stay === CPU ? GPU : CPU
+  if (rate[other] > (1 + margin) * rate[stay]) return [other, FASTER[other]]
+  if (rate[other] > rate[stay]) return [stay, REASONS.withinMargin]
+  return [stay, rate[other] === rate[stay] ? REASONS.equalRates : FASTER[stay]]
+}
+
 /**
  * → { backend, gpuShare, workers, batch, tilePx, estimateS, atLeast, probe, reason }.
- * `probe`: the profile has nothing on this step, so this is where to start and measure,
- * not a decision (never for a forced processor).
+ * `probe`: the profile has nothing on this step and measuring can pay, so this is where to
+ * start and measure, not a decision (never for a forced processor).
  * `atLeast`: the estimate is a lower bound, as the unit did not finish in its time limit.
  */
 export function decide(step, work, profile, budget = {}) {
@@ -134,7 +167,8 @@ export function decide(step, work, profile, budget = {}) {
   if (forced === CPU && hasCpu) return one(CPU, REASONS.forced)
   const unavailable = forced ? REASONS.forcedUnavailable : null
 
-  const probe = !entry
+  const pays = measuringPays(work)
+  const probe = !entry && pays
   if (!hasGpu) return one(CPU, unavailable ?? REASONS.noGpu, { probe })
   if (gpuTooSmall(work, profile?.gpu) && hasCpu) return one(CPU, unavailable ?? REASONS.gpuTooSmall, { probe })
   if (!hasCpu) return one(GPU, unavailable ?? REASONS.noCpu, { probe })
@@ -144,7 +178,8 @@ export function decide(step, work, profile, budget = {}) {
   const fitsGpu = ram.gpu <= free,
     fitsCpu = ram.cpu <= free
   if (!fitsGpu && !fitsCpu) return one(ram.gpu < ram.cpu ? GPU : CPU, REASONS.ramShort)
-  if (!entry) return one(fitsGpu ? GPU : CPU, fitsGpu ? REASONS.noProfile : REASONS.ramLimit, { probe: true })
+  if (!entry && fitsGpu) return one(GPU, pays ? REASONS.noProfile : REASONS.smallRun, { probe })
+  if (!entry) return one(CPU, REASONS.ramLimit, { probe })
   if (!fitsGpu) return one(CPU, REASONS.ramLimit)
   if (!fitsCpu) return one(GPU, REASONS.ramLimit)
 
@@ -153,6 +188,8 @@ export function decide(step, work, profile, budget = {}) {
   if (!(gpu > 0) && !(cpu > 0)) return one(GPU, REASONS.noRate)
   if (!(cpu > 0)) return one(GPU, REASONS.onlyRate)
   if (!(gpu > 0)) return one(CPU, REASONS.onlyRate)
+  // Too small to be measured by itself: rates that a larger run left do not change its result.
+  if (!pays && !work.equalResults) return one(GPU, REASONS.smallRun)
 
   const best = Math.max(gpu, cpu)
   if (work.split !== false && ram.gpu + ram.cpu <= free) {
@@ -167,8 +204,7 @@ export function decide(step, work, profile, budget = {}) {
       }
     }
   }
-  if (cpu >= gpu) return one(CPU, cpu > gpu ? REASONS.cpuFaster : REASONS.equalRates)
-  return one(GPU, REASONS.gpuFaster)
+  return one(...fasterOf(entry, step, work, profile))
 }
 
 /**

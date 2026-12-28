@@ -239,18 +239,27 @@ describe('a mesh texture over the pool', () => {
     beforeEach(() => {
       at.kept.clear()
       _resetFlagsForTests()
+      setTuningOverride('compute', ['measureCostS'], 0) // (else so few views are not measured)
+    })
+
+    it('does not time a run too small to win the time back: all on the GPU', async () => {
+      setTuningOverride('compute', ['measureCostS'], 1)
+      const { digest, asked } = await texture(2, { plan: null })
+      expect(asked.some((op) => op.startsWith('textureMeasure'))).toBe(false)
+      expect(digest).toBe((await texture(2)).digest)
+      expect(keptRates()).toBe(null)
     })
 
     it('times each processor on all workers at once, keeps the rates, and follows them', async () => {
       const { digest, asked } = await texture(3, { plan: null })
-      const phases = ['load', 'start gpu', 'run gpu', 'start cpu', 'run cpu', 'end']
+      const phases = ['load', 'start gpu', 'run gpu', 'start cpu', 'run cpu']
       expect(asked.filter((op) => op.startsWith('textureMeasure'))).toEqual(
         phases.flatMap((p) => Array(3).fill(`textureMeasure ${p}`)),
       )
       const { gpu, cpu, workers, unitCost } = keptRates()
       expect(workers).toBe(3)
       expect(unitCost.cpu).toBe(2 * N * N)
-      expect(digest).toBe((await texture(3, { backend: gpu > cpu ? 'webgpu' : 'wasm' })).digest)
+      expect(digest).toBe((await texture(3, { backend: cpu > 1.7 * gpu ? 'wasm' : 'webgpu' })).digest)
     })
 
     // (other numbers of workers than above: what a session found holds for its own)
@@ -274,6 +283,8 @@ describe('a mesh texture over the pool', () => {
     it('goes to the CPU with a GPU that fails when it is timed, and says why', async () => {
       const { digest, lines, asked } = await texture(5, { plan: null, missing: 3 })
       expect(digest).toBe((await texture(5, { backend: 'wasm' })).digest)
+      // (the mesh went to each worker once)
+      expect(asked.filter((op) => op === 'textureMeasure load')).toHaveLength(5)
       expect(lines.some((l) => /could not be timed \(no device\)/.test(l))).toBe(true)
       expect(asked.some((op) => /cpu/.test(op))).toBe(false)
     })

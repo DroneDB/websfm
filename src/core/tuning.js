@@ -1801,6 +1801,11 @@ export const TEXTURE_TUNING = {
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.
   bufferSide: 1536,
+  // Pixels of z-buffer (bufferSide squared for a photo) that a slow GPU makes in a second,
+  // all workers together. With it a run knows how long the pass can take at the worst before
+  // anything is measured. An integrated laptop GPU: about 55 photos a second, its visibility
+  // of 77 photos being 1.0 s longer than with the separate GPU, which takes 0.4 s.
+  slowGpuPxPerS: 1.3e8,
   maxCandidates: 8, // best views kept per face for the view selection
   minCos: 0.1, // faces seen at more than ~84° from their normal are not candidates
   depthTolRel: 0.01, // depth-test slack as a share of depth, on top of the pixel-footprint term
@@ -1913,6 +1918,20 @@ export const COMPUTE_TUNING = {
   // the work it was measured on, with the same number of workers. Beyond that the new size
   // is measured too, which costs a few seconds; a larger value measures less often.
   remeasureFactor: 2,
+  // The graphics card and the processor do not give the same texture, so a step changes from
+  // one to the other only when the other is at least this share faster (0.7: 1.7 times as
+  // fast). A smaller value follows the speed more closely, and the same project may then get
+  // another texture after a new measurement.
+  //
+  // The scatter of the measurement: three on one laptop, same mesh, gave the GPU 185, 194 and
+  // 308 photos a second and the CPU 167, 195 and 185, so the ratio of the two moved from
+  // 0.99 to 1.66. Two processors of equal speed must stay inside the margin. The depth pass
+  // it decides about is below a tenth of the texture step, so a run that stays on the slower
+  // one loses little.
+  switchMargin: 0.7,
+  // What measuring the two processors costs, at most (seconds). A run that could not win this
+  // much is not measured and uses the graphics card. A larger value measures fewer runs.
+  measureCostS: 1,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.
   force: {

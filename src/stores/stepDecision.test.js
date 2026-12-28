@@ -18,7 +18,8 @@ const LARGE = { unitCost: { gpu: 1, cpu: 5e6 } }
 const kept = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
 
 /** A step planned with `rates` as what it measures (an error: thrown). */
-async function plan({ work, rates = null, useGpu = true, engine = 'e1' } = {}) {
+async function plan({ work, rates = null, useGpu = true, engine = 'e1', architecture = 'a' } = {}) {
+  at.adapter = { info: { vendor: 'v', architecture } }
   const measure = vi.fn(async () => {
     if (rates instanceof Error) throw rates
     return rates
@@ -29,7 +30,6 @@ async function plan({ work, rates = null, useGpu = true, engine = 'e1' } = {}) {
 
 beforeEach(() => {
   at.kept.clear()
-  at.adapter = { info: { vendor: 'v', architecture: 'a' } }
   _resetFlagsForTests()
 })
 
@@ -58,6 +58,27 @@ describe('planStep', () => {
       [{ rates: cpuFaster }, { work: LARGE, rates: { gpu: 4, cpu: 1 } }],
       {},
       [CPU, REASONS.cpuFaster],
+      false,
+    ],
+    [
+      'another build, a GPU a little faster: stays on what was chosen',
+      [{ rates: cpuFaster }],
+      { engine: 'e2', rates: { gpu: 120, cpu: 100 } },
+      [CPU, REASONS.withinMargin],
+      true,
+    ],
+    [
+      'the same on another adapter: nothing was chosen there',
+      [{ rates: cpuFaster, architecture: 'b' }],
+      { rates: { gpu: 120, cpu: 100 } },
+      [GPU, REASONS.gpuFaster],
+      true,
+    ],
+    [
+      'a run too small to measure: the GPU, whatever is kept',
+      [{ rates: cpuFaster }],
+      { work: { slowGpuRate: 1e3 } },
+      [GPU, REASONS.smallRun],
       false,
     ],
     ['no GPU: the CPU, nothing to compare', [], { useGpu: false }, [CPU, REASONS.noGpu], false],

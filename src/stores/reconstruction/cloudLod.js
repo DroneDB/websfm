@@ -233,10 +233,7 @@ export function createCloudLod({
     // The list's own record: what is let go of through it is seen by the views.
     const cloud = clouds.value.find((c) => c.id === cloudId)
     if (!cloud || !toBeKept(cloud) || unbuildable.has(cloud)) return !!cloud && isKeptInOctree(cloud)
-    if (octreeHolds(cloud)) {
-      release(cloud)
-      await save()
-    } else await withLodBuildsHeld(() => untilCancelled(buildCloudLod(cloud.id, onProgress)), { reads: cloud.id })
+    await withLodBuildsHeld(() => untilCancelled(buildCloudLod(cloud.id, onProgress)), { reads: cloud.id })
     return isKeptInOctree(cloud)
   }
 
@@ -680,7 +677,9 @@ export function createCloudLod({
     running = true
     try {
       for (;;) {
-        const next = clouds.value.find((c) => needsOctree(c) && !attempted.has(c))
+        const next = clouds.value.find(
+          (c) => c.kind === 'dense' && !c.lod && c.count >= LOD_MIN_POINTS && c.pos && !attempted.has(c),
+        )
         if (!next) break
         // Held: it has not been tried yet, so it is looked for again afterwards.
         const wait = mayStart(next.id)
@@ -689,11 +688,6 @@ export function createCloudLod({
           continue
         }
         attempted.add(next)
-        if (toBeKept(next) && octreeHolds(next)) {
-          release(next)
-          await save()
-          continue
-        }
         log(
           `Level of detail: building the octree of "${next.name}" (${next.count.toLocaleString('en')} points)…`,
           'info',
@@ -705,9 +699,8 @@ export function createCloudLod({
       running = false
     }
   }
-  const needsOctree = (c) => toBeKept(c) || (c.kind === 'dense' && !c.lod && c.count >= LOD_MIN_POINTS && !!c.pos)
   watch(
-    () => clouds.value.map((c) => (needsOctree(c) ? c.count : null)),
+    () => clouds.value.map((c) => (c.lod ? null : c.count)),
     () => {
       buildMissing()
     },
@@ -761,19 +754,17 @@ export function createCloudLod({
     [...reading].reduce((sum, r) => ({ bytes: sum.bytes + r.bytes, pool: sum.pool + r.pool }), { bytes: 0, pool: 0 }),
   )
 
-  // Holds `bytes` of arrays about to be made; → the function that lets them go. Shared
-  // arrays are outside the tab's ArrayBuffer pool.
-  function holdRead(bytes) {
-    const held = { bytes, pool: bigArrayCaps().shared ? 0 : bytes }
-    reading.add(held)
-    return () => reading.delete(held)
-  }
-  // The same before a step: refused where they do not fit beside what the tab holds.
+  // Holds `bytes` of arrays about to be made before a step, refused where they do not fit
+  // beside what the tab holds; → the function that lets them go. Shared arrays are outside
+  // the tab's ArrayBuffer pool.
   function reserveRead(bytes) {
     const { memBudgetBytes, ramBudgetBytes } = stepSettings()
-    const available = bigArrayCaps().shared ? ramBudgetBytes : memBudgetBytes
+    const shared = bigArrayCaps().shared
+    const available = shared ? ramBudgetBytes : memBudgetBytes
     if (bytes > available) throw userError(memoryRefusal('points', bytes, available, 'budget'))
-    return holdRead(bytes)
+    const held = { bytes, pool: shared ? 0 : bytes }
+    reading.add(held)
+    return () => reading.delete(held)
   }
 
   // Every point of a cloud's octree in memory, in the order of its nodes, read on the
@@ -812,20 +803,19 @@ export function createCloudLod({
   const positionsOf = (cloud, { wide }) => (wide ? Float64Array : positionArray(cloud))
 
   // The arrays of the clouds of `list` that are kept in their octree alone
-  // (core/lod/streamed.js isKeptInOctree), for as long as `run(read)` goes on; a computed
-  // cloud still holding the arrays it was made with is one too. What they take is held from
-  // the call, before a step takes its memory, which then leaves it out. `read()` reads
-  // them and gives `pointsOf` (a promise of it where there is something to read):
-  // pointsOf(cloud) is a copy of the cloud that has its arrays, or the cloud itself. So a
-  // run takes its other inputs first and reads where it would wait anyway. Arrays that do
-  // not fit are refused; a project closed or a cloud replaced while it was read ends as a
-  // Cancel does.
+  // (core/lod/streamed.js isKeptInOctree), for as long as `run(read)` goes on. What they
+  // take is held from the call, before a step takes its memory, which then leaves it out.
+  // `read()` reads them and gives `pointsOf` (a promise of it where there is something to
+  // read): pointsOf(cloud) is a copy of the cloud that has its arrays, or the cloud itself.
+  // So a run takes its other inputs first and reads where it would wait anyway. Arrays that
+  // do not fit are refused; a project closed or a cloud replaced while it was read ends as
+  // a Cancel does.
   // `want`: what the run takes of each point (core/lod/extract.js partLayout, all of it by
   // default), and `wide`: its positions in doubles. A copy that was read is the run's own
   // (`readCopy`).
   const itself = (cloud) => cloud
   function holdCloudPoints(list, run, want = {}) {
-    const wanted = list.filter((c) => isKeptInOctree(c) || toBeKept(c))
+    const wanted = list.filter(isKeptInOctree)
     return wanted.length ? holdFor(wanted, run, want) : run(() => itself)
   }
   // `use(pointsOf)` with those arrays; at once where there is nothing to read.
@@ -841,20 +831,12 @@ export function createCloudLod({
 
   async function holdFor(wanted, run, want) {
     const pid = projectId()
-    const held = new Map() // the cloud → the release of what its arrays take
+    const held = [] // the releases of what their arrays take
     const bytesOf = (cloud) => cloud.count * pointBytes(partLayout(cloud.lod.layout, want), positionsOf(cloud, want))
     async function read() {
       const copies = new Map() // the cloud → it with its arrays
       for (const cloud of wanted) {
-        // Where it keeps its arrays after all, it is read as it was when the run began.
         const raw = toRaw(cloud)
-        const before = { ...raw }
-        if (!isKeptInOctree(cloud) && !(await keepInOctree(cloud.id))) {
-          copies.set(raw, before)
-          continue
-        }
-        // Its own arrays were held until now.
-        if (!held.has(raw)) held.set(raw, holdRead(bytesOf(cloud)))
         const t0 = performance.now()
         const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud, want)
         // No attributes are no `attributes`, as on a cloud that has its arrays.
@@ -879,13 +861,13 @@ export function createCloudLod({
       return (cloud) => copies.get(toRaw(cloud)) ?? cloud
     }
     try {
-      for (const cloud of wanted) if (isKeptInOctree(cloud)) held.set(toRaw(cloud), reserveRead(bytesOf(cloud)))
+      for (const cloud of wanted) held.push(reserveRead(bytesOf(cloud)))
       return await run(read)
     } catch (err) {
       showRefusal(err)
       throw err
     } finally {
-      for (const release of held.values()) release()
+      for (const release of held) release()
     }
   }
 

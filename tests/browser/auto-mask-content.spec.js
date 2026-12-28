@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // mask scaled up to the photo and merged with the edges. Two photos drawn in the page:
 // a smooth sky across the top, textured ground below, a black scanner bed down the left
 // edge and a black blob inside the ground.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

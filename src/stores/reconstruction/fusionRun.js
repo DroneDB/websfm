@@ -267,7 +267,7 @@ export function createFusionRun({
       await done(progressShare(onProgress, FUSION_SHARE, 1 - FUSION_SHARE, 'octree'))
     } catch (err) {
       if (!cancelled(err, 'Dense cloud', 'Dense')) throw err
-      // The cloud is made: it is saved as it is, and gets its octree in the background.
+      // The cloud is made: it is saved with its arrays.
       await save()
     }
   }

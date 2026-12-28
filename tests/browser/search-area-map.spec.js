@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // keeps it as a polygon layer in Reference Data and makes it Find GCPs' search area,
 // and the Sentinel-2 dialog then says where that area is. Only the coordinates path:
 // a place name would ask OpenStreetMap, which a test does not.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 const SHOTS = process.env.PW_SHOTS || ''
 
 async function openFixture(page) {

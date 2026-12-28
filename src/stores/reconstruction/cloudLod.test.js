@@ -223,22 +223,6 @@ describe('the arrays of a cloud kept in its octree', () => {
   })
 
   // A computed cloud whose octree is built still holds the arrays it was made with.
-  it('are read from the octree of a computed cloud, which lets its own arrays go first', async () => {
-    const { clouds, store } = await keptCloud()
-    const [cloud] = clouds.value
-    Object.assign(cloud, { createdAt: 5, pos: pos.slice(), keptInOctree: undefined })
-    cloud.lod = { ...cloud.lod, cloudCreatedAt: 5 }
-    worker.readLodRun = async (input) => (await makeLodOps().readLodRun([input], {})).result
-    try {
-      const got = await store.withCloudPoints([cloud], (pointsOf) => pointsOf(cloud))
-      expect(clouds.value[0]).toMatchObject({ pos: null, keptInOctree: true })
-      // The same points, in the order of the octree's nodes.
-      expect(got.pos).toHaveLength(3 * n)
-      expect(got.pos).not.toEqual(pos)
-    } finally {
-      reset()
-    }
-  })
 
   it('are those of the cloud itself where it holds them, without a wait', () => {
     const imported = { id: 'c', kind: 'dense', imported: true, count: 2, pos: new Float32Array(6), lod }
@@ -415,18 +399,6 @@ describe('a computed dense cloud', () => {
       expect(clouds.value.at(-1)).toMatchObject({ id: 'c', count: 2 })
       end()
       await vi.waitFor(() => expect(clouds.value.at(-1).pos).toBeNull())
-    } finally {
-      reset()
-    }
-  })
-
-  it('that an opened project brings in flat files moves into an octree in the background', async () => {
-    const saved = kept()
-    try {
-      const { clouds } = setup({ id: 'none', kind: 'sparse' })
-      clouds.value = [computed()]
-      await vi.waitFor(() => expect(clouds.value[0].pos).toBeNull())
-      expect(saved).toEqual([false])
     } finally {
       reset()
     }

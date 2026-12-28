@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // Before a run that will not fit in the browser's storage, WebSfM asks first: Cancel
 // leaves the run unstarted, Run anyway starts it. The browser's estimate is stubbed to
 // report almost nothing free. The project is the format fixture (five Aukerman photos).
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

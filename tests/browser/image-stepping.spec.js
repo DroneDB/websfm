@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 // Picture ▸ Previous / Next and their keys (core/imageOrder.js): the image tab steps
 // through the photos in the image list's order, the list selects each, and it stops at
 // either end. The project is the format fixture (five photos), as in disable-images.spec.js.
-const fixture = readFileSync(new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url))
+const fixture = readFileSync(new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url))
 
 async function openFixture(page) {
   await page.addInitScript(() => localStorage.setItem('consoleOpen', 'false'))

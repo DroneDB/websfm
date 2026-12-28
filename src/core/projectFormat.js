@@ -19,9 +19,7 @@ import { isNewerVersion } from './appVersion.js'
 import { msg } from './i18n/msg.js'
 
 export const PROJECT_FORMAT_VERSION = 1001
-// 1000 opens too: it differs in that its dense clouds are flat files, which this version
-// reads and then stores in an octree.
-export const PROJECT_FORMAT_MIN = 1000
+export const PROJECT_FORMAT_MIN = PROJECT_FORMAT_VERSION
 
 /** The format a project.json was saved in; one without the field is upstream's first. */
 export function projectFormatOf(data) {

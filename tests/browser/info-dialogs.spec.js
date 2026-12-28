@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 
 // Show information (ProductInfoModal) and Image information (ImageInfoModal): their rows
 // come from core as messages, so they show in the language chosen in Settings.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

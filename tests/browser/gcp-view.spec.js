@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 // project, whose two scale-bar markers are marked in four photos each. With one mark
 // taken away, the photo shows as a likely place where the other marks put the point;
 // ✓ marks it there. Dragging in a mark's square moves the mark by the drag over the zoom.
-const PROJECT = new URL('../fixtures/projects/v1000/aukerman-5.websfm', import.meta.url)
+const PROJECT = new URL('../fixtures/projects/v1001/aukerman-5.websfm', import.meta.url)
 
 async function openFixture(page) {
   await page.goto('/')

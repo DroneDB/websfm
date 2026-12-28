@@ -17,12 +17,6 @@ not opened and nothing of it is changed: the message offers to start a new proje
 photos, or to delete it. There are no migration steps, no readers of older layouts and no
 fixtures of them.
 
-The one exception is format 1000, which opens: it differs only in that a computed dense
-cloud is stored as flat array files. They are read as they are, and the cloud moves into
-its octree once that is built: the octree's files are written first, then the model names
-them, and only then are the flat files removed, so a stop in between loses nothing. Its
-fixture stays beside the current one.
-
 - **An added field** whose absence has a safe meaning changes no version: the code that
   reads it supplies the default (`data.scaleFit ?? null`).
 - **Any other change** to a saved document or file (a field renamed or moved, a new

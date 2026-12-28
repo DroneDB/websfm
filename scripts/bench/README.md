@@ -641,10 +641,9 @@ points (`demSource`) and whether the project has its octree (`octree`). It lives
 `$WEBSFM_EVAL/inputs/<set>/<stage>/v<n>/`, and a published version is never written again.
 
 The stages are `detect` (the photos alone), `match`, `recon`, `depth`, `dense`, `dem`,
-`ortho`, `mesh`, `texture` and `octree`. The octree's input is the project after the dense
-stage without its `lod/` files: the app builds the octree while it opens, and that build is
-the stage. A cloud too small for an octree has no such input: the manifest of its `dem` input
-says `octree: "none"`.
+`ortho`, `mesh` and `texture`. The octree of the dense cloud has no input of its own: it is
+part of the `dense` stage, whose run builds and times it. No input before `dem` holds one,
+and the manifests of the inputs after `dense` record its digest.
 
 ```sh
 node scripts/bench/campaign/cli.mjs freeze <tree> <build>
@@ -654,8 +653,10 @@ node scripts/bench/inputs/verify.mjs aukerman                                  #
 ```
 
 The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
-`make` runs the complete chain once without stopping and once with a project export before
-each stage, and publishes only when both give the same digest for every stage. It refuses to
+`make` first tries the run with the exports on 20 photos, and stops there if a stage gives no
+digest or a project holds what its stage must make. It then runs the complete chain once
+without stopping and once with a project export before each stage, and publishes only when
+both give the same digest for every stage. It refuses to
 start, and each export refuses to go on, when less than 200 GB would stay free. Every input
 holds the photos, because a project file has no other way to carry them. When the publication
 fails, the exports stay in the folder of the runs and no input of that version is there.
@@ -663,7 +664,7 @@ fails, the exports stay in the folder of the runs and no input of that version i
 `verify` runs each stage from its input in a new profile and compares the digest and what the
 opened project holds. It takes one version of the whole set, the highest that any stage has or
 `--version`. An input that is missing or cannot be read is a failed check and the other stages
-are still run; only the octree input of a cloud without one is left out. Its `verify.json`, in
+are still run. Its `verify.json`, in
 the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
 several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
 1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless

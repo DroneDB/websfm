@@ -13,13 +13,11 @@ export const INPUTS = join(EVAL, 'inputs')
 export const ARCHIVE = 'input.websfm'
 export const MANIFEST = 'manifest.json'
 
-/** The stages of a complete run, in order. */
+/** The stages of a complete run, in order: each has an input. */
 export const CHAIN = ['detect', 'match', 'recon', 'depth', 'dense', 'dem', 'ortho', 'mesh', 'texture']
-/** The stages that have an input: the octree is built by itself while a project opens. */
-export const STAGES = [...CHAIN, 'octree']
 
 /** The stages whose products the input of `stage` already holds. */
-export const upstreamOf = (stage) => CHAIN.slice(0, CHAIN.indexOf(stage === 'octree' ? 'dem' : stage))
+export const upstreamOf = (stage) => CHAIN.slice(0, CHAIN.indexOf(stage))
 
 export const inputName = ({ set, stage }) => `${set}/${stage}`
 export const inputDir = (root, { set, stage, version }) => join(root, set, stage, `v${version}`)
@@ -29,7 +27,7 @@ export function checkRef(ref) {
   const { set, stage, version } = ref ?? {}
   if (!/^[\w.-]+$/.test(set ?? '') || /^\.+$/.test(set))
     throw new Error(`an input needs a "set", not ${JSON.stringify(set)}`)
-  if (!STAGES.includes(stage)) throw new Error(`an input's "stage" is one of ${STAGES.join(', ')}`)
+  if (!CHAIN.includes(stage)) throw new Error(`an input's "stage" is one of ${CHAIN.join(', ')}`)
   if (!Number.isInteger(version) || version < 1) throw new Error(`an input's "version" is a number from 1`)
   return { set, stage, version }
 }
@@ -159,7 +157,7 @@ export function refuseStageBudgets(config, what = 'config') {
 }
 
 /** The `stages` of a run that measures `stage` from its input. */
-export const runStages = (stage) => (stage === 'octree' ? 'openproject' : `openproject,${stage}`)
+export const runStages = (stage) => `openproject,${stage}`
 
 /**
  * The bench arguments of a run from an input. `check`: the page also takes the digests of

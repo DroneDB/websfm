@@ -1,4 +1,5 @@
 <script setup>
+import { hasNormals } from '../../../core/lod/streamed.js'
 import FieldHelp from '../../guide/FieldHelp.vue'
 import { ref, computed } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
@@ -34,7 +35,7 @@ const {
   options: refChoices,
 } = useSourcePick(() => props.references, { exclude: sourceId })
 const unitLabel = computed(() => t(source.value?.imported ? 'cloudDistance.unit.file' : 'cloudDistance.unit.model'))
-const signable = computed(() => reference.value && (reference.value.kind === 'mesh' || !!reference.value.nrm))
+const signable = computed(() => reference.value && (reference.value.kind === 'mesh' || hasNormals(reference.value)))
 // What each step does (core/stepEffects/cloudDistance.js).
 const effects = computed(() =>
   cloudDistanceEffects(settings.value, {

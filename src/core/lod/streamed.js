@@ -15,6 +15,10 @@ export const isKeptInOctree = (c) => isInOctreeOnly(c) && !!c.keptInOctree
 // keeps the cloud keeps the octree's files with it.
 export const isInOctreeOnly = (c) => c?.kind === 'dense' && !c.pos && !!c.lod
 
+// Whether a dense cloud's points can be had as arrays: it holds them, or they are read for
+// as long as a run takes them. What the tools that need every point take.
+export const hasPoints = (c) => !!c?.pos || isKeptInOctree(c)
+
 // Whether a cloud has a normal a point, in memory or in its octree.
 export const hasNormals = (c) => c?.nrm?.length >= 3 * c?.count || (isKeptInOctree(c) && !!c.lod.layout?.normals)
 

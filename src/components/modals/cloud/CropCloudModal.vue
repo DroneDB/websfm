@@ -1,4 +1,5 @@
 <script setup>
+import { isStreamed } from '../../../core/lod/streamed.js'
 import FieldHelp from '../../guide/FieldHelp.vue'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import ModalShell from '../ui/ModalShell.vue'
@@ -39,7 +40,7 @@ const source = computed(() =>
 )
 // A streamed cloud (core/lod/streamed.js): no points in memory, its octree has the
 // extent, and the crop copies the box out of the octree into a new cloud.
-const streamed = computed(() => !!(source.value && !source.value.pos && source.value.lod))
+const streamed = computed(() => !!isStreamed(source.value))
 
 const AXES = [
   { key: 'X', min: 'minX', max: 'maxX' },
@@ -50,7 +51,8 @@ const AXES = [
 // Prefill the box from the source's own bbox, so the initial state is "keep
 // everything" and the user shrinks from there rather than guessing coordinates.
 function fillFromBounds() {
-  const lb = streamed.value ? source.value.lod.bounds : null
+  // A cloud with no arrays (streamed, or kept in its octree) has its octree's bounds.
+  const lb = source.value && !source.value.pos ? source.value.lod?.bounds : null
   const b = lb
     ? { minX: lb.min[0], minY: lb.min[1], minZ: lb.min[2], maxX: lb.max[0], maxY: lb.max[1], maxZ: lb.max[2] }
     : source.value
@@ -79,7 +81,7 @@ watch(source, fillFromBounds, { immediate: true })
 const LIVE_COUNT_LIMIT = 20_000_000
 const liveKept = ref(null)
 const countable = computed(
-  () => !streamed.value && cloudCount(source.value) > 0 && cloudCount(source.value) <= LIVE_COUNT_LIMIT,
+  () => !!source.value?.pos && cloudCount(source.value) > 0 && cloudCount(source.value) <= LIVE_COUNT_LIMIT,
 )
 let timer = null
 

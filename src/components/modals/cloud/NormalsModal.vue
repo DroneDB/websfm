@@ -1,4 +1,5 @@
 <script setup>
+import { hasNormals } from '../../../core/lod/streamed.js'
 import { useDialogSettings } from '../../../composables/useDialogSettings.js'
 import SettingsPresetsMenu from '../ui/SettingsPresetsMenu.vue'
 import { blockRanges, inputRange } from '../../../core/settingRanges.js'
@@ -36,7 +37,7 @@ const dialog = useDialogSettings('estimate-normals', NORMALS_DEFAULTS)
 const settings = dialog.settings
 const { id: sourceId, item: source } = useSourcePick(() => props.clouds, { initialId: props.initialId })
 const normalsOptionLabel = (c) =>
-  c.nrm ? t('normals.hasNormals', { label: cloudOptionLabel(c) }) : cloudOptionLabel(c)
+  hasNormals(c) ? t('normals.hasNormals', { label: cloudOptionLabel(c) }) : cloudOptionLabel(c)
 const hasCameras = computed(() => (props.cameras?.size ?? 0) > 0)
 
 // 'auto': a computed cloud shares the model frame with the cameras, so "towards the
@@ -119,8 +120,8 @@ function run() {
             <option value="up">{{ t('normals.field.orient.option.up') }}</option>
             <option
               value="existing"
-              :disabled="!source?.nrm"
-              :title="source?.nrm ? null : t('normals.field.orient.noNormals')"
+              :disabled="!hasNormals(source)"
+              :title="hasNormals(source) ? null : t('normals.field.orient.noNormals')"
             >
               {{ t('normals.field.orient.option.existing') }}
             </option>

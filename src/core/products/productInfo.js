@@ -5,6 +5,7 @@
 // the user's language; a name the user gave stays as it is. Pure: the dialog passes
 // the record and the little project context a row needs.
 
+import { hasNormals } from '../lod/streamed.js'
 import { lasClassProse } from './cloudStyle.js'
 import { isGeographic, linearCrsUnit } from '../crs.js'
 import { scoped } from '../i18n/msg.js'
@@ -86,7 +87,7 @@ function denseRows(cloud) {
   return [
     row('points', num(cloud.count ?? 0)),
     row('colours', yesNo(cloud.col || cloud.lod)),
-    row('normals', yesNo(cloud.nrm)),
+    row('normals', yesNo(cloud.nrm || hasNormals(cloud))),
     row('attributes', attrs.length ? attrs.join(', ') : null),
     row('storage', P(`storage.${storage}`)),
   ]

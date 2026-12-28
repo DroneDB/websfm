@@ -1,4 +1,5 @@
 <script setup>
+import { isStreamed } from '../../../core/lod/streamed.js'
 import { blockRanges, inputRange } from '../../../core/settingRanges.js'
 import { linearCrsUnit } from '../../../core/crs.js'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -168,7 +169,7 @@ const effects = computed(() => {
         kind: s.kind,
         name: s.name,
         count: s.count,
-        streamed: !!(s.cloud && !s.cloud.pos && s.cloud.lod),
+        streamed: !!isStreamed(s.cloud),
         outdated: !!s.cloud && recon.productStatus(s.cloud).outdated,
       },
       estimate: estimate.value,
@@ -181,7 +182,7 @@ const effects = computed(() => {
         kind: s.kind,
         name: s.name,
         count: s.count,
-        streamed: !!(s.cloud && !s.cloud.pos && s.cloud.lod),
+        streamed: !!isStreamed(s.cloud),
         outdated: !!s.cloud && recon.productStatus(s.cloud).outdated,
       },
       estimate: estimate.value,

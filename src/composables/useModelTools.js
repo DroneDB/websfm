@@ -29,18 +29,26 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
   const regionDraft = ref({ min: [0, 0, 0], max: [1, 1, 1] })
   // Fit the draft around the sparse model's points, or the dense cloud the user is
   // working on (selected, else the first computed one), ignoring the farthest 2 %.
-  function fitRegionDraft(what) {
-    let positions
+  async function fitRegionDraft(what) {
+    let box = null
     if (what === 'dense') {
       const dense =
         editableClouds.value.find((c) => c.id === selectedCloudId.value && !c.imported) ??
         editableClouds.value.find((c) => !c.imported)
-      positions = dense ? dense.pos.subarray(0, dense.count * 3) : null
+      try {
+        if (dense)
+          box = await reconstructionStore.withCloudPoints([dense], (pointsOf) => {
+            const { pos, count } = pointsOf(dense)
+            return regionFromPositions(pos.subarray(0, count * 3))
+          })
+      } catch (err) {
+        if (err?.name !== 'AbortError')
+          log(`Region: no fit to "${dense.name}": ${err?.message ?? err}`, 'error', 'Sparse')
+      }
     } else {
       const pts = reconstructionStore.mainSparseCloud?.points
-      positions = pts?.length ? pts.pos.subarray(0, pts.length * 3) : new Float64Array(0)
+      box = regionFromPositions(pts?.length ? pts.pos.subarray(0, pts.length * 3) : new Float64Array(0))
     }
-    const box = positions ? regionFromPositions(positions) : null
     if (box) regionDraft.value = box
   }
   // One 3D tool at a time: opening one closes the others (their picks would compete

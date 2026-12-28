@@ -1,4 +1,5 @@
 <script setup>
+import { isStreamed } from '../../../core/lod/streamed.js'
 import { useI18n } from '../../../composables/useI18n.js'
 import { useModalsStore } from '../../../stores/useModalsStore.js'
 import { computed } from 'vue'
@@ -149,17 +150,14 @@ function fromMenu(fn) {
         t('sidebar.clouds.imported')
       }}</span>
       <span
-        v-if="cloud.kind === 'dense' && cloud.lod && !cloud.pos && cloud.lod.format === 'copc'"
+        v-if="isStreamed(cloud) && cloud.lod.format === 'copc'"
         class="imported-badge"
         :title="t('sidebar.clouds.copcTitle', { crs: cloud.lod.file?.crs || 'none' })"
         >{{ t('sidebar.clouds.copc') }}</span
       >
-      <span
-        v-else-if="cloud.kind === 'dense' && cloud.lod && !cloud.pos"
-        class="imported-badge"
-        :title="t('sidebar.clouds.streamedTitle')"
-        >{{ t('sidebar.clouds.streamed') }}</span
-      >
+      <span v-else-if="isStreamed(cloud)" class="imported-badge" :title="t('sidebar.clouds.streamedTitle')">{{
+        t('sidebar.clouds.streamed')
+      }}</span>
       <!-- Only sparse clouds carry cameras; dense/mesh hold an empty Map, so the
            badge would read a permanent, meaningless 0. -->
       <span

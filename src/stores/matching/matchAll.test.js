@@ -554,7 +554,8 @@ describe('the GPU memory of a run whose device was lost', () => {
   const madeBy = (store) => {
     const { backend, made } = store.matchRun.backend
     const line = useLog().entries.value.findLast((e) => /image pairs matched on the GPU/.test(e.message)).message
-    expect(line).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
+    // (then how the processor was chosen)
+    expect(line.split('; ')[0]).toBe(`${made.gpu} image pairs matched on the GPU, ${made.cpu} on the CPU`)
     return [backend, made.gpu, made.cpu]
   }
 
@@ -886,5 +887,126 @@ describe('the GPU memory of a run whose device was lost', () => {
     // 200 MiB beside the tab's own 1 GiB, of which the pairs in flight take a part.
     expect(begun[0]).toBeGreaterThan(100)
     expect(begun[0]).toBeLessThan(200)
+  })
+})
+
+// A computer with a GPU, as the page sees it. The GPU matcher and the CPU's are stand-ins,
+// each pair's check on the CPU taking a worker 200 ms.
+describe('the processor of a matching run', () => {
+  const geometry = { tileA: 64, tileB: 64, workgroup: '16×16', microTile: '4×4', kChunk: 4 }
+  const onGpu = { useGpu: true, subsetGate: false }
+  let gpuMs, gpuPairs, cpuPairs, adapter
+
+  beforeEach(() => {
+    const kept = new Map()
+    vi.stubGlobal('localStorage', {
+      getItem: (k) => kept.get(k) ?? null,
+      setItem: (k, v) => kept.set(k, v),
+      removeItem: (k) => kept.delete(k),
+    })
+    adapter = { info: { vendor: 'v', architecture: 'a' } }
+    navigator.gpu = { requestAdapter: async () => adapter }
+    // Each answer of the GPU a second after the one before it.
+    let clock = 1_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1000))
+    noteGpuLoss(null)
+    setTuningOverride('compute', ['gpuVramMiB'], 1000)
+    gpuPairs = []
+    cpuPairs = []
+    vi.spyOn(workers, 'depthBackend').mockResolvedValue({ engine: 'e' })
+    vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' })
+    vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
+    vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue({ ok: true, geometry, adapter: 'v a', budgetBytes: 1 })
+    // Every descriptor of a photo is its place in the list.
+    const pairOf = (dA, dB) => uuidsOf(8)[dA[0]] + uuidsOf(8)[dB[0]]
+    const sent = new Map()
+    vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async ({ idA, idB, descA, descB }) => {
+      if (descA) sent.set(idA, descA)
+      if (descB) sent.set(idB, descB)
+      const pair = pairOf(sent.get(idA), sent.get(idB))
+      gpuPairs.push(pair)
+      const matches = Array.from({ length: found(pair, 'full') }, (_, i) => ({ ia: i, ib: i, dist: 1 }))
+      return { matches, count: matches.length, gpuMs }
+    })
+    const cpu = workers.matchDescriptors.getMockImplementation()
+    workers.matchDescriptors.mockImplementation((dA, dB, opts, hooks) => {
+      cpuPairs.push(pairOf(dA, dB))
+      hooks?.onTiming?.({ postMessageMs: 0, workerMs: 200, roundTripMs: 200 })
+      return cpu(dA, dB, opts, hooks)
+    })
+  })
+  afterEach(_resetFlagsForTests)
+
+  const backendOf = (store) => store.matchRun.backend
+  const lastLine = () =>
+    useLog().entries.value.findLast((e) => /image pairs matched on the GPU/.test(e.message)).message
+  const allEqual = async (store) => Object.values(await contents(store)).every((p) => p.matches === 150)
+
+  it.each([
+    // [case, the GPU's time for the checked pair, the run's processor after the check]
+    ['moves to a CPU that the check shows as clearly faster', 10_000, 'cpu-faster'],
+    ['stays on a GPU that is faster', 0.01, 'gpu-faster'],
+  ])('%s, and matches every pair once', async (_, ms, reason) => {
+    gpuMs = ms
+    toasts.value = []
+    const store = await open()
+    await run(store, await photos(8), onGpu)
+    const { backend, made } = backendOf(store)
+    const moved = reason === 'cpu-faster'
+    expect(backend).toBe(moved ? 'gpu+wasm' : 'gpu')
+    expect([made.gpu + made.cpu, made.cpu > 0]).toEqual([28, moved])
+    // The checked pair alone on both processors.
+    expect([gpuPairs.length + cpuPairs.length, new Set([...gpuPairs, ...cpuPairs]).size]).toEqual([29, 28])
+    expect(await allEqual(store)).toBe(true)
+    // (the notice is said again once the time that is left is known)
+    const causes = new Set(toasts.value.map((t) => t.detail.params.cause.key))
+    expect([...causes]).toEqual(moved ? ['leftGpu.cause.cpu-faster'] : [])
+    expect(lastLine()).toContain(`(reason ${reason})`)
+    expect(lastLine()).toContain('adapter v a')
+  })
+
+  it('starts the next run on the CPU by what it measured, until the profile holds no longer', async () => {
+    gpuMs = 10_000
+    const imgs = await photos(8)
+    await run(await open(), imgs, onGpu)
+    gpuPairs = []
+    workers.matchGpuBegin.mockClear()
+    const store = await open()
+    await run(store, imgs, onGpu)
+    expect([workers.matchGpuBegin.mock.calls.length, gpuPairs.length]).toEqual([0, 0])
+    expect(backendOf(store)).toMatchObject({ backend: 'wasm', gpuRequested: true, made: { gpu: 0, cpu: 28 } })
+    expect(lastLine()).toContain('(reason cpu-faster)')
+    // Another adapter: nothing is known of it, and the run starts on the GPU.
+    adapter = { info: { vendor: 'other', architecture: 'a' } }
+    gpuMs = 0.01
+    await run(store, imgs, onGpu)
+    expect(gpuPairs.length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    ['gpu', 10_000, ['gpu', 28, 0]],
+    ['cpu', 0.01, ['wasm', 0, 28]],
+  ])('follows compute.force.match = %s, whatever the check or the profile says', async (value, ms, expected) => {
+    gpuMs = ms
+    setTuningOverride('compute', ['force', 'match'], value)
+    const store = await open()
+    await run(store, await photos(8), onGpu)
+    const { backend, made } = backendOf(store)
+    expect([backend, made.gpu, made.cpu]).toEqual(expected)
+    expect(lastLine()).toContain('(reason forced)')
+  })
+
+  it('keeps a continued run that waits for a lost GPU waiting for it, though the CPU was faster', async () => {
+    gpuMs = 10_000
+    const imgs = await photos(8)
+    await run(await open(), imgs, onGpu) // measured: the CPU
+    onProgress = (k) => (stopped ||= k >= 3)
+    await run(await open(), imgs, onGpu)
+    const resume = { ...(await opfs.loadRunJournal(PROJECT, 'match')), gpuAway: true }
+    stopped = false
+    onProgress = () => {}
+    workers.matchGpuBegin.mockClear()
+    await run(await open(), imgs, { ...onGpu, resume })
+    expect(workers.matchGpuBegin.mock.calls[0][0]).toMatchObject({ again: true })
   })
 })

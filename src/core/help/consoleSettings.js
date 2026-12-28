@@ -160,6 +160,7 @@ export const TUNING_RANGES = Object.fromEntries([
   ),
   ['compute.measureLimitS', { positive: true }],
   ['compute.switchMargin', { min: 0 }],
+  ['compute.matchSampleMs', { min: 0 }],
   ['compute.measureCostS', { min: 0 }],
   ['compute.gpuBindingMiB', { min: 0 }],
   ['compute.gpuBufferMiB', { min: 0 }],

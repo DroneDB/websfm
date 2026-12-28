@@ -79,6 +79,18 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   WASM on a failed check, and falls back per pair on any error (the worker tries a
   pair that a GPU error ended once more first).
 
+## Which processor matches
+
+Brute force asks the decision function (`core/computeDecision.js`) as depth maps and the
+texture do (`stores/stepDecision.js`, `compute.force.match`). With nothing measured it
+starts on the GPU, and the checks of the first pairs are the measurement: the rates of
+both (`core/rateProbe.js` `rateOfChecks`, in multiply-adds a second) go into the machine
+profile and decide the pairs not yet sent. The run keeps to the GPU unless the CPU is
+faster by `compute.switchMargin`. No pair is matched again for it: what the GPU has
+answered or holds is used. A run that has lost a device weighs nothing and is not kept
+from the GPU by a speed, and a profile of another build, browser or adapter is not read,
+so the next run starts on the GPU again.
+
 ## GPU memory and a lost device
 
 Each step works out its GPU memory and largest buffer before it starts

@@ -13,6 +13,7 @@ import { msg } from '../../core/i18n/msg.js'
 import { render } from '../../core/i18n/index.js'
 import { showToast } from '../../composables/useToasts.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
+import { decisionText } from '../stepDecision.js'
 
 // FlexGlue's pairs that the GPU fails with one after another before it is taken for gone.
 const FAILED_IN_A_ROW = 3
@@ -35,8 +36,10 @@ export const keepSide = (entry, letter) => void (entry.onCpu = { [GPU]: false, [
  * @param {() => number} o.inFlight  the pairs that the CPU matches side by side
  * @param {() => boolean} o.stopping  the run was cancelled: a pair cut off is no failure, and
  *   nothing goes on that a time is left for
+ * @param {() => object|null} [o.decision]  how the processor was chosen (stores/stepDecision.js
+ *   decisionText), for brute force
  */
-export function createMatchProcessors({ matcher, log, results, before = '', inFlight, stopping, now }) {
+export function createMatchProcessors({ matcher, log, results, before = '', inFlight, stopping, now, decision }) {
   const earlier = { gpu: before.includes(GPU), cpu: before.includes(CPU) }
   const leaving = createGpuLeave({ step: 'match', source: 'Matching', log, enough: inFlight, now })
   let failed = 0 // in a row
@@ -88,13 +91,22 @@ export function createMatchProcessors({ matcher, log, results, before = '', inFl
      *  the pairs of each processor; one continued on the other processor names both. */
     record(record) {
       if (!record) return { backend: backendName(made(), left), made: made() }
-      const other = record.backend === 'gpu' ? earlier.cpu : record.backend === 'wasm' ? earlier.gpu : false
-      return { ...record, ...(other && { backend: backendName({ gpu: 1, cpu: 1 }) }), made: made() }
+      const of = made()
+      // (A run that the speeds moved to the CPU, or one continued there, names both.)
+      const other =
+        record.backend === 'gpu' ? earlier.cpu || of.cpu > 0 : record.backend === 'wasm' ? earlier.gpu : false
+      return { ...record, ...(other && { backend: backendName({ gpu: 1, cpu: 1 }) }), made: of }
     },
     /** The run's last word, a cancelled one's too. */
     close() {
       const of = made()
-      if (of.gpu + of.cpu) log(madeText(of, 'image pairs matched'), 'info', 'Matching')
+      const how = decision?.()
+      if (of.gpu + of.cpu)
+        log(
+          [madeText(of, 'image pairs matched'), how && decisionText(how)].filter(Boolean).join('; '),
+          'info',
+          'Matching',
+        )
     },
   }
 }

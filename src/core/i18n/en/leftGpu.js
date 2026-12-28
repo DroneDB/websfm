@@ -8,6 +8,7 @@ export default {
     'shader': 'The browser could not compile the program for the graphics card.',
     'too-small': 'The graphics card is too small for this step.',
     'no-adapter': 'The graphics card is no longer available.',
+    'cpu-faster': 'The processor matches faster than the graphics card on this computer.',
   },
   depth: {
     title: 'Depth maps moved to the processor',
@@ -28,7 +29,7 @@ export default {
       '{cause} The run goes on with the same matcher on the processor. ' +
       '{known, select, yes {Time left for these image pairs: {time}.} other {The time left is shown after the first image pairs there.}} ' +
       '{returns, select, yes {It goes back to the graphics card as soon as the browser gives one. } other {}}' +
-      'Cancel keeps the matched pairs, and a continued run can use the graphics card again.',
+      '{faster, select, yes {Cancel keeps the matched pairs.} other {Cancel keeps the matched pairs, and a continued run can use the graphics card again.}}',
     backTitle: 'Matching is back on the graphics card',
     back:
       'The graphics card is available again, so the run goes on there. ' +

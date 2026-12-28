@@ -8,6 +8,7 @@ export default {
     'shader': 'Der Browser konnte das Programm für die Grafikkarte nicht übersetzen.',
     'too-small': 'Die Grafikkarte ist für diesen Schritt zu klein.',
     'no-adapter': 'Die Grafikkarte ist nicht mehr verfügbar.',
+    'cpu-faster': 'Der Prozessor gleicht auf diesem Computer schneller ab als die Grafikkarte.',
   },
   depth: {
     title: 'Tiefenkarten auf den Prozessor verlegt',
@@ -28,7 +29,7 @@ export default {
       '{cause} Der Lauf macht mit demselben Matcher auf dem Prozessor weiter. ' +
       '{known, select, yes {Restdauer für diese Bildpaare: {time}.} other {Die Restdauer wird nach den ersten Bildpaaren dort angezeigt.}} ' +
       '{returns, select, yes {Er kehrt zur Grafikkarte zurück, sobald der Browser wieder eine liefert. } other {}}' +
-      'Abbrechen behält die abgeglichenen Paare, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.',
+      '{faster, select, yes {Abbrechen behält die abgeglichenen Paare.} other {Abbrechen behält die abgeglichenen Paare, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.}}',
     backTitle: 'Der Merkmalsabgleich läuft wieder auf der Grafikkarte',
     back:
       'Die Grafikkarte ist wieder verfügbar, der Lauf macht dort weiter. ' +

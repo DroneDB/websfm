@@ -1956,7 +1956,16 @@ export const COMPUTE_TUNING = {
   // 0.99 to 1.66. Two processors of equal speed must stay inside the margin. The depth pass
   // it decides about is below a tenth of the texture step, so a run that stays on the slower
   // one loses little.
+  //
+  // Matching takes the same margin to leave the graphics card: its matches are the same on
+  // both, its speeds are estimates from a few pairs, and a wrong move to the processor costs
+  // most of the step's time.
   switchMargin: 0.7,
+  // Matching takes the speeds of the two processors from the pairs that it checks on both,
+  // once they took one worker of the processor this long (ms). Below it the time is mostly
+  // the worker's start and the clock's grain, and the run stays on the graphics card. A
+  // larger value measures fewer projects with small photos.
+  matchSampleMs: 100,
   // What measuring the two processors is taken to cost (seconds). A run that could not win
   // this much is not measured and uses the graphics card. A larger value measures fewer runs.
   //
@@ -1967,6 +1976,7 @@ export const COMPUTE_TUNING = {
   measureCostS: 1,
   // Runs a step on one processor, whatever its speed: auto, gpu or cpu. For comparing them.
   force: {
+    match: 'auto',
     texture: 'auto',
     depthFull: 'auto',
     depthFast: 'auto',

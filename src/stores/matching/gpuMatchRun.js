@@ -88,6 +88,11 @@ export async function createGpuMatchRun({
   onLeft = () => {},
   // Hears why the run gets no GPU at all (the same causes), which then is null.
   onRefused = () => {},
+  // Where the speeds of the two processors are not known: hears, after each check that
+  // passed, `{ checks, answers }` (core/rateProbe.js rateOfChecks) and → null to hear more,
+  // else the processor of the rest of the run ('wasm': the pairs not yet sent go to the CPU).
+  // Not after a lost device, whose GPU is not the one that was weighed.
+  onChecked = null,
   now = Date.now,
 }) {
   // A failure of the GPU, which Report a problem lists.
@@ -171,6 +176,19 @@ export async function createGpuMatchRun({
   let resends = 0
   let firstError = null
   let disabledReason = null
+  // What the check and the GPU's answers say of the two processors' speed, until it is weighed.
+  const checks = [],
+    answers = []
+  let moved = false // the CPU was weighed faster: no more pairs go to the GPU
+  function weigh() {
+    if (!onChecked || generation || lostGpu.away || lostGpu.returned) return
+    const processor = onChecked({ checks, answers })
+    if (processor == null) return
+    onChecked = null
+    if (processor !== 'wasm') return
+    moved = true
+    onLeft('cpu-faster')
+  }
   // A pair list not yet sent: it goes with the next GPU call.
   let order = null
   // `pairs`: image records, in the order the run takes them.
@@ -334,10 +352,12 @@ export async function createGpuMatchRun({
   // never rejects: a failure comes back as { error }, for the validator to raise.
   const startCheck = (descA, descB, o) => {
     const t0 = performance.now()
+    let workerMs = null // the worker's own time, without the wait for it
+    const onTiming = (t) => (workerMs = t.workerMs)
     return Promise.resolve()
-      .then(() => client.cpuMatch(descA, descB, o))
+      .then(() => client.cpuMatch(descA, descB, o, { onTiming }))
       .then(
-        (res) => ({ res, ms: performance.now() - t0 }),
+        (res) => ({ res, ms: performance.now() - t0, workerMs }),
         (error) => ({ error }),
       )
   }
@@ -356,7 +376,9 @@ export async function createGpuMatchRun({
       return res
     }
     checkCancel()
-    if (disabledReason || lostGpu.away) return await cpu()
+    if (disabledReason || lostGpu.away || moved) return await cpu()
+    // The pair's work: its multiply-adds.
+    const units = (descA.length * descB.length) / dim
     // The validator of its kind: the first pair, or a later one when a check was
     // inconclusive. Its WASM match starts at once, beside its GPU call.
     let check = null
@@ -395,6 +417,7 @@ export async function createGpuMatchRun({
         if (idA != null) sent.add(idA)
         if (idB != null) sent.add(idB)
         errorsInARow = 0
+        if (onChecked && !validated.full) answers.push({ units, at: now() })
       } catch (err) {
         checkCancel()
         fallbacks++
@@ -472,6 +495,8 @@ export async function createGpuMatchRun({
               )
           }
           if (!v.pass) return { ...checked.res, validation: v, backend: 'wasm' }
+          checks.push({ units, gpuMs: v.gpuMs ?? 0, cpuMs: checked.workerMs ?? checked.ms })
+          weigh()
           counts[kind]++
           return { ...res, validation: v, onGpu: true }
         }
@@ -496,6 +521,7 @@ export async function createGpuMatchRun({
     ]
     if (fallbacks) parts.push(`${fallbacks} fell back to WASM after a GPU error (first: ${firstError})`)
     if (disabledReason) parts.push(`run moved to WASM: ${disabledReason}`)
+    if (moved) parts.push('the pairs left after the check matched on WASM, which is faster here')
     if (cache) {
       parts.push(
         `cache ${pluralize(cache.uploads, 'upload')} / ${(cache.uploadBytes / MiB).toFixed(0)} MB, ` +

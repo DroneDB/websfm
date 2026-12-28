@@ -212,6 +212,33 @@ describe('decide', () => {
   })
 })
 
+// A step whose results are the same on both and that keeps to the GPU by rule, with nothing
+// remembered: matching.
+describe('decide for a step that stays on the GPU', () => {
+  const work = { ...WORK, equalResults: true, stays: GPU }
+  it.each([
+    // [name, the rates, budget, expected]
+    ['nothing measured: the GPU, to measure', null, {}, { backend: GPU, probe: true, reason: REASONS.noProfile }],
+    ['the GPU is faster', rates(100, 20), {}, { backend: GPU, reason: REASONS.gpuFaster }],
+    ['the two are equal', rates(100, 100), {}, { backend: GPU, reason: REASONS.equalRates }],
+    ['the CPU is nearly equal, a little faster', rates(100, 169), {}, { backend: GPU, reason: REASONS.withinMargin }],
+    ['the CPU is clearly faster', rates(100, 171), {}, { backend: CPU, reason: REASONS.cpuFaster }],
+    ['only the CPU has a rate', rates(null, 100), {}, { backend: CPU, reason: REASONS.onlyRate }],
+    ['only the GPU has a rate', rates(100, null), {}, { backend: GPU, reason: REASONS.onlyRate }],
+    ['forced to the GPU', rates(1, 100), { forced: GPU }, { backend: GPU, probe: false, reason: REASONS.forced }],
+    ['forced to the CPU', null, { forced: CPU }, { backend: CPU, probe: false, reason: REASONS.forced }],
+  ])('%s', (_, profile, budget, expected) => {
+    expect(decide('match', work, profile && { rates: { match: profile.rates.texture } }, budget)).toMatchObject(
+      expected,
+    )
+  })
+
+  it('moves the units that remain to a CPU that its first units show as clearly faster', () => {
+    const check = (cpu) => decideAfterCheck('match', work, { rates: { match: { gpu: 100, cpu } } }, {}, GPU)
+    expect([check(169).backend, check(171).backend]).toEqual([GPU, CPU])
+  })
+})
+
 describe('measuringPays', () => {
   // A photo of 1,536 pixels; a slow GPU makes 55 a second.
   const photos = (units, more) => ({ units, unitCost: { gpu: 1536 ** 2 }, slowGpuRate: 1.3e8, ...more })

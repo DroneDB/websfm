@@ -100,6 +100,34 @@ describe('createGpuMatchRun', () => {
     expect(done.every((r) => !r.cpu)).toBe(true)
   })
 
+  it.each([
+    ['sends the pairs not yet matched to the CPU', 'wasm', false, [['cpu-faster']]],
+    ['stays on the GPU', 'webgpu', true, []],
+  ])('weighs a check that passed and %s', async (_, processor, onGpuAfter, left) => {
+    let finishCheck
+    const { client, calls, cpuCalls } = fakeClient({
+      cpu: (n) =>
+        n > 1
+          ? { matches: AGREE, count: AGREE.length }
+          : new Promise((resolve) => (finishCheck = () => resolve({ matches: AGREE, count: AGREE.length }))),
+    })
+    const onChecked = vi.fn(() => processor)
+    const onLeft = vi.fn()
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onChecked, onLeft })
+    const held = ['b', 'c', 'd'].map((idB) => run.match(D, D, opts({ idB })))
+    for (let k = 0; k < 10; k++) await Promise.resolve()
+    cpuCalls[0].hooks.onTiming({ workerMs: 200 })
+    finishCheck()
+    // What the GPU had answered by then is used, and not matched again.
+    expect((await Promise.all(held)).map((r) => !!r.onGpu)).toEqual([true, true, true])
+    const [[{ checks, answers }]] = onChecked.mock.calls
+    expect([checks, answers.length]).toEqual([[{ units: 16, gpuMs: 1, cpuMs: 200 }], 3])
+    expect(!!(await run.match(D, D, opts({ idB: 'e' }))).onGpu).toBe(onGpuAfter)
+    expect([calls.length, cpuCalls.length, onChecked.mock.calls.length]).toEqual(onGpuAfter ? [4, 1, 1] : [3, 2, 1])
+    expect(onLeft.mock.calls).toEqual(left)
+    expect((await run.finish()).backend).toBe('gpu')
+  })
+
   // The device is lost under the calls `lostAt`.
   it.each([
     ['begins again within half the memory, and matches the pairs the loss cost there', [2, 3], 2, 0, [500]],
@@ -200,6 +228,26 @@ describe('createGpuMatchRun', () => {
     expect(heard.onLeft.mock.calls).toEqual([['device-lost', true], ['device-lost']])
     expect([asks.length, client.begin.mock.calls.length, lostGpu.away]).toEqual([2, 3, false])
     expect((await run.finish()).backend).toBe('gpu→wasm')
+  })
+
+  it('weighs nothing on a GPU that a wait got back, nor on the new one after a first loss', async () => {
+    const onChecked = vi.fn(() => 'wasm')
+    const { asks, lose, onGpu } = await waiting({ unchecked: true, onChecked })
+    lose(true)
+    await onGpu()
+    lose(false)
+    asks[0].answer(INIT)
+    await settled()
+    expect([await onGpu(), await onGpu()]).toEqual([true, true])
+
+    const { client } = fakeClient({
+      gpu: (_, n) => (n === 1 ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }),
+    })
+    const limits = { vramBytes: 1000 }
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, limits, onChecked })
+    expect((await run.match(D, D, opts())).onGpu).toBe(true)
+    expect(client.begin).toHaveBeenCalledTimes(2)
+    expect(onChecked).not.toHaveBeenCalled()
   })
 
   it('stops asking once the GPU that the browser gives cannot hold the run', async () => {

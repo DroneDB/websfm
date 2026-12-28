@@ -31,6 +31,12 @@ const slotOf = (projectId, stage) => `${stage}:${projectId}`
 const runOf = (slot, { startedAt }) => `${slot}:${startedAt}`
 const isFollowed = (slot, { startedAt }) => lastRun.get(slot)?.startedAt > startedAt
 
+/** Tests only, for one that plays a new tab: it knows nothing of the runs of another. */
+export function forgetRuns() {
+  lastRun.clear()
+  endedRuns.clear()
+}
+
 export async function saveRunJournal(projectId, journal) {
   const slot = slotOf(projectId, journal.stage)
   const run = runOf(slot, journal)

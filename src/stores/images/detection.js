@@ -13,7 +13,6 @@ import { applyTuningOverrides, tuningOverrides } from '../tuningOverrides.js'
 import { detectKeypoints, POOL_SIZE } from '../../workers/computeClient.js'
 import { Keypoints, fillNormalized, asKeypoints } from '../../core/features/keypoints.js'
 import * as opfs from '../../utils/opfs.js'
-import { trackPersistence } from '../../utils/persistence.js'
 import { featureRecord, featureStem, newFeaturesId } from '../../core/features/featureFiles.js'
 import { markRaw, toRaw } from 'vue'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
@@ -49,6 +48,7 @@ export function createDetection({
   readKeypoints,
   save,
   saveFeatures,
+  saveDescriptorsAgain,
   dropFeatures,
   whenComputeReady,
 }) {
@@ -60,9 +60,10 @@ export function createDetection({
     settings.sceneType !== undefined ? settings : { ...settings, sceneType: projects.currentSceneType ?? null }
 
   // → undefined, or { saved } once the photo has its new features: resolves to whether they
-  // are on disk (featureSaves.js). `onSaved`: called when they are, by a Retry too.
+  // are on disk (featureSaves.js). `onSaved`: called when they are, by a Retry too; `onSettled`:
+  // then, or when the photo gets others or none before.
   // `inBatch`: the caller saves the matches, of which the stale ones are out.
-  async function detectOne(id, settings = {}, onDetected, shouldCancel, { onSaved = null, inBatch = false } = {}) {
+  async function detectOne(id, settings = {}, onDetected, shouldCancel, { onSaved, onSettled, inBatch = false } = {}) {
     settings = withScene(settings)
     const img = images.value.find((i) => i.id === id)
     // Without its original there are no pixels to detect in; its saved features stay.
@@ -73,8 +74,7 @@ export function createDetection({
       log(`Detection cancelled — the ${learned.label} model is not available.`, 'warn', 'Detection')
       return
     }
-    // Re-detecting renumbers keypoints, so any existing matches for this image
-    // become stale — invalidate them once detection succeeds (below).
+    // What a cancel or a discarded result puts back.
     const hadKeypoints = img.kpStatus === 'done'
     // Message-text label for the chosen detector (SIFT default, SuperPoint, DISK, ALIKED);
     // the console *source* is the pipeline stage 'Detection', not the detector.
@@ -155,8 +155,8 @@ export function createDetection({
         const before = featureRecord(found)
         const kpsNew = new Keypoints(res.keypoints.data, res.keypoints.rgb)
         // `_matchAgain`: the caller matches this image's pairs again (matchAll's Detect gaps again).
-        if (hadKeypoints)
-          useMatchesStore().removeMatchesForImage(found.uuid, { quiet: !!settings._matchAgain, later: inBatch })
+        // Whatever its status said: a detection that failed, or a missing file, leaves the pairs.
+        useMatchesStore().removeMatchesForImage(found.uuid, { quiet: !!settings._matchAgain, later: inBatch })
         found.featuresId = newFeaturesId()
         found.descriptors = markRaw(res.descriptors) // keep in-memory for non-persistent matching
         found.kpCount = kpsNew.length
@@ -270,6 +270,7 @@ export function createDetection({
                 if (toRaw(found.descriptors) === descriptors) found.descriptors = null
                 onSaved?.()
               },
+              onSettled,
             })
           : null
         holdKeypoints(found, kpsNew, saving)
@@ -462,13 +463,15 @@ export function createDetection({
         const detected = await detectOne(img.id, settings, onDetected, stop, {
           inBatch: true,
           onSaved: () => {
+            if (!writer) return
+            journal.done.push(img.uuid)
+            if (!ended) writer.touch(journal)
+          },
+          onSettled: () => {
             unsaved.delete(img.uuid)
-            if (writer) {
-              journal.done.push(img.uuid)
-              if (ended) endJournal()
-              else writer.touch(journal)
-            }
-            if (ended && !unsaved.size) allSaved()
+            if (!ended) return
+            if (writer) endJournal()
+            if (!unsaved.size) allSaved()
           },
         })
         if (detected) saves.push(detected.saved)
@@ -617,6 +620,7 @@ export function createDetection({
       await mapConcurrent(missing, concurrency, async (img) => {
         if (result.cancelled || (result.cancelled = !!shouldCancel?.())) return
         try {
+          const stem = featureStem(img)
           await whenComputeReady(img)
           const res = await detectKeypoints(
             photoSourceOf(img),
@@ -626,9 +630,7 @@ export function createDetection({
           const kps = await readKeypoints(img)
           if (!kps || !sameBytes(kps.data, res.keypoints.data)) result.failed.push(img.name)
           else {
-            await trackPersistence(`descriptors:${img.uuid}:${projectId}`, () =>
-              opfs.saveDescriptors(projectId, featureStem(img), res.descriptors),
-            )
+            await saveDescriptorsAgain(img, stem, res.descriptors)
             result.made++
           }
         } catch (err) {

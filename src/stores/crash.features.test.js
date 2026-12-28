@@ -5,10 +5,16 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as opfs from '../utils/opfs.js'
-import { featureStem } from '../core/features/featureFiles.js'
+import { featureStem, newFeaturesId } from '../core/features/featureFiles.js'
 import { asKeypoints } from '../core/features/keypoints.js'
 import * as workers from '../workers/computeClient.js'
-import { discardAllPersistenceFailures, flushPersistence, retryPersistence } from '../utils/persistence.js'
+import { forgetRuns } from '../utils/opfs/runs.js'
+import {
+  discardAllPersistenceFailures,
+  flushPersistence,
+  persistenceFailures,
+  retryPersistence,
+} from '../utils/persistence.js'
 import { photoUrl } from '../utils/photoSource.js'
 import { atEveryRefusedWrite, statesDuring } from './testCrash.js'
 import { memoryDirectory, storageNavigator, treeOf } from './testOpfs.js'
@@ -18,6 +24,10 @@ import { useModelsStore } from './useModelsStore.js'
 import { usePosesStore } from './usePosesStore.js'
 import { useProjectsStore } from './useProjectsStore.js'
 
+vi.mock('../core/features/featureFiles.js', async (importOriginal) => {
+  const real = await importOriginal()
+  return { ...real, newFeaturesId: vi.fn(real.newFeaturesId) }
+})
 vi.mock('../workers/computeClient.js', async (importOriginal) => ({ ...(await importOriginal()), POOL_SIZE: 4 }))
 
 const PROJECT = 'p1'
@@ -86,10 +96,14 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.mocked(newFeaturesId).mockReset()
+  discardAllPersistenceFailures()
   vi.unstubAllGlobals()
 })
 
+// The project of `root` in a new tab, which knows nothing of the one before it.
 async function open(root) {
+  forgetRuns()
   vi.stubGlobal('navigator', storageNavigator(root))
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -147,6 +161,9 @@ async function discarded(root) {
   return contents(await open(root))
 }
 
+// Some of the states of a run that goes on after change `i` (all of them would take minutes).
+const dyingAgain = (i, states) => (i % 11 ? [] : [...states.entries()].filter(([k]) => k % 7 === (i / 11) % 7))
+
 const OLDER = { strategy: 'sequential', sequentialOverlap: 1, sequentialLoopClosure: 0, sequentialRevisits: false }
 it.each([
   ['at full size', { detector: 'sift', maxDim: 400 }, 0, {}],
@@ -198,13 +215,20 @@ it.each([
         journals.map((j) => j.stage).filter((s) => s !== 'match'),
         at,
       ).toEqual([])
-      for (const journal of journals) {
-        phases.add(journal.phase)
-        await match(next, settings, journal)
+      for (const { phase } of journals) phases.add(phase)
+      const goOn = async (tab) => {
+        for (const journal of await opfs.loadRunJournals(PROJECT)) await match(tab, settings, journal)
       }
+      const second = await statesDuring(left, () => goOn(next))
       expect(await contents(next), at).toEqual(expected)
       expect(await opfs.loadRunJournals(PROJECT), at).toEqual([])
       expect(await contents(await open(left)), at).toEqual(expected)
+      // The tab dies again while the run goes on.
+      for (const [k, twice] of dyingAgain(i, second)) {
+        const tab = await open(twice)
+        await goOn(tab)
+        expect(await contents(tab), `${at}, then change ${k + 1} of ${second.length}`).toEqual(expected)
+      }
       // Discarded instead, it leaves a project that fits together.
       const kept = await discarded(other)
       expect(
@@ -266,7 +290,12 @@ it('goes on from any moment of a detection that replaces the features of matched
   let begun = false
   for (const [i, left] of states.entries()) {
     const other = left.copy()
-    const { journals, holds } = await continued(left, 'detect')
+    let result
+    const second = await statesDuring(left, async () => (result = await continued(left, 'detect')))
+    const { journals, holds } = result
+    for (const [k, twice] of dyingAgain(i, second))
+      if (journals) expect((await continued(twice, 'detect')).holds, `${i + 1}, then ${k + 1}`).toEqual(expected)
+    vi.stubGlobal('navigator', storageNavigator(left))
     begun ||= journals > 0
     expect(holds, `change ${i + 1} of ${states.length}`).toEqual(begun ? expected : before)
     expect(await contents(await open(left))).toEqual(holds)
@@ -279,6 +308,99 @@ it('goes on from any moment of a detection that replaces the features of matched
     expect(kept.photos.map(([, status]) => status)).toEqual(PHOTOS.slice(0, 6).map(() => 'done'))
   }
 })
+
+// ── What comes after ──
+
+const pairsOf = ({ pairs }, uuid) => pairs.filter(([pid]) => pid.includes(uuid))
+// `b`, which the matching before did not detect again.
+const detectAgain = ({ images }) => images.detectOne('id-b', { ...DETECT, maxDim: 800 })
+
+it('Retry does not put descriptors of an earlier detection beside the keypoints of a later one', async () => {
+  const { root, project } = await prepared('detect')
+  const b = project.images.images[1]
+  await opfs.deleteDescriptors(PROJECT, featureStem(b))
+  root.disk.refuse = () => {
+    throw new DOMException('The storage is full', 'QuotaExceededError')
+  }
+  expect(await project.images.restoreDescriptors([b])).toMatchObject({ made: 0, failed: ['b.jpg'] })
+  root.disk.refuse = null
+  await (
+    await detectAgain(project)
+  ).saved
+  expect.soft(persistenceFailures.value).toEqual([])
+  await retryPersistence()
+  expect((await contents(await open(root))).photos[1][2]).toBe(1)
+})
+
+it.each([
+  [
+    'whose detection failed before',
+    async () => vi.mocked(workers.detectKeypoints).mockRejectedValueOnce(new Error('x')),
+  ],
+  ['whose keypoints were not there', ({ images }) => void (images.images[1].kpStatus = 'error')],
+])('a photo %s keeps no pairs of its old keypoints', async (_name, first) => {
+  const { root, project } = await prepared('detect')
+  await first(project)
+  if (project.images.images[1].kpStatus === 'done') await detectAgain(project)
+  expect(project.images.images[1].kpStatus).toBe('error')
+  await (
+    await detectAgain(project)
+  ).saved
+  await flushPersistence()
+  for (const holds of [await contents(project), await contents(await open(root))])
+    expect([holds.photos[1][2], pairsOf(holds, 'b')]).toEqual([1, []])
+})
+
+// As in a project from before detections had IDs, which its documents say nothing of.
+it.each([
+  ['an ID', false],
+  ['no ID', true],
+])('keypoints deleted at any moment, from a detection with %s, take their pairs with them', async (_name, old) => {
+  if (old) vi.mocked(newFeaturesId).mockReturnValue(null)
+  const { root, project } = await prepared('detect')
+  for (const left of await statesDuring(root, async () => project.images.clearKeypoints('id-a'))) {
+    const holds = await contents(await open(left))
+    expect(holds.photos[0][2] === null).toBe(!pairsOf(holds, 'a').length)
+  }
+})
+
+it('no feature file is left of a photo removed at any moment', async () => {
+  const { root, project } = await prepared('detect')
+  for (const left of await statesDuring(root, async () => project.images.removeImage('id-a'))) {
+    const { images } = await open(left)
+    await flushPersistence()
+    const files = Object.keys(await treeOf(left)).filter((path) => /\/(keypoints|descriptors)\//.test(path))
+    expect(files).toHaveLength(2 * images.images.length)
+  }
+})
+
+const OTHER = {
+  'removed': ({ images }) => images.removeImage('id-a'),
+  'without keypoints': ({ images }) => images.clearKeypoints('id-a'),
+  'given other features': ({ images }) =>
+    images.importFeatures([
+      { uuid: 'a', ...featuresOf(0, false), keypoints: asKeypoints(featuresOf(0, false).keypoints) },
+    ]),
+}
+it.each(['detect', 'match'].flatMap((stage) => Object.keys(OTHER).map((what) => [stage, what])))(
+  'a %s run whose unsaved photo is then %s is over once the rest is saved',
+  async (stage, what) => {
+    const { root, project } = await prepared(stage)
+    // Every file of the new features of `a` is refused, and nothing else.
+    const stem = featureStem(project.images.images[0])
+    root.disk.refuse = (name) => {
+      if (name.startsWith('a.') && !name.startsWith(stem)) throw new DOMException('Full', 'QuotaExceededError')
+    }
+    await STEPS[stage].run(project)
+    await flushPersistence().catch(() => {})
+    expect(await opfs.loadRunJournals(PROJECT)).toHaveLength(1)
+    root.disk.refuse = null
+    await OTHER[what](project)
+    await retryPersistence()
+    expect(await opfs.loadRunJournals(PROJECT)).toEqual([])
+    await contents(await open(root))
+  },
+)
 
 describe.each(['detect', 'match'])('%s on a storage that is full', (stage) => {
   it.each([

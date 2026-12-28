@@ -218,10 +218,10 @@ async function savedLodFiles(projectId) {
 }
 
 // Remove every octree file named neither in `keepNames` nor in the saved document (whose
-// last save may have failed, and a streamed cloud has nothing else), and the temporary folders (tmp/,
-// shared by every tab of the origin) of builds no tab is running: a build holds its
-// lodBuildLock, which the browser lets go of when its tab closes. Without Web Locks,
-// tmp/ goes whole unless this tab is `building`.
+// last save may have failed, and a streamed cloud has nothing else), and the temporary
+// folders (tmp/, shared by every tab of the origin) of builds no tab is running: a build
+// holds its lodBuildLock, which the browser lets go of when its tab closes. Without Web
+// Locks, tmp/ goes whole unless this tab is `building`.
 export async function pruneLodFiles(projectId, keepNames, { building = false } = {}) {
   return trackPersistence('pruneLodFiles:' + String(projectId), async () => {
     const dir = await getSubDir(projectId, 'lod')

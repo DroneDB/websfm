@@ -473,16 +473,22 @@ describe('the list of projects', () => {
       expect([id, data?.name]).toEqual([id, name])
       const files = {}
       for await (const { relPath, file } of opfs.walkProjectFiles(id)) files[relPath] = await file.text()
-      expect([id, files]).toEqual([id, expect.objectContaining(TREE)])
+      expect([id, files]).toEqual([id, { ...TREE, 'project.json': expect.any(String) }])
       out.push([name, crs, storage ?? 'opfs'])
     }
     return out
   }
   const toFolder = (projects) => projects.moveProjectToFolder('one', folder)
+  // With what an earlier move back, that did not end, left in the browser's storage.
+  const toFolderWithRests = async (projects) => {
+    const moved = await toFolder(projects)
+    await opfs.writeFileAt(await opfs.getOpfsProjectDir('one', true), 'internal/runs/match.json', '{}')
+    return moved
+  }
 
   it.each([
     ['a move to a folder', null, toFolder],
-    ['a move back to the browser', toFolder, (projects) => projects.moveProjectToBrowser('one')],
+    ['a move back to the browser', toFolderWithRests, (projects) => projects.moveProjectToBrowser('one')],
     // A project leaves the list only once its files are gone: with the list first, they could
     // stay for ever, with nothing left to delete them by.
     ['a deletion', null, (projects) => projects.deleteProjectById('one'), true],

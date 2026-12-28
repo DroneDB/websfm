@@ -22,14 +22,16 @@ function fileHandle(parent, name, disk, data = new Blob([])) {
       return new File([data], handle.name, { lastModified })
     },
     async createWritable({ keepExistingData = false } = {}) {
+      disk.refuse?.(handle.name, 'open')
       const parts = keepExistingData ? [data] : []
       return {
         seek: async () => {},
         write: async (chunk) => {
-          disk.refuse?.(handle.name)
+          disk.refuse?.(handle.name, 'write')
           parts.push(await bytesOf(chunk))
         },
         close: async () => {
+          disk.refuse?.(handle.name, 'close')
           data = new Blob(parts)
           lastModified = ++clock
           disk.onChange?.(disk.root)
@@ -52,8 +54,9 @@ function fileHandle(parent, name, disk, data = new Blob([])) {
 /**
  * An empty directory. `disk`, which can be changed later (`dir.disk`): `onChange(root)` is
  * called after each file that is created, written, moved or removed: what the storage holds
- * then is all that a tab leaves that dies at that moment (`copy()`, at once). `refuse(name)`
- * is called before each write, which fails with what it throws.
+ * then is all that a tab leaves that dies at that moment (`copy()`, at once). `refuse(name, at)`
+ * is called when a file is opened for writing ('open'), at each 'write' and at its 'close': each
+ * fails with what it throws.
  */
 export const memoryDirectory = (name = '', disk = {}) => directory(name, { onChange: null, refuse: null, ...disk })
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { planDepthTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import {
+  planDepthTiles,
+  planSourceTiles,
+  sourceCropRect,
+  sourceLayers,
+  cropK,
+  cropPlane,
+  pasteCore,
+} from './depthTiles.js'
 import { relativePose } from './denseGeometry.js'
 import { planDepthRun, fitDepthQuality, depthStepDownText } from './depthMap.js'
 import { MAX_BUDGET_BYTES, workingPixels } from './memBudget.js'
@@ -27,6 +35,29 @@ describe('planDepthTiles', () => {
       }
       if (w * h <= 1e6) expect(hits.every((c) => c === 1)).toBe(true)
     }
+  })
+})
+
+describe('planSourceTiles', () => {
+  // Two sources: one sees a tile twice as wide, the other twice as high, so that both
+  // layers are as large as four tiles.
+  const rectsOf = (T) => {
+    const w = T.x1 - T.x0,
+      h = T.y1 - T.y0
+    return [{ x0: 0, y0: 0, x1: 2 * w, y1: h }, { x0: 0, y0: 0, x1: w, y1: 2 * h }, null]
+  }
+  it.each([
+    ['of the side asked without a limit', null, 1000],
+    ['of the side asked where the layers fit', 32e6, 1000],
+    ['smaller until the layers of every tile fit', 8e6, 500],
+    ['no smaller than the least side', 1, 236],
+  ])('gives tiles %s', (_, limit, side) => {
+    // 4 B a pixel of both layers.
+    const bytes = ({ layerPixels, sources }) => 4 * layerPixels * sources
+    const tiles = planSourceTiles(2000, 2000, 1000, 0, rectsOf, limit && ((T) => bytes(sourceLayers(T.rects)) <= limit))
+    expect(Math.max(...tiles.map((T) => T.cx1 - T.cx0))).toBeLessThanOrEqual(side)
+    expect(tiles).toHaveLength(Math.ceil(2000 / side) ** 2)
+    expect(tiles[0].rects).toEqual(rectsOf(tiles[0]))
   })
 })
 

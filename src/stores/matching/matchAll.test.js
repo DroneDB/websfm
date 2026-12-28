@@ -1,7 +1,7 @@
 // A matching run over the real stores and an in-memory storage, saved and reopened. The
 // matcher is a fake that answers by the pair: each pair has its own number of matches.
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, afterEach, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import * as opfs from '../../utils/opfs.js'
 import * as workers from '../../workers/computeClient.js'
 import { keypointsFromObjects } from '../../core/features/keypoints.js'
@@ -10,6 +10,9 @@ import { MATCH_INDEX_KEYS, packMatchMarks } from '../../core/features/matchStora
 import { useLog } from '../../composables/useLog.js'
 import { useMatchesStore } from '../useMatchesStore.js'
 import { useProjectsStore } from '../useProjectsStore.js'
+import { useImagesStore } from '../useImagesStore.js'
+import { noteGpuLoss } from '../gpuStep.js'
+import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { flushPersistence, retryPersistence } from '../../utils/persistence.js'
 
 // Pairs are matched side by side on every computer, also on one with a single core.
@@ -360,4 +363,73 @@ it('opens a project whose marks were saved for more pairs than its matches, and 
   again.setPairEnabled('c--d', true)
   await again.importMatches([])
   expect(Object.keys(await contents(await open()))).toHaveLength(6)
+})
+
+describe('the GPU memory of a run whose device was lost', () => {
+  const MiB = 2 ** 20
+  // The GPU matcher, whose device is lost under call `loseAt`; `begun`: the limit of each
+  // run begun on it.
+  let begun, calls, loseAt
+  beforeEach(() => {
+    begun = []
+    calls = 0
+    loseAt = Infinity
+    noteGpuLoss(null)
+    setTuningOverride('compute', ['gpuVramMiB'], 1000)
+    vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' })
+    vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue(null)
+    vi.spyOn(workers, 'matchGpuBegin').mockImplementation(async ({ vramBytes }) => {
+      begun.push(vramBytes / MiB)
+      return { ok: true, adapter: 'test', budgetBytes: MiB, plannedBytes: MiB, macPerDispatch: 1, geometry: {} }
+    })
+    vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async ({ idA, idB, descA, descB }) => {
+      if (++calls === loseAt) return { lost: 'device lost' }
+      if (stopped) throw new Error('matching cancelled')
+      const needs = [!descA && idA, !descB && idB].filter(Boolean)
+      if (needs.length) return { needs }
+      const n = found(uuidsOf(8)[descA[0]] + uuidsOf(8)[descB[0]], 'full')
+      return { matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n }
+    })
+  })
+  afterEach(_resetFlagsForTests)
+  const onGpu = { useGpu: true, subsetGate: false }
+
+  it('is in the journal, and holds when that run is continued, not when it starts again', async () => {
+    const imgs = await photos(4)
+    loseAt = 2
+    onProgress = (k) => (stopped ||= k >= 3)
+    await run(await open(), imgs, onGpu)
+    const resume = await opfs.loadRunJournal(PROJECT, 'match')
+    expect([begun, resume.vramLimit / MiB]).toEqual([[1000, 500], 500])
+    stopped = false
+    onProgress = () => {}
+    begun = []
+    const store = await open()
+    await run(store, imgs, { ...onGpu, ratioThreshold: 0.8, resume: structuredClone(resume) })
+    await run(store, imgs, { ...onGpu, resume: { ...resume, vramLimit: 5000 * MiB } })
+    await run(store, imgs, { ...onGpu, resume })
+    expect(begun).toEqual([1000, 1000, 500])
+  })
+
+  it('holds for the photos matched again inside the run', async () => {
+    const imgs = (await photos(6)).map((im) => ({ ...im, detectScale: 0.5, meta: { width: 100, height: 100 } }))
+    found = (pair) => (/[a-d]{2}|ef/.test(pair) ? 150 : 10) // e and f stay apart, also after bridge repair
+    loseAt = 2
+    const store = await open()
+    const again = vi.spyOn(useImagesStore(), 'detectAll').mockResolvedValue()
+    await run(store, imgs, { ...onGpu, repairSplits: true, turnSearch: false })
+    expect(again).toHaveBeenCalledOnce()
+    expect(begun).toEqual([1000, 500, 500])
+  })
+
+  it('is what the run leaves of the memory where the GPU shares it', async () => {
+    setTuningOverride('compute', ['gpuVramMiB'], undefined)
+    setTuningOverride('memory', ['sharedGpuBytes'], 1)
+    vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2048 * MiB, atLeast: true })
+    const working = { memBudgetBytes: 100 * MiB, memWorkingBytes: 100 * MiB, memCapacityBytes: 1224 * MiB }
+    await run(await open(), await photos(3), { ...onGpu, ...working })
+    // 200 MiB beside the tab's own 1 GiB, of which the pairs in flight take a part.
+    expect(begun[0]).toBeGreaterThan(100)
+    expect(begun[0]).toBeLessThan(200)
+  })
 })

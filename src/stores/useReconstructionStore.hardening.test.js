@@ -15,6 +15,8 @@ import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
 import { toasts } from '../composables/useToasts.js'
 import { useLog } from '../composables/useLog.js'
+import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
+import { _resetGpuForTests } from './gpuStep.js'
 
 it('stages DEM points as a disposable transferable buffer without detaching the source', async () => {
   setActivePinia(createPinia())
@@ -733,15 +735,19 @@ describe('saved depth maps whose files are gone', () => {
     leaveGpu = null
     worker.gpu = true
     worker.maxTextureDim = null
+    worker.engine = 'e'
     const save = opfs.saveRunJournal
     spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
       vi.spyOn(workers, 'depthAck').mockResolvedValue(),
       vi.spyOn(workers, 'depthBackend').mockImplementation(async (_, { gpu }) => ({
         gpu: gpu && worker.gpu,
-        engine: 'e',
+        engine: worker.engine,
         maxTextureDim: worker.maxTextureDim,
       })),
+      // The measurement of the GPU's memory ended with room left: no limit is known.
+      vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' }),
+      vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2 ** 33, atLeast: true }),
       vi.spyOn(workers, 'measureDepthMaps').mockImplementation(async ({ processor }) => ({
         ms: 1000,
         done: true,
@@ -1076,6 +1082,207 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps(full)
     const [{ ref, sources }] = workers.measureDepthMaps.mock.calls[0]
     expect([['a', 'b'].includes(ref.uuid), sources.length]).toEqual([true, 1])
+  })
+
+  describe('and the memory of the GPU', () => {
+    const MiB = 2 ** 20
+    const onGpu = { ...settings, useGpu: true, maxDim: 2000 }
+    let given // the tile and the limit each run of the worker got
+    let builds = 0
+    beforeEach(() => {
+      given = []
+      useImagesStore().images.forEach((im) => (im.meta = { width: 2000, height: 1500 }))
+      // Three photos beside each other that see the same points, and a build of the workers
+      // that nothing was measured for.
+      worker.engine = `gpu memory ${++builds}`
+      workers.gpuDescribe.mockResolvedValue({ vendor: 'v', architecture: 'a', engine: worker.engine })
+      const at = (x) => ({ ...structuredClone(pose), t: [x, 0, 0], K: { fx: 2000, fy: 2000, cx: 1000, cy: 750 } })
+      const seen = (_, k) => ({ x: k / 30, y: 0, z: 5, views: uuids.map((uuid) => [uuid, k]) })
+      store.clouds = [
+        {
+          ...store.clouds[0],
+          cameras: new Map(uuids.map((uuid, i) => [uuid, at(-i / 2)])),
+          points: SparsePoints.fromRecords(Array.from({ length: 30 }, seen)),
+        },
+      ]
+      const make = workers.computeDepthMaps.getMockImplementation()
+      workers.computeDepthMaps.mockImplementation(async (input, hooks) => {
+        given.push([input.settings.tilePx, input.settings.gpu.vramBytes / MiB])
+        return { ...(await make(input, hooks)), summary: { settings: { tilePx: input.settings.tilePx || null } } }
+      })
+      worker.maxTextureDim = 16384
+      toasts.value = []
+    })
+    afterEach(_resetFlagsForTests)
+    const vram = (mib) => setTuningOverride('compute', ['gpuVramMiB'], mib)
+    const told = () => toasts.value.filter((t) => t.kind === 'info').map((t) => t.detail.params.change.key)
+
+    it('says that smaller tiles change the maps, and keeps only maps made in the same tiles', async () => {
+      vram(1000)
+      await store.computeDepthMaps(onGpu)
+      expect([given, told(), store.depthSummary.settings.tilePx]).toEqual([[[0, 1000]], [], null])
+      vram(150)
+      await store.computeDepthMaps(onGpu)
+      expect(given[1]).toEqual([1024, 150])
+      expect([told(), store.depthSummary.settings.tilePx]).toEqual([['memory.change.depthTiles'], 1024])
+      expect(computed).toEqual([uuids, uuids])
+      expect(await store.computeDepthMaps(onGpu)).toEqual({ unchanged: true })
+    })
+
+    it('holds the limit of a lost device when the run is continued, and says the tiles it brings', async () => {
+      vram(300)
+      const make = workers.computeDepthMaps.getMockImplementation()
+      workers.computeDepthMaps.mockImplementationOnce(async (input, hooks) => {
+        hooks.onEvent('gpuLoss', [{ at: 1, vramBytes: 150 * MiB }])
+        hooks.onEvent('depthTiles', [{ tilePx: 1024, needBytes: 200 * MiB, limitBytes: 150 * MiB }])
+        return make(input, hooks)
+      })
+      await store.computeDepthMaps(onGpu)
+      expect([told(), store.depthSummary.settings.tilePx]).toEqual([['memory.change.depthTiles'], 1024])
+      const stopped = { ...journals.at(-1), phase: 'pass1', done: [], metas: [] }
+      expect([stopped.vramLimit, stopped.vramTilePx]).toEqual([150 * MiB, 1024])
+      // Whole maps again: none of that run's is kept.
+      expect(await store.computeDepthMaps(onGpu)).toBeUndefined()
+      await store.computeDepthMaps(onGpu, () => {}, { resume: stopped })
+      // Its tile holds by itself: the maps of the run are one set.
+      await store.computeDepthMaps(onGpu, () => {}, { resume: { ...stopped, vramLimit: null } })
+      expect(given).toEqual([
+        [0, 300],
+        [0, 300],
+        [1024, 150],
+        [1024, 300],
+      ])
+      expect(store.depthSummary.settings.tilePx).toBe(1024)
+      expect(told()).toHaveLength(1)
+    })
+
+    // The run as the worker gets it, and the keys of what was told.
+    const ran = () => {
+      const { useGpu, planarPrior, tilePx, maxDim } = inputs.at(-1).settings
+      return { useGpu, full: planarPrior, tilePx, maxDim }
+    }
+    const saidOf = () =>
+      toasts.value.map((t) => t.detail?.params?.why ?? t.detail?.params?.change?.key ?? t.detail?.key)
+
+    it.each([
+      // [case, method, the GPU memory, what runs, what is told]
+      ['Auto takes Fast on the CPU', 'auto', 8, { useGpu: false, full: false, tilePx: 0 }, ['gpu_too_small']],
+      ['Full stays Full, on the CPU', 'full', 8, { useGpu: false, full: true, tilePx: 0 }, ['gpu_too_small']],
+      ['a tile that fits is enough', 'auto', 200, { useGpu: true, full: true }, ['memory.change.depthTiles']],
+    ])('too small also in the smallest tiles, by the plan: %s', async (_, method, mib, run, said) => {
+      vram(mib)
+      await store.computeDepthMaps({ ...onGpu, method })
+      expect(ran()).toMatchObject(run)
+      expect(saidOf()).toEqual(said)
+      // A GPU that cannot take the maps is not timed.
+      const timed = workers.measureDepthMaps.mock.calls.map(([{ processor }]) => processor)
+      expect(timed.includes('webgpu')).toBe(run.useGpu)
+    })
+
+    it('tells no smaller tiles where the run goes to the CPU for its speed', async () => {
+      vram(200)
+      worker.rates = { webgpu: 10, wasm: 1000 }
+      await store.computeDepthMaps({ ...onGpu, method: 'full' })
+      worker.rates = { webgpu: 1e5, wasm: 1e3 }
+      expect(ran()).toMatchObject({ useGpu: false, tilePx: 0 })
+      expect(saidOf()).toEqual(['cpu_faster'])
+    })
+
+    it('measures the GPU again before the processor is chosen, once, where its size would change the run', async () => {
+      _resetGpuForTests()
+      // Another program held the GPU when it was measured first; the store keeps that size.
+      const gpu = { atLeast: false, uploadBps: 1, readbackBps: 1 }
+      workers.gpuProbeVram.mockClear()
+      workers.gpuProbeVram
+        .mockResolvedValueOnce({ ...gpu, usableVramBytes: 8 * MiB })
+        .mockResolvedValue({ ...gpu, usableVramBytes: 4000 * MiB })
+      await store.computeDepthMaps({ ...onGpu, method: 'auto' })
+      expect([ran(), saidOf()]).toEqual([{ useGpu: true, full: true, tilePx: 0, maxDim: 2000 }, []])
+      expect(workers.gpuProbeVram).toHaveBeenCalledTimes(2)
+      const [probed, timed] = [workers.gpuProbeVram, workers.measureDepthMaps].map((f) => f.mock.invocationCallOrder)
+      expect(probed.at(-1)).toBeLessThan(timed[0])
+    })
+
+    it.each([
+      // [case, the tile and limit of the journal, the GPU memory now, what runs, what is told]
+      ['in its tiles', { vramTilePx: 1024 }, 4000, { useGpu: true, tilePx: 1024 }, []],
+      [
+        'in smaller ones where the GPU has less now, as after a lost device',
+        { vramTilePx: 1024 },
+        60,
+        { useGpu: true, tilePx: 512 },
+        ['memory.change.depthTiles'],
+      ],
+      [
+        'in smaller ones within the limit that its lost device left',
+        { vramTilePx: 1024, vramLimit: 60 * 2 ** 20 },
+        4000,
+        { useGpu: true, tilePx: 512 },
+        ['memory.change.depthTiles'],
+      ],
+      ['on the CPU where no tile fits', { vramTilePx: 1024 }, 8, { useGpu: false, tilePx: 1024 }, ['ram_limit']],
+    ])('continues a run at its size, %s', async (_, held, mib, run, said) => {
+      vram(4000)
+      await store.computeDepthMaps({ ...onGpu, maxDim: 1800 })
+      const metas = structuredClone(store.depthMapsMeta)
+      const stopped = { ...journals.find((j) => j.phase === 'pass1'), done: metas.slice(0, 1), metas: [], ...held }
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      toasts.value = []
+      vram(mib)
+      await store.computeDepthMaps({ ...onGpu, maxDim: 1800 }, null, { resume: stopped })
+      expect(inputs.at(-1).refs).toEqual([1, 2])
+      expect(ran()).toMatchObject({ ...run, maxDim: 1800 })
+      expect(saidOf()).toEqual(said)
+    })
+
+    it('says that the run moved to the processor only when the GPU is left, not at a lost device alone', async () => {
+      vram(4000)
+      leaveGpu = (onEvent) => {
+        leaveGpu = null
+        onEvent('gpuLoss', [{ at: 1, vramBytes: 2000 * MiB }])
+      }
+      await store.computeDepthMaps({ ...onGpu, keepMaps: false })
+      expect(saidOf()).toEqual([])
+      leaveGpu = (onEvent) => {
+        leaveGpu = null
+        onEvent('gpuLoss', [{ at: 2, vramBytes: null }])
+        onEvent('leftGpu', ['device-lost'])
+      }
+      await store.computeDepthMaps({ ...onGpu, keepMaps: false })
+      expect(saidOf()).toEqual(['depthMaps.moved.message'])
+    })
+
+    it('takes smaller tiles where the GPU shares a memory that the maps leave too little of', async () => {
+      setTuningOverride('memory', ['sharedGpuBytes'], 1)
+      vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2048 * MiB, atLeast: true })
+      // Upright beside wide: the layers of a call are squares, which the plan of the maps in
+      // memory does not count. The budget holds those maps and not a byte more.
+      const sizes = [0, 1, 2].map((i) => (i ? { width: 2000, height: 1500 } : { width: 1500, height: 2000 }))
+      useImagesStore().images.forEach((im, i) => (im.meta = sizes[i]))
+      const plan = {
+        maxDim: 2000,
+        budget: Infinity,
+        backend: 'gpu',
+        nSources: onGpu.maxSources,
+        geomConsistency: false,
+      }
+      const { total } = planDepthRun({ ...plan, sizes }).proj
+      const room = {
+        maxSources: 6,
+        memBudgetBytes: total,
+        memWorkingBytes: total,
+        memCapacityBytes: total + 1024 * MiB + 1,
+      }
+      await store.computeDepthMaps({ ...onGpu, ...room })
+      // A tile of 1,536 px would do for the GPU, but its maps would not fit the budget: the
+      // planes that they are put together in come on top.
+      expect(given[0][0]).toBe(1024)
+      expect(workers.computeDepthMaps.mock.calls[0][0].settings).toMatchObject({ useGpu: true, maxDim: 2000 })
+      expect(toasts.value.at(-1).detail.key).toBe('memory.reduced')
+      // With a little more, the maps are whole.
+      await store.computeDepthMaps({ ...onGpu, ...room, memCapacityBytes: total + 1100 * MiB })
+      expect(given[1][0]).toBe(0)
+    })
   })
 })
 

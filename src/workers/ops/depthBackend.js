@@ -32,14 +32,24 @@ export function leaveGpu(bk, cause, emit) {
 }
 
 // The backend a run starts on, logged: `backend` the GPU depth-map function or undefined
-// (the WASM default), `gpuDevice` the device a broken GPU is kept for, and what the run
+// (the WASM default), `gpuDevice` the device a broken GPU is kept for, `limits` that device's,
+// and what the run
 // changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
 // `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
 // `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
 // timed for the page.
 export async function chooseDepthBackend(settings, emit, leftGpu = null) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
-  const bk = { backend: undefined, gpuDevice: null, gpuFallbacks: 0, gpuMaps: 0, byGpu: 0, left: leftGpu, timed: false }
+  const bk = {
+    backend: undefined,
+    gpuDevice: null,
+    limits: null,
+    gpuFallbacks: 0,
+    gpuMaps: 0,
+    byGpu: 0,
+    left: leftGpu,
+    timed: false,
+  }
   if (settings.useGpu) {
     const state = isGpuAvailable() ? await ensureDevice() : null
     if (state && gpuBroken.has(state.device)) {
@@ -51,6 +61,7 @@ export async function chooseDepthBackend(settings, emit, leftGpu = null) {
     } else if (state) {
       bk.backend = computeDepthMapGPU
       bk.gpuDevice = state.device
+      bk.limits = state.limits
       const id = [
         ...new Set([state.info?.vendor, state.info?.architecture || state.info?.description].filter(Boolean)),
       ].join(' ')
@@ -146,9 +157,11 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
 // again on the CPU and keeps the rest of the run there. `job` is the map: its frame and
 // sources, the hooks for its log and progress, `settingsFor(backend)` its settings on
 // either backend, and `geomInputs` (the geometric pass: its first-pass planes and the
-// sources' depths). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what
-// changed for the next map. The first map that ran wholly on the CPU of a run that left the
-// GPU is timed for the page.
+// sources' depths). `lost(err)`: the device was lost, true when this map is computed again,
+// within the lower limit of a new plan (depthVram.js); its settings then carry that plan
+// (`gpuPlan`). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what changed
+// for the next map. The first map that ran wholly on the CPU of a run that left the GPU is
+// timed for the page.
 export async function depthMapOnBackend(bk, job) {
   const { k, img, ref, sources, sparsePos, settingsFor, logHooks, geomInputs, emit } = job
   const tImg = performance.now()
@@ -159,16 +172,22 @@ export async function depthMapOnBackend(bk, job) {
   // Validate the GPU cost kernel against the CPU reference on the first image only.
   const hooks = { ...logHooks, validate: gpuRan && k === 0 }
   let ds = settingsFor(gpuRan)
+  // Each call of the map on the GPU says which plan it was made in (depthMapGpu.js).
+  const { gpuPlan } = ds
+  const onGpu = gpuRan && ((gray, w, h, K, srcs, opts) => gpuRan(gray, w, h, K, srcs, { ...opts, plan: gpuPlan }))
   let dm
   let gpuFailed = false // this map failed on the GPU (gpuErrorOn)
+  // Ends: a second loss soon after is no reason to go on, and each other halves the limit.
+  const again = (err) => !!err?.deviceLost && !!job.lost?.(err)
   if (geomInputs) {
     const { ph, srcDepth } = await geomInputs()
     // Before either kernel: planes of another size are no error of the GPU.
     if (ph) checkFirstPassSize(ref, sources, ph, srcDepth)
     try {
-      dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, gpuRan) : null
+      dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, onGpu) : null
     } catch (err) {
       if (!gpuRan) throw err
+      if (again(err)) return depthMapOnBackend(bk, job)
       gpuErrorOn(bk, img, err, emit, lossesBefore)
       gpuFailed = true
       ds = settingsFor(undefined)
@@ -176,9 +195,10 @@ export async function depthMapOnBackend(bk, job) {
     }
   } else
     try {
-      dm = await depthMapForImage(ref, sources, sparsePos, ds, gpuRan, hooks)
+      dm = await depthMapForImage(ref, sources, sparsePos, ds, onGpu, hooks)
     } catch (err) {
       if (!gpuRan) throw err
+      if (again(err)) return depthMapOnBackend(bk, job)
       // A GPU failure mid-run must not abort the whole batch: this map again on the
       // CPU, and the next on the GPU again (gpuErrorOn).
       gpuErrorOn(bk, img, err, emit, lossesBefore)

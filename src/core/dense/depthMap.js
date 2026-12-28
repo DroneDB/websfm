@@ -26,7 +26,8 @@ import { planarSupport, drawPlanarPrior, packPlanarPrior, packedPlanarPrior } fr
 import { MAX_BUFFER_BYTES } from '../bufferLimit.js'
 import { bigArrayCaps, localArray, localArrays } from '../bigArray.js'
 import { isOct, encodeOctNormals, asFloatNormals, normalAt, normalChannels } from './octNormals.js'
-import { planDepthTiles, sourceCropRect, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { planSourceTiles, sourceCropRect, sourceLayers, cropK, cropPlane, pasteCore } from './depthTiles.js'
+import { depthCallBytes } from '../vramPlan.js'
 
 // ── Stage A helpers ──────────────────────────────────────────────────────────
 
@@ -259,8 +260,8 @@ function pyramidLevelCount(w, h, coarseLong = DENSE_TUNING.coarseLong) {
   return Math.floor(Math.log2(long / coarseLong)) + 1
 }
 
-// The tiling of a run (settings.tilePx > 0), or null: a level whose crop would pass
-// `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
+// The tiling of a run (settings.tilePx > 0), or null: a level whose crop, or a source of it,
+// would pass `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
 // and the few pixels propagation needs to settle near a crop's edge; the source margin the
 // window's reach through a slanted plane.
 function tilingOf(settings, window, depthMin, depthMax) {
@@ -276,6 +277,10 @@ function tilingOf(settings, window, depthMin, depthMax) {
     depthMin,
     depthMax,
     local: settings.wasmPlanes === true,
+    // The largest buffer the GPU's kernel binds, and the GPU memory a call may hold
+    // (workers/ops/depthVram.js; 0: no limit).
+    maxBindingBytes: numOpt(settings.maxBindingBytes, 0, { min: 0 }),
+    maxCallBytes: numOpt(settings.maxCallBytes, 0, { min: 0 }),
   }
 }
 
@@ -289,7 +294,9 @@ function tilingOf(settings, window, depthMin, depthMax) {
 // there instead of running the kernel. `onTile(done, total)` follows the tiles. Returns
 // the kernel's { depth, cost, normals?, width, height }, tiled with `tiles` (their count)
 // and `first` (the first tile's inputs and result, for the GPU check).
-const levelTiled = (L, tiling) => !!tiling && Math.max(L.w, L.h) > tiling.tilePx + 2 * tiling.overlap
+// A small photo beside larger ones is one tile, so that its call takes crops of them.
+const levelTiled = (L, tiling) =>
+  !!tiling && Math.max(L.w, L.h, ...L.srcs.flatMap((s) => [s.w, s.h])) > tiling.tilePx + 2 * tiling.overlap
 
 async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null, onTile = null } = {}) {
   // The kernels take Float32 normals; a saved map's may be octahedral (octNormals.js).
@@ -302,7 +309,34 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
       L.srcs,
       kopts.seedNormals ? { ...kopts, seedNormals: asFloatNormals(kopts.seedNormals) } : kopts,
     )
-  const tiles = planDepthTiles(L.w, L.h, tiling.tilePx, tiling.overlap)
+  const rectsOf = (T) =>
+    L.srcs.map((s) =>
+      sourceCropRect({
+        refK: L.K,
+        srcK: s.K,
+        R: s.R,
+        t: s.t,
+        rect: T,
+        dMin: tiling.depthMin,
+        dMax: tiling.depthMax,
+        srcW: s.w,
+        srcH: s.h,
+        margin: tiling.margin,
+      }),
+    )
+  const most = { binding: tiling.maxBindingBytes || Infinity, call: tiling.maxCallBytes || Infinity }
+  const fits = (T) => {
+    const held = depthCallBytes({
+      pixels: (T.x1 - T.x0) * (T.y1 - T.y0),
+      ...sourceLayers(T.rects),
+      acmh: kopts.viewSelection === 'acmh',
+      normals: !!kopts.seedNormals,
+      prior: !!perTile,
+      geom: !!kopts.srcDepth,
+    })
+    return held.bindingBytes <= most.binding && held.bytes <= most.call
+  }
+  const tiles = planSourceTiles(L.w, L.h, tiling.tilePx, tiling.overlap, rectsOf, fits)
   const npix = L.w * L.h
   const [depth, cost] = tiling.local
     ? localArrays([
@@ -338,18 +372,7 @@ async function kernelOnLevel(fn, L, kopts, tiling, { perTile = null, keep = null
     const srcs = [],
       kept = []
     L.srcs.forEach((s, k) => {
-      const r = sourceCropRect({
-        refK: L.K,
-        srcK: s.K,
-        R: s.R,
-        t: s.t,
-        rect: T,
-        dMin: tiling.depthMin,
-        dMax: tiling.depthMax,
-        srcW: s.w,
-        srcH: s.h,
-        margin: tiling.margin,
-      })
+      const r = T.rects[k]
       if (!r) return
       srcs.push({
         gray: cropPlane(s.gray, s.w, r),

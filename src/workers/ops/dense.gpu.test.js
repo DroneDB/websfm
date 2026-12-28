@@ -7,7 +7,8 @@ import initRecon from '../../wasm/reconstruction/reconstruction.js'
 // does what the test says: `gpu.fail(together)` at the start of a call, `together` the
 // calls under way with it. A call under way while `gpu.losses` moves fails as on a lost
 // device. Helpers run the jobs here, each prior after the next map has
-// had the time of one turn of the event loop to reach its kernel call.
+// had the time of one turn of the event loop to reach its kernel call. Nothing in the run
+// waits for a timer, so the calls come in the same order on a busy computer.
 const gpu = { running: 0, losses: 0, seen: [], fail: null, retried: null }
 const turn = () => new Promise((resolve) => setImmediate(resolve))
 vi.mock('../gpu/device.js', () => ({
@@ -27,7 +28,8 @@ vi.mock('../gpu/depthMapGpu.js', async () => {
       try {
         gpu.fail?.(together)
         await turn()
-        if (gpu.losses !== losses) throw Object.assign(new Error('device lost'), { deviceLost: true })
+        if (gpu.losses !== losses)
+          throw Object.assign(new Error('device lost'), { deviceLost: true, loss: gpu.lossInfo })
         return await computeDepthMap(...args)
       } finally {
         gpu.running--
@@ -44,7 +46,9 @@ vi.mock('./depthHelpers.js', async () => {
       count: 3,
       prepare: (job) => prepareRaster(rasterize, job),
       prior: async (...args) => (await turn(), packedPlanarPrior(...args)),
-      finish: (job, pause) => () => finishDepthMapJob(job, pause),
+      // Without the pauses the page's finishing gives the matching: a helper's work holds
+      // nothing up, and a pause is a timer, which a slow map lets in before the next call.
+      finish: (job) => () => finishDepthMapJob(job, async () => {}),
       close() {},
     }),
   }
@@ -56,6 +60,8 @@ const { SparsePoints } = await import('../../core/sfm/sparsePoints.js')
 
 // The preview PNG needs a canvas, which Node lacks: a stand-in that encodes nothing.
 beforeAll(async () => {
+  // The helpers and the second map in flight follow the cores: not those of this computer.
+  vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
   const wasm = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
   await initRecon({ module_or_path: await readFile(fileURLToPath(wasm)) })
   vi.stubGlobal(
@@ -128,6 +134,7 @@ async function run(fail, extra = {}) {
     maxSources: 2,
     iterations: 1,
     useGpu: true,
+    gpu: { vramBytes: 1024 ** 3, lastLossAt: null },
     planarPrior: true,
     viewSelection: 'bestk',
     cpuDepthThreads: false,
@@ -186,13 +193,12 @@ describe('computeDepthMaps with two maps in flight', () => {
     expect(log.some((l) => l.includes('the next tries the GPU again'))).toBe(true)
   })
 
-  it('stays on the GPU after one lost device that fails both maps under way', async () => {
-    const { hit, fail } = atFirstPair(() => gpu.losses++)
+  it('computes both maps under way again on the GPU after one lost device, one map at a time', async () => {
+    const { fail } = atFirstPair(() => (gpu.losses++, (gpu.lossInfo = { reason: 'unknown' })))
     const { summary, log } = await run(fail)
-    expect(log.filter((l) => l.includes('GPU error on'))).toHaveLength(2)
-    expect(log.filter((l) => l.includes('stays on the CPU'))).toEqual([])
-    expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 2])
-    expect(gpu.seen.length).toBeGreaterThan(hit.at + 2)
+    expect(log.filter((l) => l.includes('the GPU device was lost'))).toHaveLength(1)
+    expect([summary.nMaps, summary.gpuFallbacks, summary.backend]).toEqual([7, 0, 'gpu'])
+    expect(atTheEnd()).toBe(1)
   })
 
   it('leaves a GPU that fails for good once, with the cause, and times the first map on the CPU', async () => {

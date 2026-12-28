@@ -27,6 +27,7 @@ import { TEXTURE_TUNING } from '../../core/tuning.js'
 import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
 import { createTextureDepthGpu, compareDepth } from '../gpu/textureDepthGpu.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
+import { lossDetailSoon } from '../gpu/device.js'
 import { memoryNotice, memoryRefusal } from '../../core/memLedger.js'
 import { msg, userError } from '../../core/i18n/msg.js'
 
@@ -131,7 +132,8 @@ export function makeTextureOps({ rasterize } = {}) {
   // with it; `gpu` says how the checks went and how many z-buffers the GPU made, for the
   // log. `gpuShare` (null: all the GPU's, or none without `useGpu`) is the GPU's share of a
   // split, by view. Without its GPU, or once that fails, a share ends with `lost`, the
-  // cause, and no parts: the run then takes all its z-buffers from the CPU.
+  // cause, and no parts: the run then takes all its z-buffers from the CPU. With
+  // `deviceLost` it may first take them from a new device (vramPlan.js).
   async function textureVisibilityOp([input], { emit }) {
     const share = measured.get(input.runId) ?? openShare(input)
     measured.delete(input.runId)
@@ -158,7 +160,7 @@ export function makeTextureOps({ rasterize } = {}) {
       return { result, transfer: parts.flatMap(partBuffers) }
     } catch (err) {
       if (!(err instanceof GpuLost)) throw err
-      return { result: { parts: null, gpu: depth.status(), lost: err.message } }
+      return { result: { parts: null, gpu: depth.status(), lost: err.message, deviceLost: err.deviceLost } }
     } finally {
       depth.free()
     }
@@ -409,7 +411,8 @@ function depthPass({ geom, idx, core, o, viewLists }, log) {
       return depth
     } catch (err) {
       leaveGpu()
-      throw new GpuLost(err?.message ?? String(err))
+      const loss = await lossDetailSoon()
+      throw Object.assign(new GpuLost((err?.message ?? String(err)) + loss), { deviceLost: !!loss })
     }
   }
   function leaveGpu() {

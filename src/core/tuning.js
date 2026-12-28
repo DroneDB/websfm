@@ -1960,6 +1960,13 @@ export const COMPUTE_TUNING = {
   },
   // The GPU's share of the units (0 to 1) where a step is forced to use both.
   forceGpuShare: 0.5,
+  // Artificial limits of the GPU, to see on a large one what a small one does (0: none).
+  // The largest buffer a shader is bound to (MiB); a browser gives no less than 128.
+  gpuBindingMiB: 0,
+  // The largest buffer (MiB); a browser gives no less than 256.
+  gpuBufferMiB: 0,
+  // The GPU memory the steps may hold (MiB), in place of the measured one.
+  gpuVramMiB: 0,
 }
 
 // ── Resident feature data (stores) ─────────────────────────────

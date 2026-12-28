@@ -2019,7 +2019,8 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
 `method`, default **auto**: Full on the GPU, Fast on the CPU (`computeDecision.js`
 `chooseDepthMethod`). The speed of a processor is measured on a crop of a photo with all
 its sources (`workers/ops/depthMeasure.js`), so that Auto takes Fast on the CPU where the
-CPU would also beat the GPU with Full. The crop starts at 128 px and doubles, over the
+CPU would also beat the GPU with Full; so it does where the GPU's memory takes the maps in no
+tile (`core/vramPlan.js` `planDepthVram`). The crop starts at 128 px and doubles, over the
 depth range of the photo, and one time limit holds for all of it: a processor that passes
 it has only a bound for its speed.
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a

@@ -15,6 +15,7 @@ import { createApp, h, toRaw } from 'vue'
 import FindGcpsModal from '/src/components/modals/georef/FindGcpsModal.vue'
 import '/src/style.css'
 import { useLog } from '/src/composables/useLog.js'
+import { restoreKeptFlags } from '/src/stores/tuningOverrides.js'
 import { useProjectsStore } from '/src/stores/useProjectsStore.js'
 import { useImagesStore } from '/src/stores/useImagesStore.js'
 import { useSensorsStore } from '/src/stores/useSensorsStore.js'
@@ -164,6 +165,8 @@ Worker.prototype.postMessage = function (message, ...rest) {
 
 const pinia = createPinia()
 setActivePinia(pinia)
+// The debug flags the runner put in this browser (config `flags`), as main.js restores them.
+restoreKeptFlags()
 const { onLog, takePending, log } = useLog()
 onLog(() => {
   for (const e of takePending()) console.log('@@LOG ' + JSON.stringify(e))

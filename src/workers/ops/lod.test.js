@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { makeLodOps } from './lod.js'
 import { fakeDir } from '../../utils/opfs/fakeOpfs.testutil.js'
 import { CHUNK_MAX } from '../../core/lod/build.js'
-import { joinCloudParts } from '../../core/dense/cloudParts.js'
 
 let root, dir, made
 beforeEach(() => {
@@ -69,47 +68,5 @@ describe('an octree build in parts', () => {
     })
     expect(joined.result.points).toBe(count)
     expect([...folders().keys(), ...dir.entries.keys()]).toEqual(['a.lod', 'a.hier'])
-  })
-})
-
-describe('an octree built from the slabs of a fusion', () => {
-  // Two slabs that end inside one section, whose points they give merged by their pixels.
-  const slab = (pixels, first) => {
-    const count = pixels.length
-    return {
-      count,
-      pos: Float32Array.from({ length: 3 * count }, (_, i) => pixels[Math.floor(i / 3)] + (i % 3) * first),
-      col: Uint8Array.from({ length: 3 * count }, (_, i) => pixels[Math.floor(i / 3)] % 256),
-      nrm: Float32Array.from({ length: 3 * count }, (_, i) => (i % 3 === 2 ? 1 : 0)),
-      sections: { first: 0, counts: [count], maps: [0], px: Uint32Array.from(pixels), ends: Uint32Array.of(count) },
-    }
-  }
-  const slabs = () => {
-    const pixels = Array.from({ length: 3000 }, (_, i) => i)
-    return [
-      slab(
-        pixels.filter((i) => i % 3),
-        1,
-      ),
-      slab(
-        pixels.filter((i) => !(i % 3)),
-        1,
-      ),
-    ]
-  }
-
-  it('is the octree of the joined cloud, byte for byte', async () => {
-    const ops = makeLodOps()
-    const files = async (input) => {
-      dir = fakeDir(() => {})
-      await ops.buildLod([{ ...input, dir, name: 'a' }], { emit: () => {} })
-      const bytes = async (name) =>
-        new Uint8Array(await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer())
-      return [await bytes('a.lod'), await bytes('a.hier')]
-    }
-    const joined = joinCloudParts(slabs())
-    // The slabs' points alternate in the cloud: joined in the order of their pixels.
-    expect([joined.pos[0], joined.pos[3], joined.pos[6], joined.pos[9]]).toEqual([0, 1, 2, 3])
-    expect(await files({ parts: slabs() })).toEqual(await files({ cloud: joined }))
   })
 })

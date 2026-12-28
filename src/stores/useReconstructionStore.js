@@ -600,27 +600,21 @@ export const useReconstructionStore = registerProjectStore(
     // fusion OOM's main-thread tail); the flat buffers are ~15 B/point and feed the
     // viewer / PLY / DEM directly with no per-point object churn.
     // `replace`: Dense Cloud ▸ Replace the main dense cloud.
-    // `lod`: the octree built before the cloud (a run's slabs); its points are there alone.
-    function upsertDenseCloud({ count, pos, col, nrm, lod }, { replace = false } = {}) {
+    function upsertDenseCloud({ count, pos, col, nrm }, { replace = false } = {}) {
       const sparse = mainSparseCloud.value
-      const createdAt = Date.now()
       return putBuiltCloud(
         {
           kind: 'dense',
-          createdAt,
+          createdAt: Date.now(),
           // Fused from depth maps of the main sparse model.
           ...(sparse ? { basedOn: [stampOf(sparse)] } : {}),
           cameras: markRaw(new Map()),
           count,
-          ...(lod
-            ? { pos: null, col: null, keptInOctree: true, lod: markRaw({ ...lod, cloudCreatedAt: createdAt }) }
-            : {
-                pos: markRaw(pos),
-                col: markRaw(col),
-                // World-space per-point unit normals (3N Float32), when the dense run produced
-                // them (Poisson mesh input). Undefined on legacy/normal-less runs.
-                ...(nrm ? { nrm: markRaw(nrm) } : {}),
-              }),
+          pos: markRaw(pos),
+          col: markRaw(col),
+          // World-space per-point unit normals (3N Float32), when the dense run produced
+          // them (Poisson mesh input). Undefined on legacy/normal-less runs.
+          ...(nrm ? { nrm: markRaw(nrm) } : {}),
         },
         defaultName('dense'),
         replace,
@@ -718,7 +712,6 @@ export const useReconstructionStore = registerProjectStore(
       holdCloudPoints: (...args) => holdCloudPoints(...args),
       extractCloudPoints: (...args) => extractCloudPoints(...args),
       keepInOctree: (...args) => keepInOctree(...args),
-      buildOctreeOfParts: (...args) => buildOctreeOfParts(...args),
     })
 
     // Level-of-detail octrees of big clouds (reconstruction/cloudLod.js).
@@ -730,7 +723,6 @@ export const useReconstructionStore = registerProjectStore(
       importCopcCloud,
       extractCloudPoints,
       countRegion,
-      buildOctreeOfParts,
       withCloudPoints,
       holdCloudPoints,
       keepInOctree,

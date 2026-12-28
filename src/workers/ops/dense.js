@@ -38,7 +38,6 @@ import { depthRunOrderFor } from '../../core/dense/depthOrder.js'
 import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
-import { sharedArrays, transferList } from '../../core/bigArray.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
 import { createRasterCache, createKeptRasters, referenceView, sourceView } from './depthRasters.js'
 import { createDepthHelpers } from './depthHelpers.js'
@@ -1015,23 +1014,9 @@ export function makeDenseOps({ rasterize }) {
         onProgress: (d, t, lbl) => emit('progress', [d, t, lbl, undefined, 'fuse']),
       })
       const part = parts[0]
-      // In shared memory where the page is isolated: the octree of the cloud is then built
-      // from the slabs where they are, and they are still there when that is stopped.
-      const n = 3 * part.count
-      const [pos, col, nrm] = sharedArrays(
-        [
-          [Float32Array, n],
-          [Uint8Array, n],
-          [Float32Array, n],
-        ],
-        { minBytes: 0 },
-      )
-      pos.set(part.pos.subarray(0, n))
-      col.set(part.col.subarray(0, n))
-      nrm.set(part.nrm.subarray(0, n))
       return {
-        result: { part: { ...part, pos, col, nrm }, counters: run.counters, stream: run.stream },
-        transfer: transferList([pos, col, nrm]),
+        result: { part, counters: run.counters, stream: run.stream },
+        transfer: [part.pos.buffer, part.col.buffer, part.nrm.buffer],
       }
     }
     const total = Math.max(1, maps.length)

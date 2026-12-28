@@ -15,41 +15,9 @@
 import { sharedArrays } from '../bigArray.js'
 
 // parts: [{ count, pos: Float32Array(3n), col: Uint8Array(3n), nrm: Float32Array(3n),
-// sections? (voxelAccumulator.js finalizeCloud) }], in slab order.
-
-/**
- * The runs of points of `parts` in the cloud's order: [part, from, to]. With `drop`, each
- * part leaves `parts` as it is reached, so it can be collected once its runs are taken.
- */
-export function* cloudPartRuns(parts, { drop = false } = {}) {
-  let open = [] // the pieces of the section that the last part may not have ended
-  function* close() {
-    if (open.length === 1) yield [open[0].p, open[0].from, open[0].to]
-    else if (open.length) yield* mergePieces(open)
-    open = []
-  }
-  for (let i = 0; i < parts.length; i++) {
-    const p = parts[i]
-    if (drop) parts[i] = null
-    if (!p.sections) {
-      yield* close()
-      yield [p, 0, p.count]
-      continue
-    }
-    const { first, counts } = p.sections
-    let from = 0
-    for (let k = 0; k < counts.length; k++) {
-      const section = first + k
-      if (open.length && open[0].section !== section) yield* close()
-      open.push({ p, k, section, from, to: from + counts[k] })
-      from += counts[k]
-    }
-  }
-  yield* close()
-}
-
-// The parts joined into { count, pos, col, nrm }. A single part is returned as it is. Each
-// part is dropped from `parts` once copied.
+// sections? (voxelAccumulator.js finalizeCloud) }], in slab order → { count, pos, col, nrm }.
+// A single part is returned as it is. Each part is dropped from `parts` once copied, so it
+// can be collected while the rest are joined.
 export function joinCloudParts(parts) {
   if (parts.length === 1) {
     delete parts[0].sections
@@ -62,19 +30,44 @@ export function joinCloudParts(parts) {
     [Float32Array, 3 * n],
   ])
   let o = 0
-  for (const [p, from, to] of cloudPartRuns(parts, { drop: true })) {
-    if (from >= to) continue
+  // Points [from, to) of a part, next in the cloud.
+  const take = (p, from, to) => {
+    if (from >= to) return
     pos.set(p.pos.subarray(3 * from, 3 * to), 3 * o)
     col.set(p.col.subarray(3 * from, 3 * to), 3 * o)
     nrm.set(p.nrm.subarray(3 * from, 3 * to), 3 * o)
     o += to - from
   }
+  let open = [] // the pieces of the section that the last part may not have ended
+  const close = () => {
+    if (open.length === 1) take(open[0].p, open[0].from, open[0].to)
+    else if (open.length) mergePieces(open, take)
+    open = []
+  }
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    parts[i] = null
+    if (!p.sections) {
+      close()
+      take(p, 0, p.count)
+      continue
+    }
+    const { first, counts } = p.sections
+    let from = 0
+    counts.forEach((count, k) => {
+      const section = first + k
+      if (open.length && open[0].section !== section) close()
+      open.push({ p, k, section, from, to: from + count })
+      from += count
+    })
+  }
+  close()
   return { count: n, pos, col, nrm }
 }
 
 // One section's pieces, each in the order of its first pixels, merged into that order.
 // A map's pixels fall in runs into one slab or the next, so whole runs are taken.
-function* mergePieces(pieces) {
+function mergePieces(pieces, take) {
   const heads = pieces
     .filter((q) => q.to > q.from)
     .map(({ p, k, from }) => {
@@ -105,12 +98,12 @@ function* mergePieces(pieces) {
       }
       let to = a.at + 1
       while (to < a.end && a.px[to] < other) to++
-      yield [a.p, a.at, to]
+      take(a.p, a.at, to)
       a.at = to
       if (to === a.end) live.splice(live.indexOf(a), 1)
     }
     for (const h of live) {
-      yield [h.p, h.at, h.end]
+      take(h.p, h.at, h.end)
       h.at = h.end
     }
   }

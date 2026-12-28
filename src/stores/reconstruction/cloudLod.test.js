@@ -367,30 +367,6 @@ describe('a computed dense cloud', () => {
     }
   })
 
-  it('gets the octree of a run’s slabs where they are in shared memory, without a joined cloud', async () => {
-    kept()
-    const inShared = (T, values) => {
-      const array = new T(new SharedArrayBuffer(values.length * T.BYTES_PER_ELEMENT))
-      array.set(values)
-      return array
-    }
-    const part = (make) => ({
-      count: 1,
-      pos: make(Float32Array, [0, 0, 0]),
-      col: make(Uint8Array, [0, 0, 0]),
-      nrm: make(Float32Array, [0, 0, 1]),
-    })
-    try {
-      const { store } = setup({ id: 'none', kind: 'sparse' })
-      expect(await store.buildOctreeOfParts([part((T, values) => T.from(values))])).toBeNull()
-      expect(await store.buildOctreeOfParts([part(inShared), part(inShared)])).toMatchObject({ dataFile: 'c.lod' })
-      expect(worker.buildLod.mock.calls.map(([input]) => input.parts.length)).toEqual([2])
-      expect(memory.pageHeld().bytes).toBe(0)
-    } finally {
-      reset()
-    }
-  })
-
   // The list's watcher starts the build before the dense run asks for it.
   it('gets its octree as the last part of the dense run, which a Cancel there leaves with its numbers', async () => {
     kept()

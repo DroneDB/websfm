@@ -712,43 +712,6 @@ export function createCloudLod({
     },
   )
 
-  // The octree of a dense run's slabs (core/dense/cloudParts.js), before there is a cloud
-  // of them: no joined array is made. → the octree's metadata, or null where there is none
-  // to be had (no saved project, slabs not in shared memory, no point, a build that
-  // failed): the slabs are then joined. A Cancel of the run throws.
-  async function buildOctreeOfParts(parts, onProgress) {
-    const pid = projectId()
-    const arrays = parts.flatMap((p) => [p.pos, p.col, p.nrm])
-    if (!pid || !parts.some((p) => p.count) || !arrays.every(isSharedArray)) return null
-    const name = `cloud-slabs-${Date.now().toString(36)}`
-    const release = holdRead(arrays.reduce((n, a) => n + a.byteLength, 0))
-    startBuilding(name)
-    try {
-      const dir = await opfs.lodDir(pid)
-      return await withLodBuildsHeld(() =>
-        buildOnPool(
-          (pool, report) =>
-            workerBuildLod(
-              { parts, dir, name, pool },
-              {
-                onLog: (m, l, c) => log(m, l, c ?? 'Products'),
-                onProgress: (d, t, lbl, f) => report?.(d, t, lbl, f),
-              },
-            ),
-          { dir, name, report: { kind: 'build' } },
-          onProgress,
-        ),
-      )
-    } catch (err) {
-      if (isAbort(err)) throw err
-      log(`Level of detail failed: ${err?.message ?? err}`, 'warn', 'Products')
-      return null
-    } finally {
-      endBuilding(name)
-      release()
-    }
-  }
-
   // The octree a step reads: the cloud's, else the one of the build running in the
   // background (or one started now), waited for. Null when none can be built. A Cancel
   // during the wait throws, and the build goes on.
@@ -1195,7 +1158,6 @@ export function createCloudLod({
     importCopcCloud,
     extractCloudPoints,
     countRegion,
-    buildOctreeOfParts,
     withCloudPoints,
     holdCloudPoints,
     keepInOctree,

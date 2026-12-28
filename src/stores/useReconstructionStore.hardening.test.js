@@ -1115,7 +1115,7 @@ describe('saved depth maps whose files are gone', () => {
       ['gpuLoss', [{ at: Date.now(), vramBytes }]],
       ['leftGpu', ['device-lost', returns]],
     ]
-    let gives, lose, made
+    let gives, lose, made, asked
     beforeEach(() => {
       useImagesStore().images = eight.map((uuid) => ({
         id: uuid,
@@ -1134,28 +1134,35 @@ describe('saved depth maps whose files are gone', () => {
       gives = () => false // whether the browser gives a GPU when asked
       lose = () => null // the events of a lost device before a map, of (maps made, on the GPU)
       made = []
+      asked = 0
       const stops = new Set()
-      spies.push(
-        vi.spyOn(workers, 'depthGpuAgain').mockImplementation(async () => ({ gpu: gives(), maxTextureDim: null })),
-        vi.spyOn(workers, 'depthStop').mockImplementation(async (token) => void stops.add(token)),
-      )
-      // The stand-in: a map at a time, and no further one once it is told to stop.
+      spies.push(vi.spyOn(workers, 'depthStop').mockImplementation(async (token) => void stops.add(token)))
+      // The stand-in: a map at a time, and no further one once it is told to stop, or once it
+      // waits for a GPU and the browser gives one, which it asks between its maps.
       workers.computeDepthMaps.mockImplementation(async (input, { onEvent }) => {
         inputs.push(input)
         const refs = input.refs ?? input.images.map((_, i) => i)
         let gpu = input.settings.useGpu
+        let waits = !!input.awaitGpu
         let k = 0
         for (; k < refs.length && !stops.has(input.settings.ackToken); k++) {
+          if (waits && (asked++, gives())) {
+            onEvent('gpuBack', [{ maxTextureDim: null }])
+            break
+          }
           const lost = lose(made.length, gpu)
           if (lost) {
-            for (const [ev, args] of lost) onEvent(ev, args)
+            for (const [ev, args] of lost) {
+              onEvent(ev, args)
+              if (ev === 'leftGpu') waits = args[1]
+            }
             gpu = false
           }
           const { uuid } = input.images[refs[k]]
           made.push({ uuid, gpu })
           const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
           onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(pose), ...planes, gpu }])
-          // What the page does of an answer is done once the microtasks are.
+          // The other workers of a split pass go on meanwhile.
           await new Promise((resolve) => setImmediate(resolve))
         }
         const rest = k < refs.length && { rest: refs.slice(k) }
@@ -1166,7 +1173,7 @@ describe('saved depth maps whose files are gone', () => {
     const passes = () => inputs.map((i) => [i.settings.useGpu, i.refs, !!i.settings.gpu?.returned, !!i.geomFrom])
     const keys = () => notices().map((t) => t.detail.key)
 
-    it('asks for the GPU after each map, ends the pass once it has it and runs the rest there', async () => {
+    it('has the workers ask for the GPU between maps, ends the pass once one has it and runs the rest there', async () => {
       lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
       gives = () => made.length >= 3
       await store.computeDepthMaps(full)
@@ -1176,7 +1183,7 @@ describe('saved depth maps whose files are gone', () => {
         [true, undefined, true, true],
       ])
       expect(inputs[1].settings.gpu.vramBytes).toBe(150 * MiB)
-      expect(workers.depthGpuAgain).toHaveBeenCalledTimes(2)
+      expect(asked).toBe(2)
       expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back'])
       expect(lastLine()).toContain('14 maps computed on the GPU, 2 on the CPU')
       expect(journals.some((j) => j.gpuAway && j.vramLimit === 150 * MiB)).toBe(true)
@@ -1189,7 +1196,7 @@ describe('saved depth maps whose files are gone', () => {
       gives = () => made.length >= 3
       await store.computeDepthMaps(full)
       expect(inputs.slice(2).map((i) => i.settings.useGpu)).not.toContain(true)
-      expect(workers.depthGpuAgain).toHaveBeenCalledTimes(2)
+      expect(asked).toBe(2)
       expect(keys()).toEqual(['leftGpu.depth.message', 'leftGpu.depth.back', 'leftGpu.depth.message'])
       expect(lastLine()).toContain('2 maps computed on the GPU, 14 on the CPU')
     })

@@ -49,6 +49,7 @@ import {
   gpuBroken,
   fallback,
   leaveGpu,
+  gpuIsBack,
 } from './depthBackend.js'
 import { createDepthVram } from './depthVram.js'
 import { makeDepthMeasureOps } from './depthMeasure.js'
@@ -80,8 +81,8 @@ export function makeDenseOps({ rasterize }) {
     a.wake = null
   }
 
-  // The streamed runs that the page ends early (computeClient depthStop): they start no
-  // further map, and the page runs the rest, on the GPU that the run waited for.
+  // The streamed runs that the page ends early (computeClient depthStop), the other workers'
+  // of a split pass once one has its GPU again: they start no further map.
   const stopped = new Set()
   function depthStop([token]) {
     stopped.add(token)
@@ -98,9 +99,8 @@ export function makeDenseOps({ rasterize }) {
   // navigator.gpu with no adapter, and a worker's adapter can differ from the page's.
   // `gpu` false (Settings ▸ Compute): no device is made. `engine`: this worker's build, which
   // a kept measurement is for.
-  // `again`: a run that lost its device asks for one now (gpu/device.js).
-  async function depthBackend([{ gpu = true, again = false } = {}] = []) {
-    const state = gpu && isGpuAvailable() ? await ensureDevice({ again }) : null
+  async function depthBackend([{ gpu = true } = {}] = []) {
+    const state = gpu && isGpuAvailable() ? await ensureDevice() : null
     return {
       result: {
         gpu: !!state && !gpuBroken.has(state.device),
@@ -198,7 +198,7 @@ export function makeDenseOps({ rasterize }) {
 
     // WebGPU or the CPU, as the run asks with settings.useGpu (depthBackend.js);
     // `bk.backend` can still flip to WASM mid-run on a GPU error.
-    const bk = await chooseDepthBackend(settings, emit, input.leftGpu)
+    const bk = await chooseDepthBackend(settings, emit, input.leftGpu, input.awaitGpu)
     {
       const vs = resolveViewSelection(settings.viewSelection, !!bk.backend)
       emit('log', [
@@ -535,7 +535,8 @@ export function makeDenseOps({ rasterize }) {
         while (handingOver.length > extras.lag) await handingOver.shift()
         while (matching.length > 1) await matching.shift().catch(() => {}) // its chain reports it
         if (postError) throw postError
-        if (stopped.has(input.settings?.ackToken)) {
+        // A streamed run can end here: told to, or back on the GPU it waited for.
+        if (stopped.has(input.settings?.ackToken) || (streamMaps && (await gpuIsBack(bk, emit)))) {
           rest = order.slice(k)
           break
         }

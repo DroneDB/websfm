@@ -9,11 +9,14 @@ import initRecon from '../../wasm/reconstruction/reconstruction.js'
 // device. Helpers run the jobs here, each prior after the next map has
 // had the time of one turn of the event loop to reach its kernel call. Nothing in the run
 // waits for a timer, so the calls come in the same order on a busy computer.
-const gpu = { running: 0, losses: 0, seen: [], fail: null, retried: null }
+// A request made `again` (a run that waits for the GPU) is answered as `gpu.gives(n)` says of
+// the n-th.
+const gpu = { running: 0, losses: 0, seen: [], fail: null, retried: null, asks: 0, gives: () => false }
 const turn = () => new Promise((resolve) => setImmediate(resolve))
 vi.mock('../gpu/device.js', () => ({
   isGpuAvailable: () => true,
-  ensureDevice: async () => ({ device: { limits: { maxTextureDimension2D: 8192 } }, info: {} }),
+  ensureDevice: async ({ again } = {}) =>
+    again && !gpu.gives(++gpu.asks) ? null : { device: { limits: { maxTextureDimension2D: 8192 } }, info: {} },
 }))
 vi.mock('../gpu/depthMapGpu.js', async () => {
   const { computeDepthMap } = await import('../../core/sfm/reconstruction.js')
@@ -124,8 +127,8 @@ const sparse = () =>
     ),
   )
 
-async function run(fail, extra = {}) {
-  Object.assign(gpu, { running: 0, losses: 0, seen: [], fail })
+async function run(fail, extra = {}, input = {}) {
+  Object.assign(gpu, { running: 0, losses: 0, seen: [], fail, asks: 0 })
   const log = [],
     fallbacks = [],
     made = []
@@ -142,15 +145,16 @@ async function run(fail, extra = {}) {
     ...extra,
   }
   const events = []
-  const { result } = await makeDenseOps({ rasterize }).computeDepthMaps([{ images, sparse: sparse(), settings }], {
+  const args = [{ images, sparse: sparse(), settings, ...input }]
+  const { result } = await makeDenseOps({ rasterize }).computeDepthMaps(args, {
     emit: (ev, [a]) => {
       if (ev === 'log' || ev === 'fallback') log.push(a)
       if (ev === 'fallback') fallbacks.push(a)
       if (ev === 'map') made.push(a.gpu)
-      if (ev === 'leftGpu' || ev === 'cpuRate') events.push([ev, a])
+      if (ev === 'leftGpu' || ev === 'cpuRate' || ev === 'gpuBack') events.push([ev, a])
     },
   })
-  return { log, fallbacks, events, made, summary: result.summary }
+  return { log, fallbacks, events, made, summary: result.summary, rest: result.rest }
 }
 
 // Run `what` at the first call that starts while another is under way.
@@ -218,5 +222,26 @@ describe('computeDepthMaps with two maps in flight', () => {
     expect(summary.nMaps).toBe(7)
     expect(summary.gpuMaps).toBeGreaterThan(0)
     expect(summary.gpuMaps).toBeLessThan(5)
+  })
+})
+
+describe('computeDepthMaps of a run that waits for the GPU it lost', () => {
+  const back = ['gpuBack', { maxTextureDim: null }]
+
+  it('asks for it before each map, and ends there once it has it, naming the maps it left', async () => {
+    gpu.gives = (n) => n === 3
+    const { events, made, rest } = await run(null, { useGpu: false, streamMaps: true }, { awaitGpu: true })
+    expect([gpu.asks, made.length, rest.length]).toEqual([3, 2, 5])
+    expect(events).toContainEqual(back)
+  })
+
+  it('goes on on the CPU at a second loss soon after, and asks from then on', async () => {
+    gpu.gives = (n) => n === 2
+    const { fail } = atFirstPair(() => (gpu.losses++, (gpu.lossInfo = { reason: 'unknown' })))
+    const settings = { streamMaps: true, gpu: { vramBytes: 1024 ** 3, lastLossAt: Date.now() } }
+    const { events, made, rest } = await run(fail, settings)
+    expect(events.filter(([ev]) => ev !== 'cpuRate')).toEqual([['leftGpu', 'device-lost'], back])
+    expect(made).toContain(false)
+    expect(made.length + rest.length).toBe(7)
   })
 })

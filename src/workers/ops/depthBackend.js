@@ -24,12 +24,25 @@ export const depthThreads = (settings) =>
 export const fallback = (emit, text) => emit('fallback', [text, 'warn'])
 
 // The rest of the run goes on on the CPU; the page is told once, with the cause, and with
-// `returns` where the run goes back once the browser gives a GPU again.
+// `returns` where the run goes back once the browser gives a GPU again (gpuIsBack).
 export function leaveGpu(bk, cause, emit, returns = false) {
   bk.backend = undefined
   if (bk.left) return
   bk.left = cause
+  bk.waits = returns
   emit('leftGpu', [cause, returns])
+}
+
+// A run that waits for the GPU it lost asks the browser for one between its maps, with no
+// timer. It asks here, where the device is: a message would wait behind maps that keep the
+// worker busy for minutes each. → true once the browser gives one, which the page is told:
+// the pass ends there.
+export async function gpuIsBack(bk, emit) {
+  if (!bk.waits) return false
+  const state = await ensureDevice({ again: true })
+  if (!state || gpuBroken.has(state.device)) return false
+  emit('gpuBack', [{ maxTextureDim: state.limits?.maxTextureDimension2D ?? null }])
+  return true
 }
 
 // The backend a run starts on, logged: `backend` the GPU depth-map function or undefined
@@ -38,8 +51,8 @@ export function leaveGpu(bk, cause, emit, returns = false) {
 // changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
 // `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
 // `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
-// timed for the page.
-export async function chooseDepthBackend(settings, emit, leftGpu = null) {
+// timed for the page. `waits`: the run waits for the GPU it left (gpuIsBack).
+export async function chooseDepthBackend(settings, emit, leftGpu = null, waits = false) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
   const bk = {
     backend: undefined,
@@ -49,6 +62,7 @@ export async function chooseDepthBackend(settings, emit, leftGpu = null) {
     gpuMaps: 0,
     byGpu: 0,
     left: leftGpu,
+    waits,
     timed: false,
   }
   if (settings.useGpu) {

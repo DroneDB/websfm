@@ -35,7 +35,6 @@ import {
   computeDepthMaps as workerComputeDepthMaps,
   depthAck as workerDepthAck,
   depthBackend as workerDepthBackend,
-  depthGpuAgain as workerDepthGpuAgain,
   depthStop as workerDepthStop,
   measureDepthMaps as workerMeasureDepthMaps,
   POOL_SIZE,
@@ -1056,30 +1055,18 @@ export function createDepthRun({
         },
       })
       // After a second lost device (ops/depthVram.js) a run whose maps are saved waits on the
-      // CPU for the browser to give a GPU again: asked after each map, without a pause or a
-      // timer and one request at a time. Once it does, the workers end their pass after the
-      // maps under way, and the rest is a pass on the GPU.
+      // CPU for the browser to give a GPU again: its workers ask between their maps
+      // (ops/depthBackend.js gpuIsBack). Once one has it, they end their pass after the maps
+      // under way, and the rest is a pass on the GPU.
       let waiting = false
       let returned = false // it went back once: another loss keeps it on the CPU
-      let offered = null // the answer that had a GPU, not yet taken
-      let asking = null
+      let offered = null // what a worker said of the GPU it has again, not yet taken
       let endPass = null // ends the pass under way early
       const wait = (on) => {
         waiting = on
         if (on) journal.gpuAway = true
         else delete journal.gpuAway
         writer.touch(journal)
-      }
-      const askForGpu = () => {
-        if (!waiting || asking || offered) return
-        asking = workerDepthGpuAgain(0)
-          .then((answer) => {
-            if (!answer.gpu || !waiting) return
-            offered = answer
-            endPass?.()
-          })
-          .catch(() => {}) // a Cancel, which the run hears of by itself
-          .finally(() => (asking = null))
       }
       // The rest of the run on the GPU that is back: planned as at its start, within the limit
       // that the lost devices left. Where it does not fit that, the run stays on the CPU.
@@ -1150,6 +1137,11 @@ export function createDepthRun({
           leaving.leave(cause, { returns: again })
           if (again) wait(true)
         },
+        gpuBack: (answer) => {
+          if (!waiting) return
+          offered = answer
+          endPass?.()
+        },
         cpuRate: leaving.rate,
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
@@ -1212,7 +1204,7 @@ export function createDepthRun({
             { ...settings, region, gpu, streamMaps: !!run },
             withPhase(offset(nMaps - (rest?.length ?? nMaps)), phase),
             onMap,
-            { ...extra, leftGpu: left, ...(rest ? { refs: rest } : {}) },
+            { ...extra, leftGpu: left, ...(waiting && { awaitGpu: true }), ...(rest ? { refs: rest } : {}) },
             gpuEvents,
             // A run that can go back sends its sparse inputs again with each part.
             { keepInputs: !!run && !!asked.useGpu, onEnder: (end) => (endPass = end) },
@@ -1232,7 +1224,6 @@ export function createDepthRun({
                 takePreview(m)
                 const { gpu } = m // not `m`: the write must not keep the map's planes
                 run.add(m, (meta) => saved(meta, gpu)).finally(ack)
-                askForGpu()
               }
             : null,
         )
@@ -1319,7 +1310,6 @@ export function createDepthRun({
                     })
                     .finally(ack),
                 )
-                askForGpu()
               },
               { geomFrom: entries },
             )

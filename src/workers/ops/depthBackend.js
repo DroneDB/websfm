@@ -6,7 +6,7 @@
 import { startThreadPool } from '../../core/sfm/reconstruction.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
 import { computeDepthMapGPU, prepareDepthMapGPU } from '../gpu/depthMapGpu.js'
-import { depthMapForImage, geomDepthMapForImage } from '../../core/dense/mvs.js'
+import { checkFirstPassSize, depthMapForImage, geomDepthMapForImage } from '../../core/dense/mvs.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { msg } from '../../core/i18n/msg.js'
 
@@ -160,6 +160,8 @@ export async function depthMapOnBackend(bk, job) {
   let gpuFailed = false // this map failed on the GPU (gpuErrorOn)
   if (geomInputs) {
     const { ph, srcDepth } = await geomInputs()
+    // Before either kernel: planes of another size are no error of the GPU.
+    if (ph) checkFirstPassSize(ref, sources, ph, srcDepth)
     try {
       dm = ph ? await geomDepthMapForImage(ref, sources, sparsePos, ph, srcDepth, ds, gpuRan) : null
     } catch (err) {

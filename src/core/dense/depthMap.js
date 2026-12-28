@@ -647,6 +647,23 @@ export async function depthMapForImage(
   return { ...result, depthMin, depthMax, seeded, ...(gpuCheck ? { gpuCheck } : {}) }
 }
 
+/**
+ * Refuses the first-pass planes the geometric pass reads where they are of another size than
+ * this run's photos: `photo` for `ref`, `srcDepth[k]` for `sources[k]` (null: none). The
+ * kernels would leave a seed of another size out and read a source's depths by the wrong row.
+ */
+export function checkFirstPassSize(ref, sources, photo, srcDepth) {
+  const check = (what, px, w, h) => {
+    if (px === w * h) return
+    throw new Error(
+      `the saved depth map of ${what} has ${px.toLocaleString('en')} pixels, and this run works at ` +
+        `${w.toLocaleString('en')}×${h.toLocaleString('en')} px; build the depth maps again`,
+    )
+  }
+  check('a photo', photo.depth.length, ref.width, ref.height)
+  sources.forEach((s, k) => srcDepth[k] && check('a source photo', srcDepth[k].length, s.w, s.h))
+}
+
 // The geometric-consistency pass for one image (ACMP's last stage, Xu & Tao 2020; COLMAP's
 // geom_consistency): PatchMatch again at the working resolution from the image's finished
 // map, each source's cost raised by the forward–backward reprojection error through that

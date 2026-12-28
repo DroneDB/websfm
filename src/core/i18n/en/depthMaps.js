@@ -110,6 +110,11 @@ export default {
       'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
       '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',
   },
+  again: {
+    title: 'Depth maps start again',
+    message:
+      'The completed depth maps are {px, number} px, and that size does not fit in memory where the run goes on. All maps are computed again at a size that fits.',
+  },
   keep: {
     off: 'Off: every depth map is computed again.',
     none: 'No saved depth map can be kept (none yet, or their cameras or settings changed): all {n, number} are computed.',

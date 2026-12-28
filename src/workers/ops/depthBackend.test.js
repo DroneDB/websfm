@@ -2,22 +2,25 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // The kernels are stand-ins: a map on the "GPU" fails where the test says so.
 const calls = []
+const planes = { depth: new Float32Array(100), normals: null }
 // false, true (an error of its own) or the error the GPU map fails with.
 let gpuFails = () => false
-vi.mock('../../core/dense/mvs.js', () => ({
+vi.mock('../../core/dense/mvs.js', async (original) => ({
+  checkFirstPassSize: (await original()).checkFirstPassSize,
   depthMapForImage: vi.fn(async (ref, _s, _p, _ds, backend) => {
     calls.push({ img: ref.name, gpu: !!backend })
     const failure = backend && gpuFails(ref.name)
     if (failure) throw failure === true ? new Error('device hiccup') : failure
     return { ok: true }
   }),
-  geomDepthMapForImage: vi.fn(),
+  geomDepthMapForImage: vi.fn(async () => ({ ok: true })),
 }))
 vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: async () => ({}) }))
 vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDepthMapGPU: vi.fn() }))
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
 const { depthMapOnBackend } = await import('./depthBackend.js')
+const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
 async function runMaps(names, bk) {
   const lines = []
@@ -75,5 +78,34 @@ describe('depthMapOnBackend after a GPU error', () => {
     expect(calls.map((c) => `${c.img}${c.gpu ? 'G' : 'C'}`)).toEqual(['aG', 'bG', 'bC', 'cG', 'cC', 'dC'])
     expect(bk.backend).toBeUndefined()
     expect(lines.some((l) => /stays on the CPU/.test(l))).toBe(true)
+  })
+})
+
+describe('depthMapOnBackend in the geometric pass', () => {
+  const job = (ph, srcDepth) => ({
+    k: 1,
+    img: { name: 'a' },
+    ref: { name: 'a', width: 10, height: 10 },
+    sources: [{ w: 10, h: 10 }],
+    sparsePos: new Float64Array(0),
+    settingsFor: () => ({}),
+    logHooks: {},
+    geomInputs: async () => ({ ph, srcDepth }),
+    emit: () => {},
+  })
+  const larger = new Float32Array(121)
+  it.each([
+    ['its own first-pass planes', { ...planes, depth: larger }, [planes.depth]],
+    ["a source's depths", planes, [larger]],
+  ])('refuses %s of another size, on either backend, as no error of the GPU', async (_, ph, srcDepth) => {
+    for (const backend of ['gpu', undefined]) {
+      const bk = { backend, gpuFallbacks: 0, gpuMaps: 0 }
+      await expect(depthMapOnBackend(bk, job(ph, srcDepth))).rejects.toThrow(/this run works at 10×10 px/)
+      expect(bk.gpuFallbacks).toBe(0)
+    }
+    expect(geomDepthMapForImage).not.toHaveBeenCalled()
+    await depthMapOnBackend({ backend: 'gpu', gpuFallbacks: 0, gpuMaps: 0 }, job(planes, [null]))
+    expect(geomDepthMapForImage).toHaveBeenCalledTimes(1)
+    geomDepthMapForImage.mockClear()
   })
 })

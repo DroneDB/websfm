@@ -77,6 +77,9 @@ const SAME_ON_EVERY_WORKER = /^Depth maps: (backend = |GPU requested but no adap
 // by someone who looks up from other work; the log keeps the text.
 const NOTICE_MS = 60_000
 
+// Whether a stopped run in this phase still has maps to match.
+const hasMatching = (phase) => phase === 'pass1' || phase === 'pass2'
+
 const methodName = (method) =>
   method === 'full' ? 'Full (ACMH, planar prior, geometric pass)' : 'Fast (best-K, one pass)'
 
@@ -441,11 +444,14 @@ export function createDepthRun({
       // What a run of `method` on the GPU (`onGpu`) or the CPU resolves: `resolved`, the
       // settings it hands the worker, and `report()`, which says what was changed to fit.
       // The method: Full is ACMH + planar prior + geometric pass, Fast best-K in one pass.
-      // An explicit low-level choice (bench, console) still wins.
+      // An explicit low-level choice (bench, console) still wins. The maps of one run have one
+      // size: a continued run works at the one it began with, wherever it runs now (`fits`:
+      // whether that holds in the budget here).
       const planFor = (method, onGpu) => {
         const notes = []
         const resolved = {
           ...settings,
+          ...(journal?.maxDim > 0 && { maxDim: journal.maxDim }),
           sceneType,
           useGpu: onGpu,
           viewSelection: settings.viewSelection ?? (method === 'full' ? 'acmh' : 'bestk'),
@@ -516,6 +522,7 @@ export function createDepthRun({
           })
         }
         resolved.wasmPlanes = !!fit?.wasmPlanes
+        const fits = !fit || fit.proj.total <= (fit.wasmPlanes ? ramBudget : budget)
         if (resolved.wasmPlanes)
           notes.push(() =>
             log(
@@ -537,10 +544,9 @@ export function createDepthRun({
           // Each tile starts from its own random planes, so a map in tiles is not the map in one
           // piece. Nothing is said where every map is within one tile, or where a set size
           // does not fit in tiles either, which the worker's pre-flight refuses.
-          const fits = fit?.proj.total <= (fit?.wasmPlanes ? ramBudget : budget)
           const { maxDim, tilePx } = resolved
           notes.push(() => {
-            if (why.startsWith('too large') && fits && fit.proj.tiles > 0)
+            if (why.startsWith('too large') && fits && fit?.proj.tiles > 0)
               step.reduced(msg('memory.change.depthTiles'), plan(resolved.quality, Infinity, 0).proj.total)
             log(
               why === 'set to'
@@ -568,7 +574,7 @@ export function createDepthRun({
             resolved.maxDim = tex.maxDim
           }
         }
-        return { resolved, report: () => notes.forEach((note) => note()) }
+        return { resolved, fits, report: () => notes.forEach((note) => note()) }
       }
       // Each map's size of work: its working pixels and sources (core/dense/depthDecision.js).
       const mapWork = (maxDim) =>
@@ -675,8 +681,16 @@ export function createDepthRun({
         'info',
         'Dense',
       )
-      const { resolved, report } = planFor(method, onGpu)
-      report()
+      let plan = planFor(method, onGpu)
+      if (journal && !plan.fits && hasMatching(journal.phase)) {
+        const message = msg('depthMaps.again.message', { px: journal.maxDim })
+        log(`${render(msg('depthMaps.again.title'))}. ${render(message)}`, 'warn', 'Dense')
+        showToast(msg('depthMaps.again.title'), { detail: message, kind: 'info', ms: NOTICE_MS })
+        journal = null
+        plan = planFor(method, onGpu)
+      }
+      const { resolved } = plan
+      plan.report()
       settings = resolved
       const { mapsKey, kept } = keptFor(method, resolved)
       if (allKept({ kept })) return { unchanged: true }
@@ -772,6 +786,7 @@ export function createDepthRun({
           journal.done = kept.map((m) => ({ ...m }))
           journal.kept = kept.map((m) => m.uuid)
           journal.method = method
+          journal.maxDim = resolved.maxDim ?? null
         }
         writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,

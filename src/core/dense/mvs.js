@@ -33,6 +33,7 @@ export {
   seedDepthFromSparse,
   depthMapForImage,
   geomDepthMapForImage,
+  checkFirstPassSize,
   resolveViewSelection,
   filterDepthMap,
   filterDepthMapChunked,

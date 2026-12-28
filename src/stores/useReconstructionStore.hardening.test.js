@@ -466,6 +466,7 @@ describe('the idle workers a run ends', () => {
     const spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
       vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, maxTextureDim: 16384 }),
+      vi.spyOn(workers, 'measureDepthMaps').mockResolvedValue({ ms: 1000, done: true, failed: null, units: 1e9 }),
       vi.spyOn(workers, 'computeDepthMaps').mockImplementation(run),
     ]
     toasts.value = []
@@ -762,6 +763,12 @@ describe('saved depth maps whose files are gone', () => {
     for (const spy of spies) spy.mockRestore()
     vi.unstubAllGlobals()
   })
+  const planesOf = async (meta) => {
+    const [entry] = await opfs.loadDepthFiles('depth', [meta])
+    return Object.fromEntries(
+      await Promise.all(['depth', 'cost', 'rgb'].map(async (key) => [key, await entry.files[key].arrayBuffer()])),
+    )
+  }
   const removeMap = async (uuid) => {
     for (const key of ['depth', 'cost', 'rgb']) await opfs.removeProjectFile('depth', `depthmaps/${uuid}.${key}.bin`)
   }
@@ -859,5 +866,52 @@ describe('saved depth maps whose files are gone', () => {
     inputs.length = 0
     await store.computeDepthMaps({ ...stopped.settings, method: 'auto', useGpu: true }, null, { resume: stopped })
     expect(inputs[0].settings).toMatchObject({ useGpu: true, planarPrior: true })
+  })
+
+  // Within 2 GiB the maps of these photos fit at 3,150 px on the GPU and at 4,050 on the CPU.
+  describe('of a run continued on another processor or in less memory', () => {
+    const GiB = 1024 ** 3
+    const within = (useGpu, gib) => ({
+      ...settings,
+      maxDim: null,
+      quality: 'ultra',
+      method: 'full',
+      useGpu,
+      memBudgetBytes: gib * GiB,
+      ramBudgetBytes: gib * GiB,
+    })
+    it.each([
+      // [case, phase, the run that stopped, the run that continues it, the maps it computes, whether it says why]
+      ['of the GPU on the CPU, keep their size', 'pass1', [true, 2], [false, 2], [[2], uuids], false],
+      ['of the GPU on the CPU, in the second pass', 'pass2', [true, 2], [false, 2], [[1, 2]], false],
+      ['too large for the GPU, are all made again', 'pass2', [false, 2], [true, 2], [uuids, uuids], true],
+      ['too large for a lower budget, are all made again', 'pass1', [true, 2], [true, 1], [uuids, uuids], true],
+      ['with nothing left to compute, fit anywhere', 'promote', [false, 2], [true, 0.5], [], false],
+    ])('%s', async (_, phase, was, now, passes, said) => {
+      const images = useImagesStore()
+      images.images = images.images.map((im) => ({ ...im, meta: { width: 8000, height: 6000 } }))
+      await store.computeDepthMaps(within(...was))
+      const size = inputs[0].settings.maxDim
+      const metas = structuredClone(store.depthMapsMeta)
+      const done = { pass1: metas.slice(0, 2), pass2: metas.slice(0, 1), promote: [] }[phase]
+      const stopped = { ...structuredClone(journals.find((j) => j.phase === phase)), done, metas }
+      // The planes of a pass that was under way, staged.
+      for (const m of phase === 'pass1' ? [] : metas)
+        await opfs.saveStagedDepthPlane('depth', m.uuid, await planesOf(m))
+      await opfs.removeProjectFile('depth', 'depthmaps/index.json')
+      inputs.length = 0
+      toasts.value = []
+
+      await store.computeDepthMaps(within(...now), null, { resume: stopped })
+      const refs = (i) => (i.refs ? i.refs : uuids)
+      expect(inputs.map(refs)).toEqual(passes)
+      const sizes = new Set(inputs.map((i) => i.settings.maxDim))
+      if (said) {
+        expect(sizes.size).toBe(1)
+        expect([...sizes][0]).toBeLessThan(size)
+      } else if (passes.length) expect([...sizes]).toEqual([size])
+      expect(notices().some((t) => t.detail.key === 'depthMaps.again.message')).toBe(said)
+      expect(store.depthMapCount).toBe(3)
+    })
   })
 })

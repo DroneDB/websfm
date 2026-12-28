@@ -110,6 +110,11 @@ export default {
       'Abbrechen behält die fertigen Karten, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.' +
       '{method, select, full { Ein Wechsel zur Methode Fast beginnt wieder bei null.} other {}}',
   },
+  again: {
+    title: 'Die Tiefenkarten beginnen von vorn',
+    message:
+      'Die fertigen Tiefenkarten haben {px, number} px, und diese Größe passt dort nicht in den Speicher, wo der Lauf weitergeht. Alle Karten werden in einer passenden Größe neu gerechnet.',
+  },
   keep: {
     off: 'Aus: Jede Tiefenkarte wird neu gerechnet.',
     none: 'Keine gespeicherte Tiefenkarte kann behalten werden (noch keine, oder ihre Kameras oder Einstellungen haben sich geändert): Alle {n, number} werden gerechnet.',

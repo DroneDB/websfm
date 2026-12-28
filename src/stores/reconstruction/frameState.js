@@ -1,4 +1,4 @@
-// The reconstruction store's frame state that is not a fit: the REGION box
+// The reconstruction store's frame state that is not a fit: the REGION, a box or a polygon
 // (Tools ▸ Model ▾ ▸ Region, core/products/region.js) and the user ORIENTATION of
 // the local frame (Tools ▸ Model ▾ ▸ Orient model, core/products/orientation.js),
 // both stamped with the main sparse model and carried over by a model edit; and the
@@ -7,8 +7,10 @@
 // Moved verbatim from the store: what it shares comes in by name; names the store
 // defines further down come in late (late.js).
 
-import { ref, computed } from 'vue'
-import { normalizeRegion, regionStatus, regionMask } from '../../core/products/region.js'
+import { ref, computed, toRaw } from 'vue'
+import { normalizeRegion, regionStatus, regionMask, regionCopy, polygonHeights } from '../../core/products/region.js'
+import { flightArea, SUGGEST_AREA_RATIO } from '../../core/products/flightArea.js'
+import { sceneUpFromCameras } from '../../core/products/projection.js'
 import { selectPoints } from '../../core/products/cloudEdit.js'
 import { normalizeOrientation, orientationStatus, orientationBasis } from '../../core/products/orientation.js'
 import { editCommand } from '../../core/help/consoleEdits.js'
@@ -16,31 +18,84 @@ import { makeView, nextViewName, renameView, viewName, viewStale } from '../../c
 
 export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
   // The reconstruction REGION (Tools ▸ Model ▾ ▸ Region, core/products/region.js):
-  // a model-frame box that bounds depth maps, fusion, mesh and DEM input. Stamped
-  // with the main sparse model; a stale region is ignored, never reinterpreted.
+  // a model-frame box or polygon that bounds depth maps, fusion, mesh and DEM input.
+  // Stamped with the main sparse model; a stale region is ignored, never reinterpreted.
   // Persisted in reconstruction.json; absent ⇒ none. Not cleared by a rebuild —
   // the stamp makes it stale, so the user can see it and refit it.
   const region = ref(null)
   const regionState = computed(() => regionStatus(region.value, mainSparseCloud.value))
-  // The box to apply to a run right now, or null (none / stale / invalid).
+  // The region to apply to a run right now, or null (none / stale / invalid).
   function activeRegion() {
     return regionState.value.active ? normalizeRegion(region.value) : null
   }
-  function setRegion({ min, max }) {
+  // `shape`: a box { min, max } or { polygon: { up, ring, heights? } }, whose heights are
+  // fitted to the sparse points where it has none. `command`: the console line of a
+  // polygon set by one, else the line opens the tool that draws it.
+  function setRegion(shape, command = 'set-region') {
     const c = mainSparseCloud.value
-    const next = normalizeRegion({ min, max, sourceStamp: c ? { id: c.id, createdAt: c.createdAt ?? null } : null })
-    if (!next || !c) return false
+    if (!c) return false
+    let { polygon } = shape
+    if (polygon && !polygon.heights) {
+      const heights = polygonHeights(toRaw(c.points).pos.subarray(0, 3 * c.points.length), polygon)
+      polygon = { ...polygon, heights }
+    }
+    const next = normalizeRegion({
+      ...(polygon ? { polygon } : { min: shape.min, max: shape.max }),
+      sourceStamp: { id: c.id, createdAt: c.createdAt ?? null },
+    })
+    if (!next) return false
     region.value = next
     const f = (v) => v.map((x) => x.toPrecision(5)).join(', ')
-    log(`Region set: [${f(next.min)}] – [${f(next.max)}]`, 'info', 'Sparse', {
-      channel: 'activity',
-      command: editCommand(
-        'region set',
-        [...next.min, ...next.max].map((v) => +Number(v).toPrecision(6)),
-      ),
-    })
+    if (next.polygon)
+      log(
+        `Region set: a polygon with ${next.polygon.ring.length} corners, heights [${f(next.polygon.heights)}]`,
+        'info',
+        'Sparse',
+        { channel: 'activity', command },
+      )
+    else
+      log(`Region set: [${f(next.min)}] – [${f(next.max)}]`, 'info', 'Sparse', {
+        channel: 'activity',
+        command: editCommand(
+          'region set',
+          [...next.min, ...next.max].map((v) => +Number(v).toPrecision(6)),
+        ),
+      })
     save()
     return true
+  }
+  // The model's vertical, as products take it: the georeference's, else the user's
+  // orientation, else what the cameras say.
+  function modelUp() {
+    const g = validGeoref.value
+    if (g?.sim?.R) return [...g.sim.R[2]]
+    const basis = activeOrientationBasis()
+    if (basis) return [...basis.up]
+    const c = mainSparseCloud.value
+    return c ? sceneUpFromCameras([...toRaw(c.cameras).values()]).up : null
+  }
+  // The flight's area (core/products/flightArea.js), read once per model and vertical.
+  let flight = { key: null, value: null }
+  function areaOfFlight() {
+    const c = mainSparseCloud.value
+    const up = c && modelUp()
+    if (!up) return null
+    const key = `${c.id}:${c.createdAt}:${up.join(',')}`
+    if (flight.key !== key)
+      flight = { key, value: flightArea({ cameras: toRaw(c.cameras), points: toRaw(c.points), up }) }
+    return flight.value
+  }
+  /** Set the Region to the outline of the flight with its margin. */
+  function setRegionFromFlight() {
+    const area = areaOfFlight()
+    return area ? setRegion({ polygon: area.polygon }, editCommand('region outline')) : false
+  }
+  // How many times the ground inside the flight's area the photos see, where that is much
+  // more and no region applies; else null. An area of interest is then worth offering.
+  function areaSuggestion() {
+    if (activeRegion()) return null
+    const ratio = areaOfFlight()?.seenRatio
+    return ratio >= SUGGEST_AREA_RATIO ? ratio : null
   }
   // A copy of a flat cloud ({ count, pos, col?, nrm? }) cut to the active region,
   // or null when no region applies — the region is model-frame data, so an
@@ -62,7 +117,7 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     if (r) log('Limited to the region', 'info', 'Dense')
     else if (regionState.value.reason === 'stale')
       log('The region was drawn on an older model and is ignored — set it again to use it', 'warn', 'Sparse')
-    return { ...settings, region: r ? { min: r.min, max: r.max } : null }
+    return { ...settings, region: r ? regionCopy(r) : null }
   }
   // The user ORIENTATION of the local frame (Tools ▸ Model ▾ ▸ Orient model,
   // core/products/orientation.js). Like scale, it lives in the frame, never in the
@@ -191,6 +246,10 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     regionState,
     activeRegion,
     setRegion,
+    setRegionFromFlight,
+    areaSuggestion,
+    areaOfFlight,
+    modelUp,
     clipToRegion,
     withRegion,
     orientation,

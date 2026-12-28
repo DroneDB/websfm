@@ -132,6 +132,10 @@ export const useReconstructionStore = registerProjectStore(
       regionState,
       activeRegion,
       setRegion,
+      setRegionFromFlight,
+      areaSuggestion,
+      areaOfFlight,
+      modelUp,
       clipToRegion,
       withRegion,
       orientation,
@@ -706,6 +710,7 @@ export const useReconstructionStore = registerProjectStore(
       textureForMesh,
       withRegion,
       activeRegion,
+      areaSuggestion,
       // Created just below; resolved when a mesh run starts.
       withLodBuildsHeld: (...args) => withLodBuildsHeld(...args),
     })
@@ -1058,6 +1063,10 @@ export const useReconstructionStore = registerProjectStore(
       region,
       regionState,
       setRegion,
+      setRegionFromFlight,
+      areaSuggestion,
+      areaOfFlight,
+      modelUp,
       clearRegion,
       // Tools ▸ Model ▾ ▸ Orient model (core/products/orientation.js).
       orientation,

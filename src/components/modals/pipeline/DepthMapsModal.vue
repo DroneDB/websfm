@@ -11,6 +11,7 @@ import RunTimeHint from '../ui/RunTimeHint.vue'
 import { provideStepLayout } from '../../../composables/useStepLayout.js'
 import PresetCards from '../ui/PresetCards.vue'
 import FieldHelp from '../../guide/FieldHelp.vue'
+import AreaSuggestion from './AreaSuggestion.vue'
 import { useComputeSettings } from '../../../composables/useComputeSettings.js'
 import { browserCaps } from '../../../utils/browserCaps.js'
 import { useDatasetRecommendations } from '../../../composables/useDatasetRecommendations.js'
@@ -39,7 +40,7 @@ const props = defineProps({
   savedMapsKey: { type: Object, default: null },
   cameraKeys: { type: Object, default: () => ({}) },
   model: { type: Object, default: null },
-  // The region a run would apply ({ min, max }, or null).
+  // The region a run would apply ({ min, max, polygon? }, or null).
   region: { type: Object, default: null },
   // Settings to open on over the last run's (a detail offered for this computer), or null.
   prefill: { type: Object, default: null },
@@ -184,6 +185,7 @@ function run() {
     <template #actions>
       <SettingsPresetsMenu :dialog="dialog" />
     </template>
+    <AreaSuggestion />
     <!-- Cards, not a select: no value/default on the FieldHelp (the Guide marker's default shows). -->
     <div class="field-label">
       <FieldHelp op="depth-maps" param="quality">{{ t('depthMaps.quality.label') }}</FieldHelp>

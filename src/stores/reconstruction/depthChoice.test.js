@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { chooseDepthRun } from './depthChoice.js'
+import { chooseDepthRun, expectedDepthMethod } from './depthChoice.js'
+import * as workers from '../../workers/computeClient.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
 
@@ -123,6 +124,24 @@ describe('chooseDepthRun', () => {
     const read = await chooseDepthRun(ask)
     expect([read.method, read.backend, read.reason]).toEqual(['full', GPU, REASONS.noProfile])
     expect((await choose({ selected, rates: { gpu: 1000 } })).measured).toEqual(['full gpu'])
+  })
+
+  it.each([
+    ['photos that fit', 2000, 'full'],
+    ['photos that fit in no tile', 8, 'fast'],
+  ])('expects before the run what Auto takes for the memory of the GPU: %s', async (_, mib, method) => {
+    const spies = [
+      vi.spyOn(workers, 'depthBackend').mockResolvedValue({ gpu: true, engine: `e${build}` }),
+      vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: `e${build}` }),
+      vi.spyOn(workers, 'gpuProbeVram'),
+    ]
+    const ask = { useGpu: true, sizes: [{ width: 4000, height: 3000 }], settings: { quality: 'medium' } }
+    // Nothing is measured for it.
+    expect(await expectedDepthMethod(ask)).toBe('full')
+    setTuningOverride('compute', ['gpuVramMiB'], mib)
+    expect(await expectedDepthMethod(ask)).toBe(method)
+    expect(workers.gpuProbeVram).not.toHaveBeenCalled()
+    for (const spy of spies) spy.mockRestore()
   })
 
   it('gives a processor that passed the time limit a bound, not a rate', async () => {

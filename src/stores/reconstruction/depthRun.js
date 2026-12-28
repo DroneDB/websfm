@@ -583,8 +583,8 @@ export function createDepthRun({
         })
       const lanesOf = (resolved) =>
         resolved.useGpu ? 1 : cpuDepthWorkers(inputImages, inputImages.length, resolved).workers
-      const workOf = (method) => {
-        const { resolved } = planFor(method, useGpu)
+      const workOf = (method, onGpu) => {
+        const { resolved } = planFor(method, onGpu)
         const maps = mapWork(resolved.maxDim)
         const cpuLanes = lanesOf({ ...resolved, useGpu: false })
         const settingsOfWork = {
@@ -629,7 +629,7 @@ export function createDepthRun({
           selected,
           useGpu: canGpu,
           info,
-          work: workOf,
+          work: (method) => workOf(method, canGpu),
           measure,
           onMeasure: () => onProgress?.(0, inputImages.length, msg('progress.label.timingMaps'), 0),
           slowGpuMs: settings.gpuProbeMs,
@@ -681,34 +681,39 @@ export function createDepthRun({
           throw userError(message)
         }
       }
+      // The pre-flight of the pass, of `passes` (each the indices of its maps), that comes
+      // nearest to its limit or passes it: what the worker refuses it by.
+      const tightestPass = (passes, settings, onGpu) =>
+        passes
+          .filter((maps) => maps.length)
+          .map((maps) => {
+            const { uses } = depthRunOrderFor(
+              inputImages,
+              maps.map((i) => usesInOrder[i]),
+            )
+            return depthPreflight({ images: inputImages, uses, nMaps: maps.length, settings, onGpu })
+          })
+          .reduce((a, b) => (a.need / a.available >= b.need / b.available ? a : b), {
+            over: false,
+            need: 0,
+            available: 1,
+          })
+      const mapsWithout = (...sets) => inputImages.flatMap((im, i) => (sets.some((s) => s.has(im.uuid)) ? [] : [i]))
       // Where the maps that a stopped run still has to compute fit at its size, by what the
       // worker refuses a pass by: { gpu, cpu, refusal }. A continued run never changes the size
       // and drops no map: where it fits nowhere it is refused, before anything is changed.
       const roomForRest = (method) => {
         const saved = new Set(journal.done.map((m) => m.uuid)),
           final = new Set(journal.kept)
-        const without = (...sets) => inputImages.flatMap((im, i) => (sets.some((s) => s.has(im.uuid)) ? [] : [i]))
-        // Each pass that is left, as the indices of its maps.
         const passes = [
-          without(saved, final),
-          ...(journal.phase === 'pass1' && method === 'full' ? [without(final)] : []),
+          mapsWithout(saved, final),
+          ...(journal.phase === 'pass1' && method === 'full' ? [mapsWithout(final)] : []),
         ]
         const worst = (onGpu) => {
-          const settings = { ...planFor(method, onGpu).resolved, streamMaps: true }
-          return passes
-            .filter((maps) => maps.length)
-            .map((maps) => {
-              const { uses } = depthRunOrderFor(
-                inputImages,
-                maps.map((i) => usesInOrder[i]),
-              )
-              return depthPreflight({ images: inputImages, uses, nMaps: maps.length, settings, onGpu })
-            })
-            .reduce((a, b) => (a.need / a.available >= b.need / b.available ? a : b), {
-              over: false,
-              need: 0,
-              available: 1,
-            })
+          const { resolved } = planFor(method, onGpu)
+          // The GPU's texture side can lower the size (planFor): then the run does not fit there.
+          if (journal.maxDim > 0 && resolved.maxDim !== journal.maxDim) return { over: true, need: Infinity }
+          return tightestPass(passes, { ...resolved, streamMaps: true }, onGpu)
         }
         const gpu = useGpu ? worst(true) : null,
           cpu = worst(false)
@@ -745,6 +750,16 @@ export function createDepthRun({
       settings = resolved
       const { mapsKey, kept } = keptFor(method, resolved)
       if (allKept({ kept })) return { unchanged: true }
+      // A new run replaces the saved index and a stopped run's journal: one that the worker
+      // would refuse is refused here, before that.
+      if (!journal && isPersisting()) {
+        const { over, need, available } = tightestPass(
+          [mapsWithout(new Set(kept.map((m) => m.uuid)))],
+          { ...resolved, streamMaps: true },
+          onGpu,
+        )
+        if (over) throw step.refusal(need, 'depth', available)
+      }
       if (kept.length)
         log(
           `${pluralize(kept.length, 'depth map')} of ${inputImages.length} kept (cameras and settings unchanged); ` +

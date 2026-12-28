@@ -732,6 +732,7 @@ describe('saved depth maps whose files are gone', () => {
     inputs = []
     leaveGpu = null
     worker.gpu = true
+    worker.maxTextureDim = null
     const save = opfs.saveRunJournal
     spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
@@ -739,6 +740,7 @@ describe('saved depth maps whose files are gone', () => {
       vi.spyOn(workers, 'depthBackend').mockImplementation(async (_, { gpu }) => ({
         gpu: gpu && worker.gpu,
         engine: 'e',
+        maxTextureDim: worker.maxTextureDim,
       })),
       vi.spyOn(workers, 'measureDepthMaps').mockImplementation(async ({ processor }) => ({
         ms: 1000,
@@ -927,9 +929,9 @@ describe('saved depth maps whose files are gone', () => {
       ramBudgetBytes: gib * GiB,
     })
     // A run of `was` stopped in `phase` with some of its maps. → its journal and working size.
-    const stop = async (was, phase) => {
+    const stop = async (was, phase, meta = { width: 8000, height: 6000 }) => {
       const images = useImagesStore()
-      images.images = images.images.map((im) => ({ ...im, meta: { width: 8000, height: 6000 } }))
+      images.images = images.images.map((im) => ({ ...im, meta }))
       await store.computeDepthMaps(within(...was))
       const size = inputs[0].settings.maxDim
       const metas = structuredClone(store.depthMapsMeta)
@@ -974,6 +976,33 @@ describe('saved depth maps whose files are gone', () => {
       expect(await opfs.loadDepthFiles('depth', stopped.metas)).toHaveLength(3)
       const { detail } = toasts.value.find((t) => t.kind === 'error')
       expect(detail.params).toMatchObject({ remedy: { key: 'memory.remedy.depthContinue' }, available: '512 MB' })
+    })
+
+    it('go on on the CPU where the GPU would take them at another size', async () => {
+      // The largest photo of the project, which this model leaves out, is past the texture side.
+      const { stopped } = await stop([false, 64, 9000], 'pass1', { width: 8000, height: 4000 })
+      const images = useImagesStore()
+      images.images = [
+        ...images.images,
+        { ...images.images[0], id: 'x', uuid: 'x', meta: { width: 10_000, height: 7500 } },
+      ]
+      worker.maxTextureDim = 8192
+      await store.computeDepthMaps(within(true, 64, 9000), null, { resume: stopped })
+      expect(inputs.map((i) => [i.settings.maxDim, i.settings.useGpu])).toEqual(Array(2).fill([9000, false]))
+    })
+
+    it('a new run that cannot start leaves the saved maps, and what a stopped run had', async () => {
+      const { stopped } = await stop([true, 2], 'pass1')
+      const index = { maps: stopped.metas }
+      await opfs.commitDepthIndex('depth', index)
+      await store.computeDepthMaps(within(true, 0.5, 3000))
+      expect([inputs.length, journals.length, store.reconStatus]).toEqual([0, 0, 'error'])
+      expect(await opfs.loadDepthIndex('depth')).toEqual(index)
+      expect(await opfs.loadDepthFiles('depth', stopped.metas)).toHaveLength(3)
+      expect(await opfs.loadRunJournals('depth')).toEqual([stopped])
+      expect(store.depthMapsMeta).toHaveLength(3)
+      const { detail } = toasts.value.find((t) => t.kind === 'error')
+      expect(detail.params.remedy.key).toBe('memory.remedy.depth')
     })
 
     // The stand-in's maps are 2×1 px: photos of 4×2 at a working size of 2 px.

@@ -164,8 +164,9 @@ export function makeDenseOps({ rasterize }) {
     // that image's source count (clamp(ceil(nSources/2),1,4)) rather than a fixed 3.
     const autoBestKMode = !(bestK > 0)
     // Tiles (core/dense/depthMap.js planDepthRun, set by the store): a map past the GPU's
-    // texture side or its share of the budget runs tile by tile. A map past the tab's buffer share (planDepthRun): its tiled planes in this worker's
-    // wasm memory and its finished planes in shared memory, outside the pool.
+    // texture side or its share of the budget runs tile by tile. A map past the tab's
+    // buffer share has its tiled planes in this worker's wasm memory and its finished
+    // planes in shared memory, outside the pool.
     const { tilePx, wasmPlanes } = depthTiling(settings)
 
     const t0 = performance.now()

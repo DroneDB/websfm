@@ -1929,8 +1929,13 @@ export const COMPUTE_TUNING = {
   // it decides about is below a tenth of the texture step, so a run that stays on the slower
   // one loses little.
   switchMargin: 0.7,
-  // What measuring the two processors costs, at most (seconds). A run that could not win this
-  // much is not measured and uses the graphics card. A larger value measures fewer runs.
+  // What measuring the two processors is taken to cost (seconds). A run that could not win
+  // this much is not measured and uses the graphics card. A larger value measures fewer runs.
+  //
+  // It is what the device, its pipelines and the first views take, about the same for each
+  // mesh. The CPU's views grow with the faces: one for each worker, and up to two more only
+  // where the first ones do not show it as far too slow. measureLimitS ends what takes longer, but a
+  // CPU view that has started is always finished.
   measureCostS: 1,
   // Runs a step on one processor, whatever its speed: auto, gpu, cpu, or both with a
   // fixed share. For comparing them.

@@ -23,7 +23,7 @@
 // `budget` = { freeRamBytes, forced: null | 'webgpu' | 'wasm' | 'both', gpuShare }: the
 // forced processor, and the GPU's share of a forced split.
 
-import { entriesOf, nearestTo } from './machineProfile.js'
+import { chosenFor, entriesOf, nearestTo } from './machineProfile.js'
 import { COMPUTE_TUNING } from './tuning.js'
 
 export const GPU = 'webgpu'
@@ -102,6 +102,20 @@ const gpuTooSmall = (work, gpu) =>
 
 const FASTER = { [GPU]: REASONS.gpuFaster, [CPU]: REASONS.cpuFaster }
 
+/** Whether a decision came from the rates of the two processors, and not from a limit. */
+export const isByRates = ({ reason }) =>
+  [REASONS.gpuFaster, REASONS.cpuFaster, REASONS.equalRates, REASONS.withinMargin].includes(reason)
+
+/**
+ * The rate from which that of the CPU can matter beside a GPU of rate `gpu`: under it the GPU
+ * is what decide() returns for each work that takes these rates, also where the CPU was chosen
+ * before and where a unit costs the CPU `remeasureFactor` times less than here.
+ */
+export function leastCpuRate(work, gpu) {
+  const margin = work.equalResults ? 0 : (work.switchMargin ?? COMPUTE_TUNING.switchMargin)
+  return gpu / (1 + margin) / (work.remeasureFactor ?? COMPUTE_TUNING.remeasureFactor)
+}
+
 // → [backend, reason] for the rates of the two processors. Where their results differ, the
 // same project must not get another one because a measurement scattered: the processor chosen
 // before for such work (at first the GPU) stays while the other is not faster by the margin.
@@ -110,7 +124,7 @@ function fasterOf({ gpu, cpu }, step, work, profile) {
   let stay = CPU,
     margin = 0
   if (!work.equalResults) {
-    stay = nearestTo(work, profile?.chosen?.[step] ?? [], work.remeasureFactor)?.backend === CPU ? CPU : GPU
+    stay = chosenFor(profile, step, work) === CPU ? CPU : GPU
     margin = work.switchMargin ?? COMPUTE_TUNING.switchMargin
   }
   const other = stay === CPU ? GPU : CPU

@@ -14,6 +14,7 @@ vi.mock('../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async () 
 
 const KEY = 'websfm.compute.machineProfile'
 const WORK = { units: 100, unitCost: { gpu: 1, cpu: 1e6 }, workers: 8, equalResults: false, split: false }
+const SMALLER = { unitCost: { gpu: 1, cpu: 6e5 } }
 const LARGE = { unitCost: { gpu: 1, cpu: 5e6 } }
 const kept = () => JSON.parse(at.kept.get(KEY) ?? 'null')?.rates.texture ?? null
 
@@ -35,6 +36,7 @@ beforeEach(() => {
 
 describe('planStep', () => {
   const cpuFaster = { gpu: 4, cpu: 100 }
+  const nearly = { gpu: 100, cpu: 150 } // (inside the margin; for SMALLER the CPU makes 250)
   it.each([
     // [name, the runs before (each one's plan), this run, its decision, whether it measures]
     ['nothing kept: measures, and follows it at once', [], { rates: cpuFaster }, [CPU, REASONS.cpuFaster], true],
@@ -64,6 +66,34 @@ describe('planStep', () => {
       'another build, a GPU a little faster: stays on what was chosen',
       [{ rates: cpuFaster }],
       { engine: 'e2', rates: { gpu: 120, cpu: 100 } },
+      [CPU, REASONS.withinMargin],
+      true,
+    ],
+    [
+      'a run on another adapter between the two: the first one keeps what was chosen',
+      [{ rates: cpuFaster }, { architecture: 'b', rates: { gpu: 120, cpu: 100 } }],
+      { rates: { gpu: 120, cpu: 100 } },
+      [CPU, REASONS.withinMargin],
+      true,
+    ],
+    [
+      'a smaller mesh measured since, with another choice: keeps its own',
+      [{ rates: nearly }, { engine: 'e2', work: SMALLER, rates: { gpu: 100, cpu: 250 } }],
+      { engine: 'e2' },
+      [GPU, REASONS.withinMargin],
+      false,
+    ],
+    [
+      'the same size measured with fewer workers since, with another choice: keeps its own',
+      [{ rates: nearly }, { work: { workers: 5 }, rates: { gpu: 100, cpu: 250 } }],
+      {},
+      [GPU, REASONS.withinMargin],
+      false,
+    ],
+    [
+      'chosen by the rates of a larger mesh: stays on it when measured itself',
+      [{ rates: nearly }, { work: SMALLER }],
+      { engine: 'e2', work: SMALLER, rates: { gpu: 165, cpu: 100 } },
       [CPU, REASONS.withinMargin],
       true,
     ],

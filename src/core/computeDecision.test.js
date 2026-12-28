@@ -7,12 +7,15 @@ import {
   chooseDepthMethod,
   decide,
   decideAfterCheck,
+  leastCpuRate,
   measuringPays,
   onGpuUnit,
 } from './computeDecision.js'
 
 const WORK = { units: 100 }
 const rates = (gpu, cpu, extra = {}) => ({ rates: { texture: { gpu, cpu, ...extra } } })
+
+const chose = (entry) => ({ key: 'v|a|b|e', chosen: { 'v|a': { texture: [entry] } } })
 
 describe('decide', () => {
   it.each([
@@ -41,21 +44,21 @@ describe('decide', () => {
     [
       'chosen before: the CPU, and a GPU a little faster',
       { split: false },
-      { ...rates(169, 100), chosen: { texture: [{ backend: CPU }] } },
+      { ...rates(169, 100), ...chose({ backend: CPU }) },
       {},
       { backend: CPU, reason: REASONS.withinMargin },
     ],
     [
       'chosen before: the CPU, and a GPU clearly faster',
       { split: false },
-      { ...rates(171, 100), chosen: { texture: [{ backend: CPU }] } },
+      { ...rates(171, 100), ...chose({ backend: CPU }) },
       {},
       { backend: GPU, reason: REASONS.gpuFaster },
     ],
     [
       'chosen before for a much larger mesh',
       { split: false, unitCost: { gpu: 1, cpu: 1 } },
-      { ...rates(100, 150), chosen: { texture: [{ backend: CPU, unitCost: { gpu: 1, cpu: 3 } }] } },
+      { ...rates(100, 150), ...chose({ backend: CPU, unitCost: { gpu: 1, cpu: 3 } }) },
       {},
       { backend: GPU, reason: REASONS.withinMargin },
     ],
@@ -266,6 +269,21 @@ describe('measuringPays', () => {
     ['a step that knows no slow rate', { units: 1 }, true],
   ])('%s', (_, work, pays) => {
     expect(measuringPays(work)).toBe(pays)
+  })
+})
+
+describe('leastCpuRate', () => {
+  it.each([
+    ['results that differ', { split: false }],
+    ['equal results', { split: false, equalResults: true }],
+  ])('is where the CPU chosen before ends for the smallest mesh with these rates: %s', (_, more) => {
+    const mesh = (cpu) => ({ ...WORK, ...more, unitCost: { gpu: 1, cpu } })
+    const least = leastCpuRate(mesh(2), 100)
+    const backendAt = (cpu) => {
+      const profile = { ...chose({ backend: CPU, ...mesh(1) }), ...rates(100, cpu, mesh(2)) }
+      return decide('texture', mesh(1), profile).backend
+    }
+    expect([0.99, 1.01].map((f) => backendAt(f * least))).toEqual([GPU, CPU])
   })
 })
 

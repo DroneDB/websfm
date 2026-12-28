@@ -328,13 +328,12 @@ function nearOf(geom) {
 //
 // Before use(), the two can be timed on the first views of the share, together with the
 // other workers: timeStart(side, limitMs) makes everything ready and the first view, which
-// builds the GPU's pipelines and compiles the CPU's code, timeRun(side) the TIMED_VIEWS after
-// it. Both → timeUnit's result with how many views it is for (`units`), under one time limit
-// from the start of timeStart: a device that takes long to come has used up its time like
-// one that takes long to draw. The run takes the z-buffers that this made, so the measuring
-// adds only those of the processor that is not chosen. (They are the memory that the photo
-// images take later: nothing else of a view is there yet.)
-const TIMED_VIEWS = 2
+// builds the GPU's pipelines and compiles the CPU's code, each timeRun(side) the view after.
+// Both → timeUnit's result, under one time limit from the start of timeStart: a device that
+// takes long to come has used up its time like one that takes long to draw. The run takes the
+// z-buffers that this made, so the measuring adds only those of the processor that is not
+// chosen. (They are the memory that the photo images take later: nothing else of a view is
+// there yet.)
 function depthPass({ geom, idx, core, o, viewLists }, log) {
   let useGpu = false,
     gpuShare = null
@@ -353,49 +352,43 @@ function depthPass({ geom, idx, core, o, viewLists }, log) {
     return gpu.render(cam, grid, nearOf(geom))
   }
 
-  // What the timing made (view → z-buffer), and its last pass, which goes on after its limit.
+  // What the timing made (view → z-buffer), and the end of all its passes: one goes on after
+  // its limit.
   const made = { gpu: new Map(), cpu: new Map() }
   let timed = Promise.resolve(),
-    ends = 0
+    ends = 0,
+    next = 0
   const take = (side, vi) => {
     const depth = made[side].get(vi)
     made[side].delete(vi)
     return depth
   }
-  const units = {
-    cpu: ({ grid, proj }) => rasterizeDepth(proj, idx, grid.width, grid.height),
-    gpu: ({ cam, grid }) => draw(cam, grid),
-  }
-  async function time(side, views) {
-    const jobs = views.map((vi) => {
-      const cam = localCamera(core[vi], geom.origin),
-        grid = viewGrid(core[vi], o.bufferSide)
-      // (both processors' runs project the vertices, so it is not part of the time)
-      return { vi, cam, grid, proj: side === 'cpu' ? projectVertices(geom.P, cam, grid) : null }
-    })
+  const views = viewLists.flat()
+  function time(side) {
+    const vi = views[next++ % views.length]
+    const cam = localCamera(core[vi], geom.origin),
+      grid = viewGrid(core[vi], o.bufferSide)
+    // (both processors' runs project the vertices, so it is not part of the time)
+    const proj = side === 'cpu' ? projectVertices(geom.P, cam, grid) : null
     const make = async () => {
-      for (const job of jobs) {
-        const depth = await units[side](job)
-        if (!depth) throw new Error('the view is larger than the GPU takes')
-        made[side].set(job.vi, depth)
-      }
+      const depth = proj ? rasterizeDepth(proj, idx, grid.width, grid.height) : await draw(cam, grid)
+      if (!depth) throw new Error('the view is larger than the GPU takes')
+      made[side].set(vi, depth)
     }
     const pass = () => {
-      const all = make()
-      timed = all.catch(() => {})
-      return all
+      const one = make()
+      timed = Promise.allSettled([timed, one])
+      return one
     }
-    return { ...(await timeUnit(pass, { limitMs: ends - performance.now() })), units: views.length }
+    return timeUnit(pass, { limitMs: ends - performance.now() })
   }
-  const views = viewLists.flat()
 
   async function render(vi, grid, cam) {
-    const cpuDepth = take('cpu', vi),
-      gpuDepth = take('gpu', vi)
+    const cpuDepth = take('cpu', vi)
     if (state === 'off' || (gpuShare != null && !onGpuUnit(vi, gpuShare))) return cpuDepth ?? null
     try {
-      await timed
-      const depth = gpuDepth ?? (await draw(cam, grid))
+      await timed // a pass over its limit still has the device, and its z-buffer may be this one
+      const depth = take('gpu', vi) ?? (await draw(cam, grid))
       if (!depth) return null
       if (state === 'check') {
         const cpu = cpuDepth ?? rasterizeDepth(projectVertices(geom.P, cam, grid), idx, grid.width, grid.height)
@@ -425,9 +418,10 @@ function depthPass({ geom, idx, core, o, viewLists }, log) {
     state = 'off'
     gpuLeft = true
   }
-  // Once what the timing left running has ended: a device may still be on its way.
+  // Once all that the timing left running has ended: a device may still be on its way.
   const free = () =>
     timed.then(() => {
+      made.gpu.clear()
       gpu?.destroy()
       gpu = null
     })
@@ -435,15 +429,15 @@ function depthPass({ geom, idx, core, o, viewLists }, log) {
   return {
     timeStart: (side, limitMs) => {
       ends = performance.now() + limitMs
-      return time(side, views.slice(0, 1))
+      next = 0
+      return time(side)
     },
-    timeRun: (side) => time(side, views.length > 1 ? views.slice(1, 1 + TIMED_VIEWS) : views),
+    timeRun: time,
     use: (chosen) => {
       useGpu = !!chosen.useGpu
       gpuShare = chosen.gpuShare ?? null
       if (useGpu) return
       gpuLeft = true
-      made.gpu.clear()
       free()
     },
     startPart: () => {

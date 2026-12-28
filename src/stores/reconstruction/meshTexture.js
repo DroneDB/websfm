@@ -380,20 +380,35 @@ export function createMeshTexture({
     }
     let loaded = false
     // All workers at once in every phase, each with the first views of its share.
-    const measure = async ({ limitMs }) => {
+    const measure = async ({ limitMs, leastCpu }) => {
       const all = (input) =>
         Promise.all(
           viewShares.map((viewLists, k) => textureMeasure({ runId, viewLists, ...input }, { worker: k, onLog })),
         )
-      // → rateOf's rate, or { failed }. A start in the limit whose run is not: the rate of the
-      // start, which is lower, as everything was made ready in it.
-      const rate = async (side) => {
-        const start = await all({ phase: 'start', side, limitMs })
-        const run = start.every((t) => t.done) ? await all({ phase: 'run', side }) : start
-        const failed = run.find((t) => t.failed != null)?.failed
-        if (failed != null) return { failed }
-        const times = run.every((t) => t.done) ? run : start
-        return rateOf(times, { units: times.reduce((n, t) => n + t.units, 0), limitMs })
+      // → rateOf's rate, or { failed }: that of the timed views, which all workers make one by
+      // one together, so that each has made as many. That of the start, which is lower, as
+      // everything was made ready in it, where no timed view ended in the limit, and where the
+      // rate would still be under `least`.
+      const rate = async (side, least = 0) => {
+        const longest = (times) => Math.max(...times.map((t) => t.ms))
+        let times = await all({ phase: 'start', side, limitMs })
+        let got = rateOf(times, { limitMs })
+        let used = longest(times),
+          wallMs = 0,
+          units = 0
+        while (times.every((t) => t.done) && units < TIMED_VIEWS * times.length && wallMs < TIMED_MS) {
+          if (!units && START_FACTOR * got.rate < least) break
+          // A pass of the CPU cannot be ended at the limit, so one that would pass it is not begun.
+          if (side === 'cpu' && used + longest(times) > limitMs) break
+          times = await all({ phase: 'run', side })
+          if (!times.every((t) => t.done)) break
+          used += longest(times)
+          wallMs += longest(times)
+          units += times.length
+          got = rateOf(times, { units, wallMs, limitMs })
+        }
+        const failed = times.find((t) => t.failed != null)?.failed
+        return failed != null ? { failed } : got
       }
       onMeasure()
       try {
@@ -404,7 +419,7 @@ export function createMeshTexture({
           log(`Texture: the GPU could not be timed (${gpu.failed}); using the CPU`, 'warn', 'Products')
           return rateEntry({ failed: { gpu: gpu.failed } })
         }
-        const cpu = await rate('cpu')
+        const cpu = await rate('cpu', gpu.rate ? leastCpu(gpu.rate) : 0)
         if (cpu.failed == null) return rateEntry({ gpu, cpu })
         log(`Texture: the CPU could not be timed (${cpu.failed}); on the GPU`, 'warn', 'Products')
         return null
@@ -431,6 +446,15 @@ export function createMeshTexture({
 // from the cut, and so does the view the GPU is checked on: with a part per worker, the
 // texture would depend on their number. As many parts as the pool has workers at most.
 const VISIBILITY_PARTS = 8
+
+// The timing of the depth pass, after the view that starts a processor: views for each worker
+// until these have taken TIMED_MS, which is long against the few ms by which the workers start
+// apart, and at most TIMED_VIEWS, as each is held in memory.
+const TIMED_MS = 100
+const TIMED_VIEWS = 2
+// How much slower the first view on the CPU can be than the next ones, as its code is not
+// compiled yet: 1.1 to 2.0 times for meshes of 10,000 to 2.6 million faces.
+const START_FACTOR = 2.5
 
 // A bake share's weight per photo, besides its texels: about what decoding one costs.
 const BAKE_DECODE_TEXELS = 5e6

@@ -5,7 +5,7 @@
 //   { key, measuredAt, gpu: { usableVramBytes, uploadBps, readbackBps, maxBufferBytes },
 //     rates: { <step>: { gpu, cpu, both?: { gpu, cpu }, atMost?: { gpu, cpu },
 //                        workers?, unitCost?: { gpu, cpu }, others?: [entry, …] } },
-//     chosen?: { <step>: [{ backend, unitCost? }, …] } }
+//     chosen?: { <adapter>: { <step>: [{ backend, workers?, unitCost? }, …] } } }
 //
 // A rate is in units each second, with the threads the step really uses; null for a
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
@@ -14,17 +14,17 @@
 // of other work of the step. An entry holds for work near that (workDistance); `others` are
 // the entries of other work, the newest first, so that projects of two sizes in turn are
 // each measured once. `failed` ({ gpu }: the cause) is only in what a session remembers.
-// `chosen`, for a step whose processors give different results: the processor that followed
-// from the rates, for each size of work, the newest first. It outlives the rates, which go
-// with the build of the engine and the browser, so that a new measurement is weighed against
-// what the projects of this computer have been made with.
+// `chosen`, for a step whose processors give different results: what each work that rates
+// decided about ran on, the newest first. It outlives the rates, which go with the build of
+// the engine and the browser, and a change of the adapter, so that a new measurement is
+// weighed against what the projects of this computer have been made with.
 
 import { COMPUTE_TUNING } from './tuning.js'
 
 /** What a profile is valid for: a change of any of these measures it again. */
 export const profileKey = ({ vendor = '', architecture = '', browser = '', engine = '' }) =>
   [vendor, architecture, browser, engine].join('|')
-const sameAdapter = (a, b) => a.split('|', 2).join('|') === b.split('|', 2).join('|')
+const adapterOf = (key) => key.split('|', 2).join('|')
 
 const isObject = (v) => v != null && typeof v === 'object' && !Array.isArray(v)
 const isRate = (r) => r === null || (Number.isFinite(r) && r > 0)
@@ -42,17 +42,22 @@ const isEntry = (e) =>
   (e.others === undefined || (Array.isArray(e.others) && e.others.every(isEntry)))
 
 const isChosen = (list) =>
-  Array.isArray(list) && list.every((c) => isObject(c) && typeof c.backend === 'string' && isPair(c.unitCost))
+  Array.isArray(list) &&
+  list.every((c) => isObject(c) && typeof c.backend === 'string' && isCount(c.workers) && isPair(c.unitCost))
 
 const isProfile = (p) =>
   isObject(p) &&
   typeof p.key === 'string' &&
   isObject(p.rates) &&
   Object.values(p.rates).every(isEntry) &&
-  (p.chosen === undefined || (isObject(p.chosen) && Object.values(p.chosen).every(isChosen)))
+  (p.chosen === undefined ||
+    (isObject(p.chosen) && Object.values(p.chosen).every((of) => isObject(of) && Object.values(of).every(isChosen))))
 
 // The entries a step keeps at most.
 const MAX_ENTRIES = 8
+// The works whose processor a step remembers at most. A work is about 80 bytes of the text,
+// and one that is run again is the newest, so only projects not opened for long are dropped.
+const MAX_CHOSEN = 64
 
 /** Of `entries`, the one of the work nearest to `work`, at most `factor` times larger or
  *  smaller, or null. */
@@ -65,10 +70,6 @@ export function nearestTo(work, entries, factor = COMPUTE_TUNING.remeasureFactor
   }
   return nearest
 }
-
-// The entries that stay beside a new one: those of other work.
-const besides = (entry, entries) =>
-  entries.filter((e) => workDistance(e, entry) > COMPUTE_TUNING.remeasureFactor).slice(0, MAX_ENTRIES - 1)
 
 /** The entries of a step, the newest first. */
 export const entriesOf = (entry) => (entry ? [entry, ...(entry.others ?? [])] : [])
@@ -86,8 +87,8 @@ export function workDistance(a, b) {
 }
 
 /**
- * The kept text → { profile, broken }: the profile when it is one for `key`, else null; of
- * another browser version or build with the same adapter, what was chosen, with no rates.
+ * The kept text → { profile, broken }: the profile when it is one for `key`; of another key
+ * what was chosen, with no rates; else null.
  * `broken`: it cannot be read, and is to be deleted.
  */
 export function readProfile(text, key) {
@@ -100,8 +101,7 @@ export function readProfile(text, key) {
   }
   if (!isProfile(p)) return { profile: null, broken: true }
   if (p.key === key) return { profile: p, broken: false }
-  const chosen = sameAdapter(p.key, key) && p.chosen
-  return { profile: chosen ? { key, rates: {}, chosen } : null, broken: false }
+  return { profile: p.chosen ? { key, rates: {}, chosen: p.chosen } : null, broken: false }
 }
 
 /**
@@ -112,7 +112,10 @@ export function readProfile(text, key) {
 export function withRates(profile, key, step, rates, measuredAt, { workers, unitCost } = {}) {
   const kept = profile?.key === key ? profile : null
   const entry = { ...rates, ...(workers && { workers }), ...(unitCost && { unitCost }) }
-  const others = besides(entry, entriesOf(kept?.rates?.[step])).map(({ others: _, ...e }) => e)
+  const others = entriesOf(kept?.rates?.[step])
+    .filter((e) => workDistance(e, entry) > COMPUTE_TUNING.remeasureFactor)
+    .map(({ others: _, ...e }) => e)
+    .slice(0, MAX_ENTRIES - 1)
   return {
     ...kept,
     key,
@@ -122,10 +125,22 @@ export function withRates(profile, key, step, rates, measuredAt, { workers, unit
   }
 }
 
-/** `profile` with `backend` as what `step` runs on for work of this `unitCost`, whatever the
- *  number of workers. */
-export function withChosen(profile, step, backend, { unitCost } = {}) {
-  const entry = { backend, ...(unitCost && { unitCost }) }
-  const list = [entry, ...besides(entry, profile.chosen?.[step] ?? [])]
-  return { ...profile, chosen: { ...profile.chosen, [step]: list } }
+const chosenOf = (profile, step) => profile?.chosen?.[adapterOf(profile.key)]?.[step] ?? []
+
+/** What `step` ran on for this very work, else for the work nearest to it in size, whatever
+ *  its number of workers, as that does not change a result; null where there is none. */
+export function chosenFor(profile, step, work) {
+  const list = chosenOf(profile, step)
+  const own = nearestTo(work, list, 1)
+  return (own ?? nearestTo({ unitCost: work.unitCost }, list, work.remeasureFactor))?.backend ?? null
+}
+
+/** `profile` with `backend` as what `step` runs on for `work`. Only the entry of the very same
+ *  work goes: what a project was made with does not follow from a project like it. */
+export function withChosen(profile, step, backend, { workers, unitCost } = {}) {
+  const entry = { backend, ...(workers && { workers }), ...(unitCost && { unitCost }) }
+  const others = chosenOf(profile, step).filter((e) => workDistance(e, entry) !== 1)
+  const adapter = adapterOf(profile.key)
+  const ofAdapter = { ...profile.chosen?.[adapter], [step]: [entry, ...others].slice(0, MAX_CHOSEN) }
+  return { ...profile, chosen: { ...profile.chosen, [adapter]: ofAdapter } }
 }

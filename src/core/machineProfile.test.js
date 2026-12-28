@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { profileKey, readProfile, withChosen, withRates } from './machineProfile.js'
+import { chosenFor, profileKey, readProfile, withChosen, withRates } from './machineProfile.js'
 
 const PARTS = { vendor: 'v', architecture: 'a', browser: 'b1', engine: 'e1' }
 const KEY = profileKey(PARTS)
@@ -53,21 +53,45 @@ describe('machine profile', () => {
     expect(withRates(stored, key, 'match', { gpu: 1, cpu: 1 }).rates).toEqual({ match: { gpu: 1, cpu: 1 } })
   })
 
-  it.each([
-    ['another browser version and build', { browser: 'b2', engine: 'e2' }, true],
-    ['another adapter', { vendor: 'w' }, false],
-  ])('keeps what was chosen, not the rates, with %s', (_, change, stays) => {
-    const work = (cpu) => ({ unitCost: { gpu: 1, cpu } })
-    const chosen = [
-      ['wasm', work(1e5)],
-      ['webgpu', work(1e6)],
-      ['webgpu', work(1.5e5)], // in place of the first
-    ].reduce((p, [backend, w]) => withChosen(p, 'texture', backend, w), stored)
-    const key = profileKey({ ...PARTS, ...change })
-    const { profile } = readProfile(JSON.stringify(chosen), key)
-    const texture = [1.5e5, 1e6].map((cpu) => ({ backend: 'webgpu', ...work(cpu) }))
-    expect(profile).toEqual(stays ? { key, rates: {}, chosen: { texture } } : null)
-    expect(withRates(profile, key, 'match', { gpu: 1, cpu: 1 }).chosen).toEqual(profile?.chosen)
+  describe('what was chosen', () => {
+    const work = (cpu, workers = 8) => ({ workers, unitCost: { gpu: 1, cpu } })
+    const choose = (...works) => works.reduce((p, [backend, w]) => withChosen(p, 'texture', backend, w), stored)
+
+    it.each([
+      ['another browser version and build', { browser: 'b2', engine: 'e2' }, ['webgpu', 'wasm']],
+      ['another adapter', { vendor: 'w' }, [null, null]],
+    ])('stays, without the rates, with %s', (_, change, found) => {
+      const key = profileKey({ ...PARTS, ...change })
+      const { profile } = readProfile(JSON.stringify(choose(['webgpu', work(1e5)], ['wasm', work(1.1e5)])), key)
+      expect(profile.rates).toEqual({})
+      const of = (p) => [1e5, 1.1e5].map((cpu) => chosenFor(p, 'texture', work(cpu)))
+      expect(of(profile)).toEqual(found)
+      // Back on the first one, after a measurement and a choice under the other key.
+      const other = withChosen(withRates(profile, key, 'match', { gpu: 1, cpu: 1 }), 'match', 'wasm', work(1))
+      expect(of(readProfile(JSON.stringify(other), KEY).profile)).toEqual(['webgpu', 'wasm'])
+    })
+
+    it.each([
+      ['its own, beside a newer one like it', [1e5, 8], 'webgpu'],
+      ['its own with this number of workers', [2e5, 5], 'wasm'],
+      ['the newest of its size for another number of workers', [2e5, 3], 'wasm'],
+      ['the nearest in size', [1.15e5, 8], 'wasm'],
+      ['none for a work far from all', [1e6, 8], null],
+    ])('is found for a work: %s', (_, [cpu, workers], backend) => {
+      const p = choose(
+        ['wasm', work(1e5)],
+        ['webgpu', work(1e5)], // in place of the first
+        ['webgpu', work(2e5)],
+        ['wasm', work(2e5, 5)],
+        ['wasm', work(1.1e5)],
+      )
+      expect(chosenFor(p, 'texture', work(cpu, workers))).toBe(backend)
+    })
+
+    it('drops the works not run for longest', () => {
+      const p = choose(...Array.from({ length: 65 }, (_, i) => ['wasm', work(3 ** i)]))
+      expect([0, 1].map((i) => chosenFor(p, 'texture', work(3 ** i, 8)))).toEqual([null, 'wasm'])
+    })
   })
 
   it.each([
@@ -75,7 +99,7 @@ describe('machine profile', () => {
     ['another shape', '[1]'],
     ['no rates', JSON.stringify({ key: KEY })],
     ['a rate that is not a speed', JSON.stringify({ key: KEY, rates: { texture: { gpu: 0, cpu: 1 } } })],
-    ['a choice that is no list', JSON.stringify({ key: KEY, rates: {}, chosen: { texture: 'wasm' } })],
+    ['a choice that is no list', JSON.stringify({ key: KEY, rates: {}, chosen: { 'v|a': { texture: 'wasm' } } })],
     ['no number of workers', JSON.stringify({ key: KEY, rates: { texture: { gpu: 1, cpu: 1, workers: '8' } } })],
   ])('names %s broken', (_, text) => {
     expect(readProfile(text, KEY)).toEqual({ profile: null, broken: true })

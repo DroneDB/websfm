@@ -904,7 +904,8 @@ export function createDepthRun({
       // A streamed run keeps a journal while it runs, so a tab that dies (closed, crashed,
       // killed for memory) leaves enough to continue: the maps saved so far and the
       // phase. Phases: pass1 → pass2 (Full method) → promote → filter → promoteFilter.
-      let writer = null
+      let writer = null,
+        journalFailure = null // of the last write of the journal
       const continues = !!journal
       // The maps each processor computed, in all passes and, by the journal, in the parts of
       // the run before it was continued: for the run's summary and its last line.
@@ -926,7 +927,14 @@ export function createDepthRun({
         }
         if (vramTilePx) journal.vramTilePx = vramTilePx
         if (vramTilePx) journal.vramTilePx = vramTilePx
-        writer = journalWriter((j) => opfs.saveRunJournal(run.projectId, j), {
+        const save = async (j) => {
+          journalFailure = null
+          await opfs.saveRunJournal(run.projectId, j).catch((err) => {
+            journalFailure = err
+            throw err
+          })
+        }
+        writer = journalWriter(save, {
           intervalMs: settings._journalMs ?? DENSE_TUNING.journalIntervalMs,
           holdAt: settings._holdAt,
         })
@@ -1001,6 +1009,9 @@ export function createDepthRun({
         journal.metas = run.metas.map((m) => ({ ...m }))
         journal.done = []
         await writer.flush(journal)
+        // What follows changes planes by this phase: with an older one on disk, a continued
+        // run would read them as those of the pass before.
+        if (journalFailure) throw journalFailure
         throwIfCancelled()
       }
       // The maps a run with these refs leaves out: those the journal says are saved.

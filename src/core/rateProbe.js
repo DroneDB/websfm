@@ -78,13 +78,14 @@ export function rateOf(times, { units = times.length, parallel = 1, wallMs, limi
 /** { gpu, cpu, both? } of rateOf → the machine profile's entry of a step. `failed` = { gpu }:
  *  why the GPU could not do its unit. */
 export function rateEntry({ gpu, cpu, both = null, failed = null }) {
+  const rateOr = (r) => (r?.rate > 0 ? r.rate : null) // 0: nothing was measured
   const atMost = {}
   if (gpu?.atMost) atMost.gpu = gpu.atMost
   if (cpu?.atMost) atMost.cpu = cpu.atMost
   return {
-    gpu: gpu?.rate ?? null,
-    cpu: cpu?.rate ?? null,
-    ...(both && { both: { gpu: both.gpu?.rate ?? null, cpu: both.cpu?.rate ?? null } }),
+    gpu: rateOr(gpu),
+    cpu: rateOr(cpu),
+    ...(both && { both: { gpu: rateOr(both.gpu), cpu: rateOr(both.cpu) } }),
     ...(Object.keys(atMost).length && { atMost }),
     ...(failed && { failed }),
   }

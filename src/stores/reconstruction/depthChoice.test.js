@@ -116,6 +116,15 @@ describe('chooseDepthRun', () => {
     expect([...at.kept.values()].join()).not.toContain('no device')
   })
 
+  it.each(['auto', 'full'])('does not know a GPU from what the CPU did while it was off: %s', async (selected) => {
+    // The Full method's speed on the CPU, from a run with the GPU turned off.
+    await choose({ selected: 'full', useGpu: false, rates: { cpu: 5 } })
+    const ask = { selected, useGpu: true, info: { engine: `e${build}` }, work, log: () => {} }
+    const read = await chooseDepthRun(ask)
+    expect([read.method, read.backend, read.reason]).toEqual(['full', GPU, REASONS.noProfile])
+    expect((await choose({ selected, rates: { gpu: 1000 } })).measured).toEqual(['full gpu'])
+  })
+
   it('gives a processor that passed the time limit a bound, not a rate', async () => {
     const got = await choose({ useGpu: false, rates: { cpu: null } })
     expect([got.rates.cpu, got.rates.atMost.cpu]).toEqual([null, 10])

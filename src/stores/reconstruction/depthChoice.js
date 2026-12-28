@@ -54,7 +54,15 @@ export async function chooseDepthRun({
   const pick = () => {
     // The GPU's buffer limit is known before any measurement of it.
     const gpu = { ...profile?.gpu, maxBufferBytes: profile?.gpu?.maxBufferBytes ?? info.maxBufferBytes }
-    return chooseDepthMethod(selected, works, { ...profile, gpu }, budgets)
+    // A speed of the CPU alone, from a run with the GPU off, says nothing of the GPU: such a
+    // method is not measured, which is not a GPU that passed its limit or failed.
+    const known = (method) => {
+      const r = ratesOf(method)
+      return !useGpu || r?.gpu > 0 || r?.atMost?.gpu > 0 || r?.failed?.gpu
+    }
+    const rates = { ...profile?.rates }
+    for (const method of ['full', 'fast']) if (!known(method)) delete rates[depthStep(method)]
+    return chooseDepthMethod(selected, works, { ...profile, gpu, rates }, budgets)
   }
 
   const cpuFailed = new Set() // the methods the CPU could not be measured on

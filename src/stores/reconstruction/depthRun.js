@@ -1191,15 +1191,11 @@ export function createDepthRun({
                   run
                     // The colours are the first pass's, which stay.
                     .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, { ...buffers, rgb: null }))
-                    .then(async () => {
+                    .then(() => {
                       saved(meta, gpu)
                       // The planes that this map frees go once the journal on disk lists it.
                       // Each write is the whole journal: not after every one of very many maps.
-                      // The map is acknowledged once they have gone, so that no more stay
-                      // staged than the worker may have unsaved, however fast it is.
-                      if (journal.done.length % writeEvery) return
-                      await writer.flush(journal)
-                      await live.release.settled()
+                      if (journal.done.length % writeEvery === 0) writer.flush(journal)
                     })
                     .catch((err) => {
                       stageFailure ??= err

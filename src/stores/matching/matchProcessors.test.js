@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMatchProcessors, keepSide, sidesOf } from './matchProcessors.js'
-import { toasts } from '../../composables/useToasts.js'
+import { shownToasts as toasts } from '../../composables/toasts.testutil.js'
 
 // A run whose clock the test moves; `pairs` end one after another, the results of those done.
 const start = (options = {}) => {

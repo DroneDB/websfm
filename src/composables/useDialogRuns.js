@@ -20,6 +20,7 @@ import { startRunTime, watchRunTimes } from './useRunTimes.js'
 import { useStorageForecast } from './useStorageForecast.js'
 import { isImageEnabled } from '../core/imageEnabled.js'
 import { qualityToMaxDim } from '../core/dense/depthMap.js'
+import { holdCloudArrays } from '../stores/reconstruction/cloudLod.js'
 
 // What each run-style dialog does on Run, lifted out of App.vue: close the dialog,
 // then hand the settings to the pipeline (usePipeline) — and, for the few that
@@ -218,6 +219,16 @@ export function useDialogRuns({
   // 3D-viewer rectangle/lasso selection: one masked edit per selected cloud. The
   // store refines a derived cloud in place and forks a derived copy of anything else.
   async function onEditSelection({ edits, keepSelected, classValue = null }) {
+    // A mask answers for the arrays as they were drawn on: no cloud lets them go before
+    // the edits have taken them. Taken in the turn in which the view gives its hold back.
+    const letArraysGo = holdCloudArrays()
+    try {
+      await editSelected(edits, keepSelected, classValue)
+    } finally {
+      letArraysGo()
+    }
+  }
+  async function editSelected(edits, keepSelected, classValue) {
     for (const { cloudId, mask, drawnOn, selection } of edits) {
       // Cancel terminates the worker for this cloud; it must also stop the rest.
       // With a class, the selection is reclassified instead of kept or deleted. A
@@ -361,7 +372,7 @@ export function useDialogRuns({
     toolModal.value = null
     const result = await runEditClouds({ ...req, mode: 'section' })
     if (!result.ok || download === 'none') return
-    cloudToolRequests.downloadSectionProfile(reconstructionStore.selectedCloud, req.settings, download, fileName)
+    await cloudToolRequests.downloadSectionProfile(reconstructionStore.selectedCloud, req.settings, download, fileName)
   }
   // Contours, Terrain, Clip raster: behind the progress bar, so the run shows it is
   // busy, keeps others from starting and can be cancelled (their work is in the worker).

@@ -63,12 +63,19 @@ function frameMapper(frame) {
   }
 }
 
+// The eight corners of a box { min, max }.
+const cornersOf = ({ min, max }) =>
+  Float64Array.from({ length: 24 }, (_, i) => ((Math.floor(i / 3) >> (i % 3)) & 1 ? max : min)[i % 3])
+
 // The cloud's box in frame coordinates ({ minX … maxZ }, null for an empty cloud), for
 // a default line and an auto thickness. A large cloud is sampled at an even stride
-// (`maxSamples` points): enough for a box, and the dialog stays responsive.
+// (`maxSamples` points): enough for a box, and the dialog stays responsive. A cloud
+// without its arrays (in its octree) gives its octree's box through the frame, which a
+// tilted frame makes larger than the box of the points, about the same middle.
 export function sectionBounds(cloud, frame = null, maxSamples = 200_000) {
-  const pos = cloud?.pos
-  const n = pos ? (cloud.count ?? pos.length / 3) : 0
+  const box = !cloud?.pos && cloud?.lod?.bounds
+  const pos = box ? cornersOf(box) : cloud?.pos
+  const n = !pos ? 0 : box ? 8 : (cloud.count ?? pos.length / 3)
   if (!n) return null
   const map = frameMapper(frame)
   const step = Math.max(1, Math.ceil(n / maxSamples))

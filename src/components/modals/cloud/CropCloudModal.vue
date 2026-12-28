@@ -118,7 +118,8 @@ watch(
 )
 onBeforeUnmount(() => clearTimeout(timer))
 
-const sourceCount = computed(() => cloudCount(source.value))
+// Of the record: a cloud in its octree has no arrays to count.
+const sourceCount = computed(() => source.value?.count ?? 0)
 // What each step does to this cloud or mesh (core/stepEffects/cropCloud.js).
 const effects = computed(() =>
   cropCloudEffects(settings.value, {

@@ -145,6 +145,19 @@ describe('sectionCloud', () => {
   })
 })
 
+describe('sectionBounds of a cloud without its arrays', () => {
+  const cloud = { count: 5, pos: null, lod: { bounds: { min: [0, 10, 20], max: [1, 12, 23] } } }
+
+  it.each([
+    ['in its own coordinates', null, { minX: 0, minY: 10, minZ: 20, maxX: 1, maxY: 12, maxZ: 23 }],
+    // E = x − 10, N = −(z − 20), H = y − 30: the corners, through the frame.
+    ['in a frame', () => yUpFrame(), { minX: -10, minY: -3, minZ: -20, maxX: -9, maxY: 0, maxZ: -18 }],
+  ])('is the box of its octree %s', (_, frame, box) => {
+    const got = sectionBounds(cloud, frame?.() ?? null)
+    for (const [key, value] of Object.entries(box)) expect(got[key]).toBeCloseTo(value, 9)
+  })
+})
+
 describe('sectionToCsv', () => {
   it('writes a header and one row per point in station order', () => {
     const s = sectionCloud(planeCloud(), { a: [1000, 2000], b: [1003, 2000], thickness: 0.5 })

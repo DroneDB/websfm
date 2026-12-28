@@ -30,9 +30,9 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
     return regionState.value.active ? normalizeRegion(region.value) : null
   }
   // `shape`: a box { min, max } or { polygon: { up, ring, heights? } }, whose heights are
-  // fitted to the sparse points where it has none. `command`: the console line of a
-  // polygon set by one, else the line opens the tool that draws it.
-  function setRegion(shape, command = 'set-region') {
+  // fitted to the sparse points where it has none. `fromFlight`: the polygon is the
+  // flight outline, which a console line sets; another one's line opens the tool.
+  function setRegion(shape, { fromFlight = false } = {}) {
     const c = mainSparseCloud.value
     if (!c) return false
     let { polygon } = shape
@@ -52,7 +52,7 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
         `Region set: a polygon with ${next.polygon.ring.length} corners, heights [${f(next.polygon.heights)}]`,
         'info',
         'Sparse',
-        { channel: 'activity', command },
+        { channel: 'activity', command: fromFlight ? editCommand('region outline') : 'set-region' },
       )
     else
       log(`Region set: [${f(next.min)}] – [${f(next.max)}]`, 'info', 'Sparse', {
@@ -92,7 +92,7 @@ export function createFrameState({ log, mainSparseCloud, save, validGeoref }) {
   /** Set the Region to the outline of the flight with its margin. */
   function setRegionFromFlight() {
     const area = areaOfFlight()
-    return area ? setRegion({ polygon: area.polygon }, editCommand('region outline')) : false
+    return area ? setRegion({ polygon: area.polygon }, { fromFlight: true }) : false
   }
   // How many times the ground inside the flight's area the photos see, where that is much
   // more and no region applies; else null. An area of interest is then worth offering.

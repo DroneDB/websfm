@@ -46,12 +46,13 @@ import { hasWebGpu } from '../../utils/browserCaps.js'
 import { MATCH_DEFAULTS } from '../../core/defaults.user.js'
 import { MATCH_TUNING, RETRIEVAL_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
+import { createGpuRunLimits } from '../gpuStep.js'
 import { buildScaleContext, describeScaleContext, resolveScaledPx } from '../../core/scaleContext.js'
 import { useFootprintsStore } from '../useFootprintsStore.js'
 import { useImagesStore } from '../useImagesStore.js'
 import { useModelsStore } from '../useModelsStore.js'
 import { nounFor, pluralize } from '../../core/textFormat.js'
-import { withMemoryStep, budgetWithin } from '../memory.js'
+import { withMemoryStep, budgetWithin, reserveFor } from '../memory.js'
 
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
 const en = (n) => n.toLocaleString('en')
@@ -1038,8 +1039,28 @@ export function createMatchAll({
     // validates against WASM on the first pair and falls back per pair. LightGlue
     // and FlexGlue have their own GPU path (ORT WebGPU EP) and never come through here.
     const gpuRequested = !lightglue && !flexglue && !!settings.useGpu
+    const gpuLimits = gpuRequested
+      ? await createGpuRunLimits({
+          useGpu: true,
+          worker: GPU_MATCH_WORKER,
+          log: (msg, level) => log(msg, level, 'Matching'),
+          source: 'Matching',
+        })
+      : null
+    // A continued run keeps the limit its lost device left (the journal, below).
+    gpuLimits?.keep(resume?.vramLimit)
+    // The most one image brings to the GPU: stored SIFT is bytes, the others floats.
+    const sift = ready.every((im) => (im.detector ?? 'sift') === 'sift')
+    const largest = {
+      keypoints: ready.reduce((m, im) => Math.max(m, im.kpCount), 0),
+      dim: sift ? 128 : 256,
+      packed: sift,
+    }
     const gpuRun = gpuRequested
       ? await createGpuMatchRun({
+          limits: gpuLimits.limits,
+          largest,
+          onLoss: (loss) => gpuLimits.lost(loss),
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,
@@ -1051,6 +1072,7 @@ export function createMatchAll({
           shouldCancel: () => !!shouldCancel?.(),
         })
       : null
+    reserveFor({ step: 'match', vramBytes: gpuRun?.plannedBytes })
     // The GPU matches pairs faster than the pool verifies them, and some browsers answer
     // each GPU read on a timer: keep more pairs in flight so it always has work queued.
     if (gpuRun) {
@@ -1163,6 +1185,14 @@ export function createMatchAll({
       done = kept.size
       progress(done, pairs.length, pairSpan, undefined, 'pairs')
     }
+    // A limit a lost device lowers is written at once, past a checkpoint under way.
+    gpuLimits?.keep(journal?.vramLimit, (vramBytes) => {
+      if (!journal) return
+      journal.vramLimit = vramBytes
+      Promise.resolve(checkpointing)
+        .then(() => saveJournal({ ...journal, updatedAt: new Date().toISOString() }))
+        .catch(journalFailed)
+    })
     const todo = pairs.map((_, i) => i).filter((i) => !kept.has(i))
     const finished = [...kept]
     let lastSaveAt = performance.now(),

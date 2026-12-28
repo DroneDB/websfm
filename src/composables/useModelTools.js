@@ -36,11 +36,12 @@ export function useModelTools({ activateTab, editableClouds, meshClouds, runEdit
         editableClouds.value.find((c) => c.id === selectedCloudId.value && !c.imported) ??
         editableClouds.value.find((c) => !c.imported)
       try {
-        if (dense)
-          box = await reconstructionStore.withCloudPoints([dense], (pointsOf) => {
-            const { pos, count } = pointsOf(dense)
-            return regionFromPositions(pos.subarray(0, count * 3))
-          })
+        const positionsAlone = { colour: false, normals: false, attributes: [] }
+        const fit = (pointsOf) => {
+          const { pos, count } = pointsOf(dense)
+          return regionFromPositions(pos.subarray(0, count * 3))
+        }
+        if (dense) box = await reconstructionStore.withCloudPoints([dense], fit, positionsAlone)
       } catch (err) {
         if (err?.name !== 'AbortError')
           log(`Region: no fit to "${dense.name}": ${err?.message ?? err}`, 'error', 'Sparse')

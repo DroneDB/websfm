@@ -126,13 +126,15 @@ export function createMeshRun({
   // allowance, as those of a cloud in memory are.
   const generateMesh = (settings = {}, onProgress) => {
     const source = pickSource(settings.sourceId)
-    return holdCloudPoints(source ? [source] : [], (read) => {
+    const run = (read) => {
       const { memBudgetBytes, ramBudgetBytes } = stepSettings(settings)
       const options = { source: 'Products', heldWithin: true, takesFree: true }
       return withMemoryStep('mesh', settings, options, (step) =>
         runMesh(step, { memBudgetBytes, ramBudgetBytes }, read, onProgress),
       )
-    })
+    }
+    // A mesh takes positions, colours and normals, no attribute.
+    return holdCloudPoints(source ? [source] : [], run, { attributes: [] })
   }
 
   // The cloud a mesh run takes: `sourceId`'s when given, else `meshSource`.

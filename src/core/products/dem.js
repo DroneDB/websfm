@@ -13,7 +13,7 @@ import { requestedGsd as requestedGsdFor } from './rasterSize.js'
 import { DEM_DEFAULTS } from '../defaults.user.js'
 import { MAX_FLOAT64_XYZ_POINTS, posChunks, tooManyPointsMessage } from '../bufferLimit.js'
 import { DEFAULT_BUDGET_BYTES } from '../dense/memBudget.js'
-import { sharedArray } from '../bigArray.js'
+import { sharedArray, isSharedArray } from '../bigArray.js'
 import { userError } from '../i18n/msg.js'
 import { memoryRefusal } from '../memLedger.js'
 
@@ -77,8 +77,13 @@ export function planDemGrid({ cells, points, budget, aggregate = DEM_DEFAULTS.ag
 // the V8 heap.
 //   cloud: { count, pos } — a dense cloud, or a sparse one's SparsePoints pos column
 //   shared: the copy in shared memory (core/bigArray.js), for a DEM split over workers
+//   own: the cloud's positions are the caller's to give away. Where they are already what
+//   the copy would be, they are handed on in its place (the worker writes into them).
 // Returns { pos: Float64Array(3·count), count, total }.
-export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUDGET_BYTES, shared = false } = {}) {
+export function stageDemPoints(
+  cloud,
+  { inside = null, budgetBytes = DEFAULT_BUDGET_BYTES, shared = false, own = false } = {},
+) {
   const src = cloud.pos
   const total = cloud.count
   const xyz = [0, 0, 0]
@@ -105,6 +110,8 @@ export function stageDemPoints(cloud, { inside = null, budgetBytes = DEFAULT_BUD
   if (bytes > budgetBytes) {
     throw userError(memoryRefusal('dem', bytes, budgetBytes, 'dem'))
   }
+  if (own && !inside && src instanceof Float64Array && src.length === count * 3 && (!shared || isSharedArray(src)))
+    return { pos: src, count, total }
   const pos = shared ? sharedArray(Float64Array, count * 3, { minBytes: 0 }) : new Float64Array(count * 3)
   if (!inside && src) {
     pos.set(src.subarray(0, count * 3))

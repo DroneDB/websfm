@@ -237,6 +237,17 @@ export function planRuns(nodes, parts) {
   return runs
 }
 
+/**
+ * `layout` with only what a read of the whole cloud is to give: `colour`, `normals` and
+ * the `attributes` of those names; all of them where one is not said.
+ */
+export const partLayout = (layout, { colour = true, normals = true, attributes } = {}) => ({
+  ...layout,
+  colour: colour && layout.colour,
+  normals: normals && !!layout.normals,
+  attributes: (layout.attributes ?? []).filter((a) => !attributes || attributes.includes(a.name)),
+})
+
 /** The bytes a point of an octree of `layout` takes in such arrays. */
 export const pointBytes = (layout, Pos) =>
   3 * Pos.BYTES_PER_ELEMENT +

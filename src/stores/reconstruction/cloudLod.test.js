@@ -123,6 +123,30 @@ describe('the arrays of a cloud kept in its octree', () => {
     }
   })
 
+  it('give a run what it takes of each point alone, positions in doubles where it asks, and hold that', async () => {
+    const octree = await memoryOctree({ count: n, pos, col, nrm, attributes: { classification } }, { leafMax: 2000 })
+    const lod = { ...octree.lod, dataFile: 'a.lod', hierarchyFile: 'a.hier' }
+    worker.files = { 'a.lod': octree.files.data, 'a.hier': octree.files.hierarchy }
+    worker.readLodRun = async (input) => (await makeLodOps().readLodRun([input], {})).result
+    try {
+      const { clouds, store } = setup({ id: 'c', kind: 'dense', count: n, pos: null, lod, keptInOctree: true })
+      const [got, held] = await store.withCloudPoints(
+        [clouds.value[0]],
+        (pointsOf) => [pointsOf(clouds.value[0]), memory.pageHeld().bytes],
+        { colour: false, normals: false, attributes: ['classification'], wide: true },
+      )
+      const source = await octree.open()
+      const whole = await extractPoints(source, planExtract(source.nodes, lod), lod)
+      expect([got.readCopy, got.col, got.nrm]).toEqual([true, null, undefined])
+      expect(got.pos).toBeInstanceOf(Float64Array)
+      expect(Array.from(got.pos)).toEqual(Array.from(whole.pos))
+      expect(got.attributes).toEqual(whole.attributes)
+      expect(held - memory.pageHeld().bytes).toBe(25 * n)
+    } finally {
+      reset()
+    }
+  })
+
   // An octree of `n` positions read on three workers, for a cloud kept in it.
   async function keptCloud() {
     const octree = await memoryOctree({ count: n, pos }, { leafMax: 2000 })

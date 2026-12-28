@@ -509,11 +509,12 @@ export function makeLodOps({ lazCodec = null } = {}) {
 
   // One run of a whole read (core/lod/extract.js planRuns) into `into`, views of shared
   // arrays; without them into arrays of its own, returned.
-  // input { lod, data, hierarchy, run, into?, wide (Float64 positions) } → the arrays
-  async function readLodRun([{ lod, data, hierarchy, run, into = null, wide = false }]) {
+  // input { lod, data, hierarchy, run, into?, wide (Float64 positions), layout (what the
+  // arrays made here hold; the octree's by default) } → the arrays
+  async function readLodRun([{ lod, data, hierarchy, run, into = null, wide = false, layout = lod.layout }]) {
     const reader = await openSource(lod, { data, hierarchy })
     try {
-      const points = into ?? pointArrays(lod.layout, run.count, wide ? Float64Array : Float32Array)
+      const points = into ?? pointArrays(layout, run.count, wide ? Float64Array : Float32Array)
       await readRun(reader, run, points)
       if (into) return { result: null }
       const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]

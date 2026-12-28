@@ -204,6 +204,14 @@ describe('stageDemPoints', () => {
     expect(s).toMatchObject({ count: 2, total: 3 })
   })
 
+  it('hands on positions that are the caller’s to give, and still copies for a filter', () => {
+    const pos = Float64Array.from([0, 0, 1, 5, 5, 2])
+    expect(stageDemPoints({ count: 2, pos }, { own: true }).pos).toBe(pos)
+    const inRegion = stageDemPoints({ count: 2, pos }, { own: true, inside: (x) => x > 1 })
+    expect([...inRegion.pos]).toEqual([5, 5, 2])
+    expect(inRegion.pos).not.toBe(pos)
+  })
+
   it('stages a sparse cloud through its pos column', () => {
     const points = SparsePoints.fromRecords([{ x: 1, y: 2, z: 3 }])
     const s = stageDemPoints({ count: points.length, pos: points.pos })

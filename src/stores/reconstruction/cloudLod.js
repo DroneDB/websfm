@@ -21,7 +21,7 @@ import {
 } from '../../workers/computeClient.js'
 import { readCopcNode } from '../../workers/copcNodeClient.js'
 import { openCloudSource, isCopcLod, lodFileNames } from '../../core/lod/cloudSource.js'
-import { planRuns, pointArrays, pointBytes, pointRange, putPoints } from '../../core/lod/extract.js'
+import { planRuns, pointArrays, pointBytes, pointRange, putPoints, partLayout } from '../../core/lod/extract.js'
 import { isKeptInOctree, positionArray } from '../../core/lod/streamed.js'
 import { LOD_MIN_POINTS, CHUNK_MAX, CHUNK_BYTES_PER_POINT } from '../../core/lod/build.js'
 import { bigArrayCaps, isSharedArray, postableCopy } from '../../core/bigArray.js'
@@ -777,8 +777,9 @@ export function createCloudLod({
 
   // Every point of a cloud's octree in memory, in the order of its nodes, read on the
   // pool: each worker a run of nodes into its part of the same shared arrays (copied in
-  // by this thread where an array is not shared). → { count, pos, col, nrm, attributes }
-  async function readCloudPoints(cloud) {
+  // by this thread where an array is not shared). `want` as for holdCloudPoints.
+  // → { count, pos, col, nrm, attributes }
+  async function readCloudPoints(cloud, want) {
     const pid = projectId()
     if (!cloud.lod || !pid) throw new Error('the cloud has no octree')
     const lod = JSON.parse(JSON.stringify(cloud.lod))
@@ -786,9 +787,10 @@ export function createCloudLod({
     const source = await openCloudSource(lod, { data, hierarchy })
     const runs = planRuns([...source.nodes.values()], POOL_SIZE)
     source.close()
-    const Pos = positionArray(cloud)
+    const Pos = positionsOf(cloud, want)
     const count = runs.reduce((n, r) => n + r.count, 0)
-    const points = pointArrays(lod.layout, count, Pos)
+    const layout = partLayout(lod.layout, want)
+    const points = pointArrays(layout, count, Pos)
     // A plain array posted to a worker is a copy: all of them shared, or none written there.
     const arrays = [points.pos, points.col, points.nrm, ...Object.values(points.attributes)]
     const shared = arrays.every((a) => !a || isSharedArray(a))
@@ -797,7 +799,7 @@ export function createCloudLod({
     const done = await Promise.allSettled(
       runs.map(async (run, worker) => {
         const into = shared ? pointRange(points, run) : null
-        const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide }, { worker })
+        const part = await workerReadLodRun({ lod, data, hierarchy, run, into, wide, layout }, { worker })
         if (!shared) putPoints(points, part, run.at)
       }),
     )
@@ -805,6 +807,8 @@ export function createCloudLod({
     if (failed) throw failed.reason
     return points
   }
+
+  const positionsOf = (cloud, { wide }) => (wide ? Float64Array : positionArray(cloud))
 
   // The arrays of the clouds of `list` that are kept in their octree alone
   // (core/lod/streamed.js isKeptInOctree), for as long as `run(read)` goes on; a computed
@@ -815,22 +819,29 @@ export function createCloudLod({
   // run takes its other inputs first and reads where it would wait anyway. Arrays that do
   // not fit are refused; a project closed or a cloud replaced while it was read ends as a
   // Cancel does.
+  // `want`: what the run takes of each point (core/lod/extract.js partLayout, all of it by
+  // default), and `wide`: its positions in doubles. A copy that was read is the run's own
+  // (`readCopy`).
   const itself = (cloud) => cloud
-  function holdCloudPoints(list, run) {
+  function holdCloudPoints(list, run, want = {}) {
     const wanted = list.filter((c) => isKeptInOctree(c) || toBeKept(c))
-    return wanted.length ? holdFor(wanted, run) : run(() => itself)
+    return wanted.length ? holdFor(wanted, run, want) : run(() => itself)
   }
   // `use(pointsOf)` with those arrays; at once where there is nothing to read.
-  const withCloudPoints = (list, use) =>
-    holdCloudPoints(list, (read) => {
-      const points = read()
-      return points instanceof Promise ? points.then(use) : use(points)
-    })
+  const withCloudPoints = (list, use, want) =>
+    holdCloudPoints(
+      list,
+      (read) => {
+        const points = read()
+        return points instanceof Promise ? points.then(use) : use(points)
+      },
+      want,
+    )
 
-  async function holdFor(wanted, run) {
+  async function holdFor(wanted, run, want) {
     const pid = projectId()
     const held = new Map() // the cloud → the release of what its arrays take
-    const bytesOf = (cloud) => cloud.count * pointBytes(cloud.lod.layout, positionArray(cloud))
+    const bytesOf = (cloud) => cloud.count * pointBytes(partLayout(cloud.lod.layout, want), positionsOf(cloud, want))
     async function read() {
       const copies = new Map() // the cloud → it with its arrays
       for (const cloud of wanted) {
@@ -844,7 +855,7 @@ export function createCloudLod({
         // Its own arrays were held until now.
         if (!held.has(raw)) held.set(raw, holdRead(bytesOf(cloud)))
         const t0 = performance.now()
-        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud)
+        const { count, pos, col, nrm, attributes } = await readCloudPoints(cloud, want)
         // No attributes are no `attributes`, as on a cloud that has its arrays.
         copies.set(raw, {
           ...toRaw(cloud),
@@ -853,6 +864,7 @@ export function createCloudLod({
           col: col ? markRaw(col) : null,
           ...(nrm ? { nrm: markRaw(nrm) } : {}),
           attributes: Object.keys(attributes).length ? markRaw(attributes) : undefined,
+          readCopy: true,
         })
         log(
           `"${cloud.name}": ${count.toLocaleString('en')} points read from its octree in ` +

@@ -189,13 +189,22 @@ export function createProductRuns({
   }
 
   // A cloud kept in its octree alone that the run grids from memory is read before the
-  // step takes its allowance, and held on the page meanwhile, as a cloud in memory is.
+  // step takes its allowance, and held on the page meanwhile, as a cloud in memory is. The
+  // DEM reads positions alone (and the classes it picks by), into the array it grids.
+  const demWant = (classes) => ({
+    colour: false,
+    normals: false,
+    attributes: classes ? ['classification'] : [],
+    wide: true,
+  })
   const generateDem = (settings = {}, onProgress) => {
     const classes = demPointClasses(settings)
     const cloud = (classes ? groundSource.value : demSource.value)?.cloud
     const whole = !!cloud && !demStagePlan(cloud, stepSettings(settings), !!classes).fromOctree
-    return holdCloudPoints(whole ? [cloud] : [], (read) =>
-      withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, read)),
+    return holdCloudPoints(
+      whole ? [cloud] : [],
+      (read) => withMemoryStep('dem', settings, { source: 'Products' }, (step) => runDemStage(step, onProgress, read)),
+      demWant(classes),
     )
   }
 
@@ -291,7 +300,9 @@ export function createProductRuns({
       if (steps.length) onProgress?.(0, 1, msg('progress.label.readingOctree'), 0, 'read', steps)
       const gridProgress = progressShare(onProgress, readShare, 1 - readShare, 'grid')
       let staged
-      step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
+      // Positions read for this run are handed to the grid as they are: already held.
+      const own = !!src.readCopy && !inside
+      if (!own) step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
         // From the octree (core/lod): down to half the cell size when one is set (finer
         // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
@@ -362,6 +373,7 @@ export function createProductRuns({
           budgetBytes,
           inside,
           shared,
+          own,
         })
       if (cls)
         log(
@@ -685,8 +697,12 @@ export function createProductRuns({
   const generateOrtho = (settings = {}, onProgress) => {
     const cloud = demSource.value?.cloud
     const sampled = (settings.surface ?? 'dem') !== 'dem' && !!cloud
-    return holdCloudPoints(sampled ? [cloud] : [], (read) =>
-      withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress, read)),
+    return holdCloudPoints(
+      sampled ? [cloud] : [],
+      (read) =>
+        withMemoryStep('ortho', settings, { source: 'Products' }, (step) => runOrthoStage(step, onProgress, read)),
+      // The sample places the surface: positions alone.
+      { colour: false, normals: false, attributes: [] },
     )
   }
 

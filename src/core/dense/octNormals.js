@@ -64,7 +64,13 @@ export function normalAt(normals, i, out) {
 // The `oct` plane decoded into the Float32 plane `out` (3 a point) from point `at` on.
 export function decodeOctInto(oct, out, at = 0) {
   const v = [0, 0, 0]
-  for (let i = 0; i < oct.length >> 1; i++) out.set(normalAt(oct, i, v), 3 * (at + i))
+  // Element by element: `out.set` of an array a point doubles the time of a whole cloud.
+  for (let i = 0, o = 3 * at; i < oct.length >> 1; i++, o += 3) {
+    normalAt(oct, i, v)
+    out[o] = v[0]
+    out[o + 1] = v[1]
+    out[o + 2] = v[2]
+  }
   return out
 }
 

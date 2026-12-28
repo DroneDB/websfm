@@ -14,23 +14,25 @@ export async function statesDuring(root, work) {
 }
 
 /**
- * `attempt(root, { at, free })` for every write that a step makes, each time over a new copy
- * of `before` whose storage is full from that write on, until `free()` is called; with
- * `once`, that write alone fails. Ends with the attempt whose writes are all accepted.
- * → how many writes failed in turn
+ * `attempt(root, { at, free })` for every file that a step writes, each time over a new copy
+ * of `before` whose storage is full from that file on, until `free()` is called; with `once`,
+ * that file alone fails. It fails when it is opened, written or closed, in turn. Ends with the
+ * attempt whose files are all accepted. → how many files failed in turn
  */
 export async function atEveryRefusedWrite(before, attempt, { once = false } = {}) {
   for (let k = 0; ; k++) {
     const root = before.copy()
-    let writes = 0
+    const failsAt = ['write', 'open', 'close'][k % 3]
+    let files = 0
     let refused = null
     let free = false
-    root.disk.refuse = (name) => {
-      if (free || writes++ < k || (once && refused)) return
+    root.disk.refuse = (name, at) => {
+      if (at === 'open') files++
+      if (free || files <= k || (refused ? once : at !== failsAt)) return
       refused ??= name
       throw new DOMException('The storage is full', 'QuotaExceededError')
     }
-    const at = () => `write ${k + 1}, ${refused ?? 'none refused'}`
+    const at = () => `file ${k + 1}, ${refused ?? 'none refused'}`
     await attempt(root, { at, free: () => (free = true) })
     if (!refused) return k
   }

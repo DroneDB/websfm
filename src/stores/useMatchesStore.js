@@ -32,6 +32,7 @@ import { registerHolder } from './memory.js'
 import { trackPersistence } from '../utils/persistence.js'
 
 const EMPTY_MATCHES = new Uint32Array(0)
+const NO_FEATURES = Symbol('no features')
 
 // Project-scoped store: pairwise feature matches. Reads persistence flags from the
 // projects store; restore/clear run through the project-store registry.
@@ -297,6 +298,13 @@ export const useMatchesStore = registerProjectStore(
     const featuresOf = (photos = useImagesStore().images) => {
       const ids = new Map(photos.map((img) => [img.uuid, img.featuresId ?? null]))
       return (uuid) => ids.get(uuid)
+    }
+    // The same for the pairs of a document that is opened, where a photo without features (never
+    // detected, or its keypoints deleted) has none that they could number.
+    const openedFeaturesOf = (photos = useImagesStore().images) => {
+      const bare = new Set(photos.filter((p) => (p.kpStatus ?? 'idle') === 'idle').map((p) => p.uuid))
+      const idOf = featuresOf(photos)
+      return (uuid) => (bare.has(uuid) ? NO_FEATURES : idOf(uuid))
     }
     // After a commit: every packed pair now lives at `off` of the new matches column, also
     // when its file cannot be opened yet (a read tries again). Once it is, a pair's resident
@@ -636,7 +644,7 @@ export const useMatchesStore = registerProjectStore(
       }
       if (!doc) return 0
       const { buffers } = mendMatchMarks(doc.meta, doc.buffers)
-      const stale = stalePhotos(doc.meta, featuresOf(photos))
+      const stale = stalePhotos(doc.meta, openedFeaturesOf(photos))
       const entries = unpackMatchIndex(doc.meta, buffers, { matchBytes: doc.matchesFile?.size ?? 0 })
       const from = doc.matchesFile && newColumn(projectId, doc.files.matches, doc.matchesFile)
       let adopted = 0
@@ -735,13 +743,13 @@ export const useMatchesStore = registerProjectStore(
         }
       }
       // Pairs of a photo whose features are not the ones that were matched: it was detected
-      // again, and the tab died before the matches were saved without them.
-      const stale = restored.length ? stalePhotos(doc.meta, featuresOf()) : new Set()
+      // again, or lost them, and the tab died before the matches were saved without them.
+      const stale = restored.length ? stalePhotos(doc.meta, openedFeaturesOf()) : new Set()
       const current = stale.size ? restored.filter(([, e]) => !stale.has(e.idA) && !stale.has(e.idB)) : restored
       if (current.length < restored.length)
         log(
-          `${pluralize(restored.length - current.length, 'pair')} left out: ${pluralize(stale.size, 'photo')} got new ` +
-            'keypoints after they were matched. Match only new pairs in Match Features matches them again',
+          `${pluralize(restored.length - current.length, 'pair')} left out: ${pluralize(stale.size, 'photo')} no longer ` +
+            'have the keypoints that were matched. Match only new pairs in Match Features matches them again',
           'warn',
           'Matching',
         )

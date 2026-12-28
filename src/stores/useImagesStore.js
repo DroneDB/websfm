@@ -224,6 +224,7 @@ export const useImagesStore = defineStore('images', () => {
   const {
     savedFeatures,
     saveFeatures,
+    saveDescriptorsAgain,
     dropFeatures,
     pruneFeatures,
     reset: forgetFeatureSaves,
@@ -847,6 +848,7 @@ export const useImagesStore = defineStore('images', () => {
     readKeypoints,
     save,
     saveFeatures,
+    saveDescriptorsAgain,
     dropFeatures,
     whenComputeReady,
   })
@@ -982,7 +984,7 @@ export const useImagesStore = defineStore('images', () => {
     if (isPersisting()) {
       writeImageIndex(projectId, records)
       // Upkeep, not state the project needs: off the blocking open path.
-      pruneFeatures(projectId, images.value).catch(() => {})
+      pruneFeatures(projectId, () => images.value).catch(() => {})
     }
     const missingKp = []
     records.forEach((record, index) => {

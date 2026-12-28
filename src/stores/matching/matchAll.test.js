@@ -47,8 +47,8 @@ function inTurns() {
       return waiting.get(pair).promise
     },
     over: () => !inPairs,
-    free() {
-      inPairs = false
+    free(now = true) {
+      inPairs = !now
     },
     saved({ phase }) {
       inPairs = phase === 'pairs'
@@ -224,6 +224,12 @@ it.each([
   ],
 ])('a run stopped inside %s, gives what an unbroken one gives when it is continued', async (_n, ...row) => {
   const [n, settings, finds, k, then, end] = row
+  // Over pairs that an earlier run had matched, or not: the same.
+  const matchedBefore = async (imgs) => {
+    found = () => 120
+    await run(await open(), imgs, { subsetGate: false })
+    turns.free(false)
+  }
   const imgs = await photos(n)
   found = finds
   const whole = await open()
@@ -243,6 +249,134 @@ it.each([
   expect(await contents(store)).toEqual(expected)
   expect([...store.matchStore.keys()]).toEqual([...whole.matchStore.keys()])
   expect(totals(store)).toEqual(totals(whole))
+
+  vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
+  await matchedBefore(await photos(n))
+  found = finds
+  stopAfter = k
+  await run(await open(), imgs, settings)
+  stopAfter = Infinity
+  stopped = false
+  const over = await open()
+  expect(good(await contents(over))).toBe(then)
+  await run(over, imgs, { ...settings, resume: await opfs.loadRunJournal(PROJECT, 'match') })
+  expect(await contents(over)).toEqual(expected)
+  expect(totals(over)).toEqual(totals(whole))
+})
+
+it.each([
+  // [what fails, settings, what is found the second time, the pairs then, the counts of the run]
+  [
+    // The gate stops the other pairs of d. That a–d was matched once gives d no pair now.
+    'in the pair loop, its photo is short of pairs for the gate rescue',
+    { subsetGateRescueDegree: 1, subsetGateNearMiss: 0 },
+    (pair, how) => {
+      if (pair === 'ad') throw new Error('worker lost')
+      return how === 'sample' && pair.includes('d') ? 1 : 150
+    },
+    { 'a--d': 120, 'b--d': 150, 'c--d': 150 },
+    { accepted: 5, gated: 0 },
+  ],
+  [
+    'in the gate rescue, the gate stopped it',
+    { subsetGateRescueDegree: 1, subsetGateNearMiss: 0 },
+    (pair, how) => {
+      if (pair === 'ad' && how === 'larger') throw new Error('worker lost')
+      return how === 'sample' && pair.includes('d') ? 1 : 150
+    },
+    { 'a--d': 0, 'b--d': 150, 'c--d': 150 },
+    { accepted: 5, gated: 1 },
+  ],
+])('a pair that was matched before and fails %s', async (_name, settings, again, then, counts) => {
+  const imgs = await photos(4)
+  found = () => 120
+  await run(await open(), imgs, { subsetGate: false })
+  found = again
+  turns.free()
+  const store = await open()
+  await run(store, imgs, settings)
+  const inliers = Object.fromEntries([...store.matchStore].map(([pid, e]) => [pid, e.inlierCount]))
+  expect(inliers).toEqual({ 'a--b': 150, 'a--c': 150, 'b--c': 150, ...then })
+  expect(totals(store)).toMatchObject({ nPairs: 6, inliers: 5 * 150, ...counts })
+  expect(await contents(await open())).toEqual(await contents(store))
+  expect(await opfs.loadRunJournal(PROJECT, 'match')).toBeNull()
+})
+
+it('a pair that failed and does worse in bridge repair keeps its earlier matches, and counts for nothing', async () => {
+  const imgs = await photos(5)
+  // a–b hang on c–e by the weak pair a–c alone, as an earlier run left it.
+  const apart = (pair) => !/ab|[cde]{2}/.test(pair)
+  const settings = { subsetGate: false, minMatches: 30 }
+  found = (pair) => (pair === 'ac' ? 20 : apart(pair) ? 5 : 150)
+  const first = await open()
+  await run(first, imgs, settings)
+  expect(first.getMatch('a', 'c')).toMatchObject({ weak: true, inlierCount: 20 })
+  found = (pair, how) => {
+    if (pair === 'ac' && how === 'full') throw new Error('worker lost')
+    return apart(pair) ? 5 : 150
+  }
+  turns.free()
+  const store = await open()
+  await run(store, imgs, { ...settings, repairSplits: true })
+  expect(store.getMatch('a', 'c')).toMatchObject({ weak: true, inlierCount: 20 })
+  expect(await store.readPairMatches('a--c')).toHaveLength(40)
+  expect(totals(store)).toMatchObject({ nPairs: 10, accepted: 4, weak: 0, inliers: 4 * 150 })
+  // It was matched again, with a worse result: no pair failed.
+  const closing = useLog().entries.value.findLast((e) => e.level === 'success')
+  expect(closing.message).toMatch(/1 not better than before/)
+  expect(closing.message).not.toMatch(/failed/)
+})
+
+it('a pair removed while bridge repair matches it again does not come back', async () => {
+  const imgs = await photos(5)
+  const apart = (pair) => !/ab|[cde]{2}/.test(pair)
+  let removed = 0
+  const store = await open()
+  found = (pair, how) => {
+    if (how === 'repair' && pair === 'ac') {
+      removed++
+      store.removeMatchesForImage('a')
+    }
+    return pair === 'ac' && how !== 'repair' ? 20 : apart(pair) ? 5 : 150
+  }
+  await run(store, imgs, { subsetGate: false, minMatches: 30, repairSplits: true })
+  expect(removed).toBe(1)
+  expect([...store.matchStore.keys()].filter((pid) => pid.includes('a'))).toEqual([])
+  // (of the six pairs matched again the three of `b` count)
+  expect(totals(store)).toMatchObject({ accepted: 4, weak: 0, skipped: 3 })
+  expect(await contents(await open())).toEqual(await contents(store))
+})
+
+it('a pair matched again on the GPU keeps its earlier matches until the new ones are there', async () => {
+  const imgs = await photos(4)
+  found = () => 120
+  await run(await open(), imgs, { subsetGate: false })
+  turns.free()
+  const store = await open()
+  const geometry = { tileA: 64, tileB: 64, workgroup: '16×16', microTile: '4×4', kChunk: 4 }
+  const gpu = { ok: true, geometry, adapter: 'test', macPerDispatch: 1e9, budgetBytes: 2 ** 30, byteDot: 'test' }
+  vi.spyOn(workers, 'matchGpuBegin').mockResolvedValue(gpu)
+  vi.spyOn(workers, 'matchGpuEnd').mockResolvedValue({})
+  const during = []
+  const answer = (n) => ({ matches: Array.from({ length: n }, (_, i) => ({ ia: i, ib: i, dist: 1 })), count: n })
+  vi.spyOn(workers, 'matchDescriptorsGpu').mockImplementation(async ({ idA, idB }) => {
+    const e = store.getMatch(idA, idB)
+    during.push([store.matching, e.status, e.inlierCount])
+    if (idA === 'a' && idB === 'd') throw new Error('device lost')
+    return answer(150)
+  })
+  // The check of the first pair, and the pair that the GPU fails with: on the processor.
+  found = (pair) => {
+    if (pair === 'ad') throw new Error('worker lost')
+    return 150
+  }
+  await run(store, imgs, { subsetGate: false, useGpu: true })
+  expect(during).toEqual(Array(6).fill([true, 'done', 120]))
+  expect(store.matching).toBe(false)
+  const inliers = Object.fromEntries([...store.matchStore].map(([pid, e]) => [pid, e.inlierCount]))
+  expect(inliers).toEqual({ 'a--b': 150, 'a--c': 150, 'a--d': 120, 'b--c': 150, 'b--d': 150, 'c--d': 150 })
+  expect(store.matchRun.backend.backend).toMatch(/gpu/)
+  expect(await contents(await open())).toEqual(await contents(store))
 })
 
 it('a tab that dies inside the gate rescue, after a save, leaves out no pair either', async () => {

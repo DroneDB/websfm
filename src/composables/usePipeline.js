@@ -315,13 +315,13 @@ export function usePipeline({
     return false
   }
 
-  // The stage whose run the user just cancelled and that keeps a journal (core/
-  // runJournal.js), so that Continue is offered at once (useStoppedRuns); taken by it.
+  // The stage whose run the user just cancelled, or that ended `unfinished`, and that keeps a
+  // journal (core/runJournal.js), so that Continue is offered at once (useStoppedRuns); taken by it.
   const stoppedStage = ref(null)
   async function stoppable(stage, run) {
     const result = await run()
     // `aborted`: the user's Cancel, not a refusal that reads as one.
-    if (result?.cancelled && aborted.value) stoppedStage.value = stage
+    if ((result?.cancelled && aborted.value) || result?.unfinished) stoppedStage.value = stage
     return result
   }
 
@@ -456,8 +456,8 @@ export function usePipeline({
         () => cancelWorkers('matching cancelled'),
         { unit: 'pairs', source: 'Matching' },
         async () => {
-          await matchAll(images.value, settings, report, shouldCancel, opts)
-          return finishRun()
+          const run = await matchAll(images.value, settings, report, shouldCancel, opts)
+          return { ...(await finishRun()), ...(run?.unfinished ? { unfinished: true } : {}) }
         },
       ),
     )

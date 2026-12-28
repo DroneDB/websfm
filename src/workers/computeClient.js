@@ -269,6 +269,13 @@ function spawn(index) {
   return w
 }
 
+// The artificial WebGPU limits of the workers' devices (workers/gpu/device.js
+// setDeviceCaps), sent with every job once set; undefined: never set.
+let gpuCaps
+export function setGpuCaps(caps) {
+  if (caps || gpuCaps !== undefined) gpuCaps = caps ?? null
+}
+
 function getPool() {
   if (!workers) workers = Array.from({ length: POOL_SIZE }, (_, index) => spawn(index))
   return workers
@@ -603,7 +610,8 @@ function call(
       if (SOLVE_OPS.has(op)) solvesStand = true
       try {
         // A shared buffer (core/bigArray.js) cannot be in the list; it crosses uncopied.
-        worker.postMessage({ id, op, args, ...(signal && { stoppable: true }) }, postableTransfer(transfer))
+        const message = { id, op, args, ...(signal && { stoppable: true }), ...(gpuCaps !== undefined && { gpuCaps }) }
+        worker.postMessage(message, postableTransfer(transfer))
         entry.postMessageMs = performance.now() - entry.started
       } catch (err) {
         pending.delete(id)

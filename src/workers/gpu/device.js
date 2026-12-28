@@ -16,6 +16,20 @@ let lastLoss = null
 
 let lossWaiters = []
 
+// Limits below the adapter's that a device is asked for, to test a small GPU on a large
+// one ({ maxBufferSize, maxStorageBufferBindingSize }); null: the adapter's own. A browser
+// gives no limit under WebGPU's default (256 MiB a buffer, 128 MiB a binding).
+let caps = null
+
+/** Set the artificial limits: a device made with others is given up. */
+export function setDeviceCaps(next) {
+  if (JSON.stringify(next ?? null) === JSON.stringify(caps)) return
+  caps = next ?? null
+  const old = devicePromise
+  devicePromise = null
+  old?.then((state) => state?.device.destroy?.())
+}
+
 /** "; device lost (<reason>: <message>)" for an error message, or '' if none was lost. */
 export function lossDetail() {
   if (!lastLoss) return ''
@@ -78,7 +92,7 @@ async function initDevice(options) {
     const requiredLimits = {}
     for (const k of ['maxBufferSize', 'maxStorageBufferBindingSize', 'maxTextureDimension2D']) {
       const v = adapter.limits?.[k]
-      if (typeof v === 'number') requiredLimits[k] = v
+      if (typeof v === 'number') requiredLimits[k] = Math.min(v, caps?.[k] ?? v)
     }
     // A measurement run times its passes (gpuTiming.js). A device refused with that
     // feature is asked for again without it, from a new adapter.

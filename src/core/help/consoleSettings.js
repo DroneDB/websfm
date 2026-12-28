@@ -161,6 +161,9 @@ export const TUNING_RANGES = Object.fromEntries([
   ['compute.splitGain', { min: 0 }],
   ['compute.measureLimitS', { positive: true }],
   ['compute.forceGpuShare', { min: 0, max: 1 }],
+  ['compute.gpuBindingMiB', { min: 0 }],
+  ['compute.gpuBufferMiB', { min: 0 }],
+  ['compute.gpuVramMiB', { min: 0 }],
 ])
 
 /** Why `n` is outside `range` ({ min, max, int, positive }), in English, or null. */

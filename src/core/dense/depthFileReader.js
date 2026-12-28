@@ -23,7 +23,8 @@ const corrupt = (entry, what) => new Error(`Corrupt depth map ${entry.uuid}${wha
 // all of it), row-major. A missing file, or one of another size than the dimensions say (a
 // truncated write, a half-deleted project), must surface as "recompute the depth maps",
 // never as planes that fuse into a silently wrong dense cloud.
-async function readPlane(entry, key, { box, local = false, chunkBytes = limits.chunkBytes } = {}) {
+// `headed`: the head is read with the first rows, not by itself.
+async function readPlane(entry, key, { box, local = false, chunkBytes = limits.chunkBytes, headed = false } = {}) {
   const { width: W, height: H } = entry
   const plane = DEPTH_PLANES[key],
     file = entry.files?.[key]
@@ -40,9 +41,7 @@ async function readPlane(entry, key, { box, local = false, chunkBytes = limits.c
   for (let v = v0; v <= v1; v += rows) {
     const k = Math.min(rows, v1 - v + 1)
     const from = plane.head + v * rowBytes
-    // The head is read with the rows that follow it: a read of its own takes about as long
-    // as theirs, and a pass reads thousands of planes.
-    const start = v === 0 ? 0 : from
+    const start = headed && v === 0 ? 0 : from
     const read = new Uint8Array(await file.slice(start, from + k * rowBytes).arrayBuffer())
     decode ??= plane.decoder(
       !plane.head
@@ -95,10 +94,13 @@ export async function readDepthOnly(entry, { local = false } = {}) {
 // A map for the orthophoto: its camera and only the planes asked for. Its passes test
 // visibility against the depth, read the cost for the blends and the gate that use it, and
 // the map's own colour only where a photo is missing or the survey samples it.
+// A depth plane's head is read with its rows: the orthophoto reads thousands of planes, and
+// in its workers a read of the head alone took longer than that of the rows. The depth run's
+// reads stay as they were: how many of its planes wait to be moved follows from their pace.
 export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false } = {}) {
   return {
     ...cameraOf(entry),
-    depth: depth ? await readPlane(entry, 'depth') : null,
+    depth: depth ? await readPlane(entry, 'depth', { headed: true }) : null,
     cost: cost ? await readPlane(entry, 'cost') : null,
     rgb: rgb ? await readPlane(entry, 'rgb') : null,
   }

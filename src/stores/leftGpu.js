@@ -34,11 +34,12 @@ export function createGpuLeave({
   let cause = null
   let said = false // the time
   let at = { done: 0, total: 0 }
-  let from = null // where the units made there are counted from
+  let from = null // where the units made there are counted from: { done, total, ms }
+  let own = {} // the message's fields of this leave
   const say = (rate = null) => {
     const time = timeLeft(rate, at.total - at.done)
     said = time.seconds != null
-    const { title, message } = leftGpuNotice({ step, cause, ...params, ...time })
+    const { title, message } = leftGpuNotice({ step, cause, ...params, ...own, ...time })
     // `fallback`: listed by Report a problem (core/bugReport.js).
     log(`${render(title)}. ${render(message)}`, 'warn', source, { fallback: true })
     showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
@@ -47,11 +48,13 @@ export function createGpuLeave({
     if (cause && !said && perSecond > 0) say(perSecond)
   }
   return {
-    /** The GPU is left; told once until the run is back on it. */
-    leave(why) {
+    /** The GPU is left; told once until the run is back on it. `fields`: the message's own of
+     *  this leave, beside `params`. */
+    leave(why, fields = {}) {
       if (cause) return
       cause = why
-      from = { ...at, ms: now() }
+      own = fields
+      from = null
       say()
     },
     /** The run is on the GPU again: another leave is told again. */
@@ -61,12 +64,14 @@ export function createGpuLeave({
     },
     /** The units a second that the run was measured to make on the processor. */
     rate,
-    /** Where the run is, told all along: the speed after it left is that of these units. */
+    /** Where the run is, told all along. The speed after it left is that of the units after
+     *  the first one told then: a leave is heard at the end of the unit that failed, which
+     *  is told an instant later, or while others are half done. */
     units(done, total) {
       at = { done, total }
       if (!cause || said) return
       // Another pass counts anew.
-      if (total !== from.total || done < from.done) from = { ...at, ms: now() }
+      if (total !== from?.total || done < from.done) from = { ...at, ms: now() }
       const ms = now() - from.ms
       if (total > done && done - from.done >= enough() && ms > 0) rate((1000 * (done - from.done)) / ms)
     },

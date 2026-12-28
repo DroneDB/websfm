@@ -14,20 +14,22 @@ function start(options = {}) {
 beforeEach(() => (toasts.value = []))
 
 describe('createGpuLeave', () => {
-  it('says the cause at once and the time after the units that are made side by side, each once', () => {
+  it('says the cause at once, and the time after the units side by side that follow the one that failed', () => {
     const run = start({ enough: () => 4 })
     run.units(20, 100)
     run.leave('gpu-errors')
     run.leave('device-lost')
     expect(run.said()).toEqual([['gpu-errors', 'runTime.unknown']])
-    run.at.ms = 1000
-    run.units(23, 100) // three: not yet a speed
+    run.at.ms = 1
+    run.units(21, 100) // the one that failed, a moment after it said so
+    run.at.ms = 1001
+    run.units(24, 100) // three: not yet a speed
     expect(run.said()).toHaveLength(1)
-    run.at.ms = 2000
-    run.units(24, 100)
+    run.at.ms = 2001
+    run.units(25, 100)
     run.units(60, 100)
     expect(run.said().slice(1)).toEqual([['gpu-errors', 'runTime.about']])
-    // 4 units in 2 s, 76 left.
+    // 4 units in 2 s, 75 left.
     expect(toasts.value.at(-1).detail.params.time.params.time.params).toEqual({ n: 40 })
     // Each as a line that a problem report lists.
     expect(run.log.mock.calls.map(([, level, , opts]) => [level, opts])).toEqual(

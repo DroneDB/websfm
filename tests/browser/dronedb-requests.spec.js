@@ -11,11 +11,9 @@ import { test, expect } from './fixtures.js'
 
 const AT = { org: 'acme', ds: 'quarry' }
 const ADAPTER = { vendor: 'qqvendor', architecture: 'qqarchitecture' }
-const PROFILE = {
-  key: 'qqvendor|qqarchitecture|qqbrowser|qqengine',
-  rates: { texture: { gpu: 4321.125, cpu: 8765.625 } },
-}
-const KNOWN_BY = [...Object.values(ADAPTER), 'qqbrowser', 'qqengine', '4321.125', '8765.625', 'compute.machineProfile']
+// Speeds by which the step goes to the processor: without them it would start on the card.
+const SPEEDS = { gpu: 4321.125, cpu: 8765.625 }
+const KNOWN_BY = [...Object.values(ADAPTER), ...Object.values(SPEEDS).map(String), 'compute.machineProfile']
 
 let server
 let origin
@@ -81,21 +79,17 @@ test('a step run on a project and saved sends nothing about this computer, and n
       })
     },
   )
-  await context.addInitScript(
-    ({ adapter, profile }) => {
-      // The session the Hub would have left in this browser.
-      const claims = { unique_name: 'u1', exp: Math.floor(Date.now() / 1000) + 3600 }
-      localStorage.setItem(`${location.origin}_jwt_token`, `x.${btoa(JSON.stringify(claims))}.x`)
-      localStorage.setItem(`${location.origin}_jwt_token_expires`, String(claims.exp))
-      localStorage.setItem(`${location.origin}_username`, 'anna')
-      // A computer with a graphics card: a name for it, and speeds measured earlier. The
-      // workers, which this script does not reach, find none and do the step on the processor.
-      localStorage.setItem('websfm.compute.machineProfile', JSON.stringify(profile))
-      const found = { info: adapter, features: new Set(), limits: {} }
-      Object.defineProperty(navigator, 'gpu', { configurable: true, value: { requestAdapter: async () => found } })
-    },
-    { adapter: ADAPTER, profile: PROFILE },
-  )
+  await context.addInitScript((adapter) => {
+    // The session the Hub would have left in this browser.
+    const claims = { unique_name: 'u1', exp: Math.floor(Date.now() / 1000) + 3600 }
+    localStorage.setItem(`${location.origin}_jwt_token`, `x.${btoa(JSON.stringify(claims))}.x`)
+    localStorage.setItem(`${location.origin}_jwt_token_expires`, String(claims.exp))
+    localStorage.setItem(`${location.origin}_username`, 'anna')
+    // A computer with a graphics card, and its name. The workers, which this script does not
+    // reach, find none.
+    const found = { info: adapter, features: new Set(), limits: {} }
+    Object.defineProperty(navigator, 'gpu', { configurable: true, value: { requestAdapter: async () => found } })
+  }, ADAPTER)
 
   await page.goto(origin)
   await page.getByRole('button', { name: 'Create project', exact: true }).click()
@@ -158,6 +152,22 @@ test('a step run on a project and saved sends nothing about this computer, and n
     store.setMainSparse?.('sparse-1')
   }, AT)
 
+  // Speeds measured earlier on this computer, kept as the app keeps them: under the key that
+  // the page makes of the adapter, the browser and the build of its workers.
+  await page.evaluate(
+    async ({ adapter, speeds }) => {
+      const { depthBackend } = await import('/src/workers/computeClient.js')
+      const { keepRates, machineFor } = await import('/src/stores/stepDecision.js')
+      const { setTuningOverride } = await import('/src/stores/tuningOverrides.js')
+      const { engine } = await depthBackend(0, { gpu: false })
+      const { key } = await machineFor(engine, { info: adapter })
+      keepRates(key, 'texture', speeds, {}, null)
+      // So that a run as small as this one goes by them.
+      setTuningOverride('compute', ['measureCostS'], 0)
+    },
+    { adapter: ADAPTER, speeds: SPEEDS },
+  )
+
   // Saves the project into the dataset. → what it asked of the Registry, each kind once.
   async function save() {
     const from = requests.length
@@ -182,7 +192,8 @@ test('a step run on a project and saved sends nothing about this computer, and n
   })
   const dialog = page.getByRole('dialog', { name: 'Texture Mesh' })
   await dialog.getByRole('button', { name: 'Texture', exact: true }).click()
-  // The log names the adapter, so the app knows the name that must stay here.
+  // The log names the adapter and the processor that the speeds chose: the app has both of
+  // what must stay here.
   const logged = () =>
     page.evaluate(async () => {
       const { useLog } = await import('/src/composables/useLog.js')
@@ -190,7 +201,9 @@ test('a step run on a project and saved sends nothing about this computer, and n
         .entries.value.map((e) => e.message)
         .join('\n')
     })
-  await expect.poll(logged, { timeout: 90_000 }).toMatch(/Texture: depth pass .*adapter qqvendor qqarchitecture/)
+  await expect
+    .poll(logged, { timeout: 90_000 })
+    .toMatch(/Texture: depth pass on the CPU.*adapter qqvendor qqarchitecture.*reason cpu-faster/)
   await expect
     .poll(
       () =>

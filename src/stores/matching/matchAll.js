@@ -4,7 +4,6 @@
 // and helpers, and `beginBatch` / `endBatch` / `bumpGeneration` its counters.
 import { msg } from '../../core/i18n/msg.js'
 import { toRaw } from 'vue'
-import * as opfs from '../../utils/opfs.js'
 import { matchRunClosing } from '../../core/features/matchSummary.js'
 import { canContinue, holdingWrites, journalKey, journalSettings, startJournal } from '../../core/runJournal.js'
 import {
@@ -52,6 +51,7 @@ import { useImagesStore } from '../useImagesStore.js'
 import { useModelsStore } from '../useModelsStore.js'
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { withMemoryStep, budgetWithin } from '../memory.js'
+import { journalIn } from '../runJournals.js'
 
 // A count in a log line, in English as the line is (docs/conventions.md ▸ The console).
 const en = (n) => n.toLocaleString('en')
@@ -280,11 +280,64 @@ export function createMatchAll({
     return { joined, grew: loose(after) < loose(plan) && loose(after) > 0 }
   }
 
+  // Detect the photos of `again.groups` again ({ detect: settings, ids }), one group after
+  // another, and match all their pairs again: runs of their own, whose journals are a part of
+  // this run's (`book`). Detecting a photo deletes its pairs, so the journal says from before
+  // the first deletion until the last pair is matched what is still to be done.
+  // → { pairs } matched, or { cancelled }.
+  async function detectAndMatchAgain(images, settings, requested, again, { book, onDetect, onMatch, shouldCancel }) {
+    const part = {
+      save: (journal) => {
+        again.part = journal
+        return book.save(again)
+      },
+      end: async () => {},
+    }
+    const ids = again.groups.flatMap((g) => g.ids)
+    while (again.at < again.groups.length) {
+      const group = again.groups[again.at]
+      const before = again.groups.slice(0, again.at).reduce((n, g) => n + g.ids.length, 0)
+      const run = await useImagesStore().detectAll(
+        // `_matchAgain`: no "re-match these" per image.
+        { ...group.detect, onlyIds: group.ids, _matchAgain: true, ...budgetWithin(settings) },
+        null,
+        (k, _n, name) => onDetect(before + k, ids.length, name, group),
+        shouldCancel,
+        { resume: again.part, journalAt: part },
+      )
+      if (shouldCancel?.()) return { cancelled: true }
+      if (run?.saved === false) book.lose()
+      again.at++
+      again.part = null
+      await book.save(again)
+    }
+    const record = matchRun.value
+    await matchAll(
+      images,
+      {
+        ...requested,
+        // `requested` is without the GPU switch: these pairs go where the run's own may go.
+        useGpu: settings.useGpu,
+        ...budgetWithin(settings),
+        onlyIds: ids,
+        gapRedetect: false,
+        turnSearch: false,
+        onlyNewPairs: false,
+      },
+      onMatch,
+      shouldCancel,
+      { resume: again.part, journalAt: part },
+    )
+    const pairs = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
+    matchRun.value = record
+    return shouldCancel?.() ? { cancelled: true } : { pairs }
+  }
+
   // Detect again at full size the photos of the pieces bridge repair left apart, with
   // their partners in the main block (core/features/gapRedetect.js), and match their
   // pairs again: a run of matchAll on them. → the summary kept on the run record, or
   // null when nothing was apart. `span`: the part of the bar this step fills.
-  async function redetectGaps(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function redetectGaps(images, ready, settings, requested, { onProgress, shouldCancel, span, book }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -297,14 +350,20 @@ export function createMatchAll({
       weakCut: settings.bridgeWeakCut,
     }
     const apartNow = () => graphPieces({ imageIds: ids, entries: entriesOf(), opts: pieceOpts })
-    const before = apartNow()
-    const plan = planGapRedetect({
-      pieces: before.pieces,
-      entries: entriesOf(),
-      images: new Map(ready.map((im) => [im.uuid, { detector: im.detector, detectScale: im.detectScale }])),
-      imageCount: ready.length,
-      opts: { maxScale: settings.gapMaxScale, partnerShare: settings.gapPartnerShare, maxShare: settings.gapMaxShare },
-    })
+    const stopped = book.stopped('gap')
+    const plan =
+      stopped?.plan ??
+      planGapRedetect({
+        pieces: apartNow().pieces,
+        entries: entriesOf(),
+        images: new Map(ready.map((im) => [im.uuid, { detector: im.detector, detectScale: im.detectScale }])),
+        imageCount: ready.length,
+        opts: {
+          maxScale: settings.gapMaxScale,
+          partnerShare: settings.gapPartnerShare,
+          maxShare: settings.gapMaxShare,
+        },
+      })
     if (plan.skipped === 'none') return null
     const apart = `${pluralize(plan.apart, 'image')} ${plan.apart === 1 ? 'is' : 'are'} still apart after bridge repair`
     if (plan.skipped) {
@@ -321,12 +380,18 @@ export function createMatchAll({
       return { skipped: plan.skipped, apart: plan.apart }
     }
     const chosen = [...plan.loose, ...plan.partners].map((u) => byUuid.get(u))
-    const detect = {
-      ...gapDetectSettings(chosen, { maxKeypoints: settings.gapMaxKeypoints }),
-      onlyIds: chosen.map((im) => im.id),
-      _matchAgain: true, // its pairs are matched again below: no "re-match these" per image
-      ...budgetWithin(settings),
-    }
+    const again =
+      stopped ??
+      book.begin('gap', chosen, {
+        plan,
+        groups: [
+          {
+            detect: gapDetectSettings(chosen, { maxKeypoints: settings.gapMaxKeypoints }),
+            ids: chosen.map((im) => im.id),
+          },
+        ],
+      })
+    const { detect } = again.groups[0]
     log(
       `${apart}, detected at ${plan.scale.toFixed(2)}× of their size — detecting ` +
         `${pluralize(plan.loose.length, 'image')} again at full size (≤${detect.maxDim} px, tiled, ` +
@@ -339,24 +404,14 @@ export function createMatchAll({
     const t0 = performance.now()
     // Detection is the long part (Starbuck: 18 of 24 minutes); the matching gets the rest.
     const mid = span[0] + 0.7 * (span[1] - span[0])
-    await useImagesStore().detectAll(
-      detect,
-      null,
-      (k, n, name) =>
+    const { pairs: pairsAgain, cancelled } = await detectAndMatchAgain(images, settings, requested, again, {
+      book,
+      onDetect: (k, n, name) =>
         onProgress?.(k, n, msg('progress.label.gapDetect', { name }), spanFraction([span[0], mid], k, n), 'gap-detect'),
+      onMatch: (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
       shouldCancel,
-    )
-    if (shouldCancel?.()) return { cancelled: true }
-    const record = matchRun.value
-    await matchAll(
-      images,
-      { ...requested, ...budgetWithin(settings), onlyIds: detect.onlyIds, gapRedetect: false, onlyNewPairs: false },
-      (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'gap-match'),
-      shouldCancel,
-    )
-    const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
-    matchRun.value = record
-    if (shouldCancel?.()) return { cancelled: true }
+    })
+    if (cancelled) return { cancelled: true }
     const after = apartNow()
     const left = after.pieces.reduce((n, p) => n + p.ids.length, 0)
     const seconds = (performance.now() - t0) / 1000
@@ -386,7 +441,7 @@ export function createMatchAll({
   // photo turned a quarter turn or more is detected again turned, with the settings it
   // was detected with, and its pairs are matched again. Rounds repeat while photos
   // join. → the summary kept on the run record, or null when nothing was apart.
-  async function turnPieces(images, ready, settings, requested, { onProgress, shouldCancel, span }) {
+  async function turnPieces(images, ready, settings, requested, { onProgress, shouldCancel, span, book }) {
     const byUuid = new Map(ready.map((im) => [im.uuid, im]))
     const ids = [...byUuid.keys()]
     const entriesOf = () =>
@@ -404,15 +459,18 @@ export function createMatchAll({
         weakInliers: settings.bridgeWeakInliers,
       })
     const t0 = performance.now()
-    const rounds = []
+    const stopped = book.stopped('turn')
+    const rounds = [...(stopped?.rounds ?? [])]
     const looks = new Map() // uuid → its SIFT look, kept across rounds
     const turnOf = (u) => byUuid.get(u)?.detectSettings?.turn || 0
-    for (let round = 1; round <= settings.turnRounds; round++) {
+    // A round's photos to detect again, by the probes: → { again } (book.begin), { end } when
+    // there is no further round, or { cancelled }.
+    const planRound = async (round) => {
       const pieces = piecesNow()
-      if (!pieces.length) break
+      if (!pieces.length) return { end: true }
       const apart = new Set(pieces.flat())
       const main = ids.filter((u) => !apart.has(u))
-      if (!main.length) break
+      if (!main.length) return { end: true }
       const probes = planTurnProbes({
         pieces,
         main,
@@ -500,7 +558,7 @@ export function createMatchAll({
           'Matching',
         )
         rounds.push({ apart: apart.size, probes: results.length, convincing, turned: 0 })
-        break
+        return { end: true }
       }
       // Detect again with the settings each photo was detected with, turned: one
       // detectAll per (settings, turn) group.
@@ -520,65 +578,48 @@ export function createMatchAll({
         const key = JSON.stringify(detect)
         ;(groups.get(key) ?? groups.set(key, { detect, ids: [] }).get(key)).ids.push(im.id)
       }
-      const turnedIds = [...groups.values()].flatMap((g) => g.ids)
-      const mid = span[0] + 0.7 * (span[1] - span[0])
-      let detected = 0
-      for (const g of groups.values()) {
-        await useImagesStore().detectAll(
-          {
-            ...g.detect,
-            onlyIds: g.ids,
-            _matchAgain: true,
-            ...budgetWithin(settings),
-          },
-          null,
-          (kk, n, name) =>
-            onProgress?.(
-              detected + kk,
-              turnedIds.length,
-              msg('progress.label.turnDetect', { name, turn: g.detect.turn }),
-              spanFraction([span[0] + 0.2 * (span[1] - span[0]), mid], detected + kk, turnedIds.length),
-              'turn-detect',
-            ),
-          shouldCancel,
-        )
-        detected += g.ids.length
-        if (shouldCancel?.()) return { cancelled: true }
+      const turned = [...decided.turns.keys()].map((u) => byUuid.get(u))
+      return {
+        again: book.begin('turn', turned, {
+          round,
+          rounds: [...rounds],
+          numbers: { apart: apart.size, probes: results.length, convincing },
+          groups: [...groups.values()],
+        }),
       }
-      const record = matchRun.value
-      await matchAll(
-        images,
-        {
-          ...requested,
-          ...budgetWithin(settings),
-          onlyIds: turnedIds,
-          gapRedetect: false,
-          turnSearch: false,
-          onlyNewPairs: false,
-        },
-        (kk, n, label, f) => onProgress?.(kk, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
+    }
+    const mid = span[0] + 0.7 * (span[1] - span[0])
+    for (let round = stopped?.round ?? 1; round <= settings.turnRounds; round++) {
+      const planned = round === stopped?.round ? { again: stopped } : await planRound(round)
+      if (planned.cancelled) return { cancelled: true }
+      if (planned.end) break
+      const { again } = planned
+      const { apart } = again.numbers
+      const { pairs: pairsAgain, cancelled } = await detectAndMatchAgain(images, settings, requested, again, {
+        book,
+        onDetect: (k, n, name, group) =>
+          onProgress?.(
+            k,
+            n,
+            msg('progress.label.turnDetect', { name, turn: group.detect.turn }),
+            spanFraction([span[0] + 0.2 * (span[1] - span[0]), mid], k, n),
+            'turn-detect',
+          ),
+        onMatch: (k, n, label, f) => onProgress?.(k, n, label, mid + (span[1] - mid) * (f ?? 0), 'turn-match'),
         shouldCancel,
-      )
-      const pairsAgain = matchRun.value === record ? 0 : (matchRun.value?.nPairs ?? 0)
-      matchRun.value = record
-      if (shouldCancel?.()) return { cancelled: true }
+      })
+      if (cancelled) return { cancelled: true }
+      const turned = again.groups.reduce((n, g) => n + g.ids.length, 0)
       const left = piecesNow().reduce((n, p) => n + p.length, 0)
       log(
-        `After detecting ${pluralize(turnedIds.length, 'image')} again turned and matching ` +
+        `After detecting ${pluralize(turned, 'image')} again turned and matching ` +
           `${pluralize(pairsAgain, 'pair')} again, ${pluralize(left, 'image')} ${left === 1 ? 'is' : 'are'} still apart ` +
-          `(was ${apart.size})`,
-        left < apart.size ? 'info' : 'info',
+          `(was ${apart})`,
+        left < apart ? 'info' : 'info',
         'Matching',
       )
-      rounds.push({
-        apart: apart.size,
-        probes: results.length,
-        convincing,
-        turned: turnedIds.length,
-        pairs: pairsAgain,
-        left,
-      })
-      if (left >= apart.size) break
+      rounds.push({ ...again.numbers, turned, pairs: pairsAgain, left })
+      if (left >= apart) break
     }
     if (!rounds.length) return null
     return { rounds, seconds: (performance.now() - t0) / 1000 }
@@ -593,7 +634,7 @@ export function createMatchAll({
     )
   }
 
-  async function runMatch(step, images, onProgress, shouldCancel, { resume = null }) {
+  async function runMatch(step, images, onProgress, shouldCancel, { resume = null, journalAt = null }) {
     let settings = step.settings
     const tRun = performance.now()
     const requested = journalSettings(structuredClone(toRaw(settings)))
@@ -647,6 +688,65 @@ export function createMatchAll({
     // run here, sent with the first report, the search for similar photos when it runs.
     const runSteps = (retrieval) =>
       matchSteps({ retrieval, rescue: canRescue, bridge: bridgeRounds > 0, gap: gapPossible, turn: turnPossible })
+
+    journalAt ??= journalIn(projects.currentProjectId)
+    const saveJournal = holdingWrites(journalAt.save, settings._holdAt)
+    // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
+    let journalWarned = false
+    const journalFailed = (err) => {
+      if (journalWarned) return
+      journalWarned = true
+      log(
+        `Saving the matching checkpoint failed: ${err?.message ?? err}; a stopped run will start over`,
+        'warn',
+        'Matching',
+      )
+    }
+    // The photos of the run once some were `changed`: one of those can lack its features now.
+    const readyWith = (changed) => {
+      const known = new Set([...ready.map((im) => im.uuid), ...changed])
+      return images.filter((im) => known.has(im.uuid))
+    }
+    // The passes after the run detect some photos again and match them again. They get a key
+    // of their own, without the features of the photos they `changed`.
+    const passesKey = (changed) => {
+      const again = new Set(changed)
+      return journalKey({
+        images: readyWith(changed).map((im) =>
+          again.has(im.uuid) ? [im.uuid] : [im.uuid, im.kpCount, im.detector ?? 'sift'],
+        ),
+        settings: requested,
+      })
+    }
+    const passes = {
+      images,
+      settings,
+      requested,
+      saveJournal,
+      journalAt,
+      journalFailed,
+      passesKey,
+      onProgress,
+      shouldCancel,
+    }
+    if (resume?.again && projects.isPersisting) {
+      const { key, changed } = resume.again
+      const verdict = canContinue({ key }, passesKey(changed))
+      if (verdict.ok) {
+        onProgress?.(0, 0, undefined, 0, `${resume.again.pass}-detect`, runSteps(false))
+        matchRun.value = resume.record ?? null
+        return repairPhotos({
+          ...passes,
+          ready: readyWith(changed),
+          journal: structuredClone(resume),
+          gapPossible,
+          turnPossible,
+          barAt: 0,
+        })
+      }
+      log(`The stopped run cannot continue (${verdict.why}); starting again`, 'warn', 'Matching')
+      resume = null
+    }
 
     // LightGlue's weights are trained per detector (SIFT, SuperPoint 256-d, DISK and
     // ALIKED 128-d): refuse a mix, which would silently produce garbage.
@@ -1098,19 +1198,6 @@ export function createMatchAll({
     // every MATCH_TUNING.journalIntervalMs and the journal lists the pairs that save
     // holds, so a tab that dies loses at most that much. Keyed by the images and their
     // features, the dialog's settings and the pairs they selected.
-    const projectId = projects.currentProjectId
-    const saveJournal = holdingWrites((j) => opfs.saveRunJournal(projectId, j), settings._holdAt)
-    // A checkpoint that cannot be saved: said once a run (a stopped run then starts over).
-    let journalWarned = false
-    const journalFailed = (err) => {
-      if (journalWarned) return
-      journalWarned = true
-      log(
-        `Saving the matching checkpoint failed: ${err?.message ?? err}; a stopped run will start over`,
-        'warn',
-        'Matching',
-      )
-    }
     const key = journalKey({
       images: ready.map((im) => [im.uuid, im.kpCount, im.detector ?? 'sift']),
       settings: requested,
@@ -1222,6 +1309,7 @@ export function createMatchAll({
     // once (each matchPair issues its own pool worker calls). Cancellation is cooperative — stop pulling.
     let cursor = 0
     let cancelled = false
+    let committed // the run's matches are on disk
     const drain = async () => {
       while (true) {
         if (cancelled || shouldCancel?.()) {
@@ -1416,11 +1504,11 @@ export function createMatchAll({
       touch()
       // One save for the whole run (and for a cancelled one, so what matched survives).
       await checkpointing
-      const committed = await save()
+      committed = await save()
       // A finished run leaves no journal; one that was cancelled, or could not be saved, keeps
-      // it, to continue later.
-      if (journal && committed && !cancelled && !shouldCancel?.())
-        await opfs.deleteRunJournal(projectId, 'match').catch(() => {})
+      // it, to continue later. The passes below end it where they can follow.
+      if (journal && committed && !gapPossible && !turnPossible && !cancelled && !shouldCancel?.())
+        await journalAt.end(journal).catch(() => {})
       const dc = descCache.stats()
       const kpAfter = kpStats()
       log(
@@ -1527,24 +1615,63 @@ export function createMatchAll({
         fgDepth: flexglue ? settings.fgDepth : null,
       },
     }
+    if (gapPossible || turnPossible)
+      await repairPhotos({ ...passes, ready, journal, lost: !committed, gapPossible, turnPossible, barAt })
+  }
+
+  // The passes after a run's own pairs that detect photos again: at full size, then turned.
+  // They go on in the run's journal, which ends with them. `journal.again`: the pass under
+  // way, what it chose (from pairs that it then deletes) and how far it is; a stopped run
+  // continues from it. `lost`: something is not on disk, so the journal stays as it is.
+  async function repairPhotos({
+    images,
+    ready,
+    settings,
+    requested,
+    journal,
+    saveJournal,
+    journalAt,
+    journalFailed,
+    passesKey,
+    lost = false,
+    gapPossible,
+    turnPossible,
+    barAt,
+    onProgress,
+    shouldCancel,
+  }) {
+    const stopped = journal?.again ?? null
+    let changed = stopped?.changed ?? []
+    const book = {
+      stopped: (pass) => (stopped?.pass === pass ? stopped : null),
+      begin(pass, photos, plan) {
+        changed = [...new Set([...changed, ...photos.map((im) => im.uuid)])]
+        return { pass, ...plan, changed, key: passesKey(changed), at: 0, part: null }
+      },
+      async save(again) {
+        if (!journal || lost) return
+        Object.assign(journal, { phase: 'again', done: [], again, record: toRaw(matchRun.value) })
+        await saveJournal({ ...journal, updatedAt: new Date().toISOString() }).catch(journalFailed)
+      },
+      lose() {
+        lost = true
+      },
+    }
     // What is left of the bar: halves when both later passes can run.
     const gapSpan = [barAt, turnPossible ? barAt + (1 - barAt) / 2 : 1]
-    if (gapPossible) {
-      const gap = await redetectGaps(images, ready, settings, requested, {
-        onProgress,
-        shouldCancel,
-        span: gapSpan,
-      })
+    const options = { onProgress, shouldCancel, book }
+    if (stopped ? stopped.pass === 'gap' : gapPossible) {
+      const gap = await redetectGaps(images, ready, settings, requested, { ...options, span: gapSpan })
       if (gap) matchRun.value = { ...matchRun.value, gapRedetect: gap }
     }
-    if (turnPossible) {
+    if (turnPossible && !shouldCancel?.()) {
       const turned = await turnPieces(images, ready, settings, requested, {
-        onProgress,
-        shouldCancel,
+        ...options,
         span: [gapPossible ? gapSpan[1] : barAt, 1],
       })
       if (turned) matchRun.value = { ...matchRun.value, turnSearch: turned }
     }
+    if (journal && !shouldCancel?.() && (await save()) && !lost) await journalAt.end(journal).catch(() => {})
   }
 
   return { positionsByUuid, footprintRingsByUuid, matchAll }

@@ -1,5 +1,7 @@
 // An in-memory File System Access backend for store tests: the handles utils/opfs
 // uses, with files that are real File snapshots. Every write gets a later write time.
+// `onChange(root)` is called after each file that is written or removed: what the storage
+// holds then is all that a tab leaves that dies at that moment (`copy()`, at once).
 let clock = 1_000_000
 
 const notFound = (name) => Object.assign(new Error(`${name} not found`), { name: 'NotFoundError' })
@@ -11,8 +13,7 @@ async function bytesOf(chunk) {
   return new Uint8Array(chunk).slice()
 }
 
-function fileHandle(parent, name) {
-  let data = new Blob([])
+function fileHandle(parent, name, changed, data = new Blob([])) {
   let lastModified = ++clock
   const handle = {
     kind: 'file',
@@ -29,21 +30,25 @@ function fileHandle(parent, name) {
         close: async () => {
           data = new Blob(parts)
           lastModified = ++clock
+          changed()
         },
         abort: async () => {},
       }
     },
+    copy: (dir, ...rest) => fileHandle(dir, handle.name, ...rest, data),
     async move(dir, newName) {
       handle.parent.children.delete(handle.name)
       handle.parent = dir
       handle.name = newName
       dir.children.set(newName, handle)
+      changed()
     },
   }
   return handle
 }
 
-export function memoryDirectory(name = '') {
+export function memoryDirectory(name = '', { onChange = null, changed = null } = {}) {
+  changed ??= () => onChange?.(dir)
   const children = new Map()
   const child = (n, kind, create, make) => {
     const found = children.get(n)
@@ -57,10 +62,18 @@ export function memoryDirectory(name = '') {
     kind: 'directory',
     name,
     children,
-    getDirectoryHandle: async (n, { create = false } = {}) => child(n, 'directory', create, () => memoryDirectory(n)),
-    getFileHandle: async (n, { create = false } = {}) => child(n, 'file', create, () => fileHandle(dir, n)),
+    getDirectoryHandle: async (n, { create = false } = {}) =>
+      child(n, 'directory', create, () => memoryDirectory(n, { changed })),
+    getFileHandle: async (n, { create = false } = {}) => child(n, 'file', create, () => fileHandle(dir, n, changed)),
     async removeEntry(n) {
       if (!children.delete(n)) throw notFound(n)
+      changed()
+    },
+    // A directory like this one, whatever is written to this one later. Its changes are its own.
+    copy(_parent = null, itsChanged = () => {}) {
+      const twin = memoryDirectory(name, { changed: itsChanged })
+      for (const [n, handle] of children) twin.children.set(n, handle.copy(twin, itsChanged))
+      return twin
     },
     async *keys() {
       yield* [...children.keys()]

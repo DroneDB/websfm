@@ -22,13 +22,18 @@ export const depthStep = (method) => `depth-${method}`
 const passUnits = (maps) => maps.reduce((a, m) => a + m.pixels * m.sources, 0)
 
 /**
- * The units a run has left to do: the maps without a first pass and, for the Full method,
- * the geometric pass over those that have not had it (`done1`, `done2`: uuids).
+ * The units a run in `phase` (its journal's) has left: `now` in the pass under way, `later` in
+ * the geometric pass of the Full method after it. `saved`: the uuids that this pass has done,
+ * `kept` those that no pass computes.
  */
-export function depthUnitsLeft(maps, method, { done1 = new Set(), done2 = new Set() } = {}) {
-  const left = (done) => passUnits(maps.filter((m) => !done.has(m.uuid)))
-  const geometric = method === 'full' && maps.length > 1 ? DENSE_TUNING.geomPassShare * left(done2) : 0
-  return left(done1) + geometric
+export function depthUnitsLeft(maps, method, { phase = 'pass1', saved = [], kept = [] } = {}) {
+  const without = (...lists) => {
+    const done = new Set(lists.flat())
+    return passUnits(maps.filter((m) => !done.has(m.uuid)))
+  }
+  const share = method === 'full' && maps.length > 1 ? DENSE_TUNING.geomPassShare : 0
+  if (phase === 'pass1') return { now: without(saved, kept), later: share * without(kept) }
+  return { now: phase === 'pass2' ? share * without(saved, kept) : 0, later: 0 }
 }
 
 /**
@@ -58,8 +63,9 @@ export function depthWork(method, { maps, settings, processors, workers = 1 }) {
   const kernelPixels = Math.min(pixels, (tilePx + 2 * tileOverlap) ** 2)
   // What a unit costs: the window's samples and the sweeps.
   const cost = (Math.floor((2 * settings.window) / (settings.windowStep || 1)) + 1) ** 2 * settings.iterations
+  const { now, later } = depthUnitsLeft(maps, method)
   return {
-    units: depthUnitsLeft(maps, method),
+    units: now + later,
     processors,
     workers,
     unitCost: { gpu: cost, cpu: cost },
@@ -123,6 +129,17 @@ export function depthTime(rates, backend, units) {
     bound = rates?.atMost?.[side]
   if (rate > 0) return { seconds: units / rate, atLeast: false }
   return bound > 0 ? { seconds: units / bound, atLeast: true } : { seconds: null, atLeast: false }
+}
+
+/**
+ * depthTime of the units `left` (depthUnitsLeft) of a run that left the GPU. A pass that
+ * starts on the CPU runs on `lanes` workers, whose speed together is the one `rates` has; the
+ * pass that left the GPU (`moved`) stays on its one. `laneRate`: what one worker did in this
+ * run, where the CPU was not measured before it.
+ */
+export function depthTimeMoved({ left, lanes, moved, laneRate = null, rates }) {
+  const units = (moved ? lanes : 1) * left.now + left.later
+  return depthTime(laneRate > 0 ? { cpu: lanes * laneRate } : rates, CPU, units)
 }
 
 const timeOf = ({ seconds, atLeast }) =>

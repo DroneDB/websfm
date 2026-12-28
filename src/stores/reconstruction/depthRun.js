@@ -54,7 +54,13 @@ import {
   streamedRetainedMaps,
   depthMapsUnsavedFor,
 } from '../../core/dense/memBudget.js'
-import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from '../../core/dense/depthSplit.js'
+import {
+  contiguousChunks,
+  depthBackendName,
+  depthWorkerCount,
+  filterSplit,
+  mergeDepthSummaries,
+} from '../../core/dense/depthSplit.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
@@ -62,7 +68,14 @@ import { pluralize } from '../../core/textFormat.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
-import { depthMovedNotice, depthNotice, depthTime, depthUnitsLeft, depthWork } from '../../core/dense/depthDecision.js'
+import {
+  depthMovedNotice,
+  depthNotice,
+  depthTime,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
 import { roughDuration } from '../../core/runTimes.js'
 import { showToast } from '../../composables/useToasts.js'
@@ -667,11 +680,12 @@ export function createDepthRun({
         reconStatus.value = 'done'
         return true
       }
-      // Nothing is measured for a run that has nothing to compute.
+      // Nothing is measured for a run that has nothing to compute, or only maps to filter.
       const expected = await choose(null)
       if (allKept(keptFor(expected.method, planFor(expected.method, expected.backend === 'webgpu').resolved)))
         return { unchanged: true }
-      const choice = await choose(measureMethod)
+      const matches = !journal || hasMatching(journal.phase)
+      const choice = await choose(matches ? measureMethod : null)
       throwIfCancelled()
       const { method } = choice
       const onGpu = choice.backend === 'webgpu'
@@ -682,7 +696,7 @@ export function createDepthRun({
         'Dense',
       )
       let plan = planFor(method, onGpu)
-      if (journal && !plan.fits && hasMatching(journal.phase)) {
+      if (journal && !plan.fits && matches) {
         const message = msg('depthMaps.again.message', { px: journal.maxDim })
         log(`${render(msg('depthMaps.again.title'))}. ${render(message)}`, 'warn', 'Dense')
         showToast(msg('depthMaps.again.title'), { detail: message, kind: 'info', ms: NOTICE_MS })
@@ -703,31 +717,30 @@ export function createDepthRun({
         )
       // What is left to compute, for the time it takes.
       const mapSizes = mapWork(resolved.maxDim)
-      const allUuids = new Set(inputImages.map((im) => im.uuid))
-      const unitsLeft = (phase, saved, finished) =>
+      const unitsLeft = () =>
         depthUnitsLeft(mapSizes, method, {
-          done1: !phase || phase === 'pass1' ? new Set([...finished, ...saved]) : allUuids,
-          done2: phase === 'pass2' ? new Set([...finished, ...saved]) : finished,
+          phase: journal?.phase,
+          saved: journal?.done.map((m) => m.uuid),
+          kept: journal?.kept ?? kept.map((m) => m.uuid),
         })
-      const timeOfRun = (() => {
-        const saved = (journal?.done ?? []).map((m) => m.uuid)
-        const finished = new Set(journal?.kept ?? kept.map((m) => m.uuid))
-        return depthTime(choice.rates, choice.backend, unitsLeft(journal?.phase, saved, finished))
-      })()
-      if (timeOfRun.seconds != null)
+      const { now, later } = unitsLeft()
+      const timeOfRun = depthTime(choice.rates, choice.backend, now + later)
+      if (matches && timeOfRun.seconds != null)
         log(
           `Depth maps: estimated time of matching ${timeOfRun.atLeast ? 'at least' : 'about'} ` +
             render(roughDuration(timeOfRun.seconds)),
           'info',
           'Dense',
         )
-      const notice = depthNotice({
-        method,
-        backend: choice.backend,
-        reason: choice.reason,
-        gpuOff: !asked.useGpu,
-        ...timeOfRun,
-      })
+      const notice =
+        matches &&
+        depthNotice({
+          method,
+          backend: choice.backend,
+          reason: choice.reason,
+          gpuOff: !asked.useGpu,
+          ...timeOfRun,
+        })
       if (notice) {
         log(`${render(notice.title)}. ${render(notice.message)}`, 'info', 'Dense')
         if (!confirmStart) showToast(notice.title, { detail: notice.message, kind: 'info', ms: NOTICE_MS })
@@ -773,6 +786,10 @@ export function createDepthRun({
       // killed for memory) leaves enough to continue: the maps saved so far and the
       // phase. Phases: pass1 → pass2 (Full method) → promote → filter → promoteFilter.
       let writer = null
+      const continues = !!journal
+      // The maps each processor computed, in all passes and, by the journal, in the parts of
+      // the run before it was continued: for the run's summary and its last line.
+      let made = journal?.made ?? { gpu: 0, cpu: 0 }
       if (run) {
         if (!journal) {
           journal = startJournal({
@@ -793,20 +810,21 @@ export function createDepthRun({
           holdAt: settings._holdAt,
         })
         await writer.flush(journal)
-        live = { run, journal, writer }
+        live = { run, journal, writer, staged: [] }
       }
       // A run that leaves the GPU goes on with the same method on the CPU: said at once, with
       // the time left from the CPU's speed, the profile's or that of its first map there.
       let left = null // why
-      const sayLeft = (cpuRate) => {
-        const units = journal
-          ? unitsLeft(
-              journal.phase,
-              journal.done.map((m) => m.uuid),
-              new Set(journal.kept),
-            )
-          : unitsLeft('pass1', [], keptUuids)
-        const time = depthTime(cpuRate ? { cpu: cpuRate } : choice.rates, 'wasm', units)
+      let startedOnGpu = onGpu // the pass under way
+      let timed = choice.rates?.cpu > 0 || choice.rates?.atMost?.cpu > 0
+      const sayLeft = (laneRate = null) => {
+        const time = depthTimeMoved({
+          left: unitsLeft(),
+          lanes: lanesOf({ ...settings, useGpu: false }),
+          moved: startedOnGpu,
+          laneRate,
+          rates: choice.rates,
+        })
         const message = depthMovedNotice({ cause: left, method, ...time })
         const title = msg('depthMaps.moved.title')
         // `fallback`: listed by Report a problem (core/bugReport.js).
@@ -820,19 +838,22 @@ export function createDepthRun({
           settings.useGpu = false // a later pass starts on the CPU
           sayLeft()
         },
-        // Only where the profile had no speed to say it with.
+        // Once, and only where the profile had no speed to say it with.
         cpuRate: (rate) => {
-          if (!(choice.rates?.cpu > 0) && !(choice.rates?.atMost?.cpu > 0)) sayLeft(rate)
+          if (timed) return
+          timed = true
+          sayLeft(rate)
         },
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
-      // The maps each processor computed, of all passes, for the run's last line.
-      const computed = { gpu: 0, all: 0, inFlight: 1 }
-      const count = (summary) => {
-        computed.gpu += summary?.gpuMaps ?? 0
-        computed.all += summary?.nMaps ?? 0
-        computed.inFlight = Math.max(computed.inFlight, summary?.inFlight ?? 1)
+      // A map of a streamed run is on disk: the journal lists it, and what computed it.
+      const saved = (meta, gpu) => {
+        made = gpu ? { ...made, gpu: made.gpu + 1 } : { ...made, cpu: made.cpu + 1 }
+        journal.made = made
+        journal.done.push(meta)
+        writer.touch(journal)
       }
+      let inFlight = 1 // the most maps at once
       const phase = journal?.phase ?? 'pass1'
       const order = ['pass1', 'pass2', 'promote', 'filter', 'promoteFilter']
       const reached = (p) => order.indexOf(phase) > order.indexOf(p)
@@ -854,7 +875,7 @@ export function createDepthRun({
         before
           ? (d, t, lbl, f) => onProgress?.(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
           : onProgress
-      if (resume && journal) {
+      if (continues) {
         const n = journal.phase === 'pass1' ? journal.done.length : inputImages.length
         log(
           `Continuing the stopped run — ${pluralize(n, 'depth map')} of ${inputImages.length} already saved` +
@@ -875,18 +896,16 @@ export function createDepthRun({
           run
             ? (m, ack) => {
                 takePreview(m)
-                run
-                  .add(m, (meta) => {
-                    journal.done.push(meta)
-                    writer.touch(journal)
-                  })
-                  .finally(ack)
+                const { gpu } = m // not `m`: the write must not keep the map's planes
+                run.add(m, (meta) => saved(meta, gpu)).finally(ack)
               }
             : null,
           refs1 ? { refs: refs1 } : {},
           gpuEvents,
         )
-        count(pass1.summary)
+        const { nMaps = 0, gpuMaps = 0 } = pass1.summary ?? {}
+        inFlight = pass1.summary?.inFlight ?? 1
+        if (!run) made = { gpu: gpuMaps, cpu: nMaps - gpuMaps }
       }
       const { maps, summary: aSummary, loopShare } = pass1
       let stageSummary = aSummary ?? journal?.summary ?? null
@@ -917,9 +936,10 @@ export function createDepthRun({
           // Kept maps are final: pass 2 reads them as neighbours and leaves them as they are.
           const saved2 = new Set([...keptUuids, ...(phase === 'pass2' ? journal.done.map((m) => m.uuid) : [])])
           const refs2 = remaining(saved2)
-          const staged = []
+          const { staged } = live
           let stageFailure = null
           if (!refs2 || refs2.length) {
+            startedOnGpu = settings.useGpu
             const pass2 = await runDepthMaps(
               inputImages,
               sparse,
@@ -938,25 +958,26 @@ export function createDepthRun({
                   return
                 }
                 const { meta, buffers } = laid
-                const { uuid } = m // not `m`: the write must not keep the map's planes
+                const { uuid, gpu } = m // not `m`: the write must not keep the map's planes
                 if (at.has(uuid)) run.metas[at.get(uuid)] = meta
                 staged.push(
                   run
                     .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, uuid, buffers))
-                    .then(() => {
-                      journal.done.push(meta)
-                      writer.touch(journal)
-                    })
+                    .then(() => saved(meta, gpu))
                     .catch((err) => {
                       stageFailure ??= err
                     })
                     .finally(ack),
                 )
               },
-              { geomFrom: entries, ...(refs2 ? { refs: refs2 } : {}) },
+              { geomFrom: entries, leftGpu: left, ...(refs2 ? { refs: refs2 } : {}) },
               gpuEvents,
             )
-            count(pass2.summary)
+            inFlight = Math.max(inFlight, pass2.summary?.inFlight ?? 1)
+            if (stageSummary && pass2.summary) {
+              stageSummary.gpuFallbacks = (stageSummary.gpuFallbacks ?? 0) + (pass2.summary.gpuFallbacks ?? 0)
+              journal.summary = stageSummary
+            }
           }
           await Promise.all(staged)
           if (stageFailure) throw stageFailure
@@ -1010,20 +1031,27 @@ export function createDepthRun({
         depthMapsMeta.value = [] // the fresh maps supersede any restored index
         for (const m of maps) takePreview(m)
       }
+      const anyMade = made.gpu + made.cpu > 0
+      // The workers' summary is of the first pass, and of what a continued run still had to do.
+      if (stageSummary && anyMade)
+        stageSummary = {
+          ...stageSummary,
+          backend: depthBackendName(made, stageSummary.gpuFallbacks),
+          ...(run && { nMaps: run.metas.length - keptUuids.size, nImages: inputImages.length - keptUuids.size }),
+        }
       depthSummary.value = stageSummary
       if (previews && isPersisting()) imagesStore.save()
-      if (computed.all) {
+      if (anyMade) {
         const plan = {
           adapter: choice.adapter,
           workers: onGpu ? 1 : lanesOf(settings),
-          batch: computed.inFlight,
+          batch: inFlight,
           tilePx: settings.tilePx,
           reason: choice.reason,
         }
-        const byCpu = computed.all - computed.gpu
         log(
-          `Depth maps: ${computed.gpu.toLocaleString('en')} maps computed on the GPU, ` +
-            `${byCpu.toLocaleString('en')} on the CPU (all passes); ${decisionText(plan)}`,
+          `Depth maps: ${made.gpu.toLocaleString('en')} maps computed on the GPU, ` +
+            `${made.cpu.toLocaleString('en')} on the CPU (all passes); ${decisionText(plan)}`,
           'info',
           'Dense',
         )
@@ -1042,7 +1070,8 @@ export function createDepthRun({
       // What was computed stays: the journal lists it before the run ends, so that Continue,
       // offered at once after a Cancel, computes only the rest.
       const saveStopped = async () => {
-        await live.run.settled().catch(() => {})
+        // Of the second pass too: a map that is being written is not made again.
+        await Promise.all([live.run.settled().catch(() => {}), ...live.staged])
         await live.writer.flush(live.journal).catch(() => {})
       }
       if (!writeFailure && cancelled(err, 'Depth maps', 'Dense')) {

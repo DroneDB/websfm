@@ -51,6 +51,7 @@ import {
   depthMapOnBackend,
   depthThreads,
   gpuBroken,
+  fallback,
   leaveGpu,
 } from './depthBackend.js'
 import { makeDepthMeasureOps } from './depthMeasure.js'
@@ -188,7 +189,7 @@ export function makeDenseOps({ rasterize }) {
 
     // WebGPU or the CPU, as the run asks with settings.useGpu (depthBackend.js);
     // `bk.backend` can still flip to WASM mid-run on a GPU error.
-    const bk = await chooseDepthBackend(settings, emit)
+    const bk = await chooseDepthBackend(settings, emit, input.leftGpu)
     {
       const vs = resolveViewSelection(settings.viewSelection, !!bk.backend)
       emit('log', [
@@ -370,12 +371,11 @@ export function makeDenseOps({ rasterize }) {
     let callsAlone = false
     watchRetries((err) => {
       if (!callsAlone)
-        emit('log', [
+        fallback(
+          emit,
           `Depth maps: a GPU call failed and was made again (${err?.message ?? err}) — ` +
             'one map at a time for the rest of this pass',
-          'warn',
-          'Dense',
-        ])
+        )
       callsAlone = true
     })
     cleanups.push(() => watchRetries(null))
@@ -588,7 +588,7 @@ export function makeDenseOps({ rasterize }) {
           })
         // → () => the finished map (helpers.finish), with its matching time; null: no map.
         const matchMap = async () => {
-          const { dm, imgMs: took } = await match()
+          const { dm, imgMs: took, gpu } = await match()
           // A map that ran beside the one before it is charged only the time after that one.
           const now = performance.now()
           const imgMs = Math.min(took, now - matchedAt)
@@ -615,9 +615,9 @@ export function makeDenseOps({ rasterize }) {
             },
             pause,
           )
-          return { finished, imgMs }
+          return { finished, imgMs, gpu }
         }
-        const handOver = async ({ finished, imgMs }) => {
+        const handOver = async ({ finished, imgMs, gpu }) => {
           const { map, planes, cs, logs, ms } = await finished()
           for (const [ev, args] of logs) emit(ev, args)
           const px = map.width * map.height
@@ -629,7 +629,7 @@ export function makeDenseOps({ rasterize }) {
           pxDone += px
           prepMs.post += ms
           if (streamMaps) {
-            emit('map', [map], planes)
+            emit('map', [{ ...map, gpu }], planes)
             streamed++
             const tWait = performance.now()
             if (input.settings?.ackToken) await untilSaved(input.settings.ackToken, streamed, unsavedLimit)

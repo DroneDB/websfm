@@ -118,9 +118,11 @@ const sparse = () =>
     ),
   )
 
-async function run(fail) {
+async function run(fail, extra = {}) {
   Object.assign(gpu, { running: 0, losses: 0, seen: [], fail })
-  const log = []
+  const log = [],
+    fallbacks = [],
+    made = []
   const settings = {
     maxDim: W,
     maxSources: 2,
@@ -130,15 +132,18 @@ async function run(fail) {
     viewSelection: 'bestk',
     cpuDepthThreads: false,
     memBudgetBytes: 1024 ** 3,
+    ...extra,
   }
   const events = []
   const { result } = await makeDenseOps({ rasterize }).computeDepthMaps([{ images, sparse: sparse(), settings }], {
     emit: (ev, [a]) => {
       if (ev === 'log' || ev === 'fallback') log.push(a)
+      if (ev === 'fallback') fallbacks.push(a)
+      if (ev === 'map') made.push(a.gpu)
       if (ev === 'leftGpu' || ev === 'cpuRate') events.push([ev, a])
     },
   })
-  return { log, events, summary: result.summary }
+  return { log, fallbacks, events, made, summary: result.summary }
 }
 
 // Run `what` at the first call that starts while another is under way.
@@ -163,10 +168,11 @@ describe('computeDepthMaps with two maps in flight', () => {
 
   it('goes on one map at a time after a call that was made again, saying so once', async () => {
     const { hit, fail } = atFirstPair(() => gpu.retried(new Error('out of memory')))
-    const { summary, log } = await run(fail)
+    const { summary, fallbacks } = await run(fail)
     expect(hit.at).not.toBeNull()
     expect(atTheEnd()).toBe(1)
-    expect(log.filter((l) => l.includes('one map at a time'))).toHaveLength(1)
+    // As a line that a problem report lists.
+    expect(fallbacks.filter((l) => l.includes('one map at a time'))).toHaveLength(1)
     expect([summary.nMaps, summary.gpuFallbacks]).toEqual([7, 0])
   })
 
@@ -191,9 +197,15 @@ describe('computeDepthMaps with two maps in flight', () => {
 
   it('leaves a GPU that fails for good once, with the cause, and times the first map on the CPU', async () => {
     let calls = 0
-    const { events, summary } = await run(() => {
-      if (++calls > 6) throw new Error('gone')
-    })
+    const { events, made, summary } = await run(
+      () => {
+        if (++calls > 6) throw new Error('gone')
+      },
+      { streamMaps: true },
+    )
+    // Each map says which processor made it.
+    expect(made.filter(Boolean)).toHaveLength(summary.gpuMaps)
+    expect(made).toHaveLength(7)
     expect(events.map(([ev]) => ev)).toEqual(['leftGpu', 'cpuRate'])
     expect(events[0][1]).toBe('gpu-errors')
     expect(events[1][1]).toBeGreaterThan(0)

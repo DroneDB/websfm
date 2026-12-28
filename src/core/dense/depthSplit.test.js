@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { contiguousChunks, depthWorkerCount, filterSplit, mergeDepthSummaries } from './depthSplit.js'
+import {
+  contiguousChunks,
+  depthBackendName,
+  depthWorkerCount,
+  filterSplit,
+  mergeDepthSummaries,
+} from './depthSplit.js'
 
 it('uses the pool, but keeps a few maps per worker and stays in the memory budget', () => {
   const base = { poolSize: 8, budget: 6e9, perWorkerBytes: 50e6 }
@@ -46,6 +52,14 @@ it("merges the workers' summaries as one run would report them", () => {
     settings: { maxDim: 600 },
   })
 })
+
+it.each([
+  [{ gpu: 6, cpu: 0 }, 0, 'gpu'],
+  [{ gpu: 0, cpu: 6 }, 6, 'wasm'],
+  [{ gpu: 4, cpu: 2 }, 2, 'gpu→wasm'],
+  // Begun on one processor and continued on the other, with no failure.
+  [{ gpu: 4, cpu: 2 }, 0, 'gpu+wasm'],
+])('names what computed the maps %o', (made, fallbacks, name) => expect(depthBackendName(made, fallbacks)).toBe(name))
 
 describe('filterSplit', () => {
   const GB = 1e9

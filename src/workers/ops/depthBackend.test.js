@@ -19,10 +19,10 @@ vi.mock('../gpu/device.js', () => ({ isGpuAvailable: () => true, ensureDevice: a
 vi.mock('../gpu/depthMapGpu.js', () => ({ computeDepthMapGPU: vi.fn(), prepareDepthMapGPU: vi.fn() }))
 vi.mock('../../core/sfm/reconstruction.js', () => ({ startThreadPool: vi.fn() }))
 
-const { depthMapOnBackend } = await import('./depthBackend.js')
+const { chooseDepthBackend, depthMapOnBackend } = await import('./depthBackend.js')
 const { geomDepthMapForImage } = await import('../../core/dense/mvs.js')
 
-async function runMaps(names, bk) {
+async function runMaps(names, bk, emit = () => {}) {
   const lines = []
   for (const [k, name] of names.entries()) {
     await depthMapOnBackend(bk, {
@@ -36,7 +36,10 @@ async function runMaps(names, bk) {
       settingsFor: () => ({}),
       logHooks: {},
       geomInputs: null,
-      emit: (_, line) => lines.push(line[0]),
+      emit: (ev, line) => {
+        emit(ev, line)
+        lines.push(line[0])
+      },
     })
   }
   return lines
@@ -69,6 +72,16 @@ describe('depthMapOnBackend after a GPU error', () => {
     expect([bk.backend, bk.gpuErrorsInRow, bk.losses]).toEqual(['gpu', 1, 1])
     await runMaps(['d'], bk)
     expect(bk.backend).toBeUndefined()
+  })
+
+  it('times the first map of a pass that starts on the CPU after the GPU was left, and only that one', async () => {
+    const timed = async (leftGpu) => {
+      const rates = []
+      const bk = await chooseDepthBackend({ useGpu: false }, () => {}, leftGpu)
+      await runMaps(['a', 'b'], bk, (ev) => ev === 'cpuRate' && rates.push(ev))
+      return rates.length
+    }
+    expect([await timed('device-lost'), await timed(null)]).toEqual([1, 0])
   })
 
   it('keeps the rest on the CPU after two maps in a row fail on the GPU', async () => {

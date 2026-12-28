@@ -20,8 +20,8 @@ export const depthThreads = (settings) =>
     ? Math.max(1, (globalThis.navigator?.hardwareConcurrency ?? 2) - 1)
     : 0
 
-// A line about leaving the GPU: the page logs it as one that a problem report lists.
-const fallback = (emit, text) => emit('fallback', [text, 'warn'])
+// A line about a failure of the GPU: the page logs it as one that a problem report lists.
+export const fallback = (emit, text) => emit('fallback', [text, 'warn'])
 
 // The rest of the run goes on on the CPU; the page is told once, with the cause.
 export function leaveGpu(bk, cause, emit) {
@@ -35,9 +35,11 @@ export function leaveGpu(bk, cause, emit) {
 // (the WASM default), `gpuDevice` the device a broken GPU is kept for, and what the run
 // changes: `gpuFallbacks` (times it left the GPU), `left` (why the rest is on the CPU),
 // `gpuMaps` (maps that started on the GPU and left it usable), `byGpu` (maps it computed).
-export async function chooseDepthBackend(settings, emit) {
+// `leftGpu`: why an earlier pass of this run left the GPU, or null; the first map here is then
+// timed for the page.
+export async function chooseDepthBackend(settings, emit, leftGpu = null) {
   // `backend = undefined` ⇒ depthMapForImage uses its WASM default.
-  const bk = { backend: undefined, gpuDevice: null, gpuFallbacks: 0, gpuMaps: 0, byGpu: 0, left: null, timed: false }
+  const bk = { backend: undefined, gpuDevice: null, gpuFallbacks: 0, gpuMaps: 0, byGpu: 0, left: leftGpu, timed: false }
   if (settings.useGpu) {
     const state = isGpuAvailable() ? await ensureDevice() : null
     if (state && gpuBroken.has(state.device)) {
@@ -144,8 +146,9 @@ function gpuErrorOn(bk, img, err, emit, lossesBefore) {
 // again on the CPU and keeps the rest of the run there. `job` is the map: its frame and
 // sources, the hooks for its log and progress, `settingsFor(backend)` its settings on
 // either backend, and `geomInputs` (the geometric pass: its first-pass planes and the
-// sources' depths). → { dm, imgMs }; `bk` carries what changed for the next map. The first
-// map that ran wholly on the CPU of a run that left the GPU is timed for the page.
+// sources' depths). → { dm, imgMs, gpu } (`gpu`: the GPU computed it); `bk` carries what
+// changed for the next map. The first map that ran wholly on the CPU of a run that left the
+// GPU is timed for the page.
 export async function depthMapOnBackend(bk, job) {
   const { k, img, ref, sources, sparsePos, settingsFor, logHooks, geomInputs, emit } = job
   const tImg = performance.now()
@@ -212,12 +215,13 @@ export async function depthMapOnBackend(bk, job) {
   if (gpuRan && bk.backend && dm && !gpuFailed && bk.gpuFallbacks === errorsBefore) bk.gpuErrorsInRow = 0
   const imgMs = performance.now() - tImg
   if (gpuRan && bk.backend) bk.gpuMaps++
-  if (gpuRan && !gpuFailed && dm) bk.byGpu = (bk.byGpu ?? 0) + 1
+  const gpu = !!gpuRan && !gpuFailed && !!dm
+  if (gpu) bk.byGpu = (bk.byGpu ?? 0) + 1
   if (bk.left && !bk.timed && !gpuRan && dm) {
     bk.timed = true
     // Units of depth-map work each second (core/dense/depthDecision.js).
     const units = ref.width * ref.height * sources.length * (geomInputs ? DENSE_TUNING.geomPassShare : 1)
     emit('cpuRate', [(1000 * units) / Math.max(imgMs, 1)])
   }
-  return { dm, imgMs }
+  return { dm, imgMs, gpu }
 }

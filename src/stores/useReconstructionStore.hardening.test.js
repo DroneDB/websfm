@@ -694,7 +694,8 @@ describe('saved depth maps whose files are gone', () => {
   }
   const settings = { method: 'fast', useGpu: false, geomConsistency: false, maxDim: 100 }
   let store, spies, computed, journals, inputs, leaveGpu
-  // What the stand-in for the depth worker offers and measures: a GPU 100 times the CPU.
+  // What the stand-in for the depth worker offers and measures: a GPU 100 times the CPU. It
+  // says how fast the first map on the CPU was in a pass after the GPU was left.
   const worker = { gpu: true, rates: { webgpu: 1e5, wasm: 1e3 } }
 
   beforeEach(() => {
@@ -748,14 +749,17 @@ describe('saved depth maps whose files are gone', () => {
       }),
       vi.spyOn(workers, 'computeDepthMaps').mockImplementation(async (input, { onEvent }) => {
         inputs.push(input)
-        leaveGpu?.(onEvent)
+        await leaveGpu?.(onEvent, input)
+        if (input.leftGpu) onEvent('cpuRate', [worker.rates.wasm])
         const wanted = (input.refs ?? input.images.map((_, i) => i)).map((i) => input.images[i].uuid)
         computed.push(wanted)
         for (const uuid of wanted) {
           const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
-          onEvent('map', [{ uuid, width: 2, height: 1, ...structuredClone(pose), ...planes }])
+          onEvent('map', [
+            { uuid, width: 2, height: 1, ...structuredClone(pose), ...planes, gpu: input.settings.useGpu },
+          ])
         }
-        return { maps: [], summary: null, loopShare: 0 }
+        return { maps: [], summary: { nMaps: wanted.length, gpuFallbacks: 0 }, loopShare: 0 }
       }),
     ]
   })
@@ -800,6 +804,10 @@ describe('saved depth maps whose files are gone', () => {
   // Before the start: what is told, and whether the run waits for an answer.
   const notices = () => toasts.value.filter((t) => t.detail?.key?.startsWith('depthMaps.'))
   const full = { ...settings, method: 'auto', useGpu: true }
+  const lastLine = () =>
+    useLog()
+      .entries.value.map((e) => e.message)
+      .findLast((m) => m.includes('maps computed on the GPU'))
   it.each([
     // [case, settings, the notice (its key), the method, the GPU asked of the worker]
     ['on a GPU: nothing to tell', full, null, 'full', true],
@@ -841,8 +849,39 @@ describe('saved depth maps whose files are gone', () => {
       [true, true],
       [false, true],
     ])
-    // Said at once: the CPU was not measured, as the GPU was certain to win.
-    expect(notices().map((t) => t.detail.params.known)).toEqual(['no'])
+    // Said at once without a time, as the CPU was not measured (the GPU was certain to win),
+    // then with the time from its first map, which is of the second pass.
+    expect(notices().map((t) => t.detail.params.known)).toEqual(['no', 'yes'])
+    // The report and the last line name what made the maps of both passes.
+    expect(store.depthSummary).toMatchObject({ backend: 'gpu+wasm', nMaps: 3 })
+    expect(lastLine()).toContain('3 maps computed on the GPU, 3 on the CPU')
+  })
+
+  it('stops with the maps of the second pass that were being written in its journal', async () => {
+    const save = opfs.saveStagedDepthPlane
+    let write, reach
+    const written = new Promise((resolve) => (write = resolve))
+    const reached = new Promise((resolve) => (reach = resolve))
+    spies.push(
+      vi.spyOn(opfs, 'saveStagedDepthPlane').mockImplementation(async (...args) => {
+        await written
+        return save(...args)
+      }),
+    )
+    leaveGpu = (onEvent, input) => {
+      if (!input.geomFrom) return
+      const planes = { depth: new Float32Array([1, 2]), cost: new Float32Array(2), rgb: new Uint8Array(6) }
+      onEvent('map', [{ uuid: 'a', width: 2, height: 1, ...structuredClone(pose), ...planes }])
+      reach()
+      throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+    }
+    const running = store.computeDepthMaps(full)
+    await reached
+    // The write ends only once the run is stopping.
+    await vi.waitFor(() => expect(store.reconStatus).toBe('idle'))
+    write()
+    await running
+    expect(journals.at(-1)).toMatchObject({ phase: 'pass2', done: [{ uuid: 'a' }] })
   })
 
   it('continues once after a worker crash, from the maps already saved', async () => {
@@ -857,6 +896,9 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps(settings)
     expect(inputs.map((i) => i.refs ?? 'all')).toEqual(['all', [1, 2]])
     expect(store.depthMapCount).toBe(3)
+    // With the map from before the crash.
+    expect(store.depthSummary).toMatchObject({ backend: 'wasm', nMaps: 3 })
+    expect(lastLine()).toContain('0 maps computed on the GPU, 3 on the CPU')
   })
 
   it('asks for the processor again when a run that left the GPU is continued', async () => {
@@ -886,7 +928,7 @@ describe('saved depth maps whose files are gone', () => {
       ['of the GPU on the CPU, in the second pass', 'pass2', [true, 2], [false, 2], [[1, 2]], false],
       ['too large for the GPU, are all made again', 'pass2', [false, 2], [true, 2], [uuids, uuids], true],
       ['too large for a lower budget, are all made again', 'pass1', [true, 2], [true, 1], [uuids, uuids], true],
-      ['with nothing left to compute, fit anywhere', 'promote', [false, 2], [true, 0.5], [], false],
+      ['with nothing left to compute, fit anywhere', 'promote', [true, 2], [false, 0.5], [], false],
     ])('%s', async (_, phase, was, now, passes, said) => {
       const images = useImagesStore()
       images.images = images.images.map((im) => ({ ...im, meta: { width: 8000, height: 6000 } }))
@@ -910,7 +952,9 @@ describe('saved depth maps whose files are gone', () => {
         expect(sizes.size).toBe(1)
         expect([...sizes][0]).toBeLessThan(size)
       } else if (passes.length) expect([...sizes]).toEqual([size])
-      expect(notices().some((t) => t.detail.key === 'depthMaps.again.message')).toBe(said)
+      // Nor is a run told to be on the CPU that has nothing left to compute there.
+      const told = [said && 'depthMaps.again.message', passes.length && !now[0] && 'depthMaps.notice.cpu.message']
+      expect(notices().map((t) => t.detail.key)).toEqual(told.filter(Boolean))
       expect(store.depthMapCount).toBe(3)
     })
   })

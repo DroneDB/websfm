@@ -2,21 +2,35 @@ import { describe, expect, it } from 'vitest'
 import { CPU, GPU } from '../computeDecision.js'
 import { render } from '../i18n/index.js'
 import { loadLanguage } from '../i18n/index.js'
-import { depthCrops, depthMovedNotice, depthNotice, depthTime, depthUnitsLeft, depthWork } from './depthDecision.js'
+import {
+  depthCrops,
+  depthMovedNotice,
+  depthNotice,
+  depthTime,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from './depthDecision.js'
 
 const map = (uuid, pixels = 100, sources = 4) => ({ uuid, pixels, sources })
 const maps = [map('a'), map('b'), map('c')]
-const all = new Set(['a', 'b', 'c'])
 
 describe('depthUnitsLeft', () => {
   it.each([
-    // [case, method, done, units: 400 a map, the geometric pass 0.3 of a first one]
-    ['Fast: one pass over every map', 'fast', {}, 1200],
-    ['Full: and the geometric pass', 'full', {}, 1560],
-    ['Fast, a map done', 'fast', { done1: new Set(['a']) }, 800],
-    ['Full in the second pass', 'full', { done1: all, done2: new Set(['a']) }, 240],
-    ['all done', 'full', { done1: all, done2: all }, 0],
-  ])('%s', (_, method, done, units) => expect(depthUnitsLeft(maps, method, done)).toBeCloseTo(units))
+    // [case, method, how far, the units of the pass under way and of the later one: 400 a map,
+    //  the geometric pass 0.3 of a first one]
+    ['Fast: one pass over every map', 'fast', {}, [1200, 0]],
+    ['Full: and the geometric pass', 'full', {}, [1200, 360]],
+    ['Fast, a map done', 'fast', { saved: ['a'] }, [800, 0]],
+    ['Full, a map done and one kept', 'full', { saved: ['a', 'b'], kept: ['b'] }, [400, 240]],
+    ['Full in the second pass', 'full', { phase: 'pass2', saved: ['a'] }, [240, 0]],
+    ['Full past the second pass', 'full', { phase: 'promote' }, [0, 0]],
+    ['in the filter', 'full', { phase: 'filter' }, [0, 0]],
+  ])('%s', (_, method, how, [now, later]) => {
+    const left = depthUnitsLeft(maps, method, how)
+    expect(left.now).toBeCloseTo(now)
+    expect(left.later).toBeCloseTo(later)
+  })
 })
 
 describe('depthWork', () => {
@@ -76,6 +90,18 @@ describe('depthTime', () => {
     ['nothing known', { gpu: 100, cpu: null }, CPU, { seconds: null, atLeast: false }],
     ['nothing measured', null, GPU, { seconds: null, atLeast: false }],
   ])('%s', (_, rates, backend, time) => expect(depthTime(rates, backend, 100)).toEqual(time))
+})
+
+// A run that would split over 4 lanes: 200 units left in the pass under way, 80 in the next.
+describe('depthTimeMoved', () => {
+  const left = { now: 200, later: 80 }
+  it.each([
+    ['in the pass that left the GPU: one lane, then all', { moved: true, rates: { cpu: 40 } }, 22],
+    ['in a pass that began on the CPU: all', { moved: false, rates: { cpu: 40 } }, 7],
+    ["by the first map's time, which is of one lane", { moved: true, laneRate: 10, rates: null }, 22],
+    ['one lane with every thread', { moved: true, lanes: 1, rates: { cpu: 40 } }, 7],
+    ['nothing known', { moved: true, rates: null }, null],
+  ])('%s', (_, run, seconds) => expect(depthTimeMoved({ left, lanes: 4, ...run }).seconds).toBe(seconds))
 })
 
 describe('depthNotice', () => {

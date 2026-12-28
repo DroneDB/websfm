@@ -78,6 +78,7 @@ describe('fallbackInLine', () => {
     ['depth', 'Depth maps: GPU error on a.jpg (lost) — this map on the CPU (WASM); the next tries the GPU again'],
     ['depth', 'Depth maps: the GPU took 9.0 s per megapixel, the CPU 1.0 s — the rest run on the CPU'],
     ['match', 'GPU matching failed on a pair: lost; the pair is matched on the CPU (WASM), later failures are counted'],
+    ['match', 'Matching moved to the processor. The processor matches faster than the graphics card on this computer.'],
     ['match', 'The GPU is not available (no WebGPU adapter): nearest neighbours are matched on the CPU (WASM)'],
     ['texture', 'Texture: WebGPU unavailable, depth pass on the CPU'],
     ['texture', 'Texture: GPU depth pass failed (lost); using the CPU'],

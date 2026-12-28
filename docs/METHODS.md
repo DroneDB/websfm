@@ -2286,7 +2286,7 @@ shallower than 25°, and a vertical camera grid before a façade (a nadir block 
 while they are the larger group. A partial model of a trimetrogon flight can be mostly one
 oblique side (Rachel, first run: 12 left obliques, 4 verticals, one bent strip, no usable
 camera plane), and its trimmed look is ~60° off. Where the sparse cloud is clearly a plane
-(smallest spread ≤ 30 % of the middle, after dropping the farthest 10 % of up to 20,000
+(smallest spread ≤ 30 % of the middle, after dropping the farthest 10 % of about 20,000
 sampled points), its normal, turned toward the cameras, is the ground's. When the camera
 reading is more than 25° off it, the viewing directions are grouped (a seed and every
 direction within 25° of it, largest group first): a group of at least two cameras within
@@ -2294,7 +2294,12 @@ direction within 25° of it, largest group first): a group of at least two camer
 off (an oblique-only model) takes the normal itself. A nadir set agrees with its ground
 within a few degrees and is never touched; a terrain-following nadir flight over a slope
 under 40° keeps its cameras' reading. The auto-orient, the products' local frame and the
-viewer all apply it.
+viewer all apply it. The auto-orient and the viewer read the sparse model's points at an
+even stride. A product's frame samples its cloud by a hash of each point's coordinates and
+sorts the sample, so the order of the points does not move it. Two sums of a local frame
+still run in the order of the points and can differ in the last bit between orders: the
+cloud's centroid (the frame's origin) and the principal axis used when the cameras give no
+up. The mean aggregate of a DEM cell is such a sum too.
 
 **Sign.** The plane normal and viewing direction take their side from the viewing
 direction, which assumes the cameras look down; ground-level photos look up at their

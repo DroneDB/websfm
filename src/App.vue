@@ -367,6 +367,7 @@ const { offerStoppedRuns } = useStoppedRuns({
     depth: { start: (settings, opts) => runComputeDepthMaps(settings, opts) },
   },
   isBusy,
+  stopped: host.pipeline.stoppedStage,
 })
 
 // ── Derived state ──────────────────────────────────────────────────────────────

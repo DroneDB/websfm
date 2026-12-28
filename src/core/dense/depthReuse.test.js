@@ -19,9 +19,9 @@ describe('depthMapsKey of depthRunShape', () => {
     expect(key({ ...s, memBudgetBytes: 1, useGpu: true })).toBe(key({ ...s, memBudgetBytes: 2 }))
     expect(key({ ...s, quality: 'high' })).not.toBe(key(s))
   })
-  it('keys Auto by the method that ran: a GPU asked for but absent is Fast', () => {
-    expect(key({ method: 'auto', useGpu: true }, { onGpu: true })).toBe(key({ method: 'full' }))
-    expect(key({ method: 'auto', useGpu: true }, { onGpu: false })).toBe(key({ method: 'fast' }))
+  it('keys Auto by the method that ran', () => {
+    for (const method of ['full', 'fast']) expect(key({ method: 'auto' }, { method })).toBe(key({ method }, { method }))
+    expect(key({ method: 'auto' }, { method: 'full' })).not.toBe(key({ method: 'auto' }, { method: 'fast' }))
   })
   it('keys the resolution the run used, the region and the scene type', () => {
     const s = { quality: 'high', method: 'fast' }

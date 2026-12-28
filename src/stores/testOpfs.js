@@ -4,6 +4,37 @@ let clock = 1_000_000
 
 const notFound = (name) => Object.assign(new Error(`${name} not found`), { name: 'NotFoundError' })
 
+// A File over a stored file: it cannot be read once that is removed, nor can a slice of it.
+class StoredFile extends File {
+  #handle
+  constructor(parts, handle, lastModified) {
+    super(parts, handle.name, { lastModified })
+    this.#handle = handle
+  }
+  #check() {
+    if (this.#handle.removed) throw new DOMException('A requested file could not be found', 'NotFoundError')
+  }
+  async arrayBuffer() {
+    this.#check()
+    return super.arrayBuffer()
+  }
+  async text() {
+    this.#check()
+    return super.text()
+  }
+  stream() {
+    this.#check()
+    return super.stream()
+  }
+  slice(...range) {
+    return new StoredFile([super.slice(...range)], this.#handle, this.lastModified)
+  }
+}
+const markRemoved = (handle) => {
+  handle.removed = true
+  for (const child of handle.children?.values() ?? []) markRemoved(child)
+}
+
 async function bytesOf(chunk) {
   if (typeof chunk === 'string') return new TextEncoder().encode(chunk)
   if (chunk instanceof Blob) return new Uint8Array(await chunk.arrayBuffer())
@@ -11,15 +42,16 @@ async function bytesOf(chunk) {
   return new Uint8Array(chunk).slice()
 }
 
-// `disk`, the same for every handle of a tree: `root`, `onChange`, `refuse`.
+// `disk`, the same for every handle of a tree: `root`, `onChange`, `onRemove`, `refuse`.
 function fileHandle(parent, name, disk, data = new Blob([])) {
   let lastModified = ++clock
   const handle = {
     kind: 'file',
     name,
     parent,
+    removed: false,
     async getFile() {
-      return new File([data], handle.name, { lastModified })
+      return new StoredFile([data], handle, lastModified)
     },
     async createWritable({ keepExistingData = false } = {}) {
       disk.refuse?.(handle.name, 'open')
@@ -56,7 +88,7 @@ function fileHandle(parent, name, disk, data = new Blob([])) {
  * called after each file that is created, written, moved or removed: what the storage holds
  * then is all that a tab leaves that dies at that moment (`copy()`, at once). `refuse(name, at)`
  * is called when a file is opened for writing ('open'), at each 'write' and at its 'close': each
- * fails with what it throws.
+ * fails with what it throws. `onRemove()` is called after a file or a folder is removed.
  */
 export const memoryDirectory = (name = '', disk = {}) => directory(name, { onChange: null, refuse: null, ...disk })
 
@@ -79,7 +111,10 @@ function directory(name, disk) {
     getDirectoryHandle: async (n, { create = false } = {}) => child(n, 'directory', create, () => directory(n, disk)),
     getFileHandle: async (n, { create = false } = {}) => child(n, 'file', create, () => fileHandle(dir, n, disk)),
     async removeEntry(n) {
-      if (!children.delete(n)) throw notFound(n)
+      if (!children.has(n)) throw notFound(n)
+      markRemoved(children.get(n))
+      children.delete(n)
+      disk.onRemove?.()
       disk.onChange?.(disk.root)
     },
     // A directory like this one, whatever is written to this one later, on a disk of its own.

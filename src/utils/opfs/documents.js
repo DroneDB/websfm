@@ -2,7 +2,8 @@
 // measurements, workflows, sensors and camera poses. They live in the project's data/
 // folder (core/projectLayout.js).
 import { trackPersistence, ignoreMissing } from '../persistence.js'
-import { getProjectDir, readJsonDocument, writeJson, writeFileIn, removeFileIn } from './base.js'
+import { getProjectDir, writeJson, writeFileIn, removeFileIn } from './base.js'
+import { checkNotHeld, loadGuarded, peekDocument } from './unreadable.js'
 import { DATA_DIR, INTERNAL_DIR, HISTORY_DIR } from '../../core/projectLayout.js'
 import {
   HISTORY_DOCUMENTS,
@@ -17,18 +18,6 @@ async function dataDir(projectId, create = false) {
   return (await getProjectDir(projectId, create)).getDirectoryHandle(DATA_DIR, { create })
 }
 
-// A document there but unreadable when the project opened (base.js readJsonDocument)
-// loads as none, and the store goes on without it, so it is never taken for missing
-// and written over: its bytes are set aside as <stem>.unreadable.json first, and one
-// whose bytes could not even be copied is held (`${projectId}/${name}`): a save or
-// delete of it fails, which the Unsaved changes card shows, until a later open reads it.
-const held = new Set()
-let unreadableSink = null
-/** Who to tell of an unreadable document: ({ name, error, keptAs }) => void (the log). */
-export function onUnreadableDocument(fn) {
-  unreadableSink = fn
-}
-
 async function loadDoc(projectId, name) {
   let dir
   try {
@@ -36,22 +25,7 @@ async function loadDoc(projectId, name) {
   } catch {
     return null
   }
-  const key = `${projectId}/${name}`
-  const read = await readJsonDocument(dir, name)
-  if (!read.error) {
-    held.delete(key)
-    return read.data
-  }
-  if (!read.keptAs) held.add(key)
-  unreadableSink?.({ name: `${DATA_DIR}/${name}`, error: read.error, keptAs: read.keptAs })
-  return null
-}
-
-function checkNotHeld(projectId, name) {
-  if (held.has(`${projectId}/${name}`))
-    throw new Error(
-      `${DATA_DIR}/${name} could not be read when the project opened and is left as it was; reopen the project to load it`,
-    )
+  return loadGuarded(projectId, dir, DATA_DIR, name)
 }
 
 // ── Earlier versions ───────────────────────────────────────────────────────────
@@ -123,7 +97,9 @@ export async function listDocumentVersions(projectId) {
 
 /** The document `doc` (gcps.json …) as it is saved now, or null for none. */
 export async function loadDocument(projectId, doc) {
-  return HISTORY_DOCUMENTS.includes(doc) ? loadDoc(projectId, doc) : null
+  if (!HISTORY_DOCUMENTS.includes(doc)) return null
+  const dir = await dataDir(projectId).catch(() => null)
+  return dir && peekDocument(dir, doc)
 }
 
 /** An earlier version's document, or null when it is gone or unreadable. */
@@ -144,7 +120,7 @@ export async function restoreDocumentVersion(projectId, name) {
   const v = parseVersionName(name)
   if (!v) throw new Error(`${name} is not an earlier version of a document`)
   return trackPersistence('restoreDocumentVersion:' + String(projectId), async () => {
-    checkNotHeld(projectId, v.doc)
+    checkNotHeld(projectId, `${DATA_DIR}/${v.doc}`)
     const file = await (await (await historyDir(projectId)).getFileHandle(name)).getFile()
     const text = await file.text()
     JSON.parse(text) // never put back what cannot be read
@@ -161,7 +137,7 @@ export async function restoreDocumentVersion(projectId, name) {
 
 export async function saveGcps(projectId, data) {
   return trackPersistence('saveGcps:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'gcps.json')
+    checkNotHeld(projectId, `${DATA_DIR}/gcps.json`)
     await writeDoc(projectId, 'gcps.json', data)
   })
 }
@@ -172,7 +148,7 @@ export async function loadGcps(projectId) {
 
 export async function deleteGcps(projectId) {
   return trackPersistence('deleteGcps:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'gcps.json')
+    checkNotHeld(projectId, `${DATA_DIR}/gcps.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.
@@ -190,7 +166,7 @@ export async function deleteGcps(projectId) {
 
 export async function saveFootprints(projectId, data) {
   return trackPersistence('saveFootprints:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'footprints.json')
+    checkNotHeld(projectId, `${DATA_DIR}/footprints.json`)
     await writeDoc(projectId, 'footprints.json', data)
   })
 }
@@ -201,7 +177,7 @@ export async function loadFootprints(projectId) {
 
 export async function deleteFootprints(projectId) {
   return trackPersistence('deleteFootprints:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'footprints.json')
+    checkNotHeld(projectId, `${DATA_DIR}/footprints.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.
@@ -225,7 +201,7 @@ export async function deleteFootprints(projectId) {
 
 export async function saveScaleBars(projectId, data) {
   return trackPersistence('saveScaleBars:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'scalebars.json')
+    checkNotHeld(projectId, `${DATA_DIR}/scalebars.json`)
     await writeDoc(projectId, 'scalebars.json', data)
   })
 }
@@ -236,7 +212,7 @@ export async function loadScaleBars(projectId) {
 
 export async function deleteScaleBars(projectId) {
   return trackPersistence('deleteScaleBars:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'scalebars.json')
+    checkNotHeld(projectId, `${DATA_DIR}/scalebars.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.
@@ -250,7 +226,7 @@ export async function deleteScaleBars(projectId) {
 
 export async function saveMeasurements(projectId, data) {
   return trackPersistence('saveMeasurements:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'measurements.json')
+    checkNotHeld(projectId, `${DATA_DIR}/measurements.json`)
     await writeDoc(projectId, 'measurements.json', data)
   })
 }
@@ -259,7 +235,7 @@ export async function loadMeasurements(projectId) {
 }
 export async function deleteMeasurements(projectId) {
   return trackPersistence('deleteMeasurements:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'measurements.json')
+    checkNotHeld(projectId, `${DATA_DIR}/measurements.json`)
     try {
       await (await dataDir(projectId)).removeEntry('measurements.json')
     } catch (error) {
@@ -273,7 +249,7 @@ export async function deleteMeasurements(projectId) {
 
 export async function saveWorkflows(projectId, data) {
   return trackPersistence('saveWorkflows:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'workflows.json')
+    checkNotHeld(projectId, `${DATA_DIR}/workflows.json`)
     await writeDoc(projectId, 'workflows.json', data)
   })
 }
@@ -284,7 +260,7 @@ export async function loadWorkflows(projectId) {
 
 export async function deleteWorkflows(projectId) {
   return trackPersistence('deleteWorkflows:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'workflows.json')
+    checkNotHeld(projectId, `${DATA_DIR}/workflows.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.
@@ -303,7 +279,7 @@ export async function deleteWorkflows(projectId) {
 
 export async function saveSensors(projectId, data) {
   return trackPersistence('saveSensors:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'sensors.json')
+    checkNotHeld(projectId, `${DATA_DIR}/sensors.json`)
     await writeDoc(projectId, 'sensors.json', data)
   })
 }
@@ -314,7 +290,7 @@ export async function loadSensors(projectId) {
 
 export async function deleteSensors(projectId) {
   return trackPersistence('deleteSensors:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'sensors.json')
+    checkNotHeld(projectId, `${DATA_DIR}/sensors.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.
@@ -335,7 +311,7 @@ export async function deleteSensors(projectId) {
 
 export async function savePoses(projectId, data) {
   return trackPersistence('savePoses:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'poses.json')
+    checkNotHeld(projectId, `${DATA_DIR}/poses.json`)
     await writeDoc(projectId, 'poses.json', data)
   })
 }
@@ -346,7 +322,7 @@ export async function loadPoses(projectId) {
 
 export async function deletePoses(projectId) {
   return trackPersistence('deletePoses:' + String(projectId), async () => {
-    checkNotHeld(projectId, 'poses.json')
+    checkNotHeld(projectId, `${DATA_DIR}/poses.json`)
     try {
       const dir = await dataDir(projectId)
       // Its last version goes into the history first, whatever its age.

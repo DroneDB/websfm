@@ -33,6 +33,8 @@ export default {
       '{name, select, none {{what}} other {„{name}“}}: {n, plural, one {Eine Datei fehlt} other {# Dateien fehlen}} oder {n, plural, one {ist} other {sind}} abgeschnitten, daher lässt sich das nicht öffnen. {redo}',
     missingPhotos:
       '{n, plural, one {# Foto fehlt} other {# Fotos fehlen}} im Speicher des Projekts. Entfernen Sie {n, plural, one {es} other {sie}} aus dem Projekt und importieren Sie {n, plural, one {es} other {sie}} erneut.',
+    strayRasters:
+      '{n, plural, one {# Datei} other {# Dateien}} von Referenzrastern, die nicht in der Liste stehen. {n, plural, one {Sie bleibt} other {Sie bleiben}} erhalten, weil es das Importierte sonst vielleicht nirgends mehr gibt: Importieren Sie das Raster erneut, wenn eines fehlt.',
     depthIncomplete:
       '{n, plural, one {# Tiefenkarte ist} other {# Tiefenkarten sind}} unvollständig. Nehmen Sie sie heraus und führen Sie dann Tiefenkarten aus, um sie neu zu berechnen.',
   },

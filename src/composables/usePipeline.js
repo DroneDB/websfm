@@ -315,6 +315,16 @@ export function usePipeline({
     return false
   }
 
+  // The stage whose run the user just cancelled and that keeps a journal (core/
+  // runJournal.js), so that Continue is offered at once (useStoppedRuns); taken by it.
+  const stoppedStage = ref(null)
+  async function stoppable(stage, run) {
+    const result = await run()
+    // `aborted`: the user's Cancel, not a refusal that reads as one.
+    if (result?.cancelled && aborted.value) stoppedStage.value = stage
+    return result
+  }
+
   async function finishRun(ok = true, reason = '') {
     const cancelled = aborted.value
     // The stores catch their own failures and log them: a run that logged an error did
@@ -397,18 +407,20 @@ export function usePipeline({
     // worker call (a learned detector on CPU WASM, or a tiled native-res run), so Cancel
     // also hard-terminates the pool — the in-flight detect rejects, detectOne
     // reverts that image, and the batch loop exits on the aborted flag.
-    return withProgress(
-      msg('progress.title.detect'),
-      pending.length,
-      () => cancelWorkers('detection cancelled'),
-      { unit: 'images', source: 'Detection' },
-      async () => {
-        // No per-image overlay callback: the keypoint overlay is a global toggle gated on
-        // the image's own kpStatus, so it lights up reactively as each detection lands.
-        await detectAll(settings, null, report, shouldCancel, opts)
-        const ok = pending.every((img) => img.kpStatus === 'done' && (img.kpCount ?? 0) > 0)
-        return finishRun(ok, ok ? '' : 'Feature detection failed for one or more images')
-      },
+    return stoppable('detect', () =>
+      withProgress(
+        msg('progress.title.detect'),
+        pending.length,
+        () => cancelWorkers('detection cancelled'),
+        { unit: 'images', source: 'Detection' },
+        async () => {
+          // No per-image overlay callback: the keypoint overlay is a global toggle gated on
+          // the image's own kpStatus, so it lights up reactively as each detection lands.
+          await detectAll(settings, null, report, shouldCancel, opts)
+          const ok = pending.every((img) => img.kpStatus === 'done' && (img.kpCount ?? 0) > 0)
+          return finishRun(ok, ok ? '' : 'Feature detection failed for one or more images')
+        },
+      ),
     )
   }
 
@@ -437,15 +449,17 @@ export function usePipeline({
     // promise rejects, matchPair catches it and marks the pair, and the drain
     // loops exit on the aborted flag. Cost: worker 0 drops its cached ORT/LightGlue
     // session (~model reload next run); acceptable for an explicit user cancel.
-    return withProgress(
-      msg('progress.title.match'),
-      0,
-      () => cancelWorkers('matching cancelled'),
-      { unit: 'pairs', source: 'Matching' },
-      async () => {
-        await matchAll(images.value, settings, report, shouldCancel, opts)
-        return finishRun()
-      },
+    return stoppable('match', () =>
+      withProgress(
+        msg('progress.title.match'),
+        0,
+        () => cancelWorkers('matching cancelled'),
+        { unit: 'pairs', source: 'Matching' },
+        async () => {
+          await matchAll(images.value, settings, report, shouldCancel, opts)
+          return finishRun()
+        },
+      ),
     )
   }
 
@@ -471,20 +485,30 @@ export function usePipeline({
 
   // Dense Stage A — Build Depth Maps (PatchMatch MVS). Single worker call; cancel
   // by terminating the worker (the store catches the rejection and resets status).
-  // `opts.resume`: continue a run a dead tab stopped (useStoppedRuns).
+  // `opts.resume`: continue a stopped run (useStoppedRuns). `opts.confirmStart`: asked
+  // before the maps start where there is something to tell (stores/reconstruction/
+  // depthRun.js).
   async function runComputeDepthMaps(settings, opts = {}) {
-    const no = blocked('depth', settings, (quality) => runComputeDepthMaps({ ...settings, quality, maxDim: null }))
+    const no = blocked('depth', settings, (quality) =>
+      runComputeDepthMaps({ ...settings, quality, maxDim: null }, opts),
+    )
     if (no) return no
-    return withProgress(
-      msg('progress.title.depth'),
-      images.value.length,
-      () => cancelWorkers('depth maps cancelled'),
-      { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
-      async () => {
-        const result = await computeDepthMaps(settings, report, opts)
-        const done = await finishRun()
-        return done.ok && result?.unchanged ? { ...done, unchanged: true } : done
-      },
+    return stoppable('depth', () =>
+      withProgress(
+        msg('progress.title.depth'),
+        images.value.length,
+        () => cancelWorkers('depth maps cancelled'),
+        { unit: 'images', source: 'Dense', timed: { step: 'depth', scale: guards?.depthScale(settings) } },
+        async () => {
+          const result = await computeDepthMaps(settings, report, opts)
+          if (result?.declined) {
+            await finishRun(false)
+            return refused('Cancelled', true)
+          }
+          const done = await finishRun()
+          return done.ok && result?.unchanged ? { ...done, unchanged: true } : done
+        },
+      ),
     )
   }
 
@@ -637,6 +661,7 @@ export function usePipeline({
     progressCancelling,
     progressPercent,
     lastRun,
+    stoppedStage,
     cancelRun,
     runDetect,
     runMatch,

@@ -89,6 +89,8 @@ onMounted(async () => {
 })
 
 const logLines = computed(() => formatLogLines(logEntries.value, { debug: withDetail.value }))
+// When a step left the GPU, and why: with the system information, whether the log goes or not.
+const fallbackLines = computed(() => formatLogLines(logEntries.value.filter((e) => e.fallback)))
 
 const hasProject = computed(() => !!projects.currentProjectId)
 watch(withSummary, async (on) => {
@@ -107,6 +109,7 @@ watch(withSummary, async (on) => {
 const parts = computed(() => ({
   description: description.value,
   system: withSystem.value ? systemLines.value : null,
+  fallbacks: withSystem.value ? fallbackLines.value : null,
   log: withLog.value ? logLines.value : null,
   summary: withSummary.value ? summary.value : null,
 }))

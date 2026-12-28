@@ -51,7 +51,7 @@ export function createDense({
   }
   // Depth maps, meshing and fusion,
   // each in its own file beside this one.
-  const { computeDepthMaps, depthCameraKeys, filterSavedDepthMaps } = createDepthRun({
+  const { computeDepthMaps, depthCameraKeys, depthPhotoCount, filterSavedDepthMaps } = createDepthRun({
     activeRegion,
     areaSuggestion,
     beginStreamedDepthMaps,
@@ -109,6 +109,7 @@ export function createDense({
   return {
     computeDepthMaps,
     depthCameraKeys,
+    depthPhotoCount,
     filterSavedDepthMaps,
     densifyParallel,
     densify,

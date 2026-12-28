@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { measureStep, rateOf, timeGrowing, timeRepeated, timeUnit } from './rateProbe.js'
+import { measureStep, rateEntry, rateOf, timeGrowing, timeUnit } from './rateProbe.js'
 
 // A clock the units move themselves, and a time limit that passes only when a unit moved
 // the clock past it (or never ends).
@@ -44,17 +44,6 @@ describe('timeUnit', () => {
   })
 })
 
-describe('timeRepeated', () => {
-  it.each([
-    ['a short unit until it can be timed', 40, { ms: 120, done: true, units: 3 }],
-    ['a long unit once', 300, { ms: 300, done: true, units: 1 }],
-    ['a unit over the limit', 1500, { ms: 1500, done: false, units: 0 }],
-  ])('%s', async (_, unitMs, expected) => {
-    const t = fakeTime()
-    expect(await timeRepeated(() => t.advance(unitMs), { ...t.options, minMs: 100 })).toMatchObject(expected)
-  })
-})
-
 describe('rates', () => {
   const done = (ms) => ({ ms, done: true, failed: null })
   const late = { ms: 2000, done: false, failed: null }
@@ -67,6 +56,15 @@ describe('rates', () => {
     ['nothing from a unit that failed', [done(10), { ms: 1, done: false, failed: 'x' }], {}, null],
   ])('%s', (_, times, options, expected) => {
     expect(rateOf(times, { limitMs: 1000, ...options })).toEqual(expected)
+  })
+
+  it('gives no rate of 0, which a kept profile cannot hold', () => {
+    const none = rateOf([done(10)], { units: 0 })
+    expect(rateEntry({ gpu: none, cpu: { rate: 5 }, both: { gpu: none, cpu: none } })).toEqual({
+      gpu: null,
+      cpu: 5,
+      both: { gpu: null, cpu: null },
+    })
   })
 
   it('measures each processor alone, then both at once', async () => {

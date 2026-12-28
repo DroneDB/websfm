@@ -40,3 +40,18 @@ export function viewIndex(sparse) {
   }
   return new Map(viewUuids.map((u, c) => [u, lists[c]]))
 }
+
+// The flat xyz of the points a photo sees (`idx`, their indices into `pos`); the whole
+// cloud when it sees too few, as a range from a handful of points is no range.
+const OWN_SEED_MIN = 20
+export function ownSparsePositions(pos, idx) {
+  if (!idx || idx.length < OWN_SEED_MIN) return pos
+  const out = new Float64Array(3 * idx.length)
+  for (let j = 0; j < idx.length; j++) {
+    const i = 3 * idx[j]
+    out[3 * j] = pos[i]
+    out[3 * j + 1] = pos[i + 1]
+    out[3 * j + 2] = pos[i + 2]
+  }
+  return out
+}

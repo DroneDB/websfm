@@ -42,6 +42,7 @@ import * as opfs from '../../utils/opfs.js'
 import { rootSiftToU8 } from '../../core/features/siftDescriptors.js'
 import { unpackReconstructionResult } from '../../core/sfm/resultCodec.js'
 import { focalHeightNote } from '../../core/sfm/focalHeight.js'
+import { wholeDisagreement, disagreementText } from '../../core/sfm/verdict.js'
 import { leftOutPhotos, leftOutSummary, secondaryModelOf, unregisteredReason } from '../../core/eval/imageStats.js'
 import { completedMatchGraphHealth } from '../../core/eval/matchGraph.js'
 import {
@@ -387,6 +388,8 @@ export function createSparseRun({
   // "; the GCPs did not hold the block (…)" for the closing line, or ''.
   function refusedControlNote(refused) {
     if (!refused?.length) return ''
+    const whole = wholeDisagreement(refused)
+    if (whole) return `; ${disagreementText(whole)} (see the Quality Report)`
     const NAME = { positions: 'camera positions', gcps: 'GCPs', dem: 'reference DEM' }
     const kinds = [...new Set(refused.map((r) => NAME[r.kind] ?? r.kind))]
     const worst = refused.reduce((w, r) => (r.after - r.before > w.after - w.before ? r : w))
@@ -1133,7 +1136,7 @@ export function createSparseRun({
             ? `Sparse model: ${pluralize(result.summary?.nCameras ?? 0, 'camera')}, ${(result.summary?.nPoints ?? 0).toLocaleString('en')} tie points, saved` +
                 refusedNote
             : 'The sparse model is in memory but could not be saved to project storage',
-          saved ? 'success' : 'warn',
+          saved && !wholeDisagreement(result.summary?.refusedSolves) ? 'success' : 'warn',
           'Sparse',
         )
         if (base) {

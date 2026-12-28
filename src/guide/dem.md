@@ -36,7 +36,8 @@ GCPs.
 **Dense core** grids only where the cloud is dense, leaving out the thin points that
 oblique photos see far off, which would make the DEM huge and mostly empty. The log
 says how many points that drops. **All points** grids the whole cloud. A Region (Tools ▸
-Model ▸ Region) limits both.
+Model ▸ Region) limits both, and the DEM then takes all the points inside it, as the
+dense core would trim the corners of the area.
 
 ## Raster size by
 <!-- param: sizeBy default: Cell size -->

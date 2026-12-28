@@ -6,7 +6,8 @@
 import { computeDepthMap, planeCosts } from '../sfm/reconstruction.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { normalizeRegion } from '../products/region.js'
-import { viewIndex, positionsInRegion } from './sparseInput.js'
+import { viewIndex } from './sparseInput.js'
+import { regionDepthRange, positionsInRegion } from './regionPhotos.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { levelPerturbStarts } from './refineSchedule.js'
 import { cameraCenter, triangulationAngle, toScaledPx } from '../sfm/geometry.js'
@@ -127,7 +128,8 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
 }
 
 /** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
- *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax } */
+ *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax,
+ *  core: the two percentiles without the padding (absent where there is no range) } */
 export function depthRangeOf(depths) {
   if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
@@ -135,7 +137,28 @@ export function depthRangeOf(depths) {
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi] }
+}
+
+// The depth search of one reference and the number of sparse points it came from: the range
+// of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
+// points inside it pass that range and cut to the depths at which the view holds it
+// (regionPhotos.js regionDepthRange).
+function depthSearch(cam, pos, ref, regionSetting) {
+  const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
+  const region = normalizeRegion(regionSetting)
+  if (!region || !(depthMax > depthMin)) return { depthMin, depthMax, seeded }
+  const inside = seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
+  const [near, far] = regionDepthRange(
+    region,
+    cam,
+    ref.K,
+    ref.width,
+    ref.height,
+    [depthMin, depthMax],
+    inside.core ? inside : null,
+  )
+  return { depthMin: near, depthMax: far, seeded }
 }
 
 // ── Coarse-to-fine pyramid helpers (Step 2 — fixes freckle) ──────────────────
@@ -434,12 +457,9 @@ export async function depthMapForImage(
   const refCamScaled = { R: ref.cam.R, t: ref.cam.t, K: ref.K }
   // Depth range is view-space (resolution-invariant): derive it once from the
   // working-res projection (most sparse points visible → tightest percentiles).
-  // A region narrows the depth search to the sparse points inside it.
-  const region = normalizeRegion(settings.region)
-  const seedPos = region ? positionsInRegion(pos, region) : pos
-  const { seeded, ...own } = seedDepthFromSparse(refCamScaled, seedPos, ref.width, ref.height)
+  const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings.region)
   // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
-  const { depthMin, depthMax } = settings.depthRange ?? own
+  const { depthMin, depthMax } = settings.depthRange ?? cut
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
   const tiling = tilingOf(settings, window, depthMin, depthMax)
 
@@ -485,10 +505,8 @@ export async function depthMapForImage(
     levels.unshift(level)
   }
 
-  // Coarse-to-fine sweep: seed the coarsest from the sparse cloud (the Region's points
-  // when one is set, the same `seedPos` the depth range came from — a point outside it
-  // would be clamped into the range and could overwrite a good seed on its pixel), then
-  // upsample each level's depth as the next (finer) level's full-coverage seed. Coarser
+  // Coarse-to-fine sweep: seed the coarsest from the sparse cloud, then upsample
+  // each level's depth as the next (finer) level's full-coverage seed. Coarser
   // levels get more iterations (cheap, and they carry the global propagation).
   if (levels.length > 1) {
     const plan = levels.map((L, li) => `${L.w}×${L.h}×${iterations + (levels.length - 1 - li)}it`).join(' → ')
@@ -512,7 +530,7 @@ export async function depthMapForImage(
     let seedDepth
     if (li === 0) {
       const camL = { R: ref.cam.R, t: ref.cam.t, K: L.K }
-      seedDepth = seedDepthFromSparse(camL, seedPos, L.w, L.h).seedDepth
+      seedDepth = seedDepthFromSparse(camL, pos, L.w, L.h).seedDepth
     } else {
       seedDepth = upsampleDepthNearest(prevDepth, prevW, prevH, L.w, L.h, !!tiling?.local && levelTiled(L, tiling))
     }
@@ -704,13 +722,11 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const region = normalizeRegion(settings.region)
-  const seedPos = region ? positionsInRegion(pos, region) : pos
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(
+  const { depthMin, depthMax, seeded } = depthSearch(
     { R: ref.cam.R, t: ref.cam.t, K: ref.K },
-    seedPos,
-    ref.width,
-    ref.height,
+    pos,
+    ref,
+    settings.region,
   )
   if (!(depthMax > depthMin)) return null
   const srcs = sources.map((s) => {

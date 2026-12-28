@@ -1,17 +1,55 @@
-// Drag handles for the region box (Tools ▸ Model ▾ ▸ Region) in the 3D view. Pure:
+// Drag handles for the region (Tools ▸ Model ▾ ▸ Region) in the 3D view. Pure:
 // the geometry of the handles and of a drag, no three.js or DOM; Viewer3D supplies
 // the pointer ray and the projection.
 //
-// Seven handles: one on the centre of each face, which moves that face along its axis
-// (the opposite face stays), and one at the box centre, which moves the whole box in
+// A box has seven handles: one on the centre of each face, which moves that face along its
+// axis (the opposite face stays), and one at the box centre, which moves the whole box in
 // the plane facing the camera. A face drag follows the pointer along the axis line:
 // the face goes to the point of the axis closest to the pointer ray, offset by where
 // on the handle the drag started, so the face does not jump to the pointer.
+//
+// A polygon has a handle on each corner, one on the middle of each edge, which puts a new
+// corner there as it is dragged, and one at its centre, which moves it whole. All of them
+// move level, across the polygon's up, at half its height.
+
+import { atHeight, normalizeRegion } from './region.js'
 
 export const AXES = ['x', 'y', 'z']
 
-/** The handles of a box { min, max }: [{ id: 'x-' … 'z+' | 'move', axis: 0–2 | null, side: -1 | 1 | 0, pos }]. */
+// A polygon's handles: 'v<i>' on corner i, 'e<i>' on the edge after it, 'move'.
+function prismHandles({ up, ring, heights }) {
+  const level = ring.map((v) => atHeight(up, v, (heights[0] + heights[1]) / 2))
+  const n = level.length
+  const mean = (list) => [0, 1, 2].map((k) => list.reduce((s, p) => s + p[k], 0) / list.length)
+  return [
+    ...level.map((pos, index) => ({ id: `v${index}`, kind: 'corner', index, pos })),
+    ...level.map((p, index) => ({ id: `e${index}`, kind: 'edge', index, pos: mean([p, level[(index + 1) % n]]) })),
+    { id: 'move', kind: 'move', axis: null, pos: mean(level) },
+  ]
+}
+
+// The polygon after a drag of `handle` from `start` by `delta`, a move across its up.
+function dragPrism(start, handle, delta) {
+  const { ring } = start.polygon
+  const moved = (p) => p.map((v, k) => v + delta[k])
+  let next
+  if (handle.kind === 'move') next = ring.map(moved)
+  else if (handle.kind === 'corner') next = ring.map((p, i) => (i === handle.index ? moved(p) : [...p]))
+  else {
+    const a = ring[handle.index],
+      b = ring[(handle.index + 1) % ring.length]
+    next = ring.map((p) => [...p])
+    next.splice(handle.index + 1, 0, moved([0, 1, 2].map((k) => (a[k] + b[k]) / 2)))
+  }
+  return normalizeRegion({ polygon: { ...start.polygon, ring: next } })
+}
+
+/**
+ * The handles of a region: of a box { min, max }, [{ id: 'x-' … 'z+' | 'move',
+ * axis: 0–2 | null, side: -1 | 1 | 0, pos }]; of a polygon, its corners, edges and centre.
+ */
 export function regionHandles(box) {
+  if (box.polygon) return prismHandles(box.polygon)
   const c = [0, 1, 2].map((k) => (box.min[k] + box.max[k]) / 2)
   const out = []
   for (let k = 0; k < 3; k++) {
@@ -81,11 +119,13 @@ export function planeHit(ray, point, normal) {
 }
 
 /**
- * The box after a drag of `handle` from `start`: a face handle by `delta` (a number,
- * along its axis), the centre handle by `delta` ([dx, dy, dz]). A face stops short of
- * the opposite one (1e-6 of the box's largest side), so the box never turns inside out.
+ * The region after a drag of `handle` from `start`: a box's face handle by `delta` (a
+ * number, along its axis), its centre handle by `delta` ([dx, dy, dz]). A face stops short
+ * of the opposite one (1e-6 of the box's largest side), so the box never turns inside out.
+ * A polygon's handle by `delta`, level; null where that would leave it no area.
  */
 export function dragRegion(start, handle, delta) {
+  if (start.polygon) return dragPrism(start, handle, delta)
   const min = start.min.slice(),
     max = start.max.slice()
   if (handle.axis === null) {
@@ -103,7 +143,7 @@ export function dragRegion(start, handle, delta) {
 }
 
 /**
- * One drag, start to finish. `begin(ray)` at pointer-down, `move(ray)` → the new box
+ * One drag, start to finish. `begin(ray)` at pointer-down, `move(ray)` → the new region
  * (or null when this ray gives no position, e.g. along the axis), from the box and
  * handle given at creation. `viewDir` is the camera's forward direction, the normal of
  * the plane the centre handle moves in.
@@ -112,14 +152,17 @@ export function createRegionDrag(start, handle, viewDir) {
   let t0 = null,
     p0 = null
   const anchor = handle.pos
+  // A free move follows a plane: a polygon's own level one, a box's facing the camera.
+  const normal = start.polygon ? start.polygon.up : viewDir
+  const free = !!start.polygon || handle.axis === null
   return {
     begin(ray) {
-      if (handle.axis === null) p0 = planeHit(ray, anchor, viewDir)
+      if (free) p0 = planeHit(ray, anchor, normal)
       else t0 = axisParam(ray, anchor, handle.axis)
     },
     move(ray) {
-      if (handle.axis === null) {
-        const p = planeHit(ray, anchor, viewDir)
+      if (free) {
+        const p = planeHit(ray, anchor, normal)
         if (!p || !p0) return null
         return dragRegion(start, handle, [p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]])
       }

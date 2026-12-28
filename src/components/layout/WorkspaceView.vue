@@ -101,6 +101,8 @@ const {
   regionEdit,
   regionDraft,
   fitRegionDraft,
+  regionShapes,
+  pickRegionShape,
   applyRegion,
   removeRegion,
   orientEdit,
@@ -418,7 +420,9 @@ watch(activeTabId, (id) => {
               reconstructionStore.regionState.active ? 'active' : reconstructionStore.region ? 'stale' : 'none'
             "
             :can-fit-dense="editableClouds.some((c) => !c.imported)"
+            :shapes="regionShapes"
             @fit="fitRegionDraft"
+            @shape="pickRegionShape"
             @apply="applyRegion"
             @clear="removeRegion"
             @close="regionEdit = false"

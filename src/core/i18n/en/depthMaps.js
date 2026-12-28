@@ -3,6 +3,12 @@
 export default {
   title: 'Build Depth Maps',
   run: 'Build Depth Maps',
+  area: {
+    suggestion:
+      'The photos see {ratio, number, ::.0} times the ground inside the flight outline. An area of interest leaves out the rest: photos that cannot see it get no depth map, and the dense cloud and products end at its edge. Build Depth Maps runs either way.',
+    use: 'Use the flight outline',
+    taken: 'The Region is now the flight outline. Change or remove it in Tools ▸ Model ▸ Region.',
+  },
   quality: {
     label: 'Quality',
     low: { label: 'Low', blurb: '⅛ native · fastest' },

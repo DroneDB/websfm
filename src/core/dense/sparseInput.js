@@ -41,24 +41,6 @@ export function viewIndex(sparse) {
   return new Map(viewUuids.map((u, c) => [u, lists[c]]))
 }
 
-/** The positions (flat xyz) inside a region box. */
-export function positionsInRegion(pos, r) {
-  const keep = []
-  for (let i = 0; i < pos.length; i += 3) {
-    const x = pos[i],
-      y = pos[i + 1],
-      z = pos[i + 2]
-    if (x >= r.min[0] && x <= r.max[0] && y >= r.min[1] && y <= r.max[1] && z >= r.min[2] && z <= r.max[2]) keep.push(i)
-  }
-  const out = new Float64Array(3 * keep.length)
-  keep.forEach((i, j) => {
-    out[3 * j] = pos[i]
-    out[3 * j + 1] = pos[i + 1]
-    out[3 * j + 2] = pos[i + 2]
-  })
-  return out
-}
-
 // The flat xyz of the points a photo sees (`idx`, their indices into `pos`); the whole
 // cloud when it sees too few, as a range from a handful of points is no range.
 const OWN_SEED_MIN = 20

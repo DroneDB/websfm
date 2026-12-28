@@ -105,7 +105,11 @@ describe('createGpuMatchRun', () => {
   ])('%s', async (_, lostAt, begins, fallbacks, limits) => {
     const onLoss = vi.fn()
     const { client, calls } = fakeClient({
-      gpu: (args, n) => (lostAt.includes(n) ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }),
+      gpu: (args, n) => {
+        // As the app's client does, a pair list is given away with its call.
+        if (args.order) structuredClone(args.order.pairs, { transfer: [args.order.pairs.buffer] })
+        return lostAt.includes(n) ? { lost: 'device lost' } : { matches: AGREE, count: AGREE.length }
+      },
     })
     const run = await createGpuMatchRun({
       client,

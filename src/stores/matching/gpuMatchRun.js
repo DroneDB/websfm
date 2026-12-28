@@ -123,9 +123,11 @@ export async function createGpuMatchRun({
   // A pair list not yet sent: it goes with the next GPU call.
   let order = null
   // `pairs`: image records, in the order the run takes them.
-  let pairList = null // the last list, for a run begun again
+  // The last list's pairs, for a run begun again: the client gives a sent index away.
+  let lastPairs = null
   const setPairOrder = (pairs) => {
-    order = pairList = indexPairs(pairs)
+    lastPairs = pairs
+    order = indexPairs(pairs)
   }
 
   // A lost device: the run begun again on a new one. Calls of the lost run share that
@@ -148,7 +150,7 @@ export async function createGpuMatchRun({
     init = await begin()
     if (!init?.ok) return false
     sent.clear()
-    order = pairList
+    order = lastPairs && indexPairs(lastPairs)
     generation++
     return true
   }

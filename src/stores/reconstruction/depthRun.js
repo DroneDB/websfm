@@ -325,7 +325,7 @@ export function createDepthRun({
       // The photos that get a map. With a Region, those that cannot see it get none; every
       // photo stays a source view (core/dense/regionPhotos.js).
       const region = activeRegion()
-      const inView = region ? photosSeeingRegion(inputImages, region) : null
+      const inView = region ? photosSeeingRegion(inputImages, region, { margin: settings.regionViewMargin }) : null
       const seeing = inView && inView.length < inputImages.length ? inView : null
       const nMaps = (seeing ?? inputImages).length
       const notSeeing = inputImages.length - nMaps

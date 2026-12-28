@@ -41,6 +41,8 @@ import { learnedDetector, lightGlueModelIdFor } from '/src/core/features/learned
 import { LOD_MIN_POINTS } from '/src/core/lod/build.js'
 import { openLodReader } from '/src/core/lod/reader.js'
 import { isPersistedMatchEntry } from '/src/core/features/matchStorage.js'
+import { regionContains, regionFromPositions } from '/src/core/products/region.js'
+import { basisFromUp } from '/src/core/products/projection.js'
 import { MODEL_CACHE_NAME, modelUrl } from '/src/core/models/registry.js'
 import { cameraPositionCheck, gcpCheck } from '/src/core/eval/positionCheck.js'
 import { applySimilarity, frameFromSimilarity } from '/src/core/products/georef.js'
@@ -1369,11 +1371,27 @@ window.bench = {
   },
 
   // Model ▾ ▸ Region: the box spanning the middle `fraction` of the sparse cloud on each
-  // axis (the vertical axis whole), as the toolbox's fitted-and-shrunk box. After the
+  // axis (the vertical axis whole), as the toolbox's fitted-and-shrunk box; or a polygon,
+  // `outline` [[u,v], …] in shares of the sparse points' extent seen from above. After the
   // dense stage, `regionCheck` counts the dense points outside it.
-  setRegion({ fraction = 0.5 } = {}) {
-    const p = recon.mainSparseCloud.points,
-      lo = [Infinity, Infinity, Infinity],
+  setRegion({ fraction = 0.5, outline = null } = {}) {
+    const p = recon.mainSparseCloud.points
+    if (outline) {
+      const up = recon.modelUp()
+      const { east, north } = basisFromUp(up)
+      const flat = new Float64Array(3 * p.length)
+      for (let i = 0; i < p.length; i++)
+        for (let k = 0; k < 3; k++) {
+          flat[3 * i] += p.pos[3 * i + k] * east[k]
+          flat[3 * i + 1] += p.pos[3 * i + k] * north[k]
+        }
+      const extent = regionFromPositions(flat, { margin: 0 })
+      const at = (axis, share) => extent.min[axis] + share * (extent.max[axis] - extent.min[axis])
+      const ring = outline.map(([u, v]) => [0, 1, 2].map((k) => at(0, u) * east[k] + at(1, v) * north[k]))
+      const ok = recon.setRegion({ polygon: { up, ring } })
+      return { ok, up, ring, heights: recon.region?.polygon.heights }
+    }
+    const lo = [Infinity, Infinity, Infinity],
       hi = [-Infinity, -Infinity, -Infinity]
     for (let i = 0; i < p.length; i++)
       for (let k = 0; k < 3; k++) {
@@ -1390,12 +1408,8 @@ window.bench = {
       d = recon.mainDenseCloud
     if (!r || !d) return { error: 'no region or dense cloud' }
     let outside = 0
-    for (let i = 0; i < d.count; i++) {
-      const x = d.pos[3 * i],
-        y = d.pos[3 * i + 1],
-        z = d.pos[3 * i + 2]
-      if (x < r.min[0] || x > r.max[0] || y < r.min[1] || y > r.max[1] || z < r.min[2] || z > r.max[2]) outside++
-    }
+    for (let i = 0; i < d.count; i++)
+      if (!regionContains(r, d.pos[3 * i], d.pos[3 * i + 1], d.pos[3 * i + 2])) outside++
     return { points: d.count, outside }
   },
 

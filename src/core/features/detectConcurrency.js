@@ -10,19 +10,24 @@ import { siftNeedsTiles, plannedTileSize } from './detectPlan.js'
 // total, which ran native-resolution SIFT on South Building one image at a time.
 const fallbackBudget = (deviceMemoryGB) => Math.min(1024, deviceMemoryGB > 0 ? deviceMemoryGB * 256 : 512) * 1024 ** 2
 
-// The largest of the jobs, `bytesOf(width, height)` each. A photo of unknown size counts as the
-// largest known one: a run waits for the sizes an import still reads (useImagesStore
-// whenMetadataRead), so it is one that cannot be read, and its own job says so. 0 when no size
-// is known.
+// A photo can have no size after its import too: its header does not say it, and it may decode
+// all the same, at any size. What it needs cannot be planned, so it is never beside another job.
+const isSized = ({ meta }) => meta?.width > 0 && meta?.height > 0
+
+/** The photos that can be detected side by side, and those that each run alone. */
+export function splitBySize(images) {
+  return { sized: images.filter(isSized), unsized: images.filter((image) => !isSized(image)) }
+}
+
+// The largest of the jobs, `bytesOf(width, height)` each; 0 when a photo's size is not known.
 function largestJob(images, bytesOf) {
-  let largest = 0
-  for (const { meta } of images)
-    if (meta?.width > 0 && meta?.height > 0) largest = Math.max(largest, bytesOf(meta.width, meta.height))
-  return largest
+  if (!images.every(isSized)) return 0
+  return images.reduce((largest, { meta }) => Math.max(largest, bytesOf(meta.width, meta.height)), 0)
 }
 
 // What one detection job holds: the photo decoded (8 B a pixel of it) and the SIFT pyramid
 // (80 B a pixel at the detection size), of one tile where the photo is detected in tiles.
+// 0 when a photo's size is not known.
 export function detectionJobBytes(images, settings) {
   return largestJob(images, (w, h) => {
     const maxDim = resolveDetectMaxDim(Math.max(w, h), settings).maxDim
@@ -61,7 +66,7 @@ export function fiducialDetectionConcurrency(images, poolSize, { memBudgetBytes 
   return job ? Math.max(1, Math.min(poolSize, images.length, Math.floor(budget / job))) : 1
 }
 
-/** What one scan being searched holds. */
+/** What one scan being searched holds; 0 when a scan's size is not known. */
 export const fiducialJobBytes = (images) => largestJob(images, (w, h) => w * h * 8)
 
 // A pair being matched holds both photos' descriptors in a worker: as posted, widened to

@@ -8,6 +8,7 @@ import { cloudFileBlob, meshExportInput } from './clouds.js'
 import { useReconstructionStore } from '../../stores/useReconstructionStore.js'
 import { useLog } from '../useLog.js'
 import { exportMeshFile, releaseIdleWorkers } from '../../workers/computeClient.js'
+import { untilAborted } from '../../utils/concurrency.js'
 import { similarityForExport } from '../../core/products/exportFrame.js'
 import {
   MESH_BASE,
@@ -97,17 +98,6 @@ async function meshFiles(record, frame, { log, signal }) {
   return [{ path: MESH_SIDECAR, blob: new Blob([sidecar], { type: 'application/json' }) }, ...files]
 }
 
-// `promise`, or the signal's reason as soon as it aborts.
-function unlessAborted(promise, signal) {
-  if (!signal) return promise
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    if (signal.aborted) abort()
-    else signal.addEventListener('abort', abort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-  })
-}
-
 const refuse = (code, message) => Object.assign(new Error(message), { code })
 
 /**
@@ -139,7 +129,7 @@ export async function produceProduct(
     return (kind === 'cloud' ? cloudFiles : meshFiles)(record, frame, { log, signal })
   }
   try {
-    return await unlessAborted(produce(), signal)
+    return await (signal ? untilAborted(produce(), signal) : produce())
   } finally {
     // A large product leaves its worker's memory at the high-water mark: give it back
     // before the next one (nothing happens while a job is still running).

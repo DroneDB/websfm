@@ -1,4 +1,4 @@
-import { extractMetadata } from '../../core/io/metadata.js'
+import { extractMetadata, normalizeExifMetadata } from '../../core/io/metadata.js'
 import { createImage } from '../../utils/image.js'
 import { photoUrl, releasePhotoUrl } from '../../utils/photoSource.js'
 import * as opfs from '../../utils/opfs.js'
@@ -125,11 +125,17 @@ export function createIngest({
   const isRemoved = (projectId, uuid) =>
     projects.currentProjectId === projectId && !toRaw(images.value).some((img) => img.uuid === uuid)
 
+  // A photo whose turn comes while the storage-full question is open waits here. A write begun
+  // then fails instead of waiting for the answer (utils/persistence.js), and one that lands
+  // while the project is copied to its folder makes that copy differ from the original, which
+  // stops the move.
+  async function storageAnswered() {
+    while (isAsking()) await askToMove().catch(() => {})
+  }
+
   // One photo's turn in the queue of the copies.
   async function storeOriginal({ projectId, uuid, file, stored }) {
-    // A write begun while the storage-full question is open fails instead of waiting for
-    // the answer (utils/persistence.js), so a photo whose turn comes then waits here.
-    while (isAsking()) await askToMove().catch(() => {})
+    await storageAnswered()
     if (isRemoved(projectId, uuid)) return
     await trackWrite(
       opfs
@@ -141,16 +147,50 @@ export function createIngest({
     )
   }
 
-  // One photo's turn in the queue of the metadata. `url` is the one made from the File: a
-  // TIFF's preview may replace the record's before the turn comes.
-  async function readMetadata({ uuid, url, file, projectId, dims, meta }) {
+  // One photo's turn in the queue of the metadata, which ends in saves. `url` is the one made
+  // from the File: a TIFF's preview may replace the record's before the turn comes.
+  // `open`: gives the File of a photo that is not one just picked.
+  async function readMetadata({ uuid, url, file, open, projectId, dims, meta }) {
+    await storageAnswered()
     if (isRemoved(projectId, uuid)) return
+    file ??= await open()
     const source = { uuid, url }
     // A TIFF's header gives its real size without the slow pixel decode (readTiffDimensions),
     // so its metadata does not wait for the transcode.
     if (isTiff(file))
       await extractMetadataFor(source, file, projectId, await readTiffDimensions(file).catch(() => null))
     else await extractMetadataFor(source, file, projectId, dims, meta)
+  }
+
+  // → the read, which a detection waits for.
+  function queueMetadata(photo) {
+    const read = metadataQueue.request(photo, () => readMetadata(photo))
+    metadataReads.set(photo.uuid, read)
+    const ended = () => metadataReads.delete(photo.uuid)
+    read.then(ended, ended)
+    return read
+  }
+
+  // A photo of a project that was closed, or whose tab died, before the import had read it:
+  // from its original in the project.
+  function readMissingMetadata(img, projectId) {
+    const name = img.sourceName ?? img.name
+    const open = async () => new File([await opfs.loadImageBlob(projectId, img.uuid)], name)
+    trackWrite(
+      queueMetadata({ uuid: img.uuid, url: img.url, open, projectId }).catch((err) =>
+        log(`Reading the metadata of ${name} failed: ${err?.message ?? err}`, 'error', 'Images'),
+      ),
+    )
+  }
+
+  // The size of a TIFF from its decoded pixels, where its header did not say it (a tag that
+  // the header's reader refuses and the decoder leaves out).
+  async function keepDecodedSize(found, { width, height }) {
+    await metadataReads.get(found.uuid)
+    if (found.meta?.width > 0 && found.meta?.height > 0) return
+    found.meta = found.meta
+      ? { ...found.meta, width, height }
+      : normalizeExifMetadata({}, { width, height }, found.file?.size ?? null)
   }
 
   // `options` (both optional), for files made in the browser rather than picked:
@@ -266,11 +306,10 @@ export function createIngest({
         dims: given?.dims ?? null,
         meta: given?.meta ?? null,
       }
-      const read = metadataQueue.request(photo, () => readMetadata(photo))
-      metadataReads.set(item.uuid, read)
-      const ended = () => metadataReads.delete(item.uuid)
-      read.then(ended, ended)
-      const task = Promise.all([read, persistImport ? copyQueue.request(photo, () => storeOriginal(photo)) : null])
+      const task = Promise.all([
+        queueMetadata(photo),
+        persistImport ? copyQueue.request(photo, () => storeOriginal(photo)) : null,
+      ])
       // A save waits for the copies still to come, not only for those under way.
       photoTasks.push(persistImport ? expectWrites(task) : task)
 
@@ -373,6 +412,7 @@ export function createIngest({
               found.previewPending = false
             }
             found.computeUrl = photoUrl(computeBlob)
+            await keepDecodedSize(found, { width, height })
             resolveComputeReady(item.uuid)
             // No preview event (an older worker): fall back to the display JPEG.
             if (!found.thumb) thumbnails.requestThumbnail(found)
@@ -593,8 +633,7 @@ export function createIngest({
   }
 
   return {
-    extractMetadataFor,
     addImages,
-    addImagesNow,
+    readMissingMetadata,
   }
 }

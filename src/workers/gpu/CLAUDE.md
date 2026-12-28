@@ -35,3 +35,5 @@ Read [README.md](README.md) ▸ *Invariants* before touching the maths.
   failed is repeated alone.
 - A new buffer of a kernel also goes into that step's need in `src/core/vramPlan.js`: the plan
   decides about tiles, and about the processor, by it.
+- A message to a worker that computes on the CPU waits until its current map ends, which can
+  be minutes: what a run asks during a CPU pass is asked inside the worker's own loop.

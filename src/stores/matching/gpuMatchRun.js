@@ -95,6 +95,9 @@ export async function createGpuMatchRun({
   // can differ in a match or two, so their pairs stay where they are. Not after a lost
   // device, whose GPU is not the one that was weighed.
   onWeigh = null,
+  // The full matches that the GPU must still have to answer for its answers to say what it
+  // can do: as many as the CPU's workers that are weighed against it.
+  queued = 1,
   now = Date.now,
 }) {
   // A failure of the GPU, which Report a problem lists.
@@ -423,10 +426,16 @@ export async function createGpuMatchRun({
         if (idA != null) sent.add(idA)
         if (idB != null) sent.add(idB)
         errorsInARow = 0
-        // Those since the check: while it ran, the GPU's answers were held and it idled.
+        // Those since the check: while it ran, the GPU's answers were held and it idled. And
+        // those of a GPU with work waiting: one that the run does not keep busy (a gate that
+        // stops most pairs, verification, storage, a page held up) is not slow for that, so
+        // the time starts again where the queue runs down. Times of the GPU's worker.
         if (onWeigh && weighed && checks.length) {
-          answers.push({ units, at: now() })
-          weigh()
+          if (!(res.waiting >= queued)) answers.length = 0
+          else {
+            answers.push({ units, at: res.at })
+            weigh()
+          }
         }
       } catch (err) {
         checkCancel()

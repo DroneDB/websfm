@@ -1265,7 +1265,7 @@ export function createMatchAll({
       choice = decide('match', { ...work, processors }, null, { forced })
       // A run inside the matching run goes where that was weighed to.
       if (gpuRequested && !forced && lostGpu.weighed === CPU)
-        choice = { ...choice, backend: CPU, reason: REASONS.cpuFaster }
+        choice = { ...choice, backend: CPU, reason: REASONS.cpuFaster, adapter: lostGpu.adapter }
     }
     const askGpu = gpuRequested && choice?.backend !== CPU
     // The check of the first pairs runs on the CPU while the GPU's answers wait for it, and it
@@ -1295,17 +1295,18 @@ export function createMatchAll({
     // Weighed once in a matching run, after its check; not where the processor is forced, nor
     // after a lost device, nor with a pool of one worker, which has none beside the GPU's.
     const weighs = askGpu && !forced && !hadLoss && !lostGpu.weighed && POOL_SIZE > 1
+    // One worker's speed counts for no more workers than the computer has cores, taken as
+    // half of its threads: the two threads of a core do not match twice as fast, and a CPU
+    // that is understated only leaves the run on the GPU.
+    const counted = Math.min(lanes, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)))
     const weigh = ({ checks, answers }) => {
       const { matchSampleMs: minMs, matchMinAnswers: minAnswers, matchMinSpanMs: minSpanMs } = flags
-      // One worker's speed counts for no more workers than the computer has cores, taken as
-      // half of its threads: the two threads of a core do not match twice as fast, and a CPU
-      // that is understated only leaves the run on the GPU.
-      const counted = Math.min(lanes, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)))
       const rates = rateOfChecks({ checks, answers, lanes: counted, minMs, minAnswers, minSpanMs })
       if (!rates) return null
       const next = decideAfterCheck('match', work, { rates: { match: rateEntry(rates) } }, {}, GPU)
       choice = { ...next, adapter: choice.adapter }
-      lostGpu.weighed = next.backend
+      // For the runs inside this one.
+      Object.assign(lostGpu, { weighed: next.backend, adapter: choice.adapter })
       const perS = ({ rate }) => (rate / 1e9).toLocaleString('en', { maximumSignificantDigits: 3 })
       log(
         `Weighed on the first pairs, billion multiply-adds a second: GPU ${perS(rates.gpu)}, CPU ` +
@@ -1338,6 +1339,7 @@ export function createMatchAll({
           },
           onRefused: (cause) => (refused = cause),
           onWeigh: weighs ? weigh : null,
+          queued: counted,
           client: {
             begin: matchGpuBegin,
             end: matchGpuEnd,

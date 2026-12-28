@@ -95,14 +95,15 @@ export function createGpuLeave({
     rate,
     /** Where the run is, told all along. The speed after it left is that of the units after
      *  the first one told then: a leave is heard at the end of the unit that failed, which
-     *  is told an instant later, or while others are half done. */
-    units(done, total) {
+     *  is told an instant later, or while others are half done. `timed`: the units that
+     *  count for the speed, where those done hold some of the processor that was left. */
+    units(done, total, timed = done) {
       at = { done, total }
       if (!move || said) return
       // Another pass counts anew.
-      if (total !== from?.total || done < from.done) from = { ...at, ms: now() }
+      if (total !== from?.total || done < from.done) from = { ...at, timed, ms: now() }
       const ms = now() - from.ms,
-        made = done - from.done
+        made = timed - from.timed
       if (total > done && made > 0 && made >= Math.min(enough(), total - from.done - 1) && ms > 0)
         rate((1000 * made) / ms)
     },

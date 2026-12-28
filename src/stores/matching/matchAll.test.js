@@ -900,9 +900,8 @@ describe('the processor of a matching run', () => {
 
   beforeEach(() => {
     navigator.hardwareConcurrency = 16
-    // Each answer of the GPU a second after the one before it.
-    let clock = 1_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1000))
+    // Each answer of the GPU a second after the one before it, its queue full.
+    let clock = 0
     noteGpuLoss(null)
     setTuningOverride('compute', ['gpuVramMiB'], 1000)
     gpuPairs = []
@@ -922,7 +921,7 @@ describe('the processor of a matching run', () => {
       const pair = pairOf(sent.get(idA), sent.get(idB))
       gpuPairs.push(pair)
       const matches = Array.from({ length: found(pair, 'full') }, (_, i) => ({ ia: i, ib: i, dist: 1 }))
-      return { matches, count: matches.length, gpuMs }
+      return { matches, count: matches.length, gpuMs, at: (clock += 1000), waiting: 31 }
     })
     const cpu = workers.matchDescriptors.getMockImplementation()
     workers.matchDescriptors.mockImplementation((dA, dB, opts, hooks) => {
@@ -1006,6 +1005,9 @@ describe('the processor of a matching run', () => {
     expect(workers.matchGpuBegin).toHaveBeenCalledTimes(1)
     expect(causes()).toEqual(['leftGpu.cause.cpu-faster'])
     expect(logged()).toContain('Backend = WASM (CPU), as the matching run was weighed (reason cpu-faster)')
+    // The run inside names the adapter that was weighed.
+    expect(lastLine()).toContain('adapter v a, ')
+    expect(lastLine()).toContain('(reason cpu-faster)')
   })
 
   it.each([
@@ -1019,6 +1021,8 @@ describe('the processor of a matching run', () => {
     const { backend, made } = backendOf(store)
     expect([backend, made.gpu, made.cpu]).toEqual(expected)
     expect(lastLine()).toContain('(reason forced)')
+    // Of the CPU alone no adapter is asked, and none is named.
+    expect(lastLine().includes('adapter')).toBe(value === 'gpu')
   })
 
   it.each([

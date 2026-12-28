@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { createGpuMatchRun } from './gpuMatchRun.js'
+import { rateOfChecks } from '../../core/rateProbe.js'
 
 const INIT = {
   ok: true,
@@ -111,8 +112,9 @@ describe('createGpuMatchRun', () => {
     ['float descriptors, which it does not weigh, on the GPU', D, 'wasm', 0, SIFT, []],
   ])('keeps or sends %s', async (_, desc, processor, weighings, last, left) => {
     let finishCheck
+    let clock = 0
     const { client, cpuCalls } = fakeClient({
-      gpu: () => ({ matches: SIFT, count: 200, gpuMs: 1 }),
+      gpu: () => ({ matches: SIFT, count: 200, gpuMs: 1, at: (clock += 100), waiting: 8 }),
       cpu: (n) => {
         cpuCalls.at(-1).hooks.onTiming?.({ workerMs: 200 })
         const answer = { matches: ONE_OFF, count: 200 }
@@ -125,9 +127,7 @@ describe('createGpuMatchRun', () => {
       return answers.length < 2 ? null : processor
     })
     const onLeft = vi.fn()
-    let at = 0
-    const now = () => (at += 100)
-    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onWeigh, onLeft, now })
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onWeigh, onLeft, queued: 8 })
     const match = (idB, kind) => run.match(desc, desc, opts({ idB, kind }))
     // `b` is checked on both; the GPU answers `x` while that check runs.
     const early = [match('b'), match('x')]
@@ -154,6 +154,44 @@ describe('createGpuMatchRun', () => {
     // A pair of float descriptors stays on the GPU also after a move.
     expect((await run.match(D, D, opts({ idB: 'g' }))).onGpu).toBe(true)
     expect((await run.finish()).backend).toBe('gpu')
+  })
+
+  // A check of 100 ms on the GPU and 155 ms on a worker, then full answers 120 ms apart, as
+  // the run's own weighing takes them: 8 workers at 155 ms are more than 1.7 times a GPU that
+  // does a pair in 100 ms or in 120.
+  it.each([
+    // [case, matches still waiting at each answer, gate calls between, pairs on the GPU]
+    ['stays on a GPU that has nothing else to do when it answers', 0, false, 20],
+    ['stays on one that the gate keeps waiting for full matches', 0, true, 20],
+    ['stays on one with fewer matches waiting than the CPU has workers', 7, false, 20],
+    ['leaves a slow GPU whose queue stays full', 31, false, 10],
+  ])('%s', async (_, waiting, gates, onGpuPairs) => {
+    let clock = 0,
+      fulls = 0
+    const { client } = fakeClient({
+      gpu: (args) => {
+        // (the gate's calls are those of the photos `g…`)
+        if (args.idB?.startsWith('g')) return { matches: AGREE, count: AGREE.length, gpuMs: 1, at: clock, waiting: 0 }
+        const gpuMs = fulls++ ? 3 : 100 // the checked pair is the first of them
+        return { matches: AGREE, count: AGREE.length, gpuMs, at: (clock += 120), waiting }
+      },
+      cpu: () => {
+        client.cpuMatch.mock.calls.at(-1)[3]?.onTiming?.({ workerMs: 155 })
+        return { matches: AGREE, count: AGREE.length }
+      },
+    })
+    const onWeigh = ({ checks, answers }) => {
+      const rates = rateOfChecks({ checks, answers, lanes: 8, minMs: 100, minAnswers: 8, minSpanMs: 500 })
+      return rates && (rates.cpu.rate > 1.7 * rates.gpu.rate ? 'wasm' : 'webgpu')
+    }
+    const run = await createGpuMatchRun({ client, log: vi.fn(), cacheBudgetBytes: 2 ** 30, onWeigh, queued: 8 })
+    const bytes = new Uint8Array(16)
+    let onGpu = 0
+    for (let k = 0; k < 20; k++) {
+      if (gates) await run.match(bytes, bytes, opts({ idB: `g${k}`, kind: 'gate' }))
+      if ((await run.match(bytes, bytes, opts({ idB: `p${k}` }))).onGpu) onGpu++
+    }
+    expect(onGpu).toBe(onGpuPairs)
   })
 
   // The device is lost under the calls `lostAt`.

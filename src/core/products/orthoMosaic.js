@@ -1,13 +1,28 @@
 // The orthophoto mosaic (blend 'mosaic', plan-ortho-mosaic O2–O5): per-cell labels by
 // geometry, majority smoothing, gains, feathering and the seam survey. ortho.js
 // orthorectifyTiled drives these per block. Pure: no Vue/Pinia/OPFS/DOM.
-import { srgbToLinear, linearToSrgb, fitGains, exposurePriors, gainSampleClipped, growable } from './colourGains.js'
+import {
+  srgbToLinear,
+  fitGains,
+  exposurePriors,
+  gainSampleClipped,
+  growable,
+  encodeLinear,
+  highlightTop,
+  GAIN_CHROMA_PRIOR,
+} from './colourGains.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { seamGrid, seamSampleCol, createSeamSurvey, addSeamCandidate, solveSeams, SEAM_CUT_CELLS } from './seamCut.js'
 import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'
 import { orthoRunSettings } from '../runSettings.js'
 import {
   NO_LABEL,
+  MOSAIC_HOLE_REACH,
+  TIER_SCORE,
+  looseTier,
+  takesLoose,
+  REJECTED,
+  LOOSE,
   boxReachesMap,
   cameraCentre,
   cellToSfm,
@@ -106,8 +121,12 @@ export function mosaicMode(opts) {
 // cells, mostly so). Inside such a hole the nearest depth within MOSAIC_HOLE_REACH
 // map pixels that agrees stands in. Where the stored depth is nearer, something
 // occludes the point: that is never overridden.
-export const MOSAIC_HOLE_REACH = 2
+export { MOSAIC_HOLE_REACH }
 
+// With `g.loose` set, a view that fails the depth test is taken too, its tier in
+// `g.tier` (orthoWindow.js looseTier), where takesLoose lets the map. The limit on the
+// matching cost is one on the views that pass: a failing view has no matching cost of the
+// point.
 export function mapSight(m, up, tol, maxCost) {
   const { R, t: tr, K, width: mw, height: mh, depth, cost } = m
   const r00 = R[0][0],
@@ -127,7 +146,8 @@ export function mapSight(m, up, tol, maxCost) {
     kcx = K.cx,
     kcy = K.cy
   const [up0, up1, up2] = up,
-    [c0x, c0y, c0z] = cameraCentre(m)
+    [c0x, c0y, c0z] = cameraCentre(m),
+    loose = takesLoose(m)
   return (P, g) => {
     const p0 = P[0],
       p1 = P[1],
@@ -141,13 +161,15 @@ export function mapSight(m, up, tol, maxCost) {
     if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) return false
     let i = vi * mw + ui
     const stored = depth[i]
+    let tier = 0
     if (stored > 0) {
-      if (Math.abs(stored - zc) > tol * zc) return false
+      if (Math.abs(stored - zc) > tol * zc) tier = 2
     } else {
-      i = holeMatch(m, ui, vi, zc, tol)
-      if (i < 0) return false
+      const at = holeMatch(m, ui, vi, zc, tol)
+      if (at < 0) tier = looseTier(m, stored, ui, vi, zc, tol)
+      else i = at
     }
-    if (cost && cost[i] > maxCost) return false
+    if (tier ? !(g.loose && loose) : cost && cost[i] > maxCost) return false
     const dx = c0x - p0,
       dy = c0y - p1,
       dz = c0z - p2
@@ -158,6 +180,7 @@ export function mapSight(m, up, tol, maxCost) {
     g.i = i
     g.depth = zc
     g.cos = cos
+    g.tier = tier
     return true
   }
 }
@@ -210,7 +233,9 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
   const { x0, y0, w, data, mask, raw, score } = win
   const { depthTolRel = 0.02, maxCost = Infinity } = opts
   const C = cameraCentre(m),
-    fx = m.K.fx
+    fx = m.K.fx,
+    loose = takesLoose(m),
+    marks = maxCost < Infinity ? win.marks : null
   // mapSight and cellToSfm written out for the cells of a tile: the label pass is the
   // ortho's largest (a third of a fine one's time) and the calls cost more than their
   // work. The same expressions in the same order, so the same bits.
@@ -268,22 +293,37 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
         if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
         let i = vi * mw + ui
         const stored = depth[i]
+        let tier = 0
         if (stored > 0) {
-          if (Math.abs(stored - zc) > depthTolRel * zc) continue
+          if (Math.abs(stored - zc) > depthTolRel * zc) tier = 2
         } else {
-          i = holeMatch(m, ui, vi, zc, depthTolRel)
-          if (i < 0) continue
+          const at = holeMatch(m, ui, vi, zc, depthTolRel)
+          if (at < 0) tier = looseTier(m, stored, ui, vi, zc, depthTolRel)
+          else i = at
         }
-        if (cost && cost[i] > maxCost) continue
+        if (tier) {
+          if (!loose || marks?.[idx] & REJECTED) continue
+        } else if (cost && cost[i] > maxCost) {
+          if (marks) {
+            if (marks[idx] & LOOSE) {
+              raw[idx] = NO_LABEL
+              score[idx] = Infinity
+            }
+            marks[idx] = REJECTED
+          }
+          continue
+        }
         const dx = c0x - p0,
           dy = c0y - p1,
           dz = c0z - p2
         const cos = (up0 * dx + up1 * dy + up2 * dz) / Math.sqrt(dx * dx + dy * dy + dz * dz)
         if (!(cos > 1e-3)) continue
-        const sc = zc / (fx * cos * cos)
+        let sc = zc / (fx * cos * cos)
+        if (tier) sc *= tier === 1 ? TIER_SCORE : TIER_SCORE * TIER_SCORE
         if (sc < score[idx]) {
           score[idx] = sc
           raw[idx] = mi
+          if (marks) marks[idx] = tier ? LOOSE : marks[idx] & REJECTED
         }
       }
   })
@@ -426,6 +466,8 @@ export function blendFromMap(win, grid, m, photo, mi, gp, toSfm, opts, scratch, 
       const isFallback = !own && raw[idx] === mi
       if (!inBand && !isFallback) continue
       winCellToSfm(win, grid, gp, toSfm, c, r, data[idx], P)
+      // The cell's own pass-1 choice may be a view that fails the test (no view passes it).
+      g.loose = raw[idx] === mi
       if (!see(P, g)) continue
       if (!sampleColour(m, photo, g, px)) continue
       const l0 = g0 * srgbToLinear(px[0]),
@@ -471,9 +513,7 @@ export function finishMosaicWindow(win) {
       s3 += 1
     }
     if (!(s3 > 0)) continue
-    rgba[o] = linearToSrgb(s0 / s3)
-    rgba[o + 1] = linearToSrgb(s1 / s3)
-    rgba[o + 2] = linearToSrgb(s2 / s3)
+    encodeLinear(rgba, o, s0 / s3, s1 / s3, s2 / s3, win.top)
     rgba[o + 3] = 255
     labels[i] = f & 1 ? label[i] : f & 2 ? raw[i] : NO_LABEL
   }
@@ -591,6 +631,8 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
   const obsPt = growable(Int32Array),
     obsImg = growable(Int32Array),
     obsRgb = growable(Float32Array)
+  const brightImg = growable(Int32Array),
+    brightRgb = growable(Float32Array)
   const g = {},
     px = new Float32Array(4)
   let clippedObs = 0,
@@ -641,6 +683,11 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       if (!see(P, g) || !sampleColour(m, photo, g, px)) continue
       if (gainSampleClipped(px[0], px[1], px[2])) {
         clippedObs++
+        // Not for the fit; its brightness still counts for the highlights.
+        brightImg.push(mi)
+        brightRgb.push(srgbToLinear(px[0]))
+        brightRgb.push(srgbToLinear(px[1]))
+        brightRgb.push(srgbToLinear(px[2]))
         continue
       }
       obsPt.push(p)
@@ -660,15 +707,19 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
             const p = j * cw + i
             if (!cm[p]) continue
             cellToSfm(geom, gp.affine, toSfm, seamSampleCol(sg, i, W), row, cz[p], P)
-            if (!see(P, g) || !sampleColour(m, photo, g, px)) continue
+            g.loose = true
+            const seen = see(P, g) && sampleColour(m, photo, g, px)
+            g.loose = false
+            if (!seen) continue
             addSeamCandidate(
               sv,
               p,
               mi,
-              g.depth / (fx * g.cos * g.cos),
+              (g.depth / (fx * g.cos * g.cos)) * TIER_SCORE ** g.tier,
               Math.round(px[0]),
               Math.round(px[1]),
               Math.round(px[2]),
+              g.tier === 2,
             )
           }
         }
@@ -688,10 +739,20 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       obsImg: obsImg.array,
       obsRgb: obsRgb.array,
       prior: exif?.withExif ? exif.prior : null,
+      chromaPrior: GAIN_CHROMA_PRIOR,
     })
+    const top = highlightTop(
+      [
+        { img: obsImg.array, rgb: obsRgb.array },
+        { img: brightImg.array, rgb: brightRgb.array },
+      ],
+      gains,
+    )
     balance = {
       gains,
+      top,
       summary: {
+        highlightTop: top,
         latticeStep: k,
         latticeCells: L,
         clippedObservations: clippedObs,

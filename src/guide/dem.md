@@ -8,9 +8,14 @@ order: 80
 A [digital elevation model](help:digital-elevation-model) gives one height per grid
 cell. Build it from a dense cloud; the sparse cloud is enough only for a coarse preview.
 
+Cells the DEM fills rather than measures are recorded as filled (Support layer): the
+viewer says when the cursor is on one and how many there are, a profile draws them
+dashed, and volumes, exported measurements and the Quality Report give their share.
+
 ## Points
 <!-- param: points default: All points -->
-**All points** builds a surface model (DSM), roofs and canopy included. **Ground only**
+**All points** builds a surface model (DSM), roofs and canopy included. It takes the top
+surface of each cell and covers the whole area the photos survey. **Ground only**
 builds a terrain model (DTM) from the ground class: run
 [Classify Points](guide:classify-ground) first. **Classes…** builds the top surface of
 the classes you tick. The line under the field names the classified cloud it uses.
@@ -35,7 +40,9 @@ GCPs.
 <!-- param: extent default: Dense core -->
 **Dense core** grids only where the cloud is dense, leaving out the thin points that
 oblique photos see far off, which would make the DEM huge and mostly empty. The log
-says how many points that drops. **All points** grids the whole cloud. A Region (Tools ▸
+says how many points that drops. A DSM with **Fill the surveyed area** on adds that
+area: it can reach past the dense core where the photos see it, and its border is
+smooth. **All points** grids the whole cloud. A Region (Tools ▸
 Model ▸ Region) limits both, and the DEM then takes all the points inside it, as the
 dense core would trim the corners of the area.
 
@@ -59,18 +66,34 @@ The number of cells on the DEM's longer side; the cell size follows. **0** (Auto
 about one point in each cell, up to 8,192 cells.
 
 ## Surface aggregation
-<!-- param: aggregate default: Median -->
-How the points in one cell become its height. **Median** ignores stray points above and
-below. **Max** keeps roof and tree tops, but on slopes it takes each cell's highest
-corner. **Mean** is smooth but pulled by outliers. **Min** takes the lowest point; it is
-not a terrain model (use Points ▸ Ground only for that).
+<!-- param: aggregate default: Auto -->
+How the points in a cell become its height. **Auto** takes Top surface, or Median for an
+object capture. **Top surface** takes the highest group of points, so crowns and roof
+edges show no pits, then closes looks through crowns and, except in an imported cloud,
+removes clumps of wrong points in the air. **Median** takes the middle height,
+**Mean** the average, **Max** and **Min** the extremes, wrong points included. A DTM and
+a grid of classes take the median for Top surface.
+
+## Fill the surveyed area
+<!-- param: fillArea default: Auto -->
+For a DSM: fills every gap inside the area the photos survey, from the heights around it.
+**Auto** is on, and off for an object capture. The area lies inside the outline of the
+points, seen from above by enough photos; what was measured in the dense core stays. A
+large level gap, such as a pond, is filled from its shore. Without cameras, only enclosed
+gaps are filled. A fill that does not fit in memory is dropped, with a notice.
+
+## Seen by at least (photos)
+<!-- param: fillViews default: 2 -->
+How many photos must see a cell for it to belong to the surveyed area. 1 reaches the
+edge of the outermost photos, where heights are interpolated from one side only; more
+keeps to the well-covered middle.
 
 ## Gap interpolation
 <!-- param: fillMethod default: Inverse distance -->
 How empty cells near measured ones are filled ([gap interpolation](help:gap-interpolation)).
 **Inverse distance** blends nearby cells smoothly. **Nearest neighbour** keeps steps
 such as roof edges sharp but looks blocky. **None** leaves them empty, showing exactly
-where the cloud has no points.
+where the cloud has no points; the surveyed area is then not filled either.
 
 ## Interpolation radius
 <!-- param: fillRadius default: 2 px -->
@@ -80,9 +103,10 @@ surface. It never grows the raster, and a coarser cell covers more ground per ce
 
 ## Fill enclosed gaps
 <!-- param: fillHoles default: Off -->
-Fills every empty area surrounded by measured cells, however large (under a removed
-building, a pond), with a smooth estimate. Gaps reaching the edge of the grid stay
-empty. On by default for Ground only.
+For a DTM, a grid of classes, or a DSM without Fill the surveyed area: fills every empty
+area surrounded by measured cells, however large (under a removed building, a pond),
+with a smooth estimate. Gaps reaching the edge of the grid stay empty. On by default for
+Ground only.
 
 ## Replace the main DEM
 <!-- param: replaceMain default: Off -->
@@ -161,7 +185,9 @@ nodata gaps and exports as CSV.
 
 **Cut** is the volume above the base, **Fill** below it, **Net** their difference.
 **DEM coverage** below 100 % means holes or areas off the raster were left out, so the
-volume is too small: fill holes first or redraw.
+volume is too small: fill holes first or redraw. **Interpolated** is the share of the
+cells counted whose height was filled, not measured: treat a volume with much of it as
+an estimate.
 
 ## Export coordinate system
 <!-- param: rasterCrs default: As built -->
@@ -223,7 +249,10 @@ frame.
 
 ## For experts
 <!-- methods: 82-dem -->
-The dense heights are binned into a grid over the cloud's dense core, one value per cell
-by median (or max, mean, min), at Auto about one point per cell. Gaps are filled by
-Shepard's inverse-distance weighting; with Fill enclosed gaps, nodata not connected to the
-border is filled by pull–push interpolation (Gortler et al.).
+The dense heights are binned into a grid, at Auto about one point per cell. A cell of a
+DSM takes the median of its highest group of heights (split at gaps of two cells), then
+cells seen through and small patches of wrong points in the air are repaired. Gaps are
+filled by Shepard's inverse-distance weighting; the gaps of the surveyed area take the
+inverse-distance mean of the first height in eight directions, then smoothing; with Fill
+enclosed gaps, nodata not connected to the border is filled by pull–push interpolation
+(Gortler et al.).

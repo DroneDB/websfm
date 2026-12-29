@@ -32,16 +32,20 @@ camera saw from above, or the area behind a building, stays nodata: filling it w
 invent surface that was never measured. A large radius, especially on a sparse
 cloud, does exactly that.
 
-A terrain model is the exception. Once [ground classification](help:ground-classification)
+A surface model is the other case where large gaps are filled: WebSfM fills every gap
+inside the area its photos survey (**Build DEM ▸ Fill the surveyed area**), from the
+heights around it, a level gap such as a pond from its rim, and records each filled cell
+as filled, so a volume over it says how much was interpolated.
+
+A terrain model needs its own fill. Once [ground classification](help:ground-classification)
 removes a building, the ground under it is a gap no radius should bridge, yet a DTM
 needs a height there. The DEM's **Fill enclosed gaps** handles that case
 separately. It fills only gaps that measured cells surround on all sides, using a
 smooth multi-resolution average of those cells (pull–push), and leaves every gap
 that reaches the edge of the survey as nodata.
 
-WebSfM fills gaps in two places, each with IDW over a radius of 2 cells by default.
-The [DEM](guide:dem) fills empty height cells, and never grows beyond the measured
-extent. The [orthophoto](guide:orthophoto) fills uncoloured pixels, but only inside
+WebSfM fills small gaps in two places, each with IDW over a radius of 2 cells by default.
+The [DEM](guide:dem) fills empty height cells. The [orthophoto](guide:orthophoto) fills uncoloured pixels, but only inside
 the surface: where the surface itself has no height, such as a DEM hole, the pixel
 stays transparent. Filled colour is cosmetic; it cannot recover imagery that every
 camera missed.

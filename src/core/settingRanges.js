@@ -102,6 +102,7 @@ export const SETTING_RANGES = {
   'gen-dem': {
     ...RASTER_SIZE_RANGES,
     fillRadius: { min: 1, max: 32, integer: true, step: 1 },
+    fillViews: { min: 1, max: 20, integer: true, step: 1 },
   },
   'gen-ortho': {
     ...RASTER_SIZE_RANGES,

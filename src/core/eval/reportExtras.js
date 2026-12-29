@@ -5,6 +5,7 @@
 // stay `key=value`, as the run recorded them.
 import { msg } from '../i18n/msg.js'
 import { reportText } from '../products/reportText.js'
+import { demFilledShare } from '../products/measure.js'
 
 // The units (pairs, maps, photos) that each processor made, where the record says it.
 const madeOn = (record) => (record?.made ? { onGpu: record.made.gpu, onCpu: record.made.cpu } : {})
@@ -124,11 +125,17 @@ export function runStripRows(
   const raster = (key, p) =>
     p && {
       stage: stage(key),
-      settings: settingsText({
-        size: p.width && p.height ? `${p.width}×${p.height} px` : null,
-        gsd: p.gsd > 0 ? `${sig(p.gsd, 3, true)}${unit ? ' ' + unit : ''}` : null,
-        crs: p.crs ?? null,
-      }),
+      settings: [
+        settingsText({
+          size: p.width && p.height ? `${p.width}×${p.height} px` : null,
+          gsd: p.gsd > 0 ? `${sig(p.gsd, 3, true)}${unit ? ' ' + unit : ''}` : null,
+          crs: p.crs ?? null,
+        }),
+        // A DEM's filled heights are not measurements: say how many of them there are.
+        demFilledShare(p) > 0 ? say(msg('qualityExport.runs.cellsFilled', { pct: 100 * demFilledShare(p) })) : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
       time: dur(p.buildMs),
     }
   for (const row of [raster('dem', dem), raster('ortho', ortho)]) if (row) rows.push(row)

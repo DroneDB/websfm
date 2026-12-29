@@ -1,6 +1,6 @@
 //! The label pass, the chamfer distances and what a block reads of each photo.
 
-use crate::camera::{Map, Window};
+use crate::camera::{Map, Window, TIER_SCORE};
 use crate::lanes::splat;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -36,12 +36,20 @@ pub unsafe fn label(
                 let (live, z) = win.pair(i, c + 1 < c1);
                 if live[0] || live[1] {
                     let p = win.points(c, r, z, c + 1 < c1);
-                    let sight = map.see(&p, live);
+                    let sight = map.see(&p, live, [true; 2]);
                     if sight.seen[0] || sight.seen[1] {
                         let sc = (sight.depth / (splat(map.fx) * sight.cos * sight.cos)).lanes();
                         for k in 0..2 {
-                            if sight.seen[k] && sc[k] < *score.add(i + k) {
-                                *score.add(i + k) = sc[k];
+                            if !sight.seen[k] {
+                                continue;
+                            }
+                            let sc = match sight.tier[k] {
+                                0 => sc[k],
+                                1 => sc[k] * TIER_SCORE,
+                                _ => sc[k] * (TIER_SCORE * TIER_SCORE),
+                            };
+                            if sc < *score.add(i + k) {
+                                *score.add(i + k) = sc;
                                 *raw.add(i + k) = mi;
                             }
                         }

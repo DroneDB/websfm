@@ -56,7 +56,9 @@ export function makeSfmOps() {
     input.demHold = null
     const bytes = packed.transfer.reduce((sum, buffer) => sum + buffer.byteLength, 0)
     emit('log', [`Compact result ready for transfer (${(bytes / 1024 ** 2).toFixed(1)} MiB)`, 'info', 'Sparse'])
-    return packed
+    // A part of the run trapped the solver: the instance is undefined, so the worker is
+    // replaced once it has answered.
+    return result.solverTrapped ? { ...packed, retire: 'the solver trapped in a part of the sparse run' } : packed
   }
 
   async function sparseMetrics([packed]) {

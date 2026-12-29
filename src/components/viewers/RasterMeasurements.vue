@@ -20,8 +20,10 @@ import {
   polylineLength,
   planimetricArea,
   sampleProfile,
+  supportOf,
   polygonVolume,
   groundVolume,
+  profileRuns,
   SURFACE_VOLUME_MAX_SAMPLES,
 } from '../../core/products/measure.js'
 import { isGeographic, transform } from '../../core/crs.js'
@@ -36,6 +38,7 @@ import { readDemWindow } from '../../workers/computeClient.js'
 import { terrainSurface, TERRAIN_SURFACE_NAME } from '../../core/terrainSurface.js'
 import { fetchTerrariumTile } from '../../utils/terrainTiles.js'
 import { vCopy } from '../../utils/copyValue.js'
+import { profileCsv } from '../../core/products/measurementExport.js'
 
 // Raster measurements over the active ProductViewer. The tool is CHOSEN from the
 // Ribbon's contextual DEM/Orthophoto tab (Measure group) — this component only
@@ -183,6 +186,7 @@ watch(
           ...productDescriptor(g),
           data: g.data,
           mask: g.mask,
+          support: supportOf(product),
           nodata: null,
           zOffset: product.vOffset || 0,
           level: g.level,
@@ -209,6 +213,7 @@ const grid = computed(() => {
         ...props.descriptor,
         data,
         mask: props.product?.mask,
+        support: supportOf(props.product),
         nodata: props.product?.nodata,
         zOffset: props.product?.vOffset || 0,
       }
@@ -380,20 +385,18 @@ const PLOT = { w: 360, h: 96, left: 4, top: 6 }
 const paths = computed(() => {
   const range = zRange.value
   if (!range) return []
-  const out = []
-  let path = ''
-  for (const p of profile.value) {
-    if (p.z == null) {
-      if (path) out.push(path)
-      path = ''
-      continue
-    }
-    const x = PLOT.left + ((PLOT.w - 2 * PLOT.left) * p.distance) / (distance.value || 1)
-    const y = PLOT.top + (PLOT.h - 2 * PLOT.top) * (1 - (p.z - range.lo) / (range.hi - range.lo || 1))
-    path += `${path ? ' L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`
-  }
-  if (path) out.push(path)
-  return out
+  const at = (p) => ({
+    x: PLOT.left + ((PLOT.w - 2 * PLOT.left) * p.distance) / (distance.value || 1),
+    y: PLOT.top + (PLOT.h - 2 * PLOT.top) * (1 - (p.z - range.lo) / (range.hi - range.lo || 1)),
+  })
+  return profileRuns(profile.value).map((run) => ({
+    filled: run.filled,
+    d: run.points.map((p, i) => `${i ? 'L' : 'M'}${at(p).x.toFixed(1)},${at(p).y.toFixed(1)}`).join(' '),
+  }))
+})
+const filledShare = computed(() => {
+  const heights = profile.value.filter((p) => p.z != null)
+  return heights.length ? heights.filter((p) => p.filled).length / heights.length : 0
 })
 
 // What the result card shows: one headline value plus labelled rows.
@@ -432,7 +435,12 @@ const baseResult = computed(() => {
       rows: [
         [row('elevation'), r ? `${num(r.lo)} – ${num(r.hi)} ${verticalUnit.value}` : row('noData')],
         [row('relief'), r ? `${num(r.hi - r.lo)} ${verticalUnit.value}` : '—'],
+        ...(filledShare.value > 0
+          ? [[row('interpolated'), t('viewer.measure.row.filledSamples', { pct: filledShare.value * 100 })]]
+          : []),
       ],
+      // The plot's dashed parts.
+      warn: filledShare.value > 0 ? t('viewer.measure.warn.dashed') : '',
     }
   }
   if (k === 'volume') {
@@ -462,10 +470,14 @@ const baseResult = computed(() => {
         [row('base'), base],
         [row('area'), `${num(area.value ?? 0)} ${unit.value}²`],
         [row('coverage'), t('viewer.measure.row.coverageValue', { pct: v.coverage * 100, cells: v.insideCells })],
+        ...(v.interpolated > 0
+          ? [[row('interpolated'), t('viewer.measure.row.interpolatedValue', { pct: v.interpolated * 100 })]]
+          : []),
         ...(v.sampleStep > 1 ? [[row('sampled'), t('viewer.measure.row.sampledValue', { n: v.sampleStep })]] : []),
       ],
       warn: [
         v.coverage < 1 ? t(`viewer.measure.warn.${diff ? 'holesDiff' : 'holes'}`) : '',
+        v.interpolated > 0 ? t('viewer.measure.warn.interpolated') : '',
         terrain ? t('viewer.measure.warn.terrain') : diff ? t('viewer.measure.warn.datum') : '',
         terrain && !selected.value && refSampler.value?.note ? tx(refSampler.value.note) : '',
       ]
@@ -637,9 +649,7 @@ function exportSaved() {
   })
 }
 function exportProfile() {
-  const csv =
-    `distance (${selected.value?.unit || unit.value}),elevation (${verticalUnit.value})\n` +
-    profile.value.map((p) => `${p.distance},${p.z ?? ''}`).join('\n')
+  const csv = profileCsv(profile.value, selected.value?.unit || unit.value, verticalUnit.value)
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
   const a = document.createElement('a')
   a.href = url
@@ -821,7 +831,7 @@ defineExpose({ pick, active: computed(() => tool.value !== 'pan'), state, setToo
           role="img"
           :aria-label="t('viewer.measure.plotAria')"
         >
-          <path v-for="(path, i) in paths" :key="i" :d="path" />
+          <path v-for="(path, i) in paths" :key="i" :d="path.d" :class="{ filled: path.filled }" />
         </svg>
         <footer class="mp-actions">
           <template v-if="!selected">
@@ -1135,6 +1145,9 @@ defineExpose({ pick, active: computed(() => tool.value !== 'pan'), state, setToo
   stroke: currentColor;
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
+}
+.mp-plot path.filled {
+  stroke-dasharray: 4 3;
 }
 .mp-actions {
   display: flex;

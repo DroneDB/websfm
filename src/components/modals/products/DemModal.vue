@@ -25,7 +25,9 @@ import { lasClassMessage } from '../../../core/products/cloudStyle.js'
 import { t, tx } from '../../../composables/useI18n.js'
 import I18nText from '../../I18nText.vue'
 import { useReconstructionStore } from '../../../stores/useReconstructionStore.js'
+import { useProjectsStore } from '../../../stores/useProjectsStore.js'
 import { demRunSettings } from '../../../core/runSettings.js'
+import { demFillsArea } from '../../../core/products/dem.js'
 
 // The ranges of this step's number settings, shared with `run` (core/settingRanges.js).
 const R = blockRanges('gen-dem')
@@ -69,6 +71,10 @@ const dialog = useDialogSettings('dem', {
   crs: props.canGeoreference ? 'project' : DEM_DEFAULTS.crs,
 })
 const settings = dialog.settings
+// The settings with the project's scene type, which their 'auto' values follow.
+const projects = useProjectsStore()
+const scened = computed(() => ({ ...settings.value, sceneType: projects.currentSceneType }))
+const fillsArea = computed(() => demFillsArea(scened.value))
 // A DTM has building- and tree-sized holes where non-ground points were removed,
 // so choosing Ground only turns on the enclosed-gap fill (and All points turns it
 // off again). The checkbox stays the user's after that, and a preset that sets both
@@ -111,6 +117,11 @@ const numbers = computed(() =>
       label: { key: 'raster.dem.field.fillRadius.label' },
       when: settings.value.fillMethod !== 'none',
     },
+    fillViews: {
+      ...R.fillViews,
+      label: { key: 'raster.dem.field.fillViews.label' },
+      when: fillsArea.value,
+    },
   }),
 )
 
@@ -135,7 +146,17 @@ let estimateGen = 0,
 watch(
   () => {
     const s = settings.value
-    return JSON.stringify([s.crs, s.extent, s.points, s.sizeBy, s.gsd, s.longSide, memoryRuntime.value])
+    return JSON.stringify([
+      s.crs,
+      s.extent,
+      s.points,
+      s.sizeBy,
+      s.gsd,
+      s.longSide,
+      fillsArea.value,
+      s.fillViews,
+      memoryRuntime.value,
+    ])
   },
   () => {
     if (!props.estimateSize) return
@@ -163,7 +184,7 @@ const cellUnit = computed(() =>
 const effects = computed(() => {
   const s = activeSource.value
   return withShorts(
-    demEffects(settings.value, {
+    demEffects(scened.value, {
       // A streamed cloud is read from its octree, as finely as the cell size needs.
       source: s && {
         kind: s.kind,
@@ -176,7 +197,7 @@ const effects = computed(() => {
       unit: cellUnit.value,
       frame: frameText(settings.value.crs, { projectCrs: props.projectCrs, hasScale: props.hasScale }),
     }),
-    demShorts(settings.value, {
+    demShorts(scened.value, {
       // A streamed cloud is read from its octree, as finely as the cell size needs.
       source: s && {
         kind: s.kind,
@@ -299,6 +320,8 @@ provideStepLayout('dem')
             ><FieldHelp op="dem" param="aggregate">{{ t('raster.dem.field.aggregate.label') }}</FieldHelp></template
           >
           <select id="dem-agg" v-model="settings.aggregate" class="field-input field-select">
+            <option value="auto">{{ t('raster.dem.field.aggregate.auto') }}</option>
+            <option value="surface">{{ t('raster.dem.field.aggregate.surface') }}</option>
             <option value="median">{{ t('raster.dem.field.aggregate.median') }}</option>
             <option value="max">{{ t('raster.dem.field.aggregate.max') }}</option>
             <option value="mean">{{ t('raster.dem.field.aggregate.mean') }}</option>
@@ -309,7 +332,50 @@ provideStepLayout('dem')
     </SettingsStep>
 
     <SettingsStep step="4" :title="t('raster.dem.step.fill')" :effect="effects.fill" :more="2">
-      <SettingsField :hint="t('raster.dem.field.fillHoles.hint')">
+      <template v-if="settings.points === 'all'">
+        <SettingsField
+          label-for="dem-fill-area"
+          :hint="t(`raster.dem.field.fillArea.${settings.fillMethod === 'none' ? 'kept' : 'hint'}`)"
+        >
+          <template #label>
+            <FieldHelp op="dem" param="fillArea" :value="settings.fillArea" :default-value="DEM_DEFAULTS.fillArea">{{
+              t('raster.dem.field.fillArea.label')
+            }}</FieldHelp>
+          </template>
+          <!-- Keeping gaps (fill method None) keeps them: no choice to make then. -->
+          <select
+            id="dem-fill-area"
+            v-model="settings.fillArea"
+            class="field-input field-select"
+            :disabled="settings.fillMethod === 'none'"
+            :title="settings.fillMethod === 'none' ? t('raster.dem.field.fillArea.kept') : null"
+          >
+            <option value="auto">{{ t('raster.dem.field.fillArea.auto') }}</option>
+            <option value="on">{{ t('raster.dem.field.fillArea.on') }}</option>
+            <option value="off">{{ t('raster.dem.field.fillArea.off') }}</option>
+          </select>
+        </SettingsField>
+        <SettingsField v-if="fillsArea" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
+          <template #label
+            ><FieldHelp
+              op="dem"
+              param="fillViews"
+              :value="settings.fillViews"
+              :default-value="DEM_DEFAULTS.fillViews"
+              >{{ t('raster.dem.field.fillViews.label') }}</FieldHelp
+            ></template
+          >
+          <input
+            v-bind="inputRange(R.fillViews)"
+            id="dem-views"
+            v-model.number="settings.fillViews"
+            :aria-invalid="numbers.bad.fillViews"
+            type="number"
+            class="field-input"
+          />
+        </SettingsField>
+      </template>
+      <SettingsField v-if="!fillsArea" :hint="t('raster.dem.field.fillHoles.hint')">
         <template #label>
           <FieldHelp op="dem" param="fillHoles" :value="settings.fillHoles" :default-value="DEM_DEFAULTS.fillHoles">{{
             t('raster.dem.field.fillHoles.label')
@@ -372,7 +438,7 @@ provideStepLayout('dem')
 
     <template #footer>
       <ShowAdvancedSettings />
-      <RunTimeHint step="dem" :settings="settings" />
+      <RunTimeHint step="dem" :settings="settings" :cells="(estimate?.width ?? 0) * (estimate?.height ?? 0)" />
 
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button

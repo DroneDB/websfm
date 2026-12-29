@@ -88,7 +88,9 @@ export function demGridFor(box, count, settings = {}) {
   if (!box || !(box.maxX > box.minX) || !(box.maxY > box.minY)) return null
   const spanMax = Math.max(box.maxX - box.minX, box.maxY - box.minY)
   const chosen = requestedGsd(settings, spanMax)
-  const auto = Math.sqrt(((box.maxX - box.minX) * (box.maxY - box.minY)) / Math.max(1, count))
+  // About one point a cell; `autoGsd` where the box is wider than its points (a
+  // surveyed area keeps the cell of the dense core).
+  const auto = settings.autoGsd || Math.sqrt(((box.maxX - box.minX) * (box.maxY - box.minY)) / Math.max(1, count))
   const gsd0 = chosen > 0 ? chosen : auto
   const geom = gridGeometry(
     box.minX,

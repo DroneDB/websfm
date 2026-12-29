@@ -4,6 +4,12 @@ import { REFERENCES } from './references.js'
 import { loadLanguage } from '../i18n/index.js'
 
 describe('methodsUsed', () => {
+  it('names how a DSM takes its heights and fills the surveyed area', () => {
+    const refs = (facts) => methodsUsed({ dem: true, ...facts }).flatMap((m) => m.refs)
+    expect(refs({ demSurface: true, demArea: true })).toEqual(['facciolo2017', 'shepard1968'])
+    expect(refs({})).toEqual([])
+  })
+
   it('lists only the steps a project reached', () => {
     expect(methodsUsed({})).toEqual([])
     const steps = methodsUsed({ detector: 'sift', matcher: 'bruteforce', verifier: 'ransac', sparse: true }).map(

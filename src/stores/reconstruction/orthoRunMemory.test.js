@@ -47,7 +47,7 @@ describe('the memory of an orthophoto run', () => {
     ['the average on three workers', { blend: 'average', orthoWorkers: 3 }, true],
     [
       'the average on two workers, most photos in files',
-      { blend: 'average', orthoWorkers: 2, memBudgetBytes: 215 * MB },
+      { blend: 'average', orthoWorkers: 2, memBudgetBytes: 220 * MB },
       true,
     ],
     [

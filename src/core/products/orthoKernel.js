@@ -9,14 +9,14 @@
 // why (takeFallbacks).
 
 import * as moduleGlue from '../../wasm/ortho/ortho.js'
-import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching } from './orthoWindow.js'
-import { srgbTables } from './colourGains.js'
+import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching, takesLoose } from './orthoWindow.js'
+import { HIGHLIGHT_KNEE, highlightWhite, srgbTables } from './colourGains.js'
 import { hasDistortion } from '../sfm/distortion.js'
 import { hasRefraction } from '../sfm/refraction.js'
 import { scaleAxes } from '../sfm/geometry.js'
 
 // Numbers of the blocks the module reads (camera.rs, paint.rs).
-const MAP_SLOTS = 26,
+const MAP_SLOTS = 27,
   WIN_SLOTS = 13,
   LENS_SLOTS = 56,
   PHOTO_SLOTS = 5,
@@ -252,6 +252,7 @@ function createKernel(glue, memory) {
         m.width,
         m.height,
         depth.byteOffset,
+        takesLoose(m) ? 1 : 0, // the kernel's runs have no cost limit
       ],
       MAP_AT,
     )
@@ -450,13 +451,16 @@ function createKernel(glue, memory) {
     },
 
     /** The blended window as labels and sRGB bytes. */
-    compose(eff, base, labels, rgba) {
+    compose(eff, base, labels, rgba, top = 1) {
       if (!owns(eff, base, labels, rgba)) return false
       glue.compose(
         eff.byteOffset,
         base.byteOffset,
         scratch.encoded.byteOffset,
         eff.length,
+        HIGHLIGHT_KNEE,
+        highlightWhite(top),
+        top,
         labels.byteOffset,
         rgba.byteOffset,
       )

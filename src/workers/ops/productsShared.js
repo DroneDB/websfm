@@ -51,18 +51,26 @@ export const frameDescriptor = describeFrame
 // The product extent (dem.js coreExtent): the cloud's dense footprint unless the
 // user asked for every point. Logged with what it leaves out, so a cut is never
 // silent. `pos` is interleaved xyz in FRAME coordinates. → bounds | undefined
+/** What a grid says of the points it leaves out: → { text, level } of the log's line. */
+export function leftOut(count, inside) {
+  const out = count - inside
+  return {
+    text: out
+      ? ` — ${out.toLocaleString('en')} of ${count.toLocaleString('en')} points (${((100 * out) / count).toFixed(1)}%) lie outside and are left out; choose Extent ▸ All points to keep them`
+      : '',
+    level: out / count > 0.05 ? 'warn' : 'info',
+  }
+}
+
 export function productBounds(pos, count, mode, label, unit, emit) {
   if (mode === 'all') return undefined
   const core = coreExtent(pos, count)
   if (!core) return undefined
-  const out = count - core.inside
   const f = (v) => v.toPrecision(4)
+  const { text, level } = leftOut(count, core.inside)
   emit('log', [
-    `${label}: extent is the cloud's dense core, ${f(core.maxX - core.minX)} × ${f(core.maxY - core.minY)} ${unit}` +
-      (out
-        ? ` — ${out.toLocaleString('en')} of ${count.toLocaleString('en')} points (${((100 * out) / count).toFixed(1)}%) lie outside and are left out; choose Extent ▸ All points to keep them`
-        : ''),
-    out / count > 0.05 ? 'warn' : 'info',
+    `${label}: extent is the cloud's dense core, ${f(core.maxX - core.minX)} × ${f(core.maxY - core.minY)} ${unit}${text}`,
+    level,
     'Products',
   ])
   return core

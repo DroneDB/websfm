@@ -7,6 +7,7 @@ import {
   rasterRecordCrs,
   geoJsonMode,
   MEASUREMENT_COLUMNS,
+  profileCsv,
 } from './measurementExport.js'
 import { measurementStamp } from './measurementRecord.js'
 import { similarityForExport } from './exportFrame.js'
@@ -183,6 +184,22 @@ describe('describeMeasurement', () => {
       [2.5, null],
       [5, 7.5],
     ])
+  })
+
+  it('says which heights of a profile were filled, and their share', () => {
+    const samples = [
+      { distance: 0, z: 3 },
+      { distance: 2.5, z: 4, filled: true },
+      { distance: 5, z: null },
+    ]
+    const p = describeMeasurement({ ...profile, profile: samples }, { sourceName: () => 'DEM' })
+    expect(p.profile).toEqual([
+      [0, 3, 0],
+      [2.5, 4, 1],
+      [5, null, 0],
+    ])
+    expect(p.fields.interpolated_pct).toBe(50)
+    expect(profileCsv(samples, 'm', 'm')).toBe('distance (m),elevation (m),filled\n0,3,no\n2.5,4,yes\n5,,')
   })
 
   it("re-measures 3D points in the resolver's unit and splits horizontal from height", () => {

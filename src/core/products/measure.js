@@ -32,6 +32,38 @@ export function planimetricArea(points) {
   return Math.abs(twice) / 2
 }
 
+/** A DEM's record of its measured cells (on its plane; a tiled DEM's overview): the
+ *  `support` of a measurement grid. null for a DEM without one. */
+export const supportOf = (dem) =>
+  dem?.support
+    ? {
+        data: dem.support,
+        width: dem.width,
+        height: dem.height,
+        gsd: dem.gsd,
+        originX: dem.originX,
+        originY: dem.originY,
+      }
+    : null
+
+/** → (x, y) → whether the DEM's cell at that frame point was measured, from its support
+ *  plane (supportOf); null without one. Where the plane is coarser than the grid, a cell
+ *  takes its share's majority. */
+export function supportAt(support) {
+  if (!support?.data) return null
+  const { data, width, height, gsd, originX, originY } = support
+  return (x, y) => {
+    const col = Math.min(width - 1, Math.max(0, Math.floor((x - originX) / gsd))),
+      row = Math.min(height - 1, Math.max(0, Math.floor((originY - y) / gsd)))
+    return data[row * width + col] >= 128
+  }
+}
+
+/** The share of a DEM's cells with a height that were filled, not measured; 0 where the
+ *  DEM kept no counts. */
+export const demFilledShare = (dem) =>
+  dem?.filled > 0 && Number.isFinite(dem.count) ? dem.filled / (dem.filled + dem.count) : 0
+
 export function sampleProfile(grid, points, { step, maxSamples = 4096 } = {}) {
   if (points.length < 2) return []
   const length = polylineLength(points)
@@ -39,6 +71,7 @@ export function sampleProfile(grid, points, { step, maxSamples = 4096 } = {}) {
   const spacing = Math.max(step > 0 ? step : cell, length / Math.max(1, maxSamples - points.length))
   if (!(spacing > 0)) return []
   const zOffset = grid.zOffset || 0
+  const measuredAt = supportAt(grid.support)
   const samples = []
   let distance = 0
   const sample = (x, y, d) => {
@@ -55,7 +88,9 @@ export function sampleProfile(grid, points, { step, maxSamples = 4096 } = {}) {
       (!grid.mask || grid.mask[index]) &&
       Number.isFinite(grid.data[index]) &&
       (grid.nodata == null || grid.data[index] !== grid.nodata)
-    samples.push({ distance: d, z: valid ? sampleRaster(grid, x, y) + zOffset : null })
+    const z = valid ? sampleRaster(grid, x, y) + zOffset : null
+    // `filled`: a height the DEM filled rather than measured (absent where it was measured).
+    samples.push({ distance: d, z, ...(valid && measuredAt && !measuredAt(x, y) && { filled: true }) })
   }
   sample(points[0].x, points[0].y, 0)
   for (let i = 1; i < points.length; i++) {
@@ -69,6 +104,28 @@ export function sampleProfile(grid, points, { step, maxSamples = 4096 } = {}) {
     distance += segment
   }
   return samples
+}
+
+/** A profile's samples as the runs to draw: broken at holes, and split where the line
+ *  goes from measured heights to filled ones; a segment with a filled end is filled.
+ *  → [{ filled, points }] */
+export function profileRuns(samples) {
+  const runs = []
+  let run = null,
+    last = null
+  for (const p of samples) {
+    if (p.z == null) {
+      run = last = null
+      continue
+    }
+    if (last) {
+      const filled = !!(p.filled || last.filled)
+      if (!run || run.filled !== filled) runs.push((run = { filled, points: [last] }))
+      run.points.push(p)
+    }
+    last = p
+  }
+  return runs
 }
 
 // Is DEM cell (c, r) a real elevation? Same rule as the profile: masked, NaN and
@@ -151,18 +208,6 @@ export function fitBasePlane(points) {
  * Returns { cut, fill, net, cellArea, insideCells, validCells, coverage,
  * interpolated, base, sampleStep } or { error } ('polygon' | 'self-intersecting' | 'base' | 'no-data').
  */
-// Whether a DEM's cell at frame (x, y) was measured, from its support plane; null without
-// one. Where the plane is coarser than the grid, a cell takes its share's majority.
-function supportAt(support) {
-  if (!support?.data) return null
-  const { data, width, height, gsd, originX, originY } = support
-  return (x, y) => {
-    const col = Math.min(width - 1, Math.max(0, Math.floor((x - originX) / gsd))),
-      row = Math.min(height - 1, Math.max(0, Math.floor((originY - y) / gsd)))
-    return data[row * width + col] >= 128
-  }
-}
-
 export const SURFACE_VOLUME_MAX_SAMPLES = 262144 // 512², as the DEM-vs-reference check
 
 export function polygonVolume(

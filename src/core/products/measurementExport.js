@@ -170,7 +170,16 @@ export function describeMeasurement(record, ctx = {}) {
       f.length = round(record.distance)
     }
     if (record.kind === 'profile') {
-      profile = (record.profile ?? []).map((p) => [round(p.distance), p.z == null ? null : round(p.z)])
+      // A third figure, 1 for a filled height, where the profile has any.
+      const samples = record.profile ?? []
+      const any = samples.some((p) => p.filled)
+      profile = samples.map((p) => [
+        round(p.distance),
+        p.z == null ? null : round(p.z),
+        ...(any ? [p.filled ? 1 : 0] : []),
+      ])
+      const heights = samples.filter((p) => p.z != null).length
+      if (any) f.interpolated_pct = round((100 * samples.filter((p) => p.filled).length) / heights, 2)
       let lo = Infinity,
         hi = -Infinity
       for (const [, z] of profile)
@@ -211,6 +220,11 @@ export function describeMeasurement(record, ctx = {}) {
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────
+
+/** A profile's samples as CSV, a filled height said so. */
+export const profileCsv = (samples, unit, verticalUnit) =>
+  `distance (${unit}),elevation (${verticalUnit}),filled\n` +
+  samples.map((p) => `${p.distance},${p.z ?? ''},${p.z == null ? '' : p.filled ? 'yes' : 'no'}`).join('\n')
 
 function csvCell(v) {
   if (v == null) return ''

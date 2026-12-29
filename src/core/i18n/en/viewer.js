@@ -61,6 +61,8 @@ export default {
     row: 'row {n}',
     noData: 'no data',
     gsd: 'GSD {gsd} {unit}/px',
+    filledShare: '{pct, number, ::.0}% filled',
+    filledHere: 'filled',
   },
   measure: {
     value3: '{v, number, ::.###} {unit}',
@@ -154,6 +156,7 @@ export default {
       coverageValue: '{pct, number, ::.0}% of {cells, number} cells',
       interpolated: 'Interpolated',
       interpolatedValue: '{pct, number, ::.0}% of the cells counted',
+      filledSamples: '{pct, number, ::.0}% of the profile',
       sampled: 'Sampled',
       sampledValue: '1 cell in {n}×{n} (an estimate)',
       distance: 'Horizontal distance',
@@ -169,6 +172,7 @@ export default {
       holesDiff: 'Holes in either DEM and parts outside the reference are excluded, not interpolated.',
       holes: 'Holes and off-raster parts are excluded, not interpolated.',
       interpolated: 'Part of the DEM here was filled, not measured: take the volume as an estimate.',
+      dashed: 'The dashed parts of the line were filled, not measured.',
       terrain:
         'The background terrain is a global model of about 30 m cells, metres accurate at best: only changes much larger than that mean something. Import a reference DEM for a finer comparison.',
       datum: "Both DEMs must use the same vertical datum; a reference's declared offset is applied.",

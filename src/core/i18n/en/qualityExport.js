@@ -44,6 +44,7 @@ export default {
     texture: 'Texture Mesh',
     mixed: '(photos detected with different settings)',
     lastRun: '(last run: {n, plural, one {# photo} other {# photos}})',
+    cellsFilled: '{pct, number, ::.0}% of cells filled',
   },
 
   sparse: {

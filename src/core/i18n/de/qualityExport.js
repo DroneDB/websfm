@@ -42,6 +42,7 @@ export default {
     texture: 'Mesh texturieren',
     mixed: '(Fotos mit unterschiedlichen Einstellungen erkannt)',
     lastRun: '(letzter Lauf: {n, plural, one {# Foto} other {# Fotos}})',
+    cellsFilled: '{pct, number, ::.0} % der Zellen gefüllt',
   },
 
   sparse: {

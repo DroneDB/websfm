@@ -3,6 +3,8 @@ import {
   planimetricArea,
   polylineLength,
   sampleProfile,
+  profileRuns,
+  demFilledShare,
   polygonVolume,
   fitBasePlane,
   groundVolume,
@@ -54,6 +56,55 @@ describe('raster measurements', () => {
     ])
     expect(result.map((p) => p.distance)).toEqual([0, 1, 2, 3, 4])
     expect(result.map((p) => p.z)).toEqual([1, 2, null, 4, 5])
+  })
+})
+
+describe('a DEM with filled cells', () => {
+  // A strip of 6 cells, the middle two filled.
+  const grid = {
+    width: 6,
+    height: 1,
+    data: new Float32Array([1, 1, 2, 2, 1, 1]),
+    geoTransform: { originX: 0, originY: 1, scaleX: 1, scaleY: -1 },
+    support: { data: Uint8Array.of(255, 255, 0, 0, 255, 255), width: 6, height: 1, gsd: 1, originX: 0, originY: 1 },
+  }
+  const profile = sampleProfile(grid, [
+    { x: 0.5, y: 0.5 },
+    { x: 5.5, y: 0.5 },
+  ])
+
+  it('marks the filled samples of a profile, and draws their stretch apart', () => {
+    expect(profile.map((p) => !!p.filled)).toEqual([false, false, true, true, false, false])
+    expect(profileRuns(profile).map((r) => [r.filled, r.points.map((p) => p.distance)])).toEqual([
+      [false, [0, 1]],
+      [true, [1, 2, 3, 4]],
+      [false, [4, 5]],
+    ])
+  })
+
+  it('breaks the runs at a hole', () => {
+    const samples = [{ z: 1 }, { z: null }, { z: 2 }, { z: 3 }]
+    expect(profileRuns(samples).map((r) => r.points.map((p) => p.z))).toEqual([[2, 3]])
+  })
+
+  it('counts them among the cells of a volume', () => {
+    const volume = polygonVolume(
+      grid,
+      [
+        { x: 0, y: 0 },
+        { x: 6, y: 0 },
+        { x: 6, y: 1 },
+        { x: 0, y: 1 },
+      ],
+      { base: 'custom', height: 0 },
+    )
+    expect(volume.interpolated).toBeCloseTo(1 / 3, 12)
+  })
+
+  it('knows their share of the DEM', () => {
+    expect([demFilledShare({ count: 30, filled: 10 }), demFilledShare({ filled: 10 }), demFilledShare(null)]).toEqual([
+      0.25, 0, 0,
+    ])
   })
 })
 

@@ -4,6 +4,7 @@ import { defineAsyncComponent, ref, computed, watch, onMounted, onBeforeUnmount 
 import { pixelToWorld, worldToPixel } from '../../core/io/rasterSample.js'
 import { productDescriptor, createProductRasterSource, productTiledMeta } from '../../core/io/rasterSource.js'
 import { rasterUnits } from '../../core/products/rasterUnits.js'
+import { demFilledShare, supportAt, supportOf } from '../../core/products/measure.js'
 import { copyToClipboard } from '../../composables/useToasts.js'
 import { readRasterWindow } from '../../workers/computeClient.js'
 import RasterMeasurements from './RasterMeasurements.vue'
@@ -116,6 +117,13 @@ const gpuScale = computed(() => {
 })
 const dragging = ref(false)
 const hover = ref(null)
+// A DEM's filled heights are not measurements: the readout says so where the cursor is on
+// one, and the status bar how many of the cells are.
+const measuredAt = computed(() => supportAt(supportOf(props.product)))
+const hoverFilled = computed(
+  () => hover.value?.z != null && measuredAt.value?.(hover.value.fx, hover.value.fy) === false,
+)
+const filledShare = computed(() => (props.kind === 'dem' ? demFilledShare(props.product) : 0))
 
 let startX = 0,
   startY = 0,
@@ -681,7 +689,7 @@ defineExpose({ fit, zoomBy, measureState, setMeasureTool, toggleSavedMeasurement
                 : hover.z == null
                   ? t('viewer.product.noData')
                   : `${fmt(hover.z, 5)} ${units.vertical}`
-            }}
+            }}<template v-if="hoverFilled">&nbsp;({{ t('viewer.product.filledHere') }})</template>
           </span>
         </template>
         <template v-else>
@@ -710,6 +718,10 @@ defineExpose({ fit, zoomBy, measureState, setMeasureTool, toggleSavedMeasurement
         <template v-if="product.crs">
           <span class="sep">|</span>
           <span class="meta">{{ product.crs }}</span>
+        </template>
+        <template v-if="filledShare > 0">
+          <span class="sep">|</span>
+          <span class="meta">{{ t('viewer.product.filledShare', { pct: 100 * filledShare }) }}</span>
         </template>
         <!-- Zoom is status, and takes a typed value; Fit / Zoom in / out are ribbon
              commands (raster ▸ View). -->

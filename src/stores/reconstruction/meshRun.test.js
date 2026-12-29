@@ -254,6 +254,19 @@ describe('Build Mesh over the pool', () => {
     expect(asked).toEqual(Array(4).fill([room, threads]))
   })
 
+  it('solves every tile on one thread once the threads failed on one', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, tileThreadBytes: GiB / 4, share: share(3) })
+    const asked = []
+    pool.solve = ({ threads }) => {
+      asked.push(threads)
+      if (asked.length === 1) throw Object.assign(new Error('a thread of it stopped'), { code: THREADS_FAILED })
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(6))
+    // The one that failed, again, and the two after it.
+    expect(asked).toEqual([true, false, false, false])
+  })
+
   it('gives the tiles to the join in their order, whichever ends first', async () => {
     pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
     pool.solve = async ({ task }) => {

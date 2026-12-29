@@ -439,8 +439,12 @@ export function createMeshRun({
       used += job.bytes
       const run = solve(job, worker)
         .catch((err) => {
-          // The worker said why; a fresh one solves it on one thread.
-          if (err.code === THREADS_FAILED) return void queue.unshift({ ...job, threads: false })
+          // The worker said why; a fresh one solves it on one thread, and no tile after it
+          // starts the threads again: each would wait for them as long, to the same end.
+          if (err.code === THREADS_FAILED) {
+            for (const waiting of queue) waiting.threads = false
+            return void queue.unshift({ ...job, threads: false })
+          }
           const need = solveMemoryNeed(err)
           // One solve that fails fails the mesh: no other is started.
           if (!need?.bits || heldBytes + need.needBytes > step.freeBytes) return void (failed ??= err)

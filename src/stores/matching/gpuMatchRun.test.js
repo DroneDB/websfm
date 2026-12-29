@@ -485,6 +485,17 @@ describe('createGpuMatchRun', () => {
     expect(rec.disabledReason ?? null).toBeNull()
   })
 
+  it('says once that the GPU left work out, and takes the answer it gave when asked again', async () => {
+    const log = vi.fn()
+    const { client } = fakeClient({ gpu: () => ({ matches: AGREE, count: AGREE.length, unproven: true }) })
+    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 1 })
+    for (let k = 0; k < 3; k++) expect((await run.match(D, D, opts())).onGpu).toBe(true)
+    const rec = await run.finish()
+    expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0 })
+    expect(log.mock.calls.filter(([m, level]) => /left out work/.test(m) && level === 'warn')).toHaveLength(1)
+    expect(log.mock.calls.at(-1)[0]).toMatch(/3 pairs matched again/)
+  })
+
   it('falls back per pair on a GPU error and logs only the first', async () => {
     const log = vi.fn()
     const { client } = fakeClient({

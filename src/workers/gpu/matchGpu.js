@@ -28,11 +28,17 @@
 // the order given and each dispatch sees the writes of the ones before it, so no call
 // reads what another wrote.
 //
+// Two rules hold against a driver that ends work without a word (workQueue.js names one). The
+// calls submit only as much as the GPU does in a few seconds; one that is longer runs alone,
+// its chunks in portions. And each record carries the number of the call that computed it: a
+// call with a record of another one is tried once more, by itself, and then fails.
+//
 // Worker-only (touches navigator.gpu) — never import from core/*.
 
 import { ensureDevice, lossDetailSoon } from './device.js'
 import { GPU_UPLOAD_CHUNK_BYTES, writeBufferChunked } from './upload.js'
 import { passTimer, takeGpuTimesNow } from './gpuTiming.js'
+import { createWorkQueue } from './workQueue.js'
 import shaderSrc from './match.wgsl?raw'
 import { S_SENTINEL, descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
 import { SIFT_U8_SCALE, descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
@@ -60,6 +66,8 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
 const FAILED = Symbol('failed') // a first try that a GPU error ended
+const UNPROVEN = Symbol('unproven') // a first try with records that it did not compute
+let calls = 0 // the tries so far: the last one's number
 
 // The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
 // squared norm as normA / normB hold it: the bits of the float, or the integer.
@@ -133,6 +141,7 @@ function freshStats() {
     misses: 0,
     evictions: 0,
     retries: 0,
+    unproven: 0,
     peakBytes: 0,
     gpuMs: 0,
     selectMs: 0,
@@ -198,6 +207,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
     settledSeq: 0,
     stagedBytes: 0,
     gate: null,
+    queue: createWorkQueue(),
+    suspect: 0, // the calls up to this number may have read an upload that never arrived
   }
   return {
     ok: true,
@@ -424,11 +435,12 @@ function evict(r, id) {
  * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
  *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
  *   until another is sent
- * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks, at, waiting}>}
+ * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks, at, waiting, unproven?}>}
  *   `lost`: the run's device was lost, with what the browser said of it. `at`: when this worker
  *   had the answer (its own clock, ms), and `waiting`: the full matches of byte descriptors
  *   that it had still to answer then. Both are of the GPU's side: a page that is held up
  *   does not stretch the one, and it runs the other down (stores/matching/gpuMatchRun.js).
+ *   `unproven`: the GPU had left out work of this call, and did it when asked once more.
  */
 export async function matchDescriptorsGpu(pair) {
   const { runId, idA, idB, order } = pair
@@ -454,11 +466,13 @@ export async function matchDescriptorsGpu(pair) {
   }
   try {
     const res = await tryPair(r, call, pair, false)
-    if (res !== FAILED) return answered(res)
+    if (res !== FAILED && res !== UNPROVEN) return answered(res)
     // One failed allocation fails every pair encoded with that buffer before the error is
-    // known, and a few errors in a row move the run to the CPU: each is tried once more.
-    r.stats.retries++
-    return answered(await tryPair(r, call, pair, true))
+    // known, and a few errors in a row move the run to the CPU: each is tried once more, by
+    // itself, so that nothing before it in the queue takes its time.
+    if (res === FAILED) r.stats.retries++
+    const again = await tryPair(r, call, pair, true)
+    return answered(res === UNPROVEN ? { ...again, unproven: true } : again)
   } catch (err) {
     // A lost device is said as such: the router begins again on a new one.
     if (r.state?.lossInfo) return { lost: err?.message ?? String(err) }
@@ -468,8 +482,28 @@ export async function matchDescriptorsGpu(pair) {
   }
 }
 
-// One try at a pair. A GPU error ends a first try with FAILED, and the last one throws it.
-async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last) {
+// The multiply-adds of a pair, from what is given or cached of its sides.
+function pairWork(r, { idA, idB, descA, descB, dim }) {
+  const n = (id, desc) => (desc ? Math.floor(desc.length / dim) : (r.entries.get(id)?.n ?? 0))
+  return n(idA, descA) * n(idB, descB) * dim
+}
+
+// One try at a pair, once the queue has room for it. A GPU error ends a first try with FAILED,
+// records of another call with UNPROVEN; the last try throws instead.
+async function tryPair(r, call, pair, last) {
+  const asked = r.queue.enter(pairWork(r, pair), { apart: last })
+  const place = asked instanceof Promise ? await asked : asked
+  let answered = false
+  try {
+    const res = await submitPair(r, call, pair, last, place)
+    answered = !!res.matches || res === UNPROVEN
+    return res
+  } finally {
+    place.leave(answered)
+  }
+}
+
+async function submitPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last, place) {
   if (run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
   if (!(dim > 0) || dim % KCHUNK !== 0) {
     throw new Error(`descriptor width ${dim} is not a multiple of ${KCHUNK} — GPU kernel needs it`)
@@ -516,6 +550,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   }
 
   // ── Synchronous section: resolve → allocate → encode → submit ─────────────
+  // (But for a call that is alone, between its chunks: no other one is in here then.)
   const packed = isPackedPair(r, idA, descA, idB, descB, dim)
   const missA = willMiss(r, idA, descA, dim, packed)
   const missB = willMiss(r, idB, descB, dim, packed)
@@ -582,6 +617,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   const readBytes = rowBytes + (doCols ? colBytes : 0)
   const readBuf = device.createBuffer({ size: readBytes, usage: S.COPY_DST | S.MAP_READ })
 
+  const own = ++calls // this try's number, in every record it computes
   // One Params record per chunk, each at its own 256-byte uniform offset.
   const params = new ArrayBuffer(nChunks * UNIFORM_STRIDE)
   const pv = new DataView(params)
@@ -595,6 +631,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
     pv.setUint32(o + 16, Math.min(blocksPerChunk, totalBlocks - rowBlock0), true)
     pv.setUint32(o + 20, doCols ? 1 : 0, true)
     pv.setUint32(o + 24, c === 0 ? 1 : 0, true)
+    pv.setUint32(o + 28, own, true)
   }
   const paramBuf = device.createBuffer({ size: params.byteLength, usage: S.UNIFORM | S.COPY_DST })
   device.queue.writeBuffer(paramBuf, 0, params)
@@ -649,6 +686,8 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
     device.queue.submit([enc.finish()])
     if (timed) passTimes.push(timed.read())
     r.seq++
+    if (place.alone && c < nChunks - 1)
+      await place.portion(nBlocks * macPerBlock, () => device.queue.onSubmittedWorkDone().catch(() => {}))
   }
   const callSeq = r.seq
   const valP = device.popErrorScope()
@@ -702,10 +741,12 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   // integers × 2⁻¹⁸.
   const stated = packed ? new Int32Array(raw) : new Float32Array(raw)
   const score = packed ? (v) => (v === INT_SENTINEL ? S_SENTINEL : v / SIFT_U8_SCALE ** 2) : (v) => v
+  let foreign = 0 // the records that this try did not compute
   const top2 = (n, rec0) => {
     const t = { best: new Uint32Array(n), s1: new Float32Array(n), s2: new Float32Array(n) }
     for (let i = 0; i < n; i++) {
       const o = (rec0 + i) * 4
+      if (u[o + 3] !== own) foreign++
       t.best[i] = u[o]
       t.s1[i] = score(stated[o + 1])
       t.s2[i] = score(stated[o + 2])
@@ -714,6 +755,16 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   }
   const rows = top2(nA, 0)
   const cols = doCols ? top2(nB, nA) : null
+  if (foreign || own <= r.suspect) {
+    r.stats.unproven++
+    // What was cancelled may have been an upload too, and a later call that read it computed
+    // every record of its own from nothing. Answers come in the order of the submits, so none
+    // of those was used yet: they are suspects, and every image is uploaded again.
+    r.suspect = calls
+    for (const id of [...r.entries.keys()]) evict(r, id)
+    if (!last) return UNPROVEN
+    throw new Error(`the GPU left out work of a pair twice (${foreign} of ${nA + (doCols ? nB : 0)} results)`)
+  }
   const res = selectMatches({ rows, cols, normsA, normsB, ratioThreshold, crossCheck: doCols })
   const selectMs = performance.now() - t1
 

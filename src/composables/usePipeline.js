@@ -94,7 +94,7 @@ export function usePipeline({
   const estimate = createRunEstimate()
   let estimating = false
   const progressEstimate = ref(null)
-  const estimateNow = (done, fraction) => estimate.report({ done, fraction, now: Date.now() })
+  const estimateNow = (done, fraction, phase) => estimate.report({ done, fraction, phase, now: Date.now() })
   // What the dialog shows: the run's label, or the wait for a point cloud's index, and
   // the estimate where there is one.
   const shownLabel = computed(() => {
@@ -186,7 +186,7 @@ export function usePipeline({
       label: label ?? '',
       fraction: maxFraction,
       phase: phase ?? pendingProgress.phase,
-      ...(estimating ? { estimate: estimateNow(done ?? 0, maxFraction) } : {}),
+      ...(estimating ? { estimate: estimateNow(done ?? 0, maxFraction, phase) } : {}),
     }
     scheduleFlush()
   }

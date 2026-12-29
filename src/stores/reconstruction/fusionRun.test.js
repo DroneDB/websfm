@@ -182,6 +182,20 @@ describe('fusion on one worker', () => {
     expect(render(toasts.value.at(-1).detail)).toContain('about 1.5 GB of memory and 1.0 GB is available')
   })
 
+  // The finer merge cell is for depth maps no larger than Medium's, a quarter of the photo.
+  it.each([
+    [1000, true],
+    [2000, false],
+  ])('tells fusion whether maps %i px long of 4,000 px photos are coarse', async (width, coarse) => {
+    workerDensify.mockRejectedValue(new Error('enough'))
+    const extra = {
+      images: { value: [{ uuid: 'a', meta: { width: 4000, height: 3000 } }] },
+      depthMapInput: async () => ({ streamed: false, maps: [{ ...map(), width }] }),
+    }
+    await runs(vi.fn(), { value: 'idle' }, true, extra).densify({ position: 'own' })
+    expect(workerDensify.mock.lastCall[0].settings.coarseMaps).toBe(coarse)
+  })
+
   // A budget that is one step's working memory: beside a 95 M-point cloud a plan with all
   // of it ran the tab past its limit.
   it('plans with what the open project leaves of an older budget', async () => {

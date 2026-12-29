@@ -29,7 +29,8 @@ for interpolation rather than information:
   contain more terrain — it contains the same terrain plus interpolation noise.
 - The dense fusion merge cell, which WebSfM sizes automatically at the median
   GSD across the block, so that one surface patch collapses to roughly one
-  point.
+  point. On an aerial project with depth maps at Medium or Low it is 0.7 of
+  that, so open ground has no gaps between the points.
 
 GSD varies across a real project — terrain relief, oblique views, and changes in
 flying height all move it — so a single number is always a median, and the

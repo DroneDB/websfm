@@ -18,6 +18,7 @@ import { SFM_PHASES } from './sfm/progressPlan.js'
 describe('run steps', () => {
   it('lists the depth-map steps the method runs', () => {
     expect(depthMapSteps({ geomPass: true }).map((s) => s.id)).toEqual(['pass1', 'pass2', 'filter'])
+    expect(depthMapSteps({ fill: true }).map((s) => s.id)).toEqual(['pass1', 'filter', 'fill'])
     expect(depthMapSteps({ geomPass: false, filter: false }).map((s) => render(s.label))).toEqual(['PatchMatch'])
   })
 

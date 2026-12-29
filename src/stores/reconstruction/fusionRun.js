@@ -16,6 +16,7 @@ import {
 } from '../../workers/computeClient.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { contiguousChunks } from '../../core/dense/depthSplit.js'
+import { mapsAtMediumOrBelow, nativeLongSide } from '../../core/dense/depthMap.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import {
   FUSION_PLAN_SHARE,
@@ -289,6 +290,15 @@ export function createFusionRun({
     // outside the fusion's memory: the octree, the run's closing line (docs/conventions.md
     // ▸ The console) and the save.
     const finisher = (cloud, nMaps, runSummary) => {
+      const synthetic = cloud.attributes?.synthetic
+      const filled = synthetic ? synthetic.reduce((n, x) => n + x, 0) : 0
+      if (filled)
+        log(
+          `Dense cloud: ${filled.toLocaleString('en')} of its points come from flat regions filled with a plane ` +
+            'and were not matched; exports mark them synthetic',
+          'info',
+          'Dense',
+        )
       // The run's numbers go with its cloud at once: a Cancel while the octree is stored
       // keeps both. wallMs: the wall clock of the run (the Quality Report's run strip).
       const summarise = () =>
@@ -348,6 +358,8 @@ export function createFusionRun({
       )
     // Debug ▸ Flags ▸ Dense Cloud: fusion's internal values, over tuning.js (core/help/consoleSettings.js ▸ fuse).
     settings = applyTuningOverrides('fuse', { ...settings, sceneType }, (m) => log(m, 'warn', 'Dense'))
+    // The automatic merge cell follows the size of the depth maps (fusionPlan.js fusionCellGsd).
+    settings = { ...settings, coarseMaps: mapsAtMediumOrBelow(maps, nativeLongSide(images.value)) }
     if (streamed)
       log('Reading saved maps on demand (one reference + one comparison); releasing planes after use', 'info', 'Dense')
     // Start from fresh workers: the pool's idle ones still hold the depth filter's

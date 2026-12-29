@@ -1065,6 +1065,8 @@ export const measureDepthMaps = (input, worker = 0) => call('measureDepthMaps', 
 // one 'filtered' event per map ({ uuid, depth, coverage }, the filtered plane
 // transferred) for the caller to write back; resolves to { stats, totals }.
 export const filterDepthMaps = streamingOp('filterDepthMaps')
+// The fill of flat regions over saved depth maps (workers/ops/dense.js fillDepthMaps).
+export const fillDepthMaps = streamingOp('fillDepthMaps')
 
 // Dense Stage B — fuse the Stage A depth maps into a coloured point cloud. Resolves to
 // { cloud: { count, pos, col, nrm }, summary, refused, mapBuffers } (fused in slabs

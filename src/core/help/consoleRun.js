@@ -56,8 +56,10 @@ const offText = (f) => (f.off != null ? ` (or ${f.off}: off)` : '')
 export function readFieldValue(field, raw) {
   const r = String(raw).trim()
   if (field.type === 'boolean') {
+    // `auto`: a switch the run decides where it is not set (null).
+    if (field.auto && /^auto$/i.test(r)) return { value: null }
     const v = BOOLEAN[r.toLowerCase()]
-    return v === undefined ? { error: `${field.key} is true or false` } : { value: v }
+    return v === undefined ? { error: `${field.key} is true or false${field.auto ? ' or auto' : ''}` } : { value: v }
   }
   if (field.type === 'number') {
     // `auto`: a field the dialog leaves blank for the run to decide (null).

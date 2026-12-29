@@ -12,7 +12,9 @@ several maps agree on into a coloured [point cloud](help:point-cloud) with norma
 <!-- param: step default: 1 px -->
 One point every N depth-map pixels. `1` keeps full density; a larger step gives a
 smaller cloud for previews or export. The **Light**, **Medium** and **Full** cards set
-it to 4, 2 and 1. If the cloud wouldn't fit the memory budget,
+it to 4, 2 and 1. Points that fall together are merged: on an aerial project with depth
+maps at Medium or Low, points closer than about 0.7 of a depth-map pixel on the ground,
+otherwise closer than a pixel. If the cloud wouldn't fit the memory budget,
 fusion spaces the points wider (up to two ground samples), then raises the step (up to
 4 px), and a notice says so before it starts. The open project counts against that budget:
 remove the dense clouds you no longer need.
@@ -29,7 +31,9 @@ resolution, not at fusion.
 With Auto off: how many other depth maps must see the same depth for a pixel to become
 a point. Raise it for a cleaner, sparser cloud. On a close-range object, 1 gives a
 somewhat more complete cloud at slightly lower accuracy. Ground that only two photos see,
-such as block edges and much of a film block, needs only the other one.
+such as block edges and much of a film block, needs only the other one. Pixels filled from a
+plane (Depth Maps ▸ Fill clipped surfaces) were judged as they were made and do not follow
+this setting.
 
 ## Depth agreement tolerance
 <!-- param: depthTolPct default: 1.0% -->

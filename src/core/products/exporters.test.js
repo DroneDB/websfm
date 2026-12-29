@@ -419,6 +419,14 @@ describe('prepareCloudForExport', () => {
     expect([...out.attributes.distance]).toEqual([0.5, NaN])
   })
 
+  it('averages a cloud whose only attribute is `synthetic`, a cell synthetic when all its points are', () => {
+    const pos = new Float64Array([0.1, 0.1, 0.1, 0.3, 0.1, 0.1, 5.5, 5.5, 5.5])
+    const synthetic = Uint8Array.of(1, 0, 1)
+    const out = prepareCloudForExport({ count: 3, pos, attributes: { synthetic } }, { cell: 1 })
+    expect(out.pos[0]).toBeCloseTo(0.2, 5)
+    expect([...out.attributes.synthetic]).toEqual([0, 1])
+  })
+
   it('downsamples an attributed cloud to one real point per cell (no averaging)', () => {
     // Cell 1: three points in [0,1)³, one in [5,6)³. The first point of each cell is kept whole.
     const pos = new Float64Array([0.1, 0.1, 0.1, 0.9, 0.9, 0.9, 5.5, 5.5, 5.5, 0.5, 0.5, 0.5])

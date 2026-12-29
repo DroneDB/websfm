@@ -17,6 +17,7 @@ import { bigSet } from '../bigCollections.js'
 import { applySimilarity } from './georef.js'
 import { srgbToLinear } from './colourGains.js'
 import { createVoxelAccumulator } from '../dense/voxelAccumulator.js'
+import { thinningRule } from './cloudEdit.js'
 import { PART_BYTES, PART_CHARS, lineParts, recordParts, lazyArray } from '../io/parts.js'
 import { cameraCenter as centreOf } from '../sfm/geometry.js'
 
@@ -107,8 +108,8 @@ export function meshToLocalFrame(mesh, { unitScale = 1, offset: given = null } =
 // are scalars, not coordinates: a `distance` is not rescaled into CRS units). A
 // downsample with attributes keeps ONE REAL POINT per cell — position, colour and
 // attributes all from that point — instead of averaging, the same rule as
-// cloudEdit.js voxelDownsample: a mean class id, return number or GPS time is an
-// observation nobody made.
+// cloudEdit.js voxelDownsample (thinningRule): a mean class id, return number or GPS
+// time is an observation nobody made. `synthetic` alone does not stop the averaging.
 /**
  * @param {*} points
  * @param {{ sim?: *, cell?: number, lazy?: boolean, onLog?: (msg: string, level?: string, source?: string) => void }} [opts]
@@ -215,7 +216,8 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, lazy = fal
       ...(attributes ? { attributes } : {}),
     }
   }
-  if (attrs)
+  const { keepFirst, marks } = thinningRule(attrs, n)
+  if (keepFirst)
     return firstPointPerCell({
       n,
       at,
@@ -243,8 +245,10 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, lazy = fal
   for (let i = 0; i < n; i++) {
     const c = (hasCol && getC(i)) || [200, 200, 200]
     const p = at(i)
-    acc.add(p[0] - shift[0], p[1] - shift[1], p[2] - shift[2], byte(c[0]), byte(c[1]), byte(c[2]))
+    const [x, y, z] = [p[0] - shift[0], p[1] - shift[1], p[2] - shift[2]]
+    acc.add(x, y, z, byte(c[0]), byte(c[1]), byte(c[2]), 0, 0, 0, 0, !!marks?.[i])
   }
+  const syn = marks ? acc.finalizeMarks() : null
   const merged = acc.finalizeFlat() // [x,y,z,r,g,b] per cell
   const m = merged.length / 6
   // Past the buffer wall the cells stay relative to `shift` (their Float32 frame already).
@@ -274,7 +278,13 @@ export function prepareCloudForExport(points, { sim = null, cell = 0, lazy = fal
     'info',
     'Export',
   )
-  return { count: m, pos, ...(relative ? { origin: shift } : {}), ...(col ? { col } : {}) }
+  return {
+    count: m,
+    pos,
+    ...(relative ? { origin: shift } : {}),
+    ...(col ? { col } : {}),
+    ...(syn?.some((v) => v) ? { attributes: { synthetic: syn } } : {}),
+  }
 }
 
 // Voxel downsample that keeps the first point of each cell, whole: its (already

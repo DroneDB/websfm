@@ -66,6 +66,17 @@ export default {
       label: 'Cross-view consistency',
       hint: 'Keeps only pixels whose depth other views independently agree with. Removes sky and vegetation, which no photometric gate can catch.',
     },
+    flatFill: {
+      label: 'Fill clipped surfaces',
+      hint: 'A roof or road clipped to white has no depth. It gets the plane that the depths around it lie on; its points are marked synthetic in the cloud.',
+    },
+    twoPhotoDepths: {
+      label: 'Ground seen by two photos',
+      hint: 'Where only one other photo sees a point, its agreement is all there is. Where joined keeps such ground only next to ground that more photos confirm.',
+      all: 'Keep all',
+      joined: 'Where joined',
+      none: 'None',
+    },
     maxGeomCost: {
       label: 'Agreement tolerance',
       hint: "How closely another view's own depth must round-trip back to this pixel. Lower = stricter.",
@@ -84,6 +95,11 @@ export default {
     },
   },
   notice: {
+    fillLeftOut: {
+      title: 'The depth maps were saved without the fill',
+      message:
+        'Fill clipped surfaces did not fit the memory of this computer or failed, so it was left out; the log says why. The next Depth Maps run tries again, on the maps as they are.',
+    },
     start: 'Start',
     cpu: {
       title: 'Depth maps will run on the processor',
@@ -118,7 +134,7 @@ export default {
   keep: {
     off: 'Off: every depth map is computed again.',
     none: 'No saved depth map can be kept (none yet, or their cameras or settings changed): all {n, number} are computed.',
-    all: 'All {n, plural, one {# saved depth map} other {# saved depth maps}} are kept: their cameras and settings are unchanged, so nothing is computed.',
+    all: 'All {n, plural, one {# saved depth map} other {# saved depth maps}} are kept: their cameras and settings are unchanged, so no depth map is computed again.',
     some:
       '{kept, number} of {n, plural, one {# depth map} other {# depth maps}} are kept (camera and settings unchanged); ' +
       '{computed, plural, one {# map} other {# maps}} are computed, and the check across views runs over all of them.',
@@ -149,11 +165,13 @@ export default {
     },
     autoViews: ' (auto for {scene, select, object {an object capture} other {an aerial / mapping}} project)',
     angle: ', seen at least {deg, number}° apart,',
-    twoPhoto: ' Where only two photos see the ground, the other one is enough.',
+    twoPhoto:
+      '{mode, select, all { Where only two photos see the ground, the other one is enough.} joined { Where only two photos see the ground, the other one is enough next to ground that more photos confirm.} none { Ground that only two photos see is dropped.} other {}}',
+    fill: ' Clipped surfaces without a depth are then filled from the depths around them.',
     crossView: {
       on:
         'A pixel stays only if at least {views, plural, one {# other view{auto} agrees} other {# other views{auto} agree}} on its depth within ' +
-        '{cost, number} px{angle} and its match scores an NCC of {ncc, number} or more.{twoPhoto} Runs once all maps exist.',
+        '{cost, number} px{angle} and its match scores an NCC of {ncc, number} or more.{twoPhoto}{fill} Runs once all maps exist.',
       off: 'Off: no pixel is checked against other views, so sky and vegetation freckles reach the dense cloud.',
     },
   },

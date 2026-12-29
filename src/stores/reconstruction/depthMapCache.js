@@ -129,11 +129,14 @@ export function createDepthMapCache({ isPersisting, currentProjectId, mainSparse
       saveOrMove,
       // `mapsKey` (core/dense/depthReuse.js): what a later run compares to keep these maps.
       // `region`: the one the maps were made for.
-      async commit(settings, { mapsKey = null, cameraKeys = null, region = null } = {}) {
+      // `fill`: what the maps hold of the fill of clipped surfaces (core/dense/flatFill.js):
+      // true, filled; false, not filled; 'partial', in between, or left out.
+      async commit(settings, { mapsKey = null, cameraKeys = null, region = null, fill = false } = {}) {
         await settled()
         const index = {
           ...buildDepthIndex([], { sparseCloud: mainSparseCloud(), settings, region }),
           ...(mapsKey ? { mapsKey, cameraKeys } : {}),
+          fill,
           maps: metas,
         }
         await saveOrMove(() => opfs.commitDepthIndex(projectId, index))

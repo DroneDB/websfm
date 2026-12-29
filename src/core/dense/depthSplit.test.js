@@ -81,7 +81,7 @@ describe('filterSplit', () => {
   })
   it('takes the views one at a time only where one worker cannot hold them all', () => {
     const at = (budget) => filterSplit({ n: 40, views: 12, planeBytes: 1.77 * GB, budget, poolSize: 8 })
-    const resident = (12 + 2.25) * 1.77 * GB * 1.25
+    const resident = (12 + 3.25) * 1.77 * GB * 1.25
     expect(at(resident).byView).toBe(false)
     const tight = at(resident - 1)
     expect(tight.byView).toBe(true)

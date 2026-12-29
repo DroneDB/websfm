@@ -360,6 +360,17 @@ export function createKeptRasters() {
 // `maxDim` (the working size). `load` prepares one (prepareRaster). → { prepare, ready,
 // prefetch, releaseAfter, imageByUuid, ledger, prepMs }: prepMs also collects the loop's
 // other timings.
+/** A photo's camera as prepareRaster reads it, from its record of a depth run. */
+export const rasterMeta = (im) => ({
+  K: im.K,
+  dist: im.dist || null,
+  selfCal: im.selfCal || null,
+  fid: im.fid || null,
+  rs: im.rs || null,
+  refraction: im.refraction || null,
+  photo: im.width > 0 && im.height > 0 ? { width: im.width, height: im.height } : null,
+})
+
 export function createRasterCache({
   rasterize,
   images,
@@ -370,20 +381,7 @@ export function createRasterCache({
 }) {
   // Each photo's intrinsics and distortion, so that it is undistorted once (which does not
   // depend on whether it is the reference or a source).
-  const metaByUuid = new Map(
-    images.map((im) => [
-      im.uuid,
-      {
-        K: im.K,
-        dist: im.dist || null,
-        selfCal: im.selfCal || null,
-        fid: im.fid || null,
-        rs: im.rs || null,
-        refraction: im.refraction || null,
-        photo: im.width > 0 && im.height > 0 ? { width: im.width, height: im.height } : null,
-      },
-    ]),
-  )
+  const metaByUuid = new Map(images.map((im) => [im.uuid, rasterMeta(im)]))
   const imageByUuid = new Map(images.map((im) => [im.uuid, im]))
   const usedSets = new Map(
     order.map((i) => [i, new Set([images[i].uuid, ...srcUuidsByImg.get(i).filter((u) => imageByUuid.has(u))])]),

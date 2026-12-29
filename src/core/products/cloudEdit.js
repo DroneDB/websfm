@@ -541,6 +541,23 @@ export function filterRange(cloud, { zMin = null, zMax = null, lumaMin = null, l
 }
 
 /**
+ * How a cloud with these attributes is thinned. `synthetic` alone marks points that were not
+ * measured, which may be averaged like any others: a cell is synthetic when all its points
+ * are. Any other attribute (class, return number, time) has no mean, so a cell then keeps one
+ * of its points whole. `marks`: the input's `synthetic` where it marks any point, else null.
+ *
+ * @param {Record<string, ArrayLike<number> & { subarray(a: number, b: number): any }> | null | undefined} attributes
+ * @param {number} n
+ */
+export function thinningRule(attributes, n) {
+  const marks = attributes?.synthetic
+  return {
+    keepFirst: Object.keys(attributes || {}).some((name) => name !== 'synthetic'),
+    marks: marks?.subarray(0, n).some((v) => v) ? marks : null,
+  }
+}
+
+/**
  * Voxel downsample: one averaged point per world-space cell. Streams into the same
  * accumulator fusion uses, shifted to a cell-aligned origin near the bbox so the
  * Float32 finalize keeps precision on CRS-sized coordinates (identical reasoning to
@@ -555,7 +572,8 @@ export function voxelDownsample(cloud, { cell = 0 } = {}, onLog) {
   const c = clampGridCell(b, cell)
   // Keep an actual observation per cell when scalar fields are present. Averaging
   // class ids, return flags or timestamps would invent invalid observations.
-  if (Object.keys(cloud.attributes || {}).length) {
+  const { keepFirst, marks } = thinningRule(cloud.attributes, n)
+  if (keepFirst) {
     // The first point of each cell, the cell named by one integer (the grid's own
     // indices; the same cells as floor(pos / c) per axis), not a string per point.
     const { pos } = cloud
@@ -609,8 +627,11 @@ export function voxelDownsample(cloud, { cell = 0 } = {}, onLog) {
       sn ? sn[s] : 0,
       sn ? sn[s + 1] : 0,
       sn ? sn[s + 2] : 0,
+      0,
+      !!marks?.[i],
     )
   }
+  const syn = marks ? acc.finalizeMarks() : null
   const flat = acc.finalizeFlat()
   const m = flat.length / 6
   const outPos = new cloud.pos.constructor(m * 3)
@@ -629,7 +650,13 @@ export function voxelDownsample(cloud, { cell = 0 } = {}, onLog) {
   }
   const outNrm = sn ? acc.finalizeNormals().nrm : null
   onLog?.(`Filter (voxel ${c}): ${m.toLocaleString('en')} of ${n.toLocaleString('en')} points kept`, 'info', 'Products')
-  return { count: m, pos: outPos, ...(outCol ? { col: outCol } : {}), ...(outNrm ? { nrm: outNrm } : {}) }
+  return {
+    count: m,
+    pos: outPos,
+    ...(outCol ? { col: outCol } : {}),
+    ...(outNrm ? { nrm: outNrm } : {}),
+    ...(syn?.some((v) => v) ? { attributes: { synthetic: syn } } : {}),
+  }
 }
 
 /**
@@ -702,12 +729,13 @@ export function mergeClouds(clouds, { cell = 0 } = {}, onLog) {
   const col = anyCol ? new Uint8Array(total * 3) : null
   const nrm = allNrm ? new Float32Array(total * 3) : null
   const names = [...new Set(list.flatMap((c) => Object.keys(c.attributes || {})))]
-  const shared = names.filter((name) => list.every((c) => c.attributes?.[name]))
+  // A cloud without `synthetic` has no unmeasured point, so its points read 0 there.
+  const shared = names.filter((name) => name === 'synthetic' || list.every((c) => c.attributes?.[name]))
   // Promote mixed numeric types to Float64; only keep fields every input has.
   const attributes = Object.fromEntries(
     shared.map((name) => {
-      const FirstType = list[0].attributes[name].constructor
-      const Type = list.every((c) => c.attributes[name].constructor === FirstType) ? FirstType : Float64Array
+      const types = list.flatMap((c) => (c.attributes?.[name] ? [c.attributes[name].constructor] : []))
+      const Type = types.every((type) => type === types[0]) ? types[0] : Float64Array
       return [name, new Type(total)]
     }),
   )
@@ -722,7 +750,10 @@ export function mergeClouds(clouds, { cell = 0 } = {}, onLog) {
       else col.fill(200, o * 3, (o + n) * 3)
     }
     if (nrm) nrm.set(c.nrm.subarray(0, n * 3), o * 3)
-    for (const name of shared) attributes[name].set(c.attributes[name].subarray(0, n), o)
+    for (const name of shared) {
+      const values = c.attributes?.[name]
+      if (values) attributes[name].set(values.subarray(0, n), o)
+    }
     o += n
   }
   onLog?.(`Merge: ${list.length} clouds → ${total.toLocaleString('en')} points`, 'info', 'Products')

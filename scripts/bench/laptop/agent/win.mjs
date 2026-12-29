@@ -2,7 +2,20 @@
 // scheduled tasks and the processes of the bench. Nothing here reads localized text.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -27,6 +40,9 @@ export const ROOT = dirname(AGENTS)
 export const RUNS = join(ROOT, 'runs')
 export const TMP = join(ROOT, 'tmp')
 export const LOCK = join(ROOT, 'state', 'run.lock')
+// Where the bench's own Node and Chrome are, on a computer that has none.
+export const OWN_NODE = join(ROOT, 'node', 'node.exe')
+export const OWN_CHROME = join(ROOT, 'chrome', 'chrome.exe')
 const MARKER = join(ROOT, 'state', 'power.json')
 
 // Every program started from here inherits it: npm, PowerShell, the bench and its browser
@@ -89,6 +105,18 @@ export const age = (file) => Date.now() - (statSync(file, { throwIfNoEntry: fals
 /** Delete a file or folder; one that a program still closes is tried again for a while. */
 export const remove = (path) => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
 
+/** The last lines of a file that grows: at least 60 of the sampler's. */
+export function tailOf(file) {
+  const fd = openSync(file, 'r')
+  try {
+    const { size } = fstatSync(fd)
+    const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
+    return buffer.toString('utf8', 0, readSync(fd, buffer, 0, buffer.length, size - buffer.length))
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null)
 
 export const activeScheme = () => parseSchemeGuid(run('powercfg.exe', ['/getactivescheme']))
@@ -149,9 +177,10 @@ export function removeTask(name, { stop = true } = {}) {
 
 /**
  * A task that runs `exe argv` once, now, in the desktop session of the signed-in user who
- * calls this. Normal priority: a task's own default is below normal.
+ * calls this. Normal priority: a task's own default is below normal. `lowest`: only what nobody
+ * else wants of the processors and the disk.
  */
-export function startDesktopTask(name, exe, argv, maxMinutes) {
+export function startDesktopTask(name, exe, argv, { maxMinutes, lowest = false }) {
   // conhost --headless: a console program in the desktop session without a window.
   const argument = ['--headless', exe, ...argv].map((a) => (a.startsWith('--') ? a : `"${a}"`)).join(' ')
   powershell(
@@ -159,7 +188,7 @@ export function startDesktopTask(name, exe, argv, maxMinutes) {
       `$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${psQuote(argument)} -WorkingDirectory ${psQuote(ROOT)}`,
       `$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name`,
       `$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited`,
-      `$s = New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries ` +
+      `$s = New-ScheduledTaskSettingsSet -Priority ${lowest ? 10 : 4} -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries ` +
         `-MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes ${Math.ceil(maxMinutes) + 5})`,
       `Register-ScheduledTask -TaskName ${psQuote(name)} -Action $a -Principal $p -Settings $s | Out-Null`,
       // The caller over SSH is elevated and the task is not: without this right the task
@@ -177,6 +206,17 @@ const processes = (names) =>
     `Get-CimInstance Win32_Process -Filter ${psQuote(names.map((n) => `Name='${n}'`).join(' OR '))} | ` +
       `ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; parent = $_.ParentProcessId; name = $_.Name; commandLine = $_.CommandLine } }`,
   )
+
+/** How many programs the program `name` has started that are at work now; null when it does not run. */
+export function programsOf(name) {
+  const parents = processes([name]).map((p) => p.pid)
+  if (!parents.length) return null
+  return Number(
+    powershell(
+      `@(Get-CimInstance Win32_Process -Filter ${psQuote(parents.map((p) => `ParentProcessId=${p}`).join(' OR '))}).Count`,
+    ),
+  )
+}
 
 /** The browser processes of the runs' profiles; no other browser is among them. */
 export const runBrowsers = (under = RUNS) => processes(['chrome.exe']).filter((p) => isRunBrowser(p.commandLine, under))

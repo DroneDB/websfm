@@ -72,6 +72,31 @@ export const stepper = (failed) => async (what, work) => {
   }
 }
 
+/** Without a word on the owner's program for so long, a run beside it ends. */
+const OWNER_SILENT_MS = 10_000
+
+/**
+ * Why a run must end for the owner's program `name`, or null. `samples`: the end of the sampler's
+ * file; the last line that knows how many programs it has at work (`ownerPrograms`) counts.
+ * `since`: when the run began.
+ */
+export function ownerNeeds(name, samples, { since, now }) {
+  const lines = samples.split('\n').slice(0, -1) // the last one is being written
+  const known = lines.flatMap((line) => {
+    try {
+      const { t, ownerPrograms } = JSON.parse(line)
+      return ownerPrograms == null ? [] : [{ t, ownerPrograms }]
+    } catch {
+      return [] // cut at the front
+    }
+  })
+  const last = known.at(-1)
+  if (last?.ownerPrograms) return `${name} has work of the owner's`
+  if (now - (last?.t ?? since) > OWNER_SILENT_MS)
+    return `for ${OWNER_SILENT_MS / 1000} s nothing tells whether ${name} has work of the owner's`
+  return null
+}
+
 const ADAPTER_LINE = /^== gpu: (.*)$/m
 
 /**

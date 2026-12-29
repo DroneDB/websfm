@@ -82,6 +82,7 @@ export function fakeLaptop() {
     FAKE_WINDOWS: state,
     FAKE_ROOT: root,
     WEBSFM_LAPTOP: 'user@laptop',
+    WEBSFM_BENCH_LOCAL: join(top, 'local.json'),
   }
   const at = (...parts) => join(root, ...parts)
   const write = (file, text) => {
@@ -183,7 +184,7 @@ async function playSftp() {
       return !!found && (!folder || to.includes(`/${folder}/`))
     }
     if (held()) {
-      writeFileSync(file('sftp-waits'), '')
+      writeFileSync(file('sftp-waits'), String(process.pid))
       while (held()) await new Promise((r) => setTimeout(r, 20))
     }
     if (verb === '-mkdir') mkdirSync(here(from), { recursive: true })
@@ -239,6 +240,9 @@ function answer(program, args) {
       'processes',
       all.filter((p) => !gone.has(p.pid)),
     )
+  } else if (question.includes('ParentProcessId=')) {
+    const parents = [...question.matchAll(/ParentProcessId=(\d+)/g)].map((m) => Number(m[1]))
+    return String(list('processes').filter((p) => parents.includes(p.parent)).length)
   } else if (question.includes('Win32_Process')) {
     const names = [...question.matchAll(/Name=''([\w.]+)''/g)].map((m) => m[1])
     return JSON.stringify(list('processes').filter((p) => names.includes(p.name)))
@@ -278,6 +282,10 @@ function answerHere() {
 
 /** A program started as a process. → its exit code */
 async function play(program, args) {
+  if (program === 'ssh' && args.includes('-G')) {
+    console.log('hostname 127.0.0.9') // every name is this one
+    return 0
+  }
   if (program === 'ssh') return playSsh(args.at(-1))
   if (program === 'sftp') return playSftp()
   if (program === 'python') return playSampler(args)

@@ -2,7 +2,9 @@
 // command line, the power marker, and how the record is read from what a run left.
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
+import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { tempDir } from '../campaign/tempDir.testutil.mjs'
 import {
   adapterCheck,
   isRunBrowser,
@@ -15,6 +17,7 @@ import {
 } from './agent/shared.mjs'
 import { copyPlan, datasetName, laptopConfig, putBatch, remoteCommand, sftpQuote } from './job.mjs'
 import { laptopRecord, runExit, throttledForHeat } from './record.mjs'
+import { refuseGpuRun } from './noGpuRuns.mjs'
 import { answerOf } from './ssh.mjs'
 
 const BALANCED = '381b4222-f694-41f0-9685-ff5bb260df2e'
@@ -50,6 +53,33 @@ describe('quoting', () => {
     expect(sftpQuote('a"b\\c')).toBe('"a\\"b\\\\c"')
     expect(() => sftpQuote('a\nrm x')).toThrow()
     expect(psQuote("it's")).toBe("'it''s'")
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('a computer without GPU runs', () => {
+  it('is known by each alias, name and address, without a connection', async () => {
+    const dir = tempDir('websfm-ssh-')
+    const connected = join(dir, 'connected')
+    const config = `Host box
+  HostName 127.0.0.1
+Host other
+  HostName 127.0.0.2
+Host *
+  ProxyCommand touch ${connected}
+`
+    writeFileSync(join(dir, 'config'), config)
+    const ssh = ['ssh', '-F', join(dir, 'config')]
+    const ask = (host, mark = 'me@box') => refuseGpuRun(host, { marked: { [mark]: 'it hangs' }, ssh })
+    for (const host of ['box', 'root@box', '127.0.0.1', 'localhost']) {
+      await expect(ask(host), host).rejects.toThrow('it hangs')
+      await expect(ask('box', host), host).rejects.toThrow('it hangs')
+    }
+    await expect(ask('other')).resolves.toBeUndefined()
+    // Not known is not allowed, on either side.
+    await expect(ask('nowhere.invalid')).rejects.toThrow(/cannot tell/)
+    await expect(ask('other', 'nowhere.invalid')).rejects.toThrow(/cannot tell/)
+    await expect(refuseGpuRun('nowhere.invalid', { marked: {}, ssh })).resolves.toBeUndefined()
+    expect(existsSync(connected)).toBe(false)
   })
 })
 
@@ -94,7 +124,9 @@ describe('the run', () => {
       '--force_high_performance_gpu',
     ])
     expect(laptopConfig(cfg, { ...where, gpu: 'amd' }).chromeArgs).toContain('--force_low_power_gpu')
-    expect(() => laptopConfig(cfg, { ...where, gpu: 'intel' })).toThrow(/--gpu/)
+    // The only GPU of its computer: there is nothing to switch to.
+    expect(laptopConfig(cfg, { ...where, gpu: 'intel' }).chromeArgs).toEqual(made.chromeArgs.slice(0, -1))
+    expect(() => laptopConfig(cfg, { ...where, gpu: 'matrox' })).toThrow(/--gpu/)
     expect(() => laptopConfig({ ...cfg, reference: 'r.json' }, { ...where, gpu: 'amd' })).toThrow(/reference/)
   })
 
@@ -163,6 +195,8 @@ describe('the run', () => {
     expect(record.result.state).toBe('ok')
     const cancelled = laptopRecord({ ...run, done: { ...run.done, exit: 1, reason: 'cancelled' } })
     expect(cancelled.result).toMatchObject({ state: 'crash', reason: 'cancelled' })
+    const named = laptopRecord({ ...run, done: { ...run.done, exit: 1, reason: 'no C:\\Users\\Ann B\\x' } })
+    expect(named.result.reason).not.toContain('Ann')
     expect(laptopRecord({ ...run, result: null, done: { ...run.done, exit: 3, reason: 'x' } }).result.state).toBe(
       'wrong-backend',
     )
@@ -207,6 +241,13 @@ describe('the machine of a run', () => {
         { bits: 36, samples: 2, maxTempC: 49 },
       ],
     })
+  })
+
+  it("says when the owner's program had work beside the run", () => {
+    const seen = (...counts) => environment(counts.map((ownerPrograms, t) => ({ t, ownerPrograms }))).ownerPrograms
+    expect(seen(0, 2, 1, 0)).toEqual({ samples: 2, most: 2, firstAtMs: 1 })
+    expect(seen(0, 0)).toEqual({ samples: 0, most: 0, firstAtMs: null })
+    expect(seen(undefined)).toBeNull()
   })
 
   it('says whether the power was another one at the end', () => {
@@ -256,6 +297,7 @@ print(json.dumps([
     [s.over_adapters(use, known, max) for use, known in
      (({(0, 10): 0}, names), ({}, names), ({(0, 10): 5}, {}), ({(0, 11): 5}, names))],
     [first, smi.values['throttle']],
+    s.started_by('ci.exe', {1: (0, 'ci.exe'), 2: (1, 'a.exe'), 3: (2, 'b.exe'), 4: (1, 'c.exe')}),
     [s.profile_of('chrome.exe "--user-data-dir=C:\\\\a b" x'), s.profile_of('chrome.exe C:\\\\a')],
 ]))
 `
@@ -279,6 +321,7 @@ describe.skipIf(process.platform !== 'linux')('the Windows sampler', () => {
       // A read 0 stays; nothing read, no adapter known, and an unknown adapter's value are no 0.
       [0, null, null, null],
       [36, null],
+      2,
       ['C:\\a b', null],
     ])
   })

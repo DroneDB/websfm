@@ -11,7 +11,7 @@
 // left as NaN (nodata).
 
 import { requestedGsd as requestedGsdFor } from './rasterSize.js'
-import { DEM_DEFAULTS } from '../defaults.user.js'
+import { DEM_DEFAULTS, DEM_SCENE_AUTO } from '../defaults.user.js'
 import { MAX_FLOAT64_XYZ_POINTS, posChunks, tooManyPointsMessage } from '../bufferLimit.js'
 import { DEFAULT_BUDGET_BYTES } from '../dense/memBudget.js'
 import { sharedArray, isSharedArray } from '../bigArray.js'
@@ -49,16 +49,25 @@ export const DEM_STAGE_BYTES_PER_POINT = 24
 // And what binning it by block adds in rasterizeDemBlocks: an Int32 block, a Uint32 order.
 export const DEM_BIN_BYTES_PER_POINT = 8
 
-/** The aggregate a DEM takes: the top surface is the DSM's. A grid of some classes only
- *  (the ground of a DTM, a canopy) takes the median of its points. */
-export function demAggregate({ aggregate = DEM_DEFAULTS.aggregate, points = 'all' } = {}) {
-  return aggregate === 'surface' && points !== 'all' ? 'median' : aggregate
+// What 'auto' stands for in a project of `sceneType`.
+const demScene = (sceneType) => DEM_SCENE_AUTO[sceneType] ?? DEM_SCENE_AUTO.aerial
+
+// The aggregate of the grid's own functions where a caller names none.
+const AGGREGATE = demScene().aggregate
+
+/** The aggregate a DEM takes, 'auto' resolved by the project's scene type: the top surface
+ *  is the DSM's. A grid of some classes only (the ground of a DTM, a canopy) takes the
+ *  median of its points. */
+export function demAggregate({ aggregate = DEM_DEFAULTS.aggregate, points = 'all', sceneType } = {}) {
+  const asked = aggregate === 'auto' ? demScene(sceneType).aggregate : aggregate
+  return asked === 'surface' && points !== 'all' ? 'median' : asked
 }
 
-/** Whether a DEM's settings fill the surveyed area: a DSM's, unless the fill is switched
- *  off or its gaps are to be kept (fill method None). */
-export function demFillsArea({ points = 'all', fillArea = DEM_DEFAULTS.fillArea, fillMethod } = {}) {
-  return points === 'all' && !!fillArea && fillMethod !== 'none'
+/** Whether a DEM's settings fill the surveyed area ('on', 'off', or 'auto' by the scene
+ *  type): a DSM's, unless its gaps are to be kept (fill method None). */
+export function demFillsArea({ points = 'all', fillArea = DEM_DEFAULTS.fillArea, fillMethod, sceneType } = {}) {
+  const fill = fillArea === 'auto' ? demScene(sceneType).fillArea : fillArea
+  return points === 'all' && fill === 'on' && fillMethod !== 'none'
 }
 
 // The aggregates that sort the heights of each cell.
@@ -66,7 +75,7 @@ const sorts = (aggregate) => aggregate === 'median' || aggregate === 'surface'
 
 /** The halo, in cells, a block of a tiled DEM is made with: what its core reads of the
  *  cells around it. */
-export function demHalo({ aggregate = DEM_DEFAULTS.aggregate, fillMethod = 'idw', fillRadius = 2 } = {}) {
+export function demHalo({ aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2 } = {}) {
   return (fillMethod !== 'none' ? Math.max(0, fillRadius) : 0) + (aggregate === 'surface' ? SURFACE_REACH : 0)
 }
 
@@ -119,7 +128,7 @@ export function emptyCells(pos, count, geom, { bounds = null, covers = null } = 
 
 /** What one block of a DEM in blocks holds while it is made: its window's planes, the
  *  median's figures for its `points`, and its core, sent to the writer (5 B a cell). */
-export const demBlockBytes = ({ blockSize, halo = 0, points = 0, aggregate = DEM_DEFAULTS.aggregate }) =>
+export const demBlockBytes = ({ blockSize, halo = 0, points = 0, aggregate = AGGREGATE }) =>
   windowBytes((blockSize + 2 * halo) ** 2, points, aggregate) + blockSize * blockSize * 5
 
 /**
@@ -132,7 +141,7 @@ export const demBlockBytes = ({ blockSize, halo = 0, points = 0, aggregate = DEM
  * → { aggregate, filled (the wanted fill is made), needBytes (of that), askedBytes (of
  *     the aggregate and fill asked for) }
  */
-export function planDemGrid({ cells, points, budget, aggregate = DEM_DEFAULTS.aggregate, fill = 0, keptFill = fill }) {
+export function planDemGrid({ cells, points, budget, aggregate = AGGREGATE, fill = 0, keptFill = fill }) {
   const plans = []
   for (const a of sorts(aggregate) ? [aggregate, 'mean'] : [aggregate])
     for (const [bytes, filled] of fill > keptFill
@@ -667,11 +676,7 @@ function sortsBefore(a, b) {
 // the fill read no farther, so the core comes out exactly as from the whole grid.
 // → { data: Float32Array (NaN = nodata), measured (1 where the cell holds a height of its
 //     own points), count (those), filled }
-export function rasterizeWindow(
-  points,
-  geom,
-  { aggregate = DEM_DEFAULTS.aggregate, fillMethod = 'idw', fillRadius = 2 } = {},
-) {
+export function rasterizeWindow(points, geom, { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2 } = {}) {
   const { width, height, gsd, originX, originY } = geom
   const cells = width * height
   const surface = aggregate === 'surface' ? surfaceCells(cells) : null
@@ -854,7 +859,7 @@ export function binDemBlocks(pos, count, geom, opts = {}) {
 //     points landed), count (measured cells), filled, zMin, zMax (Infinity / −Infinity
 //     when empty) }
 export function rasterizeDemBlock(pos, plan, geom, k, opts = {}) {
-  const { aggregate = DEM_DEFAULTS.aggregate, fillMethod = 'idw', fillRadius = 2 } = opts
+  const { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2 } = opts
   const { width: W, height: H, gsd, originX, originY } = geom
   const { nbx, nby, blockSize: B, halo, start, edgeStart, edge, order } = plan
   const { chunks, shift, mask } = posChunks(pos)

@@ -25,6 +25,7 @@ import { lasClassMessage } from '../../../core/products/cloudStyle.js'
 import { t, tx } from '../../../composables/useI18n.js'
 import I18nText from '../../I18nText.vue'
 import { useReconstructionStore } from '../../../stores/useReconstructionStore.js'
+import { useProjectsStore } from '../../../stores/useProjectsStore.js'
 import { demRunSettings } from '../../../core/runSettings.js'
 import { demFillsArea } from '../../../core/products/dem.js'
 
@@ -70,6 +71,10 @@ const dialog = useDialogSettings('dem', {
   crs: props.canGeoreference ? 'project' : DEM_DEFAULTS.crs,
 })
 const settings = dialog.settings
+// The settings with the project's scene type, which their 'auto' values follow.
+const projects = useProjectsStore()
+const scened = computed(() => ({ ...settings.value, sceneType: projects.currentSceneType }))
+const fillsArea = computed(() => demFillsArea(scened.value))
 // A DTM has building- and tree-sized holes where non-ground points were removed,
 // so choosing Ground only turns on the enclosed-gap fill (and All points turns it
 // off again). The checkbox stays the user's after that, and a preset that sets both
@@ -115,7 +120,7 @@ const numbers = computed(() =>
     fillViews: {
       ...R.fillViews,
       label: { key: 'raster.dem.field.fillViews.label' },
-      when: demFillsArea(settings.value),
+      when: fillsArea.value,
     },
   }),
 )
@@ -148,7 +153,7 @@ watch(
       s.sizeBy,
       s.gsd,
       s.longSide,
-      demFillsArea(s),
+      fillsArea.value,
       s.fillViews,
       memoryRuntime.value,
     ])
@@ -179,7 +184,7 @@ const cellUnit = computed(() =>
 const effects = computed(() => {
   const s = activeSource.value
   return withShorts(
-    demEffects(settings.value, {
+    demEffects(scened.value, {
       // A streamed cloud is read from its octree, as finely as the cell size needs.
       source: s && {
         kind: s.kind,
@@ -192,7 +197,7 @@ const effects = computed(() => {
       unit: cellUnit.value,
       frame: frameText(settings.value.crs, { projectCrs: props.projectCrs, hasScale: props.hasScale }),
     }),
-    demShorts(settings.value, {
+    demShorts(scened.value, {
       // A streamed cloud is read from its octree, as finely as the cell size needs.
       source: s && {
         kind: s.kind,
@@ -315,6 +320,7 @@ provideStepLayout('dem')
             ><FieldHelp op="dem" param="aggregate">{{ t('raster.dem.field.aggregate.label') }}</FieldHelp></template
           >
           <select id="dem-agg" v-model="settings.aggregate" class="field-input field-select">
+            <option value="auto">{{ t('raster.dem.field.aggregate.auto') }}</option>
             <option value="surface">{{ t('raster.dem.field.aggregate.surface') }}</option>
             <option value="median">{{ t('raster.dem.field.aggregate.median') }}</option>
             <option value="max">{{ t('raster.dem.field.aggregate.max') }}</option>
@@ -327,26 +333,29 @@ provideStepLayout('dem')
 
     <SettingsStep step="4" :title="t('raster.dem.step.fill')" :effect="effects.fill" :more="2">
       <template v-if="settings.points === 'all'">
-        <SettingsField :hint="t(`raster.dem.field.fillArea.${settings.fillMethod === 'none' ? 'kept' : 'hint'}`)">
+        <SettingsField
+          label-for="dem-fill-area"
+          :hint="t(`raster.dem.field.fillArea.${settings.fillMethod === 'none' ? 'kept' : 'hint'}`)"
+        >
           <template #label>
             <FieldHelp op="dem" param="fillArea" :value="settings.fillArea" :default-value="DEM_DEFAULTS.fillArea">{{
               t('raster.dem.field.fillArea.label')
             }}</FieldHelp>
           </template>
-          <!-- Keeping gaps (fill method None) keeps them: the box shows what the run does. -->
-          <label class="checkbox-row"
-            ><input
-              type="checkbox"
-              class="checkbox"
-              :checked="demFillsArea(settings)"
-              :disabled="settings.fillMethod === 'none'"
-              :title="settings.fillMethod === 'none' ? t('raster.dem.field.fillArea.kept') : null"
-              @change="(e) => (settings.fillArea = e.target.checked)"
-            />
-            {{ t('common.enabled') }}</label
+          <!-- Keeping gaps (fill method None) keeps them: no choice to make then. -->
+          <select
+            id="dem-fill-area"
+            v-model="settings.fillArea"
+            class="field-input field-select"
+            :disabled="settings.fillMethod === 'none'"
+            :title="settings.fillMethod === 'none' ? t('raster.dem.field.fillArea.kept') : null"
           >
+            <option value="auto">{{ t('raster.dem.field.fillArea.auto') }}</option>
+            <option value="on">{{ t('raster.dem.field.fillArea.on') }}</option>
+            <option value="off">{{ t('raster.dem.field.fillArea.off') }}</option>
+          </select>
         </SettingsField>
-        <SettingsField v-if="demFillsArea(settings)" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
+        <SettingsField v-if="fillsArea" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
           <template #label
             ><FieldHelp
               op="dem"
@@ -366,7 +375,7 @@ provideStepLayout('dem')
           />
         </SettingsField>
       </template>
-      <SettingsField v-if="!demFillsArea(settings)" :hint="t('raster.dem.field.fillHoles.hint')">
+      <SettingsField v-if="!fillsArea" :hint="t('raster.dem.field.fillHoles.hint')">
         <template #label>
           <FieldHelp op="dem" param="fillHoles" :value="settings.fillHoles" :default-value="DEM_DEFAULTS.fillHoles">{{
             t('raster.dem.field.fillHoles.label')

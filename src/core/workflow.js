@@ -393,7 +393,12 @@ export const WORKFLOW_BLOCKS = [
       { key: 'sizeBy', label: 'Size by', type: 'select', options: ['gsd', 'px'] },
       { key: 'gsd', label: 'GSD (0 = auto)', type: 'number' },
       { key: 'longSide', label: 'Long side px (0 = auto)', type: 'number' },
-      { key: 'aggregate', label: 'Surface', type: 'select', options: ['surface', 'median', 'max', 'mean', 'min'] },
+      {
+        key: 'aggregate',
+        label: 'Surface',
+        type: 'select',
+        options: ['auto', 'surface', 'median', 'max', 'mean', 'min'],
+      },
       { key: 'replaceMain', label: 'Replace the main DEM', type: 'boolean' },
     ],
     [
@@ -401,7 +406,7 @@ export const WORKFLOW_BLOCKS = [
       // Points ▸ Classes…: the LAS classes the dialog offers (points=classes).
       { key: 'classes', type: 'multi', options: [1, 2, 3, 4, 5, 6] },
       { key: 'extent', type: 'select', options: ['core', 'all'] },
-      { key: 'fillArea', type: 'boolean' },
+      { key: 'fillArea', type: 'select', options: ['auto', 'on', 'off'] },
       { key: 'fillViews', type: 'number' },
       { key: 'fillHoles', type: 'boolean' },
       { key: 'fillMethod', type: 'select', options: ['idw', 'nearest', 'none'] },

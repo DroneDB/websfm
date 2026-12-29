@@ -59,6 +59,7 @@ export default {
       aggregate: {
         label: 'Surface aggregation',
         hint: 'How multiple points in one cell collapse to a single height. A DTM and a grid of classes take the median for Top surface.',
+        auto: 'Auto (top surface; median for an object)',
         surface: 'Top surface (crowns and roof edges whole)',
         median: "Median (the cell's surface)",
         max: 'Max (top surface: roofs, canopy)',
@@ -68,6 +69,9 @@ export default {
       fillArea: {
         label: 'Fill the surveyed area',
         hint: 'Every gap the photos survey is filled from the heights around it; the border follows the photos. Filled cells are recorded as filled.',
+        auto: 'Auto (on; off for an object)',
+        on: 'On',
+        off: 'Off',
         kept: 'Gap interpolation is None, so every gap is kept and the surveyed area is not filled.',
       },
       fillViews: {

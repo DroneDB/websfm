@@ -58,6 +58,7 @@ export default {
       aggregate: {
         label: 'Oberflächenaggregation',
         hint: 'Wie mehrere Punkte in einer Zelle zu einer Höhe zusammenfallen. Ein DTM und ein Raster aus Klassen nehmen statt der oberen Fläche den Median.',
+        auto: 'Automatisch (obere Fläche; Median bei einem Objekt)',
         surface: 'Obere Fläche (Kronen und Dachkanten ganz)',
         median: 'Median (die Oberfläche der Zelle)',
         max: 'Max (obere Oberfläche: Dächer, Kronen)',
@@ -67,6 +68,9 @@ export default {
       fillArea: {
         label: 'Vermessenes Gebiet füllen',
         hint: 'Jede Lücke, die die Fotos vermessen, wird aus den Höhen ringsum gefüllt; der Rand folgt den Fotos. Gefüllte Zellen werden als gefüllt vermerkt.',
+        auto: 'Automatisch (an; aus bei einem Objekt)',
+        on: 'An',
+        off: 'Aus',
         kept: 'Die Lückeninterpolation steht auf „Keine“, daher bleibt jede Lücke, und das vermessene Gebiet wird nicht gefüllt.',
       },
       fillViews: {

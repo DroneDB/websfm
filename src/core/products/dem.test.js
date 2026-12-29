@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  demAggregate,
+  demFillsArea,
   planDemGrid,
   emptyCells,
   rasterizeDem,
@@ -618,5 +620,21 @@ describe('emptyCells', () => {
     const bounds = { minX: 0, minY: 0, maxX: 6, maxY: 10 }
     expect(emptyCells(pos, 4, geom, { bounds })).toBe(98)
     expect(emptyCells(pos, 4, geom, { bounds, covers: (x) => x < 5 })).toBe(48)
+  })
+})
+
+describe("a DEM's Auto settings", () => {
+  it.each([
+    ['aerial', 'surface', true],
+    ['object', 'median', false],
+    [null, 'surface', true],
+  ])('follow the scene type %s', (sceneType, aggregate, fills) => {
+    const settings = { aggregate: 'auto', fillArea: 'auto', sceneType }
+    expect([demAggregate(settings), demFillsArea(settings)]).toEqual([aggregate, fills])
+  })
+
+  it('give way to what the user chooses', () => {
+    const chosen = { aggregate: 'surface', fillArea: 'on', sceneType: 'object' }
+    expect([demAggregate(chosen), demFillsArea(chosen)]).toEqual(['surface', true])
   })
 })

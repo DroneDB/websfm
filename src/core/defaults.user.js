@@ -460,6 +460,15 @@ export const SENTINEL2_DEFAULTS = {
 }
 
 // DEM (core/products/dem.js). Mirrored by DemModal.vue; gsd 0 ⇒ worker auto-suggests.
+// What DEM ▸ Surface aggregation and Fill the surveyed area take at 'auto', by the
+// project's scene type (aerial where it is unknown). An object is scanned from all round:
+// its cells hold several faces and much noise, where the median stays near the surface,
+// and there is no surveyed ground to fill.
+export const DEM_SCENE_AUTO = {
+  aerial: { aggregate: 'surface', fillArea: 'on' },
+  object: { aggregate: 'median', fillArea: 'off' },
+}
+
 export const DEM_DEFAULTS = {
   crs: 'local', // 'local' | 'project'
   // Points ▸ Classes…: LAS codes; high vegetation alone gives the canopy's top surface,
@@ -474,11 +483,11 @@ export const DEM_DEFAULTS = {
   // 'mean' | 'min'. A grid of some classes only takes the median for 'surface'
   // (dem.js demAggregate). Not `max`: in a cell on a slope it takes the cell's upper
   // edge — +14 m on Rachel Glacier's rock at 20 m cells (NMAD 8.2 vs 5.9 m).
-  aggregate: 'surface',
+  aggregate: 'auto',
   // A DSM covers the area its photos survey (core/products/demArea.js): inside the
   // outline of the points and seen by at least `fillViews` photos, every gap filled.
   // Without cameras (an imported cloud), only the gaps the points surround.
-  fillArea: true,
+  fillArea: 'auto',
   fillViews: 2,
   fillMethod: 'idw', // 'none' | 'nearest' | 'idw'
   fillRadius: 2, // IDW hole-fill radius (cells); 0 = none

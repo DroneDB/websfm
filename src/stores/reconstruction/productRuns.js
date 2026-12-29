@@ -208,7 +208,12 @@ export function createProductRuns({
     attributes: classes ? ['classification'] : [],
     wide: true,
   })
-  const generateDem = (settings = {}, onProgress) => {
+  // A DEM's settings with the project's scene type, which its 'auto' values follow
+  // (core/products/dem.js demAggregate, demFillsArea).
+  const sceneSettings = (settings) => ({ ...settings, sceneType: projects.currentSceneType ?? null })
+
+  const generateDem = (given = {}, onProgress) => {
+    const settings = sceneSettings(given)
     const classes = demPointClasses(settings)
     const cloud = (classes ? groundSource.value : demSource.value)?.cloud
     const handedOn = !classes && !!cloud && !regionOf(cloud)
@@ -233,6 +238,15 @@ export function createProductRuns({
       log('DEM: choose at least one class under Points', 'warn', 'Products')
       return
     }
+    const auto = (value) => value == null || value === 'auto'
+    if (!classes && (auto(settings.aggregate) || auto(settings.fillArea)))
+      log(
+        `DEM: Auto → ${demAggregate(settings) === 'median' ? 'the median' : 'the top surface'} of each cell, ` +
+          `${demFillsArea(settings) ? 'the surveyed area filled' : 'no area fill'} ` +
+          `(${settings.sceneType === 'object' ? 'object capture' : 'aerial / mapping'} project)`,
+        'info',
+        'Products',
+      )
     // Single source of truth for "which cloud" — the same getter the modal shows.
     const picked = classes ? groundSource.value : demSource.value
     if (!picked) {
@@ -1273,7 +1287,7 @@ export function createProductRuns({
   // thread: a quarter of the run's on a side, so a sixteenth of its work.
   const SIZE_AREA_SIDE = 128
   async function estimateRasterSize(kind, given = {}) {
-    const settings = stepSettings(given)
+    const settings = stepSettings(kind === 'dem' ? sceneSettings(given) : given)
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     if (kind === 'ortho' && (settings.surface ?? 'dem') === 'dem') {
       const d = dem.value

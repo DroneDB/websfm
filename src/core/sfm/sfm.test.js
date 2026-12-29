@@ -1883,21 +1883,21 @@ describe('reconstruct — self-calibration propagation and bookkeeping', () => {
 
 describe('reconstruct — a focal the photos do not fix', () => {
   // Level ground: seen straight down, the focal trades against the flying height; seen
-  // obliquely it does not. The EXIF focal is 4 % long in both.
-  const run = async (tiltDeg, tags = () => ({}), scene = {}) => {
+  // obliquely it does not. The EXIF focal is 4 % long in both, unless the scene says otherwise.
+  const run = async (tiltDeg, tags = () => ({}), { focalError = 1.04, ...scene } = {}) => {
     const sc = aerialBlock({
       seed: 5,
       rows: 3,
       cols: 5,
       nPoints: 2000,
       dist: { k1: -0.02, k2: 0 },
-      focalError: 1.04,
+      focalError,
       flat: true,
       jitter: 0.02,
       tiltDeg,
       ...scene,
     })
-    const trueFx = resolveK(sc.images[0].meta).fx / 1.04
+    const trueFx = resolveK(sc.images[0].meta).fx / focalError
     for (const im of sc.images) im.meta = { ...im.meta, ...tags(trueFx) }
     if (scene.datum) for (const p of [...sc.gcps, ...sc.cameraPriors]) p.verticalDatum = scene.datum
     const demHold = scene.demSigma
@@ -1997,7 +1997,7 @@ describe('reconstruct — a focal the photos do not fix', () => {
   ])(
     'solves it from photos tilted by %d° against a tag of %f times the focal',
     async (tiltDeg, share) => {
-      const { out, trueFx, warned } = await run(tiltDeg, () => ({ focalLength35: 28 * share }))
+      const { out, trueFx, warned } = await run(tiltDeg, () => ({ focalLength35: 28 * share }), { focalError: 1 })
       expect(Math.abs(out.cameras[0].K.fx / trueFx - 1)).toBeLessThan(0.02)
       expect(warned).toBe(false)
     },

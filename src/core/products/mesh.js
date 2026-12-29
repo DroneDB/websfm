@@ -901,6 +901,19 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const thin = inCell > spacing * 1.01
   const sub = subsampleForMesh(srcPos, srcNrm, thin ? inCell : 0, origin, keep, kept)
   const inCount = sub.pos.length / 3
+  // The solve makes triangles in the leaves the samples fill. Where those are far more than
+  // the area predicts (a noisy object's cloud), Auto's solve is held to the same cap.
+  const solveCap = Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles || 0)
+  if (!fixed && depth > MESH_TUNING.autoDepthRange[0] && inCount * cfg.trianglesPerSample > solveCap) {
+    onLog(
+      `Mesh: at depth ${depth} the cloud fills ${inCount.toLocaleString('en')} leaves, about ` +
+        `${Math.round(inCount * cfg.trianglesPerSample).toLocaleString('en')} triangles to solve, more than ` +
+        `${solveCap.toLocaleString('en')}: one level coarser`,
+      'info',
+      'Products',
+    )
+    return prepareMesh(dense, { ...settings, planDepth: depth - 1 }, onLog)
+  }
   if (thin && inCount < srcCount) {
     onLog(
       `Mesh: subsampled input ${srcCount.toLocaleString('en')} → ${inCount.toLocaleString('en')} points ` +

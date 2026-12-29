@@ -162,7 +162,7 @@ export function makeMeshOps() {
       const own = {
         ...settings,
         memory64,
-        oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
+        oneSolveBytes: Math.min(HEAP64_BYTES, MESH_TUNING.largestSolveBytes, maxSolveBytes),
         threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
         worstCase: worstCase || !!change.planDepth,

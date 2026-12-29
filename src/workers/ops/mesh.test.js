@@ -173,7 +173,7 @@ describe('the solver of a mesh', () => {
   })
 
   it('is chosen from the octree the plan counted, not counted again, a second time too', async () => {
-    Object.assign(load, LARGE)
+    Object.assign(load, octree(240_000, 1_850_000, 196_000_000, [460_000, 55_000_000]))
     const plan = await makeMeshOps().meshPrepare([{ runId: 'r', dense: cloud(), settings }], { emit: () => {} })
     const planned = structuredClone(plan.result.task)
     Object.assign(load, octree(2e4, 1e5, 1e7, [3e4, 3e6]))

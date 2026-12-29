@@ -2516,7 +2516,7 @@ cleanup below is part of the method.
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
-  16 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
+  12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most
   3 GiB with at least 12 leaves of overlap (the trim's support cell is 4 leaves and reaches 2
   cells, plus a cell of rounding). The nodes and entries of each tile are counted too. A tile
@@ -2548,7 +2548,9 @@ cleanup below is part of the method.
   cloud holds about one point per merge cell, so N points at spacing s cover ≈ N·s², or
   N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles (fitted on six meshes,
   0.9–1.4× the real count; never more leaves than points). So the solve of a small block is
-  set by its spacing and that of a large one by the cap.
+  set by its spacing and that of a large one by the cap. A thick, noisy cloud fills far more
+  leaves than its area says, so the cap is checked again on the samples: at 2.4 solved
+  triangles a filled leaf, the depth is lowered while they pass it.
 - **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
   the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),
   quadric edge collapse brings it to that size before it is coloured and textured; open

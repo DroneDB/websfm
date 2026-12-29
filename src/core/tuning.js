@@ -1690,6 +1690,15 @@ export const MESH_TUNING = {
   // fine solve; a surface solved coarse to the same triangle count is several times farther
   // from the true one.
   solveMaxTriangles: 4_000_000,
+  // Solved triangles a filled leaf makes, to hold that cap where a cloud fills far more
+  // leaves than its area says (a noisy object's).
+  //
+  // products/mesh.js prepareMesh: 2.0 to 2.4 on aerial blocks, 3.3 on an object in a noisy
+  // setting.
+  trianglesPerSample: 2.4,
+  // No solve takes a heap larger than this: it is tiled. A tab holds the cloud and the page
+  // beside the heap, and one has crashed beside a solve of 15.5 GiB.
+  largestSolveBytes: 12 * 2 ** 30,
   // The most solves that may follow one another for that fine solve: where the memory budget
   // asks for more, Auto solves at twice the leaf.
   //

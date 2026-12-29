@@ -86,6 +86,13 @@ describe('the memory plan of a mesh', () => {
     ])
   })
 
+  it('is tiles above 12 GiB of heap, however much memory is free', async () => {
+    const { plan } = await prepare({ stepBytes: 64 * GiB, depth: DEPTH + 1, minLeafSpacings: 0.1 })
+    expect(plan.depth).toBe(DEPTH + 1)
+    expect(plan.share.tiling.tiles.length).toBeGreaterThan(1)
+    expect(plan.solveBytes).toBeLessThanOrEqual(12 * GiB)
+  })
+
   it('counts the turns by the working memory, whose tiles alone run side by side', async () => {
     const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns: 8 }
     const free = { stepBytes: 2 * GiB, ...auto }

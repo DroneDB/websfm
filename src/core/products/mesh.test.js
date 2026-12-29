@@ -447,6 +447,20 @@ describe('the size of a mesh', () => {
     expect([Math.min(...xs), Math.max(...xs)]).toEqual([expect.closeTo(0, 3), expect.closeTo(side - 1, 3)])
   })
 
+  // A noisy object's cloud fills far more leaves than its area says: the cap holds by the
+  // leaves filled. A depth set by hand is not touched.
+  it.each([
+    ['a level coarser at a time while the filled leaves pass the cap', {}, 6],
+    ['as asked where the depth is set by hand', { depth: 7 }, 7],
+  ])('solves %s', (_name, more, depth) => {
+    const side = 512
+    const pos = new Float32Array(3 * side * side)
+    for (let i = 0; i < side * side; i++) pos.set([i % side, Math.floor(i / side), 0], 3 * i)
+    const cloud = { count: side * side, pos, nrm: new Float32Array(3 * side * side).fill(1) }
+    const ctx = prepareMesh(cloud, { mergeCell: 1, trianglesPerSample: 1e9, ...more })
+    expect(ctx.depth).toBe(depth)
+  })
+
   it("solves at Auto's leaf up to 4 M triangles, or up to a larger limit, not to the limit itself", () => {
     // 2^13 points a side at spacing 1: two spacings a leaf is depth 12, capped by the solve.
     const basis = { count: 2 ** 26, spacing: 1, extent: 2 ** 13 }

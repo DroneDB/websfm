@@ -242,8 +242,11 @@ describe('filterDepthMaps over saved maps', () => {
     expect(out.flatFill).toMatchObject({ regions: 1, refused: 0 })
     // The ring whose matching window sees the texture is not flat, and stays.
     expect(out.coverage.validPx).toBe(W * H - 30 * 30 + 24 * 24)
-    const off = await run({ flatFill: false })
-    expect(decodePlane('depth', off.depth)[centre]).toBe(0)
-    expect(off.cost).toBeUndefined()
+    // Not in an object capture, and not where it is switched off.
+    for (const settings of [{ sceneType: 'object' }, { flatFill: false }]) {
+      const off = await run(settings)
+      expect(decodePlane('depth', off.depth)[centre]).toBe(0)
+      expect(off.cost).toBeUndefined()
+    }
   })
 })

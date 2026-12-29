@@ -1526,9 +1526,12 @@ export const DENSE_TUNING = {
   windowStep: 1,
   // A large surface with no texture in the photos (a clipped white roof, a painted wall) has
   // no depth. After the cross-view filter, such a region gets the plane that the depths
-  // around it lie on, where they lie on one. Off leaves the region empty.
+  // around it lie on, where they lie on one. Off leaves the region empty. Object captures are
+  // never filled.
   //
-  // core/dense/flatFill.js, run by the depth filter. On a clipped white roof 4,500 m² large,
+  // core/dense/flatFill.js, run by the depth filter. In object captures the other maps agreed
+  // with 9 % of the filled depths (planes on the backdrop, in space they see into), on an
+  // aerial block with 97 %. On a clipped white roof 4,500 m² large,
   // 2 % of the roof had a point without it and all of it with it, within 30 cm of one plane;
   // synthetic roofs painted white, with exact truth, were filled to 4–7 cm, and a sawtooth
   // roof, which is no plane, was refused (2026-12-29).

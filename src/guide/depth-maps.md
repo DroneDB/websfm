@@ -90,8 +90,8 @@ or when more of them see past it than confirm it (a floater). This removes most 
 on sky, foliage, water and silhouettes, in the saved maps themselves.
 
 A large surface with no texture, such as a white roof clipped to white in the photos, has
-no depth after this check. Where the depths around it lie on one plane, it is filled with
-that plane, so the orthophoto, the DEM and the cloud have it. It was not measured: the
+no depth after this check. In an aerial or mapping project, where the depths around it lie
+on one plane, it is filled with that plane, so the orthophoto, the DEM and the cloud have it. It was not measured: the
 dense cloud carries a `synthetic` attribute for the points made only of filled pixels,
 which LAS and LAZ exports write as the synthetic flag. A surface whose edges lie on no
 one plane, such as a sawtooth roof, one bounded on one side only or one cut by the photo's

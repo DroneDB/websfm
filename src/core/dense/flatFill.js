@@ -25,8 +25,11 @@ const MIN_RIM = 50
 // a plane seen almost edge-on, not a surface.
 const REACH = 0.3
 
-/** Whether the depth filter fills flat regions: the run's `flatFill` (bench), else tuning.js. */
-export const flatFillOn = (settings = {}) => boolOpt(settings.flatFill, DENSE_TUNING.flatFill)
+/** Whether the depth filter fills flat regions: the run's `flatFill` (bench), else tuning.js,
+ *  and never in an object capture, whose flat regions are often the backdrop around the
+ *  object: planes fitted there floated in space the other photos saw into. */
+export const flatFillOn = (settings = {}) =>
+  settings.sceneType !== 'object' && boolOpt(settings.flatFill, DENSE_TUNING.flatFill)
 
 // Bytes the fill of one map holds: its planes as read for it (depth 4, colours 3, the stored
 // depth, cost and normals 6) and the search (grey 1, state 1, queue 4, rim marks 4).

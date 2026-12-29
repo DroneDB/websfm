@@ -2113,8 +2113,9 @@ plus an absolute `minNcc` floor.
   that sees something nearer says nothing (an occlusion). With it on every candidate is
   asked about a kept pixel, until enough agree that the rest cannot outvote them, which
   about doubles the filter's time per pixel. It trades a little completeness for accuracy.
-- **Flat regions** (`core/dense/flatFill.js`, `DENSE_TUNING.flatFill`): a surface that is flat
-  in the photos (a clipped roof, a painted wall) has no depth, as no window on it can be
+- **Flat regions** (`core/dense/flatFill.js`, `DENSE_TUNING.flatFill`; not in object captures,
+  where planes fitted to the backdrop floated in space the other photos see into): a surface
+  that is flat in the photos (a clipped roof, a painted wall) has no depth, as no window on it can be
   matched. After a map's filter, each connected region of pixels without depth whose 7×7
   window has a grey standard deviation under 0.5, and of 500 px or more, gets a plane when
   depths lie along at least half of its edge and 80 % of them agree with one plane to 0.3 %

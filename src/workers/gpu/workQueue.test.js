@@ -3,9 +3,9 @@ import { createWorkQueue } from './workQueue.js'
 
 describe('the work a GPU is given ahead', () => {
   // A queue whose GPU does one unit a millisecond, unless a test lets it take longer.
-  const setUp = (limitMs = 100) => {
+  const setUp = (limitMs = 100, options = {}) => {
     let clock = 0
-    const queue = createWorkQueue({ limitMs, now: () => clock })
+    const queue = createWorkQueue({ limitMs, now: () => clock, ...options })
     const entered = []
     const ask = (name, units, options) => {
       const place = queue.enter(units, options)
@@ -113,6 +113,41 @@ describe('the work a GPU is given ahead', () => {
     ask('b', 1)
     ask('c', 1)
     expect(await names()).toEqual(['a', 'b'])
+  })
+
+  it('lets the pieces of a fast GPU grow with care too, in a browser that answers late', async () => {
+    // A thousand units a millisecond, and 100 ms until the browser says so.
+    const { ask, answer, place, wait, queue } = setUp(5000, { careful: true, waitMs: 100 })
+    const pieces = []
+    for (let k = 0; k < 12; k++) {
+      pieces.push(queue.piece(1000))
+      ask(`${k}`, 2 * pieces[k])
+      await place(`${k}`).portion(pieces[k], async () => wait(100 + pieces[k] / 1000))
+      await answer(`${k}`, 100 + pieces[k] / 1000)
+    }
+    expect(pieces.every((units, k) => !k || units >= pieces[k - 1])).toBe(true)
+    expect(pieces.at(-1)).toBeGreaterThan(50_000)
+    // Never above what the GPU does in the time of a piece, nor four times the one before.
+    expect(pieces.at(-1)).toBeLessThanOrEqual(110_000)
+    expect(Math.max(...pieces.slice(1).map((units, k) => units / pieces[k]))).toBeLessThanOrEqual(4)
+  })
+
+  it('learns the speed of each kernel, and has one of them on the GPU at a time', async () => {
+    const { ask, names, answer, place, queue } = setUp()
+    ask('bytes', 80, { of: 'bytes' })
+    await answer('bytes', 80)
+    ask('more bytes', 60, { of: 'bytes' })
+    // Four times as slow, which nobody knows yet: by itself, once the bytes are done.
+    for (const name of ['f1', 'f2', 'f3', 'f4']) ask(name, 20, { of: 'floats' })
+    expect(await names()).toEqual(['bytes', 'more bytes'])
+    await answer('more bytes', 60)
+    expect(await names()).toEqual(['bytes', 'more bytes', 'f1'])
+    expect(place('f1').alone).toBe(true)
+    expect(queue.piece(7, 'floats')).toBe(7)
+    await answer('f1', 80)
+    // The limit of 100 ms is 25 of their units.
+    expect(await names()).toEqual(['bytes', 'more bytes', 'f1', 'f2'])
+    expect([queue.speed('bytes'), queue.speed('floats')]).toEqual([1, 0.25])
   })
 
   it('learns nothing from a call that was not answered', () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   DEPTH_BAND_MARKS,
+  UPLOAD_MARKS,
   LOSS_WINDOW_MS,
   afterLoss,
   depthCallVram,
@@ -67,7 +68,7 @@ describe('the steps under 128 MiB a binding and 256 MiB a buffer', () => {
   // The geometric pass starts from the first pass's normals (12 B a pixel), prior or not.
   it('counts the normals that a pass starts from', () => {
     const bytesOf = (passes) =>
-      (depthCallVram({ ...map, sources: 1, ...passes }).bytes - 8 * DEPTH_BAND_MARKS) / (4000 * 3000)
+      (depthCallVram({ ...map, sources: 1, ...passes }).bytes - 8 * DEPTH_BAND_MARKS - 4 * UPLOAD_MARKS) / (4000 * 3000)
     expect(bytesOf({ prior: false, geom: false })).toBe(45 + 4 + 2)
     expect(bytesOf({ prior: false, geom: true })).toBe(45 + 4 + 12 + 6)
     expect(bytesOf({ prior: true, geom: true })).toBe(45 + 4 + 12 + 16 + 6)

@@ -2,6 +2,7 @@
 // copies from them, and the speeds of an upload and a readback. Worker-only.
 
 import { walkVram } from '../../core/vramProbe.js'
+import { measureQueueWait } from './queueWait.js'
 import { writeBufferChunked } from './upload.js'
 
 const MiB = 2 ** 20
@@ -34,10 +35,7 @@ export async function probeVram(device, { ceilingBytes, limitMs }) {
     await work()
     return performance.now() - from
   }
-  const waits = []
-  await done()
-  for (let i = 0; i < 3; i++) waits.push(await timed(done))
-  const wait = waits.sort((a, b) => a - b)[1]
+  const wait = await measureQueueWait(device)
   if (wait > MAX_WAIT_MS) return UNKNOWN
   const perSecond = (bytes, ms) => (bytes / Math.max(ms - wait, ms / 10, 0.01)) * 1000
 

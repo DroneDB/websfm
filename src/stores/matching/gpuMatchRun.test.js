@@ -498,6 +498,23 @@ describe('createGpuMatchRun', () => {
     expect(onLeftOut).toHaveBeenCalledTimes(1)
   })
 
+  it('hears also of a pair whose work the GPU left out twice', async () => {
+    const log = vi.fn()
+    const leftOutTwice = Object.assign(new Error('left out'), { code: 'gpu-left-out' })
+    const { client } = fakeClient({
+      gpu: (_, n) => {
+        if (n > 1) throw leftOutTwice
+        return { matches: AGREE, count: AGREE.length }
+      },
+    })
+    const onLeftOut = vi.fn()
+    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 1, onLeftOut })
+    for (let k = 0; k < 3; k++) await run.match(D, D, opts())
+    expect(await run.finish()).toMatchObject({ fallbacks: 2 })
+    expect(onLeftOut).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls.filter(([m]) => /left out work/.test(m))).toHaveLength(1)
+  })
+
   it('begins with care on a GPU that was lost, before this run or in it', async () => {
     const care = async (options, lose = false) => {
       const { client } = fakeClient({

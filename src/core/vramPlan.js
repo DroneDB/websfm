@@ -80,6 +80,10 @@ const DEPTH_MAX_SOURCES = 16
 // The bands whose marks a call keeps (depthMapGpu.js), 4 B each and again for the readback: at
 // 30 ms a band, eight minutes of work.
 export const DEPTH_BAND_MARKS = 2 ** 14
+// The uploads whose marks a device keeps (workers/gpu/upload.js), 4 B each. A mark is read by the
+// first work that reads its upload, so it must outlast what is uploaded until then: at 4 MiB an
+// upload, 32 GiB.
+export const UPLOAD_MARKS = 2 ** 13
 
 const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, width, height), 0)
 
@@ -89,7 +93,7 @@ const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, wi
  * and its texel (45 B), 4 B for the view prior (`acmh`), 12 B for normals to start from
  * (`normals`) and 16 B for the planar prior (`prior`); a pixel of a layer: a source's texel
  * and mask (2 B) and, in the geometric pass (`geom`), its depth (4 B). Beside them, the marks
- * of the bands.
+ * of the bands and of the uploads.
  */
 export function depthCallBytes({ pixels, layerPixels, sources, acmh, normals, prior, geom }) {
   const n = Math.min(DEPTH_MAX_SOURCES, Math.max(1, sources))
@@ -100,7 +104,8 @@ export function depthCallBytes({ pixels, layerPixels, sources, acmh, normals, pr
       pixels * (45 + (acmh ? 4 : 0) + (normals ? 12 : 0) + (prior ? 16 : 0)) +
       layerPixels * n * 2 +
       depths +
-      8 * DEPTH_BAND_MARKS,
+      8 * DEPTH_BAND_MARKS +
+      4 * UPLOAD_MARKS,
     bufferBytes: largest,
     bindingBytes: largest,
   }
@@ -162,6 +167,10 @@ export function planDepthVram({ limits = {}, tilePx = 0, holds = () => true, ...
     fitted: past(most.bytes, limits.vramBytes),
   }
 }
+
+/** The code of the error of work that the GPU left out also when asked again (it was no loss of
+ *  the device; workers/gpu/workQueue.js). */
+export const GPU_LEFT_OUT = 'gpu-left-out'
 
 // ── Matching (workers/gpu/matchGpu.js) ──────────────────────────────────────
 

@@ -11,7 +11,9 @@ import { indexPairs } from '../../core/features/descriptorCache.js'
 //     holds staging buffers behind an in-flight compute dispatch;
 //   • a dispatch writes the number of its call into its records, which is all of the kernel
 //     that is played: every record says best 0, scores 0 (match.wgsl `proven`);
-//   • `drop(n)`: the next n submits with work are answered, and nothing of them is done.
+//   • what was written since the last submit belongs to the next one, as in a browser;
+//   • `drop(n)`: the next n submits with work are answered, and nothing of them is done;
+//     `dropUploads(n)`: the same for the next n without work.
 function createFakeDevice() {
   const queueWork = [] // pending compute batches, each with release callbacks
   let liveStaging = 0
@@ -19,7 +21,9 @@ function createFakeDevice() {
   let waitCalls = 0
   let destroyed = 0
   const errors = [] // what the next error scopes answer, in order
-  let dropped = 0
+  let dropped = 0,
+    droppedUploads = 0
+  let writes = [] // of the next submit: the parameters and the marks of uploads
   const submits = [] // the multiply-adds of each submit with work
 
   // The records of one dispatch.
@@ -100,15 +104,18 @@ function createFakeDevice() {
     queue: {
       writeBuffer: (buf, off, data, dataOff = 0, size) => {
         const len = size ?? data.byteLength - dataOff
-        if (buf.usage & GPUBufferUsage.UNIFORM) new Uint8Array(buf.backing).set(new Uint8Array(data), off)
+        if (!(buf.usage & GPUBufferUsage.STORAGE))
+          writes.push(() => new Uint8Array(buf.backing).set(new Uint8Array(data.buffer ?? data), off))
         bumpStaging(len)
       },
       submit: (cmds) => {
         const hasCompute = cmds.some((c) => c?.hasCompute)
+        const cancelled = hasCompute ? dropped > 0 && dropped-- : droppedUploads > 0 && droppedUploads--
+        if (!cancelled) for (const write of writes) write()
+        writes = []
         if (hasCompute) {
           queueWork.push({ waiters: [] })
-          if (dropped > 0) dropped--
-          else submits.push(cmds.flatMap((c) => c.work).reduce((sum, w) => sum + w(), 0))
+          if (!cancelled) submits.push(cmds.flatMap((c) => c.work).reduce((sum, w) => sum + w(), 0))
         } else if (queueWork.length === 0) {
           // Idle queue: DMA finishes before the next upload slice arrives.
           liveStaging = 0
@@ -133,6 +140,7 @@ function createFakeDevice() {
       for (const item of batch) for (const w of item.waiters) w()
     },
     drop: (n) => (dropped = n),
+    dropUploads: (n) => (droppedUploads = n),
     submits,
     hasPendingGpuWork: () => queueWork.length > 0,
     stats: () => ({ liveStaging, peakStaging, waitCalls, destroyed, inQueue: queueWork.length }),
@@ -503,31 +511,45 @@ describe('matchGpu BAR1 staging discipline', () => {
     await beginGpuMatchRun({ runId: 'r-drop', cacheBudgetBytes: 128 * 2 ** 20 })
     await pairOf('r-drop', 'a', 'b', large(), large())
     fakeDevice.drop(submits)
-    // The images go with it: their upload may have been left out as well.
-    expect(await pairOf('r-drop', 'a', 'b', null, null)).toEqual({ needs: ['a', 'b'], unproven: true })
+    // The images are there all the same: the first pair saw them arrive.
+    expect(await pairOf('r-drop', 'a', 'b', null, null)).toMatchObject({ nA: 10_000, unproven: true })
     fakeDevice.drop(submits)
     expect(await pairOf('r-drop', 'a', 'b', large(), large())).toMatchObject({ nA: 10_000, unproven: true })
     expect(await pairOf('r-drop', 'a', 'b', null, null)).not.toHaveProperty('unproven')
     fakeDevice.drop(4)
-    await expect(pairOf('r-drop', 'a', 'b', large(), large())).rejects.toThrow(/left out work of a pair twice/)
+    await expect(pairOf('r-drop', 'a', 'b', large(), large())).rejects.toMatchObject({
+      message: expect.stringMatching(/left out work of a pair twice/),
+      code: 'gpu-left-out',
+    })
     expect(endGpuMatchRun({ runId: 'r-drop' })).toMatchObject({ unproven: 4, retries: 0 })
   })
 
-  it('takes no answer of a call that may have read an upload which was left out', async () => {
+  it.each([
+    ['descriptors', 0],
+    ['norms', 1],
+  ])('takes no answer of a call that read %s which never arrived, and gets them again', async (_, before) => {
     await beginGpuMatchRun({ runId: 'r-suspect', cacheBudgetBytes: 128 * 2 ** 20 })
     const small = () => new Uint8Array(200 * 128)
     await pairOf('r-suspect', 'a', 'b', small(), small())
     const send = (idA, idB, descA, descB) =>
       matchDescriptorsGpu({ runId: 'r-suspect', idA, idB, descA, descB, dim: 128, ratioThreshold: 0.8 })
-    // The first submit is the one that brings `c`; the call after it reads `c` from the cache.
-    fakeDevice.drop(1)
-    const answers = await pumpUntilDone(Promise.all([send('a', 'c', small(), small()), send('b', 'c', small(), null)]))
+    // Of the submits only one upload of `c` is lost: the work of both calls runs, on zeros. The
+    // second call reads `c` from the cache.
+    const { submit } = fakeDevice.queue
+    let uploads = 0
+    fakeDevice.queue.submit = (cmds) => {
+      if (!cmds.length && uploads++ === before) fakeDevice.dropUploads(1)
+      submit(cmds)
+    }
+    const answers = await pumpUntilDone(Promise.all([send('a', 'c', null, small()), send('b', 'c', null, null)]))
     expect(answers).toEqual([
       expect.objectContaining({ nA: 200, unproven: true }),
-      // It is asked for `c` again.
-      expect.objectContaining({ unproven: true }),
+      // From the second try of the first call, which has brought `c` again.
+      expect.objectContaining({ nA: 200, unproven: true }),
     ])
-    endGpuMatchRun({ runId: 'r-suspect' })
+    // The images that did arrive were not sent again, and `c` is there from now on.
+    expect(await pairOf('r-suspect', 'a', 'c', null, null)).not.toHaveProperty('unproven')
+    expect(endGpuMatchRun({ runId: 'r-suspect' })).toMatchObject({ uploads: 4, unproven: 2 })
   })
 
   it.each([
@@ -548,6 +570,41 @@ describe('matchGpu BAR1 staging discipline', () => {
     expect(fakeDevice.stats().inQueue).toBe(1)
     await pumpUntilDone(three)
     endGpuMatchRun({ runId: 'r-careful' })
+  })
+
+  it('grows the pieces of a fast GPU with care, in a browser that answers after 100 ms', async () => {
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      const { queue } = fakeDevice
+      const wait = queue.onSubmittedWorkDone
+      queue.onSubmittedWorkDone = () => {
+        const done = wait()
+        clock += 100
+        fakeDevice.stepGpu()
+        return done
+      }
+      await beginGpuMatchRun({ runId: 'r-late', cacheBudgetBytes: 128 * 2 ** 20, careful: true })
+      const chunks = []
+      for (let k = 0; k < 4; k++) {
+        const pair = matchDescriptorsGpu({
+          ...{ runId: 'r-late', idA: 'a', idB: 'b', descA: k ? null : large(), descB: k ? null : large() },
+          ...{ dim: 128, ratioThreshold: 0.8 },
+        }).then((res) => chunks.push(res.chunks))
+        while (chunks.length === k) {
+          await new Promise((next) => setTimeout(next, 0))
+          if (!fakeDevice.hasPendingGpuWork()) continue
+          clock += 100
+          fakeDevice.stepGpu()
+        }
+        await pair
+      }
+      expect(chunks[0]).toBeGreaterThan(20)
+      expect(chunks.at(-1)).toBeLessThanOrEqual(2)
+      endGpuMatchRun({ runId: 'r-late' })
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it('gives a slow GPU no more than it does in some seconds, and learns that from its first dispatch', async () => {

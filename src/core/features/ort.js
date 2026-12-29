@@ -134,8 +134,11 @@ export async function createSession(model, opts = {}, onLog, backendOverride) {
 // A driver can cancel work of the GPU without an error (workers/gpu/workQueue.js), and the
 // runtime then reads back what the buffers held: zeros, where they are new. No model here
 // answers with nothing but zeros, so such a run fails as any other on the GPU, and its caller
-// goes on as it does then. What an earlier run left in a buffer that is used again is not
-// seen by this, nor an answer that stays on the GPU.
+// goes on as it does then. This does not see everything: not what an earlier run left in a
+// buffer that is used again, not an answer that stays on the GPU, and not one of length 0. A
+// model that lists what it found (LightGlue's matches, a detector's points) gives that when it
+// found nothing, and probably also when its scores were never computed, and nothing in the
+// answer tells the two apart.
 function refuseEmptyAnswers(session) {
   const run = session.run.bind(session)
   session.run = async (...args) => {

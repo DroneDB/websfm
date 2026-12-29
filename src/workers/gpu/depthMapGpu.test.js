@@ -21,6 +21,7 @@ const { computeDepthMapGPU, keepSourcePlanes, watchRetries } = await import('./d
 const { depthMapOnBackend } = await import('../ops/depthBackend.js')
 const { createDepthVram } = await import('../ops/depthVram.js')
 const { DENSE_TUNING } = await import('../../core/tuning.js')
+const { UPLOAD_MARKS } = await import('../../core/vramPlan.js')
 
 describe('computeDepthMapGPU without a device', () => {
   it('throws, so the map falls back to the CPU instead of being skipped', async () => {
@@ -60,11 +61,25 @@ describe('computeDepthMapGPU called again before it is done', () => {
 // A device that runs a whole call. Passes are under way until something waits for the
 // queue; `staged` counts the bytes uploaded meanwhile (upload.js). Readbacks answer at
 // once, or with `hold` when `answer()` says so. `slow` is the ms the clock moves in a wait for finished work, the browser's
-// fixed wait: Firefox answers late. Of what a call computes only the marks of its bands are
-// played; `drop` counts the submits with a pass
-// that are answered and not done.
+// fixed wait: Firefox answers late. Of what a call computes only the marks of its bands and
+// uploads are played. What was written since the last submit belongs to the next one, and
+// `drops(submit)` says which are answered and not done: { pass, n: how many came before of those
+// with a pass, or without }. A new buffer has the bytes of a destroyed one of its size.
 function fakeState({ slow = 0 } = {}) {
-  const fake = { hold: false, busy: false, staged: 0, failing: null, calls: 0, widest: 0, held: 0, most: 0, drop: 0 }
+  const fake = {
+    hold: false,
+    busy: false,
+    staged: 0,
+    failing: null,
+    calls: 0,
+    widest: 0,
+    held: 0,
+    most: 0,
+    drops: () => false,
+  }
+  const free = new Map() // size → the bytes of the destroyed buffers, the first one first
+  const submits = { pass: 0, other: 0 }
+  let writes = []
   const pending = [] // the readbacks not answered
   // What the textures and buffers not destroyed take, and the most it was.
   const hold = (bytes) => {
@@ -101,9 +116,13 @@ function fakeState({ slow = 0 } = {}) {
     },
     createBuffer: ({ size }) => ({
       get bytes() {
-        return (this.held ??= new ArrayBuffer(size))
+        return (this.held ??= free.get(size)?.shift() ?? new ArrayBuffer(size))
       },
-      destroy: hold(size),
+      release: hold(size),
+      destroy() {
+        this.release()
+        free.set(size, [...(free.get(size) ?? []), this.bytes])
+      },
       unmap() {},
       getMappedRange() {
         return this.bytes
@@ -134,14 +153,18 @@ function fakeState({ slow = 0 } = {}) {
     },
     queue: {
       writeBuffer: (to, at, data, _from, size) => {
-        if (data instanceof ArrayBuffer) new Uint8Array(to.bytes).set(new Uint8Array(data), at)
+        // The parameters, given whole, and the marks of uploads.
+        if (size === undefined) writes.push(() => new Uint8Array(to.bytes).set(new Uint8Array(data.buffer ?? data), at))
         upload(size ?? data.byteLength)
       },
       writeTexture: (_to, _data, layout, size) => upload(layout.bytesPerRow * size.height),
       submit: (buffers) => {
         const compute = buffers.some((b) => b.compute)
         if (compute) fake.busy = true
-        if (compute && fake.drop > 0) return void fake.drop--
+        const all = writes
+        writes = []
+        if (fake.drops({ pass: compute, n: submits[compute ? 'pass' : 'other']++ })) return
+        for (const write of all) write()
         for (const { copies } of buffers) for (const copy of copies ?? []) copy()
       },
       onSubmittedWorkDone: async () => {
@@ -344,7 +367,7 @@ describe('computeDepthMapGPU with a device that answers', () => {
     const { vram, mapOf } = depthRun({ vramBytes: mib * 2 ** 20, sources, depths: [8, 24], geom })
     expect(vram.tilePx).toBe(512)
     expect((await mapOf(1)).dm.depth).toHaveLength(width * height)
-    expect(fake.held).toBe(0)
+    expect(fake.held).toBe(4 * UPLOAD_MARKS) // the device's
     expect(vram.bytes).toBeLessThanOrEqual(mib * 2 ** 20)
     expect(fake.most).toBeLessThanOrEqual(vram.bytes + 2 ** 12) // the few hundred bytes of the parameters
     // The estimate is of use: not far from what was held.
@@ -377,17 +400,48 @@ describe('computeDepthMapGPU with a device that answers', () => {
     expect(error.deviceLost).toBe(true)
   })
 
-  it.each([0, 3])('gives no map of which the driver left out a band (after %i)', async (before) => {
-    const fake = fakeState()
-    ensureDevice.mockResolvedValue(fake.state)
-    const submit = fake.state.device.queue.submit
-    let passes = 0
-    fake.state.device.queue.submit = (buffers) => {
-      if (buffers.some((b) => b.compute) && passes++ === before) fake.drop = 1
-      submit(buffers)
+  // Each submit of a map in turn is left out, after `maps` whole ones: first those of its bands,
+  // then those that bring what it reads. The buffers of the map before are used again.
+  it.each([
+    ['the first map', 0, true],
+    ['a map after another one', 1, true],
+    ['the first map', 0, false],
+    ['a map after another one', 1, false],
+  ])('gives no map of which the driver left out a submit: %s (pass: %s)', async (_, maps, pass) => {
+    const run = async (lost) => {
+      const fake = fakeState()
+      ensureDevice.mockResolvedValue(fake.state)
+      for (let k = 0; k < maps; k++) await call()
+      let of = 0
+      fake.drops = (submit) => submit.pass === pass && of++ === lost
+      const result = await call().then(
+        (map) => map.depth.length,
+        (error) => error.message,
+      )
+      return { of, result }
     }
-    await expect(call()).rejects.toThrow(/left out a part of a depth map/)
-    expect((await call()).depth).toHaveLength(64 * 64)
+    const { of } = await run(-1)
+    expect(of).toBeGreaterThan(3)
+    for (let lost = 0; lost < of; lost++) expect((await run(lost)).result).toMatch(/left out a part of a depth map/)
+  })
+
+  it('makes a map again that read a kept plane which never arrived, or a copy of it', async () => {
+    let of = 1
+    for (let lost = 0; lost < of; lost++) {
+      const fake = fakeState()
+      ensureDevice.mockResolvedValue(fake.state)
+      keepSourcePlanes(1e6)
+      const told = vi.fn()
+      watchRetries(told)
+      let first = 0 // the submits without a pass until the call is made again
+      fake.drops = ({ pass, n }) => !pass && (told.mock.calls.length || first++, n === lost)
+      expect((await call()).depth).toHaveLength(64 * 64)
+      watchRetries(null)
+      expect(told.mock.calls.map(([e]) => e.message)).toEqual([expect.stringMatching(/left out a part/)])
+      expect(fake.calls).toBe(2)
+      of = first
+    }
+    expect(of).toBeGreaterThan(3)
   })
 
   it('fails a call that was alone and had no planes kept', async () => {

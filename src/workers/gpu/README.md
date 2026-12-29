@@ -19,7 +19,9 @@ everything here touches
 
 - A driver can cancel queued work without an error (`workQueue.js` names one that does after
   20 s), so results show that they were computed: a number of the call in every record of the
-  matcher, of each band of a depth map, and of each view of the texture. The matcher gives the
+  matcher, of each band of a depth map, and of each view of the texture. An upload is such work
+  too: each writes a mark (`upload.js`), which the first pair, map or view that reads the upload
+  checks. No number is used twice, as a new buffer can hold what an old one left. The matcher gives the
   GPU at most 5 s of work ahead, in pieces of 0.2 s, and one piece at a time after a loss. That
   protects the computer too: a driver resets a GPU that was flooded, and a failed reset can hang
   the machine. So the marks are proven with a fake device only: never provoke this on a real one.
@@ -72,14 +74,17 @@ Drop-in for the WASM `match_descriptors`, selected by the same "Use GPU" setting
   own device and its own copy of the per-run descriptor cache (by image uuid; full,
   it drops what the run's pair list uses furthest ahead, `evictionVictim` of the page's
   cache; a miss answers `{ needs }` and the caller resends). Cached calls interleave
-  without awaiting from cache lookup to the last `submit`; uncached uploads larger
-  than one 4 MiB staging slice drain the queue first (`upload.js`).
+  without awaiting from cache lookup to the last `submit`, but for a call that has the
+  GPU for itself, which may wait between its chunks (`workQueue.js`); uncached uploads
+  larger than one 4 MiB staging slice drain the queue first (`upload.js`).
 - **One set of working buffers a run** (row results, column partials, column
   results), however many pairs are in flight: the queue runs a call's submits,
   and the copy of its results into its own readback buffer, before the next
   call's. They count against the cache's budget.
-- Pairs are split into row-block chunks of ≤ 2³³ multiply-adds per dispatch to
-  stay far from the OS GPU watchdog.
+- Pairs are split into row-block chunks of about 0.2 s by the measured speed of the
+  kernel, and of ≤ 2³³ multiply-adds, to stay far from the OS GPU watchdog. The bytes'
+  and the floats' kernel each have a speed of their own and are not on the GPU at once, so a
+  project with both kinds of descriptors empties the queue where the pairs change kind.
 - The store-side router (`stores/matching/gpuMatchRun.js`) validates the first
   full and first subset-gate match of each run against WASM, moves the run to
   WASM on a failed check, and falls back per pair on any error (the worker tries a
@@ -170,7 +175,8 @@ WGSL runs only in a browser with WebGPU — Vitest/`tsc` can't exercise it.
   change, since a hardware sampler rounds differently.
 - **Matcher**: `tests/bench/gpuMatchCheck.js` holds planted pairs that the kernel must match
   as the WASM crate does, stored bytes to the last distance, with the packed dot product
-  and with its shifts, the last of them all at once and in several chunks.
+  and with its shifts, the last of them in several chunks and those of a kernel all at once
+  (unless they are more than the GPU does in some seconds).
   `tests/browser/gpu-match.spec.js` runs them on SwiftShader in the
   browser suite; `node scripts/bench/checks/gpu-match-check.mjs` runs the same cases, the
   large ones too, on this machine's GPU (`--firefox` in Firefox).

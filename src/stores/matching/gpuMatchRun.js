@@ -1,7 +1,7 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
-import { afterLoss } from '../../core/vramPlan.js'
+import { GPU_LEFT_OUT, afterLoss } from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
@@ -18,7 +18,7 @@ import { formatBytes } from '../../core/formatBytes.js'
 //     check before matching on held every run's GPU for a full WASM match, ~4 s.)
 //   • WORK LEFT OUT. A driver can cancel GPU work without a word. Such a pair is found by its
 //     records (workers/gpu/matchGpu.js) and matched again there, by itself; the first is
-//     logged. A second time is an error of the pair.
+//     logged. A second time is an error of the pair, and heard of like the first.
 //   • PER-PAIR FALLBACK. Any GPU error answers that pair on WASM; the first error is
 //     logged, later ones are counted into the end-of-run summary. A CANCELLED run is
 //     the exception: Cancel hard-terminates the pool, so every in-flight GPU call
@@ -315,18 +315,19 @@ export async function createGpuMatchRun({
     return again
   }
 
-  // An answer that the GPU had to be asked for twice.
-  const heard = (answer) => {
-    if (!answer?.unproven) return answer
+  // A pair that the GPU had to be asked for twice.
+  const noteLeftOut = () => {
     careful = true
-    if (!unproven++) {
-      onLeftOut()
-      logFailure(
-        'The GPU left out work of a pair and reported no error (its driver may have cancelled it): the pair is ' +
-          'matched again by itself, and the GPU gets one piece of work at a time from here on. Later ones are ' +
-          'counted, not logged',
-      )
-    }
+    if (unproven++) return
+    onLeftOut()
+    logFailure(
+      'The GPU left out work of a pair and reported no error (its driver may have cancelled it): the pair is ' +
+        'matched again by itself, and the GPU gets one piece of work at a time from here on. Later ones are ' +
+        'counted, not logged',
+    )
+  }
+  const heard = (answer) => {
+    if (answer?.unproven) noteLeftOut()
     return answer
   }
 
@@ -464,6 +465,7 @@ export async function createGpuMatchRun({
         }
       } catch (err) {
         checkCancel()
+        if (err?.code === GPU_LEFT_OUT) noteLeftOut()
         fallbacks++
         errorsInARow++
         const msg = err?.message ?? String(err)

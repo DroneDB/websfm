@@ -510,6 +510,13 @@ export const REFERENCES = {
     venue: 'Software, Zenodo',
     doi: '10.5281/zenodo.4809697',
   },
+  facciolo2017: {
+    authors: ['Gabriele Facciolo', 'Carlo de Franchis', 'Enric Meinhardt-Llopis'],
+    year: 2017,
+    title: 'Automatic 3D reconstruction from multi-date satellite images',
+    venue: 'IEEE Conference on Computer Vision and Pattern Recognition Workshops, 1542–1551',
+    doi: '10.1109/CVPRW.2017.198',
+  },
   shepard1968: {
     authors: ['Donald Shepard'],
     year: 1968,

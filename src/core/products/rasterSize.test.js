@@ -109,7 +109,7 @@ describe('the DEM grid the readout shows is the one the run builds', () => {
 describe('ortho Auto from the photos', () => {
   const { orthoAutoPhotoPx, orthoAutoMaxSide } = RASTER_TUNING
   it('takes a cell of orthoAutoPhotoPx photo pixels, finer than the surface', () => {
-    const f = orthoGridFor(surface(2000, 1000, 0.05), { photoGsd: 0.005 })
+    const f = orthoGridFor(surface(1000, 500, 0.05), { photoGsd: 0.005 })
     expect(f.auto).toBe('photos')
     expect(f.geom.gsd).toBeCloseTo(orthoAutoPhotoPx * 0.005, 12)
     expect(f.want).toBe(0)

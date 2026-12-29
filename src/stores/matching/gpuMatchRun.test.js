@@ -485,6 +485,51 @@ describe('createGpuMatchRun', () => {
     expect(rec.disabledReason ?? null).toBeNull()
   })
 
+  it('says once that the GPU left work out, and takes the answer it gave when asked again', async () => {
+    const log = vi.fn()
+    const { client } = fakeClient({ gpu: () => ({ matches: AGREE, count: AGREE.length, unproven: true }) })
+    const onLeftOut = vi.fn()
+    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 1, onLeftOut })
+    for (let k = 0; k < 3; k++) expect((await run.match(D, D, opts())).onGpu).toBe(true)
+    const rec = await run.finish()
+    expect(rec).toMatchObject({ backend: 'gpu', fallbacks: 0 })
+    expect(log.mock.calls.filter(([m, level]) => /left out work/.test(m) && level === 'warn')).toHaveLength(1)
+    expect(log.mock.calls.at(-1)[0]).toMatch(/3 pairs matched again/)
+    expect(onLeftOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('hears also of a pair whose work the GPU left out twice', async () => {
+    const log = vi.fn()
+    const leftOutTwice = Object.assign(new Error('left out'), { code: 'gpu-left-out' })
+    const { client } = fakeClient({
+      gpu: (_, n) => {
+        if (n > 1) throw leftOutTwice
+        return { matches: AGREE, count: AGREE.length }
+      },
+    })
+    const onLeftOut = vi.fn()
+    const run = await createGpuMatchRun({ client, log, cacheBudgetBytes: 1, onLeftOut })
+    for (let k = 0; k < 3; k++) await run.match(D, D, opts())
+    expect(await run.finish()).toMatchObject({ fallbacks: 2 })
+    expect(onLeftOut).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls.filter(([m]) => /left out work/.test(m))).toHaveLength(1)
+  })
+
+  it('begins with care on a GPU that was lost, before this run or in it', async () => {
+    const care = async (options, lose = false) => {
+      const { client } = fakeClient({
+        gpu: (_, n) => (lose && n === 1 ? { lost: 'gone' } : { matches: AGREE, count: AGREE.length }),
+      })
+      const run = await createGpuMatchRun({ client, log: () => {}, cacheBudgetBytes: 1, ...options })
+      await run.match(D, D, opts())
+      return client.begin.mock.calls.map(([o]) => !!o.careful)
+    }
+    expect(await care({})).toEqual([false])
+    expect(await care({ careful: true })).toEqual([true])
+    expect(await care({ lostGpu: { vramLimit: 2 ** 30 } })).toEqual([true])
+    expect(await care({}, true)).toEqual([false, true])
+  })
+
   it('falls back per pair on a GPU error and logs only the first', async () => {
     const log = vi.fn()
     const { client } = fakeClient({

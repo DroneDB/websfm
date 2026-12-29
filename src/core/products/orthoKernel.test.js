@@ -57,7 +57,8 @@ const surface = {
   data: Float32Array.from({ length: W * H }, (_, i) => {
     const x = -10 + ((i % W) + 0.5) * 0.125,
       y = 7.5 - (Math.floor(i / W) + 0.5) * 0.125
-    return slope(x, y)
+    // a block no depth map holds: its cells are taken from views that fail the depth test
+    return slope(x, y) + (x > 1 && x < 4 && y > -2 && y < 1 ? 3 : 0)
   }),
   mask: Uint8Array.from({ length: W * H }, (_, i) => (i % 97 === 5 ? 0 : 1)),
 }
@@ -118,15 +119,15 @@ const multiband = {
 }
 const feathered = { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 4 }
 
-async function run(opts, hooks, toSfm = (p) => p) {
+async function run(opts, hooks, toSfm = (p) => p, views = maps) {
   const geom = resampledGeometry(surface, 0)
   const rgba = new Uint8ClampedArray(W * H * 4),
     labels = new Uint16Array(W * H)
   const res = await orthorectifyTiled(
     surface,
     geom,
-    maps,
-    async (i) => maps[i],
+    views,
+    async (i) => views[i],
     toSfm,
     { fillRadius: 0, mapsResident: true, blockSize: 64, depthTolRel: 0.02, photoMost: 2 ** 20, ...opts },
     {
@@ -140,7 +141,14 @@ async function run(opts, hooks, toSfm = (p) => p) {
       },
     },
   )
-  return { rgba, labels, covered: res.covered, stats: res.stats, kernelFallbacks: res.kernelFallbacks }
+  return {
+    rgba,
+    labels,
+    covered: res.covered,
+    stats: res.stats,
+    kernelFallbacks: res.kernelFallbacks,
+    top: res.mosaic?.balance?.highlightTop,
+  }
 }
 
 let kernel
@@ -167,16 +175,23 @@ function watched() {
   return { spy, answers }
 }
 
-async function same(opts, lens, toSfm) {
-  const hooks = { loadImage: loadImage(lens) }
-  const js = await run(opts, hooks, toSfm)
+// One photo shot dark but for some bright pixels: matching it to the others carries
+// those past white.
+const oneDark = (lens) => async (mi, m) => {
+  const photo = await loadImage(lens)(mi, m)
+  return mi ? photo : { ...photo, data: photo.data.map((v, i) => (Math.floor(i / 3) % 5 ? v * 0.3 : v)) }
+}
+
+async function same(opts, lens, toSfm, load = loadImage, views = maps) {
+  const hooks = { loadImage: load(lens) }
+  const js = await run(opts, hooks, toSfm, views)
   const { spy, answers } = watched()
-  const wasm = await run(opts, { ...hooks, kernel: spy }, toSfm)
+  const wasm = await run(opts, { ...hooks, kernel: spy }, toSfm, views)
   expect(js.covered).toBeGreaterThan(0.8 * W * H)
   expect(Buffer.from(wasm.labels.buffer).equals(Buffer.from(js.labels.buffer))).toBe(true)
   expect(Buffer.from(wasm.rgba).equals(Buffer.from(js.rgba))).toBe(true)
   expect(wasm.stats).toEqual(js.stats)
-  return { ...answers, handedBack: wasm.kernelFallbacks }
+  return { ...answers, handedBack: wasm.kernelFallbacks, top: js.top, covered: js.covered }
 }
 
 const all = (answers, names) => Object.fromEntries(names.map((n) => [n, [...(answers[n] ?? [])]]))
@@ -190,8 +205,23 @@ describe('the orthophoto kernels', () => {
     expect(answers.handedBack).toEqual({})
   })
 
+  it('give them with masked photos, which colour nothing they fail the depth test for', async () => {
+    const masked = maps.map((m) => ({ ...m, masked: true }))
+    const answers = await same(multiband, LENSES['the scales alone'], undefined, loadImage, masked)
+    expect(all(answers, PASSES)).toEqual(ran(PASSES))
+    // The block no depth map holds stays empty, which an unmasked photo would colour.
+    const open = await same(multiband, LENSES['the scales alone'])
+    expect(answers.covered).toBeLessThan(open.covered)
+  })
+
   it('give them in a frame with no exact affine, by the tiles', async () => {
     const answers = await same(multiband, LENSES['a Brown lens with its frame terms'], curved)
+    expect(all(answers, PASSES)).toEqual(ran(PASSES))
+  })
+
+  it('give them with the highlights compressed, where matching the exposures passes white', async () => {
+    const answers = await same(multiband, LENSES['the scales alone'], undefined, oneDark)
+    expect(answers.top).toBeGreaterThan(1)
     expect(all(answers, PASSES)).toEqual(ran(PASSES))
   })
 

@@ -4,6 +4,9 @@ import { disabledUuids } from '../../core/imageEnabled.js'
 import {
   stageDemPoints,
   demBlockBytes,
+  demHalo,
+  demAggregate,
+  demFillsArea,
   coreExtent,
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
@@ -11,6 +14,7 @@ import {
 import { MAX_FLOAT64_XYZ_POINTS } from '../../core/bufferLimit.js'
 import { lodWait, readPieces } from './cloudLod.js'
 import { demGridFor, orthoGridFor, orthoDemSurface } from '../../core/products/rasterSize.js'
+import { surveyArea } from '../../core/products/demArea.js'
 import { gridGeometry } from '../../core/products/surface.js'
 import { frameFromSpec } from '../../core/products/frameSpec.js'
 import { photoGsd } from '../../core/products/photoGsd.js'
@@ -139,7 +143,7 @@ export function createProductRuns({
   // `blocks`: the grid is past one plane, so the points are also listed by block, beside
   // one block being made (demGridInBlocks).
   const DEM_POINT_BYTES = DEM_STAGE_BYTES_PER_POINT + DEM_BIN_BYTES_PER_POINT
-  const DEM_ONE_BLOCK_BYTES = demBlockBytes({ blockSize: 2048, halo: 2 })
+  const DEM_ONE_BLOCK_BYTES = demBlockBytes({ blockSize: 2048, halo: demHalo() })
   function demStagePlan(src, settings, classified, blocks = false) {
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     const stageBytes = blocks
@@ -204,7 +208,12 @@ export function createProductRuns({
     attributes: classes ? ['classification'] : [],
     wide: true,
   })
-  const generateDem = (settings = {}, onProgress) => {
+  // A DEM's settings with the project's scene type, which its 'auto' values follow
+  // (core/products/dem.js demAggregate, demFillsArea).
+  const sceneSettings = (settings) => ({ ...settings, sceneType: projects.currentSceneType ?? null })
+
+  const generateDem = (given = {}, onProgress) => {
+    const settings = sceneSettings(given)
     const classes = demPointClasses(settings)
     const cloud = (classes ? groundSource.value : demSource.value)?.cloud
     const handedOn = !classes && !!cloud && !regionOf(cloud)
@@ -229,6 +238,15 @@ export function createProductRuns({
       log('DEM: choose at least one class under Points', 'warn', 'Products')
       return
     }
+    const auto = (value) => value == null || value === 'auto'
+    if (!classes && (auto(settings.aggregate) || auto(settings.fillArea)))
+      log(
+        `DEM: Auto → ${demAggregate(settings) === 'median' ? 'the median' : 'the top surface'} of each cell, ` +
+          `${demFillsArea(settings) ? 'the surveyed area filled' : 'no area fill'} ` +
+          `(${settings.sceneType === 'object' ? 'object capture' : 'aerial / mapping'} project)`,
+        'info',
+        'Products',
+      )
     // Single source of truth for "which cloud" — the same getter the modal shows.
     const picked = classes ? groundSource.value : demSource.value
     if (!picked) {
@@ -294,6 +312,23 @@ export function createProductRuns({
     )
   }
 
+  // The model's cameras as a product run reads them: pose, intrinsics, image size and
+  // whether the photo surveys the site. A disabled one does not, but still gives the
+  // local frame its up: disabling a photo must not turn the model.
+  function productCameras(sparse) {
+    const off = disabledUuids(images.value)
+    const sizes = new Map(images.value.map((im) => [im.uuid, im.meta]))
+    return [...(sparse?.cameras ?? new Map()).entries()].map(([uuid, cam]) => ({
+      uuid,
+      R: cam.R.map((r) => [...r]),
+      t: [...cam.t],
+      K: { ...cam.K },
+      width: sizes.get(uuid)?.width ?? null,
+      height: sizes.get(uuid)?.height ?? null,
+      surveys: !off.has(uuid),
+    }))
+  }
+
   // The Region that cuts a source's points: none for an imported cloud, in its own frame.
   const regionOf = (src) => (src.imported ? null : activeRegion())
 
@@ -331,12 +366,15 @@ export function createProductRuns({
       if (!own) step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
         // From the octree (core/lod): down to half the cell size when one is set (finer
-        // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
+        // levels add nothing to a median), within maxPoints (demStagePlan), the ground
         // class for a DTM, the region as the read box. The cell size
         // is in the output frame's units and the octree in the model's: a georeferenced
         // 10 m DEM of a TMA block (scale 3,339 m a unit) read 8,270 of 60 M points.
         const unitsPerModel = frameSpec?.scale > 0 ? frameSpec.scale : 1
-        const minSpacing = settings.gsd > 0 ? settings.gsd / 2 / unitsPerModel : 0
+        // The top surface is a share of a cell's points: it reads every level the budget
+        // holds, and then gives what the points in memory give, bit for bit.
+        const minSpacing =
+          settings.gsd > 0 && demAggregate(settings) !== 'surface' ? settings.gsd / 2 / unitsPerModel : 0
         const { cloud: flat, plan } = await extractCloudPoints(
           src,
           {
@@ -417,12 +455,7 @@ export function createProductRuns({
         throw new Error(r ? `no ${what} point lies inside the region` : `the cloud has no ${what} points`)
       if (r && !staged.count) throw new Error('no point of the source lies inside the region')
       const points = { pos: staged.pos, count: staged.count }
-      const cameras = [...(sparse?.cameras ?? new Map()).entries()].map(([uuid, cam]) => ({
-        uuid,
-        R: cam.R.map((r) => [...r]),
-        t: [...cam.t],
-        K: { ...cam.K },
-      }))
+      const cameras = productCameras(sparse)
       // Fresh workers: idle ones keep their last run's garbage charged to the tab's
       // shared buffer pool (computeClient releaseIdleWorkers).
       releaseIdleWorkers()
@@ -430,6 +463,9 @@ export function createProductRuns({
         {
           points,
           cameras,
+          // An imported cloud has its own frame: no photo of this project surveys it.
+          imported: !!src.imported,
+          region: r ? regionCopy(r) : null,
           frame: frameSpec,
           settings: {
             ...settings,
@@ -461,7 +497,9 @@ export function createProductRuns({
           // The cloud it was built from: Show information, and what makes it outdated.
           source: { id: src.id ?? null, name: source.name ?? null, kind: source.kind },
           ...(src.id ? { basedOn: [stampOf(src)] } : {}),
-          // How gaps were filled, for the Quality Report's methods (core/help/methodsUsed.js).
+          // How heights were taken and gaps filled, for the Quality Report's methods
+          // (core/help/methodsUsed.js).
+          aggregate: grid.aggregate ?? null,
           fillMethod: settings.fillMethod ?? DEM_DEFAULTS.fillMethod,
           frameStamp: frameStampOf(resolved),
           // Heights are in the georeference's vertical datum (georeferencing.js).
@@ -786,10 +824,13 @@ export function createProductRuns({
   ) {
     reconStatus.value = 'running'
     try {
+      // A masked photo colours only what it passes the depth test for.
+      const masked = (m) => !!imgByUuid.get(m.uuid)?.mask
       const mapsPayload = streamed
-        ? maps
+        ? maps.map((m) => ({ ...m, masked: masked(m) }))
         : maps.map((m) => ({
             uuid: m.uuid,
+            masked: masked(m),
             width: m.width,
             height: m.height,
             K: m.K,
@@ -1242,8 +1283,11 @@ export function createProductRuns({
   // density. → { width, height, gsd, unit, blocks, coarsened, requestedGsd, approx }
   //   | { unavailable: reason } | null (nothing to build from)
   const SIZE_SAMPLE = 200_000
+  // The coarse grid of the surveyed area for the size readout, worked out on the page's
+  // thread: a quarter of the run's on a side, so a sixteenth of its work.
+  const SIZE_AREA_SIDE = 128
   async function estimateRasterSize(kind, given = {}) {
-    const settings = stepSettings(given)
+    const settings = stepSettings(kind === 'dem' ? sceneSettings(given) : given)
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
     if (kind === 'ortho' && (settings.surface ?? 'dem') === 'dem') {
       const d = dem.value
@@ -1269,7 +1313,7 @@ export function createProductRuns({
     const basis = await sizeBasis(kind, settings, budgetBytes)
     if (!basis || basis.unavailable) return basis
     if (kind === 'dem') {
-      const fit = demGridFor(basis.box, basis.count, settings)
+      const fit = demGridFor(basis.box, basis.count, { ...settings, autoGsd: basis.autoGsd })
       return (
         fit && {
           ...sizeOf(fit.geom, basis.unit),
@@ -1308,6 +1352,8 @@ export function createProductRuns({
       settings.surface ?? null,
       settings.crs ?? null,
       settings.extent ?? null,
+      kind === 'dem' && demFillsArea(settings),
+      settings.fillViews ?? null,
       kind === 'dem' && src ? regionOf(src) : null,
       settings.points ?? null,
       classes,
@@ -1337,11 +1383,14 @@ export function createProductRuns({
       if (!sample.n) return null
       const frame = frameFromSpec(resolved.frameSpec, cameras, pointView({ pos: sample.pos, count: sample.n }))
       // As the run: every point, where a Region cuts them.
-      const box = sampleBox(frame, sample.pos, sample.n, regionOf(src) ? 'all' : settings.extent)
+      const extent = regionOf(src) ? 'all' : settings.extent
+      const box = sampleBox(frame, sample.pos, sample.n, extent)
       if (!box) return null
       // The run grids what it staged: every kept point, or from the octree at most maxPoints.
       const { fromOctree, maxPoints } = demStagePlan(src, settings, !!classes)
       const staged = fromOctree ? Math.min(sample.kept, maxPoints) : sample.kept
+      const area = sampleArea(src, settings, frame, box, extent)
+      if (area) return { box: area.bounds, count: staged, autoGsd: area.autoGsd, unit: resolved.unit }
       return { box, count: staged * box.share, unit: resolved.unit }
     }
     // An ortho over a mesh or plane: that surface's grid, at its own auto cell.
@@ -1442,7 +1491,34 @@ export function createProductRuns({
       if (y > maxY) maxY = y
     }
     if (!(maxX > minX) || !(maxY > minY)) return null
-    return { minX, minY, maxX, maxY, share: inside / n, bounds: core ?? { minX, minY, maxX, maxY } }
+    return { minX, minY, maxX, maxY, share: inside / n, bounds: core ?? { minX, minY, maxX, maxY }, flat }
+  }
+
+  // The surveyed area a DSM's run grids (workers/ops/dem.js demRules), from the sample:
+  // its box and the dense core's auto cell, or null where the run has none.
+  function sampleArea(src, settings, frame, box, extent) {
+    if (!demFillsArea(settings) || src.imported || extent === 'all') return null
+    const cameras = productCameras(mainSparseCloud.value).filter((c) => c.surveys)
+    const core = cameras.length ? coreExtent(box.flat, box.flat.length / 3) : null
+    const region = regionOf(src)
+    const area =
+      core &&
+      surveyArea({
+        chunks: [box.flat],
+        count: box.flat.length / 3,
+        core,
+        cameras,
+        toSfm: frame.toSfm,
+        views: settings.fillViews ?? DEM_DEFAULTS.fillViews,
+        inRegion: region ? (P) => regionContains(region, P[0], P[1], P[2]) : null,
+        side: SIZE_AREA_SIDE,
+      })
+    if (!area) return null
+    const share = core.inside / (box.flat.length / 3)
+    const autoGsd = Math.sqrt(
+      ((core.maxX - core.minX) * (core.maxY - core.minY)) / Math.max(1, share * (src.count ?? src.points?.length ?? 1)),
+    )
+    return { bounds: area.bounds, autoGsd }
   }
 
   return {

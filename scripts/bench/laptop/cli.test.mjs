@@ -21,17 +21,41 @@ const until = async (what) => {
 }
 
 /** `run` with a config, a build and a photo of a few bytes. */
-function startRun() {
+function startRun(...more) {
   laptop.write('../in/photos/a.jpg', 'x')
   laptop.write('../in/build/index.html', 'x')
   laptop.write('../in/build/frozen.json', { commit: 'c' })
   laptop.write('../in/config.json', { name: 'a', images: join(laptop.top, 'in/photos'), stages: 'detect' })
   const of = (name) => join(laptop.top, 'in', name)
-  return laptop.cli('run', '--config', of('config.json'), '--build', of('build'), '--gpu', 'nvidia', '--out', out)
+  return laptop.cli(
+    'run',
+    '--config',
+    of('config.json'),
+    '--build',
+    of('build'),
+    '--gpu',
+    'nvidia',
+    '--out',
+    out,
+    ...more,
+  )
 }
 const going = async (cli) => {
   await until(() => cli.text().includes('== gpu:') || cli.child.exitCode !== null)
   expect(cli.text()).toContain('== gpu:')
+}
+/** Another computer, whose owner's program has `work` programs at work. */
+function shared(work) {
+  laptop.write('../local.json', { windows: { mini: { host: 'user@laptop', computer: 'small', busyWith: 'ci.exe' } } })
+  const program = (pid, parent) => ({ pid, parent, name: 'ci.exe', commandLine: 'ci.exe' })
+  laptop.windows({ processes: [program(5, 1), ...Array.from({ length: work }, (_, k) => program(6 + k, 5))] })
+}
+const lives = (pid) => {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
 }
 const interrupt = (cli) => process.kill(-cli.child.pid, 'SIGINT') // the terminal's Ctrl+C: its whole group
 const record = (folder = out) => JSON.parse(readFileSync(join(folder, 'records.jsonl'), 'utf8'))
@@ -57,6 +81,50 @@ describe.skipIf(process.platform === 'win32')('a run from the workstation', () =
     // The one it ran from; the one that was there before is gone.
     expect(readdirSync(laptop.at('agent'))).toEqual([agent])
     expect(runs()).toEqual([])
+    untouched()
+  })
+
+  it('does not even connect to a computer that is marked as one without GPU runs', async () => {
+    laptop.write('../local.json', { noGpuRuns: { other: 'it hangs' } })
+    const cli = startRun()
+    expect(await cli.ended).toBe(1)
+    expect(cli.text()).toContain('it hangs')
+    expect(existsSync(laptop.at('runs'))).toBe(false)
+    expect(readdirSync(laptop.at('agent'))).toEqual(['test'])
+  })
+
+  it('takes no name of the computer or its user for its kind', async () => {
+    for (const computer of ['the mini', "user's computer"]) {
+      laptop.write('../local.json', { windows: { mini: { host: 'user@laptop', computer } } })
+      const cli = startRun('--on', 'mini')
+      expect(await cli.ended).toBe(1)
+      expect(cli.text()).toContain('"computer" names')
+    }
+  })
+
+  it("copies nothing while the owner's program has work", async () => {
+    shared(1)
+    const cli = startRun('--on', 'mini')
+    expect(await cli.ended).toBe(1)
+    expect(cli.text()).toContain('ci.exe has work')
+    expect(['tree', 'builds', 'data', 'runs'].filter((name) => existsSync(laptop.at(name)))).toEqual([])
+    expect(existsSync(out)).toBe(false)
+    untouched()
+  })
+
+  // Only the program itself gets the signal, as from another one that ends it: its copies do not.
+  it.each(['tree', 'runs'])('leaves no copy going on and no run when it is ended during the copy of %s', async (to) => {
+    laptop.windows({ hang: [`sftp put ${to}`] })
+    const cli = startRun()
+    await until(() => laptop.says('sftp-waits') || cli.child.exitCode !== null)
+    const copying = Number(laptop.says('sftp-waits'))
+    expect(lives(copying)).toBe(true)
+    process.kill(cli.child.pid, 'SIGTERM')
+    expect(await cli.ended).toBe(1)
+    expect(cli.text()).toContain('SIGTERM: the run did not begin')
+    expect(lives(copying)).toBe(false)
+    expect(existsSync(laptop.at('runs')) ? runs() : []).toEqual([])
+    expect(existsSync(out)).toBe(false)
     untouched()
   })
 
@@ -146,5 +214,12 @@ describe.skipIf(process.platform === 'win32')('repair and clean', () => {
     expect(existsSync(laptop.at('runs/1/done.json'))).toBe(true)
     expect(await laptop.cli('clean', '--force').ended).toBe(0)
     expect(existsSync(laptop.root)).toBe(false)
+  })
+
+  it("clean leaves the bench's own Node and Chrome, which it runs on", async () => {
+    for (const file of ['node/node.exe', 'chrome/chrome.exe', 'data/a/b.jpg', 'npmrc']) laptop.write(file, 'x')
+    const cli = laptop.cli('clean')
+    expect(await cli.ended, cli.text()).toBe(0)
+    expect(readdirSync(laptop.root).sort()).toEqual(['chrome', 'node'])
   })
 })

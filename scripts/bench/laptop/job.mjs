@@ -5,14 +5,15 @@ import { basename, dirname } from 'node:path'
 
 /** The only folder on the laptop that anything is written to. */
 export const ROOT = 'C:\\websfm-bench'
-export const GPUS = ['nvidia', 'amd']
+export const GPUS = ['nvidia', 'amd', 'intel']
 
 // Keys that name a file or folder on this computer, which the laptop would not have.
 const LOCAL_PATH_KEYS = ['video', 'dev', 'hist', 'reference', 'openProject', 'colmap']
 // Which GPU of a two-GPU Windows laptop Chrome's GPU process runs on, for this process only:
 // no setting of Windows changes. WebGPU's own power preference does not do it there: it can
 // only give the adapter the process is on, or none.
-const GPU_SWITCH = { nvidia: '--force_high_performance_gpu', amd: '--force_low_power_gpu' }
+// An Intel GPU is the only one of its computer.
+const GPU_SWITCH = { nvidia: '--force_high_performance_gpu', amd: '--force_low_power_gpu', intel: null }
 
 /** Below `ROOT`, with backslashes. */
 export const onLaptop = (...parts) => [ROOT, ...parts.flatMap((p) => p.split('/'))].join('\\')
@@ -89,7 +90,7 @@ export function laptopConfig(cfg, { gpu, images, build, out, profile, headed = f
         .filter((f) => f !== 'Vulkan')
       return features.length ? [`--enable-features=${features.join(',')}`] : []
     })
-  const flags = ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', GPU_SWITCH[gpu]]
+  const flags = ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', GPU_SWITCH[gpu]].filter(Boolean)
   const { procTrace: _linuxOnly, keepBuild: _noBuildHere, ...rest } = cfg
   return {
     ...rest,

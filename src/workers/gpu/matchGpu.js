@@ -24,20 +24,30 @@
 // past GPU_UPLOAD_CHUNK_BYTES drains the queue first and uploads in 4 MiB slices
 // (upload.js). A call's parameters and readback are its own. The kernel's working buffers
 // (row and column results, column partials) are one of each for the run: a call submits
-// all its chunks and the copy of its results without an await, the queue runs submits in
-// the order given and each dispatch sees the writes of the ones before it, so no call
-// reads what another wrote.
+// all its chunks and the copy of its results without an await, or has the GPU for itself where
+// it waits between its chunks (workQueue.js). The queue runs submits in the order given and each
+// dispatch sees the writes of the ones before it, so no call reads what another wrote.
+//
+// Two rules hold against a driver that ends work without a word (workQueue.js names one). The
+// calls submit only as much as the GPU does in a few seconds; one that is longer runs alone,
+// its chunks in portions. And each record carries the number of the call that computed it, and
+// the first calls that read an image see by its marks whether its upload arrived (upload.js): a
+// call with a record of another one, or an image that is not there, is tried once more, by
+// itself, and then fails.
 //
 // Worker-only (touches navigator.gpu) — never import from core/*.
 
 import { ensureDevice, lossDetailSoon } from './device.js'
-import { GPU_UPLOAD_CHUNK_BYTES, writeBufferChunked } from './upload.js'
+import { GPU_UPLOAD_CHUNK_BYTES, releaseStage, uploadProof, writeBufferChunked } from './upload.js'
 import { passTimer, takeGpuTimesNow } from './gpuTiming.js'
+import { queueWait } from './queueWait.js'
+import { createWorkQueue } from './workQueue.js'
 import shaderSrc from './match.wgsl?raw'
 import { S_SENTINEL, descriptorNorms, selectMatches } from '../../core/features/nnSelect.js'
 import { SIFT_U8_SCALE, descriptorsAsFloat } from '../../core/features/siftDescriptors.js'
 import { evictionVictim, pairPositions } from '../../core/features/descriptorCache.js'
 import {
+  GPU_LEFT_OUT,
   MATCH_MAC_PER_DISPATCH as MAC_PER_DISPATCH,
   MATCH_MIN_CACHE_BYTES as MIN_CACHE_BYTES,
   planMatchVram,
@@ -53,6 +63,8 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
 const KCHUNK = 16
+// The first dispatch of a run, whose GPU may be any: a tenth of a second on a slow one.
+const FIRST_MAC = 2 ** 30
 const RECORD = 16 // bytes per vec4<u32> top-2 record
 const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 // The widest row whose byte distances the float kernel computes exactly as well: every
@@ -60,6 +72,9 @@ const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 const MAX_PACKED_DIM = 128
 const INT_SENTINEL = 0x7fffffff // the byte kernel's SENT
 const FAILED = Symbol('failed') // a first try that a GPU error ended
+const UNPROVEN = Symbol('unproven') // a first try with records or images that never came to be
+const OTHER_KERNEL = Symbol('other kernel') // a try that got its place for the kernel it does not run
+let calls = 0 // the tries so far: the last one's number
 
 // The element part of match.wgsl, one per way a row is held on the GPU. `norm` is the
 // squared norm as normA / normB hold it: the bits of the float, or the integer.
@@ -133,6 +148,7 @@ function freshStats() {
     misses: 0,
     evictions: 0,
     retries: 0,
+    unproven: 0,
     peakBytes: 0,
     gpuMs: 0,
     selectMs: 0,
@@ -151,10 +167,18 @@ function adapterLabel(state) {
  * The cache is what `cacheBudgetBytes` allows within the device's limits and `vramBytes`
  * (core/vramPlan.js planMatchVram) for the run's `largest` image ({ keypoints, dim,
  * packed }); where not even a pair fits, there is no run.
- * `again`: the run lost its device and asks for one now (device.js ensureDevice).
+ * `again`: the run lost its device and asks for one now (device.js ensureDevice). `careful`: a
+ * device was lost, or left work out, on this computer (workQueue.js).
  * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, cause, reason}>}
  */
-export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null, again = false }) {
+export async function beginGpuMatchRun({
+  runId,
+  cacheBudgetBytes,
+  vramBytes = null,
+  largest = null,
+  again = false,
+  careful = false,
+}) {
   const state = await ensureDevice({ again })
   if (!state) return { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' }
   const { device } = state
@@ -162,6 +186,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
   getPipelines(device)
   const err = await device.popErrorScope()
   if (err) return { ok: false, cause: 'shader', reason: `shader/pipeline: ${err.message}` }
+  const { waitMs } = await queueWait(device)
   if (run) releaseEntries(run)
   takeGpuTimesNow() // passes of an earlier job are not this run's
   const lim = device.limits
@@ -198,6 +223,8 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
     settledSeq: 0,
     stagedBytes: 0,
     gate: null,
+    queue: createWorkQueue({ careful, waitMs }),
+    sizes: new Map(), // each named image's { n, bytes }, by the last call that brought it
   }
   return {
     ok: true,
@@ -241,6 +268,7 @@ function releaseWorking(r) {
   for (const buf of r.working.values()) buf.destroy()
   r.working.clear()
   r.workingBytes = 0
+  releaseStage(r.device)
 }
 
 // The run's working buffer of that name, made again where a pair needs a larger one (the
@@ -324,27 +352,33 @@ function nextUseFrom(order, now) {
 const isPackable = (desc, dim) => desc instanceof Uint8Array && dim % 64 === 0 && dim <= MAX_PACKED_DIM
 
 // Whether the pair goes through the byte kernel: both sides are stored bytes, as given
-// now or as cached.
+// now, as cached, or as the call that brings them says.
 function isPackedPair(r, idA, descA, idB, descB, dim) {
-  const bytes = (id, desc) => (desc ? isPackable(desc, dim) : (r.entries.get(id)?.packed ?? true))
+  const bytes = (id, desc) =>
+    desc ? isPackable(desc, dim) : (r.entries.get(id)?.packed ?? r.sizes.get(id)?.bytes ?? true)
   return bytes(idA, descA) && bytes(idB, descB)
 }
+const kernelOf = (packed) => (packed ? 'u8' : 'f32')
 
 // The bytes one side's descriptors take on the GPU.
 const sideBytes = (desc, dim, packed) => Math.floor(desc.length / dim) * dim * (packed ? 1 : 4)
 
 // One image's descriptors and squared norms on the GPU. Packed: the stored bytes and
 // their integer norms. Else floats, widened from stored bytes where the other side of the
-// pair has floats. `norms` (for the ratio test) are the float norms either way.
+// pair has floats. `norms` (for the ratio test) are the float norms either way. `marks`: of the
+// uploads that no call has seen arrive yet.
 function createEntry(r, stored, dim, packed) {
   const { device } = r
   const desc = packed ? stored : descriptorsAsFloat(stored)
   const n = Math.floor(desc.length / dim)
+  const marks = []
   const upload = (data) => {
     const size = Math.max(RECORD, data.byteLength)
     const buf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     if (data.byteLength) {
-      r.seq += writeBufferChunked(device, buf, data)
+      const mark = writeBufferChunked(device, buf, data)
+      marks.push(mark)
+      r.seq += mark.count
       r.stagedBytes += data.byteLength
     }
     return { buf, size }
@@ -354,7 +388,7 @@ function createEntry(r, stored, dim, packed) {
   const sums = descriptorNorms(desc, dim)
   const { buf: normBuf, size: normSize } = upload(packed ? Uint32Array.from(sums) : sums)
   const norms = packed ? sums.map((s) => s / SIFT_U8_SCALE ** 2) : sums
-  return { buf, normBuf, norms, n, dim, packed, bytes: size + normSize }
+  return { buf, normBuf, norms, n, dim, packed, marks, bytes: size + normSize }
 }
 
 function isCached(r, id, dim, packed) {
@@ -424,11 +458,13 @@ function evict(r, id) {
  * @param {{ids: string[], pairs: Uint32Array}} [a.order]  the pair list the calls from this
  *   one on follow, for the cache (core/features/descriptorCache.js `indexPairs`); kept
  *   until another is sent
- * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks, at, waiting}>}
+ * @returns {Promise<{needs:string[]} | {lost:string} | {matches, count, nA, nB, gpuMs, selectMs, chunks, at, waiting, unproven?}>}
  *   `lost`: the run's device was lost, with what the browser said of it. `at`: when this worker
  *   had the answer (its own clock, ms), and `waiting`: the full matches of byte descriptors
  *   that it had still to answer then. Both are of the GPU's side: a page that is held up
  *   does not stretch the one, and it runs the other down (stores/matching/gpuMatchRun.js).
+ *   `unproven`: the GPU had left out work of this call, and did it when asked once more. A second
+ *   time is an error with the code GPU_LEFT_OUT.
  */
 export async function matchDescriptorsGpu(pair) {
   const { runId, idA, idB, order } = pair
@@ -441,6 +477,12 @@ export async function matchDescriptorsGpu(pair) {
     // A new list is a new pass, whose samples have other sizes and keys.
     for (const [id, e] of r.entries) if (e.derived) evict(r, id)
   }
+  for (const [id, desc] of [
+    [idA, pair.descA],
+    [idB, pair.descB],
+  ])
+    if (id != null && desc)
+      r.sizes.set(id, { n: Math.floor(desc.length / pair.dim), bytes: isPackable(desc, pair.dim) })
   const full = idA != null && !idA.includes('@gate')
   const call = {
     position: pairPosition(r.order, idA, idB),
@@ -454,11 +496,13 @@ export async function matchDescriptorsGpu(pair) {
   }
   try {
     const res = await tryPair(r, call, pair, false)
-    if (res !== FAILED) return answered(res)
+    if (res !== FAILED && res !== UNPROVEN) return answered(res)
     // One failed allocation fails every pair encoded with that buffer before the error is
-    // known, and a few errors in a row move the run to the CPU: each is tried once more.
-    r.stats.retries++
-    return answered(await tryPair(r, call, pair, true))
+    // known, and a few errors in a row move the run to the CPU: each is tried once more, by
+    // itself, so that nothing before it in the queue takes its time.
+    if (res === FAILED) r.stats.retries++
+    const again = await tryPair(r, call, pair, true)
+    return answered(res === UNPROVEN ? { ...again, unproven: true } : again)
   } catch (err) {
     // A lost device is said as such: the router begins again on a new one.
     if (r.state?.lossInfo) return { lost: err?.message ?? String(err) }
@@ -468,8 +512,34 @@ export async function matchDescriptorsGpu(pair) {
   }
 }
 
-// One try at a pair. A GPU error ends a first try with FAILED, and the last one throws it.
-async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last) {
+// The multiply-adds of a pair. Its images' sizes are those of the calls that brought them,
+// which may themselves still wait: the caller sends each image once.
+const pairWork = (r, { idA, idB, descA, descB, dim }) => {
+  const n = (id, desc) => (desc ? Math.floor(desc.length / dim) : (r.sizes.get(id)?.n ?? 0))
+  return n(idA, descA) * n(idB, descB) * dim
+}
+
+// One try at a pair, once the queue has room for it. A GPU error ends a first try with FAILED,
+// work that was left out with UNPROVEN; the last try throws instead.
+async function tryPair(r, call, pair, last) {
+  const { idA, idB, descA, descB, dim } = pair
+  for (;;) {
+    const kernel = kernelOf(isPackedPair(r, idA, descA, idB, descB, dim))
+    const asked = r.queue.enter(pairWork(r, pair), { of: kernel, apart: last })
+    const place = asked instanceof Promise ? await asked : asked
+    let answered = false
+    try {
+      const res = await submitPair(r, call, pair, last, { ...place, kernel })
+      answered = !!res.matches || res === UNPROVEN
+      // What the cache holds of an image changed while the call waited: it asks again.
+      if (res !== OTHER_KERNEL) return res
+    } finally {
+      place.leave(answered)
+    }
+  }
+}
+
+async function submitPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, crossCheck }, last, place) {
   if (run !== r) throw new Error('GPU match run ended (call beginGpuMatchRun)')
   if (!(dim > 0) || dim % KCHUNK !== 0) {
     throw new Error(`descriptor width ${dim} is not a multiple of ${KCHUNK} — GPU kernel needs it`)
@@ -516,6 +586,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   }
 
   // ── Synchronous section: resolve → allocate → encode → submit ─────────────
+  // (But for a call that is alone, between its chunks: no other one is in here then.)
   const packed = isPackedPair(r, idA, descA, idB, descB, dim)
   const missA = willMiss(r, idA, descA, dim, packed)
   const missB = willMiss(r, idB, descB, dim, packed)
@@ -534,6 +605,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
     }
     return { needs: [missA ? idA : null, missB ? idB : null].filter((x) => x != null) }
   }
+  if (kernelOf(packed) !== place.kernel) return OTHER_KERNEL
   const keep = new Set([idA, idB].filter((x) => x != null))
   const side = { dim, packed, keep, nextUse: nextUseFrom(r.order, lowestPosition(r, call.position)) }
   const sa = resolveSide(r, idA, descA, side)
@@ -554,23 +626,30 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   const rowVecs = dim / (packed ? 16 : 4) // vec4<u32> per row
   const totalBlocks = Math.ceil(nA / 64)
   const macPerBlock = 64 * nB * dim
-  let blocksPerChunk = Math.max(
-    1,
-    Math.min(totalBlocks, Math.floor(MAC_PER_DISPATCH / macPerBlock), lim.maxComputeWorkgroupsPerDimension ?? 65535),
+  // The most row blocks of a dispatch. The column partials buffer is that × nB records: keep it
+  // bindable. A slow GPU gets fewer at a time, in buffers of the same size.
+  let mostBlocks = Math.min(
+    totalBlocks,
+    Math.floor(MAC_PER_DISPATCH / macPerBlock),
+    lim.maxComputeWorkgroupsPerDimension ?? 65535,
   )
-  // The column partials buffer is blocksPerChunk × nB records — keep it bindable.
-  if (doCols) blocksPerChunk = Math.max(1, Math.min(blocksPerChunk, Math.floor(bindCap / (nB * RECORD))))
+  if (doCols) mostBlocks = Math.min(mostBlocks, Math.floor(bindCap / (nB * RECORD)))
+  mostBlocks = Math.max(1, mostBlocks)
+  const blocksPerChunk = Math.max(
+    1,
+    Math.min(mostBlocks, Math.floor(r.queue.piece(FIRST_MAC, place.kernel) / macPerBlock)),
+  )
   const nChunks = Math.ceil(totalBlocks / blocksPerChunk)
 
   const rowBytes = nA * RECORD
   const colBytes = doCols ? nB * RECORD : RECORD
-  const partBytes = doCols ? blocksPerChunk * nB * RECORD : RECORD
+  const partBytes = doCols ? mostBlocks * nB * RECORD : RECORD
   if (rowBytes > bindCap || partBytes > bindCap) {
     cleanupInputs()
     throw new Error(`top-2 buffers exceed GPU binding limit (${nA}×${nB} kp)`)
   }
 
-  const { nn2, reduce } = getPipelines(device)[packed ? 'u8' : 'f32']
+  const { nn2, reduce } = getPipelines(device)[place.kernel]
   device.pushErrorScope('out-of-memory')
   device.pushErrorScope('validation')
 
@@ -579,9 +658,12 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   const colPart = workingBuffer(r, 'colPart', partBytes, S.STORAGE)
   const colOut = workingBuffer(r, 'colOut', colBytes, S.STORAGE | S.COPY_SRC)
   makeRoom(r, 0, side)
-  const readBytes = rowBytes + (doCols ? colBytes : 0)
+  const recordBytes = rowBytes + (doCols ? colBytes : 0)
+  const proof = uploadProof(device, [...A.marks, ...B.marks])
+  const readBytes = recordBytes + proof.bytes // the records, and behind them the uploads' marks
   const readBuf = device.createBuffer({ size: readBytes, usage: S.COPY_DST | S.MAP_READ })
 
+  const own = ++calls // this try's number, in every record it computes
   // One Params record per chunk, each at its own 256-byte uniform offset.
   const params = new ArrayBuffer(nChunks * UNIFORM_STRIDE)
   const pv = new DataView(params)
@@ -595,6 +677,7 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
     pv.setUint32(o + 16, Math.min(blocksPerChunk, totalBlocks - rowBlock0), true)
     pv.setUint32(o + 20, doCols ? 1 : 0, true)
     pv.setUint32(o + 24, c === 0 ? 1 : 0, true)
+    pv.setUint32(o + 28, own, true)
   }
   const paramBuf = device.createBuffer({ size: params.byteLength, usage: S.UNIFORM | S.COPY_DST })
   device.queue.writeBuffer(paramBuf, 0, params)
@@ -644,11 +727,14 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
     if (c === nChunks - 1) {
       enc.copyBufferToBuffer(rowOut, 0, readBuf, 0, rowBytes)
       if (doCols) enc.copyBufferToBuffer(colOut, 0, readBuf, rowBytes, colBytes)
+      proof.copy(enc, readBuf, recordBytes)
     }
     // One submit per chunk: the watchdog bound is per submission on some drivers.
     device.queue.submit([enc.finish()])
     if (timed) passTimes.push(timed.read())
     r.seq++
+    if (place.alone && c < nChunks - 1)
+      await place.portion(nBlocks * macPerBlock, () => device.queue.onSubmittedWorkDone().catch(() => {}))
   }
   const callSeq = r.seq
   const valP = device.popErrorScope()
@@ -702,10 +788,12 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   // integers × 2⁻¹⁸.
   const stated = packed ? new Int32Array(raw) : new Float32Array(raw)
   const score = packed ? (v) => (v === INT_SENTINEL ? S_SENTINEL : v / SIFT_U8_SCALE ** 2) : (v) => v
+  let foreign = 0 // the records that this try did not compute
   const top2 = (n, rec0) => {
     const t = { best: new Uint32Array(n), s1: new Float32Array(n), s2: new Float32Array(n) }
     for (let i = 0; i < n; i++) {
       const o = (rec0 + i) * 4
+      if (u[o + 3] !== own) foreign++
       t.best[i] = u[o]
       t.s1[i] = score(stated[o + 1])
       t.s2[i] = score(stated[o + 2])
@@ -714,6 +802,26 @@ async function tryPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold, c
   }
   const rows = top2(nA, 0)
   const cols = doCols ? top2(nB, nA) : null
+  // An image whose upload did not arrive goes, so that no call reads it again; the calls that
+  // already did see that by its marks as this one does.
+  const missing = new Set(proof.missing(u, recordBytes))
+  for (const [id, e] of [
+    [idA, A],
+    [idB, B],
+  ]) {
+    if (!e.marks.some((mark) => missing.has(mark))) e.marks = []
+    else if (r.entries.get(id) === e) evict(r, id)
+  }
+  if (foreign || missing.size) {
+    r.stats.unproven++
+    r.queue.beCareful()
+    if (!last) return UNPROVEN
+    const left = [
+      foreign && `${foreign} of ${nA + (doCols ? nB : 0)} results`,
+      missing.size && `${missing.size} uploads`,
+    ].filter(Boolean)
+    throw Object.assign(new Error(`the GPU left out work of a pair twice (${left.join(', ')})`), { code: GPU_LEFT_OUT })
+  }
   const res = selectMatches({ rows, cols, normsA, normsB, ratioThreshold, crossCheck: doCols })
   const selectMs = performance.now() - t1
 

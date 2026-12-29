@@ -149,7 +149,10 @@ pub unsafe fn colour(
             }
             if wanted[0] || wanted[1] {
                 let (_, z) = win.pair(row + c as usize, both);
-                let sight = map.see(&win.points(c, r, z, both), wanted);
+                // The cell's own pass-1 choice may be a view that fails the depth test.
+                let loose: [bool; 2] =
+                    core::array::from_fn(|k| wanted[k] && *raw.add(row + c as usize + k) == mi);
+                let sight = map.see(&win.points(c, r, z, both), wanted, loose);
                 if sight.seen[0] || sight.seen[1] {
                     let (qx, qy) = lens.apply(sight.u, sight.v);
                     let (qx, qy) = (qx.lanes(), qy.lanes());
@@ -240,7 +243,8 @@ pub unsafe fn ring(
                 }
                 if wanted[0] || wanted[1] {
                     let (_, z) = win.pair(row + c as usize, both);
-                    let sight = map.see(&win.points(c, r, z, both), wanted);
+                    // The ring takes only views that pass the depth test.
+                    let sight = map.see(&win.points(c, r, z, both), wanted, [false; 2]);
                     if sight.seen[0] || sight.seen[1] {
                         let (qx, qy) = lens.apply(sight.u, sight.v);
                         let (qx, qy) = (qx.lanes(), qy.lanes());
@@ -268,8 +272,22 @@ pub unsafe fn ring(
     0
 }
 
+/// colourGains.js highlightScale: the factor on a pixel's linear channels, its brightest
+/// being `m`; `white` is where the shoulder puts a photo's own white (highlightWhite).
+fn highlight_scale(m: f64, knee: f64, white: f64, top: f64) -> f64 {
+    if !(top > 1.0 && m > knee) {
+        return 1.0;
+    }
+    if m > 1.0 {
+        return (white + (1.0 - white) * ((m - 1.0) / (top - 1.0)).min(1.0)) / m;
+    }
+    let d = m - knee;
+    (m - ((1.0 - white) / ((1.0 - knee) * (1.0 - knee))) * d * d) / m
+}
+
 /// The blended window: each cell's label and, where it has one, its colour as sRGB bytes
-/// (colourGains.js linearToSrgb, its table of 65,537 steps).
+/// (colourGains.js encodeLinear: the highlight shoulder, then linearToSrgb's table of
+/// 65,537 steps).
 ///
 /// # Safety
 ///
@@ -280,6 +298,9 @@ pub unsafe fn compose(
     base: *const f32,
     table: *const u8,
     n: usize,
+    knee: f64,
+    white: f64,
+    top: f64,
     labels: *mut u16,
     rgba: *mut u8,
 ) {
@@ -290,8 +311,10 @@ pub unsafe fn compose(
         if l == NONE {
             continue;
         }
-        for k in 0..3 {
-            let v = *base.add(4 * i + k) as f64;
+        let linear: [f64; 3] = core::array::from_fn(|k| *base.add(4 * i + k) as f64);
+        let scale = highlight_scale(linear[0].max(linear[1]).max(linear[2]), knee, white, top);
+        for (k, &channel) in linear.iter().enumerate() {
+            let v = channel * scale;
             let at = if v > 0.0 {
                 if v < 1.0 {
                     round(v * STEPS) as usize

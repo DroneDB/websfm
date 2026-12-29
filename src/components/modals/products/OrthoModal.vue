@@ -484,7 +484,7 @@ provideStepLayout('orthophoto')
 
     <template #footer>
       <ShowAdvancedSettings />
-      <RunTimeHint step="ortho" :settings="settings" />
+      <RunTimeHint step="ortho" :settings="settings" :cells="(estimate?.width ?? 0) * (estimate?.height ?? 0)" />
 
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button

@@ -2387,8 +2387,9 @@ octree has its coordinates rounded to the octree's step and can differ by that m
 
 ### 8.2 DEM
 
-`dem.js`. The dense heights are binned into a grid over the dense core, gaps are filled by
-inverse-distance weighting (Shepard 1968), and a hillshade is made for preview.
+`dem.js`. The dense heights are binned into a grid, small gaps are filled by
+inverse-distance weighting (Shepard 1968), a DSM's surveyed area is filled (below), and a
+hillshade is made for preview.
 
 **Size at Auto** (`rasterSize.js demGridFor`, the dialog's readout and the run alike): a
 cell of √(area / points), about one point per cell, up to `demAutoMaxSide` (8,192) cells a
@@ -2402,10 +2403,83 @@ and its exports, 8-bit) take predictor 2, each sample less the one of the pixel 
 smaller, at more compression time. The DEM support layer carries none: its percentages
 compress larger with one.
 
-**Cell aggregation** (`aggregate`): `median` by default, or `max` (top surface), `mean`,
-`min`. `max` biases the DEM upward by the slope across a cell (metres on steep terrain at
-coarse cells), not just noise. A median whose per-point buffer exceeds the memory budget
-falls back to the mean.
+**Cell aggregation** (`aggregate`): `surface` by default (below), or `median`, `max`,
+`mean`, `min`. `max` biases the DEM upward by the slope across a cell (metres on steep
+terrain at coarse cells), not just noise, and takes every wrong point above the surface.
+A median or top surface whose per-point buffer exceeds the memory budget falls back to the
+mean. A grid of some classes (a DTM, a canopy) takes the median in place of the top
+surface.
+
+**The top surface** (`demSurface.js`). A crown seen through, or the wall under a roof
+edge, puts points of two surfaces into one cell; the median then takes whichever has more.
+A cell's sorted heights are split where two are more than two cells apart, and it takes
+the median of the highest group holding at least 10 % of its points and at least two
+(clustering heights, as in the fusion of multi-view surface models, e.g. Facciolo et al.
+2017). On a continuous surface there is one group, so a slope or a flat takes its median.
+Then two repairs of the grid, whose thresholds count in cells (so a model without a scale
+behaves the same). Neither goes by size alone, for at a coarse cell a house is as few
+cells as a clump of wrong points: each cell carries the number of **all** its points, and
+of those more than 5 cells of height below its height. All of its points, so that a cell
+an object covers in part counts as much as the ground beside it, wherever the object lies
+on the grid.
+- **Looks through.** A cell that cells within 8 stand higher than on both sides in all four
+  directions, by more than 5 cells of height, takes their level (a look through a crown).
+  It stays where it is a floor (an inner yard, a shaft): at least 25 such cells in the 9 × 9
+  square around it, holding at least 3/4 as many points a cell as the highest cells around
+  them.
+- **Clumps in the air**, in a cloud made from photos only. A patch of at most 64 cells
+  (24 a side) whose lower neighbours are at least 3/4 of its measured ones and half of all
+  around it, the empty ones counted, is refilled from its surroundings, twice, unless it is
+  an object: it holds at least 3/4 as many points a cell as those lower neighbours, and its
+  points far below it come, a cell, to less than half of what the ground beside it holds a
+  cell (the empty neighbours counted). A roof has nothing under it and a crown lets little
+  through, while the ground under a clump in the air is seen as well as the ground beside
+  it.
+
+An imported cloud keeps its patches: a scanner makes no wrong matches, and at about a point
+a cell its crown tips, with the ground seen under them, look like clumps. A clump that
+stays is better than a tree that goes, so an imported photogrammetric cloud keeps its own.
+
+So a well-measured object stays however small. What can still go: a patch of at most 64
+cells that is poorer in points than the ground around it, or under which half as much
+ground is seen as beside it (a crown that lets most shots through; a crown or post of one
+or two cells that lies across them), and a gap under 25 cells with higher cells on every
+side. Over ground sampled at about a point a cell, a clump can by chance pass for an
+object. Each repaired cell loses its support. A tiled DEM makes its blocks with a halo
+that covers both repairs, so it is the single grid bit for bit.
+
+**At Auto** (`DEM_SCENE_AUTO`), Surface aggregation is the top surface and the area below
+is filled, except in an object-capture project, which takes the median and fills no area:
+its cells hold several faces and much noise, and there is no surveyed ground.
+
+**The surveyed area** (`demArea.js`, Build DEM ▸ Fill the surveyed area, on for a DSM).
+On a coarse grid (≤ 512 cells on the dense core's longer side, reaching half its size past
+it), a cell is *seen* when at least two photos (a setting) see it inside 90 % of their
+frame, at no more than 60° off straight down, looked at at the mean height around it. The
+area is the convex outline of the measured cells that are seen, its seen cells, together
+with the measured cells of the dense core, with thin spurs and small unmeasured parts
+removed and the border smoothed; it may reach past the dense core. The DEM's grid is the
+box of the area and of the dense core, at the cell size of the dense core. **Nothing
+measured in the dense core is ever left out** (its box, on a coarse cell with enough points
+or beside one: the empty corners of a site that lies askew are not of it); outside it and
+the area, only a small lone island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
+says how many cells. Every gap inside the area is filled: a gap of at least 1,024 cells whose
+rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
+is filled level there (a pond from its shore); the others take
+the inverse-distance mean of the first height in each of eight directions (two row passes
+over the whole grid), then 20 smoothing steps, and 100 more farther than 8 cells from any
+height. Filled cells have support 0; the viewer, a profile, a volume, the exported table
+and the Quality Report say which heights and how many were filled. Without cameras (an
+imported cloud), or where fewer than half of the measured cells are seen (a scan of an
+object or of walls), only the enclosed gaps are filled. Disabled photos survey nothing,
+but still give a local frame its vertical. **Gap interpolation: None** keeps every gap, so
+it switches the area's fill off too.
+
+**Memory of the fill.** The empty cells are counted before the plan (a bit a cell), and the
+fill is planned as 13 bytes a cell and 40 an empty cell of the area, the survey as 100
+bytes a coarse cell. A fill nobody asked for (the area's, or the enclosed gaps of a cloud
+without one) gives way, with a notice, before the top surface gives way to the mean. When
+the area's fill gives way, its box goes too: the grid is planned again on the dense core's.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.
@@ -2420,18 +2494,18 @@ a z-buffer (occlusion-correct) and samples colour from the source photos. `ortho
 walks a height grid (`{width, height, gsd, originX, originY, data, mask}`); which surface
 fills it is a choice (Metashape's *Build Orthomosaic ▸ Surface*, `core/products/surface.js`):
 
-- **DEM**: every DEM hole becomes a transparent ortho cell, which makes a sparse-coverage
-  ortho patchy.
+- **DEM**: every DEM hole becomes a transparent ortho cell; a DSM that fills its surveyed
+  area has none inside it.
 - **Mesh** (`meshSurface`): a from-above z-buffer rasterisation of the Poisson triangles;
   watertight, so a dense mask.
 - **Plane** (`fitPlane`, `planeSurface`): a robust least-squares plane, for flat scenes.
 
 `resampleSurface` decouples the ortho's GSD from the surface's (a coarse surface reprojects
-fine detail). **At Auto** the cell is two photo pixels (`orthoAutoPhotoPx`), up to 16,384
+fine detail). **At Auto** the cell is one photo pixel (`orthoAutoPhotoPx`), up to 16,384
 cells a side and never coarser than the surface: `photoGsd.js` takes, per camera, the
 median distance to the tie points it sees over its focal length, measured in the ortho's
-frame (so in its unit), and the median over cameras. Two pixels a cell is where the photo
-loader, which decodes at about two photo pixels per cell, reaches native resolution. An ortho therefore carries its own geotransform (`gsd`, `originX`,
+frame (so in its unit), and the median over cameras. One pixel a cell keeps the photos'
+detail; the photo loader decodes at native resolution below two photo pixels a cell. An ortho therefore carries its own geotransform (`gsd`, `originX`,
 `originY`, `frame`, `crs`), and rebuilding a DEM outdates only an ortho whose surface was
 that DEM.
 
@@ -2452,6 +2526,14 @@ one) puts the hole on an occluding edge, where the filter often empties the silh
 a roof or cliff and the photo's pixel may show the occluder: such a hole stands for no
 agreement (`orthoMosaic.js` `holeMatch`).
 
+A cell that no view sees this way still takes a colour, so a surface filled where the
+depth maps are empty has one: from a view whose depth map is empty there (and shows
+nothing nearer within reach), else from any view in frame (`orthoWindow.js` `looseTier`).
+A view that passes always wins; in the graph cut a lower tier costs more than any seam, and
+the multiband ring takes passing views only. Two cases take no such view: a **masked**
+photo (its masked pixels have no depth and would pass for an empty one), and, with a limit
+on the matching cost (`maxCost`), a cell for which a view was rejected.
+
 **Nearest-nadir labels** (`seamline: 'nadir'`). Every visible view is scored by its
 foreshortened footprint `depth / (f · cos² θ)`, θ the angle between the ray to the camera
 and the vertical, and the lowest wins: on a nadir block at one altitude the most nadir view
@@ -2465,7 +2547,7 @@ remove single-cell flips; a cell its smoothed label cannot see keeps its own fir
 2004) choose the labels by energy minimisation instead: data cost 600 · (s_l / s_best − 1)
 on the footprint score s (the most nadir view costs 0), seam cost 6 + Σ|ΔRGB| (sRGB levels
 after the gains) between the two photos at both cells, 150 where one photo does not see
-the cell. Solved by alpha-expansion (Boykov, Veksler & Zabih 2001; moves that the
+the cell, or has something in front of it (its colour is that of what stands there). Solved by alpha-expansion (Boykov, Veksler & Zabih 2001; moves that the
 truncation of a non-metric V would worsen are rejected, so the energy never rises) with a
 grid max-flow (`gridMaxflow.js`, Boykov–Kolmogorov 2004), once for the whole ortho on a
 coarse grid of ≤ 2²⁰ cells (8 candidate views each), so labels do not depend on the block
@@ -2491,7 +2573,22 @@ solve the log gains (and the clamp's centres) are shifted so their prior-weighte
 the photos keep their own overall level, and the exposures set only how they compare (the
 median exposure as the level would brighten or darken a whole product with how the
 exposures happen to be spread). The
-texture's per-image gains (§8.6, Texture) use the same fit and prior.
+texture's per-image gains (§8.6, Texture) use the same fit and prior. In the ortho alone,
+red and blue are each tied to green's log gain with a pull of 0.05 of the image's own
+overlap weight (`GAIN_CHROMA_PRIOR`), and take green's shift: free gains per channel drift
+in hue along a block and leave near-white surfaces bluish, while a strong tie keeps a white
+balance changed between two flights as a step (at 0.05 under a fifth of such a step stays,
+at a tie of 1 about 60 %; `colourGains.test.js`).
+
+**Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
+range of the block's light, which can be wider than 8 bits hold: a white roof shot at a
+short exposure then lands far above white. Above sRGB 200 the composite compresses a
+pixel's brightest channel with a shoulder, starting at slope 1: a photo's own white (1)
+lands at sRGB 250, so a surface that every photo has burnt out stays white, and the light
+above it, up to the 99.9th percentile of the matched samples, takes the rest up to 255. It
+keeps the hue, is one monotone curve for the whole ortho, so it draws no seam, and is
+nothing where no gain passes white. A burnt-out surface taken from a photo whose gain is
+under 1 lands lower (a gain of 0.8 in linear light at about sRGB 230).
 
 **Blending.**
 - **Feathering** (`seamBlend: 'feather'`): each image contributes to the cells within
@@ -3032,6 +3129,7 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Cuthill, E. & McKee, J. (1969). Reducing the bandwidth of sparse symmetric matrices. Proceedings of the 24th National Conference of the ACM, 157–172. https://doi.org/10.1145/800195.805928
 - DeTone, D., Malisiewicz, T. & Rabinovich, A. (2018). SuperPoint: self-supervised interest point detection and description. CVPR Workshops. https://doi.org/10.1109/CVPRW.2018.00060
 - Edlén, B. (1966). The refractive index of air. Metrologia 2(2), 71–80. https://doi.org/10.1088/0026-1394/2/2/002
+- Facciolo, G., Franchis, C. d. & Meinhardt-Llopis, E. (2017). Automatic 3D reconstruction from multi-date satellite images. IEEE Conference on Computer Vision and Pattern Recognition Workshops, 1542–1551. https://doi.org/10.1109/CVPRW.2017.198
 - Fischler, M. A. & Bolles, R. C. (1981). Random sample consensus: a paradigm for model fitting with applications to image analysis and automated cartography. Communications of the ACM 24(6), 381–395. https://doi.org/10.1145/358669.358692
 - Förstner, W. (1979). Ein Verfahren zur Schätzung von Varianz- und Kovarianzkomponenten. Allgemeine Vermessungs-Nachrichten 86, 446–453.
 - Galliani, S., Lasinger, K. & Schindler, K. (2015). Massively parallel multiview stereopsis by surface normal diffusion. IEEE International Conference on Computer Vision (ICCV). https://doi.org/10.1109/ICCV.2015.106

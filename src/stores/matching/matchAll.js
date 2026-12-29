@@ -1326,6 +1326,8 @@ export function createMatchAll({
             lostGpu.vramLimit = loss.vramBytes ?? lostGpu.vramLimit
           },
           lostGpu,
+          careful: gpuLimits.careful,
+          onLeftOut: () => gpuLimits.leftOut(),
           // The choice follows the GPU; a run weighed to the CPU keeps that reason.
           onLeft: (cause, returns) => {
             if (lostGpu.weighed !== CPU) choice = { ...choice, backend: CPU, reason: leftFor(cause) }

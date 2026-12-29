@@ -514,9 +514,10 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
       ? (i, { rgb = false, depth = true } = {}) =>
-          open.during({ kind: 'readMap', photo: i }, () =>
-            readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb }),
-          )
+          open.during({ kind: 'readMap', photo: i }, async () => ({
+            ...(await readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb })),
+            masked: maps[i].masked,
+          }))
       : async (i) => maps[i]
     const loadImage = makePhotoLoader(input.images, rasterize, emit, open.during)
     // The mosaic's gain fit and graph-cut survey read every photo once more, coarse (a
@@ -745,6 +746,9 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
             (balance.exifPhotos
               ? `, centred on ${pluralize(balance.exifPhotos, 'photo')}' EXIF exposure` +
                 (balance.exifSpread > 1.05 ? ` (it varies ${balance.exifSpread.toFixed(1)}× over the block)` : '')
+              : '') +
+            (balance.highlightTop > 1
+              ? `; highlights above sRGB 200 are compressed, the matched exposures reaching ${f(balance.highlightTop)}× white`
               : '') +
             (balance.clamped
               ? `, ${pluralize(balance.clamped, 'channel gain')} held at 2 stops from ${balance.exifPhotos ? 'what the exposure implies' : '1'}`

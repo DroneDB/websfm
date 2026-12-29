@@ -22,6 +22,8 @@ const CEILING_BYTES = { dedicated: 8192 * MiB, other: 2048 * MiB }
 const PROBE = 'gpu-memory-probe'
 
 let lastLossAt = null
+// Whether the GPU left work out without an error in this session (workers/gpu/workQueue.js).
+let leftOut = false
 /** A step lost its device at `at` (ms since the epoch). */
 export const noteGpuLoss = (at) => (lastLossAt = at)
 
@@ -39,6 +41,7 @@ const least = (...sizes) => {
  *  - `leave(bytes)`: the same for `limits` from here on;
  *  - `lost({ at, vramBytes })` after a lost device (`vramBytes` null after a second one soon
  *    after);
+ *  - `careful` and `leftOut()`: below;
  *  - `keep(vramBytes, save)` for a step with a journal: the limit the journal holds, which
  *    counts where it is the lower one, and where a lower one is written.
  * `again` of the options: the run waits for the GPU that it lost (gpu/device.js).
@@ -79,6 +82,13 @@ export async function createGpuRunLimits(options) {
     keep(vramBytes, write) {
       save = write
       lowered = least(lowered, vramBytes)
+    },
+    leftOut() {
+      leftOut = true
+    },
+    /** Whether a step's GPU work goes out with care: a loss in this session, or in its journal. */
+    get careful() {
+      return leftOut || lastLossAt != null || lowered != null
     },
     lost({ at, vramBytes }) {
       noteGpuLoss(at)
@@ -165,6 +175,7 @@ let measuredAgain = false
 export function _resetGpuForTests() {
   unmeasurable = measuredAgain = false
   lastLossAt = null
+  leftOut = false
 }
 
 // The measurements of the GPU `info` that the machine profile keeps, each null where nothing

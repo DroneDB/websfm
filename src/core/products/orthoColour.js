@@ -3,7 +3,17 @@
 // toSfm, each map's footprint per cell), the per-cell visibility test and colour
 // sample, and finishing a window. Pure; the map shape and conventions are ortho.js's.
 
-import { projectInto, samplePhoto, tileAffine } from './orthoWindow.js'
+import {
+  LOOSE,
+  NO_LABEL,
+  REJECTED,
+  TIER_SCORE,
+  looseTier,
+  projectInto,
+  samplePhoto,
+  takesLoose,
+  tileAffine,
+} from './orthoWindow.js'
 import { orthoRunSettings } from '../runSettings.js'
 
 // What an option left out means: the user defaults in run units (core/runSettings.js),
@@ -121,7 +131,7 @@ export function gridProjection({ width, height, gsd, originX, originY }, toSfm, 
 // `sums` ('average'). Each cell is independent of every other, so a window computes
 // exactly what the same cells compute in a whole-grid pass.
 export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scratch) {
-  const { x0, y0, w, h, data, mask, rgba, scores, sums, labels } = win
+  const { x0, y0, w, h, data, mask, rgba, scores, sums, labels, tiers } = win
   const { gsd, originX, originY } = grid
   const { depthTolRel = RUN_DEFAULTS.depthTolRel, maxCost = RUN_DEFAULTS.maxCost } = opts
   const { P, px } = scratch
@@ -158,8 +168,32 @@ export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scra
       const i = v * m.width + u,
         stored = m.depth[i],
         cost = m.cost ? m.cost[i] : 0
-      if (!(stored > 0) || Math.abs(stored - p.depth) > depthTolRel * p.depth || cost > maxCost) continue
-      const score = cost + 1e-6 * p.depth,
+      let tier = 0
+      if (!(stored > 0) || Math.abs(stored - p.depth) > depthTolRel * p.depth)
+        tier = looseTier(m, stored, u, v, p.depth, depthTolRel)
+      const { marks } = win
+      if (tier) {
+        if (!takesLoose(m) || marks?.[idx] & REJECTED) continue
+      } else if (cost > maxCost) {
+        if (marks) {
+          if (marks[idx] & LOOSE) {
+            // What a view that fails the depth test gave the cell is taken back.
+            if (sums) {
+              sums.fill(0, idx * 4, idx * 4 + 4)
+              tiers[idx] = 0
+            } else {
+              scores[idx] = Infinity
+              rgba[idx * 4 + 3] = 0
+              if (labels) labels[idx] = NO_LABEL
+            }
+          }
+          marks[idx] = REJECTED
+        }
+        continue
+      }
+      // A view of a better tier replaces what a lower one gave.
+      if (sums && tier > (tiers[idx] ?? 0) && sums[idx * 4 + 3] > 0) continue
+      const score = cost + 1e-6 * p.depth + tier * TIER_SCORE ** 2,
         o = idx * 4
       if (photo) {
         const q = photo.map ? photo.map(p.u, p.v) : { x: p.u, y: p.v }
@@ -172,7 +206,10 @@ export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scra
         px[1] = m.rgb[c3 + 1]
         px[2] = m.rgb[c3 + 2]
       }
+      if (marks && (sums || score < scores[idx])) marks[idx] = tier ? LOOSE : marks[idx] & REJECTED
       if (sums) {
+        if (sums[o + 3] > 0 && tier < tiers[idx]) sums.fill(0, o, o + 4)
+        tiers[idx] = tier
         const wt = 1 / (cost + 1e-3)
         sums[o] += wt * px[0]
         sums[o + 1] += wt * px[1]

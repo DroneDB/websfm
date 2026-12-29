@@ -104,8 +104,8 @@ describe('the work a GPU is given ahead', () => {
   it('cuts the work into pieces by the speed, half as long for a GPU that was lost or left work out', async () => {
     const { ask, names, answer, queue } = setUp()
     expect(queue.piece(7)).toBe(7)
-    ask('a', 40)
-    await answer('a', 40)
+    ask('a', 80)
+    await answer('a', 80)
     expect(queue.piece(7)).toBe(200)
     queue.beCareful()
     expect(queue.piece(7)).toBe(100)
@@ -130,6 +130,25 @@ describe('the work a GPU is given ahead', () => {
     // Never above what the GPU does in the time of a piece, nor four times the one before.
     expect(pieces.at(-1)).toBeLessThanOrEqual(110_000)
     expect(Math.max(...pieces.slice(1).map((units, k) => units / pieces[k]))).toBeLessThanOrEqual(4)
+  })
+
+  // An answer at the browser's next tick says little of how long the work took: 84 ms of it look
+  // like a tenth of the 100 ms here.
+  it('cuts no long piece after a first answer that the wait of the browser hides', async () => {
+    const { ask, answer, queue } = setUp(5000, { waitMs: 100 })
+    const tick = (ms) => Math.ceil(ms / 100) * 100
+    ask('first', 84)
+    await answer('first', tick(84))
+    const pieces = []
+    for (let k = 0; k < 6; k++) {
+      pieces.push(queue.piece(84))
+      ask(`${k}`, pieces[k])
+      await answer(`${k}`, tick(pieces[k]))
+    }
+    // Well below what makes a driver reset a GPU, and soon the 200 ms that are meant.
+    expect(pieces[0]).toBeLessThanOrEqual(4 * 84)
+    expect(pieces.at(-1)).toBeGreaterThan(150)
+    expect(pieces.at(-1)).toBeLessThan(300)
   })
 
   it('learns the speed of each kernel, and has one of them on the GPU at a time', async () => {

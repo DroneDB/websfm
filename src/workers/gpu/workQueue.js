@@ -128,8 +128,9 @@ export function createWorkQueue({
     /** The units of one piece of a kernel, `first` while its speed is unknown. */
     piece(first, name = '') {
       const units = speed(name) ? speed(name) * PIECE_MS : first
-      // With care the pieces grow like the rest, as each is all that the GPU has.
-      return careful ? Math.min(units / 2, GROWTH * of(name).tried || Infinity) : units
+      // The pieces grow like the rest: an answer that the browser's wait hides reads as a speed
+      // ten times too high, and a piece as long as that would pass what a driver allows.
+      return Math.min(careful ? units / 2 : units, GROWTH * of(name).tried || Infinity)
     },
     /** The GPU left work out: from here on it is treated with care. */
     beCareful() {

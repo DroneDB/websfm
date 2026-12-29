@@ -11,6 +11,7 @@ import {
   highlightTop,
   GAIN_CHROMA_PRIOR,
 } from './colourGains.js'
+import { exposureLevel, levelFactors, LEVEL_WIDTH } from './orthoLevel.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { seamGrid, seamSampleCol, createSeamSurvey, addSeamCandidate, solveSeams, SEAM_CUT_CELLS } from './seamCut.js'
 import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'
@@ -496,7 +497,8 @@ export function blendFromMap(win, grid, m, photo, mi, gp, toSfm, opts, scratch, 
 // smoothed label where it coloured its own cell, the pass-1 label where that stood in,
 // NO_LABEL where only neighbours' seam bands reached the cell (or nothing did).
 export function finishMosaicWindow(win) {
-  const { w, h, mask, raw, label, sums, fallback, flags, rgba, labels } = win
+  const { w, h, mask, raw, label, sums, fallback, flags, rgba, labels, level, x0: col0, y0: row0 } = win
+  const f3 = [1, 1, 1]
   for (let i = 0, n = w * h; i < n; i++) {
     labels[i] = NO_LABEL
     if (!mask[i]) continue
@@ -513,10 +515,22 @@ export function finishMosaicWindow(win) {
       s3 += 1
     }
     if (!(s3 > 0)) continue
-    encodeLinear(rgba, o, s0 / s3, s1 / s3, s2 / s3, win.top)
+    if (level) levelFactors(level, col0 + (i % w), row0 + ((i / w) | 0), f3)
+    encodeLinear(rgba, o, (s0 / s3) * f3[0], (s1 / s3) * f3[1], (s2 / s3) * f3[2], win.top)
     rgba[o + 3] = 255
     labels[i] = f & 1 ? label[i] : f & 2 ? raw[i] : NO_LABEL
   }
+}
+
+// Observations ({ pt, img, rgb }) with each colour divided by the level at its point.
+function levelled({ pt, img, rgb }, level, col, row) {
+  const out = Float32Array.from(rgb),
+    f = [1, 1, 1]
+  for (let o = 0; o < pt.length; o++) {
+    levelFactors(level, col[pt[o]], row[pt[o]], f)
+    for (let c = 0; c < 3; c++) out[3 * o + c] *= f[c]
+  }
+  return { img, rgb: out }
 }
 
 // O3 + O5: the mosaic's one read of every photo before the blocks. Each map is read
@@ -535,7 +549,10 @@ const SURVEY_TILE = 32
 export const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
 /** What the gain fit keeps of its lattice (24 B a point) and of its `sightings`, a point
  *  seen by a photo (20 B, and 4 B for their order), in lists that double as they grow. */
-export const orthoGainSurveyBytes = (sightings) => 3 * 24 * GAIN_LATTICE_CELLS + (3 * 20 + 4) * sightings
+export const orthoGainSurveyBytes = (sightings) =>
+  // The points' cells (8 B) and the level field's sums while it is smoothed (at most a
+  // field cell a point, 104 B).
+  (3 * 24 + 8 + 104) * GAIN_LATTICE_CELLS + (3 * 24 + 4) * sightings
 
 /** Whether the survey takes a map's colour from its own colour plane, not from its photo:
  *  where a step of the finer of its two samplings spans at least 2 map pixels (`per`: the
@@ -552,7 +569,9 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
     n = metas.length
   const { depthTolRel = 0.02, maxCost = Infinity } = opts
   const k = gainStep(W, H)
-  const pts = growable(Float64Array)
+  const pts = growable(Float64Array),
+    ptCol = growable(Int32Array),
+    ptRow = growable(Int32Array)
   const rowData = new Float32Array(W),
     rowMask = new Uint8Array(W),
     P = [0, 0, 0]
@@ -562,6 +581,8 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       for (let col = k >> 1; col < W; col += k) {
         if (!rowMask[col]) continue
         cellToSfm(geom, gp.affine, toSfm, col, row, rowData[col], P)
+        ptCol.push(col)
+        ptRow.push(row)
         pts.push(P[0])
         pts.push(P[1])
         pts.push(P[2])
@@ -631,7 +652,8 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
   const obsPt = growable(Int32Array),
     obsImg = growable(Int32Array),
     obsRgb = growable(Float32Array)
-  const brightImg = growable(Int32Array),
+  const brightPt = growable(Int32Array),
+    brightImg = growable(Int32Array),
     brightRgb = growable(Float32Array)
   const g = {},
     px = new Float32Array(4)
@@ -684,6 +706,7 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       if (gainSampleClipped(px[0], px[1], px[2])) {
         clippedObs++
         // Not for the fit; its brightness still counts for the highlights.
+        brightPt.push(p)
         brightImg.push(mi)
         brightRgb.push(srgbToLinear(px[0]))
         brightRgb.push(srgbToLinear(px[1]))
@@ -741,17 +764,28 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       prior: exif?.withExif ? exif.prior : null,
       chromaPrior: GAIN_CHROMA_PRIOR,
     })
-    const top = highlightTop(
-      [
-        { img: obsImg.array, rgb: obsRgb.array },
-        { img: brightImg.array, rgb: brightRgb.array },
-      ],
+    const seen = [
+      { pt: obsPt.array, img: obsImg.array, rgb: obsRgb.array },
+      { pt: brightPt.array, img: brightImg.array, rgb: brightRgb.array },
+    ]
+    const level = exposureLevel({
+      width: W,
+      height: H,
+      step: k,
+      col: ptCol.array,
+      row: ptRow.array,
+      seen,
+      images: n,
       gains,
-    )
+    })
+    // The highlights are those of the levelled colour.
+    const top = highlightTop(level ? seen.map((o) => levelled(o, level, ptCol.array, ptRow.array)) : seen, gains)
     balance = {
       gains,
       top,
+      level,
       summary: {
+        levelWidth: level ? level.photoWidth * LEVEL_WIDTH * geom.gsd : null,
         highlightTop: top,
         latticeStep: k,
         latticeCells: L,

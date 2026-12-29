@@ -1883,7 +1883,7 @@ describe('reconstruct — self-calibration propagation and bookkeeping', () => {
 describe('reconstruct — a focal the photos do not fix', () => {
   // Level ground: seen straight down, the focal trades against the flying height; seen
   // obliquely it does not. The EXIF focal is 4 % long in both.
-  const run = async (tiltDeg) => {
+  const run = async (tiltDeg, tags = () => ({})) => {
     const sc = aerialBlock({
       seed: 5,
       rows: 3,
@@ -1895,6 +1895,7 @@ describe('reconstruct — a focal the photos do not fix', () => {
       jitter: 0.02,
       tiltDeg,
     })
+    for (const im of sc.images) im.meta = { ...im.meta, ...tags(resolveK(im.meta).fx / 1.04) }
     const warnings = []
     const out = await reconstruct(
       { images: sc.images, pairs: sc.pairs, settings: { secondaryModels: false } },
@@ -1911,6 +1912,17 @@ describe('reconstruct — a focal the photos do not fix', () => {
     for (const c of out.cameras) expect(c.K.fx).toBeCloseTo(exif, 6)
     expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'metadata' })
     expect(warned).toBe(true)
+  }, 120_000)
+
+  it("holds it at the camera model's sensor width, also far from a wrong tag", async () => {
+    // 1600 px across 6.17 mm: the true focal in mm. The 35 mm tag is half the truth.
+    let trueFx
+    const { out } = await run(0, (fx) => {
+      trueFx = fx
+      return { model: 'FC300S', focalLength: (fx * 6.17) / 1600, focalLength35: 14 }
+    })
+    for (const c of out.cameras) expect(c.K.fx).toBeCloseTo(trueFx, 6)
+    expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'format' })
   }, 120_000)
 
   it('solves it where oblique photos fix it', async () => {

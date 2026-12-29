@@ -940,7 +940,8 @@ export function createBundleSession(ctx) {
         const img = imageByUuid(uuid)
         const sid = img?.sensorId ?? `image:${uuid}`
         const rec = intrinsicsRecord.get(sid)
-        const nominalFx = focalJudged.get(groupKey)?.hold?.fx ?? rec?.fxNominal ?? kList[ci]?.fx
+        // A held focal is judged against the value it is held at, not the tag it replaces.
+        const nominalFx = focalJudged.get(groupKeyOf(uuid))?.hold?.fx ?? rec?.fxNominal ?? kList[ci]?.fx
         // A default-FOV focal is a guess, not a measurement: wide bounds (selfCalGuard.js).
         const focalIsGuess = !!rec?.source?.startsWith('default')
         const { width, height } = selfCal.kFrameDims(img)

@@ -18,7 +18,12 @@ import { rawTexture } from './meshTexture.js'
 import { classifyOnPool, classifiedCloud, classifyReads } from './classifyRun.js'
 import { facePages, regroupByPage } from '../../core/products/texture/carry.js'
 import { hasDistortion } from '../../core/sfm/distortion.js'
-import { makeFrameModelResolver, calibrationSnapshot } from '../../core/sfm/displayFrame.js'
+import {
+  makeFrameModelResolver,
+  calibrationSnapshot,
+  focalUnfixedOf,
+  withFocalUnfixedOf,
+} from '../../core/sfm/displayFrame.js'
 import { packSparseCloud, unpackReconstructionResult } from '../../core/sfm/resultCodec.js'
 import {
   refineSparse as workerRefineSparse,
@@ -1259,6 +1264,13 @@ export function createCloudEdits({
           : settings.refine === 'f,cxcy'
             ? 'focal length and principal point'
             : 'focal length'
+      // A focal the photos do not fix stays held, unless the control of the solve fixes it
+      // (focalHold.js).
+      const calibration = mainSparseCloud.value?.calibration
+      const focalRecordOf = focalUnfixedOf(calibration)
+      const unfixed = imagesStore.images.filter((im) => focalRecordOf(im))
+      const unfixedFocal = unfixed.map((im) => im.uuid)
+      const heldFocal = unfixed.filter((im) => focalRecordOf(im).held).map((im) => im.uuid)
       return refineMainSparse({
         label: 'Optimize cameras',
         sourceId: sourceIds[0],
@@ -1270,9 +1282,23 @@ export function createCloudEdits({
         run: async (packed, survey) => {
           const out = await workerOptimizeSparse(
             packed,
-            { refine: settings.refine, sensorOfUuid: sensorIndexByUuid(), lensOfUuid, holdOfUuid: holdByUuid() },
+            {
+              refine: settings.refine,
+              sensorOfUuid: sensorIndexByUuid(),
+              lensOfUuid,
+              holdOfUuid: holdByUuid(),
+              unfixedFocal,
+              heldFocal,
+            },
             survey,
           )
+          if (heldFocal.length && !out?.focalFixed)
+            log(
+              'Optimize cameras: the focal length stays held where the photos do not fix it, as no ground control ' +
+                'or camera position here states the flying height',
+              'info',
+              'Sparse',
+            )
           const choice = out?.lensChoice
           if (choice) log(lensChoiceLine(choice), 'info', 'Sparse')
           return out
@@ -1282,7 +1308,19 @@ export function createCloudEdits({
           (full ? `; ${lensLine(r.lenses)}` : '') +
           (r.removed ? `, dropped ${r.removed} points with fewer than two observations` : ''),
         // The solved lens becomes the model's: dense, the GCP marks and the views use it.
-        calibrationOf: full ? (r) => calibrationWithLenses(r.lenses) : null,
+        calibrationOf:
+          full || unfixed.length
+            ? (r) => {
+                const next = full ? calibrationWithLenses(r.lenses) : structuredClone(toRaw(calibration))
+                if (!r.focalFixed)
+                  return withFocalUnfixedOf(next, calibration, {
+                    images: imagesStore.images,
+                    fxOf: (im) => r.cameras.get(im.uuid)?.K.fx ?? null,
+                  })
+                for (const g of next?.groups ?? []) delete g.focalUnfixed
+                return next
+              }
+            : null,
       })
     }
     // Which kinds each slot accepts. Mesh ▾ tools read a mesh; the reference of an

@@ -269,6 +269,18 @@ describe('withFocalSigma: a model keeps how well its focal was fixed', () => {
     expect(withFocalSigma(null, summary)).toBe(null)
   })
 
+  it('says on a sensor and on a photo without one that the photos do not fix the focal', () => {
+    const calibration = { groups: [{ sensorId: 'a' }, { imageUuid: 'u1' }, { imageUuid: 'u2' }] }
+    const focalUnfixed = { held: true, from: 'metadata', fx: 2000, heightPct: 10 }
+    const intrinsics = [
+      { sensorId: 'a', focalUnfixed },
+      { sensorId: null, imageUuid: 'u1', focalUnfixed },
+      { sensorId: null },
+    ]
+    withFocalSigma(calibration, { intrinsics })
+    expect(calibration.groups.map((g) => g.focalUnfixed)).toEqual([focalUnfixed, focalUnfixed, undefined])
+  })
+
   it('carries the correlations of the lens terms with the σ, as a copy', () => {
     const corr = [['fx', 'k1', 0.93]]
     const calibration = { groups: [{ sensorId: 'a' }, { sensorId: 'b' }] }

@@ -92,6 +92,7 @@ export function makeSfmOps() {
       costAfter: refined.costAfter,
       constraints: refined.constraints,
       focalChange: refined.focalChange,
+      ...(refined.focalFixed ? { focalFixed: true } : {}),
       // 'full': the solved lens per camera, for the model's calibration.
       ...(refined.lenses ? { lenses: refined.lenses } : {}),
       // 'best': the lens variants compared and the one kept (chooseLensModel).

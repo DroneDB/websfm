@@ -5,6 +5,7 @@
 // a group holds some of them where:
 //   - the Sensors table ticks them Fixed (`sensor.fixed`: focal, cx, cy, k1–k4, p1, p2,
 //     b1, b2);
+//   - its photos do not fix its focal (focalHold.js): the focal only;
 //   - Auto keeps its calibration (`keptSensorIds`: a sensor with a calibrated lens, in a
 //     project where another sensor self-calibrates, runRecord.js resolveRefineIntrinsics);
 //   - under the Auto schedule (`staged`), the group itself is too small for a term the
@@ -63,8 +64,18 @@ export function fixedHoldBits(fixed) {
  *   mode          the refine string the solve frees ('none' ⇒ nothing to hold)
  *   staged        the Auto schedule is on (cfg.selfCalStaged)
  *   keptSensorIds sensors whose calibration Auto keeps (Set), or null
+ *   unfixedFocalGroups  group keys whose focal the photos do not fix (Set), or null
  */
-export function selfCalHolds({ uuidList, groupOf, sensorOf, obsCamIdx, mode, staged = false, keptSensorIds = null }) {
+export function selfCalHolds({
+  uuidList,
+  groupOf,
+  sensorOf,
+  obsCamIdx,
+  mode,
+  staged = false,
+  keptSensorIds = null,
+  unfixedFocalGroups = null,
+}) {
   const modeBits = refineAsHold(refineModeMask(mode))
   if (!modeBits) return { holdOfCam: null, groups: [] }
   const groups = new Map()
@@ -83,6 +94,10 @@ export function selfCalHolds({ uuidList, groupOf, sensorOf, obsCamIdx, mode, sta
     if (fixed) {
       held |= fixed
       why.push('fixed')
+    }
+    if (unfixedFocalGroups?.has(g.key) && modeBits & HOLD_BIT.f & ~held) {
+      held |= HOLD_BIT.f
+      why.push('unfixed')
     }
     if (g.sensor?.id != null && keptSensorIds?.has(g.sensor.id)) {
       held |= HOLD_LENS & modeBits

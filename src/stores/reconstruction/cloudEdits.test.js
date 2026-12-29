@@ -54,7 +54,10 @@ vi.mock('../../workers/computeClient.js', () => ({
     }
   },
   refineSparse: async (packed, _settings, constraints) => solve({ result: packed }, constraints),
-  optimizeSparse: async (packed, _settings, constraints) => solve({ result: packed }, constraints),
+  optimizeSparse: async (packed, settings, constraints) => {
+    optimizeSettings.push(settings)
+    return { ...solve({ result: packed }, constraints), ...optimizeAnswer }
+  },
   anchorSparse: async (packed, constraints) => solve({ result: packed }, constraints),
   classifyStep: async ({ step, input }, on) => {
     classify.steps.push({ step, worker: on.worker, input })
@@ -67,6 +70,8 @@ vi.mock('../../workers/computeClient.js', () => ({
   throwIfCancelled: () => {},
   isAbort: (err) => err?.name === 'AbortError',
 }))
+const optimizeSettings = []
+let optimizeAnswer = {}
 const { createCloudEdits } = await import('./cloudEdits.js')
 const { render } = await import('../../core/i18n/index.js')
 const { SparsePoints } = await import('../../core/sfm/sparsePoints.js')
@@ -724,13 +729,14 @@ describe('what an adjustment of the sparse model takes from its run', () => {
     captureOf: { c0b1: 0, c0b2: 0, c1b1: 1, c1b2: 1 },
     offsets: expect.any(Object),
   }
-  const setup = ({ summary, imported = false }) => {
+  const setup = ({ summary, imported = false, calibration = null, images = bandPhotos }) => {
     const model = {
       id: 'm',
       kind: 'sparse',
       name: 'Sparse',
       createdAt: 1,
       imported,
+      ...(calibration ? { calibration } : {}),
       cameras: new Map(bandPhotos.map((p) => [p.uuid, { R, t: [0, 0, 0], K: { fx: 1, fy: 1, cx: 0, cy: 0 } }])),
       points: SparsePoints.empty(),
     }
@@ -745,12 +751,13 @@ describe('what an adjustment of the sparse model takes from its run', () => {
         summary: summaryRef,
         sensors: ref([]),
         healthDirty: ref(0),
-        imagesStore: { images: bandPhotos },
+        imagesStore: { images },
         projects: { currentProjectId: 'p' },
         mainSparseCloud,
         surveyConstraintInput: async () => ({ gcps: [], cameraPriors: [] }),
         invalidateSparseDependents: async () => {},
-        upsertSparseCloud: (cameras, points) => (mainSparseCloud.value = { ...model, cameras, points }),
+        upsertSparseCloud: (cameras, points, extra = {}) =>
+          (mainSparseCloud.value = { ...mainSparseCloud.value, ...extra, cameras, points }),
         save: async () => true,
         log: (m, l) => logs.push([m, l]),
       })
@@ -801,6 +808,39 @@ describe('what an adjustment of the sparse model takes from its run', () => {
       expect(await store.adjust('optimize', { refine: 'f' })).toMatchObject(expected)
     },
   )
+
+  // The model's camera groups: one whose focal is held, one of photos without a sensor held
+  // alike, one solved without any metadata, one its photos fix.
+  const held = { held: true, from: 'format', fx: 1000 }
+  const open = { held: false, from: 'none', fx: 900 }
+  it.each([
+    ['stay unfixed without control that fixes them', {}, [held, held, { ...open, fx: 1 }, undefined]],
+    ['are settled by control that does', { focalFixed: true }, [undefined, undefined, undefined, undefined]],
+  ])('the focals the photos do not fix %s in Optimize cameras', async (_n, answer, records) => {
+    const sensorIds = ['held', null, 'open', 'fixed']
+    const images = bandPhotos.map((p, i) => ({ ...p, sensorId: sensorIds[i] }))
+    const groupOf = [{ sensorId: 'held' }, { imageUuid: images[1].uuid }, { sensorId: 'open' }, { sensorId: 'fixed' }]
+    const store = setup({
+      summary: structuredClone(run),
+      images,
+      calibration: {
+        groups: groupOf.map((g, i) => ({
+          ...g,
+          ...([held, held, open][i] && { focalUnfixed: [held, held, open][i] }),
+        })),
+      },
+    })
+    optimizeSettings.length = 0
+    optimizeAnswer = answer
+    try {
+      await store.adjust('optimize', { refine: 'f' })
+    } finally {
+      optimizeAnswer = {}
+    }
+    const uuids = images.map((p) => p.uuid)
+    expect(optimizeSettings[0]).toMatchObject({ unfixedFocal: uuids.slice(0, 3), heldFocal: uuids.slice(0, 2) })
+    expect(store.model.value.calibration.groups.map((g) => g.focalUnfixed)).toEqual(records)
+  })
 
   it('takes nothing from the photos for an imported model', async () => {
     const store = setup({ summary: null, imported: true })

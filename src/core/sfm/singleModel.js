@@ -1159,7 +1159,9 @@ export async function reconstructSingleModel(input, hooks = {}) {
       const focalSensors = new Set()
       for (const a of selfCalRecord.adjustments)
         if (a.accepted && a.held === 'positions' && String(a.mode).split(',').includes('f'))
-          for (const p of a.sensors) if (p.accepted && p.sensorId != null) focalSensors.add(p.sensorId)
+          // A held focal has no σ: nothing moved it, and its own warning is in the log.
+          for (const p of a.sensors)
+            if (p.accepted && p.sensorId != null && p.fxSigma != null) focalSensors.add(p.sensorId)
       summary.focalHeight = focalHeightCheck(
         {
           cameras: [...cameras].map(([uuid, c]) => ({
@@ -1187,7 +1189,11 @@ export async function reconstructSingleModel(input, hooks = {}) {
           `Focal–height check: camera heights' robust spread ${fh.spreadM.toFixed(2)} m over ` +
             `${fh.flyingHeightM.toFixed(1)} m of flying height (${(100 * fh.ratio).toFixed(1)} %), ` +
             `${(100 * fh.obliqueShare).toFixed(1)} % of the photos tilted beyond ${cfg.focalHeightNadirMaxTiltDeg}° ` +
-            `(median ${fh.medianTiltDeg.toFixed(1)}°): ${fh.weak ? 'the focal is weakly fixed' : `fixed enough (${fh.reason})`}`,
+            `(median ${fh.medianTiltDeg.toFixed(1)}°): ${
+              fh.weak || [...intrinsicsRecord.values()].some((r) => r.focalUnfixed)
+                ? 'the focal is weakly fixed'
+                : `no warning from the camera positions (${fh.reason})`
+            }`,
           'debug',
           'Sparse',
         )

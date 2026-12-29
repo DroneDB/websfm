@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, it, expect } from 'vitest'
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
-import { focalHeightCheck, focalHeightNote } from './focalHeight.js'
+import { controlFixesFocal, focalHeightCheck, focalHeightNote } from './focalHeight.js'
 import { aerialBlock } from './syntheticScene.testutil.js'
 import { reconstruct } from './sfm.js'
 import { cameraCenter } from './geometry.js'
@@ -150,4 +150,55 @@ describe('the check after Sparse Model', () => {
     expect(held.status).toBe('done')
     expect(held.summary.focalHeight).toMatchObject({ weak: false, reason: 'control' })
   }, 240_000)
+})
+
+describe('controlFixesFocal', () => {
+  // Cameras 100 over level ground, a 5 × 4 grid 40 apart; `height(x, y, i)` above it.
+  const grid = Array.from({ length: 20 }, (_, i) => [40 * (i % 5), 40 * Math.floor(i / 5)])
+  const rows = (sigma, height = () => 0) =>
+    grid.map(([x, y], i) => ({
+      target: [x, y, height(x, y, i)],
+      precision: [
+        [0, 0, 0],
+        [0, 0, 0],
+        [0, 0, 1 / sigma ** 2],
+      ],
+    }))
+  const at100 =
+    (f = () => 0) =>
+    (x, y, i) =>
+      100 + f(x, y, i)
+  const uneven = (x, y, i) => (i % 2) * 15
+
+  it.each([
+    ['positions at one height', { positions: rows(0.03, at100()) }, false],
+    [
+      'positions on an even climb',
+      {
+        positions: rows(
+          0.03,
+          at100((x) => 0.2 * x),
+        ),
+      },
+      false,
+    ],
+    ['positions at two heights', { positions: rows(0.03, at100(uneven)) }, true],
+    ['GCPs on an even slope', { gcps: rows(0.03, (x, y) => 0.1 * x + 0.05 * y) }, false],
+    ['GCPs on uneven ground', { gcps: rows(0.03, uneven) }, true],
+    ['three of them', { gcps: rows(0.03, uneven).slice(0, 3) }, false],
+    ['GCPs known to a metre on uneven ground', { gcps: rows(1, uneven) }, false],
+    ['positions and GCPs on level ground', { positions: rows(0.03, at100()), gcps: rows(0.03) }, true],
+    [
+      'positions moved onto the GCPs',
+      { positions: rows(0.03, at100()), gcps: rows(0.03), positionsMoved: true },
+      false,
+    ],
+    ['positions and a DEM of 0.5 m', { positions: rows(0.03, at100()), dem: rows(0.5) }, true],
+    ['the shape alone of it', { positions: rows(0.03, at100()), dem: rows(0.5), demAbsolute: false }, false],
+    ['positions and a DEM of 4 m', { positions: rows(0.03, at100()), dem: rows(4) }, false],
+    ['a DEM of 0.5 m over uneven ground', { dem: rows(0.5, uneven) }, false],
+  ])('%s', (_, control, fixes) => {
+    const input = { centres: grid.map(([x, y]) => [x, y, 100]), points: grid.flatMap(([x, y]) => [x, y, 0]) }
+    expect(controlFixesFocal({ ...input, up: [0, 0, 1], ...control })).toBe(fixes)
+  })
 })

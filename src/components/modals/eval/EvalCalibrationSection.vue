@@ -69,6 +69,8 @@ const rows = computed(() => {
       const focalSigma = own.value?.groups?.find((g) => g.sensorId === sensor.id)?.focalSigmaPx ?? null
       const sigmaShare = focalSigmaShare(refinedFx, focalSigma)
       const focalHeight = own.value?.groups?.find((g) => g.sensorId === sensor.id)?.focalHeight ?? null
+      // Set where the photos do not fix the focal (core/sfm/focalHold.js).
+      const focalUnfixed = own.value?.groups?.find((g) => g.sensorId === sensor.id)?.focalUnfixed ?? null
       // The solved lens terms that trade off (|r| ≥ CORR_SHOWN), strongest first.
       const correlated = (own.value?.groups?.find((g) => g.sensorId === sensor.id)?.lensCorrelations ?? [])
         .filter(([, , r]) => Math.abs(r) >= CORR_SHOWN)
@@ -82,6 +84,7 @@ const rows = computed(() => {
         focalSigma,
         sigmaShare,
         focalHeight,
+        focalUnfixed,
         correlated,
         nominalFx,
         delta,
@@ -189,7 +192,19 @@ const drAtEdge = (curve) => (curve.length ? curve[curve.length - 1].dr : null)
           }"
         />
       </div>
-      <div v-if="s.sigmaShare != null && s.sigmaShare >= FOCAL_UNFIXED_SHARE" class="warn-box">
+      <div v-if="s.focalUnfixed" class="warn-box">
+        <I18nText
+          :k="s.focalUnfixed.held ? 'quality.calibration.focalHeld' : 'quality.calibration.focalNoMetadata'"
+          :params="{
+            from: s.focalUnfixed.from,
+            fx: s.focalUnfixed.fx,
+            pct: s.focalUnfixed.heightPct ?? 0,
+            doubt: s.focalUnfixed.solvedFx ? 'yes' : 'no',
+            solved: s.focalUnfixed.solvedFx ?? 0,
+          }"
+        />
+      </div>
+      <div v-else-if="s.sigmaShare != null && s.sigmaShare >= FOCAL_UNFIXED_SHARE" class="warn-box">
         {{ t('quality.calibration.focalUnfixed', { pct: sigmaPct(s.sigmaShare) }) }}
       </div>
       <div v-else-if="s.sigmaShare != null" class="cal-note">

@@ -327,6 +327,14 @@ it('optimizeCameras recovers a 4 % focal error through the real WASM bundle adju
     }),
   )
   const sensorOfUuid = Object.fromEntries([...cams.keys()].map((id) => [id, 0]))
+  // A focal the photos do not fix (focalHold.js) stays where it is, without control to fix it.
+  const held = await optimizeCameras(
+    cams,
+    pts,
+    { refine: 'f', sensorOfUuid, unfixedFocal: [...cams.keys()], heldFocal: [...cams.keys()] },
+    bundleAdjust,
+  )
+  expect(held.cameras.get('c0').K.fx).toBeCloseTo(960, 6)
   const result = await optimizeCameras(cams, pts, { refine: 'f', sensorOfUuid }, bundleAdjust)
   const fx = result.cameras.get('c0').K.fx
   expect(Math.abs(fx / 1000 - 1)).toBeLessThan(0.005)

@@ -1682,18 +1682,19 @@ export const MESH_TUNING = {
   // products/mesh.js autoMeshDepth.
   autoDepthRange: [6, 11],
   autoDepthFallback: 8,
-  // Auto solves the surface as fine as `leafSpacings` asks, up to this many predicted
+  // Auto solves the surface as fine as the leaf size asks, up to this many predicted
   // triangles (or the triangle limit, where that is larger), and then simplifies it to the
-  // limit (products/mesh.js autoSolveDepth).
+  // limit.
   //
-  // A fine surface simplified keeps the accuracy of the fine solve; a surface solved coarse
-  // to the same triangle count is several times farther from the true one.
+  // products/mesh.js autoSolveDepth. A fine surface simplified keeps the accuracy of the
+  // fine solve; a surface solved coarse to the same triangle count is several times farther
+  // from the true one.
   solveMaxTriangles: 4_000_000,
-  // The most solves that may follow one another for that fine solve: where the step's
-  // memory asks for more, Auto solves at twice the leaf (meshTiles.js solveTurns).
+  // The most solves that may follow one another for that fine solve: where the memory budget
+  // asks for more, Auto solves at twice the leaf.
   //
-  // A fine solve of an aerial block of about 80 photos is 9 tiles, one at a time in a
-  // memory budget of 4 GB: minutes more, and worth it. In 2 GB it is 20 to 25.
+  // meshTiles.js solveTurns. A fine solve of an aerial block of about 80 photos is 9 tiles,
+  // one at a time in a memory budget of 4 GB: minutes more, and worth it.
   maxSolveTurns: 16,
   // A vertex with no dense point within a merge cell takes its colour from a grid of one
   // leaf, at least this many point spacings wide: a surface the cameras did not see is

@@ -1712,7 +1712,8 @@ export const MESH_TUNING = {
   // Auto's trim keeps surface that faces up and has its support too low, where it lies
   // within the outline of the points seen from above and a point that faces the same way is
   // within this many leaves of it: the ground at the edges of a flight, which few photos
-  // see. At most tileOverlapCells, so that tiles agree at their seams.
+  // see. Tiles overlap by twice this then, so that they agree at their seams. At most
+  // tileOverlapCells.
   //
   // products/mesh.js prepareMesh, crates/mesh lib.rs near_keep.
   trimKeepLeaves: 12,

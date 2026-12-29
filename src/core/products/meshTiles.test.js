@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import initMesh, { PoissonMesher } from '../../wasm/mesh/mesh.js'
-import { generateMesh, parseMeshBuffer } from './mesh.js'
+import { generateMesh, parseMeshBuffer, prepareMesh } from './mesh.js'
 import { poissonHeapBytes } from './meshHeap.js'
 import { octreeLoad } from './meshMemory.js'
 import {
@@ -335,13 +335,12 @@ describe('generateMesh in tiles', () => {
     }
     const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
     const base = { ...settings, colorize: false }
+    const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
+    // The outline of the kept ground is the same in two tiles where each sees the points
+    // twice its closing (12 leaves) past its core, and a cell of it.
+    expect(prepareMesh(dense, { ...base, ...tiles }).tiling.overlap).toBeGreaterThanOrEqual(settings.up ? 26 : 12)
     const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
-    const tiled = generateMesh(dense, poissonFn, {
-      ...base,
-      oneSolveBytes: 1,
-      tileHeapBytes: 60e6,
-      tileMinCoreOverlaps: 1,
-    })
+    const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
     const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
     expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
     expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)

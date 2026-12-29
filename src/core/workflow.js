@@ -444,7 +444,7 @@ export const WORKFLOW_BLOCKS = [
     [
       { key: 'preset', label: 'Preset', type: 'select', options: PRESETS },
       { key: 'depth', label: 'Octree depth (0 = auto)', type: 'number' },
-      { key: 'maxTriangles', label: 'Triangle limit (auto depth)', type: 'number' },
+      { key: 'maxTriangles', label: 'Triangle limit (when depth is 0)', type: 'number' },
       { key: 'trim', label: 'Surface trimming', type: 'select', options: ['off', 'gentle', 'strong'] },
       { key: 'fillHoles', label: 'Fill small holes', type: 'boolean' },
       { key: 'removeFloaters', label: 'Remove floating pieces', type: 'boolean' },

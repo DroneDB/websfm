@@ -94,7 +94,7 @@ export default {
       fixedBare: 'mit Octree-Tiefe {depth, number} (gesenkt, wenn die Punktwolke dafür zu dünn ist)',
       unknown:
         'mit der Octree-Tiefe für Blätter von etwa {leaf, number} Punktabständen und höchstens {max} Dreiecken, beim Lauf aus der Punktwolke gewählt',
-      auto: 'mit Octree-Tiefe {depth, number} ({what}){simplified, select, yes {, danach auf höchstens {max} Dreiecke vereinfacht} other {}}',
+      auto: 'mit Octree-Tiefe {depth, number} ({what}), gröber, wenn die Punktwolke verrauscht oder der Speicher knapp ist{simplified, select, yes {, danach auf höchstens {max} Dreiecke vereinfacht} other {}}',
     },
     solve: {
       none: 'Noch keine dichte Punktwolke mit Normalen: Zuerst verdichten.',

@@ -95,7 +95,7 @@ export default {
       fixedBare: 'at octree depth {depth, number} (lowered when the cloud is too sparse for it)',
       unknown:
         'at the octree depth for leaves of about {leaf, number} point spacings and at most {max} triangles, picked from the cloud when it runs',
-      auto: 'at octree depth {depth, number} ({what}){simplified, select, yes {, then simplified to at most {max} triangles} other {}}',
+      auto: 'at octree depth {depth, number} ({what}), coarser where the cloud is noisy or the memory short{simplified, select, yes {, then simplified to at most {max} triangles} other {}}',
     },
     solve: {
       none: 'No dense cloud with normals yet: run Densify first.',

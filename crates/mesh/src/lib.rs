@@ -920,7 +920,8 @@ impl SupportDensity {
 /// packed-cell idea as the JS fusion accumulator.
 /// Where the samples are, seen along `up`: the cells that hold one, closed (dilated by
 /// `radius` cells and eroded again), so that gaps up to twice that wide are filled and the
-/// outline stays.
+/// outline stays. The cells lie on whole multiples of their size, so that the tiles of a
+/// scene, each with the samples around it, find the same outline where they meet.
 struct Footprint {
     e1: Vector3<f64>,
     e2: Vector3<f64>,
@@ -944,7 +945,7 @@ impl Footprint {
             }
         }
         let pad = 2 * radius;
-        let min = min.map(|v| v - pad as f64 * cell);
+        let min = min.map(|v| ((v / cell).floor() - pad as f64) * cell);
         let size = [0, 1].map(|k| ((max[k] - min[k]) / cell) as usize + 1 + pad);
         let [w, h] = size;
         let mut held = vec![0u8; w * h];
@@ -1515,6 +1516,36 @@ mod tests {
         assert!(up > 0.9 * whole, "the thin part was not kept: {up} of {whole}");
         assert_eq!(down, off, "a surface that faces down was kept");
         assert_eq!(thin_area(0.1, Vector3::zeros(), thin), off, "kept with no vertical");
+    }
+
+    // A tile holds the samples up to twice the closing radius (and a cell) past its core:
+    // what it says of a place in the core is what the whole says.
+    #[test]
+    fn the_outline_of_a_part_is_that_of_the_whole() {
+        let mut rng = Rng(11);
+        // Thin and patchy, so that the closing decides.
+        let points: Vec<Point3<f64>> = (0..110)
+            .map(|_| Point3::new(rng.uniform() * 9.7, rng.uniform() * 9.7, 0.0))
+            .collect();
+        let (cell, radius) = (0.1, 6);
+        let reach = (2 * radius + 1) as f64 * cell;
+        let core = 3.0..6.0;
+        let part: Vec<Point3<f64>> = points
+            .iter()
+            .copied()
+            .filter(|p| [p.x, p.y].iter().all(|v| (core.start - reach..core.end + reach).contains(v)))
+            .collect();
+        let whole = Footprint::new(&points, &Vector3::z(), cell, radius);
+        let tile = Footprint::new(&part, &Vector3::z(), cell, radius);
+        let mut held = 0;
+        for i in 0..300 {
+            for j in 0..300 {
+                let p = [core.start + i as f64 * 0.01 + 0.005, core.start + j as f64 * 0.01 + 0.005, 0.0];
+                assert_eq!(whole.holds(p), tile.holds(p), "at {p:?}");
+                held += usize::from(whole.holds(p));
+            }
+        }
+        assert!(held > 0 && held < 90_000, "the outline decides nothing here: {held}");
     }
 
     // A sphere with an unobserved cap: density trimming opens the bridged cap, hole

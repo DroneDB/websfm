@@ -982,6 +982,10 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const bytesFor = (l) => solverFor(l, cfg.memory64, trims).bytes
   const oneBytes = bytesFor(load)
   const oneSolveBytes = Math.min(cfg.oneSolveBytes, roomBytes)
+  // The outline of the kept ground is closed by trimKeepLeaves, so what a tile says of its
+  // core depends on samples twice as far out, and on one cell of the outline. The narrowest
+  // tile stays as wide as without it.
+  const overlapCells = nearKeep ? Math.max(cfg.tileOverlapCells, 2 * cfg.trimKeepLeaves + 2) : cfg.tileOverlapCells
   const tiling =
     cfg.tiles === 'off'
       ? null
@@ -989,8 +993,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
           bytesFor,
           oneSolveBytes,
           heapTarget: Math.min(cfg.tileHeapBytes, roomBytes),
-          overlapCells: cfg.tileOverlapCells,
-          minCoreOverlaps: cfg.tileMinCoreOverlaps,
+          overlapCells,
+          minCoreOverlaps: (cfg.tileMinCoreOverlaps * cfg.tileOverlapCells) / overlapCells,
         })
   // What the threaded solver takes beside the heap of a solve over the whole cloud
   // (`settings.threadBytes`, workers/ops/meshThreads.js). It is reserved where the step and a

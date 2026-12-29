@@ -2498,8 +2498,10 @@ cleanup below is part of the method.
   its corners has a sample within 12 leaves that faces the same way, and its centroid lies
   in the outline of the samples seen from above: the cells of 2 leaves that hold one, closed
   (dilated and eroded) by 12 leaves. The outline keeps out the apron the solve continues past
-  the last sample; the skirts of walls face sideways and go. 12 leaves is within a tile's
-  overlap. Object captures, imported clouds and a depth set by hand are trimmed as before.
+  the last sample; the skirts of walls face sideways and go. Where this is on, tiles overlap by
+  26 leaves (twice the closing and a cell of the outline, whose cells lie on multiples of their
+  size), so that two tiles find the same outline where they meet. Object captures, imported
+  clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
   and is added back (cf. PoissonRecon's `--aRatio`). It is compared with the bordering

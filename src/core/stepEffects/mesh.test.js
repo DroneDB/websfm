@@ -60,7 +60,10 @@ describe('mesh depth in the effect line', () => {
     const auto = autoSolveDepth(basis, MESH_DEFAULTS)
     const e = meshEffects(MESH_DEFAULTS, { source, basis })
     expect(e.solve).toContain(`at octree depth ${auto.depth} (`)
-    expect(e.solve).toContain(`about ${fmtTriangles(auto.triangles)} triangles), then simplified to at most 1 M`)
+    // The run also takes the filled leaves and the memory into account, which the line says.
+    expect(e.solve).toContain(
+      `about ${fmtTriangles(auto.triangles)} triangles), coarser where the cloud is noisy or the memory short, then simplified to at most 1 M`,
+    )
     expect(meshShorts(MESH_DEFAULTS, { source, basis }).solve).toBe(`depth ${auto.depth} (auto) · ≈ 1 M triangles`)
     // A depth set by hand is the mesh: nothing is simplified.
     expect(meshEffects({ ...MESH_DEFAULTS, depth: 9 }, { source, basis }).solve).not.toContain('simplified')

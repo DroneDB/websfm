@@ -81,3 +81,4 @@ reaching the GPU*). The traps below each cost a run before they were written dow
   fresh one measures again in the first run: about 3 s in the depth maps and 1 s in the
   matching on a fast GPU. Compare runs that both have it or both lack it.
 - Freeze a build into a new folder. A run that is under way serves the old one.
+- `exportMesh` takes the newest textured mesh, which may not be the one just built.

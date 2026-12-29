@@ -37,3 +37,6 @@ Read [README.md](README.md) ▸ *Invariants* before touching the maths.
   decides about tiles, and about the processor, by it.
 - A message to a worker that computes on the CPU waits until its current map ends, which can
   be minutes: what a run asks during a CPU pass is asked inside the worker's own loop.
+- Queue GPU work for a few seconds at most, in short pieces.
+- Each result carries a mark that shows it was computed.
+- Never provoke a cancellation or reset of the GPU on a real computer.

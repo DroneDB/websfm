@@ -273,8 +273,8 @@ export function makeDemOps() {
         if (built) return built
       } else {
         plan = full && onePiece(full)
-        if (!rules.area || (plan?.filled && plan.needBytes <= budget)) break
-        sayUnfilled(emit, posBytes + (plan?.askedBytes ?? 0), settings)
+        if (!rules.area || !plan || (plan.filled && plan.needBytes <= budget)) break
+        sayUnfilled(emit, posBytes + plan.askedBytes, settings)
       }
       rules = withoutArea()
     }

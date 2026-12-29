@@ -17,6 +17,7 @@ const everyMethod = methodsUsed({
   dem: true,
   demFill: 'idw',
   demSurface: true,
+  demFromPhotos: true,
   demArea: true,
   coregistration: { horizontal: true, vertical: true, tilt: 'plane' },
   groundClassified: true,

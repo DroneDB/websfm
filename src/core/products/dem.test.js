@@ -615,6 +615,32 @@ describe('a gap of the surveyed area', () => {
   })
 })
 
+describe('a surveyed area sampled more thinly than its cells', () => {
+  // Flat ground with a roof 20 high on it, 0.4 points a cell at random: most cells are
+  // empty, and the empty ones join over the whole site.
+  it('keeps the roof', () => {
+    let seed = 7
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const points = []
+    for (let k = 0; k < 16000; k++) {
+      const x = next() * 200,
+        y = next() * 200
+      points.push({ x, y, z: x >= 80 && x < 120 && y >= 80 && y < 120 ? 20 : 0 })
+    }
+    const bounds = { minX: 0, minY: 0, maxX: 199.9, maxY: 199.9 }
+    const area = { bounds, covers: () => true, holds: () => true }
+    const grid = rasterizeDem(points, { gsd: 1, area, maxGrid: Infinity, bounds, cover: true })
+    let low = 0,
+      cells = 0
+    for (let y = 85; y < 115; y++)
+      for (let x = 85; x < 115; x++) {
+        cells++
+        if (!(grid.data[(grid.height - 1 - y) * grid.width + x] > 15)) low++
+      }
+    expect(low / cells).toBeLessThan(0.02)
+  })
+})
+
 describe('planDemGrid', () => {
   const cells = 1000,
     points = 1000,

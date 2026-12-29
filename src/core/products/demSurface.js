@@ -25,8 +25,9 @@ import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 export const SURFACE_REACH = T.seeThroughReach + T.gapWindowCells + T.patchPasses * (T.patchSide + 1) + 3
 
 /** Working memory of repairSurface per cell: its points and those below its height (4),
- *  the gaps' levels and surroundings (8), and the patches' marks, queue and refill (10). */
-export const SURFACE_REPAIR_BYTES_PER_CELL = 22
+ *  those that agree with it (1), the gaps' levels and surroundings (8), and the patches'
+ *  marks, queue and refill (10). */
+export const SURFACE_REPAIR_BYTES_PER_CELL = 23
 
 // The most points a cell's count holds (Uint16).
 const MOST_POINTS = 65535
@@ -49,12 +50,21 @@ export function topHeight(zs, a, b, gap) {
   return zs[a + (n >> 1)]
 }
 
+/** The middle of the sorted `values[0 … n)`: of an even count, the one of its middle two
+ *  nearer `own`, so that medians do not pull a scattered surface down. */
+export function middleOf(values, n, own) {
+  const low = values[(n - 1) >> 1],
+    high = values[n >> 1]
+  return own - low <= high - own ? low : high
+}
+
 /** The planes of a window's cells that repairSurface works on. */
 export function surfaceCells(cells) {
   return {
     data: new Float32Array(cells).fill(NaN),
     points: new Uint16Array(cells),
     below: new Uint16Array(cells),
+    agree: new Uint8Array(cells),
   }
 }
 
@@ -67,6 +77,9 @@ export function takeSurface(cells, i, zs, a, b, gsd) {
   let j = a
   while (j < b && zs[j] < z - T.stepCells * gsd) j++
   cells.below[i] = Math.min(MOST_POINTS, j - a)
+  let agree = 0
+  for (let k = j; k < b; k++) if (Math.abs(zs[k] - z) <= T.groupGapCells * gsd) agree++
+  cells.agree[i] = Math.min(255, agree)
 }
 
 // The four directions of the see-through test, a step and its opposite.
@@ -302,13 +315,13 @@ export function repairSurface(cells, measured, width, height, gsd, { fromPhotos 
     if (!patches.length) break
     refillPatches(cells, measured, width, height, patches)
   }
-  smoothNoise(cells.data, measured, width, height, gsd)
+  smoothNoise(cells, measured, width, height, gsd)
 }
 
-// Each measured cell of `data` takes `take(its height, around, n)`, `around[0 … n)` the
-// heights of the measured cells of its 3×3 neighbourhood as they were, ascending. In place:
-// the row above is kept as it was.
-function filterMeasured(data, measured, width, height, take) {
+// Each measured cell of `data` that `acts(i)` takes `take(its height, around, n)`,
+// `around[0 … n)` the heights of the measured cells of its 3×3 neighbourhood as they were,
+// ascending. In place: the row above is kept as it was.
+function filterMeasured(data, measured, width, height, acts, take) {
   let above = new Float32Array(width),
     row = new Float32Array(width)
   const around = new Float32Array(9)
@@ -316,7 +329,7 @@ function filterMeasured(data, measured, width, height, take) {
     const base = y * width
     row.set(data.subarray(base, base + width))
     for (let x = 0; x < width; x++) {
-      if (!measured[base + x]) continue
+      if (!measured[base + x] || !acts(base + x)) continue
       let n = 0
       for (let dy = -1; dy <= 1; dy++) {
         const yy = y + dy
@@ -336,17 +349,20 @@ function filterMeasured(data, measured, width, height, take) {
 }
 
 // The scatter of the depths off the measured cells, without moving a step between two
-// surfaces or losing an object taller than it: a cell within `noiseCells` of the median of
-// those around it takes that median, then each takes the mean of those around it that are
-// within `groupGapCells` of it, its own surface (the sigma filter of Lee, 1983).
-function smoothNoise(data, measured, width, height, gsd) {
+// surfaces: a cell within `noiseCells` of the median of those around it takes that median,
+// then each takes the mean of those around it that are within `groupGapCells` of it, its
+// own surface (the sigma filter of Lee, 1983). Only where the cell's own points do not
+// settle its height: one that `trustedPoints` of them agree on stays, however small what
+// it belongs to.
+function smoothNoise({ data, agree }, measured, width, height, gsd) {
   const speckle = T.noiseCells * gsd,
     same = T.groupGapCells * gsd
-  filterMeasured(data, measured, width, height, (v, around, n) => {
-    const median = around[(n - 1) >> 1]
+  const doubtful = (i) => agree[i] < T.trustedPoints
+  filterMeasured(data, measured, width, height, doubtful, (v, around, n) => {
+    const median = middleOf(around, n, v)
     return Math.abs(v - median) <= speckle ? median : v
   })
-  filterMeasured(data, measured, width, height, (v, around, n) => {
+  filterMeasured(data, measured, width, height, doubtful, (v, around, n) => {
     let sum = -0, // so that the mean of -0 alone stays -0
       count = 0
     for (let k = 0; k < n; k++)

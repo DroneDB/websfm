@@ -2379,10 +2379,12 @@ on the grid.
   through, while the ground under a clump in the air is seen as well as the ground beside
   it.
 - **Noise**, in a cloud made from photos only. The depths scatter by a few cells of height.
-  A measured cell within 3 cells of height of the median of the measured cells of the 3 × 3
-  around it takes that median; then each takes the mean of those of them within 2 cells of
-  its own (the sigma filter, Lee 1983). A step between two surfaces is left as it is, and
-  so is anything taller than 3 cells; a bump of one or two cells lower than that goes.
+  A measured cell that fewer than 3 of its own points agree on (within 2 cells of height)
+  is in doubt: within 3 cells of height of the median of the measured cells of the 3 × 3
+  around it, it takes that median; then it takes the mean of those of them within 2 cells
+  of its own (the sigma filter, Lee 1983). A cell its points agree on is left as it is, so
+  an object measured by several points a cell stays however small; at about a point a cell,
+  a bump of one or two cells lower than 3 cells of height goes.
 
 An imported cloud keeps its patches and its heights: a scanner makes no wrong matches and
 scatters little, and at about a point a cell its crown tips, with the ground seen under
@@ -2411,20 +2413,27 @@ removed and the border smoothed; it may reach past the dense core. The DEM's gri
 box of the area and of the dense core, at the cell size of the dense core. **Nothing
 measured in the dense core is ever left out** (its box, on a coarse cell with enough points
 or beside one: the empty corners of a site that lies askew are not of it); outside it and
-the area, only a small lone island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
+the area, only a small lone island (under 5 % of the cells inside, joined to none of them
+across the interpolation radius) is emptied, and the log
 says how many cells. Every gap inside the area is filled: a gap of at least 1,024 cells whose
 rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
-is filled level there (a pond from its shore). The others take, of the
-first heights in eight directions (two row passes over the whole grid), the one with two
-lower ones: a gap of a surface seen from above is mostly ground, water or a lower crown
-that the taller things around it hid, as the occlusions of a stereo pair are filled from
-the background (Hirschmüller 2008, who takes the second lowest; the third lowest was closer
-to the truth of the synthetic surveys). Their mean instead made a steep slope up to every
-crown around a gap, and the orthophoto smeared it. Three 5 × 5 median passes then take away
-the lines that neighbouring cells with heights from different directions leave, followed
-by 20 smoothing steps, and 100 more farther than 8 cells from any height, each cell
-averaging only neighbours within 5 cells of height of it, so the smoothing does not build
-the slope again. Filled cells have support 0; the viewer, a profile, a volume, the exported table
+is filled level there (a pond from its shore). The gaps within the interpolation radius
+(at least 1 cell) of a height are filled first, by the rule below and before the level test:
+the empty cells of a sparsely sampled surface would else join into one gap over the whole
+site, roofs and all. A gap cell takes the first height in each of eight directions (two row
+passes over the whole grid). Where those are one surface it takes the plane through them,
+held to their range: none is farther than 5 cells of height from the plane, and 4 cells
+past each the surface climbs as the plane does (within half the plane's climb, or 2.5
+cells), which two level surfaces at different heights do not. A slope or a stockpile's
+flank is carried across a gap this way. Where they are several surfaces it takes the one
+with two lower ones: a gap of a surface seen from above is mostly ground, water or a lower
+crown that the taller things around it hid, as the occlusions of a stereo pair are filled
+from the background (Hirschmüller 2008, who takes the second lowest; the third lowest was
+closer to the truth of the synthetic surveys), and three 5 × 5 median passes over those
+cells take away the lines that neighbouring cells with heights from different directions
+leave. Then 20 smoothing steps, and 100 more farther than 8 cells from any height, each
+cell averaging only neighbours within 5 cells of height of it, so the smoothing does not
+build a slope between two surfaces. Filled cells have support 0; the viewer, a profile, a volume, the exported table
 and the Quality Report say which heights and how many were filled. Without cameras (an
 imported cloud), or where fewer than half of the measured cells are seen (a scan of an
 object or of walls), only the enclosed gaps are filled. Disabled photos survey nothing,
@@ -2432,10 +2441,11 @@ but still give a local frame its vertical. **Gap interpolation: None** keeps eve
 it switches the area's fill off too.
 
 **Memory of the fill.** The empty cells are counted before the plan (a bit a cell), and the
-fill is planned as 13 bytes a cell and 40 an empty cell of the area, the survey as 100
+fill is planned as 16 bytes a cell and 72 an empty cell of the area, the survey as 100
 bytes a coarse cell. A fill nobody asked for (the area's, or the enclosed gaps of a cloud
 without one) gives way, with a notice, before the top surface gives way to the mean. When
 the area's fill gives way, its box goes too: the grid is planned again on the dense core's.
+Just outside the area, the radius fill runs as without it, within a Region.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.

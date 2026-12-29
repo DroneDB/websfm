@@ -260,10 +260,10 @@ export default {
     poisson: 'Screened-Poisson-Oberflächenrekonstruktion',
     texture: 'Ansichtsauswahl über ein Markov-Zufallsfeld, globaler Nahtausgleich',
     idw: 'Lücken durch inverse Distanzgewichtung gefüllt',
-    demSurface:
-      'Höhe jeder Zelle aus der höchsten Gruppe ihrer Punkte; Durchblicke und Punkthaufen in der Luft ausgebessert, Rauschen entfernt',
+    demSurface: 'Höhe jeder Zelle aus der höchsten Gruppe ihrer Punkte; Durchblicke durch eine Fläche geschlossen',
+    demPhotos: 'Punkthaufen in der Luft und das Rauschen unsicherer Zellen entfernt',
     demArea:
-      'Vermessenes Gebiet gefüllt: ebene Lücken aus ihrem Rand, die übrigen aus den tieferen Höhen in acht Richtungen, geglättet',
+      'Vermessenes Gebiet gefüllt: ebene Lücken aus ihrem Rand, die übrigen in acht Richtungen, ein Hang fortgesetzt und zwischen zwei Flächen die tiefere genommen, geglättet',
     coreg: 'An ein Referenz-DEM auf stabilem Gelände, verkettet wie in xDEM: {parts}',
     coregH: 'Lageverschiebung (Nuth & Kääb)',
     coregV: 'Höhenverschiebung',

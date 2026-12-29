@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { surveyArea, completeSurface, fillGaps } from './demArea.js'
-import { demAreaBytes } from './dem.js'
+import { demAreaBytes, fillArea } from './dem.js'
+import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 
 // The fill of the empty cells of a plane from `at(x, y)` (null = empty).
 function filled(width, height, at, options = { step: 1 }) {
@@ -16,11 +17,30 @@ function filled(width, height, at, options = { step: 1 }) {
   return { n, at: (x, y) => data[y * width + x] }
 }
 
+// As the surveyed area's fill calls fillGaps, at cells of 1.
+const PRODUCTION = { step: T.levelStepCells, rank: T.fillRank, surface: T.stepCells }
+
 describe('fillGaps', () => {
   it('carries a slope across a gap', () => {
-    const r = filled(40, 30, (x, y) => (x >= 15 && x < 25 && y >= 10 && y < 20 ? null : 0.5 * x))
+    const r = filled(40, 30, (x, y) => (x >= 15 && x < 25 && y >= 10 && y < 20 ? null : 0.5 * x), PRODUCTION)
     expect(r.n).toBe(100)
     for (let x = 16; x < 24; x += 3) expect(Math.abs(r.at(x, 15) - 0.5 * x)).toBeLessThan(1)
+  })
+
+  it('keeps the volume of a stockpile with a gap on its flank', () => {
+    // A cone 21 high with a flank of 35°, and a disc of 12 cells missing on it.
+    const cone = (x, y) => Math.max(0, 21 - 0.7 * Math.hypot(x - 40, y - 40))
+    const gap = (x, y) => Math.hypot(x - 55, y - 40) < 6
+    const r = filled(80, 80, (x, y) => (gap(x, y) ? null : cone(x, y)), PRODUCTION)
+    let missing = 0,
+      cells = 0
+    for (let y = 0; y < 80; y++)
+      for (let x = 0; x < 80; x++)
+        if (gap(x, y)) {
+          missing += cone(x, y) - r.at(x, y)
+          cells++
+        }
+    expect(Math.abs(missing / cells)).toBeLessThan(0.3)
   })
 
   it('fills a lake level with its shore, trees on part of it apart', () => {
@@ -43,8 +63,9 @@ describe('fillGaps', () => {
   })
 
   it('leaves a gap on a slope to its rim, not to the lowest of it', () => {
-    const r = filled(100, 100, (x, y) => (x >= 20 && x < 80 && y >= 20 && y < 80 ? null : x))
+    const r = filled(100, 100, (x, y) => (x >= 20 && x < 80 && y >= 20 && y < 80 ? null : x), PRODUCTION)
     expect(r.at(70, 50)).toBeGreaterThan(55)
+    expect(Math.abs(r.at(79, 50) - 79)).toBeLessThan(3)
   })
 })
 
@@ -246,6 +267,39 @@ describe('the surveyed area', () => {
     expect(data.some(Number.isNaN)).toBe(false)
     // The bytes of the rows the fill sweeps with are a few per column.
     expect(bytes).toBeLessThanOrEqual(demAreaBytes(cells, empty) + 200 * width)
+  })
+
+  it('keeps a thin tail of the site with cells missing all over it', () => {
+    // The site west of x = 100, and a tail east of it sampled in every other cell, past
+    // the area.
+    const grid = { width: 160, height: 60, gsd: 1, originX: 0, originY: 60 }
+    const data = new Float32Array(160 * 60).fill(NaN),
+      measured = new Uint8Array(160 * 60)
+    for (let y = 0; y < 60; y++)
+      for (let x = 0; x < 160; x++)
+        if (x < 100 || (y >= 28 && y < 31 && (x + y) % 2)) {
+          data[y * 160 + x] = 0
+          measured[y * 160 + x] = 1
+        }
+    const site = { covers: (x) => x < 100, holds: (x) => x < 100 }
+    expect(completeSurface(data, measured, grid, site).cut).toBe(0)
+    expect(Number.isNaN(data[29 * 160 + 140])).toBe(false)
+  })
+
+  it('bounds the radius fill past the area by a Region too, and counts it apart', () => {
+    const grid = { width: 70, height: 20, gsd: 1, originX: 0, originY: 20 }
+    const data = new Float32Array(70 * 20).fill(NaN),
+      measured = new Uint8Array(70 * 20)
+    for (let y = 0; y < 20; y++)
+      for (let x = 0; x < 50; x++) {
+        data[y * 70 + x] = 0
+        measured[y * 70 + x] = 1
+      }
+    const site = { covers: (x) => x < 50, holds: (x) => x < 50 }
+    const region = { inRegion: (P) => P[0] < 55, toSfm: (p) => p }
+    const done = fillArea(data, measured, grid, site, { fillRadius: 8, ...region })
+    const row = Array.from(data.subarray(10 * 70 + 52, 10 * 70 + 57), (z) => Number.isFinite(z))
+    expect([done.filled, done.nearby > 0, row]).toEqual([0, true, [true, true, true, false, false]])
   })
 
   it('fills only inside a Region', () => {

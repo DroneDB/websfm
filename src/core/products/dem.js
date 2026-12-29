@@ -552,8 +552,8 @@ export function demGeometry(allPoints, opts = {}) {
 //                  area (fillEnclosedGaps): the ground under removed buildings
 export function rasterizeDem(allPoints, opts = {}) {
   const { fillMethod = 'idw', fillHoles = false, area = null } = opts
-  // The area's fill makes every gap in it, the small ones too: the radius fill comes after
-  // it, for the cells it left (fillArea).
+  // The area's fill makes every gap in it, the small ones first (completeSurface): the
+  // radius fill comes after it, for the cells it left (fillArea).
   const fillRadius = area ? 0 : (opts.fillRadius ?? 2)
   const geom = demGeometry(allPoints, opts)
   if (!geom) return null
@@ -1025,15 +1025,28 @@ export function fillNodata(data, measured, width, height, radius, method = 'idw'
 
 /**
  * The surveyed area given to a DEM plane (demArea.js completeSurface), then the radius
- * fill for the cells still empty, those just outside the area, from any cell with a height.
- * → completeSurface's { filled, cut }, `filled` with both fills.
+ * fill for the cells still empty, those just outside the area, from any cell with a height;
+ * a Region bounds that fill as it bounds the area's.
+ * → completeSurface's { filled, cut } (the area's alone), and `nearby` (the radius fill's).
  */
 export function fillArea(data, measured, grid, area, { fillMethod = 'idw', fillRadius = 2, ...options } = {}) {
-  const done = completeSurface(data, measured, grid, area, options)
-  if (fillMethod === 'none' || !(fillRadius > 0)) return done
+  const done = completeSurface(data, measured, grid, area, { ...options, speckle: fillRadius })
+  if (fillMethod === 'none' || !(fillRadius > 0)) return { ...done, nearby: 0 }
+  const { width, height, gsd, originX, originY } = grid
   const held = new Uint8Array(data.length)
   for (let i = 0; i < data.length; i++) held[i] = Number.isNaN(data[i]) ? 0 : 1
-  return { ...done, filled: done.filled + fillNodata(data, held, grid.width, grid.height, fillRadius, fillMethod) }
+  let nearby = fillNodata(data, held, width, height, fillRadius, fillMethod)
+  const { inRegion, toSfm } = options
+  if (nearby && inRegion && toSfm)
+    for (let i = 0; i < data.length; i++) {
+      if (held[i] || Number.isNaN(data[i])) continue
+      const x = originX + ((i % width) + 0.5) * gsd,
+        y = originY - (((i / width) | 0) + 0.5) * gsd
+      if (inRegion(toSfm([x, y, data[i]]))) continue
+      data[i] = NaN
+      nearby--
+    }
+  return { ...done, nearby }
 }
 
 // Working memory of fillEnclosedGaps per grid cell: the exterior mask and queue

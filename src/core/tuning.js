@@ -1816,6 +1816,9 @@ export const DEM_SURFACE_TUNING = {
   // A cell within this many cells of the median of the 3×3 around it is noise, and takes
   // that median. More smooths larger bumps, and takes away small low things.
   noiseCells: 3,
+  // A cell whose height this many of its points agree on is not noise, and is left as it
+  // is. Fewer keeps more small things, and more of the scatter.
+  trustedPoints: 3,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the
   // surface does not. More ignores thin tops; less lets small clumps of wrong points win.
@@ -1850,8 +1853,8 @@ export const DEM_SURFACE_TUNING = {
   underShare: 0.5,
   // Removing one clump can uncover another beside it.
   patchPasses: 2,
-  // A gap cell of the surveyed area takes, of the first heights in the eight directions,
-  // the one with this many lower ones. 0 fills from the lowest, so gaps in roofs sink to the
+  // A gap cell of the surveyed area whose first heights in the eight directions are several
+  // surfaces takes the one with this many lower ones. 0 fills from the lowest, so gaps in roofs sink to the
   // ground; more raises the fill towards crowns and walls around it.
   fillRank: 2,
   // Those cells then take the median of the square of `fillMedianRadius` cells around them,

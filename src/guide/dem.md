@@ -100,7 +100,9 @@ where the cloud has no points; the surveyed area is then not filled either.
 <!-- param: fillRadius default: 2 px -->
 How far, in cells, an empty cell may be from a measured one and still be filled. 1–2
 closes the speckle of a dense cloud; larger values bridge real gaps with invented
-surface. It never grows the raster, and a coarser cell covers more ground per cell.
+surface. It never grows the raster, and a coarser cell covers more ground per cell. Inside
+a filled surveyed area every gap is filled whatever the radius and the method; the radius
+there only sets which gaps are filled before a large level one is looked for.
 
 ## Fill enclosed gaps
 <!-- param: fillHoles default: Off -->

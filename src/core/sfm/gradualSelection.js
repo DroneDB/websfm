@@ -107,9 +107,9 @@ async function constrainedRefine(
   kept,
   bundleAdjust,
   constraints,
-  // `unfixedFocal`: the cameras whose focal their photos do not fix (focalHold.js): held,
-  // unless the control of this solve can fix it.
-  { subject, baOpts = {}, lensOf = null, unfixedFocal = null },
+  // `unfixedFocal`: the cameras whose focal their photos do not fix (focalHold.js), and
+  // `heldFocal` those of them that hold it: held again, unless the control of this solve fixes it.
+  { subject, baOpts = {}, lensOf = null, unfixedFocal = null, heldFocal = null },
 ) {
   const entries = [...cameras],
     cameraIndices = new Map(entries.map(([id], i) => [id, i]))
@@ -243,8 +243,8 @@ async function constrainedRefine(
       dem: demList,
       demAbsolute: constraints.demHold?.absolute !== false,
     })
-  if (unfixedFocal?.size && !focalFixed)
-    baOpts.holdOfCam = entries.map(([id], i) => (baOpts.holdOfCam?.[i] ?? 0) | (unfixedFocal.has(id) ? HOLD_BIT.f : 0))
+  if (heldFocal?.size && !focalFixed)
+    baOpts.holdOfCam = entries.map(([id], i) => (baOpts.holdOfCam?.[i] ?? 0) | (heldFocal.has(id) ? HOLD_BIT.f : 0))
   const result = await bundleAdjust(
     entries.map(([, c]) => c),
     Ks,
@@ -371,6 +371,8 @@ export async function anchorSparseModel(cameras, points, bundleAdjust, constrain
 //
 // settings: { refine: 'f' | 'f,cxcy' | 'full', sensorOfUuid: { [uuid]: int },
 //   holdOfUuid: { [uuid]: hold bits } — the Sensors table's Fixed ticks (selfCalHolds.js),
+//   unfixedFocal, heldFocal: [uuid] — the photos that do not fix their focal, and those of
+//   them whose focal the model holds (constrainedRefine),
 //   lensOfUuid: { [uuid]: lens } — the model's lens per camera: a fisheye's, a Brown one
 //   ({ k1, k2, k3, p1, p2, b1, b2 }), which may carry `layers` (recordedPixel) when its view
 //   was undistorted by more than one lens, or ('f', 'f,cxcy') a rational one }
@@ -417,7 +419,6 @@ export async function optimizeCameras(cameras, points, settings, bundleAdjust, c
     }
     return out
   }
-  const unfixedFocal = new Set(settings.unfixedFocal ?? [])
   const {
     result,
     entries,
@@ -428,7 +429,8 @@ export async function optimizeCameras(cameras, points, settings, bundleAdjust, c
     // Sensors table ▸ Fixed: those terms keep their value (bundle_adjust_held).
     baOpts: { refineIntrinsics: baRefine, sensorOfCam, holdOfCam: [...cameras.keys()].map((id) => holdOf[id] ?? 0) },
     lensOf: full ? (id) => zeroed(lensOf(id) ?? { k1: 0, k2: 0, k3: 0, p1: 0, p2: 0 }) : lensOf,
-    unfixedFocal,
+    unfixedFocal: new Set(settings.unfixedFocal ?? []),
+    heldFocal: new Set(settings.heldFocal ?? []),
   })
   if (!Array.isArray(result.intrinsics) || result.intrinsics.length !== entries.length)
     throw new Error('Refinement returned no intrinsics; the original model is unchanged')

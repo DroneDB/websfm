@@ -331,7 +331,7 @@ it('optimizeCameras recovers a 4 % focal error through the real WASM bundle adju
   const held = await optimizeCameras(
     cams,
     pts,
-    { refine: 'f', sensorOfUuid, unfixedFocal: [...cams.keys()] },
+    { refine: 'f', sensorOfUuid, unfixedFocal: [...cams.keys()], heldFocal: [...cams.keys()] },
     bundleAdjust,
   )
   expect(held.cameras.get('c0').K.fx).toBeCloseTo(960, 6)

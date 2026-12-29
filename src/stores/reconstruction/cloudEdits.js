@@ -21,7 +21,7 @@ import { hasDistortion } from '../../core/sfm/distortion.js'
 import {
   makeFrameModelResolver,
   calibrationSnapshot,
-  heldFocalSensors,
+  focalUnfixedOf,
   withFocalUnfixedOf,
 } from '../../core/sfm/displayFrame.js'
 import { packSparseCloud, unpackReconstructionResult } from '../../core/sfm/resultCodec.js'
@@ -1267,8 +1267,10 @@ export function createCloudEdits({
       // A focal the photos do not fix stays held, unless the control of the solve fixes it
       // (focalHold.js).
       const calibration = mainSparseCloud.value?.calibration
-      const heldSensors = heldFocalSensors(calibration)
-      const unfixedFocal = imagesStore.images.filter((im) => heldSensors.has(im.sensorId)).map((im) => im.uuid)
+      const focalRecordOf = focalUnfixedOf(calibration)
+      const unfixed = imagesStore.images.filter((im) => focalRecordOf(im))
+      const unfixedFocal = unfixed.map((im) => im.uuid)
+      const heldFocal = unfixed.filter((im) => focalRecordOf(im).held).map((im) => im.uuid)
       return refineMainSparse({
         label: 'Optimize cameras',
         sourceId: sourceIds[0],
@@ -1286,10 +1288,11 @@ export function createCloudEdits({
               lensOfUuid,
               holdOfUuid: holdByUuid(),
               unfixedFocal,
+              heldFocal,
             },
             survey,
           )
-          if (unfixedFocal.length && !out?.focalFixed)
+          if (heldFocal.length && !out?.focalFixed)
             log(
               'Optimize cameras: the focal length stays held where the photos do not fix it, as no ground control ' +
                 'or camera position here states the flying height',
@@ -1306,10 +1309,14 @@ export function createCloudEdits({
           (r.removed ? `, dropped ${r.removed} points with fewer than two observations` : ''),
         // The solved lens becomes the model's: dense, the GCP marks and the views use it.
         calibrationOf:
-          full || heldSensors.size
+          full || unfixed.length
             ? (r) => {
                 const next = full ? calibrationWithLenses(r.lenses) : structuredClone(toRaw(calibration))
-                if (!r.focalFixed) return withFocalUnfixedOf(next, calibration)
+                if (!r.focalFixed)
+                  return withFocalUnfixedOf(next, calibration, {
+                    images: imagesStore.images,
+                    fxOf: (im) => r.cameras.get(im.uuid)?.K.fx ?? null,
+                  })
                 for (const g of next?.groups ?? []) delete g.focalUnfixed
                 return next
               }

@@ -286,6 +286,8 @@ const refractionMap = (rows) =>
 
 // A camera group's key in a calibration snapshot: its sensor, or a sensorless image.
 const groupKeyOf = (image) => (image?.sensorId != null ? `sensor:${image.sensorId}` : `image:${image?.uuid}`)
+// The same key of what a group is stored as: a photo without a sensor under `imageUuid`.
+const keyOfRow = (row) => groupKeyOf({ sensorId: row?.sensorId, uuid: row?.imageUuid ?? row?.uuid })
 
 // A sparse cloud's calibration: for every camera group of `images` ([{ uuid, sensorId }],
 // the cloud's registered images), the frame model the run's join gives it now — the whole
@@ -320,17 +322,17 @@ export function calibrationSnapshot({ resolve, images = [], source = 'run' }) {
  * solved term's σ (`lensSigma`, { fx, cx, cy, k1, … }, fx, cx and cy in pixels) and the
  * correlations of its solved lens terms (`lensCorrelations`, [[a, b, r], …]) from the run
  * that solved it (`summary.intrinsics[]`, bundle.rs ▸ lens σ), and `focalUnfixed` where the
- * photos do not fix the focal (focalHold.js). Groups the run has neither for are left as
- * they are. Mutates and returns `calibration`.
+ * photos do not fix the focal (focalHold.js; also of a photo without a sensor). Groups the
+ * run has neither for are left as they are. Mutates and returns `calibration`.
  */
 export function withFocalSigma(calibration, summary) {
-  const bySensor = new Map(
+  const rows = new Map(
     (summary?.intrinsics ?? [])
-      .filter((r) => r.sensorId != null && (r.fxSigma > 0 || r.focalUnfixed))
-      .map((r) => [r.sensorId, r]),
+      .filter((r) => (r.sensorId ?? r.imageUuid) != null && (r.fxSigma > 0 || r.focalUnfixed))
+      .map((r) => [keyOfRow(r), r]),
   )
   for (const g of calibration?.groups ?? []) {
-    const r = g.sensorId != null ? bySensor.get(g.sensorId) : null
+    const r = rows.get(keyOfRow(g))
     if (!r) continue
     if (r.focalUnfixed) g.focalUnfixed = { ...r.focalUnfixed }
     if (!(r.fxSigma > 0)) continue
@@ -343,22 +345,32 @@ export function withFocalSigma(calibration, summary) {
 
 /**
  * The calibration with the `focalUnfixed` records of `from`, the calibration of the model
- * it was made from, on the same sensor groups (focalHold.js): a re-solve that keeps a
- * focal held, or images added to the model, keep saying so. Mutates and returns it.
+ * it was made from, on the same camera groups (focalHold.js): a re-solve that leaves a
+ * focal unfixed, or images added to the model, keep saying so. `fxOf` (image → px, or null)
+ * gives the focal of the new model, for a group that solves its own instead of holding one.
+ * Mutates and returns it.
  */
-export function withFocalUnfixedOf(calibration, from) {
-  const bySensor = new Map(
-    (from?.groups ?? []).filter((g) => g.sensorId != null && g.focalUnfixed).map((g) => [g.sensorId, g.focalUnfixed]),
-  )
+export function withFocalUnfixedOf(calibration, from, { images = [], fxOf = () => null } = {}) {
+  const recordOf = focalUnfixedOf(from)
   for (const g of calibration?.groups ?? []) {
-    if (bySensor.has(g.sensorId)) g.focalUnfixed = { ...bySensor.get(g.sensorId) }
+    const record = recordOf(g)
+    if (!record) continue
+    const fx = record.held
+      ? null
+      : images
+          .filter((im) => groupKeyOf(im) === keyOfRow(g))
+          .map(fxOf)
+          .find((v) => v > 0)
+    g.focalUnfixed = { ...record, ...(fx ? { fx } : {}) }
   }
   return calibration
 }
 
-/** The sensors whose focal a model holds because its photos do not fix it. */
-export const heldFocalSensors = (calibration) =>
-  new Set((calibration?.groups ?? []).filter((g) => g.focalUnfixed?.held).map((g) => g.sensorId))
+/** An image's (or a group's) `focalUnfixed` record in a calibration, or null. */
+export function focalUnfixedOf(calibration) {
+  const records = new Map((calibration?.groups ?? []).map((g) => [keyOfRow(g), g.focalUnfixed ?? null]))
+  return (row) => records.get(keyOfRow(row)) ?? null
+}
 
 /**
  * The calibration with the focal–height warning (`focalHeight`: flying height, spread,

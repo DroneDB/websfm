@@ -1535,6 +1535,10 @@ export const DENSE_TUNING = {
   // free-standing trees. From above the median measures the flying height; a nearer limit
   // than this admits more wrong matches in the air.
   depthNearShare: 0.6,
+  // And down to this share of the depth of the nearest sparse points, their 5th percentile,
+  // where that is nearer: on a hill the ground itself lies before the median, and a tree on
+  // its top would stand outside. Over level ground the share of the median is the nearer one.
+  depthNearShareOfTop: 0.75,
   // The geometric-consistency pass: ACMP's λ 0.1, cap 5 px, 2 sweeps from the saved
   // first-pass maps; the worker keeps the last geomDepthCache neighbour depth planes it
   // read, so fewer reads at more memory.

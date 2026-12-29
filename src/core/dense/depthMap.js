@@ -147,7 +147,7 @@ export function depthRangeOf(depths) {
 // (regionPhotos.js regionDepthRange). Tie points seldom lie on tree crowns, masts or wires,
 // so their range ends behind them, and the matcher gives their pixels a depth on the
 // ground: a survey from above also searches nearer, down to depthNearShare of the median
-// depth. `depthSpan`: the width of the range without that, present where the search is
+// depth, or depthNearShareOfTop of the 5th percentile, the top of a hill. `depthSpan`: the width of the range without that, present where the search is
 // wider; the surface is expected there, so the refinement steps by it.
 function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
   const found = seedDepthFromSparse(cam, pos, ref.width, ref.height)
@@ -163,7 +163,10 @@ function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
       : [depthMin, depthMax]
   const own = searched(found.depthMin)
   if (!(depthMax > 0) || sceneType === 'object') return { depthMin: own[0], depthMax: own[1], seeded }
-  const [near, far] = searched(Math.min(found.depthMin, DENSE_TUNING.depthNearShare * found.mid))
+  const { depthNearShare, depthNearShareOfTop } = DENSE_TUNING
+  const [near, far] = searched(
+    Math.min(found.depthMin, depthNearShare * found.mid, depthNearShareOfTop * found.core[0]),
+  )
   return { depthMin: near, depthMax: far, seeded, ...(near < own[0] && { depthSpan: own[1] - own[0] }) }
 }
 

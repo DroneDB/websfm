@@ -1898,8 +1898,11 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   masts carry few of those points, so such a range can end behind them, and the matcher then
   gives their pixels a depth on the ground: whole free-standing trees were missing. A survey
   from above (every scene type but an object capture) therefore also searches nearer, down to
-  `DENSE_TUNING.depthNearShare` (0.6) of the median depth, which reaches things up to 40 %
-  of the flying height. An object capture keeps the range of its points. A Region cuts
+  `DENSE_TUNING.depthNearShare` (0.6) of the median depth: over level ground that reaches
+  things up to 40 % of the flying height. On relief the median lies below a hill's top, so the
+  limit is also at most `depthNearShareOfTop` (0.75) of the 5th percentile: a thing on the
+  highest ground is reached up to a quarter of the height of the photo above that ground, and
+  one on lower ground up to more. What is higher than that is still missed. An object capture keeps the range of its points. A Region cuts
   the range to what it holds (§8.6).
 - **Sources and sweeps**: up to 10 neighbours per reference and 5 sweeps at the finest level
   (one more per coarser level); both score better than 6 and 3 on every close-range scene.
@@ -2348,7 +2351,7 @@ synthetic scenes (`tests/bench/patchmatchCases.js`; WGSL on SwiftShader nightly)
 `core/dense/depthReuse.js`. A saved map is kept when the index's sparse stamp still matches
 the model (Add to the model ▸ Fixed keeps it), the run's shape hashes to `mapsKey`
 (`depthRunShape`: the settings that shape a map, Auto resolved, the working resolution, the
-scene type and a survey's `depthNearShare`, the region), and the map's camera (pose, K, lens, film transform, mask) hashes
+scene type and a survey's two near shares, the region), and the map's camera (pose, K, lens, film transform, mask) hashes
 to its `cameraKeys` entry, and so does the camera of every source view it was matched
 against (its `sources`; a map saved without them is kept only when no camera changed at
 all). The index is cut to the kept maps first, so a stopped run never names an overwritten

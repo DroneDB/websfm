@@ -28,7 +28,10 @@ const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', 'flatFill', '_jou
 // and are computed again.
 export const depthSearchShape = (sceneType) => ({
   sceneType,
-  ...(sceneType !== 'object' && { depthNearShare: DENSE_TUNING.depthNearShare }),
+  ...(sceneType !== 'object' && {
+    depthNearShare: DENSE_TUNING.depthNearShare,
+    depthNearShareOfTop: DENSE_TUNING.depthNearShareOfTop,
+  }),
 })
 
 // What a run with the dialog's settings `s` computes, as the store resolves it

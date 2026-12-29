@@ -97,13 +97,13 @@ describe('mergeGpuTimes', () => {
     firstMs,
     lastMs,
     idleMs,
-    passes: { 'depth.first.sweep': { count: 2, ms: 5 } },
+    passes: { 'depth.first.sweep': { count: 2, ms: 5, longestMs: firstMs / 50 } },
     dropped: 0,
   })
 
   it('adds the passes, and the idle time between the calls of one device', () => {
     expect(mergeGpuTimes([report(0, 100, 110, 1), report(0, 115, 120, 2)])).toEqual({
-      gpuPasses: { 'depth.first.sweep': { count: 4, ms: 10 } },
+      gpuPasses: { 'depth.first.sweep': { count: 4, ms: 10, longestMs: 2.3 } },
       gpuIdleMs: 8,
     })
   })

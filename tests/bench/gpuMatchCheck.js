@@ -42,19 +42,24 @@ function images(nA, nB, shared, kind) {
 }
 // Rows of A for one dispatch of the cases run at once, in blocks of 64.
 const BLOCKS_AT_ONCE = 8
-// nA, nB, planted, cross-check, kind: growing sizes, uploads under one staging slice in all,
-// so that every call submits before the first answer.
+// nA, nB, planted, cross-check, kind: growing sizes, uploads under one staging slice in all, one
+// kernel after the other, as the two are not on the GPU at once.
 const AT_ONCE = [
   [128, 128, 60, true, 'floats'],
+  [390, 1500, 200, false, 'floats'],
+  [600, 1000, 300, true, 'floats'],
+  [900, 700, 300, true, 'bytes, floats'],
   [300, 200, 100, true, 'bytes'],
   [700, 900, 300, false, 'bytes'],
-  [600, 1000, 300, true, 'floats'],
   [1500, 390, 200, true, 'bytes'],
-  [390, 1500, 200, false, 'floats'],
   [2000, 2000, 900, true, 'bytes'],
-  [900, 700, 300, true, 'bytes, floats'],
   [64, 64, 30, false, 'bytes'],
 ]
+// A first pair of each kernel, with more than a quarter of the work of all its cases: the GPU is
+// given four times what it has answered (workQueue.js), so then the cases of a kernel are on it
+// together, unless it is so slow that they take more than some seconds. One block of rows without
+// a cross-check, so that it leaves the working buffers small.
+const FIRST = [64, 24_000]
 async function atOnce(device) {
   await beginGpuMatchRun({ runId: 'q', cacheBudgetBytes: 256 * 2 ** 20 })
   const inputs = AT_ONCE.map(([nA, nB, shared, cross, kind]) => {
@@ -67,23 +72,35 @@ async function atOnce(device) {
     value: BLOCKS_AT_ONCE,
     configurable: true,
   })
+  for (const kind of ['floats', 'bytes']) {
+    const [descA, descB] = images(...FIRST, 0, kind)
+    await matchDescriptorsGpu({
+      ...{ runId: 'q', idA: null, idB: null, descA, descB },
+      ...{ dim: 128, ratioThreshold: 0.8, crossCheck: false },
+    })
+  }
   const gpu = await Promise.allSettled(
     inputs.map((x, k) =>
       matchDescriptorsGpu({ runId: 'q', idA: `qa${k}`, idB: `qb${k}`, descA: x.A, descB: x.B, ...x.o }),
     ),
   )
   delete device.limits.maxComputeWorkgroupsPerDimension
-  const { retries } = endGpuMatchRun({ runId: 'q' })
+  const { retries, unproven } = endGpuMatchRun({ runId: 'q' })
   return inputs.map(({ nA, nB, shared, cross, kind }, k) => {
     const res = gpu[k].value
-    const err = gpu[k].reason ? String(gpu[k].reason.message ?? gpu[k].reason) : retries ? 'a pair was retried' : null
+    const err = gpu[k].reason
+      ? String(gpu[k].reason.message ?? gpu[k].reason)
+      : retries || unproven
+        ? 'a pair was retried'
+        : null
     const chunks = Math.ceil(Math.ceil(nA / 64) / BLOCKS_AT_ONCE)
     return {
       ...{ nA, nB, shared, cross, kind, ids: true, atOnce: true, chunks: res?.chunks ?? null },
       cpu: cpu[k].matches.length,
       gpu: res?.matches.length ?? null,
       err,
-      ok: !err && res.chunks === chunks && same(res.matches, cpu[k].matches),
+      // (More on a slow GPU, whose pieces are shorter.)
+      ok: !err && res.chunks >= chunks && same(res.matches, cpu[k].matches),
     }
   })
 }
@@ -146,10 +163,12 @@ window.check = async ({ shifts = false, software = false } = {}) => {
       ok: !err && (kind === 'floats' ? gpu.matches.length === cpu.matches.length : same(gpu.matches, cpu.matches)),
     })
   }
-  endGpuMatchRun({ runId: 'p' })
+  // A pair that was made again agrees too: that it had to be is a failure of its own.
+  const { retries, unproven } = endGpuMatchRun({ runId: 'p' }) ?? {}
+  out.again = { retries, unproven }
   cases.push(...(await atOnce(st.device)))
   out.cases = cases
-  out.ok = cases.every((c) => c.ok)
+  out.ok = retries === 0 && unproven === 0 && cases.every((c) => c.ok)
   return out
 }
 window.checkReady = true

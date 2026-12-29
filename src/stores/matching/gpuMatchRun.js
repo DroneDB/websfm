@@ -1,14 +1,14 @@
 import { nounFor, pluralize } from '../../core/textFormat.js'
 import { compareMatchSets } from '../../core/features/nnSelect.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
-import { afterLoss } from '../../core/vramPlan.js'
+import { GPU_LEFT_OUT, afterLoss } from '../../core/vramPlan.js'
 import { formatBytes } from '../../core/formatBytes.js'
 // Per-run router for brute-force descriptor matching on WebGPU, with the WASM
 // matcher as the fallback. Owned by `useMatchesStore.matchAll`; one instance per
 // run, created only when the user enabled the GPU (Settings ▸ Compute) and the
 // matcher is brute-force.
 //
-// Three rules, all logged:
+// These rules, all logged:
 //   • VALIDATE FIRST. The run's first full match — and, separately, its first
 //     subset-gate match — runs on both backends, the WASM half on another worker of
 //     the pool at the same time as the GPU call, and logs the agreement. The pairs
@@ -16,6 +16,9 @@ import { formatBytes } from '../../core/formatBytes.js'
 //     used before the verdict: a failed check answers them, and the REST OF THE RUN,
 //     on WASM, and the failing pair itself from the WASM result. (Waiting for the
 //     check before matching on held every run's GPU for a full WASM match, ~4 s.)
+//   • WORK LEFT OUT. A driver can cancel GPU work without a word. Such a pair is found by its
+//     records (workers/gpu/matchGpu.js) and matched again there, by itself; the first is
+//     logged. A second time is an error of the pair, and heard of like the first.
 //   • PER-PAIR FALLBACK. Any GPU error answers that pair on WASM; the first error is
 //     logged, later ones are counted into the end-of-run summary. A CANCELLED run is
 //     the exception: Cancel hard-terminates the pool, so every in-flight GPU call
@@ -81,6 +84,11 @@ export async function createGpuMatchRun({
   // a GPU again; `returned`, it had done so; `ended`, it stays on the CPU. `resumed`: `away`
   // is that of the stopped run that this one continues.
   lostGpu = {},
+  // The GPU gets one piece of work at a time (workers/gpu/workQueue.js): a device was lost, or
+  // left work out, before this run. From the first one in the run it does so as well, and
+  // `onLeftOut` hears of work left out.
+  careful = false,
+  onLeftOut = () => {},
   // Hears that the run is on the GPU again, with what `client.begin` answered.
   onBack = () => {},
   // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`), and
@@ -114,6 +122,7 @@ export async function createGpuMatchRun({
         ...(vramBytes && { vramBytes }),
         ...(largest && { largest }),
         ...(again && { again }),
+        ...((careful || lastLossAt != null || lostGpu.vramLimit != null) && { careful: true }),
       })
     } catch (err) {
       return { ok: false, reason: err?.message ?? String(err) }
@@ -180,6 +189,7 @@ export async function createGpuMatchRun({
   let errorsInARow = 0
   let resends = 0
   let firstError = null
+  let unproven = 0 // the pairs that the GPU had to be asked for twice
   let disabledReason = null
   // The checked pairs and what the GPU answered after their check, until it is weighed.
   const checks = [],
@@ -305,6 +315,22 @@ export async function createGpuMatchRun({
     return again
   }
 
+  // A pair that the GPU had to be asked for twice.
+  const noteLeftOut = () => {
+    careful = true
+    if (unproven++) return
+    onLeftOut()
+    logFailure(
+      'The GPU left out work of a pair and reported no error (its driver may have cancelled it): the pair is ' +
+        'matched again by itself, and the GPU gets one piece of work at a time from here on. Later ones are ' +
+        'counted, not logged',
+    )
+  }
+  const heard = (answer) => {
+    if (answer?.unproven) noteLeftOut()
+    return answer
+  }
+
   // `send()` on the GPU, once more on the new run where the one it ran on was lost.
   async function onGpu(send) {
     for (let tries = 0; ; tries++) {
@@ -416,10 +442,10 @@ export async function createGpuMatchRun({
             onBack(toTell)
             toTell = null
           }
-          const answer = await client.gpuMatch(first, hooks)
+          const answer = heard(await client.gpuMatch(first, hooks))
           if (!answer?.needs) return answer
           resends++
-          const second = await client.gpuMatch({ ...base, descA, descB }, hooks)
+          const second = heard(await client.gpuMatch({ ...base, descA, descB }, hooks))
           if (second?.needs) throw new Error(`descriptor cache miss after resend (${second.needs.join(', ')})`)
           return second
         })
@@ -439,6 +465,7 @@ export async function createGpuMatchRun({
         }
       } catch (err) {
         checkCancel()
+        if (err?.code === GPU_LEFT_OUT) noteLeftOut()
         fallbacks++
         errorsInARow++
         const msg = err?.message ?? String(err)
@@ -539,6 +566,7 @@ export async function createGpuMatchRun({
     ]
     if (fallbacks) parts.push(`${fallbacks} fell back to WASM after a GPU error (first: ${firstError})`)
     if (disabledReason) parts.push(`run moved to WASM: ${disabledReason}`)
+    if (unproven) parts.push(`${pluralize(unproven, 'pair')} matched again whose work the GPU had left out`)
     if (moved) parts.push('the pairs left after the check matched on WASM, which is faster here')
     if (cache) {
       parts.push(

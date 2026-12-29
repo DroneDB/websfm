@@ -2,11 +2,12 @@
 // Run the bench on the Windows laptop over SSH and collect its record (README.md).
 //
 //   node scripts/bench/laptop/cli.mjs run --config <json> --build <frozen build>
-//        --gpu nvidia|amd --out <folder> [--mode memory|time] [--stages <list>]
+//        --gpu nvidia|amd|intel --out <folder> [--mode memory|time] [--stages <list>]
 //        [--limit <n>] [--stallMinutes <n>] [--maxMinutes <n>] [--headed]
 //   node scripts/bench/laptop/cli.mjs collect <run id> --out <folder>
 //   node scripts/bench/laptop/cli.mjs state | repair | clean [--force]
 //
+// `--on <name>`: another Windows computer than the laptop (README.md).
 // `run` ends as run-bench.mjs does: 0 done, 3 wrong backend (or adapter), 1 anything else; so
 // does `collect`, for a record that a run left on the laptop.
 // `repair` and `clean` end with 1 when they left something.
@@ -23,6 +24,7 @@ import { repo } from '../lib/paths.mjs'
 import { photoList } from '../lib/record.mjs'
 import { manifest } from './agent/manifest.mjs'
 import { copyPlan, datasetName, laptopConfig, onLaptop, putBatch, sftpPath, sftpQuote } from './job.mjs'
+import { refuseGpuRun } from './noGpuRuns.mjs'
 import { laptopRecord, lostRun, runExit } from './record.mjs'
 import { ctl, hold, laptopHost, remoteManifests, sftp, watch } from './ssh.mjs'
 
@@ -78,7 +80,7 @@ const belowRoot = (windowsPath) => windowsPath.slice(onLaptop().length + 1)
 async function withAgent(host) {
   const files = await manifest(AGENT, ['__pycache__'])
   const agent = sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)))).slice(0, 16)
-  const laptop = { host, agent }
+  const laptop = { ...host, agent }
   await copy(laptop, { agent: { from: AGENT, to: onLaptop('agent', agent), files } })
   return { laptop, files }
 }
@@ -158,6 +160,7 @@ async function collectLeft(host, options, id) {
 }
 
 async function run(host, options) {
+  await refuseGpuRun(host.host)
   const { gpu, mode } = options
   for (const k of ['config', 'build', 'gpu']) if (!options[k]) throw new Error(`--${k} is required`)
   if (!['memory', 'time'].includes(mode)) throw new Error('--mode is memory or time')
@@ -183,18 +186,27 @@ async function run(host, options) {
     headed: options.headed,
     set,
   })
-  const { laptop, files } = await withAgent(host)
-  const lock = await hold(laptop, id)
-  // Without its lock the run may not be alone: nothing more is copied or begun.
-  const alone = new AbortController()
-  lock.lost.then((code) =>
-    alone.abort(new Error(`the connection that keeps the laptop's lock ended (${code}): the run did not begin`)),
-  )
+  // Aborted, it ends the copy that goes on, and nothing more is copied or begun.
+  const stop = new AbortController()
+  // What a signal does: until the run begins it stops everything here, later the run (runHeld).
+  const signals = { on: (signal) => stop.abort(new Error(`${signal}: the run did not begin`)) }
+  const onSignal = (signal) => signals.on(signal)
+  for (const s of SIGNALS) process.on(s, onSignal)
   try {
-    const run = { id, dir, out, build, made, images, name, buildName, config, agentFiles: files }
-    return await runHeld({ ...laptop, signal: alone.signal }, options, run)
+    const { laptop, files } = await withAgent({ ...host, signal: stop.signal })
+    const lock = await hold(laptop, id)
+    // Without its lock the run may not be alone.
+    lock.lost.then((code) =>
+      stop.abort(new Error(`the connection that keeps the laptop's lock ended (${code}): the run did not begin`)),
+    )
+    try {
+      const run = { id, dir, out, build, made, images, name, buildName, config, agentFiles: files, signals }
+      return await runHeld(laptop, options, run)
+    } finally {
+      await lock.free().catch((e) => say(e.message))
+    }
   } finally {
-    await lock.free().catch((e) => say(e.message))
+    for (const s of SIGNALS) process.off(s, onSignal)
   }
 }
 
@@ -202,8 +214,10 @@ async function run(host, options) {
 async function runHeld(
   laptop,
   { gpu, mode, ...options },
-  { id, dir, out, build, made, images, name, buildName, config, agentFiles },
+  { id, dir, out, build, made, images, name, buildName, config, agentFiles, signals },
 ) {
+  // Before anything is copied, and again just before the start.
+  if (laptop.busyWith) await ctl(laptop, 'free', laptop.busyWith)
   const tree = await treeManifest()
   const before = await ctl(laptop, 'repair', id)
   if (before.errors.length) throw new Error(`what an earlier run left cannot be undone: ${before.errors.join('; ')}`)
@@ -220,6 +234,7 @@ async function runHeld(
   if (!state.acPower) say('the laptop is on its battery: no time of this run counts')
 
   const about = {
+    computer: laptop.computer,
     gpu,
     mode,
     agent: laptop.agent,
@@ -232,6 +247,7 @@ async function runHeld(
   const job = {
     gpu,
     mode,
+    busyWith: laptop.busyWith,
     maxMinutes: Number(options.maxMinutes ?? 360),
     heartbeatSeconds: HEARTBEAT_SECONDS,
     answerSeconds: ANSWER_SECONDS,
@@ -240,15 +256,6 @@ async function runHeld(
   let interrupted = null,
     over = false,
     watching = null
-  const onSignal = (signal) => {
-    if (interrupted || over) return say(`${signal}: the run is being ended and collected, this takes a moment`)
-    interrupted = signal
-    say(`${signal}: cancelling the run on the laptop`)
-    watching?.child.kill()
-  }
-  // Until the run is off the laptop: each command from here on ends by itself, whatever the
-  // terminal sends.
-  for (const s of SIGNALS) process.on(s, onSignal)
   const ending = { ...laptop, detached: true, signal: undefined }
   try {
     await mkdir(out, { recursive: true })
@@ -257,14 +264,23 @@ async function runHeld(
     const sent = { 'config.json': config, 'job.json': job, 'about.json': about }
     for (const [file, value] of Object.entries(sent))
       await writeFile(join(staging, file), JSON.stringify(value, null, 2))
-    await sftp({ ...laptop, detached: true }, putBatch(staging, dir, Object.keys(sent)))
+    await sftp(laptop, putBatch(staging, dir, Object.keys(sent)))
     await rm(staging, { recursive: true })
     laptop.signal.throwIfAborted()
-    if (interrupted) {
-      await ctl(ending, 'remove', id)
-      return 1
-    }
-
+  } catch (e) {
+    await rm(out, { recursive: true, force: true })
+    await ctl(ending, 'remove', id).catch((e2) => say(`${dir} may be left on the laptop: ${e2.message}`))
+    throw e
+  }
+  signals.on = (signal) => {
+    if (interrupted || over) return say(`${signal}: the run is being ended and collected, this takes a moment`)
+    interrupted = signal
+    say(`${signal}: cancelling the run on the laptop`)
+    watching?.child.kill()
+  }
+  // Until the run is off the laptop: each command from here on ends by itself, whatever the
+  // terminal sends.
+  try {
     let failure = null
     try {
       await ctl(ending, 'start', id)
@@ -290,8 +306,6 @@ async function runHeld(
     return runExit({ done, errors: repair.errors, interrupted })
   } catch (e) {
     throw new Error(`${e.message}\n== ${leftBehind(id)}`, { cause: e })
-  } finally {
-    for (const s of SIGNALS) process.off(s, onSignal)
   }
 }
 
@@ -321,7 +335,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['config', 'build', 'gpu', 'out', 'stages', 'limit', 'stallMinutes', 'maxMinutes'].map((k) => [
+      ['on', 'config', 'build', 'gpu', 'out', 'stages', 'limit', 'stallMinutes', 'maxMinutes'].map((k) => [
         k,
         { type: 'string' },
       ]),
@@ -336,7 +350,7 @@ for (const stream of [process.stdout, process.stderr]) stream.on('error', () => 
 try {
   const command = commands[positionals[0]]
   if (!command) throw new Error(`commands: ${Object.keys(commands).join(', ')}`)
-  process.exitCode = await command(laptopHost(), values, positionals[1])
+  process.exitCode = await command(laptopHost(values.on), values, positionals[1])
 } catch (e) {
   console.error(`== ${e.message}`)
   process.exitCode = 1

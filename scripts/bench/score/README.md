@@ -43,9 +43,65 @@ does not say: `dem.mjs --heights`), and whether they are the same.
 | `leftout.mjs` | photos left out: the seeded variants, and the shift and colour of their prediction by one or two runs on one fixed grid. `steep` (blocks seen up to 30° from the vertical) is the figure for a limit; `oblique` is for the reader: a height error moves the prediction there by more than itself |
 | `compare.mjs` | whether two outputs of `dense`, `depth` or `mesh-distance` can be compared |
 | `warps.mjs`, `repeatability.mjs` | homography warps of photos, and keypoint repeatability on them (3 px) |
-| `camera-check.mjs`, `lidar-score.mjs`, `eth3d*.{mjs,py}`, `classify-score.mjs` | ETH3D cameras, LiDAR, ETH3D clouds, classes |
+| `lidar-score.mjs --config` | a dense cloud, a DEM or a mesh against a laser scan, by class of surface: accuracy, completeness, F-score, points in the air, raised things lacking ([below](#against-a-laser-scan)) |
+| `camera-check.mjs`, `lidar-score.mjs` (positional), `eth3d*.{mjs,py}`, `classify-score.mjs` | ETH3D cameras, a cloud on a scan's flat cells, ETH3D clouds, classes |
 
 Run with no arguments, each of them prints its options.
+
+## Against a laser scan
+
+```sh
+node scripts/bench/score/lidar-score.mjs --config <bench config.json> --out scan.json     # prepare only
+node scripts/bench/score/lidar-score.mjs --config <bench config.json> --cloud <x.dense.project.bin> --run <out.json> --out x.json
+node scripts/bench/score/lidar-score.mjs --config <bench config.json> --dem <x.dem.tif> --out y.json
+node scripts/bench/score/lidar-score.mjs --config <bench config.json> --mesh <x.mesh.ply> --out z.json
+```
+
+The config's `reference.lidar` has `dir` (LAS or LAZ, a folder or one file), `crs`,
+`noiseClasses` (the point classes that are no surface; 7 and 18 when not given), `surface`
+(where the prepared scan is stored; else the shared cache) and `mask` (corners `[E, N]`, or
+a JSON file of them: only what lies inside their convex outline is scored). Scan and
+product must be in one CRS and count heights from one zero. The cloud is a `.las`, a
+`.dense.project.bin` or a `.dense.bin` with its run, and must hold every point of the run.
+
+**The scan is prepared once.** Points that stand alone are dropped, the ground is the app's
+cloth filter under the lowest point of each metre, and each half-metre cell gets a class from
+the plane of the points about it, its height above the ground and the share of its points
+that are one of several echoes of a pulse: `flat` ground, `raised` smooth surfaces (roofs),
+`vegetation`, `other` (walls, edges, rough or sloping ground). Change a constant in
+`lib/lidarSurface.mjs` and `VERSION` with it, or the stored scan stays.
+
+**Distances** go to the plane of the scan's points about the nearest one where they make a
+plane, else to the nearest point, so a place between two points of a smooth surface is on it
+whatever their spacing.
+
+**The product's error as a whole is taken out first** and reported under `alignment`: shift,
+yaw, tilt, scale and bend (the height that grows with the square of the distance from the
+centre; `bendCm` is its value at `radiusM`). It is found on the flat and raised cells inside
+the mask: tile by tile first, then point to plane. `unaligned` has the figures of the smooth
+classes and the air without it.
+
+**Figures**, for each class and for `smooth` (flat and raised) and `all`:
+
+- accuracy: signed bias, median distance, NMAD, p95 and `accuracyPct` within 5 and 10 cm,
+  over points spread evenly over the ground the product covers (one of each 0.25 m square,
+  taken by place alone);
+- completeness: `completenessPct` of places of the scan's top surface (the highest point of
+  each 0.25 m square, moved onto its plane) that the product has within 5 and 10 cm, and
+  `missingPct` with nothing within 0.5 m. A hole is counted from 0.5 m inside its edge;
+- `fScore`, the harmonic mean of the two;
+- `air`: points (every point of a cloud or a mesh sample, every cell of a DEM) more than 2
+  and 5 m above every scan point within 1 m sideways, `noScan` those with no scan point there;
+- `raisedLacking`: the cells of things more than 2 m above the ground (and wider than one
+  cell) within 1 m of which the product never comes within 2 m of their height. Not for a
+  mesh.
+
+A mesh's completeness is the distance to its triangles. A DEM is scored at its cells, its
+completeness vertically (turned to the surface's normal). One product a run:
+`compare.mjs` compares two, and refuses another scan, mask, tolerances or sample.
+
+What it cannot say: how a lens or the absolute positions are off where the scan's own
+cameras are what it was adjusted to, and anything finer than the scan's noise.
 
 ## Inputs
 

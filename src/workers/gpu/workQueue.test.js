@@ -3,9 +3,9 @@ import { createWorkQueue } from './workQueue.js'
 
 describe('the work a GPU is given ahead', () => {
   // A queue whose GPU does one unit a millisecond, unless a test lets it take longer.
-  const setUp = () => {
+  const setUp = (limitMs = 100) => {
     let clock = 0
-    const queue = createWorkQueue({ limitMs: 100, now: () => clock })
+    const queue = createWorkQueue({ limitMs, now: () => clock })
     const entered = []
     const ask = (name, units, options) => {
       const place = queue.enter(units, options)
@@ -13,7 +13,8 @@ describe('the work a GPU is given ahead', () => {
       else place.then((given) => entered.push([name, given]))
     }
     const names = async () => (await Promise.resolve(), entered.map(([name]) => name))
-    const answer = (name, ms) => {
+    const answer = async (name, ms) => {
+      await Promise.resolve() // one that waited is in by then
       clock += ms
       entered.find(([n]) => n === name)[1].leave(true)
     }
@@ -32,10 +33,10 @@ describe('the work a GPU is given ahead', () => {
     for (const name of ['a', 'b', 'c', 'd']) ask(name, 40)
     expect(await names()).toEqual(['a'])
     expect(place('a').alone).toBe(true)
-    answer('a', 40)
+    await answer('a', 40)
     expect(await names()).toEqual(['a', 'b', 'c'])
     expect(place('c').alone).toBe(false)
-    answer('b', 40)
+    await answer('b', 40)
     expect(await names()).toEqual(['a', 'b', 'c', 'd'])
     expect(queue.speed()).toBe(1)
   })
@@ -43,42 +44,60 @@ describe('the work a GPU is given ahead', () => {
   it('follows a GPU that gets slower, and counts no time in which it had nothing to do', async () => {
     const { ask, names, answer, wait, queue } = setUp()
     ask('a', 40)
-    answer('a', 40)
+    await answer('a', 40)
     wait(10_000)
     ask('b', 60)
     ask('c', 20)
-    answer('b', 260) // the two took 300 ms for 100 units
+    await answer('b', 260) // the two took 300 ms for 100 units
     expect(queue.speed()).toBeCloseTo(1 / 3)
     ask('d', 20)
     expect(await names()).toEqual(['a', 'b', 'c'])
   })
 
+  it('is not misled by answers that a browser hands over together, nor by its first ones', async () => {
+    const { ask, names, answer, queue } = setUp(100_000)
+    ask('a', 1000)
+    for (let k = 0; k < 6; k++) ask(`b${k}`, 1000)
+    await answer('a', 1)
+    // The speed looks like 1000 a millisecond: four times what was answered, and no more.
+    expect(await names()).toEqual(['a', 'b0', 'b1', 'b2', 'b3'])
+    let onIt = ['b0', 'b1', 'b2', 'b3', 'b4', 'b5']
+    for (let round = 0; round < 8; round++) {
+      const next = [0, 1, 2, 3].map((k) => `${round}-${k}`)
+      for (const name of next) ask(name, 10_000)
+      // A second for each unit of a thousand, all of it before the first answer.
+      for (const [k, name] of onIt.entries()) await answer(name, k ? 0 : round ? 40_000 : 6000)
+      onIt = next
+    }
+    expect(queue.speed()).toBeLessThan(1.5)
+  })
+
   it('gives a call that is longer than the limit the GPU for itself, in portions of the limit', async () => {
     const { ask, names, answer, place, wait } = setUp()
     ask('a', 40)
-    answer('a', 40)
+    await answer('a', 40)
     ask('long', 250)
     ask('b', 10)
     expect(await names()).toEqual(['a', 'long'])
     const waits = []
     for (let k = 0; k < 4; k++) await place('long').portion(50, async () => (waits.push(k), wait(100)))
     expect(waits).toEqual([1, 3])
-    answer('long', 50)
+    await answer('long', 50)
     expect(await names()).toEqual(['a', 'long', 'b'])
   })
 
   it('lets a call that asks for it run apart from all others, before those that wait', async () => {
     const { ask, names, answer } = setUp()
     ask('a', 40)
-    answer('a', 40)
+    await answer('a', 40)
     ask('b', 60)
     ask('c', 60)
     ask('again', 1, { apart: true })
     ask('d', 1)
     expect(await names()).toEqual(['a', 'b'])
-    answer('b', 60)
+    await answer('b', 60)
     expect(await names()).toEqual(['a', 'b', 'again'])
-    answer('again', 1)
+    await answer('again', 1)
     expect(await names()).toEqual(['a', 'b', 'again', 'c', 'd'])
   })
 

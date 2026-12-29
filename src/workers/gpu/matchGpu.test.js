@@ -536,11 +536,14 @@ describe('matchGpu BAR1 staging discipline', () => {
     try {
       await beginGpuMatchRun({ runId: 'r-slow', cacheBudgetBytes: 128 * 2 ** 20 })
       let left = 12
+      const sent = new Set()
       const calls = Promise.all(
         Array.from({ length: left }, (_, k) => {
-          const desc = k ? null : large()
+          // Each image comes with the first call that has it, and is asked for before it is there.
+          const give = (id) => (sent.has(id) ? null : (sent.add(id), large()))
+          const [idA, idB] = [`${k % 4}`, `${4 + (k % 3)}`]
           return matchDescriptorsGpu({
-            ...{ runId: 'r-slow', idA: 'a', idB: 'b', descA: desc, descB: desc },
+            ...{ runId: 'r-slow', idA, idB, descA: give(idA), descB: give(idB) },
             ...{ dim: 128, ratioThreshold: 0.8, crossCheck: true },
           }).finally(() => left--)
         }),

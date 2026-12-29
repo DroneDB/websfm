@@ -208,6 +208,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
     stagedBytes: 0,
     gate: null,
     queue: createWorkQueue(),
+    sizes: new Map(), // each named image's descriptors, by the last call that brought them
     suspect: 0, // the calls up to this number may have read an upload that never arrived
   }
   return {
@@ -453,6 +454,11 @@ export async function matchDescriptorsGpu(pair) {
     // A new list is a new pass, whose samples have other sizes and keys.
     for (const [id, e] of r.entries) if (e.derived) evict(r, id)
   }
+  for (const [id, desc] of [
+    [idA, pair.descA],
+    [idB, pair.descB],
+  ])
+    if (id != null && desc) r.sizes.set(id, Math.floor(desc.length / pair.dim))
   const full = idA != null && !idA.includes('@gate')
   const call = {
     position: pairPosition(r.order, idA, idB),
@@ -482,9 +488,10 @@ export async function matchDescriptorsGpu(pair) {
   }
 }
 
-// The multiply-adds of a pair, from what is given or cached of its sides.
-function pairWork(r, { idA, idB, descA, descB, dim }) {
-  const n = (id, desc) => (desc ? Math.floor(desc.length / dim) : (r.entries.get(id)?.n ?? 0))
+// The multiply-adds of a pair. Its images' sizes are those of the calls that brought them,
+// which may themselves still wait: the caller sends each image once.
+const pairWork = (r, { idA, idB, descA, descB, dim }) => {
+  const n = (id, desc) => (desc ? Math.floor(desc.length / dim) : (r.sizes.get(id) ?? 0))
   return n(idA, descA) * n(idB, descB) * dim
 }
 

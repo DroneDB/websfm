@@ -353,6 +353,6 @@ describe('generateMesh in tiles', () => {
       // Tiles that overlap by twice the outline's closing are each most of this small scene:
       // five solves of it, which pass the default limit beside the other test files.
     },
-    120_000,
+    300_000,
   )
 })

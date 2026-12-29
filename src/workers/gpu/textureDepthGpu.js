@@ -9,6 +9,8 @@
 // for the CPU pass's centroid splat: a triangle smaller than a pixel covers no pixel
 // centre, and on a mesh finer than the grid the vertices keep the z-buffer closed.
 // The worker A/B-checks this against the CPU pass on the first view of every part of a run.
+// Each view carries a number from its uniforms to the end of its readback: a driver that
+// cancels a view (workQueue.js) would else give the one before it, without an error.
 
 import { ensureDevice } from './device.js'
 import { writeBufferChunked } from './upload.js'
@@ -18,7 +20,7 @@ const SHADER = /* wgsl */ `
 struct View {
   r0: vec4f, r1: vec4f, r2: vec4f,   // rows of R (xyz) and t (w), mesh-local frame
   k: vec4f,                          // ax, bx + 0.5, ay, by + 0.5 (grid pixels)
-  size: vec4f,                       // W, H, near, 0
+  size: vec4f,                       // W, H, near, the view's number
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -91,7 +93,10 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
   })
   writeBufferChunked(device, ibuf, idx)
-  const ubuf = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const ubuf = device.createBuffer({
+    size: 80,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  })
   const pipes = pipelinesFor(device)
   const bindTris = device.createBindGroup({
     layout: pipes.tris.getBindGroupLayout(0),
@@ -102,6 +107,7 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     entries: [{ binding: 0, resource: { buffer: ubuf } }],
   })
   const nVerts = pos.length / 3
+  let views = 0 // the last one's number
   let targets = null // reused while the grid size stays the same
 
   function targetsFor(W, H) {
@@ -122,7 +128,10 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       }),
       depth: device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT }),
-      read: device.createBuffer({ size: bytesPerRow * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+      read: device.createBuffer({
+        size: bytesPerRow * H + 4,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      }),
     }
     return targets
   }
@@ -138,7 +147,8 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     const u = new Float32Array(20)
     u.set([r[0], r[1], r[2], t[0], r[3], r[4], r[5], t[1], r[6], r[7], r[8], t[2]])
     u.set([K.fx * s, (K.cx - grid.x0 + 0.5) * s - 0.5 + 0.5, K.fy * s, (K.cy - grid.y0 + 0.5) * s - 0.5 + 0.5], 12)
-    u.set([W, H, near, 0], 16)
+    const own = ++views
+    u.set([W, H, near, own], 16)
     device.queue.writeBuffer(ubuf, 0, u)
     const tg = targetsFor(W, H)
     const enc = device.createCommandEncoder()
@@ -166,12 +176,17 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     pass.end()
     timed?.resolve(enc)
     enc.copyTextureToBuffer({ texture: tg.color }, { buffer: tg.read, bytesPerRow: tg.bytesPerRow }, [W, H])
+    enc.copyBufferToBuffer(ubuf, 76, tg.read, tg.bytesPerRow * H, 4)
     device.queue.submit([enc.finish()])
     timed?.read()
     await tg.read.mapAsync(GPUMapMode.READ)
     const rows = new Float32Array(tg.read.getMappedRange())
     const out = new Float32Array(W * H)
     const stride = tg.bytesPerRow / 4
+    if (rows[stride * H] !== own) {
+      tg.read.unmap()
+      throw new Error('the GPU left out a view and reported no error (its driver may have cancelled it)')
+    }
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const v = rows[y * stride + x]

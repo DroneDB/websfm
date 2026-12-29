@@ -19,10 +19,12 @@ import {
   demAggregate,
   demHalo,
   demAreaBytes,
+  demFillsArea,
+  emptyCells,
   ENCLOSED_FILL_BYTES_PER_CELL,
   coreExtent,
 } from '../../core/products/dem.js'
-import { surveyArea, completeSurface } from '../../core/products/demArea.js'
+import { surveyArea, completeSurface, SURVEY_BYTES } from '../../core/products/demArea.js'
 import { regionContains } from '../../core/products/region.js'
 import { DEM_DEFAULTS } from '../../core/defaults.user.js'
 import { isSharedArray } from '../../core/bigArray.js'
@@ -55,6 +57,14 @@ const reserve = (emit, bytes) => emit?.('reserve', [{ step: 'dem', bytes }])
 
 const sayUnfilled = (emit, bytes, settings) =>
   emit?.('notice', [memoryNotice('dem', msg('memory.change.demArea'), bytes, budgetOf(settings))])
+const sayCut = (emit, label, cut) =>
+  cut &&
+  emit('log', [
+    `${label}: ${cut.toLocaleString('en')} measured cells in small islands away from the dense core and the ` +
+      'surveyed area were left out',
+    'warn',
+    'Products',
+  ])
 const filledNote = ({ areaFilled, holesFilled }) =>
   areaFilled ? ` (${areaFilled} in gaps of the surveyed area)` : holesFilled ? ` (${holesFilled} in enclosed gaps)` : ''
 
@@ -62,22 +72,30 @@ const filledNote = ({ areaFilled, holesFilled }) =>
 // are gridded in, and what fills it. A DSM covers the area its photos survey (demArea.js);
 // without cameras, or where they do not look down on the cloud, only the gaps its points
 // surround are filled. A DTM and a grid of classes keep their own settings.
-function demRules(input, { pos, count, frame, label, unit, emit }) {
+// The frame is that of every camera; a disabled photo (`surveys` false) surveys nothing.
+function demRules(input, { pos, count, frame, label, unit, emit, heldBytes }) {
   const { settings = {}, cameras = [], region = null, imported = false } = input
   const aggregate = demAggregate(settings)
   const dsm = (settings.points ?? 'all') === 'all'
-  const wanted = dsm && (settings.fillArea ?? DEM_DEFAULTS.fillArea)
+  const wanted = demFillsArea(settings)
   const inRegion = region ? (P) => regionContains(region, P[0], P[1], P[2]) : null
   const keepAll = settings.extent === 'all'
+  const photos = cameras.filter((c) => c.surveys !== false)
   let area = null,
-    autoGsd = 0
-  const core = wanted && !imported && cameras.length ? coreExtent(pos, count) : null
+    autoGsd = 0,
+    surveyBytes = 0
+  let core = wanted && !imported && photos.length ? coreExtent(pos, count) : null
+  if (core && heldBytes + SURVEY_BYTES > budgetOf(settings)) {
+    sayUnfilled(emit, heldBytes + SURVEY_BYTES, settings)
+    core = null
+  }
   if (core) {
+    surveyBytes = SURVEY_BYTES
     area = surveyArea({
       chunks: Array.isArray(pos) ? pos : [pos],
       count,
       core,
-      cameras,
+      cameras: photos,
       toSfm: frame.toSfm,
       views: settings.fillViews ?? DEM_DEFAULTS.fillViews,
       inRegion,
@@ -90,8 +108,10 @@ function demRules(input, { pos, count, frame, label, unit, emit }) {
   if (cover) {
     const f = (v) => v.toPrecision(4)
     emit('log', [
-      `${label}: extent is the surveyed area, ${f(bounds.maxX - bounds.minX)} × ${f(bounds.maxY - bounds.minY)} ${unit} ` +
-        `(cells seen by at least ${settings.fillViews ?? DEM_DEFAULTS.fillViews} photos)`,
+      `${label}: extent is the surveyed area and the dense core, ` +
+        `${f(bounds.maxX - bounds.minX)} × ${f(bounds.maxY - bounds.minY)} ${unit} ` +
+        `(the area: cells seen by at least ${settings.fillViews ?? DEM_DEFAULTS.fillViews} photos); ` +
+        'points outside are left out',
       'info',
       'Products',
     ])
@@ -110,7 +130,8 @@ function demRules(input, { pos, count, frame, label, unit, emit }) {
     keepAll,
     bounds,
     inRegion,
-    fillHoles: settings.fillHoles || (wanted && !area),
+    surveyBytes,
+    fillHoles: !!settings.fillHoles || (wanted && !area),
     // A DSM's fill is made on the full grid, a tiled one's too; a DTM's as before.
     whole: dsm,
   }
@@ -182,7 +203,7 @@ export function makeDemOps() {
     const unitName = frameUnitName(frame.unit)
     // A DEM of the ground class alone is the bare-earth DTM; say so in the log.
     const label = settings.points === 'ground' ? 'DTM' : 'DEM'
-    const rules = demRules(input, { pos, count: view.length, frame, label, unit: unitName, emit })
+    const rules = demRules(input, { pos, count: view.length, frame, label, unit: unitName, emit, heldBytes: posBytes })
     const bounds = rules.bounds
     // Past one plane (SAT-3): a grid of more than DEM_PLANE_MAX cells a side is built
     // block by block into a Float32 COG, and the record's plane is its ≤ 4,096 overview.
@@ -213,32 +234,39 @@ export function makeDemOps() {
         chosen,
       })
     }
-    let area = rules.area
+    let area = rules.area,
+      fillHoles = rules.fillHoles,
+      empty
     if (full) {
-      const planned = (withArea) =>
-        planDemGrid({
-          cells: full.width * full.height,
-          points: full.points.length,
-          budget,
-          aggregate: rules.aggregate,
-          fillHoles: rules.fillHoles,
-          area: withArea,
-        })
-      let plan = planned(!!area)
-      // The area's fill is the first to give way: the grid itself matters more.
-      if (area && plan.needBytes > budget) {
-        sayUnfilled(emit, posBytes + plan.needBytes, settings)
+      // A fill the user did not ask for gives way first (planDemGrid).
+      const cells = full.width * full.height
+      const enclosed = cells * ENCLOSED_FILL_BYTES_PER_CELL
+      if (area) empty = emptyCells(pos, view.length, full, { bounds, covers: area.covers })
+      const fill = area ? demAreaBytes(cells, empty) : fillHoles ? enclosed : 0
+      const keptFill = settings.fillHoles ? enclosed : 0
+      const plan = planDemGrid({
+        cells,
+        points: full.points.length,
+        budget,
+        aggregate: rules.aggregate,
+        fill,
+        keptFill,
+      })
+      if (!plan.filled) {
+        sayUnfilled(emit, posBytes + plan.askedBytes, settings)
         area = null
-        plan = planned(false)
+        fillHoles = !!settings.fillHoles
       }
       if (plan.needBytes > budget)
         throw userError(memoryRefusal('dem', posBytes + plan.needBytes, budgetOf(settings), 'dem'))
-      if (plan.askedBytes > plan.needBytes) sayMean(emit, posBytes + plan.askedBytes, settings)
-      reserve(emit, posBytes + plan.needBytes)
+      if (plan.aggregate !== rules.aggregate) sayMean(emit, posBytes + plan.askedBytes, settings)
+      reserve(emit, posBytes + Math.max(plan.needBytes, rules.surveyBytes))
     }
     const grid = rasterizeDem(framed, {
       ...geometry,
+      fillHoles,
       area,
+      emptyCells: empty,
       inRegion: rules.inRegion,
       toSfm: frame.toSfm,
       keepAll: rules.keepAll,
@@ -260,6 +288,7 @@ export function makeDemOps() {
       'info',
       'Products',
     ])
+    sayCut(emit, label, grid.cut)
     emit('progress', [1, 1, msg('progress.label.done')])
 
     const result = {
@@ -344,19 +373,33 @@ export function makeDemOps() {
     const plan = binDemBlocks(pos, count, geom, { ...opts, shared: isSharedArray(Array.isArray(pos) ? pos[0] : pos) })
     const nBlocks = plan.nbx * plan.nby
     // A DSM's gaps are filled on the whole grid: its blocks are gathered in one plane
-    // first, where the budget holds it beside a block.
+    // first, where the budget holds it beside a block. From the fill wanted down to none:
     const cells = geom.width * geom.height
-    let area = rules.area,
-      enclosed = rules.whole && !area && rules.fillHoles,
-      planeBytes = area ? cells * 5 + demAreaBytes(cells) : enclosed ? cells * (5 + ENCLOSED_FILL_BYTES_PER_CELL) : 0
-    let memory = demBlockPlan({ chunks, plan, settings, aggregate: opts.aggregate, planeBytes, nBlocks })
-    if (planeBytes && memory.bytes > budgetOf(settings)) {
-      sayUnfilled(emit, memory.bytes, settings)
-      area = null
-      enclosed = false
-      planeBytes = 0
-      memory = demBlockPlan({ chunks, plan, settings, aggregate: opts.aggregate, planeBytes, nBlocks })
-    }
+    const enclosedPlane = { enclosed: true, planeBytes: cells * (5 + ENCLOSED_FILL_BYTES_PER_CELL) }
+    const fills = []
+    if (rules.area) {
+      const empty = emptyCells(pos, count, geom, { bounds, covers: rules.area.covers })
+      fills.push({ area: rules.area, planeBytes: cells * 5 + demAreaBytes(cells, empty) })
+      if (settings.fillHoles && rules.whole) fills.push(enclosedPlane)
+    } else if (rules.whole && rules.fillHoles) fills.push(enclosedPlane)
+    fills.push({ planeBytes: 0 })
+    const tried = fills.map((f) => ({
+      ...f,
+      memory: demBlockPlan({
+        chunks,
+        plan,
+        settings,
+        aggregate: opts.aggregate,
+        planeBytes: f.planeBytes,
+        nBlocks,
+      }),
+    }))
+    // A fill gives way before the aggregate does.
+    const fits = (t) => t.memory.bytes <= budgetOf(settings)
+    const taken =
+      tried.find((t) => fits(t) && t.memory.aggregate === opts.aggregate) ?? tried.find(fits) ?? tried.at(-1)
+    if (taken !== tried[0]) sayUnfilled(emit, tried[0].memory.bytes, settings)
+    const { area = null, enclosed = false, memory } = taken
     const session = startDemSession({
       geom,
       frame,
@@ -377,7 +420,7 @@ export function makeDemOps() {
     const { workers } = memory
     opts.aggregate = memory.aggregate
     if (memory.askedBytes > memory.bytes) sayMean(emit, memory.askedBytes, settings)
-    reserve(emit, memory.bytes)
+    reserve(emit, Math.max(memory.bytes, bytesOf(chunks) + rules.surveyBytes))
     if (workers > 1) {
       session.workers = workers
       demSession = session
@@ -511,9 +554,11 @@ export function makeDemOps() {
     const flush = async () => {
       if (!plane) return {}
       const { data, measured } = plane
-      const done = complete
-        ? { areaFilled: complete(data, measured).filled }
-        : { holesFilled: fillEnclosedGaps(data, geom.width, geom.height) }
+      let done
+      if (complete) {
+        const { filled, cut } = complete(data, measured)
+        done = { areaFilled: filled, cut }
+      } else done = { holesFilled: fillEnclosedGaps(data, geom.width, geom.height) }
       for (let row0 = 0; row0 < geom.height; row0 += DEM_BLOCK)
         for (let col0 = 0; col0 < geom.width; col0 += DEM_BLOCK) {
           const width = Math.min(DEM_BLOCK, geom.width - col0),
@@ -566,7 +611,8 @@ export function makeDemOps() {
   async function finishDemSession(session, emit) {
     const { geom, frame, frameSpec, settings, label, unit, builder, supportOv, ovLevels, ovIndex } = session
     await session.drain()
-    const { areaFilled = 0, holesFilled: enclosedFilled = 0 } = await session.flush()
+    const { areaFilled = 0, holesFilled: enclosedFilled = 0, cut = 0 } = await session.flush()
+    sayCut(emit, label, cut)
     const res = { ...session.totals }
     if (res.zMin > res.zMax) {
       res.zMin = 0

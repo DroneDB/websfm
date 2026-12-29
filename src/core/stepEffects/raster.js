@@ -6,7 +6,7 @@ import { demPointClasses, lasClassProse } from '../products/cloudStyle.js'
 import { scoped } from '../i18n/msg.js'
 import { RASTER_TUNING } from '../tuning.js'
 import { DEM_PLANE_MAX } from '../products/rasterSize.js'
-import { demAggregate } from '../products/dem.js'
+import { demAggregate, demFillsArea } from '../products/dem.js'
 
 const R = scoped('raster')
 // A cell size to three figures, whole from 100 up; the catalogue formats the number.
@@ -111,12 +111,11 @@ export function demEffects(s, { source = null, estimate = null, unit, frame } = 
         ? R('dem.effect.cellMany', { n: Math.max(1, Math.round(perCell)), agg })
         : R('dem.effect.cellFew', { n: Math.round(1 / perCell), agg })
 
-  const fill =
-    !ground && !classes && s.fillArea
-      ? R('dem.effect.fillArea', { n: s.fillViews })
-      : s.fillMethod === 'none'
-        ? R('dem.effect.fillOff', { holes: yes(s.fillHoles) })
-        : R('dem.effect.fillOn', { r: s.fillRadius, method: fillMethod(s.fillMethod), holes: yes(s.fillHoles) })
+  const fill = demFillsArea(s)
+    ? R('dem.effect.fillArea', { n: s.fillViews })
+    : s.fillMethod === 'none'
+      ? R('dem.effect.fillOff', { holes: yes(s.fillHoles) })
+      : R('dem.effect.fillOn', { r: s.fillRadius, method: fillMethod(s.fillMethod), holes: yes(s.fillHoles) })
   return { points, grid, cell, fill }
 }
 
@@ -199,12 +198,11 @@ export function demShorts(s, { source = null, estimate = null, unit } = {}) {
     ),
     grid: gridShort(estimate, unit),
     cell: AGGREGATES.includes(demAggregate(s)) ? R(`dem.short.agg.${demAggregate(s)}`) : s.aggregate,
-    fill:
-      s.points === 'all' && s.fillArea
-        ? R('dem.short.area')
-        : s.fillMethod === 'none'
-          ? R(s.fillHoles ? 'dem.short.enclosed' : 'dem.short.gapsStay')
-          : R('dem.short.fill', { method: fillMethod(s.fillMethod), r: s.fillRadius, holes: yes(s.fillHoles) }),
+    fill: demFillsArea(s)
+      ? R('dem.short.area')
+      : s.fillMethod === 'none'
+        ? R(s.fillHoles ? 'dem.short.enclosed' : 'dem.short.gapsStay')
+        : R('dem.short.fill', { method: fillMethod(s.fillMethod), r: s.fillRadius, holes: yes(s.fillHoles) }),
   }
 }
 

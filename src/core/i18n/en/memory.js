@@ -37,7 +37,7 @@ export default {
     fusionCell: 'The dense cloud gets a coarser point spacing, {scale} times the ground sample',
     fusionStep: 'The dense cloud reads one pixel in {step, number} along each side of the depth maps',
     demMean: 'Each cell takes the mean of its points, not their top surface or median',
-    demArea: 'Gaps of the surveyed area are left empty',
+    demArea: 'Gaps of the DEM are left empty',
     demPoints: 'Only part of the points of the cloud are read',
     demSurface: 'The orthophoto reads a coarser copy of the DEM',
     meshTiles: 'The mesh is solved in {n, number} tiles, which can leave short open edges where they meet',

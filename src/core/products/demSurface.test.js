@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { topHeight, repairSurface } from './demSurface.js'
-import { rasterizeDem, demGeometry, rasterizeDemBlocks } from './dem.js'
+import { topHeight, repairSurface, surfaceCells } from './demSurface.js'
+import { rasterizeDem, demGeometry, rasterizeDemBlocks, demHalo } from './dem.js'
 
 describe('topHeight', () => {
   // Sorted heights of one cell, a gap of 2 splitting them.
@@ -17,12 +17,19 @@ describe('topHeight', () => {
 })
 
 // A plane of cells from `at(x, y)`, every cell measured, then repaired at cell size 1.
-function repaired(width, height, at) {
-  const data = new Float32Array(width * height)
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) data[y * width + x] = at(x, y)
+// `points(x, y)`: the points of a cell; `under(x, y)`: whether it holds points far below.
+function repaired(width, height, at, points = () => 4, under = () => 0) {
+  const cells = surfaceCells(width * height)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x
+      cells.data[i] = at(x, y)
+      cells.points[i] = points(x, y)
+      cells.under[i] = under(x, y)
+    }
   const measured = new Uint8Array(width * height).fill(1)
-  repairSurface(data, measured, width, height, 1)
-  return { at: (x, y) => data[y * width + x], measured: (x, y) => measured[y * width + x] }
+  repairSurface(cells, measured, width, height, 1)
+  return { at: (x, y) => cells.data[y * width + x], measured: (x, y) => measured[y * width + x] }
 }
 
 describe('repairSurface', () => {
@@ -37,9 +44,51 @@ describe('repairSurface', () => {
   it('takes a small clump above the ground away, and keeps a building', () => {
     const clump = (x, y) => x >= 5 && x <= 7 && y >= 5 && y <= 6
     const building = (x, y) => x >= 20 && x <= 39 && y >= 10 && y <= 29
-    const r = repaired(48, 40, (x, y) => (clump(x, y) ? 30 : building(x, y) ? 8 : 0))
+    const r = repaired(
+      48,
+      40,
+      (x, y) => (clump(x, y) ? 30 : building(x, y) ? 8 : 0),
+      (x, y) => (clump(x, y) ? 2 : 4),
+    )
     expect([r.at(6, 5), r.measured(6, 5)]).toEqual([0, 0])
     expect([r.at(30, 20), r.at(20, 10), r.measured(20, 10)]).toEqual([8, 8, 1])
+  })
+
+  // An object of 8 × 8 cells, a house at cells of a metre: what the cloud says of it
+  // decides, not its size.
+  const house = (x, y) => x >= 12 && x <= 19 && y >= 12 && y <= 19
+  it.each([
+    ['keeps one with as many points a cell as the ground around it', 4, 0, 8],
+    ['takes one with fewer points a cell away', 3, 0, 0],
+    ['takes one with something seen under it away, however many its points', 9, 1, 0],
+  ])('%s', (_, points, under, height) => {
+    const r = repaired(
+      32,
+      32,
+      (x, y) => (house(x, y) ? 8 : 0),
+      (x, y) => (house(x, y) ? points : 4),
+      (x, y) => (house(x, y) ? under : 0),
+    )
+    expect([r.at(15, 15), r.measured(15, 15)]).toEqual([height, height ? 1 : 0])
+  })
+
+  it.each([
+    ['keeps an inner yard with as many points a cell as the roof around it', 4, 0, 1],
+    ['closes a gap of that size with fewer points', 1, 20, 0],
+  ])('%s', (_, points, height, measured) => {
+    const yard = (x, y) => x >= 12 && x <= 19 && y >= 12 && y <= 19
+    const r = repaired(
+      32,
+      32,
+      (x, y) => (yard(x, y) ? 0 : 20),
+      (x, y) => (yard(x, y) ? points : 4),
+    )
+    // Its middle and its corner alike.
+    for (const [x, y] of [
+      [15, 15],
+      [12, 12],
+    ])
+      expect([r.at(x, y), r.measured(x, y)]).toEqual([height, measured])
   })
 })
 
@@ -81,7 +130,7 @@ describe('a top-surface DEM', () => {
       pos,
       count,
       geom,
-      { ...opts, blockSize: 64 },
+      { ...opts, blockSize: demHalo(opts) },
       {
         onBlock: (b) => {
           for (let r = 0; r < b.height; r++) {

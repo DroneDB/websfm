@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { fromArrayBuffer } from 'geotiff'
 import { makeDemOps } from './dem.js'
-import { demBlockBytes, rasterizeDem } from '../../core/products/dem.js'
+import { demBlockBytes, demAreaBytes, rasterizeDem } from '../../core/products/dem.js'
 import { sharedArray, isSharedArray } from '../../core/bigArray.js'
 
 // The preview is a canvas encode (OffscreenCanvas), which Node lacks.
@@ -144,10 +144,10 @@ describe('a DSM over its surveyed area', () => {
     const C = [10 * i, 3, 100]
     return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K }
   })
-  const run = async (settings, more = {}) => {
+  const run = async (settings, more = {}, said = []) => {
     const res = await workerOps().generateDem(
       [{ ...input(holed(), { fillArea: true, aggregate: 'surface', ...settings }), cameras, ...more }],
-      { emit },
+      { emit: (ev, [a]) => (ev === 'notice' || ev === 'reserve') && said.push({ ev, ...a }) },
     )
     const col = Math.floor((50 - res.originX) / res.gsd),
       row = Math.floor((res.originY - 3) / res.gsd)
@@ -162,6 +162,65 @@ describe('a DSM over its surveyed area', () => {
       expect([Number.isFinite(z), support], `gsd ${gsd}`).toEqual([true, 0])
     }
   }, 120_000)
+
+  it('keeps every gap where gaps are to be kept', async () => {
+    const { res, z } = await run({ gsd: 0.5, fillMethod: 'none' })
+    expect([res.areaFilled ?? 0, res.holesFilled ?? 0, Number.isNaN(z)]).toEqual([0, 0, true])
+  })
+
+  // A budget a byte short of what the run reserves with its fill: the fill nobody asked
+  // for gives way, with its notice, and the surface stays.
+  it.each([
+    ['the surveyed area', {}],
+    ['the enclosed gaps of an imported cloud', { imported: true }],
+  ])(
+    'drops the fill of %s where it does not fit, and says so',
+    async (_, more) => {
+      // In blocks for the area, whose survey alone would hide a small grid's plan.
+      const settings = { gsd: more.imported ? 0.1 : 0.02, demShares: 1 }
+      const said = []
+      const full = await run(settings, more, said)
+      expect(Number.isFinite(full.z)).toBe(true)
+      const reserved = said.find((s) => s.ev === 'reserve').bytes
+      const short = []
+      const less = await run({ ...settings, memBudgetBytes: reserved - 1 }, more, short)
+      expect(short.filter((s) => s.ev === 'notice').map((s) => s.change.key)).toEqual(['memory.change.demArea'])
+      expect([Number.isNaN(less.z), less.res.count]).toEqual([true, full.res.count])
+    },
+    120_000,
+  )
+
+  it('is the same bits on two workers and at the tightest budget that holds its fill', async () => {
+    const said = []
+    const one = (await run({ gsd: 0.02, demShares: 1 }, {}, said)).res
+    // Beside the blocks, the plan holds the whole plane and the fill of the cells no point
+    // fell in, over four in five here.
+    const unfilled = []
+    await run({ gsd: 0.02, demShares: 1, fillArea: false }, {}, unfilled)
+    const cells = one.fullWidth * one.fullHeight
+    const planned = [said, unfilled].map((list) => list.find((s) => s.ev === 'reserve').bytes)
+    expect(planned[0] - planned[1]).toBeGreaterThan(demAreaBytes(cells, 0.8 * cells))
+    const tight = (await run({ gsd: 0.02, demShares: 1, memBudgetBytes: said.find((s) => s.ev === 'reserve').bytes }))
+      .res
+    const ops = workerOps()
+    const pos = sharedArray(Float64Array, 3 * n, { minBytes: 0 })
+    pos.set(holed())
+    const settings = { gsd: 0.02, fillArea: true, aggregate: 'surface', demShares: 2 }
+    const first = await ops.generateDem([{ ...input(pos, settings), cameras }], { emit })
+    const { plan, geom, opts, nBlocks, workers } = first.split
+    expect(workers).toBe(2)
+    const next = new Int32Array(new SharedArrayBuffer(4))
+    const blocks = []
+    await ops.demBlocks([pos, plan, geom, opts, next], { emit: (ev, args) => ev === 'block' && blocks.push(args[0]) })
+    expect(blocks).toHaveLength(nBlocks)
+    for (const b of blocks.reverse()) await ops.demCogAdd([b])
+    const split = await ops.demFinish([], { emit })
+    for (const other of [tight, split]) {
+      expect([other.areaFilled, other.count, other.filled]).toEqual([one.areaFilled, one.count, one.filled])
+      expect(other.support).toEqual(one.support)
+      expect(new Uint8Array(await other.cog.arrayBuffer())).toEqual(new Uint8Array(await one.cog.arrayBuffer()))
+    }
+  }, 180_000)
 
   it('fills only the enclosed gaps of an imported cloud, which no photo surveys', async () => {
     const { res, z } = await run({ gsd: 0.5 }, { imported: true })

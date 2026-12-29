@@ -26,6 +26,7 @@ import { t, tx } from '../../../composables/useI18n.js'
 import I18nText from '../../I18nText.vue'
 import { useReconstructionStore } from '../../../stores/useReconstructionStore.js'
 import { demRunSettings } from '../../../core/runSettings.js'
+import { demFillsArea } from '../../../core/products/dem.js'
 
 // The ranges of this step's number settings, shared with `run` (core/settingRanges.js).
 const R = blockRanges('gen-dem')
@@ -114,7 +115,7 @@ const numbers = computed(() =>
     fillViews: {
       ...R.fillViews,
       label: { key: 'raster.dem.field.fillViews.label' },
-      when: settings.value.points === 'all' && settings.value.fillArea,
+      when: demFillsArea(settings.value),
     },
   }),
 )
@@ -147,7 +148,7 @@ watch(
       s.sizeBy,
       s.gsd,
       s.longSide,
-      s.fillArea,
+      demFillsArea(s),
       s.fillViews,
       memoryRuntime.value,
     ])
@@ -326,17 +327,26 @@ provideStepLayout('dem')
 
     <SettingsStep step="4" :title="t('raster.dem.step.fill')" :effect="effects.fill" :more="2">
       <template v-if="settings.points === 'all'">
-        <SettingsField :hint="t('raster.dem.field.fillArea.hint')">
+        <SettingsField :hint="t(`raster.dem.field.fillArea.${settings.fillMethod === 'none' ? 'kept' : 'hint'}`)">
           <template #label>
             <FieldHelp op="dem" param="fillArea" :value="settings.fillArea" :default-value="DEM_DEFAULTS.fillArea">{{
               t('raster.dem.field.fillArea.label')
             }}</FieldHelp>
           </template>
+          <!-- Keeping gaps (fill method None) keeps them: the box shows what the run does. -->
           <label class="checkbox-row"
-            ><input v-model="settings.fillArea" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+            ><input
+              type="checkbox"
+              class="checkbox"
+              :checked="demFillsArea(settings)"
+              :disabled="settings.fillMethod === 'none'"
+              :title="settings.fillMethod === 'none' ? t('raster.dem.field.fillArea.kept') : null"
+              @change="(e) => (settings.fillArea = e.target.checked)"
+            />
+            {{ t('common.enabled') }}</label
           >
         </SettingsField>
-        <SettingsField v-if="settings.fillArea" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
+        <SettingsField v-if="demFillsArea(settings)" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
           <template #label
             ><FieldHelp
               op="dem"
@@ -356,10 +366,7 @@ provideStepLayout('dem')
           />
         </SettingsField>
       </template>
-      <SettingsField
-        v-if="settings.points !== 'all' || !settings.fillArea"
-        :hint="t('raster.dem.field.fillHoles.hint')"
-      >
+      <SettingsField v-if="!demFillsArea(settings)" :hint="t('raster.dem.field.fillHoles.hint')">
         <template #label>
           <FieldHelp op="dem" param="fillHoles" :value="settings.fillHoles" :default-value="DEM_DEFAULTS.fillHoles">{{
             t('raster.dem.field.fillHoles.label')
@@ -422,7 +429,7 @@ provideStepLayout('dem')
 
     <template #footer>
       <ShowAdvancedSettings />
-      <RunTimeHint step="dem" :settings="settings" />
+      <RunTimeHint step="dem" :settings="settings" :cells="(estimate?.width ?? 0) * (estimate?.height ?? 0)" />
 
       <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
       <button

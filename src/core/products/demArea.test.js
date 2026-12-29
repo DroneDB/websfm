@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { surveyArea, completeSurface, fillGaps } from './demArea.js'
+import { demAreaBytes } from './dem.js'
 
 // The fill of the empty cells of a plane from `at(x, y)` (null = empty).
 function filled(width, height, at, options = { step: 1 }) {
@@ -35,6 +36,28 @@ describe('fillGaps', () => {
     expect(r.at(70, 50)).toBeGreaterThan(55)
   })
 })
+
+// The bytes of every typed array made while `work` runs: never less than what it holds
+// at once.
+function allocated(work) {
+  const kinds = ['Uint8Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array']
+  const real = kinds.map((kind) => globalThis[kind])
+  let bytes = 0
+  kinds.forEach((kind, k) => {
+    globalThis[kind] = class extends real[k] {
+      constructor(...args) {
+        super(...args)
+        if (!(args[0] instanceof ArrayBuffer)) bytes += this.byteLength
+      }
+    }
+  })
+  try {
+    work()
+  } finally {
+    kinds.forEach((kind, k) => (globalThis[kind] = real[k]))
+  }
+  return bytes
+}
 
 // Nadir cameras 100 above a flat site, one every 20 units over 100 × 60, looking down.
 function survey() {
@@ -117,6 +140,65 @@ describe('the surveyed area', () => {
     expect(data[at(125.5, 54.5)]).toBeNaN()
     expect(done.filled).toBeGreaterThanOrEqual(400)
     expect(done.cut).toBe(1)
+  })
+
+  it('keeps every measured cell of the dense core, however few of it the photos see', () => {
+    // Every line flown one way, over the western half: the photos see some 55 % of the site.
+    const oneWay = []
+    for (let x = 5; x <= 45; x += 10)
+      for (let y = 5; y <= 55; y += 10) {
+        const { R, K } = survey()[0],
+          C = [x, y, 40]
+        oneWay.push({ R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K, width: 1000, height: 800 })
+      }
+    const a = area(oneWay)
+    expect([a.covers(20, 10), a.covers(90, 10)]).toEqual([true, false])
+    const grid = { width: 100, height: 60, gsd: 1, originX: 0, originY: 60 }
+    const data = new Float32Array(100 * 60),
+      measured = new Uint8Array(100 * 60).fill(1)
+    const done = completeSurface(data, measured, grid, a)
+    expect([done.cut, data.some(Number.isNaN), measured.includes(0)]).toEqual([0, false, false])
+    expect(a.bounds.maxX).toBeGreaterThanOrEqual(100)
+  })
+
+  it.each([
+    ['empties a small lone island outside', 3, 9],
+    ['keeps a large part outside', 25, 0],
+  ])('%s the area and the dense core', (_, side, cut) => {
+    // The site, and a square of side `side` measured well past it.
+    const grid = { width: 160, height: 60, gsd: 1, originX: 0, originY: 60 }
+    const data = new Float32Array(160 * 60).fill(NaN),
+      measured = new Uint8Array(160 * 60)
+    for (let row = 0; row < 60; row++)
+      for (let col = 0; col < 160; col++)
+        if (col < 100 || (col >= 125 && col < 125 + side && row >= 5 && row < 5 + side)) {
+          data[row * 160 + col] = 0
+          measured[row * 160 + col] = 1
+        }
+    expect(completeSurface(data, measured, grid, area(survey())).cut).toBe(cut)
+  })
+
+  it('holds no more while it fills than it is planned for', () => {
+    // Four cells in five empty, and one gap large enough to be looked at for a level.
+    const width = 400,
+      height = 400,
+      cells = width * height
+    const data = new Float32Array(cells).fill(NaN),
+      measured = new Uint8Array(cells)
+    let empty = 0
+    for (let i = 0; i < cells; i++) {
+      const gap = i % width < 100 && i < 100 * width
+      if (!gap && i % 5 === 0) {
+        data[i] = i % width // a slope: no gap of it is level
+        measured[i] = 1
+      } else empty++
+    }
+    const everywhere = { covers: () => true, holds: () => true }
+    const grid = { width, height, gsd: 1, originX: 0, originY: height }
+    const bytes = allocated(() => completeSurface(data, measured, grid, everywhere))
+    expect(data.some(Number.isNaN)).toBe(false)
+    // The bytes of the rows the fill sweeps with are a few per column.
+    expect(bytes).toBeLessThanOrEqual(demAreaBytes(cells, empty) + 200 * width)
   })
 
   it('fills only inside a Region', () => {

@@ -67,6 +67,7 @@ export default {
       fillArea: {
         label: 'Vermessenes Gebiet füllen',
         hint: 'Jede Lücke, die die Fotos vermessen, wird aus den Höhen ringsum gefüllt; der Rand folgt den Fotos. Gefüllte Zellen werden als gefüllt vermerkt.',
+        kept: 'Die Lückeninterpolation steht auf „Keine“, daher bleibt jede Lücke, und das vermessene Gebiet wird nicht gefüllt.',
       },
       fillViews: {
         label: 'Gesehen von mindestens (Fotos)',
@@ -78,7 +79,7 @@ export default {
       },
       fillMethod: {
         label: 'Lückeninterpolation',
-        hint: 'IDW mischt nahe Höhen weich; nächster Nachbar erhält Stufen. Ausschalten, um Nodata-Lücken zu behalten.',
+        hint: 'IDW mischt nahe Höhen weich; nächster Nachbar erhält Stufen. „Keine“ behält Nodata-Lücken; dann wird auch das vermessene Gebiet nicht gefüllt.',
         idw: 'Inverse Distanz (weich)',
         nearest: 'Nächster Nachbar',
         none: 'Keine (Lücken behalten)',

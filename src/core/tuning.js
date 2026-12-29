@@ -1805,8 +1805,9 @@ export const RASTER_TUNING = {
 // The DSM's surface rules (core/products/demSurface.js) and the fill of its surveyed area
 // (core/products/demArea.js). Lengths are in cells, and a height step counts in cells too:
 // a model without a known scale then follows the same rules as a georeferenced one, and
-// at Auto, where a cell is about one point spacing, they follow the cloud's density. Only
-// `groupShare` and `groupLeast` count points, those of one cell; nothing here is in metres.
+// at Auto, where a cell is about one point spacing, they follow the cloud's density.
+// Points are counted per cell (`groupShare`, `groupLeast`, and the comparisons of the two
+// repairs, which weigh cells against the cells around them); nothing here is in metres.
 export const DEM_SURFACE_TUNING = {
   // A cell's sorted heights are split into groups where two are farther apart than this
   // many cells. Smaller splits a steep face into many groups.
@@ -1821,6 +1822,12 @@ export const DEM_SURFACE_TUNING = {
   // in crowns, and narrow passages between buildings with them.
   seeThroughReach: 8,
   stepCells: 5,
+  // Such cells stay where they are a floor: at least `gapFloorCells` of them in the square
+  // of `gapWindowCells` cells around, with as many points a cell as what stands around
+  // them. Fewer closes only narrower gaps; more keeps smaller inner yards and leaves
+  // wider gaps in thin crowns open.
+  gapWindowCells: 4,
+  gapFloorCells: 25,
   // A patch whose neighbour heights agree within `stepCells`, of at most this many cells
   // and this many cells a side, standing above most of what surrounds it, is a clump of
   // wrong points in the air. Larger removes larger clumps, and small real things.
@@ -1830,6 +1837,10 @@ export const DEM_SURFACE_TUNING = {
   // share of all of them, the empty ones counted.
   patchLowerShare: 0.75,
   patchLowerOfAll: 0.5,
+  // …and either with fewer points a cell than those lower neighbours, or with more than
+  // this share of its cells holding a point over `stepCells` below: it then floats over
+  // something. Otherwise it is a real object and stays, however small.
+  floatShare: 0.75,
   // Removing one clump can uncover another beside it.
   patchPasses: 2,
   // Smoothing steps of the filled cells, and the further ones for cells farther than

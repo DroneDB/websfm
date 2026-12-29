@@ -6,6 +6,7 @@ import {
   demBlockBytes,
   demHalo,
   demAggregate,
+  demFillsArea,
   coreExtent,
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
@@ -297,21 +298,21 @@ export function createProductRuns({
     )
   }
 
-  // The model's cameras as a product run reads them: pose, intrinsics and image size, the
-  // disabled images left out (they survey nothing).
+  // The model's cameras as a product run reads them: pose, intrinsics, image size and
+  // whether the photo surveys the site. A disabled one does not, but still gives the
+  // local frame its up: disabling a photo must not turn the model.
   function productCameras(sparse) {
     const off = disabledUuids(images.value)
     const sizes = new Map(images.value.map((im) => [im.uuid, im.meta]))
-    return [...(sparse?.cameras ?? new Map()).entries()]
-      .filter(([uuid]) => !off.has(uuid))
-      .map(([uuid, cam]) => ({
-        uuid,
-        R: cam.R.map((r) => [...r]),
-        t: [...cam.t],
-        K: { ...cam.K },
-        width: sizes.get(uuid)?.width ?? null,
-        height: sizes.get(uuid)?.height ?? null,
-      }))
+    return [...(sparse?.cameras ?? new Map()).entries()].map(([uuid, cam]) => ({
+      uuid,
+      R: cam.R.map((r) => [...r]),
+      t: [...cam.t],
+      K: { ...cam.K },
+      width: sizes.get(uuid)?.width ?? null,
+      height: sizes.get(uuid)?.height ?? null,
+      surveys: !off.has(uuid),
+    }))
   }
 
   // The Region that cuts a source's points: none for an imported cloud, in its own frame.
@@ -1263,6 +1264,9 @@ export function createProductRuns({
   // density. → { width, height, gsd, unit, blocks, coarsened, requestedGsd, approx }
   //   | { unavailable: reason } | null (nothing to build from)
   const SIZE_SAMPLE = 200_000
+  // The coarse grid of the surveyed area for the size readout, worked out on the page's
+  // thread: a quarter of the run's on a side, so a sixteenth of its work.
+  const SIZE_AREA_SIDE = 128
   async function estimateRasterSize(kind, given = {}) {
     const settings = stepSettings(given)
     const budgetBytes = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : DEFAULT_BUDGET_BYTES
@@ -1329,7 +1333,7 @@ export function createProductRuns({
       settings.surface ?? null,
       settings.crs ?? null,
       settings.extent ?? null,
-      settings.fillArea ?? null,
+      kind === 'dem' && demFillsArea(settings),
       settings.fillViews ?? null,
       kind === 'dem' && src ? regionOf(src) : null,
       settings.points ?? null,
@@ -1474,9 +1478,8 @@ export function createProductRuns({
   // The surveyed area a DSM's run grids (workers/ops/dem.js demRules), from the sample:
   // its box and the dense core's auto cell, or null where the run has none.
   function sampleArea(src, settings, frame, box, extent) {
-    if (settings.points !== 'all' && settings.points != null) return null
-    if (!(settings.fillArea ?? DEM_DEFAULTS.fillArea) || src.imported || extent === 'all') return null
-    const cameras = productCameras(mainSparseCloud.value)
+    if (!demFillsArea(settings) || src.imported || extent === 'all') return null
+    const cameras = productCameras(mainSparseCloud.value).filter((c) => c.surveys)
     const core = cameras.length ? coreExtent(box.flat, box.flat.length / 3) : null
     const region = regionOf(src)
     const area =
@@ -1489,6 +1492,7 @@ export function createProductRuns({
         toSfm: frame.toSfm,
         views: settings.fillViews ?? DEM_DEFAULTS.fillViews,
         inRegion: region ? (P) => regionContains(region, P[0], P[1], P[2]) : null,
+        side: SIZE_AREA_SIDE,
       })
     if (!area) return null
     const share = core.inside / (box.flat.length / 3)

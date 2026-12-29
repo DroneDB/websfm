@@ -269,6 +269,36 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
     expect(putRasterProduct.mock.calls[0][0]).toMatchObject({ points: 'ground' })
   })
 
+  it('gives every camera for the frame, and marks a disabled one as surveying nothing', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const camera = {
+      R: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      t: [0, 0, 0],
+      K: { fx: 1 },
+    }
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    await run(extract, {
+      images: { value: [{ uuid: 'a', enabled: false }, { uuid: 'b' }] },
+      mainSparseCloud: {
+        value: {
+          cameras: new Map([
+            ['a', camera],
+            ['b', camera],
+          ]),
+        },
+      },
+    })
+    const [{ cameras }] = workerGenerateDem.mock.calls.at(-1)
+    expect(cameras.map((c) => [c.uuid, c.surveys])).toEqual([
+      ['a', false],
+      ['b', true],
+    ])
+  })
+
   it('keeps the DEM there was when the wait is cancelled', async () => {
     const reconStatus = { value: 'idle' }
     const extract = vi.fn(async () => {

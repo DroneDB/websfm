@@ -68,6 +68,7 @@ export default {
       fillArea: {
         label: 'Fill the surveyed area',
         hint: 'Every gap the photos survey is filled from the heights around it; the border follows the photos. Filled cells are recorded as filled.',
+        kept: 'Gap interpolation is None, so every gap is kept and the surveyed area is not filled.',
       },
       fillViews: {
         label: 'Seen by at least (photos)',
@@ -79,7 +80,7 @@ export default {
       },
       fillMethod: {
         label: 'Gap interpolation',
-        hint: 'IDW blends nearby heights smoothly; nearest neighbour preserves steps. Disable to keep nodata gaps.',
+        hint: 'IDW blends nearby heights smoothly; nearest neighbour preserves steps. None keeps nodata gaps, and then the surveyed area is not filled either.',
         idw: 'Inverse distance (smooth)',
         nearest: 'Nearest neighbour',
         none: 'None (keep gaps)',

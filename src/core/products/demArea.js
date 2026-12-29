@@ -1,17 +1,23 @@
 // The area a top-surface DEM covers, and the fill of its gaps. Pure and deterministic.
 //
 // The area is what the photos survey: inside the convex outline of the measured cells and
-// seen by at least `views` photos, worked out on a coarse grid so its border is smooth.
-// Every gap inside it is filled from the measured cells around it; a filled cell is not a
-// measured one (the DEM's support records it).
+// seen by at least `views` photos, worked out on a coarse grid so its border is smooth,
+// together with the measured ground of the cloud's dense core. Every gap inside it is
+// filled from the measured cells around it; a filled cell is not a measured one (the
+// DEM's support records it). Nothing measured in the dense core is ever left out: the
+// area only adds to it.
 
 import { convexHull } from '../ocr/quad.js'
 import { polygonSpans } from './polygonSpans.js'
 import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 
-/** Working memory of completeSurface: per cell of the grid, and per empty cell. */
-export const AREA_BYTES_PER_CELL = 2
-export const FILL_BYTES_PER_EMPTY_CELL = 33
+/** Working memory of completeSurface: per cell of the grid (its marks and the two walks
+ *  over its parts), and per empty cell it fills (the list, the sums along the eight
+ *  directions, the smoothing and the rim of a level gap). */
+export const AREA_BYTES_PER_CELL = 13
+export const FILL_BYTES_PER_EMPTY_CELL = 40
+/** Working memory of surveyArea: its coarse grid is at most 2 × `areaSide` cells a side. */
+export const SURVEY_BYTES = (2 * T.areaSide + 1) ** 2 * 100
 
 // Heights are summed as whole steps of this size, so a sum does not depend on the order
 // of the points.
@@ -104,17 +110,17 @@ function morph(src, nx, ny, all) {
   return out
 }
 
-// The 4-connected components of the set cells of a plane. → [cells], by their first cell.
-function components(mask, width, height) {
+// Call `visit` with the cells of each 4-connected component of the set cells of a plane,
+// in the order of their first cells. The array is one buffer, used again for the next.
+function eachComponent(mask, width, height, visit) {
   const n = width * height
   const seen = new Uint8Array(n)
   const queue = new Int32Array(n)
-  const out = []
   for (let first = 0; first < n; first++) {
     if (seen[first] || !mask[first]) continue
     let head = 0,
       tail = 0
-    const visit = (j) => {
+    const take = (j) => {
       if (!seen[j] && mask[j]) {
         seen[j] = 1
         queue[tail++] = j
@@ -125,14 +131,13 @@ function components(mask, width, height) {
     while (head < tail) {
       const k = queue[head++],
         x = k % width
-      if (x > 0) visit(k - 1)
-      if (x < width - 1) visit(k + 1)
-      if (k >= width) visit(k - width)
-      if (k < n - width) visit(k + width)
+      if (x > 0) take(k - 1)
+      if (x < width - 1) take(k + 1)
+      if (k >= width) take(k - width)
+      if (k < n - width) take(k + width)
     }
-    out.push(queue.slice(0, tail))
+    visit(queue.subarray(0, tail))
   }
-  return out
 }
 
 // The mean of a plane over the square of `r` cells around each one; outside the plane
@@ -164,14 +169,17 @@ function blur(src, nx, ny, r, inside = false) {
  *   cameras, toSfm: the photos that survey it, and the frame's map back to their space
  *   views: the photos a cell needs
  *   inRegion(P): a Region's test of a point of SfM world, when one limits the run
- * → { bounds: { minX, minY, maxX, maxY }, covers(x, y) } | null where the photos do not
- *   survey the cloud from above (fewer than half of its measured cells pass): a scan of
- *   an object or of walls has no such area.
+ *   side: cells of the coarse grid along the core's longer side (fewer is faster and
+ *         places the border more coarsely)
+ * → { bounds: { minX, minY, maxX, maxY }, covers(x, y), holds(x, y) } | null where the
+ *   photos do not survey the cloud from above (fewer than half of the measured cells of
+ *   its core pass): a scan of an object or of walls has no such area. `bounds` take in the
+ *   area and the dense core; `holds` is the core's box, where nothing measured is cut.
  */
-export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegion = null }) {
+export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegion = null, side = T.areaSide }) {
   const w = core.maxX - core.minX,
     h = core.maxY - core.minY
-  const cell = Math.max(w, h) / T.areaSide
+  const cell = Math.max(w, h) / side
   if (!(cell > 0) || !cameras?.length) return null
   const x0 = core.minX - w / 2,
     y0 = core.minY - h / 2
@@ -207,21 +215,31 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
       if (inRegion && !inRegion(P)) continue
       seen[i] = sees(P, [up[0] / length, up[1] / length, up[2] / length]) ? 1 : 0
     }
+  const holds = (x, y) => x >= core.minX && x <= core.maxX && y >= core.minY && y <= core.maxY
+  const ground = new Uint8Array(nx * ny) // the measured cells of the dense core
   let inCore = 0,
     surveyed = 0
+  // The outline is the hull of the cells that are measured and seen: of each row, the
+  // first and the last of them.
   const corners = []
-  for (let row = 0; row < ny; row++)
+  for (let row = 0; row < ny; row++) {
+    const y = y0 + (row + 0.5) * cell
+    let first = -1,
+      last = -1
     for (let col = 0; col < nx; col++) {
       const i = row * nx + col
       if (!measured[i]) continue
-      const x = x0 + (col + 0.5) * cell,
-        y = y0 + (row + 0.5) * cell
-      if (x >= core.minX && x <= core.maxX && y >= core.minY && y <= core.maxY) {
+      if (holds(x0 + (col + 0.5) * cell, y)) {
+        ground[i] = 1
         inCore++
         surveyed += seen[i]
       }
-      if (seen[i]) corners.push([col, row], [col + 1, row], [col, row + 1], [col + 1, row + 1])
+      if (!seen[i]) continue
+      if (first < 0) first = col
+      last = col
     }
+    if (first >= 0) corners.push([first, row], [first, row + 1], [last + 1, row], [last + 1, row + 1])
+  }
   if (!(surveyed * 2 >= inCore) || corners.length < 3) return null
   const area = new Uint8Array(nx * ny)
   polygonSpans(
@@ -231,12 +249,15 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
     },
     { width: nx, height: ny },
   )
-  // No thin spur of the border, and no small part on its own.
+  for (let i = 0; i < nx * ny; i++) area[i] |= ground[i]
+  // No thin spur of the border, and no small part on its own unless it is measured ground.
   const opened = morph(morph(area, nx, ny, true), nx, ny, false)
-  const parts = components(opened, nx, ny)
-  const largest = parts.reduce((n, p) => Math.max(n, p.length), 0)
+  const parts = []
+  eachComponent(opened, nx, ny, (cells) => parts.push({ cells: cells.slice(), ground: cells.some((k) => ground[k]) }))
+  const largest = parts.reduce((n, p) => Math.max(n, p.cells.length), 0)
   const kept = new Uint8Array(nx * ny)
-  for (const p of parts) if (p.length >= T.areaPartShare * largest) for (const k of p) kept[k] = 1
+  for (const p of parts)
+    if (p.ground || p.cells.length >= T.areaPartShare * largest) for (const k of p.cells) kept[k] = 1
   const share = blur(kept, nx, ny, T.outlineSmooth)
   let c0 = nx,
     c1 = -1,
@@ -253,7 +274,13 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
   if (c1 < 0) return null
   const at = (col, row) => (col >= 0 && row >= 0 && col < nx && row < ny ? share[row * nx + col] : 0)
   return {
-    bounds: { minX: x0 + c0 * cell, maxX: x0 + (c1 + 1) * cell, minY: y0 + r0 * cell, maxY: y0 + (r1 + 1) * cell },
+    bounds: {
+      minX: Math.min(core.minX, x0 + c0 * cell),
+      maxX: Math.max(core.maxX, x0 + (c1 + 1) * cell),
+      minY: Math.min(core.minY, y0 + r0 * cell),
+      maxY: Math.max(core.maxY, y0 + (r1 + 1) * cell),
+    },
+    holds,
     covers(x, y) {
       const fx = (x - x0) / cell - 0.5,
         fy = (y - y0) / cell - 0.5
@@ -268,29 +295,54 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
   }
 }
 
+// The heights beside the cells of a part, one for each side that touches one. → how many;
+// written into `out` where it is given.
+function rimOf(data, target, width, height, cells, out = null) {
+  let n = 0
+  for (const k of cells) {
+    const x = k % width
+    for (let side = 0; side < 4; side++) {
+      const j =
+        side === 0
+          ? x > 0
+            ? k - 1
+            : -1
+          : side === 1
+            ? x < width - 1
+              ? k + 1
+              : -1
+            : k + (side === 2 ? -width : width)
+      if (j < 0 || j >= width * height || target[j] || Number.isNaN(data[j])) continue
+      if (out) out[n] = data[j]
+      n++
+    }
+  }
+  return n
+}
+
 // A gap whose low rim is level is filled level with it. → the cells it took.
 function fillLevel(data, target, width, height, step, levelCells) {
   let taken = 0
-  for (const cells of components(target, width, height)) {
-    if (cells.length < levelCells) continue
-    const rim = []
-    for (const k of cells) {
-      const x = k % width
-      for (const j of [x > 0 ? k - 1 : -1, x < width - 1 ? k + 1 : -1, k - width, k + width])
-        if (j >= 0 && j < width * height && !target[j] && !Number.isNaN(data[j])) rim.push(data[j])
-    }
-    if (!rim.length) continue
-    const sorted = Float64Array.from(rim).sort()
-    const low = sorted[Math.floor(0.1 * (sorted.length - 1))]
-    const near = sorted.filter((z) => Math.abs(z - low) <= step)
-    if (!(near.length >= T.levelShare * sorted.length)) continue
-    const level = near[near.length >> 1]
+  eachComponent(target, width, height, (cells) => {
+    if (cells.length < levelCells) return
+    const rim = new Float32Array(rimOf(data, target, width, height, cells))
+    if (!rim.length) return
+    rimOf(data, target, width, height, cells, rim)
+    rim.sort()
+    const low = rim[Math.floor(0.1 * (rim.length - 1))]
+    // Those within a step of the low height are one run of the sorted rim.
+    let from = 0,
+      to = rim.length
+    while (from < to && low - rim[from] > step) from++
+    while (to > from && rim[to - 1] - low > step) to--
+    if (!(to - from >= T.levelShare * rim.length)) return
+    const level = rim[from + ((to - from) >> 1)]
     for (const k of cells) {
       data[k] = level
       target[k] = 0
     }
     taken += cells.length
-  }
+  })
   return taken
 }
 
@@ -458,31 +510,49 @@ export function fillGaps(data, target, width, height, { step, levelCells = T.lev
   return filled + reached
 }
 
+// Empty the small lone islands outside: parts of the grid's heights with no cell in the
+// area or the dense core (`target` 2), far smaller than what lies in them (`inside`
+// cells). → the measured cells emptied.
+function dropIslands(data, measured, target, width, height, inside) {
+  const held = Uint8Array.from(data, (v) => (Number.isNaN(v) ? 0 : 1))
+  let cut = 0
+  eachComponent(held, width, height, (cells) => {
+    if (cells.length >= T.areaPartShare * inside || cells.some((k) => target[k] !== 2)) return
+    for (const k of cells) {
+      data[k] = NaN
+      cut += measured[k]
+      measured[k] = 0
+    }
+  })
+  return cut
+}
+
 /**
- * Give a DEM plane its surveyed area: cells outside it are emptied (the border is the
- * area's), every gap inside it is filled. `measured` marks the cells that hold a height
- * of their own points, and loses those emptied. `keep`: the grid holds every point, so
- * nothing measured is cut. Writes into `data` and `measured`.
- * → { filled, cut }
+ * Give a DEM plane its surveyed area: every gap inside it is filled. `measured` marks the
+ * cells that hold a height of their own points. Outside the area and the dense core only
+ * small lone islands are emptied; `keep`: nothing is. Writes into `data` and `measured`.
+ * → { filled, cut (measured cells emptied) }
  */
 export function completeSurface(data, measured, grid, area, { inRegion = null, toSfm = null, keep = false } = {}) {
   const { width, height, gsd, originX, originY } = grid
+  // 1: a cell to fill; 2: a height outside the area and the dense core.
   const target = new Uint8Array(width * height)
-  let cut = 0
+  let outside = 0,
+    inside = 0
   for (let row = 0; row < height; row++) {
     const y = originY - (row + 0.5) * gsd
     for (let col = 0; col < width; col++) {
       const i = row * width + col
       const x = originX + (col + 0.5) * gsd
-      const inside = area.covers(x, y)
-      if (Number.isNaN(data[i])) target[i] = inside ? 1 : 0
-      else if (!inside && !keep) {
-        data[i] = NaN
-        measured[i] = 0
-        cut++
-      }
+      if (Number.isNaN(data[i])) target[i] = area.covers(x, y) ? 1 : 0
+      else if (!keep && !area.holds(x, y) && !area.covers(x, y)) {
+        target[i] = 2
+        outside++
+      } else inside++
     }
   }
+  const cut = outside ? dropIslands(data, measured, target, width, height, inside) : 0
+  for (let i = 0; i < target.length; i++) if (target[i] === 2) target[i] = 0
   const filled = fillGaps(data, target, width, height, { step: T.levelStepCells * gsd })
   // A Region bounds the area as it bounds the points, at the heights the fill gave.
   let beyond = 0

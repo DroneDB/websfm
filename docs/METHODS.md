@@ -2113,20 +2113,33 @@ plus an absolute `minNcc` floor.
   that sees something nearer says nothing (an occlusion). With it on every candidate is
   asked about a kept pixel, until enough agree that the rest cannot outvote them, which
   about doubles the filter's time per pixel. It trades a little completeness for accuracy.
-- **Flat regions** (`core/dense/flatFill.js`, `DENSE_TUNING.flatFill`; not in object captures,
-  where planes fitted to the backdrop floated in space the other photos see into): a surface
-  that is flat in the photos (a clipped roof, a painted wall) has no depth, as no window on it can be
-  matched. After a map's filter, each connected region of pixels without depth whose 7×7
-  window has a grey standard deviation under 0.5, and of 500 px or more, gets a plane when
-  depths lie along at least half of its edge and 80 % of them agree with one plane to 0.3 %
-  (RANSAC on inverse depth, which is linear on a plane, then least squares). After the
-  plane fitting of textureless regions in TAPA-MVS (Romanoni and Matteucci 2019). A region
-  that reaches the map's border is left empty (its edge is not all seen, and it is often
-  the unused part of an undistorted photo), as is a masked pixel. A filled pixel's cost
-  reads `FILLED_COST` (0.75, a code no matched pixel stores), so the gates keep it, the
-  orthophoto prefers a measured pixel, and fusion marks a point made of filled pixels
-  alone (`synthetic`). A map is filled from its own depths alone, so the result does not
-  depend on the order or number of workers.
+- **Clipped surfaces** (`core/dense/flatFill.js`, Depth Maps ▸ Fill clipped surfaces; off by
+  default in object captures, where planes fitted to the backdrop floated in space the other
+  photos see into): a surface clipped to white in the photos has no depth, as no window on it
+  can be matched. After the filter, each connected region of 500 px or more of pixels without
+  depth whose 7×7 window has a mean grey of 250 or more and a standard deviation under 0.5
+  gets a plane when bright pixels with a depth lie along at least half of its edge, 80 % of
+  those depths agree with one plane to 0.3 % (RANSAC on inverse depth, which is linear on a
+  plane, then least squares), and no connected stretch of the edge longer than 32 px has its
+  nearest depth off that plane (a lower annex or a terrace beside a roof). After the plane
+  fitting of textureless regions in TAPA-MVS (Romanoni and Matteucci 2019). A region that
+  reaches the map's border is left empty (its edge is not all seen, and it is often the unused
+  part of an undistorted photo), as is a masked pixel.
+  Each filled pixel is then judged as a measured one against the measured depths of the other
+  maps (`geomFilter.js` `judgeFilledDepths`): where one of them has a depth at its point, it
+  needs the same number of agreeing views and no more views seeing past it than agreeing.
+  Where none has one, the filled depth of at least one other map must agree with it, so that
+  the planes of two photos say the same; a point only one photo has anything for is dropped.
+  A filled depth is never evidence for another depth: fusion leaves filled pixels out of what
+  it compares with, and asks no agreeing view of a filled pixel, which was judged here. A
+  filled pixel's cost reads `FILLED_COST` (0.75, a code no matched pixel stores), so the gates
+  keep it, and fusion marks a point made of filled pixels alone (`synthetic`). The
+  orthophoto's blends take a filled depth as any other depth. Coverage figures count filled
+  pixels as pixels with a depth.
+  A fill is made from the measured depths alone and judged with every map's at hand, so it
+  does not depend on the order or number of workers, and it is made again or taken out on
+  saved maps without computing them again (kept maps have it taken out before new maps are
+  matched and filtered against them).
 - **Order independence**: all maps are judged against the *unfiltered* planes (rejections
   staged in per-map masks, applied afterwards), as COLMAP filters against the pass-1 maps;
   filtering in place would cascade drops in map order.

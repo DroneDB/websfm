@@ -121,6 +121,7 @@ export default {
     filteringDepth: 'Filtering depth maps…',
     crossView: 'Cross-view filter: {detail}',
     writingFiltered: 'Writing filtered depth maps…',
+    fillingSurfaces: 'Filling clipped surfaces…',
     depthDone: 'Depth maps complete',
     fusing: 'Fusing depth maps…',
     octree: 'Building octree (depth {depth, number})…',

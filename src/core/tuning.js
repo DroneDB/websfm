@@ -1524,18 +1524,36 @@ export const DENSE_TUNING = {
   // evaluator, GPU, ACMH): 7×7 step 1 63.4; radius 5 step 2 61.9, radius 4 step 2 62.1,
   // both ~30 % faster — a speed knob, not a default.
   windowStep: 1,
-  // A large surface with no texture in the photos (a clipped white roof, a painted wall) has
-  // no depth. After the cross-view filter, such a region gets the plane that the depths
-  // around it lie on, where they lie on one. Off leaves the region empty. Object captures are
-  // never filled.
+  // Fill clipped surfaces, as the Depth Maps switch of that name: set here it holds whatever
+  // the dialog says, and on also fills in an object capture.
   //
-  // core/dense/flatFill.js, run by the depth filter. In object captures the other maps agreed
-  // with 9 % of the filled depths (planes on the backdrop, in space they see into), on an
-  // aerial block with 97 %. On a clipped white roof 4,500 m² large,
-  // 2 % of the roof had a point without it and all of it with it, within 30 cm of one plane;
-  // synthetic roofs painted white, with exact truth, were filled to 4–7 cm, and a sawtooth
-  // roof, which is no plane, was refused (2026-12-29).
+  // The dialog's own value (defaults.user.js flatFill) is used while no flag is set.
   flatFill: true,
+  // The least grey (0–255) of the 7×7 window for a pixel to count as clipped bright. Lower also
+  // fills pale surfaces that are not clipped.
+  //
+  // core/dense/flatFill.js, run after the depth filter. On a clipped white roof 4,500 m² large,
+  // 2 % of the roof had a point without the fill and all of it with it, within 30 cm of one
+  // plane; synthetic roofs painted white, with exact truth, were filled to 4–7 cm, and a
+  // sawtooth roof, which is no plane, was refused (2026-12-29). The 65 regions filled on
+  // Waterbury were all building roofs and pale road, of grey 253–255.
+  flatFillGreyMin: 250,
+  // The least grey (0–255) of a pixel whose depth may carry a region's plane: the depth must
+  // lie on the bright surface itself, not on the darker ground or wall beside it. Lower takes
+  // more of the depths around a region.
+  //
+  // On Waterbury every filled region had such a depth along at least 63 % of its edge at 245.
+  flatFillRimGreyMin: 235,
+  // The longest connected stretch of a region's edge (px) whose nearest depth may lie off the
+  // plane. A longer one is another surface beside the region, a lower annex or a balcony, and
+  // the region is left empty. Higher accepts more of what stands next to a surface.
+  //
+  // Waterbury: the genuine roofs' longest stretches were 0–24 px; a house whose lower end
+  // section took the main roof's plane had 84 px, a roof under an overhanging tree 97 px.
+  flatFillStepPx: 32,
+  // The relative depth within which the nearest depth at a region's edge lies on its plane, for
+  // the stretch above. Lower refuses more regions.
+  flatFillStepTol: 0.01,
   // The fewest flat pixels without depth a region has for a plane to be tried. Higher fills
   // only larger surfaces.
   flatFillMinPx: 500,
@@ -1636,7 +1654,9 @@ export const DENSE_TUNING = {
   // depthMap.js fusionCellGsd. Read by fusionRun.js; a budget that does not take the finer
   // cell raises it as fuseAutoCellMax says. Two synthetic surveys with exact truth at
   // Medium: at 1/√2 the 10 cm ground cells with no point fall from 34–38 % to 8–11 %, the
-  // median distance from 2.0–2.2 to 1.9–2.0 cm, for 1.75× the points (2026-12-29).
+  // median distance from 2.0–2.2 to 1.9–2.0 cm, for 1.75× the points. Real surveys through
+  // the app: Aukerman 10.5 to 18.9 million points with the same 6.98 ha mapped, Waterbury 53
+  // to 86 million, zoo 99 to 169 million (2026-12-29).
   fuseCellMediumGsd: Math.SQRT1_2,
   // Over budget with the automatic merge cell: the cell grows 2^¼ at a time, up to this many
   // ground samples, before the sample step rises. A coarser cell still uses every pixel, so

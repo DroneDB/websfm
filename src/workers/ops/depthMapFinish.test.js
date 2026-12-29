@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { finishDepthMap } from './depthMapFinish.js'
 import { isSharedArray } from '../../core/bigArray.js'
 import { encodeOctNormals } from '../../core/dense/octNormals.js'
+import { encodeCost, FILLED_COST } from '../../core/dense/depthMapCodec.js'
 
 // The preview PNG needs a canvas, which Node lacks: a stand-in that encodes nothing.
 beforeEach(() => {
@@ -74,6 +75,15 @@ describe('finishDepthMap', () => {
     expect(plain.planes).toHaveLength(4)
     expect(wasm.planes).toEqual([])
     expect(wasm.cs).toEqual(plain.cs)
+  })
+
+  it('keeps a matched cost apart from the one that marks a filled pixel', async () => {
+    const dm = computedMap()
+    dm.cost.fill(FILLED_COST)
+    const { map } = await finishDepthMap(dm, ctx(computedMap()), opts(false))
+    const stored = encodeCost(map.cost)
+    const marked = encodeCost(Float32Array.of(FILLED_COST))[0]
+    expect(stored.every((code) => code !== marked)).toBe(true)
   })
 
   it('a photo kept without its colours takes those of its first-pass map', async () => {

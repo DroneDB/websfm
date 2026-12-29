@@ -204,49 +204,153 @@ describe('filterDepthMaps over saved maps', () => {
     }
     expect(out).toBeGreaterThan(0)
   })
+})
 
-  it('fills a flat region without depth with the plane around it, marked as not matched', async () => {
-    // A fronto-parallel wall 10 away: textured around a clipped square, which has no depth.
-    const W = 80,
-      H = 60,
-      inSquare = (i) => i % W >= 25 && i % W < 55 && i >= 15 * W && i < 45 * W
-    const map = {
-      uuid: 'wall',
-      width: W,
-      height: H,
-      K: { fx: 100, fy: 100, cx: 40, cy: 30 },
-      R: [
-        [1, 0, 0],
-        [0, 1, 0],
-        [0, 0, 1],
-      ],
-      t: [0, 0, 0],
-      depth: Float32Array.from({ length: W * H }, (_, i) => (inSquare(i) ? 0 : i % 3 ? 10 : 9.99)),
-      cost: new Float32Array(W * H).fill(0.2),
-      rgb: Uint8Array.from({ length: 3 * W * H }, (_, k) => (inSquare((k / 3) | 0) ? 255 : ((k / 3) * 37) % 200)),
-      normals: Float32Array.from({ length: 3 * W * H }, (_, i) => (i % 3 === 2 ? -1 : 0)),
+// Two cameras side by side, 1 apart, looking straight at a wall 10 away: textured but for a
+// square of it clipped white, which has no depth.
+describe('the fill of a clipped surface over saved maps', () => {
+  const W = 80,
+    H = 60,
+    centre = 30 * W + 40
+  // The pixels of the camera at x that see the wall's square |X|, |Y| < 1.5.
+  const inSquare = (x, i) => {
+    const u = (i % W) + 10 * x,
+      v = Math.floor(i / W)
+    return u >= 25 && u < 55 && v >= 15 && v < 45
+  }
+  const wall = (x, { clipped = true } = {}) => ({
+    uuid: `x${x}`,
+    name: `x${x}.jpg`,
+    width: W,
+    height: H,
+    K: { fx: 100, fy: 100, cx: 40, cy: 30 },
+    R,
+    t: [-x, 0, 0],
+    depth: Float32Array.from({ length: W * H }, (_, i) => (clipped && inSquare(x, i) ? 0 : i % 3 ? 10 : 9.99)),
+    cost: new Float32Array(W * H).fill(0.2),
+    rgb: Uint8Array.from({ length: 3 * W * H }, (_, k) =>
+      clipped && inSquare(x, (k / 3) | 0) ? 255 : ((k / 3) * 37) % 200 < 100 ? 240 : 252 - (((k / 3) * 37) % 9),
+    ),
+    normals: Float32Array.from({ length: 3 * W * H }, (_, i) => (i % 3 === 2 ? -1 : 0)),
+  })
+  const planesOf = (entry) =>
+    Promise.all(
+      ['depth', 'cost', 'nrm'].map(async (key) => decodePlane(key, await entry.files[key].arrayBuffer())),
+    ).then(([depth, cost, nrm]) => ({ depth, cost, nrm }))
+
+  // The three calls of a fill, each over the maps one by one (`apart`) or all at once, and the
+  // saved maps as the run leaves them. → { entries, written: uuid → event }
+  async function fill(maps, { settings = {}, apart = false, ops = makeDenseOps({ rasterize }), ...rest } = {}) {
+    const entries = savedFiles(maps)
+    const refs = entries.map((_, i) => i)
+    const calls = apart ? refs.map((i) => [i]) : [refs]
+    const written = new Map()
+    const emit = (ev, [a]) => ev === 'filled' && written.set(a.uuid, a)
+    const each = async (key, extra, out) => {
+      for (const own of calls) {
+        const { result } = await ops.fillDepthMaps([{ maps: entries, settings, refs: own, ...rest, ...extra }], {
+          emit,
+        })
+        // The write call answers with a count; the others list their maps.
+        for (const m of out ? result[key] : []) out[m.index] = { ...out[m.index], ...m }
+      }
+      return out
     }
-    const run = async (settings) => {
-      const written = []
-      await makeDenseOps({ rasterize }).filterDepthMaps([{ maps: savedFiles([map]), settings }], {
-        emit: (ev, [a]) => ev === 'filtered' && written.push(a),
+    const found = await each('found', {}, [])
+    const judged = await each('judged', { found }, [])
+    for (const [i, m] of judged.entries()) if (m) m.filled = found[i].filled
+    await each('written', { judged }, null)
+    for (const entry of entries) {
+      const event = written.get(entry.uuid)
+      for (const key of ['depth', 'cost', 'nrm']) if (event?.[key]) entry.files[key] = new Blob([event[key]])
+    }
+    return { entries, written, found }
+  }
+
+  it('gives it the plane around it, marked as not matched, however the maps are split', async () => {
+    const maps = [wall(0), wall(1)]
+    const whole = await fill(maps)
+    const [a] = await Promise.all(whole.entries.map(planesOf))
+    expect(a.depth[centre]).toBeCloseTo(10, 2)
+    expect(a.cost[centre]).toBe(FILLED_COST)
+    expect(a.cost[0]).not.toBe(FILLED_COST)
+    expect(a.nrm).toHaveLength(2 * W * H)
+    expect(whole.written.get('x0').coverage.validPx).toBeGreaterThan(W * H - 30 * 30 + 500)
+    const split = await fill(maps, { apart: true })
+    for (const [i, entry] of split.entries.entries())
+      expect(await planesOf(entry)).toEqual(await planesOf(whole.entries[i]))
+  })
+
+  it.each([
+    ['in an object capture', { sceneType: 'object' }],
+    ['where it is switched off', { flatFill: false }],
+  ])('takes it out again %s', async (_, settings) => {
+    const maps = [wall(0), wall(1)]
+    const filled = await fill(maps)
+    const saved = await Promise.all(filled.entries.map(planesOf))
+    const off = await fill(
+      maps.map((m, i) => ({ ...m, ...saved[i], normals: saved[i].nrm })),
+      { settings },
+    )
+    for (const [i, entry] of off.entries.entries()) {
+      const { depth } = await planesOf(entry)
+      expect([...depth].map((d) => d > 0)).toEqual([...maps[i].depth].map((d) => d > 0))
+    }
+  })
+
+  it('judges against measured depths alone: an earlier fill of a neighbour counts for nothing', async () => {
+    // The other photo shows the square textured and holds a fill there from an earlier run.
+    const other = wall(1, { clipped: false })
+    other.cost = other.cost.map((c, i) => (inSquare(1, i) ? FILLED_COST : c))
+    const { entries, found } = await fill([wall(0), other])
+    expect(found.map((m) => m.filled > 0)).toEqual([false, true])
+    for (const [i, entry] of entries.entries())
+      expect((await planesOf(entry)).depth.filter((d, k) => d > 0 && inSquare(i, k)).length).toBeLessThan(200)
+  })
+
+  it('leaves the masked pixels of a photo empty, at the size its map was made at', async () => {
+    const asked = []
+    const ops = makeDenseOps({
+      rasterize: async (url, maxDim) => {
+        asked.push(maxDim)
+        // Without a size, the whole photo.
+        const [w, h] = maxDim ? [W, H] : [2 * W, 2 * H]
+        return { data: new Uint8ClampedArray(4 * w * h).fill(128), width: w, height: h, scale: 1, scaleXY: [1, 1] }
+      },
+    })
+    // A mask over the columns left of 30, which takes two columns of the square's.
+    vi.stubGlobal('createImageBitmap', async () => ({ close() {} }))
+    const Canvas = globalThis.OffscreenCanvas
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(w, h) {
+          this.size = [w, h]
+        }
+        getContext() {
+          const [w, h] = this.size
+          return {
+            drawImage() {},
+            putImageData() {},
+            getImageData: () => ({
+              data: Uint8ClampedArray.from({ length: 4 * w * h }, (_, k) => ((k >> 2) % w < 30 ? 255 : 0)),
+            }),
+          }
+        }
+      },
+    )
+    try {
+      const { entries } = await fill([wall(0), wall(1)], {
+        ops,
+        images: [{ uuid: 'x0', url: '0', mask: new Blob(['mask']) }],
       })
-      return written[0]
-    }
-    const out = await run({})
-    const centre = 30 * W + 40
-    expect(decodePlane('depth', out.depth)[centre]).toBeCloseTo(10, 2)
-    expect(decodePlane('cost', out.cost)[centre]).toBe(FILLED_COST)
-    expect(decodePlane('cost', out.cost)[0]).not.toBe(FILLED_COST)
-    expect(out.nrm.byteLength).toBe(3 * W * H)
-    expect(out.flatFill).toMatchObject({ regions: 1, refused: 0 })
-    // The ring whose matching window sees the texture is not flat, and stays.
-    expect(out.coverage.validPx).toBe(W * H - 30 * 30 + 24 * 24)
-    // Not in an object capture, and not where it is switched off.
-    for (const settings of [{ sceneType: 'object' }, { flatFill: false }]) {
-      const off = await run(settings)
-      expect(decodePlane('depth', off.depth)[centre]).toBe(0)
-      expect(off.cost).toBeUndefined()
+      const { depth } = await planesOf(entries[0])
+      expect(depth[centre - 11]).toBe(0)
+      expect(depth[centre]).toBeCloseTo(10, 2)
+      expect(asked).toEqual([W])
+    } finally {
+      vi.stubGlobal('OffscreenCanvas', Canvas)
+      vi.unstubAllGlobals()
     }
   })
 })

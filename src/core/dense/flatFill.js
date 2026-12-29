@@ -1,14 +1,19 @@
-// A large surface with no texture in the photos, a clipped white roof or a painted wall, has no
-// depth: every matching window on it is flat, so no view can measure it. Where the depths
-// around such a region lie on one plane, the region gets that plane. The idea of fitting planes
-// to the textureless regions of a view is that of Romanoni and Matteucci, "TAPA-MVS:
-// Textureless-Aware PatchMatch Multi-View Stereo" (2019). Runs on a map after the cross-view
-// filter, on that map alone, so it does not depend on the order of the maps or on the number
-// of workers. Pure.
+// A large surface with no texture in the photos, above all a white roof clipped by the
+// exposure, has no depth: every matching window on it is flat, so no view can measure it.
+// Where the depths around such a region lie on one plane, the region gets that plane. The idea
+// of fitting planes to the textureless regions of a view is that of Romanoni and Matteucci,
+// "TAPA-MVS: Textureless-Aware PatchMatch Multi-View Stereo" (2019).
+//
+// A plane is found in one map from its own measured depths (findFlatFills) and then judged
+// against the measured depths of the other maps (geomFilter.js judgeFilledDepths): a filled
+// pixel is never evidence for another. Both are pure and depend on the measured maps alone, so
+// running the fill again gives the same maps, whatever their order or the number of workers.
 
 import { DENSE_TUNING } from '../tuning.js'
+import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { boolOpt } from './denseOptions.js'
 import { FILLED_COST } from './depthMapCodec.js'
+import { filterSettings, judgeFilledDepths } from './geomFilter.js'
 import { isOct, encodeOctNormals } from './octNormals.js'
 import { localArray } from '../bigArray.js'
 import { pluralize } from '../textFormat.js'
@@ -25,19 +30,23 @@ const MIN_RIM = 50
 // a plane seen almost edge-on, not a surface.
 const REACH = 0.3
 
-/** Whether the depth filter fills flat regions: the run's `flatFill` (bench), else tuning.js,
- *  and never in an object capture, whose flat regions are often the backdrop around the
+/** Whether the run's switch fills flat regions (Fill clipped surfaces). Left to itself it
+ *  does, except in an object capture, whose flat regions are often the backdrop around the
  *  object: planes fitted there floated in space the other photos saw into. */
 export const flatFillOn = (settings = {}) =>
-  settings.sceneType !== 'object' && boolOpt(settings.flatFill, DENSE_TUNING.flatFill)
+  boolOpt(settings.flatFill ?? DEPTHMAP_DEFAULTS.flatFill, settings.sceneType !== 'object')
 
-// Bytes the fill of one map holds: its planes as read for it (depth 4, colours 3, the stored
-// depth, cost and normals 6) and the search (grey 1, state 1, queue 4, rim marks 4).
-export const flatFillBytes = (pixels) => 23 * pixels
+/** Whether a run's saved maps get the fill: it is judged against the other maps, so it goes
+ *  with the cross-view filter. */
+export const fillApplies = (settings = {}) => flatFillOn(settings) && settings.geomConsistency !== false
 
-// The pixels without a depth whose window has a grey spread under `maxSd`, from running
-// column sums: integers, so the same on every run.
-function flatPixels(depth, rgb, w, h, maxSd, excluded) {
+// Bytes finding the fill of one map holds: its planes as read (depth 4, colours 3, cost 4)
+// and the search (grey 1, state 1, queue 4, rim marks 4).
+export const flatFillBytes = (pixels) => 21 * pixels
+
+// The grey of a colour plane, and the pixels without a depth whose window is bright and has a
+// grey spread under `maxSd`, from running column sums: integers, so the same on every run.
+function flatPixels(depth, rgb, w, h, { maxSd, minGrey }, excluded) {
   const n = w * h
   const grey = localArray(Uint8Array, n)
   for (let i = 0; i < n; i++) grey[i] = (77 * rgb[3 * i] + 150 * rgb[3 * i + 1] + 29 * rgb[3 * i + 2] + 128) >> 8
@@ -52,7 +61,7 @@ function flatPixels(depth, rgb, w, h, maxSd, excluded) {
     }
   }
   const size = 2 * RADIUS + 1
-  if (w < size || h < size) return state
+  if (w < size || h < size) return { grey, state }
   for (let y = 0; y < size; y++) addRow(y, 1)
   for (let y = RADIUS; y < h - RADIUS; y++) {
     let s = 0,
@@ -63,7 +72,7 @@ function flatPixels(depth, rgb, w, h, maxSd, excluded) {
     }
     for (let x = RADIUS; x < w - RADIUS; x++) {
       const i = y * w + x
-      if (!(depth[i] > 0) && !excluded?.[i] && WINDOW * s2 - s * s <= limit) state[i] = 1
+      if (!(depth[i] > 0) && !excluded?.[i] && s >= minGrey * WINDOW && WINDOW * s2 - s * s <= limit) state[i] = 1
       if (x + RADIUS + 1 < w) {
         s += sum[x + RADIUS + 1] - sum[x - RADIUS]
         s2 += squares[x + RADIUS + 1] - squares[x - RADIUS]
@@ -74,7 +83,50 @@ function flatPixels(depth, rgb, w, h, maxSd, excluded) {
       addRow(y - RADIUS, -1)
     }
   }
-  return state
+  return { grey, state }
+}
+
+// The longest connected stretch (pixels within 2 px of each other) of the edge pixels in
+// `off`.
+function longestStretch(off, w) {
+  const left = new Set(off)
+  let longest = 0
+  for (const start of off) {
+    if (!left.delete(start)) continue
+    const group = [start]
+    for (let n = 0; n < group.length; n++)
+      for (let dv = -2; dv <= 2; dv++)
+        for (let du = -2; du <= 2; du++) {
+          const j = group[n] + dv * w + du
+          if (left.delete(j)) group.push(j)
+        }
+    longest = Math.max(longest, group.length)
+  }
+  return longest
+}
+
+// The edge pixels beside which another surface stands: a depth lies within `reach`, and none
+// of the nearest ones is on the plane (a, b, c) of the region.
+function offPlane(edge, { depth, w, h, K }, [a, b, c], reach, tol) {
+  const out = []
+  for (const i of edge) {
+    const x = i % w,
+      y = (i - x) / w
+    let nearest = Infinity,
+      on = false
+    for (let v = Math.max(0, y - reach); v <= Math.min(h - 1, y + reach); v++)
+      for (let u = Math.max(0, x - reach); u <= Math.min(w - 1, x + reach); u++) {
+        const k = v * w + u
+        const distance = (u - x) ** 2 + (v - y) ** 2
+        if (!(depth[k] > 0) || distance > nearest) continue
+        const z = 1 / ((a * (u - K.cx)) / K.fx + (b * (v - K.cy)) / K.fy + c)
+        const agrees = Math.abs(depth[k] - z) <= tol * z
+        on = distance < nearest ? agrees : on || agrees
+        nearest = distance
+      }
+    if (nearest < Infinity && !on) out.push(i)
+  }
+  return out
 }
 
 // The solution of the 3×3 system m·x = v (m row-major), or null where it has none.
@@ -135,17 +187,23 @@ function rimPlane(rim, n, tol, minShare, seed) {
   return solve3(m, v) ?? best
 }
 
+const noRefusals = () => ({ cut: 0, bare: 0, uneven: 0, step: 0, range: 0 })
+
 /**
  * The flat regions of a filtered map that get a plane. `map`: { width, height, K, depth
- * (Float32, 0: none), rgb (3 B/px) }; `excluded`: 1 where a pixel is masked or off its photo,
- * or null. A region of at least DENSE_TUNING.flatFillMinPx flat pixels without depth is taken
- * when depths lie along at least flatFillEdge of its edge (within flatFillReachPx) and at least
- * flatFillInliers of them agree with one plane to flatFillDepthTol.
- * → { fills: [{ pixels: Int32Array, depths: Float32Array, normal: [x, y, z] }], refused }, a
- * normal in the camera frame, facing the camera; depths only within the map's own range.
+ * (Float32, measured depths only, 0: none), rgb (3 B/px) }; `excluded`: 1 where a pixel is
+ * masked or off its photo, or null. A region of at least DENSE_TUNING.flatFillMinPx flat,
+ * clipped bright pixels without depth is taken when bright pixels with a depth lie along at
+ * least flatFillEdge of its edge (within flatFillReachPx), at least flatFillInliers of their
+ * depths agree with one plane to flatFillDepthTol, and no connected stretch of the edge longer
+ * than flatFillStepPx has another surface beside it.
+ * → { fills: [{ pixels: Int32Array, depths: Float32Array, normal: [x, y, z] }], refused: the
+ * regions left empty, by reason }, a normal in the camera frame, facing the camera; depths
+ * only within the map's own range.
  */
 export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded = null) {
   const { flatFillMinPx, flatFillReachPx: reach, flatFillDepthTol, flatFillInliers, flatFillEdge } = DENSE_TUNING
+  const { flatFillRimGreyMin, flatFillStepPx, flatFillStepTol } = DENSE_TUNING
   const n = w * h
   let near = Infinity,
     far = 0
@@ -156,10 +214,17 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
     if (d > far) far = d
   }
   const fills = []
-  let refused = 0
+  const refused = noRefusals()
   if (!(far > 0)) return { fills, refused }
-  // 1: flat and without depth, 2: taken into a region.
-  const state = flatPixels(depth, rgb, w, h, DENSE_TUNING.flatFillGreySd, excluded)
+  // state 1: flat and without depth, 2: taken into a region.
+  const { grey, state } = flatPixels(
+    depth,
+    rgb,
+    w,
+    h,
+    { maxSd: DENSE_TUNING.flatFillGreySd, minGrey: DENSE_TUNING.flatFillGreyMin },
+    excluded,
+  )
   const queue = localArray(Int32Array, n)
   // The region (its first pixel + 1) that last counted a pixel's depth as its own.
   const counted = localArray(Int32Array, n)
@@ -190,23 +255,23 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
       cut = x <= RADIUS || y <= RADIUS || x >= w - 1 - RADIUS || y >= h - 1 - RADIUS
     }
     if (cut) {
-      refused++
+      refused.cut++
       continue
     }
-    const rim = []
-    let edge = 0,
-      edgeWithDepth = 0
+    const rim = [],
+      edge = []
+    let edgeWithDepth = 0
     for (let q = 0; q < tail; q++) {
       const i = queue[q]
       if (state[i - 1] && state[i + 1] && state[i - w] && state[i + w]) continue
-      edge++
+      edge.push(i)
       const x = i % w,
         y = (i - x) / w
       let any = false
       for (let v = Math.max(0, y - reach); v <= Math.min(h - 1, y + reach); v++)
         for (let u = Math.max(0, x - reach); u <= Math.min(w - 1, x + reach); u++) {
           const k = v * w + u
-          if (!(depth[k] > 0)) continue
+          if (!(depth[k] > 0) || grey[k] < flatFillRimGreyMin) continue
           any = true
           if (counted[k] === start + 1) continue
           counted[k] = start + 1
@@ -215,12 +280,18 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
       if (any) edgeWithDepth++
     }
     const count = rim.length / 3
-    const plane =
-      count >= MIN_RIM && edgeWithDepth >= flatFillEdge * edge
-        ? rimPlane(rim, count, flatFillDepthTol, flatFillInliers, start + 1)
-        : null
+    if (count < MIN_RIM || edgeWithDepth < flatFillEdge * edge.length) {
+      refused.bare++
+      continue
+    }
+    const plane = rimPlane(rim, count, flatFillDepthTol, flatFillInliers, start + 1)
     if (!plane) {
-      refused++
+      refused.uneven++
+      continue
+    }
+    const off = offPlane(edge, { depth, w, h, K }, plane, reach, flatFillStepTol)
+    if (longestStretch(off, w) > flatFillStepPx) {
+      refused.step++
       continue
     }
     const [a, b, c] = plane
@@ -242,7 +313,7 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
       m++
     }
     if (!m) {
-      refused++
+      refused.range++
       continue
     }
     const length = Math.hypot(a, b, c)
@@ -253,6 +324,35 @@ export function findFlatFills({ width: w, height: h, K, depth, rgb }, excluded =
     })
   }
   return { fills, refused }
+}
+
+// The filled depths of a map as a plane of their own, 0 elsewhere.
+function fillPlane(fills, pixels) {
+  const out = new Float32Array(pixels)
+  for (const f of fills) for (let k = 0; k < f.pixels.length; k++) out[f.pixels[k]] = f.depths[k]
+  return out
+}
+
+/**
+ * The fills of map `mi` that the other maps allow (geomFilter.js judgeFilledDepths).
+ * `metas`: the cameras of all maps; `found[i]`: map i's fills as findFlatFills gave them;
+ * `measured(i)`: map i's measured depth plane, which may be read on demand.
+ * → { fills, dropped: the pixels taken out of them }
+ */
+export async function judgeFlatFills(mi, metas, found, measured, settings = {}) {
+  const own = found[mi]
+  if (!own?.length) return { fills: [], dropped: 0 }
+  const planeOf = (i) => (found[i]?.length ? fillPlane(found[i], metas[i].width * metas[i].height) : null)
+  const drop = await judgeFilledDepths(mi, metas, planeOf(mi), { measured, filled: planeOf }, filterSettings(settings))
+  let dropped = 0
+  const fills = own.flatMap(({ pixels, depths, normal }) => {
+    const keep = [...pixels.keys()].filter((k) => !drop[pixels[k]])
+    dropped += pixels.length - keep.length
+    return keep.length
+      ? [{ pixels: Int32Array.from(keep, (k) => pixels[k]), depths: Float32Array.from(keep, (k) => depths[k]), normal }]
+      : []
+  })
+  return { fills, dropped }
 }
 
 /** Puts the fills of a map's flat regions into its planes in memory: depth, cost (FILLED_COST,
@@ -272,18 +372,38 @@ export function applyFlatFills({ depth, cost, normals }, fills) {
   }
 }
 
-/** What fills added: { pixels, regions }. */
-export const fillCounts = (fills) => ({
-  pixels: fills.reduce((s, f) => s + f.pixels.length, 0),
-  regions: fills.length,
-})
+/** The counts of a run's fills, zeroed; `addFillCounts` sums into them. */
+export const emptyFillCounts = () => ({ pixels: 0, regions: 0, dropped: 0, ...noRefusals() })
 
-/** The line a run logs of its fills (`counts`: { pixels, regions, refused }). */
-export function logFlatFill(log, { pixels, regions, refused }) {
-  if (!regions) return
+export function addFillCounts(into, { fills = [], refused = {}, dropped = 0 }) {
+  into.pixels += fills.reduce((s, f) => s + f.pixels.length, 0)
+  into.regions += fills.length
+  into.dropped += dropped
+  for (const [reason, count] of Object.entries(refused)) into[reason] += count
+  return into
+}
+
+// Why a flat region stays empty, as the run's line says it (`addFillCounts` keys).
+const REASONS = {
+  cut: 'at the border of the photo',
+  bare: 'with too few depths along the edge',
+  uneven: 'with edges on no one plane',
+  step: 'with another surface beside a stretch of the edge',
+  range: 'with a plane outside the depths of the photo',
+}
+
+/** The lines a run logs of its fills (`counts`: emptyFillCounts). */
+export function logFlatFill(log, counts) {
+  const refused = Object.entries(REASONS).filter(([reason]) => counts[reason] > 0)
+  if (!counts.regions && !refused.length && !counts.dropped) return
+  const left = refused.map(([reason, words]) => `${counts[reason].toLocaleString('en')} ${words}`).join(', ')
   log(
-    `Depth filter: ${pluralize(regions, 'flat region')} without a depth filled with the plane around it ` +
-      `(${pixels.toLocaleString('en')} px); ${refused.toLocaleString('en')} left empty, their edges on no one plane`,
+    `Fill clipped surfaces: ${pluralize(counts.regions, 'flat region')} filled with the plane around it ` +
+      `(${counts.pixels.toLocaleString('en')} px)` +
+      (counts.dropped
+        ? `; ${counts.dropped.toLocaleString('en')} filled px removed again, as the other photos did not allow them`
+        : '') +
+      (left ? `; left empty: ${left}` : ''),
     'info',
   )
 }

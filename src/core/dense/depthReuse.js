@@ -16,8 +16,9 @@ import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
 import { regionDepthShape } from '../products/region.js'
 
-// Settings that only say where and how fast the maps are computed, not what they are.
-const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
+// Settings that only say where and how fast the maps are computed, not what they are, and
+// `flatFill`: the fill is made after the maps and can be made or taken out again alone.
+const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', 'flatFill', '_journalMs', '_holdAt'])
 
 // What a run with the dialog's settings `s` computes, as the store resolves it
 // (stores/reconstruction/depthRun.js): `method`, the one it runs ('full' or 'fast';

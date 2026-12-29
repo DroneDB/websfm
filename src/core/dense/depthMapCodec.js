@@ -109,6 +109,26 @@ function depthTable([near, far]) {
   return table
 }
 
+/** A map's measured depths: `depth` without the pixels filled from a plane (cost
+ *  FILLED_COST), and how many those were. The same array where there are none. */
+export function measuredDepth(depth, cost) {
+  let filled = 0
+  for (let i = 0; i < depth.length; i++) if (depth[i] > 0 && cost[i] === FILLED_COST) filled++
+  if (!filled) return { depth, filled }
+  const out = depth.slice()
+  for (let i = 0; i < depth.length; i++) if (cost[i] === FILLED_COST) out[i] = 0
+  return { depth: out, filled }
+}
+
+/** Takes the fills of flat regions out of a map's stored depth plane: a pixel marked filled
+ *  has no depth again. Its cost keeps the mark, which says nothing where there is no depth, so
+ *  that the two planes agree at every moment between the writes of the one and the other. */
+export function removeFilledPlanes({ depth, cost }) {
+  const codes = depthCodes(depth)
+  const costs = new Uint8Array(cost)
+  for (let i = 0; i < costs.length; i++) if (costs[i] === FILLED_CODE) codes[i] = 0
+}
+
 /** Writes the fills of a map's flat regions (flatFill.js) into its stored planes, `nrm` null
  *  where the map has none. The depth plane keeps its range, which the fills are within. */
 export function writeFilledPlanes({ depth, cost, nrm }, fills) {

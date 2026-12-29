@@ -682,6 +682,24 @@ describe('a depth run', () => {
       for (const i of entries.keys()) await rewrite(i, shift)
       return { stats, ms: 0 }
     })
+    // As the worker's fill: a call that finds, one that judges and one that writes the cost and
+    // normals of each map, made of its depths alone, so that a fill made again writes the same.
+    vi.spyOn(workers, 'fillDepthMaps').mockImplementation(async ({ maps: entries, refs, found, judged }, hooks) => {
+      if (judged) {
+        for (const i of refs) {
+          const { uuid, files } = entries[i]
+          if (stopBefore('fill', uuid)) throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+          const depth = await files.depth.arrayBuffer()
+          const value = Math.round((await readDepthOnly(entries[i])).depth[0] * 10)
+          const marks = { cost: new Uint8Array(2).fill(value), nrm: new Uint8Array(6).fill(value + 1) }
+          hooks.onEvent('filled', [{ uuid, depth, ...marks, coverage: {} }])
+        }
+        return { written: refs.length }
+      }
+      const fills = () => [{ pixels: new Int32Array(1), depths: new Float32Array(1) }]
+      if (found) return { judged: refs.map((index) => ({ index, fills: fills(), dropped: 0 })) }
+      return { found: refs.map((index) => ({ index, fills: fills(), refused: {}, filled: 0 })) }
+    })
   })
 
   async function prepare({ images, recon }) {
@@ -909,6 +927,7 @@ describe('a depth run', () => {
       ['geometric', uuid],
     ]),
     ['filter', 'the start'],
+    ...uuids.map((uuid) => ['fill', uuid]),
   ])('cancelled in the %s pass at %s and continued ends with the same maps', async (pass, uuid) => {
     const { root, after } = await uninterrupted()
     stopBefore = (at, map) => at === pass && map === uuid
@@ -919,7 +938,9 @@ describe('a depth run', () => {
     expect(await opfs.loadRunJournals(PROJECT)).toHaveLength(1)
     expect(await contents(await open(root), root)).toEqual(after)
     // Each map that was saved stays: the passes that are left are all that runs.
-    expect(workers.computeDepthMaps.mock.calls.length - computed).toBe({ first: 2, geometric: 1, filter: 0 }[pass])
+    expect(workers.computeDepthMaps.mock.calls.length - computed).toBe(
+      { first: 2, geometric: 1, filter: 0, fill: 0 }[pass],
+    )
   })
 })
 

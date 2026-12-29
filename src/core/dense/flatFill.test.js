@@ -1,79 +1,218 @@
 import { describe, it, expect } from 'vitest'
-import { findFlatFills, applyFlatFills } from './flatFill.js'
+import {
+  findFlatFills,
+  applyFlatFills,
+  judgeFlatFills,
+  flatFillOn,
+  emptyFillCounts,
+  addFillCounts,
+  logFlatFill,
+} from './flatFill.js'
 import { FILLED_COST } from './depthMapCodec.js'
 
-const W = 80,
-  H = 60
-const K = { fx: 100, fy: 100, cx: 40, cy: 30 }
-// The plane z = 10 / (1 + 0.1·x): tilted about the camera's y axis, x = (u − cx) / fx.
-const planeDepth = (u) => 10 / (1 + (0.1 * (u - K.cx)) / K.fx)
-const inSquare = (u, v) => u >= 25 && u < 55 && v >= 15 && v < 45
+const none = { cut: 0, bare: 0, uneven: 0, step: 0, range: 0 }
 
-// A map of the plane with textured colours, its `square` clipped white and without depth.
-// `depthOf(u, v)` replaces the depths around the square.
-function flatRoof({ square = inSquare, depthOf = planeDepth, white = 255 } = {}) {
-  const depth = new Float32Array(W * H),
-    rgb = new Uint8Array(3 * W * H)
-  for (let v = 0; v < H; v++)
-    for (let u = 0; u < W; u++) {
-      const i = v * W + u
-      if (square(u, v)) rgb.fill(white, 3 * i, 3 * i + 3)
+// A roof seen from straight above: the plane z = 10 / (1 + 0.1·x), tilted about the camera's
+// y axis, its surface pale and textured, a `square` of it clipped white and without depth.
+// `depthOf(u, v)` replaces the depths around the square, `surface(u, v)` their grey.
+function flatRoof({
+  size = [80, 60],
+  square = (u, v) => u >= 25 && u < 55 && v >= 15 && v < 45,
+  depthOf = null,
+  surface = (u, v) => 236 + ((u * 37 + v * 91) % 15),
+  inside = 255,
+} = {}) {
+  const [width, height] = size
+  const K = { fx: 100, fy: 100, cx: width / 2, cy: height / 2 }
+  const planeDepth = (u) => 10 / (1 + (0.1 * (u - K.cx)) / K.fx)
+  const depth = new Float32Array(width * height),
+    rgb = new Uint8Array(3 * width * height)
+  for (let v = 0; v < height; v++)
+    for (let u = 0; u < width; u++) {
+      const i = v * width + u
+      if (square(u, v)) rgb.fill(inside, 3 * i, 3 * i + 3)
       else {
-        depth[i] = depthOf(u, v)
-        rgb.fill((u * 37 + v * 91) % 200, 3 * i, 3 * i + 3)
+        depth[i] = depthOf ? depthOf(u, v, planeDepth) : planeDepth(u)
+        rgb.fill(surface(u, v), 3 * i, 3 * i + 3)
       }
     }
-  return { width: W, height: H, K, depth, rgb }
+  return { width, height, K, depth, rgb, planeDepth }
 }
-const filledPixels = ({ fills }) => fills.flatMap((f) => [...f.pixels])
 
-describe('flat regions without depth', () => {
-  it('gives a region inside one plane that plane, facing the camera', () => {
+describe('a clipped surface without depth', () => {
+  it('gets the plane around it, facing the camera', () => {
     const map = flatRoof()
     const found = findFlatFills(map)
-    expect(found.refused).toBe(0)
+    expect(found.refused).toEqual(none)
     expect(found.fills).toHaveLength(1)
     const { pixels, depths, normal } = found.fills[0]
     // The window's pixels at the square's edge see texture: all the rest is filled.
     expect(pixels.length).toBeGreaterThanOrEqual(24 * 24)
-    pixels.forEach((i, k) => expect(depths[k]).toBeCloseTo(planeDepth(i % W), 3))
+    pixels.forEach((i, k) => expect(depths[k]).toBeCloseTo(map.planeDepth(i % 80), 3))
     // The plane 0.1·X + Z = 10, its normal towards the camera.
     const n = Math.hypot(0.1, 1)
     expect(normal[0]).toBeCloseTo(-0.1 / n, 4)
     expect(normal[1]).toBeCloseTo(0, 4)
     expect(normal[2]).toBeCloseTo(-1 / n, 4)
-    const cost = new Float32Array(W * H).fill(0.2)
-    const normals = new Float32Array(3 * W * H)
+    const cost = new Float32Array(80 * 60).fill(0.2)
+    const normals = new Float32Array(3 * 80 * 60)
     applyFlatFills({ depth: map.depth, cost, normals }, found.fills)
-    expect(map.depth[30 * W + 40]).toBeCloseTo(planeDepth(40), 3)
-    expect(cost[30 * W + 40]).toBe(FILLED_COST)
+    expect(map.depth[30 * 80 + 40]).toBeCloseTo(map.planeDepth(40), 3)
+    expect(cost[30 * 80 + 40]).toBe(FILLED_COST)
     expect(cost[0]).toBeCloseTo(0.2)
-    expect(normals[3 * (30 * W + 40) + 2]).toBeCloseTo(-1 / n, 4)
+    expect(normals[3 * (30 * 80 + 40) + 2]).toBeCloseTo(-1 / n, 4)
   })
+
+  // A square of 200 × 150 pixels, whose edge is about 690 pixels long.
+  const large = { size: [260, 210], square: (u, v) => u >= 30 && u < 230 && v >= 30 && v < 180 }
 
   it.each([
     // Two roof slopes: the depths around lie on no one plane.
-    ['whose edge lies on no one plane', { depthOf: (u) => 10 + 0.15 * Math.abs(u - 40) }],
+    ['whose edge lies on no one plane', { depthOf: (u) => 10 + 0.15 * Math.abs(u - 40) }, 'uneven'],
     // Depth on one side alone.
-    ['with too little of its edge measured', { depthOf: (u) => (u >= 55 ? planeDepth(u) : 0) }],
+    ['with too little of its edge measured', { depthOf: (u, v, plane) => (u >= 55 ? plane(u) : 0) }, 'bare'],
     // Its far side is off the picture, as the unused corner of an undistorted photo is.
-    ['that reaches the border of the map', { square: (u, v) => u < 40 && v >= 15 && v < 45 }],
-  ])('leaves a region %s empty', (_, roof) => {
+    ['that reaches the border of the map', { square: (u, v) => u < 40 && v >= 15 && v < 45 }, 'cut'],
+    // Dark ground all round: the depths are not on the bright surface.
+    ['whose depths all lie on darker ground', { surface: (u, v) => 60 + ((u * 37 + v * 91) % 60) }, 'bare'],
+    // A lower annex along 15 % of the edge, 3 % further from the camera.
+    [
+      'with a lower surface beside a stretch of its edge',
+      { ...large, depthOf: (u, v, plane) => (u < 30 && v >= 40 && v < 144 ? 1.03 * plane(u) : plane(u)) },
+      'step',
+    ],
+  ])('is left empty %s', (_, roof, reason) => {
     const found = findFlatFills(flatRoof(roof))
     expect(found.fills).toEqual([])
-    expect(found.refused).toBe(1)
+    expect(found.refused).toEqual({ ...none, [reason]: 1 })
   })
 
-  it('takes only flat pixels: a textured region without depth stays', () => {
-    const map = flatRoof({ square: () => false })
-    for (let v = 15; v < 45; v++) for (let u = 25; u < 55; u++) map.depth[v * W + u] = 0
-    expect(findFlatFills(map)).toEqual({ fills: [], refused: 0 })
+  it('takes a surface with a few pixels of something else beside it', () => {
+    // 16 of the 690 pixels of the edge: a vent or a parapet, not another surface.
+    const found = findFlatFills(
+      flatRoof({ ...large, depthOf: (u, v, plane) => (u < 30 && v >= 80 && v < 96 ? 1.03 * plane(u) : plane(u)) }),
+    )
+    expect(found.fills).toHaveLength(1)
+  })
+
+  it.each([
+    ['a textured region without depth', { inside: null }],
+    ['a dark hollow inside a roof', { inside: 4 }],
+  ])('leaves %s as it is', (_, { inside }) => {
+    const map = flatRoof(inside === null ? { square: () => false } : { inside })
+    if (inside === null) for (let v = 15; v < 45; v++) for (let u = 25; u < 55; u++) map.depth[v * 80 + u] = 0
+    expect(findFlatFills(map)).toEqual({ fills: [], refused: none })
   })
 
   it('never fills a masked pixel', () => {
-    const excluded = new Uint8Array(W * H)
-    for (let v = 15; v < 45; v++) for (let u = 25; u < 30; u++) excluded[v * W + u] = 1
-    const filled = filledPixels(findFlatFills(flatRoof(), excluded))
+    const excluded = new Uint8Array(80 * 60)
+    for (let v = 15; v < 45; v++) for (let u = 25; u < 30; u++) excluded[v * 80 + u] = 1
+    const filled = findFlatFills(flatRoof(), excluded).fills.flatMap((f) => [...f.pixels])
+    expect(filled.length).toBeGreaterThan(0)
     expect(filled.some((i) => excluded[i])).toBe(false)
+  })
+
+  it.each([
+    [{}, true],
+    [{ sceneType: 'aerial', flatFill: null }, true],
+    [{ sceneType: 'object' }, false],
+    [{ sceneType: 'object', flatFill: true }, true],
+    [{ sceneType: 'aerial', flatFill: false }, false],
+  ])('is filled by the switch of %j: %s', (settings, on) => {
+    expect(flatFillOn(settings)).toBe(on)
+  })
+
+  it.each([
+    ['nothing was filled', { refused: { bare: 2, step: 1 } }, ['0 flat regions', '2 with too few', '1 with another']],
+    ['regions were filled', { fills: [{ pixels: new Int32Array(1200) }], dropped: 30 }, ['1,200 px', '30 filled px']],
+  ])('is told in the log when %s', (_, part, words) => {
+    const lines = []
+    logFlatFill((line) => lines.push(line), addFillCounts(emptyFillCounts(), part))
+    expect(lines).toHaveLength(1)
+    for (const word of words) expect(lines[0]).toContain(word)
+  })
+})
+
+// Cameras side by side looking straight down, over ground at z = 10; a patch of it, |x| and
+// |y| under 1, is what the maps know differently.
+describe('a filled depth against the other maps', () => {
+  const W = 240,
+    H = 180,
+    K = { fx: 400, fy: 400, cx: 120, cy: 90 }
+  const meta = (x) => ({
+    uuid: `${x}`,
+    width: W,
+    height: H,
+    K,
+    R: [
+      [1, 0, 0],
+      [0, 1, 0],
+      [0, 0, 1],
+    ],
+    t: [-x, 0, 0],
+  })
+  const inPatch = (x, i, z) => {
+    const X = x + (((i % W) - K.cx) * z) / K.fx,
+      Y = ((Math.floor(i / W) - K.cy) * z) / K.fy
+    return Math.abs(X) < 1 && Math.abs(Y) < 1
+  }
+  // The measured depths of the camera at x: the ground, and `patch` over the patch (0: none).
+  const measuredMap = (x, patch) => Float32Array.from({ length: W * H }, (_, i) => (inPatch(x, i, 10) ? patch : 10))
+  // A fill of the camera at x over the patch, at depth z.
+  const fillOf = (x, z) => {
+    const pixels = Int32Array.from({ length: W * H }, (_, i) => i).filter((i) => inPatch(x, i, z))
+    return [{ pixels, depths: new Float32Array(pixels.length).fill(z), normal: [0, 0, -1] }]
+  }
+  // maps: [{ x, patch (its measured depth there), fill (its filled depth there, or none) }]
+  const judged = async (maps) => {
+    const metas = maps.map((m) => meta(m.x))
+    const found = maps.map((m) => (m.fill ? fillOf(m.x, m.fill) : []))
+    const planes = maps.map((m) => measuredMap(m.x, m.patch ?? 0))
+    const out = []
+    for (let i = 0; i < maps.length; i++) {
+      const { fills } = await judgeFlatFills(i, metas, found, (k) => planes[k], { sceneType: 'aerial' })
+      out.push(fills.reduce((n, f) => n + f.pixels.length, 0) / Math.max(1, found[i][0]?.pixels.length ?? 0))
+    }
+    return out
+  }
+
+  it('is taken out where the other photos measured a surface beyond it', async () => {
+    // Three photos take the higher plane for the patch, two measured it 3 % lower.
+    const shares = await judged([
+      { x: -1.5, fill: 10 },
+      { x: -0.75, fill: 10 },
+      { x: 0, fill: 10 },
+      { x: 0.75, patch: 10.3 },
+      { x: 1.5, patch: 10.3 },
+    ])
+    expect(shares.slice(0, 3)).toEqual([0, 0, 0])
+  })
+
+  it('stays where nothing is measured and the fills of two photos agree', async () => {
+    const [a, b] = await judged([{ x: -0.75, fill: 10 }, { x: 0.75, fill: 10 }, { x: 0 }])
+    expect(a).toBeGreaterThan(0.9)
+    expect(b).toBeGreaterThan(0.9)
+  })
+
+  it.each([
+    ['only one photo has anything for it', [{ x: -0.75, fill: 10 }, { x: 0.75 }, { x: 0 }]],
+    [
+      'the fill of the other photo lies elsewhere',
+      [
+        { x: -0.75, fill: 10 },
+        { x: 0.75, fill: 10.6 },
+      ],
+    ],
+  ])('is taken out where %s', async (_, maps) => {
+    expect((await judged(maps))[0]).toBeLessThan(0.1)
+  })
+
+  it('needs no other fill where the other photos measured its depth', async () => {
+    const [a] = await judged([
+      { x: -0.75, fill: 10 },
+      { x: 0, patch: 10 },
+      { x: 0.75, patch: 10 },
+    ])
+    expect(a).toBeGreaterThan(0.9)
   })
 })

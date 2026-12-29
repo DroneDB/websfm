@@ -19,7 +19,14 @@ import {
   filterSettings,
   depthMapSettings,
 } from '../../core/dense/mvs.js'
-import { writeFilledPlanes, decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
+import {
+  writeFilledPlanes,
+  removeFilledPlanes,
+  measuredDepth,
+  decodePlane,
+  depthCodes,
+  depthCoverage,
+} from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
@@ -48,7 +55,15 @@ import {
   prepareRaster,
   rasterMeta,
 } from './depthRasters.js'
-import { flatFillOn, findFlatFills, applyFlatFills, fillCounts, logFlatFill } from '../../core/dense/flatFill.js'
+import {
+  fillApplies,
+  findFlatFills,
+  judgeFlatFills,
+  applyFlatFills,
+  emptyFillCounts,
+  addFillCounts,
+  logFlatFill,
+} from '../../core/dense/flatFill.js'
 import { createDepthHelpers } from './depthHelpers.js'
 import {
   chooseDepthBackend,
@@ -770,15 +785,17 @@ export function makeDenseOps({ rasterize }) {
             ]),
         },
       )
-      if (flatFillOn(input.settings)) {
-        const counts = { pixels: 0, regions: 0, refused: 0 }
-        for (const m of maps) {
-          const { fills, refused } = findFlatFills(m, masks.get(m.uuid))
-          applyFlatFills(m, fills)
-          const made = fillCounts(fills)
-          counts.pixels += made.pixels
-          counts.regions += made.regions
-          counts.refused += refused
+      if (fillApplies(input.settings)) {
+        const counts = emptyFillCounts()
+        const found = maps.map((m) => findFlatFills(m, masks.get(m.uuid)))
+        const fills = found.map((f) => f.fills)
+        // Every map is judged before any is filled: the depths judged against are measured.
+        const judged = []
+        for (let i = 0; i < maps.length; i++)
+          judged.push(await judgeFlatFills(i, maps, fills, (ci) => maps[ci].depth, input.settings))
+        for (let i = 0; i < maps.length; i++) {
+          applyFlatFills(maps[i], judged[i].fills)
+          addFillCounts(counts, { ...judged[i], refused: found[i].refused })
         }
         logFlatFill((msg_, level) => emit('log', [msg_, level, 'Dense']), counts)
       }
@@ -869,6 +886,97 @@ export function makeDenseOps({ rasterize }) {
     return { result, transfer }
   }
 
+  // The fill of flat regions over saved maps (core/dense/flatFill.js), in three calls, so that
+  // each map's fill is judged with every map's at hand, and no map is rewritten while another
+  // call still reads its planes. `refs`: the maps the call takes.
+  //   find  (neither `found` nor `judged`) → { found: [{ index, fills, refused, filled }] };
+  //         `filled`: the pixels an earlier run filled, which are not measured.
+  //   judge (`found`: per map, by index) → { judged: [{ index, fills, dropped }] }: the fills
+  //         that the measured depths of the other maps allow.
+  //   write (`judged`: per map, by index) → emits 'filled' { uuid, depth, cost, nrm, coverage }
+  //         for each ref whose planes change.
+  // Where the fill does not apply (switched off, an object capture) none is found, so that
+  // what an earlier run filled goes.
+  async function fillDepthMaps([input], { emit }) {
+    const { maps: entries, settings = {}, refs, found = null, judged = null } = input
+    const step = (k) => emit('progress', [k, refs.length, msg('progress.label.fillingSurfaces')])
+    step(0)
+    const fillArrays = (list) => list.flatMap((m) => m.fills.flatMap((f) => [f.pixels.buffer, f.depths.buffer]))
+    if (judged) {
+      for (let k = 0; k < refs.length; k++) {
+        const entry = entries[refs[k]]
+        const { fills = [], filled = 0 } = judged[refs[k]] ?? {}
+        if (fills.length || filled) {
+          const depth = await entry.files.depth.arrayBuffer()
+          const cost = await entry.files.cost.arrayBuffer()
+          const nrm = fills.length && entry.files.nrm ? await entry.files.nrm.arrayBuffer() : null
+          if (filled) removeFilledPlanes({ depth, cost })
+          writeFilledPlanes({ depth, cost, nrm }, fills)
+          const event = { uuid: entry.uuid, depth, cost, ...(nrm && { nrm }) }
+          event.coverage = depthCoverage(decodePlane('depth', depth))
+          emit('filled', [event], [depth, cost, ...(nrm ? [nrm] : [])])
+        }
+        step(k + 1)
+      }
+      return { result: { written: refs.length }, transfer: [] }
+    }
+    if (found) {
+      const cameras = entries.map(({ files: _files, ...meta }) => meta)
+      // Measured planes of the maps a fill is judged against, the last used kept.
+      const planes = new Map()
+      const measured = async (i) => {
+        let plane = planes.get(i)
+        if (plane) planes.delete(i)
+        else if (found[i]?.filled) {
+          const stored = await readDepthAndCost(entries[i])
+          plane = measuredDepth(stored.depth, stored.cost).depth
+        } else plane = (await readDepthOnly(entries[i])).depth
+        planes.set(i, plane)
+        if (planes.size > 2 * DENSE_TUNING.filterMaxViews) planes.delete(planes.keys().next().value)
+        return plane
+      }
+      const fills = found.map((m) => m?.fills ?? [])
+      const result = []
+      for (let k = 0; k < refs.length; k++) {
+        result.push({ index: refs[k], ...(await judgeFlatFills(refs[k], cameras, fills, measured, settings)) })
+        step(k + 1)
+      }
+      return { result: { judged: result }, transfer: fillArrays(result) }
+    }
+    // The records of the photos that have a mask (`images`), whose masked pixels stay empty.
+    const masked = new Map((input.images ?? []).map((im) => [im.uuid, im]))
+    const maskOf = async (entry) => {
+      const im = masked.get(entry.uuid)
+      const { mask } = await prepareRaster(rasterize, {
+        url: im.url,
+        // The size the map was made at: the settings may leave it to the run.
+        maxDim: Math.max(entry.width, entry.height),
+        meta: rasterMeta(im),
+        mask: im.mask,
+      })
+      if (mask && mask.length !== entry.width * entry.height)
+        throw new Error(`the mask of ${entry.name ?? entry.uuid} is not of its depth map's size`)
+      return mask
+    }
+    const result = []
+    for (let k = 0; k < refs.length; k++) {
+      const entry = entries[refs[k]]
+      const stored = await readDepthAndCost(entry, { local: true })
+      const { depth, filled } = measuredDepth(stored.depth, stored.cost)
+      let fills = [],
+        refused = {}
+      if (fillApplies(settings)) {
+        const { width, height, K } = entry
+        const map = { width, height, K, depth, rgb: new Uint8Array(await entry.files.rgb.arrayBuffer()) }
+        ;({ fills, refused } = findFlatFills(map))
+        if (fills.length && masked.has(entry.uuid)) ({ fills, refused } = findFlatFills(map, await maskOf(entry)))
+      }
+      result.push({ index: refs[k], fills, refused, filled })
+      step(k + 1)
+    }
+    return { result: { found: result }, transfer: fillArrays(result) }
+  }
+
   // The cross-view consistency filter over SAVED depth maps: file handles in, read on
   // demand (reference: depth + cost; candidates: depth, through a byte-bounded LRU).
   // Judges every map against the unfiltered planes first, then emits each filtered
@@ -884,54 +992,17 @@ export function makeDenseOps({ rasterize }) {
   // caller sends the masks back (`apply`: { refs, masks }) to be applied and emitted.
   async function filterDepthMaps([input], { emit }) {
     const { maps: entries, settings = {}, from = 0, refs = null, workers = 1, apply = null, byView = false } = input
-    // The records of the photos that have a mask (`images`), whose masked pixels are not filled.
-    const masked = new Map((input.images ?? []).map((im) => [im.uuid, im]))
-    const fill = flatFillOn(settings)
-    const maskOf = async (entry) => {
-      const im = masked.get(entry.uuid)
-      const { mask } = await prepareRaster(rasterize, {
-        url: im.url,
-        maxDim: settings.maxDim,
-        meta: rasterMeta(im),
-        mask: im.mask,
-      })
-      if (mask && mask.length !== entry.width * entry.height)
-        throw new Error(`the mask of ${entry.name ?? entry.uuid} is not of its depth map's size`)
-      return mask
-    }
-    // The flat regions of a filtered map filled (core/dense/flatFill.js): the depth codes in
-    // place, and its cost and normals planes where a region was filled.
-    const fillFlat = async (entry, depth) => {
-      const { width, height, K, files } = entry
-      const map = {
-        width,
-        height,
-        K,
-        depth: decodePlane('depth', depth),
-        rgb: new Uint8Array(await files.rgb.arrayBuffer()),
-      }
-      let found = findFlatFills(map)
-      if (found.fills.length && masked.has(entry.uuid)) found = findFlatFills(map, await maskOf(entry))
-      const flatFill = { ...fillCounts(found.fills), refused: found.refused }
-      if (!found.fills.length) return { flatFill }
-      const cost = await files.cost.arrayBuffer()
-      const nrm = files.nrm ? await files.nrm.arrayBuffer() : null
-      writeFilledPlanes({ depth, cost, nrm }, found.fills)
-      return { flatFill, cost, ...(nrm && { nrm }) }
-    }
     // A map's filtered depth plane, as it is stored. The filter only takes pixels out, so
     // their codes are set to "no value": the range and every other code stay.
     const filtered = async (entry, mask) => {
       const depth = await entry.files.depth.arrayBuffer()
       applyPackedMask(depthCodes(depth), mask)
-      const more = fill ? await fillFlat(entry, depth) : {}
-      return { uuid: entry.uuid, depth, ...more, coverage: depthCoverage(decodePlane('depth', depth)) }
+      return { uuid: entry.uuid, depth, coverage: depthCoverage(decodePlane('depth', depth)) }
     }
-    const planesOf = (map) => [map.depth, map.cost, map.nrm].filter(Boolean)
     if (apply) {
       for (let k = 0; k < apply.refs.length; k++) {
         const map = await filtered(entries[apply.refs[k]], apply.masks[k])
-        emit('filtered', [{ ...map, filterStats: apply.stats?.[k] }], planesOf(map))
+        emit('filtered', [{ ...map, filterStats: apply.stats?.[k] }], [map.depth])
         emit('progress', [k + 1, apply.refs.length, msg('progress.label.writingFiltered')])
       }
       return { result: { written: apply.refs.length }, transfer: [] }
@@ -995,7 +1066,7 @@ export function makeDenseOps({ rasterize }) {
       const i = own[k]
       const map = await filtered(entries[i], masks[i])
       masks[i] = null
-      emit('filtered', [{ ...map, filterStats: stats[i] }], planesOf(map))
+      emit('filtered', [{ ...map, filterStats: stats[i] }], [map.depth])
       emit('progress', [
         k + 1,
         own.length,
@@ -1172,6 +1243,7 @@ export function makeDenseOps({ rasterize }) {
     depthAck,
     depthStop,
     filterDepthMaps,
+    fillDepthMaps,
     densify,
     fusePlanAnswer,
   }

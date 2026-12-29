@@ -669,6 +669,8 @@ function judgeReference(
   mask,
   totals,
   onTick,
+  // Set to 1 where some view has a depth at the pixel's point, whatever it says.
+  witness = null,
 ) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
@@ -790,6 +792,7 @@ function judgeReference(
         const dm = depths[ci]
         let od = dm[cv * c.width + cu]
         if (!(od > 0)) continue // source has no depth here — no evidence either way
+        if (witness) witness[idx] = 1
         // Its depth at (fu, fv): bilinear in inverse depth (linear across a plane, as
         // fusion.js depthAt) where the four neighbours have one, else the nearest pixel's.
         {
@@ -873,6 +876,73 @@ function judgeReference(
     kept,
     keptPct: considered ? (100 * kept) / considered : 0,
   }
+}
+
+/**
+ * The filled depths of map `mi` (flatFill.js) that the other maps do not allow. A filled depth
+ * passes the judgement of a measured one, against the measured depths of the other maps. Where
+ * no other map has a measured depth at its point, it stays where the filled depths of another
+ * map agree with it, so that the planes of two photos say the same; a point that only one photo
+ * has anything for is dropped. A filled depth is never evidence for a measured one.
+ *
+ * `metas`: the cameras of all maps; `filled`: map mi's filled depths, 0 elsewhere;
+ * `io.measured(i)` → map i's measured depth plane (may be a promise); `io.filled(i)` → map i's
+ * filled depths as `filled`, or null where it has none; `opts`: the filter's (filterSettings).
+ * → Uint8Array, 1 = drop.
+ */
+export async function judgeFilledDepths(mi, metas, filled, io, opts = {}) {
+  const cfg = filterConfig(opts)
+  const meta = metas[mi]
+  const pixels = meta.width * meta.height
+  const drop = new Uint8Array(pixels)
+  // Without the cross-view check measured depths are not judged either.
+  if (!(metas.length >= 2 && cfg.minConsistent > 0)) return drop
+  const params = metas.map(camParams),
+    centres = metas.map((m) => cameraCenter(m))
+  // A filled depth has no correlation, so the correlation floor does not apply to it.
+  const ref = { ...meta, depth: filled, cost: new Float32Array(pixels) }
+  const { cand, lists, need } = referencePlan(ref, mi, metas, centres, cfg, true)
+  const judge = (map, views, blocks, settings, count, planes, mask, witness) =>
+    judgeReference(
+      mi,
+      map,
+      views,
+      blocks,
+      metas,
+      params,
+      centres,
+      settings,
+      count,
+      true,
+      planes,
+      mask,
+      emptyFilterTotals(),
+      () => {},
+      witness,
+    )
+  const measured = new Array(metas.length)
+  for (const ci of cand) measured[ci] = await io.measured(ci)
+  const witness = new Uint8Array(pixels)
+  judge(ref, cand, lists, cfg, need, measured, drop, witness)
+  // Where nothing is measured: one other map's filled depth agreeing is enough.
+  const open = filled.map((d, i) => (witness[i] ? 0 : d))
+  if (!open.some((d) => d > 0)) return drop
+  for (let i = 0; i < pixels; i++) if (open[i] > 0) drop[i] = 1
+  const agreement = { ...cfg, freeSpace: false }
+  for (const ci of cand) {
+    const other = io.filled(ci)
+    if (!other) continue
+    const planes = new Array(metas.length)
+    planes[ci] = other
+    const mask = new Uint8Array(pixels)
+    judge({ ...ref, depth: open }, [ci], null, agreement, 1, planes, mask, null)
+    for (let i = 0; i < pixels; i++)
+      if (open[i] > 0 && !mask[i]) {
+        drop[i] = 0
+        open[i] = 0
+      }
+  }
+  return drop
 }
 
 // Debug, one line per map (docs/conventions.md ▸ The console): the run's progress bar

@@ -116,6 +116,7 @@ export default {
     filteringDepth: 'Tiefenkarten werden gefiltert…',
     crossView: 'Filter über Ansichten: {detail}',
     writingFiltered: 'Gefilterte Tiefenkarten werden geschrieben…',
+    fillingSurfaces: 'Überbelichtete Flächen werden gefüllt…',
     depthDone: 'Tiefenkarten fertig',
     fusing: 'Tiefenkarten werden fusioniert…',
     octree: 'Octree wird aufgebaut (Tiefe {depth, number})…',

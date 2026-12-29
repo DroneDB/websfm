@@ -119,15 +119,15 @@ const multiband = {
 }
 const feathered = { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 4 }
 
-async function run(opts, hooks, toSfm = (p) => p) {
+async function run(opts, hooks, toSfm = (p) => p, views = maps) {
   const geom = resampledGeometry(surface, 0)
   const rgba = new Uint8ClampedArray(W * H * 4),
     labels = new Uint16Array(W * H)
   const res = await orthorectifyTiled(
     surface,
     geom,
-    maps,
-    async (i) => maps[i],
+    views,
+    async (i) => views[i],
     toSfm,
     { fillRadius: 0, mapsResident: true, blockSize: 64, depthTolRel: 0.02, photoMost: 2 ** 20, ...opts },
     {
@@ -182,16 +182,16 @@ const oneDark = (lens) => async (mi, m) => {
   return mi ? photo : { ...photo, data: photo.data.map((v, i) => (Math.floor(i / 3) % 5 ? v * 0.3 : v)) }
 }
 
-async function same(opts, lens, toSfm, load = loadImage) {
+async function same(opts, lens, toSfm, load = loadImage, views = maps) {
   const hooks = { loadImage: load(lens) }
-  const js = await run(opts, hooks, toSfm)
+  const js = await run(opts, hooks, toSfm, views)
   const { spy, answers } = watched()
-  const wasm = await run(opts, { ...hooks, kernel: spy }, toSfm)
+  const wasm = await run(opts, { ...hooks, kernel: spy }, toSfm, views)
   expect(js.covered).toBeGreaterThan(0.8 * W * H)
   expect(Buffer.from(wasm.labels.buffer).equals(Buffer.from(js.labels.buffer))).toBe(true)
   expect(Buffer.from(wasm.rgba).equals(Buffer.from(js.rgba))).toBe(true)
   expect(wasm.stats).toEqual(js.stats)
-  return { ...answers, handedBack: wasm.kernelFallbacks, top: js.top }
+  return { ...answers, handedBack: wasm.kernelFallbacks, top: js.top, covered: js.covered }
 }
 
 const all = (answers, names) => Object.fromEntries(names.map((n) => [n, [...(answers[n] ?? [])]]))
@@ -203,6 +203,15 @@ describe('the orthophoto kernels', () => {
     const answers = await same(multiband, LENSES[name])
     expect(all(answers, PASSES)).toEqual(ran(PASSES))
     expect(answers.handedBack).toEqual({})
+  })
+
+  it('give them with masked photos, which colour nothing they fail the depth test for', async () => {
+    const masked = maps.map((m) => ({ ...m, masked: true }))
+    const answers = await same(multiband, LENSES['the scales alone'], undefined, loadImage, masked)
+    expect(all(answers, PASSES)).toEqual(ran(PASSES))
+    // The block no depth map holds stays empty, which an unmasked photo would colour.
+    const open = await same(multiband, LENSES['the scales alone'])
+    expect(answers.covered).toBeLessThan(open.covered)
   })
 
   it('give them in a frame with no exact affine, by the tiles', async () => {

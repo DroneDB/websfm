@@ -261,9 +261,9 @@ export default {
     texture: 'View selection by a Markov random field, global seam levelling',
     idw: 'Gaps filled by inverse-distance weighting',
     demSurface:
-      "Each cell's height from the highest group of its points; looks through a surface and clumps in the air repaired",
+      "Each cell's height from the highest group of its points; looks through a surface and clumps in the air repaired, noise taken off",
     demArea:
-      'The surveyed area filled: level gaps from their rim, the others by inverse distance along eight directions, smoothed',
+      'The surveyed area filled: level gaps from their rim, the others from the lower heights along eight directions, smoothed',
     coreg: 'To a reference DEM on stable ground, as xDEM chains them: {parts}',
     coregH: 'horizontal shift (Nuth & Kääb)',
     coregV: 'vertical shift',

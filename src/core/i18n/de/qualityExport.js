@@ -261,9 +261,9 @@ export default {
     texture: 'Ansichtsauswahl über ein Markov-Zufallsfeld, globaler Nahtausgleich',
     idw: 'Lücken durch inverse Distanzgewichtung gefüllt',
     demSurface:
-      'Höhe jeder Zelle aus der höchsten Gruppe ihrer Punkte; Durchblicke und Punkthaufen in der Luft ausgebessert',
+      'Höhe jeder Zelle aus der höchsten Gruppe ihrer Punkte; Durchblicke und Punkthaufen in der Luft ausgebessert, Rauschen entfernt',
     demArea:
-      'Vermessenes Gebiet gefüllt: ebene Lücken aus ihrem Rand, die übrigen durch inverse Distanz in acht Richtungen, geglättet',
+      'Vermessenes Gebiet gefüllt: ebene Lücken aus ihrem Rand, die übrigen aus den tieferen Höhen in acht Richtungen, geglättet',
     coreg: 'An ein Referenz-DEM auf stabilem Gelände, verkettet wie in xDEM: {parts}',
     coregH: 'Lageverschiebung (Nuth & Kääb)',
     coregV: 'Höhenverschiebung',

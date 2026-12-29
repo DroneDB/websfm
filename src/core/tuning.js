@@ -1810,8 +1810,12 @@ export const RASTER_TUNING = {
 // repairs, which weigh cells against the cells around them); nothing here is in metres.
 export const DEM_SURFACE_TUNING = {
   // A cell's sorted heights are split into groups where two are farther apart than this
-  // many cells. Smaller splits a steep face into many groups.
+  // many cells. Smaller splits a steep face into many groups. Heights this close are one
+  // surface where noise is taken off too.
   groupGapCells: 2,
+  // A cell within this many cells of the median of the 3×3 around it is noise, and takes
+  // that median. More smooths larger bumps, and takes away small low things.
+  noiseCells: 3,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the
   // surface does not. More ignores thin tops; less lets small clumps of wrong points win.
@@ -1846,6 +1850,14 @@ export const DEM_SURFACE_TUNING = {
   underShare: 0.5,
   // Removing one clump can uncover another beside it.
   patchPasses: 2,
+  // A gap cell of the surveyed area takes, of the first heights in the eight directions,
+  // the one with this many lower ones. 0 fills from the lowest, so gaps in roofs sink to the
+  // ground; more raises the fill towards crowns and walls around it.
+  fillRank: 2,
+  // Those cells then take the median of the square of `fillMedianRadius` cells around them,
+  // `fillMedianPasses` times. More of either leaves fewer small islands and slower fills.
+  fillMedianPasses: 3,
+  fillMedianRadius: 2,
   // Smoothing steps of the filled cells, and the further ones for cells farther than
   // `farReach` cells from any measured one: more is smoother and slower.
   fillSmooth: 20,

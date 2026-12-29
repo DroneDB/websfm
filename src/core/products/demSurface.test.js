@@ -41,6 +41,19 @@ describe('repairSurface', () => {
     expect([r.at(30, 11), r.measured(30, 11)]).toEqual([0, 1])
   })
 
+  it('takes the scatter of the heights off, and keeps a step between two surfaces', () => {
+    // Two levels 20 apart, each scattered by up to 0.4 either way, and one cell 2 off.
+    let seed = 3
+    const scatter = Array.from({ length: 400 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.8)
+    const level = (x) => (x < 10 ? 0 : 20)
+    const r = repaired(20, 20, (x, y) => level(x) + (x === 5 && y === 5 ? 2 : scatter[y * 20 + x]))
+    const off = []
+    for (let y = 1; y < 19; y++) for (let x = 1; x < 19; x++) off.push(Math.abs(r.at(x, y) - level(x)))
+    // From 0.2 on average; no cell of one level is moved towards the other.
+    expect(off.reduce((a, v) => a + v, 0) / off.length).toBeLessThan(0.1)
+    expect(Math.max(...off)).toBeLessThan(0.4)
+  })
+
   it('takes a small clump above the ground away, and keeps a building', () => {
     const clump = (x, y) => x >= 5 && x <= 7 && y >= 5 && y <= 6
     const building = (x, y) => x >= 20 && x <= 39 && y >= 10 && y <= 29

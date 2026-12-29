@@ -531,7 +531,8 @@ export function demGeometry(allPoints, opts = {}) {
 //   opts:
 //     gsd        — cell size in frame units; auto (suggestGsd) when omitted
 //     aggregate  — 'surface' (the default, DEM_DEFAULTS) | 'median' | 'max' | 'min' | 'mean'
-//     patches    — false keeps the small raised patches of 'surface' (repairSurface)
+//     fromPhotos — false for an imported cloud: 'surface' then keeps its small raised
+//                  patches and its heights as they are (repairSurface)
 //     fillMethod — 'none' | 'nearest' | 'idw' (default)
 //     fillRadius — cells; hole-fill search radius (0 = no fill)
 //     maxGrid    — hard cap on the longer grid side; gsd is grown to respect it
@@ -550,7 +551,10 @@ export function demGeometry(allPoints, opts = {}) {
 //     fillHoles  — after the radius fill, also interpolate every enclosed nodata
 //                  area (fillEnclosedGaps): the ground under removed buildings
 export function rasterizeDem(allPoints, opts = {}) {
-  const { fillMethod = 'idw', fillRadius = 2, fillHoles = false, area = null } = opts
+  const { fillMethod = 'idw', fillHoles = false, area = null } = opts
+  // The area's fill makes every gap in it, the small ones too: the radius fill comes after
+  // it, for the cells it left (fillArea).
+  const fillRadius = area ? 0 : (opts.fillRadius ?? 2)
   const geom = demGeometry(allPoints, opts)
   if (!geom) return null
   const { points, width, height, gsd, originX, originY } = geom
@@ -573,7 +577,7 @@ export function rasterizeDem(allPoints, opts = {}) {
   } = rasterizeWindow(
     points,
     { width, height, gsd, originX, originY },
-    { aggregate, fillMethod, fillRadius, patches: opts.patches },
+    { aggregate, fillMethod, fillRadius, fromPhotos: opts.fromPhotos },
   )
   // Direct support, the DEM's record of where it was measured rather than filled.
   const support = measured
@@ -583,7 +587,9 @@ export function rasterizeDem(allPoints, opts = {}) {
     holesFilled = 0,
     cut = 0
   if (area) {
-    const done = completeSurface(data, support, { width, height, gsd, originX, originY }, area, {
+    const done = fillArea(data, support, { width, height, gsd, originX, originY }, area, {
+      fillMethod,
+      fillRadius: opts.fillRadius,
       inRegion: opts.inRegion,
       toSfm: opts.toSfm,
       keep: opts.keepAll,
@@ -684,7 +690,7 @@ function sortsBefore(a, b) {
 export function rasterizeWindow(
   points,
   geom,
-  { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, patches } = {},
+  { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, fromPhotos } = {},
 ) {
   const { width, height, gsd, originX, originY } = geom
   const cells = width * height
@@ -762,7 +768,7 @@ export function rasterizeWindow(
   // Which cells hold a height of their own points, before anything is filled.
   const measured = new Uint8Array(cells)
   for (let i = 0; i < cells; i++) measured[i] = Number.isNaN(data[i]) ? 0 : 1
-  if (surface) repairSurface(surface, measured, width, height, gsd, { patches })
+  if (surface) repairSurface(surface, measured, width, height, gsd, { fromPhotos })
   // The fill reads every cell with a height, the repaired ones too.
   const held = new Uint8Array(cells)
   let count = 0,
@@ -868,7 +874,7 @@ export function binDemBlocks(pos, count, geom, opts = {}) {
 //     points landed), count (measured cells), filled, zMin, zMax (Infinity / −Infinity
 //     when empty) }
 export function rasterizeDemBlock(pos, plan, geom, k, opts = {}) {
-  const { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, patches } = opts
+  const { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, fromPhotos } = opts
   const { width: W, height: H, gsd, originX, originY } = geom
   const { nbx, nby, blockSize: B, halo, start, edgeStart, edge, order } = plan
   const { chunks, shift, mask } = posChunks(pos)
@@ -913,7 +919,7 @@ export function rasterizeDemBlock(pos, plan, geom, k, opts = {}) {
   const win = rasterizeWindow(
     points,
     { width: ew, height: eh, gsd, originX: originX + ex0 * gsd, originY: originY - ey0 * gsd },
-    { aggregate, fillMethod, fillRadius, patches },
+    { aggregate, fillMethod, fillRadius, fromPhotos },
   )
   const data = new Float32Array(bw * bh)
   const measured = new Uint8Array(bw * bh)
@@ -1015,6 +1021,19 @@ export function fillNodata(data, measured, width, height, radius, method = 'idw'
     }
   }
   return filled
+}
+
+/**
+ * The surveyed area given to a DEM plane (demArea.js completeSurface), then the radius
+ * fill for the cells still empty, those just outside the area, from any cell with a height.
+ * → completeSurface's { filled, cut }, `filled` with both fills.
+ */
+export function fillArea(data, measured, grid, area, { fillMethod = 'idw', fillRadius = 2, ...options } = {}) {
+  const done = completeSurface(data, measured, grid, area, options)
+  if (fillMethod === 'none' || !(fillRadius > 0)) return done
+  const held = new Uint8Array(data.length)
+  for (let i = 0; i < data.length; i++) held[i] = Number.isNaN(data[i]) ? 0 : 1
+  return { ...done, filled: done.filled + fillNodata(data, held, grid.width, grid.height, fillRadius, fillMethod) }
 }
 
 // Working memory of fillEnclosedGaps per grid cell: the exterior mask and queue

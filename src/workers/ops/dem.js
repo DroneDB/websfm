@@ -9,6 +9,7 @@ import { rasterToPng } from '../rasterPreview.js'
 import {
   DEM_BIN_BYTES_PER_POINT,
   demBlockBytes,
+  fillArea,
   planDemGrid,
   rasterizeDem,
   demGeometry,
@@ -24,7 +25,7 @@ import {
   ENCLOSED_FILL_BYTES_PER_CELL,
   coreExtent,
 } from '../../core/products/dem.js'
-import { surveyArea, completeSurface, SURVEY_BYTES } from '../../core/products/demArea.js'
+import { surveyArea, SURVEY_BYTES } from '../../core/products/demArea.js'
 import { regionContains } from '../../core/products/region.js'
 import { DEM_DEFAULTS } from '../../core/defaults.user.js'
 import { isSharedArray } from '../../core/bigArray.js'
@@ -134,8 +135,8 @@ function demRules(input, { pos, count, frame, label, unit, emit, heldBytes }) {
     ])
   return {
     aggregate,
-    // Only our own photos' wrong matches make the clumps that are removed (repairSurface).
-    patches: !imported,
+    // Only our own photos' matches make the clumps and the scatter taken off (repairSurface).
+    fromPhotos: !imported,
     area,
     autoGsd,
     cover,
@@ -233,7 +234,7 @@ export function makeDemOps() {
     const geometryOf = () => ({
       ...settings,
       aggregate: rules.aggregate,
-      patches: rules.patches,
+      fromPhotos: rules.fromPhotos,
       fillHoles: rules.fillHoles,
       bounds: rules.bounds,
       cover: rules.cover,
@@ -379,9 +380,10 @@ export function makeDemOps() {
     const chunks = Array.isArray(pos) ? pos : [pos]
     const opts = {
       aggregate: rules.aggregate,
-      patches: rules.patches,
+      fromPhotos: rules.fromPhotos,
       fillMethod: settings.fillMethod,
-      fillRadius: settings.fillRadius,
+      // The area's fill makes every gap, the small ones too.
+      fillRadius: rules.area ? 0 : settings.fillRadius,
       bounds,
       blockSize: DEM_BLOCK,
     }
@@ -434,7 +436,9 @@ export function makeDemOps() {
       unit,
       complete: area
         ? (data, measured) =>
-            completeSurface(data, measured, geom, area, {
+            fillArea(data, measured, geom, area, {
+              fillMethod: settings.fillMethod,
+              fillRadius: settings.fillRadius,
               inRegion: rules.inRegion,
               toSfm: frame.toSfm,
               keep: rules.keepAll,
@@ -455,8 +459,8 @@ export function makeDemOps() {
         'info',
         'Products',
       ])
-      const { aggregate, patches, fillMethod, fillRadius } = opts
-      const blockOpts = { aggregate, patches, fillMethod, fillRadius }
+      const { aggregate, fromPhotos, fillMethod, fillRadius } = opts
+      const blockOpts = { aggregate, fromPhotos, fillMethod, fillRadius }
       return { result: { split: { plan, geom: geomOnly(geom), opts: blockOpts, nBlocks, workers } } }
     }
     const blockProgress = createBlockProgress(nBlocks, { prefix: `${label}: ` })

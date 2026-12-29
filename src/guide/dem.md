@@ -70,13 +70,14 @@ about one point in each cell, up to 8,192 cells.
 How the points in a cell become its height. **Auto** takes Top surface, or Median for an
 object capture. **Top surface** takes the highest group of points, so crowns and roof
 edges show no pits, then closes looks through crowns and, except in an imported cloud,
-removes clumps of wrong points in the air. **Median** takes the middle height,
+removes clumps of wrong points and noise. **Median** takes the middle height,
 **Mean** the average, **Max** and **Min** the extremes, wrong points included. A DTM and
 a grid of classes take the median for Top surface.
 
 ## Fill the surveyed area
 <!-- param: fillArea default: Auto -->
-For a DSM: fills every gap inside the area the photos survey, from the heights around it.
+For a DSM: fills every gap inside the area the photos survey, from the lower heights around
+it, so a gap between crowns shows the ground rather than a slope.
 **Auto** is on, and off for an object capture. The area lies inside the outline of the
 points, seen from above by enough photos; what was measured in the dense core stays. A
 large level gap, such as a pond, is filled from its shore. Without cameras, only enclosed

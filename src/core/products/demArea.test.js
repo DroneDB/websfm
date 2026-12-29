@@ -31,6 +31,17 @@ describe('fillGaps', () => {
     expect([r.at(50, 50), r.at(78, 50), r.at(21, 21)]).toEqual([10, 10, 10])
   })
 
+  // With a rank, a gap takes a low height of those around it: of eight directions, three
+  // that see the ground are enough; a hole with tall things all around stays tall.
+  it.each([
+    ['a hole in a roof', (x, y) => x >= 15 && x < 25 && y >= 15 && y < 25, () => false, 20],
+    ['a gap between a block and the ground', (x) => x >= 15 && x < 25, (x) => x >= 25, 0],
+  ])('fills %s without a height between its sides', (_, gap, ground, level) => {
+    const at = (x, y) => (gap(x, y) ? null : ground(x, y) ? 0 : 20)
+    const r = filled(40, 40, at, { step: 1, rank: 2, surface: 5 })
+    expect([r.at(16, 16), r.at(20, 20), r.at(23, 23)]).toEqual([level, level, level])
+  })
+
   it('leaves a gap on a slope to its rim, not to the lowest of it', () => {
     const r = filled(100, 100, (x, y) => (x >= 20 && x < 80 && y >= 20 && y < 80 ? null : x))
     expect(r.at(70, 50)).toBeGreaterThan(55)

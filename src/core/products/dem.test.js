@@ -591,6 +591,30 @@ describe('rasterizeDem aggregate', () => {
   })
 })
 
+describe('a gap of the surveyed area', () => {
+  // A block 20 high beside flat ground, a gap of two cells between them.
+  const points = []
+  for (let x = 0; x < 30; x++)
+    for (let y = 0; y < 20; y++) if (x < 10 || x >= 12) points.push({ x: x + 0.5, y: y + 0.5, z: x < 10 ? 20 : 0 })
+
+  const bounds = { minX: 0.5, minY: 0.5, maxX: 29.5, maxY: 19.5 }
+  const across = (covers) => {
+    const area = { bounds, covers, holds: () => true }
+    const grid = rasterizeDem(points, { gsd: 1, area, maxGrid: Infinity })
+    const row = 8 * grid.width
+    return Array.from(grid.data.subarray(row + 8, row + 14))
+  }
+
+  it('takes the ground, not a slope up to what stands beside it', () => {
+    expect(across(() => true)).toEqual([20, 20, 0, 0, 0, 0])
+  })
+
+  it('is filled by the radius where it lies just outside the area', () => {
+    const [, , first, second] = across(() => false)
+    expect([Number.isFinite(first), Number.isFinite(second)]).toEqual([true, true])
+  })
+})
+
 describe('planDemGrid', () => {
   const cells = 1000,
     points = 1000,

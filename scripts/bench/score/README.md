@@ -60,8 +60,9 @@ node scripts/bench/score/lidar-score.mjs --config <bench config.json> --mesh <x.
 The config's `reference.lidar` has `dir` (LAS or LAZ, a folder or one file), `crs`,
 `noiseClasses` (the point classes that are no surface; 7 and 18 when not given), `surface`
 (where the prepared scan is stored; else the shared cache) and `mask` (corners `[E, N]`, or
-a JSON file of them: only what lies inside their convex outline is scored). Scan and
-product must be in one CRS and count heights from one zero. The cloud is a `.las`, a
+a JSON file of them: only what lies inside their convex outline is scored) and, where
+known, `verticalDatum` (told in the result's `heights`). Scan and product must be in one
+CRS and count heights from one zero: nothing is converted. The cloud is a `.las`, a
 `.dense.project.bin` or a `.dense.bin` with its run, and must hold every point of the run.
 
 **The scan is prepared once.** Points that stand alone are dropped, the ground is the app's

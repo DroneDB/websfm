@@ -2,7 +2,7 @@
 // under them, and one class for each half-metre cell, all from the scan alone (how uneven it
 // is, how high above the ground, how many echoes a pulse gave). Made once and stored.
 
-import { mkdir, readFile, stat, writeFile, open } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { layCloth, labelAgainstCloth } from '../../../../src/core/products/groundFilter.js'
 import { noiseClasses } from '../lidar.mjs'
@@ -236,8 +236,10 @@ const PLANES = [
 ]
 const PART = 1 << 28
 
+// Written beside and moved into place, so that a reader never sees half a file.
 async function writePlane(path, array) {
-  const file = await open(path, 'w')
+  const part = `${path}.${process.pid}`
+  const file = await open(part, 'w')
   try {
     const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength)
     for (let at = 0; at < bytes.length; at += PART)
@@ -245,6 +247,7 @@ async function writePlane(path, array) {
   } finally {
     await file.close()
   }
+  await rename(part, path)
 }
 
 async function readPlane(path, Type) {
@@ -261,9 +264,11 @@ async function readPlane(path, Type) {
 
 async function saveSurface(dir, surface, about) {
   await mkdir(dir, { recursive: true })
+  // The description says that the folder is whole: an older one goes first.
+  await rm(join(dir, 'surface.json'), { force: true })
   for (const [name, of] of PLANES) await writePlane(join(dir, name), of(surface))
   const { cell, x0, y0, nx, ny, count } = surface.grid
-  // The description is written last: it says that the folder is whole.
+  // Last, after what it describes.
   const meta = { ...about, origin: surface.origin, grid: { cell, x0, y0, nx, ny, count } }
   await writeFile(join(dir, 'surface.json'), JSON.stringify(meta, null, 1) + '\n')
   return meta

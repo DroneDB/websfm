@@ -86,6 +86,15 @@ describe('the memory plan of a mesh', () => {
     ])
   })
 
+  // The cap on the filled leaves takes one level off here, and twice the point spacings a
+  // leaf ask for the depth it left: the leaf is doubled from what was taken.
+  it('is solved at twice the leaf where a cap on the triangles set the fine depth', async () => {
+    const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns: 1, trianglesPerSample: 30 }
+    const { plan, changes } = await prepare({ stepBytes: 1 * GiB, ...auto })
+    expect(plan.depth).toBe(DEPTH - 2)
+    expect(changes).toMatchObject([{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 2, asked: DEPTH - 1 } }])
+  })
+
   it('is tiles above 12 GiB of heap, however much memory is free', async () => {
     const { plan } = await prepare({ stepBytes: 64 * GiB, depth: DEPTH + 1, minLeafSpacings: 0.1 })
     expect(plan.depth).toBe(DEPTH + 1)

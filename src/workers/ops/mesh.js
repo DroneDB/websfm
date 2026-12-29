@@ -175,15 +175,17 @@ export function makeMeshOps() {
     const fine = at({})()
     let asked = fine
     const turns = solveTurns(fine.ctx, settings.workingBytes ?? settings.stepBytes ?? Infinity)
-    if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns) {
+    const coarsest = MESH_TUNING.autoDepthRange[0]
+    if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns && fine.ctx.depth > coarsest) {
       log(
         `Mesh: at depth ${fine.ctx.depth} this memory would solve ${fine.ctx.tiling.tiles.length} tiles in ${turns} turns ` +
           `(more than ${fine.ctx.cfg.maxSolveTurns}): trying twice the leaf, for a mesh of the same size`,
         'info',
         'Products',
       )
-      const twice = at({ leafSpacings: 2 * fine.ctx.cfg.leafSpacings })()
-      if (twice.ctx.depth < fine.ctx.depth) asked = twice
+      // One level coarser than the depth that was taken: where a cap on the triangles or
+      // the depth range set it, twice the point spacings would give the same depth again.
+      asked = at({ planDepth: fine.ctx.depth - 1 })()
     }
     const lower = []
     for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at({ planDepth: d }))

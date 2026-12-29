@@ -120,11 +120,11 @@ export function planMeshTiles(
 }
 
 // How many solves follow one another for a plan: its tiles, as many of them side by side as
-// `stepBytes` holds beside `heldBytes`, each a solve of `solveBytes`. It follows from the
+// `workingBytes` holds beside `heldBytes`, each a solve of `solveBytes`. It follows from the
 // memory alone, never from the number of workers.
-export function solveTurns({ tiling, solveBytes, heldBytes }, stepBytes) {
+export function solveTurns({ tiling, solveBytes, heldBytes }, workingBytes) {
   if (!tiling) return 1
-  const beside = Math.max(1, Math.floor((stepBytes - heldBytes) / solveBytes))
+  const beside = Math.max(1, Math.floor((workingBytes - heldBytes) / solveBytes))
   return Math.ceil(tiling.tiles.length / beside)
 }
 

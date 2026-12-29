@@ -150,7 +150,8 @@ export function makeMeshOps() {
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
   // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
   // that fits. Auto's fine solve is made at twice the leaf where its solves would follow one
-  // another more than MESH_TUNING.maxSolveTurns times (the simplified mesh keeps its size).
+  // another more than MESH_TUNING.maxSolveTurns times, as `settings.workingBytes` holds them
+  // side by side (the simplified mesh keeps its size).
   // What changes the result is said before the solve. `maxSolveBytes`: the most of any
   // solve, where a larger one ran out of memory against its plan. `worstCase`: the depth
   // asked is not tried where it may not fit (core/products/mesh.js prepareMesh).
@@ -173,7 +174,7 @@ export function makeMeshOps() {
     }
     const fine = at({})()
     let asked = fine
-    const turns = solveTurns(fine.ctx, settings.stepBytes ?? Infinity)
+    const turns = solveTurns(fine.ctx, settings.workingBytes ?? settings.stepBytes ?? Infinity)
     if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns) {
       log(
         `Mesh: at depth ${fine.ctx.depth} this memory would solve ${fine.ctx.tiling.tiles.length} tiles in ${turns} turns ` +

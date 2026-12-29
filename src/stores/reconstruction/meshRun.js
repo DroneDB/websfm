@@ -212,6 +212,8 @@ export function createMeshRun({
     // A solve gets what is free beside the input the worker is handed (a shared cloud goes
     // as a view, so it takes nothing more).
     input.settings.stepBytes = step.freeBytes
+    // Tiles run side by side in the step's working memory only (solveOnPool).
+    input.settings.workingBytes = Math.min(step.ramBytes, step.freeBytes)
     input.settings.inputBytes = [posCopy, colCopy, nrmCopy].reduce(
       (n, a) => n + (a && !isSharedArray(a) ? a.byteLength : 0),
       0,

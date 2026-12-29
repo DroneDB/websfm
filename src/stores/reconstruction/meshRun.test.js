@@ -290,6 +290,8 @@ describe('Build Mesh on a computer with less than its budget', () => {
     await run.generateMesh(budget(12))
     expect(new Set(pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toEqual(new Set([1, 2]))
     expect(pool.inputs[0].settings.stepBytes).toBe(7 * GiB)
+    // Tiles side by side, and the turns a plan counts, keep to the working memory.
+    expect(pool.inputs[0].settings.workingBytes).toBe(7 * GiB)
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })

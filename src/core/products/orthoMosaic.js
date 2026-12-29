@@ -212,6 +212,10 @@ function holeMatch(m, ui, vi, zc, tol) {
   return -1
 }
 
+// The footprint of a sight `g` (mapSight) on a map of focal length `fx`, foreshortened: the
+// finest one labels a cell (labelFromMap has it written out).
+const footprint = (g, fx) => g.depth / (fx * g.cos * g.cos)
+
 // The colour of a visible sample: bilinear from the source photo (O1), else nearest
 // from the map's own rgb plane. False when the photo does not cover the point.
 export function sampleColour(m, photo, g, px) {
@@ -551,11 +555,12 @@ export const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN
  *  the photos that see each. Either the lists are still growing (each doubles, so three times
  *  what is in it: 24 B a point, 20 B a sighting) and the fit orders them (4 B), or they are
  *  whole (at most twice what is in them, a point's cell with it: 8 B) and the level is made
- *  beside them (28 B a point, and 76 B a field cell, of which there are no more than points). */
+ *  beside them, from the photo of each point (6 B) in at most 76 B a field cell, of which
+ *  there are no more than points. */
 export const orthoGainSurveyBytes = (sightings) =>
   Math.max(
     3 * 24 * GAIN_LATTICE_CELLS + (3 * 20 + 4) * sightings,
-    (2 * (24 + 8) + 28 + 76) * GAIN_LATTICE_CELLS + 2 * 20 * sightings,
+    (2 * (24 + 8) + 6 + 76) * GAIN_LATTICE_CELLS + 2 * 20 * sightings,
   )
 
 /** Whether the survey takes a map's colour from its own colour plane, not from its photo:
@@ -595,6 +600,11 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
   }
   const L = pts.length / 3,
     xyz = pts.array
+  // Which photo colours each point, by the rule of pass 1 (labelFromMap), and how many
+  // points each photo sees: what the exposure level is made of.
+  const source = new Uint16Array(L).fill(NO_LABEL),
+    finest = new Float32Array(L).fill(Infinity),
+    sightings = new Uint32Array(n)
   // The seam grid: each coarse cell's height at its sample cell, and per tile the
   // height range and frame box for the cull.
   let sg = null,
@@ -707,6 +717,12 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       P[1] = xyz[3 * p + 1]
       P[2] = xyz[3 * p + 2]
       if (!see(P, g) || !sampleColour(m, photo, g, px)) continue
+      sightings[mi]++
+      const s = footprint(g, m.K.fx)
+      if (s < finest[p]) {
+        finest[p] = s
+        source[p] = mi
+      }
       if (gainSampleClipped(px[0], px[1], px[2])) {
         clippedObs++
         // Not for the fit; its brightness still counts for the highlights.
@@ -742,7 +758,7 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
               sv,
               p,
               mi,
-              (g.depth / (fx * g.cos * g.cos)) * TIER_SCORE ** g.tier,
+              footprint(g, fx) * TIER_SCORE ** g.tier,
               Math.round(px[0]),
               Math.round(px[1]),
               Math.round(px[2]),
@@ -778,8 +794,8 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       step: k,
       col: ptCol.array,
       row: ptRow.array,
-      seen,
-      images: n,
+      source,
+      sightings,
       gains,
     })
     // The highlights are those of the levelled colour.

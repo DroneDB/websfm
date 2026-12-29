@@ -4,17 +4,20 @@
 // is wider than 8 bits hold where the camera changed its exposure with the scene: white
 // roofs and dark forest, each well exposed in its own photos, come out washed out and
 // black in one product. So the matched mosaic is divided by the level of the gains around
-// each spot, the mean log gain of the photos that see it, smoothed over about half of
-// a photo's width on the ground: every spot keeps the exposure its own photos gave it,
-// while neighbouring photos stay matched, since both sides of a seam are divided by the
-// same number. A change of light across the block (cloud shadow, two flights) becomes a
-// slow change of brightness, never an edge. Each channel has its own level, so near-white
-// surfaces keep the tint of their photos.
+// each spot: the log gain of the photo that colours it, smoothed over a quarter of a
+// photo's width on the ground (LEVEL_WIDTH). Every spot keeps about the exposure of its own
+// photo, while neighbouring photos stay matched, since both sides of a seam are divided by
+// the same number. The other photos that see a spot do not count: a roof that a short
+// exposure colours may be seen by longer ones too, and their gains would cancel its own in
+// the mean. A change of light across the block (cloud shadow, two flights) becomes a slow change of
+// brightness, never an edge. Each channel has its own level, so near-white surfaces keep
+// the tint of their photos.
+import { NO_LABEL } from './orthoWindow.js'
 
 /** The smoothing's Gaussian width, as a share of a photo's width on the ground: wider
  *  comes closer to one exposure for the whole block, and washes out more; narrower keeps
  *  each photo's own more and shows gradients around bright objects. */
-export const LEVEL_WIDTH = 0.5
+export const LEVEL_WIDTH = 0.25
 // The field's cells are half that width, and two box blurs of this radius (a variance of
 // radius·(radius + 1) / 3 cells each) make its Gaussian.
 const BLUR = 2
@@ -38,39 +41,19 @@ function boxSum(src, nx, ny) {
   return out
 }
 
-// Per point, the sum of the log gains of the photos that saw it (3 per point) and their
-// count; per photo, its observations. seen: [{ pt, img }].
-function pointLevels(seen, gains, points, images) {
-  const count = new Uint32Array(images),
-    sum = new Float64Array(3 * points),
-    views = new Uint32Array(points)
-  const logs = Float64Array.from(gains, Math.log)
-  for (const { pt, img } of seen)
-    for (let o = 0; o < pt.length; o++) {
-      const p = pt[o],
-        i = img[o]
-      count[i]++
-      views[p]++
-      for (let c = 0; c < 3; c++) sum[3 * p + c] += logs[3 * i + c]
-    }
-  return { sum, views, count }
-}
-
 /**
- * The level of a survey's observations.
+ * The level of a survey's lattice.
  *   width, height: the ortho grid, cells
- *   step: the survey lattice's step, cells
+ *   step: the lattice's step, cells
  *   col, row: each lattice point's cell
- *   seen: [{ pt, img }] per observation (the clipped ones too: they say who saw the point)
- *   images: the number of photos; gains: 3 per photo
+ *   source: per point the photo that colours it, NO_LABEL where none does
+ *   sightings: per photo, the points it sees; gains: 3 per photo
  * → { cell, nx, ny, photoWidth, factors: Float32Array(3·nx·ny) } — what to multiply the
- *   matched linear colour by, per field cell (levelFactors), or null without observations.
+ *   matched linear colour by, per field cell (levelFactors), or null when no point is seen.
  */
-export function exposureLevel({ width, height, step, col, row, seen, images, gains }) {
-  const points = col.length
-  const { sum, views, count } = pointLevels(seen, gains, points, images)
+export function exposureLevel({ width, height, step, col, row, source, sightings, gains }) {
   const widths = Array.from(
-    count.filter((n) => n > 0),
+    sightings.filter((n) => n > 0),
     (n) => Math.sqrt(n) * step,
   ).sort((a, b) => a - b)
   if (!widths.length) return null
@@ -82,11 +65,11 @@ export function exposureLevel({ width, height, step, col, row, seen, images, gai
     n = nx * ny
   let weight = new Float64Array(n)
   let planes = [0, 1, 2].map(() => new Float64Array(n))
-  for (let p = 0; p < points; p++) {
-    if (!views[p]) continue
+  for (let p = 0; p < col.length; p++) {
+    if (source[p] === NO_LABEL) continue
     const k = Math.floor(row[p] / cell) * nx + Math.floor(col[p] / cell)
     weight[k]++
-    for (let c = 0; c < 3; c++) planes[c][k] += sum[3 * p + c] / views[p]
+    for (let c = 0; c < 3; c++) planes[c][k] += Math.log(gains[3 * source[p] + c])
   }
   for (let pass = 0; pass < 2; pass++) {
     weight = boxSum(weight, nx, ny)

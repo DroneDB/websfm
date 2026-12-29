@@ -2633,12 +2633,16 @@ at a tie of 1 about 60 %; `colourGains.test.js`).
 the block's light, which is wider than 8 bits hold where the camera changed its exposure
 with the scene: a white roof shot at a short exposure lands far above white, dark forest
 far under its photos. So the matched mosaic is divided by the level of the gains around
-each cell: at each lattice point the mean log gain of the photos that see it, per channel,
-averaged over a grid and smoothed with a Gaussian of half a photo's width on the
-ground (two box blurs; a photo's width is the side of the square of its lattice points,
-the median over photos; points out of reach take the nearest level). Every spot keeps the
-exposure its own photos gave it, and both sides of a seam are divided by the same number,
-so neighbours stay matched. A real change of light across the block (a cloud shadow, two
+each cell: at each lattice point the log gain, per channel, of the photo with the finest
+foreshortened footprint, which the first label pass takes for the cell too, averaged over a
+grid and smoothed with a Gaussian of a quarter of a photo's width on the ground (two box
+blurs; a photo's width is the side of the square of its lattice points, the median over
+photos; cells out of reach take the nearest level). The mean over all photos that see the
+point would not do: a roof that a short exposure colours is seen by longer ones too, and
+their gains cancel its own. A graph-cut seam may give the cell to another photo, whose gain
+then differs from the level by what the smoothing leaves. Every spot keeps about the
+exposure of its own photo, and both sides of a seam are divided by the same number, so
+neighbours stay matched. A real change of light across the block (a cloud shadow, two
 flights at different hours) becomes a slow change of brightness, never an edge. Each
 channel has its own level, so near-white surfaces keep the tint of their photos. The
 divide is after the blending, before the shoulder, the same for any split into blocks and

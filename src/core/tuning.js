@@ -1709,6 +1709,13 @@ export const MESH_TUNING = {
   // leaf, at least this many point spacings wide: a surface the cameras did not see is
   // far from every point, however fine its leaves are.
   colorFallbackSpacings: 16,
+  // Auto's trim keeps surface that faces up and has its support too low, where it lies
+  // within the outline of the points seen from above and a point that faces the same way is
+  // within this many leaves of it: the ground at the edges of a flight, which few photos
+  // see. At most tileOverlapCells, so that tiles agree at their seams.
+  //
+  // products/mesh.js prepareMesh, crates/mesh lib.rs near_keep.
+  trimKeepLeaves: 12,
   // Triangles per covered leaf in predictMeshTriangles, fitted on six meshes (aerial
   // blocks, subsets, a close-range object): the prediction is 0.9–1.4× the real count.
   trianglesPerLeaf: 1.6,

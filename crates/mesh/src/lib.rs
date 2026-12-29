@@ -99,6 +99,10 @@ const DENSITY_DEPTH_BACKOFF: usize = 2;
 // Conjugate-gradient iteration cap per multigrid level. A cap, not a count: the solve
 // stops at a relative residual of 1e-6, which takes ≤ 10 on the test spheres.
 const RELAXATION_ITERS: usize = 50;
+// Two directions face the same way when they are within 60 degrees: the cosine of that.
+const SAME_WAY: f64 = 0.5;
+// The cells of the samples' outline (Footprint) that the reach of `near_keep` spans.
+const FOOTPRINT_CELLS: usize = 6;
 // The trimming support grid is this many octree levels coarser than the leaves (cell =
 // leaf · 2^backoff), the same backoff the solver uses for its own density estimate. One
 // leaf would make the support field as patchy as the sampling itself; four leaves
@@ -125,6 +129,16 @@ pub struct MeshOptions {
     /// of a larger scene trims against the whole scene's median, not its own
     /// (core/products/meshTiles.js supportMedian). 0 = the median over these samples.
     pub median_support: f64,
+    /// A triangle the density trim would remove is kept when it faces `up`, each of its
+    /// corners has a sample within this distance that faces the way it does, and it lies
+    /// within the outline of the samples seen from above (0 = off). Where the photos'
+    /// coverage thins out, at the edges of a flight, the surface is measured by few points,
+    /// which the support calls no surface. The outline keeps what the solve makes past the
+    /// last sample out, the facing what it makes far from any.
+    pub near_keep: f64,
+    /// The scene's vertical, of unit length, for `near_keep` (zero = none, and nothing is
+    /// kept).
+    pub up: Vector3<f64>,
 }
 
 /// What each cleanup stage did, for the caller's log and run record. Exposed to JS as a
@@ -163,6 +177,12 @@ impl MeshStats {
             self.leaf_width,
         ]
     }
+}
+
+// The normal of a triangle by its winding, of unit length (zero for a triangle with no area).
+fn face_normal(verts: &[[f64; 3]], t: &[u32; 3]) -> Vector3<f64> {
+    let [a, b, c] = t.map(|v| Vector3::from(verts[v as usize]));
+    (b - a).cross(&(c - a)).try_normalize(0.0).unwrap_or_else(Vector3::zeros)
 }
 
 fn to_nalgebra(pos: &[f32], nrm: &[f32]) -> (Vec<Point3<f64>>, Vec<Vector3<f64>>) {
@@ -256,7 +276,7 @@ pub fn poisson_mesh_with(
     let weights = to_weights(wgt, n);
     let builder = new_builder(&points, &normals, max_depth as usize, screening as f64);
     let (poisson, points, iso) = builder.finish_weighted(&weights);
-    finalize_mesh(&poisson, &points, &weights, iso, opts)
+    finalize_mesh(&poisson, &points, &normals, &weights, iso, opts)
 }
 
 const KEEP: u8 = 0;
@@ -269,6 +289,7 @@ const SMALL: u8 = 3; // dropped with a small component
 fn finalize_mesh(
     poisson: &PoissonReconstruction,
     points: &[Point3<f64>],
+    normals: &[Vector3<f64>],
     weights: &[f64],
     iso: f64,
     opts: &MeshOptions,
@@ -343,6 +364,25 @@ fn finalize_mesh(
             if mean < thr {
                 class[ti] = LOW;
                 stats.density_removed_tris += 1;
+            }
+        }
+        if opts.near_keep > 0.0 && opts.up != Vector3::zeros() {
+            let near = PointProximity::new(points, opts.near_keep);
+            let cell = opts.near_keep / FOOTPRINT_CELLS as f64;
+            let outline = Footprint::new(points, &opts.up, cell, FOOTPRINT_CELLS);
+            for (ti, t) in tris.as_chunks::<3>().0.iter().enumerate() {
+                if class[ti] != LOW {
+                    continue;
+                }
+                let facing = face_normal(&verts, t);
+                let c = [0, 1, 2].map(|k| t.iter().map(|&v| verts[v as usize][k]).sum::<f64>() / 3.0);
+                if facing.dot(&opts.up) >= SAME_WAY
+                    && outline.holds(c)
+                    && t.iter().all(|&v| near.facing(verts[v as usize], &facing, normals))
+                {
+                    class[ti] = KEEP;
+                    stats.density_removed_tris -= 1;
+                }
             }
         }
         if opts.hole_area_ratio > 0.0 {
@@ -474,8 +514,10 @@ impl PoissonMesher {
         hole_area_ratio: f32,
         min_component_share: f32,
         median_support: f64,
+        near_keep: f64,
+        up: &[f64],
     ) -> Vec<u8> {
-        let Some(builder) = self.builder.take() else {
+        let Some(mut builder) = self.builder.take() else {
             return empty_mesh();
         };
         let opts = MeshOptions {
@@ -484,10 +526,16 @@ impl PoissonMesher {
             hole_area_ratio: hole_area_ratio as f64,
             min_component_share: min_component_share as f64,
             median_support: if median_support.is_finite() { median_support } else { 0.0 },
+            near_keep,
+            up: match up {
+                &[x, y, z] => Vector3::new(x, y, z).try_normalize(0.0).unwrap_or_else(Vector3::zeros),
+                _ => Vector3::zeros(),
+            },
         };
         let (bytes, stats) = on_pool(|| {
+            let normals = if opts.near_keep > 0.0 { builder.take_normals() } else { Vec::new() };
             let (poisson, points, iso) = builder.finish_weighted(&self.weights);
-            finalize_mesh(&poisson, &points, &self.weights, iso, &opts)
+            finalize_mesh(&poisson, &points, &normals, &self.weights, iso, &opts)
         });
         self.stats = stats;
         bytes
@@ -870,6 +918,88 @@ impl SupportDensity {
 /// Voxel-hash proximity index over the input points: "is this position within `radius`
 /// of any sample?". Cells are `radius`-sized so the answer is a scan of 27 cells. Same
 /// packed-cell idea as the JS fusion accumulator.
+/// Where the samples are, seen along `up`: the cells that hold one, closed (dilated by
+/// `radius` cells and eroded again), so that gaps up to twice that wide are filled and the
+/// outline stays.
+struct Footprint {
+    e1: Vector3<f64>,
+    e2: Vector3<f64>,
+    min: [f64; 2],
+    cell: f64,
+    w: usize,
+    h: usize,
+    held: Vec<u8>,
+}
+
+impl Footprint {
+    fn new(points: &[Point3<f64>], up: &Vector3<f64>, cell: f64, radius: usize) -> Self {
+        let other = if up.x.abs() < 0.9 { Vector3::x() } else { Vector3::y() };
+        let e1 = up.cross(&other).normalize();
+        let e2 = up.cross(&e1);
+        let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        for p in points {
+            for (k, v) in [p.coords.dot(&e1), p.coords.dot(&e2)].into_iter().enumerate() {
+                min[k] = min[k].min(v);
+                max[k] = max[k].max(v);
+            }
+        }
+        let pad = 2 * radius;
+        let min = min.map(|v| v - pad as f64 * cell);
+        let size = [0, 1].map(|k| ((max[k] - min[k]) / cell) as usize + 1 + pad);
+        let [w, h] = size;
+        let mut held = vec![0u8; w * h];
+        for p in points {
+            let x = ((p.coords.dot(&e1) - min[0]) / cell) as usize;
+            let y = ((p.coords.dot(&e2) - min[1]) / cell) as usize;
+            held[y * w + x] = 1;
+        }
+        // One pass along rows and one along columns: a cell becomes `to` where a cell within
+        // the radius is.
+        let spread = |held: &mut Vec<u8>, to: u8| {
+            for (lines, len, step, stride) in [(h, w, 1, w), (w, h, w, 1)] {
+                let mut line = vec![0u8; len];
+                for l in 0..lines {
+                    for (i, v) in line.iter_mut().enumerate() {
+                        *v = held[l * stride + i * step];
+                    }
+                    let mut last = None;
+                    for i in 0..len {
+                        if line[i] == to {
+                            last = Some(i);
+                        }
+                        if last.is_some_and(|j| i - j <= radius) {
+                            held[l * stride + i * step] = to;
+                        }
+                    }
+                    let mut next = None;
+                    for i in (0..len).rev() {
+                        if line[i] == to {
+                            next = Some(i);
+                        }
+                        if next.is_some_and(|j| j - i <= radius) {
+                            held[l * stride + i * step] = to;
+                        }
+                    }
+                }
+            }
+        };
+        spread(&mut held, 1);
+        spread(&mut held, 0);
+        Self { e1, e2, min, cell, w, h, held }
+    }
+
+    fn holds(&self, p: [f64; 3]) -> bool {
+        let p = Vector3::from(p);
+        let x = ((p.dot(&self.e1) - self.min[0]) / self.cell).floor();
+        let y = ((p.dot(&self.e2) - self.min[1]) / self.cell).floor();
+        x >= 0.0
+            && y >= 0.0
+            && (x as usize) < self.w
+            && (y as usize) < self.h
+            && self.held[y as usize * self.w + x as usize] == 1
+    }
+}
+
 struct PointProximity<'a> {
     grid: HashMap<(i64, i64, i64), Vec<usize>>,
     points: &'a [Point3<f64>],
@@ -890,6 +1020,26 @@ impl<'a> PointProximity<'a> {
             grid.entry(key).or_default().push(i);
         }
         Self { grid, points, inv, radius2: radius * radius }
+    }
+
+    /// Whether a sample within the radius of `p` has a normal that faces the way `dir` does.
+    fn facing(&self, p: [f64; 3], dir: &Vector3<f64>, normals: &[Vector3<f64>]) -> bool {
+        let [cx, cy, cz] = p.map(|v| (v * self.inv).floor() as i64);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(ids) = self.grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
+                    for &i in ids {
+                        let q = self.points[i];
+                        let d2 = (q.x - p[0]).powi(2) + (q.y - p[1]).powi(2) + (q.z - p[2]).powi(2);
+                        if d2 <= self.radius2 && normals[i].dot(dir) >= SAME_WAY * normals[i].norm() {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn near(&self, x: f64, y: f64, z: f64) -> bool {
@@ -1011,7 +1161,7 @@ mod tests {
             for _ in 0..m.num_layers() {
                 m.solve_step();
             }
-            decode(&m.finish(0.0, 0.1, 0.05, 0.01, 0.0))
+            decode(&m.finish(0.0, 0.1, 0.05, 0.01, 0.0, 0.0, &[]))
         };
         let a = run(&mut PoissonMesher::build(&pos, &nrm, &[], depth, 4.0));
         let b = run(&mut PoissonMesher::build_on_grid(&pos, &nrm, &[], depth, 4.0, &grid));
@@ -1092,7 +1242,7 @@ mod tests {
 
         // What finalize_mesh produces: bounded extraction, then trim.
         let opts = MeshOptions { trim_dist: trim as f64, ..Default::default() };
-        let (bounded, _) = finalize_mesh(&poisson, &points, &[], iso, &opts);
+        let (bounded, _) = finalize_mesh(&poisson, &points, &[], &[], iso, &opts);
 
         // Reference: extract over the whole domain, then trim.
         let buffers = poisson.reconstruct_mesh_buffers_iso(iso);
@@ -1320,6 +1470,53 @@ mod tests {
         assert!(stats.extracted_tris <= raw_stats.extracted_tris);
     }
 
+    // Flat ground that the photos cover well and then thinly, as at the edge of a flight: the
+    // support calls the thin part no surface. A sample within reach that faces the way the
+    // surface does keeps it, where the surface faces up.
+    #[test]
+    fn thinly_covered_surface_is_kept_where_it_faces_up() {
+        let (mut pos, mut nrm) = (Vec::new(), Vec::new());
+        let mut plane = |x0: f64, x1: f64, step: f64| {
+            let (nx, ny) = (((x1 - x0) / step).round() as usize, (0.6 / step).round() as usize);
+            for i in 0..nx {
+                for j in 0..ny {
+                    let (x, y) = (x0 + (i as f64 + 0.5) * step, (j as f64 + 0.5) * step);
+                    pos.extend_from_slice(&[x as f32, y as f32, 0.0]);
+                    nrm.extend_from_slice(&[0.0f32, 0.0, 1.0]);
+                }
+            }
+        };
+        plane(0.0, 0.6, 0.006);
+        plane(0.6, 1.0, 0.06);
+        // The area seen from above between x = 0.7 and 0.95.
+        let thin_area = |near_keep: f64, up: Vector3<f64>, of: std::ops::Range<f64>| {
+            let opts = MeshOptions { density_ratio: 0.1, near_keep, up, ..Default::default() };
+            let (bytes, _) = poisson_mesh_with(&pos, &nrm, &[], 6, 4.0, &opts);
+            let (_, _, verts, idx) = decode(&bytes);
+            idx.as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| {
+                    let [a, b, c] = t.map(|v| verts[v as usize].map(f64::from));
+                    let x = (a[0] + b[0] + c[0]) / 3.0;
+                    let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2.0;
+                    if of.contains(&x) && area > 0.0 { area } else { 0.0 }
+                })
+                .sum::<f64>()
+        };
+        let whole = 0.25 * 0.6;
+        let thin = 0.7..0.95;
+        let off = thin_area(0.0, Vector3::z(), thin.clone());
+        let up = thin_area(0.1, Vector3::z(), thin.clone());
+        let down = thin_area(0.1, -Vector3::z(), thin.clone());
+        let past = thin_area(0.1, Vector3::z(), 1.01..1.2);
+        assert!(past < 0.01 * whole, "kept past the last sample: {past}");
+        assert!(off < 0.2 * whole, "the thin part was not trimmed: {off}");
+        assert!(up > 0.9 * whole, "the thin part was not kept: {up} of {whole}");
+        assert_eq!(down, off, "a surface that faces down was kept");
+        assert_eq!(thin_area(0.1, Vector3::zeros(), thin), off, "kept with no vertical");
+    }
+
     // A sphere with an unobserved cap: density trimming opens the bridged cap, hole
     // refill closes it again; without refill the trimmed mesh has a boundary.
     // The pool changes nothing: the same solution of every level and the same bytes on 2, 4
@@ -1425,7 +1622,7 @@ mod tests {
             let t0 = std::time::Instant::now();
             let b = PoissonBuilder::new(&points, &normals, 4.0, 4, 6, iters);
             let (poisson, pts, iso) = b.finish_weighted(&[]);
-            let (bytes, st) = finalize_mesh(&poisson, &pts, &[], iso, &MeshOptions::default());
+            let (bytes, st) = finalize_mesh(&poisson, &pts, &[], &[], iso, &MeshOptions::default());
             let r = analyse(&bytes, st.leaf_width);
             let (_, _, vp, _) = decode(&bytes);
             let rms = (vp.iter().map(|v| {

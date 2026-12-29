@@ -47,7 +47,7 @@ const solve = (input, grid) => {
     ? PoissonMesher.build_on_grid(input.pos, input.nrm, input.wgt ?? new Float32Array(0), DEPTH, 4, grid)
     : PoissonMesher.build(input.pos, input.nrm, new Float32Array(0), DEPTH, 4)
   for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-  const bytes = m.finish(0, 0.1, 0.05, 0, 0)
+  const bytes = m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
   m.free()
   return parseMeshBuffer(bytes)
 }
@@ -173,14 +173,15 @@ describe('the heap of a real solve', () => {
     ['a terrain with specks', specks, 7, 0.1],
     ['a crowded corner', crowded, 7, 0.1],
     ['a surface that nothing trims', few, 5, 0],
-  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio) => {
+    ['a crowded corner whose thinly covered ground is kept', crowded, 7, 0.1, 4],
+  ])('is what the replay plans for %s, or a little less', async (name, { pos, nrm }, depth, densityRatio, near = 0) => {
     // A module of its own: a heap keeps its largest size.
     vi.resetModules()
     const fresh = await import('../../wasm/mesh/mesh.js')
     const { memory } = await fresh.default({ module_or_path: wasm })
     const mesher = fresh.PoissonMesher.build(pos, nrm, new Float32Array(pos.length / 3).fill(1), depth, 4)
     while (mesher.solve_step());
-    mesher.finish(0, densityRatio, 0.05, 0.01, 0)
+    mesher.finish(0, densityRatio, 0.05, 0.01, 0, near, Float64Array.of(0, 0, 1))
     const planned = poissonHeapBytes(octreeLoad(pos, poissonGrid(pos, depth), depth), 32, { open: !densityRatio })
     const share = memory.buffer.byteLength / planned
     expect(share).toBeLessThanOrEqual(1)
@@ -235,7 +236,7 @@ describe('tiled Poisson', () => {
     const sub = terrain(3000)
     const m = PoissonMesher.build(sub.pos, sub.nrm, new Float32Array(0), DEPTH, 4)
     for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-    m.finish(0, 0.1, 0.05, 0, 0)
+    m.finish(0, 0.1, 0.05, 0, 0, 0, new Float64Array(0))
     const st = m.stats()
     m.free()
     const js = supportMedian(sub.pos, null, st[10] * 2 ** TRIM_DENSITY_BACKOFF)
@@ -268,6 +269,8 @@ const poissonFn = ({
   holeAreaRatio,
   minComponentShare,
   medianSupport = 0,
+  nearKeep = 0,
+  up = null,
   grid,
 }) => {
   const w = wgt ?? new Float32Array(0)
@@ -275,7 +278,15 @@ const poissonFn = ({
     ? PoissonMesher.build_on_grid(pos, nrm, w, depth, screening, Float64Array.from(grid))
     : PoissonMesher.build(pos, nrm, w, depth, screening)
   for (let L = m.num_layers(), i = 0; i < L; i++) m.solve_step()
-  const bytes = m.finish(trimDist, densityRatio, holeAreaRatio, minComponentShare, medianSupport)
+  const bytes = m.finish(
+    trimDist,
+    densityRatio,
+    holeAreaRatio,
+    minComponentShare,
+    medianSupport,
+    nearKeep,
+    Float64Array.from(up ?? []),
+  )
   const stats = m.stats()
   m.free()
   return { bytes, stats }
@@ -300,7 +311,12 @@ describe('generateMesh in tiles', () => {
   // refill after the stitch was tried (2026-10-24) and is worse on this scene: the untrimmed
   // tiles disagree more where support is weak (221 open seam edges vs 77), so a hole that
   // crosses a seam reads as open and is not refilled (2 of 3), triangles −0.9 % vs −0.17 %.
-  it('matches the one-piece mesh where holes cross the seams', () => {
+  // Auto with a vertical also keeps thinly covered ground near its points, which closes
+  // these holes: a tile sees the points that far past its core, so both tell the same.
+  it.each([
+    ['a depth set by hand', { depth: 7 }],
+    ['Auto with a vertical', { planDepth: 7, up: [0, 0, 1] }],
+  ])('matches the one-piece mesh where holes cross the seams, at %s', (_name, settings) => {
     // A terrain with three holes in the samples, as dense input.
     let s = 11
     const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
@@ -318,7 +334,7 @@ describe('generateMesh in tiles', () => {
       nrm.push(-gx / m, -gy / m, 1 / m)
     }
     const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
-    const base = { depth: 7, colorize: false }
+    const base = { ...settings, colorize: false }
     const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
     const tiled = generateMesh(dense, poissonFn, {
       ...base,

@@ -461,6 +461,19 @@ describe('the size of a mesh', () => {
     expect(ctx.depth).toBe(depth)
   })
 
+  // Ground that few photos see is kept near its points: for Auto, and with a vertical to
+  // tell it from what the solve makes past the last point.
+  it.each([
+    ['keeps thinly covered ground near its points in a scene with a vertical', { up: [0, 0, 1] }, true],
+    ['does not without a vertical', {}, false],
+    ['does not for a depth set by hand', { up: [0, 0, 1], depth: 6 }, false],
+    ['does not with the trim off', { up: [0, 0, 1], trim: 'off' }, false],
+  ])('%s', (_name, more, kept) => {
+    const { solveArgs } = prepareMesh(dense, { mergeCell: 1, ...more })
+    expect(solveArgs.nearKeep > 0).toBe(kept)
+    expect(solveArgs.up).toEqual(kept ? [0, 0, 1] : null)
+  })
+
   it("solves at Auto's leaf up to 4 M triangles, or up to a larger limit, not to the limit itself", () => {
     // 2^13 points a side at spacing 1: two spacings a leaf is depth 12, capped by the solve.
     const basis = { count: 2 ** 26, spacing: 1, extent: 2 ** 13 }

@@ -711,6 +711,7 @@ export const useReconstructionStore = registerProjectStore(
       mainSparseCloud,
       meshSource,
       meshSources,
+      modelUp,
       save,
       persistDepthMaps,
       projects,

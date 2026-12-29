@@ -159,6 +159,22 @@ describe('Build Mesh over the pool', () => {
     expect(notices).toEqual([])
   })
 
+  it.each([
+    ['the vertical of the model with a computed cloud', false, [0, 0, 1]],
+    ['no vertical with an imported cloud, which need not be in its frame', true, null],
+  ])('hands the solver %s', async (_name, imported, up) => {
+    const { deps } = setup()
+    const cloud = { ...deps.meshSource.value, imported }
+    const { run } = setup({
+      clouds: ref([cloud]),
+      meshSource: ref(cloud),
+      meshSources: ref([cloud]),
+      vertical: () => [0, 0, 1],
+    })
+    await run.generateMesh(budget(12))
+    expect(pool.inputs[0].settings.up).toEqual(up)
+  })
+
   it('solves again on the 64-bit solver once its memory is reserved and the stopped worker is gone', async () => {
     const asked = []
     pool.solve = (input) => {

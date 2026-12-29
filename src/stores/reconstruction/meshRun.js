@@ -47,6 +47,8 @@ export function createMeshRun({
   save,
   textureForMesh = null,
   upsertMeshCloud,
+  // The scene's vertical in the model's frame (an aerial survey's), or null.
+  vertical = () => null,
   // As in productRuns.js: it may wait, so the run reads its inputs before it.
   withLodBuildsHeld = (step) => step(),
   // The arrays of a cloud kept in its octree, for as long as a run reads them (cloudLod.js).
@@ -175,6 +177,8 @@ export function createMeshRun({
     // frame — the computed cloud and its edits. An imported cloud (or an edit of one)
     // has its own spacing, which the worker estimates.
     const mergeCell = picked.imported ? 0 : (denseSummary.value?.mergeCell ?? 0)
+    // An imported cloud's vertical is not known: it need not be in this model's frame.
+    const up = picked.imported ? null : vertical()
     log(
       `Mesh: source "${picked.name ?? 'Dense'}" (${picked.count.toLocaleString('en')} points` +
         `${picked.derived ? ', edited' : ''}${picked.imported ? ', imported' : ''})`,
@@ -190,13 +194,13 @@ export function createMeshRun({
       return
     }
     return withLodBuildsHeld(() =>
-      buildMesh({ step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture }, onProgress),
+      buildMesh({ step, tRun, dense, clipped, mergeCell, up, photos, meshSettings, replaceMain, texture }, onProgress),
     )
   }
 
   // generateMesh's run, on the inputs it read when it was started.
   async function buildMesh(
-    { step, tRun, dense, clipped, mergeCell, photos, meshSettings, replaceMain, texture },
+    { step, tRun, dense, clipped, mergeCell, up, photos, meshSettings, replaceMain, texture },
     onProgress,
   ) {
     // A shared cloud (core/bigArray.js, past 178 M points) goes as a view of itself:
@@ -207,7 +211,7 @@ export function createMeshRun({
     const input = {
       dense: { count: clipped ? clipped.count : dense.count, pos: posCopy, col: colCopy, nrm: nrmCopy },
       // Debug ▸ Flags / `set mesh.…` (stores/tuningOverrides.js).
-      settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell }, (m) => log(m, 'warn', 'Products')),
+      settings: applyTuningOverrides('mesh', { ...meshSettings, mergeCell, up }, (m) => log(m, 'warn', 'Products')),
     }
     // A solve gets what is free beside the input the worker is handed (a shared cloud goes
     // as a view, so it takes nothing more).

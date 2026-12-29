@@ -2490,6 +2490,15 @@ cleanup below is part of the method.
   wide; a triangle whose mean vertex support is below a fraction of the *median sample's*
   support is removed (`trim`: gentle 0.1, strong 0.3), a ratio that means the same at any
   scale. Extraction is bounded to non-zero support, so the hull is never generated.
+- **Thinly covered ground**: the support lattice shrinks with the leaf, so at a fine leaf
+  the trim removes ground that few photos see, as at the edges of a flight. Where the
+  project is aerial and states its vertical (georeference, orientation, or the cameras' look),
+  and the depth is Auto, a removed triangle is kept when it faces up (within 60°), each of
+  its corners has a sample within 12 leaves that faces the same way, and its centroid lies
+  in the outline of the samples seen from above: the cells of 2 leaves that hold one, closed
+  (dilated and eroded) by 12 leaves. The outline keeps out the apron the solve continues past
+  the last sample; the skirts of walls face sideways and go. 12 leaves is within a tile's
+  overlap. Object captures, imported clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
   and is added back (cf. PoissonRecon's `--aRatio`). It is compared with the bordering

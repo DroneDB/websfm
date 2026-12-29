@@ -931,17 +931,32 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const holeAreaRatio = cfg.fillHoles && densityRatio > 0 ? cfg.holeAreaRatio : 0
   const minComponentShare = cfg.removeFloaters ? Math.max(0, cfg.minPiecePct) / 100 : 0
   const trimDist = cfg.distanceTrim > 0 ? cfg.distanceTrim * sampleCell : 0
+  // Ground that few photos see, as at the edges of a flight, has too little support for the
+  // trim, whose cell shrinks with the leaf. Where the scene states its vertical (cfg.up),
+  // Auto keeps such surface near its samples and within their outline (crates/mesh
+  // near_keep).
+  const nearKeep = !fixed && densityRatio > 0 && cfg.up ? cfg.trimKeepLeaves * leaf : 0
   onLog(
     `Mesh: Poisson over ${inCount.toLocaleString('en')} points — depth ${depth} (leaf ${fmt(leaf)}), ` +
       `screening ${cfg.screening}; trim ${cfg.trim}${densityRatio ? ` (support < ${densityRatio} × median)` : ''}, ` +
       `fill holes ${holeAreaRatio ? `≤ ${holeAreaRatio * 100} % of the surrounding piece` : 'off'}, ` +
       `floaters ${minComponentShare ? `< ${cfg.minPiecePct} % of the main support` : 'kept'}` +
+      (nearKeep ? `, thinly covered ground kept within ${fmt(nearKeep)} of its points` : '') +
       (trimDist ? `, distance trim ${fmt(trimDist)}` : ''),
     'info',
     'Products',
   )
 
-  const solveArgs = { depth, screening: cfg.screening, trimDist, densityRatio, holeAreaRatio, minComponentShare }
+  const solveArgs = {
+    depth,
+    screening: cfg.screening,
+    trimDist,
+    densityRatio,
+    holeAreaRatio,
+    minComponentShare,
+    nearKeep,
+    up: nearKeep ? cfg.up : null,
+  }
   const grid = poissonGrid(sub.pos, depth)
   // What the step holds beside the solves: the input it was handed, and the samples here
   // and on their way to the solver. The rest of its memory is for the solves.

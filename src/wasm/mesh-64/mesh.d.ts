@@ -40,7 +40,7 @@ export class PoissonMesher {
      * argument ≤ 0 disables its stage) and encode the mesh to the little-endian wire
      * buffer described on [`poisson_mesh`]. Consumes the internal builder — call once.
      */
-    finish(trim_dist: number, density_ratio: number, hole_area_ratio: number, min_component_share: number, median_support: number): Uint8Array;
+    finish(trim_dist: number, density_ratio: number, hole_area_ratio: number, min_component_share: number, median_support: number, near_keep: number, up: Float64Array): Uint8Array;
     /**
      * Number of multigrid layers to solve (`== max_depth + 1`, or 0 for a degenerate
      * build). Drives the caller's progress denominator.
@@ -84,7 +84,7 @@ export interface InitOutput {
     readonly poisson_mesh: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly poissonmesher_build: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly poissonmesher_build_on_grid: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
-    readonly poissonmesher_finish: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number];
+    readonly poissonmesher_finish: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => [number, number];
     readonly poissonmesher_num_layers: (a: number) => number;
     readonly poissonmesher_solve_step: (a: number) => number;
     readonly poissonmesher_stats: (a: number) => [number, number];

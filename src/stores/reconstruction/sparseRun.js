@@ -27,6 +27,7 @@ import {
   cancelRun,
   commitRun,
   isAbort,
+  isWorkerCrash,
   runSignal,
   throwIfCancelled,
   releaseIdleWorkers,
@@ -1172,9 +1173,19 @@ export function createSparseRun({
         // One solve over the whole model, held to them, closes that (refused, with the
         // model unchanged, past the same safety bound as any held solve).
         const merged = !base && (result.summary?.secondaryMerges?.length ?? 0) > 0
+        // Not after the solver trapped in a part of the run: the model is kept as merged.
+        // It is still placed in the project's coordinates, by the georeference's own fit.
         if (merged && mainSparseCloud.value && (survey.gcps.length >= 3 || survey.cameraPriors.length >= 3)) {
           const model = mainSparseCloud.value
-          await editClouds({ mode: 'anchor', sourceIds: [model.id], settings: { createdAt: model.createdAt } })
+          if (result.solverTrapped)
+            log(
+              'The merged pieces were not held to the camera positions and GCPs in a last solve, as the solver ' +
+                'had stopped on an internal error; the model is in the project’s coordinates, and Tools ▸ Model ▾ ▸ ' +
+                'Optimize cameras holds it to them',
+              'warn',
+              'Sparse',
+            )
+          else await editClouds({ mode: 'anchor', sourceIds: [model.id], settings: { createdAt: model.createdAt } })
         }
         // The model is stored and adjusted: the solve's WebAssembly heap and the matching
         // workers' garbage go back before the depth maps need the memory, though a photo
@@ -1188,7 +1199,15 @@ export function createSparseRun({
         log(`Reconstruction cancelled (${err.message})`, 'info', 'Sparse')
         reconStatus.value = 'idle'
       } else {
-        log(`Sparse Model failed: ${err?.message ?? err}`, 'error', 'Sparse')
+        log(
+          isWorkerCrash(err)
+            ? `Sparse Model failed: the solver stopped on an internal error and saved no model; a model the project had ` +
+                `is unchanged. Please report it with Other ▸ Report a problem, which attaches this log. A run with other ` +
+                `photos or settings may get past it (${err.message})`
+            : `Sparse Model failed: ${err?.message ?? err}`,
+          'error',
+          'Sparse',
+        )
         reconStatus.value = 'error'
       }
     } finally {

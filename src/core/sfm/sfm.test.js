@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { RUN_BUDGET } from './progressPlan.js'
@@ -22,6 +22,14 @@ import { buildDemHoldGrid } from './demHoldGrid.js'
 import { canonicalFrame } from './fiducials.js'
 import { keypointSetFrom, mapPositions } from './keypointSet.js'
 import { tracksFrom, pointsOf } from './trackStore.testutil.js'
+import { reconstructSingleModel } from './singleModel.js'
+import { SparsePoints } from './sparsePoints.js'
+
+// The real single-model run, unless a test scripts what it returns.
+vi.mock('./singleModel.js', async (original) => {
+  const real = await original()
+  return { ...real, reconstructSingleModel: vi.fn(real.reconstructSingleModel) }
+})
 
 beforeAll(async () => {
   const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
@@ -1984,4 +1992,90 @@ describe('reconstruct — alternate-seed retries', () => {
     expect(blocks(first.pair).size).toBe(1)
     expect([...blocks(retry.pair)]).not.toEqual([...blocks(first.pair)])
   }, 120_000)
+})
+
+describe('reconstruct — a trap of the solver', () => {
+  // Two blocks with no pair across: one becomes the model, the other a separate piece. The
+  // trap is thrown where the named run would call its solver next.
+  const run = (settings, prefix) => {
+    const sc = aerialBlock({
+      seed: 5,
+      rows: 2,
+      cols: 4,
+      nPoints: 1500,
+      blocks: [{ rows: 2, cols: 4, offsetX: 900, offsetY: 0 }],
+    })
+    return reconstruct(
+      { images: sc.images, pairs: sc.pairs, settings: { baIterations: 5, refineIntrinsics: 'none', ...settings } },
+      {
+        onLog: (m) => {
+          if (String(m).startsWith(`${prefix}Reprojection before bundle adjustment`))
+            throw new WebAssembly.RuntimeError('unreachable')
+        },
+      },
+    )
+  }
+
+  // The instance is undefined after a trap: thrown on, the worker is replaced.
+  it('in the run itself is thrown on', async () => {
+    await expect(run({}, '')).rejects.toThrow('unreachable')
+  }, 120_000)
+
+  it.each([
+    ['another seed', 'Seed retry 1: ', { seedRetryMax: 1, seedRetryMinFraction: 2 }],
+    ['a separate piece', 'Secondary 1: ', { seedRetryMax: 0 }],
+  ])(
+    'in %s keeps the model already built',
+    async (_, prefix, settings) => {
+      const out = await run(settings, prefix)
+      expect(out.status).toBe('done')
+      expect(out.cameras.length).toBe(8)
+    },
+    120_000,
+  )
+
+  // Three stranded pieces and a second whose solver traps: what the first added stays, the
+  // third is never run, and the result tells the caller to give the instance no more work.
+  it('after a merged piece runs no other piece and keeps the merged model', async () => {
+    const block = (p) => Array.from({ length: 8 }, (_, i) => `${p}${i}`)
+    const [main, b, c, d] = ['p', 'b', 'c', 'd'].map(block)
+    const camera = (uuid) => {
+      const i = Number(uuid.slice(1)),
+        x = (i % 4) + 10 * 'pbcd'.indexOf(uuid[0])
+      return {
+        uuid,
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [-x, -Math.floor(i / 4), 0],
+        K: { fx: 1000, fy: 1000, cx: 0, cy: 0 },
+      }
+    }
+    const built = (uuids, summary = {}) => ({
+      status: 'done',
+      cameras: uuids.map(camera),
+      points: SparsePoints.fromRecords([{ x: 1, y: 1, z: 5, views: [[uuids[0], 0]] }]),
+      summary,
+    })
+    reconstructSingleModel.mockClear()
+    reconstructSingleModel
+      .mockResolvedValueOnce(built(main, { unregisteredComponents: [b, c, d].map((imageUuids) => ({ imageUuids })) }))
+      .mockResolvedValueOnce(built([...main, ...b]))
+      .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+    const out = await reconstruct(
+      {
+        images: [...main, ...b, ...c, ...d].map((uuid) => ({ uuid, name: uuid, kpStatus: 'done' })),
+        pairs: [b, c, d].flatMap((piece) =>
+          piece.map((idB, i) => ({ idA: main[i], idB, status: 'done', inlierCount: 50, matches: [] })),
+        ),
+        settings: { seedRetryMax: 0 },
+      },
+      { onLog: () => {} },
+    )
+    expect(reconstructSingleModel).toHaveBeenCalledTimes(3)
+    expect(out.cameras.map((cam) => cam.uuid).sort()).toEqual([...main, ...b].sort())
+    expect(out.solverTrapped).toBe(true)
+  })
 })

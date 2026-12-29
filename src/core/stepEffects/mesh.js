@@ -12,9 +12,10 @@ import { TEXTURE_DEFAULTS, TEXTURE_PRESETS } from '../defaults.user.js'
 const M = scoped('mesh')
 
 // The texture card's name and what it bakes at (TEXTURE_PRESETS over the defaults).
-function textureCard(id) {
+// `maxPages`: the pages of a card that sets none, as the memory budget gives them.
+function textureCard(id, maxPages = TEXTURE_DEFAULTS.maxPages) {
   const known = id in TEXTURE_PRESETS
-  const t = { ...TEXTURE_DEFAULTS, ...(TEXTURE_PRESETS[id] ?? {}) }
+  const t = { ...TEXTURE_DEFAULTS, maxPages, ...(TEXTURE_PRESETS[id] ?? {}) }
   const scale = t.maxScale === 1 ? 'native' : t.maxScale === 0.5 ? 'half' : 'quarter'
   return {
     label: msg(`textureMesh.preset.${known ? id : 'high'}.label`),
@@ -68,7 +69,7 @@ export function meshDepthPlan(s, basis = null) {
 
 // source: { name, count } of the dense cloud meshed, or null; basis: meshDepthPlan's;
 // cameras: the registered photos the texture is baked from.
-export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}) {
+export function meshEffects(s, { source = null, basis = null, cameras = 0, texturePages } = {}) {
   const plan = meshDepthPlan(s, basis)
   const leaves = plan.leafSpacings ? M('effect.leaves', { n: Number(plan.leafSpacings.toPrecision(2)) }) : null
   const about = plan.solved ? M('effect.about', { tri: triCount(plan.solved) }) : null
@@ -116,7 +117,7 @@ export function meshEffects(s, { source = null, basis = null, cameras = 0 } = {}
   const textured = s.texture && cameras ? 'yes' : 'no'
   const colour = M(s.colorize ? 'effect.colour.on' : 'effect.colour.off', { texture: textured })
 
-  const card = textureCard(s.textureQuality)
+  const card = textureCard(s.textureQuality, texturePages)
   const texture = !s.texture
     ? M('effect.texture.off')
     : !cameras

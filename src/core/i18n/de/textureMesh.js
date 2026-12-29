@@ -4,7 +4,7 @@ export default {
   preset: {
     low: { label: 'Entwurf', blurb: '¼ der Fotopixel · bis 2 Seiten' },
     medium: { label: 'Mittel', blurb: '½ der Fotopixel · bis 4 Seiten' },
-    high: { label: 'Voll', blurb: 'Volle Fotopixel · bis 16 Seiten · Standard' },
+    high: { label: 'Voll', blurb: 'Volle Fotopixel · bis {pages, number} Seiten · Standard' },
   },
   source: 'Mesh',
   sourceHint:

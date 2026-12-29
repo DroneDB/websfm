@@ -712,7 +712,8 @@ export const TEXTURE_PRESETS = {
 export const TEXTURE_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
   id,
   label: msg(`textureMesh.preset.${id}.label`),
-  blurb: msg(`textureMesh.preset.${id}.blurb`),
+  // Full's pages follow the memory budget in the dialog (core/runSettings.js).
+  blurb: msg(`textureMesh.preset.${id}.blurb`, { pages: TEXTURE_DEFAULTS.maxPages }),
 }))
 
 // Cloud editing (core/products/cloudEdit.js). Mirrored by FilterCloudModal.vue /

@@ -1861,9 +1861,13 @@ export const PHOTO_GRID_TUNING = {
 }
 
 export const TEXTURE_TUNING = {
-  // With a memory budget of at most this, the default page cap is `smallBudgetPages`: a
-  // viewer holds every page in graphics memory, about 85 MB each with its mipmaps.
-  smallBudgetBytes: 4 * 2 ** 30,
+  // With a memory budget of the tab of at most this, the default page cap is
+  // `smallBudgetPages`: a viewer holds every page in graphics memory, about 85 MB each with
+  // its mipmaps. The automatic budget of a computer with 8 GB, and of a browser that does
+  // not say what it has, is this.
+  //
+  // core/runSettings.js defaultTexturePages.
+  smallBudgetBytes: 5 * 2 ** 30,
   smallBudgetPages: 8,
   // Visibility z-buffer: the mesh is rasterised per view onto a grid of at most this
   // many pixels on the long side. Visibility needs occlusion, not texel detail.

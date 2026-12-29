@@ -355,7 +355,7 @@ describe('a mesh texture over the pool', () => {
     expect(few.shares).toBe(4)
     expect(few.bakeShares).toBe(Math.min(8, Math.floor((partsBytes + 4.5 * all.perShare - 4 * MB) / all.perShare)))
     // Many pages: they leave the visibility its workers.
-    const paged = await plan(15, 64 * MB + 2.5 * all.perShare)
+    const paged = await plan(16, 64 * MB + 2.5 * all.perShare)
     expect(paged.bakeShares).toBe(2)
     expect(paged.shares).toBeGreaterThan(2)
     for (const p of [few, paged]) expect(p.reserved).toBeGreaterThan(0)
@@ -363,17 +363,14 @@ describe('a mesh texture over the pool', () => {
     expect(paged.reserved).toBeLessThanOrEqual(64 * MB + 2.5 * all.perShare)
   })
 
-  it.each([
-    ['8 in place of the default 16 with a budget of 4 GB or less', 16, 4, 8],
-    ['the default with more', 16, 6, 16],
-    ['a cap the user set, whatever the budget', 12, 4, 12],
-  ])('takes at most %s atlas pages', async (_name, asked, gib, pages) => {
+  // Where the run has no cap of its own, it was given one (core/runSettings.js).
+  it('takes the page cap it is given, whatever the step has to work with', async () => {
     const views = Array.from({ length: 4 }, (_, k) => ({ ...cameraOf(k), width: 160, height: 120 }))
-    const settings = { pageSize: 1024, maxPages: asked, memBudgetBytes: gib * 2 ** 30 }
+    const settings = { pageSize: 1024, maxPages: 16, memBudgetBytes: 2 * 2 ** 30, ramBudgetBytes: 2 * 2 ** 30 }
     const { result } = await makeTextureOps().textureBegin([{ runId: 'r', mesh: gridMesh(20), views, settings }], {
       emit: () => {},
     })
-    expect(result.maxPages).toBe(pages)
+    expect(result.maxPages).toBe(16)
   })
 
   it('gives the bake the workers that the pages leave room for, however few saw the faces', async () => {

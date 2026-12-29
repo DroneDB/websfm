@@ -113,7 +113,7 @@ registered photos.
 ## Texture resolution
 <!-- param: textureQuality default: Full -->
 The finest texture as a share of the photo pixels: **Full** (native, up to 16 atlas
-pages), **Medium** (half, up to 4) or **Draft** (a quarter, up to 2). Lower is faster
+pages, 8 with a memory budget of 5 GB or less), **Medium** (half, up to 4) or **Draft** (a quarter, up to 2). Lower is faster
 and lighter to export; Texture Mesh has the finer settings.
 
 ## Replace the main mesh

@@ -24,7 +24,6 @@ import { fromScaledPx } from '../../core/sfm/geometry.js'
 import { buildMaskLookup } from '../../utils/maskCanvas.js'
 import { TEXTURE_TUNING } from '../../core/tuning.js'
 import { TEXTURE_DEFAULTS } from '../../core/defaults.user.js'
-import { formatBytes } from '../../core/formatBytes.js'
 import { createTextureDepthGpu, compareDepth } from '../gpu/textureDepthGpu.js'
 import { takeGpuTimes, takeGpuTimesNow } from '../gpu/gpuTiming.js'
 import { lossDetailSoon } from '../gpu/device.js'
@@ -73,17 +72,9 @@ export function makeTextureOps({ rasterize } = {}) {
     const { runId, mesh, views, settings = {} } = input
     const log = (m, level = 'info') => emit('log', [m, level, 'Products'])
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : 0
+    // The run has its page cap already (core/runSettings.js).
     let maxPages = settings.maxPages ?? TEXTURE_DEFAULTS.maxPages
-    // The default is for a computer with the memory; a cap the user set stays.
-    const working = settings.ramBudgetBytes > 0 ? settings.ramBudgetBytes : budget
-    const { smallBudgetBytes, smallBudgetPages } = TEXTURE_TUNING
-    if (working > 0 && working <= smallBudgetBytes && maxPages === TEXTURE_DEFAULTS.maxPages) {
-      maxPages = smallBudgetPages
-      log(
-        `Texture: at most ${maxPages} atlas pages in place of ${TEXTURE_DEFAULTS.maxPages}, ` +
-          `with a memory budget of ${formatBytes(working)}`,
-      )
-    } else log(`Texture: at most ${maxPages} atlas pages`)
+    log(`Texture: at most ${maxPages} atlas pages`)
     const pageSize = settings.pageSize ?? TEXTURE_DEFAULTS.pageSize
     const photo = Math.max(...views.map((v) => v.width * v.height)) * 4
     const meshBytes = mesh.pos.length * 8 * 3 + mesh.idx.length * 4 * 12

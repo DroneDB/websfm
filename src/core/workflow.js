@@ -471,12 +471,13 @@ export const WORKFLOW_BLOCKS = [
     'Products',
     ['mesh', 'sparse'],
     ['texturedMesh'],
-    { decimateTo: 0, ...TEXTURE_DEFAULTS },
+    // Maximum pages is blank until it is set: the run takes it from the memory budget.
+    { decimateTo: 0, ...TEXTURE_DEFAULTS, maxPages: null },
     [
       { key: 'decimateTo', label: 'Decimate to (triangles, 0 = off)', type: 'number' },
       { key: 'maxScale', label: 'Texture resolution', type: 'select', options: [1, 0.5, 0.25] },
       { key: 'pageSize', label: 'Page size', type: 'select', options: [2048, 4096, 8192] },
-      { key: 'maxPages', label: 'Maximum pages', type: 'number' },
+      { key: 'maxPages', label: 'Maximum pages', type: 'number', auto: true },
       { key: 'levelColours', label: 'Level colours', type: 'boolean' },
       { key: 'unseen', label: 'Faces no photo sees', type: 'select', options: ['colour', 'remove'] },
     ],

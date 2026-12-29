@@ -30,6 +30,7 @@ const notices = vi.hoisted(() => [])
 vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => notices.push(o.detail) }))
 
 const { createMeshRun } = await import('./meshRun.js')
+const { meshRunSettings } = await import('../../core/runSettings.js')
 const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js')
 const { THREADS_FAILED, markSolveMemory } = await import('../../core/products/meshQuality.js')
 
@@ -73,6 +74,26 @@ beforeEach(() => {
 const outOf = (bits, needBytes) => markSolveMemory(new Error('unreachable'), { depth: 9, bits, needBytes })
 
 describe('Build Mesh over the pool', () => {
+  // The step's working memory is what is free beside the project: the pages of the texture
+  // follow the user's total, which the settings carry from before the step.
+  it.each([
+    [5, 8],
+    [10, 16],
+  ])('textures with a total of %i GB on at most %i atlas pages, whatever the project holds', async (gib, pages) => {
+    registerHolder('project', () => ({ bytes: 2 * GiB, pool: 0 }))
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB / 2, task })
+    let textured
+    const { run } = setup({
+      mainSparseCloud: ref({ cameras: new Map([[1, {}]]) }),
+      textureForMesh: async (_mesh, settings) => {
+        textured = settings
+        throw new Error('no photo')
+      },
+    })
+    await run.generateMesh(meshRunSettings({ texture: true }, budget(gib, { memCapacityBytes: gib * GiB })))
+    expect(textured.maxPages).toBe(pages)
+  })
+
   it('ends the solver before the mesh is made, and every worker of it before the texture', async () => {
     registerHolder('project', () => ({ bytes: 2 * GiB, pool: 0 }))
     let textured

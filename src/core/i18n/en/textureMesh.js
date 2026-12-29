@@ -5,7 +5,7 @@ export default {
   preset: {
     low: { label: 'Draft', blurb: '¼ of the photo pixels · up to 2 pages' },
     medium: { label: 'Medium', blurb: '½ of the photo pixels · up to 4 pages' },
-    high: { label: 'Full', blurb: 'Native photo pixels · up to 16 pages · default' },
+    high: { label: 'Full', blurb: 'Native photo pixels · up to {pages, number} pages · default' },
   },
   source: 'Mesh',
   sourceHint:

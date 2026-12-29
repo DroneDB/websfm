@@ -23,14 +23,18 @@ const passUnits = (maps) => maps.reduce((a, m) => a + m.pixels * m.sources, 0)
 /**
  * The units a run in `phase` (its journal's) has left: `now` in the pass under way, `later` in
  * the geometric pass of the Full method after it. `saved`: the uuids that this pass has done,
- * `kept` those that no pass computes.
+ * `kept` those that no pass computes, `geomShare` the geometric pass as a share of the first.
  */
-export function depthUnitsLeft(maps, method, { phase = 'pass1', saved = [], kept = [] } = {}) {
+export function depthUnitsLeft(
+  maps,
+  method,
+  { phase = 'pass1', saved = [], kept = [], geomShare = DENSE_TUNING.geomPassShare } = {},
+) {
   const without = (...lists) => {
     const done = new Set(lists.flat())
     return passUnits(maps.filter((m) => !done.has(m.uuid)))
   }
-  const share = method === 'full' && maps.length > 1 ? DENSE_TUNING.geomPassShare : 0
+  const share = method === 'full' && maps.length > 1 ? geomShare : 0
   if (phase === 'pass1') return { now: without(saved, kept), later: share * without(kept) }
   return { now: phase === 'pass2' ? share * without(saved, kept) : 0, later: 0 }
 }
@@ -97,11 +101,34 @@ export const cropView = (ref, rect) => ({
 })
 
 /**
- * The seconds of matching that a run has left by its own maps: of the units `left`
- * (depthUnitsLeft, as the pass began) `made` are done, and the latest `units` of them took
- * `seconds`.
+ * The speed of a run by the maps it has made: all of them, as maps of one size can differ in
+ * cost and a few say little. It counts anew for each pass and each processor. `lanes` workers
+ * run side by side and land their maps in clumps, so it is taken over whole rounds of them:
+ * the time from a map to the map `lanes` later is that of one map, and the first ones, which
+ * hold the start, only say where the timing begins.
  */
-export const depthTimeByRun = ({ left, made, units, seconds }) => (seconds / units) * (left.now - made + left.later)
+export function createDepthPace() {
+  let key = null,
+    points = [], // at each map: { units of this count, ms }
+    units = 0
+  return {
+    /**
+     * A map of `size` units landed at `ms`, `of` its pass and processor.
+     * → { rate: units a second, maps: the maps that it is taken from, first: whether it is the
+     * first of this count }, or null while there is none.
+     */
+    landed({ size, ms, of, lanes = 1 }) {
+      if (of !== key) [key, points, units] = [of, [], 0]
+      units += size
+      points.push({ units, ms })
+      if (points.length <= lanes) return null
+      const maps = lanes * Math.max(1, Math.floor((points.length - lanes) / lanes))
+      const from = points[points.length - 1 - maps]
+      if (!(ms > from.ms)) return null
+      return { rate: (1000 * (units - from.units)) / (ms - from.ms), maps, first: points.length === lanes + 1 }
+    },
+  }
+}
 
 /**
  * Where a pass of the matching lies in its part of the progress bar → { from, span }, as shares
@@ -126,7 +153,8 @@ export function depthTimeMoved({ left, lanes, moved, laneRate = null, rates }) {
 /**
  * What to tell before a run starts → { title, message }, or null when there is nothing:
  * the maps run on the CPU (why, the method, the time), a continued run's fit in memory only on
- * the GPU, or the Full method takes long on the GPU (the time). `gpuOff`: the GPU is turned off in the settings.
+ * the GPU, or the Full method takes long on the GPU (the time) or an unknown time there.
+ * `gpuOff`: the GPU is turned off in the settings.
  */
 export function depthNotice({ method, backend, reason, gpuOff = false, seconds, atLeast = false }) {
   const time = timeText({ seconds, atLeast })
@@ -139,7 +167,13 @@ export function depthNotice({ method, backend, reason, gpuOff = false, seconds, 
     }
   if (reason === REASONS.ramLimit)
     return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, known, time }) }
-  if (method === 'full' && seconds > DENSE_TUNING.depthLongRunS)
-    return { title: D('notice.long.title'), message: D('notice.long.message', { time }) }
-  return null
+  if (method !== 'full') return null
+  if (seconds == null) return { title: D('notice.unknown.title'), message: D('notice.unknown.message') }
+  return seconds > DENSE_TUNING.depthLongRunS ? depthLongNotice({ seconds, atLeast }) : null
 }
+
+/** What a Full run on the GPU that takes long says: its time, and how to choose Fast. */
+export const depthLongNotice = ({ seconds, atLeast = false }) => ({
+  title: D('notice.long.title'),
+  message: D('notice.long.message', { time: timeText({ seconds, atLeast }) }),
+})

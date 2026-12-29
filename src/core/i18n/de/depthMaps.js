@@ -90,19 +90,24 @@ export default {
       message:
         '{why, select, off {Die Grafikkarte ist abgeschaltet (Einstellungen, Tab Rechnen).} no_gpu {Dieser Browser bietet keine Grafikkarte zum Rechnen.} gpu_too_small {Die Grafikkarte ist für diese Karten zu klein.} gpu_failed {Die Grafikkarte hat beim Ausprobieren einen Fehler gemeldet.} cpu_faster {Der Prozessor ist für diese Karten schneller als diese Grafikkarte.} equal_rates {Der Prozessor ist für diese Karten so schnell wie diese Grafikkarte.} ram_limit {Die fertigen Karten sind für die Grafikkarte zu groß.} only_rate {Die Grafikkarte ist mit einem kleinen Test nicht in der Zeitgrenze fertig geworden.} forced {Der Prozessor wurde unter Debug, Flags gewählt.} other {Die Grafikkarte kann diese Karten nicht rechnen.}} ' +
         'Methode: {method, select, full {Full} other {Fast}}. ' +
-        '{known, select, yes {Geschätzte Dauer: {time}.} other {Die Restzeit wird nach den ersten Karten angezeigt.}}' +
+        '{known, select, yes {Geschätzte Dauer des Abgleichs: {time}.} other {Die Restzeit wird nach den ersten Karten angezeigt.}}' +
         '{method, select, full {} other { Für die Methode Full, die auf dem Prozessor viel länger dauert, stellen Sie unter Tiefenkarten rechnen die Methode auf Full.}}',
     },
     onlyGpu: {
       title: 'Die Tiefenkarten gehen auf der Grafikkarte weiter',
       message:
         'Die fertigen Karten sind in diesem Speicherbudget für den Prozessor zu groß. Methode: {method, select, full {Full} other {Fast}}. ' +
-        '{known, select, yes {Geschätzte Dauer: {time}.} other {Die Restzeit wird nach den ersten Karten angezeigt.}}',
+        '{known, select, yes {Geschätzte Dauer des Abgleichs: {time}.} other {Die Restzeit wird nach den ersten Karten angezeigt.}}',
     },
     long: {
       title: 'Die Tiefenkarten werden lange dauern',
       message:
-        'Die Methode Full wird auf der Grafikkarte {time} dauern. Für die Methode Fast stellen Sie unter Tiefenkarten rechnen die Methode auf Fast. Mit Auto rechnet der Lauf mit Full.',
+        'Der Abgleich der Tiefenkarten mit der Methode Full wird auf der Grafikkarte {time} dauern. Für die Methode Fast stellen Sie unter Tiefenkarten rechnen die Methode auf Fast. Mit Auto rechnet der Lauf mit Full.',
+    },
+    unknown: {
+      title: 'Die Dauer der Tiefenkarten ist noch nicht bekannt',
+      message:
+        'Wie lange der Abgleich mit der Methode Full auf dieser Grafikkarte dauert, ist noch nicht bekannt. Die Restzeit wird nach den ersten Karten angezeigt. Für die Methode Fast stellen Sie unter Tiefenkarten rechnen die Methode auf Fast. Mit Auto rechnet der Lauf mit Full.',
     },
   },
   cannotContinue: {

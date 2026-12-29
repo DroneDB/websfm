@@ -15,16 +15,20 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
 
-// What the log says of a measurement: the speed, or that the time gave none, and what was
-// timed for it.
-function measuredText(method, processor, rate, { samples = [], warmMs = 0 }) {
+// The units a second of a processor none of whose calls ended: any other speed beats it.
+const NOTHING_REACHED = 1
+
+// What the log says of a measurement: the speed, or that there is none, and what was timed
+// for it.
+function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0 }) {
   const n = (v, digits = 3) => v.toLocaleString('en', { maximumSignificantDigits: digits })
   const calls = samples.map((s) => `${n(s.width, 5)}×${n(s.height, 5)} px in ${n(s.ms / 1000, 2)} s`).join(', ')
   const what = `the ${method === 'full' ? 'Full' : 'Fast'} method on the ${processor}`
   return (
     (rate
-      ? `Depth maps: measured ${what}: ${n(rate / 1e6)} million pixel-views a second`
-      : `Depth maps: the speed of ${what} could not be told in the time limit, so no time is told before the first maps`) +
+      ? `Depth maps: measured ${what}: ${n(rate / 1e6)} million pixel-views a second` +
+        (whole ? ' on a whole photo' : ' on a crop, which tells no time')
+      : `Depth maps: ${what} gave no speed in the time limit`) +
     ` (first call ${n(warmMs / 1000, 2)} s, not counted; then ${calls || 'no call that ended'})`
   )
 }
@@ -39,8 +43,9 @@ function measuredText(method, processor, rate, { samples = [], warmMs = 0 }) {
  * @param {Function} [o.measure] (method, processor, limitMs) → what core/rateProbe.js
  *        timeSizes tells. Without it nothing is measured: the choice follows what the
  *        profile has.
- * @returns {Promise<{ method, backend, reason, rates, adapter, decision }>} `rates`: what
- *        is known of the method's speed (computeDecision.js ratesFor), or null
+ * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key }>} `rates`: what
+ *        is known of the method's speed (computeDecision.js ratesFor), or null; `key`: the
+ *        machine profile's
  */
 export async function chooseDepthRun({
   selected = 'auto',
@@ -92,14 +97,20 @@ export async function chooseDepthRun({
     const failure = timed.failed
     if (failure != null) log(`Depth maps: the ${processor} could not be measured (${failure})`, 'warn', 'Dense')
     if (failure != null && side === 'cpu') return void cpuFailed.add(method)
-    // No speed in the time: no time is told from it, and the choice knows that it was tried.
+    // The speed of a crop serves to choose and tells no time. Without a speed, the other
+    // processor has to beat what the call that did not end would have taken, where calls
+    // before it ended.
     const measured =
       failure != null
         ? null
         : timed.done
-          ? rateOf([timed], { units: timed.units, parallel })
-          : { rate: null, late: timed.ms > 0 ? (parallel * timed.units * 1000) / timed.ms : Infinity }
-    const sideOf = (s) => (s === side ? measured : { rate: known?.[s] ?? null, late: known?.late?.[s] ?? null })
+          ? { ...rateOf([timed], { units: timed.units, parallel }), crop: !timed.whole }
+          : {
+              rate: null,
+              late: timed.samples?.length ? (parallel * timed.units * 1000) / timed.ms : NOTHING_REACHED,
+            }
+    const kept = (s) => ({ rate: known?.[s] ?? null, late: known?.late?.[s], crop: known?.crop?.[s] })
+    const sideOf = (s) => (s === side ? measured : kept(s))
     // A GPU that failed is left (REASONS.gpuFailed), as in the texture step.
     const failed = measured ? known?.failed : { gpu: failure }
     const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu'), failed })
@@ -109,8 +120,8 @@ export async function chooseDepthRun({
   // A GPU slow enough that the CPU could beat it.
   const slow = (method) => {
     const r = ratesOf(method)
-    // Without a speed, but with a call that it did not end: the CPU can be far past that.
-    if (r?.late?.gpu > 0 && r.late.gpu < Infinity) return true
+    // Without a speed: the CPU can be past what the GPU did not reach.
+    if (r?.late?.gpu > 0) return true
     return r?.gpu > 0 && (1000 * works[method].units) / works[method].maps / r.gpu > slowGpuMs
   }
 
@@ -130,7 +141,7 @@ export async function chooseDepthRun({
   let reason = cause ?? decision.reason
   // A CPU that was not measured, as the GPU was certain to win.
   if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.late?.cpu > 0)) reason = REASONS.gpuFaster
-  return { method, backend: decision.backend, reason, rates, adapter: name, decision }
+  return { method, backend: decision.backend, reason, rates, adapter: name, decision, key }
 }
 
 /** The method Auto would run here now, from what is already known (nothing is measured):

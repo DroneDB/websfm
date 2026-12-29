@@ -14,14 +14,14 @@ export default {
     title: 'Tiefenkarten auf den Prozessor verlegt',
     message:
       '{cause} Der Lauf macht mit der Methode {method, select, full {Full} other {Fast}} auf dem Prozessor weiter. ' +
-      '{known, select, yes {Restdauer: {time}.} other {Die Restdauer wird nach der ersten Karte dort angezeigt.}} ' +
+      '{known, select, yes {Restdauer des Abgleichs: {time}.} other {Die Restdauer wird nach der ersten Karte dort angezeigt.}} ' +
       '{returns, select, yes {Er kehrt zur Grafikkarte zurück, sobald der Browser wieder eine liefert. } other {}}' +
       'Abbrechen behält die fertigen Karten, und ein fortgesetzter Lauf kann wieder die Grafikkarte nutzen.' +
       '{method, select, full { Ein Wechsel zur Methode Fast beginnt wieder bei null.} other {}}',
     backTitle: 'Tiefenkarten wieder auf der Grafikkarte',
     back:
       'Die Grafikkarte ist wieder verfügbar, der Lauf macht dort weiter.' +
-      '{known, select, yes { Restdauer: {time}.} other {}}',
+      '{known, select, yes { Restdauer des Abgleichs: {time}.} other {}}',
   },
   match: {
     title: 'Der Merkmalsabgleich läuft auf dem Prozessor weiter',

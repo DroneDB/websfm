@@ -3,6 +3,8 @@ import { chooseDepthRun, expectedDepthMethod } from './depthChoice.js'
 import * as workers from '../../workers/computeClient.js'
 import { _resetFlagsForTests, setTuningOverride } from '../tuningOverrides.js'
 import { CPU, GPU, REASONS } from '../../core/computeDecision.js'
+import { timeSizes } from '../../core/rateProbe.js'
+import { timeFor } from '../../core/runTimes.js'
 
 const at = vi.hoisted(() => ({ kept: new Map(), adapter: null }))
 vi.mock('../../utils/localPrefs.js', async (original) => ({
@@ -17,21 +19,21 @@ vi.mock('../../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async 
 const work = () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false })
 let build = 0
 
-/** A choice with `rates` units a second as what each processor measures (null: it gives no
- *  speed, its call of 100 units not ended in 10 s; 'none': no call of it was cut short; an
- *  error: it fails). → the choice and what was measured, e.g.
+/** A choice with `rates` units a second as what each processor measures, on a whole photo
+ *  unless `whole` is false (null: it gives no speed, its first call of 100 units not ended in
+ *  10 s; 'cut': the same after a call that ended; an error: it fails). → the choice and what was measured, e.g.
  *  'full gpu'. */
-async function choose({ selected = 'auto', useGpu = true, rates = {}, engine = `e${build}` } = {}) {
+async function choose({ selected = 'auto', useGpu = true, rates = {}, whole = true, engine = `e${build}` } = {}) {
   const measured = []
   const measure = async (method, processor) => {
     const side = processor === GPU ? 'gpu' : 'cpu'
     measured.push(`${method} ${side}`)
     const rate = rates[side]
     if (rate instanceof Error) throw rate
-    if (rate === 'none') return { ms: 0, done: false, failed: null, units: 0 }
-    return rate === null
-      ? { ms: 10_000, done: false, failed: null, units: 100 }
-      : { ms: 1000, done: true, failed: null, units: rate }
+    const samples = rate === 'cut' ? [{ width: 8, height: 8, ms: 10 }] : []
+    return rate === null || rate === 'cut'
+      ? { ms: 10_000, done: false, failed: null, units: 100, samples }
+      : { ms: 1000, done: true, failed: null, units: rate, whole }
   }
   const got = await chooseDepthRun({ selected, useGpu, info: { engine }, work, measure, log: () => {} })
   return { ...got, measured }
@@ -77,21 +79,21 @@ describe('chooseDepthRun', () => {
       { selected: 'full', useGpu: false, rates: { cpu: 5 } },
       ['full', CPU, REASONS.noGpu, ['full cpu']],
     ],
+    [
+      'a GPU none of whose calls ended: Auto takes Fast on the CPU, however slow, for the same reason to the end',
+      { rates: { gpu: null, cpu: 5 } },
+      ['fast', CPU, REASONS.onlyRate, ['full gpu', 'full cpu', 'fast cpu']],
+    ],
     // 100 units in 10 s were not reached: 10 a second.
     [
-      'a slow GPU without a speed beside a slow CPU: the GPU',
-      { rates: { gpu: null, cpu: 40 } },
+      'a GPU cut after calls that ended, beside a slower CPU: the GPU',
+      { rates: { gpu: 'cut', cpu: 5 } },
       ['full', GPU, REASONS.gpuUntimed, ['full gpu', 'full cpu']],
     ],
     [
-      'a CPU far past what the GPU did not reach: Auto takes Fast there, for the same reason to the end',
-      { rates: { gpu: null, cpu: 50 } },
+      'a CPU past what that GPU did not reach: Fast there',
+      { rates: { gpu: 'cut', cpu: 11 } },
       ['fast', CPU, REASONS.onlyRate, ['full gpu', 'full cpu', 'fast cpu']],
-    ],
-    [
-      'a GPU with no call cut short: the CPU cannot be weighed against it, and is not measured',
-      { rates: { gpu: 'none', cpu: 1000 } },
-      ['full', GPU, REASONS.gpuUntimed, ['full gpu']],
     ],
     [
       'a CPU without a speed beside a slow GPU: the GPU',
@@ -172,6 +174,46 @@ describe('chooseDepthRun', () => {
     ])
     expect((await choose({ useGpu: false })).measured).toEqual([])
     expect([...at.kept.values()].join()).not.toContain('late')
+  })
+
+  it('tells no time from the speed of a crop, and keeps that with the speed', async () => {
+    await choose({ rates: { gpu: 100, cpu: 5 }, whole: false })
+    const kept = await choose()
+    expect([kept.measured, kept.rates.gpu, kept.decision.estimateS]).toEqual([[], 100, null])
+    expect(timeFor(kept.rates, 'gpu', 1000).seconds).toBeNull()
+    const whole = await choose({ rates: { gpu: 100 }, engine: 'another' })
+    expect(timeFor(whole.rates, 'gpu', 1000).seconds).toBe(10)
+  })
+
+  // A weak GPU, by the measurement itself: its first call takes more than half the time limit,
+  // and the next one more than the second that ends the sizes.
+  it('weighs the CPU against a GPU that a single call was timed on', async () => {
+    let now = 0
+    const timers = []
+    const clock = {
+      clock: () => now,
+      after: (ms) => {
+        let done
+        const passed = new Promise((ok) => (done = ok))
+        timers.push({ at: now + ms, done })
+        return { passed, cancel: () => {} }
+      },
+    }
+    // Units a millisecond, and the start of the first call. A map is 1000 units.
+    const processors = { [GPU]: { rate: 0.001, startMs: 6000 }, [CPU]: { rate: 0.01, startMs: 0 } }
+    const measure = (method, processor, limitMs) => {
+      const { rate, startMs } = processors[processor]
+      let calls = 0
+      const unitAt = (units) => () => {
+        now += (calls++ ? 0 : startMs) + units / rate
+        for (const t of timers.splice(0)) now >= t.at ? t.done() : timers.push(t)
+      }
+      const sizes = [7, 28, 112].map((units) => ({ size: units, units }))
+      // The samples are the worker's to word for the log.
+      return timeSizes(unitAt, sizes, { ...clock, limitMs }).then((got) => ({ ...got, samples: [] }))
+    }
+    const got = await chooseDepthRun({ useGpu: true, info: { engine: `e${build}` }, work, measure, log: () => {} })
+    expect([got.method, got.backend, got.reason]).toEqual(['fast', CPU, REASONS.cpuFaster])
   })
 
   it.each([

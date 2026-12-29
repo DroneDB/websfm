@@ -62,6 +62,7 @@ import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
+import { createLogPacer } from '../../utils/blockProgress.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
@@ -70,19 +71,20 @@ import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import {
+  createDepthPace,
+  depthLongNotice,
   depthNotice,
   depthPassBar,
-  depthTimeByRun,
   depthTimeMoved,
   depthUnitsLeft,
   depthWork,
 } from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
-import { roughDuration, timeFor } from '../../core/runTimes.js'
+import { roughDuration, timeFor, timeText } from '../../core/runTimes.js'
 import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
-import { decisionText, machineFor } from '../stepDecision.js'
+import { decisionText, keepGeomShare, loadProfile, machineFor } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
 import { createFirstPassRelease } from './depthRelease.js'
 
@@ -912,13 +914,16 @@ export function createDepthRun({
           'info',
           'Dense',
         )
-      // What is left to compute, for the time it takes.
+      // What is left to compute, for the time it takes: the geometric pass as it went in the
+      // last run on this processor that made both, where one did.
       const mapSizes = mapWork(resolved.maxDim)
+      const geomShare = loadProfile(choice.key)?.geomShare?.[onGpu ? 'gpu' : 'cpu'] ?? DENSE_TUNING.geomPassShare
       const unitsLeft = () =>
         depthUnitsLeft(mapSizes, method, {
           phase: journal?.phase,
           saved: journal?.done.map((m) => m.uuid),
           kept: journal?.kept ?? kept.map((m) => m.uuid),
+          geomShare,
         })
       const { now, later } = unitsLeft()
       const timeOfRun = timeFor(choice.rates, choice.backend === GPU ? 'gpu' : 'cpu', now + later)
@@ -1212,7 +1217,9 @@ export function createDepthRun({
       // geometric pass counted from 0 again, and no time left was shown in it.
       const inPass = (phase, loopShare = 1) => {
         const { from, span } = depthPassBar(phase, !!run && settings.geomPass && nMaps > 1)
-        return onProgress && ((d, t, lbl, f) => onProgress(d, t, lbl, f == null ? f : loopShare * from + f * span))
+        return (
+          onProgress && ((d, t, lbl, f) => onProgress(d, t, lbl, f == null ? f : loopShare * from + f * span, phase))
+        )
       }
       if (continues) {
         const n = journal.phase === 'pass1' ? journal.done.length : nMaps
@@ -1242,7 +1249,7 @@ export function createDepthRun({
             inputImages,
             sparse,
             { ...settings, region, gpu, streamMaps: !!run },
-            withPhase(offset(nMaps - (rest?.length ?? nMaps), report), phase),
+            offset(nMaps - (rest?.length ?? nMaps), report),
             onMap,
             { ...extra, leftGpu: left, ...(waiting && { awaitGpu: true }), ...(rest ? { refs: rest } : {}) },
             gpuEvents,
@@ -1254,39 +1261,58 @@ export function createDepthRun({
           rest = part.rest
         }
       }
-      // The time left by the run's own maps, told once, in place of the one before the start.
-      // Timed from the first maps on, one of each worker that runs side by side, as they hold
-      // the start of the run.
-      const leftAtStart = unitsLeft()
+      // The time left by the run's own maps, told as they land: in the log now and then, and in
+      // the app where a Full run on the GPU turns out to take long.
       const unitsOfMap = new Map(mapSizes.map((m) => [m.uuid, m.pixels * m.sources]))
-      const lanes = onGpu ? 1 : lanesOf(settings)
-      const tellAt = lanes + Math.max(4, lanes) // the first maps of a run are slower than most
-      let landed = 0, // maps
-        madeUnits = 0,
-        from = null // { units, ms } once the first maps are in
-      const tellTimeLeft = (uuid) => {
-        landed++
-        madeUnits += unitsOfMap.get(uuid) ?? 0
-        if (landed === lanes) from = { units: madeUnits, ms: performance.now() }
-        // A run that left the GPU has told its own time (stores/leftGpu.js).
-        if (landed !== tellAt || left || !(madeUnits > from.units && madeUnits < leftAtStart.now)) return
-        const seconds = (performance.now() - from.ms) / 1000
-        const rest = depthTimeByRun({ left: leftAtStart, made: madeUnits, units: madeUnits - from.units, seconds })
-        log(
-          `Depth maps: about ${render(roughDuration(rest))} of matching left, by maps ${lanes + 1} to ${landed} ` +
-            `(${seconds.toLocaleString('en', { maximumSignificantDigits: 3 })} s)`,
-          'info',
-          'Dense',
-        )
+      const cpuWorkers = lanesOf({ ...settings, useGpu: false })
+      const pace = createDepthPace(),
+        pacer = createLogPacer()
+      const tMatching = performance.now()
+      let toldLong = timeOfRun.seconds > DENSE_TUNING.depthLongRunS // before the start
+      const paces = {} // by pass: the last { gpu, rate, maps }
+      // → what takes each map of the pass `phase`, as it begins.
+      const timeLeftIn = (phase) => {
+        const atStart = unitsLeft()
+        let made = 0
+        return ({ uuid, gpu }) => {
+          // As depthUnitsLeft counts the geometric pass.
+          const size = (phase === 'pass2' ? geomShare : 1) * (unitsOfMap.get(uuid) ?? 0)
+          made += size
+          const ms = performance.now()
+          // A pass that left the GPU stays on its one worker.
+          const lanes = gpu || startedOnGpu ? 1 : cpuWorkers
+          const got = pace.landed({ size, ms, of: `${phase} ${gpu}`, lanes })
+          if (got) paces[phase] = { gpu, ...got }
+          const rest = atStart.now - made + atStart.later
+          if (!got || !(rest > 0)) return
+          const seconds = rest / got.rate
+          if (got.first || pacer.due()) {
+            pacer.spoke()
+            log(
+              `Depth maps: ${render(timeText({ seconds }))} of matching left, by the latest ` +
+                pluralize(got.maps, 'map'),
+              'info',
+              'Dense',
+            )
+          }
+          // Not from one map alone, which can be an odd one.
+          const whole = (ms - tMatching) / 1000 + seconds
+          if (toldLong || !gpu || method !== 'full' || got.maps < 2 || !(whole > DENSE_TUNING.depthLongRunS)) return
+          toldLong = true
+          const { title, message } = depthLongNotice({ seconds: whole })
+          log(`${render(title)}. ${render(message)}`, 'info', 'Dense')
+          showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
+        }
       }
       if (!reached('pass1') && (!refs1 || refs1.length)) {
+        const tell = timeLeftIn('pass1')
         pass1 = await runPass(
           'pass1',
           refs1,
           run
             ? (m, ack) => {
                 takePreview(m)
-                tellTimeLeft(m.uuid)
+                tell(m)
                 const { gpu } = m // not `m`: the write must not keep the map's planes
                 run.add(m, (meta) => saved(meta, gpu)).finally(ack)
               }
@@ -1349,11 +1375,13 @@ export function createDepthRun({
             cancelRun(err.message)
           }
           if (!refs2 || refs2.length) {
+            const tell = timeLeftIn('pass2')
             const pass2 = await runPass(
               'pass2',
               refs2,
               (m, ack) => {
                 takePreview(m)
+                tell(m)
                 let laid
                 try {
                   laid = serializeDepthMap(m)
@@ -1443,6 +1471,10 @@ export function createDepthRun({
           )
         }
         await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region })
+        // Both passes by one processor, over more than one map each: kept for the next run.
+        const { pass1: first, pass2: second } = paces
+        if (first?.maps > 1 && second?.maps > 1 && first.gpu === second.gpu)
+          keepGeomShare(choice.key, first.gpu ? 'gpu' : 'cpu', (geomShare * first.rate) / second.rate)
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {

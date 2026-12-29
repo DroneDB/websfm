@@ -71,38 +71,57 @@ describe('rates', () => {
 // A processor that takes `fixedMs` for each call and then `rate` units a millisecond, its first
 // call `startMs` more. Sizes of 1,000 to 256,000 units, and a limit of 10 s.
 describe('timeSizes', () => {
-  const SIZES = [1, 4, 16, 64, 256].map((k) => ({ size: 1000 * k, units: 1000 * k }))
-  const run = async ({ fixedMs = 0, rate, startMs = 0, never, throws }) => {
+  const sizesOf = (...thousands) => thousands.map((k) => ({ size: 1000 * k, units: 1000 * k }))
+  const run = async ({ sizes = [1, 4, 16, 64, 256], fixedMs = 0, rate, startMs = 0, never, throws }) => {
     const t = fakeTime()
     const calls = []
     const unitAt = (units) => () => {
       calls.push(units / 1000)
       if (throws && calls.length === throws) throw new Error('device lost')
-      t.advance((calls.length === 1 ? startMs : 0) + (units === never ? 60_000 : fixedMs + units / rate))
+      const ms = (calls.length === 1 ? startMs : 0) + (units === never ? Infinity : fixedMs + units / rate)
+      if (ms !== Infinity) return void t.advance(ms)
+      // It does not end: only the time goes on.
+      queueMicrotask(() => t.advance(60_000))
+      return new Promise(() => {})
     }
-    const got = await timeSizes(unitAt, SIZES, { ...t.options, limitMs: 10_000 })
+    const got = await timeSizes(unitAt, sizesOf(...sizes), { ...t.options, limitMs: 10_000, firstLimitMs: 60_000 })
     return { ...got, calls, speed: got.done ? got.units / got.ms : null }
   }
 
+  // [case, the processor, the calls (thousands of units), the result: its speed in units a
+  // millisecond and whether it is the whole's, or the units that did not end]
   it.each([
-    // [case, the processor, the calls (thousands of units), the units a millisecond, what did not end]
-    // The whole piece is one call of the run: what it takes is what counts.
-    ['a fast one: up to the whole', { fixedMs: 5, rate: 1000 }, [1, 1, 4, 16, 64, 256], 256_000 / 261, {}],
-    ['a slow one with a fixed cost', { fixedMs: 400, rate: 10 }, [1, 1, 4, 16], 10, {}],
-    ['a start of 15 s, which is no part of it', { startMs: 15_000, rate: 10 }, [1, 1, 4, 16], 10, {}],
-    // The size after the next is taken, where the time barely grew.
-    ['a fixed cost that hides the pixels at first', { fixedMs: 700, rate: 200 }, [1, 1, 4, 64], 200, {}],
-    ['a fixed cost that hides them to the end of the time', { fixedMs: 8000, rate: 10 }, [1, 1], null, {}],
-    // 8.9 s for the second size, where 7.8 are left.
-    ['a second size that does not end', { rate: 0.45 }, [1, 1, 4], null, { units: 4000 }],
-    // The next would take twice as long as is left: it is not started.
-    ['a first size that takes most of the time', { rate: 0.15 }, [1, 1], null, {}],
-    ['a later size that does not end: the two before it count', { rate: 10, never: 16_000 }, [1, 1, 4, 16], 10, {}],
-  ])('%s', async (_, processor, calls, speed, cut) => {
+    [
+      'a fast one: up to the whole',
+      { fixedMs: 5, rate: 1000 },
+      [1, 1, 4, 16, 64, 256],
+      { speed: 256_000 / 261, whole: true },
+    ],
+    ['a slow one: until a call takes a second', { rate: 10 }, [1, 1, 4, 16], { speed: 10, whole: false }],
+    ['with what each call costs in it', { fixedMs: 400, rate: 10 }, [1, 1, 4, 16], { speed: 8, whole: false }],
+    [
+      'a start of 15 s, which is no part of it',
+      { startMs: 15_000, rate: 10 },
+      [1, 1, 4, 16],
+      { speed: 10, whole: false },
+    ],
+    [
+      'the whole is one more call where it is short',
+      { sizes: [1, 4, 16, 64, 100, 110], rate: 60 },
+      [1, 1, 4, 16, 64, 110],
+      { speed: 60, whole: true },
+    ],
+    ['a next size that would not fit is not started', { rate: 0.3 }, [1, 1], { speed: 0.3, whole: false }],
+    ['a first size that does not end', { rate: 0.05 }, [1, 1], { units: 1000, ms: 10_000 }],
+    // What the sizes before said of its speed was wrong: none is kept.
+    ['a later size that does not end', { rate: 10, never: 16_000 }, [1, 1, 4, 16], { units: 16_000 }],
+    ['a first call that never ends: nothing follows it', { rate: 10, never: 1000 }, [1], { units: 1000, ms: 60_000 }],
+  ])('%s', async (_, processor, calls, { speed = null, ...expected }) => {
     const got = await run(processor)
     expect([got.calls, got.failed]).toEqual([calls, null])
-    if (speed) expect(got.speed).toBeCloseTo(speed)
-    else expect(got).toMatchObject({ done: false, units: 0, ...cut })
+    expect(got.done).toBe(speed !== null)
+    if (speed !== null) expect(got.speed).toBeCloseTo(speed)
+    expect(got).toMatchObject(expected)
   })
 
   it.each([

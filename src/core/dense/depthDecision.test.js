@@ -5,8 +5,8 @@ import { loadLanguage } from '../i18n/index.js'
 import {
   depthCrops,
   depthNotice,
+  createDepthPace,
   depthPassBar,
-  depthTimeByRun,
   depthTimeMoved,
   depthUnitsLeft,
   depthWork,
@@ -69,8 +69,6 @@ describe('depthCrops', () => {
     const { crops, depthRange } = depthCrops(view, points)
     const sizes = crops.map((r) => [r.x1 - r.x0, r.y1 - r.y0])
     expect(sizes).toEqual([
-      [32, 32],
-      [64, 64],
       [128, 128],
       [256, 256],
       [512, 512],
@@ -92,15 +90,39 @@ describe('depthTimeMoved', () => {
   ])('%s', (_, run, seconds) => expect(depthTimeMoved({ left, lanes: 4, ...run }).seconds).toBe(seconds))
 })
 
-describe('depthTimeByRun', () => {
-  // 400 of the units done, the latest 200 of them in 30 s.
+// Maps of 100 units each, landing `seconds` after one another, `of` their pass and processor.
+describe('createDepthPace', () => {
+  const rates = (maps, { lanes } = {}) => {
+    const pace = createDepthPace()
+    let ms = 0
+    return maps.map(([seconds, of = 'pass1 true']) => {
+      ms += 1000 * seconds
+      const got = pace.landed({ size: 100, ms, of, lanes })
+      return got && +got.rate.toFixed(2)
+    })
+  }
   it.each([
-    // [case, the units left as the pass began, the seconds left]
-    ['Fast: the rest of the pass', { now: 1200, later: 0 }, 120],
-    ['Full: and the geometric pass', { now: 1200, later: 360 }, 174],
-  ])('%s', (_, left, seconds) =>
-    expect(depthTimeByRun({ left, made: 400, units: 200, seconds: 30 })).toBeCloseTo(seconds),
-  )
+    // [case, the maps, how, the units a second after each]
+    ['from the second map on: the first holds the start', [[60], [10], [10]], {}, [null, 10, 10]],
+    [
+      'from all the maps made, as they can differ in cost',
+      [[10], [10], [10], [20], [20]],
+      {},
+      [null, 10, 10, 7.5, 6.67],
+    ],
+    [
+      'anew on another processor, and on the way back',
+      [[10], [10], [100, 'pass1 false'], [100, 'pass1 false'], [30], [10]],
+      {},
+      [null, 10, null, 1, null, 10],
+    ],
+    [
+      'over whole rounds of workers side by side',
+      [[10], [1], [1], [9], [1]],
+      { lanes: 3 },
+      [null, null, null, 27.27, 27.27],
+    ],
+  ])('%s', (_, maps, how, expected) => expect(rates(maps, how)).toEqual(expected))
 })
 
 describe('depthPassBar', () => {
@@ -120,6 +142,8 @@ describe('depthNotice', () => {
     ['within it', { ...run, seconds: 1800 }, null],
     ['on the GPU, where alone the maps fit', { ...run, reason: 'ram-limit' }, 'onlyGpu'],
     ['Fast, however long', { ...run, method: 'fast' }, null],
+    ['Full on the GPU with no time known', { ...run, seconds: null }, 'unknown'],
+    ['Fast on the GPU with no time known', { ...run, method: 'fast', seconds: null }, null],
     ['on the CPU, however short', { ...run, method: 'fast', backend: CPU, reason: 'no-gpu', seconds: 5 }, 'cpu'],
     ['on the CPU with no time known', { ...run, backend: CPU, reason: 'cpu-faster', seconds: null }, 'cpu'],
   ])('%s', (_, args, which) => {

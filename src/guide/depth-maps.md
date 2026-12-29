@@ -117,13 +117,13 @@ weak-texture surfaces such as water and plain roofs, so raise it in small steps.
 
 ## Compute and memory
 With WebGPU (Settings ▸ Compute), the graphics card computes the maps; otherwise they
-are computed on all CPU cores. The first run measures how fast this computer is, on
-small crops of a photo, and keeps the result in the browser. When the GPU is slow
+are computed on all CPU cores. The first run measures how fast this computer is, on a
+photo or a part of one, and keeps the result in the browser. When the GPU is slow
 (integrated graphics), the CPU is measured too and the run takes the faster; **Method ▸
 Fast** then saves most of the time.
-The time told before a run is an estimate from those crops. On a computer too slow to give
-one in the measurement's time, none is told, and a graphics card is not given up for that.
-Once the first maps are made, the time left in the progress dialog and in the log comes from
+A time for matching is told before a run only where a whole photo could be measured, as on a
+fast computer. Otherwise the run says that the time is not known, and for Full how to choose
+Fast. Once maps are made, the time left in the progress dialog and in the log comes from
 them.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new

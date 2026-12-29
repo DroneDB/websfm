@@ -271,29 +271,6 @@ function pyramidLevelCount(w, h, coarseLong = DENSE_TUNING.coarseLong) {
   return Math.floor(Math.log2(long / coarseLong)) + 1
 }
 
-// The sweeps of level `li` of a pyramid of `levels`, coarsest first: the coarser levels get
-// more (cheap, and they carry the global propagation).
-const levelIterations = (iterations, li, levels) => iterations + (levels - 1 - li)
-
-/**
- * The work of depthMapForImage on a map of `width`×`height` with `settings`, in pixels times
- * sweeps: every level of the pyramid, and the planar-prior pass at the working resolution.
- * What a small crop (one level) and a whole map (several) take compares by it.
- */
-export function depthMapWork(width, height, settings = {}) {
-  const iterations = numOpt(settings.iterations, DEPTHMAP_DEFAULTS.iterations, { int: true, min: 1 })
-  const coarseLong = numOpt(settings.coarseLong, DENSE_TUNING.coarseLong, DENSE_KNOB_RANGES.coarseLong)
-  const levels = pyramidLevelCount(width, height, coarseLong)
-  let work = 0
-  // Level `l` from the finest: halved `l` times (halfGray), as level levels − 1 − l.
-  for (let l = 0, w = width, h = height; l < levels; l++, w = Math.max(1, w >> 1), h = Math.max(1, h >> 1))
-    work += w * h * levelIterations(iterations, levels - 1 - l, levels)
-  if (boolOpt(settings.planarPrior, DENSE_TUNING.planarPrior))
-    work +=
-      width * height * numOpt(settings.priorIterations, DENSE_TUNING.priorIterations, DENSE_KNOB_RANGES.priorIterations)
-  return work
-}
-
 // The tiling of a run (settings.tilePx > 0), or null: a level whose crop, or a source of it,
 // would pass `tilePx` + 2·overlap a side runs in tiles (kernelOnLevel). The overlap covers the window
 // and the few pixels propagation needs to settle near a crop's edge; the source margin the
@@ -532,14 +509,14 @@ export async function depthMapForImage(
   // each level's depth as the next (finer) level's full-coverage seed. Coarser
   // levels get more iterations (cheap, and they carry the global propagation).
   if (levels.length > 1) {
-    const plan = levels.map((L, li) => `${L.w}×${L.h}×${levelIterations(iterations, li, levels.length)}it`).join(' → ')
+    const plan = levels.map((L, li) => `${L.w}×${L.h}×${iterations + (levels.length - 1 - li)}it`).join(' → ')
     hooks.onLog?.(`Coarse-to-fine ${levels.length} levels (${sources.length} src) — ${plan}`, 'debug', 'Dense')
   }
   const baseSeed = (ref.width * 73856093) ^ (ref.height * 19349663)
   // Per-level progress weights (this image is 0..1): a level's cost ≈ its pixels ×
   // its iteration count, so the finest level dominates — the fraction advances after
   // each level resolves (per-sweep would need a callback from the Rust kernel).
-  const levelWeight = levels.map((L, li) => L.w * L.h * levelIterations(iterations, li, levels.length))
+  const levelWeight = levels.map((L, li) => L.w * L.h * (iterations + (levels.length - 1 - li)))
   const totalWeight = levelWeight.reduce((a, b) => a + b, 0) || 1
   let doneWeight = 0
   let dm = null,
@@ -547,7 +524,7 @@ export async function depthMapForImage(
     prevW = 0,
     prevH = 0
   // Refinement continues across levels rather than restarting (refineSchedule.js).
-  const perturbStarts = levelPerturbStarts(levels.map((_, li) => levelIterations(iterations, li, levels.length)))
+  const perturbStarts = levelPerturbStarts(levels.map((_, li) => iterations + (levels.length - 1 - li)))
   for (let li = 0; li < levels.length; li++) {
     const L = levels[li]
     let seedDepth
@@ -557,7 +534,7 @@ export async function depthMapForImage(
     } else {
       seedDepth = upsampleDepthNearest(prevDepth, prevW, prevH, L.w, L.h, !!tiling?.local && levelTiled(L, tiling))
     }
-    const levelIters = levelIterations(iterations, li, levels.length)
+    const levelIters = iterations + (levels.length - 1 - li) // coarsest gets the most
     const doneBefore = doneWeight
     dm = await kernelOnLevel(
       computeDepthMapFn,

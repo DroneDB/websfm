@@ -23,6 +23,8 @@ import { buildLocalFrame } from '../core/products/projection.js'
 import { shownToasts as toasts } from '../composables/toasts.testutil.js'
 import { useLog } from '../composables/useLog.js'
 import * as preflight from '../core/dense/depthPreflight.js'
+import * as prefs from '../utils/localPrefs.js'
+import * as adapters from '../workers/gpu/deviceAdapter.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
 import { _resetGpuForTests } from './gpuStep.js'
 import { cloudFileBlob } from '../composables/exports/clouds.js'
@@ -994,9 +996,10 @@ describe('saved depth maps whose files are gone', () => {
   }
   const settings = { method: 'fast', useGpu: false, geomConsistency: false, maxDim: 100 }
   let store, spies, computed, journals, inputs, leaveGpu, failing
+  let build = 0 // of the workers: each test has its own, so none reads another's speeds
   // What the stand-in for the depth worker offers and measures: a GPU 100 times the CPU. It
   // says how fast the first map on the CPU was in a pass after the GPU was left.
-  const worker = { gpu: true, rates: { webgpu: 1e5, wasm: 1e3 } }
+  const worker = { gpu: true, rates: { webgpu: 1e5, wasm: 1e3 }, whole: true }
 
   beforeEach(() => {
     vi.stubGlobal('navigator', storageNavigator(memoryDirectory()))
@@ -1019,7 +1022,8 @@ describe('saved depth maps whose files are gone', () => {
         kind: 'sparse',
         name: 'Sparse cloud',
         createdAt: 1,
-        cameras: new Map(uuids.map((uuid) => [uuid, structuredClone(pose)])),
+        // Side by side, so that each map has source views and the speed is measured.
+        cameras: new Map(uuids.map((uuid, x) => [uuid, { ...structuredClone(pose), t: [-x, 0, 0] }])),
         points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: uuids.map((uuid) => [uuid, 0]) }]),
       },
     ]
@@ -1031,7 +1035,8 @@ describe('saved depth maps whose files are gone', () => {
     failing = new Set() // the photos that no map can be made of
     worker.gpu = true
     worker.maxTextureDim = null
-    worker.engine = 'e'
+    worker.engine = `saved-maps-${++build}`
+    worker.whole = true
     const save = opfs.saveRunJournal
     spies = [
       vi.spyOn(images, 'whenComputeReady').mockResolvedValue(),
@@ -1042,13 +1047,19 @@ describe('saved depth maps whose files are gone', () => {
         maxTextureDim: worker.maxTextureDim,
       })),
       // The measurement of the GPU's memory ended with room left: no limit is known.
-      vi.spyOn(workers, 'gpuDescribe').mockResolvedValue({ vendor: 'v', architecture: 'a', engine: 'e' }),
+      // Of the same build as the depth worker.
+      vi.spyOn(workers, 'gpuDescribe').mockImplementation(async () => ({
+        vendor: 'v',
+        architecture: 'a',
+        engine: worker.engine,
+      })),
       vi.spyOn(workers, 'gpuProbeVram').mockResolvedValue({ usableVramBytes: 2 ** 33, atLeast: true }),
       vi.spyOn(workers, 'measureDepthMaps').mockImplementation(async ({ processor }) => ({
         ms: 1000,
         done: true,
         failed: null,
         units: worker.rates[processor],
+        whole: worker.whole,
       })),
       vi.spyOn(opfs, 'saveRunJournal').mockImplementation((id, journal) => {
         journals.push(structuredClone(journal))
@@ -1133,6 +1144,85 @@ describe('saved depth maps whose files are gone', () => {
     if (key) expect(notices()[0].detail.params.method).toBe(method)
     expect(inputs.at(-1).settings).toMatchObject({ useGpu, planarPrior: method === 'full' })
     expect(journals[0].method).toBe(method)
+  })
+
+  // Maps that take their time, `seconds(map)` each, on a clock of the test's.
+  const clocked = (seconds) => {
+    let now = 0
+    spies.push(vi.spyOn(performance, 'now').mockImplementation(() => now))
+    const make = workers.computeDepthMaps.getMockImplementation()
+    workers.computeDepthMaps.mockImplementation((input, hooks) =>
+      make(input, {
+        ...hooks,
+        onEvent: (ev, args) => {
+          if (ev === 'map') now += 1000 * seconds(args[0])
+          hooks.onEvent(ev, args)
+        },
+      }),
+    )
+  }
+  // The times left that the log was told from here on.
+  const timesLeft = () => {
+    const before = useLog().entries.value.length
+    return () =>
+      useLog()
+        .entries.value.slice(before)
+        .map((e) => /about (.+) of matching left/.exec(e.message)?.[1])
+        .filter(Boolean)
+  }
+
+  it('tells no time before a run whose GPU was timed on a crop alone, and says how to choose Fast', async () => {
+    toasts.value = []
+    worker.whole = false
+    await store.computeDepthMaps(full)
+    expect(notices().map((t) => t.detail.key)).toEqual(['depthMaps.notice.unknown.message'])
+  })
+
+  it('tells the time left by the maps of each pass, also in a run of few', async () => {
+    clocked(() => 10)
+    const told = timesLeft()
+    await store.computeDepthMaps(full)
+    // Of 3 maps: after the second, one and 0.9 of the geometric pass; then in that pass one.
+    expect(told()).toEqual(['20 s', '10 s'])
+  })
+
+  it('takes the geometric pass in a later run as it went on this computer', async () => {
+    const kept = new Map() // the browser's preferences, which hold the machine profile
+    spies.push(
+      vi.spyOn(prefs, 'prefGet').mockImplementation((key) => kept.get(key) ?? null),
+      vi.spyOn(prefs, 'prefSet').mockImplementation((key, text) => void kept.set(key, text)),
+      // The adapter that the GPU's memory is kept under, so that both keep one profile.
+      vi.spyOn(adapters, 'requestGpuAdapter').mockResolvedValue({ info: { vendor: 'v', architecture: 'a' } }),
+    )
+    clocked(() => (inputs.at(-1).geomFrom ? 2 : 10))
+    const told = timesLeft()
+    await store.computeDepthMaps(full)
+    await store.computeDepthMaps({ ...full, keepMaps: false })
+    // After the second map of 3: 1 map and the geometric pass, 0.3 of the first at first, then 0.2.
+    expect(told()).toEqual(['20 s', '5 s', '15 s', '5 s'])
+  })
+
+  it('names each pass of a Full run to the progress bar, which never goes back', async () => {
+    const make = workers.computeDepthMaps.getMockImplementation()
+    workers.computeDepthMaps.mockImplementation(async (input, hooks) => {
+      // As the worker: a report as each map begins, of its own pass from 0.
+      const n = input.refs?.length ?? input.images.length
+      for (let k = 0; k <= n; k++) hooks.onProgress(k, n, 'a map', (0.85 * k) / n)
+      return { ...(await make(input, hooks)), loopShare: 0.85 }
+    })
+    spies.push(
+      vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async (_, hooks) => {
+        hooks.onProgress(3, 3, 'filtering', 1)
+        throw Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      }),
+    )
+    const seen = []
+    await store.computeDepthMaps({ ...full, method: 'full', geomConsistency: true }, (d, t, lbl, f, phase) => {
+      if (phase) seen.push([phase, f])
+    })
+    expect([...new Set(seen.map(([phase]) => phase))]).toEqual(['pass1', 'pass2', 'filter'])
+    const bar = seen.map(([, f]) => f)
+    expect(bar).toEqual([...bar].sort((a, b) => a - b))
   })
 
   it('does not start when the user declines what it tells, and asks nothing where there is nothing', async () => {
@@ -1268,7 +1358,7 @@ describe('saved depth maps whose files are gone', () => {
       store.clouds = [
         {
           ...store.clouds[0],
-          cameras: new Map(eight.map((uuid) => [uuid, structuredClone(pose)])),
+          cameras: new Map(eight.map((uuid, x) => [uuid, { ...structuredClone(pose), t: [-x, 0, 0] }])),
           points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: eight.map((uuid) => [uuid, 0]) }]),
         },
       ]
@@ -1344,6 +1434,25 @@ describe('saved depth maps whose files are gone', () => {
       expect(store.depthMapCount).toBe(8)
     })
 
+    it('times the maps of the GPU alone once it is back on it', async () => {
+      lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
+      gives = () => made.length >= 3
+      clocked((map) => (map.gpu ? 10 : 100))
+      const told = timesLeft()
+      await store.computeDepthMaps(full)
+      // On the CPU after its second map; back, after its second map there; the second pass.
+      expect(told().slice(0, 3)).toEqual(['12 min', '55 s', '1 min'])
+    })
+
+    it('corrects the time as the run goes on, and says once that the run takes long', async () => {
+      clocked(() => (made.length > 2 ? 600 : 10))
+      const told = timesLeft()
+      await store.computeDepthMaps(full)
+      expect(keys()).toEqual(['depthMaps.notice.long.message'])
+      // At the end of the pass by all its maps: 2.4 maps at 7 in 3,610 s.
+      expect(told()).toContain('21 min')
+    })
+
     it('stays on the CPU after one more loss, and asks no more', async () => {
       lose = (n, gpu) => (gpu && (n === 1 || n === 4) ? lossOf(n === 1 ? 150 * MiB : null, n === 1) : null)
       gives = () => made.length >= 3
@@ -1409,9 +1518,10 @@ describe('saved depth maps whose files are gone', () => {
       await opfs.removeProjectFile('depth', 'depthmaps/index.json')
       const real = preflight.depthPreflight
       spies.push(
-        vi
-          .spyOn(preflight, 'depthPreflight')
-          .mockImplementation((plan) => ({ ...real(plan), ...(plan.onGpu && plan.nMaps === 7 && { over: true }) })),
+        vi.spyOn(preflight, 'depthPreflight').mockImplementation((plan) => ({
+          ...real(plan),
+          ...(plan.onGpu && plan.nMaps === 7 && { over: true, need: Infinity }),
+        })),
       )
       inputs.length = 0
       made = []

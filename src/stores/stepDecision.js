@@ -3,7 +3,7 @@
 // of rates the profile lacks. The profile stays in this browser's storage.
 
 import { CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
-import { profileKey, readProfile, withChosen, withGpu, withRates } from '../core/machineProfile.js'
+import { profileKey, readProfile, withChosen, withGeomShare, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
@@ -52,6 +52,11 @@ export const machineKey = async ({ vendor, architecture }, engine) =>
 /** Keep what was measured of the GPU under `key` (core/machineProfile.js withGpu). */
 export function saveGpu(key, gpu) {
   saveProfile(withGpu(loadProfile(key), key, gpu, new Date().toISOString()))
+}
+
+/** Keep the share of the depth maps' geometric pass measured on `side` under `key`. */
+export function keepGeomShare(key, side, share) {
+  saveProfile(withGeomShare(loadProfile(key), key, side, share))
 }
 
 /** The GPU's name (`adapter` null: none) and the key this computer's profile is kept under. */

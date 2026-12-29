@@ -17,8 +17,9 @@ vi.mock('../../workers/gpu/deviceAdapter.js', () => ({ requestGpuAdapter: async 
 const work = () => ({ units: 10_000, maps: 10, workers: 1, equalResults: false })
 let build = 0
 
-/** A choice with `rates` units a second as what each processor measures (null: its unit
- *  passes the time limit; an error: it fails). → the choice and what was measured, e.g.
+/** A choice with `rates` units a second as what each processor measures (null: it gives no
+ *  speed, its call of 100 units not ended in 10 s; 'none': no call of it was cut short; an
+ *  error: it fails). → the choice and what was measured, e.g.
  *  'full gpu'. */
 async function choose({ selected = 'auto', useGpu = true, rates = {}, engine = `e${build}` } = {}) {
   const measured = []
@@ -27,6 +28,7 @@ async function choose({ selected = 'auto', useGpu = true, rates = {}, engine = `
     measured.push(`${method} ${side}`)
     const rate = rates[side]
     if (rate instanceof Error) throw rate
+    if (rate === 'none') return { ms: 0, done: false, failed: null, units: 0 }
     return rate === null
       ? { ms: 10_000, done: false, failed: null, units: 100 }
       : { ms: 1000, done: true, failed: null, units: rate }
@@ -75,10 +77,26 @@ describe('chooseDepthRun', () => {
       { selected: 'full', useGpu: false, rates: { cpu: 5 } },
       ['full', CPU, REASONS.noGpu, ['full cpu']],
     ],
+    // 100 units in 10 s were not reached: 10 a second.
     [
-      'a GPU over its time limit: Auto takes Fast on the CPU, for the same reason to the end',
-      { rates: { gpu: null, cpu: 5 } },
+      'a slow GPU without a speed beside a slow CPU: the GPU',
+      { rates: { gpu: null, cpu: 40 } },
+      ['full', GPU, REASONS.gpuUntimed, ['full gpu', 'full cpu']],
+    ],
+    [
+      'a CPU far past what the GPU did not reach: Auto takes Fast there, for the same reason to the end',
+      { rates: { gpu: null, cpu: 50 } },
       ['fast', CPU, REASONS.onlyRate, ['full gpu', 'full cpu', 'fast cpu']],
+    ],
+    [
+      'a GPU with no call cut short: the CPU cannot be weighed against it, and is not measured',
+      { rates: { gpu: 'none', cpu: 1000 } },
+      ['full', GPU, REASONS.gpuUntimed, ['full gpu']],
+    ],
+    [
+      'a CPU without a speed beside a slow GPU: the GPU',
+      { rates: { gpu: 100, cpu: null } },
+      ['full', GPU, REASONS.onlyRate, ['full gpu', 'full cpu']],
     ],
     [
       'a GPU that fails: Auto takes Fast on the CPU, not Full there',
@@ -144,9 +162,16 @@ describe('chooseDepthRun', () => {
     for (const spy of spies) spy.mockRestore()
   })
 
-  it('gives a processor that passed the time limit a bound, not a rate', async () => {
+  it('tells no time and no bound where a processor gave no speed, and keeps that for the session', async () => {
     const got = await choose({ useGpu: false, rates: { cpu: null } })
-    expect([got.rates.cpu, got.rates.atMost.cpu]).toEqual([null, 10])
+    expect([got.rates.cpu, got.rates.atMost, got.decision.estimateS, got.decision.atLeast]).toEqual([
+      null,
+      undefined,
+      null,
+      false,
+    ])
+    expect((await choose({ useGpu: false })).measured).toEqual([])
+    expect([...at.kept.values()].join()).not.toContain('late')
   })
 
   it.each([

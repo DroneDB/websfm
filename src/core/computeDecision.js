@@ -48,6 +48,7 @@ export const REASONS = Object.freeze({
   ramLimit: 'ram-limit', // only this one fits in the free RAM
   ramShort: 'ram-short', // neither fits: the one that needs less
   noRate: 'no-rate', // neither measured a rate in its time limit
+  gpuUntimed: 'gpu-untimed', // the GPU's speed could not be told in the time: it stays
   onlyRate: 'only-rate', // the other did not finish its unit in the time limit
   gpuFaster: 'gpu-faster',
   gpuBack: 'gpu-back', // a run that began without the GPU it had lost, and then got one
@@ -97,6 +98,7 @@ export function ratesFor(step, work, profile) {
   return {
     ...here(entry),
     ...(entry.atMost && { atMost: here(entry.atMost) }),
+    ...(entry.late && { late: here(entry.late) }),
     ...(entry.failed && { failed: entry.failed }),
   }
 }
@@ -191,6 +193,13 @@ export function decide(step, work, profile, budget = {}) {
 
   const { gpu, cpu } = entry
   if (entry.failed?.gpu) return one(CPU, REASONS.gpuFailed)
+  // A GPU whose speed could not be told in the time (rateProbe.js rateEntry `late`) is not
+  // one that is slower than the CPU. It stays, unless the CPU is far past what it was seen
+  // not to reach.
+  if (!(gpu > 0) && entry.late?.gpu > 0)
+    return cpu > COMPUTE_TUNING.lateGpuFactor * entry.late.gpu
+      ? one(CPU, REASONS.onlyRate)
+      : one(GPU, REASONS.gpuUntimed)
   if (!(gpu > 0) && !(cpu > 0)) return one(GPU, REASONS.noRate)
   if (!(cpu > 0)) return one(GPU, REASONS.onlyRate)
   if (!(gpu > 0)) return one(CPU, REASONS.onlyRate)

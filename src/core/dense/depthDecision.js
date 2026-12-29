@@ -1,6 +1,6 @@
-// Build Depth Maps before it starts and when it leaves the GPU: the work of each method as
-// the decision function takes it (computeDecision.js), the crops of a photo its speed is
-// measured on, and what the user is told about the time before it. Pure; the run measures and shows
+// Build Depth Maps before it starts, as it goes and when it leaves the GPU: the work of each
+// method as the decision function takes it (computeDecision.js), the crops of a photo its speed
+// is measured on, and what the user is told about the time. Pure; the run measures and shows
 // (stores/reconstruction/depthChoice.js, depthRun.js, workers/ops/depthMeasure.js).
 
 import { CPU, REASONS } from '../computeDecision.js'
@@ -97,6 +97,21 @@ export const cropView = (ref, rect) => ({
 })
 
 /**
+ * The seconds of matching that a run has left by its own maps: `made` units of the `left`
+ * (depthUnitsLeft, as the pass began) took `seconds`.
+ */
+export const depthTimeByRun = ({ left, made, seconds }) => (seconds / made) * (left.now - made + left.later)
+
+/**
+ * Where a pass of the matching lies in its part of the progress bar → { from, span }, as shares
+ * of that part. With the geometric pass (`geomPass`) the first pass ends where that one starts.
+ */
+export function depthPassBar(phase, geomPass) {
+  const first = geomPass ? 1 / (1 + DENSE_TUNING.geomPassShare) : 1
+  return phase === 'pass2' ? { from: first, span: 1 - first } : { from: 0, span: first }
+}
+
+/**
  * timeFor of the units `left` (depthUnitsLeft) of a run that left the GPU. A pass that
  * starts on the CPU runs on `lanes` workers, whose speed together is the one `rates` has; the
  * pass that left the GPU (`moved`) stays on its one. `laneRate`: what one worker did in this
@@ -114,14 +129,15 @@ export function depthTimeMoved({ left, lanes, moved, laneRate = null, rates }) {
  */
 export function depthNotice({ method, backend, reason, gpuOff = false, seconds, atLeast = false }) {
   const time = timeText({ seconds, atLeast })
+  const known = seconds == null ? 'no' : 'yes'
   if (backend === CPU)
     return {
       title: D('notice.cpu.title'),
       // A message's choices cannot hold a hyphen.
-      message: D('notice.cpu.message', { why: gpuOff ? 'off' : reason.replaceAll('-', '_'), method, time }),
+      message: D('notice.cpu.message', { why: gpuOff ? 'off' : reason.replaceAll('-', '_'), method, known, time }),
     }
   if (reason === REASONS.ramLimit)
-    return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, time }) }
+    return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, known, time }) }
   if (method === 'full' && seconds > DENSE_TUNING.depthLongRunS)
     return { title: D('notice.long.title'), message: D('notice.long.message', { time }) }
   return null

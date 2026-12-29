@@ -2,7 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { CPU, GPU } from '../computeDecision.js'
 import { render } from '../i18n/index.js'
 import { loadLanguage } from '../i18n/index.js'
-import { depthCrops, depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from './depthDecision.js'
+import {
+  depthCrops,
+  depthNotice,
+  depthPassBar,
+  depthTimeByRun,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from './depthDecision.js'
 
 const map = (uuid, pixels = 100, sources = 4) => ({ uuid, pixels, sources })
 const maps = [map('a'), map('b'), map('c')]
@@ -61,6 +69,8 @@ describe('depthCrops', () => {
     const { crops, depthRange } = depthCrops(view, points)
     const sizes = crops.map((r) => [r.x1 - r.x0, r.y1 - r.y0])
     expect(sizes).toEqual([
+      [32, 32],
+      [64, 64],
       [128, 128],
       [256, 256],
       [512, 512],
@@ -80,6 +90,24 @@ describe('depthTimeMoved', () => {
     ['one lane with every thread', { moved: true, lanes: 1, rates: { cpu: 40 } }, 7],
     ['nothing known', { moved: true, rates: null }, null],
   ])('%s', (_, run, seconds) => expect(depthTimeMoved({ left, lanes: 4, ...run }).seconds).toBe(seconds))
+})
+
+describe('depthTimeByRun', () => {
+  it.each([
+    // [case, the units left as the pass began, those made in 60 s, the seconds left]
+    ['Fast: the rest of the pass', { now: 1200, later: 0 }, 400, 120],
+    ['Full: and the geometric pass', { now: 1200, later: 360 }, 400, 174],
+  ])('%s', (_, left, made, seconds) => expect(depthTimeByRun({ left, made, seconds: 60 })).toBeCloseTo(seconds))
+})
+
+describe('depthPassBar', () => {
+  it('gives each pass of the matching its own stretch, one after the other', () => {
+    const first = depthPassBar('pass1', true),
+      second = depthPassBar('pass2', true)
+    expect([first.from, second.from, second.from + second.span]).toEqual([0, first.span, 1])
+    expect(second.span / first.span).toBeCloseTo(0.3)
+    expect(depthPassBar('pass1', false)).toEqual({ from: 0, span: 1 })
+  })
 })
 
 describe('depthNotice', () => {
@@ -116,6 +144,9 @@ describe('depthNotice', () => {
         ),
         depthNotice({ ...run, atLeast: true }).message,
         depthNotice({ ...run, reason: 'ram-limit' }).message,
+        // No time known.
+        depthNotice({ ...run, backend: CPU, reason: 'no-gpu', seconds: null }).message,
+        depthNotice({ ...run, reason: 'ram-limit', seconds: null }).message,
       ].map((m) => render(m, lang))
       for (const text of texts) expect(text).not.toMatch(/[{}]|depthMaps\./)
       // Each reason has words of its own.

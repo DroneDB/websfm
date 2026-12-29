@@ -17,7 +17,7 @@ const PROFILE_KEY = 'websfm.compute.machineProfile'
 export const FORCED = { gpu: GPU, cpu: CPU }
 
 // What this session measured and does not keep, in the shape of a profile: a processor that
-// passed its time limit or failed may have been held up by something else.
+// passed its time limit, gave no speed in it or failed may have been held up by something else.
 let session = null
 
 /** What is kept for `key` (readProfile), or null. A profile that cannot be read goes. */
@@ -71,13 +71,13 @@ export function knownProfile(key) {
 
 /**
  * Keep the measured rates of `step` under `key`: for this session only where a processor
- * passed its time limit or failed. → `profile` with them, and with all that this session
+ * passed its time limit, gave no speed in it or failed. → `profile` with them, and with all that this session
  * found of other steps: a step that asks for two of them (the depth methods) decides on both.
  */
 export function keepRates(key, step, rates, work, profile) {
   const rated = (profile) => withRates(profile, key, step, rates, new Date().toISOString(), work)
   let kept = null
-  if (rates.atMost || rates.failed) session = rated(session)
+  if (rates.atMost || rates.late || rates.failed) session = rated(session)
   else {
     if (session?.key === key) delete session.rates[step]
     kept = rated(loadProfile(key))

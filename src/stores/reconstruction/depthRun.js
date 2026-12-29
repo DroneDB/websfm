@@ -69,7 +69,14 @@ import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
-import { depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from '../../core/dense/depthDecision.js'
+import {
+  depthNotice,
+  depthPassBar,
+  depthTimeByRun,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
 import { roughDuration, timeFor } from '../../core/runTimes.js'
 import { backendName, madeText } from '../../core/leftGpu.js'
@@ -915,10 +922,11 @@ export function createDepthRun({
         })
       const { now, later } = unitsLeft()
       const timeOfRun = timeFor(choice.rates, choice.backend === GPU ? 'gpu' : 'cpu', now + later)
-      if (matches && timeOfRun.seconds != null)
+      if (matches)
         log(
-          `Depth maps: estimated time of matching ${timeOfRun.atLeast ? 'at least' : 'about'} ` +
-            render(roughDuration(timeOfRun.seconds)),
+          timeOfRun.seconds == null
+            ? 'Depth maps: the time of matching is not known yet; it is told once the first maps are made'
+            : `Depth maps: estimated time of matching about ${render(roughDuration(timeOfRun.seconds))}`,
           'info',
           'Dense',
         )
@@ -1195,10 +1203,17 @@ export function createDepthRun({
       // saved, nor those of photos that do not see the Region.
       const remaining = (saved) => mapsToMake(inputImages, seeing, saved)
       // A continued run's progress counts the maps already saved.
-      const offset = (before) =>
-        before
-          ? (d, t, lbl, f) => onProgress?.(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
-          : onProgress
+      const offset = (before, cb) =>
+        before && cb
+          ? (d, t, lbl, f) => cb(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
+          : cb
+      // The bar never goes back, so each pass has its own stretch of the matching's part of it,
+      // which ends at `loopShare` (core/dense/depthDecision.js depthPassBar). Without it the
+      // geometric pass counted from 0 again, and no time left was shown in it.
+      const inPass = (phase, loopShare = 1) => {
+        const { from, span } = depthPassBar(phase, !!run && settings.geomPass && nMaps > 1)
+        return onProgress && ((d, t, lbl, f) => onProgress(d, t, lbl, f == null ? f : loopShare * from + f * span))
+      }
       if (continues) {
         const n = journal.phase === 'pass1' ? journal.done.length : nMaps
         log(
@@ -1214,6 +1229,7 @@ export function createDepthRun({
       // One pass over the maps `refs` (null: every photo's), in more than one part where the
       // run goes back to the GPU in it, each part on what the run has by then.
       const runPass = async (phase, refs, onMap, extra = {}) => {
+        const report = inPass(phase, pass1.loopShare || 1)
         const parts = []
         for (let rest = refs; ;) {
           await takeGpu()
@@ -1226,7 +1242,7 @@ export function createDepthRun({
             inputImages,
             sparse,
             { ...settings, region, gpu, streamMaps: !!run },
-            withPhase(offset(nMaps - (rest?.length ?? nMaps)), phase),
+            withPhase(offset(nMaps - (rest?.length ?? nMaps), report), phase),
             onMap,
             { ...extra, leftGpu: left, ...(waiting && { awaitGpu: true }), ...(rest ? { refs: rest } : {}) },
             gpuEvents,
@@ -1238,6 +1254,26 @@ export function createDepthRun({
           rest = part.rest
         }
       }
+      // The time left by the run's own maps, told once, in place of the one before the start:
+      // after a map of each worker that runs side by side.
+      const leftAtStart = unitsLeft()
+      const unitsOfMap = new Map(mapSizes.map((m) => [m.uuid, m.pixels * m.sources]))
+      const lanes = onGpu ? 1 : lanesOf(settings)
+      const tStart = performance.now()
+      let timed = { maps: 0, units: 0 }
+      const tellTimeLeft = (uuid) => {
+        timed = { maps: timed.maps + 1, units: timed.units + (unitsOfMap.get(uuid) ?? 0) }
+        // A run that left the GPU has told its own time (stores/leftGpu.js).
+        if (timed.maps !== lanes || left || !(timed.units > 0 && timed.units < leftAtStart.now)) return
+        const seconds = (performance.now() - tStart) / 1000
+        const rest = depthTimeByRun({ left: leftAtStart, made: timed.units, seconds })
+        log(
+          `Depth maps: about ${render(roughDuration(rest))} of matching left, by the ` +
+            `${pluralize(timed.maps, 'map')} made so far (${seconds.toLocaleString('en', { maximumSignificantDigits: 3 })} s)`,
+          'info',
+          'Dense',
+        )
+      }
       if (!reached('pass1') && (!refs1 || refs1.length)) {
         pass1 = await runPass(
           'pass1',
@@ -1245,6 +1281,7 @@ export function createDepthRun({
           run
             ? (m, ack) => {
                 takePreview(m)
+                tellTimeLeft(m.uuid)
                 const { gpu } = m // not `m`: the write must not keep the map's planes
                 run.add(m, (meta) => saved(meta, gpu)).finally(ack)
               }

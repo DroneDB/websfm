@@ -101,7 +101,7 @@ test('Sparse Model, Depth Maps, Dense Cloud and DEM run from their dialogs with 
   // Without a GPU the maps run on the processor: the run says why, the method and the
   // time, and waits for Start.
   const start = page.getByRole('dialog', { name: 'Depth maps will run on the processor' })
-  await expect(start).toContainText(/offers no graphics card.*Method: Fast\. Estimated time: (about|at least) /, {
+  await expect(start).toContainText(/offers no graphics card.*Method: Fast\. Estimated time: about /, {
     timeout: 120_000,
   })
   await start.getByRole('button', { name: 'Start' }).click()

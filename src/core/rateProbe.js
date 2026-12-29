@@ -41,20 +41,72 @@ export async function timeUnit(unit, { clock = () => performance.now(), limitMs,
 }
 
 /**
- * Runs the unit of growing sizes while a run of it takes less than `minMs`, so a small
- * unit is not timed by its overhead. `unitAt(size)` → the unit; `sizes` ascending. The limit
- * is for all of them together. → timeUnit's result, with the `size` it is for and the time
- * that was left for it (`limitMs`).
+ * The speed of a unit from what its time grows by from one size to a larger one, so that what
+ * every call costs whatever its size (uploads, allocations, waits) is no part of it.
+ * `unitAt(size)` → the unit; `sizes`: ascending, [{ size, units }], the last one a whole piece
+ * of the run's work, whose time counts as it is.
+ *
+ * The first size runs once more before the others, untimed and outside the limit: that call
+ * starts the program on its processor, which the run would otherwise pay at its first unit.
+ * The limit holds the timed calls together. They end once a call took `minMs` and its time
+ * grew by `minShare` of it or more (below that the fixed cost hides the growth), or before a
+ * call that would not fit in the time left.
+ *
+ * → { done, failed, ms, units, warmMs, samples }: `done`: `units` take `ms`, what the last
+ * pair of sizes differ by. Without `done` and `failed` the speed could not be told in the
+ * time: `units` and `ms` are those of the call that did not end, 0 where each one did.
+ * `samples`: the timed calls that ended, [{ size, units, ms }].
  */
-export async function timeGrowing(unitAt, sizes, { minMs = 1000, ...options } = {}) {
-  let limitMs = limitOf(options.limitMs),
-    result
-  for (const size of sizes) {
-    result = { ...(await timeUnit(unitAt(size), { ...options, limitMs })), size, limitMs }
-    limitMs -= result.ms
-    if (!result.done || result.ms >= minMs || limitMs <= 0) break
+export async function timeSizes(unitAt, sizes, { minMs = 1000, minShare = 0.2, ...options } = {}) {
+  const { clock = () => performance.now() } = options
+  const samples = []
+  let speed = null, // { units, ms }
+    cut = { units: 0, ms: 0 }
+  const t0 = clock()
+  let warmMs = 0
+  const result = (failed = null) => ({ done: !failed && !!speed, failed, ...(speed ?? cut), warmMs, samples })
+  try {
+    await unitAt(sizes[0].size)(() => {})
+  } catch (err) {
+    return result(err?.message ?? String(err))
   }
-  return result
+  warmMs = clock() - t0
+  let left = limitOf(options.limitMs)
+  // What a size is expected to take: the time grows on as between the last two. After one
+  // size alone nothing says how much of it is fixed: twice its time.
+  const expected = ({ units }) => {
+    const last = samples.at(-1),
+      before = samples.at(-2)
+    if (!before) return 2 * (last?.ms ?? 0)
+    return last.ms + (Math.max(0, last.ms - before.ms) / (last.units - before.units)) * (units - last.units)
+  }
+  const fits = (k) => k < sizes.length && expected(sizes[k]) <= left
+  for (let k = 0; fits(k);) {
+    const { size, units } = sizes[k]
+    const t = await timeUnit(unitAt(size), { ...options, limitMs: left })
+    if (t.failed != null) return result(t.failed)
+    if (!t.done) {
+      cut = { units, ms: left }
+      break
+    }
+    const last = samples.at(-1)
+    left -= t.ms
+    samples.push({ size, units, ms: t.ms })
+    if (k === sizes.length - 1) {
+      speed = { units, ms: t.ms }
+      break
+    }
+    if (last) {
+      // The latest pair says: where the time barely grew, an earlier one was scatter.
+      const ms = t.ms - last.ms
+      speed = ms > 0 && ms >= minShare * t.ms ? { units: units - last.units, ms } : null
+      if (speed && t.ms >= minMs) break
+    }
+    // Where the time barely grew, a call is mostly its fixed cost: the size after the next
+    // shows more of the rest.
+    k += last && !speed && fits(k + 2) ? 2 : 1
+  }
+  return result()
 }
 
 /**
@@ -102,17 +154,25 @@ export function rateOfChecks({ checks, answers, lanes, minMs, minAnswers, minSpa
   return { gpu: flow.rate > alone.rate ? flow : alone, cpu }
 }
 
-/** { gpu, cpu } of rateOf → the machine profile's entry of a step. `failed` = { gpu }: why
- *  the GPU could not do its unit. */
+/**
+ * { gpu, cpu } of rateOf → the machine profile's entry of a step. `failed` = { gpu }: why the
+ * GPU could not do its unit. A side may give `late` in place of `atMost`, where its speed
+ * could not be told in the time (timeSizes): the units a second that it did not reach on the
+ * call that did not end, Infinity where no call was cut short. No time is told from it.
+ */
 export function rateEntry({ gpu, cpu, failed = null }) {
   const rateOr = (r) => (r?.rate > 0 ? r.rate : null) // 0: nothing was measured
-  const atMost = {}
-  if (gpu?.atMost) atMost.gpu = gpu.atMost
-  if (cpu?.atMost) atMost.cpu = cpu.atMost
+  const bounds = (key) => {
+    const of = {}
+    if (gpu?.[key]) of.gpu = gpu[key]
+    if (cpu?.[key]) of.cpu = cpu[key]
+    return Object.keys(of).length ? { [key]: of } : {}
+  }
   return {
     gpu: rateOr(gpu),
     cpu: rateOr(cpu),
-    ...(Object.keys(atMost).length && { atMost }),
+    ...bounds('atMost'),
+    ...bounds('late'),
     ...(failed && { failed }),
   }
 }

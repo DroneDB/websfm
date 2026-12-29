@@ -63,37 +63,43 @@ const measure = async (costMs, pos = FEW) => {
 beforeEach(() => vi.spyOn(performance, 'now').mockImplementation(() => at.now))
 afterEach(() => vi.restoreAllMocks())
 
+// The photo is 1600×1200, two levels of the pyramid: at one iteration 1.5 sweeps a pixel where a
+// crop has 1, so a pixel of a crop counts as 1/1.5 of a pixel of the map.
+const speedOf = ({ units, ms }) => (units / ms) * 1.5
+const sides = (...list) => list.map((s) => `${s}×${s}`)
+
 describe('measureDepthMaps', () => {
-  it('starts on a small crop where the photo has few points, and grows it', async () => {
-    const got = await measure((px) => px / 200)
-    // The first size twice: once to warm up.
-    expect(at.calls).toEqual(['128×128', '128×128', '256×256', '512×512'])
-    expect(got).toMatchObject({ done: true, failed: null, units: 512 * 512 })
-  })
-
   it.each([
-    // [case, the time of a call of that many pixels, the calls, the pixels and the time they are a bound for]
-    ['in its warm-up, with no other call', () => 11_000, ['128×128'], [128 * 128, 10_000]],
+    // [case, the time of a call of that many pixels (the n-th call), the sides of the calls]
     [
-      // The whole photo has two levels: the first one passes the limit, the other never starts.
-      'inside a map, before its next level',
-      (px) => (px === 800 * 600 ? 20_000 : 10),
-      ['128×128', '128×128', '256×256', '512×512', '1024×1024', '800×600'],
-      [W * H, 9950],
+      'starts on a small crop where the photo has few points, and grows it',
+      (px) => px / 200,
+      [32, 32, 64, 128, 256, 512],
     ],
-  ])('ends a measurement over its limit %s', async (_, costMs, calls, [units, limitMs]) => {
+    ['takes no fixed cost of a call for the speed', (px) => 700 + px / 200, [32, 32, 64, 256]],
+    [
+      'takes no time of the first call, however long',
+      (px, n) => (n === 1 ? 30_000 : px / 200),
+      [32, 32, 64, 128, 256, 512],
+    ],
+  ])('%s', async (_, costMs, calls) => {
     const got = await measure(costMs)
-    expect(at.calls).toEqual(calls)
-    expect(got).toMatchObject({ done: false, failed: null, units, limitMs })
+    expect(at.calls).toEqual(sides(...calls))
+    expect(got).toMatchObject({ done: true, failed: null })
+    expect(speedOf(got)).toBeCloseTo(200)
+    expect(got.samples.map((s) => `${s.width}×${s.height}`)).toEqual(sides(...calls.slice(1)))
   })
 
-  it('takes a warm-up of more than half the limit as the measurement', async () => {
-    const got = await measure(() => 6000)
-    expect(at.calls).toEqual(['128×128'])
-    expect(got).toMatchObject({ ms: 6000, done: true, units: 128 * 128 })
+  it('tells no speed where a call does not end inside a map, before its next level', async () => {
+    // The whole photo has two levels: the first one passes the limit, the other never starts.
+    const got = await measure((px) => (px === 800 * 600 ? 20_000 : 10))
+    expect(at.calls).toEqual([...sides(32, 32, 64, 256, 1024), '800×600'])
+    // The pairs before it differ by nothing: the fixed cost hides the growth.
+    expect(got).toMatchObject({ done: false, failed: null })
+    expect(got.units).toBeCloseTo(W * H)
   })
 
-  it('tells the error of a call that fails after its warm-up too', async () => {
+  it('tells the error of a call that fails', async () => {
     const got = await measure(() => {
       throw new Error('out of memory')
     })

@@ -89,13 +89,15 @@ export default {
       title: 'Depth maps will run on the processor',
       message:
         '{why, select, off {The graphics card is turned off (Settings, Compute tab).} no_gpu {This browser offers no graphics card to compute on.} gpu_too_small {The graphics card is too small for these maps.} gpu_failed {The graphics card gave an error when it was tried.} cpu_faster {The processor is faster than this graphics card for these maps.} equal_rates {The processor is as fast as this graphics card for these maps.} ram_limit {The completed maps are too large for the graphics card.} only_rate {The graphics card did not finish a small test in the time limit.} forced {The processor was chosen in Debug, Flags.} other {The graphics card cannot compute these maps.}} ' +
-        'Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.' +
+        'Method: {method, select, full {Full} other {Fast}}. ' +
+        '{known, select, yes {Estimated time: {time}.} other {The time left is shown after the first maps.}}' +
         '{method, select, full {} other { For the Full method, which takes much longer on the processor, set Method to Full in Build Depth Maps.}}',
     },
     onlyGpu: {
       title: 'Depth maps go on on the graphics card',
       message:
-        'The completed maps are too large for the processor in this memory budget. Method: {method, select, full {Full} other {Fast}}. Estimated time: {time}.',
+        'The completed maps are too large for the processor in this memory budget. Method: {method, select, full {Full} other {Fast}}. ' +
+        '{known, select, yes {Estimated time: {time}.} other {The time left is shown after the first maps.}}',
     },
     long: {
       title: 'Depth maps will take a long time',

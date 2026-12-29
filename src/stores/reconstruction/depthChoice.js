@@ -15,6 +15,20 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
 
+// What the log says of a measurement: the speed, or that the time gave none, and what was
+// timed for it.
+function measuredText(method, processor, rate, { samples = [], warmMs = 0 }) {
+  const n = (v, digits = 3) => v.toLocaleString('en', { maximumSignificantDigits: digits })
+  const calls = samples.map((s) => `${n(s.width, 5)}×${n(s.height, 5)} px in ${n(s.ms / 1000, 2)} s`).join(', ')
+  const what = `the ${method === 'full' ? 'Full' : 'Fast'} method on the ${processor}`
+  return (
+    (rate
+      ? `Depth maps: measured ${what}: ${n(rate / 1e6)} million pixel-views a second`
+      : `Depth maps: the speed of ${what} could not be told in the time limit, so no time is told before the first maps`) +
+    ` (first call ${n(warmMs / 1000, 2)} s, not counted; then ${calls || 'no call that ended'})`
+  )
+}
+
 /**
  * @param {object} o
  * @param {string} o.selected   Depth Maps ▸ Method: 'auto' | 'full' | 'fast'
@@ -22,9 +36,9 @@ import { FORCED, keepRates, knownProfile, machineFor } from '../stepDecision.js'
  * @param {object} o.info       the depth worker's { engine }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
- * @param {Function} [o.measure] (method, processor, limitMs) → { ms, done, failed, units,
- *        limitMs } (`limitMs`: what of it was left for these units, where not all).
- *        Without it nothing is measured: the choice follows what the profile has.
+ * @param {Function} [o.measure] (method, processor, limitMs) → what core/rateProbe.js
+ *        timeSizes tells. Without it nothing is measured: the choice follows what the
+ *        profile has.
  * @returns {Promise<{ method, backend, reason, rates, adapter, decision }>} `rates`: what
  *        is known of the method's speed (computeDecision.js ratesFor), or null
  */
@@ -51,7 +65,7 @@ export async function chooseDepthRun({
     // method is not measured, which is not a GPU that passed its limit or failed.
     const known = (method) => {
       const r = ratesOf(method)
-      return !useGpu || r?.gpu > 0 || r?.atMost?.gpu > 0 || r?.failed?.gpu
+      return !useGpu || r?.gpu > 0 || r?.late?.gpu > 0 || r?.failed?.gpu
     }
     const rates = { ...profile?.rates }
     for (const method of ['full', 'fast']) if (!known(method)) delete rates[depthStep(method)]
@@ -61,7 +75,7 @@ export async function chooseDepthRun({
   const cpuFailed = new Set() // the methods the CPU could not be measured on
   const measureSide = async (method, side) => {
     const known = ratesOf(method)
-    if (!measure || known?.[side] > 0 || known?.atMost?.[side] > 0) return
+    if (!measure || known?.[side] > 0 || known?.late?.[side] > 0) return
     if (side === 'gpu' ? known?.failed?.gpu : cpuFailed.has(method)) return
     onMeasure?.()
     const limitMs = flags.measureLimitS * 1000
@@ -74,29 +88,29 @@ export async function chooseDepthRun({
     }
     // The CPU's lanes compute one map each.
     const parallel = side === 'cpu' ? works[method].workers : 1
-    const rate = rateOf([timed], { units: timed.units, parallel, limitMs: timed.limitMs ?? limitMs })
     const processor = side.toUpperCase()
-    if (!rate) log(`Depth maps: the ${processor} could not be measured (${timed.failed})`, 'warn', 'Dense')
-    if (!rate && side === 'cpu') return void cpuFailed.add(method)
-    const sideOf = (s) => (s === side ? rate : { rate: known?.[s] ?? null, atMost: known?.atMost?.[s] ?? null })
+    const failure = timed.failed
+    if (failure != null) log(`Depth maps: the ${processor} could not be measured (${failure})`, 'warn', 'Dense')
+    if (failure != null && side === 'cpu') return void cpuFailed.add(method)
+    // No speed in the time: no time is told from it, and the choice knows that it was tried.
+    const measured =
+      failure != null
+        ? null
+        : timed.done
+          ? rateOf([timed], { units: timed.units, parallel })
+          : { rate: null, late: timed.ms > 0 ? (parallel * timed.units * 1000) / timed.ms : Infinity }
+    const sideOf = (s) => (s === side ? measured : { rate: known?.[s] ?? null, late: known?.late?.[s] ?? null })
     // A GPU that failed is left (REASONS.gpuFailed), as in the texture step.
-    const failed = rate ? known?.failed : { gpu: timed.failed }
+    const failed = measured ? known?.failed : { gpu: failure }
     const entry = rateEntry({ gpu: sideOf('gpu'), cpu: sideOf('cpu'), failed })
     profile = keepRates(key, depthStep(method), entry, works[method], profile)
-    if (!rate) return
-    const perS = (r) => (r / 1e6).toLocaleString('en', { maximumSignificantDigits: 3 })
-    log(
-      `Depth maps: measured the ${method === 'full' ? 'Full' : 'Fast'} method on the ${processor}: ` +
-        (rate.rate ? perS(rate.rate) : `under ${perS(rate.atMost)}`) +
-        ' million pixel-views a second',
-      'info',
-      'Dense',
-    )
+    if (measured) log(measuredText(method, processor, measured.rate, timed), 'info', 'Dense')
   }
   // A GPU slow enough that the CPU could beat it.
   const slow = (method) => {
     const r = ratesOf(method)
-    if (r?.atMost?.gpu > 0) return true
+    // Without a speed, but with a call that it did not end: the CPU can be far past that.
+    if (r?.late?.gpu > 0 && r.late.gpu < Infinity) return true
     return r?.gpu > 0 && (1000 * works[method].units) / works[method].maps / r.gpu > slowGpuMs
   }
 
@@ -115,7 +129,7 @@ export async function chooseDepthRun({
   const rates = ratesOf(method)
   let reason = cause ?? decision.reason
   // A CPU that was not measured, as the GPU was certain to win.
-  if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.atMost?.cpu > 0)) reason = REASONS.gpuFaster
+  if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.late?.cpu > 0)) reason = REASONS.gpuFaster
   return { method, backend: decision.backend, reason, rates, adapter: name, decision }
 }
 

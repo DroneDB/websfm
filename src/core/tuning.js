@@ -1399,11 +1399,12 @@ export const DENSE_TUNING = {
   // stores/reconstruction/depthChoice.js.
   gpuProbeMs: 8000,
   // The first side (px) of the crop of a photo that a processor's speed on depth maps is
-  // measured on; the side doubles while a measurement takes less than a second, up to the
-  // whole map. Larger skips the quickest steps; smaller only adds some.
+  // measured on; the side doubles until a measurement takes a second, up to the whole map,
+  // and the speed is what the time grew by from the crop before. Small, so that a slow
+  // computer gets two sizes within the time limit; larger skips the quickest steps.
   //
-  // core/dense/depthDecision.js depthCrops.
-  depthMeasurePx: 128,
+  // core/dense/depthDecision.js depthCrops, core/rateProbe.js timeSizes.
+  depthMeasurePx: 32,
   // The geometric pass of the Full method, as a share of the time of the first pass, for
   // the estimate of a run's time.
   //
@@ -1936,8 +1937,18 @@ export const MEMORY_TUNING = {
 // Which processor a step runs on: the GPU or the CPU (core/computeDecision.js).
 export const COMPUTE_TUNING = {
   // How long one measurement of a processor's speed may take (seconds). A processor that
-  // does not finish its unit in it is not chosen where the other one finishes.
+  // does not finish its unit in it is not chosen where the other one finishes, except the
+  // graphics card of the depth maps (lateGpuFactor). The depth maps do not count the first
+  // call, which starts the program.
   measureLimitS: 10,
+  // A graphics card whose depth-map speed could not be told in measureLimitS keeps the depth
+  // maps, unless the processor is more than this many times as fast as what the graphics card
+  // did not reach on its unfinished call. That call holds what every call costs, so the
+  // graphics card can be faster on a whole map than it says. A smaller value leaves such a
+  // graphics card sooner.
+  //
+  // core/computeDecision.js decide.
+  lateGpuFactor: 4,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
   // is measured too, which costs a few seconds; a larger value measures less often. The mesh

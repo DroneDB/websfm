@@ -9,11 +9,13 @@
 //
 // A rate is in units each second, with the threads the step really uses; null for a
 // processor that did not finish its unit in the time limit, and then `atMost` holds the
-// rate it stayed under. `workers` and `unitCost` say what it was measured with: how many
+// rate it stayed under. The depth maps tell no time from such a limit: their entry has `late`
+// ({ gpu, cpu }) in place of `atMost` (rateProbe.js rateEntry). `workers` and `unitCost` say what it was measured with: how many
 // workers, and what one unit costs each processor, in numbers that only compare with those
 // of other work of the step. An entry holds for work near that (workDistance); `others` are
 // the entries of other work, the newest first, so that projects of two sizes in turn are
-// each measured once. `failed` ({ gpu }: the cause) is only in what a session remembers.
+// each measured once. `late` and `failed` ({ gpu }: the cause) are only in what a session
+// remembers.
 // `chosen`, for a step whose work keeps its processor (computeDecision.js `keepsChoice`): what
 // each work last ran on, the newest first. It outlives the rates, which go with the build of
 // the engine and the browser, and a change of the adapter, so that a new measurement is

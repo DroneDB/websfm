@@ -2361,24 +2361,34 @@ the median of the highest group holding at least 10 % of its points and at least
 2017). On a continuous surface there is one group, so a slope or a flat takes its median.
 Then two repairs of the grid, whose thresholds count in cells (so a model without a scale
 behaves the same). Neither goes by size alone, for at a coarse cell a house is as few
-cells as a clump of wrong points: each cell carries the number of points of the group its
-height comes from, and whether it holds points more than 5 cells of height below it.
+cells as a clump of wrong points: each cell carries the number of **all** its points, and
+of those more than 5 cells of height below its height. All of its points, so that a cell
+an object covers in part counts as much as the ground beside it, wherever the object lies
+on the grid.
 - **Looks through.** A cell that cells within 8 stand higher than on both sides in all four
   directions, by more than 5 cells of height, takes their level (a look through a crown).
   It stays where it is a floor (an inner yard, a shaft): at least 25 such cells in the 9 × 9
-  square around it, holding as many points a cell as the highest cells around them.
+  square around it, holding at least 3/4 as many points a cell as the highest cells around
+  them.
 - **Clumps in the air.** A patch of at most 64 cells (24 a side) whose lower neighbours are
   at least 3/4 of its measured ones and half of all around it, the empty ones counted, is
-  refilled from its surroundings, twice, unless it is an object: it holds as many points a
-  cell as those lower neighbours, and no more than 3/4 of its cells have a point far below
-  them (a roof has nothing under it, a clump of wrong matches has the ground).
+  refilled from its surroundings, twice, unless it is an object: it holds at least 3/4 as
+  many points a cell as those lower neighbours, and its points far below it come, a cell,
+  to less than half of what the ground beside it holds a cell (the empty neighbours
+  counted). A roof has nothing under it and a crown lets little through, while the ground
+  under a clump in the air is seen as well as the ground beside it.
 
-So a well-measured object stays however small. What can still go is a patch of at most 64
-cells that is poorer in points than the ground around it, or that has the ground seen under
-it (0.4 × 0.4 m at 5 cm cells, 4 × 4 m at 50 cm, 8 × 8 m at 1 m, in a square patch), and
-a gap under 25 cells with higher cells on every side. Each repaired cell loses its support.
-A tiled DEM makes its blocks with a halo that covers both repairs, so it is the single grid
-bit for bit.
+So a well-measured object stays however small. What can still go: a patch of at most 64
+cells that is poorer in points than the ground around it, or under which half as much
+ground is seen as beside it (a crown that lets most shots through; a crown or post of one
+or two cells that lies across them), and a gap under 25 cells with higher cells on every
+side. Over ground sampled at about a point a cell, a clump can by chance pass for an
+object. Each repaired cell loses its support. A tiled DEM makes its blocks with a halo
+that covers both repairs, so it is the single grid bit for bit.
+
+**At Auto** (`DEM_SCENE_AUTO`), Surface aggregation is the top surface and the area below
+is filled, except in an object-capture project, which takes the median and fills no area:
+its cells hold several faces and much noise, and there is no surveyed ground.
 
 **The surveyed area** (`demArea.js`, Build DEM ▸ Fill the surveyed area, on for a DSM).
 On a coarse grid (≤ 512 cells on the dense core's longer side, reaching half its size past
@@ -2388,8 +2398,9 @@ area is the convex outline of the measured cells that are seen, its seen cells, 
 with the measured cells of the dense core, with thin spurs and small unmeasured parts
 removed and the border smoothed; it may reach past the dense core. The DEM's grid is the
 box of the area and of the dense core, at the cell size of the dense core. **Nothing
-measured in the dense core is ever left out**; outside it and the area, only a small lone
-island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
+measured in the dense core is ever left out** (its box, on a coarse cell with enough points
+or beside one: the empty corners of a site that lies askew are not of it); outside it and
+the area, only a small lone island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
 says how many cells. Every gap inside the area is filled: a gap of at least 1,024 cells whose
 rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
 is filled level there (a pond from its shore); the others take
@@ -2405,7 +2416,8 @@ it switches the area's fill off too.
 **Memory of the fill.** The empty cells are counted before the plan (a bit a cell), and the
 fill is planned as 13 bytes a cell and 40 an empty cell of the area, the survey as 100
 bytes a coarse cell. A fill nobody asked for (the area's, or the enclosed gaps of a cloud
-without one) gives way, with a notice, before the top surface gives way to the mean.
+without one) gives way, with a notice, before the top surface gives way to the mean. When
+the area's fill gives way, its box goes too: the grid is planned again on the dense core's.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.

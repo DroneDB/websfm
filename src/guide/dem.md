@@ -8,6 +8,10 @@ order: 80
 A [digital elevation model](help:digital-elevation-model) gives one height per grid
 cell. Build it from a dense cloud; the sparse cloud is enough only for a coarse preview.
 
+Cells the DEM fills rather than measures are recorded as filled (Support layer): the
+viewer says when the cursor is on one and how many there are, a profile draws them
+dashed, and volumes, exported measurements and the Quality Report give their share.
+
 ## Points
 <!-- param: points default: All points -->
 **All points** builds a surface model (DSM), roofs and canopy included. It takes the top
@@ -62,34 +66,21 @@ The number of cells on the DEM's longer side; the cell size follows. **0** (Auto
 about one point in each cell, up to 8,192 cells.
 
 ## Surface aggregation
-<!-- param: aggregate default: Top surface -->
-How the points in one cell become its height. **Top surface** takes the highest group of
-points that holds enough of them, so a tree crown seen through or the wall under a roof
-edge does not pull the cell down, and a single stray point above does not win; it then
-closes cells seen through a crown from all sides and removes small clumps of wrong points
-in the air. Both leave what the cloud measured well: an inner yard with as many points as
-the roofs around it stays low, and a small object with as many points as its
-surroundings and nothing under it stays. **Median** takes the middle height of all the points. **Max** keeps every
-highest point, wrong ones included, and on slopes takes each cell's highest corner.
-**Mean** is smooth but pulled by outliers. **Min** takes the lowest point; it is not a
-terrain model (use Points ▸ Ground only for that). A DTM and a grid of classes take the
-median in place of the top surface.
+<!-- param: aggregate default: Auto -->
+How the points in a cell become its height. **Auto** takes Top surface, or Median for an
+object capture. **Top surface** takes the highest group of points, so crowns and roof
+edges show no pits, then closes looks through crowns and removes clumps of wrong points
+in the air; what the cloud measured well stays. **Median** takes the middle height,
+**Mean** the average, **Max** and **Min** the extremes, wrong points included. A DTM and
+a grid of classes take the median for Top surface.
 
 ## Fill the surveyed area
-<!-- param: fillArea default: On -->
-For a DSM: fills every gap inside the area the photos survey, however large, from the
-heights around it. The area lies inside the outline of the points and is seen by at least
-the number of photos below, from no more than 60° off straight down; its border is
-smooth, and nothing is made up far outside it. What was measured in the dense core always
-stays, seen or not; only small lone islands further out are left out, and the log says
-how many. A large gap whose lower rim is level, a
-pond or a lake, is filled level from its shore. Filled cells are recorded as filled
-(Support layer): the viewer says when the cursor is on one and how many there are, a
-profile draws them dashed, and a volume, an exported measurement and the Quality Report
-give their share. When the fill does not fit in the memory budget it is dropped, with a
-notice. Without cameras (an imported cloud),
-and for photos that do not look down on the site, only the gaps the points surround are
-filled.
+<!-- param: fillArea default: Auto -->
+For a DSM: fills every gap inside the area the photos survey, from the heights around it.
+**Auto** is on, and off for an object capture. The area lies inside the outline of the
+points, seen from above by enough photos; what was measured in the dense core stays. A
+large level gap, such as a pond, is filled from its shore. Without cameras, only enclosed
+gaps are filled. A fill that does not fit in memory is dropped, with a notice.
 
 ## Seen by at least (photos)
 <!-- param: fillViews default: 2 -->

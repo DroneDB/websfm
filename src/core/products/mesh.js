@@ -711,7 +711,8 @@ export function stitchMeshTiles(share, results, onLog = () => {}) {
       `${seams.added.toLocaleString('en')} triangles` +
       (seams.left ? ` (${seams.left.toLocaleString('en')} left open, which only a fold would close)` : '') +
       `; ${seams.openSeamEdges.toLocaleString('en')} of ${seams.seamEdges.toLocaleString('en')} seam edges open ` +
-      `(${(100 * openShare).toFixed(2)} %: the surface's own borders where they cross a seam)` +
+      `(${(100 * openShare).toFixed(2)} %: borders and holes of the surface where they cross a seam, and ` +
+      'openings no triangle closes without a fold)' +
       (medianSupport ? `; trimmed against the scene's median support ${fmt(medianSupport)}` : ''),
     'info',
     'Products',

@@ -132,26 +132,21 @@ describe('the memory plan of a mesh', () => {
     const lower = [{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 2, asked: DEPTH } }]
     const open = { trim: 'off' }
 
+    // How far such a surface goes shows only when it is taken out, and a solve that may
+    // pass 12 GiB of heap is not started, however much the step has.
     it.each([
       ['alone', {}],
       ['but a distance trim, however wide', { distanceTrim: 1000 }],
-    ])('%s: tries the depth asked where the step has room for all that a solver’s heap can be', async (_name, more) => {
+    ])('%s: is planned by the most it can take, though the step has all that a heap can be', async (_name, more) => {
       const { plan, changes } = await prepare({ stepBytes: 17 * GiB, ...open, ...more })
-      expect(plan).toMatchObject({ depth: DEPTH, tried: true, solveBytes: 16 * GiB, task: { whole: true } })
-      expect(changes).toEqual([])
-    })
-
-    it('is a lower depth after that stopped, by the most it can take, said once', async () => {
-      const ops = makeMeshOps()
-      await prepare({ stepBytes: 17 * GiB, ...open }, {}, ops)
-      const { plan, changes } = await prepare({}, { dense: undefined, settings: undefined, worstCase: true }, ops)
-      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false, task: { whole: true } })
+      expect(plan).toMatchObject({ depth: DEPTH - 2, task: { whole: true } })
+      expect(plan.solveBytes).toBeLessThanOrEqual(12 * GiB)
       expect(changes).toMatchObject(lower)
     })
 
     it('is a lower depth at once where the step has less', async () => {
       const { plan, changes } = await prepare({ stepBytes: 16 * GiB, ...open })
-      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false, task: { whole: true } })
+      expect(plan).toMatchObject({ depth: DEPTH - 2, task: { whole: true } })
       expect(changes).toMatchObject(lower)
     })
 
@@ -162,14 +157,14 @@ describe('the memory plan of a mesh', () => {
         depth: DEPTH - 2,
         tileHeapBytes: 8 * GiB,
       })
-      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false })
+      expect(plan).toMatchObject({ depth: DEPTH - 2 })
       expect(plan.heldBytes + plan.solveBytes).toBeLessThanOrEqual(4.55 * GiB)
       expect(changes).toMatchObject([{ key: 'memory.change.meshTiles' }])
     })
 
     it('tries no depth but the one asked, and nothing that does not fit without that surface', async () => {
       const { plan, changes } = await prepare({ stepBytes: 17 * GiB, ...open, depth: DEPTH + 1, minLeafSpacings: 0.1 })
-      expect(plan).toMatchObject({ depth: DEPTH - 2, tried: false })
+      expect(plan).toMatchObject({ depth: DEPTH - 2 })
       expect(changes).toMatchObject([{ key: 'memory.change.meshDepth' }])
     })
   })

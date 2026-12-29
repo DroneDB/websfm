@@ -12,7 +12,7 @@ import { closeSeamSlits } from './meshSeams.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
-import { HEAP32_BYTES, MOST64_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { HEAP32_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -764,8 +764,7 @@ export function solveMesh(dense, ctx, poissonFn, onLog = () => {}) {
 // generateMesh's input conditioning (steps 1–5 above) and its plan: the solve's arguments,
 // the scene's leaf grid and, when one solve would not fit, the tiles. "Fit" is by
 // `settings.oneSolveBytes` and by all the step may take, `stepBytes`, of which the input
-// takes `inputBytes`; `memory64`: there is a 64-bit solver; `worstCase`: no solve is tried
-// that its largest estimate does not fit. Returns the context wholeTask /
+// takes `inputBytes`; `memory64`: there is a 64-bit solver. Returns the context wholeTask /
 // tileShare and completeMesh read.
 export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   if (!dense || !dense.pos || !(dense.count > 0)) throw new Error('generateMesh: empty dense cloud')
@@ -969,18 +968,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const bytesFor = (l) => solverFor(l, cfg.memory64, trims).bytes
   const oneBytes = bytesFor(load)
   const oneSolveBytes = Math.min(cfg.oneSolveBytes, roomBytes)
-  // How far a surface goes on past its samples shows only when it is taken out: 23 to 395
-  // cells where 400 are planned. With room for all that a heap can grow to, the solve is
-  // tried, where it fits without that surface.
-  const tried =
-    trims.open &&
-    !cfg.worstCase &&
-    !!cfg.memory64 &&
-    oneBytes > oneSolveBytes &&
-    roomBytes >= MOST64_BYTES &&
-    poissonHeapBytes(load, 64) <= oneSolveBytes
   const tiling =
-    cfg.tiles === 'off' || tried
+    cfg.tiles === 'off'
       ? null
       : planMeshTiles(sub.pos, grid, octree, {
           bytesFor,
@@ -994,7 +983,6 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   // 32-bit heap have room for it, and changes nothing else of the plan.
   const threadBytes =
     !tiling &&
-    !tried &&
     solverFor(load, cfg.memory64, trims).bits === 32 &&
     oneBytes + (cfg.threadBytes ?? 0) <= Math.min(oneSolveBytes, HEAP32_BYTES)
       ? (cfg.threadBytes ?? 0)
@@ -1022,9 +1010,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiling,
     // The memory plan: the largest solve and whether the step holds it, what one solve over
     // the whole would take, and whether only the step's memory made it tiles.
-    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : tried ? MOST64_BYTES : oneBytes + threadBytes,
-    fits: !!tiling || tried || oneBytes <= oneSolveBytes,
-    tried,
+    solveBytes: tiling ? Math.max(...tiling.tiles.map((t) => t.bytes)) : oneBytes + threadBytes,
+    fits: !!tiling || oneBytes <= oneSolveBytes,
     wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),
     // What the threads of a tile solved alone take beside it (a whole solve's are in
     // `solveBytes`).

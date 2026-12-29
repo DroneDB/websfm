@@ -153,9 +153,8 @@ export function makeMeshOps() {
   // another more than MESH_TUNING.maxSolveTurns times, as `settings.workingBytes` holds them
   // side by side (the simplified mesh keeps its size).
   // What changes the result is said before the solve. `maxSolveBytes`: the most of any
-  // solve, where a larger one ran out of memory against its plan. `worstCase`: the depth
-  // asked is not tried where it may not fit (core/products/mesh.js prepareMesh).
-  function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity, worstCase = false } = {}) {
+  // solve, where a larger one ran out of memory against its plan.
+  function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity } = {}) {
     const log = (m, l, c) => emit('log', [m, l, c])
     const need = [] // of each depth tried
     const at = (change) => () => {
@@ -165,7 +164,6 @@ export function makeMeshOps() {
         oneSolveBytes: Math.min(HEAP64_BYTES, MESH_TUNING.largestSolveBytes, maxSolveBytes),
         threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
-        worstCase: worstCase || !!change.planDepth,
         ...change,
       }
       const ctx = prepareMesh(dense, own, log)
@@ -221,8 +219,7 @@ export function makeMeshOps() {
     }
     emit('progress', [0, 1, msg('progress.label.poisson')])
     const t0 = performance.now()
-    // Nothing is tried: after a trap this worker has no 64-bit build to go on with.
-    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { worstCase: true })
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit)
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
     const { solved } = ctx.tiling
       ? { solved: null }
@@ -259,20 +256,19 @@ export function makeMeshOps() {
   // tileTask), and their memory: { depth, solveBytes (the largest solve), heldBytes (beside
   // the solves) }. meshTile runs a task anywhere, meshFinish makes the mesh here. A solve is
   // never run here: its heap keeps its largest size for as long as its worker lives.
-  // `{ runId, maxSolveBytes, worstCase }` alone prepares a held run again, in smaller solves;
-  // `tried`: the solve is started though it may not fit.
+  // `{ runId, maxSolveBytes }` alone prepares a held run again, in smaller solves.
   const runs = new Map()
   async function meshPrepare([input], { emit }) {
     const wasm64 = await ensureSolvers()
-    const { runId, maxSolveBytes, worstCase } = input
+    const { runId, maxSolveBytes } = input
     const { dense, settings = {}, t0 = performance.now() } = runs.get(runId) ?? input
     if (!dense?.pos || !(dense.count > 0)) throw new Error('meshPrepare: empty dense cloud')
-    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { maxSolveBytes, worstCase })
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { maxSolveBytes })
     const share = ctx.tiling ? tileShare(ctx, (m, l, c) => emit('log', [m, l, c])) : null
     runs.clear() // one mesh run at a time; a cancelled one's context goes
     runs.set(runId, { dense, settings, ctx, share, t0 })
-    const { solveBytes, heldBytes, tried, tileThreadBytes } = ctx
-    const plan = { depth: ctx.depth, solveBytes, heldBytes, tried, tileThreadBytes }
+    const { solveBytes, heldBytes, tileThreadBytes } = ctx
+    const plan = { depth: ctx.depth, solveBytes, heldBytes, tileThreadBytes }
     if (share) return { result: { ...plan, share }, transfer: [] }
     const task = wholeTask(ctx)
     // The samples' normals are the input's own where nothing was thinned: those stay.

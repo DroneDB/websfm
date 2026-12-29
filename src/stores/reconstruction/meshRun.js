@@ -357,12 +357,11 @@ export function createMeshRun({
       } catch (err) {
         // A solve that ran out of memory against its plan, and nothing larger is free: the
         // mesh is made of solves of half that size, in tiles or else at a lower octree
-        // depth, which the plan says. One that was only tried is planned by what it can take
-        // at most.
+        // depth, which the plan says.
         const need = solveMemoryNeed(err)
         if (!need) throw err
         onLog(`Mesh: a solve needs ${formatBytes(need.needBytes)}, more than it can get: planning smaller ones`, 'warn')
-        prep = await prepare({ worstCase: true, ...(prep.tried ? {} : { maxSolveBytes: prep.solveBytes / 2 }) }, [])
+        prep = await prepare({ maxSolveBytes: prep.solveBytes / 2 }, [])
       }
     }
     // The solver workers' heaps stay at their largest solve while they live: give them up

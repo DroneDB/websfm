@@ -2520,8 +2520,7 @@ cleanup below is part of the method.
   the solver allocates in several arrangements of the small blocks and takes the largest
   heap. Without the support trim the surface goes on to the edge of the octree, at most about
   400·4^d cells, whose tables can take more than the matrix. How far shows only when it is
-  taken out, so where the step has room for all that the Memory64 heap can grow to, a solve
-  that fits without that surface is tried, and planned by the most it can take if it stops. The
+  taken out, so such a solve is planned by that most: in tiles, or at a lower depth. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than

@@ -273,27 +273,6 @@ describe('Build Mesh over the pool', () => {
     const { deps, run } = setup()
     await run.generateMesh({ ...budget(10), memCapacityBytes: 10 * GiB })
     expect(pool.inputs.map((i) => i.maxSolveBytes)).toEqual([undefined, 2.5 * GiB])
-    expect(pool.inputs[1].worstCase).toBe(true)
-    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
-  })
-})
-
-describe('a solve that was tried', () => {
-  it('is planned by its worst case once it stopped, on a fresh worker', async () => {
-    pool.prepare = ({ worstCase }) =>
-      worstCase
-        ? { depth: 7, solveBytes: 4 * GiB, heldBytes: GiB, task }
-        : { depth: 8, solveBytes: 16 * GiB, heldBytes: GiB, task, tried: true }
-    pool.solve = ({ roomBytes }) => {
-      if (roomBytes === 16 * GiB) throw outOf(0, 16 * GiB)
-      return { solved: {} }
-    }
-    const { deps, run } = setup()
-    await run.generateMesh({ ...budget(24), memCapacityBytes: 24 * GiB })
-    expect(pool.inputs.map(({ worstCase, maxSolveBytes }) => [worstCase, maxSolveBytes])).toEqual([
-      [undefined, undefined],
-      [true, undefined],
-    ])
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })

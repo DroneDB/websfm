@@ -663,7 +663,10 @@ node scripts/bench/inputs/make.mjs aukerman --build <build> --version 1
 node scripts/bench/inputs/verify.mjs aukerman                                  # or --version, --stage, --build
 ```
 
-The sets are in `inputs/sets.json`; `all` names Aukerman, Waterbury, Wietrznia, Conch and Zoo.
+The sets are in `inputs/sets.json`; `all` names Brighton, Sheffield 3, Aukerman, Waterbury,
+Wietrznia, Conch and Zoo. The first two are small (18 and 32 photos of 12 MP or less): try a
+change on them first. They show an error, another digest or a hole in minutes, but have no
+measured truth.
 `make` first tries the run with the exports on 20 photos, and stops there if a stage gives no
 digest or a project holds what its stage must make. It then runs the complete chain once
 without stopping and once with a project export before each stage, and publishes only when
@@ -676,9 +679,9 @@ fails, the exports stay in the folder of the runs and no input of that version i
 opened project holds. It takes one version of the whole set, the highest that any stage has or
 `--version`. An input that is missing or cannot be read is a failed check and the other stages
 are still run. Its `verify.json`, in
-the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
-several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
-1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless
+the folder of its runs, lists every check, and a set of which nothing was checked fails. When no
+set read its DEM from the octree (a dense cloud past 1 GiB of staged points), it says so: that
+path was then not run. `--extra <config.json>` adds bench keys to the runs (headless
 Chrome's arguments, say).
 
 `aukerman50-keep10` is a set of its own: the first 50 photos of Aukerman with 40 depth maps

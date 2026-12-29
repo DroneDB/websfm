@@ -540,6 +540,14 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
       }
       return out
     },
+    // 1 for a cell that no measured point fell into (`add`'s `filled`), in the order of
+    // finalizeFlat.
+    finalizeMarks() {
+      const out = shareableArray(Uint8Array, n - removed)
+      let o = 0
+      for (let s = 0; s < n; s++) if (cnt[s] !== 0) out[o++] = cnt[s] & MEASURED ? 0 : 1
+      return out
+    },
     // Averaged, renormalized world-space normals as a flat Float32Array(3N) — the
     // Poisson solver's oriented-normal input. Cells whose contributors cancelled to
     // a near-zero vector (disagreeing views) fall back to (0,0,1); count returned.

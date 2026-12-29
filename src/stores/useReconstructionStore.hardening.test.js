@@ -1178,12 +1178,39 @@ describe('saved depth maps whose files are gone', () => {
     expect(notices().map((t) => t.detail.key)).toEqual(['depthMaps.notice.unknown.message'])
   })
 
-  it('tells the time left by the maps of each pass, also in a run of few', async () => {
+  // A model of these photos, side by side.
+  const photos = (ids) => {
+    useImagesStore().images = ids.map((uuid) => ({
+      id: uuid,
+      uuid,
+      name: `${uuid}.jpg`,
+      url: `blob:${uuid}`,
+      meta: { width: 100, height: 100 },
+    }))
+    store.clouds = [
+      {
+        ...store.clouds[0],
+        cameras: new Map(ids.map((uuid, x) => [uuid, { ...structuredClone(pose), t: [-x, 0, 0] }])),
+        points: SparsePoints.fromRecords([{ x: 0, y: 0, z: 5, views: ids.map((uuid) => [uuid, 0]) }]),
+      },
+    ]
+  }
+  const sixteen = [...'abcdefghijklmnop']
+
+  it('tells the time left by the maps of each pass, once four of them are timed', async () => {
+    photos(sixteen)
     clocked(() => 10)
     const told = timesLeft()
     await store.computeDepthMaps(full)
-    // Of 3 maps: after the second, one and 0.9 of the geometric pass; then in that pass one.
-    expect(told()).toEqual(['20 s', '10 s'])
+    // After 5 and 11 maps of the first pass, with the second still to come; 5 of the second.
+    expect(told()).toEqual(['3 min', '2 min', '2 min'])
+  })
+
+  it('tells none in a run too short to time four maps', async () => {
+    clocked(() => 10)
+    const told = timesLeft()
+    await store.computeDepthMaps(full)
+    expect(told()).toEqual([])
   })
 
   it('takes the geometric pass in a later run as it went on this computer', async () => {
@@ -1194,12 +1221,13 @@ describe('saved depth maps whose files are gone', () => {
       // The adapter that the GPU's memory is kept under, so that both keep one profile.
       vi.spyOn(adapters, 'requestGpuAdapter').mockResolvedValue({ info: { vendor: 'v', architecture: 'a' } }),
     )
+    photos(sixteen)
     clocked(() => (inputs.at(-1).geomFrom ? 2 : 10))
     const told = timesLeft()
     await store.computeDepthMaps(full)
     await store.computeDepthMaps({ ...full, keepMaps: false })
-    // After the second map of 3: 1 map and the geometric pass, 0.3 of the first at first, then 0.2.
-    expect(told()).toEqual(['20 s', '5 s', '15 s', '5 s'])
+    // The geometric pass still to come: 0.3 of the first at first, then 0.2.
+    expect(told()).toEqual(['3 min', '2 min', '20 s', '2 min', '1 min', '20 s'])
   })
 
   it('names each pass of a Full run to the progress bar, which never goes back', async () => {
@@ -1434,14 +1462,15 @@ describe('saved depth maps whose files are gone', () => {
       expect(store.depthMapCount).toBe(8)
     })
 
-    it('times the maps of the GPU alone once it is back on it', async () => {
+    it('times each processor by its own maps where the run leaves the GPU and goes back', async () => {
+      photos(sixteen)
       lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
-      gives = () => made.length >= 3
+      gives = () => made.length >= 9
       clocked((map) => (map.gpu ? 10 : 100))
       const told = timesLeft()
       await store.computeDepthMaps(full)
-      // On the CPU after its second map; back, after its second map there; the second pass.
-      expect(told().slice(0, 3)).toEqual(['12 min', '55 s', '1 min'])
+      // Three times on the CPU, by its maps; once back on the GPU, by those there; the second pass.
+      expect(told()).toEqual(['25 min', '23 min', '20 min', '1 min', '2 min'])
     })
 
     it('corrects the time as the run goes on, and says once that the run takes long', async () => {

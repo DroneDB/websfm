@@ -92,8 +92,8 @@ describe('depthTimeMoved', () => {
 
 // Maps of 100 units each, landing `seconds` after one another, `of` their pass and processor.
 describe('createDepthPace', () => {
-  const rates = (maps, { lanes } = {}) => {
-    const pace = createDepthPace()
+  const rates = (maps, { lanes, least = 1 } = {}) => {
+    const pace = createDepthPace(least === null ? {} : { least })
     let ms = 0
     return maps.map(([seconds, of = 'pass1 true']) => {
       ms += 1000 * seconds
@@ -104,6 +104,12 @@ describe('createDepthPace', () => {
   it.each([
     // [case, the maps, how, the units a second after each]
     ['from the second map on: the first holds the start', [[60], [10], [10]], {}, [null, 10, 10]],
+    [
+      'nothing before four maps are timed, where nothing else is asked',
+      [[10], [10], [10], [10], [10], [20]],
+      { least: null },
+      [null, null, null, null, 10, 8.33],
+    ],
     [
       'from all the maps made, as they can differ in cost',
       [[10], [10], [10], [20], [20]],

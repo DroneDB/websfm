@@ -105,12 +105,15 @@ export const cropView = (ref, rect) => ({
  * cost and a few say little. It counts anew for each pass and each processor. `lanes` workers
  * run side by side and land their maps in clumps, so it is taken over whole rounds of them:
  * the time from a map to the map `lanes` later is that of one map, and the first ones, which
- * hold the start, only say where the timing begins.
+ * hold the start, only say where the timing begins. Nothing is told before `least` maps are
+ * timed: a time taken from one map was off by up to two on a fast GPU, which has two maps under
+ * way at once.
  */
-export function createDepthPace() {
+export function createDepthPace({ least = 4 } = {}) {
   let key = null,
     points = [], // at each map: { units of this count, ms }
-    units = 0
+    units = 0,
+    given = false // whether this count has given a time
   return {
     /**
      * A map of `size` units landed at `ms`, `of` its pass and processor.
@@ -118,14 +121,16 @@ export function createDepthPace() {
      * first of this count }, or null while there is none.
      */
     landed({ size, ms, of, lanes = 1 }) {
-      if (of !== key) [key, points, units] = [of, [], 0]
+      if (of !== key) [key, points, units, given] = [of, [], 0, false]
       units += size
       points.push({ units, ms })
       if (points.length <= lanes) return null
       const maps = lanes * Math.max(1, Math.floor((points.length - lanes) / lanes))
       const from = points[points.length - 1 - maps]
-      if (!(ms > from.ms)) return null
-      return { rate: (1000 * (units - from.units)) / (ms - from.ms), maps, first: points.length === lanes + 1 }
+      if (maps < least || !(ms > from.ms)) return null
+      const first = !given
+      given = true
+      return { rate: (1000 * (units - from.units)) / (ms - from.ms), maps, first }
     },
   }
 }

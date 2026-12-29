@@ -930,7 +930,7 @@ export function createDepthRun({
       if (matches)
         log(
           timeOfRun.seconds == null
-            ? 'Depth maps: the time of matching is not known yet; it is told once the first maps are made'
+            ? 'Depth maps: the time of matching is not known yet'
             : `Depth maps: estimated time of matching about ${render(roughDuration(timeOfRun.seconds))}`,
           'info',
           'Dense',
@@ -1291,9 +1291,8 @@ export function createDepthRun({
             const by = pluralize(got.maps, 'map')
             log(`Depth maps: ${render(timeText({ seconds }))} of matching left, by ${by} timed`, 'info', 'Dense')
           }
-          // Not from one map alone, which can be an odd one.
           const whole = (ms - tMatching) / 1000 + seconds
-          if (toldLong || !gpu || method !== 'full' || got.maps < 2 || !(whole > DENSE_TUNING.depthLongRunS)) return
+          if (toldLong || !gpu || method !== 'full' || !(whole > DENSE_TUNING.depthLongRunS)) return
           toldLong = true
           const { title, message } = depthLongNotice({ seconds: whole })
           log(`${render(title)}. ${render(message)}`, 'info', 'Dense')
@@ -1467,9 +1466,9 @@ export function createDepthRun({
           )
         }
         await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region })
-        // Both passes by one processor, over more than one map each: kept for the next run.
+        // Both passes by one processor, each long enough to give a time: kept for the next run.
         const { pass1: first, pass2: second } = paces
-        if (first?.maps > 1 && second?.maps > 1 && first.gpu === second.gpu)
+        if (first && second && first.gpu === second.gpu)
           keepGeomShare(choice.key, first.gpu ? 'gpu' : 'cpu', (geomShare * first.rate) / second.rate)
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})

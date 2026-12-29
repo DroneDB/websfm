@@ -123,8 +123,8 @@ photo or a part of one, and keeps the result in the browser. When the GPU is slo
 Fast** then saves most of the time.
 A time for matching is told before a run only where a whole photo could be measured, as on a
 fast computer. Otherwise the run says that the time is not known, and for Full how to choose
-Fast. Once maps are made, the time left in the progress dialog and in the log comes from
-them.
+Fast. Once several maps are made, the time left in the progress dialog and in the log comes
+from them.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new
 connection and half the graphics memory, so the maps after that can be in tiles.

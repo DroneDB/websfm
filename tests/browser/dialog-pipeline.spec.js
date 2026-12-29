@@ -102,7 +102,7 @@ test('Sparse Model, Depth Maps, Dense Cloud and DEM run from their dialogs with 
   // time, and waits for Start.
   const start = page.getByRole('dialog', { name: 'Depth maps will run on the processor' })
   // The time where the measurement got to a whole photo, else that it is not known yet.
-  const time = '(Estimated time for matching: about |The time left is shown after the first maps)'
+  const time = '(Estimated time for matching: about |How long matching takes here is not known yet)'
   await expect(start).toContainText(new RegExp(`offers no graphics card.*Method: Fast\\. ${time}`), {
     timeout: 120_000,
   })

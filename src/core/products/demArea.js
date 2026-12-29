@@ -258,7 +258,8 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
   const kept = new Uint8Array(nx * ny)
   for (const p of parts)
     if (p.ground || p.cells.length >= T.areaPartShare * largest) for (const k of p.cells) kept[k] = 1
-  const share = blur(kept, nx, ny, T.outlineSmooth)
+  // Smoothed over the same ground on a coarser grid.
+  const share = blur(kept, nx, ny, Math.max(1, Math.round((T.outlineSmooth * side) / T.areaSide)))
   let c0 = nx,
     c1 = -1,
     r0 = ny,

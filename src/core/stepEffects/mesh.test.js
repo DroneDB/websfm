@@ -31,7 +31,7 @@ describe('the texture step', () => {
   it('bakes from the registered photos at the chosen card, or says why not', () => {
     const on = meshEffects(MESH_DEFAULTS, { source, cameras: 212 })
     expect(on.texture).toMatch(/^The 212 registered photos are projected onto the mesh/)
-    expect(on.texture).toContain('native photo pixels on at most 8 atlas pages')
+    expect(on.texture).toContain('native photo pixels on at most 16 atlas pages')
     expect(meshEffects({ ...MESH_DEFAULTS, textureQuality: 'low' }, { source, cameras: 212 }).texture).toContain(
       'a quarter of the photo pixels on at most 2 atlas pages',
     )

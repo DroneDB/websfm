@@ -687,7 +687,11 @@ export const MESH_PRESET_META = ['low', 'medium', 'high'].map((id) => ({
 // selection: higher means fewer, larger charts from slightly worse views.
 export const TEXTURE_DEFAULTS = {
   pageSize: 4096, // atlas page side in texels
-  maxPages: 8, // page cap; the texel scale drops until the atlas fits
+  // Page cap; the texel scale drops until the atlas fits, and the memory budget can lower it.
+  //
+  // At 8 a block of 76 photos had texels of 1.57 photo pixels and lost detail; 16 keeps
+  // almost all of what native pixels give. A page is 64 MiB of graphics memory in a viewer.
+  maxPages: 16,
   maxScale: 1, // finest texel scale relative to the photos' native pixels
   smoothness: 0.5, // view-selection seam penalty per cut edge
   levelColours: true, // per-image exposure/white-balance gains before the bake
@@ -699,7 +703,7 @@ export const TEXTURE_DEFAULTS = {
   photoConsistency: false,
 }
 // Texture quality cards: the finest texel scale and the page cap (deltas; high ≡ the
-// defaults, native photo pixels on up to 8 pages).
+// defaults, native photo pixels on up to 16 pages).
 export const TEXTURE_PRESETS = {
   low: { maxScale: 0.25, maxPages: 2 },
   medium: { maxScale: 0.5, maxPages: 4 },

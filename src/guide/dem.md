@@ -7,6 +7,8 @@ order: 80
 ---
 A [digital elevation model](help:digital-elevation-model) gives one height per grid
 cell. Build it from a dense cloud; the sparse cloud is enough only for a coarse preview.
+For an imported LiDAR cloud of a forest, use a cell of twice the point spacing or more: at
+about a point a cell the top surface takes some crown tips for wrong points.
 
 Cells the DEM fills rather than measures are recorded as filled (Support layer): the
 viewer says when the cursor is on one and how many there are, a profile draws them

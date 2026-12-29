@@ -1402,14 +1402,31 @@ export const DENSE_TUNING = {
   // measured on; the side doubles while a measurement takes less than a second, up to the
   // whole map. Larger skips the quickest steps; smaller only adds some.
   //
-  // core/dense/depthDecision.js depthCrops.
+  // core/dense/depthDecision.js depthCrops, core/rateProbe.js timeSizes.
   depthMeasurePx: 128,
   // The geometric pass of the Full method, as a share of the time of the first pass, for
-  // the estimate of a run's time.
+  // the estimate of a run's time, until a run on this computer has made both passes.
   //
   // core/dense/depthDecision.js. Matching on an NVIDIA Blackwell, 225 and 243 photos: 0.27
   // to 0.31 of the first pass (2026-12-28).
   geomPassShare: 0.3,
+  // A measured share of the geometric pass outside these is that of a run that something else
+  // held up: it is neither kept nor used. Most runs measure 0.2 to 0.6.
+  //
+  // core/dense/depthDecision.js plausibleGeomShare.
+  geomShareRange: [0.1, 1],
+  // A wait between two depth maps of a run that is this many times the usual one is no work on
+  // a map (the computer slept, or a question waited for an answer), and counts as a usual one
+  // in the time left. The longest wait seen between maps of an undisturbed run is 6 times the
+  // usual one; a smaller value leaves out dear maps.
+  //
+  // core/dense/depthDecision.js createDepthPace.
+  depthAwayFactor: 10,
+  // The matching's part of a depth run's progress bar until the first map has measured it; the
+  // cross-view filter has the rest.
+  //
+  // workers/ops/dense.js, stores/reconstruction/depthRun.js.
+  depthLoopShareAtStart: 0.85,
   // A Full run on the GPU expected to take longer than this (s) says so before it starts,
   // with how to choose Fast.
   depthLongRunS: 1800,
@@ -2052,8 +2069,15 @@ export const MEMORY_TUNING = {
 // Which processor a step runs on: the GPU or the CPU (core/computeDecision.js).
 export const COMPUTE_TUNING = {
   // How long one measurement of a processor's speed may take (seconds). A processor that
-  // does not finish its unit in it is not chosen where the other one finishes.
+  // does not finish its unit in it is not chosen where the other one finishes; on the depth
+  // maps, where the other one is also faster than what the first did not reach.
   measureLimitS: 10,
+  // How long the first, untimed call of a depth-map measurement may take (seconds). It starts
+  // the program on the processor, which takes seconds on a slow computer and which the run
+  // pays anyway; a call that passes this is taken to hang, and gives no speed.
+  //
+  // core/rateProbe.js timeSizes.
+  measureFirstCallS: 60,
   // A measured speed is used again for work up to this many times larger or smaller than
   // the work it was measured on, with the same number of workers. Beyond that the new size
   // is measured too, which costs a few seconds; a larger value measures less often. The mesh

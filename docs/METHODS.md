@@ -2017,12 +2017,35 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
 ### 7.2 Method: Fast and Full
 
 `method`, default **auto**: Full on the GPU, Fast on the CPU (`computeDecision.js`
-`chooseDepthMethod`). The speed of a processor is measured on a crop of a photo with all
+`chooseDepthMethod`). The speed of a processor is measured on crops of a photo with all
 its sources (`workers/ops/depthMeasure.js`), so that Auto takes Fast on the CPU where the
 CPU would also beat the GPU with Full; so it does where the GPU's memory takes the maps in no
-tile (`core/vramPlan.js` `planDepthVram`). The crop starts at 128 px and doubles, over the
-depth range of the photo, and one time limit holds for all of it: a processor that passes
-it has only a bound for its speed.
+tile (`core/vramPlan.js` `planDepthVram`).
+The crop starts at 128 px and doubles, over the depth range of the photo, while a call takes
+under a second (`core/rateProbe.js` `timeSizes`), within one time limit. A first call, which
+starts the program on the processor, is made before and not timed; one that does not end in
+`measureFirstCallS` is taken to hang, and after any GPU call that did not end the run gets a
+fresh worker. A call on the CPU cannot be ended: a first one over the limit is not followed by
+another. No call is started that would not fit the limit if its
+time grew with its pixels. The last call's speed, with all that the call costs, serves to
+choose the processor. It tells no time: on slow computers a small crop was several times
+slower for each pixel than a whole map. A time is told before the run only where a whole
+photo was timed, which a fast processor gets to (one more call where it takes under 2 s).
+
+A processor whose call did not end has no speed. A GPU without one keeps the maps unless the
+CPU is faster than what the GPU did not reach. Where no time is told, a notice says so, and
+for Full how to choose Fast.
+
+During the run the time left comes from all the maps made (`core/dense/depthDecision.js`
+`createDepthPace`), counted anew for each pass and processor: maps of one size can differ in
+cost by the pixels that find support, so a few of them say little, and nothing is told before
+four are timed. A wait many times the usual one (`depthAwayFactor`: the computer slept) counts
+as a usual one. The geometric pass is
+counted as a share of the first (`geomPassShare`), or as it went in the last run on this
+processor that made both, where that share can be one (`geomShareRange`). The log tells the time
+now and then, and a notice once where a
+Full run on the GPU turns out to take long.
+
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a
 planar-prior pass, then a geometric-consistency pass; each step raises the dense cloud's
 accuracy and completeness, for ~2–3× Fast's depth time on the GPU. ACMH on the CPU is two orders of

@@ -62,6 +62,7 @@ import { bigArrayCaps } from '../../core/bigArray.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
+import { createLogPacer } from '../../utils/blockProgress.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
 import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
@@ -69,13 +70,22 @@ import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
 import { planDepthVram } from '../../core/vramPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
-import { depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from '../../core/dense/depthDecision.js'
+import {
+  createDepthPace,
+  depthLongNotice,
+  depthNotice,
+  depthPassBar,
+  plausibleGeomShare,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from '../../core/dense/depthDecision.js'
 import { ownSparsePositions } from '../../core/dense/sparseInput.js'
-import { roughDuration, timeFor } from '../../core/runTimes.js'
+import { roughDuration, timeFor, timeText } from '../../core/runTimes.js'
 import { backendName, madeText } from '../../core/leftGpu.js'
 import { createGpuLeave, NOTICE_MS } from '../leftGpu.js'
 import { showToast } from '../../composables/useToasts.js'
-import { decisionText, machineFor } from '../stepDecision.js'
+import { decisionText, keepGeomShare, loadProfile, machineFor } from '../stepDecision.js'
 import { chooseDepthRun } from './depthChoice.js'
 import { createFirstPassRelease } from './depthRelease.js'
 
@@ -264,7 +274,7 @@ export function createDepthRun({
   async function runDepthStage(
     step,
     onProgress,
-    { resume = null, continued = false, region: ofRun = null, confirmStart = null },
+    { resume = null, continued = false, region: ofRun = null, confirmStart = null, toldLong: toldBefore = false },
   ) {
     let settings = step.settings
     const tRun = performance.now()
@@ -717,7 +727,7 @@ export function createDepthRun({
         }
       }
       // The speed of one crop of a photo of the usual number of sources, with all of them.
-      const measureMethod = (method, processor, limitMs) => {
+      const measureMethod = (method, processor, limitMs, firstLimitMs) => {
         const byUuid = new Map(inputImages.map((im) => [im.uuid, im]))
         const bySources = mapped
           .filter((i) => views.get(i).length)
@@ -732,6 +742,7 @@ export function createDepthRun({
             settings: planFor(method, processor === 'webgpu').resolved,
             processor,
             limitMs,
+            firstLimitMs,
           },
           0,
         )
@@ -863,6 +874,10 @@ export function createDepthRun({
       const canMeasure = matches && mapped.some((i) => views.get(i).length)
       const room = journal && matches ? roomForRest(expected.method) : null
       let choice = await choose(canMeasure ? measureMethod : null, useGpu && (!room || room.gpu))
+      // A GPU call of the measurement that did not end holds the worker's turn at the GPU, and
+      // the run's first map would wait behind it: the run gets a fresh worker in its place.
+      if (choice.abandoned)
+        endIdleWorkers({ busyToo: true, keep: Array.from({ length: POOL_SIZE - 1 }, (_, i) => i + 1) })
       if (room && useGpu && !room.gpu) choice = { ...choice, reason: REASONS.ramLimit }
       else if (room && choice.backend === CPU && !room.cpu) {
         // Not on a GPU that cannot compute the maps either.
@@ -905,20 +920,25 @@ export function createDepthRun({
           'info',
           'Dense',
         )
-      // What is left to compute, for the time it takes.
+      // What is left to compute, for the time it takes: the geometric pass as it went in the
+      // last run on this processor that made both, where one did.
       const mapSizes = mapWork(resolved.maxDim)
+      const keptShare = loadProfile(choice.key)?.geomShare?.[onGpu ? 'gpu' : 'cpu']
+      const geomShare = plausibleGeomShare(keptShare) ? keptShare : DENSE_TUNING.geomPassShare
       const unitsLeft = () =>
         depthUnitsLeft(mapSizes, method, {
           phase: journal?.phase,
           saved: journal?.done.map((m) => m.uuid),
           kept: journal?.kept ?? kept.map((m) => m.uuid),
+          geomShare,
         })
       const { now, later } = unitsLeft()
       const timeOfRun = timeFor(choice.rates, choice.backend === GPU ? 'gpu' : 'cpu', now + later)
-      if (matches && timeOfRun.seconds != null)
+      if (matches)
         log(
-          `Depth maps: estimated time of matching ${timeOfRun.atLeast ? 'at least' : 'about'} ` +
-            render(roughDuration(timeOfRun.seconds)),
+          timeOfRun.seconds == null
+            ? 'Depth maps: the time of matching is not known yet'
+            : `Depth maps: estimated time of matching about ${render(roughDuration(timeOfRun.seconds))}`,
           'info',
           'Dense',
         )
@@ -928,6 +948,7 @@ export function createDepthRun({
       const notice =
         matches &&
         !stillWaits &&
+        !continued && // told before the crash
         depthNotice({
           method,
           backend: choice.backend,
@@ -1039,6 +1060,8 @@ export function createDepthRun({
       // the time left from the CPU's speed, the profile's or that of its first map there.
       let left = null // why
       let startedOnGpu = onGpu // the pass under way
+      let paced = null // the units left as the pace last saw them
+      let tellMemory = null // takes the maps of a run that saves none
       const leaving = createGpuLeave({
         step: 'depth',
         source: 'Dense',
@@ -1046,7 +1069,7 @@ export function createDepthRun({
         params: { method },
         timeLeft: (laneRate) =>
           depthTimeMoved({
-            left: unitsLeft(),
+            left: (laneRate && paced) || unitsLeft(),
             lanes: lanesOf({ ...settings, useGpu: false }),
             moved: startedOnGpu,
             laneRate,
@@ -1164,7 +1187,8 @@ export function createDepthRun({
           if (again) wait(true)
         },
         gpuBack: offer,
-        cpuRate: leaving.rate,
+        // Of a run that saves no maps, whose pace is fed by these.
+        cpuMap: (units) => tellMemory?.({ units, gpu: false }),
         fallback: (text, level) => log(text, level, 'Dense', { fallback: true }),
       }
       // A map of a streamed run is on disk: the journal lists it, and what computed it.
@@ -1195,10 +1219,21 @@ export function createDepthRun({
       // saved, nor those of photos that do not see the Region.
       const remaining = (saved) => mapsToMake(inputImages, seeing, saved)
       // A continued run's progress counts the maps already saved.
-      const offset = (before) =>
-        before
-          ? (d, t, lbl, f) => onProgress?.(d + before, t + before, lbl, f == null ? f : (before + f * t) / (before + t))
-          : onProgress
+      // The bar's fraction is of the loop's share (`end`, where the matching ends), so the saved
+      // maps count by it too.
+      const offset = (before, cb, end) =>
+        before && cb
+          ? (d, t, lbl, f) => cb(d + before, t + before, lbl, f == null ? f : (before * end + f * t) / (before + t))
+          : cb
+      // The bar never goes back, so each pass has its own stretch of the matching's part of it,
+      // which ends at `loopShare` (core/dense/depthDecision.js depthPassBar). Without it the
+      // geometric pass counted from 0 again, and no time left was shown in it.
+      const inPass = (phase, loopShare = 1) => {
+        const { from, span } = depthPassBar(phase, !!run && settings.geomPass && nMaps > 1)
+        return (
+          onProgress && ((d, t, lbl, f) => onProgress(d, t, lbl, f == null ? f : loopShare * from + f * span, phase))
+        )
+      }
       if (continues) {
         const n = journal.phase === 'pass1' ? journal.done.length : nMaps
         log(
@@ -1214,6 +1249,8 @@ export function createDepthRun({
       // One pass over the maps `refs` (null: every photo's), in more than one part where the
       // run goes back to the GPU in it, each part on what the run has by then.
       const runPass = async (phase, refs, onMap, extra = {}) => {
+        const end = pass1.loopShare || (settings.geomConsistency !== false ? DENSE_TUNING.depthLoopShareAtStart : 1)
+        const report = inPass(phase, end)
         const parts = []
         for (let rest = refs; ;) {
           await takeGpu()
@@ -1226,7 +1263,7 @@ export function createDepthRun({
             inputImages,
             sparse,
             { ...settings, region, gpu, streamMaps: !!run },
-            withPhase(offset(nMaps - (rest?.length ?? nMaps)), phase),
+            offset(nMaps - (rest?.length ?? nMaps), report, end),
             onMap,
             { ...extra, leftGpu: left, ...(waiting && { awaitGpu: true }), ...(rest ? { refs: rest } : {}) },
             gpuEvents,
@@ -1238,13 +1275,69 @@ export function createDepthRun({
           rest = part.rest
         }
       }
+      // The time left by the run's own maps, told as they land: in the log now and then, and in
+      // the app where a Full run on the GPU turns out to take long.
+      const unitsOfMap = new Map(mapSizes.map((m) => [m.uuid, m.pixels * m.sources]))
+      const cpuWorkers = lanesOf({ ...settings, useGpu: false })
+      const pace = createDepthPace(),
+        pacer = createLogPacer()
+      const all = unitsLeft() // of the matching, as it starts
+      let toldLong = toldBefore || timeOfRun.seconds > DENSE_TUNING.depthLongRunS // before the start
+      if (live) live.toldLong = toldLong
+      const paces = {} // by pass: the last { gpu, rate }
+      // → what takes each map of the pass `phase`, as it begins: { units, gpu }.
+      const timeLeftIn = (phase) => {
+        const atStart = unitsLeft()
+        let made = 0
+        return ({ units, gpu }) => {
+          // As depthUnitsLeft counts the geometric pass.
+          const size = (phase === 'pass2' ? geomShare : 1) * units
+          made += size
+          // A pass that left the GPU stays on its one worker.
+          const lanes = gpu || startedOnGpu ? 1 : cpuWorkers
+          const got = pace.landed({ size, ms: performance.now(), of: phase, gpu, lanes })
+          if (got) paces[phase] = { gpu, ...got }
+          paced = { now: atStart.now - made, later: atStart.later }
+          const rest = paced.now + paced.later
+          if (!got || !(rest > 0)) return
+          // A pass that left the GPU is on one worker, and the next on all of them.
+          const moved = !gpu && startedOnGpu
+          const { seconds } = depthTimeMoved({
+            left: paced,
+            lanes: moved ? cpuWorkers : 1,
+            moved,
+            laneRate: moved ? got.rate : null,
+            rates: { cpu: got.rate },
+          })
+          // The notice of a run that left the GPU, where it had no time to tell.
+          if (!gpu && left) leaving.rate(got.rate / lanes)
+          if (got.first || pacer.due()) {
+            pacer.spoke()
+            const by = pluralize(got.maps, 'map')
+            log(`Depth maps: ${render(timeText({ seconds }))} of matching left, by ${by} timed`, 'info', 'Dense')
+          }
+          // By the speed, not the clock, which a computer that sleeps goes on.
+          const whole = (all.now + all.later) / got.rate
+          if (toldLong || !gpu || method !== 'full' || !(whole > DENSE_TUNING.depthLongRunS)) return
+          toldLong = true
+          if (live) live.toldLong = true
+          const { title, message } = depthLongNotice({ seconds: whole })
+          log(`${render(title)}. ${render(message)}`, 'info', 'Dense')
+          showToast(title, { detail: message, kind: 'info', ms: NOTICE_MS })
+        }
+      }
+      // A run that saves no maps is told its processor maps after it left the GPU (gpuEvents).
+      if (!run) tellMemory = timeLeftIn('pass1')
+      const landed = (tell, { uuid, gpu }) => tell({ units: unitsOfMap.get(uuid) ?? 0, gpu })
       if (!reached('pass1') && (!refs1 || refs1.length)) {
+        const tell = timeLeftIn('pass1')
         pass1 = await runPass(
           'pass1',
           refs1,
           run
             ? (m, ack) => {
                 takePreview(m)
+                landed(tell, m)
                 const { gpu } = m // not `m`: the write must not keep the map's planes
                 run.add(m, (meta) => saved(meta, gpu)).finally(ack)
               }
@@ -1307,11 +1400,13 @@ export function createDepthRun({
             cancelRun(err.message)
           }
           if (!refs2 || refs2.length) {
+            const tell = timeLeftIn('pass2')
             const pass2 = await runPass(
               'pass2',
               refs2,
               (m, ack) => {
                 takePreview(m)
+                landed(tell, m)
                 let laid
                 try {
                   laid = serializeDepthMap(m)
@@ -1401,6 +1496,11 @@ export function createDepthRun({
           )
         }
         await run.commit(settings, { mapsKey: mapsKeyOf(method, resolved, vramTilePx), cameraKeys, region })
+        // Both passes by one processor, each long enough to give a time: kept for the next run.
+        const { pass1: first, pass2: second } = paces
+        const measuredShare = first && second && first.gpu === second.gpu && (geomShare * first.rate) / second.rate
+        if (measuredShare && plausibleGeomShare(measuredShare))
+          keepGeomShare(choice.key, first.gpu ? 'gpu' : 'cpu', measuredShare)
         await writer.settled()
         await opfs.deleteRunJournal(run.projectId, 'depth').catch(() => {})
       } else {
@@ -1480,6 +1580,7 @@ export function createDepthRun({
           resume: structuredClone(live.journal),
           continued: true,
           region: live.region,
+          toldLong: live.toldLong,
         })
       }
       // Of the second pass: nothing is written or moved any more once the run has ended.

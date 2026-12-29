@@ -159,6 +159,7 @@ export const TUNING_RANGES = Object.fromEntries([
     TUNING_GROUPS[group].keys.filter((k) => DENSE_KNOB_RANGES[k]).map((k) => [`${group}.${k}`, DENSE_KNOB_RANGES[k]]),
   ),
   ['compute.measureLimitS', { positive: true }],
+  ['compute.measureFirstCallS', { positive: true }],
   ['compute.switchMargin', { min: 0 }],
   ['compute.matchSampleMs', { min: 0 }],
   ['compute.matchMinAnswers', { min: 0 }],

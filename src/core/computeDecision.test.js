@@ -207,6 +207,18 @@ describe('decide', () => {
     expect(decide('texture', input, profile, budget)).toEqual(got)
   })
 
+  // A speed that could not be told in the time: what was not reached, and no time from it.
+  it.each([
+    ['a GPU without a speed beside a slower CPU', rates(null, 4, { late: { gpu: 5 } }), GPU, REASONS.gpuUntimed],
+    ['beside a CPU past what it did not reach', rates(null, 6, { late: { gpu: 5 } }), CPU, REASONS.onlyRate],
+    ['neither with a speed', rates(null, null, { late: { gpu: 5, cpu: 1 } }), GPU, REASONS.gpuUntimed],
+    ['a CPU without a speed', rates(10, null, { late: { cpu: 5 } }), GPU, REASONS.onlyRate],
+  ])('goes by a processor that gave no speed: %s', (_, profile, backend, reason) => {
+    const got = decide('texture', WORK, profile)
+    expect([got.backend, got.reason, got.atLeast]).toEqual([backend, reason, false])
+    if (reason === REASONS.gpuUntimed) expect(got.estimateS).toBeNull()
+  })
+
   it('refuses a step it does not know', () => {
     expect(() => decide('mesh', WORK, null)).toThrow(/unknown step/)
   })

@@ -177,6 +177,24 @@ export async function reconstruct(input, hooks = {}) {
   // the South Building regression where a 3-camera seed replaced the prior 86-camera
   // solution and the secondary pass merely repeated the same seed.
   const log = hooks.onLog ?? (() => {})
+  // Another seed or a separate piece whose solver trapped: its WASM instance is undefined,
+  // so nothing more is run on it and what is built is kept. → null then.
+  let trapped = false
+  const subRun = async (what, subInput, subHooks) => {
+    try {
+      return await reconstructSingleModel(subInput, subHooks)
+    } catch (err) {
+      if (!(err instanceof WebAssembly.RuntimeError)) throw err
+      trapped = true
+      log(
+        `${what} stopped on an internal error of the solver (${err.message}); no further seeds or pieces are tried, ` +
+          'and the model built so far is kept. Please report it (Other ▸ Report a problem)',
+        'warn',
+        'Sparse',
+      )
+      return null
+    }
+  }
   const excluded = new Set()
   const pairKey = (p) => (p ? (p.idA < p.idB ? `${p.idA}--${p.idB}` : `${p.idB}--${p.idA}`) : null)
   const nInputImages = (input.images || []).filter((im) => im.kpStatus === 'done').length
@@ -215,7 +233,8 @@ export async function reconstruct(input, hooks = {}) {
       'warn',
       'Sparse',
     )
-    const candidate = await reconstructSingleModel(
+    const candidate = await subRun(
+      `Seed retry ${attempt + 1}`,
       {
         ...clone(input),
         settings: {
@@ -243,6 +262,10 @@ export async function reconstruct(input, hooks = {}) {
       },
     )
     attempts.retriesRun = attempt + 1
+    if (!candidate) {
+      attempts.seeds.push({ attempt: attempt + 1, pair: null, cameras: 0, points: 0, kept: false, status: 'error' })
+      break
+    }
     if (twinRetry) {
       log(`Seed retry ${attempt + 1} tried the other planar twin of the first seed`, 'info', 'Sparse')
       twinRetry = null
@@ -309,6 +332,11 @@ export async function reconstruct(input, hooks = {}) {
     if (candidateKey) excluded.add(candidateKey)
     for (const c of candidate.cameras) explored.add(c.uuid)
   }
+  if (trapped) {
+    primary.secondaryModels = []
+    primary.summary = { ...(primary.summary || {}), secondaryMerges: [] }
+    return withRunRecord(primary)
+  }
   if (primary.cameras.length < 0.25 * nInputImages) {
     log(
       `The main model is still too small after trying other seed pairs ` +
@@ -350,7 +378,8 @@ export async function reconstruct(input, hooks = {}) {
     )
     // Clone only this job's subset: cloning the whole input and then overriding its
     // images and pairs briefly held a second copy of every keypoint and match.
-    const secondary = await reconstructSingleModel(
+    const secondary = await subRun(
+      `Piece ${ji + 1}`,
       {
         ...clone({
           ...input,
@@ -369,6 +398,7 @@ export async function reconstruct(input, hooks = {}) {
         }),
       },
     )
+    if (trapped) break
     if (secondary.status !== 'done' || secondary.cameras.length < 2 || !secondary.points.length) {
       log(`Piece ${ji + 1} did not form a usable model`, 'warn', 'Sparse')
       continue

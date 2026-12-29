@@ -27,6 +27,7 @@ import {
   cancelRun,
   commitRun,
   isAbort,
+  isWorkerCrash,
   runSignal,
   throwIfCancelled,
   releaseIdleWorkers,
@@ -1188,7 +1189,15 @@ export function createSparseRun({
         log(`Reconstruction cancelled (${err.message})`, 'info', 'Sparse')
         reconStatus.value = 'idle'
       } else {
-        log(`Sparse Model failed: ${err?.message ?? err}`, 'error', 'Sparse')
+        log(
+          isWorkerCrash(err)
+            ? `Sparse Model stopped on an internal error and saved no model; a model the project had is unchanged. ` +
+                `Please report it with Other ▸ Report a problem, which attaches this log. A run with other photos or ` +
+                `settings may get past it (${err.message})`
+            : `Sparse Model failed: ${err?.message ?? err}`,
+          'error',
+          'Sparse',
+        )
         reconStatus.value = 'error'
       }
     } finally {

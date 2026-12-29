@@ -1243,6 +1243,10 @@ export async function reconstructSingleModel(input, hooks = {}) {
     log(`Compact model ready: ${summary.nCameras} cameras, ${summary.nPoints} points`, 'info', 'Sparse')
     return output
   } catch (err) {
+    // A trap of the solver (a Rust panic, or memory it could not have) leaves its WASM
+    // instance undefined. Thrown on, it has the compute worker replaced, and the caller
+    // says what happened (sfm.js keeps a model already built).
+    if (err instanceof WebAssembly.RuntimeError) throw err
     log(`Sparse Model failed: ${err?.message ?? err}`, 'error', 'Sparse')
     return done('error')
   }

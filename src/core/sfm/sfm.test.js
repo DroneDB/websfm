@@ -1985,3 +1985,44 @@ describe('reconstruct — alternate-seed retries', () => {
     expect([...blocks(retry.pair)]).not.toEqual([...blocks(first.pair)])
   }, 120_000)
 })
+
+describe('reconstruct — a trap of the solver', () => {
+  // Two blocks with no pair across: one becomes the model, the other a separate piece. The
+  // trap is thrown where the named run would call its solver next.
+  const run = (settings, prefix) => {
+    const sc = aerialBlock({
+      seed: 5,
+      rows: 2,
+      cols: 4,
+      nPoints: 1500,
+      blocks: [{ rows: 2, cols: 4, offsetX: 900, offsetY: 0 }],
+    })
+    return reconstruct(
+      { images: sc.images, pairs: sc.pairs, settings: { baIterations: 5, refineIntrinsics: 'none', ...settings } },
+      {
+        onLog: (m) => {
+          if (String(m).startsWith(`${prefix}Reprojection before bundle adjustment`))
+            throw new WebAssembly.RuntimeError('unreachable')
+        },
+      },
+    )
+  }
+
+  // The instance is undefined after a trap: thrown on, the worker is replaced.
+  it('in the run itself is thrown on', async () => {
+    await expect(run({}, '')).rejects.toThrow('unreachable')
+  }, 120_000)
+
+  it.each([
+    ['another seed', 'Seed retry 1: ', { seedRetryMax: 1, seedRetryMinFraction: 2 }],
+    ['a separate piece', 'Secondary 1: ', { seedRetryMax: 0 }],
+  ])(
+    'in %s keeps the model already built',
+    async (_, prefix, settings) => {
+      const out = await run(settings, prefix)
+      expect(out.status).toBe('done')
+      expect(out.cameras.length).toBe(8)
+    },
+    120_000,
+  )
+})

@@ -1,7 +1,15 @@
 // The orthophoto mosaic (blend 'mosaic', plan-ortho-mosaic O2–O5): per-cell labels by
 // geometry, majority smoothing, gains, feathering and the seam survey. ortho.js
 // orthorectifyTiled drives these per block. Pure: no Vue/Pinia/OPFS/DOM.
-import { srgbToLinear, linearToSrgb, fitGains, exposurePriors, gainSampleClipped, growable } from './colourGains.js'
+import {
+  srgbToLinear,
+  fitGains,
+  exposurePriors,
+  gainSampleClipped,
+  growable,
+  encodeLinear,
+  highlightTop,
+} from './colourGains.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { seamGrid, seamSampleCol, createSeamSurvey, addSeamCandidate, solveSeams, SEAM_CUT_CELLS } from './seamCut.js'
 import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'
@@ -485,9 +493,7 @@ export function finishMosaicWindow(win) {
       s3 += 1
     }
     if (!(s3 > 0)) continue
-    rgba[o] = linearToSrgb(s0 / s3)
-    rgba[o + 1] = linearToSrgb(s1 / s3)
-    rgba[o + 2] = linearToSrgb(s2 / s3)
+    encodeLinear(rgba, o, s0 / s3, s1 / s3, s2 / s3, win.top)
     rgba[o + 3] = 255
     labels[i] = f & 1 ? label[i] : f & 2 ? raw[i] : NO_LABEL
   }
@@ -605,6 +611,8 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
   const obsPt = growable(Int32Array),
     obsImg = growable(Int32Array),
     obsRgb = growable(Float32Array)
+  const brightImg = growable(Int32Array),
+    brightRgb = growable(Float32Array)
   const g = {},
     px = new Float32Array(4)
   let clippedObs = 0,
@@ -655,6 +663,11 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       if (!see(P, g) || !sampleColour(m, photo, g, px)) continue
       if (gainSampleClipped(px[0], px[1], px[2])) {
         clippedObs++
+        // Not for the fit; its brightness still counts for the highlights.
+        brightImg.push(mi)
+        brightRgb.push(srgbToLinear(px[0]))
+        brightRgb.push(srgbToLinear(px[1]))
+        brightRgb.push(srgbToLinear(px[2]))
         continue
       }
       obsPt.push(p)
@@ -706,9 +719,18 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       obsRgb: obsRgb.array,
       prior: exif?.withExif ? exif.prior : null,
     })
+    const top = highlightTop(
+      [
+        { img: obsImg.array, rgb: obsRgb.array },
+        { img: brightImg.array, rgb: brightRgb.array },
+      ],
+      gains,
+    )
     balance = {
       gains,
+      top,
       summary: {
+        highlightTop: top,
         latticeStep: k,
         latticeCells: L,
         clippedObservations: clippedObs,

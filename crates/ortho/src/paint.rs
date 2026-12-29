@@ -272,8 +272,20 @@ pub unsafe fn ring(
     0
 }
 
+/// colourGains.js highlightScale: the factor on a pixel's linear channels, its brightest
+/// being `m`.
+fn highlight_scale(m: f64, knee: f64, top: f64) -> f64 {
+    if !(top > 1.0 && m > knee) {
+        return 1.0;
+    }
+    let s = ((m - knee) / (top - knee)).min(1.0);
+    let r = (top - knee) / (1.0 - knee);
+    (knee + ((1.0 - knee) * r * s) / (1.0 + (r - 1.0) * s)) / m
+}
+
 /// The blended window: each cell's label and, where it has one, its colour as sRGB bytes
-/// (colourGains.js linearToSrgb, its table of 65,537 steps).
+/// (colourGains.js encodeLinear: the highlight shoulder, then linearToSrgb's table of
+/// 65,537 steps).
 ///
 /// # Safety
 ///
@@ -284,6 +296,8 @@ pub unsafe fn compose(
     base: *const f32,
     table: *const u8,
     n: usize,
+    knee: f64,
+    top: f64,
     labels: *mut u16,
     rgba: *mut u8,
 ) {
@@ -294,8 +308,10 @@ pub unsafe fn compose(
         if l == NONE {
             continue;
         }
-        for k in 0..3 {
-            let v = *base.add(4 * i + k) as f64;
+        let linear: [f64; 3] = core::array::from_fn(|k| *base.add(4 * i + k) as f64);
+        let scale = highlight_scale(linear[0].max(linear[1]).max(linear[2]), knee, top);
+        for (k, &channel) in linear.iter().enumerate() {
+            let v = channel * scale;
             let at = if v > 0.0 {
                 if v < 1.0 {
                     round(v * STEPS) as usize

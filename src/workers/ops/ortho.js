@@ -746,6 +746,9 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
               ? `, centred on ${pluralize(balance.exifPhotos, 'photo')}' EXIF exposure` +
                 (balance.exifSpread > 1.05 ? ` (it varies ${balance.exifSpread.toFixed(1)}× over the block)` : '')
               : '') +
+            (balance.highlightTop > 1
+              ? `; highlights above sRGB 200 are compressed, the matched exposures reaching ${f(balance.highlightTop)}× white`
+              : '') +
             (balance.clamped
               ? `, ${pluralize(balance.clamped, 'channel gain')} held at 2 stops from ${balance.exifPhotos ? 'what the exposure implies' : '1'}`
               : '') +

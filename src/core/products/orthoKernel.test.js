@@ -141,7 +141,14 @@ async function run(opts, hooks, toSfm = (p) => p) {
       },
     },
   )
-  return { rgba, labels, covered: res.covered, stats: res.stats, kernelFallbacks: res.kernelFallbacks }
+  return {
+    rgba,
+    labels,
+    covered: res.covered,
+    stats: res.stats,
+    kernelFallbacks: res.kernelFallbacks,
+    top: res.mosaic?.balance?.highlightTop,
+  }
 }
 
 let kernel
@@ -168,8 +175,15 @@ function watched() {
   return { spy, answers }
 }
 
-async function same(opts, lens, toSfm) {
-  const hooks = { loadImage: loadImage(lens) }
+// One photo shot dark but for some bright pixels: matching it to the others carries
+// those past white.
+const oneDark = (lens) => async (mi, m) => {
+  const photo = await loadImage(lens)(mi, m)
+  return mi ? photo : { ...photo, data: photo.data.map((v, i) => (Math.floor(i / 3) % 5 ? v * 0.3 : v)) }
+}
+
+async function same(opts, lens, toSfm, load = loadImage) {
+  const hooks = { loadImage: load(lens) }
   const js = await run(opts, hooks, toSfm)
   const { spy, answers } = watched()
   const wasm = await run(opts, { ...hooks, kernel: spy }, toSfm)
@@ -177,7 +191,7 @@ async function same(opts, lens, toSfm) {
   expect(Buffer.from(wasm.labels.buffer).equals(Buffer.from(js.labels.buffer))).toBe(true)
   expect(Buffer.from(wasm.rgba).equals(Buffer.from(js.rgba))).toBe(true)
   expect(wasm.stats).toEqual(js.stats)
-  return { ...answers, handedBack: wasm.kernelFallbacks }
+  return { ...answers, handedBack: wasm.kernelFallbacks, top: js.top }
 }
 
 const all = (answers, names) => Object.fromEntries(names.map((n) => [n, [...(answers[n] ?? [])]]))
@@ -193,6 +207,12 @@ describe('the orthophoto kernels', () => {
 
   it('give them in a frame with no exact affine, by the tiles', async () => {
     const answers = await same(multiband, LENSES['a Brown lens with its frame terms'], curved)
+    expect(all(answers, PASSES)).toEqual(ran(PASSES))
+  })
+
+  it('give them with the highlights compressed, where matching the exposures passes white', async () => {
+    const answers = await same(multiband, LENSES['the scales alone'], undefined, oneDark)
+    expect(answers.top).toBeGreaterThan(1)
     expect(all(answers, PASSES)).toEqual(ran(PASSES))
   })
 

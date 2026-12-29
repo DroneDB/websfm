@@ -32,6 +32,49 @@ export function linearToSrgb(l) {
   return LIN_SRGB[l > 0 ? (l < 1 ? Math.round(l * LIN_STEPS) : LIN_STEPS) : 0]
 }
 
+// The highlight shoulder. Matching the exposures of a block brings back the range of its
+// light, which can be wider than 8 bits hold: a white roof shot with a short exposure then
+// lands far above white. Above the knee (sRGB 200) a pixel's brightest channel is
+// compressed, from the slope 1 there, so that `top` lands on white; its colour keeps its
+// hue. One monotone curve for the whole ortho, so it draws no seam, and nothing at all
+// where no gain carries a highlight past white (top ≤ 1).
+export const HIGHLIGHT_KNEE = SRGB_LIN[200]
+// The share of the sampled cells whose brightest channel may still clip.
+const HIGHLIGHT_CLIPPED = 0.001
+
+/** The factor on a pixel's linear channels, its brightest being `m`. */
+export function highlightScale(m, top) {
+  if (!(top > 1 && m > HIGHLIGHT_KNEE)) return 1
+  const s = Math.min(1, (m - HIGHLIGHT_KNEE) / (top - HIGHLIGHT_KNEE))
+  const r = (top - HIGHLIGHT_KNEE) / (1 - HIGHLIGHT_KNEE)
+  return (HIGHLIGHT_KNEE + ((1 - HIGHLIGHT_KNEE) * r * s) / (1 + (r - 1) * s)) / m
+}
+
+/** The brightest channel that is to land on white: of the sampled colours with their
+ *  photo's gains, the value all but HIGHLIGHT_CLIPPED of them stay under; 1 at least.
+ *  `samples`: lists of { img (per sample), rgb (3 linear per sample) }. */
+export function highlightTop(samples, gains) {
+  const n = samples.reduce((sum, s) => sum + s.img.length, 0)
+  if (!n) return 1
+  const peak = new Float32Array(n)
+  let k = 0
+  for (const { img, rgb } of samples)
+    for (let i = 0; i < img.length; i++) {
+      const g = 3 * img[i]
+      peak[k++] = Math.max(rgb[3 * i] * gains[g], rgb[3 * i + 1] * gains[g + 1], rgb[3 * i + 2] * gains[g + 2])
+    }
+  peak.sort()
+  return Math.max(1, peak[Math.floor((n - 1) * (1 - HIGHLIGHT_CLIPPED))])
+}
+
+/** Encode the linear colour (r, g, b) through the shoulder into rgba[o … o+2]. */
+export function encodeLinear(rgba, o, r, g, b, top) {
+  const k = highlightScale(Math.max(r, g, b), top)
+  rgba[o] = linearToSrgb(r * k)
+  rgba[o + 1] = linearToSrgb(g * k)
+  rgba[o + 2] = linearToSrgb(b * k)
+}
+
 const GAIN_SIGMA_S = 0.1 // spread of one sample's log colour ratio between two images
 const GAIN_PRIOR = 0.01 // an image's pull to its prior gain, as a fraction of its own overlap weight
 const GAIN_CLIP_LO = 4,

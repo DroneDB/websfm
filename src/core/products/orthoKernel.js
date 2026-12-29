@@ -10,7 +10,7 @@
 
 import * as moduleGlue from '../../wasm/ortho/ortho.js'
 import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching } from './orthoWindow.js'
-import { srgbTables } from './colourGains.js'
+import { HIGHLIGHT_KNEE, srgbTables } from './colourGains.js'
 import { hasDistortion } from '../sfm/distortion.js'
 import { hasRefraction } from '../sfm/refraction.js'
 import { scaleAxes } from '../sfm/geometry.js'
@@ -450,13 +450,15 @@ function createKernel(glue, memory) {
     },
 
     /** The blended window as labels and sRGB bytes. */
-    compose(eff, base, labels, rgba) {
+    compose(eff, base, labels, rgba, top = 1) {
       if (!owns(eff, base, labels, rgba)) return false
       glue.compose(
         eff.byteOffset,
         base.byteOffset,
         scratch.encoded.byteOffset,
         eff.length,
+        HIGHLIGHT_KNEE,
+        top,
         labels.byteOffset,
         rgba.byteOffset,
       )

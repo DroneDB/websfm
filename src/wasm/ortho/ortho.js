@@ -125,7 +125,8 @@ export function colour(map, win, lens, photo, bx0, by0, bx1, by1, seam3, mi, g0,
 
 /**
  * The blended window: each cell's label and, where it has one, its colour as sRGB bytes
- * (colourGains.js linearToSrgb, its table of 65,537 steps).
+ * (colourGains.js encodeLinear: the highlight shoulder, then linearToSrgb's table of
+ * 65,537 steps).
  *
  * # Safety
  *
@@ -134,11 +135,13 @@ export function colour(map, win, lens, photo, bx0, by0, bx1, by1, seam3, mi, g0,
  * @param {number} base
  * @param {number} table
  * @param {number} n
+ * @param {number} knee
+ * @param {number} top
  * @param {number} labels
  * @param {number} rgba
  */
-export function compose(eff, base, table, n, labels, rgba) {
-    wasm.compose(eff, base, table, n, labels, rgba);
+export function compose(eff, base, table, n, knee, top, labels, rgba) {
+    wasm.compose(eff, base, table, n, knee, top, labels, rgba);
 }
 
 /**

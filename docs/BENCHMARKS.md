@@ -421,13 +421,13 @@ above against the true orthophoto, at 7.6 and 7.9 cm cells.
 
 | zoo / quarry | Coarse, coarse solve | Coarse, fine solve simplified | ODX |
 | --- | --- | --- | --- |
-| mesh to truth, median (cm) | 26.5 / 16.2 | **3.3 / 2.6** | 4.5 / 3.5 |
-| mesh to truth, 95 % (cm) | 131 / 77 | **49** / 18 | 71 / **17** |
+| mesh to truth, median (cm) | 26.5 / 16.2 | **3.4 / 2.7** | 4.5 / 3.5 |
+| mesh to truth, 95 % (cm) | 131 / 77 | **51** / 18 | 71 / **17** |
 | truth within 10 cm of the mesh (%) | 21 / 30 | **78** / **84** | 76 / **84** |
 | triangles (thousands) | 63 / 41 | 350 / 350 | 350 / 379 |
-| texture, detail correlation | 0.35 / 0.51 | **0.91 / 0.93** | **0.91** / 0.92 |
+| texture, detail correlation | 0.35 / 0.51 | **0.92 / 0.93** | 0.91 / 0.92 |
 | texture, shift 95 % (truth cells of 3.5 cm) | 11.4 / 8.4 | **1.2 / 0.8** | 2.1 / 2.1 |
-| texture, colour error | 11.6 / 8.6 | **3.4 / 3.3** | 4.5 / 5.2 |
+| texture, colour error | 11.6 / 8.6 | **3.4 / 3.2** | 4.5 / 5.2 |
 
 "Coarse, coarse solve" is the Coarse card as it was: the surface solved at leaves of 16
 point spacings. Now every card solves at 2 spacings and simplifies; Balanced (1 M) and
@@ -440,18 +440,23 @@ the space under overhangs, which the solve closes (on the zoo, 69–89 % of the 
 than 0.5 m from the truth has no point within 0.5 m). A finer solve halves it there; a
 distance trim would cut more of it and leave holes.
 
-Where the points are sparse the finer solve trims more. On a real survey (Aukerman, 77
-photos) the new Coarse mesh covers 84 % of a window reaching past the flight, seen from
-above, against 92 % before and 97 % for ODX; the loss is a band of forest at the edges of
-the flight. A trim at 0.01 of the median support in place of 0.1 gives back to 89 %, and
-raises the zoo's 95 % distance from 49 to 59 cm; it is not adopted. On an object in a noisy
-setting (Conch) the object itself comes out better, while the noise around it is meshed
-finer and stays ragged: 36 tiles, 9 % of the seam edges open, 14 minutes.
+Where the points are sparse the finer solve's trim would remove ground, so surface that
+faces up, near its points and within their outline, is kept
+([METHODS](METHODS.md#85-mesh-screened-poisson-surface-reconstruction)). On a real survey
+(Aukerman, 77 photos) the Coarse mesh covers 92 % of a window reaching past the flight, seen
+from above: as much as with the coarse solve, against 84 % without that rule and 97 % for ODX.
+On Waterbury it covers 98 %, as ODX does. The rule costs 2 cm of the zoo's 95 % distance.
+On an object in a noisy setting (Conch) the object itself comes out better, while the noise
+around it is meshed finer and stays ragged.
+
+Tiles leave small openings along their seams, which are closed. On Aukerman, openings
+narrower than 16 leaves are then 0.06 % of the seam edges; the other open ones are the
+surface's own borders.
 
 The price is time and memory: on the zoo the surface is 9 tiles (up to 2.9 GB each) and
 takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB one tile
 follows another, on several threads; at 2 GB it is solved at twice the leaf. Simplifying
-3.7 M solved triangles takes 15–30 s.
+3.9 M solved triangles takes 15–35 s.
 
 The Full texture's page cap went from 8 to 16: on the zoo mesh, drawn at the truth's 3.5 cm
 cells, detail correlation is 0.79 with 8 pages (texels of 1.57 photo pixels), 0.81 with 16

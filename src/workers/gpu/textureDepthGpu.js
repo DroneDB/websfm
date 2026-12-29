@@ -9,16 +9,19 @@
 // for the CPU pass's centroid splat: a triangle smaller than a pixel covers no pixel
 // centre, and on a mesh finer than the grid the vertices keep the z-buffer closed.
 // The worker A/B-checks this against the CPU pass on the first view of every part of a run.
+// Each view carries a number from its uniforms to the end of its readback: a driver that
+// cancels a view (workQueue.js) would else give the one before it, without an error. The mesh's
+// upload is work of its own, and shows in the first view that it arrived (upload.js).
 
 import { ensureDevice } from './device.js'
-import { writeBufferChunked } from './upload.js'
+import { releaseStage, uploadProof, writeBufferChunked } from './upload.js'
 import { passTimer } from './gpuTiming.js'
 
 const SHADER = /* wgsl */ `
 struct View {
   r0: vec4f, r1: vec4f, r2: vec4f,   // rows of R (xyz) and t (w), mesh-local frame
   k: vec4f,                          // ax, bx + 0.5, ay, by + 0.5 (grid pixels)
-  size: vec4f,                       // W, H, near, 0
+  size: vec4f,                       // W, H, near, the view's number
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -44,6 +47,7 @@ struct Out { @builtin(position) pos: vec4f, @location(0) z: f32 }
 
 const FAR = 3.0e38
 const cache = new WeakMap() // device → pipelines
+let views = 0 // the views so far, of every mesh: the last one's number
 
 function pipelinesFor(device) {
   let p = cache.get(device)
@@ -85,13 +89,19 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     return null
   }
   const vbuf = device.createBuffer({ size: pos.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  writeBufferChunked(device, vbuf, pos)
+  const marks = [writeBufferChunked(device, vbuf, pos)] // until a view has shown them
   const ibuf = device.createBuffer({
     size: Math.ceil(idx.byteLength / 4) * 4,
     usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
   })
-  writeBufferChunked(device, ibuf, idx)
-  const ubuf = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  marks.push(writeBufferChunked(device, ibuf, idx))
+  releaseStage(device)
+  const meshProof = uploadProof(device, marks)
+  let meshSeen = false
+  const ubuf = device.createBuffer({
+    size: 80,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  })
   const pipes = pipelinesFor(device)
   const bindTris = device.createBindGroup({
     layout: pipes.tris.getBindGroupLayout(0),
@@ -122,7 +132,10 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
       }),
       depth: device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT }),
-      read: device.createBuffer({ size: bytesPerRow * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+      read: device.createBuffer({
+        size: bytesPerRow * H + 4 + meshProof.bytes,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      }),
     }
     return targets
   }
@@ -138,7 +151,8 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     const u = new Float32Array(20)
     u.set([r[0], r[1], r[2], t[0], r[3], r[4], r[5], t[1], r[6], r[7], r[8], t[2]])
     u.set([K.fx * s, (K.cx - grid.x0 + 0.5) * s - 0.5 + 0.5, K.fy * s, (K.cy - grid.y0 + 0.5) * s - 0.5 + 0.5], 12)
-    u.set([W, H, near, 0], 16)
+    const own = ++views
+    u.set([W, H, near, own], 16)
     device.queue.writeBuffer(ubuf, 0, u)
     const tg = targetsFor(W, H)
     const enc = device.createCommandEncoder()
@@ -166,12 +180,22 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     pass.end()
     timed?.resolve(enc)
     enc.copyTextureToBuffer({ texture: tg.color }, { buffer: tg.read, bytesPerRow: tg.bytesPerRow }, [W, H])
+    const proofAt = tg.bytesPerRow * H + 4
+    enc.copyBufferToBuffer(ubuf, 76, tg.read, proofAt - 4, 4)
+    if (!meshSeen) meshProof.copy(enc, tg.read, proofAt)
     device.queue.submit([enc.finish()])
     timed?.read()
     await tg.read.mapAsync(GPUMapMode.READ)
-    const rows = new Float32Array(tg.read.getMappedRange())
+    const range = tg.read.getMappedRange()
+    const rows = new Float32Array(range)
     const out = new Float32Array(W * H)
     const stride = tg.bytesPerRow / 4
+    const meshLost = !meshSeen && meshProof.missing(new Uint32Array(range), proofAt).length > 0
+    if (rows[stride * H] !== own || meshLost) {
+      tg.read.unmap()
+      throw new Error('the GPU left out a view and reported no error (its driver may have cancelled it)')
+    }
+    meshSeen = true
     for (let y = 0; y < H; y++) {
       for (let x = 0; x < W; x++) {
         const v = rows[y * stride + x]

@@ -26,6 +26,7 @@ test('the WebGPU matcher finds the WASM matcher’s pairs with both byte kernels
       expect(r.begin).toBe('ok')
       expect(r.byteDot, 'the byte kernel of this run').toBe(shifts ? 'shifts' : 'dot4U8Packed')
       expect(r.cases.length).toBeGreaterThan(0)
+      expect(r.again, 'pairs made again').toEqual({ retries: 0, unproven: 0 })
       for (const c of r.cases) {
         expect(c.ok, `${c.nA}×${c.nB} ${c.kind}: WASM ${c.cpu} / GPU ${c.gpu}${c.err ? `, ${c.err}` : ''}`).toBe(true)
       }

@@ -152,9 +152,11 @@ export function mergeGpuTimes(reports) {
   for (const r of reports) {
     dropped += r.dropped ?? 0
     for (const [type, p] of Object.entries(r.passes)) {
-      const sum = (passes[type] ??= { count: 0, ms: 0 })
+      const sum = (passes[type] ??= { count: 0, ms: 0, longestMs: 0 })
       sum.count += p.count
       sum.ms += p.ms
+      // (a build from before it was measured has none)
+      sum.longestMs = Math.max(sum.longestMs, p.longestMs ?? 0)
     }
   }
   let idle = null

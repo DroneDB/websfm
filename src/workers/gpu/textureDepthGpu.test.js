@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeWrites } from './fakeWrites.testutil.js'
+import { UPLOAD_MARKS } from '../../core/vramPlan.js'
 
 // A device that plays what a view leaves behind: its colours are all the number of the view,
 // and what one submit does is done together or (`cancel(n)`: the submit after n more) not at all.
@@ -7,6 +8,7 @@ import { fakeWrites } from './fakeWrites.testutil.js'
 // view is waited for. A new buffer has the bytes of a destroyed one of its size.
 function fakeDevice(shared = true) {
   let cancelled = null
+  let live = 0 // the bytes of the buffers not destroyed
   const free = new Map() // size → the bytes of the destroyed buffers, the first one first
   const submit = (list) => {
     if (cancelled !== null && cancelled-- === 0) return void (cancelled = null)
@@ -21,6 +23,7 @@ function fakeDevice(shared = true) {
     },
     unmap() {},
     destroy() {
+      live -= size
       free.set(size, [...(free.get(size) ?? []), this.bytes])
     },
   })
@@ -29,11 +32,12 @@ function fakeDevice(shared = true) {
   const uniforms = []
   return {
     limits: { maxBufferSize: 2 ** 30, maxTextureDimension2D: 8192 },
+    live: () => live,
     cancel: (after = 0) => (cancelled = after),
     createShaderModule: () => ({}),
     createRenderPipeline: () => ({ getBindGroupLayout: () => ({}) }),
     createBindGroup: ({ entries }) => uniforms.unshift(entries[0].resource.buffer),
-    createBuffer: buffer,
+    createBuffer: (d) => ((live += d.size), buffer(d)),
     createTexture: () => ({ createView: () => ({}), destroy() {} }),
     createCommandEncoder: () => {
       const work = []
@@ -88,6 +92,7 @@ describe('the z-buffers of a mesh on the GPU', () => {
     await before.view()
     await before.view()
     before.gpu.destroy()
+    expect(device.live()).toBe(4 * UPLOAD_MARKS) // the device's
     // Its second view reads into the memory of the other mesh's second one.
     const next = await mesh()
     await next.view(2)

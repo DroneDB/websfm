@@ -9,7 +9,7 @@
 // A/B the final cost against the CPU reference at the GPU's own (depth, normal).
 
 import { ensureDevice, lossDetail, lossDetailSoon } from './device.js'
-import { markedSubmit, uploadProof, writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
+import { markedSubmit, releaseStage, uploadProof, writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
 import { gpuTimeOf, queueWait } from './queueWait.js'
 import { passTimer } from './gpuTiming.js'
 import { refineScale } from '../../core/dense/refineSchedule.js'
@@ -136,11 +136,10 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 // not stand (upload.js), so the turn is kept to the end.
 //
 // A call that fails with another on the device, or with planes kept on it, is made once
-// more alone: the other is waited for and the kept planes are given up first. So is, whatever was
-// there, a call of which the driver left out work: that is over, and a map on the CPU takes
-// minutes. The run is
-// told (watchRetries), and goes on with one map at a time and nothing kept, so that whatever
-// failed cannot come back with every pair of maps.
+// more alone: the other is waited for and the kept planes are given up first. So is a call of
+// which the driver left out work, whatever was there: that may never come again, and a map on the
+// CPU can take minutes. The run is told (watchRetries), and goes on with one map at a time and
+// nothing kept, so that whatever failed cannot come back with every pair of maps.
 //
 // Not after a lost device: what a call holds was planned for that one (`opts.plan`, of
 // workers/ops/depthVram.js), and the run plans the map again first. A plan belongs to the
@@ -243,6 +242,7 @@ async function depthMapNow(refGray, refW, refH, refK, sources, opts, queuedAll) 
     throw said
   } finally {
     for (const r of owned) r.destroy()
+    releaseStage(state.device)
     for (; scopes.open > 0; scopes.open--) state.device.popErrorScope().catch(() => {})
   }
 }

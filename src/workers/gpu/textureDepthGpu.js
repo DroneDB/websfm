@@ -14,7 +14,7 @@
 // upload is work of its own, and shows in the first view that it arrived (upload.js).
 
 import { ensureDevice } from './device.js'
-import { uploadProof, writeBufferChunked } from './upload.js'
+import { releaseStage, uploadProof, writeBufferChunked } from './upload.js'
 import { passTimer } from './gpuTiming.js'
 
 const SHADER = /* wgsl */ `
@@ -95,6 +95,7 @@ export async function createTextureDepthGpu(P, idx, { onNull = () => {} } = {}) 
     usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
   })
   marks.push(writeBufferChunked(device, ibuf, idx))
+  releaseStage(device)
   const meshProof = uploadProof(device, marks)
   let meshSeen = false
   const ubuf = device.createBuffer({

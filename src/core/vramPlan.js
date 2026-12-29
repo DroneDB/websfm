@@ -80,7 +80,7 @@ export const UPLOAD_HEAD_BYTES = 512
 // The uploads whose marks a device keeps, 4 B each. A mark is read by the first work that reads
 // its upload, so it must outlast what is uploaded until then: at 4 MiB an upload, 32 GiB.
 export const UPLOAD_MARKS = 2 ** 13
-/** What a device that got an upload holds for them: the marks, and the stage of one submit. */
+/** What a step holds for its uploads: the marks, and the stage of one submit. */
 export const UPLOAD_DEVICE_BYTES = 4 * UPLOAD_MARKS + UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES
 
 // ── Depth maps (workers/gpu/depthMapGpu.js depthMapOnDevice) ────────────────
@@ -221,8 +221,8 @@ export function planMatchVram({ keypoints, dim, packed, cacheBytes, limits }) {
 /**
  * How many workers may hold a copy of the mesh on the GPU for the z-buffers: at most
  * `copies`. A copy is the vertices and triangles (12 B each) with a z-buffer of
- * `bufferSide`² (colour, depth and readback, 4 B each) and what the uploads take. The z-buffer's size is part of the
- * result, so there is no smaller tile to take.
+ * `bufferSide`² (colour, depth and readback, 4 B each) and what the uploads take. The
+ * z-buffer's size is part of the result, so there is no smaller tile to take.
  */
 export function planTextureVram({ vertices, faces, bufferSide, copies, limits }) {
   const grid = bufferSide * bufferSide

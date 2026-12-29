@@ -22,7 +22,7 @@ const { computeDepthMapGPU, keepSourcePlanes, watchRetries } = await import('./d
 const { depthMapOnBackend } = await import('../ops/depthBackend.js')
 const { createDepthVram } = await import('../ops/depthVram.js')
 const { DENSE_TUNING } = await import('../../core/tuning.js')
-const { UPLOAD_DEVICE_BYTES } = await import('../../core/vramPlan.js')
+const { UPLOAD_MARKS } = await import('../../core/vramPlan.js')
 
 describe('computeDepthMapGPU without a device', () => {
   it('throws, so the map falls back to the CPU instead of being skipped', async () => {
@@ -377,7 +377,7 @@ describe('computeDepthMapGPU with a device that answers', () => {
     const { vram, mapOf } = depthRun({ vramBytes: mib * 2 ** 20, sources, depths: [8, 24], geom })
     expect(vram.tilePx).toBe(512)
     expect((await mapOf(1)).dm.depth).toHaveLength(width * height)
-    expect(fake.held).toBe(UPLOAD_DEVICE_BYTES) // the device's
+    expect(fake.held).toBe(4 * UPLOAD_MARKS) // the device's
     expect(vram.bytes).toBeLessThanOrEqual(mib * 2 ** 20)
     expect(fake.most).toBeLessThanOrEqual(vram.bytes + 2 ** 12) // the few hundred bytes of the parameters
     // The estimate is of use: not far from what was held.

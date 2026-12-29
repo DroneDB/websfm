@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { GPU_UPLOAD_CHUNK_BYTES } from './upload.js'
+import { UPLOAD_MARKS } from '../../core/vramPlan.js'
 import { fakeWrites } from './fakeWrites.testutil.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
 
@@ -20,7 +21,7 @@ function createFakeDevice({ shared = true } = {}) {
   let liveStaging = 0
   let peakStaging = 0
   let waitCalls = 0
-  let destroyed = 0
+  let live = 0 // the bytes of the buffers not destroyed
   const errors = [] // what the next error scopes answer, in order
   let dropped = 0,
     droppedUpload = -1
@@ -67,12 +68,15 @@ function createFakeDevice({ shared = true } = {}) {
     report: (...next) => errors.push(...next),
     createBuffer: ({ size, usage }) => {
       const backing = new ArrayBuffer(size)
+      live += size
+      let there = true
       return {
         size,
         usage,
         backing,
         destroy: () => {
-          destroyed++
+          if (there) live -= size
+          there = false
         },
         mapAsync: () =>
           new Promise((resolve) => {
@@ -155,7 +159,7 @@ function createFakeDevice({ shared = true } = {}) {
     dropUpload: (n) => (droppedUpload = n),
     submits,
     hasPendingGpuWork: () => queueWork.length > 0,
-    stats: () => ({ liveStaging, peakStaging, waitCalls, destroyed, inQueue: queueWork.length }),
+    stats: () => ({ liveStaging, peakStaging, waitCalls, live, inQueue: queueWork.length }),
   }
   return device
 }
@@ -459,6 +463,8 @@ describe('matchGpu BAR1 staging discipline', () => {
     const stats = endGpuMatchRun({ runId: 'r-budget' })
     expect(stats.peakBytes + stats.workingBytes).toBeLessThanOrEqual(35e6)
     expect(stats.evictions).toBe(1)
+    // After the run the device holds the marks of its uploads, and nothing else.
+    expect(fakeDevice.stats().live).toBe(4 * UPLOAD_MARKS)
   })
 
   it('tries a pair once more after a GPU error, on working buffers made again', async () => {

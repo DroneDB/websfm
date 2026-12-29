@@ -31,19 +31,29 @@ import { GPU_UPLOAD_CHUNK_BYTES, UPLOAD_HEAD_BYTES, UPLOAD_MARKS } from '../../c
 
 export { GPU_UPLOAD_CHUNK_BYTES }
 
-const devices = new WeakMap() // GPUDevice → its { ring, stage }, which are freed with it
+const STAGE_BYTES = UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES
+const rings = new WeakMap() // GPUDevice → the buffer of its marks, freed with it
+const stages = new WeakMap() // GPUDevice → its stage, until `releaseStage`
 let marked = 0 // the submits marked so far: the last one's number
-let staged = null // the bytes of the stage as the CPU puts them together: the number, then the slice
+let staged = null // the bytes of a stage as the CPU puts them together: the number, then the slice
 
-function buffersOf(device) {
-  let buffers = devices.get(device)
-  if (!buffers) {
-    const usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    const make = (size) => device.createBuffer({ size, usage })
-    buffers = { ring: make(UPLOAD_MARKS * 4), stage: make(UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES) }
-    devices.set(device, buffers)
+function heldBuffer(held, device, size) {
+  let buffer = held.get(device)
+  if (!buffer) {
+    buffer = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
+    held.set(device, buffer)
   }
-  return buffers
+  return buffer
+}
+const ringOf = (device) => heldBuffer(rings, device, UPLOAD_MARKS * 4)
+
+/**
+ * Free the stage of `device`, at the end of what uploaded, whether it went well or not (the stage
+ * may be what found no memory). The next upload makes a new one; no submit reads one of another.
+ */
+export function releaseStage(device) {
+  stages.get(device)?.destroy()
+  stages.delete(device)
 }
 
 /**
@@ -52,15 +62,15 @@ function buffersOf(device) {
  * are that `fill(target)` puts in. → its mark, { first, count }
  */
 export function markedSubmit(device, encode, bytes = 0, fill = null) {
-  const { ring, stage } = buffersOf(device)
+  const stage = heldBuffer(stages, device, STAGE_BYTES)
   const first = ++marked
-  staged ??= new Uint8Array(UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES)
+  staged ??= new Uint8Array(STAGE_BYTES)
   new Uint32Array(staged.buffer, 0, 1)[0] = first
   fill?.(staged.subarray(UPLOAD_HEAD_BYTES, UPLOAD_HEAD_BYTES + bytes))
   device.queue.writeBuffer(stage, 0, staged, 0, bytes ? UPLOAD_HEAD_BYTES + bytes : 4)
   const encoder = device.createCommandEncoder()
   encode(encoder, stage, UPLOAD_HEAD_BYTES)
-  encoder.copyBufferToBuffer(stage, 0, ring, (first % UPLOAD_MARKS) * 4, 4)
+  encoder.copyBufferToBuffer(stage, 0, ringOf(device), (first % UPLOAD_MARKS) * 4, 4)
   device.queue.submit([encoder.finish()])
   return { first, count: 1 }
 }
@@ -87,12 +97,11 @@ export function uploadProof(device, marks) {
   return {
     bytes: words * 4,
     copy(encoder, to, at) {
-      const { ring } = buffersOf(device)
       for (const { mark, from } of parts)
         for (let k = 0; k < mark.count;) {
           const slot = (mark.first + k) % UPLOAD_MARKS
           const n = Math.min(mark.count - k, UPLOAD_MARKS - slot)
-          encoder.copyBufferToBuffer(ring, slot * 4, to, at + (from + k) * 4, n * 4)
+          encoder.copyBufferToBuffer(ringOf(device), slot * 4, to, at + (from + k) * 4, n * 4)
           k += n
         }
     },

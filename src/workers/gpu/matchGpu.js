@@ -38,7 +38,7 @@
 // Worker-only (touches navigator.gpu) — never import from core/*.
 
 import { ensureDevice, lossDetailSoon } from './device.js'
-import { GPU_UPLOAD_CHUNK_BYTES, uploadProof, writeBufferChunked } from './upload.js'
+import { GPU_UPLOAD_CHUNK_BYTES, releaseStage, uploadProof, writeBufferChunked } from './upload.js'
 import { passTimer, takeGpuTimesNow } from './gpuTiming.js'
 import { queueWait } from './queueWait.js'
 import { createWorkQueue } from './workQueue.js'
@@ -268,6 +268,7 @@ function releaseWorking(r) {
   for (const buf of r.working.values()) buf.destroy()
   r.working.clear()
   r.workingBytes = 0
+  releaseStage(r.device)
 }
 
 // The run's working buffer of that name, made again where a pair needs a larger one (the

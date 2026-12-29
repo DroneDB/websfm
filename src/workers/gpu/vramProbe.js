@@ -3,7 +3,7 @@
 
 import { walkVram } from '../../core/vramProbe.js'
 import { measureQueueWait } from './queueWait.js'
-import { writeBufferChunked } from './upload.js'
+import { releaseStage, writeBufferChunked } from './upload.js'
 
 const MiB = 2 ** 20
 const PIECE_BYTES = 256 * MiB
@@ -113,6 +113,7 @@ export async function probeVram(device, { ceilingBytes, limitMs }) {
     }
   } finally {
     for (const b of owned) b.destroy()
+    releaseStage(device)
     // The memory is free before the step takes its own.
     await done().catch(() => {})
   }

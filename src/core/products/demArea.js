@@ -466,34 +466,33 @@ const RAY_STEP = RAYS.map(([dx, dy]) => Math.hypot(dx, dy))
 
 // How far past a first height the rim's own climb is taken, in cells.
 const RIM_CELLS = 4
+// The heights left out of the plane before it is given up: single tall things on a rim.
+const OUTLIERS = 2
 
-// The height at a cell of the plane through the first `found` of the heights `z[0 … n)` at
-// the offsets (x, y) from it, held to their range; a line along the longer axis where they
-// are in one. NaN where they are not one surface: one of all of them is farther than
-// `surface` from the plane, or a surface around the gap does not climb as the plane does
-// (pairs[k], k < found: the height further out on the same ray, or -1).
-function planeAt(x, y, z, n, found, pairs, surface) {
-  let mx = 0,
+// The least-squares plane z = mz + b (x - mx) + c (y - my) through the heights `z[k]` at
+// (x[k], y[k]) with keep[k], k < found; a line along the longer axis where they are in one.
+function fitPlane(x, y, z, keep, found) {
+  let n = 0,
+    mx = 0,
     my = 0,
-    mz = 0,
-    lo = Infinity,
-    hi = -Infinity
+    mz = 0
   for (let k = 0; k < found; k++) {
+    if (!keep[k]) continue
+    n++
     mx += x[k]
     my += y[k]
     mz += z[k]
-    lo = Math.min(lo, z[k])
-    hi = Math.max(hi, z[k])
   }
-  mx /= found
-  my /= found
-  mz /= found
+  mx /= n
+  my /= n
+  mz /= n
   let xx = 0,
     xy = 0,
     yy = 0,
     xz = 0,
     yz = 0
   for (let k = 0; k < found; k++) {
+    if (!keep[k]) continue
     const dx = x[k] - mx,
       dy = y[k] - my,
       dz = z[k] - mz
@@ -511,16 +510,66 @@ function planeAt(x, y, z, n, found, pairs, surface) {
     c = (yz * xx - xz * xy) / det
   } else if (xx >= yy && xx > 0) b = xz / xx
   else if (yy > 0) c = yz / yy
-  for (let k = 0; k < found; k++) if (Math.abs(z[k] - mz - b * (x[k] - mx) - c * (y[k] - my)) > surface) return NaN
-  // Two levels either side of a gap are on a plane too, but each is flat where the plane
-  // climbs: a surface's own climb is within half of the plane's (or half a surface).
+  return { mx, my, mz, b, c }
+}
+
+// The kept height farthest from the plane, and how far.
+function farthest(x, y, z, keep, found, { mx, my, mz, b, c }) {
+  let at = -1,
+    off = 0
+  for (let k = 0; k < found; k++) {
+    if (!keep[k]) continue
+    const r = Math.abs(z[k] - mz - b * (x[k] - mx) - c * (y[k] - my))
+    if (r > off) {
+      off = r
+      at = k
+    }
+  }
+  return { at, off }
+}
+
+// Whether the rims of the kept heights climb as the plane does, taken together: the height
+// further out on each ray (pairs[k], or -1) against the plane's climb to it. Two levels
+// either side of a gap are on a plane too, but are flat where it climbs; a rough slope is
+// rough about the plane's climb. Climbs too small to tell the two apart count as agreeing.
+function climbsAlike(x, y, z, keep, found, pairs, { b, c }, surface) {
+  let seen = 0,
+    square = 0,
+    n = 0
   for (let k = 0; k < found; k++) {
     const j = pairs[k]
-    if (j < 0) continue
+    if (j < 0 || !keep[k]) continue
     const climb = b * (x[j] - x[k]) + c * (y[j] - y[k])
-    if (Math.abs(z[j] - z[k] - climb) > Math.max(surface / 2, Math.abs(climb) / 2)) return NaN
+    seen += climb * (z[j] - z[k])
+    square += climb * climb
+    n++
   }
-  return Math.min(hi, Math.max(lo, mz - b * mx - c * my))
+  return !(square > n * (surface / 4) ** 2) || seen >= square / 2
+}
+
+// The height at a cell of the plane through the first `found` of the heights `z` at the
+// offsets (x, y) from it, held to their range; NaN where they are not one surface: after
+// the OUTLIERS farthest are left out, one is still farther than `surface` from the plane,
+// or the rims do not climb as it does.
+function planeAt(x, y, z, found, pairs, keep, surface) {
+  keep.fill(1, 0, found)
+  let plane = fitPlane(x, y, z, keep, found)
+  for (let out = 0; out < OUTLIERS && found - out > 3; out++) {
+    const worst = farthest(x, y, z, keep, found, plane)
+    if (!(worst.off > surface)) break
+    keep[worst.at] = 0
+    plane = fitPlane(x, y, z, keep, found)
+  }
+  if (farthest(x, y, z, keep, found, plane).off > surface) return NaN
+  if (!climbsAlike(x, y, z, keep, found, pairs, plane, surface)) return NaN
+  let lo = Infinity,
+    hi = -Infinity
+  for (let k = 0; k < found; k++)
+    if (keep[k]) {
+      lo = Math.min(lo, z[k])
+      hi = Math.max(hi, z[k])
+    }
+  return Math.min(hi, Math.max(lo, plane.mz - plane.b * plane.mx - plane.c * plane.my))
 }
 
 // The inverse-distance mean of the first height in each direction. NaN where none was
@@ -545,8 +594,9 @@ function meanAround(data, width, height, list) {
 
 // A height for each cell of a gap from the first heights around it: where they are one
 // surface (planeAt, within `surface`), that surface carried across; else they are several,
-// and the cell takes the one with `rank` lower ones (the highest, where fewer were found):
-// the background, not a slope up to what stands in front of it. `several` marks those.
+// and the cell takes a low one of them, the one with `rank` of eight lower (with fewer
+// found, as many in that proportion): the background, not a slope up to what stands in
+// front of it. `several` marks those.
 // The first heights of a step between two levels are on a plane too, so each rim is also
 // looked at RIM_CELLS further out: a slope climbs there as the plane does, a level does not.
 // → { value, nearest, several }
@@ -566,7 +616,8 @@ function heightsAround(data, width, height, list, rank, surface) {
     z = new Float64Array(16),
     first = new Float64Array(8),
     pairs = new Int8Array(8),
-    ofRay = new Int8Array(8)
+    ofRay = new Int8Array(8),
+    keep = new Uint8Array(8)
   for (let i = 0; i < n; i++) {
     const col = list[i] % width,
       row = (list[i] / width) | 0
@@ -599,10 +650,10 @@ function heightsAround(data, width, height, list, rank, surface) {
       y[m] = RAYS[ray][1] * far
       z[m++] = v
     }
-    value[i] = planeAt(x, y, z, m, found, pairs, surface)
+    value[i] = planeAt(x, y, z, found, pairs, keep, surface)
     if (!Number.isNaN(value[i])) continue
     several[i] = 1
-    value[i] = first.subarray(0, found).sort()[Math.min(rank, found - 1)]
+    value[i] = first.subarray(0, found).sort()[Math.floor((rank * found) / 8)]
   }
   return { value, nearest, several }
 }
@@ -635,10 +686,11 @@ function medianCells(data, width, height, list, passes, radius) {
 
 // Jacobi steps of the cells of `list` towards the mean of those of their four neighbours
 // that are within `surface` of them: heights farther apart are two surfaces.
-function smooth(data, width, height, list, steps, surface) {
+function smooth(data, width, height, list, steps, surface, onStep = () => {}) {
   const next = new Float32Array(list.length)
   const n = width * height
   for (let s = 0; s < steps; s++) {
+    onStep(s / steps)
     for (let i = 0; i < list.length; i++) {
       const k = list[i],
         x = k % width
@@ -673,13 +725,15 @@ function smooth(data, width, height, list, steps, surface) {
  * and where they are several surfaces the one with `rank` lower ones and the median of the
  * cells around it. Then they are smoothed with the neighbours within `surface` of them,
  * those far from any height longer. Writes into `data`; → the number of cells filled.
+ * `stats.several` counts the cells filled as between surfaces; `onStep(share)` hears how
+ * far the fill has come.
  */
 export function fillGaps(
   data,
   target,
   width,
   height,
-  { step, levelCells = T.levelCells, rank = null, surface = Infinity } = {},
+  { step, levelCells = T.levelCells, rank = null, surface = Infinity, stats = null, onStep = () => {} } = {},
 ) {
   const left = Uint8Array.from(target)
   let filled = levelCells < Infinity ? fillLevel(data, left, width, height, step, levelCells) : 0
@@ -687,8 +741,10 @@ export function fillGaps(
   for (let i = 0; i < left.length; i++) n += left[i]
   const list = new Int32Array(n)
   for (let i = 0, k = 0; i < left.length; i++) if (left[i]) list[k++] = i
+  onStep(0.05)
   const { value, nearest, several } =
     rank === null ? meanAround(data, width, height, list) : heightsAround(data, width, height, list, rank, surface)
+  onStep(0.5)
   let reached = 0,
     mixed = 0
   for (let i = 0; i < n; i++) {
@@ -700,18 +756,19 @@ export function fillGaps(
     mixed += several?.[i] ?? 0
     reached++
   }
+  if (stats) stats.several += mixed
   const found = list.subarray(0, reached)
   if (mixed) {
     const cells = new Int32Array(mixed)
     for (let i = 0, k = 0; i < reached; i++) if (several[i]) cells[k++] = found[i]
     medianCells(data, width, height, cells, T.fillMedianPasses, T.fillMedianRadius)
   }
-  smooth(data, width, height, found, T.fillSmooth, surface)
+  smooth(data, width, height, found, T.fillSmooth, surface, (share) => onStep(0.6 + 0.2 * share))
   let far = 0
   for (let i = 0; i < reached; i++) if (nearest[i] > T.farReach) far++
   const distant = new Int32Array(far)
   for (let i = 0, k = 0; i < reached; i++) if (nearest[i] > T.farReach) distant[k++] = found[i]
-  smooth(data, width, height, distant, T.fillSmoothFar, surface)
+  smooth(data, width, height, distant, T.fillSmoothFar, surface, (share) => onStep(0.8 + 0.2 * share))
   return filled + reached
 }
 
@@ -765,33 +822,51 @@ function dropIslands(data, measured, target, width, height, inside, radius) {
   return cut
 }
 
+/** Empty the cells of `data` that `fresh(i)` picks and that lie outside a Region at their
+ *  heights. → how many. */
+export function clipRegion(data, fresh, { width, gsd, originX, originY }, inRegion, toSfm) {
+  let beyond = 0
+  for (let i = 0; i < data.length; i++) {
+    if (!fresh(i) || Number.isNaN(data[i])) continue
+    const x = originX + ((i % width) + 0.5) * gsd,
+      y = originY - (((i / width) | 0) + 0.5) * gsd
+    if (inRegion(toSfm([x, y, data[i]]))) continue
+    data[i] = NaN
+    beyond++
+  }
+  return beyond
+}
+
 /**
  * Give a DEM plane its surveyed area: every gap inside it is filled. `measured` marks the
  * cells that hold a height of their own points. Outside the area and the dense core only
  * small lone islands are emptied; `keep`: nothing is. The gaps within `speckle` cells of a
  * height are filled first: the empty cells of a sparsely sampled surface would else join
- * into one gap over the whole site, roofs and all, and take one level. Writes into `data`
- * and `measured`.
- * → { filled, cut (measured cells emptied) }
+ * into one gap over the whole site, roofs and all, and take one level. (That holds down to
+ * about a measured cell in ten; sparser, the eight directions miss a roof's own points and
+ * it sinks towards the ground.) Writes into `data` and `measured`; `onProgress(share)`
+ * hears how far the fill has come.
+ * → { filled, between (of them, between surfaces), cut (measured cells emptied) }
  */
 export function completeSurface(
   data,
   measured,
   grid,
   area,
-  { inRegion = null, toSfm = null, keep = false, speckle = 2 } = {},
+  { inRegion = null, toSfm = null, keep = false, speckle = 2, onProgress = () => {} } = {},
 ) {
   const { width, height, gsd, originX, originY } = grid
   // 1: a cell to fill; 2: a height outside the area and the dense core.
   const target = new Uint8Array(width * height)
   let outside = 0,
-    inside = 0
+    inside = 0,
+    gaps = 0
   for (let row = 0; row < height; row++) {
     const y = originY - (row + 0.5) * gsd
     for (let col = 0; col < width; col++) {
       const i = row * width + col
       const x = originX + (col + 0.5) * gsd
-      if (Number.isNaN(data[i])) target[i] = area.covers(x, y) ? 1 : 0
+      if (Number.isNaN(data[i])) gaps += target[i] = area.covers(x, y) ? 1 : 0
       else if (!keep && !area.holds(x, y) && !area.covers(x, y)) {
         target[i] = 2
         outside++
@@ -804,7 +879,8 @@ export function completeSurface(
   // A gap of a surface seen from above is mostly ground, water or a lower crown that the
   // taller ones around it hid: it takes a low height of those around it, not their mean,
   // which would raise it towards the crowns in a steep, smeared slope.
-  const fill = { step: T.levelStepCells * gsd, rank: T.fillRank, surface: T.stepCells * gsd }
+  const stats = { several: 0 }
+  const fill = { step: T.levelStepCells * gsd, rank: T.fillRank, surface: T.stepCells * gsd, stats }
   const small = beside(
     Uint8Array.from(data, (v) => (Number.isNaN(v) ? 0 : 1)),
     width,
@@ -812,19 +888,17 @@ export function completeSurface(
     radius,
   )
   for (let i = 0; i < small.length; i++) small[i] &= target[i]
-  let filled = fillGaps(data, small, width, height, { ...fill, levelCells: Infinity })
+  let first = 0
+  for (let i = 0; i < small.length; i++) first += small[i]
+  const share = gaps ? first / gaps : 1
+  let filled = fillGaps(data, small, width, height, {
+    ...fill,
+    levelCells: Infinity,
+    onStep: (s) => onProgress(share * s),
+  })
   for (let i = 0; i < small.length; i++) small[i] = target[i] && Number.isNaN(data[i]) ? 1 : 0
-  filled += fillGaps(data, small, width, height, fill)
+  filled += fillGaps(data, small, width, height, { ...fill, onStep: (s) => onProgress(share + (1 - share) * s) })
   // A Region bounds the area as it bounds the points, at the heights the fill gave.
-  let beyond = 0
-  if (inRegion && toSfm)
-    for (let i = 0; i < data.length; i++) {
-      if (!target[i] || Number.isNaN(data[i])) continue
-      const x = originX + ((i % width) + 0.5) * gsd,
-        y = originY - (((i / width) | 0) + 0.5) * gsd
-      if (inRegion(toSfm([x, y, data[i]]))) continue
-      data[i] = NaN
-      beyond++
-    }
-  return { filled: filled - beyond, cut }
+  const beyond = inRegion && toSfm ? clipRegion(data, (i) => target[i], grid, inRegion, toSfm) : 0
+  return { filled: filled - beyond, between: stats.several, cut }
 }

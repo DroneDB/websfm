@@ -74,8 +74,23 @@ const sayCut = (emit, label, cut) =>
     'warn',
     'Products',
   ])
-const filledNote = ({ areaFilled, holesFilled }) =>
-  areaFilled ? ` (${areaFilled} in gaps of the surveyed area)` : holesFilled ? ` (${holesFilled} in enclosed gaps)` : ''
+const filledNote = ({ areaFilled, areaBetween, holesFilled }) =>
+  areaFilled
+    ? ` (${areaFilled} in gaps of the surveyed area, ${areaBetween} of them between surfaces)`
+    : holesFilled
+      ? ` (${holesFilled} in enclosed gaps)`
+      : ''
+
+// The area's fill on a large grid takes seconds: its share, as progress events.
+const fillProgress = (emit) => {
+  let shown = -1
+  return (share) => {
+    const pct = Math.floor(100 * share)
+    if (pct === shown) return
+    shown = pct
+    emit('progress', [pct, 100, msg('progress.label.fillGaps')])
+  }
+}
 
 // What a run's settings and inputs make of the grid: the aggregate, the box its points
 // are gridded in, and what fills it. A DSM covers the area its photos survey (demArea.js);
@@ -299,6 +314,7 @@ export function makeDemOps() {
       fillHoles,
       area: rules.area,
       emptyCells: plan?.empty,
+      onProgress: fillProgress(emit),
       inRegion: rules.inRegion,
       toSfm: frame.toSfm,
       keepAll: rules.keepAll,
@@ -435,8 +451,9 @@ export function makeDemOps() {
       label,
       unit,
       complete: area
-        ? (data, measured) =>
+        ? (data, measured, emit) =>
             fillArea(data, measured, geom, area, {
+              onProgress: fillProgress(emit),
               fillMethod: settings.fillMethod,
               fillRadius: settings.fillRadius,
               inRegion: rules.inRegion,
@@ -582,13 +599,13 @@ export function makeDemOps() {
       return run
     }
     // The gathered grid, filled, into the GeoTIFF block by block.
-    const flush = async () => {
+    const flush = async (emit) => {
       if (!plane) return {}
       const { data, measured } = plane
       let done
       if (complete) {
-        const { filled, cut } = complete(data, measured)
-        done = { areaFilled: filled, cut }
+        const { filled, between, cut } = complete(data, measured, emit)
+        done = { areaFilled: filled, areaBetween: between, cut }
       } else done = { holesFilled: fillEnclosedGaps(data, geom.width, geom.height) }
       for (let row0 = 0; row0 < geom.height; row0 += DEM_BLOCK)
         for (let col0 = 0; col0 < geom.width; col0 += DEM_BLOCK) {
@@ -642,7 +659,7 @@ export function makeDemOps() {
   async function finishDemSession(session, emit) {
     const { geom, frame, frameSpec, settings, label, unit, builder, supportOv, ovLevels, ovIndex } = session
     await session.drain()
-    const { areaFilled = 0, holesFilled: enclosedFilled = 0, cut = 0 } = await session.flush()
+    const { areaFilled = 0, areaBetween = 0, holesFilled: enclosedFilled = 0, cut = 0 } = await session.flush(emit)
     sayCut(emit, label, cut)
     const res = { ...session.totals }
     if (res.zMin > res.zMax) {
@@ -696,7 +713,7 @@ export function makeDemOps() {
       `${label}: ${geom.width}×${geom.height} @ ${geom.gsd.toPrecision(3)} ${unit}/px in ` +
         `${pluralize(res.blocks, 'block')} of ${DEM_BLOCK}² on ${pluralize(session.workers, 'worker')}, ` +
         `z ${res.zMin.toPrecision(4)}–${res.zMax.toPrecision(4)}, ` +
-        `${res.count} measured + ${res.filled} filled cells${filledNote({ areaFilled, holesFilled: enclosedFilled })} ` +
+        `${res.count} measured + ${res.filled} filled cells${filledNote({ areaFilled, areaBetween, holesFilled: enclosedFilled })} ` +
         `(${frame.crs}); GeoTIFF ${formatBytes(cog.size)} ` +
         `in ${((performance.now() - session.t0) / 1000).toFixed(1)} s, overview ${ov.width}×${ov.height} @ ` +
         `${ov.gsd.toPrecision(3)} ${unit}/px`,

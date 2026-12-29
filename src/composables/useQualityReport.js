@@ -736,7 +736,7 @@ export function useQualityReport() {
         demFill: recon.dem?.fillMethod ?? null,
         demSurface: recon.dem?.aggregate === 'surface',
         demArea: recon.dem?.areaFilled > 0,
-        demFromPhotos: !recon.clouds.find((c) => c.id === recon.dem?.source?.id)?.imported,
+        demFromPhotos: recon.dem?.fromPhotos ?? true,
         // The main DEM's own co-registration, else the georeference's.
         coregistration:
           recon.dem?.coregistration?.steps ?? (recon.georef?.coregistered ? recon.coregistration?.steps : null) ?? null,

@@ -2420,15 +2420,18 @@ rim has 60 % of its cells within 2 cells of height of its low level (the 10th pe
 is filled level there (a pond from its shore). The gaps within the interpolation radius
 (at least 1 cell) of a height are filled first, by the rule below and before the level test:
 the empty cells of a sparsely sampled surface would else join into one gap over the whole
-site, roofs and all. A gap cell takes the first height in each of eight directions (two row
+site, roofs and all. That holds down to about a measured cell in ten; sparser, the eight
+directions miss a roof's own points and it sinks towards the ground. A gap cell takes the first height in each of eight directions (two row
 passes over the whole grid). Where those are one surface it takes the plane through them,
-held to their range: none is farther than 5 cells of height from the plane, and 4 cells
-past each the surface climbs as the plane does (within half the plane's climb, or 2.5
-cells), which two level surfaces at different heights do not. A slope or a stockpile's
-flank is carried across a gap this way. Where they are several surfaces it takes the one
-with two lower ones: a gap of a surface seen from above is mostly ground, water or a lower
-crown that the taller things around it hid, as the occlusions of a stereo pair are filled
-from the background (Hirschmüller 2008, who takes the second lowest; the third lowest was
+held to their range: after the two farthest are left out (a single tree on a rim), none is
+farther than 5 cells of height from it, and 4 cells past each the surface climbs, taken all
+together, at least half as much as the plane does, which two level surfaces at different
+heights do not. A slope or a stockpile's flank is carried across a gap this way, rough as
+it may be. Where they are several surfaces it takes a low one, the one with two of eight
+lower (with fewer found, as many in that proportion): a gap of a surface seen from above is
+mostly ground, water or a lower crown that the taller things around it hid, as the
+occlusions of a stereo pair are filled from the background (Hirschmüller 2008, who takes
+the second lowest; the third lowest was
 closer to the truth of the synthetic surveys), and three 5 × 5 median passes over those
 cells take away the lines that neighbouring cells with heights from different directions
 leave. Then 20 smoothing steps, and 100 more farther than 8 cells from any height, each

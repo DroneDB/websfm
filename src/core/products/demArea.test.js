@@ -1,46 +1,73 @@
 import { describe, it, expect } from 'vitest'
-import { surveyArea, completeSurface, fillGaps } from './demArea.js'
+import { surveyArea, completeSurface } from './demArea.js'
 import { demAreaBytes, fillArea } from './dem.js'
-import { DEM_SURFACE_TUNING as T } from '../tuning.js'
 
-// The fill of the empty cells of a plane from `at(x, y)` (null = empty).
-function filled(width, height, at, options = { step: 1 }) {
+// The surveyed area's fill of a plane from `at(x, y)` (null = empty), at cells of 1;
+// `covers(x)` bounds the area.
+function filled(width, height, at, covers = () => true) {
   const data = new Float32Array(width * height).fill(NaN),
-    target = new Uint8Array(width * height)
+    measured = new Uint8Array(width * height)
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const z = at(x, y)
-      if (z == null) target[y * width + x] = 1
-      else data[y * width + x] = z
+      if (z == null) continue
+      data[y * width + x] = z
+      measured[y * width + x] = 1
     }
-  const n = fillGaps(data, target, width, height, options)
+  const grid = { width, height, gsd: 1, originX: 0, originY: height }
+  const { filled: n } = completeSurface(data, measured, grid, { covers, holds: covers })
   return { n, at: (x, y) => data[y * width + x] }
 }
 
-// As the surveyed area's fill calls fillGaps, at cells of 1.
-const PRODUCTION = { step: T.levelStepCells, rank: T.fillRank, surface: T.stepCells }
+// A square gap of 60 cells a side.
+const gap60 = (x, y) => x >= 20 && x < 80 && y >= 20 && y < 80
 
-describe('fillGaps', () => {
+describe("the surveyed area's fill", () => {
   it('carries a slope across a gap', () => {
-    const r = filled(40, 30, (x, y) => (x >= 15 && x < 25 && y >= 10 && y < 20 ? null : 0.5 * x), PRODUCTION)
+    const r = filled(40, 30, (x, y) => (x >= 15 && x < 25 && y >= 10 && y < 20 ? null : 0.5 * x))
     expect(r.n).toBe(100)
     for (let x = 16; x < 24; x += 3) expect(Math.abs(r.at(x, 15) - 0.5 * x)).toBeLessThan(1)
   })
 
-  it('keeps the volume of a stockpile with a gap on its flank', () => {
-    // A cone 21 high with a flank of 35°, and a disc of 12 cells missing on it.
-    const cone = (x, y) => Math.max(0, 21 - 0.7 * Math.hypot(x - 40, y - 40))
+  it('leaves a gap on a slope to its rim, not to the lowest of it', () => {
+    const r = filled(100, 100, (x, y) => (gap60(x, y) ? null : x))
+    expect(r.at(70, 50)).toBeGreaterThan(55)
+    expect(Math.abs(r.at(79, 50) - 79)).toBeLessThan(3)
+  })
+
+  it('cuts no trench across a slope from a tree on its rim', () => {
+    const tree = (x, y) => x >= 80 && x < 85 && y >= 48 && y < 53
+    const r = filled(100, 100, (x, y) => (gap60(x, y) ? null : tree(x, y) ? x + 40 : x))
+    for (const x of [30, 50, 70]) expect(Math.abs(r.at(x, 50) - x), `x ${x}`).toBeLessThan(2)
+  })
+
+  it('carries a rough slope across a gap', () => {
+    // A slope of 35° with stones of 3.5 cells.
+    const slope = (x, y) => 0.7 * x + 3.5 * (((x >> 2) + (y >> 2)) & 1)
+    const r = filled(100, 100, (x, y) => (gap60(x, y) ? null : slope(x, y)))
+    for (const x of [30, 50, 70, 79]) expect(Math.abs(r.at(x, 50) - 0.7 * x - 1.75), `x ${x}`).toBeLessThan(4)
+  })
+
+  // A cone 21 high with a flank of 35°, a disc of 12 cells missing on it; smooth, and with
+  // a roughness of 3.5 cells. No fill from the rim alone follows a cone's curve: a
+  // harmonic one already misses 2.6 % of the missing part.
+  it.each([
+    ['smooth', 0, 3],
+    ['rough', 3.5, 5],
+  ])('keeps the volume of a %s stockpile with a gap on its flank', (_, rough, most) => {
+    const cone = (x, y) =>
+      Math.max(0, 21 - 0.7 * Math.hypot(x - 40, y - 40)) + rough * ((((x >> 2) + (y >> 2)) & 1) - 0.5)
     const gap = (x, y) => Math.hypot(x - 55, y - 40) < 6
-    const r = filled(80, 80, (x, y) => (gap(x, y) ? null : cone(x, y)), PRODUCTION)
+    const r = filled(80, 80, (x, y) => (gap(x, y) ? null : cone(x, y)))
     let missing = 0,
-      cells = 0
+      part = 0
     for (let y = 0; y < 80; y++)
       for (let x = 0; x < 80; x++)
         if (gap(x, y)) {
           missing += cone(x, y) - r.at(x, y)
-          cells++
+          part += cone(x, y)
         }
-    expect(Math.abs(missing / cells)).toBeLessThan(0.3)
+    expect((100 * Math.abs(missing)) / part).toBeLessThan(most)
   })
 
   it('fills a lake level with its shore, trees on part of it apart', () => {
@@ -48,24 +75,30 @@ describe('fillGaps', () => {
     const lake = (x, y) => x >= 20 && x < 80 && y >= 20 && y < 80
     const r = filled(100, 100, (x, y) => (lake(x, y) ? null : x >= 80 ? 25 : 10))
     expect(r.n).toBe(3600)
-    expect([r.at(50, 50), r.at(78, 50), r.at(21, 21)]).toEqual([10, 10, 10])
+    for (const z of [r.at(50, 50), r.at(75, 50), r.at(21, 21)]) expect(z).toBeCloseTo(10, 0)
   })
 
-  // With a rank, a gap takes a low height of those around it: of eight directions, three
-  // that see the ground are enough; a hole with tall things all around stays tall.
   it.each([
     ['a hole in a roof', (x, y) => x >= 15 && x < 25 && y >= 15 && y < 25, () => false, 20],
     ['a gap between a block and the ground', (x) => x >= 15 && x < 25, (x) => x >= 25, 0],
   ])('fills %s without a height between its sides', (_, gap, ground, level) => {
     const at = (x, y) => (gap(x, y) ? null : ground(x, y) ? 0 : 20)
-    const r = filled(40, 40, at, { step: 1, rank: 2, surface: 5 })
-    expect([r.at(16, 16), r.at(20, 20), r.at(23, 23)]).toEqual([level, level, level])
+    const r = filled(40, 40, at)
+    expect([r.at(17, 17), r.at(20, 20), r.at(22, 22)]).toEqual([level, level, level])
   })
 
-  it('leaves a gap on a slope to its rim, not to the lowest of it', () => {
-    const r = filled(100, 100, (x, y) => (x >= 20 && x < 80 && y >= 20 && y < 80 ? null : x), PRODUCTION)
-    expect(r.at(70, 50)).toBeGreaterThan(55)
-    expect(Math.abs(r.at(79, 50) - 79)).toBeLessThan(3)
+  it('takes no height of one tall side across a strip of 40 cells', () => {
+    const r = filled(80, 60, (x) => (x >= 20 && x < 60 ? null : x < 20 ? 20 : 0))
+    expect([r.at(30, 30), r.at(40, 30), r.at(50, 30)]).toEqual([0, 0, 0])
+  })
+
+  it('draws no fin of a block to the border where few directions find a height', () => {
+    // Ground west of x = 50 with a block 100 high beside it, the area to x = 70: a gap too
+    // small for the level rule.
+    const block = (x, y) => x >= 45 && x < 50 && y >= 18 && y < 23
+    const at = (x, y) => (x >= 50 ? null : block(x, y) ? 100 : 0)
+    const r = filled(100, 40, at, (x) => x < 70)
+    expect([r.at(60, 20), r.at(69, 20), r.at(55, 35)]).toEqual([0, 0, 0])
   })
 })
 

@@ -2025,7 +2025,8 @@ tile (`core/vramPlan.js` `planDepthVram`).
 A call is taken to cost a fixed time (uploads, allocations, the browser's waits) and a time
 that grows with its pixels and sweeps (`core/rateProbe.js` `timeSizes`). The crop starts at
 32 px and doubles, over the depth range of the photo, and the speed is what the time grows by
-between the last two sizes; a whole photo, where a fast processor gets to it, counts as it is.
+between the last two sizes (where it barely grew, the size after the next is taken); a whole
+photo, where a fast processor gets to it, counts as it is.
 A crop counts by its share of a whole map's work (`core/dense/depthMap.js` `depthMapWork`:
 the pyramid's levels and the planar-prior pass). The first call, which starts the program on
 the processor, is made once more before and is not timed. It assumes that the middle of one

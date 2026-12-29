@@ -122,8 +122,9 @@ small crops of a photo, and keeps the result in the browser. When the GPU is slo
 (integrated graphics), the CPU is measured too and the run takes the faster; **Method ▸
 Fast** then saves most of the time.
 The time told before a run is an estimate from those crops. On a computer too slow to give
-one in the measurement's time, none is told, and the run starts on the graphics card. Once
-the first maps are made, the time left in the progress dialog and in the log comes from them.
+one in the measurement's time, none is told, and a graphics card is not given up for that.
+Once the first maps are made, the time left in the progress dialog and in the log comes from
+them.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new
 connection and half the graphics memory, so the maps after that can be in tiles.

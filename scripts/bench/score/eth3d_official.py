@@ -5,12 +5,15 @@ result written in eth3d_score.py's JSON shape, so the scoreboard reads either:
         [--label x] [--out result.json] [--evaluator <ETH3DMultiViewEvaluation>]
 
 The evaluator is a C++ program built outside the repo: $ETH3D_EVALUATOR, else
-/data1/websfm_eval/shared/tools/multi-view-evaluation/build/ETH3DMultiViewEvaluation ($ETH3D_EVALUATOR). To build it
-(PCL 1.13, Boost, Eigen; the conda env `eth3d-eval` on the bench machine):
+/data1/websfm_eval/shared/tools/multi-view-evaluation/build/ETH3DMultiViewEvaluation. To build it
+(PCL, Boost, Eigen; the conda env `eth3d-eval` on the bench machine, or a container with the
+distribution's libpcl-dev):
 
     git clone https://github.com/ETH3D/multi-view-evaluation && cd multi-view-evaluation
-    sed -i 's/-std=c++11"/-std=c++17"/' CMakeLists.txt     # PCL 1.13 needs C++14 or later
+    sed -i 's/-std=c++11"/-std=c++17"/' CMakeLists.txt     # PCL 1.13 and later need C++14 or later
+    sed -i 's/ filesystem system REQUIRED/ filesystem REQUIRED/' CMakeLists.txt   # Boost 1.89 and later have no `system` library
     mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release && make -j
+    # CMake 4 also needs -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
 Unlike eth3d_score.py (a reimplementation, about ±4 points off), this is the number ETH3D
 publishes: it models the laser's free space from the scans themselves. A WebSfM cloud

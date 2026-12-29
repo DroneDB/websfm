@@ -9,6 +9,7 @@ import { registerOpenDialog } from './openDialogs.js'
 import { dialogChoices } from '../core/dialogChoices.js'
 import { dialogStartSettings } from '../core/dronedb/capacityGate.js'
 import { projectLimits } from './useComputeSettings.js'
+import { readLastSettings, stamped } from '../core/earlierDefaults.js'
 
 // A processing dialog's settings, kept between runs (plan-after-0.7 ▸ PRE):
 // - the last run's settings per project (`dialogs.json` in the project folder, so they
@@ -50,7 +51,7 @@ async function readLastFile(projectId) {
   const file = await opfs.getProjectFile(projectId, LAST).catch(() => null)
   if (!file) return {}
   try {
-    return JSON.parse(await file.text()) ?? {}
+    return readLastSettings(JSON.parse(await file.text()))
   } catch {
     return {}
   }
@@ -130,7 +131,7 @@ export function useDialogSettings(
       const started = Object.fromEntries(Object.keys(start).map((k) => [k, settings.value[k]]))
       all[op] = { ...changedSettings(settings.value, kept), ...started, ...extraValues() }
       lastCache = { projectId, data: all }
-      await opfs.writeProjectFile(projectId, LAST, JSON.stringify(all))
+      await opfs.writeProjectFile(projectId, LAST, JSON.stringify(stamped(all)))
     } catch (err) {
       log(`Could not keep the dialog's settings (${err?.message ?? err})`, 'debug', 'Project')
     }

@@ -9,6 +9,7 @@
 //             tabs, workflow templates): neither reset nor exported as a preference
 //             (workflow templates travel in the export as their own part)
 import { HUB_BUILD } from './buildFlags.js'
+import { readPresets, SETTINGS_VERSION } from './earlierDefaults.js'
 
 export const STORED_KEYS = {
   'theme': 'portable',
@@ -103,7 +104,14 @@ export const SETTINGS_FILE = { app: 'WebSfM', kind: 'settings', version: 1 }
 export function settingsExport({ stored, dialogPresets = {}, workflowTemplates = [], appVersion = '' }) {
   const preferences = {}
   for (const key of PORTABLE_KEYS) if (typeof stored[key] === 'string') preferences[key] = stored[key]
-  return { ...SETTINGS_FILE, exportedWith: appVersion, preferences, dialogPresets, workflowTemplates }
+  return {
+    ...SETTINGS_FILE,
+    exportedWith: appVersion,
+    preferences,
+    dialogPresets,
+    presetsVersion: SETTINGS_VERSION,
+    workflowTemplates,
+  }
 }
 
 /**
@@ -120,7 +128,9 @@ export function readSettingsFile(data) {
     if (STORED_KEYS[key] === 'portable' && typeof value === 'string' && !(HUB_BUILD && HUB_IGNORED.has(key)))
       preferences[key] = value
   const presets = data.dialogPresets
-  const dialogPresets = presets && typeof presets === 'object' && !Array.isArray(presets) ? presets : {}
+  const listed = presets && typeof presets === 'object' && !Array.isArray(presets) ? presets : {}
+  // An export of an earlier version names no version of its presets.
+  const dialogPresets = readPresets({ version: data.presetsVersion, ...listed })
   const workflowTemplates = Array.isArray(data.workflowTemplates) ? data.workflowTemplates : []
   return { preferences, dialogPresets, workflowTemplates }
 }

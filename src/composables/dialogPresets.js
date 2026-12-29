@@ -1,5 +1,6 @@
 import { shallowRef } from 'vue'
 import * as opfs from '../utils/opfs.js'
+import { readPresets, stamped } from '../core/earlierDefaults.js'
 
 // This browser's named dialog presets (`dialog-presets.json` beside the project index,
 // { dialog: [{ name, settings }] }), read once and shared: every open dialog
@@ -21,7 +22,7 @@ export function loadDialogPresets() {
     .readAppJson(PRESETS_FILE)
     .catch(() => null)
     .then((data) => {
-      dialogPresets.value ??= data && typeof data === 'object' ? data : {}
+      dialogPresets.value ??= data && typeof data === 'object' ? readPresets(data) : {}
       return dialogPresets.value
     })
   return reading
@@ -30,5 +31,5 @@ export function loadDialogPresets() {
 /** Put `next` in place of every preset, and write it. */
 export async function writeDialogPresets(next) {
   dialogPresets.value = next
-  await opfs.writeAppJson(PRESETS_FILE, next)
+  await opfs.writeAppJson(PRESETS_FILE, stamped(next))
 }

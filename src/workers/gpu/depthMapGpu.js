@@ -14,7 +14,7 @@ import { gpuTimeOf, queueWait } from './queueWait.js'
 import { passTimer } from './gpuTiming.js'
 import { refineScale } from '../../core/dense/refineSchedule.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
-import { DEPTH_BAND_MARKS } from '../../core/vramPlan.js'
+import { DEPTH_BAND_MARKS, GPU_LEFT_OUT } from '../../core/vramPlan.js'
 
 // Learned GPU speed per device and kind of pass, in ms per workgroup (8×8 pixels) per
 // source view: a row's cost grows with the image's width and its sources, so the unit
@@ -136,7 +136,9 @@ function writeSrc(dv, o, s, clear = NO_MASK) {
 // not stand (upload.js), so the turn is kept to the end.
 //
 // A call that fails with another on the device, or with planes kept on it, is made once
-// more alone: the other is waited for and the kept planes are given up first. The run is
+// more alone: the other is waited for and the kept planes are given up first. So is, whatever was
+// there, a call of which the driver left out work: that is over, and a map on the CPU takes
+// minutes. The run is
 // told (watchRetries), and goes on with one map at a time and nothing kept, so that whatever
 // failed cannot come back with every pair of maps.
 //
@@ -184,7 +186,8 @@ async function inTurn(args, alone) {
     try {
       return await call.done
     } catch (err) {
-      if (!alone && (call.shared || planes.bytes > 0) && err instanceof Object) err.tryAlone = true
+      if (!alone && (call.shared || planes.bytes > 0 || err?.code === GPU_LEFT_OUT) && err instanceof Object)
+        err.tryAlone = true
       throw err
     } finally {
       running.delete(call)
@@ -730,7 +733,10 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
     whole &&= words[costBytes / 4 + placeOf(band)] === band
   // (What this map kept for others goes too, before the call is made again: `inTurn`.)
   if (!whole)
-    throw new Error('the GPU left out a part of a depth map and reported no error (its driver may have cancelled it)')
+    throw Object.assign(
+      new Error('the GPU left out a part of a depth map and reported no error (its driver may have cancelled it)'),
+      { code: GPU_LEFT_OUT },
+    )
   for (const plane of firstRead) unseen.delete(plane)
   // Unpacked straight from the mapped state ([d,nx,ny,nz]×npix), without a copy of it
   // (16 bytes a pixel more at the peak), then unmapped.

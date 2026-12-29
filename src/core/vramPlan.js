@@ -176,8 +176,8 @@ export function planDepthVram({ limits = {}, tilePx = 0, holds = () => true, ...
   }
 }
 
-/** The code of the error of work that the GPU left out also when asked again (it was no loss of
- *  the device; workers/gpu/workQueue.js). */
+/** The code of the error of work that the GPU left out (it was no loss of the device;
+ *  workers/gpu/workQueue.js). It ends a pair or a depth map there when it comes twice. */
 export const GPU_LEFT_OUT = 'gpu-left-out'
 
 // ── Matching (workers/gpu/matchGpu.js) ──────────────────────────────────────

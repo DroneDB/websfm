@@ -52,7 +52,8 @@ everything here touches
 - **Agreeing is not being right.** The check proves the kernels compute the same cost,
   not that the warp is correct; `tests/bench/patchmatchCases.js` holds both to the
   truth on synthetic scenes.
-- Per-image fallback to WASM on any GPU error; sample coords are clamped to each
+- Per-image fallback to WASM on any GPU error, of a map whose work was left out after one more try
+  on the GPU; sample coords are clamped to each
   array layer's valid `(w, h)`.
 
 ## Brute-force matcher (`matchGpu.js` + `match.wgsl`)

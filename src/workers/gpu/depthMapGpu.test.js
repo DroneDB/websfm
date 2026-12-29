@@ -411,7 +411,8 @@ describe('computeDepthMapGPU with a device that answers', () => {
   })
 
   // Each submit of a map in turn is left out, after `maps` whole ones: first those of its bands,
-  // then those that bring what it reads. The buffers of the map before are used again.
+  // then those that bring what it reads. The buffers of the map before are used again. A call made
+  // by itself, with no plane kept, is made once more all the same.
   it.each(
     [
       ['the first map', 0],
@@ -422,17 +423,43 @@ describe('computeDepthMapGPU with a device that answers', () => {
       const fake = fakeState({ shared })
       ensureDevice.mockResolvedValue(fake.state)
       for (let k = 0; k < maps; k++) await call()
+      const told = vi.fn()
+      watchRetries(told)
       let of = 0
       fake.drops = (submit) => submit.pass === pass && of++ === lost
-      const result = await call().then(
-        (map) => map.depth.length,
-        (error) => error.message,
-      )
-      return { of, result }
+      expect((await call()).depth).toHaveLength(64 * 64)
+      watchRetries(null)
+      return { of, told: told.mock.calls.map(([e]) => e.message), calls: fake.calls - maps }
     }
-    const { of } = await run(-1)
+    const { of, told } = await run(-1)
     expect(of).toBeGreaterThan(3)
-    for (let lost = 0; lost < of; lost++) expect((await run(lost)).result).toMatch(/left out a part of a depth map/)
+    expect(told).toEqual([])
+    for (let lost = 0; lost < of; lost++)
+      expect(await run(lost)).toMatchObject({
+        told: [expect.stringMatching(/left out a part of a depth map/)],
+        calls: 2,
+      })
+  })
+
+  // As a run makes them: in tiles, and one map at a time after a lost device.
+  it.each([
+    ['whole', 1000, false],
+    ['in tiles', 35, false],
+    ['by itself', 1000, true],
+  ])('makes a map whose work was left out again on the GPU, then on the CPU: %s', async (_, mib, alone) => {
+    const fake = fakeState()
+    ensureDevice.mockResolvedValue(fake.state)
+    const { bk, vram, mapOf } = depthRun({ vramBytes: mib * 2 ** 20, sources: [[0.1, 0, 0]] })
+    vram.plan.alone = alone
+    expect(vram.tilePx > 0).toBe(mib < 1000)
+    cpuMaps.length = 0
+    fake.drops = ({ pass, n }) => pass && n === 0
+    expect((await mapOf(1)).gpu).toBe(true)
+    expect([cpuMaps.length, bk.gpuFallbacks]).toEqual([0, 0])
+    fake.drops = ({ pass }) => pass
+    const calls = fake.calls
+    expect((await mapOf(2)).gpu).toBe(false)
+    expect([cpuMaps.length > 0, bk.gpuFallbacks, fake.calls - calls]).toEqual([true, 1, 2])
   })
 
   it.each([

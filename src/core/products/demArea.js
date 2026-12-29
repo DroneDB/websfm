@@ -521,7 +521,7 @@ function dropIslands(data, measured, target, width, height, inside) {
     if (cells.length >= T.areaPartShare * inside || cells.some((k) => target[k] !== 2)) return
     for (const k of cells) {
       data[k] = NaN
-      cut += measured[k]
+      if (measured[k]) cut++ // (a mark: 1, or the 255 of a support plane)
       measured[k] = 0
     }
   })

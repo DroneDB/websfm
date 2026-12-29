@@ -165,7 +165,8 @@ describe('the surveyed area', () => {
     ['empties a small lone island outside', 3, 9],
     ['keeps a large part outside', 25, 0],
   ])('%s the area and the dense core', (_, side, cut) => {
-    // The site, and a square of side `side` measured well past it.
+    // The site, and a square of side `side` measured well past it, marked as a DEM's
+    // support plane marks its measured cells.
     const grid = { width: 160, height: 60, gsd: 1, originX: 0, originY: 60 }
     const data = new Float32Array(160 * 60).fill(NaN),
       measured = new Uint8Array(160 * 60)
@@ -173,7 +174,7 @@ describe('the surveyed area', () => {
       for (let col = 0; col < 160; col++)
         if (col < 100 || (col >= 125 && col < 125 + side && row >= 5 && row < 5 + side)) {
           data[row * 160 + col] = 0
-          measured[row * 160 + col] = 1
+          measured[row * 160 + col] = 255
         }
     expect(completeSurface(data, measured, grid, area(survey())).cut).toBe(cut)
   })

@@ -942,8 +942,10 @@ export function createBundleSession(ctx) {
         const rec = intrinsicsRecord.get(sid)
         // A held focal is judged against the value it is held at, not the tag it replaces.
         const nominalFx = focalJudged.get(groupKeyOf(uuid))?.hold?.fx ?? rec?.fxNominal ?? kList[ci]?.fx
-        // A default-FOV focal is a guess, not a measurement: wide bounds (selfCalGuard.js).
-        const focalIsGuess = !!rec?.source?.startsWith('default')
+        // The starting focal binds a solve only as far as it is evidence: a default-FOV guess
+        // is none, and where the photos fix the focal themselves (focalHold.js) a wrong tag
+        // must not shut the right value out. Both get the wide bounds (selfCalGuard.js).
+        const focalIsGuess = !!rec?.source?.startsWith('default') || !!focalJudged.get(groupKeyOf(uuid))?.fixed
         const { width, height } = selfCal.kFrameDims(img)
         const proposed = refined[ci]
         const verdict = validateSelfCalUpdate(

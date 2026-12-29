@@ -1895,7 +1895,8 @@ describe('reconstruct — a focal the photos do not fix', () => {
       jitter: 0.02,
       tiltDeg,
     })
-    for (const im of sc.images) im.meta = { ...im.meta, ...tags(resolveK(im.meta).fx / 1.04) }
+    const trueFx = resolveK(sc.images[0].meta).fx / 1.04
+    for (const im of sc.images) im.meta = { ...im.meta, ...tags(trueFx) }
     const warnings = []
     const out = await reconstruct(
       { images: sc.images, pairs: sc.pairs, settings: { secondaryModels: false } },
@@ -1904,7 +1905,7 @@ describe('reconstruct — a focal the photos do not fix', () => {
     expect(out.status).toBe('done')
     expect(out.cameras).toHaveLength(15)
     const exif = resolveK(sc.images[0].meta).fx
-    return { out, exif, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
+    return { out, exif, trueFx, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
   }
 
   it('holds the focal at the metadata over nadir photos of level ground, and says so', async () => {
@@ -1916,18 +1917,24 @@ describe('reconstruct — a focal the photos do not fix', () => {
 
   it("holds it at the camera model's sensor width, also far from a wrong tag", async () => {
     // 1600 px across 6.17 mm: the true focal in mm. The 35 mm tag is half the truth.
-    let trueFx
-    const { out } = await run(0, (fx) => {
-      trueFx = fx
-      return { model: 'FC300S', focalLength: (fx * 6.17) / 1600, focalLength35: 14 }
-    })
+    const { out, trueFx } = await run(0, (fx) => ({
+      model: 'FC300S',
+      focalLength: (fx * 6.17) / 1600,
+      focalLength35: 14,
+    }))
     for (const c of out.cameras) expect(c.K.fx).toBeCloseTo(trueFx, 6)
     expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'format' })
   }, 120_000)
 
+  it('solves it against a far-off tag where oblique photos fix it', async () => {
+    // The tag is 30 % short: the true focal is 37 % above it, past the guard's bound for a tag.
+    const { out, trueFx } = await run(25, () => ({ focalLength35: 28 * 0.7 }))
+    expect(Math.abs(out.cameras[0].K.fx / trueFx - 1)).toBeLessThan(0.02)
+  }, 120_000)
+
   it('solves it where oblique photos fix it', async () => {
-    const { out, exif, warned } = await run(25)
-    expect(Math.abs(out.cameras[0].K.fx / (exif / 1.04) - 1)).toBeLessThan(0.01)
+    const { out, trueFx, warned } = await run(25)
+    expect(Math.abs(out.cameras[0].K.fx / trueFx - 1)).toBeLessThan(0.01)
     expect(out.summary.intrinsics[0].focalUnfixed).toBeUndefined()
     expect(warned).toBe(false)
   }, 120_000)

@@ -850,7 +850,8 @@ another shape keeps the side with more pixels per millimetre); else the starting
 the metadata. With none of these the solved value stays and the log warns. Solves held by
 GCPs, a DEM or survey-grade camera positions fix the heights and free the focal again. The
 log and the Quality Report say that the focal rests on the metadata, and how far the heights
-above the ground can then be off (`focalHeldHeightPct`).
+above the ground can then be off (`focalHeldHeightPct`). A group judged fixed is checked by the
+self-calibration guard with the wide bounds of a guessed focal: its photos outweigh a tag.
 
 **The lens is solved, not folded** (`core/sfm/selfCalFold.js`). Ingest keeps every image's
 keypoints and GCP marks as the lens recorded them (`ingest.js recordedByUuid`), and each

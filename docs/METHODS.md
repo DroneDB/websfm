@@ -2492,7 +2492,8 @@ cleanup below is part of the method.
   scale. Extraction is bounded to non-zero support, so the hull is never generated.
 - **Thinly covered ground**: the support lattice shrinks with the leaf, so at a fine leaf
   the trim removes ground that few photos see, as at the edges of a flight. Where the
-  project is aerial and states its vertical (georeference, orientation, or the cameras' look),
+  project is aerial and states its vertical (georeference or orientation) or its cameras show
+  one (never the guess from the cloud's shape),
   the trim is gentle and the depth is Auto, a removed triangle is kept when it faces up (within 60°), each of
   its corners has a sample within 12 leaves that faces the same way, and its centroid lies
   in the outline of the samples seen from above: the cells of 2 leaves that hold one, closed

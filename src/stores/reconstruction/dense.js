@@ -28,7 +28,7 @@ export function createDense({
   mainSparseCloud,
   meshSource,
   meshSources,
-  modelUp,
+  surveyUp,
   save,
   persistDepthMaps,
   projects,
@@ -93,7 +93,7 @@ export function createDense({
     textureForMesh,
     upsertMeshCloud,
     // An object capture has no flight, and no edges of one to keep.
-    vertical: () => (projects.currentSceneType === 'object' ? null : modelUp()),
+    vertical: () => (projects.currentSceneType === 'object' ? null : surveyUp()),
     withLodBuildsHeld,
     holdCloudPoints,
     extractCloudPoints,

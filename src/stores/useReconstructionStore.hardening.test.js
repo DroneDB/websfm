@@ -2051,6 +2051,33 @@ describe('the up of the model without a georeference', () => {
     store.mainSparseId = 's'
     const up = buildLocalFrame(list, points).up
     store.modelUp().forEach((v, k) => expect(v).toBeCloseTo(up[k], 6))
+    store.surveyUp().forEach((v, k) => expect(v).toBeCloseTo(up[k], 6))
     expect(up[2]).toBeGreaterThan(0.99)
+  })
+
+  // Photos taken all round a thing show no vertical: the products' frame takes the thinnest
+  // axis of the points, and a step that drops surface by the way it faces takes none.
+  it('is not guessed for the mesh where the cameras show none', () => {
+    setActivePinia(createPinia())
+    useProjectsStore().persistenceAvailable = false
+    const store = useReconstructionStore()
+    const points = SparsePoints.fromRecords(
+      Array.from({ length: 400 }, (_, i) => ({ x: (i % 20) - 10, y: Math.floor(i / 20) - 10, z: (i % 7) / 20 })),
+    )
+    const around = Array.from({ length: 12 }, (_, i) => {
+      const a = (i * Math.PI) / 6
+      const C = [20 * Math.cos(a), 20 * Math.sin(a), ((i % 3) - 1) * 8]
+      const z = unit([-C[0], -C[1], -C[2]])
+      const x = unit(cross(z, [0, 0, 1]))
+      const R = [x, cross(z, x), z]
+      return [
+        `c${i}`,
+        { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K: { fx: 1, fy: 1, cx: 1, cy: 1 } },
+      ]
+    })
+    store.clouds = [{ id: 's', kind: 'sparse', name: 'Sparse cloud', createdAt: 1, cameras: new Map(around), points }]
+    store.mainSparseId = 's'
+    expect(store.modelUp()).not.toBeNull()
+    expect(store.surveyUp()).toBeNull()
   })
 })

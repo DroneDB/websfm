@@ -135,19 +135,23 @@ function components(mask, width, height) {
   return out
 }
 
-// The share of set cells within `r` cells of each one.
-function blur(mask, nx, ny, r) {
+// The mean of a plane over the square of `r` cells around each one; outside the plane
+// counts as 0, or with `inside` not at all.
+function blur(src, nx, ny, r, inside = false) {
   const out = new Float32Array(nx * ny)
   for (let y = 0; y < ny; y++)
     for (let x = 0; x < nx; x++) {
-      let sum = 0
+      let sum = 0,
+        count = 0
       for (let dy = -r; dy <= r; dy++)
         for (let dx = -r; dx <= r; dx++) {
           const xx = x + dx,
             yy = y + dy
-          if (xx >= 0 && yy >= 0 && xx < nx && yy < ny) sum += mask[yy * nx + xx]
+          if (xx < 0 || yy < 0 || xx >= nx || yy >= ny) continue
+          sum += src[yy * nx + xx]
+          count++
         }
-      out[y * nx + x] = sum / (2 * r + 1) ** 2
+      out[y * nx + x] = sum / (inside ? count : (2 * r + 1) ** 2)
     }
   return out
 }
@@ -186,6 +190,9 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
   }
   // A height for every coarse cell, from those around it, to look at it from the photos.
   fillGaps(height, unknown, nx, ny, { step: 0, levelCells: Infinity })
+  // Looked at at the mean height of its neighbourhood: single crowns and roofs do not move
+  // the border in and out.
+  const level = blur(height, nx, ny, 2, true)
   const sees = seenBy(cameras, views)
   const seen = new Uint8Array(nx * ny)
   for (let row = 0; row < ny; row++)
@@ -193,8 +200,8 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
       const i = row * nx + col
       const x = x0 + (col + 0.5) * cell,
         y = y0 + (row + 0.5) * cell
-      const P = toSfm([x, y, height[i]]),
-        Q = toSfm([x, y, height[i] + 1])
+      const P = toSfm([x, y, level[i]]),
+        Q = toSfm([x, y, level[i] + 1])
       const up = [Q[0] - P[0], Q[1] - P[1], Q[2] - P[2]]
       const length = Math.hypot(...up) || 1
       if (inRegion && !inRegion(P)) continue
@@ -230,7 +237,7 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
   const largest = parts.reduce((n, p) => Math.max(n, p.length), 0)
   const kept = new Uint8Array(nx * ny)
   for (const p of parts) if (p.length >= T.areaPartShare * largest) for (const k of p) kept[k] = 1
-  const share = blur(kept, nx, ny, 2)
+  const share = blur(kept, nx, ny, T.outlineSmooth)
   let c0 = nx,
     c1 = -1,
     r0 = ny,

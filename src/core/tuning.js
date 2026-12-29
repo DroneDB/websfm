@@ -1850,6 +1850,9 @@ export const DEM_SURFACE_TUNING = {
   // left out.
   areaSide: 512,
   areaPartShare: 0.05,
+  // The border of the area is smoothed over this many cells of that grid either side:
+  // more rounds its corners further, less follows each photo's footprint.
+  outlineSmooth: 4,
 }
 
 // The 2D map's Photos layer and photo ground grids (core/products/photoGrid.js).

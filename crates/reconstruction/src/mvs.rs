@@ -565,10 +565,6 @@ pub fn plane_costs(
 // Depth-proposal half-span as a fraction of the current depth at refinement scale 1
 // (COLMAP: perturbation 1/2^(iter+1) ⇒ ±50 % on the first sweep). Same in patchmatch.wgsl.
 const DEPTH_PERTURB_REL: f64 = 0.5;
-// The largest share of the random depths that fall before `depth_span`: enough that a small
-// roof is found there (0.05 loses a fifth of it in one best-K level), few enough that the ground
-// converges as over the narrow range (uniform draws do not). Same in patchmatch.wgsl.
-const NEAR_DRAWS: f64 = 0.2;
 
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
@@ -578,7 +574,7 @@ pub fn compute_depth_map(
     seed_depth: &[f32],
     depth_min: f32, depth_max: f32,
     // The width of the far part of the range, where the surface is expected, when a survey also
-    // searches nearer than that (`rand_depth`, `dspan`); ≤ 0 = the whole range.
+    // searches nearer than that (the init, `dspan`); ≤ 0 = the whole range.
     depth_span: f32,
     window: u32, iterations: u32, best_k: u32,
     seed: u32,
@@ -658,16 +654,6 @@ pub fn compute_depth_map(
     };
     // Random f64 in [0,1).
     let randf = |r: &mut Xorshift| (r.next() as f64) / (u32::MAX as f64 + 1.0);
-    // A random depth of the range, one draw. Of a range that was widened every depth is
-    // tried, but at most NEAR_DRAWS of the draws fall before the span.
-    let far = dmax - span;
-    let near_share = (1.0 - span / (dmax - dmin)).min(NEAR_DRAWS);
-    let rand_depth = |r: &mut Xorshift| -> f64 {
-        let q = randf(r);
-        if near_share <= 0.0 { dmin + q * (dmax - dmin) }
-        else if q < near_share { dmin + q / near_share * (far - dmin) }
-        else { far + (q - near_share) / (1.0 - near_share) * span }
-    };
 
     // Per-pixel state.
     let mut depth = vec![0.0f64; npix];
@@ -715,14 +701,19 @@ pub fn compute_depth_map(
         if dot3(&p, ray) < -0.1 { p } else { *n }
     };
 
-    // Init: seeded depth where the sparse cloud projected, else random in range.
+    // Init: seeded depth where the sparse cloud projected, else random in range. Over a widened
+    // range the random depth lies in its far part, so that the surface where it is expected gets
+    // as many starts as without the widening, and one before it is tried beside it.
+    let far = dmax - span;
     let have_seed = seed_depth.len() >= npix;
     for_each_index(rh, |v| for u in 0..rw {
         let i = v * rw + u;
         let mut rng = pixel_rng(i, 0, 2);
         let seeded = if have_seed { seed_depth[i] as f64 } else { 0.0 };
-        let d0 = if seeded > 0.0 { seeded.clamp(dmin, dmax) }
-                 else { rand_depth(&mut rng) };
+        let widened = span < dmax - dmin;
+        let mut d0 = if seeded > 0.0 { seeded.clamp(dmin, dmax) }
+                     else if widened { far + randf(&mut rng) * span }
+                     else { dmin + randf(&mut rng) * (dmax - dmin) };
         let ray = ray_at(u, v);
         let mut n0 = rand_normal(&mut rng, &ray);
         if have_normals {
@@ -730,8 +721,15 @@ pub fn compute_depth_map(
             let sn = [seed_normals[3 * i] as f64, seed_normals[3 * i + 1] as f64, seed_normals[3 * i + 2] as f64];
             if dot3(&sn, &ray) < 0.0 && dot3(&sn, &sn) > 0.5 { n0 = normalize3(&sn); }
         }
+        let cost_at = |d: f64| prior_cost(i, agg_cost(ref_gray, rw, rh, rfx, rfy, rcx, rcy, &srcs, bk, u, v, d, &n0, patch), d, &n0);
+        let mut c0 = cost_at(d0);
+        if widened && !(seeded > 0.0) {
+            let near = dmin + randf(&mut rng) * (far - dmin);
+            let c = cost_at(near);
+            if c < c0 { d0 = near; c0 = c; }
+        }
         wr(pd, i, d0); wr(pnx, i, n0[0]); wr(pny, i, n0[1]); wr(pnz, i, n0[2]);
-        wr(pc, i, prior_cost(i, agg_cost(ref_gray, rw, rh, rfx, rfy, rcx, rcy, &srcs, bk, u, v, d0, &n0, patch), d0, &n0));
+        wr(pc, i, c0);
     });
 
     // Red-black checkerboard PatchMatch sweeps.
@@ -742,7 +740,7 @@ pub fn compute_depth_map(
     // shallow one, where ±50 % of depth would be coarser than the search interval itself.
     // The span is the range, or `depth_span` where a survey searches nearer than its tie
     // points: a step as wide as that range would leave the ground unrefined, and the random
-    // draws over all of it (the init, ACMH's d_rand) are what reaches a depth far from the
+    // depths over all of it (the init, ACMH's d_rand) are what reaches a depth far from the
     // tie points. perturb_start continues the decay across pyramid levels
     // (core/dense/refineSchedule.js) instead of restarting each seeded level at full scale. ≤ 0 / NaN ⇒ 1 (an unseeded, single-level start).
     // Kept in lockstep with patchmatch.wgsl.
@@ -839,7 +837,7 @@ pub fn compute_depth_map(
                         // 4. Refinement (§4.4): random and perturbed depth and normal,
                         // the 6 combinations with the current ones.
                         let dspan = best_d.min(span) * DEPTH_PERTURB_REL * shrink;
-                        let d_rand = rand_depth(&mut rng);
+                        let d_rand = dmin + randf(&mut rng) * (dmax - dmin);
                         let ray = ray_at(u, v);
                         let n_rand = rand_normal(&mut rng, &ray);
                         let d_pert = (best_d + (randf(&mut rng) * 2.0 - 1.0) * dspan).clamp(dmin, dmax);

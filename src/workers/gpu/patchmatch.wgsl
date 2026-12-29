@@ -69,8 +69,6 @@ struct Ctrl { mode : u32, parity : u32, iter : u32, scale : f32, rowOffset : u32
 
 // Depth-proposal half-span as a fraction of the current depth at scale 1 (mvs.rs).
 const DEPTH_PERTURB_REL : f32 = 0.5;
-// The largest share of the random depths that fall before the span (mvs.rs).
-const NEAR_DRAWS : f32 = 0.2;
 
 @group(0) @binding(0) var<uniform> params : Params;
 @group(0) @binding(1) var refTex  : texture_2d<f32>;
@@ -114,17 +112,6 @@ fn pcg(s : ptr<function, u32>) -> u32 {
   return (word >> 22u) ^ word;
 }
 fn randf(s : ptr<function, u32>) -> f32 { return f32(pcg(s)) * (1.0 / 4294967296.0); }
-// A random depth of the range (one draw), at most NEAR_DRAWS of them before the span.
-// Twin: mvs.rs rand_depth.
-fn randDepth(s : ptr<function, u32>) -> f32 {
-  let q = randf(s);
-  let range = params.depthMax - params.depthMin;
-  let nearShare = min(1.0 - params.depthSpan / range, NEAR_DRAWS);
-  if (nearShare <= 0.0) { return params.depthMin + q * range; }
-  let far = params.depthMax - params.depthSpan;
-  if (q < nearShare) { return params.depthMin + q / nearShare * (far - params.depthMin); }
-  return far + (q - nearShare) / (1.0 - nearShare) * params.depthSpan;
-}
 fn seedRng(i : u32, a : u32, b : u32, salt : u32) -> u32 {
   var s = i * 747796405u + a * 2654435761u + b * 40503u + salt + 1u;
   s = s ^ (s >> 16u); s = s * 2246822519u; s = s ^ (s >> 13u);
@@ -479,7 +466,7 @@ fn acmhSweep(u : u32, v : u32, i : u32) {
   var rng = seedRng(i, ctrl.iter + 1u, ctrl.parity + 1u, params.seed);
   let shrink = ctrl.scale;
   let dspan = min(bestD, params.depthSpan) * DEPTH_PERTURB_REL * shrink;
-  let dRand = randDepth(&rng);
+  let dRand = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin);
   let ray = rayAt(u, v);
   let nRand = randNormal(&rng, ray);
   let dPert = clamp(bestD + (randf(&rng) * 2.0 - 1.0) * dspan, params.depthMin, params.depthMax);
@@ -514,9 +501,14 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (ctrl.mode == 0u) {
     var rng = seedRng(i, 0u, 0u, params.seed);
     let seeded = select(0.0, seedDepth[i], params.hasSeed == 1u);
+    // Over a widened range the random depth lies in its far part, and one before it is tried
+    // beside it (mvs.rs).
+    let widened = params.depthSpan < params.depthMax - params.depthMin;
+    let far = params.depthMax - params.depthSpan;
     var d0 : f32;
     if (seeded > 0.0) { d0 = clamp(seeded, params.depthMin, params.depthMax); }
-    else { d0 = randDepth(&rng); }
+    else if (widened) { d0 = far + randf(&rng) * params.depthSpan; }
+    else { d0 = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin); }
     let ray = rayAt(u, v);
     var n0 = randNormal(&rng, ray);
     if (params.hasSeedN == 1u) {
@@ -524,8 +516,14 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
       let sn = vec3<f32>(seedNormal[i * 3u], seedNormal[i * 3u + 1u], seedNormal[i * 3u + 2u]);
       if (dot(sn, ray) < 0.0 && dot(sn, sn) > 0.5) { n0 = normalize(sn); }
     }
+    var c0 = priorCost(i, aggCost(u, v, d0, n0, true), d0, n0);
+    if (widened && !(seeded > 0.0)) {
+      let near = params.depthMin + randf(&rng) * (far - params.depthMin);
+      let c = priorCost(i, aggCost(u, v, near, n0, true), near, n0);
+      if (c < c0) { d0 = near; c0 = c; }
+    }
     state[i]   = vec4<f32>(d0, n0.x, n0.y, n0.z);
-    costBuf[i] = priorCost(i, aggCost(u, v, d0, n0, true), d0, n0);
+    costBuf[i] = c0;
     if (params.acmh == 1u) { selView[i] = 0xFFFFFFFFu; }
     return;
   }

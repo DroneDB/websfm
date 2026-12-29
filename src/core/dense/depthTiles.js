@@ -9,6 +9,8 @@
 // eight corners (depth is z), the kernels clamp every hypothesis to that range, and a
 // convex solid in front of a camera projects inside the box of its corners' projections.
 
+import { relativePose } from './denseGeometry.js'
+
 // Tiles over a w×h plane: cores that split it evenly, each at most `tilePx` a side, and
 // crops that reach `overlap` past the core on every side inside the plane. A tile's
 // result is kept on its core only, so the window and the propagation near a crop's edge,
@@ -104,6 +106,37 @@ export function sourceCropRect({ refK, srcK, R, t, rect, dMin, dMax, srcW, srcH,
     x1 = Math.min(srcW, Math.ceil(u1 + margin) + 1),
     y1 = Math.min(srcH, Math.ceil(v1 + margin) + 1)
   return x1 > x0 && y1 > y0 ? { x0, y0, x1, y1 } : null
+}
+
+/**
+ * How far past a tile the crops of its sources reach in a tiled run, for the memory plan: the
+ * most that the match of a pixel moves in a source while its depth goes through the searched
+ * range, [across, down] as shares of the source's long side. The wider the search and the longer
+ * the baseline, the more a crop holds. `uses`: each map's own image and its sources, as indices
+ * into `images` ({ R, t, K, width, height }); `depths(i)`: { depthMin, depthMax } of a map.
+ */
+export function sourceReach(images, uses, depths) {
+  const reach = [0, 0]
+  for (const [i, ...sources] of uses) {
+    const { depthMin, depthMax } = depths(i)
+    if (!(depthMax > depthMin)) continue
+    const ref = images[i]
+    for (const j of sources) {
+      const s = images[j]
+      const long = Math.max(s.width, s.height)
+      const { R, t } = relativePose(ref, s)
+      const crop = { refK: ref.K, srcK: s.K, R, t, srcW: s.width, srcH: s.height }
+      for (const u of [0, ref.width >> 1, ref.width - 1])
+        for (const v of [0, ref.height >> 1, ref.height - 1]) {
+          const rect = { x0: u, y0: v, x1: u + 1, y1: v + 1 }
+          const r = sourceCropRect({ ...crop, rect, dMin: depthMin, dMax: depthMax })
+          if (!r) continue
+          reach[0] = Math.max(reach[0], (r.x1 - r.x0) / long)
+          reach[1] = Math.max(reach[1], (r.y1 - r.y0) / long)
+        }
+    }
+  }
+  return reach
 }
 
 // A crop of a row-major plane of `w` columns and `ch` values a pixel, as a new array of

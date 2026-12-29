@@ -9,6 +9,7 @@ import {
 import {
   depthRunViews,
   depthRasterMasked,
+  searchedDepths,
   resolveViewSelection,
   fuseDepthMaps,
   fuseDepthMapsStreamed,
@@ -261,10 +262,12 @@ export function makeDenseOps({ rasterize }) {
     const { perm, uses: rasterUses } = depthRunOrderFor(images, usesInOrder)
     const imageOrder = order
     order = perm.map((k) => imageOrder[k])
+    const depths = searchedDepths({ images, sparse, index: sparseIndex, settings })
     const preflight = (tile) =>
       depthPreflight({
         images,
         uses: rasterUses,
+        depths,
         nMaps: order.length,
         settings: { ...settings, tilePx: tile },
         onGpu: !!bk.backend,

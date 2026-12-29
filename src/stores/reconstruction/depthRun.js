@@ -20,6 +20,7 @@ import {
   planDepthRun,
   depthRunViews,
   depthRasterMasked,
+  searchedDepths,
   depthMapSettings,
   depthStepDownText,
   depthWasmPlanesAvailable,
@@ -82,6 +83,7 @@ import {
   reusableDepthMaps,
   depthCameraKey,
 } from '../../core/dense/depthReuse.js'
+import { sourceReach } from '../../core/dense/depthTiles.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
@@ -554,6 +556,12 @@ export function createDepthRun({
       } = depthRunViews({ images: inputImages, sparse, maxSources: Math.min(16, viewsMax), minAngleDeg })
       // In the order the worker runs them (core/dense/depthOrder.js).
       const { uses } = depthRunOrderFor(inputImages, usesInOrder)
+      const depths = searchedDepths({
+        images: inputImages,
+        sparse,
+        index: sparseIndex,
+        settings: { region, sceneType },
+      })
       // What a run of `method` on the GPU (`onGpu`) or the CPU resolves: `resolved`, the
       // settings it hands the worker, `vramTilePx` the tile that the GPU's memory left it (null:
       // its own), `gpu` its plan there, and `report()`, which says what was changed to fit. It
@@ -594,6 +602,7 @@ export function createDepthRun({
               masked: depthRasterMasked(im),
             })),
             uses,
+            reach: () => sourceReach(inputImages, uses, depths),
             backend: onGpu ? 'gpu' : 'wasm',
             texLimit: onGpu ? info.maxTextureDim : null,
             nSources: Math.min(16, viewsMax),
@@ -700,6 +709,7 @@ export function createDepthRun({
             depthPreflight({
               images: inputImages,
               uses,
+              depths,
               nMaps: inputImages.length,
               settings: { ...resolved, tilePx, streamMaps: isPersisting() },
               onGpu,
@@ -845,7 +855,7 @@ export function createDepthRun({
               inputImages,
               maps.map((i) => usesInOrder[i]),
             )
-            return depthPreflight({ images: inputImages, uses, nMaps: maps.length, settings, onGpu })
+            return depthPreflight({ images: inputImages, uses, depths, nMaps: maps.length, settings, onGpu })
           })
           .reduce((a, b) => (a.need / a.available >= b.need / b.available ? a : b), {
             over: false,

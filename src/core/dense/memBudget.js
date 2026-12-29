@@ -258,7 +258,9 @@ export function peakLiveRasterBytes(bytes, uses, lag = 1) {
 //     both are charged.
 //   • tiles (`tilePx` > 0, depthMap.js kernelOnLevel) — the kernel terms above (the GPU's,
 //     the prior's planes, the geometric pass's per-source buffers) count one tile's crop
-//     ((tilePx + 2·overlap)², each source's crop as large again) instead of the map, and
+//     ((tilePx + 2·overlap)², and each source's crop as much larger as `reach` says, the
+//     shares of the long side that a source's match moves over the searched depths,
+//     depthTiles.js sourceReach) instead of the map, and
 //     `tiles` charges the whole-map planes the tiles are written into: depth, cost and
 //     octahedral normals (12 B/px) and the next level's seed (4 B/px). A map no larger than one tile
 //     runs whole and is charged as untiled.
@@ -279,6 +281,7 @@ export function projectDensePeakBytes({
   grey = null,
   masked = null,
   rasterUses = null,
+  reach = null,
   retainedMaps = nImages,
   filterMaps = retainedMaps,
   pixels = null,
@@ -306,20 +309,24 @@ export function projectDensePeakBytes({
   const crop = tilePx > 0 ? (tilePx + 2 * tileOverlap) ** 2 : Infinity
   const tiled = largest > crop
   const kernel = tiled ? crop : largest // the pixels one kernel call holds
-  const gpu = backend === 'gpu' ? 48 * kernel + nSources * 4 * kernel : 0
+  // Of a source, what a tile's crop of it holds, at most the whole of it.
+  const [across, down] = (tiled && reach?.()) || [0, 0]
+  const side = tilePx + 2 * tileOverlap
+  const layer = tiled ? Math.min(largest, (side + across * maxDim) * (side + down * maxDim)) : kernel
+  const gpu = backend === 'gpu' ? 48 * kernel + nSources * 4 * layer : 0
   const filter = some(filterMaps)
   const onGpu = backend === 'gpu'
   const method =
     (planarPrior ? (onGpu ? 32 : 16) * kernel : 0) +
-    (geomPass ? 4 * largest * geomCacheMaps + (onGpu ? 4 * kernel * nSources : 0) : 0)
+    (geomPass ? 4 * largest * geomCacheMaps + (onGpu ? 4 * layer * nSources : 0) : 0)
   // Of these, what is in GPU memory: state, readback and source textures, the prior and the
   // sources' depths.
-  const gpuPerPx = 32 + 4 * nSources + (planarPrior ? 16 : 0) + (geomPass ? 4 * nSources : 0)
+  const inGpu = (32 + (planarPrior ? 16 : 0)) * kernel + (geomPass ? 8 : 4) * nSources * layer
   const tiles = tiled ? 16 * largest : 0
   const wasm = wasmPlanes ? 12 * largest : 0
   const total = store + raster + gpu + filter + method + tiles + wasm
   const pool = wasmPlanes ? raster + gpu + filter + method : total
-  return { store, raster, gpu, filter, method, tiles, wasm, total, pool, onGpu: onGpu ? gpuPerPx * kernel : 0 }
+  return { store, raster, gpu, filter, method, tiles, wasm, total, pool, onGpu: onGpu ? inGpu : 0 }
 }
 
 // Working pixels of one image when its long side is brought to ≤ maxDim (the dense

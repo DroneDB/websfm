@@ -1603,6 +1603,28 @@ export const DENSE_TUNING = {
   // gaps along every strip; Metashape's DEM in those gaps was 97 % and 74 % within 5 m
   // of the reference. geomFilter.js judgeReference counts the views that see each pixel.
   filterTwoPhotoStereo: true,
+  // What only one other photo confirms stays where it continues, pixel by pixel, a depth that
+  // more photos confirm: how far (px) the next such depth may lie. Higher bridges wider gaps
+  // and keeps more.
+  //
+  // geomFilter.js keepConnected.
+  filterTwoPhotoReachPx: 4,
+  // The relative step in depth within which one such depth continues another. Higher follows
+  // steeper surfaces and keeps more of what floats beside them.
+  //
+  // Measured 2026-12-29 on Aukerman at Medium: two photos that saw different things near
+  // their borders gave a hill of points over trees; of 7,599 points more than 15 m above the
+  // reference surface 160 remain, the mapped area inside the camera outline unchanged and
+  // 0.27 ha less outside it. Without a reach and step this tight (5 %, 8 px) two thirds
+  // remained.
+  filterTwoPhotoStep: 0.02,
+  // Where less than this share of a map's kept depths is confirmed by more photos, the rule is
+  // left off for the map: two photos alone cover most of it. Higher leaves more maps as they
+  // are.
+  //
+  // On a single strip with every second photo (synthetic zoo), where confirmed depths were 7 %,
+  // the rule without this emptied a map and lost 30 % of the right points.
+  filterTwoPhotoMinConfirmed: 0.25,
   // The depth filter drops a depth that more of the other photos see past than confirm:
   // their own surface lies beyond it along the same line of sight, so it floats in space
   // they saw empty. It removes floaters at the cost of asking every view about each pixel.

@@ -15,6 +15,7 @@ import {
   mergePointsSpatial,
   createVoxelAccumulator,
   filterDepthMapsGeometric,
+  emptyFilterTotals,
   filterCandidates,
   geomFilterLoopShare,
   filterDepthMapsGeometricStreamed,
@@ -1016,6 +1017,38 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       expect(maps[0].depth[at(12, 16)]).toBe(0)
     })
 
+    for (const byView of [false, true])
+      it(`drops what two photos agree on apart from surer ground${byView ? ' (one view at a time)' : ''}`, () => {
+        const maps = row()
+        // A patch at 0.9 of the depth in the columns of a that b alone sees (a's pixel u is
+        // b's u - 10 / depth), 10 % off the plane around it.
+        for (let v = 10; v < 20; v++)
+          for (let u = 14; u < 21; u++) {
+            maps[0].depth[at(u, v)] = 0.9
+            maps[1].depth[at(u - 11, v)] = 0.9
+          }
+        const s = filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false, byView }, () => {})
+        expect(maps[0].depth[at(17, 14)]).toBe(0)
+        expect(maps[0].filterStats.unconnected).toBeGreaterThan(0)
+        expect(s.unconnected).toBeGreaterThanOrEqual(maps[0].filterStats.unconnected)
+        // The plane's two-photo ground around it connects to what three photos see.
+        expect(maps[0].depth[at(12, 25)]).toBe(1)
+      })
+
+    it('keeps two-photo ground in a map that two photos mostly cover', () => {
+      const maps = row()
+      // c looks further on: three photos see the last column of a alone.
+      maps[2].t = [-0.31, 0, 0]
+      for (let v = 10; v < 20; v++)
+        for (let u = 14; u < 21; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      run(maps, true)
+      expect(maps[0].filterStats.unconnected).toBe(0)
+      expect(maps[0].depth[at(17, 14)]).toBeCloseTo(0.9)
+    })
+
     it('turned off, drops the two-photo ground as before', () => {
       const maps = row()
       run(maps, false)
@@ -1188,7 +1221,8 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       [5, 6, 7, 8, 9, 10],
       [11, 12, 13, 14, 15, 16, 17],
     ]
-    const merged = { considered: 0, kept: 0, lowNcc: 0, inconsistent: 0, lowParallax: 0, freeSpace: 0, clampedMaps: 0 }
+    // Zeroed as the store zeroes them.
+    const merged = emptyFilterTotals()
     for (const refs of chunks) {
       const p = await filterDepthMapsGeometricStreamed(
         metas,

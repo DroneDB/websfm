@@ -2088,6 +2088,14 @@ plus an absolute `minNcc` floor.
   ground that three photos see: on a film block flown at 60 % forward and 20–30 % side
   overlap, a comb of gaps along every strip, about half the area. COLMAP's
   `filter_min_num_consistent` (2) has the same effect on such blocks.
+- **Two-photo depths stay connected** (`geomFilter.js` `keepConnected`): two photos can agree
+  on something that is not there, where they see different things near their borders, which
+  over trees gave a hill of points. A depth that only the exception above keeps now stays only
+  where it connects to one that the views asked for keep: within 4 px of a kept depth at most
+  2 % off its own, directly or through other such depths. A map whose surer depths are under a
+  quarter of those it keeps is left as it is, since there is little to connect to (a single
+  strip with little overlap), and so is a map that overlaps one other map alone, which asks
+  for one view anyway.
 
 - **The angle gate**: at ~0° parallax the round trip is vacuous: a source beside the
   reference looks down the same ray, so any depth, a sky pixel at an arbitrary distance

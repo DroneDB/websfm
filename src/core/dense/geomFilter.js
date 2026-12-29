@@ -401,12 +401,21 @@ export function filterConfig(opts = {}) {
   // Where only one other view sees a pixel at all, one agreeing view is enough
   // (DENSE_TUNING.filterTwoPhotoStereo).
   const twoPhotoStereo = boolOpt(opts.twoPhotoStereo, DENSE_TUNING.filterTwoPhotoStereo)
+  // What one agreeing view keeps stays only where it connects to surer ground (keepConnected).
+  const connect = twoPhotoStereo
+    ? {
+        reach: DENSE_TUNING.filterTwoPhotoReachPx,
+        step: DENSE_TUNING.filterTwoPhotoStep,
+        minConfirmed: DENSE_TUNING.filterTwoPhotoMinConfirmed,
+      }
+    : null
   // A pixel more views see through than confirm is dropped (DENSE_TUNING.filterFreeSpace).
   const freeSpace = boolOpt(opts.freeSpace, DENSE_TUNING.filterFreeSpace)
   return {
     minNcc,
     maxViews,
     twoPhotoStereo,
+    connect,
     freeSpace,
     freeSpaceRatio: 1 + DENSE_TUNING.freeSpaceRelTol,
     maxGeomCost,
@@ -423,7 +432,16 @@ export function filterConfig(opts = {}) {
 // count was lowered by requiredConsistentViews). Summed key by key when a split run
 // is merged.
 export function emptyFilterTotals() {
-  return { considered: 0, kept: 0, lowNcc: 0, inconsistent: 0, lowParallax: 0, freeSpace: 0, clampedMaps: 0 }
+  return {
+    considered: 0,
+    kept: 0,
+    lowNcc: 0,
+    inconsistent: 0,
+    lowParallax: 0,
+    freeSpace: 0,
+    unconnected: 0,
+    clampedMaps: 0,
+  }
 }
 
 // How many agreeing views one reference needs: `minConsistent`, but never more than
@@ -477,6 +495,55 @@ function referencePlan(ref, mi, others, centres, cfg, checkViews) {
 export const fartherThan = (x, y, limit, near) => !(x * x + y * y < near) && Math.hypot(x, y) > limit
 export const nearSquare = (limit) => limit * limit * (1 - 1e-12)
 
+// In a map's mask: kept, but only because one agreeing view is enough where one other photo
+// sees the point (the two-photo rule below).
+const TWO_PHOTOS = 2
+
+// Of the pixels of a map marked TWO_PHOTOS, those that do not connect to a pixel kept by the
+// views the map asks for are dropped (mask 1), the others kept (mask 0). Connected: within
+// `reach` px of a kept pixel whose depth is within `step` of its own, directly or through other
+// such pixels. A map whose surer pixels are less than `minConfirmed` of those it keeps is left
+// as it is: two photos alone cover most of it, and there is little to connect to. → the
+// number of pixels dropped. The result does not depend on the order the pixels are walked in.
+function keepConnected({ width: w, height: h, depth }, mask, { reach, step, minConfirmed }) {
+  let weak = 0,
+    confirmed = 0
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] === TWO_PHOTOS) weak++
+    else if (!mask[i] && depth[i] > 0) confirmed++
+  }
+  if (!weak) return 0
+  const spare = confirmed < minConfirmed * (confirmed + weak)
+  if (!spare) {
+    const [queue] = localArrays([[Int32Array, weak]])
+    let tail = 0
+    // Calls `found(j)` for the pixels within reach of i, until it answers true.
+    const around = (i, found) => {
+      const x = i % w,
+        y = (i - x) / w
+      for (let v = Math.max(0, y - reach); v <= Math.min(h - 1, y + reach); v++)
+        for (let u = Math.max(0, x - reach); u <= Math.min(w - 1, x + reach); u++) if (found(v * w + u)) return
+    }
+    // A pixel marked TWO_PHOTOS that continues one already kept (`from`) is kept too.
+    const join = (i, from) => {
+      if (mask[i] !== TWO_PHOTOS || Math.abs(depth[i] - depth[from]) > step * depth[from]) return false
+      mask[i] = 0
+      queue[tail++] = i
+      return true
+    }
+    for (let i = 0; i < mask.length; i++)
+      if (mask[i] === TWO_PHOTOS) around(i, (j) => !mask[j] && depth[j] > 0 && join(i, j))
+    for (let head = 0; head < tail; head++) around(queue[head], (j) => (join(j, queue[head]), false))
+  }
+  let dropped = 0
+  for (let i = 0; i < mask.length; i++)
+    if (mask[i] === TWO_PHOTOS) {
+      mask[i] = spare ? 0 : 1
+      if (!spare) dropped++
+    }
+  return dropped
+}
+
 // The per-pixel verdict for one reference map (the filter's whole kernel, shared by
 // the in-memory and the streamed filter). `depths[ci]` is candidate ci's UNFILTERED
 // depth plane; `others[ci]` its camera and size. Writes 1 = drop into `mask`,
@@ -491,6 +558,7 @@ export const nearSquare = (limit) => limit * limit * (1 - 1e-12)
 function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
+  const { connect } = cfg
   const bw = plan ? plan.bw : 1
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
@@ -638,10 +706,15 @@ function judgeByView(mi, ref, cand, plan, cfg, minConsistent) {
           seenThrough++
           continue
         }
+        if (connect && agree[idx] < minConsistent) mask[idx] = TWO_PHOTOS
         totals.kept++
       }
-      const kept = considered - lowNcc - inconsistent - lowParallax - seenThrough
+      const unconnected = connect ? keepConnected(ref, mask, connect) : 0
+      totals.kept -= unconnected
+      totals.unconnected += unconnected
+      const kept = considered - lowNcc - inconsistent - lowParallax - seenThrough - unconnected
       return {
+        unconnected,
         considered,
         lowNcc,
         inconsistent,
@@ -674,6 +747,7 @@ function judgeReference(
 ) {
   const { width: w, height: h, depth, cost } = ref
   const { maxCostGate, maxGeomCost, angleOn, cosMinAngle, twoPhotoStereo, freeSpace, freeSpaceRatio } = cfg
+  const { connect } = cfg
   const bw = plan ? plan.bw : 1
   const lists = plan ? plan.lists : null
   const flatList = lists ? null : Int32Array.from(cand)
@@ -861,13 +935,18 @@ function judgeReference(
         mapFreeSpace++
         continue
       }
+      if (connect && agree < minConsistent) mask[idx] = TWO_PHOTOS
       totals.kept++
     }
   }
+  const unconnected = connect ? keepConnected(ref, mask, connect) : 0
+  totals.kept -= unconnected
+  totals.unconnected += unconnected
   let considered = 0
   for (let k = 0; k < depth.length; k++) if (depth[k] > 0) considered++
-  const kept = considered - mapLowNcc - mapInconsistent - mapLowParallax - mapFreeSpace
+  const kept = considered - mapLowNcc - mapInconsistent - mapLowParallax - mapFreeSpace - unconnected
   return {
+    unconnected,
     considered,
     lowNcc: mapLowNcc,
     inconsistent: mapInconsistent,
@@ -891,7 +970,8 @@ function judgeReference(
  * → Uint8Array, 1 = drop.
  */
 export async function judgeFilledDepths(mi, metas, filled, io, opts = {}) {
-  const cfg = filterConfig(opts)
+  // A filled depth stands or falls by the views at its own point.
+  const cfg = { ...filterConfig(opts), connect: null }
   const meta = metas[mi]
   const pixels = meta.width * meta.height
   const drop = new Uint8Array(pixels)
@@ -952,7 +1032,8 @@ function logReference(onLog, s, label, mi, nMaps, nCand, cfg, tMap) {
     `Depth filter: ${label || '?'} (${mi + 1}/${nMaps}) — kept ${s.keptPct.toFixed(1)}%; ` +
       `dropped ${s.lowNcc} of low correlation, ${s.inconsistent} inconsistent` +
       `${cfg.angleOn ? `, ${s.lowParallax} low-parallax` : ''}` +
-      `${cfg.freeSpace ? `, ${s.freeSpace ?? 0} seen through` : ''} px; ${nCand} candidate views, ` +
+      `${cfg.freeSpace ? `, ${s.freeSpace ?? 0} seen through` : ''}` +
+      `${cfg.connect ? `, ${s.unconnected} of two photos alone` : ''} px; ${nCand} candidate views, ` +
       `${((Date.now() - tMap) / 1000).toFixed(1)}s`,
     'debug',
     'Dense',
@@ -981,7 +1062,8 @@ export function logFilterTotals(onLog, t, nMaps, cfg) {
       `${t.lowNcc} with correlation < ${cfg.minNcc} (${pct(t.lowNcc)}%), ` +
       `${t.inconsistent} <${cfg.minConsistent} consistent views @${cfg.maxGeomCost}px (${pct(t.inconsistent)}%)` +
       `${cfg.angleOn ? `, ${t.lowParallax} consistent only at <${cfg.minGeomAngleDeg}° parallax (${pct(t.lowParallax)}%)` : ''}` +
-      `${cfg.freeSpace ? `, ${t.freeSpace ?? 0} seen through by more views than confirm them (${pct(t.freeSpace ?? 0)}%)` : ''}`,
+      `${cfg.freeSpace ? `, ${t.freeSpace ?? 0} seen through by more views than confirm them (${pct(t.freeSpace ?? 0)}%)` : ''}` +
+      `${cfg.connect ? `, ${t.unconnected} that two photos alone see, apart from surer ground (${pct(t.unconnected)}%)` : ''}`,
     'info',
     'Dense',
   )

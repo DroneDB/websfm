@@ -100,7 +100,9 @@ slightly off (scanned film) and the check removes most of every map.
 How many other views must confirm a pixel. Blank follows the project type: 1 for an
 object capture (fills more of walls and plain surfaces), 2 for aerial (removes glints
 on water and stray points in the sky). Ground that only two photos see, as along a film
-strip, needs only the other one. Raise it for a cleaner, sparser result; 0 turns the
+strip, needs only the other one, and there a depth stays only where it joins ground that more
+photos confirm, so that two photos cannot put a patch of their own in the air; a photo whose
+ground is mostly seen by two keeps all of it. Raise it for a cleaner, sparser result; 0 turns the
 check off, leaving only the Minimum NCC.
 
 ## Minimum parallax

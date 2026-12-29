@@ -427,7 +427,7 @@ above against the true orthophoto, at 7.6 and 7.9 cm cells.
 | triangles (thousands) | 63 / 41 | 350 / 350 | 350 / 379 |
 | texture, detail correlation | 0.35 / 0.51 | **0.92 / 0.93** | 0.91 / 0.92 |
 | texture, shift 95 % (truth cells of 3.5 cm) | 11.4 / 8.4 | **1.2 / 0.8** | 2.1 / 2.1 |
-| texture, colour error | 11.6 / 8.6 | **3.4 / 3.2** | 4.5 / 5.2 |
+| texture, colour error | 11.6 / 8.6 | **3.4 / 3.1** | 4.5 / 5.2 |
 
 "Coarse, coarse solve" is the Coarse card as it was: the surface solved at leaves of 16
 point spacings. Now every card solves at 2 spacings and simplifies; Balanced (1 M) and
@@ -449,14 +449,28 @@ On Waterbury it covers 98 %, as ODX does. The rule costs 2 cm of the zoo's 95 % 
 On an object in a noisy setting (Conch) the object itself comes out better, while the noise
 around it is meshed finer and stays ragged.
 
-Tiles leave small openings along their seams, which are closed. On Aukerman, openings
-narrower than 16 leaves are then 0.06 % of the seam edges; the other open ones are the
-surface's own borders.
+Tiles leave small openings along their seams, which are closed. What stays along
+Aukerman's seams is the surface's own borders and holes, 0.1 % of the seam edges in slits
+that only a fold would close and 0.1 % on loose triangles; slits are 0.3 % on Waterbury
+and 1 % on the noisy object (Conch).
 
-The price is time and memory: on the zoo the surface is 9 tiles (up to 2.9 GB each) and
+The price is time and memory: on the zoo the surface is 16 tiles (up to 2.0 GB each) and
 takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB one tile
 follows another, on several threads; at 2 GB it is solved at twice the leaf. Simplifying
-3.9 M solved triangles takes 15–35 s.
+3.9 M solved triangles takes 15–35 s. The join, the simplification and the colouring that
+follow the solves take 0.8 GB for a mesh of 1 M triangles and 1.4 GB for one of 2.5 M,
+which the step's memory plan holds.
+
+The regression gate's baseline was taken again with this change. Its depth, dense cloud,
+octree, DEM and orthophoto digests differ from the one before because of work merged
+earlier: a build of the parent commit gives exactly the new ones. On Aukerman the mesh is
+1 M triangles (610 k before) and its surface 17 % larger, mostly because it covers more
+ground (8.3 ha seen from above against 7.2: what the coarse solve's trim cut at the edges
+is kept, and gaps inside the outline of the points are bridged) and a little because the
+finer solve follows the relief more closely. The texture's sharpness there, the mean change
+of grey from one texel to the next, reads 8 % lower because its texels are finer (16 atlas
+pages in place of 8); the texture is not blurrier: against the true orthophoto of the two
+synthetic surveys its detail correlation rose from 0.35 and 0.51 to 0.92 and 0.93.
 
 The Full texture's page cap went from 8 to 16: on the zoo mesh, drawn at the truth's 3.5 cm
 cells, detail correlation is 0.79 with 8 pages (texels of 1.57 photo pixels), 0.81 with 16

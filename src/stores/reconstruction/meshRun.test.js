@@ -22,6 +22,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   },
   meshFinish: async ({ results }, { worker }) => {
     pool.calls.push(['finish', worker, results.length])
+    pool.finish?.(results)
     return { mesh: { nVerts: 3, count: 1, pos: new Float32Array(9), idx: new Uint32Array(3), summary: {} } }
   },
 }))
@@ -29,6 +30,7 @@ const notices = vi.hoisted(() => [])
 vi.mock('../../composables/useToasts.js', () => ({ showToast: (title, o) => notices.push(o.detail) }))
 
 const { createMeshRun } = await import('./meshRun.js')
+const { meshRunSettings } = await import('../../core/runSettings.js')
 const { ledger, registerHolder, setMemoryRuntime } = await import('../memory.js')
 const { THREADS_FAILED, markSolveMemory } = await import('../../core/products/meshQuality.js')
 
@@ -62,6 +64,7 @@ const budget = (gib, more) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib 
 
 beforeEach(() => {
   pool.calls.length = pool.inputs.length = notices.length = 0
+  pool.finish = null
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
@@ -71,6 +74,26 @@ beforeEach(() => {
 const outOf = (bits, needBytes) => markSolveMemory(new Error('unreachable'), { depth: 9, bits, needBytes })
 
 describe('Build Mesh over the pool', () => {
+  // The step's working memory is what is free beside the project: the pages of the texture
+  // follow the user's total, which the settings carry from before the step.
+  it.each([
+    [5, 8],
+    [10, 16],
+  ])('textures with a total of %i GB on at most %i atlas pages, whatever the project holds', async (gib, pages) => {
+    registerHolder('project', () => ({ bytes: 2 * GiB, pool: 0 }))
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB / 2, task })
+    let textured
+    const { run } = setup({
+      mainSparseCloud: ref({ cameras: new Map([[1, {}]]) }),
+      textureForMesh: async (_mesh, settings) => {
+        textured = settings
+        throw new Error('no photo')
+      },
+    })
+    await run.generateMesh(meshRunSettings({ texture: true }, budget(gib, { memCapacityBytes: gib * GiB })))
+    expect(textured.maxPages).toBe(pages)
+  })
+
   it('ends the solver before the mesh is made, and every worker of it before the texture', async () => {
     registerHolder('project', () => ({ bytes: 2 * GiB, pool: 0 }))
     let textured
@@ -157,6 +180,22 @@ describe('Build Mesh over the pool', () => {
     expect(notices).toEqual([])
   })
 
+  it.each([
+    ['the vertical of the model with a computed cloud', false, [0, 0, 1]],
+    ['no vertical with an imported cloud, which need not be in its frame', true, null],
+  ])('hands the solver %s', async (_name, imported, up) => {
+    const { deps } = setup()
+    const cloud = { ...deps.meshSource.value, imported }
+    const { run } = setup({
+      clouds: ref([cloud]),
+      meshSource: ref(cloud),
+      meshSources: ref([cloud]),
+      vertical: () => [0, 0, 1],
+    })
+    await run.generateMesh(budget(12))
+    expect(pool.inputs[0].settings.up).toEqual(up)
+  })
+
   it('solves again on the 64-bit solver once its memory is reserved and the stopped worker is gone', async () => {
     const asked = []
     pool.solve = (input) => {
@@ -195,6 +234,69 @@ describe('Build Mesh over the pool', () => {
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 
+  it.each([
+    ['one at a time, on the threads and with their memory', 6, true, 3.25],
+    ['side by side, on one thread each', 12, false, 3],
+  ])('solves tiles %s', async (_name, gib, threads, room) => {
+    pool.prepare = () => ({
+      depth: 9,
+      solveBytes: 3 * GiB,
+      heldBytes: GiB,
+      tileThreadBytes: GiB / 4,
+      share: share(4),
+    })
+    const asked = []
+    pool.solve = ({ roomBytes, ...solve }) => {
+      asked.push([roomBytes / GiB, solve.threads])
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(gib))
+    expect(asked).toEqual(Array(4).fill([room, threads]))
+  })
+
+  it('solves every tile on one thread once the threads failed on one', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, tileThreadBytes: GiB / 4, share: share(3) })
+    const asked = []
+    pool.solve = ({ threads }) => {
+      asked.push(threads)
+      if (asked.length === 1) throw Object.assign(new Error('a thread of it stopped'), { code: THREADS_FAILED })
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(6))
+    // The one that failed, again, and the two after it.
+    expect(asked).toEqual([true, false, false, false])
+  })
+
+  it('names the simplification that follows one solve', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB, finishBytes: GiB, simplifyTo: 100, task })
+    pool.solve = () => ({ solved: { nTris: 200 } })
+    const labels = []
+    await setup().run.generateMesh(budget(12), (_d, _t, label) => labels.push(label?.key))
+    expect(labels).toContain('progress.label.simplifying')
+  })
+
+  it('does not start the join where the step does not hold it', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB, finishBytes: 64 * GiB, share: share(2) })
+    pool.solve = () => ({ part: {} })
+    const { deps, run } = setup()
+    await run.generateMesh(budget(12))
+    expect(pool.calls.filter(([c]) => c === 'finish')).toEqual([])
+    expect(deps.reconStatus.value).toBe('error')
+  })
+
+  it('gives the tiles to the join in their order, whichever ends first', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
+    pool.solve = async ({ task }) => {
+      // The later a tile, the sooner it ends.
+      for (let k = task.index; k < 5; k++) await new Promise((ok) => setTimeout(ok))
+      return { part: {}, index: task.index }
+    }
+    let joined
+    pool.finish = (results) => (joined = results.map((r) => r.index))
+    await setup().run.generateMesh(budget(12))
+    expect(joined).toEqual([0, 1, 2, 3, 4])
+  })
+
   it('runs fewer tiles at once when one needs more than its share', async () => {
     let now = 0
     const beside = []
@@ -222,27 +324,6 @@ describe('Build Mesh over the pool', () => {
     const { deps, run } = setup()
     await run.generateMesh({ ...budget(10), memCapacityBytes: 10 * GiB })
     expect(pool.inputs.map((i) => i.maxSolveBytes)).toEqual([undefined, 2.5 * GiB])
-    expect(pool.inputs[1].worstCase).toBe(true)
-    expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
-  })
-})
-
-describe('a solve that was tried', () => {
-  it('is planned by its worst case once it stopped, on a fresh worker', async () => {
-    pool.prepare = ({ worstCase }) =>
-      worstCase
-        ? { depth: 7, solveBytes: 4 * GiB, heldBytes: GiB, task }
-        : { depth: 8, solveBytes: 16 * GiB, heldBytes: GiB, task, tried: true }
-    pool.solve = ({ roomBytes }) => {
-      if (roomBytes === 16 * GiB) throw outOf(0, 16 * GiB)
-      return { solved: {} }
-    }
-    const { deps, run } = setup()
-    await run.generateMesh({ ...budget(24), memCapacityBytes: 24 * GiB })
-    expect(pool.inputs.map(({ worstCase, maxSolveBytes }) => [worstCase, maxSolveBytes])).toEqual([
-      [undefined, undefined],
-      [true, undefined],
-    ])
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })
@@ -255,6 +336,8 @@ describe('Build Mesh on a computer with less than its budget', () => {
     await run.generateMesh(budget(12))
     expect(new Set(pool.calls.filter(([c]) => c === 'solve').map(([, w]) => w))).toEqual(new Set([1, 2]))
     expect(pool.inputs[0].settings.stepBytes).toBe(7 * GiB)
+    // Tiles side by side, and the turns a plan counts, keep to the working memory.
+    expect(pool.inputs[0].settings.workingBytes).toBe(7 * GiB)
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
   })
 })

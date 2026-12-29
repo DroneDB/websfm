@@ -301,3 +301,18 @@ export function solverFor(load, memory64, trims) {
   if (load.entries <= MAX_ENTRIES32 && bytes <= HEAP32_BYTES) return { bits: 32, bytes }
   return { bits: 64, bytes: memory64 ? poissonHeapBytes(load, 64, trims) : Infinity }
 }
+
+// What the join of the tiles, the simplification and the colouring of the mesh take, by the
+// triangle: of the solved surface (its tiles' parts, their join, the closing of their seams and
+// the simplification's structures) and of the mesh made (its arrays and colours). Measured
+// on blocks of 77 to 250 photos at 2.7 to 3.1 M solved triangles: 740 to 760 MiB for a mesh
+// of 1 M, 1.36 to 1.43 GiB for one of 2.5 to 2.9 M.
+const FINISH_SOLVED_BYTES = 180
+const FINISH_MESH_BYTES = 420
+
+/** The memory of the join, the simplification and the colouring of a mesh whose solve makes
+ *  `solved` triangles and that is simplified to at most `target` (0: not simplified). */
+export function finishBytes(solved, target) {
+  const made = target > 0 ? Math.min(target, solved) : solved
+  return Math.ceil(FINISH_SOLVED_BYTES * solved + FINISH_MESH_BYTES * made)
+}

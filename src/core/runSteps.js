@@ -21,12 +21,16 @@ const step = (name) => msg(`progress.stepName.${name}`)
 /** @type {RunStep[]} */
 export const SPARSE_STEPS = SFM_PHASES.map(({ key, label }) => ({ id: key, label }))
 
-/** Depth maps: PatchMatch, then the Full method's geometric pass, then the cross-view filter. */
-export function depthMapSteps({ geomPass = false, filter = true } = {}) {
+/**
+ * Depth maps: PatchMatch, then the Full method's geometric pass, the cross-view filter and the
+ * fill of clipped surfaces.
+ */
+export function depthMapSteps({ geomPass = false, filter = true, fill = false } = {}) {
   return [
     { id: 'pass1', label: step(geomPass ? 'pass1' : 'patchMatch') },
     ...(geomPass ? [{ id: 'pass2', label: step('pass2') }] : []),
     ...(filter ? [{ id: 'filter', label: step('filter') }] : []),
+    ...(fill ? [{ id: 'fill', label: step('fill') }] : []),
   ]
 }
 

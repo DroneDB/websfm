@@ -474,7 +474,7 @@ export function makeDenseOps({ rasterize }) {
     // filter's modelled cost (geomFilterLoopShare): a fixed 85/15 was ~right for neither
     // backend. A small backwards step in the fraction is absorbed by usePipeline's
     // monotonic clamp (the bar holds briefly rather than jumping back).
-    let loopShare = geomConsistency ? 0.85 : 1 // until the first image measures the loop
+    let loopShare = geomConsistency ? DENSE_TUNING.depthLoopShareAtStart : 1 // until the first image measures it
     let pxDone = 0
     const tLoop = performance.now()
     const updateLoopShare = (done) => {

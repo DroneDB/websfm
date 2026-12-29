@@ -1,6 +1,6 @@
-// Build Depth Maps before it starts and when it leaves the GPU: the work of each method as
-// the decision function takes it (computeDecision.js), the crops of a photo its speed is
-// measured on, and what the user is told about the time before it. Pure; the run measures and shows
+// Build Depth Maps before it starts, as it goes and when it leaves the GPU: the work of each
+// method as the decision function takes it (computeDecision.js), the crops of a photo its speed
+// is measured on, and what the user is told about the time. Pure; the run measures and shows
 // (stores/reconstruction/depthChoice.js, depthRun.js, workers/ops/depthMeasure.js).
 
 import { CPU, REASONS } from '../computeDecision.js'
@@ -23,14 +23,18 @@ const passUnits = (maps) => maps.reduce((a, m) => a + m.pixels * m.sources, 0)
 /**
  * The units a run in `phase` (its journal's) has left: `now` in the pass under way, `later` in
  * the geometric pass of the Full method after it. `saved`: the uuids that this pass has done,
- * `kept` those that no pass computes.
+ * `kept` those that no pass computes, `geomShare` the geometric pass as a share of the first.
  */
-export function depthUnitsLeft(maps, method, { phase = 'pass1', saved = [], kept = [] } = {}) {
+export function depthUnitsLeft(
+  maps,
+  method,
+  { phase = 'pass1', saved = [], kept = [], geomShare = DENSE_TUNING.geomPassShare } = {},
+) {
   const without = (...lists) => {
     const done = new Set(lists.flat())
     return passUnits(maps.filter((m) => !done.has(m.uuid)))
   }
-  const share = method === 'full' && maps.length > 1 ? DENSE_TUNING.geomPassShare : 0
+  const share = method === 'full' && maps.length > 1 ? geomShare : 0
   if (phase === 'pass1') return { now: without(saved, kept), later: share * without(kept) }
   return { now: phase === 'pass2' ? share * without(saved, kept) : 0, later: 0 }
 }
@@ -97,6 +101,72 @@ export const cropView = (ref, rect) => ({
 })
 
 /**
+ * The speed of a run by the maps it has made: all of them, as maps of one size can differ in
+ * cost and a few say little. Each pass has its own count, and in it each processor: the time
+ * since the map before is that of the processor that made the map. `lanes` workers run side by
+ * side and land their maps in clumps, so the speed is taken over whole rounds of them: the time
+ * from a map to the map `lanes` later is that of one map, and the first ones, which hold the
+ * start, only say where the timing begins. Nothing is told before `least` maps are timed: a
+ * time taken from one map was off by up to two on a fast GPU, which has two maps under way at
+ * once. A wait far longer than the usual round (`depthAwayFactor`) is no work on a map, as
+ * with a computer that slept or a question about a full storage: it counts as a usual one.
+ */
+export function createDepthPace({ least = 4 } = {}) {
+  let pass = null,
+    last = 0, // the time of the map before, of either processor
+    counts = new Map() // processor → { units: the sum at each map, waits: the time before it }
+  return {
+    /**
+     * A map of `size` units landed at `ms`, made in `of` (the pass) by the GPU or not.
+     * → { rate: units a second, maps: the maps that it is taken from, first: whether it is the
+     * first that this count gives }, or null while there is none.
+     */
+    landed({ size, ms, of, gpu = true, lanes = 1 }) {
+      if (of !== pass) [pass, last, counts] = [of, ms, new Map()]
+      let count = counts.get(gpu)
+      if (!count) counts.set(gpu, (count = { units: [], waits: [], given: false }))
+      const { units, waits } = count
+      units.push((units.at(-1) ?? 0) + size)
+      waits.push(ms - last)
+      last = ms
+      if (units.length <= lanes) return null
+      const maps = lanes * Math.max(1, Math.floor((units.length - lanes) / lanes))
+      if (maps < least) return null
+      const took = withoutAway(waits, lanes).slice(-maps)
+      const time = took.reduce((a, x) => a + x, 0)
+      if (!(time > 0)) return null
+      const first = !count.given
+      count.given = true
+      return { rate: (1000 * (units.at(-1) - units[units.length - 1 - maps])) / time, maps, first }
+    },
+  }
+}
+
+// `waits` with each one far longer than the usual round of `lanes` maps (the median of them)
+// taken as a usual one.
+function withoutAway(waits, lanes) {
+  const rounds = []
+  for (let i = lanes; i < waits.length; i++) rounds.push(waits.slice(i - lanes + 1, i + 1).reduce((a, x) => a + x, 0))
+  const usual = rounds.sort((a, b) => a - b)[rounds.length >> 1]
+  return waits.map((w) => (w > DENSE_TUNING.depthAwayFactor * usual ? usual / lanes : w))
+}
+
+/** Whether a share of the geometric pass can be one of a run that nothing else held up. */
+export function plausibleGeomShare(share) {
+  const [least, most] = DENSE_TUNING.geomShareRange
+  return share >= least && share <= most
+}
+
+/**
+ * Where a pass of the matching lies in its part of the progress bar → { from, span }, as shares
+ * of that part. With the geometric pass (`geomPass`) the first pass ends where that one starts.
+ */
+export function depthPassBar(phase, geomPass) {
+  const first = geomPass ? 1 / (1 + DENSE_TUNING.geomPassShare) : 1
+  return phase === 'pass2' ? { from: first, span: 1 - first } : { from: 0, span: first }
+}
+
+/**
  * timeFor of the units `left` (depthUnitsLeft) of a run that left the GPU. A pass that
  * starts on the CPU runs on `lanes` workers, whose speed together is the one `rates` has; the
  * pass that left the GPU (`moved`) stays on its one. `laneRate`: what one worker did in this
@@ -110,19 +180,27 @@ export function depthTimeMoved({ left, lanes, moved, laneRate = null, rates }) {
 /**
  * What to tell before a run starts → { title, message }, or null when there is nothing:
  * the maps run on the CPU (why, the method, the time), a continued run's fit in memory only on
- * the GPU, or the Full method takes long on the GPU (the time). `gpuOff`: the GPU is turned off in the settings.
+ * the GPU, or the Full method takes long on the GPU (the time) or an unknown time there.
+ * `gpuOff`: the GPU is turned off in the settings.
  */
 export function depthNotice({ method, backend, reason, gpuOff = false, seconds, atLeast = false }) {
   const time = timeText({ seconds, atLeast })
+  const known = seconds == null ? 'no' : 'yes'
   if (backend === CPU)
     return {
       title: D('notice.cpu.title'),
       // A message's choices cannot hold a hyphen.
-      message: D('notice.cpu.message', { why: gpuOff ? 'off' : reason.replaceAll('-', '_'), method, time }),
+      message: D('notice.cpu.message', { why: gpuOff ? 'off' : reason.replaceAll('-', '_'), method, known, time }),
     }
   if (reason === REASONS.ramLimit)
-    return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, time }) }
-  if (method === 'full' && seconds > DENSE_TUNING.depthLongRunS)
-    return { title: D('notice.long.title'), message: D('notice.long.message', { time }) }
-  return null
+    return { title: D('notice.onlyGpu.title'), message: D('notice.onlyGpu.message', { method, known, time }) }
+  if (method !== 'full') return null
+  if (seconds == null) return { title: D('notice.unknown.title'), message: D('notice.unknown.message') }
+  return seconds > DENSE_TUNING.depthLongRunS ? depthLongNotice({ seconds, atLeast }) : null
 }
+
+/** What a Full run on the GPU that takes long says: its time, and how to choose Fast. */
+export const depthLongNotice = ({ seconds, atLeast = false }) => ({
+  title: D('notice.long.title'),
+  message: D('notice.long.message', { time: timeText({ seconds, atLeast }) }),
+})

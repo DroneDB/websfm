@@ -132,9 +132,13 @@ fill. Off for object captures, whose flat regions are often the backdrop.
 ## Compute and memory
 With WebGPU (Settings ▸ Compute), the graphics card computes the maps; otherwise they
 are computed on all CPU cores. The first run measures how fast this computer is, on a
-small crop of a photo, and keeps the result in the browser. When the GPU is slow
+photo or a part of one, and keeps the result in the browser. When the GPU is slow
 (integrated graphics), the CPU is measured too and the run takes the faster; **Method ▸
 Fast** then saves most of the time.
+A time for matching is told before a run only where a whole photo could be measured, as on a
+fast computer. Otherwise the run says that the time is not known, and for Full how to choose
+Fast. Once several maps are made, the time left in the progress dialog and in the log comes
+from them.
 A map that doesn't fit the graphics memory is computed in tiles, and on the CPU only
 where no tile fits. If the browser loses the graphics card, the run goes on with a new
 connection and half the graphics memory, so the maps after that can be in tiles.

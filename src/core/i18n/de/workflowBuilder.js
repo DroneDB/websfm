@@ -277,7 +277,7 @@ export default {
     seamline: 'Nahtlinien',
     seamBlend: 'Nahtüberblendung',
     depth: 'Octree-Tiefe (0 = auto)',
-    maxTriangles: 'Dreiecksgrenze (automatische Tiefe)',
+    maxTriangles: 'Dreiecksgrenze (bei Tiefe 0)',
     trim: 'Oberflächenbeschnitt',
     fillHoles: 'Kleine Löcher füllen',
     removeFloaters: 'Schwebende Teile entfernen',

@@ -450,6 +450,14 @@ impl PoissonBuilder {
         self.next_layer < self.layers.len()
     }
 
+    /// Solve any remaining layers and take the sample normals, which only the solve reads,
+    /// out of the builder: the caller's trim reads them too, without a second copy standing
+    /// beside the solve. (Vendored patch.)
+    pub fn take_normals(&mut self) -> Vec<Vector3<Real>> {
+        while self.solve_step() {}
+        std::mem::take(&mut self.normals)
+    }
+
     /// Solve any remaining layers, compute the density-weighted isovalue, and return the
     /// reconstruction together with the input points (the caller needs them to trim far
     /// triangles) and the **sample-average iso level** to extract at.

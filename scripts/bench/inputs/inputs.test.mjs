@@ -20,7 +20,7 @@ import {
   refuseTrial,
   setConfig,
 } from './runs.mjs'
-import { verdictOf } from './verdict.mjs'
+import { summaryOf, verdictOf } from './verdict.mjs'
 
 // A project file as the app lays one out, with these clouds and files.
 async function archive(dir, clouds, files = [], name = 'p.websfm') {
@@ -134,6 +134,8 @@ describe('a run from an input', () => {
   const of = (s, upstream = {}) => ({ stages: { openproject: { upstream }, depth: s } })
   const complete = { stage: 'depth', ac010: true, expected: 'd', digests: { recon: 'r' } }
   const kept = { stage: 'depth', expect: { keptMaps: 40 } }
+  const dem = { stage: 'dem', ac010: true, expected: 'd', digests: {} }
+  const demOf = (demSource) => ({ stages: { dem: { digest: 'd', demSource } } })
 
   it.each([
     ['holds', complete, of({ digest: 'd' }, { recon: { digest: 'r', from: 'page' } }), null],
@@ -144,11 +146,25 @@ describe('a run from an input', () => {
     ['no digest', complete, of({ digest: null }), /no digest/],
     ['maps kept', kept, of({ digest: 'd', keptMaps: 40 }), null],
     ['maps recomputed', kept, of({ digest: 'd', keptMaps: 0 }), /keptMaps is 0, not 40/],
+    ['a DEM from memory, as made', { ...dem, demSource: 'memory' }, demOf('memory'), null],
+    ['a DEM from memory, made from the octree', { ...dem, demSource: 'octree' }, demOf('memory'), /points from memory/],
     ['maps kept, no digest', kept, of({ digest: null, keptMaps: 40 }), /no digest/],
   ])('%s', (_, held, result, problem) => {
     const verdict = verdictOf(held, result)
     expect(verdict.ok).toBe(problem == null)
     if (problem) expect(verdict.problems.join()).toMatch(problem)
+  })
+})
+
+describe('the checks of several sets', () => {
+  const dem = (demSource, ok = true) => ({ stage: 'dem', ok, demSource })
+  it.each([
+    ['hold where every DEM is gridded from memory', [dem('memory'), dem('memory')], [], true],
+    ['hold where one is read from the octree', [dem('memory'), dem('octree')], [], true],
+    ['fail with one of them', [dem('memory'), dem('octree', false)], [], false],
+    ['fail where nothing of a set was checked', [dem('octree')], ['b'], false],
+  ])('%s', (_, checks, unchecked, ok) => {
+    expect(summaryOf(checks, unchecked).ok).toBe(ok)
   })
 })
 

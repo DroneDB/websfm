@@ -16,6 +16,8 @@ import {
   TEXTURE_DEFAULTS,
   TEXTURE_PRESETS,
 } from './defaults.user.js'
+import { capacityForWorking } from './memLedger.js'
+import { TEXTURE_TUNING } from './tuning.js'
 
 // The memory budget as the dialog or runner has it (composables/useComputeSettings.js
 // runtimeBudget): the buffer limit, the whole budget, and the tab total where it is one,
@@ -98,12 +100,24 @@ export function meshRunSettings(ui = {}, runtime = {}) {
   }
 }
 
+/**
+ * The atlas pages of a texture where none are chosen: fewer with a small memory budget. The
+ * user's total decides, not what is free when the run starts, so that a project always gets
+ * the same pages; a budget kept as one step's working memory stands for the total whose
+ * steps work with it.
+ */
+export function defaultTexturePages({ memCapacityBytes, ramBudgetBytes, memBudgetBytes } = {}) {
+  const working = ramBudgetBytes > 0 ? ramBudgetBytes : memBudgetBytes
+  const total = memCapacityBytes > 0 ? memCapacityBytes : working > 0 ? capacityForWorking(working) : Infinity
+  return total <= TEXTURE_TUNING.smallBudgetBytes ? TEXTURE_TUNING.smallBudgetPages : TEXTURE_DEFAULTS.maxPages
+}
+
 /** Texture Mesh. */
 export function textureRunSettings(ui = {}, runtime = {}) {
   const s = { ...TEXTURE_DEFAULTS, ...ui }
   return {
     pageSize: Number(s.pageSize),
-    maxPages: Math.max(1, Math.round(s.maxPages)),
+    maxPages: ui.maxPages > 0 ? Math.max(1, Math.round(ui.maxPages)) : defaultTexturePages(runtime),
     maxScale: Number(s.maxScale),
     smoothness: Math.max(0, s.smoothness),
     levelColours: !!s.levelColours,

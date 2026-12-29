@@ -2,7 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { CPU, GPU } from '../computeDecision.js'
 import { render } from '../i18n/index.js'
 import { loadLanguage } from '../i18n/index.js'
-import { depthCrops, depthNotice, depthTimeMoved, depthUnitsLeft, depthWork } from './depthDecision.js'
+import {
+  depthCrops,
+  depthNotice,
+  createDepthPace,
+  depthPassBar,
+  depthTimeMoved,
+  depthUnitsLeft,
+  depthWork,
+} from './depthDecision.js'
 
 const map = (uuid, pixels = 100, sources = 4) => ({ uuid, pixels, sources })
 const maps = [map('a'), map('b'), map('c')]
@@ -82,6 +90,58 @@ describe('depthTimeMoved', () => {
   ])('%s', (_, run, seconds) => expect(depthTimeMoved({ left, lanes: 4, ...run }).seconds).toBe(seconds))
 })
 
+// Maps of 100 units each, landing `seconds` after one another, in a pass, by the GPU or not.
+describe('createDepthPace', () => {
+  const rates = (maps, { lanes, least = 1 } = {}) => {
+    const pace = createDepthPace(least === null ? {} : { least })
+    let ms = 0
+    return maps.map(([seconds, of = 'pass1', gpu = true]) => {
+      ms += 1000 * seconds
+      const got = pace.landed({ size: 100, ms, of, gpu, lanes })
+      return got && +got.rate.toFixed(2)
+    })
+  }
+  const ten = (n, of, gpu) => Array.from({ length: n }, () => [10, of, gpu])
+  const cpu = [100, 'pass1', false]
+  it.each([
+    // [case, the maps, how, the units a second after each]
+    ['from the second map on: the first holds the start', [[60], [10], [10]], {}, [null, 10, 10]],
+    ['nothing before four maps are timed', [...ten(5), [20]], { least: null }, [null, null, null, null, 10, 8.33]],
+    ['from all the maps made, as they can differ in cost', [...ten(3), [20], [20]], {}, [null, 10, 10, 7.5, 6.67]],
+    ['each pass anew', [...ten(2), [10, 'pass2'], [5, 'pass2']], {}, [null, 10, null, 20]],
+    ['each processor by its own maps', [...ten(2), cpu, cpu, [10], [10]], {}, [null, 10, null, 1, 10, 10]],
+    [
+      'the GPU goes on with its count after one map on the CPU',
+      [...ten(6), cpu, [10]],
+      { least: null },
+      [null, null, null, null, 10, 10, null, 10],
+    ],
+    // 8 h asleep in the middle of a pass.
+    [
+      'without a wait far longer than the usual one',
+      [...ten(4), [28_800], ...ten(2)],
+      {},
+      [null, 10, 10, 10, 10, 10, 10],
+    ],
+    [
+      'over whole rounds of workers side by side',
+      [[10], [1], [1], [9], [1]],
+      { lanes: 3 },
+      [null, null, null, 27.27, 27.27],
+    ],
+  ])('%s', (_, maps, how, expected) => expect(rates(maps, how)).toEqual(expected))
+})
+
+describe('depthPassBar', () => {
+  it('gives each pass of the matching its own stretch, one after the other', () => {
+    const first = depthPassBar('pass1', true),
+      second = depthPassBar('pass2', true)
+    expect([first.from, second.from, second.from + second.span]).toEqual([0, first.span, 1])
+    expect(second.span / first.span).toBeCloseTo(0.3)
+    expect(depthPassBar('pass1', false)).toEqual({ from: 0, span: 1 })
+  })
+})
+
 describe('depthNotice', () => {
   const run = { method: 'full', backend: GPU, reason: 'gpu-faster', seconds: 1801 }
   it.each([
@@ -89,6 +149,8 @@ describe('depthNotice', () => {
     ['within it', { ...run, seconds: 1800 }, null],
     ['on the GPU, where alone the maps fit', { ...run, reason: 'ram-limit' }, 'onlyGpu'],
     ['Fast, however long', { ...run, method: 'fast' }, null],
+    ['Full on the GPU with no time known', { ...run, seconds: null }, 'unknown'],
+    ['Fast on the GPU with no time known', { ...run, method: 'fast', seconds: null }, null],
     ['on the CPU, however short', { ...run, method: 'fast', backend: CPU, reason: 'no-gpu', seconds: 5 }, 'cpu'],
     ['on the CPU with no time known', { ...run, backend: CPU, reason: 'cpu-faster', seconds: null }, 'cpu'],
   ])('%s', (_, args, which) => {
@@ -116,6 +178,9 @@ describe('depthNotice', () => {
         ),
         depthNotice({ ...run, atLeast: true }).message,
         depthNotice({ ...run, reason: 'ram-limit' }).message,
+        // No time known.
+        depthNotice({ ...run, backend: CPU, reason: 'no-gpu', seconds: null }).message,
+        depthNotice({ ...run, reason: 'ram-limit', seconds: null }).message,
       ].map((m) => render(m, lang))
       for (const text of texts) expect(text).not.toMatch(/[{}]|depthMaps\./)
       // Each reason has words of its own.

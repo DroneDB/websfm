@@ -72,7 +72,9 @@ export function makeTextureOps({ rasterize } = {}) {
     const { runId, mesh, views, settings = {} } = input
     const log = (m, level = 'info') => emit('log', [m, level, 'Products'])
     const budget = settings.memBudgetBytes > 0 ? settings.memBudgetBytes : 0
+    // The run has its page cap already (core/runSettings.js).
     let maxPages = settings.maxPages ?? TEXTURE_DEFAULTS.maxPages
+    log(`Texture: at most ${maxPages} atlas pages`)
     const pageSize = settings.pageSize ?? TEXTURE_DEFAULTS.pageSize
     const photo = Math.max(...views.map((v) => v.width * v.height)) * 4
     const meshBytes = mesh.pos.length * 8 * 3 + mesh.idx.length * 4 * 12

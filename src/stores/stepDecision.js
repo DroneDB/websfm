@@ -3,7 +3,7 @@
 // of rates the profile lacks. The profile stays in this browser's storage.
 
 import { CPU, GPU, decide, isChoice, leastCpuRate, measuringPays, ratesFor } from '../core/computeDecision.js'
-import { profileKey, readProfile, withChosen, withGpu, withRates } from '../core/machineProfile.js'
+import { profileKey, readProfile, withChosen, withGeomShare, withGpu, withRates } from '../core/machineProfile.js'
 import { describeBrowser } from '../core/systemSummary.js'
 import { COMPUTE_TUNING } from '../core/tuning.js'
 import { requestGpuAdapter } from '../workers/gpu/deviceAdapter.js'
@@ -17,7 +17,7 @@ const PROFILE_KEY = 'websfm.compute.machineProfile'
 export const FORCED = { gpu: GPU, cpu: CPU }
 
 // What this session measured and does not keep, in the shape of a profile: a processor that
-// passed its time limit or failed may have been held up by something else.
+// passed its time limit, gave no speed in it or failed may have been held up by something else.
 let session = null
 
 /** What is kept for `key` (readProfile), or null. A profile that cannot be read goes. */
@@ -54,6 +54,11 @@ export function saveGpu(key, gpu) {
   saveProfile(withGpu(loadProfile(key), key, gpu, new Date().toISOString()))
 }
 
+/** Keep the share of the depth maps' geometric pass measured on `side` under `key`. */
+export function keepGeomShare(key, side, share) {
+  saveProfile(withGeomShare(loadProfile(key), key, side, share))
+}
+
 /** The GPU's name (`adapter` null: none) and the key this computer's profile is kept under. */
 export async function machineFor(engine, adapter) {
   const { vendor, architecture } = adapter ? adapterFields(adapter.info) : {}
@@ -71,13 +76,13 @@ export function knownProfile(key) {
 
 /**
  * Keep the measured rates of `step` under `key`: for this session only where a processor
- * passed its time limit or failed. → `profile` with them, and with all that this session
+ * passed its time limit, gave no speed in it or failed. → `profile` with them, and with all that this session
  * found of other steps: a step that asks for two of them (the depth methods) decides on both.
  */
 export function keepRates(key, step, rates, work, profile) {
   const rated = (profile) => withRates(profile, key, step, rates, new Date().toISOString(), work)
   let kept = null
-  if (rates.atMost || rates.failed) session = rated(session)
+  if (rates.atMost || rates.late || rates.failed) session = rated(session)
   else {
     if (session?.key === key) delete session.rates[step]
     kept = rated(loadProfile(key))

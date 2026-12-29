@@ -2377,7 +2377,7 @@ spurs and small parts removed and the border smoothed; it may reach past the den
 The DEM's grid is the area's box, at the cell size of the dense core. Cells outside the
 area are emptied, and every gap inside it is filled: a gap of at least 1,024 cells whose
 rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
-is filled level there (a pond from its shore, a flat roof from its edges); the others take
+is filled level there (a pond from its shore); the others take
 the inverse-distance mean of the first height in each of eight directions (two row passes
 over the whole grid), then 20 smoothing steps, and 100 more farther than 8 cells from any
 height. Filled cells have support 0. Without cameras (an imported cloud), or where fewer
@@ -2474,7 +2474,10 @@ solve the log gains (and the clamp's centres) are shifted so their prior-weighte
 the photos keep their own overall level, and the exposures set only how they compare (the
 median exposure as the level would brighten or darken a whole product with how the
 exposures happen to be spread). The
-texture's per-image gains (§8.6, Texture) use the same fit and prior.
+texture's per-image gains (§8.6, Texture) use the same fit and prior. In the ortho alone,
+red and blue are each tied to green's log gain with a pull as strong as the image's own
+overlap weight (`GAIN_CHROMA_PRIOR`), and take green's shift: free gains per channel drift
+in hue along a block and leave near-white surfaces bluish.
 
 **Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
 range of the block's light, which can be wider than 8 bits hold: a white roof shot at a

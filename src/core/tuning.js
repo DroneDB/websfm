@@ -1804,7 +1804,9 @@ export const RASTER_TUNING = {
 
 // The DSM's surface rules (core/products/demSurface.js) and the fill of its surveyed area
 // (core/products/demArea.js). Lengths are in cells, and a height step counts in cells too:
-// a model without a known scale then follows the same rules as a georeferenced one.
+// a model without a known scale then follows the same rules as a georeferenced one, and
+// at Auto, where a cell is about one point spacing, they follow the cloud's density. Only
+// `groupShare` and `groupLeast` count points, those of one cell; nothing here is in metres.
 export const DEM_SURFACE_TUNING = {
   // A cell's sorted heights are split into groups where two are farther apart than this
   // many cells. Smaller splits a steep face into many groups.
@@ -1837,7 +1839,7 @@ export const DEM_SURFACE_TUNING = {
   farReach: 8,
   // A gap of at least this many cells whose rim has `levelShare` of its cells within
   // `levelStepCells` of its low heights (its 10th percentile) is filled level there: the
-  // water of a pond from its shore, a flat roof from its edges. A smaller share or a
+  // water of a pond from its shore. A smaller share or a
   // wider step also levels gaps of sloped or rough ground.
   levelCells: 1024,
   levelShare: 0.6,

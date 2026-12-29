@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { exposurePriors, fitGains } from './colourGains.js'
+import { exposurePriors, fitGains, GAIN_CHROMA_PRIOR } from './colourGains.js'
 
 // A strip of `n` photos over ground of random brightness: each sample point is seen by
 // photo i and i + 1 (and i + 2 every third point), and a photo records radiance × its
@@ -138,6 +138,19 @@ describe('fitGains', () => {
     const { prior } = exposurePriors(recorded.map(exif))
     const { gains } = fitGains({ ...strip(tenfold), prior })
     expect(mismatch(gains, tenfold)).toBeLessThan(0.04)
+  })
+
+  it('with red and blue tied to green, does not let a hue trend run along the block', () => {
+    // Every photo a touch bluer than the one before: free channel gains follow the trend
+    // from end to end, tied ones only between neighbours.
+    const block = strip(Array(40).fill(1))
+    for (let o = 0; o < block.obsImg.length; o++) block.obsRgb[3 * o + 2] *= 1.02 ** block.obsImg[o]
+    const spread = ({ gains }) => {
+      const ratios = Array.from({ length: 40 }, (_, i) => gains[3 * i + 2] / gains[3 * i + 1])
+      return Math.max(...ratios) / Math.min(...ratios)
+    }
+    expect(spread(fitGains(block))).toBeGreaterThan(1.3)
+    expect(spread(fitGains({ ...block, chromaPrior: GAIN_CHROMA_PRIOR }))).toBeLessThan(1.15)
   })
 
   it('with a prior of zeros, is the fit without one', () => {

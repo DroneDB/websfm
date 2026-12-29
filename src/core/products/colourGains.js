@@ -77,6 +77,9 @@ export function encodeLinear(rgba, o, r, g, b, top) {
 
 const GAIN_SIGMA_S = 0.1 // spread of one sample's log colour ratio between two images
 const GAIN_PRIOR = 0.01 // an image's pull to its prior gain, as a fraction of its own overlap weight
+// With `chromaPrior`, red's and blue's pull to green's gain, as a fraction likewise. A free
+// gain per channel drifts in hue along a block and leaves near-white surfaces bluish.
+export const GAIN_CHROMA_PRIOR = 1
 const GAIN_CLIP_LO = 4,
   GAIN_CLIP_HI = 250 // sRGB: a sample at either end is clipped, its ratio meaningless
 // The clamp: ±2 stops around the gain the photo's EXIF exposure implies (1 without it).
@@ -168,8 +171,17 @@ export function growable(Type, n = 1024) {
 // does not explain. The overall level stays the photos' own either way.
 //   nImages, nPoints — sizes; obsPt / obsImg — Int32 per observation; obsRgb — 3 per observation
 //   prior — Float64Array(nImages) of log gains, or null (all 0)
+//   chromaPrior — null, or how strongly red and blue keep to green (GAIN_CHROMA_PRIOR)
 // → { gains: Float64Array(3·nImages), summary }
-export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obsRgb: orgb, prior = null }) {
+export function fitGains({
+  nImages: n,
+  nPoints: L,
+  obsPt: opt,
+  obsImg: oimg,
+  obsRgb: orgb,
+  prior = null,
+  chromaPrior = null,
+}) {
   // Group the observations by sample point (a stable counting sort keeps images ascending).
   const O = opt.length
   const start = new Int32Array(L + 1)
@@ -222,7 +234,11 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
   }
   const iS = 1 / (GAIN_SIGMA_S * GAIN_SIGMA_S)
   let clamped = 0
-  for (let c = 0; c < 3 && pa.length; c++) {
+  // Green first: with `chromaPrior`, red and blue are pulled towards it, and take its level.
+  let green = null,
+    greenShift = 0
+  for (const c of [1, 0, 2]) {
+    if (!pa.length) break
     const diag = new Float64Array(n),
       rhs = new Float64Array(n),
       off = new Float64Array(pa.length)
@@ -241,17 +257,21 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
     // The prior: a fraction of each image's own overlap weight, plus 1 so an image with
     // no usable overlap stays at its prior log gain.
     const pw = new Float64Array(n)
+    const tied = chromaPrior != null && green
     for (let i = 0; i < n; i++) {
-      pw[i] = diag[i] * GAIN_PRIOR + 1
+      pw[i] = diag[i] * (tied ? chromaPrior : GAIN_PRIOR) + 1
       diag[i] += pw[i]
-      if (prior) rhs[i] += pw[i] * prior[i]
+      if (tied) rhs[i] += pw[i] * green[i]
+      else if (prior) rhs[i] += pw[i] * prior[i]
     }
     const x = solveGains(diag, off, pa, pb, rhs)
+    if (c === 1) green = x.slice()
     // The level stays the photos' own, as without a prior (the prior-weighted mean log
     // gain is 0): the exposures set only how the photos compare. Their median would brighten
     // or darken the whole product with how the exposures happen to be spread.
     let shift = 0
-    if (prior) {
+    if (tied) shift = greenShift
+    else if (prior) {
       let sw = 0
       for (let i = 0; i < n; i++) {
         shift += pw[i] * x[i]
@@ -259,6 +279,7 @@ export function fitGains({ nImages: n, nPoints: L, obsPt: opt, obsImg: oimg, obs
       }
       shift /= sw
     }
+    if (c === 1) greenShift = shift
     for (let i = 0; i < n; i++) {
       x[i] -= shift
       const centre = prior ? Math.exp(prior[i] - shift) : 1

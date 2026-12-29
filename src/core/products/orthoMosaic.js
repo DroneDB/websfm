@@ -9,6 +9,7 @@ import {
   growable,
   encodeLinear,
   highlightTop,
+  GAIN_CHROMA_PRIOR,
 } from './colourGains.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { seamGrid, seamSampleCol, createSeamSurvey, addSeamCandidate, solveSeams, SEAM_CUT_CELLS } from './seamCut.js'
@@ -718,6 +719,7 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
       obsImg: obsImg.array,
       obsRgb: obsRgb.array,
       prior: exif?.withExif ? exif.prior : null,
+      chromaPrior: GAIN_CHROMA_PRIOR,
     })
     const top = highlightTop(
       [

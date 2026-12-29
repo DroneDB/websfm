@@ -1254,22 +1254,27 @@ export function createDepthRun({
           rest = part.rest
         }
       }
-      // The time left by the run's own maps, told once, in place of the one before the start:
-      // after a map of each worker that runs side by side.
+      // The time left by the run's own maps, told once, in place of the one before the start.
+      // Timed from the first maps on, one of each worker that runs side by side, as they hold
+      // the start of the run.
       const leftAtStart = unitsLeft()
       const unitsOfMap = new Map(mapSizes.map((m) => [m.uuid, m.pixels * m.sources]))
       const lanes = onGpu ? 1 : lanesOf(settings)
-      const tStart = performance.now()
-      let timed = { maps: 0, units: 0 }
+      const tellAt = lanes + Math.max(2, lanes)
+      let landed = 0, // maps
+        madeUnits = 0,
+        from = null // { units, ms } once the first maps are in
       const tellTimeLeft = (uuid) => {
-        timed = { maps: timed.maps + 1, units: timed.units + (unitsOfMap.get(uuid) ?? 0) }
+        landed++
+        madeUnits += unitsOfMap.get(uuid) ?? 0
+        if (landed === lanes) from = { units: madeUnits, ms: performance.now() }
         // A run that left the GPU has told its own time (stores/leftGpu.js).
-        if (timed.maps !== lanes || left || !(timed.units > 0 && timed.units < leftAtStart.now)) return
-        const seconds = (performance.now() - tStart) / 1000
-        const rest = depthTimeByRun({ left: leftAtStart, made: timed.units, seconds })
+        if (landed !== tellAt || left || !(madeUnits > from.units && madeUnits < leftAtStart.now)) return
+        const seconds = (performance.now() - from.ms) / 1000
+        const rest = depthTimeByRun({ left: leftAtStart, made: madeUnits, units: madeUnits - from.units, seconds })
         log(
-          `Depth maps: about ${render(roughDuration(rest))} of matching left, by the ` +
-            `${pluralize(timed.maps, 'map')} made so far (${seconds.toLocaleString('en', { maximumSignificantDigits: 3 })} s)`,
+          `Depth maps: about ${render(roughDuration(rest))} of matching left, by maps ${lanes + 1} to ${landed} ` +
+            `(${seconds.toLocaleString('en', { maximumSignificantDigits: 3 })} s)`,
           'info',
           'Dense',
         )

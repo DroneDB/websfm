@@ -97,10 +97,11 @@ export const cropView = (ref, rect) => ({
 })
 
 /**
- * The seconds of matching that a run has left by its own maps: `made` units of the `left`
- * (depthUnitsLeft, as the pass began) took `seconds`.
+ * The seconds of matching that a run has left by its own maps: of the units `left`
+ * (depthUnitsLeft, as the pass began) `made` are done, and the latest `units` of them took
+ * `seconds`.
  */
-export const depthTimeByRun = ({ left, made, seconds }) => (seconds / made) * (left.now - made + left.later)
+export const depthTimeByRun = ({ left, made, units, seconds }) => (seconds / units) * (left.now - made + left.later)
 
 /**
  * Where a pass of the matching lies in its part of the progress bar → { from, span }, as shares

@@ -93,11 +93,14 @@ describe('depthTimeMoved', () => {
 })
 
 describe('depthTimeByRun', () => {
+  // 400 of the units done, the latest 200 of them in 30 s.
   it.each([
-    // [case, the units left as the pass began, those made in 60 s, the seconds left]
-    ['Fast: the rest of the pass', { now: 1200, later: 0 }, 400, 120],
-    ['Full: and the geometric pass', { now: 1200, later: 360 }, 400, 174],
-  ])('%s', (_, left, made, seconds) => expect(depthTimeByRun({ left, made, seconds: 60 })).toBeCloseTo(seconds))
+    // [case, the units left as the pass began, the seconds left]
+    ['Fast: the rest of the pass', { now: 1200, later: 0 }, 120],
+    ['Full: and the geometric pass', { now: 1200, later: 360 }, 174],
+  ])('%s', (_, left, seconds) =>
+    expect(depthTimeByRun({ left, made: 400, units: 200, seconds: 30 })).toBeCloseTo(seconds),
+  )
 })
 
 describe('depthPassBar', () => {

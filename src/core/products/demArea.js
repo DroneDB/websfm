@@ -483,7 +483,7 @@ export function completeSurface(data, measured, grid, area, { inRegion = null, t
       }
     }
   }
-  const filled = fillGaps(data, target, width, height, { step: T.stepCells * gsd })
+  const filled = fillGaps(data, target, width, height, { step: T.levelStepCells * gsd })
   // A Region bounds the area as it bounds the points, at the heights the fill gave.
   let beyond = 0
   if (inRegion && toSfm)

@@ -1836,10 +1836,12 @@ export const DEM_SURFACE_TUNING = {
   fillSmoothFar: 100,
   farReach: 8,
   // A gap of at least this many cells whose rim has `levelShare` of its cells within
-  // `stepCells` of its low heights (its 10th percentile) is filled level there: the
-  // water of a pond from its shore, the ground beside a wall.
+  // `levelStepCells` of its low heights (its 10th percentile) is filled level there: the
+  // water of a pond from its shore, a flat roof from its edges. A smaller share or a
+  // wider step also levels gaps of sloped or rough ground.
   levelCells: 1024,
-  levelShare: 0.4,
+  levelShare: 0.6,
+  levelStepCells: 2,
   // A photo sees a cell of the surveyed area when the cell falls inside its frame less
   // this share of each side, at an angle from straight down of at most `seeTiltDeg`:
   // the far ground of an oblique photo is not surveyed.

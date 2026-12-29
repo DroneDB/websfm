@@ -22,6 +22,15 @@ import { regionDepthShape } from '../products/region.js'
 // `flatFill`: the fill is made after the maps and can be made or taken out again alone.
 const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', 'flatFill', '_journalMs', '_holdAt'])
 
+// What the depth search of a run follows besides its settings (depthMap.js depthSearch), for
+// the keys that tell whether its maps are of the same search: the scene type, and for a
+// survey how much nearer than its tie points it looks. Maps saved before it did lack that,
+// and are computed again.
+export const depthSearchShape = (sceneType) => ({
+  sceneType,
+  ...(sceneType !== 'object' && { depthNearShare: DENSE_TUNING.depthNearShare }),
+})
+
 // What a run with the dialog's settings `s` computes, as the store resolves it
 // (stores/reconstruction/depthRun.js): `method`, the one it runs ('full' or 'fast';
 // core/computeDecision.js chooseDepthMethod), the view selection and passes it implies, the working
@@ -40,10 +49,7 @@ export function depthRunShape(
     planarPrior: s?.planarPrior ?? method === 'full',
     geomPass: s?.geomPass ?? method === 'full',
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
-    sceneType,
-    // What a survey searches besides the settings: maps saved before it did lack it, and
-    // are computed again.
-    ...(sceneType !== 'object' && { depthNearShare: DENSE_TUNING.depthNearShare }),
+    ...depthSearchShape(sceneType),
     ...(vramTilePx > 0 && { tilePx: vramTilePx }),
     region: region ? regionDepthShape(region) : null,
   }

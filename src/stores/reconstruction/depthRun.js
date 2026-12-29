@@ -75,7 +75,13 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { createLogPacer } from '../../utils/blockProgress.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
-import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
+import {
+  depthMapsKey,
+  depthRunShape,
+  depthSearchShape,
+  reusableDepthMaps,
+  depthCameraKey,
+} from '../../core/dense/depthReuse.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
@@ -483,14 +489,17 @@ export function createDepthRun({
       // for a project that cannot save) made the preflight refuse ~100+ images.
       // A map that cannot be saved (storage full) stops the run: the rest could not
       // be kept either, and the worker would spend minutes computing them.
-      // The run journal's key: the model, the images and the settings the dialog asked
-      // for. A stopped run continues only on the same three (core/runJournal.js).
+      // The run journal's key: the model, the images, the settings the dialog asked for and
+      // the depth search that follows the project's type. A stopped run continues only on the
+      // same four (core/runJournal.js), so its maps are all of one search.
       const requested = journalSettings(structuredClone(toRaw(settings)))
+      const sceneType = projects.currentSceneType ?? null
       // With a Region, its shape too: a run does not continue once it changed.
       const key = journalKey({
         sparse: [cloud.id, cloud.createdAt ?? null],
         images: inputImages.map((im) => im.uuid),
         settings: requested,
+        search: depthSearchShape(sceneType),
         ...(region ? { region: regionKey(region) } : {}),
       })
       let journal = null
@@ -503,7 +512,6 @@ export function createDepthRun({
       // dimension (Step 3), unless the user set an explicit maxDim in Advanced. A
       // quality whose projected peak exceeds the memory budget steps down (High →
       // Medium → Low) with a warning, rather than the worker refusing to start.
-      const sceneType = projects.currentSceneType ?? null
       // A blank "Consistent views" follows the project's scene type (geomFilter.js
       // autoMinConsistent), resolved where the filter reads it.
       if (settings.geomConsistency !== false && (settings.minConsistent == null || settings.minConsistent === '')) {

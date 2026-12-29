@@ -1334,12 +1334,16 @@ describe('saved depth maps whose files are gone', () => {
   it.each([
     ['in the first pass, are computed again', 'pass1', ['b']],
     ['in a later pass, start the run again', 'filter', uuids],
-  ])('of a stopped run continued %s', async (_, phase, expected) => {
+    ['as another type of project, start the run again', 'pass1', uuids, 'object'],
+  ])('of a stopped run continued %s', async (_, phase, expected, sceneType = 'aerial') => {
+    const project = { id: 'depth', name: 'test', sceneType: 'aerial' }
+    useProjectsStore().projects = [project]
     await store.computeDepthMaps(settings)
     const metas = structuredClone(store.depthMapsMeta)
     const stopped = { ...journals[0], phase, done: phase === 'pass1' ? metas : [], metas }
     await opfs.removeProjectFile('depth', 'depthmaps/index.json')
     await removeMap('b')
+    useProjectsStore().projects = [{ ...project, sceneType }]
     await store.computeDepthMaps(settings, () => {}, { resume: stopped })
     expect(computed).toEqual([uuids, expected])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)

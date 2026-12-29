@@ -2536,7 +2536,8 @@ cleanup below is part of the method.
   median support; floating pieces are judged on the stitched mesh. Each tile refills its own
   holes, and where the surface passes close to a lattice point two tiles can disagree about
   the edges of a cell, which leaves small openings along the seam: every boundary loop beside
-  a seam and no wider than 16 leaves is then closed (`meshSeams.js`) by the minimum-weight
+  a tile's own border and no wider than 16 leaves is then closed (with hole filling off, only
+  one whose corners are all within 2 leaves of a border; `meshSeams.js`) by the minimum-weight
   triangulation of Liepa 2003, smallest largest dihedral angle first, then smallest area. It
   adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
   it. The tiles run on as many pool

@@ -2,8 +2,11 @@
 // passes close to a lattice point they can disagree about which edges of a cell it crosses:
 // stitched, that leaves small openings along the seam. This closes them.
 //
-// An opening is a boundary loop next to a seam and no wider than `maxLeaves`; a wider one is
-// the surface's own border or a hole the trim left, and stays. Each is triangulated by the
+// A seam is a border between tiles: each strip of the grid is cut where its own samples say,
+// so a tile's border ends where the tile does. An opening is a boundary loop next to a seam
+// and no wider than `maxLeaves`; a wider one is the surface's own border or a hole the trim
+// left, and stays. With hole filling off, only a loop whose every corner is at a seam is
+// closed, as the tiles' disagreement leaves it: any other is a hole the trim made. Each is triangulated by the
 // minimum-weight triangulation of Liepa, "Filling Holes in Meshes" (SGP 2003): first the
 // smallest largest angle to the neighbouring triangles, then the smallest area. It adds no
 // vertex, never an edge the mesh already has, and a loop it could only close by folding stays
@@ -11,6 +14,8 @@
 
 import { createCellIndex } from './cellIndex.js'
 
+// A corner this many leaves from a seam is at it: the triangles of a cut reach so far.
+const SEAM_CELLS = 2
 // Loops of more edges than this are left: a triangulation costs their cube.
 const MAX_LOOP_EDGES = 200
 // The cosine of the sharpest fold a filled loop may make with the surface (150 degrees).
@@ -18,27 +23,27 @@ const FOLD_COS = Math.cos((150 * Math.PI) / 180)
 
 /**
  * `pos`, `idx`: the stitched mesh (relative coordinates); `plan`, `grid`: its tiles
- * (meshTiles.js). → { idx (the mesh's triangles and those added), closed (loops), left (small
+ * (meshTiles.js); `fillHoles`: the run fills small holes. → { idx (the mesh's triangles and those added), closed (loops), left (small
  * openings it could not close), added (triangles), seamEdges, openSeamEdges (of the edges
  * beside a seam, after closing) }
  */
-export function closeSeamSlits(pos, idx, plan, grid, { maxLeaves = 16 } = {}) {
+export function closeSeamSlits(pos, idx, plan, grid, { maxLeaves = 16, fillHoles = true } = {}) {
   const nV = pos.length / 3
   const nT = idx.length / 3
   const { axes } = plan
   const { origin, leaf } = grid
-  const cuts = axes.map((_, k) => {
-    const out = new Set()
-    for (const { core } of plan.tiles)
-      for (const v of k ? [core.b0, core.b1] : [core.a0, core.a1]) if (Number.isFinite(v)) out.add(v)
-    return [...out]
-  })
-  // How many cells a vertex is from the nearest seam.
+  // How many cells a vertex is from the nearest border between tiles.
+  const cores = plan.tiles.map((t) => t.core)
   const fromSeam = (v) => {
+    const u = (pos[3 * v + axes[0]] - origin[axes[0]]) / leaf,
+      w = (pos[3 * v + axes[1]] - origin[axes[1]]) / leaf
     let least = Infinity
-    for (let k = 0; k < 2; k++) {
-      const at = (pos[3 * v + axes[k]] - origin[axes[k]]) / leaf
-      for (const c of cuts[k]) least = Math.min(least, Math.abs(at - c))
+    for (const { a0, a1, b0, b1 } of cores) {
+      const du = Math.max(a0 - u, u - a1),
+        dw = Math.max(b0 - w, w - b1)
+      // Inside, the nearest side (a side at infinity is none); outside, the nearest point.
+      const d = du <= 0 && dw <= 0 ? -Math.max(du, dw) : Math.hypot(Math.max(du, 0), Math.max(dw, 0))
+      if (d < least) least = d
     }
     return least
   }
@@ -159,7 +164,8 @@ export function closeSeamSlits(pos, idx, plan, grid, { maxLeaves = 16 } = {}) {
         hi[k] = Math.max(hi[k], pos[3 * v + k])
       }
     }
-    if (nearest > 2 || Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) > maxLeaves * leaf) return
+    if (nearest > SEAM_CELLS || Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) > maxLeaves * leaf) return
+    if (!fillHoles && loop.some((v) => fromSeam(v) > SEAM_CELLS)) return
     // The new triangles run each boundary edge backwards.
     const ring = loop.slice().reverse()
     const outer = ring.map((a, i) => {
@@ -188,8 +194,8 @@ export function closeSeamSlits(pos, idx, plan, grid, { maxLeaves = 16 } = {}) {
     for (let e = 0; e < 3; e++) {
       const a = idx[3 * t + e],
         b = idx[3 * t + ((e + 1) % 3)]
-      if (!(near[a] || near[b]) || !open(a, b) || seen.get(key(a, b), 0) || (fromSeam(a) > 2 && fromSeam(b) > 2))
-        continue
+      const apart = !(near[a] || near[b]) || !open(a, b) || seen.get(key(a, b), 0)
+      if (apart || (fromSeam(a) > SEAM_CELLS && fromSeam(b) > SEAM_CELLS)) continue
       const path = [a]
       const where = new Map([[a, 0]])
       const loops = []

@@ -43,7 +43,41 @@ function edges(idx) {
 
 const RIM = 2 * (WIDTH + HEIGHT)
 
+// The upper strip of this plan is cut at x = 40, the lower one at x = 20.
+const strips = {
+  axes: [0, 1],
+  tiles: [
+    [-Infinity, 20, -Infinity, 20],
+    [20, Infinity, -Infinity, 20],
+    [-Infinity, 40, 20, Infinity],
+    [40, Infinity, 20, Infinity],
+  ].map(([a0, a1, b0, b1]) => ({ core: { a0, a1, b0, b1 } })),
+}
+
 describe('closeSeamSlits', () => {
+  // In each, two openings of which one is a seam's.
+  it.each([
+    [
+      'at the seams of the strip an opening lies in, not where another strip is cut',
+      [
+        [39, 30, 2, 1],
+        [19, 30, 2, 1],
+      ],
+      {},
+    ],
+    [
+      'with hole filling off only a slit, not a hole the trim left across a seam',
+      [
+        [19, 5, 2, 1],
+        [17, 10, 6, 6],
+      ],
+      { fillHoles: false },
+    ],
+  ])('closes %s', (_name, holes, options) => {
+    const { pos, idx } = sheet(holes)
+    expect(closeSeamSlits(pos, idx, strips, grid, options)).toMatchObject({ closed: 1, left: 0 })
+  })
+
   it.each([
     ['closes a small opening beside a seam', [[19, 5, 2, 1]], 1, RIM],
     [

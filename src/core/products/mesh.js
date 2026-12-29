@@ -690,7 +690,9 @@ export function stitchMeshTiles(share, results, onLog = () => {}) {
       : null
   const pos = pieces ? pieces.pos : stitched.pos
   // The openings the tiles left along their seams (meshSeams.js).
-  const seams = closeSeamSlits(pos, pieces ? pieces.idx : stitched.idx, tiling, grid)
+  const seams = closeSeamSlits(pos, pieces ? pieces.idx : stitched.idx, tiling, grid, {
+    fillHoles: solveArgs.holeAreaRatio > 0,
+  })
   const idx = seams.idx
   const openShare = seams.seamEdges ? seams.openSeamEdges / seams.seamEdges : 0
   onLog(

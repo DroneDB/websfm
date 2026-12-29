@@ -61,7 +61,7 @@ reproduces noise, too little rounds edges.
 A scene too large to solve at once, or for the free memory, is solved in overlapping
 tiles and welded at the seams, without cracks in continuous surface. Where a hole
 crosses a seam, short open edges can remain; small openings along the seams are closed, and
-the log counts them. **Off** always solves
+the log counts them. With **Fill small holes** off only the slits the seams leave are. **Off** always solves
 in one piece, at a lower octree depth where the memory asks for it.
 
 ## Surface trimming

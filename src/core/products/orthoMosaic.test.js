@@ -9,25 +9,25 @@ import { packRgb } from './undistort.js'
 import { createOrthoStats } from '../eval/orthoStats.js'
 
 // Two nadir cameras 10 units above the z = 0 plane at x = ∓2, each map seeing the
-// whole plane at depth 10 (2 map px per unit).
-function nadirMap(cx, rgb, { cost = () => 0 } = {}) {
-  const w = 64,
-    h = 64,
+// whole plane at depth 10 (2 map px per unit). `size`: the map's side in px; `up`: its height.
+function nadirMap(cx, rgb, { cost = () => 0, size = 64, up = 10 } = {}) {
+  const w = size,
+    h = size,
     n = w * h
   return {
     uuid: `cam${cx}`,
     width: w,
     height: h,
-    K: { fx: 20, fy: 20, cx: 32, cy: 32 },
+    K: { fx: 20, fy: 20, cx: size / 2, cy: size / 2 },
     R: [
       [1, 0, 0],
       [0, -1, 0],
       [0, 0, -1],
     ],
-    t: [-cx, 0, 10],
-    depth: new Float32Array(n).fill(10),
+    t: [-cx, 0, up],
+    depth: new Float32Array(n).fill(up),
     cost: Float32Array.from({ length: n }, (_, i) => cost(i)),
-    rgb: Uint8Array.from({ length: n * 3 }, (_, i) => rgb[i % 3]),
+    rgb: Uint8Array.from({ length: n * 3 }, (_, i) => rgb?.[i % 3] ?? 0),
   }
 }
 function plane(w = 40, h = 20, gsd = 0.25) {
@@ -205,7 +205,7 @@ describe('mosaic orthophoto', () => {
     expect(soft.stats.seamStep).toBeLessThan(hard.stats.seamStep / 3)
   })
 
-  it('colour balance recovers a 0.7× exposure difference and evens the halves', async () => {
+  it('colour balance recovers a 0.7× exposure difference and leaves no step between the halves', async () => {
     const s = plane(40, 20, 0.25)
     const bright = 180,
       dark = linearToSrgb(0.7 * srgbToLinear(bright))
@@ -227,10 +227,64 @@ describe('mosaic orthophoto', () => {
     // The overall level is kept: the log gains are centred, so the two gains multiply to 1.
     expect(b.min * b.max).toBeCloseTo(1, 6)
     expect(b.clamped).toBe(0)
-    const left = (res) => res.rgba[(10 * s.width + 2) * 4],
-      right = (res) => res.rgba[(10 * s.width + s.width - 3) * 4]
-    expect(left(off) - right(off)).toBeGreaterThan(20)
-    expect(Math.abs(left(on) - right(on))).toBeLessThanOrEqual(1)
+    // Each half keeps about its own photo's exposure, and the brightness goes over slowly.
+    const step = (res) => {
+      const line = Array.from({ length: s.width }, (_, c) => res.rgba[(10 * s.width + c) * 4])
+      return Math.max(...line.slice(1).map((v, c) => Math.abs(v - line[c])))
+    }
+    expect(step(off)).toBeGreaterThan(20)
+    expect(step(on)).toBeLessThanOrEqual(2)
+  })
+
+  // Ground and a white roof under eight photos in a row, 16 units wide, one every 8: the four
+  // on the left exposed short, where the roof is well exposed, those on the right long, with
+  // another white balance. A photo from twice the height, exposed long too, sees it all and
+  // shows the roof burnt out, but it is the coarsest everywhere and colours nothing.
+  describe.each([
+    ['multiband', { seamBlend: 'multiband', blendLevels: 2 }],
+    ['feather', { seamBlend: 'feather', seamWidth: 8 }],
+  ])('a white roof in a short exposure beside a long one, %s', (_, blend) => {
+    const SHORT = [0.6, 0.66, 0.72],
+      LONG = [1.5, 1.4, 1.3]
+    const s = plane(256, 48, 0.25)
+    const at = [-28, -20, -12, -4, 4, 12, 20, 28]
+    const onRoof = (x, y, margin = 0) => Math.abs(x + 24) < 3 - margin && Math.abs(y) < 3 - margin
+    const own = (exposure, roof) => exposure.map((e) => linearToSrgb(e * (roof ? 1.15 : 0.18)))
+    // (each map's own colour plane is its photo, at a map pixel a photo pixel)
+    const maps = [...at.map((x) => nadirMap(x, null, { size: 32 })), nadirMap(0, null, { up: 20 })]
+    for (const [mi, m] of maps.entries()) {
+      const perPx = m.depth[0] / m.K.fx
+      for (let v = 0, i = 0; v < m.height; v++)
+        for (let u = 0; u < m.width; u++, i += 3)
+          m.rgb.set(own(mi < 4 ? SHORT : LONG, onRoof((u - m.K.cx) * perPx - m.t[0], (m.K.cy - v) * perPx)), i)
+    }
+    const built = () => run(s, maps, { blend: 'mosaic', ...blend, colourBalance: true, blockSize: 32 })
+    const colour = (res, c, r) => [...res.rgba.subarray(4 * (r * s.width + c), 4 * (r * s.width + c) + 3)]
+    // The largest difference of a channel between two colours.
+    const apart = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+
+    it('keeps the roof, and the ground on both sides, as their own photos show them', async () => {
+      const res = await built()
+      expect(res.labels).not.toContain(8)
+      expect(res.mosaic.balance.max / res.mosaic.balance.min).toBeGreaterThan(2)
+      let roof = 0
+      for (let r = 0; r < s.height; r++)
+        for (let c = 0; c < s.width; c++) {
+          const x = cellX(s, c)
+          if (!onRoof(x, s.originY - (r + 0.5) * s.gsd, 1)) continue
+          roof = Math.max(roof, apart(colour(res, c, r), own(SHORT, true)))
+        }
+      expect(roof).toBeLessThanOrEqual(4)
+      expect(apart(colour(res, 2, 2), own(SHORT, false))).toBeLessThanOrEqual(4)
+      expect(apart(colour(res, s.width - 3, 2), own(LONG, false))).toBeLessThanOrEqual(4)
+    })
+
+    it('has no step where the exposures meet', async () => {
+      const steps = (res) =>
+        Math.max(...Array.from({ length: s.width - 1 }, (_, c) => apart(colour(res, c, 2), colour(res, c + 1, 2))))
+      expect(steps(await built())).toBeLessThanOrEqual(3)
+      expect(apart(own(SHORT, false), own(LONG, false))).toBeGreaterThan(40)
+    })
   })
 
   it('colour balance does not shrink the gains when overlap ratios disagree around a loop', async () => {

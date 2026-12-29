@@ -233,7 +233,7 @@ export default {
       },
       colourBalance: {
         label: 'Farbausgleich',
-        hint: 'Gleicht die Belichtung zwischen Fotos mit einem Helligkeitsfaktor je Foto und Farbe aus, eingepasst, wo sich Fotos überlappen.',
+        hint: 'Gleicht benachbarte Fotos mit einem Helligkeitsfaktor je Foto und Farbe an, eingepasst, wo sich Fotos überlappen. Jede Stelle behält ungefähr die Belichtung ihres eigenen Fotos.',
       },
       seamBlend: {
         label: 'Nahtüberblendung',
@@ -285,8 +285,8 @@ export default {
       mosaic: 'Jeder Bereich stammt aus einem Foto, {seams}; {balance}; Nähte {blend}.',
       seamsGraph: 'mit Nähten, wo benachbarte Fotos übereinstimmen, um Gebäude und Bäume herum',
       seamsNadir: 'dem am senkrechtesten blickenden, mit Nähten in der Mitte zwischen den Bildmitten',
-      balanceOn: 'Belichtung mit einem Faktor je Foto und Farbe ausgeglichen',
-      balanceOff: 'kein Belichtungsausgleich',
+      balanceOn: 'benachbarte Fotos mit einem Faktor je Foto und Farbe angeglichen',
+      balanceOff: 'Fotos nicht angeglichen',
       multiband: 'nach Frequenz überblendet',
       feather: 'über {w, number} % der kurzen Seite überblendet (höchstens 128 px)',
       hard: 'hart belassen',

@@ -1,0 +1,138 @@
+// The exposure level of a mosaic. Pure.
+//
+// Matching the exposures of a block (colourGains.js) rebuilds the range of its light, which
+// is wider than 8 bits hold where the camera changed its exposure with the scene: white
+// roofs and dark forest, each well exposed in its own photos, come out washed out and
+// black in one product. So the matched mosaic is divided by the level of the gains around
+// each spot: the log gain of the photo that colours it, smoothed over a quarter of a
+// photo's width on the ground (LEVEL_WIDTH). Every spot keeps about the exposure of its own
+// photo, while neighbouring photos stay matched, since both sides of a seam are divided by
+// the same number. The other photos that see a spot do not count: a roof that a short
+// exposure colours may be seen by longer ones too, and their gains would cancel its own in
+// the mean. A change of light across the block (cloud shadow, two flights) becomes a slow change of
+// brightness, never an edge. Each channel has its own level, so near-white surfaces keep
+// the tint of their photos.
+import { NO_LABEL } from './orthoWindow.js'
+
+/** The smoothing's Gaussian width, as a share of a photo's width on the ground: wider
+ *  comes closer to one exposure for the whole block, and washes out more; narrower keeps
+ *  each photo's own more and shows gradients around bright objects. */
+export const LEVEL_WIDTH = 0.25
+// The field's cells are half that width, and two box blurs of this radius (a variance of
+// radius·(radius + 1) / 3 cells each) make its Gaussian.
+const BLUR = 2
+
+// The sum of each plane over the box of BLUR cells around each cell.
+function boxSum(src, nx, ny) {
+  const row = new Float64Array(src.length),
+    out = new Float64Array(src.length)
+  for (let y = 0; y < ny; y++)
+    for (let x = 0; x < nx; x++) {
+      let s = 0
+      for (let k = Math.max(0, x - BLUR); k <= Math.min(nx - 1, x + BLUR); k++) s += src[y * nx + k]
+      row[y * nx + x] = s
+    }
+  for (let y = 0; y < ny; y++)
+    for (let x = 0; x < nx; x++) {
+      let s = 0
+      for (let k = Math.max(0, y - BLUR); k <= Math.min(ny - 1, y + BLUR); k++) s += row[k * nx + x]
+      out[y * nx + x] = s
+    }
+  return out
+}
+
+/**
+ * The level of a survey's lattice.
+ *   width, height: the ortho grid, cells
+ *   step: the lattice's step, cells
+ *   col, row: each lattice point's cell
+ *   source: per point the photo that colours it, NO_LABEL where none does
+ *   sightings: per photo, the points it sees; gains: 3 per photo
+ * → { cell, nx, ny, photoWidth, factors: Float32Array(3·nx·ny) } — what to multiply the
+ *   matched linear colour by, per field cell (levelFactors), or null when no point is seen.
+ */
+export function exposureLevel({ width, height, step, col, row, source, sightings, gains }) {
+  const widths = Array.from(
+    sightings.filter((n) => n > 0),
+    (n) => Math.sqrt(n) * step,
+  ).sort((a, b) => a - b)
+  if (!widths.length) return null
+  // A photo's width on the ground, in cells: the side of the square of its lattice points.
+  const photoWidth = widths[widths.length >> 1]
+  const cell = Math.max(step, Math.round((photoWidth * LEVEL_WIDTH) / 2))
+  const nx = Math.ceil(width / cell),
+    ny = Math.ceil(height / cell),
+    n = nx * ny
+  let weight = new Float64Array(n)
+  let planes = [0, 1, 2].map(() => new Float64Array(n))
+  for (let p = 0; p < col.length; p++) {
+    if (source[p] === NO_LABEL) continue
+    const k = Math.floor(row[p] / cell) * nx + Math.floor(col[p] / cell)
+    weight[k]++
+    for (let c = 0; c < 3; c++) planes[c][k] += Math.log(gains[3 * source[p] + c])
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    weight = boxSum(weight, nx, ny)
+    planes = planes.map((plane) => boxSum(plane, nx, ny))
+  }
+  const logLevel = new Float64Array(3 * n)
+  const known = new Uint8Array(n)
+  let queue = []
+  for (let k = 0; k < n; k++) {
+    if (!(weight[k] > 0)) continue
+    known[k] = 1
+    queue.push(k)
+    for (let c = 0; c < 3; c++) logLevel[3 * k + c] = planes[c][k] / weight[k]
+  }
+  // Cells beyond the reach of any point take the level of the nearest ones, ring by ring.
+  while (queue.length) {
+    const next = []
+    for (const k of queue) {
+      const x = k % nx
+      for (const j of [x > 0 ? k - 1 : -1, x < nx - 1 ? k + 1 : -1, k - nx, k + nx]) {
+        if (j < 0 || j >= n || known[j]) continue
+        known[j] = 1
+        next.push(j)
+        for (let c = 0; c < 3; c++) logLevel[3 * j + c] = logLevel[3 * k + c]
+      }
+    }
+    queue = next
+  }
+  return { cell, nx, ny, photoWidth, factors: Float32Array.from(logLevel, (v) => Math.exp(-v)) }
+}
+
+// The field cells beside grid cell `at` along one axis, and the share of the second.
+function between(at, cell, n) {
+  const f = Math.min(n - 1, Math.max(0, (at + 0.5) / cell - 0.5))
+  const a = Math.floor(f)
+  return [a, Math.min(n - 1, a + 1), f - a]
+}
+
+/** The three factors of `level` at grid cell (col, row), into `out`: bilinear. */
+export function levelFactors(level, col, row, out) {
+  const { cell, nx, ny, factors } = level
+  const [x0, x1, tx] = between(col, cell, nx),
+    [y0, y1, ty] = between(row, cell, ny)
+  for (let c = 0; c < 3; c++) {
+    const top = factors[3 * (y0 * nx + x0) + c] * (1 - tx) + factors[3 * (y0 * nx + x1) + c] * tx
+    const bottom = factors[3 * (y1 * nx + x0) + c] * (1 - tx) + factors[3 * (y1 * nx + x1) + c] * tx
+    out[c] = top * (1 - ty) + bottom * ty
+  }
+  return out
+}
+
+/** Divide the matched linear colours of a window of the grid (4 per cell, the first three
+ *  the colour; its first cell is (col0, row0)) by the level around each. */
+export function levelWindow(colours, level, col0, row0, width, height) {
+  const { cell, nx, ny, factors } = level
+  const xs = Array.from({ length: width }, (_, x) => between(col0 + x, cell, nx))
+  const line = new Float64Array(3 * nx)
+  for (let y = 0; y < height; y++) {
+    const [y0, y1, ty] = between(row0 + y, cell, ny)
+    for (let k = 0; k < 3 * nx; k++) line[k] = factors[3 * y0 * nx + k] * (1 - ty) + factors[3 * y1 * nx + k] * ty
+    for (let x = 0, o = 4 * y * width; x < width; x++, o += 4) {
+      const [a, b, t] = xs[x]
+      for (let c = 0; c < 3; c++) colours[o + c] *= line[3 * a + c] * (1 - t) + line[3 * b + c] * t
+    }
+  }
+}

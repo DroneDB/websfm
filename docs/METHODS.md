@@ -2664,9 +2664,30 @@ in hue along a block and leave near-white surfaces bluish, while a strong tie ke
 balance changed between two flights as a step (at 0.05 under a fifth of such a step stays,
 at a tie of 1 about 60 %; `colourGains.test.js`).
 
-**Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
-range of the block's light, which can be wider than 8 bits hold: a white roof shot at a
-short exposure then lands far above white. Above sRGB 200 the composite compresses a
+**The exposure level** (`exposureLevel.js`). Matching the exposures rebuilds the range of
+the block's light, which is wider than 8 bits hold where the camera changed its exposure
+with the scene: a white roof shot at a short exposure lands far above white, dark forest
+far under its photos. So the matched mosaic is divided by the level of the gains around
+each cell: at each lattice point the log gain, per channel, of the photo with the finest
+foreshortened footprint, which the first label pass takes for the cell too, averaged over a
+grid and smoothed with a Gaussian of a quarter of a photo's width on the ground (two box
+blurs; a photo's width is the side of the square of its lattice points, the median over
+photos; cells out of reach take the nearest level). The mean over all photos that see the
+point would not do: a roof that a short exposure colours is seen by longer ones too, and
+their gains cancel its own. A graph-cut seam may give the cell to another photo, whose gain
+then differs from the level by what the smoothing leaves. Where one photo burnt a surface
+out and its neighbour did not, no gain makes them agree, and their border shows on it. Every
+spot keeps about the exposure of its own photo where the photos around it were exposed
+alike; a single photo exposed otherwise than all its neighbours keeps only a part of its
+own. Both sides of a seam are divided by the same number, so
+neighbours stay matched. A surface without any depth takes the level of its rim. A real change of light across the block (a cloud shadow, two
+flights at different hours) becomes a slow change of brightness, never an edge. Each
+channel has its own level, so near-white surfaces keep the tint of their photos. The
+divide is after the blending, before the shoulder, the same for any split into blocks and
+workers. **Colour balance** off leaves the photos as taken, with their seams.
+
+**Highlights** (`colourGains.js` `highlightScale`). What the level leaves above white is
+compressed. Above sRGB 200 the composite compresses a
 pixel's brightest channel with a shoulder, starting at slope 1: a photo's own white (1)
 lands at sRGB 250, so a surface that every photo has burnt out stays white, and the light
 above it, up to the 99.9th percentile of the matched samples, takes the rest up to 255. It

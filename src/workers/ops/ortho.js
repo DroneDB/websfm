@@ -617,7 +617,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
   // pass's photo loader figures ({ decoded, scaleSum, fellBack }), `statsDecode` the
   // survey's.
   async function orthoSummary(ctx, builder, res, { decode, statsDecode, t0, workers = 1, index = null }, emit) {
-    const { settings, maps, width, height, label, photoOf } = ctx
+    const { settings, maps, width, height, label, unit, photoOf } = ctx
     // Which photo coloured each cell, coarse: the seamlines' export reads it.
     const source = index?.finish() ?? null
     emit('progress', [1, 1, msg('progress.label.writingGeotiff'), 0.96, 'write'])
@@ -746,6 +746,9 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
             (balance.exifPhotos
               ? `, centred on ${pluralize(balance.exifPhotos, 'photo')}' EXIF exposure` +
                 (balance.exifSpread > 1.05 ? ` (it varies ${balance.exifSpread.toFixed(1)}× over the block)` : '')
+              : '') +
+            (balance.levelWidth
+              ? `; each spot keeps about the exposure of its own photo, smoothed over about ${f(balance.levelWidth)} ${unit}`
               : '') +
             (balance.highlightTop > 1
               ? `; highlights above sRGB 200 are compressed, the matched exposures reaching ${f(balance.highlightTop)}× white`

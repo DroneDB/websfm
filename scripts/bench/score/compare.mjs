@@ -1,5 +1,5 @@
 // Whether two outputs of a scorer that scores one run (dense.mjs, depth.mjs,
-// mesh-distance.mjs) can be compared, and the figures of both side by side. They are refused
+// mesh-distance.mjs, lidar-score.mjs --config) can be compared, and the figures of both side by side. They are refused
 // when they were made against another truth or with other settings (`basis`), and are not
 // comparable when one run answers for less of the truth than the other (`shares`).
 //
@@ -12,7 +12,7 @@ import { readJson } from './lib/inputs.mjs'
 export function compareOutputs(a, b) {
   for (const [name, x] of Object.entries({ A: a, B: b }))
     if (!x.basis || !x.shares || !x.figures)
-      throw new Error(`${name} is not an output of dense.mjs, depth.mjs or mesh-distance.mjs`)
+      throw new Error(`${name} is not an output of dense.mjs, depth.mjs, mesh-distance.mjs or lidar-score.mjs`)
   const differs = [...new Set([...Object.keys(a.basis), ...Object.keys(b.basis)])].filter(
     (k) => JSON.stringify(a.basis[k]) !== JSON.stringify(b.basis[k]),
   )
@@ -28,7 +28,7 @@ export function compareOutputs(a, b) {
 }
 
 runScorer(import.meta.url, {
-  usage: 'compare.mjs --a x.json --b y.json [--out z.json], two outputs of dense, depth or mesh-distance',
+  usage: 'compare.mjs --a x.json --b y.json [--out z.json], two outputs of dense, depth, mesh-distance or lidar-score',
   options: ['a', 'b'],
   async run(v) {
     required(v, 'a', 'b')

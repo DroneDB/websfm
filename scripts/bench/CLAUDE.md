@@ -82,3 +82,4 @@ reaching the GPU*). The traps below each cost a run before they were written dow
   matching on a fast GPU. Compare runs that both have it or both lack it.
 - Freeze a build into a new folder. A run that is under way serves the old one.
 - `exportMesh` takes the newest textured mesh, which may not be the one just built.
+- The frozen inputs `zoo` and `wietrznia` are the real surveys. The synthetic surveys with a truth share only their names.

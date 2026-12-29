@@ -40,3 +40,4 @@ Read [README.md](README.md) ▸ *Invariants* before touching the maths.
 - Queue GPU work for a few seconds at most, in short pieces.
 - Each result carries a mark that shows it was computed.
 - Never provoke a cancellation or reset of the GPU on a real computer.
+- Judge a change of the random starts, the steps or the depth range of PatchMatch on a real wood with few photos, not only on the synthetic roofs: these stay found while the wood is lost.

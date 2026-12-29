@@ -26,6 +26,7 @@ are the disk's.
 | `suites/` | sets of runs with their manifests: the scoreboard, the regression gate, BAL against Ceres |
 | `checks/` | single checks the tests and docs call: the GPU depth and matching kernels, the texture lab |
 | `campaign/` | two frozen builds compared run by run, with intervals ([README](campaign/README.md)) |
+| `hosts/`, `laptop/` | a run on another computer, with Linux ([README](hosts/README.md)) or Windows ([README](laptop/README.md)) |
 | `inputs/` | frozen stage inputs: their maker and verifier ([Frozen stage inputs](#frozen-stage-inputs)) |
 | `hist/`, `synth/` | film blocks and synthetic satellite blocks: their setup, reference runs and scoring |
 | `configs/` | bench configs (local, gitignored: they name local paths) |

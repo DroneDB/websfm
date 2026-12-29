@@ -6,7 +6,7 @@ record brought back. Made for a Windows 11 laptop with an NVIDIA and an AMD GPU.
 ```sh
 export WEBSFM_LAPTOP=user@host        # or "laptop": { "host": "user@host" } in ../paths.local.json
 node scripts/bench/laptop/cli.mjs run --config <json> --build <frozen build> \
-     --gpu nvidia|amd --out <folder>
+     --gpu nvidia|amd|intel --out <folder>
 node scripts/bench/laptop/cli.mjs collect <run id> --out <folder>   # a run left on the laptop
 node scripts/bench/laptop/cli.mjs state    # power scheme, tasks, processes, disk use
 node scripts/bench/laptop/cli.mjs repair   # undo what a run that did not end left
@@ -16,6 +16,14 @@ node scripts/bench/laptop/cli.mjs clean    # repair, then remove C:\websfm-bench
 `--stages`, `--limit` and `--stallMinutes` set the config's keys of those names. `--mode time`
 samples only the machine (the default, `memory`, samples the browser too). `--maxMinutes`
 ends a run that takes longer (360). `--headed` shows the browser's window.
+
+`--on <name>` takes another Windows computer, from `"windows"` in `../paths.local.json`:
+`{ "windows": { "<name>": { "host": …, "computer": "<its kind, for the record>", "portable": true,
+"busyWith": "gitlab-runner.exe" } } }`. `portable`: it has no Node or Chrome of its own, so both are
+unpacked in `C:\websfm-bench\node` and `C:\websfm-bench\chrome`. `busyWith`: a program of the owner's;
+no run starts while it has programs of its own at work (a CI job), and `ownerPrograms` in the record
+says whether it had some during the run, which goes on then. `"noGpuRuns": "<why>"` refuses every run on
+that computer (`../hosts/README.md`).
 
 The build is one made by `../campaign/cli.mjs freeze`. `--out` must be empty. The exit code is
 that of `run-bench.mjs`: 0 done, 3 wrong backend or adapter, 1 anything else, a cancelled run
@@ -77,7 +85,8 @@ the noted one nor Balanced, is left as it is.
 ## The GPU
 
 Chrome gets `--force_high_performance_gpu` (NVIDIA) or `--force_low_power_gpu` (AMD), which
-hold for that browser only and change nothing in the Windows graphics settings.
+hold for that browser only and change nothing in the Windows graphics settings. An Intel GPU is
+taken as the only one of its computer.
 `--use-webgpu-power-preference` cannot choose here: WebGPU only gets the adapter the GPU
 process is on, or none. A run whose adapter is not of the asked vendor, or is a software one,
 is ended as a wrong backend.

@@ -2500,7 +2500,8 @@ cleanup below is part of the method.
   a 20-point speck into a ball of comparable area to real surface.
 - **Distance trim** (`distanceTrim`, off): culls triangles farther than `distanceTrim ×`
   the sample spacing from the input: extrapolated sheets, not a speck's shell.
-- **Colour**: from the nearest dense-cloud voxel, then a leaf-sized grid, else gray.
+- **Colour**: from the nearest dense-cloud voxel, then a grid of one leaf, at least 16
+  point spacings wide, else gray.
 - **Memory of a solve** (`core/products/meshMemory.js`, `meshHeap.js`): the peak heap follows
   the octree, not the samples, so the nodes of every level and the entries of its matrix (a
   row of up to 125 neighbours per node) are counted exactly from the samples' cells before
@@ -2527,21 +2528,39 @@ cleanup below is part of the method.
   median support; floating pieces are judged on the stitched mesh. Hole refill is decided
   per tile, so a hole crossing a seam can stay open there. The tiles run on as many pool
   workers as a step's working memory holds solves of the largest tile beside the input, at
-  least one; each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
+  least one; a tile that runs alone is solved on the threaded build, with the same mesh.
+  Each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
   reused wasm heap grows past the next solve's estimate), and the tile workers are released
   before worker 0 joins the tiles. A solve that runs out of its 32-bit heap all the same goes
   again on the 64-bit build once its worker has ended and the larger heap is reserved, with
   fewer tiles beside it; when the budget has no room for that, the mesh is planned again in
   solves of half the size.
-- **Depth Auto** (`depth: 0`, `autoMeshDepth`): the depth whose leaf `E / 2^d` (E the
-  longest extent) is nearest `leafSpacings` sample spacings in octaves, then lowered while
-  the predicted mesh passes `maxTriangles`. The prediction counts the leaves the surface
-  covers: a fused cloud holds about one point per merge cell, so N points at spacing s
-  cover ≈ N·s², or N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles
-  (fitted on six meshes, 0.9–1.4× the real count; never more leaves than points). With
-  the cards (16 / 8 / 4 spacings, ≤ 0.25 / 1 / 4 M triangles), a small block's depth is
-  set by its spacing and a large block's by the limit, which follows what a tab holds
-  (a 347-photo block: depth 9 at 10 GB, depth 10 at 19 GB, depth 11 past 32 GB).
+- **Depth Auto** (`depth: 0`, `autoSolveDepth`): the surface is solved fine and then
+  simplified to the triangle limit. The depth is the one whose leaf `E / 2^d` (E the
+  longest extent) is nearest `leafSpacings` sample spacings in octaves (2 on every card),
+  then lowered while the predicted mesh passes `solveMaxTriangles` (4 M, or the triangle
+  limit where that is larger). The prediction counts the leaves the surface covers: a fused
+  cloud holds about one point per merge cell, so N points at spacing s cover ≈ N·s², or
+  N·(s·2^d / E)² leaves, and a leaf yields ≈ 1.6 triangles (fitted on six meshes,
+  0.9–1.4× the real count; never more leaves than points). So the solve of a small block is
+  set by its spacing and that of a large one by the cap.
+- **Simplification** (`completeMesh`, `meshDecimate.js`; Garland & Heckbert 1997): where
+  the solved surface has more triangles than `maxTriangles` (the cards: 350 k / 1 M / 4 M),
+  quadric edge collapse brings it to that size before it is coloured and textured; open
+  borders are held, and no collapse may flip a face or join what was apart. It applies to
+  Auto's depth alone: a depth set by hand is the mesh as solved. The leaf, not the
+  triangle count, is what a coarse mesh loses accuracy by: a surface solved fine and
+  simplified lies much closer to the true one than a surface solved coarse to the same
+  count.
+- **Where the memory is short** (`solveTurns`): tiles run side by side as far as the step's
+  working memory (the memory budget) holds them. Where the fine solve's tiles would follow one another more than
+  `maxSolveTurns` times (16), Auto solves at twice the leaf and simplifies to the same
+  size, with a notice. The rule reads the memory alone, so the number of workers never
+  changes the mesh.
+- **What the cameras did not see** is closed by the solve and the hole refill (walls under
+  a nadir flight, the space under overhangs): surface with no point near it. It makes most
+  of the far tail of the distance between a mesh and the true surface; a finer solve
+  narrows it, because the trim's support cell is four leaves wide.
 - **Knobs**: `depth` (Auto, or set; capped by the spacing), `leafSpacings`, `maxTriangles`, `screening` (fit tightness; **not**
   PoissonRecon's samples-per-node), and the cleanup settings above.
 - **Implementation**: a vendored, rayon-free copy of Dimforge's `poisson_reconstruction`

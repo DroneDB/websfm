@@ -410,6 +410,46 @@ Not a measure of camera accuracy alone: WebSfM's workspace seeds the splats with
 many tie points. It shows the export trains in a splatting tool with no conversion, and at
 least as well as COLMAP's own workspace.
 
+### Mesh against exact surfaces (2026-12-29)
+
+Two synthetic aerial surveys with an exact surface (76 photos each: a zoo with buildings,
+walls and trees, and a quarry with shrubs), depth maps at Medium, mesh quality Coarse with
+its texture, run in Chrome through the bench. OpenDroneMap's engine (ODX 3.8.9, `nodeodx`
+image, its defaults) on the same photos. Distances by `scripts/bench/score/mesh-distance.mjs`
+inside the outline of the camera positions; the texture is the textured mesh drawn from
+above against the true orthophoto, at 7.6 and 7.9 cm cells.
+
+| zoo / quarry | Coarse, coarse solve | Coarse, fine solve simplified | ODX |
+| --- | --- | --- | --- |
+| mesh to truth, median (cm) | 26.5 / 16.2 | **3.3 / 2.6** | 4.5 / 3.5 |
+| mesh to truth, 95 % (cm) | 131 / 77 | **49** / 18 | 71 / **17** |
+| truth within 10 cm of the mesh (%) | 21 / 30 | **78** / **84** | 76 / **84** |
+| triangles (thousands) | 63 / 41 | 350 / 350 | 350 / 379 |
+| texture, detail correlation | 0.35 / 0.51 | **0.91 / 0.93** | **0.91** / 0.92 |
+| texture, shift 95 % (truth cells of 3.5 cm) | 11.4 / 8.4 | **1.2 / 0.8** | 2.1 / 2.1 |
+| texture, colour error | 11.6 / 8.6 | **3.4 / 3.3** | 4.5 / 5.2 |
+
+"Coarse, coarse solve" is the Coarse card as it was: the surface solved at leaves of 16
+point spacings. Now every card solves at 2 spacings and simplifies; Balanced (1 M) and
+Fine (4 M) give 3.2 and 3.1 cm on the zoo, so the card sets the size of the file, hardly
+the accuracy. The same triangle count from a coarse solve is three times farther from the
+truth, because the leaf of the solve, not the triangle count, is what loses accuracy.
+
+The far tail (95 %) is surface where no camera saw anything: walls under a nadir flight and
+the space under overhangs, which the solve closes (on the zoo, 69–89 % of the surface more
+than 0.5 m from the truth has no point within 0.5 m). A finer solve halves it there; a
+distance trim would cut more of it and leave holes.
+
+The price is time and memory: on the zoo the surface is 9 tiles (up to 2.9 GB each) and
+takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB one tile
+follows another, on several threads; at 2 GB it is solved at twice the leaf. Simplifying
+3.7 M solved triangles takes 15–30 s.
+
+The Full texture's page cap went from 8 to 16: on the zoo mesh, drawn at the truth's 3.5 cm
+cells, detail correlation is 0.79 with 8 pages (texels of 1.57 photo pixels), 0.81 with 16
+allowed (15 used, 1.11) and 0.81 with 24 (19 used, native); the JPEG pages grow from 27 to
+44 and 51 MB, and a viewer needs about 0.7, 1.3 and 1.6 GB of graphics memory for them.
+
 ## Historical aerial film
 
 Casa Grande and Iceland are two of the image sets of

@@ -500,6 +500,8 @@ export function createProductRuns({
           // How heights were taken and gaps filled, for the Quality Report's methods
           // (core/help/methodsUsed.js).
           aggregate: grid.aggregate ?? null,
+          // An imported cloud keeps its heights as they are (demSurface.js).
+          fromPhotos: !src.imported,
           fillMethod: settings.fillMethod ?? DEM_DEFAULTS.fillMethod,
           frameStamp: frameStampOf(resolved),
           // Heights are in the georeference's vertical datum (georeferencing.js).

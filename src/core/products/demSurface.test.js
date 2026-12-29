@@ -41,6 +41,41 @@ describe('repairSurface', () => {
     expect([r.at(30, 11), r.measured(30, 11)]).toEqual([0, 1])
   })
 
+  it('takes the scatter of the heights off, and keeps a step between two surfaces', () => {
+    // Two levels 20 apart, each scattered by up to 0.4 either way, and one cell 2 off.
+    let seed = 3
+    const scatter = Array.from({ length: 400 }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5) * 0.8)
+    const level = (x) => (x < 10 ? 0 : 20)
+    const r = repaired(20, 20, (x, y) => level(x) + (x === 5 && y === 5 ? 2 : scatter[y * 20 + x]))
+    const off = []
+    for (let y = 1; y < 19; y++) for (let x = 1; x < 19; x++) off.push(Math.abs(r.at(x, y) - level(x)))
+    // From 0.2 on average; no cell of one level is moved towards the other.
+    expect(off.reduce((a, v) => a + v, 0) / off.length).toBeLessThan(0.1)
+    expect(Math.max(...off)).toBeLessThan(0.4)
+  })
+
+  it('lowers no scattered surface with cells missing from it', () => {
+    let seed = 9
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const cells = surfaceCells(10000)
+    for (let i = 0; i < 10000; i++)
+      if (next() >= 1 / 3) {
+        cells.data[i] = (next() - 0.5) * 0.8
+        cells.points[i] = 1
+      }
+    const measured = Uint8Array.from(cells.data, (v) => (Number.isNaN(v) ? 0 : 1))
+    repairSurface(cells, measured, 100, 100, 1)
+    let sum = 0,
+      count = 0
+    for (let y = 1; y < 99; y++)
+      for (let x = 1; x < 99; x++)
+        if (measured[y * 100 + x]) {
+          sum += cells.data[y * 100 + x]
+          count++
+        }
+    expect(Math.abs(sum / count)).toBeLessThan(0.008)
+  })
+
   it('takes a small clump above the ground away, and keeps a building', () => {
     const clump = (x, y) => x >= 5 && x <= 7 && y >= 5 && y <= 6
     const building = (x, y) => x >= 20 && x <= 39 && y >= 10 && y <= 29
@@ -108,6 +143,7 @@ describe('an object or a clump', () => {
   // their points that reach the ground (`through`) or are added over it (`extra`, points
   // a cell, in the air over ground seen as beside it).
   const SHAPES = {
+    'a shed of 2 m, 2.5 m high': [2, (o) => [{ covers: square(o, o, 2), z: 2.5 }]],
     'a kiosk of 3 m': [3, (o) => [{ covers: square(o, o, 3), z: 3 }]],
     'a house of 7 m': [7, (o) => [{ covers: square(o, o, 7), z: 7 }]],
     'a chimney of 40 cm': [0.4, (o) => [{ covers: square(o, o, 0.4), z: 2 }]],
@@ -166,6 +202,7 @@ describe('an object or a clump', () => {
   // [cells of 5 cm, 50 cm, 1 m], each on the grid and half a cell off it. An object
   // smaller than a cell is not in the DEM at that cell size (0/1).
   it.each([
+    ['a shed of 2 m, 2.5 m high', ['1/1 1/1', '1/1 1/1', '1/1 1/1']],
     ['a kiosk of 3 m', ['1/1 1/1', '1/1 1/1', '1/1 1/1']],
     ['a house of 7 m', ['1/1 1/1', '1/1 1/1', '1/1 1/1']],
     ['a chimney of 40 cm', ['1/1 1/1', '1/1 0/1', '0/1 0/1']],

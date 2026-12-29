@@ -70,13 +70,14 @@ about one point in each cell, up to 8,192 cells.
 How the points in a cell become its height. **Auto** takes Top surface, or Median for an
 object capture. **Top surface** takes the highest group of points, so crowns and roof
 edges show no pits, then closes looks through crowns and, except in an imported cloud,
-removes clumps of wrong points in the air. **Median** takes the middle height,
+removes clumps of wrong points and noise. **Median** takes the middle height,
 **Mean** the average, **Max** and **Min** the extremes, wrong points included. A DTM and
 a grid of classes take the median for Top surface.
 
 ## Fill the surveyed area
 <!-- param: fillArea default: Auto -->
-For a DSM: fills every gap inside the area the photos survey, from the heights around it.
+For a DSM: fills every gap inside the area the photos survey, from the heights around it: a
+slope goes on across the gap, and between crowns and ground it takes the ground.
 **Auto** is on, and off for an object capture. The area lies inside the outline of the
 points, seen from above by enough photos; what was measured in the dense core stays. A
 large level gap, such as a pond, is filled from its shore. Without cameras, only enclosed
@@ -99,7 +100,9 @@ where the cloud has no points; the surveyed area is then not filled either.
 <!-- param: fillRadius default: 2 px -->
 How far, in cells, an empty cell may be from a measured one and still be filled. 1–2
 closes the speckle of a dense cloud; larger values bridge real gaps with invented
-surface. It never grows the raster, and a coarser cell covers more ground per cell.
+surface. It never grows the raster, and a coarser cell covers more ground per cell. Inside
+a filled surveyed area every gap is filled whatever the radius and the method; the radius
+there only sets which gaps are filled before a large level one is looked for.
 
 ## Fill enclosed gaps
 <!-- param: fillHoles default: Off -->
@@ -252,7 +255,8 @@ frame.
 The dense heights are binned into a grid, at Auto about one point per cell. A cell of a
 DSM takes the median of its highest group of heights (split at gaps of two cells), then
 cells seen through and small patches of wrong points in the air are repaired. Gaps are
-filled by Shepard's inverse-distance weighting; the gaps of the surveyed area take the
-inverse-distance mean of the first height in eight directions, then smoothing; with Fill
+filled by Shepard's inverse-distance weighting; a gap of the surveyed area takes the plane
+through the first heights in eight directions, or, where they are two surfaces, a low one of
+them, then smoothing; with Fill
 enclosed gaps, nodata not connected to the border is filled by pull–push interpolation
 (Gortler et al.).

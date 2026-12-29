@@ -100,6 +100,7 @@ export default {
     tileDone: 'Kachel {i, number}/{n, number} fertig',
     segment: 'Segment {i, number} von {n, number}…',
     projecting: 'Punkte werden projiziert…',
+    fillGaps: 'Lücken werden gefüllt…',
     rasterGrid: 'Raster wird erzeugt…',
     rasterGridAt: 'Raster wird erzeugt… {at}',
     rasterMesh: 'Mesh-Oberfläche wird gerastert…',

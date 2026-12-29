@@ -2458,10 +2458,18 @@ on the grid.
   cell (the empty neighbours counted). A roof has nothing under it and a crown lets little
   through, while the ground under a clump in the air is seen as well as the ground beside
   it.
+- **Noise**, in a cloud made from photos only. The depths scatter by a few cells of height.
+  A measured cell that fewer than 4 of its own points agree on (within 2 cells of height)
+  is in doubt: within 3 cells of height of the median of the measured cells of the 3 × 3
+  around it, it takes that median; then it takes the mean of those of them within 2 cells
+  of its own (the sigma filter, Lee 1983). A cell its points agree on is left as it is, so
+  an object measured by several points a cell stays however small; at about a point a cell,
+  a bump of one or two cells lower than 3 cells of height goes.
 
-An imported cloud keeps its patches: a scanner makes no wrong matches, and at about a point
-a cell its crown tips, with the ground seen under them, look like clumps. A clump that
-stays is better than a tree that goes, so an imported photogrammetric cloud keeps its own.
+An imported cloud keeps its patches and its heights: a scanner makes no wrong matches and
+scatters little, and at about a point a cell its crown tips, with the ground seen under
+them, look like clumps. A clump that stays is better than a tree that goes, so an imported
+photogrammetric cloud keeps its own.
 
 So a well-measured object stays however small. What can still go: a patch of at most 64
 cells that is poorer in points than the ground around it, or under which half as much
@@ -2485,13 +2493,30 @@ removed and the border smoothed; it may reach past the dense core. The DEM's gri
 box of the area and of the dense core, at the cell size of the dense core. **Nothing
 measured in the dense core is ever left out** (its box, on a coarse cell with enough points
 or beside one: the empty corners of a site that lies askew are not of it); outside it and
-the area, only a small lone island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
+the area, only a small lone island (under 5 % of the cells inside, joined to none of them
+across the interpolation radius) is emptied, and the log
 says how many cells. Every gap inside the area is filled: a gap of at least 1,024 cells whose
 rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
-is filled level there (a pond from its shore); the others take
-the inverse-distance mean of the first height in each of eight directions (two row passes
-over the whole grid), then 20 smoothing steps, and 100 more farther than 8 cells from any
-height. Filled cells have support 0; the viewer, a profile, a volume, the exported table
+is filled level there (a pond from its shore). The gaps within the interpolation radius
+(at least 1 cell) of a height are filled first, by the rule below and before the level test:
+the empty cells of a sparsely sampled surface would else join into one gap over the whole
+site, roofs and all. That holds down to about a measured cell in ten; sparser, the eight
+directions miss a roof's own points and it sinks towards the ground. A gap cell takes the first height in each of eight directions (two row
+passes over the whole grid). Where those are one surface it takes the plane through them,
+held to their range: after the two farthest are left out (a single tree on a rim), none is
+farther than 5 cells of height from it, and 4 cells past each the surface climbs, taken all
+together, at least half as much as the plane does, which two level surfaces at different
+heights do not. A slope or a stockpile's flank is carried across a gap this way, rough as
+it may be. Where they are several surfaces it takes a low one, the one with two of eight
+lower (with fewer found, as many in that proportion): a gap of a surface seen from above is
+mostly ground, water or a lower crown that the taller things around it hid, as the
+occlusions of a stereo pair are filled from the background (Hirschmüller 2008, who takes
+the second lowest; the third lowest was
+closer to the truth of the synthetic surveys), and three 5 × 5 median passes over those
+cells take away the lines that neighbouring cells with heights from different directions
+leave. Then 20 smoothing steps, and 100 more farther than 8 cells from any height, each
+cell averaging only neighbours within 5 cells of height of it, so the smoothing does not
+build a slope between two surfaces. Filled cells have support 0; the viewer, a profile, a volume, the exported table
 and the Quality Report say which heights and how many were filled. Without cameras (an
 imported cloud), or where fewer than half of the measured cells are seen (a scan of an
 object or of walls), only the enclosed gaps are filled. Disabled photos survey nothing,
@@ -2499,10 +2524,11 @@ but still give a local frame its vertical. **Gap interpolation: None** keeps eve
 it switches the area's fill off too.
 
 **Memory of the fill.** The empty cells are counted before the plan (a bit a cell), and the
-fill is planned as 13 bytes a cell and 40 an empty cell of the area, the survey as 100
+fill is planned as 16 bytes a cell and 72 an empty cell of the area, the survey as 100
 bytes a coarse cell. A fill nobody asked for (the area's, or the enclosed gaps of a cloud
 without one) gives way, with a notice, before the top surface gives way to the mean. When
 the area's fill gives way, its box goes too: the grid is planned again on the dense core's.
+Just outside the area, the radius fill runs as without it, within a Region.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.
@@ -3213,11 +3239,13 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Garrido-Jurado, S., Muñoz-Salinas, R., Madrid-Cuevas, F. J. & Marín-Jiménez, M. J. (2014). Automatic generation and detection of highly reliable fiducial markers under occlusion. Pattern Recognition 47(6), 2280–2292. https://doi.org/10.1016/j.patcog.2014.01.005
 - Hartley, R. & Zisserman, A. (2004). Multiple View Geometry in Computer Vision (2nd edition). Cambridge University Press. https://doi.org/10.1017/CBO9780511811685
 - Hartley, R. I. (1997). In defense of the eight-point algorithm. IEEE Transactions on Pattern Analysis and Machine Intelligence 19(6), 580–593. https://doi.org/10.1109/34.601246
+- Hirschmüller, H. (2008). Stereo processing by semiglobal matching and mutual information. IEEE Transactions on Pattern Analysis and Machine Intelligence 30(2), 328–341. https://doi.org/10.1109/TPAMI.2007.1166
 - Horn, B. K. P. (1981). Hill shading and the reflectance map. Proceedings of the IEEE 69(1), 14–47. https://doi.org/10.1109/PROC.1981.11918
 - Horn, B. K. P. (1987). Closed-form solution of absolute orientation using unit quaternions. Journal of the Optical Society of America A 4(4), 629–642. https://doi.org/10.1364/JOSAA.4.000629
 - Jégou, H., Douze, M., Schmid, C. & Pérez, P. (2010). Aggregating local descriptors into a compact image representation. IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 3304–3311. https://doi.org/10.1109/CVPR.2010.5540039
 - Kannala, J. & Brandt, S. S. (2006). A generic camera model and calibration method for conventional, wide-angle, and fish-eye lenses. IEEE Transactions on Pattern Analysis and Machine Intelligence 28(8), 1335–1340. https://doi.org/10.1109/TPAMI.2006.153
 - Kazhdan, M. & Hoppe, H. (2013). Screened Poisson surface reconstruction. ACM Transactions on Graphics 32(3), 29. https://doi.org/10.1145/2487228.2487237
+- Lee, J.-S. (1983). Digital image smoothing and the sigma filter. Computer Vision, Graphics, and Image Processing 24(2), 255–269. https://doi.org/10.1016/0734-189X(83)90047-6
 - Liepa, P. (2003). Filling holes in meshes. Eurographics Symposium on Geometry Processing, 200–205.
 - Liao, M., Wan, Z., Yao, C., Chen, K. & Bai, X. (2020). Real-time scene text detection with differentiable binarization. AAAI Conference on Artificial Intelligence 34(07), 11474–11481. https://doi.org/10.1609/aaai.v34i07.6812
 - Lin, L., Yang, C., Meza, J. C., Lu, J., Ying, L. & E, W. (2011). SelInv — an algorithm for selected inversion of a sparse symmetric matrix. ACM Transactions on Mathematical Software 37(4), 40. https://doi.org/10.1145/1916461.1916464

@@ -105,6 +105,7 @@ export default {
     tileDone: 'Tile {i, number}/{n, number} done',
     segment: 'Segment {i, number} of {n, number}…',
     projecting: 'Projecting points…',
+    fillGaps: 'Filling the gaps…',
     rasterGrid: 'Rasterising grid…',
     rasterGridAt: 'Rasterising grid… {at}',
     rasterMesh: 'Rasterising mesh surface…',

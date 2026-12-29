@@ -260,10 +260,10 @@ export default {
     poisson: 'Screened Poisson surface reconstruction',
     texture: 'View selection by a Markov random field, global seam levelling',
     idw: 'Gaps filled by inverse-distance weighting',
-    demSurface:
-      "Each cell's height from the highest group of its points; looks through a surface and clumps in the air repaired",
+    demSurface: "Each cell's height from the highest group of its points; looks through a surface closed",
+    demPhotos: 'Clumps of wrong points in the air and the noise of doubtful cells taken off',
     demArea:
-      'The surveyed area filled: level gaps from their rim, the others by inverse distance along eight directions, smoothed',
+      'The surveyed area filled: level gaps from their rim, the others along eight directions, a slope carried across and the lower surface taken between two, smoothed',
     coreg: 'To a reference DEM on stable ground, as xDEM chains them: {parts}',
     coregH: 'horizontal shift (Nuth & Kääb)',
     coregV: 'vertical shift',

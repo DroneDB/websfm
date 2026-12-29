@@ -82,7 +82,8 @@ export function methodsUsed(f = {}, lang = 'en') {
   if (f.mesh) push('mesh', say('poisson'), ['kazhdan2013'])
   if (f.textured) push('texture', say('texture'), ['waechter2014'])
   if (f.dem && f.demSurface) push('dem', say('demSurface'), ['facciolo2017'])
-  if (f.dem && f.demArea) push('dem', say('demArea'), ['shepard1968'])
+  if (f.dem && f.demSurface && f.demFromPhotos) push('dem', say('demPhotos'), ['lee1983'])
+  if (f.dem && f.demArea) push('dem', say('demArea'), ['hirschmuller2008'])
   if (f.dem && f.demFill === 'idw') push('dem', say('idw'), ['shepard1968'])
   if (f.coregistration) {
     const c = f.coregistration

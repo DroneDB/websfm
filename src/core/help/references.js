@@ -517,6 +517,20 @@ export const REFERENCES = {
     venue: 'IEEE Conference on Computer Vision and Pattern Recognition Workshops, 1542–1551',
     doi: '10.1109/CVPRW.2017.198',
   },
+  hirschmuller2008: {
+    authors: ['Heiko Hirschmüller'],
+    year: 2008,
+    title: 'Stereo processing by semiglobal matching and mutual information',
+    venue: 'IEEE Transactions on Pattern Analysis and Machine Intelligence 30(2), 328–341',
+    doi: '10.1109/TPAMI.2007.1166',
+  },
+  lee1983: {
+    authors: ['Jong-Sen Lee'],
+    year: 1983,
+    title: 'Digital image smoothing and the sigma filter',
+    venue: 'Computer Vision, Graphics, and Image Processing 24(2), 255–269',
+    doi: '10.1016/0734-189X(83)90047-6',
+  },
   shepard1968: {
     authors: ['Donald Shepard'],
     year: 1968,

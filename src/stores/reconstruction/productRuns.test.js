@@ -256,6 +256,14 @@ describe('a DEM of a cloud too large to stage, before its octree is built', () =
     return { log, putRasterProduct }
   }
 
+  it('records on the DEM that its cloud was imported, for the report once the cloud is gone', async () => {
+    workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
+    const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))
+    const imported = { cloud: { ...cloud, imported: true }, kind: 'dense', count: cloud.count }
+    const { putRasterProduct } = await run(extract, { demSource: { value: imported } })
+    expect(putRasterProduct.mock.calls[0][0].fromPhotos).toBe(false)
+  })
+
   it('reads the octree, which waits for the build, instead of failing', async () => {
     workerGenerateDem.mockResolvedValueOnce({ width: 2, height: 2, gsd: 1 })
     const extract = vi.fn(async () => ({ cloud: flatCloud(3), plan: { complete: true } }))

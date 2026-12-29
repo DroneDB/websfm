@@ -591,6 +591,56 @@ describe('rasterizeDem aggregate', () => {
   })
 })
 
+describe('a gap of the surveyed area', () => {
+  // A block 20 high beside flat ground, a gap of two cells between them.
+  const points = []
+  for (let x = 0; x < 30; x++)
+    for (let y = 0; y < 20; y++) if (x < 10 || x >= 12) points.push({ x: x + 0.5, y: y + 0.5, z: x < 10 ? 20 : 0 })
+
+  const bounds = { minX: 0.5, minY: 0.5, maxX: 29.5, maxY: 19.5 }
+  const across = (covers) => {
+    const area = { bounds, covers, holds: () => true }
+    const grid = rasterizeDem(points, { gsd: 1, area, maxGrid: Infinity })
+    const row = 8 * grid.width
+    return Array.from(grid.data.subarray(row + 8, row + 14))
+  }
+
+  it('takes the ground, not a slope up to what stands beside it', () => {
+    expect(across(() => true)).toEqual([20, 20, 0, 0, 0, 0])
+  })
+
+  it('is filled by the radius where it lies just outside the area', () => {
+    const [, , first, second] = across(() => false)
+    expect([Number.isFinite(first), Number.isFinite(second)]).toEqual([true, true])
+  })
+})
+
+describe('a surveyed area sampled more thinly than its cells', () => {
+  // Flat ground with a roof 20 high on it, points at random: most cells are empty, and the
+  // empty ones join over the whole site.
+  it.each([0.4, 0.1])('keeps the roof at %f points a cell', (perCell) => {
+    let seed = 7
+    const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const points = []
+    for (let k = 0; k < 40000 * perCell; k++) {
+      const x = next() * 200,
+        y = next() * 200
+      points.push({ x, y, z: x >= 80 && x < 120 && y >= 80 && y < 120 ? 20 : 0 })
+    }
+    const bounds = { minX: 0, minY: 0, maxX: 199.9, maxY: 199.9 }
+    const area = { bounds, covers: () => true, holds: () => true }
+    const grid = rasterizeDem(points, { gsd: 1, area, maxGrid: Infinity, bounds, cover: true })
+    let low = 0,
+      cells = 0
+    for (let y = 85; y < 115; y++)
+      for (let x = 85; x < 115; x++) {
+        cells++
+        if (!(grid.data[(grid.height - 1 - y) * grid.width + x] > 15)) low++
+      }
+    expect(low / cells).toBeLessThan(0.02)
+  })
+})
+
 describe('planDemGrid', () => {
   const cells = 1000,
     points = 1000,

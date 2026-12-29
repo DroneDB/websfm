@@ -1,5 +1,6 @@
 // Many pairs on the GPU, each compared with the processor: finds a GPU that is right on one
-// pair and wrong on others (tests/bench/gpuMatchPairs.js). Exit 1 when a pair is wrong.
+// pair and wrong on others (tests/bench/gpuMatchPairs.js). Exit 1 when a pair is wrong, or when
+// the GPU left out work that the matcher then had it do again.
 //
 //   node scripts/bench/checks/gpu-match-pairs.mjs [--headed] ['<options as JSON>' …]
 //
@@ -53,10 +54,10 @@ try {
     const said =
       r.error ??
       r.reason ??
-      `${r.adapter}, ${r.dot}, ${r.wrong.length} of ${r.pairs} pairs wrong, ${r.ms} ms, slowest answer ${r.slowestMs} ms, ${r.retries} retries`
+      `${r.adapter}, ${r.dot}, ${r.wrong.length} of ${r.pairs} pairs wrong, ${r.ms} ms, slowest answer ${r.slowestMs} ms, ${r.retries} retries, ${r.unproven} left out`
     console.log(`${label ?? JSON.stringify(options)}: ${said}`)
     for (const w of r.wrong.slice(0, 6)) console.log(`   ${JSON.stringify(w)}`)
-    if (r.error || r.reason || r.wrong.length) code = 1
+    if (r.error || r.reason || r.wrong.length || r.unproven) code = 1
     await page.close()
   }
   await browser.close()

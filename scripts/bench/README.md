@@ -742,7 +742,8 @@ number of calls in flight (`MATCH_TUNING.gpuPairsInFlight`) sets the pace.
 app does, 32 at once, and compares every pair with the processor. Each JSON argument is a case
 of its own, for example `'{"inFlight":24,"rounds":4}'`. It finds a GPU that is right on one pair
 and wrong under load: Linux's i915 driver ends work that has not finished 20 s after it was
-queued, the pair then has no match, and nothing says so. On a computer without an installed
+queued, the pair then has no match, and nothing says so. The matcher sees that and matches the pair
+again, which the check counts as "left out" and fails on too. On a computer without an installed
 Chrome, `WEBSFM_BENCH_CHROME` names the browser.
 
 `node scripts/bench/checks/gpu-depth-check.mjs` runs the PatchMatch kernel on this machine's GPU

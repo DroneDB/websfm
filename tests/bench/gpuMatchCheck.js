@@ -42,19 +42,24 @@ function images(nA, nB, shared, kind) {
 }
 // Rows of A for one dispatch of the cases run at once, in blocks of 64.
 const BLOCKS_AT_ONCE = 8
-// nA, nB, planted, cross-check, kind: growing sizes, uploads under one staging slice in all,
-// so that every call submits before the first answer.
+// nA, nB, planted, cross-check, kind: growing sizes, uploads under one staging slice in all, one
+// kernel after the other, as the two are not on the GPU at once.
 const AT_ONCE = [
   [128, 128, 60, true, 'floats'],
+  [390, 1500, 200, false, 'floats'],
+  [600, 1000, 300, true, 'floats'],
+  [900, 700, 300, true, 'bytes, floats'],
   [300, 200, 100, true, 'bytes'],
   [700, 900, 300, false, 'bytes'],
-  [600, 1000, 300, true, 'floats'],
   [1500, 390, 200, true, 'bytes'],
-  [390, 1500, 200, false, 'floats'],
   [2000, 2000, 900, true, 'bytes'],
-  [900, 700, 300, true, 'bytes, floats'],
   [64, 64, 30, false, 'bytes'],
 ]
+// A first pair of each kernel, with more than a quarter of the work of all its cases: the GPU is
+// given four times what it has answered (workQueue.js), so then the cases of a kernel are on it
+// together, unless it is so slow that they take more than some seconds. One block of rows without
+// a cross-check, so that it leaves the working buffers small.
+const FIRST = [64, 24_000]
 async function atOnce(device) {
   await beginGpuMatchRun({ runId: 'q', cacheBudgetBytes: 256 * 2 ** 20 })
   const inputs = AT_ONCE.map(([nA, nB, shared, cross, kind]) => {
@@ -67,6 +72,13 @@ async function atOnce(device) {
     value: BLOCKS_AT_ONCE,
     configurable: true,
   })
+  for (const kind of ['floats', 'bytes']) {
+    const [descA, descB] = images(...FIRST, 0, kind)
+    await matchDescriptorsGpu({
+      ...{ runId: 'q', idA: null, idB: null, descA, descB },
+      ...{ dim: 128, ratioThreshold: 0.8, crossCheck: false },
+    })
+  }
   const gpu = await Promise.allSettled(
     inputs.map((x, k) =>
       matchDescriptorsGpu({ runId: 'q', idA: `qa${k}`, idB: `qb${k}`, descA: x.A, descB: x.B, ...x.o }),
@@ -87,7 +99,8 @@ async function atOnce(device) {
       cpu: cpu[k].matches.length,
       gpu: res?.matches.length ?? null,
       err,
-      ok: !err && res.chunks === chunks && same(res.matches, cpu[k].matches),
+      // (More on a slow GPU, whose pieces are shorter.)
+      ok: !err && res.chunks >= chunks && same(res.matches, cpu[k].matches),
     }
   })
 }

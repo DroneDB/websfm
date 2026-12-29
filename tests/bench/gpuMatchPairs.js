@@ -128,7 +128,7 @@ window.run = async (o) => {
     }),
   )
   const ms = performance.now() - t0
-  const { retries } = endGpuMatchRun({ runId: 'r' })
+  const { retries, unproven } = endGpuMatchRun({ runId: 'r' })
   const adapter = `${state.info.vendor} ${state.info.architecture}`
   return {
     adapter,
@@ -137,6 +137,7 @@ window.run = async (o) => {
     ms: Math.round(ms),
     slowestMs: Math.round(slowest),
     retries,
+    unproven, // tries that the GPU left out, which the matcher then made again
     wrong,
   }
 }

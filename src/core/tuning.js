@@ -1682,6 +1682,23 @@ export const MESH_TUNING = {
   // products/mesh.js autoMeshDepth.
   autoDepthRange: [6, 11],
   autoDepthFallback: 8,
+  // Auto solves the surface as fine as `leafSpacings` asks, up to this many predicted
+  // triangles (or the triangle limit, where that is larger), and then simplifies it to the
+  // limit (products/mesh.js autoSolveDepth).
+  //
+  // A fine surface simplified keeps the accuracy of the fine solve; a surface solved coarse
+  // to the same triangle count is several times farther from the true one.
+  solveMaxTriangles: 4_000_000,
+  // The most solves that may follow one another for that fine solve: where the step's
+  // memory asks for more, Auto solves at twice the leaf (meshTiles.js solveTurns).
+  //
+  // A fine solve of an aerial block of about 80 photos is 9 tiles, one at a time in a
+  // memory budget of 4 GB: minutes more, and worth it. In 2 GB it is 20 to 25.
+  maxSolveTurns: 16,
+  // A vertex with no dense point within a merge cell takes its colour from a grid of one
+  // leaf, at least this many point spacings wide: a surface the cameras did not see is
+  // far from every point, however fine its leaves are.
+  colorFallbackSpacings: 16,
   // Triangles per covered leaf in predictMeshTriangles, fitted on six meshes (aerial
   // blocks, subsets, a close-range object): the prediction is 0.9–1.4× the real count.
   trianglesPerLeaf: 1.6,
@@ -1690,6 +1707,8 @@ export const MESH_TUNING = {
   //
   // An 11 M triangle mesh outgrew the 32 GB a tab had after its solve (2026-11-09).
   warnTriangles: 4_000_000,
+  // A solve that predicts more triangles than this is one of minutes, and the dialog says so.
+  longSolveTriangles: 1_000_000,
   colorSearchRadius: 1, // vertex-colour transfer: search ±N voxel cells (3³ nhood)
   // Tiled meshing (Tiles: Auto): a scene whose solve would pass what one solve holds is
   // solved in tiles of at most tileHeapBytes each, with at least tileOverlapCells leaves

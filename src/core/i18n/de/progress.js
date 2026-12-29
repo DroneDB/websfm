@@ -63,7 +63,7 @@ export default {
     startingDepth: 'Tiefenkarten werden gestartet…',
     planningFusion: 'Fusion wird geplant…',
     packing: 'Punkte werden gepackt…',
-    joiningTiles: 'Kacheln werden zusammengefügt…',
+    joiningTiles: 'Kacheln werden zusammengefügt und vereinfacht…',
     timingDepth: 'Die Geschwindigkeit von Grafikkarte und Prozessor wird gemessen…',
     timingMaps: 'Es wird gemessen, wie schnell dieser Computer Tiefenkarten rechnet…',
     facePhotos: 'Es wird ermittelt, welche Fotos jede Fläche sehen…',

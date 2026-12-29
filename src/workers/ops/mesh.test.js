@@ -113,11 +113,15 @@ describe('the threaded solver of a mesh', () => {
     expect(threaded.calls).toBe(vertices === 7 ? 1 : 0)
   })
 
-  it('does not solve a tile', async () => {
+  // Which tile may take them is the store's to say: one with no other beside it.
+  it.each([
+    ['solves a tile alone on them', true, [1, 0]],
+    ['does not solve a tile beside others on them', false, [0, 1]],
+  ])('%s', async (_name, threads, calls) => {
     threaded.count = 4
-    await makeMeshOps().meshTile([{ task: tile() }], { emit: () => {} })
-    expect(threaded.calls).toBe(0)
-    expect(solvers.b32.state.calls).toBe(1)
+    Object.assign(load, SMALL)
+    await makeMeshOps().meshTile([{ task: tile(), threads }], { emit: () => {} })
+    expect([threaded.calls, solvers.b32.state.calls]).toEqual(calls)
   })
 
   it('gives a solve it failed back, to be sent again without it, and says so', async () => {

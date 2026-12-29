@@ -22,6 +22,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   },
   meshFinish: async ({ results }, { worker }) => {
     pool.calls.push(['finish', worker, results.length])
+    pool.finish?.(results)
     return { mesh: { nVerts: 3, count: 1, pos: new Float32Array(9), idx: new Uint32Array(3), summary: {} } }
   },
 }))
@@ -62,6 +63,7 @@ const budget = (gib, more) => ({ memBudgetBytes: gib * GiB, ramBudgetBytes: gib 
 
 beforeEach(() => {
   pool.calls.length = pool.inputs.length = notices.length = 0
+  pool.finish = null
   pool.prepare = () => ({ depth: 9, solveBytes: 5 * GiB, heldBytes: GiB, task })
   pool.solve = () => ({ solved: {}, solveMs: 1 })
   registerHolder('project', () => ({ bytes: 0, pool: 0 }))
@@ -193,6 +195,39 @@ describe('Build Mesh over the pool', () => {
       [false, 1],
     ])
     expect(deps.upsertMeshCloud).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['one at a time, on the threads and with their memory', 6, true, 3.25],
+    ['side by side, on one thread each', 12, false, 3],
+  ])('solves tiles %s', async (_name, gib, threads, room) => {
+    pool.prepare = () => ({
+      depth: 9,
+      solveBytes: 3 * GiB,
+      heldBytes: GiB,
+      tileThreadBytes: GiB / 4,
+      share: share(4),
+    })
+    const asked = []
+    pool.solve = ({ roomBytes, ...solve }) => {
+      asked.push([roomBytes / GiB, solve.threads])
+      return { part: {} }
+    }
+    await setup().run.generateMesh(budget(gib))
+    expect(asked).toEqual(Array(4).fill([room, threads]))
+  })
+
+  it('gives the tiles to the join in their order, whichever ends first', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
+    pool.solve = async ({ task }) => {
+      // The later a tile, the sooner it ends.
+      for (let k = task.index; k < 5; k++) await new Promise((ok) => setTimeout(ok))
+      return { part: {}, index: task.index }
+    }
+    let joined
+    pool.finish = (results) => (joined = results.map((r) => r.index))
+    await setup().run.generateMesh(budget(12))
+    expect(joined).toEqual([0, 1, 2, 3, 4])
   })
 
   it('runs fewer tiles at once when one needs more than its share', async () => {

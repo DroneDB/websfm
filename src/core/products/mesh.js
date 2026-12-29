@@ -7,6 +7,7 @@
 import { MESH_DEFAULTS } from '../defaults.user.js'
 import { MESH_TUNING } from '../tuning.js'
 import { createCellIndex } from './cellIndex.js'
+import { decimateMesh } from './meshDecimate.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
@@ -540,6 +541,20 @@ export function autoMeshDepth(
   return { depth, leaf: extent / 2 ** depth, triangles: at(depth), limit }
 }
 
+// Auto's solve for a mesh of at most `maxTriangles`: the depth of `leafSpacings`, held to
+// MESH_TUNING.solveMaxTriangles (to the limit, where that is larger) and not to the limit
+// itself. The surface is then simplified to the limit (completeMesh): autoMeshDepth's
+// result, its `triangles` those of the solve.
+export function autoSolveDepth(
+  basis,
+  { leafSpacings = MESH_DEFAULTS.leafSpacings, maxTriangles = MESH_DEFAULTS.maxTriangles } = {},
+) {
+  return autoMeshDepth(basis, {
+    leafSpacings,
+    maxTriangles: Math.max(MESH_TUNING.solveMaxTriangles, maxTriangles || 0),
+  })
+}
+
 // autoMeshDepth's inputs as prepareMesh will see them, for the dialog: `sample` is a
 // strided sample of the points the run meshes (Region applied) standing for `count`
 // points. Like the run it keeps what lies inside robustBox, and takes the longest extent
@@ -622,6 +637,17 @@ export const wholeTask = ({ sub, solveArgs, load }) => ({
 // What the solver gets for the task of the whole cloud.
 export const wholeArgs = ({ input, solveArgs, load }) => ({ ...input, ...solveArgs, load })
 
+// What the solver gets for a tile's task: its samples, on the scene's grid, the floaters
+// kept (a piece a border cuts is none) and trimmed against the scene's median support.
+export const tileArgs = ({ index, input, grid, tiling, solveArgs, medianSupport }) => ({
+  ...input,
+  ...solveArgs,
+  minComponentShare: 0,
+  medianSupport,
+  grid: [...grid.origin, grid.leaf],
+  tile: { index, count: tiling.tiles.length },
+})
+
 // A task solved: { part: its cut mesh, stats: the solver's stats }, or { solved } for the
 // whole (parseMeshBuffer's shape with the stats).
 export function solveTask(task, poissonFn) {
@@ -629,16 +655,9 @@ export function solveTask(task, poissonFn) {
     const out = poissonFn(wholeArgs(task))
     return { solved: { ...parseMeshBuffer(out?.bytes ?? out), stats: parseMeshStats(out?.stats) } }
   }
-  const { index: i, input, grid, tiling, solveArgs, medianSupport } = task
+  const { index: i, grid, tiling } = task
   const tile = tiling.tiles[i]
-  const out = poissonFn({
-    ...input,
-    ...solveArgs,
-    minComponentShare: 0,
-    medianSupport,
-    grid: [...grid.origin, grid.leaf],
-    tile: { index: i, count: tiling.tiles.length },
-  })
+  const out = poissonFn(tileArgs(task))
   return { part: cutToCore(parseMeshBuffer(out?.bytes ?? out), tiling, tile, grid), stats: parseMeshStats(out?.stats) }
 }
 
@@ -811,15 +830,18 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   let kept = boxOf(srcPos, keep)
   const extent = extentOf(kept)
 
-  // 3. Depth: Auto from the cloud (autoMeshDepth), or the one set.
+  // 3. Depth: Auto from the cloud (autoSolveDepth), or the one set; `planDepth` is the
+  // lower one a memory plan tries in its place. Auto's surface is then simplified to the
+  // triangle limit, while a depth set by hand is the mesh asked for.
   const fixed = cfg.depth > 0 ? cfg.depth >>> 0 : 0
-  const auto = fixed ? null : autoMeshDepth({ count: srcCount, spacing, extent }, cfg)
-  const requested = fixed || auto.depth
+  const auto = fixed ? null : autoSolveDepth({ count: srcCount, spacing, extent }, cfg)
+  const simplifyTo = fixed ? 0 : cfg.maxTriangles
+  const requested = cfg.planDepth || fixed || auto.depth
   const { depth, needed } = resolveMeshDepth(requested, extent, spacing, cfg)
   if (auto) {
     const why =
       auto.limit === 'triangles'
-        ? `held to ≤ ${Math.round(cfg.maxTriangles).toLocaleString('en')} triangles`
+        ? `the solve held to ≤ ${Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles).toLocaleString('en')} triangles`
         : auto.limit === 'unknown'
           ? 'the spacing or extent is unknown'
           : auto.limit === 'range'
@@ -827,7 +849,9 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
             : `leaves of about ${cfg.leafSpacings} point spacings`
     onLog(
       `Mesh: Auto octree depth ${auto.depth} — leaves ${fmt(auto.leaf)} (${(auto.leaf / spacing).toFixed(1)} ` +
-        `point spacings), ≈ ${auto.triangles.toLocaleString('en')} triangles; ${why}`,
+        `point spacings), ≈ ${auto.triangles.toLocaleString('en')} triangles to solve` +
+        (simplifyTo > 0 ? `, simplified to at most ${simplifyTo.toLocaleString('en')}` : '') +
+        `; ${why}`,
       'info',
       'Products',
     )
@@ -948,6 +972,7 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     spacing,
     spacingSource,
     requestedDepth: fixed || 'auto',
+    simplifyTo,
     depth,
     leaf,
     origin,
@@ -967,10 +992,32 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     fits: !!tiling || tried || oneBytes <= oneSolveBytes,
     tried,
     wholeBytes: Number.isFinite(oneBytes) ? oneBytes : poissonHeapBytes(load, 32, trims),
+    // What the threads of a tile solved alone take beside it (a whole solve's are in
+    // `solveBytes`).
+    tileThreadBytes: tiling ? (cfg.threadBytes ?? 0) : 0,
     tiledForMemory: !!tiling && oneBytes <= cfg.oneSolveBytes,
     heldBytes,
     roomBytes,
   }
+}
+
+// The solved surface ({ nVerts, nTris, pos, idx }) with at most `target` triangles, by
+// quadric edge collapse (meshDecimate.js: open borders stay, nothing closes or folds);
+// as it is where it has no more, or `target` is 0.
+function simplifySurface(solved, target, onLog) {
+  if (!(target > 0) || !(solved.nTris > target)) return solved
+  const t0 = now()
+  const { mesh, stats } = decimateMesh(
+    { nVerts: solved.nVerts, count: solved.nTris, pos: solved.pos, idx: solved.idx },
+    { targetTriangles: target },
+  )
+  onLog(
+    `Mesh: simplified ${solved.nTris.toLocaleString('en')} solved triangles to ${mesh.count.toLocaleString('en')} ` +
+      `(largest error ${fmt(stats.maxError)}) in ${((now() - t0) / 1000).toFixed(1)}s`,
+    'info',
+    'Products',
+  )
+  return { nVerts: mesh.nVerts, nTris: mesh.count, pos: mesh.pos, idx: mesh.idx }
 }
 
 // The solved surface ({ nVerts, nTris, pos, idx, stats, summary? }, relative to the
@@ -980,11 +1027,12 @@ export function completeMesh(dense, ctx, solved, solveMs, onLog = () => {}) {
   const { cfg, t0, n0, spacing, spacingSource, depth, leaf, origin, inCount } = ctx
   const { densityRatio, holeAreaRatio, minComponentShare, trimDist } = ctx
   const tilesSummary = solved.summary ?? null
-  const { nVerts, nTris, pos: rel, idx, stats } = solved
+  const { stats } = solved
+  const solvedTriangles = solved.nTris
   onLog(
-    `Mesh: the solve made ${nVerts.toLocaleString('en')} vertices / ${nTris.toLocaleString('en')} triangles in ` +
+    `Mesh: the solve made ${solved.nVerts.toLocaleString('en')} vertices / ${solvedTriangles.toLocaleString('en')} triangles in ` +
       `${(solveMs / 1000).toFixed(1)}s`,
-    nVerts > 0 ? 'info' : 'warn',
+    solved.nVerts > 0 ? 'info' : 'warn',
     'Products',
   )
   if (stats) {
@@ -998,6 +1046,8 @@ export function completeMesh(dense, ctx, solved, solveMs, onLog = () => {}) {
       'Products',
     )
   }
+
+  const { nVerts, nTris, pos: rel, idx } = simplifySurface(solved, ctx.simplifyTo, onLog)
 
   const summary = {
     sourceCount: n0,
@@ -1014,6 +1064,7 @@ export function completeMesh(dense, ctx, solved, solveMs, onLog = () => {}) {
     minComponentShare,
     trimDist,
     stats,
+    solvedTriangles,
     ...(tilesSummary ? { tiles: tilesSummary } : {}),
     solveMs: Math.round(solveMs),
     totalMs: 0,
@@ -1038,8 +1089,9 @@ export function completeMesh(dense, ctx, solved, solveMs, onLog = () => {}) {
     const fine = transferVertexColors(pos, dense, spacing, cfg)
     col = fine.col
     let misses = fine.misses
-    if (misses && leaf > spacing) {
-      const coarse = transferVertexColors(pos, dense, leaf, cfg)
+    const reach = Math.max(leaf, cfg.colorFallbackSpacings * spacing)
+    if (misses && reach > spacing) {
+      const coarse = transferVertexColors(pos, dense, reach, cfg)
       misses = 0
       for (let v = 0; v < nVerts; v++) {
         if (!fine.missed[v]) continue

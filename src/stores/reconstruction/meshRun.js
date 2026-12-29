@@ -375,18 +375,22 @@ export function createMeshRun({
   // worker 0, which holds the run. A solve that turns out to need more than was reserved for
   // it goes again once that is: fewer run beside it. → their results, in order.
   async function solveOnPool(step, prep, onProgress, { stage }) {
-    const { share, task: whole, solveBytes, heldBytes } = prep
+    const { share, task: whole, solveBytes, heldBytes, tileThreadBytes = 0 } = prep
     const tiles = share?.tiling.tiles ?? [{ samples: 0 }]
     const n = tiles.length
     // A budget entered as a step's working memory can be more than the computer has free.
     const working = Math.min(step.ramBytes, step.freeBytes)
     const workers = Math.max(1, Math.min(POOL_SIZE - 1, n, Math.floor((working - heldBytes) / solveBytes)))
-    const together = workers * solveBytes
+    // A tile with no other beside it is solved on the threads, where their memory fits too.
+    const alone =
+      !!share && workers === 1 && tileThreadBytes > 0 && step.reserve(heldBytes + solveBytes + tileThreadBytes)
+    const jobBytes = alone ? solveBytes + tileThreadBytes : solveBytes
+    const together = workers * jobBytes
     if (!step.reserve(heldBytes + together)) throw step.refusal(heldBytes + together, 'mesh')
     if (share)
       onLog(
         `Mesh: ${n} tiles on ${pluralize(workers, 'worker')} (a solve ≤ ${formatBytes(solveBytes)} each, ` +
-          `${workers > 1 ? `side by side in the ${formatBytes(working)} a step works with` : 'one at a time'}; ` +
+          `${workers > 1 ? `side by side in the ${formatBytes(working)} a step works with` : `one at a time${alone ? ' on several threads' : ''}`}; ` +
           `the input holds ${formatBytes(heldBytes)})`,
         'info',
       )
@@ -419,7 +423,7 @@ export function createMeshRun({
     }
     // Largest tiles first, so the pool does not end on one long straggler.
     const queue = tiles
-      .map((t, i) => ({ i, samples: t.samples, bytes: solveBytes, bits: 32 }))
+      .map((t, i) => ({ i, samples: t.samples, bytes: jobBytes, bits: 32, threads: !share || alone }))
       .sort((a, b) => b.samples - a.samples)
     const idle = Array.from({ length: workers }, (_, w) => 1 + w)
     const running = new Set()

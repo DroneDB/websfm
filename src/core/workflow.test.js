@@ -106,7 +106,7 @@ describe('workflow schema', () => {
     expect(updateWorkflowSetting(high, 'preset', 'medium', 'reconstruct').baIterations).toBe(30)
     // Mesh: the preset sets the triangle cap, an explicit cap wins.
     const mesh = createWorkflowBlock('gen-mesh').settings
-    expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low' }).maxTriangles).toBe(250_000)
+    expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low' }).maxTriangles).toBe(350_000)
     expect(resolveWorkflowSettings('gen-mesh', { ...mesh, preset: 'low', maxTriangles: 500_000 }).maxTriangles).toBe(
       500_000,
     )

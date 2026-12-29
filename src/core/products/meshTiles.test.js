@@ -11,6 +11,7 @@ import {
   dropSmallPieces,
   planMeshTiles,
   poissonGrid,
+  solveTurns,
   stitchTiles,
   supportMedian,
   tileInput,
@@ -133,6 +134,17 @@ describe('the plan of the tiles', () => {
       const own = tileInput({ pos, nrm: pos, wgt: null }, tiling, tile, grid)
       expect(tile.bytes).toBeGreaterThanOrEqual(bytesFor(octreeLoad(own.pos, grid, 4)))
     }
+  })
+
+  it.each([
+    ['one for a solve of the whole cloud', null, 16, 1],
+    ['each after the other where the step holds one beside the input', 9, 4, 9],
+    ['two at a time where it holds two', 9, 7, 5],
+    ['one turn where it holds them all', 9, 40, 1],
+  ])('counts the solves that follow one another: %s', (_name, n, gib, turns) => {
+    const GiB = 2 ** 30
+    const plan = { tiling: n && { tiles: Array(n).fill({}) }, solveBytes: 3 * GiB, heldBytes: GiB }
+    expect(solveTurns(plan, gib * GiB)).toBe(turns)
   })
 
   it('has no tile narrower than four overlaps, and no plan where the memory asks for one', () => {

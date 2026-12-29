@@ -4,9 +4,9 @@ export default {
   title: 'Build Mesh',
   run: 'Build Mesh',
   preset: {
-    low: { label: 'Coarse', blurb: 'Up to 250 k triangles · quick preview' },
+    low: { label: 'Coarse', blurb: 'Up to 350 k triangles · light to view and share' },
     medium: { label: 'Balanced', blurb: 'Up to 1 M triangles · default' },
-    high: { label: 'Fine', blurb: 'Up to 4 M triangles · slow, needs much memory' },
+    high: { label: 'Fine', blurb: 'Up to 4 M triangles · large files, heavy to view' },
   },
   noDense:
     'No dense point cloud yet. Build one first (<strong>Reconstruct ▸ Dense Model</strong>): meshing reconstructs a surface over the dense cloud.',
@@ -25,17 +25,17 @@ export default {
     depth: {
       label: 'Octree depth',
       unit: 'levels',
-      hint: '0 = Auto: picked from the cloud by the leaf size and triangle limit below.',
+      hint: '0 = Auto: picked from the cloud by the leaf size below; the surface is then simplified to the triangle limit.',
     },
     leafSpacings: {
       label: 'Leaf size',
       unit: '× point spacing',
-      hint: "How fine Auto goes: the octree leaf it aims for, in the cloud's point spacings.",
+      hint: "How fine Auto solves the surface: the octree leaf it aims for, in the cloud's point spacings.",
     },
     maxTriangles: {
       label: 'Triangle limit',
       unit: 'triangles',
-      hint: 'Auto lowers the depth until the mesh stays within this size.',
+      hint: 'The size of the mesh: Auto simplifies the solved surface to at most this many triangles.',
     },
     screening: {
       label: 'Screening weight',
@@ -95,8 +95,7 @@ export default {
       fixedBare: 'at octree depth {depth, number} (lowered when the cloud is too sparse for it)',
       unknown:
         'at the octree depth for leaves of about {leaf, number} point spacings and at most {max} triangles, picked from the cloud when it runs',
-      triangles: 'at octree depth {depth, number} ({what}): the most detail within {max} triangles',
-      leaves: 'at octree depth {depth, number} ({what}): the depth for leaves of about {leaf, number} point spacings',
+      auto: 'at octree depth {depth, number} ({what}){simplified, select, yes {, then simplified to at most {max} triangles} other {}}',
     },
     solve: {
       none: 'No dense cloud with normals yet: run Densify first.',
@@ -106,6 +105,7 @@ export default {
       onePiece: ' Always in one piece: a scene too large for one solve stops with a message.',
       tiles: ' In tiles, welded at their seams, if one solve would not fit in memory.',
       heavy: ' A mesh this size may need more memory than a browser tab has.',
+      long: ' A surface this fine takes several minutes; the progress window says how long is left.',
     },
     dist: 'triangles farther than {n, number} sample spacings from any point',
     trim: {

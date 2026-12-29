@@ -119,6 +119,15 @@ export function planMeshTiles(
   return null
 }
 
+// How many solves follow one another for a plan: its tiles, as many of them side by side as
+// `stepBytes` holds beside `heldBytes`, each a solve of `solveBytes`. It follows from the
+// memory alone, never from the number of workers.
+export function solveTurns({ tiling, solveBytes, heldBytes }, stepBytes) {
+  if (!tiling) return 1
+  const beside = Math.max(1, Math.floor((stepBytes - heldBytes) / solveBytes))
+  return Math.ceil(tiling.tiles.length / beside)
+}
+
 // The density trim's cell: crates/mesh TRIM_DENSITY_BACKOFF, two levels above the leaf.
 export const TRIM_DENSITY_BACKOFF = 2
 

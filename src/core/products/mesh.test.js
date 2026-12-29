@@ -9,6 +9,7 @@ import {
   subsampleForMesh,
   predictMeshTriangles,
   autoMeshDepth,
+  autoSolveDepth,
   meshDepthBasis,
   resolveMeshDepth,
   robustBox,
@@ -395,6 +396,64 @@ describe('generateMesh', () => {
     const m = generateMesh({ count: n, pos, nrm }, empty, { depth: 6, ...plain }, () => {})
     expect(m.summary.spacingSource).toBe('estimated')
     expect(m.summary.spacing).toBeCloseTo(0.3, 5)
+  })
+})
+
+// Auto solves fine and simplifies to the triangle limit; a depth set by hand is the mesh asked.
+describe('the size of a mesh', () => {
+  // A flat sheet of 40 × 40 vertices, 3,042 triangles, as the solver returns it, over a
+  // cloud of the same points.
+  const side = 40
+  const sheet = () => {
+    const pos = new Float32Array(3 * side * side),
+      idx = []
+    for (let y = 0; y < side; y++)
+      for (let x = 0; x < side; x++) {
+        pos.set([x, y, 0], 3 * (y * side + x))
+        if (x && y) {
+          const a = (y - 1) * side + x - 1
+          idx.push(a, a + 1, a + side + 1, a, a + side + 1, a + side)
+        }
+      }
+    return { pos, idx: Uint32Array.from(idx) }
+  }
+  const dense = { count: side * side, pos: sheet().pos, nrm: new Float32Array(3 * side * side).fill(1) }
+  // The solver answers relative to the input's bbox centre.
+  const solver = () => {
+    const { pos, idx } = sheet()
+    return {
+      bytes: encodeMesh(
+        pos.map((v, i) => (i % 3 < 2 ? v - (side - 1) / 2 : v)),
+        idx,
+      ),
+      stats: null,
+    }
+  }
+
+  it.each([
+    ["simplifies Auto's surface to the triangle limit, and says what was solved", { maxTriangles: 500 }, 500],
+    ['leaves a surface within the limit as solved', { maxTriangles: 5000 }, 3042],
+    ['leaves the surface of a depth set by hand as solved', { maxTriangles: 500, depth: 6 }, 3042],
+  ])('%s', (_name, settings, count) => {
+    const lines = []
+    const m = generateMesh(dense, solver, { mergeCell: 1, ...settings }, (line) => lines.push(line))
+    expect(m.count).toBe(count)
+    expect(m.summary.solvedTriangles).toBe(3042)
+    expect(m.idx.length).toBe(3 * count)
+    expect(m.col === null || m.col.length === 3 * m.nVerts).toBe(true)
+    expect(lines.some((l) => l.includes('simplified 3,042 solved triangles to 500'))).toBe(count === 500)
+    // The open border of the sheet stays where it was.
+    const xs = Array.from({ length: m.nVerts }, (_, i) => m.pos[3 * i])
+    expect([Math.min(...xs), Math.max(...xs)]).toEqual([expect.closeTo(0, 3), expect.closeTo(side - 1, 3)])
+  })
+
+  it("solves at Auto's leaf up to 4 M triangles, or up to a larger limit, not to the limit itself", () => {
+    // 2^13 points a side at spacing 1: two spacings a leaf is depth 12, capped by the solve.
+    const basis = { count: 2 ** 26, spacing: 1, extent: 2 ** 13 }
+    const depthOf = (maxTriangles) => autoSolveDepth(basis, { leafSpacings: 2, maxTriangles }).depth
+    expect(depthOf(350_000)).toBe(depthOf(4_000_000))
+    expect(depthOf(350_000)).toBe(autoMeshDepth(basis, { leafSpacings: 2, maxTriangles: 4_000_000 }).depth)
+    expect(depthOf(20_000_000)).toBe(depthOf(350_000) + 1)
   })
 })
 

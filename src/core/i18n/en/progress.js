@@ -68,7 +68,7 @@ export default {
     startingDepth: 'Starting the depth maps…',
     planningFusion: 'Planning fusion…',
     packing: 'Packing points…',
-    joiningTiles: 'Joining the tiles…',
+    joiningTiles: 'Joining the tiles and simplifying…',
     timingDepth: 'Timing the graphics card and the processor…',
     timingMaps: 'Measuring how fast this computer computes depth maps…',
     facePhotos: 'Finding which photos see each face…',

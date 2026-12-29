@@ -70,6 +70,22 @@ describe('the memory plan of a mesh', () => {
     expect(tight.changes).toEqual([])
   })
 
+  // Auto at one spacing a leaf is depth 9 here; twice the leaf is depth 8.
+  it.each([
+    ['fine where its tiles follow one another a few times', 8, {}, DEPTH],
+    ['at twice the leaf where they follow one another more often than that', 1, {}, DEPTH - 1],
+    ['fine for a depth set by hand, whatever its tiles', 1, { depth: DEPTH }, DEPTH],
+  ])('is solved %s', async (_name, maxSolveTurns, more, depth) => {
+    const auto = { depth: 0, leafSpacings: 1, maxTriangles: 100_000, maxSolveTurns }
+    const { plan, changes } = await prepare({ stepBytes: 2 * GiB, ...auto, ...more })
+    expect(plan.depth).toBe(depth)
+    expect(changes).toMatchObject([
+      depth < DEPTH
+        ? { key: 'memory.change.meshDepth', params: { depth, asked: DEPTH } }
+        : { key: 'memory.change.meshTiles' },
+    ])
+  })
+
   it('is tiles of the size asked after a larger solve ran out of memory, said before them', async () => {
     const { plan, changes } = await prepare({ stepBytes: 16 * GiB }, { maxSolveBytes: 2 * GiB })
     expect(plan.depth).toBe(DEPTH)

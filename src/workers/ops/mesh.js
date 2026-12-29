@@ -5,6 +5,7 @@ import {
   solveMesh,
   solveTask,
   stitchMeshTiles,
+  tileArgs,
   tileShare,
   wholeArgs,
   wholeTask,
@@ -13,7 +14,7 @@ import { stagedPoisson } from './meshSolve.js'
 import { THREADS_BYTES, solveOnThreads, threadCount } from './meshThreads.js'
 import { isOpen, poissonHeapBytes } from '../../core/products/meshHeap.js'
 import { HEAP32_BYTES, HEAP64_BYTES, MOST64_BYTES, octreeLoad, solverFor } from '../../core/products/meshMemory.js'
-import { poissonGrid } from '../../core/products/meshTiles.js'
+import { poissonGrid, solveTurns } from '../../core/products/meshTiles.js'
 import { THREADS_FAILED, markSolveMemory, solverOutOfMemory } from '../../core/products/meshQuality.js'
 import { bigArrayCaps } from '../../core/bigArray.js'
 import { msg, userError } from '../../core/i18n/msg.js'
@@ -69,8 +70,8 @@ export function makeMeshOps() {
     `${(need / 2 ** 30).toFixed(1)} GB (${load.nodes.toLocaleString('en')} octree nodes, ` +
     `${load.entries.toLocaleString('en')} matrix entries) → ${big ? '64-bit (Memory64)' : '32-bit'} solver${more}`
 
-  // The threaded build's solve over the whole cloud (meshThreads.js; tiles are solved side by
-  // side already). → { solved: { bytes, stats } }; `solved` null where it is not for this
+  // The threaded build's solve over the whole cloud, or over a tile that is solved alone
+  // (meshThreads.js; tiles side by side have the processor's cores already). → { solved: { bytes, stats } }; `solved` null where it is not for this
   // solve, or `failed` (its error; its heap is gone by then): another build then does it. `args` with the load counted
   // here. `heapElsewhere`: what counts the heap its solver had (compute.worker.js).
   async function solveThreaded(
@@ -148,32 +149,46 @@ export function makeMeshOps() {
 
   // The mesh prepared so that the memory free for the step (`settings.stepBytes`) holds its
   // solves: at the depth asked, in one solve or in tiles, else at the highest depth below it
-  // that fits. What changes the result is said before the solve. `maxSolveBytes`: the most
-  // of any solve, where a larger one ran out of memory against its plan. `worstCase`: the
-  // depth asked is not tried where it may not fit (core/products/mesh.js prepareMesh).
+  // that fits. Auto's fine solve is made at twice the leaf where its solves would follow one
+  // another more than MESH_TUNING.maxSolveTurns times (the simplified mesh keeps its size).
+  // What changes the result is said before the solve. `maxSolveBytes`: the most of any
+  // solve, where a larger one ran out of memory against its plan. `worstCase`: the depth
+  // asked is not tried where it may not fit (core/products/mesh.js prepareMesh).
   function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity, worstCase = false } = {}) {
     const log = (m, l, c) => emit('log', [m, l, c])
     const need = [] // of each depth tried
-    const at = (depth) => () => {
+    const at = (change) => () => {
       const own = {
         ...settings,
         memory64,
         oneSolveBytes: Math.min(HEAP64_BYTES, maxSolveBytes),
         threadBytes: threadCount() ? THREADS_BYTES : 0,
         tileHeapBytes: Math.min(settings.tileHeapBytes ?? MESH_TUNING.tileHeapBytes, maxSolveBytes),
-        worstCase: worstCase || !!depth,
-        ...(depth ? { depth } : {}),
+        worstCase: worstCase || !!change.planDepth,
+        ...change,
       }
       const ctx = prepareMesh(dense, own, log)
       need.push(ctx.heldBytes + ctx.wholeBytes)
       return { bytes: ctx.fits ? ctx.heldBytes + ctx.solveBytes : Infinity, ctx }
     }
-    const asked = at(0)()
+    const fine = at({})()
+    let asked = fine
+    const turns = solveTurns(fine.ctx, settings.stepBytes ?? Infinity)
+    if (fine.ctx.requestedDepth === 'auto' && turns > fine.ctx.cfg.maxSolveTurns) {
+      log(
+        `Mesh: at depth ${fine.ctx.depth} this memory would solve ${fine.ctx.tiling.tiles.length} tiles in ${turns} turns ` +
+          `(more than ${fine.ctx.cfg.maxSolveTurns}): trying twice the leaf, for a mesh of the same size`,
+        'info',
+        'Products',
+      )
+      const twice = at({ leafSpacings: 2 * fine.ctx.cfg.leafSpacings })()
+      if (twice.ctx.depth < fine.ctx.depth) asked = twice
+    }
     const lower = []
-    for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at(d))
+    for (let d = asked.ctx.depth - 1; d >= MESH_TUNING.autoDepthRange[0]; d--) lower.push(at({ planDepth: d }))
     // Not Infinity, which a plan that no solver holds would fit.
     const found = planWithReductions(Math.min(settings.stepBytes ?? Infinity, Number.MAX_VALUE), {
-      same: [asked],
+      same: [() => asked],
       reduced: lower,
     })
     // The step's memory, or less: what one heap of this browser holds beside the input.
@@ -182,7 +197,7 @@ export function makeMeshOps() {
     if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(...need), available, 'mesh'))
     const { ctx } = found.plan
     let change = null
-    if (ctx !== asked.ctx) change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: asked.ctx.depth })
+    if (ctx.depth < fine.ctx.depth) change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: fine.ctx.depth })
     else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
       change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
     if (change) emit('notice', [memoryNotice('mesh', change, need[0], available)])
@@ -253,8 +268,8 @@ export function makeMeshOps() {
     const share = ctx.tiling ? tileShare(ctx, (m, l, c) => emit('log', [m, l, c])) : null
     runs.clear() // one mesh run at a time; a cancelled one's context goes
     runs.set(runId, { dense, settings, ctx, share, t0 })
-    const { solveBytes, heldBytes, tried } = ctx
-    const plan = { depth: ctx.depth, solveBytes, heldBytes, tried }
+    const { solveBytes, heldBytes, tried, tileThreadBytes } = ctx
+    const plan = { depth: ctx.depth, solveBytes, heldBytes, tried, tileThreadBytes }
     if (share) return { result: { ...plan, share }, transfer: [] }
     const task = wholeTask(ctx)
     // The samples' normals are the input's own where nothing was thinned: those stay.
@@ -263,14 +278,18 @@ export function makeMeshOps() {
   }
   // One task → { part or solved, stats, solveMs } (the buffers handed over). `roomBytes`:
   // what is reserved for this solve; `bits`: 64 after the 32-bit build stopped on it;
-  // `threads`: false after the threaded one failed on it; `lock`: meshThreads.js.
+  // `threads`: whether it may take the threaded build (not for a tile beside others, nor
+  // after that build failed on it); `lock`: meshThreads.js.
   async function meshTile([{ task, roomBytes, bits, threads = true, lock }], { emit, heapElsewhere }) {
     const wasm64 = await ensureSolvers()
     const t = performance.now()
-    const threaded =
-      task.whole && threads
-        ? await solveThreaded({ emit, heapElsewhere }, wholeArgs(task), wasm64, { roomBytes, bits, lock })
-        : null
+    const threaded = threads
+      ? await solveThreaded({ emit, heapElsewhere }, task.whole ? wholeArgs(task) : tileArgs(task), wasm64, {
+          roomBytes,
+          bits,
+          lock,
+        })
+      : null
     // The caller sends it again, to a fresh worker where it can: this one's own heap may stand.
     if (threaded?.failed) throw Object.assign(threaded.failed, { code: THREADS_FAILED })
     const solve = threaded?.solved ? () => threaded.solved : poissonFor(emit, wasm64, { roomBytes, bits })

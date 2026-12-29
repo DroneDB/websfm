@@ -339,6 +339,24 @@ export function createSelfCalFold({
     })
   }
 
+  // Every photo of group `key` gets the focal `fx`, one the photos do not fix
+  // (focalHold.js): its K for a later resection (Kmap), its camera's where it is registered,
+  // and its view where the lens or the refraction depend on K.
+  function holdFocal(key, fx) {
+    const lens = groupLens(key)
+    const rebuild = []
+    for (const img of imgsBySelfCalGroup.get(key) ?? []) {
+      const k = Kmap.get(img.uuid)
+      if (!k) continue
+      const Kc = { fx, fy: (fx * k.fy) / k.fx, cx: k.cx, cy: k.cy }
+      Kmap.set(img.uuid, { ...k, ...Kc })
+      const cam = cameras.get(img.uuid)
+      if (cam) cameras.set(img.uuid, { ...cam, K: { ...cam.K, fx: Kc.fx, fy: Kc.fy } })
+      if (anyTerm(lens) || refractionByUuid.has(img.uuid)) rebuild.push({ img, Kc })
+    }
+    if (rebuild.length) rebuildViews(rebuild, lens)
+  }
+
   // ── Atmospheric refraction ──────────────────────────────────────────────────────
   // Give the photos their refraction warps (Map uuid → { up, k, cameraM, groundM }, refraction.js
   // refractionWarps; a photo not in it has none) and re-derive the view of every photo
@@ -384,6 +402,7 @@ export function createSelfCalFold({
     groupOf: selfCalGroupOf,
     kFrameDims,
     fold,
+    holdFocal,
     distortionSummary,
     lensOf,
     baLensOf,

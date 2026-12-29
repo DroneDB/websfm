@@ -655,6 +655,28 @@ export const SFM_TUNING = {
   // calibration: 3,654), bent the model by metres and left the cross strip out, with and
   // without the RTK positions. register.js, selfCalSchedule.js registrationTerms.
   selfCalHoldMeasuredFocal: true,
+  // Photos that look straight down on nearly flat ground do not fix the focal length: it
+  // trades against the flying height. A camera group whose geometric weakness is above this
+  // keeps the focal its metadata states instead of self-calibrating it. The weakness is the
+  // focal's standard deviation in pixels, times the square root of the number of
+  // observations, over the median residual in pixels. Raise it to self-calibrate weaker
+  // surveys.
+  //
+  // focalHold.js. Measured 2026-12-29: surveys whose focal is fixed 320–2,500 (Waterbury,
+  // Aukerman, Zoo, Conch, Sheffield Cross and its patches, Wietrznia 1,440, whose 2,663 px
+  // a second survey with the same camera model confirms at 2,674), flat nadir blocks whose
+  // solved focal was 5–11 % off 4,700–7,900 (Sheffield Park 3, Brighton), flat synthetic
+  // blocks 3,600 and more. The margin on each side is about a fifth.
+  focalWeaknessMax: 3000,
+  // How far the heights above the ground can be off, in percent, when the focal is held at
+  // the camera model's sensor width. It is what the log and the Quality Report state.
+  //
+  // Measured 0.3 % off on the one camera checked against a survey with oblique photos.
+  focalHeldHeightPctFormat: 2,
+  // The same when the focal is held at what the photos' metadata states.
+  //
+  // A 35 mm equivalent in EXIF was 1.5 to 13 % off on the cameras measured.
+  focalHeldHeightPctMetadata: 10,
   // Self-calibration guard: a solve that moves the focal by more than this fraction in
   // one step, away from its starting value, is rejected. A step back towards the starting
   // value is always allowed. These are broad plausibility bounds against runaway solves,

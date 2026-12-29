@@ -137,6 +137,48 @@ export function focalHeightCheck(
   return out
 }
 
+/**
+ * Whether a solve held by control can see a focal that flat nadir photos leave open
+ * (focalHold.js). The trade is between the focal and the flying height, so the control has
+ * to state that height in one of three ways: camera positions whose heights differ by
+ * `minRatio` of it; ground control (GCPs, a DEM) at heights that differ by as much; or
+ * positions and ground control together, both at their own heights in one datum. Positions
+ * at one height over uneven photos, or control on level ground alone, leave it open. Positions
+ * whose heights were moved onto the GCPs' (another datum, or what looks like one) state no
+ * height of their own.
+ *
+ * @param {object} input, all in the solve's frame
+ * @param {number[][]} input.centres  camera centres
+ * @param {ArrayLike<number>} input.points  tie points, flat x, y, z
+ * @param {number[]} input.up  the survey frame's vertical
+ * @param {Array<{target:number[], precision:number[][]}>} [input.positions]  survey-grade
+ *   camera positions held in the solve
+ * @param {Array<{target:number[], precision:number[][]}>} [input.ground]  GCP and DEM anchors
+ * @param {boolean} [input.groundAbsolute]  the anchors state heights, not only differences
+ * @param {boolean} [input.positionsMoved]  the positions' heights were moved onto the GCPs'
+ */
+export function controlFixesFocal(
+  { centres, points, up, positions = [], ground = [], groundAbsolute = true, positionsMoved = false },
+  { minRatio = SFM_TUNING.focalHeightMaxSpreadRatio } = {},
+) {
+  if (!up) return false
+  const height = (x, y, z) => up[0] * x + up[1] * y + up[2] * z
+  // A row states its height where its precision weighs the vertical.
+  const heights = (rows) =>
+    rows.filter((r) => height(...r.precision.map((row) => height(...row))) > 0).map((r) => height(...r.target))
+  const nPts = Math.floor((points?.length ?? 0) / 3)
+  const step = Math.max(1, Math.ceil(nPts / MAX_GROUND_POINTS))
+  const below = []
+  for (let i = 0; i < nPts; i += step) below.push(height(points[3 * i], points[3 * i + 1], points[3 * i + 2]))
+  const flying = median(centres.map((c) => height(...c))) - median(below)
+  if (!(flying > 0)) return false
+  const cameras = heights(positions),
+    anchors = heights(ground)
+  if (groundAbsolute && !positionsMoved && cameras.length && anchors.length) return true
+  if (cameras.length >= 3 && nmad(cameras) >= minRatio * flying) return true
+  return anchors.length >= 3 && Math.max(...anchors) - Math.min(...anchors) >= minRatio * flying
+}
+
 const cm = (m) => (100 * m).toLocaleString('en', { maximumFractionDigits: 1 })
 const metres = (m) => m.toLocaleString('en', { maximumFractionDigits: m < 10 ? 1 : 0 })
 

@@ -36,6 +36,17 @@ export default {
       'Kamerapositionen mit ihren Genauigkeiten, GCPs oder einige Schrägaufnahmen legen sie fest.',
     correlations: 'Stark korrelierte Terme: {pairs}. Diese Fotos trennen jedes Paar nur schwach.',
     correlationPair: '{a} ↔ {b} {r, number, ::.00}',
+    focalHeld:
+      'Diese Fotos legen die Brennweite nicht fest: Eine längere Brennweite aus größerer Höhe passt etwa ebenso ' +
+      'gut. Sie wird nicht selbst kalibriert, sondern beruht auf {from, select, user {dem angegebenen Wert} format ' +
+      '{der Sensorbreite des Kameramodells} other {den Metadaten der Fotos}} ({fx, number, ::.} px). Die Höhen über ' +
+      'dem Boden {from, select, user {sind so richtig wie dieser Wert} other {können um etwa {pct, number} % ' +
+      'abweichen}}. Schrägaufnahmen, GCPs oder eine Kalibrierung (<strong>Import ▸ Kalibrierung</strong>) legen ' +
+      'sie fest.',
+    focalNoMetadata:
+      'Diese Fotos legen die Brennweite nicht fest, und ihre Metadaten nennen keine: Der ermittelte Wert kann um ' +
+      'ein Viertel oder mehr abweichen, und die Höhen mit ihm. Brennweite und Sensorbreite in der Sensortabelle ' +
+      'eintragen oder eine Kalibrierung importieren (<strong>Import ▸ Kalibrierung</strong>).',
     focalSigmaNote:
       'Das ± der Brennweite ist, wie weit sich die Höhen allein durch sie verschieben können: etwa ± {pct, number} % ' +
       'des Abstands der Kameras zum Boden.',

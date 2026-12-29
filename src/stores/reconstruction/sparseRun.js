@@ -9,6 +9,7 @@ import {
   gcpsInPinholeFrame,
   makeFrameModelResolver,
   calibrationSnapshot,
+  withFocalUnfixedOf,
   withFocalSigma,
   withFocalHeight,
 } from '../../core/sfm/displayFrame.js'
@@ -749,6 +750,7 @@ export function createSparseRun({
                   height: img.meta.height,
                   focalLength35: img.meta.focalLength35,
                   focalLength: img.meta.focalLength,
+                  digitalZoomRatio: img.meta.digitalZoomRatio,
                   focalPlaneXRes: img.meta.focalPlaneXRes,
                   focalPlaneResUnit: img.meta.focalPlaneResUnit,
                   make: img.meta.make,
@@ -983,7 +985,7 @@ export function createSparseRun({
             const fm = fromBase(im)
             return fm.fiducial ? fm : { ...fm, fiducial: fromRun(im).fiducial }
           }
-          return calibrationSnapshot({ resolve, images: refsOf(cams) })
+          return withFocalUnfixedOf(calibrationSnapshot({ resolve, images: refsOf(cams) }), base.calibration)
         }
 
         // Aerial auto-orient: SfM leaves the model in an arbitrary frame (it can

@@ -32,6 +32,13 @@ describe('selfCalHolds', () => {
     expect(holdTermNames(groups[0].held)).toBe('focal, k1')
   })
 
+  it('holds the focal of a group whose photos do not fix it, and only that', () => {
+    const s = solve()
+    const { holdOfCam } = selfCalHolds({ ...s, mode: 'f,k1', unfixedFocalGroups: new Set([1]) })
+    expect([holdOfCam[0], holdOfCam.at(-1)]).toEqual([0, HOLD_BIT.f])
+    expect(selfCalHolds({ ...s, mode: 'k1', unfixedFocalGroups: new Set([1]) }).holdOfCam).toBeNull()
+  })
+
   it('holds only terms the solve frees', () => {
     const s = solve({ fixedB: ['k3', 'cx'] })
     const { holdOfCam } = selfCalHolds({ ...s, mode: 'f,k1' })

@@ -1,5 +1,8 @@
 import { cameraCenter, projectWithDepth, triangulationAngle } from './geometry.js'
 import { buildCameraPriorConstraints, qualifyingGcps, singleMarkGcps, buildGcpAnchors } from './surveyConstraints.js'
+import { surveyGradePositions } from './cameraPriors.js'
+import { controlFixesFocal } from './focalHeight.js'
+import { HOLD_BIT } from './reconstruction.js'
 import { SFM_TUNING } from '../tuning.js'
 import { tieWeightOf } from './baObservations.js'
 import { distortPixel, undistortPixel } from './distortion.js'
@@ -99,7 +102,15 @@ export function selectedSparseIndices(metrics, { metric, threshold }) {
 // `lensOf(uuid)` (optional) names the fisheye cameras: their observations go to the
 // solve in the pixels the lens recorded, with the lens on K (bundleSession.js
 // lensFrame, the same frame the reconstruction solved them in).
-async function constrainedRefine(cameras, kept, bundleAdjust, constraints, { subject, baOpts = {}, lensOf = null }) {
+async function constrainedRefine(
+  cameras,
+  kept,
+  bundleAdjust,
+  constraints,
+  // `unfixedFocal`: the cameras whose focal their photos do not fix (focalHold.js): held,
+  // unless the control of this solve can fix it.
+  { subject, baOpts = {}, lensOf = null, unfixedFocal = null },
+) {
   const entries = [...cameras],
     cameraIndices = new Map(entries.map(([id], i) => [id, i]))
   const observations = [],
@@ -214,6 +225,26 @@ async function constrainedRefine(cameras, kept, bundleAdjust, constraints, { sub
     pos.set(kept.pos)
     anchorSetup.anchorPts.forEach((a, j) => pos.set([a.x, a.y, a.z], kept.pos.length + 3 * j))
   }
+  const singles = anchorSetup?.singleCount ?? 0
+  const focalFixed =
+    !!unfixedFocal?.size &&
+    controlFixesFocal({
+      centres: entries.map(([, c]) => cameraCenter(c)),
+      points: kept.pos,
+      up: (anchorSetup?.fit ?? priorSet?.fit ?? constraints.demHold?.sim)?.R?.[2],
+      positions: surveyGradePositions(
+        cameraPriors,
+        SFM_TUNING.selfCalDecentringHeldSigma,
+        SFM_TUNING.cameraPriorBaMinCameras,
+      ).held
+        ? (priorSet?.priors ?? []).map((p) => ({ target: p.target, precision: p.positionPrecision }))
+        : [],
+      ground: [...(anchorSetup?.anchors.slice(0, anchorSetup.anchors.length - singles) ?? []), ...demList],
+      groundAbsolute: !!anchorSetup || constraints.demHold?.absolute !== false,
+      positionsMoved: priorSet?.heights?.held === false,
+    })
+  if (unfixedFocal?.size && !focalFixed)
+    baOpts.holdOfCam = entries.map(([id], i) => (baOpts.holdOfCam?.[i] ?? 0) | (unfixedFocal.has(id) ? HOLD_BIT.f : 0))
   const result = await bundleAdjust(
     entries.map(([, c]) => c),
     Ks,
@@ -261,6 +292,7 @@ async function constrainedRefine(cameras, kept, bundleAdjust, constraints, { sub
   return {
     result,
     entries,
+    focalFixed,
     constraints: {
       gcpAnchors: anchorSetup?.anchors.length ?? 0,
       cameraPriors: priorSet?.priors.length ?? 0,
@@ -385,15 +417,18 @@ export async function optimizeCameras(cameras, points, settings, bundleAdjust, c
     }
     return out
   }
+  const unfixedFocal = new Set(settings.unfixedFocal ?? [])
   const {
     result,
     entries,
+    focalFixed,
     constraints: held,
   } = await constrainedRefine(cameras, kept, bundleAdjust, constraints, {
     subject: 'model',
     // Sensors table ▸ Fixed: those terms keep their value (bundle_adjust_held).
     baOpts: { refineIntrinsics: baRefine, sensorOfCam, holdOfCam: [...cameras.keys()].map((id) => holdOf[id] ?? 0) },
     lensOf: full ? (id) => zeroed(lensOf(id) ?? { k1: 0, k2: 0, k3: 0, p1: 0, p2: 0 }) : lensOf,
+    unfixedFocal,
   })
   if (!Array.isArray(result.intrinsics) || result.intrinsics.length !== entries.length)
     throw new Error('Refinement returned no intrinsics; the original model is unchanged')
@@ -456,6 +491,8 @@ export async function optimizeCameras(cameras, points, settings, bundleAdjust, c
     costAfter: result.costAfter,
     constraints: held,
     focalChange: worst,
+    // The control fixes a focal the photos did not: no group of the model is left held.
+    ...(focalFixed ? { focalFixed } : {}),
     cameras: new Map(
       entries.map(([id, c], i) => [
         id,

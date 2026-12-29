@@ -269,6 +269,8 @@ export function normalizeExifMetadata(e = {}, dims = null, fileSize = null) {
     lens: camera(e.LensModel ?? null),
     focalLength: camera(tagNumber(e.FocalLength)),
     focalLength35: camera(tagNumber(e.FocalLengthIn35mmFormat)),
+    // Above 1 the camera enlarged the middle of the frame (focalHold.js, sensorFormats.js).
+    digitalZoomRatio: camera(tagNumber(e.DigitalZoomRatio)),
     // Lets us derive the physical sensor width when the 35mm-equivalent focal is
     // absent: sensorWidth_mm = imageWidth_px / FocalPlaneXResolution × unit.
     focalPlaneXRes: camera(tagNumber(e.FocalPlaneXResolution)),

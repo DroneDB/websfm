@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createProductRuns } from './productRuns.js'
 import { render } from '../../core/i18n/index.js'
 import { toasts } from '../../composables/useToasts.js'
-import {
-  generateDem as workerGenerateDem,
-  generateOrtho as workerGenerateOrtho,
-} from '../../workers/computeClient.js'
+import { generateDem as workerGenerateDem, generateOrtho as workerGenerateOrtho } from '../../workers/computeClient.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
   generateDem: vi.fn(),
@@ -15,6 +12,10 @@ vi.mock('../../workers/computeClient.js', () => ({
   demCogAdd: vi.fn(),
   demFinish: vi.fn(),
   throwIfCancelled: vi.fn(),
+  endWorkersAfter: vi.fn(() => () => {}),
+  endIdleWorkers: vi.fn(),
+  cancelRun: vi.fn(),
+  orthoOpenWork: vi.fn(async () => []),
   POOL_SIZE: 1,
   isAbort: (err) => err?.name === 'AbortError',
 }))

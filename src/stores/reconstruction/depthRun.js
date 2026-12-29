@@ -15,6 +15,7 @@ import { expectsFilmFrame, makeFrameModelResolver } from '../../core/sfm/display
 import { rollingShutterWarps } from '../../core/sfm/rollingShutter.js'
 import {
   qualityToMaxDim,
+  nativeLongSide,
   holdToTextureLimit,
   planDepthRun,
   depthRunViews,
@@ -492,7 +493,7 @@ export function createDepthRun({
           'Dense',
         )
       }
-      const nativeLong = images.value.reduce((m, im) => Math.max(m, im.meta?.width || 0, im.meta?.height || 0), 0)
+      const nativeLong = nativeLongSide(images.value)
       // The maps start on fresh workers: one that stayed idle since an earlier stage still
       // holds that stage's memory. Before the backend below, never after it: the GPU device
       // it prepares lives in its worker.

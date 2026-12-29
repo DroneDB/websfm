@@ -45,6 +45,8 @@ export {
   depthStepDownText,
   autoBestK,
   depthMapSettings,
+  mapsAtMediumOrBelow,
+  nativeLongSide,
 } from './depthMap.js'
 export {
   filterCandidates,
@@ -61,7 +63,7 @@ export {
   emptyFilterTotals,
 } from './geomFilter.js'
 export { mergePointsSpatial, createVoxelAccumulator } from './voxelAccumulator.js'
-export { fusionCostStats, planFusionSlabs, fusionGates } from './fusionPlan.js'
+export { fusionCostStats, planFusionSlabs, fusionGates, fusionCellGsd } from './fusionPlan.js'
 export {
   fuseDepthMaps,
   fuseDepthMapsStreamed,

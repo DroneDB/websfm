@@ -682,6 +682,15 @@ export function resolveFusePosition(position, sceneType) {
   return DENSE_POSITION_AUTO[sceneType] ?? DENSE_POSITION_AUTO.aerial
 }
 
+// The automatic merge cell asked for, in ground samples of the depth maps. Maps no larger than
+// Medium's (`opts.coarseMaps`, depthMap.js mapsAtMediumOrBelow) have coarse pixels on the
+// ground, and one point a sample left small gaps between the points, so their cell is finer
+// (DENSE_TUNING.fuseCellMediumGsd). Larger maps keep one sample, and so does an object capture.
+export function fusionCellGsd(opts) {
+  if (!opts.coarseMaps || opts.sceneType === 'object') return 1
+  return numOpt(opts.fuseCellMediumGsd, DENSE_TUNING.fuseCellMediumGsd, DENSE_KNOB_RANGES.fuseCellMediumGsd)
+}
+
 // Fusion's per-pixel gates, read through the engine-boundary checks (numOpt): a blank,
 // non-finite or out-of-range value takes its DENSE_FUSE_DEFAULTS / tuning value, and
 // `step` is an integer ≥ 1 — the slab loops advance by it.
@@ -900,9 +909,13 @@ function* planSteps(maps, opts, onLog, hooks) {
 
   // Merge cell in world units (≈ one ground-sample-distance), clamped up if the
   // packed key would overflow float64.
-  // `cellScale`: how much coarser than one ground sample an automatic cell was made to fit
-  // the budget (the re-plan below); a cell the user set is never changed.
-  const cellScale = mergeOpt != null ? 1 : (opts.cellScale ?? 1)
+  // `cellScale`: the automatic cell in ground samples: the size asked for (fusionCellGsd), or a
+  // larger one, to fit the budget (the re-plan below); a cell the user set is never changed.
+  const askedScale = mergeOpt != null ? 1 : fusionCellGsd(opts)
+  const cellScale = mergeOpt != null ? 1 : (opts.cellScale ?? askedScale)
+  // The isolated-cell test judges on cells as far apart as the samples land: `step` ground
+  // samples, so more merge cells where the cell is finer than a sample.
+  const isoGroup = Math.max(1, Math.round(step)) * Math.max(1, 1 / cellScale)
   let mergeCell = mergeOpt != null ? mergeOpt : mergeCellOf(gsds) * cellScale
   if (!(mergeCell > 0)) {
     const auto = mergeCellOf(gsds)
@@ -915,6 +928,13 @@ function* planSteps(maps, opts, onLog, hooks) {
     )
   }
   mergeCell = clampCellForBounds(bounds, mergeCell)
+  if (askedScale < 1 && opts.cellScale == null)
+    onLog(
+      `Fusion: merge cell auto → ${askedScale.toFixed(2)}× the ground sample (depth maps at Medium size or ` +
+        'smaller, no object capture)',
+      'info',
+      'Dense',
+    )
   const region = normalizeRegion(opts.region)
 
   // Tiles are slabs along the scene's longest axis, cut at merge-cell boundaries.
@@ -954,9 +974,9 @@ function* planSteps(maps, opts, onLog, hooks) {
   const margin = est.level > 0 ? DENSE_TUNING.fuseEstimateMargin : 1
   // A slab (when there are several) also accumulates a halo as wide as the isolated-cell
   // search, so every neighbour of its own cells is exactly as occupied as in a single pass.
-  // The isolated-cell test judges on cells `step` merge cells wide (voxelAccumulator.js
-  // filterIsolated `group`): its block reaches (radius + 1)·step − 1 cells past a cell.
-  const isoHalo = removeIsolated ? (gates.isolated.radius + 1) * Math.max(1, Math.round(step)) - 1 : 0
+  // The isolated-cell test judges on cells `isoGroup` merge cells wide (voxelAccumulator.js
+  // filterIsolated `group`): its block reaches less than (radius + 1)·isoGroup cells past a cell.
+  const isoHalo = removeIsolated ? Math.ceil((gates.isolated.radius + 1) * isoGroup) - 1 : 0
   const slabHalo = isoHalo
   const estCells = Math.ceil(est.cells * margin)
   // Per worker: its maps (streamed: the largest reference + its check buffers) and,
@@ -1263,8 +1283,8 @@ function* planSteps(maps, opts, onLog, hooks) {
     cellScale * cellStep <= cellMax * (1 + 1e-9)
   ) {
     onLog(
-      `Fusion: ${why} at merge cell ${mergeCell.toExponential(2)} — re-planning at a ${(cellScale * cellStep).toFixed(2)}× ` +
-        'coarser cell, keeping every pixel',
+      `Fusion: ${why} at merge cell ${mergeCell.toExponential(2)} — re-planning with a coarser cell, ` +
+        `${(cellScale * cellStep).toFixed(2)}× the ground sample, keeping every pixel`,
       'info',
       'Dense',
     )
@@ -1317,12 +1337,14 @@ function* planSteps(maps, opts, onLog, hooks) {
   const coarser = (change) =>
     hooks.onNotice?.(memoryNotice('dense', change, opts.firstShort.needBytes, opts.firstShort.availableBytes))
   if (opts.askedStep && step > opts.askedStep) coarser(msg('memory.change.fusionStep', { step }))
-  else if (cellScale > 1) coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2) }))
-  if (cellScale > 1)
+  else if (cellScale > askedScale)
+    coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2), asked: askedScale.toFixed(2) }))
+  if (cellScale > askedScale)
     onLog(
-      `Fusion: the cloud at one point per ground sample would not fit the memory budget — merge cell ` +
-        `${mergeCell.toExponential(2)}, ${cellScale.toFixed(2)}× the ground sample, so the cloud is thinner ` +
-        'than the depth maps allow. Raise the memory budget (Settings ▸ Compute) to keep the full density',
+      `Fusion: the cloud at a merge cell of ${askedScale.toFixed(2)} ground samples would not fit the memory budget — ` +
+        `merge cell ${mergeCell.toExponential(2)}, ${cellScale.toFixed(2)}× the ground sample, so the cloud is thinner ` +
+        'than asked. ' +
+        'Raise the memory budget (Settings ▸ Compute) to keep the full density',
       'warn',
       'Dense',
     )
@@ -1429,6 +1451,7 @@ function* planSteps(maps, opts, onLog, hooks) {
     bounds,
     bboxStride,
     mergeCell,
+    isoGroup,
     region,
     axis,
     slabs,

@@ -112,6 +112,7 @@ export const TUNING_GROUPS = {
       'isolatedMaxSupport',
       'fuseAutoCellMax',
       'fuseAutoStepMax',
+      'fuseCellMediumGsd',
     ],
   },
   memory: {

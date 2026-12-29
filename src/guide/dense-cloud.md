@@ -12,7 +12,9 @@ several maps agree on into a coloured [point cloud](help:point-cloud) with norma
 <!-- param: step default: 1 px -->
 One point every N depth-map pixels. `1` keeps full density; a larger step gives a
 smaller cloud for previews or export. The **Light**, **Medium** and **Full** cards set
-it to 4, 2 and 1. If the cloud wouldn't fit the memory budget,
+it to 4, 2 and 1. Points that fall together are merged: on an aerial project with depth
+maps at Medium or Low, points closer than about 0.7 of a depth-map pixel on the ground,
+otherwise closer than a pixel. If the cloud wouldn't fit the memory budget,
 fusion spaces the points wider (up to two ground samples), then raises the step (up to
 4 px), and a notice says so before it starts. The open project counts against that budget:
 remove the dense clouds you no longer need.

@@ -894,8 +894,8 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
       counters.isolatedRemoved += acc.filterIsolated({
         ...plan.gates.isolated,
         within,
-        // Judged on step-sized cells: samples every `step` px land about `step` cells apart.
-        group: step,
+        // Judged on cells as far apart as the samples land (fusionPlan.js isoGroup).
+        group: plan.isoGroup,
       })
     }
     if (within) acc.restrict(within)

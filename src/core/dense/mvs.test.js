@@ -4,6 +4,8 @@ import {
   filterDepthMapChunked,
   depthMapForImage,
   qualityToMaxDim,
+  fusionCellGsd,
+  mapsAtMediumOrBelow,
   holdToTextureLimit,
   fitDepthQuality,
   autoBestK,
@@ -256,6 +258,17 @@ describe('quality presets & derived params (Step 3)', () => {
     expect(holdToTextureLimit(20000, 8000, 16384)).toEqual({ maxDim: 20000, held: false })
     // No limit known (a CPU run): unchanged.
     expect(holdToTextureLimit(20000, 33048, null)).toEqual({ maxDim: 20000, held: false })
+  })
+
+  // Of photos 8,000 px long; `long`: the depth maps' long side.
+  it.each([
+    ['maps at Medium of an aerial project', 2000, 'aerial', Math.SQRT1_2],
+    ['maps below Medium, of no stated scene', 1000, null, Math.SQRT1_2],
+    ['maps between Medium and High', 2800, 'aerial', 1],
+    ['an object capture', 2000, 'object', 1],
+  ])('the automatic merge cell in ground samples: %s', (_, long, sceneType, cell) => {
+    const coarseMaps = mapsAtMediumOrBelow([{ width: long, height: long * 0.75 }], 8000)
+    expect(fusionCellGsd({ coarseMaps, sceneType })).toBe(cell)
   })
 
   it('qualityToMaxDim scales the native long side by the preset fraction', () => {

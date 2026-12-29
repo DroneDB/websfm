@@ -33,7 +33,8 @@ export default {
   change: {
     depthSize: 'Die Tiefenkarten werden mit {px, number} px statt {asked, number} px berechnet',
     depthTiles: 'Jede Tiefenkarte wird in Kacheln berechnet, was sie leicht verändern kann',
-    fusionCell: 'Die dichte Punktwolke bekommt einen gröberen Punktabstand, das {scale}-Fache der Bodenauflösung',
+    fusionCell:
+      'Die dichte Punktwolke bekommt einen gröberen Punktabstand, das {scale}-Fache der Bodenauflösung statt des {asked}-Fachen',
     fusionStep: 'Die dichte Punktwolke liest je Seite der Tiefenkarten nur ein Pixel von {step, number}',
     demMean: 'Jede Zelle erhält den Mittelwert ihrer Punkte, nicht den Median',
     demPoints: 'Nur ein Teil der Punkte der Wolke wird gelesen',

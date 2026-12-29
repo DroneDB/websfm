@@ -2128,6 +2128,14 @@ compares each map with at most `DENSE_TUNING.fuseMaxViews` (12) maps whose frust
 it, those with enough parallax at its mean depth first (`fusionViews`, chosen once in the
 plan, so resident and streamed fusion agree).
 
+**Merge cell.** Kept points that fall into one cell of a world-space grid are averaged into one
+point. The automatic cell is a ground sample: the median over the maps of the median depth over
+the focal length. Maps no larger than Medium's (a quarter of the photo or less), unless the
+project is an object capture, take `DENSE_TUNING.fuseCellMediumGsd` (1/√2) of it
+(`fusionCellGsd`): their samples lie far apart on the ground, and one point a sample left gaps
+between the points, which a finer cell fills with the pixels of other maps, at the cost of more points. A
+cell the user set is used as it is.
+
 **Point position.** With `position` 'mean' a kept pixel is emitted at the mean of its own
 depth and each agreeing view's, as COLMAP's fusion averages its consistent views. A view
 with centre C′ measures P at depth d′ = its map read at P's exact projection (bilinear in
@@ -2153,10 +2161,11 @@ opt-out):
   inert);
 - **isolated cells**: drops lone low-support voxel cells whose 26-neighbourhood is nearly
   empty (fusion flyers), each judged against the unfiltered occupancy. At a sample step
-  s > 1 px the samples land about s merge cells apart, so the occupancy is counted on cells
-  s times as large, anchored at the origin, and a cell needs its neighbours among the 27 of
-  those around its own (`voxelAccumulator.js` `filterIsolated` `group`); at s = 1 that is
-  the 26-neighbourhood.
+  s > 1 px, or with a merge cell finer than a ground sample, the samples land g > 1 merge
+  cells apart (g = s, times the ground sample over the cell), so the occupancy is counted on
+  cells g times as large, anchored at the origin, and a cell needs its neighbours among the
+  27 of those around its own (`voxelAccumulator.js` `filterIsolated` `group`); at g = 1
+  that is the 26-neighbourhood.
 
 The result is independent of cell order, so a large cloud is fused in **slabs** along the
 long axis (one slab's accumulator resident, a halo of (radius + 1)·s − 1 cells: one cell at
@@ -2219,7 +2228,8 @@ where it also has background work, with that work: an idle worker never collects
 memories, so the accumulators of the slabs done first stayed resident beside the ones still
 fusing, and through the join. The plan holds the peak to the RAM budget less what the open
 project holds, and its ArrayBuffers to the pool. When even the joined cloud would not fit,
-an automatic merge cell grows by 2^¼ at a time, up to `fuseAutoCellMax` ground samples, and
+an automatic merge cell grows by 2^¼ at a time, from the finer cell through one ground sample
+up to `fuseAutoCellMax` ground samples, and
 the plan is measured again: every pixel still lands in a cell, so the cloud stays complete
 at a wider spacing. Only past that does the sample step double (`fuseAutoStepMax`), which
 leaves cells empty. A merge cell set by the caller is never changed. **Streamed fusion**

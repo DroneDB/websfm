@@ -16,6 +16,7 @@ import {
 } from '../../workers/computeClient.js'
 import { DEFAULT_BUDGET_BYTES, formatBytes } from '../../core/dense/memBudget.js'
 import { contiguousChunks } from '../../core/dense/depthSplit.js'
+import { mapsAtMediumOrBelow, nativeLongSide } from '../../core/dense/depthMap.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import {
   FUSION_PLAN_SHARE,
@@ -348,6 +349,8 @@ export function createFusionRun({
       )
     // Debug ▸ Flags ▸ Dense Cloud: fusion's internal values, over tuning.js (core/help/consoleSettings.js ▸ fuse).
     settings = applyTuningOverrides('fuse', { ...settings, sceneType }, (m) => log(m, 'warn', 'Dense'))
+    // The automatic merge cell follows the size of the depth maps (fusionPlan.js fusionCellGsd).
+    settings = { ...settings, coarseMaps: mapsAtMediumOrBelow(maps, nativeLongSide(images.value)) }
     if (streamed)
       log('Reading saved maps on demand (one reference + one comparison); releasing planes after use', 'info', 'Dense')
     // Start from fresh workers: the pool's idle ones still hold the depth filter's

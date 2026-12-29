@@ -386,11 +386,12 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     // rest still count as neighbours.
     // `group` g > 1 judges on cells g times as large: the occupied cells in the (2·radius+1)³
     // block of g-cells around a cell's own (origin-anchored, so slabs agree), less itself.
-    // Fusion passes its sample step: pixels sampled every g px land about g cells apart, so
-    // the one-cell neighbourhood of a real surface cell is mostly empty and the plain test
-    // drops it. g = 1 is the plain test. A slab needs a halo of (radius + 1)·g − 1 cells.
+    // Fusion passes how far apart its samples land, in cells (fusionPlan.js isoGroup; not a
+    // whole number where the cell is finer than a ground sample): the one-cell neighbourhood of
+    // a real surface cell is then mostly empty and the plain test drops it. g = 1 is the plain
+    // test. A slab needs a halo of ⌈(radius + 1)·g⌉ − 1 cells.
     filterIsolated({ radius = 1, minNeighbors = 2, maxSupport = 2, within = null, group = 1 } = {}) {
-      if (group > 1) return filterIsolatedGrouped({ radius, minNeighbors, maxSupport, within, g: Math.round(group) })
+      if (group > 1) return filterIsolatedGrouped({ radius, minNeighbors, maxSupport, within, g: group })
       const drop = []
       for (let s = 0; s < n; s++) {
         const key = keyOf[s]

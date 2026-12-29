@@ -1599,6 +1599,17 @@ export const DENSE_TUNING = {
   //
   // fusionPlan.js.
   fuseAutoStepMax: 4,
+  // The automatic merge cell, in ground samples of the depth maps, where they are no larger
+  // than Medium's (a quarter of the photo or less) and the project is no object capture. A
+  // ground sample there is large on the ground, and one point a sample left small gaps
+  // between the points. Lower gives more points at more memory and time; 1 is one point a
+  // sample.
+  //
+  // depthMap.js fusionCellGsd. Read by fusionRun.js; a budget that does not take the finer
+  // cell raises it as fuseAutoCellMax says. Two synthetic surveys with exact truth at
+  // Medium: at 1/√2 the 10 cm ground cells with no point fall from 34–38 % to 8–11 %, the
+  // median distance from 2.0–2.2 to 1.9–2.0 cm, for 1.75× the points (2026-12-29).
+  fuseCellMediumGsd: Math.SQRT1_2,
   // Over budget with the automatic merge cell: the cell grows 2^¼ at a time, up to this many
   // ground samples, before the sample step rises. A coarser cell still uses every pixel, so
   // the cloud stays complete at a wider spacing; 1 goes straight to a larger step.

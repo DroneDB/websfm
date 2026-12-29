@@ -1,3 +1,4 @@
+import { msg } from '../i18n/msg.js'
 import { setBigArrayCaps } from '../bigArray.js'
 import { DENSIFY_CELL_BYTES, formatBytes, maxFusionTileCells } from './memBudget.js'
 import { describe, it, expect } from 'vitest'
@@ -867,6 +868,32 @@ describe('bounded map loading', () => {
     )
     expect(refused.refused.maxCloudPoints).toBe(cells - 1)
   })
+  it('merges at the finer cell asked for, and where that does not fit gives the cloud of one ground sample', () => {
+    const ms = maps()
+    const one = fuseDepthMaps(ms, {})
+    const fine = fuseDepthMaps(ms, { coarseMaps: true })
+    expect(fine.summary.mergeCell).toBeCloseTo(one.summary.mergeCell * Math.SQRT1_2, 12)
+    expect(fine.length).toBeGreaterThan(one.length)
+    // Room for the cells of one ground sample and no more.
+    const { cells } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused
+    const notices = []
+    const held = fuseDepthMaps(ms, { coarseMaps: true, limits: { cloudPoints: cells } }, () => {}, {
+      onNotice: (n) => notices.push(n),
+    })
+    expect(held.summary.mergeCell).toBe(one.summary.mergeCell)
+    expect(rows(held)).toEqual(rows(one))
+    expect(notices.map((n) => n.change)).toEqual([msg('memory.change.fusionCell', { scale: '1.00', asked: '0.71' })])
+  })
+
+  it('judges a lone point on ground samples, not on cells finer than the samples land', () => {
+    const ms = maps()
+    // Cells a quarter of a ground sample: the pixels of a surface land four cells apart.
+    const fine = { coarseMaps: true, fuseCellMediumGsd: 0.25 }
+    const all = fuseDepthMaps(ms, { ...fine, removeIsolated: false })
+    const cleaned = fuseDepthMaps(ms, fine)
+    expect(cleaned.length).toBeGreaterThan(0.95 * all.length)
+  })
+
   it('refuses when even the cloud itself does not fit', () => {
     const ms = maps()
     const { cells } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused

@@ -140,6 +140,9 @@ async function run(fail, extra = {}, input = {}) {
     fallbacks = [],
     made = []
   const settings = {
+    // The tie points' own depth range: a survey's wider one changes which of these made-up
+    // maps get a planar prior, and with it how many calls each map makes.
+    sceneType: 'object',
     maxDim: W,
     maxSources: 2,
     iterations: 1,

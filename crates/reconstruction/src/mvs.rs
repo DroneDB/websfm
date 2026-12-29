@@ -573,6 +573,9 @@ pub fn compute_depth_map(
     src_gray: &[u8], src_dims: &[u32], src_k: &[f32], src_rel: &[f32], src_mask: &[u8],
     seed_depth: &[f32],
     depth_min: f32, depth_max: f32,
+    // The width of the far part of the range, where the surface is expected, when a survey also
+    // searches nearer than that (the init, `dspan`); ≤ 0 = the whole range.
+    depth_span: f32,
     window: u32, iterations: u32, best_k: u32,
     seed: u32,
     perturb_start: f32,
@@ -605,6 +608,7 @@ pub fn compute_depth_map(
         (ref_k[0] as f64, ref_k[1] as f64, ref_k[2] as f64, ref_k[3] as f64);
     let dmin = depth_min.max(1e-4) as f64;
     let dmax = (depth_max as f64).max(dmin * 1.001);
+    let span = if depth_span > 0.0 { (depth_span as f64).min(dmax - dmin) } else { dmax - dmin };
     // Half-window, up to 11×11. The old ≤3 cap dated to a fixed 32-sample buffer
     // that no longer exists (ZNCC now accumulates running sums, so any window size
     // contributes in full); film scans / low-texture surfaces need the larger window.
@@ -697,14 +701,21 @@ pub fn compute_depth_map(
         if dot3(&p, ray) < -0.1 { p } else { *n }
     };
 
-    // Init: seeded depth where the sparse cloud projected, else random in range.
+    // Init: seeded depth where the sparse cloud projected, else random in range. Over a widened
+    // range best-K, which draws depths only here, starts in the far part, so that the surface
+    // where it is expected gets as many starts as without the widening, and tries one before it
+    // beside that. ACMH, whose planes spread faster, needs no such care for that surface, and a
+    // crown in weak texture needs the many near starts of the plain draw.
+    let far = dmax - span;
+    let split = span < dmax - dmin && !acmh;
     let have_seed = seed_depth.len() >= npix;
     for_each_index(rh, |v| for u in 0..rw {
         let i = v * rw + u;
         let mut rng = pixel_rng(i, 0, 2);
         let seeded = if have_seed { seed_depth[i] as f64 } else { 0.0 };
-        let d0 = if seeded > 0.0 { seeded.clamp(dmin, dmax) }
-                 else { dmin + randf(&mut rng) * (dmax - dmin) };
+        let mut d0 = if seeded > 0.0 { seeded.clamp(dmin, dmax) }
+                     else if split { far + randf(&mut rng) * span }
+                     else { dmin + randf(&mut rng) * (dmax - dmin) };
         let ray = ray_at(u, v);
         let mut n0 = rand_normal(&mut rng, &ray);
         if have_normals {
@@ -712,18 +723,28 @@ pub fn compute_depth_map(
             let sn = [seed_normals[3 * i] as f64, seed_normals[3 * i + 1] as f64, seed_normals[3 * i + 2] as f64];
             if dot3(&sn, &ray) < 0.0 && dot3(&sn, &sn) > 0.5 { n0 = normalize3(&sn); }
         }
+        let cost_at = |d: f64| prior_cost(i, agg_cost(ref_gray, rw, rh, rfx, rfy, rcx, rcy, &srcs, bk, u, v, d, &n0, patch), d, &n0);
+        let mut c0 = cost_at(d0);
+        if split && !(seeded > 0.0) {
+            let near = dmin + randf(&mut rng) * (far - dmin);
+            let c = cost_at(near);
+            if c < c0 { d0 = near; c0 = c; }
+        }
         wr(pd, i, d0); wr(pnx, i, n0[0]); wr(pny, i, n0[1]); wr(pnz, i, n0[2]);
-        wr(pc, i, prior_cost(i, agg_cost(ref_gray, rw, rh, rfx, rfy, rcx, rcy, &srcs, bk, u, v, d0, &n0, patch), d0, &n0));
+        wr(pc, i, c0);
     });
 
     // Red-black checkerboard PatchMatch sweeps.
     // Refinement scale s = perturb_start · 0.5^it. Depth proposals span
-    // ±DEPTH_PERTURB_REL·s·min(depth, range): the pixel's OWN depth (COLMAP's
+    // ±DEPTH_PERTURB_REL·s·min(depth, span): the pixel's OWN depth (COLMAP's
     // PerturbDepth) on a deep scene, where a range-sized step is useless to a near pixel
-    // (it clamps or lands far off) and left near surfaces unrefined; the range on a
-    // shallow one, where ±50 % of depth would be coarser than the search interval itself. perturb_start continues the decay
-    // across pyramid levels (core/dense/refineSchedule.js) instead of restarting each
-    // seeded level at full scale. ≤ 0 / NaN ⇒ 1 (an unseeded, single-level start).
+    // (it clamps or lands far off) and left near surfaces unrefined; the span on a
+    // shallow one, where ±50 % of depth would be coarser than the search interval itself.
+    // The span is the range, or `depth_span` where a survey searches nearer than its tie
+    // points: a step as wide as that range would leave the ground unrefined, and the random
+    // depths over all of it (the init, ACMH's d_rand) are what reaches a depth far from the
+    // tie points. perturb_start continues the decay across pyramid levels
+    // (core/dense/refineSchedule.js) instead of restarting each seeded level at full scale. ≤ 0 / NaN ⇒ 1 (an unseeded, single-level start).
     // Kept in lockstep with patchmatch.wgsl.
     let s0 = if perturb_start > 0.0 { perturb_start as f64 } else { 1.0 };
     let iters = iterations.max(1);
@@ -817,7 +838,7 @@ pub fn compute_depth_map(
                         let (mut best_d, mut best_n) = (hd[best_h], hn[best_h]);
                         // 4. Refinement (§4.4): random and perturbed depth and normal,
                         // the 6 combinations with the current ones.
-                        let dspan = best_d.min(dmax - dmin) * DEPTH_PERTURB_REL * shrink;
+                        let dspan = best_d.min(span) * DEPTH_PERTURB_REL * shrink;
                         let d_rand = dmin + randf(&mut rng) * (dmax - dmin);
                         let ray = ray_at(u, v);
                         let n_rand = rand_normal(&mut rng, &ray);
@@ -883,7 +904,7 @@ pub fn compute_depth_map(
                     // the two and converges slowly, so also try the two decoupled
                     // hypotheses COLMAP uses: (a) keep depth, draw a fresh random
                     // normal; (b) keep normal, perturb depth only.
-                    let dspan = best_d.min(dmax - dmin) * DEPTH_PERTURB_REL * shrink;
+                    let dspan = best_d.min(span) * DEPTH_PERTURB_REL * shrink;
                     // (a) current depth + random new normal.
                     let ray = ray_at(u, v);
                     let rand_n = rand_normal(&mut rng, &ray);
@@ -1069,7 +1090,7 @@ mod tests {
             rel.extend([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, *tx, 0.0, 0.0]);
         }
         let digest_of = |vs: u32| {
-            let out = compute_depth_map(&refg, w as u32, h as u32, &[f, f, cx, cy], &src, &dims, &ks, &rel, &[], &[], 2.0, 8.0, 2, 3, 2, 7, 1.0, 0.0, 0.0, vs, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
+            let out = compute_depth_map(&refg, w as u32, h as u32, &[f, f, cx, cy], &src, &dims, &ks, &rel, &[], &[], 2.0, 8.0, 0.0, 2, 3, 2, 7, 1.0, 0.0, 0.0, vs, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
             assert_eq!(out.len(), w * h * 5);
             out.iter().fold(0u64, |a, v| a.wrapping_mul(1_000_003).wrapping_add(v.to_bits() as u64))
         };
@@ -1142,7 +1163,7 @@ mod tests {
             rel.extend([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, tx, 0.0, 0.0]);
         }
         let run_it = |vs: u32, it: u32| compute_depth_map(&refg, w as u32, h as u32, &[f, f, cx, cy], &src, &dims, &ks, &rel, &[], &[],
-            2.0, 8.0, 2, it, 2, 7, 1.0, 0.0, 0.0, vs, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
+            2.0, 8.0, 0.0, 2, it, 2, 7, 1.0, 0.0, 0.0, vs, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
         let run = |vs: u32| run_it(vs, 5);
         let npix = w * h;
         let within = |o: &[f32]| (8..h - 8).flat_map(|v| (8..w - 8).map(move |u| v * w + u))
@@ -1199,10 +1220,10 @@ mod tests {
         }
         let npix = w * h;
         let photo = compute_depth_map(&refg, w as u32, h as u32, &[f, f, cx, cy], &src, &dims, &ks, &rel, &[], &[],
-            2.0, 8.0, 2, 5, 2, 7, 1.0, 0.0, 0.0, 0, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
+            2.0, 8.0, 0.0, 2, 5, 2, 7, 1.0, 0.0, 0.0, 0, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0);
         let prior: Vec<f32> = (0..npix).flat_map(|_| [4.0f32, 0.0, 0.0, -1.0]).collect();
         let pass = |pr: &[f32], alpha: f32| compute_depth_map(&refg, w as u32, h as u32, &[f, f, cx, cy], &src, &dims, &ks, &rel, &[],
-            &photo[..npix], 2.0, 8.0, 2, 3, 2, 9, 0.125, 0.0, 0.0, 0, 1, &photo[2 * npix..], pr, alpha, 0.5, 6.0 / 64.0, 5f32.to_radians(), &[], 0.0, 0.0);
+            &photo[..npix], 2.0, 8.0, 0.0, 2, 3, 2, 9, 0.125, 0.0, 0.0, 0, 1, &photo[2 * npix..], pr, alpha, 0.5, 6.0 / 64.0, 5f32.to_radians(), &[], 0.0, 0.0);
         let middle = |o: &[f32]| (12..24).flat_map(|v| (16..32).map(move |u| v * w + u))
             .filter(|&i| (o[i] - 4.0).abs() < 0.04).count() as f64 / (12.0 * 16.0);
         let (without, with) = (pass(&[], 0.0), pass(&prior, 0.18));

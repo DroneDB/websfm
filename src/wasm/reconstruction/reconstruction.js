@@ -472,6 +472,7 @@ export function bundle_adjust_rs(cameras_flat, intrinsics_flat, pts_flat, obs_in
  * @param {Float32Array} seed_depth
  * @param {number} depth_min
  * @param {number} depth_max
+ * @param {number} depth_span
  * @param {number} window
  * @param {number} iterations
  * @param {number} best_k
@@ -492,7 +493,7 @@ export function bundle_adjust_rs(cameras_flat, intrinsics_flat, pts_flat, obs_in
  * @param {number} geom_max
  * @returns {Float32Array}
  */
-export function compute_depth_map(ref_gray, ref_w, ref_h, ref_k, src_gray, src_dims, src_k, src_rel, src_mask, seed_depth, depth_min, depth_max, window, iterations, best_k, seed, perturb_start, sigma_spatial, sigma_color, view_selection, window_step, seed_normals, prior, prior_alpha, prior_gamma, prior_sig_d, prior_sig_n, src_depth, geom_weight, geom_max) {
+export function compute_depth_map(ref_gray, ref_w, ref_h, ref_k, src_gray, src_dims, src_k, src_rel, src_mask, seed_depth, depth_min, depth_max, depth_span, window, iterations, best_k, seed, perturb_start, sigma_spatial, sigma_color, view_selection, window_step, seed_normals, prior, prior_alpha, prior_gamma, prior_sig_d, prior_sig_n, src_depth, geom_weight, geom_max) {
     const ptr0 = passArray8ToWasm0(ref_gray, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ptr1 = passArrayF32ToWasm0(ref_k, wasm.__wbindgen_malloc);
@@ -515,7 +516,7 @@ export function compute_depth_map(ref_gray, ref_w, ref_h, ref_k, src_gray, src_d
     const len9 = WASM_VECTOR_LEN;
     const ptr10 = passArrayF32ToWasm0(src_depth, wasm.__wbindgen_malloc);
     const len10 = WASM_VECTOR_LEN;
-    const ret = wasm.compute_depth_map(ptr0, len0, ref_w, ref_h, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, depth_min, depth_max, window, iterations, best_k, seed, perturb_start, sigma_spatial, sigma_color, view_selection, window_step, ptr8, len8, ptr9, len9, prior_alpha, prior_gamma, prior_sig_d, prior_sig_n, ptr10, len10, geom_weight, geom_max);
+    const ret = wasm.compute_depth_map(ptr0, len0, ref_w, ref_h, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, depth_min, depth_max, depth_span, window, iterations, best_k, seed, perturb_start, sigma_spatial, sigma_color, view_selection, window_step, ptr8, len8, ptr9, len9, prior_alpha, prior_gamma, prior_sig_d, prior_sig_n, ptr10, len10, geom_weight, geom_max);
     var v12 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
     wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
     return v12;

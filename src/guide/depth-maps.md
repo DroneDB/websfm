@@ -7,6 +7,9 @@ order: 50
 ---
 Depth maps are the first stage of dense reconstruction: [PatchMatch](help:patchmatch)
 estimates a depth for each pixel of each registered image from its neighbouring views.
+Each photo is searched over the depths of the sparse points it sees. An aerial project
+also searches nearer, so that trees and masts, which carry few sparse points, are found:
+up to about 40 % of the flying height over level ground, a quarter on the top of a hill.
 They are saved, because they are expensive and the orthophoto reuses them. A
 [disabled](guide:getting-started) image gets no depth map.
 

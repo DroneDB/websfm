@@ -20,6 +20,7 @@ import {
   planDepthRun,
   depthRunViews,
   depthRasterMasked,
+  searchedDepths,
   depthMapSettings,
   depthStepDownText,
   depthWasmPlanesAvailable,
@@ -75,7 +76,14 @@ import { applyTuningOverrides } from '../tuningOverrides.js'
 import { pluralize } from '../../core/textFormat.js'
 import { createLogPacer } from '../../utils/blockProgress.js'
 import { canContinue, journalKey, journalSettings, journalWriter, startJournal } from '../../core/runJournal.js'
-import { depthMapsKey, depthRunShape, reusableDepthMaps, depthCameraKey } from '../../core/dense/depthReuse.js'
+import {
+  depthMapsKey,
+  depthRunShape,
+  depthSearchShape,
+  reusableDepthMaps,
+  depthCameraKey,
+} from '../../core/dense/depthReuse.js'
+import { sourceReach } from '../../core/dense/depthTiles.js'
 import { photosSeeingRegion, mapsToMake, regionKey, photosLeftOut } from '../../core/dense/regionPhotos.js'
 import { reserveFor, withMemoryStep, showRefusal } from '../memory.js'
 import { createGpuRunLimits } from '../gpuStep.js'
@@ -483,14 +491,17 @@ export function createDepthRun({
       // for a project that cannot save) made the preflight refuse ~100+ images.
       // A map that cannot be saved (storage full) stops the run: the rest could not
       // be kept either, and the worker would spend minutes computing them.
-      // The run journal's key: the model, the images and the settings the dialog asked
-      // for. A stopped run continues only on the same three (core/runJournal.js).
+      // The run journal's key: the model, the images, the settings the dialog asked for and
+      // the depth search that follows the project's type. A stopped run continues only on the
+      // same four (core/runJournal.js), so its maps are all of one search.
       const requested = journalSettings(structuredClone(toRaw(settings)))
+      const sceneType = projects.currentSceneType ?? null
       // With a Region, its shape too: a run does not continue once it changed.
       const key = journalKey({
         sparse: [cloud.id, cloud.createdAt ?? null],
         images: inputImages.map((im) => im.uuid),
         settings: requested,
+        search: depthSearchShape(sceneType),
         ...(region ? { region: regionKey(region) } : {}),
       })
       let journal = null
@@ -503,7 +514,6 @@ export function createDepthRun({
       // dimension (Step 3), unless the user set an explicit maxDim in Advanced. A
       // quality whose projected peak exceeds the memory budget steps down (High →
       // Medium → Low) with a warning, rather than the worker refusing to start.
-      const sceneType = projects.currentSceneType ?? null
       // A blank "Consistent views" follows the project's scene type (geomFilter.js
       // autoMinConsistent), resolved where the filter reads it.
       if (settings.geomConsistency !== false && (settings.minConsistent == null || settings.minConsistent === '')) {
@@ -546,6 +556,12 @@ export function createDepthRun({
       } = depthRunViews({ images: inputImages, sparse, maxSources: Math.min(16, viewsMax), minAngleDeg })
       // In the order the worker runs them (core/dense/depthOrder.js).
       const { uses } = depthRunOrderFor(inputImages, usesInOrder)
+      const depths = searchedDepths({
+        images: inputImages,
+        sparse,
+        index: sparseIndex,
+        settings: { region, sceneType },
+      })
       // What a run of `method` on the GPU (`onGpu`) or the CPU resolves: `resolved`, the
       // settings it hands the worker, `vramTilePx` the tile that the GPU's memory left it (null:
       // its own), `gpu` its plan there, and `report()`, which says what was changed to fit. It
@@ -586,6 +602,7 @@ export function createDepthRun({
               masked: depthRasterMasked(im),
             })),
             uses,
+            reach: () => sourceReach(inputImages, uses, depths),
             backend: onGpu ? 'gpu' : 'wasm',
             texLimit: onGpu ? info.maxTextureDim : null,
             nSources: Math.min(16, viewsMax),
@@ -692,6 +709,7 @@ export function createDepthRun({
             depthPreflight({
               images: inputImages,
               uses,
+              depths,
               nMaps: inputImages.length,
               settings: { ...resolved, tilePx, streamMaps: isPersisting() },
               onGpu,
@@ -837,7 +855,7 @@ export function createDepthRun({
               inputImages,
               maps.map((i) => usesInOrder[i]),
             )
-            return depthPreflight({ images: inputImages, uses, nMaps: maps.length, settings, onGpu })
+            return depthPreflight({ images: inputImages, uses, depths, nMaps: maps.length, settings, onGpu })
           })
           .reduce((a, b) => (a.need / a.available >= b.need / b.available ? a : b), {
             over: false,

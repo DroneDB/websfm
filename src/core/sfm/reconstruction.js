@@ -1193,7 +1193,7 @@ export async function planeCosts(refGray, refW, refH, refK, sources, hyps, opts 
 //             R,t map the reference camera frame → that source's frame. `mask`, when
 //             present, is a length-w*h 0/1 LUT (1 = excluded frame/fiducial) so the
 //             ZNCC match skips a source's border instead of falsely correlating to it.
-//   opts:     { depthMin, depthMax, seedDepth?: Float32Array(refW*refH),
+//   opts:     { depthMin, depthMax, depthSpan=0, seedDepth?: Float32Array(refW*refH),
 //               window=3, iterations=3, bestK=3, seed=1, perturbStart=1 }  (the dense pipeline
 //               passes window 3; perturbStart is the refinement scale of the first sweep —
 //               core/dense/refineSchedule.js)
@@ -1204,6 +1204,9 @@ export async function computeDepthMap(refGray, refW, refH, refK, sources, opts =
   const {
     depthMin,
     depthMax,
+    // The width of the far part of the range, where the surface is expected, when the search
+    // also goes nearer (mvs.rs `depth_span`); 0 = the whole range.
+    depthSpan = 0,
     seedDepth = new Float32Array(0),
     window = 3,
     iterations = 3,
@@ -1255,6 +1258,7 @@ export async function computeDepthMap(refGray, refW, refH, refK, sources, opts =
     seedDepth,
     depthMin,
     depthMax,
+    depthSpan,
     window,
     iterations,
     bestK,

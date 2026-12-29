@@ -65,3 +65,28 @@ describe('the depth search with a region', () => {
     expect(searched[1]).toBeLessThanOrEqual(13)
   })
 })
+
+// A survey searches nearer than its tie points, which lie on the ground.
+describe('the depth search of a survey', () => {
+  const level = Array.from({ length: 101 }, (_, i) => 100 + i / 100)
+  // A hill whose top is 70 away over a tenth of the photo.
+  const hill = level.map((z, i) => (i < 10 ? 70 : z))
+  it.each([
+    ['reaches things 40 % of the height over level ground', 'aerial', level, 60.3],
+    ['reaches a tree on a hill', 'aerial', hill, 52.5],
+    ['stays with the tie points in an object capture', 'object', level, 99.825],
+  ])('%s', async (_, sceneType, depths, nearest) => {
+    let searched
+    const kernel = async (gray, w, h, K, sources, opts) => {
+      searched = opts
+      return { depth: new Float32Array(w * h), cost: new Float32Array(w * h), w, h }
+    }
+    const ref = { gray: new Uint8Array(100 * 80), width: 100, height: 80, K: cam.K, cam }
+    const pos = Float64Array.from(depths.flatMap((z, i) => [i / 10, 0, z]))
+    await depthMapForImage(ref, [], pos, { sceneType, planarPrior: false }, kernel)
+    expect(searched.depthMin).toBeCloseTo(nearest, 6)
+    // The steps of the refinement keep to the range of the tie points alone.
+    const own = seedDepthFromSparse(cam, pos, 100, 80)
+    expect(searched.depthSpan ?? searched.depthMax - nearest).toBeCloseTo(own.depthMax - own.depthMin, 6)
+  })
+})

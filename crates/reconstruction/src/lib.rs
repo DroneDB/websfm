@@ -857,7 +857,7 @@ mod tests {
         let out = compute_depth_map(
             &ref_gray, w as u32, h as u32, &ref_k,
             &src_gray, &src_dims, &src_k, &src_rel, &[],
-            &seed, 3.0, 8.0,
+            &seed, 3.0, 8.0, 0.0,
             3, 8, 1, 12345, 1.0,
             0.0, 0.0, 0, 1, &[], &[], 0.0, 0.0, 0.0, 0.0, &[], 0.0, 0.0,
         );

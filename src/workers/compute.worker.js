@@ -105,12 +105,14 @@ self.onmessage = async (e) => {
   const signal = stoppable.get(id)?.signal
   try {
     const started = performance.now()
-    const { result, transfer } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere, signal })
+    // `retire`: the job has its result, but the worker must take no other (computeClient.js).
+    const { result, transfer, retire } = await handler(args, { emit, heapElsewhere: wasmMeter.elsewhere, signal })
     self.postMessage(
       {
         id,
         ok: true,
         result,
+        ...(retire ? { fatal: true, error: retire } : {}),
         workerMs: performance.now() - started,
         wasmBytes: wasmMeter.takePeak(),
         gpu: holdsGpu(),

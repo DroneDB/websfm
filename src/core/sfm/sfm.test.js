@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, it, expect } from 'vitest'
+import { beforeAll, describe, it, expect, vi } from 'vitest'
 
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { RUN_BUDGET } from './progressPlan.js'
@@ -22,6 +22,14 @@ import { buildDemHoldGrid } from './demHoldGrid.js'
 import { canonicalFrame } from './fiducials.js'
 import { keypointSetFrom, mapPositions } from './keypointSet.js'
 import { tracksFrom, pointsOf } from './trackStore.testutil.js'
+import { reconstructSingleModel } from './singleModel.js'
+import { SparsePoints } from './sparsePoints.js'
+
+// The real single-model run, unless a test scripts what it returns.
+vi.mock('./singleModel.js', async (original) => {
+  const real = await original()
+  return { ...real, reconstructSingleModel: vi.fn(real.reconstructSingleModel) }
+})
 
 beforeAll(async () => {
   const wasmUrl = new URL('../../wasm/reconstruction/reconstruction_bg.wasm', import.meta.url)
@@ -2025,4 +2033,49 @@ describe('reconstruct — a trap of the solver', () => {
     },
     120_000,
   )
+
+  // Three stranded pieces and a second whose solver traps: what the first added stays, the
+  // third is never run, and the result tells the caller to give the instance no more work.
+  it('after a merged piece runs no other piece and keeps the merged model', async () => {
+    const block = (p) => Array.from({ length: 8 }, (_, i) => `${p}${i}`)
+    const [main, b, c, d] = ['p', 'b', 'c', 'd'].map(block)
+    const camera = (uuid) => {
+      const i = Number(uuid.slice(1)),
+        x = (i % 4) + 10 * 'pbcd'.indexOf(uuid[0])
+      return {
+        uuid,
+        R: [
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+        t: [-x, -Math.floor(i / 4), 0],
+        K: { fx: 1000, fy: 1000, cx: 0, cy: 0 },
+      }
+    }
+    const built = (uuids, summary = {}) => ({
+      status: 'done',
+      cameras: uuids.map(camera),
+      points: SparsePoints.fromRecords([{ x: 1, y: 1, z: 5, views: [[uuids[0], 0]] }]),
+      summary,
+    })
+    reconstructSingleModel.mockClear()
+    reconstructSingleModel
+      .mockResolvedValueOnce(built(main, { unregisteredComponents: [b, c, d].map((imageUuids) => ({ imageUuids })) }))
+      .mockResolvedValueOnce(built([...main, ...b]))
+      .mockRejectedValueOnce(new WebAssembly.RuntimeError('unreachable'))
+    const out = await reconstruct(
+      {
+        images: [...main, ...b, ...c, ...d].map((uuid) => ({ uuid, name: uuid, kpStatus: 'done' })),
+        pairs: [b, c, d].flatMap((piece) =>
+          piece.map((idB, i) => ({ idA: main[i], idB, status: 'done', inlierCount: 50, matches: [] })),
+        ),
+        settings: { seedRetryMax: 0 },
+      },
+      { onLog: () => {} },
+    )
+    expect(reconstructSingleModel).toHaveBeenCalledTimes(3)
+    expect(out.cameras.map((cam) => cam.uuid).sort()).toEqual([...main, ...b].sort())
+    expect(out.solverTrapped).toBe(true)
+  })
 })

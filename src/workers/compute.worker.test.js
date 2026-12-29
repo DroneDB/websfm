@@ -13,6 +13,10 @@ vi.mock('./ops/lod.js', () => ({
     },
   }),
 }))
+// A job that answers with its result and asks for the worker to be replaced.
+vi.mock('./ops/sfm.js', () => ({
+  makeSfmOps: () => ({ reconstruct: () => ({ result: 'model', retire: 'the solver trapped' }) }),
+}))
 // ONNX Runtime, whose WebAssembly traps in the session.
 vi.mock('../core/features/ort.js', async (original) => ({
   ...(await original()),
@@ -50,5 +54,18 @@ describe('the message loop of a compute worker', () => {
     const photo = { key: 'a', kpts: Float32Array.of(1, 1), size: [1, 1] }
     await self.onmessage({ data: { id: 9, op: 'matchFlexGlue', args: [{ a: photo, b: photo }] } })
     expect(self.postMessage.mock.calls.at(-1)[0]).toMatchObject({ id: 9, ok: false, fatal: true, errorCode: 'gpu' })
+  })
+
+  it('gives a result and has the worker replaced when the job asks for it', async () => {
+    await import('./compute.worker.js')
+    self.postMessage.mockClear()
+    await self.onmessage({ data: { id: 11, op: 'reconstruct', args: [{}] } })
+    expect(self.postMessage.mock.calls.at(-1)[0]).toMatchObject({
+      id: 11,
+      ok: true,
+      result: 'model',
+      fatal: true,
+      error: 'the solver trapped',
+    })
   })
 })

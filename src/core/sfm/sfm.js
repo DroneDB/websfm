@@ -140,10 +140,14 @@ export async function reconstruct(input, hooks = {}) {
     const log = hooks.onLog ?? (() => {})
     for (const [message, level] of describePairCheck(counts, suspects, nameOf)) log(prefix + message, level, 'Sparse')
   }
+  // Set when a part of the run trapped the solver (subRun below).
+  let trapped = false
   const withRunRecord = (model) => {
     if (model?.summary) {
       model.summary.attempts = { ...attempts, seeds: [...attempts.seeds] }
     }
+    // Told to the caller, which gives the instance no further solve.
+    if (model && trapped) model.solverTrapped = true
     finishPairCheck(model)
     for (const [i, m] of (model?.secondaryModels ?? []).entries()) finishPairCheck(m, `Piece ${i + 1}: `)
     return model
@@ -179,7 +183,6 @@ export async function reconstruct(input, hooks = {}) {
   const log = hooks.onLog ?? (() => {})
   // Another seed or a separate piece whose solver trapped: its WASM instance is undefined,
   // so nothing more is run on it and what is built is kept. → null then.
-  let trapped = false
   const subRun = async (what, subInput, subHooks) => {
     try {
       return await reconstructSingleModel(subInput, subHooks)

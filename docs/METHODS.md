@@ -2330,8 +2330,9 @@ octree has its coordinates rounded to the octree's step and can differ by that m
 
 ### 8.2 DEM
 
-`dem.js`. The dense heights are binned into a grid over the dense core, gaps are filled by
-inverse-distance weighting (Shepard 1968), and a hillshade is made for preview.
+`dem.js`. The dense heights are binned into a grid, small gaps are filled by
+inverse-distance weighting (Shepard 1968), a DSM's surveyed area is filled (below), and a
+hillshade is made for preview.
 
 **Size at Auto** (`rasterSize.js demGridFor`, the dialog's readout and the run alike): a
 cell of √(area / points), about one point per cell, up to `demAutoMaxSide` (8,192) cells a
@@ -2345,10 +2346,43 @@ and its exports, 8-bit) take predictor 2, each sample less the one of the pixel 
 smaller, at more compression time. The DEM support layer carries none: its percentages
 compress larger with one.
 
-**Cell aggregation** (`aggregate`): `median` by default, or `max` (top surface), `mean`,
-`min`. `max` biases the DEM upward by the slope across a cell (metres on steep terrain at
-coarse cells), not just noise. A median whose per-point buffer exceeds the memory budget
-falls back to the mean.
+**Cell aggregation** (`aggregate`): `surface` by default (below), or `median`, `max`,
+`mean`, `min`. `max` biases the DEM upward by the slope across a cell (metres on steep
+terrain at coarse cells), not just noise, and takes every wrong point above the surface.
+A median or top surface whose per-point buffer exceeds the memory budget falls back to the
+mean. A grid of some classes (a DTM, a canopy) takes the median in place of the top
+surface.
+
+**The top surface** (`demSurface.js`). A crown seen through, or the wall under a roof
+edge, puts points of two surfaces into one cell; the median then takes whichever has more.
+A cell's sorted heights are split where two are more than two cells apart, and it takes
+the median of the highest group holding at least 10 % of its points and at least two
+(clustering heights, as in the fusion of multi-view surface models, e.g. Facciolo et al.
+2017). On a continuous surface there is one group, so a slope or a flat takes its median.
+Then two repairs of the grid, whose thresholds count in cells (so a model without a scale
+behaves the same): a cell that cells within 8 stand higher than on both sides in all four
+directions, by more than 5 cells of height, takes their level (a look through a crown);
+and a patch of at most 64 cells (24 a side) whose lower neighbours are at least 3/4 of its
+measured ones and half of all around it, the empty ones counted, is refilled from its
+surroundings, twice (clumps of wrong points in the air). Each repaired cell loses its
+support. A tiled DEM makes its blocks with a halo that covers both repairs, so it is the
+single grid bit for bit.
+
+**The surveyed area** (`demArea.js`, Build DEM ▸ Fill the surveyed area, on for a DSM).
+On a coarse grid (≤ 512 cells on the dense core's longer side, reaching half its size past
+it), a cell is *seen* when at least two photos (a setting) see it inside 90 % of their
+frame, at no more than 60° off straight down, looked at at the mean height around it. The
+area is the convex outline of the measured cells that are seen, its seen cells, with thin
+spurs and small parts removed and the border smoothed; it may reach past the dense core.
+The DEM's grid is the area's box, at the cell size of the dense core. Cells outside the
+area are emptied, and every gap inside it is filled: a gap of at least 1,024 cells whose
+rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
+is filled level there (a pond from its shore, a flat roof from its edges); the others take
+the inverse-distance mean of the first height in each of eight directions (two row passes
+over the whole grid), then 20 smoothing steps, and 100 more farther than 8 cells from any
+height. Filled cells have support 0. Without cameras (an imported cloud), or where fewer
+than half of the measured cells are seen (a scan of an object or of walls), only the
+enclosed gaps are filled.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.
@@ -2363,18 +2397,18 @@ a z-buffer (occlusion-correct) and samples colour from the source photos. `ortho
 walks a height grid (`{width, height, gsd, originX, originY, data, mask}`); which surface
 fills it is a choice (Metashape's *Build Orthomosaic ▸ Surface*, `core/products/surface.js`):
 
-- **DEM**: every DEM hole becomes a transparent ortho cell, which makes a sparse-coverage
-  ortho patchy.
+- **DEM**: every DEM hole becomes a transparent ortho cell; a DSM that fills its surveyed
+  area has none inside it.
 - **Mesh** (`meshSurface`): a from-above z-buffer rasterisation of the Poisson triangles;
   watertight, so a dense mask.
 - **Plane** (`fitPlane`, `planeSurface`): a robust least-squares plane, for flat scenes.
 
 `resampleSurface` decouples the ortho's GSD from the surface's (a coarse surface reprojects
-fine detail). **At Auto** the cell is two photo pixels (`orthoAutoPhotoPx`), up to 16,384
+fine detail). **At Auto** the cell is one photo pixel (`orthoAutoPhotoPx`), up to 16,384
 cells a side and never coarser than the surface: `photoGsd.js` takes, per camera, the
 median distance to the tie points it sees over its focal length, measured in the ortho's
-frame (so in its unit), and the median over cameras. Two pixels a cell is where the photo
-loader, which decodes at about two photo pixels per cell, reaches native resolution. An ortho therefore carries its own geotransform (`gsd`, `originX`,
+frame (so in its unit), and the median over cameras. One pixel a cell keeps the photos'
+detail; the photo loader decodes at native resolution below two photo pixels a cell. An ortho therefore carries its own geotransform (`gsd`, `originX`,
 `originY`, `frame`, `crs`), and rebuilding a DEM outdates only an ortho whose surface was
 that DEM.
 
@@ -2394,6 +2428,12 @@ depth; otherwise the label map speckles. A nearer depth in the ring searched (or
 one) puts the hole on an occluding edge, where the filter often empties the silhouette of
 a roof or cliff and the photo's pixel may show the occluder: such a hole stands for no
 agreement (`orthoMosaic.js` `holeMatch`).
+
+A cell that no view sees this way still takes a colour, so a surface filled where the
+depth maps are empty has one: from a view whose depth map is empty there (and shows
+nothing nearer within reach), else from any view in frame (`orthoWindow.js` `looseTier`).
+A view that passes always wins; in the graph cut a lower tier costs more than any seam, and
+the multiband ring takes passing views only.
 
 **Nearest-nadir labels** (`seamline: 'nadir'`). Every visible view is scored by its
 foreshortened footprint `depth / (f · cos² θ)`, θ the angle between the ray to the camera
@@ -2435,6 +2475,13 @@ the photos keep their own overall level, and the exposures set only how they com
 median exposure as the level would brighten or darken a whole product with how the
 exposures happen to be spread). The
 texture's per-image gains (§8.6, Texture) use the same fit and prior.
+
+**Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
+range of the block's light, which can be wider than 8 bits hold: a white roof shot at a
+short exposure then lands far above white. Above sRGB 200 the composite compresses a
+pixel's brightest channel with a shoulder, starting at slope 1, that lands the 99.9th
+percentile of the matched samples on white, keeping the hue. It is one monotone curve for
+the whole ortho, so it draws no seam, and it is nothing where no gain passes white.
 
 **Blending.**
 - **Feathering** (`seamBlend: 'feather'`): each image contributes to the cells within

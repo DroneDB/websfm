@@ -30,8 +30,9 @@ import { withMemoryStep, budgetWithin, showRefusal, stepSettings } from '../memo
 import { withoutBudget } from '../../core/memLedger.js'
 
 // The bar's share of the surface when the run textures the mesh too; the texture takes
-// the rest. The two take about as long (an object of 6,000 triangles: 2.2 s and 2.0 s).
-const MESH_TEXTURE_SPLIT = 0.5
+// the rest. The fine solve takes several times the texture (blocks of 77 to 250 photos:
+// 120 to 230 s and 15 to 30 s).
+const MESH_TEXTURE_SPLIT = 0.85
 
 export function createMeshRun({
   activeRegion,
@@ -368,7 +369,12 @@ export function createMeshRun({
     // before worker 0 joins the tiles and colours the mesh (quarry at depth 11, 16 GB
     // budget: the join at 28–32 GB before, 6–9 GB after).
     releaseIdleWorkers({ keep: [0] })
+    // The join, the simplification and the colouring, which the plan made room for.
+    const finish = prep.heldBytes + (prep.finishBytes ?? 0)
+    if (!step.reserve(finish)) throw step.refusal(finish, 'mesh')
     if (prep.share) onProgress?.(1, 1, msg('progress.label.joiningTiles'), 1 - JOIN, 'join')
+    else if (prep.simplifyTo > 0 && results[0].solved?.nTris > prep.simplifyTo)
+      onProgress?.(1, 1, msg('progress.label.simplifying'), 1 - JOIN, stage)
     return workerMeshFinish({ runId, results }, { worker: 0, onLog })
   }
   const onLog = (m, l, c) => log(m, l, c ?? 'Products')

@@ -12,7 +12,7 @@ import { closeSeamSlits } from './meshSeams.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
-import { HEAP32_BYTES, octreeLoad, solverFor } from './meshMemory.js'
+import { finishBytes, HEAP32_BYTES, octreeLoad, solverFor } from './meshMemory.js'
 import {
   TRIM_DENSITY_BACKOFF,
   cutToCore,
@@ -1033,6 +1033,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     tiledForMemory: !!tiling && oneBytes <= cfg.oneSolveBytes,
     heldBytes,
     roomBytes,
+    // After the solves, whose heaps are given up: the join, the simplification, the colours.
+    finishBytes: finishBytes(inCount * cfg.trianglesPerSample, simplifyTo),
   }
 }
 
@@ -1045,6 +1047,8 @@ function simplifySurface(solved, target, onLog) {
   const { mesh, stats } = decimateMesh(
     { nVerts: solved.nVerts, count: solved.nTris, pos: solved.pos, idx: solved.idx },
     { targetTriangles: target },
+    // Its warnings only: the line below says what it did.
+    (line, level, source) => level === 'warn' && onLog(`Mesh: ${line}`, level, source),
   )
   onLog(
     `Mesh: simplified ${solved.nTris.toLocaleString('en')} solved triangles to ${mesh.count.toLocaleString('en')} ` +

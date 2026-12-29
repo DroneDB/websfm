@@ -153,9 +153,12 @@ export function makeMeshOps() {
   // another more than MESH_TUNING.maxSolveTurns times, as `settings.workingBytes` holds them
   // side by side (the simplified mesh keeps its size).
   // What changes the result is said before the solve. `maxSolveBytes`: the most of any
-  // solve, where a larger one ran out of memory against its plan.
-  function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity } = {}) {
+  // solve, where a larger one ran out of memory against its plan. The step also holds the
+  // join, the simplification and the colouring that follow the solves (ctx.finishBytes):
+  // beside the input, or, `together`, beside the solver's heap too, where one worker does all.
+  function prepareWithin(dense, settings, memory64, emit, { maxSolveBytes = Infinity, together = false } = {}) {
     const log = (m, l, c) => emit('log', [m, l, c])
+    const most = (ctx, solve) => (together ? solve + ctx.finishBytes : Math.max(solve, ctx.finishBytes))
     const need = [] // of each depth tried
     const at = (change) => () => {
       const own = {
@@ -167,8 +170,8 @@ export function makeMeshOps() {
         ...change,
       }
       const ctx = prepareMesh(dense, own, log)
-      need.push(ctx.heldBytes + ctx.wholeBytes)
-      return { bytes: ctx.fits ? ctx.heldBytes + ctx.solveBytes : Infinity, ctx }
+      need.push(ctx.heldBytes + most(ctx, ctx.wholeBytes))
+      return { bytes: ctx.fits ? ctx.heldBytes + most(ctx, ctx.solveBytes) : Infinity, ctx }
     }
     const fine = at({})()
     let asked = fine
@@ -192,14 +195,23 @@ export function makeMeshOps() {
       same: [() => asked],
       reduced: lower,
     })
-    // The step's memory, or less: what one heap of this browser holds beside the input.
-    const heapBytes = Math.min(memory64 ? HEAP64_BYTES : HEAP32_BYTES, maxSolveBytes)
-    const available = Math.min(settings.stepBytes ?? Infinity, asked.ctx.heldBytes + heapBytes)
+    const stepBytes = settings.stepBytes ?? Infinity
+    // Whether the solves of the depth asked fit, and only what follows them does not.
+    const { ctx: first } = asked
+    const finishShort =
+      first.fits &&
+      first.heldBytes + first.solveBytes <= stepBytes &&
+      first.heldBytes + most(first, first.solveBytes) > stepBytes
+    // The step's memory, or less: what one solve takes beside the input.
+    const heapBytes = Math.min(memory64 ? HEAP64_BYTES : HEAP32_BYTES, MESH_TUNING.largestSolveBytes, maxSolveBytes)
+    const available = finishShort ? stepBytes : Math.min(stepBytes, first.heldBytes + heapBytes)
     if (!found.ok) throw userError(memoryRefusal('mesh', Math.min(...need), available, 'mesh'))
     const { ctx } = found.plan
     let change = null
-    if (ctx.depth < fine.ctx.depth) change = msg('memory.change.meshDepth', { depth: ctx.depth, asked: fine.ctx.depth })
-    else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
+    if (ctx.depth < fine.ctx.depth) {
+      const why = finishShort ? 'memory.change.meshFinish' : 'memory.change.meshDepth'
+      change = msg(why, { depth: ctx.depth, asked: fine.ctx.depth })
+    } else if (ctx.tiledForMemory || (ctx.tiling && maxSolveBytes < Infinity))
       change = msg('memory.change.meshTiles', { n: ctx.tiling.tiles.length })
     if (change) emit('notice', [memoryNotice('mesh', change, need[0], available)])
     emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + ctx.solveBytes }]) // one solve at a time
@@ -219,7 +231,7 @@ export function makeMeshOps() {
     }
     emit('progress', [0, 1, msg('progress.label.poisson')])
     const t0 = performance.now()
-    const ctx = prepareWithin(dense, settings, !!wasm64, emit)
+    const ctx = prepareWithin(dense, settings, !!wasm64, emit, { together: true })
     const reserveHere = (bytes) => emit('reserve', [{ step: 'mesh', bytes: ctx.heldBytes + bytes }])
     const { solved } = ctx.tiling
       ? { solved: null }
@@ -228,6 +240,7 @@ export function makeMeshOps() {
           lock: input.lock,
         })
     const solver = solved ? () => solved : poissonFor(emit, wasm64, { roomBytes: ctx.roomBytes, reserveHere })
+    reserveHere(ctx.solveBytes + ctx.finishBytes)
     const mesh = solveMesh(dense, ctx, solver, (m, l, c) => emit('log', [m, l, c]))
     emit('log', [
       `Mesh: built ${mesh.nVerts} vertices / ${mesh.count} triangles ` +
@@ -267,8 +280,8 @@ export function makeMeshOps() {
     const share = ctx.tiling ? tileShare(ctx, (m, l, c) => emit('log', [m, l, c])) : null
     runs.clear() // one mesh run at a time; a cancelled one's context goes
     runs.set(runId, { dense, settings, ctx, share, t0 })
-    const { solveBytes, heldBytes, tileThreadBytes } = ctx
-    const plan = { depth: ctx.depth, solveBytes, heldBytes, tileThreadBytes }
+    const { solveBytes, heldBytes, tileThreadBytes, finishBytes, simplifyTo } = ctx
+    const plan = { depth: ctx.depth, solveBytes, heldBytes, tileThreadBytes, finishBytes, simplifyTo }
     if (share) return { result: { ...plan, share }, transfer: [] }
     const task = wholeTask(ctx)
     // The samples' normals are the input's own where nothing was thinned: those stay.

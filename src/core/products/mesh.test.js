@@ -447,6 +447,22 @@ describe('the size of a mesh', () => {
     expect([Math.min(...xs), Math.max(...xs)]).toEqual([expect.closeTo(0, 3), expect.closeTo(side - 1, 3)])
   })
 
+  it('warns where the simplification stops above the limit', () => {
+    // A tetrahedron: no collapse leaves a closed surface of fewer.
+    const tetrahedron = () => ({
+      bytes: encodeMesh(
+        Float32Array.of(0, 0, 0, 9, 0, 0, 0, 9, 0, 0, 0, 9),
+        Uint32Array.of(0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3),
+      ),
+      stats: null,
+    })
+    const lines = []
+    generateMesh(dense, tetrahedron, { mergeCell: 1, maxTriangles: 1 }, (line, level) => lines.push([level, line]))
+    expect(lines.filter(([level]) => level === 'warn').map(([, line]) => line)).toEqual([
+      expect.stringMatching(/^Mesh: .*stopped at 4 of target 1/),
+    ])
+  })
+
   // A noisy object's cloud fills far more leaves than its area says: the cap holds by the
   // leaves filled. A depth set by hand is not touched.
   it.each([

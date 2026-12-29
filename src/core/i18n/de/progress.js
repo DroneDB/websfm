@@ -64,6 +64,7 @@ export default {
     planningFusion: 'Fusion wird geplant…',
     packing: 'Punkte werden gepackt…',
     joiningTiles: 'Kacheln werden zusammengefügt und vereinfacht…',
+    simplifying: 'Oberfläche wird vereinfacht…',
     timingDepth: 'Die Geschwindigkeit von Grafikkarte und Prozessor wird gemessen…',
     timingMaps: 'Es wird gemessen, wie schnell dieser Computer Tiefenkarten rechnet…',
     facePhotos: 'Es wird ermittelt, welche Fotos jede Fläche sehen…',

@@ -267,6 +267,23 @@ describe('Build Mesh over the pool', () => {
     expect(asked).toEqual([true, false, false, false])
   })
 
+  it('names the simplification that follows one solve', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB, finishBytes: GiB, simplifyTo: 100, task })
+    pool.solve = () => ({ solved: { nTris: 200 } })
+    const labels = []
+    await setup().run.generateMesh(budget(12), (_d, _t, label) => labels.push(label?.key))
+    expect(labels).toContain('progress.label.simplifying')
+  })
+
+  it('does not start the join where the step does not hold it', async () => {
+    pool.prepare = () => ({ depth: 9, solveBytes: GiB, heldBytes: GiB, finishBytes: 64 * GiB, share: share(2) })
+    pool.solve = () => ({ part: {} })
+    const { deps, run } = setup()
+    await run.generateMesh(budget(12))
+    expect(pool.calls.filter(([c]) => c === 'finish')).toEqual([])
+    expect(deps.reconStatus.value).toBe('error')
+  })
+
   it('gives the tiles to the join in their order, whichever ends first', async () => {
     pool.prepare = () => ({ depth: 9, solveBytes: 3 * GiB, heldBytes: GiB, share: share(5) })
     pool.solve = async ({ task }) => {

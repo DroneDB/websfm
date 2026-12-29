@@ -37,7 +37,7 @@ const prepare = async (settings, more = {}, ops = makeMeshOps()) => {
     ...more,
   }
   const { result: plan, error } = await ops.meshPrepare([input], { emit }).catch((e) => ({ error: e }))
-  return { plan, error, changes: notices.map((n) => n.change) }
+  return { plan, error, notices, changes: notices.map((n) => n.change) }
 }
 
 describe('the memory plan of a mesh', () => {
@@ -126,6 +126,27 @@ describe('the memory plan of a mesh', () => {
     const { plan, changes } = await prepare({ stepBytes: 4 * GiB, tiles: 'off' })
     expect(plan).toMatchObject({ depth: DEPTH - 1, task: { whole: true } })
     expect(changes).toMatchObject([{ key: 'memory.change.meshDepth', params: { depth: DEPTH - 1, asked: DEPTH } }])
+  })
+
+  // Where the tiles are off, what a solve can have is one heap, not all the step has.
+  it('says what one solve can have, where the step has more', async () => {
+    const more = { depth: DEPTH + 1, minLeafSpacings: 0.1, tiles: 'off' }
+    const { plan, notices } = await prepare({ stepBytes: 16 * GiB, ...more })
+    expect(plan.depth).toBeLessThan(DEPTH + 1)
+    expect(Number.parseFloat(notices[0].available)).toBeLessThanOrEqual(13)
+    expect(Number.parseFloat(notices[0].need)).toBeGreaterThan(Number.parseFloat(notices[0].available))
+  })
+
+  // The join, the simplification and the colouring follow the solves, however small those are.
+  it.each([
+    ['a lower depth, said before the start, where the step does not hold them', 4, 1, 'memory.change.meshFinish'],
+    ['the depth asked where it does', 16, 0, 'memory.change.meshTiles'],
+  ])('plans for what follows the solves: %s', async (_name, gib, lower, said) => {
+    const many = { depth: 0, leafSpacings: 1, maxTriangles: 20e6, trianglesPerSample: 30 }
+    const { plan, changes } = await prepare({ stepBytes: gib * GiB, ...many })
+    expect(plan.depth).toBe(DEPTH - lower)
+    expect(plan.heldBytes + plan.finishBytes).toBeLessThanOrEqual(gib * GiB)
+    expect(changes.map((c) => c.key)).toEqual(gib > 4 && plan.task ? [] : [said])
   })
 
   describe('with nothing that ends the surface at the samples', () => {

@@ -69,6 +69,7 @@ export default {
     planningFusion: 'Planning fusion…',
     packing: 'Packing points…',
     joiningTiles: 'Joining the tiles and simplifying…',
+    simplifying: 'Simplifying the surface…',
     timingDepth: 'Timing the graphics card and the processor…',
     timingMaps: 'Measuring how fast this computer computes depth maps…',
     facePhotos: 'Finding which photos see each face…',

@@ -2524,6 +2524,11 @@ cleanup below is part of the method.
   taken out, so such a solve is planned by that most: in tiles, or at a lower depth. The
   32-bit build solves what surely fits its 4 GiB (and 2²⁷ entries), the Memory64 build the
   rest.
+- **Memory of what follows the solves** (`finishBytes`, `meshMemory.js`): joining the tiles,
+  closing their seams, simplifying and colouring take about 180 B per solved triangle and 420 B
+  per triangle of the mesh (measured: 1.4 GiB for 2.9 M solved triangles kept as 2.9 M). The
+  step holds that beside the input after the solver workers are ended; where it does not at the
+  depth asked, the surface is solved at a lower depth, said before the start.
 - **Tiles** (`tiles: auto`, `core/products/meshTiles.js`): a scene whose solve takes more than
   12 GiB (4 GiB without Memory64), or more than the memory budget has free beside the open
   project, is solved in tiles on a 2-D grid over its two longest axes, each planned to at most

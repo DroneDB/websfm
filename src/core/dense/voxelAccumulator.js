@@ -144,6 +144,10 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
   const maps = [], // the maps of endMap, and the slots there were when each ended
     mapEnds = []
   let removed = 0 // cells zeroed by filterIsolated (WS4); excluded from count + finalize
+  // A cell's count, cnt, holds its pixels and, in its top bit, whether one of them was
+  // measured (not filled from a plane: `add`'s `filled`). 0 is still an empty or removed cell.
+  const MEASURED = 0x80000000
+  const count = (s) => cnt[s] & (MEASURED - 1)
   // Open-addressing index (linear probing): table[i] = slot, −1 = empty. Power-of-two
   // size, load kept ≤ ½.
   let tsize = 1
@@ -292,7 +296,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     }
     const drop = []
     for (let s = 0; s < n; s++) {
-      if (cnt[s] === 0 || cnt[s] > maxSupport || (within && !inRange(s, within))) continue
+      if (cnt[s] === 0 || count(s) > maxSupport || (within && !inRange(s, within))) continue
       const [x, y, z] = gcell(s)
       let neigh = -1 // itself
       search: for (let dx = -radius; dx <= radius; dx++)
@@ -312,7 +316,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     // Normals (nx,ny,nz) are optional (world-space, unit) — omitted callers still
     // get the exact same cells/averages for the 6-float wire format. `px`: the pixel the
     // point comes from, kept for a cell it opens (`firstPixels`).
-    add(x, y, z, r, g, b, nx_ = 0, ny_ = 0, nz_ = 0, px = 0) {
+    add(x, y, z, r, g, b, nx_ = 0, ny_ = 0, nz_ = 0, px = 0, filled = false) {
       const dix = Math.floor(x * inv) - bx
       const diy = Math.floor(y * inv) - by
       const diz = Math.floor(z * inv) - bz
@@ -351,6 +355,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
       sny[s] += ny_
       snz[s] += nz_
       cnt[s]++
+      if (!filled) cnt[s] |= MEASURED
     },
     // The points of map `map` are all in: the cells opened since the last call are its.
     endMap(map) {
@@ -386,22 +391,23 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     // rest still count as neighbours.
     // `group` g > 1 judges on cells g times as large: the occupied cells in the (2·radius+1)³
     // block of g-cells around a cell's own (origin-anchored, so slabs agree), less itself.
-    // Fusion passes its sample step: pixels sampled every g px land about g cells apart, so
-    // the one-cell neighbourhood of a real surface cell is mostly empty and the plain test
-    // drops it. g = 1 is the plain test. A slab needs a halo of (radius + 1)·g − 1 cells.
+    // Fusion passes how far apart its samples land, in cells (fusionPlan.js isoGroup; not a
+    // whole number where the cell is finer than a ground sample): the one-cell neighbourhood of
+    // a real surface cell is then mostly empty and the plain test drops it. g = 1 is the plain
+    // test. A slab needs a halo of ⌈(radius + 1)·g⌉ − 1 cells.
     filterIsolated({ radius = 1, minNeighbors = 2, maxSupport = 2, within = null, group = 1 } = {}) {
-      if (group > 1) return filterIsolatedGrouped({ radius, minNeighbors, maxSupport, within, g: Math.round(group) })
+      if (group > 1) return filterIsolatedGrouped({ radius, minNeighbors, maxSupport, within, g: group })
       const drop = []
       for (let s = 0; s < n; s++) {
         const key = keyOf[s]
-        if (key < 0 || cnt[s] === 0 || cnt[s] > maxSupport || (within && !inRange(s, within))) continue
+        if (key < 0 || cnt[s] === 0 || count(s) > maxSupport || (within && !inRange(s, within))) continue
         const diz = key % nz
         const diy = Math.floor(key / nz) % ny
         const dix = Math.floor(key / (nz * ny))
         if (neighbours(dix, diy, diz, radius, minNeighbors) < minNeighbors) drop.push(s)
       }
       for (const [key, s] of overflow) {
-        if (cnt[s] === 0 || cnt[s] > maxSupport || (within && !inRange(s, within))) continue
+        if (cnt[s] === 0 || count(s) > maxSupport || (within && !inRange(s, within))) continue
         const [dix, diy, diz] = key.split(',').map(Number)
         if (neighbours(dix, diy, diz, radius, minNeighbors) < minNeighbors) drop.push(s)
       }
@@ -432,7 +438,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     // finalizeNormals give. The index goes first; the per-cell sums are one memory, so
     // the cloud sits beside them while it is written (60 + 27 B a cell:
     // memBudget.js DENSIFY_CELL_BYTES). The accumulator is spent afterwards.
-    // Returns { count, pos, col, nrm, degenerate }. `shared`: the arrays in shared memory
+    // Returns { count, pos, col, nrm, degenerate }, and `syn` with `marks`. `shared`: the arrays in shared memory
     // whatever their size (core/bigArray.js sharedArrays) — a slab of a tiled run, which the
     // page joins: plain slabs held the tab's buffer pool while K workers fused beside them.
     // The cells come in the order they were opened. With `sections` ({ axis, first, cuts }:
@@ -441,7 +447,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
     // result then has `sections` { first, counts (cells per section) } and, with
     // `firstPixels`, what joins a section cut over several slabs (cloudParts.js): `px`, each
     // cell's first pixel, `maps`, and `ends`, per section the cells up to the end of each map.
-    finalizeCloud({ shared = false, sections = null } = {}) {
+    finalizeCloud({ shared = false, sections = null, marks = false } = {}) {
       const m = n - removed
       table = null
       const cuts = sections?.cuts ?? []
@@ -460,10 +466,11 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
       } else counts[0] = m
       const starts = next.slice()
       const make = shared ? sharedArrays : shareableArrays
-      const [pos, col, nrm, px] = make([
+      const [pos, col, nrm, syn, px] = make([
         [Float32Array, 3 * m],
         [Uint8Array, 3 * m],
         [Float32Array, 3 * m],
+        [Uint8Array, marks ? m : 0],
         ...(first ? [[Uint32Array, m]] : []),
       ])
       const ends = first ? new Float64Array(nSec * maps.length) : null
@@ -475,7 +482,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
         if (s >= n || cnt[s] === 0) continue
         const at = next[nSec > 1 ? sectionOf(s) : 0]++
         const o = 3 * at,
-          w = 1 / cnt[s]
+          w = 1 / count(s)
         pos[o] = sx[s] * w
         pos[o + 1] = sy[s] * w
         pos[o + 2] = sz[s] * w
@@ -496,6 +503,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
           nrm[o + 2] = 1
           degenerate++
         }
+        if (marks) syn[at] = cnt[s] & MEASURED ? 0 : 1
         if (first) px[at] = first[s]
       }
       overflow.clear()
@@ -505,6 +513,8 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
         pos,
         col,
         nrm,
+        // 1 for a point that no measured pixel fell into: only pixels filled from a plane.
+        ...(marks && { syn }),
         degenerate,
         ...(sections && {
           sections: { first: sections.first, counts, ...(px && { px, maps: Int32Array.from(maps), ends }) },
@@ -519,7 +529,7 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
       let o = 0
       for (let s = 0; s < n; s++) {
         if (cnt[s] === 0) continue
-        const k = 1 / cnt[s]
+        const k = 1 / count(s)
         out[o] = sx[s] * k
         out[o + 1] = sy[s] * k
         out[o + 2] = sz[s] * k
@@ -528,6 +538,14 @@ export function createVoxelAccumulator(cellSize, bounds, { capacity = 1024, firs
         out[o + 5] = Math.round(sb[s] * k)
         o += 6
       }
+      return out
+    },
+    // 1 for a cell that no measured point fell into (`add`'s `filled`), in the order of
+    // finalizeFlat.
+    finalizeMarks() {
+      const out = shareableArray(Uint8Array, n - removed)
+      let o = 0
+      for (let s = 0; s < n; s++) if (cnt[s] !== 0) out[o++] = cnt[s] & MEASURED ? 0 : 1
       return out
     },
     // Averaged, renormalized world-space normals as a flat Float32Array(3N) — the

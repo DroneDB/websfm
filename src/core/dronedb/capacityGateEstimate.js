@@ -36,12 +36,12 @@ export function createRunEstimate() {
     },
 
     /** → the seconds left to the orthophoto, or null when there is nothing to say. */
-    report({ done, fraction, now }) {
+    report({ done, fraction, phase, now }) {
       if (!run) return null
       if (run.step === 'depth') {
         // Measured from the first progress on, so that starting the workers is not counted
-        // as the speed of a map.
-        if (fraction > 0 && !run.anchor) run.anchor = { fraction, at: now }
+        // as the speed of a map. A run that only fills the kept maps ('fill') computes none.
+        if (fraction > 0 && !run.anchor && phase !== 'fill') run.anchor = { fraction, at: now }
         const { anchor } = run
         if (!anchor || done < 1 || !(fraction > anchor.fraction) || !(now > anchor.at)) return null
         const seconds = (now - anchor.at) / 1000 / (fraction - anchor.fraction)

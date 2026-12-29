@@ -186,6 +186,26 @@ describe('voxelDownsample', () => {
     )
   })
 
+  // Two points in the first cell and one in the second: `synthetic` alone does not stop the
+  // averaging, a cell is synthetic when all its points are, and no mark leaves no attribute.
+  it.each([
+    ['a cell with a measured point is measured', [1, 0, 1], [0, 1]],
+    ['a cell of synthetic points is synthetic', [1, 1, 0], [1, 0]],
+    ['no point is synthetic', [0, 0, 0], undefined],
+  ])('averages a cloud whose only attribute is `synthetic`: %s', (_name, marks, expected) => {
+    const cloud = {
+      ...makeCloud([
+        [0, 0, 0],
+        [0.2, 0, 0],
+        [10, 0, 0],
+      ]),
+      attributes: { synthetic: Uint8Array.from(marks) },
+    }
+    const out = voxelDownsample(cloud, { cell: 1 })
+    expect(out.pos[0]).toBeCloseTo(0.1, 5)
+    expect(out.attributes?.synthetic && [...out.attributes.synthetic]).toEqual(expected)
+  })
+
   it('collapses coincident points into one averaged point', () => {
     const cloud = makeCloud([
       [0, 0, 0],
@@ -372,6 +392,18 @@ describe('mergeClouds', () => {
     expect(mergeClouds([a, b]).nrm).toBeUndefined()
     const c = makeCloud([[1, 1, 1]], { nrm: [[0, 1, 0]] })
     expect(mergeClouds([a, c]).nrm).toBeInstanceOf(Float32Array)
+  })
+
+  it('counts the points of a cloud without `synthetic` as measured', () => {
+    const marked = { ...makeCloud([[0, 0, 0]]), attributes: { synthetic: Uint8Array.of(1) } }
+    const plain = makeCloud([[1, 1, 1]])
+    for (const list of [
+      [marked, plain],
+      [plain, marked],
+    ]) {
+      const out = mergeClouds(list)
+      expect([...out.attributes.synthetic]).toEqual(list.map((c) => (c === marked ? 1 : 0)))
+    }
   })
 
   it('dedupes the overlap seam when a cell is given', () => {

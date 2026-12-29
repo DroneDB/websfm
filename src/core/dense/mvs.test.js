@@ -4,6 +4,8 @@ import {
   filterDepthMapChunked,
   depthMapForImage,
   qualityToMaxDim,
+  fusionCellGsd,
+  mapsAtMediumOrBelow,
   holdToTextureLimit,
   fitDepthQuality,
   autoBestK,
@@ -13,6 +15,7 @@ import {
   mergePointsSpatial,
   createVoxelAccumulator,
   filterDepthMapsGeometric,
+  emptyFilterTotals,
   filterCandidates,
   geomFilterLoopShare,
   filterDepthMapsGeometricStreamed,
@@ -256,6 +259,17 @@ describe('quality presets & derived params (Step 3)', () => {
     expect(holdToTextureLimit(20000, 8000, 16384)).toEqual({ maxDim: 20000, held: false })
     // No limit known (a CPU run): unchanged.
     expect(holdToTextureLimit(20000, 33048, null)).toEqual({ maxDim: 20000, held: false })
+  })
+
+  // Of photos 8,000 px long; `long`: the depth maps' long side.
+  it.each([
+    ['maps at Medium of an aerial project', 2000, 'aerial', Math.SQRT1_2],
+    ['maps below Medium, of no stated scene', 1000, null, Math.SQRT1_2],
+    ['maps between Medium and High', 2800, 'aerial', 1],
+    ['an object capture', 2000, 'object', 1],
+  ])('the automatic merge cell in ground samples: %s', (_, long, sceneType, cell) => {
+    const coarseMaps = mapsAtMediumOrBelow([{ width: long, height: long * 0.75 }], 8000)
+    expect(fusionCellGsd({ coarseMaps, sceneType })).toBe(cell)
   })
 
   it('qualityToMaxDim scales the native long side by the preset fraction', () => {
@@ -1003,6 +1017,94 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       expect(maps[0].depth[at(12, 16)]).toBe(0)
     })
 
+    for (const byView of [false, true])
+      it(`drops what two photos agree on apart from surer ground${byView ? ' (one view at a time)' : ''}`, () => {
+        const maps = row()
+        // A patch at 0.9 of the depth in the columns of a that b alone sees (a's pixel u is
+        // b's u - 10 / depth), 10 % off the plane around it.
+        for (let v = 10; v < 20; v++)
+          for (let u = 14; u < 21; u++) {
+            maps[0].depth[at(u, v)] = 0.9
+            maps[1].depth[at(u - 11, v)] = 0.9
+          }
+        const s = filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false, byView }, () => {})
+        expect(maps[0].depth[at(17, 14)]).toBe(0)
+        expect(maps[0].filterStats.unconnected).toBeGreaterThan(0)
+        expect(s.unconnected).toBeGreaterThanOrEqual(maps[0].filterStats.unconnected)
+        // The plane's two-photo ground around it connects to what three photos see.
+        expect(maps[0].depth[at(12, 25)]).toBe(1)
+      })
+
+    // A roof 10 % nearer than the ground, which b alone sees beside a: a true surface of its
+    // own, which the connection cannot tell from a patch in the air.
+    const roofed = () => {
+      const maps = row()
+      for (let v = 10; v < 20; v++)
+        for (let u = 14; u < 21; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      return maps
+    }
+
+    it.each([
+      ['all', 0.9, 1],
+      ['joined', 0, 1],
+      ['none', 0, 0],
+      [undefined, 0, 1],
+    ])('set to %s, keeps %s of a separate roof and %s of the ground two photos see', (twoPhotoDepths, roof, ground) => {
+      const maps = roofed()
+      filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false, twoPhotoDepths }, () => {})
+      expect(maps[0].depth[at(17, 14)]).toBeCloseTo(roof)
+      expect(maps[0].depth[at(12, 25)]).toBe(ground)
+    })
+
+    it('leaves the connection off where three views are asked for', () => {
+      // Four photos: a's columns that one other photo sees lie apart from those that three
+      // see, behind columns that exactly two see, which three consistent views drop.
+      const maps = [0, -0.1, -0.2, -0.24].map((x, i) => mkPlane('abcd'[i], x))
+      filterDepthMapsGeometric(maps, { minConsistent: 3, cull: false }, () => {})
+      expect(maps[0].depth[at(12, 16)]).toBe(1)
+      expect(maps[0].depth[at(23, 16)]).toBe(0)
+      expect(maps[0].filterStats.unconnected).toBe(0)
+    })
+
+    it('leaves a map two photos mostly cover as it is, says so, and the cloud still needs its partner', () => {
+      // Four photos in a row; a has depths where three see in two columns only, so it is left
+      // as it is, b is not. Both hold a patch that the two of them alone see, apart from the
+      // plane: a keeps it, b drops it.
+      const maps = [0, -0.1, -0.2, -0.3].map((x, i) => mkPlane('abcd'[i], x))
+      for (let v = 0; v < H; v++) for (let u = 22; u < W; u++) maps[0].depth[at(u, v)] = 0
+      for (let v = 10; v < 20; v++)
+        for (let u = 13; u < 18; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      const lines = []
+      const totals = filterDepthMapsGeometric(maps, { minConsistent: 2, cull: false }, (line) => lines.push(line))
+      expect(totals.spared).toBeGreaterThan(0)
+      expect(lines.filter((line) => line.includes('every depth two photos agree on'))).toHaveLength(1)
+      expect(maps[0].depth[at(15, 14)]).toBeCloseTo(0.9)
+      expect(maps[1].depth[at(4, 14)]).toBe(0)
+      const cloud = fuseDepthMaps(maps, { removeIsolated: false })
+      expect(cloud.length).toBeGreaterThan(0)
+      for (let i = 2; i < cloud.length; i += 6) expect(Math.abs(cloud[i] - 0.9)).toBeGreaterThan(0.02)
+    })
+
+    it('keeps two-photo ground in a map that two photos mostly cover', () => {
+      const maps = row()
+      // c looks further on: three photos see the last column of a alone.
+      maps[2].t = [-0.31, 0, 0]
+      for (let v = 10; v < 20; v++)
+        for (let u = 14; u < 21; u++) {
+          maps[0].depth[at(u, v)] = 0.9
+          maps[1].depth[at(u - 11, v)] = 0.9
+        }
+      run(maps, true)
+      expect(maps[0].filterStats.unconnected).toBe(0)
+      expect(maps[0].depth[at(17, 14)]).toBeCloseTo(0.9)
+    })
+
     it('turned off, drops the two-photo ground as before', () => {
       const maps = row()
       run(maps, false)
@@ -1175,7 +1277,8 @@ describe('filterDepthMapsGeometric (cross-view consistency)', () => {
       [5, 6, 7, 8, 9, 10],
       [11, 12, 13, 14, 15, 16, 17],
     ]
-    const merged = { considered: 0, kept: 0, lowNcc: 0, inconsistent: 0, lowParallax: 0, freeSpace: 0, clampedMaps: 0 }
+    // Zeroed as the store zeroes them.
+    const merged = emptyFilterTotals()
     for (const refs of chunks) {
       const p = await filterDepthMapsGeometricStreamed(
         metas,
@@ -1586,6 +1689,7 @@ describe('user-facing numeric options (engine-boundary sanitizing)', () => {
       maxGeomCost: DEPTHMAP_DEFAULTS.maxGeomCost,
       minConsistent: 2, // blank = auto; an unknown scene type gets the aerial value
       minGeomAngleDeg: DEPTHMAP_DEFAULTS.minGeomAngleDeg,
+      twoPhotoDepths: DEPTHMAP_DEFAULTS.twoPhotoDepths,
     }
     expect(filterSettings(blank)).toEqual(want)
     expect(filterSettings({ ...blank, sceneType: 'object' }).minConsistent).toBe(1)

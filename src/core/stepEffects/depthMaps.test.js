@@ -39,6 +39,14 @@ describe('depthMapEffects', () => {
     expect(off.crossView.long).toMatch(/^Off/)
   })
 
+  it('says what becomes of ground two photos see and of clipped surfaces, as they are set', () => {
+    const line = (s) => depthMapEffects({ ...DEPTHMAP_DEFAULTS, ...s }, project).crossView.long
+    expect(line({})).toMatch(/next to ground that more photos confirm.*filled/)
+    expect(line({ twoPhotoDepths: 'all' })).not.toMatch(/next to ground/)
+    expect(line({ twoPhotoDepths: 'none' })).toMatch(/only two photos see is dropped/)
+    expect(line({ flatFill: false })).not.toMatch(/filled/)
+  })
+
   it('names the view selection of the method the run takes, chosen by itself or not', () => {
     const patchMatch = (s, method) => depthMapEffects(s, { ...project, method }).patchMatch.long
     expect(patchMatch(DEPTHMAP_DEFAULTS, 'full')).toMatch(/Full method \(auto, on the GPU\)/)

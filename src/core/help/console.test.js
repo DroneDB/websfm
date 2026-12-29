@@ -319,7 +319,9 @@ describe('set', () => {
       'depth.priorMaxCost',
       'depth.priorIterations',
       'depth.windowStep',
+      'depth.flatFill',
       'depth.minAngleDeg',
+      'depth.twoPhotoDepths',
     ])
     expect(parseTuningKey('depth.windowStep')).toMatchObject({ group: 'depth', path: ['windowStep'], def: 1 })
     // Read straight from tuning.js by the fusion, or under another name: refused, not ignored.
@@ -347,6 +349,8 @@ describe('set', () => {
     const fusion = readFileSync(new URL('../dense/fusionPlan.js', import.meta.url), 'utf8')
     for (const group of ['depth', 'fuse'])
       for (const k of TUNING_GROUPS[group].keys) {
+        // A switch or a choice has no range.
+        if (typeof TUNING_GROUPS[group].defaults[k] !== 'number') continue
         const range = TUNING_RANGES[`${group}.${k}`]
         expect(range, k).toBeTruthy()
         expect(rangeError(TUNING_GROUPS[group].defaults[k], range), k).toBeNull()
@@ -359,7 +363,12 @@ describe('set', () => {
     // backends; the worker hands it on (workers/ops/dense.js); the store merges the flags
     // into the settings before the journal and the kept maps' key. Any side changing fails.
     const core = readFileSync(new URL('../dense/depthMap.js', import.meta.url), 'utf8')
-    for (const k of TUNING_GROUPS.depth.keys)
+    // The two that are also the dialog's are read where the dialog's own values are.
+    const fill = readFileSync(new URL('../dense/flatFill.js', import.meta.url), 'utf8')
+    expect(fill).toMatch(/boolOpt\(settings\.flatFill\b/)
+    const filter = readFileSync(new URL('../dense/geomFilter.js', import.meta.url), 'utf8')
+    expect(filter).toMatch(/settings\.twoPhotoDepths\b/)
+    for (const k of TUNING_GROUPS.depth.keys.filter((key) => !['flatFill', 'twoPhotoDepths'].includes(key)))
       expect(core, k).toMatch(new RegExp(`numOpt\\(settings\\.${k}, DENSE_TUNING\\.${k}\\b`))
     const worker = readFileSync(new URL('../../workers/ops/dense.js', import.meta.url), 'utf8')
     for (const k of ['bilateralSigmaColor', 'windowStep', 'priorMaxCost', 'priorIterations'])

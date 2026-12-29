@@ -6,7 +6,7 @@ import { filterDepthMapChunked } from '../../core/dense/mvs.js'
 import { isOct, encodeOctNormals } from '../../core/dense/octNormals.js'
 import { FISHEYE_DENSE_MAX_DEG } from '../../core/products/undistort.js'
 import { costStats } from '../../core/dense/costStats.js'
-import { serializeDepthMap } from '../../core/dense/depthMapCodec.js'
+import { serializeDepthMap, FILLED_COST } from '../../core/dense/depthMapCodec.js'
 import { rgbFromChannel, rgbFromRgba, depthToPng } from './depthRasters.js'
 import { sharedArrays, transferList } from '../../core/bigArray.js'
 
@@ -67,6 +67,9 @@ export async function finishDepthMap(
         dm.depth[k] = 0
         culled++
       }
+      // The value that says a pixel was filled and not matched (flatFill.js): one step past it
+      // for a matched cost that is exactly it.
+      if (dm.cost[k] === FILLED_COST) dm.cost[k] = FILLED_COST + 2 ** -24
     }
     if (culled)
       emit('log', [`Depth maps: ${img.name} — invalidated ${culled} no-measurement px (cost≈2.0)`, 'debug', 'Dense'])

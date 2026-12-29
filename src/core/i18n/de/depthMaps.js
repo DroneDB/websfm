@@ -66,6 +66,17 @@ export default {
       label: 'Konsistenz zwischen Ansichten',
       hint: 'Behält nur Pixel, deren Tiefe andere Ansichten unabhängig bestätigen. Entfernt Himmel und Vegetation, die kein photometrischer Filter erkennt.',
     },
+    flatFill: {
+      label: 'Überbelichtete Flächen füllen',
+      hint: 'Ein bis zum Weiß überbelichtetes Dach oder ein solcher Weg hat keine Tiefe. Die Fläche erhält die Ebene, auf der die Tiefen ringsum liegen; ihre Punkte werden in der Wolke als synthetisch markiert.',
+    },
+    twoPhotoDepths: {
+      label: 'Boden, den zwei Fotos sehen',
+      hint: 'Wo nur ein weiteres Foto einen Punkt sieht, ist dessen Übereinstimmung der einzige Beleg. „Wo verbunden“ behält solchen Boden nur neben Boden, den mehr Fotos bestätigen.',
+      all: 'Alles behalten',
+      joined: 'Wo verbunden',
+      none: 'Nichts',
+    },
     maxGeomCost: {
       label: 'Übereinstimmungstoleranz',
       hint: 'Wie genau die eigene Tiefe einer anderen Ansicht zu diesem Pixel zurückführen muss. Kleiner = strenger.',
@@ -84,6 +95,11 @@ export default {
     },
   },
   notice: {
+    fillLeftOut: {
+      title: 'Die Tiefenkarten wurden ohne Füllung gespeichert',
+      message:
+        '„Überbelichtete Flächen füllen“ passte nicht in den Arbeitsspeicher dieses Computers oder schlug fehl und wurde ausgelassen; das Protokoll nennt den Grund. Der nächste Lauf der Tiefenkarten versucht es erneut, mit den Karten wie sie sind.',
+    },
     start: 'Starten',
     cpu: {
       title: 'Die Tiefenkarten werden auf dem Prozessor gerechnet',
@@ -118,7 +134,7 @@ export default {
   keep: {
     off: 'Aus: Jede Tiefenkarte wird neu gerechnet.',
     none: 'Keine gespeicherte Tiefenkarte kann behalten werden (noch keine, oder ihre Kameras oder Einstellungen haben sich geändert): Alle {n, number} werden gerechnet.',
-    all: '{n, plural, one {Die gespeicherte Tiefenkarte wird} other {Alle # gespeicherten Tiefenkarten werden}} behalten: Kameras und Einstellungen sind unverändert, also wird nichts gerechnet.',
+    all: '{n, plural, one {Die gespeicherte Tiefenkarte wird} other {Alle # gespeicherten Tiefenkarten werden}} behalten: Kameras und Einstellungen sind unverändert, also wird keine Tiefenkarte neu gerechnet.',
     some:
       '{kept, number} von {n, plural, one {# Tiefenkarte} other {# Tiefenkarten}} werden behalten (Kamera und Einstellungen unverändert); ' +
       '{computed, plural, one {# Karte wird} other {# Karten werden}} gerechnet, und die Prüfung zwischen Ansichten läuft über alle.',
@@ -149,11 +165,13 @@ export default {
     },
     autoViews: ' (auto für {scene, select, object {eine Objektaufnahme} other {ein Luftbild- / Kartierungsprojekt}})',
     angle: ', unter mindestens {deg, number}° gesehen,',
-    twoPhoto: ' Wo nur zwei Fotos den Boden sehen, reicht das andere.',
+    twoPhoto:
+      '{mode, select, all { Wo nur zwei Fotos den Boden sehen, reicht das andere.} joined { Wo nur zwei Fotos den Boden sehen, reicht das andere neben Boden, den mehr Fotos bestätigen.} none { Boden, den nur zwei Fotos sehen, wird verworfen.} other {}}',
+    fill: ' Überbelichtete Flächen ohne Tiefe werden danach aus den Tiefen ringsum gefüllt.',
     crossView: {
       on:
         'Ein Pixel bleibt nur, wenn mindestens {views, plural, one {# andere Ansicht{auto}} other {# andere Ansichten{auto}}} seine Tiefe auf ' +
-        '{cost, number} px{angle} bestätigen und sein Match eine NCC von {ncc, number} oder mehr erreicht.{twoPhoto} Läuft, sobald alle Karten vorliegen.',
+        '{cost, number} px{angle} bestätigen und sein Match eine NCC von {ncc, number} oder mehr erreicht.{twoPhoto}{fill} Läuft, sobald alle Karten vorliegen.',
       off: 'Aus: Kein Pixel wird gegen andere Ansichten geprüft, sodass Sprenkel von Himmel und Vegetation in die dichte Punktwolke gelangen.',
     },
   },

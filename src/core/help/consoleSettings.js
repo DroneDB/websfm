@@ -91,7 +91,18 @@ export const TUNING_GROUPS = {
     // maps again. Fusion's knobs are the `fuse` group's; the rest of DENSE_TUNING is read
     // straight from tuning.js (the filter, the GPU timing) or under another name
     // (geomMaxPx is the pass's geomMax).
-    keys: ['coarseLong', 'bilateralSigmaColor', 'windowStep', 'minAngleDeg', 'priorMaxCost', 'priorIterations'],
+    keys: [
+      'coarseLong',
+      'bilateralSigmaColor',
+      'windowStep',
+      'minAngleDeg',
+      'priorMaxCost',
+      'priorIterations',
+      // Read by flatFill.js (flatFillOn) and geomFilter.js (filterSettings); also the
+      // dialog's settings.
+      'flatFill',
+      'twoPhotoDepths',
+    ],
   },
   fuse: {
     defaults: DENSE_TUNING,
@@ -112,6 +123,7 @@ export const TUNING_GROUPS = {
       'isolatedMaxSupport',
       'fuseAutoCellMax',
       'fuseAutoStepMax',
+      'fuseCellMediumGsd',
     ],
   },
   memory: {
@@ -143,6 +155,7 @@ export const TUNING_CHOICES = {
   'detect.siftCapRule': ['coarse-first', 'response'], // core/features/keypointCap.js
   'sfm.baPreFilterLoss': ['huber', 'cauchy', 'geman-mcclure'], // bundleSession.js
   'sfm.trackStore': ['typed', 'map'], // singleModel.js
+  'depth.twoPhotoDepths': ['all', 'joined', 'none'], // geomFilter.js TWO_PHOTO_DEPTHS
   'sfm.baSolver.direct': [true, false, 'implicit'], // reconstruction.js solver options
   'match.bridgeVerifier': ['ransac', 'magsac'], // features/verify.js
   // stores/stepDecision.js, one for each step it decides.

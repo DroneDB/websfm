@@ -1,11 +1,12 @@
+import { msg } from '../i18n/msg.js'
 import { setBigArrayCaps } from '../bigArray.js'
 import { DENSIFY_CELL_BYTES, formatBytes, maxFusionTileCells } from './memBudget.js'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { fuseDepthMaps, fuseDepthMapsStreamed, finishFusion, mergeFusionCounters } from './mvs.js'
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../products/ortho.js'
 import { resampleSurface, resampledGeometry } from '../products/surface.js'
 import { orthoStats } from '../eval/orthoStats.js'
-import { serializeDepthMap, decodePlane } from './depthMapCodec.js'
+import { serializeDepthMap, decodePlane, FILLED_COST } from './depthMapCodec.js'
 import {
   readDepthFiles,
   readDepthPlanes,
@@ -16,7 +17,7 @@ import {
   cropMapPlanes,
 } from './depthFileReader.js'
 import { fusionPrepassSteps, planReadBytes } from './fusionPlan.js'
-import { checkBands } from './fusion.js'
+import { checkBands, comparisonView } from './fusion.js'
 import { joinCloudParts } from './cloudParts.js'
 import { pixelReach, pixelUnprojector } from './denseGeometry.js'
 import { createVoxelAccumulator } from './voxelAccumulator.js'
@@ -867,6 +868,79 @@ describe('bounded map loading', () => {
     )
     expect(refused.refused.maxCloudPoints).toBe(cells - 1)
   })
+  it('merges at the finer cell asked for, and where that does not fit gives the cloud of one ground sample', () => {
+    const ms = maps()
+    const one = fuseDepthMaps(ms, {})
+    const fine = fuseDepthMaps(ms, { coarseMaps: true })
+    expect(fine.summary.mergeCell).toBeCloseTo(one.summary.mergeCell * Math.SQRT1_2, 12)
+    expect(fine.length).toBeGreaterThan(one.length)
+    // Room for the cells of one ground sample and no more.
+    const { cells } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused
+    const notices = []
+    const held = fuseDepthMaps(ms, { coarseMaps: true, limits: { cloudPoints: cells } }, () => {}, {
+      onNotice: (n) => notices.push(n),
+    })
+    expect(held.summary.mergeCell).toBe(one.summary.mergeCell)
+    expect(rows(held)).toEqual(rows(one))
+    expect(notices.map((n) => n.change)).toEqual([msg('memory.change.fusionCell', { scale: '1.00', asked: '0.71' })])
+  })
+
+  it('judges a lone point on ground samples, not on cells finer than the samples land', () => {
+    const ms = maps()
+    // Cells a quarter of a ground sample: the pixels of a surface land four cells apart.
+    const fine = { coarseMaps: true, fuseCellMediumGsd: 0.25 }
+    const all = fuseDepthMaps(ms, { ...fine, removeIsolated: false })
+    const cleaned = fuseDepthMaps(ms, fine)
+    expect(cleaned.length).toBeGreaterThan(0.95 * all.length)
+  })
+
+  it('marks the points that only filled pixels fell into, the same in slabs', () => {
+    // The left half of every map filled from a plane, not matched.
+    const ms = maps().map((m) => ({ ...m, cost: m.cost.map((c, i) => (i % 32 < 16 ? FILLED_COST : c)) }))
+    const one = fuseDepthMaps(ms, {})
+    const marked = one.syn.reduce((n, x) => n + x, 0)
+    expect(marked).toBeGreaterThan(0)
+    expect(marked).toBeLessThan(one.syn.length)
+    const budget = slabBudget(fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused, 3)
+    const split = fuseDepthMaps(ms, { memBudgetBytes: budget, autoStep: false })
+    expect(split.summary.slabs).toBeGreaterThan(1)
+    const marks = (out) => Array.from(out.syn, (mark, i) => `${out.subarray(6 * i, 6 * i + 3)},${mark}`).sort()
+    expect(rows(split)).toEqual(rows(one))
+    expect(marks(split)).toEqual(marks(one))
+    // No fill in the maps, no marks in the cloud.
+    expect(fuseDepthMaps(maps(), {}).syn).toBeUndefined()
+  })
+
+  it('takes no filled pixel as agreement, and asks none of a filled pixel', async () => {
+    const [measured, other] = maps()
+    const filled = (m) => ({ ...m, cost: m.cost.map(() => FILLED_COST) })
+    // The maps stand close together: no parallax is asked, so that agreement alone decides.
+    const opts = { minViews: 1, minTriAngleDeg: 0, removeIsolated: false }
+    // Beside a filled map, the measured one has nothing that agrees with it.
+    const ms = [measured, filled(other)]
+    const fused = fuseDepthMaps(ms, opts)
+    expect(fused.syn.length).toBeGreaterThan(0)
+    expect(fused.syn.every((mark) => mark === 1)).toBe(true)
+    const entries = files(ms)
+    const streamed = await fuseDepthMapsStreamed(entries, (i) => readDepthFiles(entries[i]), opts)
+    expect([...streamed]).toEqual([...fused])
+    expect([...streamed.syn]).toEqual([...fused.syn])
+    // And filled pixels stand where nothing measured agrees with them.
+    expect(fuseDepthMaps(ms.map(filled), opts).length).toBeGreaterThan(0)
+  })
+
+  it('compares with a filled map by its camera and measured depths alone, with no second plane in memory', () => {
+    const [measured, other] = maps()
+    const filled = { ...other, cost: other.cost.map((c, i) => (i % 2 ? FILLED_COST : c)) }
+    const view = comparisonView(filled)
+    expect(['cost', 'rgb', 'normals'].filter((key) => key in view)).toEqual([])
+    expect([view.depth[1], view.depth[2]]).toEqual([0, filled.depth[2]])
+    const copied = vi.spyOn(Float32Array.prototype, 'slice')
+    fuseDepthMaps([measured, filled], { minViews: 1, minTriAngleDeg: 0 })
+    expect(copied.mock.contexts).not.toContain(filled.depth)
+    copied.mockRestore()
+  })
+
   it('refuses when even the cloud itself does not fit', () => {
     const ms = maps()
     const { cells } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused

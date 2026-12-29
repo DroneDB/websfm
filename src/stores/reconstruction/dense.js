@@ -69,6 +69,7 @@ export function createDense({
       images,
       imagesStore,
       isPersisting,
+      loadDepthIndexIntoMeta,
       log,
       mainSparseCloud,
       persistDepthMaps,

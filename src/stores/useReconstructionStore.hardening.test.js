@@ -19,6 +19,8 @@ import { isSharedArray } from '../core/bigArray.js'
 import { packReconstructionResult } from '../core/sfm/resultCodec.js'
 import { SparsePoints } from '../core/sfm/sparsePoints.js'
 import { planDepthRun } from '../core/dense/depthMap.js'
+import { cloudToLasParts, parseLas } from '../core/io/las.js'
+import { emptyFilterTotals } from '../core/dense/mvs.js'
 import { buildLocalFrame } from '../core/products/projection.js'
 import { shownToasts as toasts } from '../composables/toasts.testutil.js'
 import { useLog } from '../composables/useLog.js'
@@ -27,6 +29,7 @@ import * as preflight from '../core/dense/depthPreflight.js'
 import * as prefs from '../utils/localPrefs.js'
 import * as adapters from '../workers/gpu/deviceAdapter.js'
 import { _resetFlagsForTests, setTuningOverride } from './tuningOverrides.js'
+import { DENSE_TUNING } from '../core/tuning.js'
 import { _resetGpuForTests } from './gpuStep.js'
 import { cloudFileBlob } from '../composables/exports/clouds.js'
 import { useCloudToolRequests } from '../composables/useCloudToolRequests.js'
@@ -1079,6 +1082,12 @@ describe('saved depth maps whose files are gone', () => {
         }
         return { maps: [], summary: { nMaps: wanted.length, gpuFallbacks: 0 }, loopShare: 0 }
       }),
+      // As the worker's fill over maps with nothing to fill and no fill to take out.
+      vi
+        .spyOn(workers, 'fillDepthMaps')
+        .mockImplementation(async ({ refs, found }) =>
+          found ? { judged: [] } : { found: refs.map((index) => ({ index, fills: [], refused: {}, filled: 0 })) },
+        ),
     ]
   })
   afterEach(() => {
@@ -1103,6 +1112,223 @@ describe('saved depth maps whose files are gone', () => {
     await store.computeDepthMaps(settings)
     expect(computed).toEqual([uuids, ['b']])
     expect(await opfs.loadDepthFiles('depth', store.depthMapsMeta)).toHaveLength(3)
+  })
+
+  it('keeps maps saved without the fill only to fill them, and takes their fill out before others are computed', async () => {
+    const calls = []
+    spies.push(
+      // Every map judged and written; where only some are judged, the call that judges them
+      // answers, and a second one writes them.
+      vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps, refs, apply }, { onEvent }) => {
+        const stats = maps.map(() => ({ considered: 1, keptPct: 100 }))
+        if (refs && !apply) return { stats, masks: refs.map(() => new Uint8Array(1)), totals: emptyFilterTotals() }
+        for (const i of apply?.refs ?? maps.keys()) {
+          const depth = await maps[i].files.depth.arrayBuffer()
+          onEvent('filtered', [{ uuid: maps[i].uuid, depth, coverage: {} }])
+        }
+        return { stats, ms: 0 }
+      }),
+      vi.spyOn(workers, 'fillDepthMaps').mockImplementation(async ({ maps, refs, found, judged, ...input }, hooks) => {
+        const fills = () => [{ pixels: new Int32Array(1), depths: new Float32Array([5]) }]
+        if (judged) {
+          for (const i of refs) {
+            const [depth, cost] = await Promise.all(['depth', 'cost'].map((key) => maps[i].files[key].arrayBuffer()))
+            hooks.onEvent('filled', [{ uuid: maps[i].uuid, depth, cost, coverage: {} }])
+          }
+          return { written: refs.length }
+        }
+        if (found) return { judged: refs.map((index) => ({ index, fills: fills(), dropped: 0 })) }
+        calls.push({
+          flatFill: input.settings.flatFill,
+          maps: maps.map((m) => m.uuid),
+          masked: input.images.map((im) => im.uuid),
+        })
+        return { found: refs.map((index) => ({ index, fills: fills(), refused: {}, filled: 0 })) }
+      }),
+    )
+    // Which planes of which map each write puts in place, staged ones under their own names.
+    const written = []
+    for (const name of ['saveDepthPlane', 'saveStagedDepthPlane']) {
+      const save = opfs[name]
+      spies.push(
+        vi.spyOn(opfs, name).mockImplementation((id, uuid, buffers, ...tag) => {
+          written.push([name, uuid, Object.keys(buffers).join()])
+          return save(id, uuid, buffers, ...tag)
+        }),
+      )
+    }
+    useImagesStore().images[0].mask = { blob: new Blob(['mask']) }
+    const filtered = { ...settings, geomConsistency: true }
+    await store.computeDepthMaps({ ...filtered, flatFill: false })
+    expect(calls).toEqual([])
+    computed.length = 0
+    written.length = 0
+    // Every map is kept, but none has the fill: it alone runs.
+    expect(await store.computeDepthMaps(filtered)).not.toEqual({ unchanged: true })
+    // In place, with no second copy, a map's costs (which mark its filled pixels) first.
+    expect(written.every(([name]) => name === 'saveDepthPlane')).toBe(true)
+    for (const uuid of uuids) expect(written.filter((w) => w[1] === uuid).map((w) => w[2])).toEqual(['cost', 'depth'])
+    expect([computed, calls]).toEqual([[], [{ flatFill: undefined, maps: uuids, masked: ['a'] }]])
+    expect(await store.computeDepthMaps(filtered)).toEqual({ unchanged: true })
+    calls.length = 0
+    await removeMap('b')
+    await store.computeDepthMaps(filtered)
+    expect(computed).toEqual([['b']])
+    expect(calls.map((c) => [c.flatFill, c.maps])).toEqual([
+      [false, ['a', 'c']],
+      [undefined, uuids],
+    ])
+  })
+
+  // A stand-in for the fill and the filter. `calls`: the finds (with whether the fill is on) and
+  // the computes, in order. `stop(phase)`: throw there, as a cancel or a failure would.
+  const standInFill = (calls, stop = () => null) => {
+    const compute = workers.computeDepthMaps.getMockImplementation()
+    workers.computeDepthMaps.mockImplementation((input, hooks) => {
+      calls.push(['compute'])
+      return compute(input, hooks)
+    })
+    spies.push(
+      vi.spyOn(workers, 'filterDepthMaps').mockImplementation(async ({ maps, refs, apply }, { onEvent }) => {
+        const stats = maps.map(() => ({ considered: 1, keptPct: 100 }))
+        if (refs && !apply) return { stats, masks: refs.map(() => new Uint8Array(1)), totals: emptyFilterTotals() }
+        for (const i of apply?.refs ?? maps.keys()) {
+          const depth = await maps[i].files.depth.arrayBuffer()
+          onEvent('filtered', [{ uuid: maps[i].uuid, depth, coverage: {} }])
+        }
+        return { stats, ms: 0 }
+      }),
+      vi.spyOn(workers, 'fillDepthMaps').mockImplementation(async ({ maps, refs, found, judged, settings }, hooks) => {
+        const fills = () => [{ pixels: new Int32Array(1), depths: new Float32Array([5]) }]
+        const fill = settings.flatFill === false ? [] : fills()
+        if (judged) {
+          const error = stop('write')
+          if (error) throw error
+          for (const i of refs) {
+            const [depth, cost] = await Promise.all(['depth', 'cost'].map((key) => maps[i].files[key].arrayBuffer()))
+            hooks.onEvent('filled', [{ uuid: maps[i].uuid, depth, cost, coverage: {} }])
+          }
+          return { written: refs.length }
+        }
+        hooks.onProgress?.(refs.length)
+        if (found) return { judged: refs.map((index) => ({ index, fills: fills(), dropped: 0 })) }
+        calls.push(['find', settings.flatFill !== false, maps.map((m) => m.uuid).join('')])
+        const error = stop('find')
+        if (error) throw error
+        return { found: refs.map((index) => ({ index, fills: fill, refused: {}, filled: 0 })) }
+      }),
+    )
+  }
+  const cancel = () => Object.assign(new Error('cancelled'), { name: 'AbortError' })
+  const filtered = { ...settings, geomConsistency: true }
+  const savedFill = async () => (await opfs.loadDepthIndex('depth')).fill
+
+  it('lists the maps again, marked as in between, when a run that only fills them is cancelled', async () => {
+    const calls = []
+    let stopping = null
+    standInFill(calls, (phase) => (phase === stopping ? cancel() : null))
+    await store.computeDepthMaps({ ...filtered, flatFill: false })
+    expect(await savedFill()).toBe(false)
+    stopping = 'write'
+    await store.computeDepthMaps(filtered)
+    expect([store.depthMapCount, await savedFill()]).toEqual([3, 'partial'])
+    // The switch turned back: what the stopped run wrote is taken out all the same.
+    stopping = null
+    calls.length = 0
+    await store.computeDepthMaps({ ...filtered, flatFill: false })
+    expect([calls, await savedFill()]).toEqual([[['find', false, 'abc']], false])
+  })
+
+  it.each([
+    ['', false],
+    [', also where the index was saved without the mark', true],
+  ])('takes the kept maps’ fill out after a run stopped in its final fill%s', async (_, unmarked) => {
+    const calls = []
+    let stopping = false
+    standInFill(calls, (phase) => (stopping && phase === 'write' ? cancel() : null))
+    await store.computeDepthMaps(filtered)
+    await removeMap('b')
+    stopping = true
+    await store.computeDepthMaps(filtered)
+    expect(await savedFill()).toBe('partial')
+    stopping = false
+    if (unmarked) {
+      const { fill: _fill, ...index } = await opfs.loadDepthIndex('depth')
+      await opfs.commitDepthIndex('depth', index)
+    }
+    calls.length = 0
+    await removeMap('b')
+    await store.computeDepthMaps(filtered)
+    // Out of the kept maps before the other is computed, made again with it.
+    expect(calls).toEqual([['find', false, 'ac'], ['compute'], ['find', true, 'abc']])
+    expect(await savedFill()).toBe(true)
+  })
+
+  it('gives the fill the end of the bar of a run, and all of it where it runs alone', async () => {
+    standInFill([])
+    const compute = workers.computeDepthMaps.getMockImplementation()
+    workers.computeDepthMaps.mockImplementation((input, hooks) => {
+      // As the worker: a report as the pass begins and one as it ends.
+      for (const k of [0, 1]) hooks.onProgress?.(k, 1, 'a map', 0.85 * k)
+      return compute(input, hooks)
+    })
+    // The bar as the dialog takes it: the fraction, else the count.
+    const run = async (asked) => {
+      const seen = []
+      let steps = []
+      await store.computeDepthMaps(asked, (done, total, label, fraction, phase, listed) => {
+        if (listed) steps = listed.map((s) => s.id)
+        seen.push([phase, fraction ?? done / total])
+      })
+      const bar = seen.map(([, f]) => f)
+      expect(bar.every((f, i) => f >= (bar[i - 1] ?? 0))).toBe(true)
+      return { steps, seen, last: bar.at(-1) }
+    }
+    await store.computeDepthMaps({ ...filtered, flatFill: false })
+    const alone = await run(filtered)
+    expect([[...new Set(alone.seen.map(([phase]) => phase))], alone.last]).toEqual([['fill'], 1])
+    // Also where no map has anything to rewrite.
+    expect((await run({ ...filtered, flatFill: false })).last).toBe(1)
+    // A run that takes the fill out of the kept maps, computes one and fills them all.
+    await removeMap('b')
+    const full = await run(filtered)
+    expect([full.steps, full.last]).toEqual([['pass1', 'filter', 'fill'], 1])
+    // The matching and the filter have the bar before the fill's part of it.
+    const top = (step) => Math.max(...full.seen.filter(([phase]) => phase === step).map(([, f]) => f))
+    const before = 1 - DENSE_TUNING.depthFillShare
+    expect(top('pass1')).toBeCloseTo(DENSE_TUNING.depthLoopShareAtStart * before, 9)
+    expect(top('filter')).toBeCloseTo(before, 9)
+  })
+
+  it('keeps the maps, without the fill, where the fill fails', async () => {
+    standInFill([], (phase) => (phase === 'find' ? new Error('out of memory') : null))
+    toasts.value = []
+    await store.computeDepthMaps(filtered)
+    expect([store.depthMapCount, store.reconStatus, await savedFill()]).toEqual([3, 'done', 'partial'])
+    expect(toasts.value.map((t) => t.detail?.key)).toContain('depthMaps.notice.fillLeftOut.message')
+  })
+
+  it('carries the mark of points made of filled pixels from the fusion into a LAS file', async () => {
+    await store.computeDepthMaps(settings)
+    const cloud = () => ({
+      count: 2,
+      pos: Float32Array.of(0, 0, 5, 1, 0, 5),
+      col: new Uint8Array(6),
+      nrm: Float32Array.of(0, 0, -1, 0, 0, -1),
+      syn: Uint8Array.of(0, 1),
+    })
+    spies.push(
+      vi
+        .spyOn(workers, 'densify')
+        .mockImplementation(async ({ mode }) =>
+          mode === 'plan' ? { plan: { workers: 1 }, refused: null } : { cloud: cloud(), summary: {} },
+        ),
+    )
+    await store.densify({})
+    const dense = store.clouds.find((c) => c.kind === 'dense')
+    const parts = [...cloudToLasParts(dense)]
+    const file = new Uint8Array(await new Blob(parts).arrayBuffer())
+    expect([...parseLas(file).attributes.synthetic]).toEqual([0, 1])
   })
 
   it.each([

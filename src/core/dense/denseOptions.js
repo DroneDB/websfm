@@ -37,6 +37,7 @@ export const DENSE_KNOB_RANGES = {
   isolatedRadius: { int: true, min: 1, max: 8 },
   isolatedMinNeighbors: { int: true, min: 0, max: 1000 },
   isolatedMaxSupport: { int: true, min: 0 },
+  fuseCellMediumGsd: { min: 0.25, max: 1 },
   fuseAutoCellMax: { min: 1, max: 16 },
   fuseAutoStepMax: { int: true, min: 1, max: 64 },
 }

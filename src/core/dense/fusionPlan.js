@@ -31,6 +31,7 @@ import { pluralize } from '../textFormat.js'
 import { bigArrayCaps, fillArray } from '../bigArray.js'
 import { msg } from '../i18n/msg.js'
 import { memoryNotice } from '../memLedger.js'
+import { FILLED_COST } from './depthMapCodec.js'
 
 // The valid-pixel cost distribution across all depth maps: its median (the run
 // summary) and p70 (the weak-signal warning: a genuine ZNCC match is ≥ ~0.55, cost
@@ -431,14 +432,17 @@ function* fusionCostBoundsSteps(maps, refs, { stride, starts, bboxStride, gsd })
     const m = yield { light: mi, pass: 'costBounds' }
     const { width: w, height: h, depth, cost } = m
     let samples = null,
-      valid = 0
+      valid = 0,
+      filled = 0
     if (stride > 0) {
       const v0 = starts[mi]
       const buf = new Float32Array(Math.ceil((starts[mi + 1] - v0) / stride) + 1)
       let s = 0
       for (let i = 0; i < depth.length; i++) {
         if (depth[i] > 0) {
-          if ((v0 + valid) % stride === 0 && s < buf.length) buf[s++] = cost[i]
+          // A filled pixel has no matching cost: it is counted, not sampled.
+          if (cost[i] === FILLED_COST) filled++
+          else if ((v0 + valid) % stride === 0 && s < buf.length) buf[s++] = cost[i]
           valid++
         }
       }
@@ -460,7 +464,7 @@ function* fusionCostBoundsSteps(maps, refs, { stride, starts, bboxStride, gsd })
         if (P.z > b[5]) b[5] = P.z
       }
     }
-    out[r] = { samples, valid, bounds: b, gsd: gsd ? mapGsd(m, scratch) : null }
+    out[r] = { samples, valid, filled, bounds: b, gsd: gsd ? mapGsd(m, scratch) : null }
   }
   return { refs: Int32Array.from(refs), maps: out }
 }
@@ -682,6 +686,15 @@ export function resolveFusePosition(position, sceneType) {
   return DENSE_POSITION_AUTO[sceneType] ?? DENSE_POSITION_AUTO.aerial
 }
 
+// The automatic merge cell asked for, in ground samples of the depth maps. Maps no larger than
+// Medium's (`opts.coarseMaps`, depthMap.js mapsAtMediumOrBelow) have coarse pixels on the
+// ground, and one point a sample left small gaps between the points, so their cell is finer
+// (DENSE_TUNING.fuseCellMediumGsd). Larger maps keep one sample, and so does an object capture.
+export function fusionCellGsd(opts) {
+  if (!opts.coarseMaps || opts.sceneType === 'object') return 1
+  return numOpt(opts.fuseCellMediumGsd, DENSE_TUNING.fuseCellMediumGsd, DENSE_KNOB_RANGES.fuseCellMediumGsd)
+}
+
 // Fusion's per-pixel gates, read through the engine-boundary checks (numOpt): a blank,
 // non-finite or out-of-range value takes its DENSE_FUSE_DEFAULTS / tuning value, and
 // `step` is an integer ≥ 1 — the slab loops advance by it.
@@ -831,6 +844,8 @@ function* planSteps(maps, opts, onLog, hooks) {
   // The counts the read found (the recorded ones may be stale, above), and none sampled
   // when the maps hold no valid pixel after all: zero statistics, never a median of nothing.
   const readValid = ab.reduce((n, x) => n + x.valid, 0)
+  // Pixels filled from a plane (flatFill.js): their points are marked, a byte each.
+  const filledPx = ab.reduce((n, x) => n + (x.filled ?? 0), 0)
   const sampled = ab.reduce((n, x) => n + x.samples.length, 0)
   let costStats = { n: 0, p70: 0, median: 0 }
   if (stride && readValid && sampled) {
@@ -900,9 +915,13 @@ function* planSteps(maps, opts, onLog, hooks) {
 
   // Merge cell in world units (≈ one ground-sample-distance), clamped up if the
   // packed key would overflow float64.
-  // `cellScale`: how much coarser than one ground sample an automatic cell was made to fit
-  // the budget (the re-plan below); a cell the user set is never changed.
-  const cellScale = mergeOpt != null ? 1 : (opts.cellScale ?? 1)
+  // `cellScale`: the automatic cell in ground samples: the size asked for (fusionCellGsd), or a
+  // larger one, to fit the budget (the re-plan below); a cell the user set is never changed.
+  const askedScale = mergeOpt != null ? 1 : fusionCellGsd(opts)
+  const cellScale = mergeOpt != null ? 1 : (opts.cellScale ?? askedScale)
+  // The isolated-cell test judges on cells as far apart as the samples land: `step` ground
+  // samples, so more merge cells where the cell is finer than a sample.
+  const isoGroup = Math.max(1, Math.round(step)) * Math.max(1, 1 / cellScale)
   let mergeCell = mergeOpt != null ? mergeOpt : mergeCellOf(gsds) * cellScale
   if (!(mergeCell > 0)) {
     const auto = mergeCellOf(gsds)
@@ -915,6 +934,13 @@ function* planSteps(maps, opts, onLog, hooks) {
     )
   }
   mergeCell = clampCellForBounds(bounds, mergeCell)
+  if (askedScale < 1 && opts.cellScale == null)
+    onLog(
+      `Fusion: merge cell auto → ${askedScale.toFixed(2)}× the ground sample (depth maps at Medium size or ` +
+        'smaller, no object capture)',
+      'info',
+      'Dense',
+    )
   const region = normalizeRegion(opts.region)
 
   // Tiles are slabs along the scene's longest axis, cut at merge-cell boundaries.
@@ -954,9 +980,9 @@ function* planSteps(maps, opts, onLog, hooks) {
   const margin = est.level > 0 ? DENSE_TUNING.fuseEstimateMargin : 1
   // A slab (when there are several) also accumulates a halo as wide as the isolated-cell
   // search, so every neighbour of its own cells is exactly as occupied as in a single pass.
-  // The isolated-cell test judges on cells `step` merge cells wide (voxelAccumulator.js
-  // filterIsolated `group`): its block reaches (radius + 1)·step − 1 cells past a cell.
-  const isoHalo = removeIsolated ? (gates.isolated.radius + 1) * Math.max(1, Math.round(step)) - 1 : 0
+  // The isolated-cell test judges on cells `isoGroup` merge cells wide (voxelAccumulator.js
+  // filterIsolated `group`): its block reaches less than (radius + 1)·isoGroup cells past a cell.
+  const isoHalo = removeIsolated ? Math.ceil((gates.isolated.radius + 1) * isoGroup) - 1 : 0
   const slabHalo = isoHalo
   const estCells = Math.ceil(est.cells * margin)
   // Per worker: its maps (streamed: the largest reference + its check buffers) and,
@@ -972,7 +998,8 @@ function* planSteps(maps, opts, onLog, hooks) {
         (opts.cacheBytes ?? 0)
       : densifyInputBytes(maps)
   const inputBytes = inputFor(null)
-  let proj = projectDensifyPeakBytes({ inputBytes, cells: estCells })
+  const marked = filledPx > 0
+  let proj = projectDensifyPeakBytes({ inputBytes, cells: estCells, marked })
   // Two limits. The run's whole peak against the budget, and its ArrayBuffers against
   // what the tab's pool can hold (`poolCap`, at most memBudget.js MAX_BUDGET_BYTES).
   // Accumulators in wasm memory (core/bigArray.js) and a cloud past 2 GiB in shared
@@ -1020,6 +1047,7 @@ function* planSteps(maps, opts, onLog, hooks) {
     const cutsSections = slabsCutSections(planned, cuts)
     return {
       ...projectDensifyPeakBytes({
+        marked,
         inputBytes: inp,
         cells: estCells,
         tileCells: Math.max(...planned.map((s) => s.accCells)),
@@ -1060,7 +1088,14 @@ function* planSteps(maps, opts, onLog, hooks) {
   // left no room for a second worker at 32 GB and ran on one.
   const slabCap = (inp, k, cutsSections) =>
     Math.min(
-      maxFusionTileCells({ inputBytes: inp, cells: estCells, budget: budget || Infinity, workers: k, cutsSections }),
+      maxFusionTileCells({
+        inputBytes: inp,
+        cells: estCells,
+        budget: budget || Infinity,
+        workers: k,
+        cutsSections,
+        marked,
+      }),
       slabMax,
     )
   const tryWorkers = (k) => {
@@ -1197,7 +1232,7 @@ function* planSteps(maps, opts, onLog, hooks) {
       proj = tiledProj
       planInput = inp
       onLog(
-        `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells }).total)} — ` +
+        `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells, marked }).total)} — ` +
           `fusing in ${slabs.length} slabs along ${axKey} (≤ ${Math.ceil(proj.tileCells).toLocaleString('en')} cells each); ` +
           `projected peak ≈ ${formatBytes(proj.total)} (accumulator ${formatBytes(proj.accumulator)} + finished slabs ` +
           `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
@@ -1263,8 +1298,8 @@ function* planSteps(maps, opts, onLog, hooks) {
     cellScale * cellStep <= cellMax * (1 + 1e-9)
   ) {
     onLog(
-      `Fusion: ${why} at merge cell ${mergeCell.toExponential(2)} — re-planning at a ${(cellScale * cellStep).toFixed(2)}× ` +
-        'coarser cell, keeping every pixel',
+      `Fusion: ${why} at merge cell ${mergeCell.toExponential(2)} — re-planning with a coarser cell, ` +
+        `${(cellScale * cellStep).toFixed(2)}× the ground sample, keeping every pixel`,
       'info',
       'Dense',
     )
@@ -1317,12 +1352,14 @@ function* planSteps(maps, opts, onLog, hooks) {
   const coarser = (change) =>
     hooks.onNotice?.(memoryNotice('dense', change, opts.firstShort.needBytes, opts.firstShort.availableBytes))
   if (opts.askedStep && step > opts.askedStep) coarser(msg('memory.change.fusionStep', { step }))
-  else if (cellScale > 1) coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2) }))
-  if (cellScale > 1)
+  else if (cellScale > askedScale)
+    coarser(msg('memory.change.fusionCell', { scale: cellScale.toFixed(2), asked: askedScale.toFixed(2) }))
+  if (cellScale > askedScale)
     onLog(
-      `Fusion: the cloud at one point per ground sample would not fit the memory budget — merge cell ` +
-        `${mergeCell.toExponential(2)}, ${cellScale.toFixed(2)}× the ground sample, so the cloud is thinner ` +
-        'than the depth maps allow. Raise the memory budget (Settings ▸ Compute) to keep the full density',
+      `Fusion: the cloud at a merge cell of ${askedScale.toFixed(2)} ground samples would not fit the memory budget — ` +
+        `merge cell ${mergeCell.toExponential(2)}, ${cellScale.toFixed(2)}× the ground sample, so the cloud is thinner ` +
+        'than asked. ' +
+        'Raise the memory budget (Settings ▸ Compute) to keep the full density',
       'warn',
       'Dense',
     )
@@ -1409,7 +1446,9 @@ function* planSteps(maps, opts, onLog, hooks) {
   const more = (opts.cacheWantedBytes ?? 0) - (cacheBytes ?? 0)
   if (hooks.streaming && more > 0) {
     const inp = planInput + more
-    const p = tiled ? projectSlabs(slabs, inp, workers) : projectDensifyPeakBytes({ inputBytes: inp, cells: estCells })
+    const p = tiled
+      ? projectSlabs(slabs, inp, workers)
+      : projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, marked })
     if (fits(p, inp)) {
       proj = p
       planInput = inp
@@ -1429,6 +1468,7 @@ function* planSteps(maps, opts, onLog, hooks) {
     bounds,
     bboxStride,
     mergeCell,
+    isoGroup,
     region,
     axis,
     slabs,
@@ -1446,6 +1486,10 @@ function* planSteps(maps, opts, onLog, hooks) {
     visits,
     firstSlab,
     estCells,
+    // Valid pixels that were filled from a plane, not matched, and which maps hold any: what
+    // the others are compared with leaves them out (fusion.js).
+    filledPx,
+    filledMaps: filledPx ? ab.map((x) => x.filled > 0) : null,
     // The input one worker holds under this plan, and the whole cloud's in one piece.
     inputBytes: planInput,
     inputWholeBytes: inputBytes,

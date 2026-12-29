@@ -97,12 +97,12 @@ export async function readDepthOnly(entry, { local = false } = {}) {
 // A depth plane's head is read with its rows: the orthophoto reads thousands of planes, and
 // in its workers a read of the head alone took longer than that of the rows. The depth run's
 // reads stay as they were: how many of its planes wait to be moved follows from their pace.
-export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false } = {}) {
+export async function readDepthPlanes(entry, { depth = true, cost = false, rgb = false, local = false } = {}) {
   return {
     ...cameraOf(entry),
-    depth: depth ? await readPlane(entry, 'depth', { headed: true }) : null,
-    cost: cost ? await readPlane(entry, 'cost') : null,
-    rgb: rgb ? await readPlane(entry, 'rgb') : null,
+    depth: depth ? await readPlane(entry, 'depth', { headed: true, local }) : null,
+    cost: cost ? await readPlane(entry, 'cost', { local }) : null,
+    rgb: rgb ? await readPlane(entry, 'rgb', { local }) : null,
   }
 }
 

@@ -1438,6 +1438,11 @@ export const DENSE_TUNING = {
   //
   // workers/ops/dense.js, stores/reconstruction/depthRun.js.
   depthLoopShareAtStart: 0.85,
+  // The fill of clipped surfaces' part of a depth run's progress bar, at its end, after the
+  // matching and the filter. It took 3 to 4% of a run where it was timed.
+  //
+  // stores/reconstruction/depthRun.js.
+  depthFillShare: 0.05,
   // A Full run on the GPU expected to take longer than this (s) says so before it starts,
   // with how to choose Fast.
   depthLongRunS: 1800,
@@ -1552,6 +1557,59 @@ export const DENSE_TUNING = {
   // evaluator, GPU, ACMH): 7×7 step 1 63.4; radius 5 step 2 61.9, radius 4 step 2 62.1,
   // both ~30 % faster — a speed knob, not a default.
   windowStep: 1,
+  // Fill clipped surfaces, as the Depth Maps switch of that name: set here it holds whatever
+  // the dialog says, and on also fills in an object capture.
+  //
+  // The dialog's own value (defaults.user.js flatFill) is used while no flag is set.
+  flatFill: true,
+  // The least grey (0–255) of the 7×7 window for a pixel to count as clipped bright. Lower also
+  // fills pale surfaces that are not clipped.
+  //
+  // core/dense/flatFill.js, run after the depth filter. On a clipped white roof 4,500 m² large,
+  // 2 % of the roof had a point without the fill and all of it with it, within 30 cm of one
+  // plane; synthetic roofs painted white, with exact truth, were filled to 4–7 cm, and a
+  // sawtooth roof, which is no plane, was refused (2026-12-29). The 65 regions filled on
+  // Waterbury were all building roofs and pale road, of grey 253–255.
+  flatFillGreyMin: 250,
+  // The long side (px) of the maps on which the fill's sizes in pixels were measured: the
+  // smallest region and the longest stretch beside it go with a map's long side from there,
+  // down to half. Lower makes both larger.
+  //
+  // Medium depth maps of 4,896 px photos (Waterbury, Aukerman, zoo).
+  flatFillRefLong: 1224,
+  // The least grey (0–255) of a pixel whose depth may carry a region's plane: the depth must
+  // lie on the bright surface itself, not on the darker ground or wall beside it. Lower takes
+  // more of the depths around a region.
+  //
+  // On Waterbury every filled region had such a depth along at least 63 % of its edge at 245.
+  flatFillRimGreyMin: 235,
+  // The longest connected stretch of a region's edge (px) whose nearest depth may lie off the
+  // plane. A longer one is another surface beside the region, a lower annex or a balcony, and
+  // the region is left empty. Higher accepts more of what stands next to a surface.
+  //
+  // Waterbury at Medium (maps 1224 px long): the genuine roofs' longest stretches were
+  // 0–24 px; a house whose lower end section took the main roof's plane had 84 px, a roof
+  // under an overhanging tree 97 px.
+  flatFillStepPx: 32,
+  // The relative depth within which the nearest depth at a region's edge lies on its plane, for
+  // the stretch above. Lower refuses more regions.
+  flatFillStepTol: 0.01,
+  // The fewest flat pixels without depth a region has for a plane to be tried. Higher fills
+  // only larger surfaces.
+  flatFillMinPx: 500,
+  // The grey spread (standard deviation, 0–255) of the 7×7 window under which a pixel is flat.
+  // Higher takes faintly textured pixels too, which matching can still measure.
+  flatFillGreySd: 0.5,
+  // How far (px) from a region's edge its depths are taken.
+  flatFillReachPx: 6,
+  // The share of a region's edge that must have a depth near it. Higher refuses more regions
+  // that are only partly bounded.
+  flatFillEdge: 0.5,
+  // The relative depth within which a depth around a region agrees with its plane, and the
+  // share of them that must agree. Lower tolerance or a higher share refuses more regions
+  // that are not flat.
+  flatFillDepthTol: 0.003,
+  flatFillInliers: 0.8,
   // The smallest angle (degrees) between a photo's rays and a candidate source photo's for
   // that source to be used. Higher leaves out near-duplicate views, whose depth is noisy;
   // too high leaves a photo few sources.
@@ -1575,6 +1633,11 @@ export const DENSE_TUNING = {
   // time, depthSplit.js filterSplit): with ~50 overlapping views a map on a 58-scan film
   // block at High, that was 5.4 GB per worker and 25 min on the one worker it allowed.
   filterMaxViews: 12,
+  // Ground seen by two photos (all, joined or none), as the Depth Maps setting of that name:
+  // set here it holds whatever the dialog says.
+  //
+  // The dialog's own value (defaults.user.js twoPhotoDepths) is used while no flag is set.
+  twoPhotoDepths: 'joined',
   // Where only two photos see the ground, the depth filter keeps a depth that the other
   // photo confirms, even when Consistent views asks for two: there is no third photo to
   // ask. Turn it off to keep only ground that three or more photos see.
@@ -1585,6 +1648,28 @@ export const DENSE_TUNING = {
   // gaps along every strip; Metashape's DEM in those gaps was 97 % and 74 % within 5 m
   // of the reference. geomFilter.js judgeReference counts the views that see each pixel.
   filterTwoPhotoStereo: true,
+  // What only one other photo confirms stays where it continues, pixel by pixel, a depth that
+  // more photos confirm: how far (px) the next such depth may lie. Higher bridges wider gaps
+  // and keeps more.
+  //
+  // geomFilter.js keepConnected.
+  filterTwoPhotoReachPx: 4,
+  // The relative step in depth within which one such depth continues another. Higher follows
+  // steeper surfaces and keeps more of what floats beside them.
+  //
+  // Measured 2026-12-29 on Aukerman at Medium: two photos that saw different things near
+  // their borders gave a hill of points over trees; of 7,599 points more than 15 m above the
+  // reference surface 160 remain, the mapped area inside the camera outline unchanged and
+  // 0.27 ha less outside it. Without a reach and step this tight (5 %, 8 px) two thirds
+  // remained.
+  filterTwoPhotoStep: 0.02,
+  // Where less than this share of a map's kept depths is confirmed by more photos, the rule is
+  // left off for the map: two photos alone cover most of it. Higher leaves more maps as they
+  // are.
+  //
+  // On a single strip with every second photo (synthetic zoo), where confirmed depths were 7 %,
+  // the rule without this emptied a map and lost 30 % of the right points.
+  filterTwoPhotoMinConfirmed: 0.25,
   // The depth filter drops a depth that more of the other photos see past than confirm:
   // their own surface lies beyond it along the same line of sight, so it floats in space
   // they saw empty. It removes floaters at the cost of asking every view about each pixel.
@@ -1627,6 +1712,19 @@ export const DENSE_TUNING = {
   //
   // fusionPlan.js.
   fuseAutoStepMax: 4,
+  // The automatic merge cell, in ground samples of the depth maps, where they are no larger
+  // than Medium's (a quarter of the photo or less) and the project is no object capture. A
+  // ground sample there is large on the ground, and one point a sample left small gaps
+  // between the points. Lower gives more points at more memory and time; 1 is one point a
+  // sample.
+  //
+  // depthMap.js fusionCellGsd. Read by fusionRun.js; a budget that does not take the finer
+  // cell raises it as fuseAutoCellMax says. Two synthetic surveys with exact truth at
+  // Medium: at 1/√2 the 10 cm ground cells with no point fall from 34–38 % to 8–11 %, the
+  // median distance from 2.0–2.2 to 1.9–2.0 cm, for 1.75× the points. Real surveys through
+  // the app: Aukerman 10.5 to 18.9 million points with the same 6.98 ha mapped, Waterbury 53
+  // to 86 million, zoo 99 to 169 million (2026-12-29).
+  fuseCellMediumGsd: Math.SQRT1_2,
   // Over budget with the automatic merge cell: the cell grows 2^¼ at a time, up to this many
   // ground samples, before the sample step rises. A coarser cell still uses every pixel, so
   // the cloud stays complete at a wider spacing; 1 goes straight to a larger step.

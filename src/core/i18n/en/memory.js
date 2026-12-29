@@ -34,7 +34,7 @@ export default {
   change: {
     depthSize: 'Depth maps are made at {px, number} px instead of {asked, number} px',
     depthTiles: 'Each depth map is computed in tiles, which can change it slightly',
-    fusionCell: 'The dense cloud gets a coarser point spacing, {scale} times the ground sample',
+    fusionCell: 'The dense cloud gets a coarser point spacing, {scale} times the ground sample instead of {asked}',
     fusionStep: 'The dense cloud reads one pixel in {step, number} along each side of the depth maps',
     demMean: 'Each cell takes the mean of its points, not their top surface or median',
     demArea: 'Gaps of the DEM are left empty',

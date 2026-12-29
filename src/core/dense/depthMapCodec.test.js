@@ -9,6 +9,7 @@ import {
   isDepthIndexStale,
   depthMapBytes,
   depthCoverage,
+  FILLED_COST,
 } from './depthMapCodec.js'
 import { normalAt } from './octNormals.js'
 
@@ -176,6 +177,14 @@ describe('stored cost', () => {
     const back = decodePlane('cost', serializeDepthMap(planeOf(Float32Array.of(0, 2.6, 7, NaN))).buffers.cost)
     expect(back[0]).toBeCloseTo(0.005, 6)
     for (const i of [1, 2, 3]) expect(back[i]).toBeCloseTo(2.555, 6)
+  })
+
+  it('keeps the mark of a filled pixel apart from every matched cost', () => {
+    // Every matched cost, 0 to 2, and the mark.
+    const cost = Float32Array.from({ length: 4002 }, (_, i) => (i <= 4000 ? i / 2000 : FILLED_COST))
+    cost[1500] += 2 ** -24 // a matched 0.75, as the depth run keeps it apart
+    const back = decodePlane('cost', serializeDepthMap(planeOf(cost)).buffers.cost)
+    expect(back.indexOf(FILLED_COST)).toBe(4001)
   })
 })
 

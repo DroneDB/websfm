@@ -11,13 +11,15 @@
 // did not have. A map saved without its sources is kept only when no camera changed at
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
+import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
 import { regionDepthShape } from '../products/region.js'
 
-// Settings that only say where and how fast the maps are computed, not what they are.
-const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', '_journalMs', '_holdAt'])
+// Settings that only say where and how fast the maps are computed, not what they are, and
+// `flatFill`: the fill is made after the maps and can be made or taken out again alone.
+const MACHINE = new Set([...BUDGET_KEYS, 'useGpu', 'keepMaps', 'flatFill', '_journalMs', '_holdAt'])
 
 // What a run with the dialog's settings `s` computes, as the store resolves it
 // (stores/reconstruction/depthRun.js): `method`, the one it runs ('full' or 'fast';
@@ -47,7 +49,9 @@ export function depthRunShape(
 // the maps are computed.
 export function depthMapsKey(shape) {
   const out = {}
-  for (const [k, v] of Object.entries(shape ?? {})) if (!MACHINE.has(k) && v != null) out[k] = v
+  for (const [k, v] of Object.entries(shape ?? {}))
+    // The default of a setting added later is left out, so maps saved without it are kept.
+    if (!MACHINE.has(k) && v != null && !(k === 'twoPhotoDepths' && v === DEPTHMAP_DEFAULTS.twoPhotoDepths)) out[k] = v
   return journalKey(out)
 }
 

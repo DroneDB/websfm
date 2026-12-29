@@ -343,6 +343,7 @@ export const WORKFLOW_BLOCKS = [
       { key: 'maxDim', type: 'number', auto: true },
       { key: 'bestK', type: 'number', auto: true },
       { key: 'keepMaps', type: 'boolean' },
+      { key: 'flatFill', type: 'boolean', auto: true },
       { key: 'method', type: 'select', options: ['auto', 'full', 'fast'] },
       { key: 'window', type: 'number' },
       { key: 'iterations', type: 'number' },
@@ -350,6 +351,7 @@ export const WORKFLOW_BLOCKS = [
       { key: 'filterRelTol', type: 'number' },
       { key: 'maxGeomCost', type: 'number' },
       { key: 'minConsistent', type: 'number', auto: true },
+      { key: 'twoPhotoDepths', type: 'select', options: ['all', 'joined', 'none'] },
       { key: 'minGeomAngleDeg', type: 'number' },
       { key: 'minNcc', type: 'number' },
     ].map((f) =>

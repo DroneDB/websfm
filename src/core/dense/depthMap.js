@@ -933,6 +933,17 @@ export function qualityToMaxDim(quality, nativeLongSide) {
   return Math.max(200, Math.round((nativeLongSide || 0) * f))
 }
 
+/** The long side of the largest of these photos (image records), 0 with no size known. */
+export const nativeLongSide = (images) =>
+  images.reduce((m, im) => Math.max(m, im.meta?.width || 0, im.meta?.height || 0), 0)
+
+/** Whether depth maps are no larger than Medium's: their long side a quarter of the largest
+ *  photo's (`nativeLong`) or less. */
+export function mapsAtMediumOrBelow(maps, nativeLong) {
+  const long = maps.reduce((m, x) => Math.max(m, x.width || 0, x.height || 0), 0)
+  return nativeLong > 0 && long > 0 && long <= qualityToMaxDim('medium', nativeLong)
+}
+
 // The working long side a GPU run can upload: a map is one texture, so a side past the
 // device's maxTextureDimension2D fails, and its CPU fallback holds the same pixels in
 // WebAssembly memory. Returns { maxDim, held }: `held` when the limit lowered it (only

@@ -85,7 +85,8 @@ describe('a block run again over the output of an earlier run', () => {
     recon.mainSparseId = 's'
     const maps = uuids.map((uuid) => ({ uuid, width: 1, height: 1 }))
     recon.depthMapsMeta = maps
-    vi.spyOn(opfs, 'loadDepthIndex').mockResolvedValue({ maps })
+    // As a run saves it: with the clipped surfaces of its maps filled.
+    vi.spyOn(opfs, 'loadDepthIndex').mockResolvedValue({ maps, fill: true })
     vi.spyOn(opfs, 'depthFilesPresent').mockResolvedValue(() => true)
     vi.spyOn(depthReuse, 'reusableDepthMaps').mockImplementation(({ cameraKeys }) =>
       maps.filter((m) => cameraKeys[m.uuid]),

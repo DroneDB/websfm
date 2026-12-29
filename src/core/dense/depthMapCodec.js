@@ -33,6 +33,12 @@ const TOP_CODE = 65535
 // finer than a Float32 depth tells apart, so two codes would read as one depth.
 const MIN_SPAN = 1 / 64
 const COST_PER_UNIT = 100
+/** The cost a pixel filled from the plane around it reads as (flatFill.js): it was not
+ *  matched. Under every cost gate at its default, and above most matched costs, so that a
+ *  measured pixel is preferred where costs decide. Stored as a code no matched pixel has
+ *  (a matched cost is at most 2). */
+export const FILLED_COST = 0.75
+const FILLED_CODE = 254
 const NORMAL_HALF = 2047 // 12 bits: 0 … 4094, the middle is 0
 const OCT16 = 32767
 
@@ -103,12 +109,53 @@ function depthTable([near, far]) {
   return table
 }
 
+/** A map's measured depths: `depth` without the pixels filled from a plane (cost
+ *  FILLED_COST), and how many those were. The same array where there are none. */
+export function measuredDepth(depth, cost) {
+  let filled = 0
+  for (let i = 0; i < depth.length; i++) if (depth[i] > 0 && cost[i] === FILLED_COST) filled++
+  if (!filled) return { depth, filled }
+  const out = depth.slice()
+  for (let i = 0; i < depth.length; i++) if (cost[i] === FILLED_COST) out[i] = 0
+  return { depth: out, filled }
+}
+
+/** Takes the fills of flat regions out of a map's stored depth plane: a pixel marked filled
+ *  has no depth again. Its cost keeps the mark, which says nothing where there is no depth, so
+ *  that the two planes agree at every moment between the writes of the one and the other. */
+export function removeFilledPlanes({ depth, cost }) {
+  const codes = depthCodes(depth)
+  const costs = new Uint8Array(cost)
+  for (let i = 0; i < costs.length; i++) if (costs[i] === FILLED_CODE) codes[i] = 0
+}
+
+/** Writes the fills of a map's flat regions (flatFill.js) into its stored planes, `nrm` null
+ *  where the map has none. The depth plane keeps its range, which the fills are within. */
+export function writeFilledPlanes({ depth, cost, nrm }, fills) {
+  const codes = depthCodes(depth)
+  const [near, far] = storedRange(depth)
+  const inverseFar = 1 / far,
+    scale = (TOP_CODE - 1) / (1 / near - inverseFar)
+  const costs = new Uint8Array(cost)
+  const normals = nrm ? new Uint8Array(nrm) : null
+  for (const { pixels, depths, normal } of fills) {
+    const stored = normals ? encodeNormals(Float32Array.from(normal)) : null
+    for (let k = 0; k < pixels.length; k++) {
+      const i = pixels[k]
+      codes[i] = (1 / depths[k] - inverseFar) * scale + 1.5
+      costs[i] = FILLED_CODE
+      if (stored) normals.set(stored, 3 * i)
+    }
+  }
+}
+
 export function encodeCost(cost) {
   const n = cost.length
   const out = bytesFor(n)
   for (let i = 0; i < n; i++) {
     const c = cost[i] * COST_PER_UNIT
-    out[i] = c < 255 ? c : 255 // the store truncates; NaN (no measurement) saturates too
+    // The store truncates; NaN (no measurement) saturates too.
+    out[i] = cost[i] === FILLED_COST ? FILLED_CODE : c < FILLED_CODE ? c : 255
   }
   return out
 }
@@ -131,7 +178,10 @@ export function encodeNormals(normals) {
 }
 
 let costTable = null
-const costValues = () => (costTable ??= Float32Array.from({ length: 256 }, (_, c) => (c + 0.5) / COST_PER_UNIT))
+const costValues = () =>
+  (costTable ??= Float32Array.from({ length: 256 }, (_, c) =>
+    c === FILLED_CODE ? FILLED_COST : (c + 0.5) / COST_PER_UNIT,
+  ))
 
 let normalTable = null
 const normalValues = () =>

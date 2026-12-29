@@ -32,7 +32,8 @@ import { summary } from './lib/stats.mjs'
 
 const RINGS = 4
 
-function errors(residuals) {
+/** RMS, median and 95 % horizontal and vertical errors of residuals [east, north, up]. */
+export function positionErrors(residuals) {
   const h = residuals.map((r) => Math.hypot(r[0], r[1])),
     v = residuals.map((r) => Math.abs(r[2]))
   const rms = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length)
@@ -49,20 +50,23 @@ function errors(residuals) {
   }
 }
 
-// Height error against the distance from the centre of the positions: a plane and a term
-// in r², whose value at the 95 % radius is the dome (positive: the edges too high).
-function domeOf(centres, residuals) {
+/**
+ * Height error against the distance from the centre of the positions: a plane (the tilt) and
+ * a term in r², whose value at the 95 % radius is the dome (positive: the edges too high).
+ * `what` names the positions in the rings and the reasons.
+ */
+export function domeOf(centres, residuals, what = 'cameras') {
   const cx = centres.reduce((s, p) => s + p[0], 0) / centres.length,
     cy = centres.reduce((s, p) => s + p[1], 0) / centres.length
   const local = centres.map((p, i) => ({ x: p[0] - cx, y: p[1] - cy, dv: residuals[i][2] }))
   const radius = local.map((p) => Math.hypot(p.x, p.y))
   const edge = quantileSorted(Float64Array.from(radius).sort(), 0.95)
-  if (centres.length < 5 || !(edge > 0)) return { available: false, reason: 'a dome needs 5 spread cameras' }
+  if (centres.length < 5 || !(edge > 0)) return { available: false, reason: `a dome needs 5 spread ${what}` }
   const coef = leastSquares(
     local.map((p) => [1, p.x / edge, p.y / edge, (p.x * p.x + p.y * p.y) / (edge * edge)]),
     local.map((p) => p.dv),
   )
-  if (!coef) return { available: false, reason: 'the camera positions cannot separate a dome from a tilt' }
+  if (!coef) return { available: false, reason: `the ${what} cannot separate a dome from a tilt` }
   const order = radius.map((_, i) => i).sort((a, b) => radius[a] - radius[b])
   const rings = []
   for (let k = 0; k < RINGS; k++) {
@@ -71,10 +75,10 @@ function domeOf(centres, residuals) {
       rings.push({
         radiusM: radius[ids[ids.length - 1]],
         meanV: ids.reduce((s, i) => s + local[i].dv, 0) / ids.length,
-        cameras: ids.length,
+        [what]: ids.length,
       })
   }
-  return { domeAtEdgeM: coef[3], edgeRadiusM: edge, rings }
+  return { domeAtEdgeM: coef[3], edgeRadiusM: edge, slope: [coef[1] / edge, coef[2] / edge], rings }
 }
 
 const angles = (list) => {
@@ -145,7 +149,7 @@ export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
   const withRotation = !!truth.cameras && names.every((n) => truth.cameras.get(n).R)
   const fitted = {
     scale: sim.scale,
-    ...errors(fittedResiduals),
+    ...positionErrors(fittedResiduals),
     dome: domeOf(centres, fittedResiduals),
     rotationDeg: withRotation
       ? angles(names.map((n) => rotationAngle(mul3(cameras.get(n).R, transpose3(sim.R)), truth.cameras.get(n).R)))
@@ -172,7 +176,7 @@ export function scorePositions({ cameras, truth, estimate, leverArm = null }) {
       rotations.push(rotationAngle(mul3(cameras.get(n).R, transpose3(rot)), truth.cameras.get(n).R))
     })
     absolute = {
-      ...errors(residuals),
+      ...positionErrors(residuals),
       bias: [0, 1, 2].map((k) => residuals.reduce((s, r) => s + r[k], 0) / residuals.length),
       rotationDeg: withRotation ? angles(rotations) : { available: false, reason: 'the truth has no camera rotations' },
     }

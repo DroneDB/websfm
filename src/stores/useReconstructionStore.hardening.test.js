@@ -1466,11 +1466,13 @@ describe('saved depth maps whose files are gone', () => {
       photos(sixteen)
       lose = (n, gpu) => (n === 1 && gpu ? lossOf(150 * MiB, true) : null)
       gives = () => made.length >= 9
-      clocked((map) => (map.gpu ? 10 : 100))
+      let onCpu = 0 // its second map is a slow one
+      clocked((map) => (map.gpu ? 10 : ++onCpu === 2 ? 300 : 100))
       const told = timesLeft()
       await store.computeDepthMaps(full)
-      // Three times on the CPU, by its maps; once back on the GPU, by those there; the second pass.
-      expect(told()).toEqual(['25 min', '23 min', '20 min', '1 min', '2 min'])
+      // Three times on the CPU, by all its maps; once back on the GPU, by those there; the
+      // second pass.
+      expect(told()).toEqual(['37 min', '32 min', '25 min', '1 min', '2 min'])
     })
 
     it('corrects the time as the run goes on, and says once that the run takes long', async () => {

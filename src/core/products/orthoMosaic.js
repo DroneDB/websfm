@@ -547,12 +547,16 @@ const SURVEY_TILE = 32
 
 // The survey's lattice for the gains: every k-th cell.
 export const gainStep = (W, H) => Math.max(4, Math.ceil(Math.sqrt((W * H) / GAIN_LATTICE_CELLS)))
-/** What the gain fit keeps of its lattice (24 B a point) and of its `sightings`, a point
- *  seen by a photo (20 B, and 4 B for their order), in lists that double as they grow. */
+/** The peak of the gain fit and of the level after it, for `sightings`: lattice points times
+ *  the photos that see each. Either the lists are still growing (each doubles, so three times
+ *  what is in it: 24 B a point, 20 B a sighting) and the fit orders them (4 B), or they are
+ *  whole (at most twice what is in them, a point's cell with it: 8 B) and the level is made
+ *  beside them (28 B a point, and 76 B a field cell, of which there are no more than points). */
 export const orthoGainSurveyBytes = (sightings) =>
-  // The points' cells (8 B) and the level field's sums while it is smoothed (at most a
-  // field cell a point, 104 B).
-  (3 * 24 + 8 + 104) * GAIN_LATTICE_CELLS + (3 * 24 + 4) * sightings
+  Math.max(
+    3 * 24 * GAIN_LATTICE_CELLS + (3 * 20 + 4) * sightings,
+    (2 * (24 + 8) + 28 + 76) * GAIN_LATTICE_CELLS + 2 * 20 * sightings,
+  )
 
 /** Whether the survey takes a map's colour from its own colour plane, not from its photo:
  *  where a step of the finer of its two samplings spans at least 2 map pixels (`per`: the

@@ -2024,7 +2024,9 @@ tile (`core/vramPlan.js` `planDepthVram`).
 The crop starts at 128 px and doubles, over the depth range of the photo, while a call takes
 under a second (`core/rateProbe.js` `timeSizes`), within one time limit. A first call, which
 starts the program on the processor, is made before and not timed; one that does not end in
-`measureFirstCallS` is taken to hang. No call is started that would not fit the limit if its
+`measureFirstCallS` is taken to hang, and after any GPU call that did not end the run gets a
+fresh worker. A call on the CPU cannot be ended: a first one over the limit is not followed by
+another. No call is started that would not fit the limit if its
 time grew with its pixels. The last call's speed, with all that the call costs, serves to
 choose the processor. It tells no time: on slow computers a small crop was several times
 slower for each pixel than a whole map. A time is told before the run only where a whole
@@ -2037,9 +2039,11 @@ for Full how to choose Fast.
 During the run the time left comes from all the maps made (`core/dense/depthDecision.js`
 `createDepthPace`), counted anew for each pass and processor: maps of one size can differ in
 cost by the pixels that find support, so a few of them say little, and nothing is told before
-four are timed. The geometric pass is
+four are timed. A wait many times the usual one (`depthAwayFactor`: the computer slept) counts
+as a usual one. The geometric pass is
 counted as a share of the first (`geomPassShare`), or as it went in the last run on this
-processor that made both. The log tells the time now and then, and a notice once where a
+processor that made both, where that share can be one (`geomShareRange`). The log tells the time
+now and then, and a notice once where a
 Full run on the GPU turns out to take long.
 
 **Fast** is best-K view selection in one pass. **Full** is ACMH view selection, then a

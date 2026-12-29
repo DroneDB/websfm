@@ -14,7 +14,7 @@ export default {
     title: 'Depth maps moved to the processor',
     message:
       '{cause} The run goes on with the {method, select, full {Full} other {Fast}} method on the processor. ' +
-      '{known, select, yes {Time left for matching: {time}.} other {The time left is shown after the first map there.}} ' +
+      '{known, select, yes {Time left for matching: {time}.} other {In a longer run the time left is shown after the first maps there.}} ' +
       '{returns, select, yes {It goes back to the graphics card as soon as the browser gives one. } other {}}' +
       'Cancel keeps the completed maps, and a continued run can use the graphics card again.' +
       '{method, select, full { Changing to the Fast method starts again from zero.} other {}}',

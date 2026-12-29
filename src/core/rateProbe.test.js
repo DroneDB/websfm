@@ -72,7 +72,7 @@ describe('rates', () => {
 // call `startMs` more. Sizes of 1,000 to 256,000 units, and a limit of 10 s.
 describe('timeSizes', () => {
   const sizesOf = (...thousands) => thousands.map((k) => ({ size: 1000 * k, units: 1000 * k }))
-  const run = async ({ sizes = [1, 4, 16, 64, 256], fixedMs = 0, rate, startMs = 0, never, throws }) => {
+  const run = async ({ sizes = [1, 4, 16, 64, 256], fixedMs = 0, rate, startMs = 0, never, throws, canCut }) => {
     const t = fakeTime()
     const calls = []
     const unitAt = (units) => () => {
@@ -84,7 +84,8 @@ describe('timeSizes', () => {
       queueMicrotask(() => t.advance(60_000))
       return new Promise(() => {})
     }
-    const got = await timeSizes(unitAt, sizesOf(...sizes), { ...t.options, limitMs: 10_000, firstLimitMs: 60_000 })
+    const options = { ...t.options, limitMs: 10_000, firstLimitMs: 60_000, canCut }
+    const got = await timeSizes(unitAt, sizesOf(...sizes), options)
     return { ...got, calls, speed: got.done ? got.units / got.ms : null }
   }
 
@@ -115,6 +116,19 @@ describe('timeSizes', () => {
     ['a first size that does not end', { rate: 0.05 }, [1, 1], { units: 1000, ms: 10_000 }],
     // What the sizes before said of its speed was wrong: none is kept.
     ['a later size that does not end', { rate: 10, never: 16_000 }, [1, 1, 4, 16], { units: 16_000 }],
+    // A call on the processor runs to its end, however long.
+    [
+      'a first call over the limit that cannot be cut: no second one',
+      { startMs: 15_000, rate: 10, canCut: false },
+      [1],
+      { units: 1000, ms: 15_100 },
+    ],
+    [
+      'a failure at the call for the whole: the size before it counts, and is not the whole',
+      { sizes: [1, 4, 16, 64, 100, 110], rate: 60, throws: 6 },
+      [1, 1, 4, 16, 64, 110],
+      { speed: 60, whole: false, error: 'device lost' },
+    ],
     ['a first call that never ends: nothing follows it', { rate: 10, never: 1000 }, [1], { units: 1000, ms: 60_000 }],
   ])('%s', async (_, processor, calls, { speed = null, ...expected }) => {
     const got = await run(processor)

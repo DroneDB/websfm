@@ -40,12 +40,12 @@ function measuredText(method, processor, rate, { whole, samples = [], warmMs = 0
  * @param {object} o.info       the depth worker's { engine }
  * @param {(method: string) => object} o.work  decide()'s work of a method (depthWork),
  *        with `maps`, the number of maps
- * @param {Function} [o.measure] (method, processor, limitMs) → what core/rateProbe.js
- *        timeSizes tells. Without it nothing is measured: the choice follows what the
+ * @param {Function} [o.measure] (method, processor, limitMs, firstLimitMs) → what
+ *        core/rateProbe.js timeSizes tells. Without it nothing is measured: the choice follows what the
  *        profile has.
- * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key }>} `rates`: what
- *        is known of the method's speed (computeDecision.js ratesFor), or null; `key`: the
- *        machine profile's
+ * @returns {Promise<{ method, backend, reason, rates, adapter, decision, key, abandoned }>}
+ *        `rates`: what is known of the method's speed (computeDecision.js ratesFor), or null;
+ *        `key`: the machine profile's; `abandoned`: a GPU call of a measurement did not end
  */
 export async function chooseDepthRun({
   selected = 'auto',
@@ -78,6 +78,7 @@ export async function chooseDepthRun({
   }
 
   const cpuFailed = new Set() // the methods the CPU could not be measured on
+  let abandoned = false // a GPU call that did not end
   const measureSide = async (method, side) => {
     const known = ratesOf(method)
     if (!measure || known?.[side] > 0 || known?.late?.[side] > 0) return
@@ -86,7 +87,7 @@ export async function chooseDepthRun({
     const limitMs = flags.measureLimitS * 1000
     let timed
     try {
-      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs)
+      timed = await measure(method, side === 'gpu' ? GPU : CPU, limitMs, flags.measureFirstCallS * 1000)
     } catch (err) {
       if (isAbort(err)) throw err
       timed = { failed: String(err?.message || err) }
@@ -95,6 +96,9 @@ export async function chooseDepthRun({
     const parallel = side === 'cpu' ? works[method].workers : 1
     const processor = side.toUpperCase()
     const failure = timed.failed
+    if (side === 'gpu' && failure == null && !timed.done) abandoned = true
+    if (timed.error != null)
+      log(`Depth maps: the ${processor} could not be timed on a whole photo (${timed.error})`, 'warn', 'Dense')
     if (failure != null) log(`Depth maps: the ${processor} could not be measured (${failure})`, 'warn', 'Dense')
     if (failure != null && side === 'cpu') return void cpuFailed.add(method)
     // The speed of a crop serves to choose and tells no time. Without a speed, the other
@@ -141,7 +145,7 @@ export async function chooseDepthRun({
   let reason = cause ?? decision.reason
   // A CPU that was not measured, as the GPU was certain to win.
   if (reason === REASONS.onlyRate && decision.backend === GPU && !(rates?.late?.cpu > 0)) reason = REASONS.gpuFaster
-  return { method, backend: decision.backend, reason, rates, adapter: name, decision, key }
+  return { method, backend: decision.backend, reason, rates, adapter: name, decision, key, abandoned }
 }
 
 /** The method Auto would run here now, from what is already known (nothing is measured):

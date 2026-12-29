@@ -50,14 +50,22 @@ export async function timeUnit(unit, { clock = () => performance.now(), limitMs,
  * starts the program on its processor, which the run would otherwise pay at its first unit.
  * `firstLimitMs` ends the wait for a call that hangs, and nothing follows it. The limit holds
  * the timed calls together, and none is started that does not fit it if its time grows no
- * faster than its units.
+ * faster than its units. Where a call cannot be ended (`canCut` false: it returns when it
+ * returns), a first one over the limit is followed by no other.
+ *
+ * A call for the whole piece that fails, after others ended, is one more than the choice
+ * needs: the speed of the call before it stands, with `error` what failed.
  *
  * → { done, failed, ms, units, whole, warmMs, samples }: `done`: `units` took `ms`, the last
  * call, with all that it costs. `whole`: that was the whole piece. Without `done` and `failed`
  * there is no speed: `units` did not end in `ms`. `samples`: the timed calls that ended,
  * [{ size, units, ms }].
  */
-export async function timeSizes(unitAt, sizes, { minMs = 1000, wholeMs = 2000, firstLimitMs, ...options } = {}) {
+export async function timeSizes(
+  unitAt,
+  sizes,
+  { minMs = 1000, wholeMs = 2000, firstLimitMs, canCut = true, ...options } = {},
+) {
   const first = await timeUnit(unitAt(sizes[0].size), {
     ...options,
     limitMs: firstLimitMs ?? COMPUTE_TUNING.measureFirstCallS * 1000,
@@ -74,14 +82,19 @@ export async function timeSizes(unitAt, sizes, { minMs = 1000, wholeMs = 2000, f
     ...got,
   })
   if (first.failed != null) return result({ failed: first.failed })
-  if (!first.done) return result({ units: sizes[0].units, ms: first.ms })
   let left = limitOf(options.limitMs)
+  if (!first.done || (!canCut && first.ms > left)) return result({ units: sizes[0].units, ms: first.ms })
   const whole = sizes.length - 1
   const expected = ({ units }) => (samples.length ? (samples.at(-1).ms * units) / samples.at(-1).units : 0)
-  let k = 0
+  let k = 0,
+    error = null
   while (k <= whole && expected(sizes[k]) <= left) {
     const { size, units } = sizes[k]
     const t = await timeUnit(unitAt(size), { ...options, limitMs: left })
+    if (t.failed != null && k === whole && samples.length) {
+      error = t.failed
+      break
+    }
     if (t.failed != null) return result({ failed: t.failed })
     // A call that did not end where the one before it said it would: that one's speed is not
     // kept either.
@@ -93,7 +106,7 @@ export async function timeSizes(unitAt, sizes, { minMs = 1000, wholeMs = 2000, f
     else break
   }
   const { size, units, ms } = samples.at(-1)
-  return result({ done: true, ms, units, whole: size === sizes[whole].size })
+  return result({ done: true, ms, units, whole: size === sizes[whole].size, ...(error && { error }) })
 }
 
 /**

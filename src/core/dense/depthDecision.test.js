@@ -90,37 +90,38 @@ describe('depthTimeMoved', () => {
   ])('%s', (_, run, seconds) => expect(depthTimeMoved({ left, lanes: 4, ...run }).seconds).toBe(seconds))
 })
 
-// Maps of 100 units each, landing `seconds` after one another, `of` their pass and processor.
+// Maps of 100 units each, landing `seconds` after one another, in a pass, by the GPU or not.
 describe('createDepthPace', () => {
   const rates = (maps, { lanes, least = 1 } = {}) => {
     const pace = createDepthPace(least === null ? {} : { least })
     let ms = 0
-    return maps.map(([seconds, of = 'pass1 true']) => {
+    return maps.map(([seconds, of = 'pass1', gpu = true]) => {
       ms += 1000 * seconds
-      const got = pace.landed({ size: 100, ms, of, lanes })
+      const got = pace.landed({ size: 100, ms, of, gpu, lanes })
       return got && +got.rate.toFixed(2)
     })
   }
+  const ten = (n, of, gpu) => Array.from({ length: n }, () => [10, of, gpu])
+  const cpu = [100, 'pass1', false]
   it.each([
     // [case, the maps, how, the units a second after each]
     ['from the second map on: the first holds the start', [[60], [10], [10]], {}, [null, 10, 10]],
+    ['nothing before four maps are timed', [...ten(5), [20]], { least: null }, [null, null, null, null, 10, 8.33]],
+    ['from all the maps made, as they can differ in cost', [...ten(3), [20], [20]], {}, [null, 10, 10, 7.5, 6.67]],
+    ['each pass anew', [...ten(2), [10, 'pass2'], [5, 'pass2']], {}, [null, 10, null, 20]],
+    ['each processor by its own maps', [...ten(2), cpu, cpu, [10], [10]], {}, [null, 10, null, 1, 10, 10]],
     [
-      'nothing before four maps are timed, where nothing else is asked',
-      [[10], [10], [10], [10], [10], [20]],
+      'the GPU goes on with its count after one map on the CPU',
+      [...ten(6), cpu, [10]],
       { least: null },
-      [null, null, null, null, 10, 8.33],
+      [null, null, null, null, 10, 10, null, 10],
     ],
+    // 8 h asleep in the middle of a pass.
     [
-      'from all the maps made, as they can differ in cost',
-      [[10], [10], [10], [20], [20]],
+      'without a wait far longer than the usual one',
+      [...ten(4), [28_800], ...ten(2)],
       {},
-      [null, 10, 10, 7.5, 6.67],
-    ],
-    [
-      'anew on another processor, and on the way back',
-      [[10], [10], [100, 'pass1 false'], [100, 'pass1 false'], [30], [10]],
-      {},
-      [null, 10, null, 1, null, 10],
+      [null, 10, 10, 10, 10, 10, 10],
     ],
     [
       'over whole rounds of workers side by side',

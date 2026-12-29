@@ -102,37 +102,59 @@ export const cropView = (ref, rect) => ({
 
 /**
  * The speed of a run by the maps it has made: all of them, as maps of one size can differ in
- * cost and a few say little. It counts anew for each pass and each processor. `lanes` workers
- * run side by side and land their maps in clumps, so it is taken over whole rounds of them:
- * the time from a map to the map `lanes` later is that of one map, and the first ones, which
- * hold the start, only say where the timing begins. Nothing is told before `least` maps are
- * timed: a time taken from one map was off by up to two on a fast GPU, which has two maps under
- * way at once.
+ * cost and a few say little. Each pass has its own count, and in it each processor: the time
+ * since the map before is that of the processor that made the map. `lanes` workers run side by
+ * side and land their maps in clumps, so the speed is taken over whole rounds of them: the time
+ * from a map to the map `lanes` later is that of one map, and the first ones, which hold the
+ * start, only say where the timing begins. Nothing is told before `least` maps are timed: a
+ * time taken from one map was off by up to two on a fast GPU, which has two maps under way at
+ * once. A wait far longer than the usual round (`depthAwayFactor`) is no work on a map, as
+ * with a computer that slept or a question about a full storage: it counts as a usual one.
  */
 export function createDepthPace({ least = 4 } = {}) {
-  let key = null,
-    points = [], // at each map: { units of this count, ms }
-    units = 0,
-    given = false // whether this count has given a time
+  let pass = null,
+    last = 0, // the time of the map before, of either processor
+    counts = new Map() // processor → { units: the sum at each map, waits: the time before it }
   return {
     /**
-     * A map of `size` units landed at `ms`, `of` its pass and processor.
+     * A map of `size` units landed at `ms`, made in `of` (the pass) by the GPU or not.
      * → { rate: units a second, maps: the maps that it is taken from, first: whether it is the
-     * first of this count }, or null while there is none.
+     * first that this count gives }, or null while there is none.
      */
-    landed({ size, ms, of, lanes = 1 }) {
-      if (of !== key) [key, points, units, given] = [of, [], 0, false]
-      units += size
-      points.push({ units, ms })
-      if (points.length <= lanes) return null
-      const maps = lanes * Math.max(1, Math.floor((points.length - lanes) / lanes))
-      const from = points[points.length - 1 - maps]
-      if (maps < least || !(ms > from.ms)) return null
-      const first = !given
-      given = true
-      return { rate: (1000 * (units - from.units)) / (ms - from.ms), maps, first }
+    landed({ size, ms, of, gpu = true, lanes = 1 }) {
+      if (of !== pass) [pass, last, counts] = [of, ms, new Map()]
+      let count = counts.get(gpu)
+      if (!count) counts.set(gpu, (count = { units: [], waits: [], given: false }))
+      const { units, waits } = count
+      units.push((units.at(-1) ?? 0) + size)
+      waits.push(ms - last)
+      last = ms
+      if (units.length <= lanes) return null
+      const maps = lanes * Math.max(1, Math.floor((units.length - lanes) / lanes))
+      if (maps < least) return null
+      const took = withoutAway(waits, lanes).slice(-maps)
+      const time = took.reduce((a, x) => a + x, 0)
+      if (!(time > 0)) return null
+      const first = !count.given
+      count.given = true
+      return { rate: (1000 * (units.at(-1) - units[units.length - 1 - maps])) / time, maps, first }
     },
   }
+}
+
+// `waits` with each one far longer than the usual round of `lanes` maps (the median of them)
+// taken as a usual one.
+function withoutAway(waits, lanes) {
+  const rounds = []
+  for (let i = lanes; i < waits.length; i++) rounds.push(waits.slice(i - lanes + 1, i + 1).reduce((a, x) => a + x, 0))
+  const usual = rounds.sort((a, b) => a - b)[rounds.length >> 1]
+  return waits.map((w) => (w > DENSE_TUNING.depthAwayFactor * usual ? usual / lanes : w))
+}
+
+/** Whether a share of the geometric pass can be one of a run that nothing else held up. */
+export function plausibleGeomShare(share) {
+  const [least, most] = DENSE_TUNING.geomShareRange
+  return share >= least && share <= most
 }
 
 /**

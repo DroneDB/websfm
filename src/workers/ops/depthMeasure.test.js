@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // measurement runs in no time: `calls` are the sizes it was asked for.
 const at = { now: 0, calls: [], costMs: () => 0 }
 vi.mock('../gpu/device.js', () => ({ ensureDevice: async () => ({}), isGpuAvailable: () => true }))
+// The same stand-in as the kernel of the processor.
+vi.mock('../../core/sfm/reconstruction.js', async (original) => ({
+  ...(await original()),
+  startThreadPool: async () => 0,
+  computeDepthMap: async (...args) => (await import('../gpu/depthMapGpu.js')).computeDepthMapGPU(...args),
+}))
 vi.mock('../gpu/depthMapGpu.js', () => ({
   prepareDepthMapGPU: async () => ({ waitMs: 0 }),
   computeDepthMapGPU: async (_gray, w, h) => {
@@ -15,7 +21,7 @@ vi.mock('../gpu/depthMapGpu.js', () => ({
 }))
 
 const { makeDepthMeasureOps } = await import('./depthMeasure.js')
-const { GPU } = await import('../../core/computeDecision.js')
+const { CPU, GPU } = await import('../../core/computeDecision.js')
 
 const W = 1600,
   H = 1200
@@ -45,7 +51,7 @@ const rasterize = async () => ({
 // Three points far from each other, as on a film scan with few: no crop holds two of them.
 const FEW = new Float64Array([-2, -1.5, 5, 0, 0, 6, 2, 1.5, 7])
 
-const measure = async (costMs, pos = FEW) => {
+const measure = async (costMs, { pos = FEW, processor = GPU, firstLimitMs } = {}) => {
   Object.assign(at, { now: 0, calls: [], costMs })
   const { result } = await makeDepthMeasureOps({ rasterize }).measureDepthMaps([
     {
@@ -53,8 +59,9 @@ const measure = async (costMs, pos = FEW) => {
       sources: [photo('b', -1)],
       pos,
       settings: { maxDim: W, iterations: 1, planarPrior: false, viewSelection: 'bestk' },
-      processor: GPU,
+      processor,
       limitMs: 10_000,
+      firstLimitMs,
     },
   ])
   return result
@@ -102,6 +109,24 @@ describe('measureDepthMaps', () => {
     const got = await measure((px) => (px === 800 * 600 ? 20_000 : 10))
     expect(at.calls).toEqual([...sides(128, 128, 256, 512, 1024), '800×600'])
     expect(got).toMatchObject({ done: false, failed: null, units: W * H })
+  })
+
+  it.each([
+    // [case, how it is measured, the calls, the units of the speed, or of the call not ended]
+    ['a first call over the limit given to it', { firstLimitMs: 1000 }, sides(128), 128 * 128],
+    ['on the processor, a first call over the limit: no second one', { processor: CPU }, sides(128), 128 * 128],
+  ])('gives no speed: %s', async (_, how, calls, units) => {
+    const got = await measure((px, n) => (n === 1 ? 15_000 : px / 200), how)
+    expect(at.calls).toEqual(calls)
+    expect(got).toMatchObject({ done: false, failed: null, units })
+  })
+
+  it('keeps the speed of the crop where the whole photo fails', async () => {
+    const got = await measure((px) => {
+      if (px > 1024 * 1024) throw new Error('out of memory')
+      return px / 1000
+    })
+    expect(got).toMatchObject({ done: true, failed: null, whole: false, units: 1024 * 1024, error: 'out of memory' })
   })
 
   it('tells the error of a call that fails', async () => {

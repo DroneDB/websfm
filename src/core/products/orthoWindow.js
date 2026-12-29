@@ -21,6 +21,32 @@ export function projectInto(m, P) {
 // 65,535 maps — otherwise null.
 export const NO_LABEL = 0xffff
 
+// A depth map with no depth at a pixel says nothing there; how far a neighbouring depth
+// still speaks for it, in map pixels.
+export const MOSAIC_HOLE_REACH = 2
+
+// A cell that no view passes the depth test for still takes a photo's colour, in this
+// order: a view whose depth map is empty there (tier 1), then any view in frame (tier 2).
+// A view that passes is tier 0 and always wins: a tier's scores are this much worse.
+export const TIER_SCORE = 2 ** 24
+
+/** The tier of a view that fails the depth test at (ui, vi), its depth there `stored`, for
+ *  a point at depth `zc`: 1 where neither that pixel nor one within reach has a depth, or
+ *  none in front of the point, else 2. */
+export function looseTier(m, stored, ui, vi, zc, tol) {
+  if (stored > 0) return 2
+  const near = zc * (1 - tol)
+  for (let dv = -MOSAIC_HOLE_REACH; dv <= MOSAIC_HOLE_REACH; dv++)
+    for (let du = -MOSAIC_HOLE_REACH; du <= MOSAIC_HOLE_REACH; du++) {
+      const u = ui + du,
+        v = vi + dv
+      if (u < 0 || v < 0 || u >= m.width || v >= m.height) continue
+      const d = m.depth[v * m.width + u]
+      if (d > 0 && d < near) return 2
+    }
+  return 1
+}
+
 export const newLabels = (n, opts, nMaps, take = (Type, length) => new Type(length)) =>
   opts.blend !== 'average' && nMaps < NO_LABEL ? take(Uint16Array, n).fill(NO_LABEL) : null
 

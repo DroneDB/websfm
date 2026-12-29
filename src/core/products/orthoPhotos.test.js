@@ -165,30 +165,30 @@ async function run(frame, opts, load, hooks = {}) {
 // pass and block that wanted them.
 const cut = { seamline: 'graphcut', seamCutCells: 3000 }
 const variants = [
-  ['best', { blend: 'best' }, 'c5a7ab115e0bd164', '99443551200c55fc'],
-  ['average', { blend: 'average' }, 'ae5cce2bfc51b7df', '89fa8ae409caee50'],
-  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'af6b20dfaf62f8be', '0c93cfae1c8afefc'],
+  ['best', { blend: 'best' }, '0b3cbbd0c6f94095', '0be68abc980608f5'],
+  ['average', { blend: 'average' }, '6e6cd0dddebe3e2a', '0f66c75c92ae5c8a'],
+  ['mosaic, hard seams', { blend: 'mosaic', seamWidth: 0 }, 'e3f3a599858bfdd6', 'f124950cfe1bc3f4'],
   [
     'mosaic, feathered, cost gate',
     { blend: 'mosaic', seamWidth: 6, maxCost: 0.6 },
-    '4bd586e22085369b',
-    '113c18b0819b7f6e',
+    '6a9ddd05c797f661',
+    'c8f6ffde6e0a6014',
   ],
-  ['mosaic, graph cut, feathered', { blend: 'mosaic', seamWidth: 6, ...cut }, '9c18589eb1620ea9', 'c3c013f23c1f1605'],
+  ['mosaic, graph cut, feathered', { blend: 'mosaic', seamWidth: 6, ...cut }, 'e8c8a915b5a88cae', 'bd4734920d6c1aac'],
   [
     'mosaic, multiband',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3 },
-    '4098dd0494a1385b',
-    '6b251838c27cead3',
+    '7daa25b63815349b',
+    '9356cc69f14b5d7f',
   ],
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    '7681ab0028b2cf07',
-    'd7b9f1d8421419e3',
+    '7482ba7961f655b9',
+    'fd2b296424eff5a0',
   ],
 ]
-const JUMPING_LENS = '9fc50b56c5dd8ac0' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = '9a09fbb2dc77332c' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.

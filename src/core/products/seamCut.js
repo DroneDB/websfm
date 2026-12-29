@@ -97,6 +97,8 @@ export function addSeamCandidate(sv, p, mi, s, r, g, b) {
   rgb[o + 2] = b
 }
 
+const DATA_MOST = 2 ** 26
+
 // Solve the labels. `gains` (3 per image, linear light, or null) are applied to the
 // candidate colours first, so a seam is priced on the colours the mosaic will show.
 // → { labels: Uint16Array(cw·ch) (NO_LABEL where no view sees the cell), summary }
@@ -114,11 +116,13 @@ export function solveSeams(sv, gains = null, weights = {}) {
         for (let c = 0; c < 3; c++) rgb[3 * s + c] = linearToSrgb(gains[3 * mi + c] * srgbToLinear(rgb[3 * s + c]))
       }
   }
-  // Integer data costs per candidate slot.
+  // Integer data costs per candidate slot, held to DATA_MOST: a view of a lower tier
+  // (orthoWindow.js TIER_SCORE) costs that, more than any seam.
   const data = new Int32Array(n * K)
   for (let p = 0; p < n; p++) {
     const s0 = score[p * K]
-    for (let k = 1; k < count[p]; k++) data[p * K + k] = Math.round(dataW * (score[p * K + k] / s0 - 1))
+    for (let k = 1; k < count[p]; k++)
+      data[p * K + k] = Math.min(DATA_MOST, Math.round(dataW * (score[p * K + k] / s0 - 1)))
   }
   const slotOf = (p, l) => {
     const b = p * K,

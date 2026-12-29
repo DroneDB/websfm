@@ -8,6 +8,9 @@ import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'
 import { orthoRunSettings } from '../runSettings.js'
 import {
   NO_LABEL,
+  MOSAIC_HOLE_REACH,
+  TIER_SCORE,
+  looseTier,
   boxReachesMap,
   cameraCentre,
   cellToSfm,
@@ -106,8 +109,11 @@ export function mosaicMode(opts) {
 // cells, mostly so). Inside such a hole the nearest depth within MOSAIC_HOLE_REACH
 // map pixels that agrees stands in. Where the stored depth is nearer, something
 // occludes the point: that is never overridden.
-export const MOSAIC_HOLE_REACH = 2
+export { MOSAIC_HOLE_REACH }
 
+// With `g.loose` set, a view that fails the depth test is taken too, its tier in
+// `g.tier` (orthoWindow.js looseTier). The limit on the matching cost is one on the views
+// that pass: a failing view has no matching cost of the point.
 export function mapSight(m, up, tol, maxCost) {
   const { R, t: tr, K, width: mw, height: mh, depth, cost } = m
   const r00 = R[0][0],
@@ -141,13 +147,15 @@ export function mapSight(m, up, tol, maxCost) {
     if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) return false
     let i = vi * mw + ui
     const stored = depth[i]
+    let tier = 0
     if (stored > 0) {
-      if (Math.abs(stored - zc) > tol * zc) return false
+      if (Math.abs(stored - zc) > tol * zc) tier = 2
     } else {
-      i = holeMatch(m, ui, vi, zc, tol)
-      if (i < 0) return false
+      const at = holeMatch(m, ui, vi, zc, tol)
+      if (at < 0) tier = looseTier(m, stored, ui, vi, zc, tol)
+      else i = at
     }
-    if (cost && cost[i] > maxCost) return false
+    if (tier ? !g.loose : cost && cost[i] > maxCost) return false
     const dx = c0x - p0,
       dy = c0y - p1,
       dz = c0z - p2
@@ -158,6 +166,7 @@ export function mapSight(m, up, tol, maxCost) {
     g.i = i
     g.depth = zc
     g.cos = cos
+    g.tier = tier
     return true
   }
 }
@@ -268,19 +277,22 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
         if (ui < 0 || vi < 0 || ui >= mw || vi >= mh) continue
         let i = vi * mw + ui
         const stored = depth[i]
+        let tier = 0
         if (stored > 0) {
-          if (Math.abs(stored - zc) > depthTolRel * zc) continue
+          if (Math.abs(stored - zc) > depthTolRel * zc) tier = 2
         } else {
-          i = holeMatch(m, ui, vi, zc, depthTolRel)
-          if (i < 0) continue
+          const at = holeMatch(m, ui, vi, zc, depthTolRel)
+          if (at < 0) tier = looseTier(m, stored, ui, vi, zc, depthTolRel)
+          else i = at
         }
-        if (cost && cost[i] > maxCost) continue
+        if (!tier && cost && cost[i] > maxCost) continue
         const dx = c0x - p0,
           dy = c0y - p1,
           dz = c0z - p2
         const cos = (up0 * dx + up1 * dy + up2 * dz) / Math.sqrt(dx * dx + dy * dy + dz * dz)
         if (!(cos > 1e-3)) continue
-        const sc = zc / (fx * cos * cos)
+        let sc = zc / (fx * cos * cos)
+        if (tier) sc *= tier === 1 ? TIER_SCORE : TIER_SCORE * TIER_SCORE
         if (sc < score[idx]) {
           score[idx] = sc
           raw[idx] = mi
@@ -426,6 +438,8 @@ export function blendFromMap(win, grid, m, photo, mi, gp, toSfm, opts, scratch, 
       const isFallback = !own && raw[idx] === mi
       if (!inBand && !isFallback) continue
       winCellToSfm(win, grid, gp, toSfm, c, r, data[idx], P)
+      // The cell's own pass-1 choice may be a view that fails the test (no view passes it).
+      g.loose = raw[idx] === mi
       if (!see(P, g)) continue
       if (!sampleColour(m, photo, g, px)) continue
       const l0 = g0 * srgbToLinear(px[0]),
@@ -660,12 +674,15 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
             const p = j * cw + i
             if (!cm[p]) continue
             cellToSfm(geom, gp.affine, toSfm, seamSampleCol(sg, i, W), row, cz[p], P)
-            if (!see(P, g) || !sampleColour(m, photo, g, px)) continue
+            g.loose = true
+            const seen = see(P, g) && sampleColour(m, photo, g, px)
+            g.loose = false
+            if (!seen) continue
             addSeamCandidate(
               sv,
               p,
               mi,
-              g.depth / (fx * g.cos * g.cos),
+              (g.depth / (fx * g.cos * g.cos)) * TIER_SCORE ** g.tier,
               Math.round(px[0]),
               Math.round(px[1]),
               Math.round(px[2]),

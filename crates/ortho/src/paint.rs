@@ -149,7 +149,10 @@ pub unsafe fn colour(
             }
             if wanted[0] || wanted[1] {
                 let (_, z) = win.pair(row + c as usize, both);
-                let sight = map.see(&win.points(c, r, z, both), wanted);
+                // The cell's own pass-1 choice may be a view that fails the depth test.
+                let loose: [bool; 2] =
+                    core::array::from_fn(|k| wanted[k] && *raw.add(row + c as usize + k) == mi);
+                let sight = map.see(&win.points(c, r, z, both), wanted, loose);
                 if sight.seen[0] || sight.seen[1] {
                     let (qx, qy) = lens.apply(sight.u, sight.v);
                     let (qx, qy) = (qx.lanes(), qy.lanes());
@@ -240,7 +243,8 @@ pub unsafe fn ring(
                 }
                 if wanted[0] || wanted[1] {
                     let (_, z) = win.pair(row + c as usize, both);
-                    let sight = map.see(&win.points(c, r, z, both), wanted);
+                    // The ring takes only views that pass the depth test.
+                    let sight = map.see(&win.points(c, r, z, both), wanted, [false; 2]);
                     if sight.seen[0] || sight.seen[1] {
                         let (qx, qy) = lens.apply(sight.u, sight.v);
                         let (qx, qy) = (qx.lanes(), qy.lanes());

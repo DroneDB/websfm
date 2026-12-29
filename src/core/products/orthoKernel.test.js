@@ -57,7 +57,8 @@ const surface = {
   data: Float32Array.from({ length: W * H }, (_, i) => {
     const x = -10 + ((i % W) + 0.5) * 0.125,
       y = 7.5 - (Math.floor(i / W) + 0.5) * 0.125
-    return slope(x, y)
+    // a block no depth map holds: its cells are taken from views that fail the depth test
+    return slope(x, y) + (x > 1 && x < 4 && y > -2 && y < 1 ? 3 : 0)
   }),
   mask: Uint8Array.from({ length: W * H }, (_, i) => (i % 97 === 5 ? 0 : 1)),
 }

@@ -60,7 +60,7 @@ export function orthoWindowCells({ width, height, blockSize = ORTHO_BLOCK, halo,
 
 // The block layout and per-cell working bytes of a tiled run, for the caller's preflight.
 // Per extended-window cell: height 4 + mask 1 + rgba 4 + label 2 + the gap fill's sample
-// flags 1 + the stats' luma 4, plus the blend's state: 8 'best' / 32 'average' / for
+// flags 1 + the stats' luma 4, plus the blend's state: 8 'best' / 33 'average' / for
 // 'mosaic' raw, final + smoothing labels 6, score 8, sums 16, fallback 12, flags 1, distance 2,
 // and for multiband its pyramids (multiband.js). Per core cell the handed-out copies,
 // rgba 4 + label 2. `stage`: of a mosaic split over workers, 'labels' is the label pass
@@ -98,7 +98,7 @@ export function orthoBlockBytes({
   const { ew, eh } = maxWindow(width, height, blockSize, halo, mode.align)
   // height 4 + mask 1 + raw, label and smoothing labels 6 + score 8
   if (stage === 'labels') return ew * eh * 19
-  const state = blend === 'average' ? 32 : blend === 'mosaic' ? 6 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
+  const state = blend === 'average' ? 33 : blend === 'mosaic' ? 6 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
   const pyramids = mode.multiband ? MULTIBAND_BYTES_PER_CELL : 0
   return ew * eh * (4 + 1 + 4 + state + pyramids + 2 + 1 + 4) + orthoCoreBytes({ width, height, blockSize })
 }
@@ -237,6 +237,7 @@ export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic
       rgba: colour ? take(Uint8ClampedArray, maxCells * 4) : null,
       scores: average || mosaic ? null : take(Float64Array, maxCells),
       sums: average ? take(Float64Array, maxCells * 4) : null,
+      tiers: average ? take(Uint8Array, maxCells) : null,
       labels: colour ? newLabels(maxCells, opts, metas.length, take) : null,
     },
     mb: mosaic

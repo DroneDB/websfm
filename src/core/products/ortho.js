@@ -28,7 +28,7 @@ import { sampleSurfaceWindow } from './surface.js'
 import { createOrthoStats } from '../eval/orthoStats.js'
 import { multibandReach } from './multiband.js'
 import { PaintFailed, createCpuPainter } from './orthoPaint.js'
-import { CutMiss, NO_LABEL, newLabels, projectInto, winTiles } from './orthoWindow.js'
+import { CutMiss, NO_LABEL, TIER_SCORE, looseTier, newLabels, projectInto, winTiles } from './orthoWindow.js'
 import {
   MOSAIC_SMOOTH_PASSES,
   finishMosaicWindow,
@@ -73,6 +73,7 @@ export function sampleOrtho(P, maps, opts = {}) {
 function pickOrthoView(P, maps, opts) {
   const { depthTolRel = RUN_DEFAULTS.depthTolRel, blend = RUN_DEFAULTS.blend, maxCost = RUN_DEFAULTS.maxCost } = opts
   let best = null // { score, rgb, mi }
+  let bestTier = 2 // for 'average': the best tier among the views summed
   let wsum = 0,
     r = 0,
     g = 0,
@@ -87,20 +88,25 @@ function pickOrthoView(P, maps, opts) {
     if (u < 0 || v < 0 || u >= m.width || v >= m.height) continue
     const idx = v * m.width + u
     const stored = m.depth[idx]
-    if (!(stored > 0)) continue // no surface here
     // Occlusion: the cell's distance to this camera must match the map's own
-    // surface distance. A stored depth closer than p.depth ⇒ something in front.
-    if (Math.abs(stored - p.depth) > depthTolRel * p.depth) continue
+    // surface distance. A stored depth closer than p.depth ⇒ something in front. A view
+    // that fails still counts where no view passes (orthoWindow.js looseTier).
+    let tier = 0
+    if (!(stored > 0) || Math.abs(stored - p.depth) > depthTolRel * p.depth)
+      tier = looseTier(m, stored, u, v, p.depth, depthTolRel)
     const cost = m.cost ? m.cost[idx] : 0
-    if (cost > maxCost) continue
+    if (!tier && cost > maxCost) continue
 
     const o = idx * 3
     const rgb = [m.rgb[o], m.rgb[o + 1], m.rgb[o + 2]]
     // Quality: lower matching cost is better; nearer view (smaller depth) breaks
     // ties (finer ground resolution). Combine into a single "smaller = better".
-    const score = cost + 1e-6 * p.depth
+    const score = cost + 1e-6 * p.depth + tier * TIER_SCORE ** 2
 
     if (blend === 'average') {
+      if (tier > bestTier) continue
+      if (tier < bestTier) wsum = r = g = b = 0
+      bestTier = tier
       const w = 1 / (cost + 1e-3)
       wsum += w
       r += w * rgb[0]
@@ -254,9 +260,10 @@ export async function orthorectifyStreamed(
     rgba = new Uint8ClampedArray(n * 4)
   const average = opts.blend === 'average'
   // Per-cell state is a real cost at MAX_GRID (16.8 M cells): allocate only what
-  // the chosen blend reads — 8 B/cell for 'best', 32 B/cell for 'average'.
+  // the chosen blend reads — 8 B/cell for 'best', 33 B/cell for 'average'.
   const scores = average ? null : fillArray(new Float64Array(n), Infinity)
   const sums = average ? new Float64Array(n * 4) : null
+  const tiers = average ? new Uint8Array(n) : null
   const labels = newLabels(n, opts, metas.length)
   let zLo = Infinity,
     zHi = -Infinity,
@@ -269,7 +276,7 @@ export async function orthorectifyStreamed(
     zMid += (z - zMid) / ++k
   }
   const { affine, mapPxPerCell } = gridProjection(grid, toSfm, zLo, zHi, zMid)
-  const win = { x0: 0, y0: 0, w: width, h: height, data, mask, rgba, scores, sums, labels }
+  const win = { x0: 0, y0: 0, w: width, h: height, data, mask, rgba, scores, sums, tiers, labels }
   const scratch = { P: [0, 0, 0], px: new Float32Array(4) }
   for (let mi = 0; mi < metas.length; mi++) {
     const m = await loadMap(mi)
@@ -577,6 +584,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
         rgba: buf.rgba?.subarray(0, n * 4).fill(0) ?? null,
         scores: buf.scores?.subarray(0, n).fill(Infinity) ?? null,
         sums: buf.sums?.subarray(0, n * 4).fill(0) ?? null,
+        tiers: buf.tiers?.subarray(0, n).fill(0) ?? null,
         labels: buf.labels?.subarray(0, n).fill(NO_LABEL) ?? null,
       }
       sampleSurfaceWindow(surface, geom, ex0, ey0, ew, eh, win.data, win.mask)

@@ -48,11 +48,19 @@ describe('sampleOrtho', () => {
     expect(rgb).toEqual([10, 200, 30])
   })
 
-  it('rejects an occluded point (stored depth nearer than the cell)', () => {
-    const m = nadirMap({ cx: 5, cy: 5, H: 10 })
-    // Force the pixel the point projects to (image centre) to read a near depth.
-    m.depth[50 * m.width + 50] = 3 // occluder at depth 3 ≪ 10
-    expect(sampleOrtho([5, 5, 0], [m], { depthTolRel: 0.02 })).toBeNull()
+  it('takes a view that fails the depth test only where no view passes it', () => {
+    // At the image centre, where the point projects, `occluded` reads a near depth and
+    // `empty` none: a view that passes wins, else the empty one, else the occluded one.
+    const occluded = nadirMap({ cx: 5, cy: 5, H: 10, color: [255, 0, 0] })
+    occluded.depth[50 * occluded.width + 50] = 3 // occluder at depth 3 ≪ 10
+    const empty = nadirMap({ cx: 5, cy: 5, H: 10, color: [0, 255, 0] })
+    empty.depth.fill(0)
+    const seeing = nadirMap({ cx: 5, cy: 5, H: 10, color: [0, 0, 255] })
+    const pick = (maps) => sampleOrtho([5, 5, 0], maps, { depthTolRel: 0.02 })
+    expect(pick([occluded, empty, seeing])).toEqual([0, 0, 255])
+    expect(pick([occluded, empty])).toEqual([0, 255, 0])
+    expect(pick([occluded])).toEqual([255, 0, 0])
+    expect(pick([])).toBeNull()
   })
 
   it('best-view blend prefers the lower-cost source', () => {

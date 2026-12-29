@@ -1,5 +1,6 @@
 //! A window cell into a depth map: the frame's affine of the cell's tile, the projection,
-//! the visibility test (orthoMosaic.js mapSight, holeMatch) and the lens warp
+//! the visibility test (orthoMosaic.js mapSight, holeMatch; orthoWindow.js looseTier) and
+//! the lens warp
 //! (core/sfm/displayFrame.js makeSampleMap), two cells at a time. The blocks of numbers
 //! that describe them are laid out here and written by src/core/products/orthoKernel.js.
 
@@ -39,9 +40,17 @@ pub struct Map {
     depth: *const f32,
 }
 
+/// orthoWindow.js TIER_SCORE: a view that fails the depth test scores this much worse.
+pub const TIER_SCORE: f64 = (1u32 << 24) as f64;
+
+/// orthoWindow.js MOSAIC_HOLE_REACH.
+const REACH: i32 = 2;
+
 /// What two points of the ground are to a map: the lanes it sees, where it sees them.
 pub struct Sight {
     pub seen: [bool; 2],
+    /// 0 where the lane passes the depth test, else its looseTier.
+    pub tier: [u8; 2],
     pub u: Two,
     pub v: Two,
     pub depth: Two,
@@ -97,7 +106,6 @@ impl Map {
     /// The nearest depth that agrees within a hole's reach, never through a nearer surface
     /// (orthoMosaic.js holeMatch).
     unsafe fn hole_match(&self, ui: i32, vi: i32, zc: f64) -> bool {
-        const REACH: i32 = 2; // MOSAIC_HOLE_REACH
         let near = zc * (1.0 - self.tol);
         for rr in 1..=REACH {
             let mut found = false;
@@ -129,16 +137,40 @@ impl Map {
         false
     }
 
+    /// The tier of a view that fails the depth test at (ui, vi), its depth there `stored`
+    /// (orthoWindow.js looseTier).
+    unsafe fn loose_tier(&self, stored: f64, ui: i32, vi: i32, zc: f64) -> u8 {
+        if stored > 0.0 {
+            return 2;
+        }
+        let near = zc * (1.0 - self.tol);
+        for dv in -REACH..=REACH {
+            for du in -REACH..=REACH {
+                let (uu, vv) = (ui + du, vi + dv);
+                if uu < 0 || vv < 0 || uu >= self.width || vv >= self.height {
+                    continue;
+                }
+                let d = *self.depth.add((vv * self.width + uu) as usize) as f64;
+                if d > 0.0 && d < near {
+                    return 2;
+                }
+            }
+        }
+        1
+    }
+
     /// Which of the lanes `live` the map sees from above the surface (orthoMosaic.js
-    /// mapSight, the matching cost apart: the caller's runs have no cost limit).
+    /// mapSight, the matching cost apart: the caller's runs have no cost limit). A lane
+    /// marked `loose` is seen where it fails the depth test too.
     ///
     /// # Safety
     ///
     /// The depth pointer must be the map's.
     #[inline(always)]
-    pub unsafe fn see(&self, p: &[Two; 3], live: [bool; 2]) -> Sight {
+    pub unsafe fn see(&self, p: &[Two; 3], live: [bool; 2], loose: [bool; 2]) -> Sight {
         let (on, ui, vi, zc, u, v) = self.project(p);
         let mut seen = [live[0] && on[0], live[1] && on[1]];
+        let mut tier = [0u8; 2];
         let depths = zc.lanes();
         for k in 0..2 {
             if !seen[k] {
@@ -146,11 +178,18 @@ impl Map {
             }
             let (c, r, z) = (ui[k] as i32, vi[k] as i32, depths[k]);
             let stored = *self.depth.add((r * self.width + c) as usize) as f64;
-            seen[k] = if stored > 0.0 {
+            let passes = if stored > 0.0 {
                 !((stored - z).abs() > self.tol * z)
             } else {
                 self.hole_match(c, r, z)
             };
+            if !passes {
+                if loose[k] {
+                    tier[k] = self.loose_tier(stored, c, r, z);
+                } else {
+                    seen[k] = false;
+                }
+            }
         }
         let mut cos = splat(0.0);
         if seen[0] || seen[1] {
@@ -163,7 +202,7 @@ impl Map {
             let above = cos.gt(splat(1e-3)).lanes();
             seen = [seen[0] && above[0], seen[1] && above[1]];
         }
-        Sight { seen, u, v, depth: zc, cos }
+        Sight { seen, tier, u, v, depth: zc, cos }
     }
 }
 

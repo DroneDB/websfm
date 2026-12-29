@@ -94,6 +94,8 @@ export function createCpuPainter({ geom, gp, toSfm, opts, gains, seam3, ring3, d
         [g0, g1, g2] = gainsOf(gains, mi)
       const { P, g, px } = step
       const { msums } = win
+      // The ring takes only views that pass the depth test.
+      g.loose = false
       let t = performance.now()
       chamfer(eff, ew, x0, y0, x1, y1, mi, win.dist)
       const d = win.fallback // free now: the box's colour differences, 3 per cell

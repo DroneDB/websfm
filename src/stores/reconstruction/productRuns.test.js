@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { createProductRuns } from './productRuns.js'
 import { render } from '../../core/i18n/index.js'
 import { toasts } from '../../composables/useToasts.js'
-import { generateDem as workerGenerateDem } from '../../workers/computeClient.js'
+import {
+  generateDem as workerGenerateDem,
+  generateOrtho as workerGenerateOrtho,
+} from '../../workers/computeClient.js'
 
 vi.mock('../../workers/computeClient.js', () => ({
   generateDem: vi.fn(),
@@ -11,6 +14,7 @@ vi.mock('../../workers/computeClient.js', () => ({
   demBlocks: vi.fn(),
   demCogAdd: vi.fn(),
   demFinish: vi.fn(),
+  throwIfCancelled: vi.fn(),
   POOL_SIZE: 1,
   isAbort: (err) => err?.name === 'AbortError',
 }))
@@ -424,5 +428,26 @@ describe('the source of a DEM', () => {
     expect(extract).not.toHaveBeenCalled()
     expect(workerGenerateDem.mock.calls[0][0].points).toEqual({ pos: cloud.pos, count: 10 })
     expect(putRasterProduct).toHaveBeenCalled()
+  })
+})
+
+describe('the maps of an orthophoto', () => {
+  it('say which photos are masked', async () => {
+    workerGenerateOrtho.mockClear()
+    const cloud = { kind: 'dense', ...flatCloud(10) }
+    const { runs } = setup({
+      source: { cloud, kind: 'dense', count: 10 },
+      overrides: {
+        effectiveFrameSpec: vi.fn(async () => local),
+        images: { value: [{ uuid: 'a', mask: { blob: null } }, { uuid: 'b' }] },
+        depthMapInput: vi.fn(async () => ({ streamed: true, maps: [{ uuid: 'a' }, { uuid: 'b' }] })),
+      },
+    })
+    await runs.generateOrtho({ surface: 'plane' })
+    const [{ maps }] = workerGenerateOrtho.mock.calls.at(-1)
+    expect(maps.map((m) => [m.uuid, m.masked])).toEqual([
+      ['a', true],
+      ['b', false],
+    ])
   })
 })

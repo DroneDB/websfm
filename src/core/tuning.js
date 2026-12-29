@@ -1818,7 +1818,7 @@ export const DEM_SURFACE_TUNING = {
   noiseCells: 3,
   // A cell whose height this many of its points agree on is not noise, and is left as it
   // is. Fewer keeps more small things, and more of the scatter.
-  trustedPoints: 3,
+  trustedPoints: 4,
   // The highest group that holds at least this share of the cell's points, and at least
   // `groupLeast` of them, gives the cell's height, so that one wrong point above the
   // surface does not. More ignores thin tops; less lets small clumps of wrong points win.

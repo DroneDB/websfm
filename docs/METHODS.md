@@ -2379,7 +2379,7 @@ on the grid.
   through, while the ground under a clump in the air is seen as well as the ground beside
   it.
 - **Noise**, in a cloud made from photos only. The depths scatter by a few cells of height.
-  A measured cell that fewer than 3 of its own points agree on (within 2 cells of height)
+  A measured cell that fewer than 4 of its own points agree on (within 2 cells of height)
   is in doubt: within 3 cells of height of the median of the measured cells of the 3 × 3
   around it, it takes that median; then it takes the mean of those of them within 2 cells
   of its own (the sigma filter, Lee 1983). A cell its points agree on is left as it is, so

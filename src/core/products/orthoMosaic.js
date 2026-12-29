@@ -11,7 +11,7 @@ import {
   highlightTop,
   GAIN_CHROMA_PRIOR,
 } from './colourGains.js'
-import { exposureLevel, levelFactors, LEVEL_WIDTH } from './orthoLevel.js'
+import { exposureLevel, levelFactors, LEVEL_WIDTH } from './exposureLevel.js'
 import { sampleSurfaceWindow } from './surface.js'
 import { seamGrid, seamSampleCol, createSeamSurvey, addSeamCandidate, solveSeams, SEAM_CUT_CELLS } from './seamCut.js'
 import { MULTIBAND_LEVELS, multibandReach } from './multiband.js'

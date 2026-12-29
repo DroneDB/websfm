@@ -14,7 +14,7 @@ import { NO_LABEL, forTilesReaching, winCellToSfm } from './orthoWindow.js'
 import { blendFromMap, chamferTo, mapSight, sampleColour } from './orthoMosaic.js'
 import { multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
 import { encodeLinear, srgbToLinear } from './colourGains.js'
-import { levelWindow } from './orthoLevel.js'
+import { levelWindow } from './exposureLevel.js'
 
 /** A painter other than the CPU one could not paint a group; the CPU one paints it. */
 export class PaintFailed extends Error {

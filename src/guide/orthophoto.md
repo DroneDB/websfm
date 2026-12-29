@@ -95,9 +95,10 @@ roofs and trees. The **Fast** card takes it with feathered seams, about 40 % qui
 ## Colour balance
 <!-- param: colourBalance default: on -->
 Mosaic only: one brightness gain per photo and colour, so overlapping photos agree. Each
-gain starts from the photo's exposure in its EXIF (time, ISO, aperture), so a flight whose
-auto-exposure changed comes out even; the overlaps correct the rest. The log lists the
-gains; a gain held at 2 stops points at a photo the overlaps disagree with.
+gain starts from the photo's exposure in its EXIF (time, ISO, aperture), corrected by the
+overlaps, and each spot keeps the exposure of its own photos, so bright roofs and dark
+forest look as photographed; a change of light across the site shows as a slow change. The
+log lists the gains; a gain held at 2 stops points at a photo the overlaps disagree with.
 
 ## Seam blending
 <!-- param: seamBlend default: Multiband -->

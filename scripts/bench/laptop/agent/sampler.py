@@ -103,6 +103,12 @@ def descendants(processes, roots):
     return mine
 
 
+def started_by(name, processes):
+    """How many of `processes` (pid -> (parent pid, exe name)) a program called `name` started."""
+    parents = {pid for pid, (_, exe) in processes.items() if exe == name}
+    return sum(parent in parents for parent, _ in processes.values())
+
+
 class Totals:
     """Counters over all processes of the browser, those that have ended included."""
 
@@ -520,6 +526,8 @@ def sample_forever(args):
                 clock.update(nvidia.values)
             line.update(profileBytes=disk.bytes if disk else None, cpuTempC=None,
                         freeRamBytes=windows.free_ram(), **clock)
+            if args.owner:
+                line['ownerPrograms'] = started_by(args.owner.lower(), windows.processes())
             out.write(json.dumps(line) + '\n')
             out.flush()
             if final:
@@ -535,7 +543,8 @@ def main():
     ap.add_argument('--profile', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--stop-file', required=True)
-    ap.add_argument('--gpu', choices=('nvidia', 'amd'), default='nvidia')
+    ap.add_argument('--gpu', choices=('nvidia', 'amd', 'intel'), default='nvidia')
+    ap.add_argument('--owner', help="a program of the owner's: how many programs it has at work")
     ap.add_argument('--sensors-only', action='store_true')
     ap.add_argument('--keep-awake', action='store_true')
     sample_forever(ap.parse_args())

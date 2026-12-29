@@ -94,7 +94,9 @@ describe('the run', () => {
       '--force_high_performance_gpu',
     ])
     expect(laptopConfig(cfg, { ...where, gpu: 'amd' }).chromeArgs).toContain('--force_low_power_gpu')
-    expect(() => laptopConfig(cfg, { ...where, gpu: 'intel' })).toThrow(/--gpu/)
+    // The only GPU of its computer: there is nothing to switch to.
+    expect(laptopConfig(cfg, { ...where, gpu: 'intel' }).chromeArgs).toEqual(made.chromeArgs.slice(0, -1))
+    expect(() => laptopConfig(cfg, { ...where, gpu: 'matrox' })).toThrow(/--gpu/)
     expect(() => laptopConfig({ ...cfg, reference: 'r.json' }, { ...where, gpu: 'amd' })).toThrow(/reference/)
   })
 
@@ -209,6 +211,13 @@ describe('the machine of a run', () => {
     })
   })
 
+  it("says when the owner's program had work beside the run", () => {
+    const seen = (...counts) => environment(counts.map((ownerPrograms, t) => ({ t, ownerPrograms }))).ownerPrograms
+    expect(seen(0, 2, 1, 0)).toEqual({ samples: 2, most: 2, firstAtMs: 1 })
+    expect(seen(0, 0)).toEqual({ samples: 0, most: 0, firstAtMs: null })
+    expect(seen(undefined)).toBeNull()
+  })
+
   it('says whether the power was another one at the end', () => {
     const changed = (powerScheme, acPower) =>
       environment([], { power: { set: BALANCED, former: QUIET }, end: { powerScheme, acPower } }).powerChanged
@@ -256,6 +265,7 @@ print(json.dumps([
     [s.over_adapters(use, known, max) for use, known in
      (({(0, 10): 0}, names), ({}, names), ({(0, 10): 5}, {}), ({(0, 11): 5}, names))],
     [first, smi.values['throttle']],
+    s.started_by('ci.exe', {1: (0, 'ci.exe'), 2: (1, 'a.exe'), 3: (2, 'b.exe'), 4: (1, 'c.exe')}),
     [s.profile_of('chrome.exe "--user-data-dir=C:\\\\a b" x'), s.profile_of('chrome.exe C:\\\\a')],
 ]))
 `
@@ -279,6 +289,7 @@ describe.skipIf(process.platform !== 'linux')('the Windows sampler', () => {
       // A read 0 stays; nothing read, no adapter known, and an unknown adapter's value are no 0.
       [0, null, null, null],
       [36, null],
+      2,
       ['C:\\a b', null],
     ])
   })

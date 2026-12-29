@@ -15,7 +15,7 @@ function peakIn(samples, spans, key) {
 }
 
 /** `stagesOf`, with the working set and the shared GPU memory of each stage and of the chain. */
-function stagesWithWindows(result, samples) {
+export function stagesWithShared(result, samples) {
   const made = stagesOf(result, samples)
   const all = []
   for (const [key, stage] of Object.entries(made.stages)) {
@@ -60,6 +60,18 @@ function clockReasons(samples) {
   return seen.size ? [...seen.values()].sort((a, b) => a.bits - b.bits) : null
 }
 
+/**
+ * When the owner's program that a run must not disturb had programs of its own at work (a CI job):
+ * { samples: in how many, most: at once, firstAtMs }, null when nobody looked.
+ */
+function ownerPrograms(samples) {
+  const seen = samples.filter((s) => s.ownerPrograms != null)
+  if (!seen.length) return null
+  const busy = seen.filter((s) => s.ownerPrograms > 0)
+  const most = Math.max(0, ...busy.map((s) => s.ownerPrograms))
+  return { samples: busy.length, most, firstAtMs: busy[0]?.t ?? null }
+}
+
 /** Whether the power scheme or the mains power is another one at the end; null when that was not read. */
 function powerChanged(done, state) {
   const pairs = [
@@ -70,7 +82,7 @@ function powerChanged(done, state) {
   return pairs.some((pair) => pair.includes(null) || pair.includes(undefined)) ? null : false
 }
 
-const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i }
+const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i, intel: /intel/i }
 
 /**
  * @param {object} o
@@ -78,6 +90,7 @@ const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i }
  * @param {object | null} o.result the bench's <out>.json
  * @param {object[]} o.samples the sampler's lines
  * @param {object} o.state the laptop's state before the run
+ * @param {string} [o.computer] the kind of computer, never its name
  * @param {string} o.agent the hash that names the agent's code on the laptop
  */
 export function laptopRecord({
@@ -88,6 +101,7 @@ export function laptopRecord({
   build,
   dataset,
   state,
+  computer = 'laptop',
   gpu,
   mode,
   driver,
@@ -110,7 +124,7 @@ export function laptopRecord({
     dataset,
     input: null,
     environment: {
-      computer: 'laptop',
+      computer,
       gpu,
       cpu: state.cpu,
       threads: state.threads,
@@ -129,12 +143,13 @@ export function laptopRecord({
       acPowerAtEnd: done.end?.acPower ?? null,
       powerChanged: powerChanged(done, state),
       memoryBudgetGb: config.memBudgetGb ?? null,
+      ownerPrograms: ownerPrograms(samples),
       ...machineReadings(samples),
       gpuThrottled: throttledForHeat(samples, done.gpuTargetTempC),
       gpuTargetTempC: done.gpuTargetTempC ?? null,
       gpuClockReasons: clockReasons(samples),
     },
-    ...(result ? stagesWithWindows(result, samples) : { stages: {}, total: null, gaps: null }),
+    ...(result ? stagesWithShared(result, samples) : { stages: {}, total: null, gaps: null }),
     quality: result?.quality ?? null,
     result: outcomeOf({ exit: done.exit, signal: done.signal, result: ended, logTail }),
   }

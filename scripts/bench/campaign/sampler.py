@@ -12,13 +12,16 @@
       one JSON object: load, CPU pressure, temperatures, and the processes that used the GPU
       during the window.
 
-A value that cannot be read is null, never 0. GPU values come from NVML through ctypes.
+A value that cannot be read is null, never 0. GPU values come from NVML through ctypes; on a
+computer without it, from what the kernel says of an AMD or Intel GPU (DrmGpu), whose memory
+is mostly the computer's own: `vramSharedBytes`, a field of its own beside `vramBytes`.
 """
 import argparse
 import ctypes as C
 import glob
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -139,6 +142,94 @@ class Gpu:
         and also while the driver has taken no new sample of a busy one."""
         return self._array('nvmlDeviceGetProcessUtilization', UtilizationSample,
                            lambda count, out: (out, C.byref(count), C.c_ulonglong(since_us)))
+
+
+class DrmGpu:
+    """An AMD or Intel GPU as the kernel's drm drivers tell of it: what each process holds and
+    how long its engines worked is in /proc/<pid>/fdinfo, once for each open device file."""
+    UNIT = {'': 1, 'KiB': 2**10, 'MiB': 2**20, 'GiB': 2**30}
+    # The regions that are the GPU's own; every other one is the computer's memory.
+    OWN = re.compile(r'(vram|local)\d*')
+
+    def __init__(self):
+        cards = sorted(glob.glob('/sys/class/drm/card[0-9]'))
+        self.card = cards[0] if cards else None
+        self.engines = None  # (time, {(client, engine): ns}) of the last sample
+
+    @staticmethod
+    def parse(text):
+        """One fdinfo of a drm device: (client, {region: bytes}, {engine: ns}), or None."""
+        values = dict(line.split(':', 1) for line in text.splitlines() if ':' in line)
+        if 'drm-client-id' not in values:
+            return None
+        client = (values.get('drm-pdev', '').strip(), values['drm-client-id'].strip())
+        memory, engines = {}, {}
+        # What a region really holds, by the newer name of the key and the older one.
+        for kind in ('drm-memory-', 'drm-resident-'):
+            for key, value in values.items():
+                if key.startswith(kind):
+                    n, _, unit = value.strip().partition(' ')
+                    memory[key[len(kind):]] = int(n) * DrmGpu.UNIT[unit.strip()]
+        for key, value in values.items():
+            if key.startswith('drm-engine-') and value.strip().endswith(' ns'):
+                engines[key[len('drm-engine-'):]] = int(value.split()[0])
+        return client, memory, engines
+
+    def clients(self, pids):
+        """client -> (memory, engines) of these processes, each client once."""
+        found = {}
+        for pid in pids:
+            try:
+                fds = os.listdir(f'/proc/{pid}/fd')
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    if not os.readlink(f'/proc/{pid}/fd/{fd}').startswith('/dev/dri/'):
+                        continue
+                except OSError:
+                    continue
+                said = self.parse(read(f'/proc/{pid}/fdinfo/{fd}') or '')
+                if said:
+                    found[said[0]] = said[1:]
+        return found
+
+    def sample(self, pids, now):
+        found = self.clients(pids)
+        own = shared = 0
+        engines = {}
+        for client, (memory, times) in found.items():
+            for region, size in memory.items():
+                if self.OWN.fullmatch(region):
+                    own += size
+                else:
+                    shared += size
+            for name, ns in times.items():
+                engines[(client, name)] = ns
+        before, self.engines = self.engines, (now, engines)
+        use = None
+        if found and before and now > before[0]:
+            busy = {}
+            for (client, name), ns in engines.items():
+                grown = ns - before[1].get((client, name), ns)
+                busy[name] = busy.get(name, 0) + max(0, grown)
+            use = min(100, round(max(busy.values(), default=0) / (now - before[0]) / 1e7))
+        return {
+            'vramBytes': own if found else None,
+            'vramSharedBytes': shared if found else None,
+            'gpuUtil': use,
+        }
+
+    def sensors(self):
+        if not self.card:
+            return {}
+        temperature = glob.glob(f'{self.card}/device/hwmon/hwmon*/temp1_input')
+        clock = glob.glob(f'{self.card}/device/hwmon/hwmon*/freq1_input')
+        return {
+            'gpuTempC': number(temperature[0], 1000) if temperature else None,
+            'gpuMHz': number(clock[0], 1e6) if clock else number(f'{self.card}/gt_act_freq_mhz'),
+            'gpuBusy': number(f'{self.card}/device/gpu_busy_percent'),
+        }
 
 
 def cpu_temperature():
@@ -345,6 +436,7 @@ BROWSER_FIELDS = ('pssBytes', 'anonBytes', 'cpuS', 'vramBytes', 'gpuUtil', 'ioWr
 
 def sample_forever(args):
     gpu = Gpu(args.gpu)
+    drm = None if gpu.lib else DrmGpu()
     browser = disk = None
     if not args.sensors_only:
         profile = os.path.abspath(args.profile)
@@ -361,6 +453,8 @@ def sample_forever(args):
         now = time.time()
         line = {'t': round(now * 1000)}
         line.update(browser.sample(gpu, int(last * 1e6)) if browser else dict.fromkeys(BROWSER_FIELDS))
+        if drm and browser:
+            line.update(drm.sample(browser.known, now))
         last = now
         line.update(
             profileBytes=disk.bytes if disk else None,
@@ -371,6 +465,8 @@ def sample_forever(args):
             gpuMHz=gpu.clock_mhz(),
             gpuBusy=gpu.busy(),
         )
+        if drm:
+            line.update(drm.sensors())
         out.write(json.dumps(line) + '\n')
         out.flush()
         if final:
@@ -423,7 +519,7 @@ def probe(args):
         'load1': float(load[0]) if load else None,
         'psiCpuSome10': float(pressure['avg10']) if 'avg10' in pressure else None,
         'cpuTempC': cpu_temperature(),
-        'gpuTempC': gpu.temperature(),
+        'gpuTempC': gpu.temperature() if gpu.lib else DrmGpu().sensors().get('gpuTempC'),
         'gpuBusy': [{'pid': p, 'name': n} for p, n in sorted(gpu_users(readings).items())] if readable else None,
     }))
 

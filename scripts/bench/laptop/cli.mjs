@@ -2,11 +2,12 @@
 // Run the bench on the Windows laptop over SSH and collect its record (README.md).
 //
 //   node scripts/bench/laptop/cli.mjs run --config <json> --build <frozen build>
-//        --gpu nvidia|amd --out <folder> [--mode memory|time] [--stages <list>]
+//        --gpu nvidia|amd|intel --out <folder> [--mode memory|time] [--stages <list>]
 //        [--limit <n>] [--stallMinutes <n>] [--maxMinutes <n>] [--headed]
 //   node scripts/bench/laptop/cli.mjs collect <run id> --out <folder>
 //   node scripts/bench/laptop/cli.mjs state | repair | clean [--force]
 //
+// `--on <name>`: another Windows computer than the laptop (README.md).
 // `run` ends as run-bench.mjs does: 0 done, 3 wrong backend (or adapter), 1 anything else; so
 // does `collect`, for a record that a run left on the laptop.
 // `repair` and `clean` end with 1 when they left something.
@@ -14,15 +15,16 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { join, relative, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { describeBuild } from '../campaign/build.mjs'
-import { moduleFiles } from '../campaign/driver.mjs'
 import { appendRecord, parseLines } from '../campaign/records.mjs'
+import { refuseGpuRun } from '../lib/otherComputers.mjs'
 import { repo } from '../lib/paths.mjs'
 import { photoList } from '../lib/record.mjs'
 import { manifest } from './agent/manifest.mjs'
 import { copyPlan, datasetName, laptopConfig, onLaptop, putBatch, sftpPath, sftpQuote } from './job.mjs'
+import { treeManifest } from '../lib/benchTree.mjs'
 import { laptopRecord, lostRun, runExit } from './record.mjs'
 import { ctl, hold, laptopHost, remoteManifests, sftp, watch } from './ssh.mjs'
 
@@ -36,21 +38,6 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const say = (text) => console.log(`== ${text}`)
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`
-
-/** The files the bench needs from this tree to run a frozen build, by manifest. */
-async function treeManifest() {
-  const runner = join(repo, 'scripts/bench/websfm/run-bench.mjs')
-  const files = [...moduleFiles([runner]), join(repo, 'package.json'), join(repo, 'package-lock.json')]
-  const all = {}
-  for (const file of files) {
-    const bytes = readFileSync(file)
-    all[relative(repo, file).replaceAll('\\', '/')] = {
-      size: bytes.length,
-      sha256: sha256(bytes),
-    }
-  }
-  return all
-}
 
 /** Make the laptop's folders equal to this computer's: only what differs is sent. */
 async function copy(laptop, folders) {
@@ -78,7 +65,7 @@ const belowRoot = (windowsPath) => windowsPath.slice(onLaptop().length + 1)
 async function withAgent(host) {
   const files = await manifest(AGENT, ['__pycache__'])
   const agent = sha256(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)))).slice(0, 16)
-  const laptop = { host, agent }
+  const laptop = { ...host, agent }
   await copy(laptop, { agent: { from: AGENT, to: onLaptop('agent', agent), files } })
   return { laptop, files }
 }
@@ -158,6 +145,7 @@ async function collectLeft(host, options, id) {
 }
 
 async function run(host, options) {
+  refuseGpuRun(host.host)
   const { gpu, mode } = options
   for (const k of ['config', 'build', 'gpu']) if (!options[k]) throw new Error(`--${k} is required`)
   if (!['memory', 'time'].includes(mode)) throw new Error('--mode is memory or time')
@@ -204,7 +192,7 @@ async function runHeld(
   { gpu, mode, ...options },
   { id, dir, out, build, made, images, name, buildName, config, agentFiles },
 ) {
-  const tree = await treeManifest()
+  const tree = treeManifest()
   const before = await ctl(laptop, 'repair', id)
   if (before.errors.length) throw new Error(`what an earlier run left cannot be undone: ${before.errors.join('; ')}`)
   if (before.removedTasks.length || before.killed || before.restored)
@@ -220,6 +208,7 @@ async function runHeld(
   if (!state.acPower) say('the laptop is on its battery: no time of this run counts')
 
   const about = {
+    computer: laptop.computer,
     gpu,
     mode,
     agent: laptop.agent,
@@ -232,6 +221,7 @@ async function runHeld(
   const job = {
     gpu,
     mode,
+    busyWith: laptop.busyWith,
     maxMinutes: Number(options.maxMinutes ?? 360),
     heartbeatSeconds: HEARTBEAT_SECONDS,
     answerSeconds: ANSWER_SECONDS,
@@ -321,7 +311,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     ...Object.fromEntries(
-      ['config', 'build', 'gpu', 'out', 'stages', 'limit', 'stallMinutes', 'maxMinutes'].map((k) => [
+      ['on', 'config', 'build', 'gpu', 'out', 'stages', 'limit', 'stallMinutes', 'maxMinutes'].map((k) => [
         k,
         { type: 'string' },
       ]),
@@ -336,7 +326,7 @@ for (const stream of [process.stdout, process.stderr]) stream.on('error', () => 
 try {
   const command = commands[positionals[0]]
   if (!command) throw new Error(`commands: ${Object.keys(commands).join(', ')}`)
-  process.exitCode = await command(laptopHost(), values, positionals[1])
+  process.exitCode = await command(laptopHost(values.on), values, positionals[1])
 } catch (e) {
   console.error(`== ${e.message}`)
   process.exitCode = 1

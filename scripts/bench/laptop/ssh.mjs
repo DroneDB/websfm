@@ -6,9 +6,9 @@
 // aborted `signal` ends the command that runs and lets no other begin.
 
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { repo } from '../lib/paths.mjs'
+import { local } from '../lib/paths.mjs'
 import { onLaptop, remoteCommand } from './job.mjs'
 
 const OPTIONS = ['BatchMode=yes', 'ConnectTimeout=10', 'ServerAliveInterval=5', 'ServerAliveCountMax=6'].flatMap(
@@ -18,15 +18,25 @@ const OPTIONS = ['BatchMode=yes', 'ConnectTimeout=10', 'ServerAliveInterval=5', 
 // How often a connection that stays tells the laptop that this end is there.
 const BEAT_MS = 5000
 
-/** user@host from $WEBSFM_LAPTOP, or "laptop": { "host" } in scripts/bench/paths.local.json. */
-export function laptopHost() {
-  const local = join(repo, 'scripts/bench/paths.local.json')
-  const host =
-    process.env.WEBSFM_LAPTOP ?? (existsSync(local) ? JSON.parse(readFileSync(local, 'utf8')).laptop?.host : null)
+/**
+ * The Windows computer the commands go to: `name` in "windows" of scripts/bench/paths.local.json,
+ * else user@host from $WEBSFM_LAPTOP or "laptop" there. → { host, computer: its kind, for the
+ * record, node: the program there, busyWith: the owner's program whose own programs are work
+ * that no run may begin beside (null: none) }
+ */
+export function laptopHost(name) {
+  const chosen = name ? local.windows?.[name] : { ...local.laptop, ...hostOf(process.env.WEBSFM_LAPTOP) }
+  if (name && !chosen)
+    throw new Error(`--on is one of ${Object.keys(local.windows ?? {}).join(', ') || '(none given)'}`)
+  // Whether it takes GPU runs at all, `run` asks (../lib/otherComputers.mjs).
+  const { host, computer = 'laptop', portable = false, busyWith = null, noGpuRuns: _asked, ...unknown } = chosen
+  // A limit that is misspelt would be none.
+  if (Object.keys(unknown).length) throw new Error(`not a setting of a computer: ${Object.keys(unknown).join(', ')}`)
   if (!host || host.startsWith('-'))
     throw new Error('no laptop: set $WEBSFM_LAPTOP or "laptop": { "host": "user@host" } in paths.local.json')
-  return host
+  return { host, computer, busyWith, node: portable ? onLaptop('node', 'node.exe') : 'node' }
 }
+const hostOf = (host) => (host ? { host } : {})
 
 /** A child process to its end. → { code, stdout, stderr } */
 function run({ detached = false, signal }, exe, argv, input) {
@@ -60,7 +70,12 @@ function checked(result, what) {
 }
 
 const ctlWords = (laptop, command, argument) =>
-  remoteCommand(['node', onLaptop('agent', laptop.agent, 'ctl.mjs'), command, ...(argument ? [argument] : [])])
+  remoteCommand([
+    laptop.node ?? 'node',
+    onLaptop('agent', laptop.agent, 'ctl.mjs'),
+    command,
+    ...(argument ? [argument] : []),
+  ])
 
 /** One command of agent/ctl.mjs. */
 export async function ctl(laptop, command, argument, input) {
@@ -144,7 +159,7 @@ export async function remoteManifests(laptop, folders) {
       `out[${JSON.stringify(key)}] = await manifest(${JSON.stringify(f.dir)}, ${JSON.stringify(f.skip ?? [])})`,
   )
   const script = [code, 'const out = {}', ...call, "console.log('@@ ' + JSON.stringify(out))"].join('\n')
-  const words = remoteCommand(['node', '--input-type=module', '-'])
+  const words = remoteCommand([laptop.node ?? 'node', '--input-type=module', '-'])
   return checked(await run(laptop, 'ssh', [...OPTIONS, laptop.host, words], script), 'the manifest')
 }
 

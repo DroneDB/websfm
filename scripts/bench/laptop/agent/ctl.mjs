@@ -10,10 +10,12 @@ import { dirname, join } from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { TOUCH_MS, lockState, takeLock } from './lock.mjs'
-import { TASK_PREFIX, stepper } from './shared.mjs'
+import { TASK_PREFIX, psQuote, stepper } from './shared.mjs'
 import {
   AGENT,
   LOCK,
+  OWN_CHROME,
+  OWN_NODE,
   ROOT,
   RUNS,
   TMP,
@@ -25,6 +27,7 @@ import {
   endRunBrowsers,
   endRunPrograms,
   powershell,
+  programsOf,
   readJson,
   readMarker,
   remove,
@@ -147,7 +150,11 @@ const commands = {
       system: os.release(),
       // Read from the file: no program of the owner is started for it.
       chrome: powershell(
-        `(Get-Item (Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)').VersionInfo.ProductVersion`,
+        `(Get-Item ${
+          existsSync(OWN_CHROME)
+            ? psQuote(OWN_CHROME)
+            : `(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe').'(default)'`
+        }).VersionInfo.ProductVersion`,
       ).trim(),
       drivers: JSON.parse(
         powershell(
@@ -175,7 +182,13 @@ const commands = {
     // No install scripts: the run needs none, and they could write outside the bench folder.
     execSync(
       `npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --cache ${cache} --userconfig ${user} --globalconfig ${global}`,
-      { cwd: tree, stdio: ['ignore', 2, 2], windowsHide: true },
+      {
+        cwd: tree,
+        stdio: ['ignore', 2, 2],
+        windowsHide: true,
+        // The npm of the bench's own Node, on a computer that has none.
+        env: existsSync(OWN_NODE) ? { ...process.env, PATH: `${dirname(OWN_NODE)};${process.env.PATH}` } : process.env,
+      },
     )
     rmSync(cache, { recursive: true, force: true })
     writeAtomic(stamp, lock)
@@ -188,6 +201,8 @@ const commands = {
     if (!heldFor(id)) throw new Error('the lock is not held for this run: another one may have begun')
     const jobFile = join(dir, 'job.json')
     const job = readJson(jobFile)
+    if (job.busyWith && programsOf(job.busyWith))
+      throw new Error(`${job.busyWith} has work of the owner's: start again when it has ended`)
     stamp(join(dir, 'heartbeat'))
     writeAtomic(jobFile, JSON.stringify({ ...job, python: python(), task: `${TASK_PREFIX}${id}` }))
     startDesktopTask(`${TASK_PREFIX}${id}`, process.execPath, [join(AGENT, 'agent.mjs'), jobFile], job.maxMinutes)

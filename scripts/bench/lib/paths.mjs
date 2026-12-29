@@ -22,8 +22,10 @@ import { fileURLToPath } from 'node:url'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 
-const localFile = join(repo, 'scripts/bench/paths.local.json')
-const local = existsSync(localFile) ? JSON.parse(readFileSync(localFile, 'utf8')) : {}
+// What this machine alone knows (gitignored): the roots below, and the other computers a run can
+// go to (../hosts/, ../laptop/). $WEBSFM_BENCH_LOCAL names another file.
+const localFile = process.env.WEBSFM_BENCH_LOCAL ?? join(repo, 'scripts/bench/paths.local.json')
+export const local = existsSync(localFile) ? JSON.parse(readFileSync(localFile, 'utf8')) : {}
 
 export const EVAL = resolve(process.env.WEBSFM_EVAL ?? local.eval ?? join(repo, 'bench-out'))
 export const DATA = process.env.WEBSFM_DATA ?? local.data ?? null

@@ -21,6 +21,7 @@ import { setTimeout } from 'node:timers/promises'
 import { adapterCheck, stepper } from './shared.mjs'
 import {
   AGENT,
+  OWN_CHROME,
   ROOT,
   TMP,
   acPower,
@@ -54,7 +55,11 @@ function say(text) {
   }
 }
 
-const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }
+const env = {
+  ...process.env,
+  PYTHONDONTWRITEBYTECODE: '1',
+  ...(existsSync(OWN_CHROME) && { WEBSFM_BENCH_CHROME: OWN_CHROME }),
+}
 
 /** A child of the agent and the promise of its end. */
 function start(exe, argv, log, options = {}) {
@@ -145,6 +150,7 @@ try {
       ...['--profile', file('profile'), '--out', samples, '--stop-file', file('sampler.stop')],
       ...['--keep-awake', '--gpu', job.gpu],
       ...(job.mode === 'time' ? ['--sensors-only'] : []),
+      ...(job.busyWith ? ['--owner', job.busyWith] : []),
     ],
     log,
   )

@@ -27,6 +27,9 @@ export const ROOT = dirname(AGENTS)
 export const RUNS = join(ROOT, 'runs')
 export const TMP = join(ROOT, 'tmp')
 export const LOCK = join(ROOT, 'state', 'run.lock')
+// Where the bench's own Node and Chrome are, on a computer that has none.
+export const OWN_NODE = join(ROOT, 'node', 'node.exe')
+export const OWN_CHROME = join(ROOT, 'chrome', 'chrome.exe')
 const MARKER = join(ROOT, 'state', 'power.json')
 
 // Every program started from here inherits it: npm, PowerShell, the bench and its browser
@@ -177,6 +180,17 @@ const processes = (names) =>
     `Get-CimInstance Win32_Process -Filter ${psQuote(names.map((n) => `Name='${n}'`).join(' OR '))} | ` +
       `ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; parent = $_.ParentProcessId; name = $_.Name; commandLine = $_.CommandLine } }`,
   )
+
+/** How many programs the program `name` has started that are at work now. */
+export function programsOf(name) {
+  const parents = processes([name]).map((p) => p.pid)
+  if (!parents.length) return 0
+  return Number(
+    powershell(
+      `@(Get-CimInstance Win32_Process -Filter ${psQuote(parents.map((p) => `ParentProcessId=${p}`).join(' OR '))}).Count`,
+    ),
+  )
+}
 
 /** The browser processes of the runs' profiles; no other browser is among them. */
 export const runBrowsers = (under = RUNS) => processes(['chrome.exe']).filter((p) => isRunBrowser(p.commandLine, under))

@@ -143,6 +143,18 @@ describe.skipIf(process.platform === 'win32')('one run at a time', () => {
     expect((await laptop.ctl('start', '2')).error).toMatch(/a run is going on \(1\)/)
     second.kill()
   })
+
+  it("starts no run while the owner's program has work", async () => {
+    laptop.write('runs/2/job.json', { maxMinutes: 1, busyWith: 'ci.exe' })
+    const ci = { pid: 5, parent: 1, name: 'ci.exe', commandLine: 'ci.exe' }
+    laptop.windows({ processes: [ci, { pid: 6, parent: 5, name: 'build.exe', commandLine: 'build.exe' }] })
+    const held = await holding('2')
+    expect((await laptop.ctl('start', '2')).error).toMatch(/ci.exe has work/)
+    expect(laptop.says('agent-pid')).toBeNull()
+    laptop.windows({ processes: [ci] })
+    expect((await laptop.ctl('start', '2')).error).toBeUndefined()
+    held.kill()
+  })
 })
 
 describe.skipIf(process.platform === 'win32')('the agent', () => {

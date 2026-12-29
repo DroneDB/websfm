@@ -60,6 +60,15 @@ describe.skipIf(process.platform === 'win32')('a run from the workstation', () =
     untouched()
   })
 
+  it('does not even connect to a computer that is marked as one without GPU runs', async () => {
+    laptop.write('../local.json', { hosts: { other: { host: 'me@laptop', noGpuRuns: 'it hangs' } } })
+    const cli = startRun()
+    expect(await cli.ended).toBe(1)
+    expect(cli.text()).toContain('it hangs')
+    expect(existsSync(laptop.at('runs'))).toBe(false)
+    expect(readdirSync(laptop.at('agent'))).toEqual(['test'])
+  })
+
   it('is ended by Ctrl+C, and collected although it comes again', async () => {
     const cli = startRun()
     await going(cli)

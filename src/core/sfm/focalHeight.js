@@ -137,15 +137,41 @@ export function focalHeightCheck(
   return out
 }
 
+// How far heights lie from the plane that fits them best, on average (over places on one
+// line, from the best line): an even slope is no relief to a model that can still turn.
+// The mean, as a median of few rows is 0 where most of them agree. `rows`: [x, y, height].
+function aboutPlane(rows) {
+  const centred = [0, 1, 2].map((k) => {
+    const mean = rows.reduce((sum, r) => sum + r[k], 0) / rows.length
+    return rows.map((r) => r[k] - mean)
+  })
+  const dot = (a, b) => a.reduce((sum, v, i) => sum + v * b[i], 0)
+  // v less its share along `axis` (none where the axis has no length).
+  const less = (v, axis) => {
+    const n = dot(axis, axis)
+    const f = n > 0 ? dot(v, axis) / n : 0
+    return v.map((x, i) => x - f * axis[i])
+  }
+  const [x, y, h] = centred
+  const left = less(less(h, x), less(y, x))
+  return left.reduce((sum, v) => sum + Math.abs(v), 0) / rows.length
+}
+
 /**
- * Whether a solve held by control can see a focal that flat nadir photos leave open
- * (focalHold.js). The trade is between the focal and the flying height, so the control has
- * to state that height in one of three ways: camera positions whose heights differ by
- * `minRatio` of it; ground control (GCPs, a DEM) at heights that differ by as much; or
- * positions and ground control together, both at their own heights in one datum. Positions
- * at one height over uneven photos, or control on level ground alone, leave it open. Positions
- * whose heights were moved onto the GCPs' (another datum, or what looks like one) state no
- * height of their own.
+ * Whether the control of a solve can see a focal that flat nadir photos leave open
+ * (focalHold.js): the one rule for Sparse Model and Optimize cameras. The trade is between
+ * the focal and the flying height H, so the control has to state that height, to `maxError`
+ * of it at two σ, in one of two ways:
+ *   - by relief: camera positions, GCPs or DEM anchors whose heights leave their best-fit
+ *     plane by `minRatio` of H on average, that spread known to `maxError` of it. A focal
+ *     error ε scales heights about the plane by ε; what lies on one plane, sloped or not, a
+ *     turn of the model takes up;
+ *   - by distance: positions and ground control in one datum, each at its own height,
+ *     known together to `maxError` of H.
+ * Ground control counts from `minAnchors` GCPs or DEM anchors: three are always on a plane.
+ * The errors of positions and GCPs average out over a spread, those of a DEM do not: its
+ * points share them. A distance is known no better than one row. In doubt, false: the focal
+ * stays held, and the warning with it.
  *
  * @param {object} input, all in the solve's frame
  * @param {number[][]} input.centres  camera centres
@@ -153,30 +179,68 @@ export function focalHeightCheck(
  * @param {number[]} input.up  the survey frame's vertical
  * @param {Array<{target:number[], precision:number[][]}>} [input.positions]  survey-grade
  *   camera positions held in the solve
- * @param {Array<{target:number[], precision:number[][]}>} [input.ground]  GCP and DEM anchors
- * @param {boolean} [input.groundAbsolute]  the anchors state heights, not only differences
- * @param {boolean} [input.positionsMoved]  the positions' heights were moved onto the GCPs'
+ * @param {boolean} [input.positionsMoved]  their heights were moved onto the GCPs' (another
+ *   datum, or what looks like one): they state differences only
+ * @param {Array<{target:number[], precision:number[][]}>} [input.gcps]  GCP anchors, without
+ *   those marked in one photo
+ * @param {Array<{target:number[], precision:number[][]}>} [input.dem]  tie points held to a DEM
+ * @param {boolean} [input.demAbsolute]  the DEM states heights, not the shape only
  */
 export function controlFixesFocal(
-  { centres, points, up, positions = [], ground = [], groundAbsolute = true, positionsMoved = false },
-  { minRatio = SFM_TUNING.focalHeightMaxSpreadRatio } = {},
+  { centres, points, up, positions = [], positionsMoved = false, gcps = [], dem = [], demAbsolute = true },
+  {
+    minRatio = SFM_TUNING.focalHeightMaxSpreadRatio,
+    minAnchors = SFM_TUNING.gcpRefineIntrinsicsMinGcps,
+    maxError = SFM_TUNING.focalHeldHeightPctFormat / 100,
+  } = {},
 ) {
   if (!up) return false
-  const height = (x, y, z) => up[0] * x + up[1] * y + up[2] * z
-  // A row states its height where its precision weighs the vertical.
-  const heights = (rows) =>
-    rows.filter((r) => height(...r.precision.map((row) => height(...row))) > 0).map((r) => height(...r.target))
+  const along = (axis, p) => axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2]
+  // Two axes level with the ground.
+  const level = Math.abs(up[0]) < 0.9 ? [0, -up[2], up[1]] : [up[2], 0, -up[0]]
+  const other = [
+    up[1] * level[2] - up[2] * level[1],
+    up[2] * level[0] - up[0] * level[2],
+    up[0] * level[1] - up[1] * level[0],
+  ]
   const nPts = Math.floor((points?.length ?? 0) / 3)
   const step = Math.max(1, Math.ceil(nPts / MAX_GROUND_POINTS))
   const below = []
-  for (let i = 0; i < nPts; i += step) below.push(height(points[3 * i], points[3 * i + 1], points[3 * i + 2]))
-  const flying = median(centres.map((c) => height(...c))) - median(below)
+  for (let i = 0; i < nPts; i += step) below.push(along(up, [points[3 * i], points[3 * i + 1], points[3 * i + 2]]))
+  const flying = median(centres.map((c) => along(up, c))) - median(below)
   if (!(flying > 0)) return false
-  const cameras = heights(positions),
-    anchors = heights(ground)
-  if (groundAbsolute && !positionsMoved && cameras.length && anchors.length) return true
-  if (cameras.length >= 3 && nmad(cameras) >= minRatio * flying) return true
-  return anchors.length >= 3 && Math.max(...anchors) - Math.min(...anchors) >= minRatio * flying
+  // What a kind of control says of heights: how far they leave a plane, the σ of one of them
+  // and of that spread. Only the rows whose precision weighs the vertical say anything.
+  const stated = (rows, atLeast, sharedError = false) => {
+    const sigmas = []
+    const at = []
+    for (const { target, precision } of rows) {
+      const weight = along(
+        up,
+        precision.map((row) => along(up, row)),
+      )
+      if (!(weight > 0)) continue
+      sigmas.push(1 / Math.sqrt(weight))
+      at.push([along(level, target), along(other, target), along(up, target)])
+    }
+    if (at.length < atLeast) return null
+    const sigma = median(sigmas)
+    // The plane takes three of the rows.
+    const free = sharedError ? 1 : Math.max(1, at.length - 3)
+    return { sigma, spread: aboutPlane(at), spreadSigma: sigma / Math.sqrt(free) }
+  }
+  const air = stated(positions, 1)
+  const ground = [
+    { of: stated(gcps, minAnchors), absolute: true },
+    { of: stated(dem, minAnchors, true), absolute: demAbsolute },
+  ].filter((g) => g.of)
+  const byRelief = ({ spread, spreadSigma }) => spread >= minRatio * flying && 2 * spreadSigma <= maxError * spread
+  if ([air, ...ground.map((g) => g.of)].some((s) => s && byRelief(s))) return true
+  return (
+    !!air &&
+    !positionsMoved &&
+    ground.some((g) => g.absolute && 2 * Math.hypot(air.sigma, g.of.sigma) <= maxError * flying)
+  )
 }
 
 const cm = (m) => (100 * m).toLocaleString('en', { maximumFractionDigits: 1 })

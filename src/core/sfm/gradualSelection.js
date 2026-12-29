@@ -225,7 +225,6 @@ async function constrainedRefine(
     pos.set(kept.pos)
     anchorSetup.anchorPts.forEach((a, j) => pos.set([a.x, a.y, a.z], kept.pos.length + 3 * j))
   }
-  const singles = anchorSetup?.singleCount ?? 0
   const focalFixed =
     !!unfixedFocal?.size &&
     controlFixesFocal({
@@ -239,9 +238,10 @@ async function constrainedRefine(
       ).held
         ? (priorSet?.priors ?? []).map((p) => ({ target: p.target, precision: p.positionPrecision }))
         : [],
-      ground: [...(anchorSetup?.anchors.slice(0, anchorSetup.anchors.length - singles) ?? []), ...demList],
-      groundAbsolute: !!anchorSetup || constraints.demHold?.absolute !== false,
       positionsMoved: priorSet?.heights?.held === false,
+      gcps: anchorSetup?.anchors.slice(0, anchorSetup.anchors.length - (anchorSetup.singleCount ?? 0)),
+      dem: demList,
+      demAbsolute: constraints.demHold?.absolute !== false,
     })
   if (unfixedFocal?.size && !focalFixed)
     baOpts.holdOfCam = entries.map(([id], i) => (baOpts.holdOfCam?.[i] ?? 0) | (unfixedFocal.has(id) ? HOLD_BIT.f : 0))

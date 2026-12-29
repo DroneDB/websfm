@@ -12,7 +12,8 @@ import {
   completeTracks,
   cloneSfmInput,
 } from './sfm.js'
-import { resolveK } from './reconstruction.js'
+import { bundleAdjust, resolveK } from './reconstruction.js'
+import { optimizeCameras } from './gradualSelection.js'
 import { distortPixel, undistortPixel } from './distortion.js'
 import { projectPoint, cameraCenter } from './geometry.js'
 import { applySimilarity } from '../products/georef.js'
@@ -1899,21 +1900,23 @@ describe('reconstruct — a focal the photos do not fix', () => {
     const trueFx = resolveK(sc.images[0].meta).fx / 1.04
     for (const im of sc.images) im.meta = { ...im.meta, ...tags(trueFx) }
     if (scene.datum) for (const p of [...sc.gcps, ...sc.cameraPriors]) p.verticalDatum = scene.datum
+    const demHold = scene.demSigma
+      ? {
+          grid: buildDemHoldGrid({ x0: -300, y0: -300, x1: 300, y1: 300 }, () => 0, { maxSide: 40 }),
+          sigma: scene.demSigma,
+          reference: 'plane',
+        }
+      : null
+    const control = { gcps: sc.gcps, cameraPriors: sc.cameraPriors, ...(demHold ? { demHold } : {}) }
     const warnings = []
     const out = await reconstruct(
-      {
-        images: sc.images,
-        pairs: sc.pairs,
-        gcps: sc.gcps,
-        cameraPriors: sc.cameraPriors,
-        settings: { secondaryModels: false },
-      },
+      { images: sc.images, pairs: sc.pairs, ...control, settings: { secondaryModels: false } },
       { onLog: (m, level) => level === 'warn' && warnings.push(m) },
     )
     expect(out.status).toBe('done')
     expect(out.cameras).toHaveLength(sc.images.length)
     const exif = resolveK(sc.images[0].meta).fx
-    return { out, exif, trueFx, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
+    return { sc, out, control, exif, trueFx, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
   }
 
   it('holds the focal at the metadata over nadir photos of level ground, and says so', async () => {
@@ -1934,25 +1937,46 @@ describe('reconstruct — a focal the photos do not fix', () => {
     expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'format' })
   }, 120_000)
 
-  // Control frees the held focal only where it states the flying height.
+  // Control frees the held focal only where it states the flying height, in the run and when
+  // Optimize cameras holds a model made without it to the same control.
   it.each([
     ['camera positions at one height', { priors: true }, false],
     ['camera positions at two heights', { priors: true, altitudeStep: 10, rows: 4, cols: 4 }, true],
     ['GCPs on the level ground', { gcps: 5 }, false],
-    ['GCPs at different heights', { gcps: 5, gcpLift: 8 }, true],
+    ['GCPs on an even slope', { gcps: 5, gcpHeight: (g, x) => 0.1 * x }, false],
+    ['three GCPs at different heights', { gcps: 3, gcpHeight: (g) => (g % 2) * 8 }, false],
+    ['GCPs at different heights', { gcps: 5, gcpHeight: (g) => (g % 2) * 8 }, true],
     [
       'camera positions at one height and GCPs of the same datum',
       { priors: true, gcps: 5, datum: 'ellipsoidal' },
       true,
     ],
+    ['camera positions at one height and a coarse DEM', { priors: true, demSigma: 4 }, false],
   ])(
     'with %s',
     async (_, scene, freed) => {
-      const { out, exif, trueFx } = await run(0, undefined, scene)
+      const { sc, out, control, exif, trueFx } = await run(0, undefined, scene)
       const fx = out.cameras[0].K.fx
       if (freed) expect(Math.abs(fx / trueFx - 1)).toBeLessThan(0.02)
       else expect(fx).toBeCloseTo(exif, 6)
       expect(!!out.summary.intrinsics[0].focalUnfixed).toBe(!freed)
+
+      const { cameras, points, summary } = await reconstruct({
+        images: sc.images,
+        pairs: sc.pairs,
+        settings: { secondaryModels: false },
+      })
+      const uuids = cameras.map((c) => c.uuid)
+      const all = (v) => Object.fromEntries(uuids.map((u) => [u, v]))
+      const optimized = await optimizeCameras(
+        new Map(cameras.map((c) => [c.uuid, c])),
+        points,
+        { refine: 'f', sensorOfUuid: all(0), lensOfUuid: all(summary.selfCalDistortion[0]), unfixedFocal: uuids },
+        bundleAdjust,
+        // The run says where its model lies on the DEM; the two models share a frame.
+        control.demHold ? { ...control, demHold: { ...control.demHold, sim: out.summary.demHold.sim } } : control,
+      )
+      expect(!!optimized.focalFixed).toBe(freed)
     },
     120_000,
   )

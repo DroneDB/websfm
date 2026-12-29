@@ -848,10 +848,13 @@ calibration or the fiducials; else the EXIF focal in mm over the camera model's 
 another shape keeps the side with more pixels per millimetre, a digital zoom lengthens it);
 else the starting value from the metadata. With none of these the solved value stays and the
 log warns. A solve held by control frees the focal only where the control states the flying
-height (`focalHeight.js` `controlFixesFocal`): survey-grade camera positions whose heights
-differ by `focalHeightMaxSpreadRatio` of it, GCPs or DEM anchors that differ by as much, or
-positions and absolute ground control together. Optimize cameras applies the same rule, and
-images added to a model keep what it holds. The log and the Quality Report say that the focal
+height H (`focalHeight.js` `controlFixesFocal`, one rule for the run and Optimize cameras), to
+`focalHeldHeightPctFormat` of it at two σ. Relief states it: survey-grade camera positions,
+at least four GCPs or DEM anchors whose heights leave their best-fit plane by
+`focalHeightMaxSpreadRatio` of H. An even slope is no relief, since a turn of the model takes
+it up. So does a distance: survey-grade positions and ground control in one datum. The σ of a
+DEM counts in full, as its points share their errors. In doubt the focal stays held.
+Images added to a model keep what it holds. The log and the Quality Report say that the focal
 rests on the metadata, and how far the heights above the ground can then be off
 (`focalHeldHeightPctFormat`, `focalHeldHeightPctMetadata`). A group judged fixed is checked by
 the self-calibration guard with the wide bounds of a guessed focal: its photos outweigh a

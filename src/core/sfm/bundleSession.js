@@ -749,10 +749,11 @@ export function createBundleSession(ctx) {
           cameraPriors && positionsHoldBlock(uuidList)
             ? cameraPriors.map((p) => ({ target: p.target, precision: p.positionPrecision }))
             : [],
-        // GCPs seen in one photo state no relief of their own (they come last).
-        ground: gcp ? gcp.anchors.slice(0, gcp.anchors.length - (gcp.singleCount ?? 0)) : [],
-        groundAbsolute: !gcp?.relativeHeights,
         positionsMoved,
+        dem: gcp?.anchors.slice(0, gcp.demCount ?? 0),
+        // GCPs seen in one photo state no height of their own (they come last).
+        gcps: gcp?.anchors.slice(gcp.demCount ?? 0, gcp.anchors.length - (gcp.singleCount ?? 0)),
+        demAbsolute: !gcp?.relativeHeights,
       })
     // The terms each group holds while the others self-calibrate (selfCalHolds.js): the
     // Sensors table's Fixed ticks, a calibration Auto keeps, a group too small for a term, a

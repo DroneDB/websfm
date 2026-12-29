@@ -1288,12 +1288,8 @@ export function createDepthRun({
           const seconds = rest / got.rate
           if (got.first || pacer.due()) {
             pacer.spoke()
-            log(
-              `Depth maps: ${render(timeText({ seconds }))} of matching left, by the latest ` +
-                pluralize(got.maps, 'map'),
-              'info',
-              'Dense',
-            )
+            const by = pluralize(got.maps, 'map')
+            log(`Depth maps: ${render(timeText({ seconds }))} of matching left, by ${by} timed`, 'info', 'Dense')
           }
           // Not from one map alone, which can be an odd one.
           const whole = (ms - tMatching) / 1000 + seconds

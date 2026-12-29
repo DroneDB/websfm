@@ -1180,7 +1180,7 @@ export function createSparseRun({
           if (result.solverTrapped)
             log(
               'The merged pieces were not held to the camera positions and GCPs in a last solve, as the solver ' +
-                'had stopped on an internal error: the model is in the project’s coordinates, and Tools ▸ Model ▾ ▸ ' +
+                'had stopped on an internal error; the model is in the project’s coordinates, and Tools ▸ Model ▾ ▸ ' +
                 'Optimize cameras holds it to them',
               'warn',
               'Sparse',
@@ -1201,9 +1201,9 @@ export function createSparseRun({
       } else {
         log(
           isWorkerCrash(err)
-            ? `Sparse Model stopped on an internal error and saved no model; a model the project had is unchanged. ` +
-                `Please report it with Other ▸ Report a problem, which attaches this log. A run with other photos or ` +
-                `settings may get past it (${err.message})`
+            ? `Sparse Model failed: the solver stopped on an internal error and saved no model; a model the project had ` +
+                `is unchanged. Please report it with Other ▸ Report a problem, which attaches this log. A run with other ` +
+                `photos or settings may get past it (${err.message})`
             : `Sparse Model failed: ${err?.message ?? err}`,
           'error',
           'Sparse',

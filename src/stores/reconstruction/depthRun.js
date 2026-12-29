@@ -1735,11 +1735,22 @@ export function createDepthRun({
         filled,
         cacheBytes: split.cacheBytes,
       })
-      for (const part of await call(work, shareOf))
+      let held = 0
+      for (const part of await call(work, shareOf)) {
+        held = Math.max(held, part.peakPlaneBytes)
         for (const map of part.judged) {
           judged[map.index] = { ...map, filled: found[map.index].filled }
           addFillCounts(counts, map)
         }
+      }
+      if (held > 0)
+        log(
+          `Fill clipped surfaces: judging held at most ${formatBytes(held)} of measured depth a worker ` +
+            `(≤${formatBytes(split.cacheBytes)} cache, ${pluralize(split.workers, 'worker')}` +
+            `${byView ? ', one view at a time' : ''})`,
+          'info',
+          'Dense',
+        )
       // One map at a time on each worker, the next once the last is on disk.
       const writes = []
       const onEvent = (ev, [f]) => {

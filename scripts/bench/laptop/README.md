@@ -17,19 +17,14 @@ node scripts/bench/laptop/cli.mjs clean    # repair, then remove C:\websfm-bench
 samples only the machine (the default, `memory`, samples the browser too). `--maxMinutes`
 ends a run that takes longer (360). `--headed` shows the browser's window.
 
-`--on <name>` takes another Windows computer, from `"windows"` in `../paths.local.json`:
-`{ "windows": { "<name>": { "host": …, "computer": "<its kind, for the record>", "portable": true,
-"busyWith": "gitlab-runner.exe" } } }`. `portable`: it has no Node or Chrome of its own, so both are
-unpacked in `C:\websfm-bench\node` and `C:\websfm-bench\chrome`. `busyWith`: a program of the owner's;
-no run starts while it has programs of its own at work (a CI job), and `ownerPrograms` in the record
-says whether it had some during the run, which goes on then. `"noGpuRuns": "<why>"` refuses every run on
-that computer (`../hosts/README.md`).
+`--on <name>` takes [another Windows computer](#another-computer).
 
 The build is one made by `../campaign/cli.mjs freeze`. `--out` must be empty. The exit code is
 that of `run-bench.mjs`: 0 done, 3 wrong backend or adapter, 1 anything else, a cancelled run
 or one that was not cleaned up after included (its record is still collected). `repair` and
 `clean` end with 1 when they left something. `clean` refuses, naming them, while finished runs
-were not collected; `clean --force` deletes them too.
+were not collected; `clean --force` deletes them too. A Node and Chrome of the bench's own
+(`portable`, below) stay, as `clean` runs on them: delete `C:\websfm-bench` by hand after it.
 
 The files of a run are always brought back, also when it was cancelled or its agent was killed
 (the record then says `crash`), and its folder is removed only after that. Ctrl+C cancels a run
@@ -59,13 +54,48 @@ Nothing is installed on it. Everything is in `C:\websfm-bench`:
 A file is sent only when its size or SHA-256 differs, and a result is compared the same way
 after it came back.
 
+## Another computer
+
+In `../paths.local.json` (gitignored; `$WEBSFM_BENCH_LOCAL` names another file):
+
+```json
+{
+  "windows": {
+    "<name>": {
+      "host": "<as ssh takes it>",
+      "computer": "small computer, 4 cores, integrated Intel graphics",
+      "portable": true,
+      "busyWith": "gitlab-runner.exe"
+    }
+  },
+  "noGpuRuns": { "<host as ssh takes it>": "<why>" }
+}
+```
+
+- `computer`: what kind it is, for the record. A text with its name or user is refused.
+- `portable`: it has no Node or Chrome of its own. Both are unpacked by hand in
+  `C:\websfm-bench\node` and `C:\websfm-bench\chrome`.
+- `busyWith`: a program of the owner's whose work goes before any run, such as the runner of CI
+  jobs. While it has programs of its own at work, no run copies or starts anything, and one that
+  goes on is ended, in a second or two. So it is when that program does not run, or nothing told
+  of it for 10 s, as then nobody knows. A run there has the lowest priority of the task scheduler,
+  which Chrome may raise for processes of its own.
+- `noGpuRuns`: computers that no run may go to, as a browser uses the GPU even where the app does
+  not. They are known by every alias, name or address that leads to them (`ssh -G` and the name
+  service, before any connection); where that cannot be told, the run is refused. A port
+  forwarded to such a computer is not seen, nor a check that is started there by hand.
+
+A run has no limit for heat: such a computer may give no temperature without a program that would
+have to be installed (`cpuMaxTempC` is `null`), and a limit that nobody can read protects nothing.
+
 ## What a run does to the laptop
 
 One run at a time: a run takes the lock before it repairs or copies anything but the agent,
 and keeps it by a connection of its own; another run, `repair` or `clean` is refused
 meanwhile, and as long as a run goes on without its workstation. The lock of an owner that has
 ended, or was silent for 5 minutes, is taken over. When the connection that keeps the lock ends
-before the run has begun, the command stops.
+before the run has begun, or a signal comes, the command stops: with the copy that goes on, and
+without a run folder there. What was copied until then stays for the next run.
 
 Every command runs from the agent folder of its own code, whose hash is `agent` in the record: a
 changed agent goes to a new folder and never into a run that goes on. Old folders are removed

@@ -184,7 +184,7 @@ async function playSftp() {
       return !!found && (!folder || to.includes(`/${folder}/`))
     }
     if (held()) {
-      writeFileSync(file('sftp-waits'), '')
+      writeFileSync(file('sftp-waits'), String(process.pid))
       while (held()) await new Promise((r) => setTimeout(r, 20))
     }
     if (verb === '-mkdir') mkdirSync(here(from), { recursive: true })
@@ -282,6 +282,10 @@ function answerHere() {
 
 /** A program started as a process. → its exit code */
 async function play(program, args) {
+  if (program === 'ssh' && args.includes('-G')) {
+    console.log('hostname 127.0.0.9') // every name is this one
+    return 0
+  }
   if (program === 'ssh') return playSsh(args.at(-1))
   if (program === 'sftp') return playSftp()
   if (program === 'python') return playSampler(args)

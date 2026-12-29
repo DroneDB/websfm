@@ -104,9 +104,10 @@ def descendants(processes, roots):
 
 
 def started_by(name, processes):
-    """How many of `processes` (pid -> (parent pid, exe name)) a program called `name` started."""
+    """How many of `processes` (pid -> (parent pid, exe name)) a program called `name` started;
+    None when it does not run."""
     parents = {pid for pid, (_, exe) in processes.items() if exe == name}
-    return sum(parent in parents for parent, _ in processes.values())
+    return None if not parents else sum(parent in parents for parent, _ in processes.values())
 
 
 class Totals:

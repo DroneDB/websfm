@@ -50,8 +50,7 @@ export default defineConfig({
       'scripts/bench/synth/**/*.test.{js,mjs}',
       // The reference tools: the pure parts of their records.
       'scripts/bench/ref/**/*.test.mjs',
-      // A run on another computer, on Linux or Windows: what is copied, quoted and recorded.
-      'scripts/bench/hosts/**/*.test.mjs',
+      // A run on a Windows computer: what is copied, quoted and recorded.
       'scripts/bench/laptop/**/*.test.mjs',
       'tests/bench/**/*.test.{js,mjs}',
       // docs/BENCHMARKS.md's tables against docs/benchmarks.json.

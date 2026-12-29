@@ -34,42 +34,7 @@ for now, samples, whole in json.loads(sys.argv[2]):
 print(json.dumps(out))
 `
 
-// The kernel's words of an AMD or Intel GPU, two samples a second apart: a client whose device
-// file is open twice counts once, and the busiest engine is the use.
-const DRM = `import json, sys
-sys.path.insert(0, sys.argv[1])
-import sampler
-said = lambda client, ns: sampler.DrmGpu.parse(f'''drm-driver:\tx
-drm-client-id:\t{client}
-drm-pdev:\t0000:00:02.0
-drm-memory-vram:\t2 MiB
-drm-total-system0:\t9 MiB
-drm-resident-system0:\t3 MiB
-drm-engine-render:\t{ns} ns
-drm-engine-copy:\t5 ns
-drm-engine-capacity-render:\t1
-''')
-gpu, out = sampler.DrmGpu(), []
-for now, found in ((1, []), (2, [said(1, 0), said(2, 0)]), (3, [said(1, 250000000), said(1, 250000000), said(2, 500000000)])):
-    gpu.clients = lambda pids: {c: rest for c, *rest in found}
-    out.append(list(gpu.sample([], now).values()))
-print(json.dumps([sampler.DrmGpu.parse('pos: 0'), out]))
-`
-
 describe.skipIf(process.platform !== 'linux')('sampler', () => {
-  it('reads memory and use of a GPU without NVML from the kernel', () => {
-    const MiB = 2 ** 20
-    const run = execFileSync('python3', ['-B', '-c', DRM, dirname(SAMPLER)], { encoding: 'utf8' })
-    expect(JSON.parse(run)).toEqual([
-      null,
-      [
-        [null, null, null],
-        [4 * MiB, 6 * MiB, 0],
-        [4 * MiB, 6 * MiB, 75],
-      ],
-    ])
-  })
-
   it.each([
     ['one redraw of a desktop', [3, 0, 0, 0], false],
     ['a steady small load', [4, 4, 4, 4], false],

@@ -15,16 +15,16 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { describeBuild } from '../campaign/build.mjs'
+import { moduleFiles } from '../campaign/driver.mjs'
 import { appendRecord, parseLines } from '../campaign/records.mjs'
-import { refuseGpuRun } from '../lib/otherComputers.mjs'
 import { repo } from '../lib/paths.mjs'
 import { photoList } from '../lib/record.mjs'
 import { manifest } from './agent/manifest.mjs'
 import { copyPlan, datasetName, laptopConfig, onLaptop, putBatch, sftpPath, sftpQuote } from './job.mjs'
-import { treeManifest } from '../lib/benchTree.mjs'
+import { refuseGpuRun } from './noGpuRuns.mjs'
 import { laptopRecord, lostRun, runExit } from './record.mjs'
 import { ctl, hold, laptopHost, remoteManifests, sftp, watch } from './ssh.mjs'
 
@@ -38,6 +38,21 @@ const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
 const say = (text) => console.log(`== ${text}`)
 const sha256 = (data) => createHash('sha256').update(data).digest('hex')
 const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`
+
+/** The files the bench needs from this tree to run a frozen build, by manifest. */
+async function treeManifest() {
+  const runner = join(repo, 'scripts/bench/websfm/run-bench.mjs')
+  const files = [...moduleFiles([runner]), join(repo, 'package.json'), join(repo, 'package-lock.json')]
+  const all = {}
+  for (const file of files) {
+    const bytes = readFileSync(file)
+    all[relative(repo, file).replaceAll('\\', '/')] = {
+      size: bytes.length,
+      sha256: sha256(bytes),
+    }
+  }
+  return all
+}
 
 /** Make the laptop's folders equal to this computer's: only what differs is sent. */
 async function copy(laptop, folders) {
@@ -145,7 +160,7 @@ async function collectLeft(host, options, id) {
 }
 
 async function run(host, options) {
-  refuseGpuRun(host.host)
+  await refuseGpuRun(host.host)
   const { gpu, mode } = options
   for (const k of ['config', 'build', 'gpu']) if (!options[k]) throw new Error(`--${k} is required`)
   if (!['memory', 'time'].includes(mode)) throw new Error('--mode is memory or time')
@@ -171,18 +186,27 @@ async function run(host, options) {
     headed: options.headed,
     set,
   })
-  const { laptop, files } = await withAgent(host)
-  const lock = await hold(laptop, id)
-  // Without its lock the run may not be alone: nothing more is copied or begun.
-  const alone = new AbortController()
-  lock.lost.then((code) =>
-    alone.abort(new Error(`the connection that keeps the laptop's lock ended (${code}): the run did not begin`)),
-  )
+  // Aborted, it ends the copy that goes on, and nothing more is copied or begun.
+  const stop = new AbortController()
+  // What a signal does: until the run begins it stops everything here, later the run (runHeld).
+  const signals = { on: (signal) => stop.abort(new Error(`${signal}: the run did not begin`)) }
+  const onSignal = (signal) => signals.on(signal)
+  for (const s of SIGNALS) process.on(s, onSignal)
   try {
-    const run = { id, dir, out, build, made, images, name, buildName, config, agentFiles: files }
-    return await runHeld({ ...laptop, signal: alone.signal }, options, run)
+    const { laptop, files } = await withAgent({ ...host, signal: stop.signal })
+    const lock = await hold(laptop, id)
+    // Without its lock the run may not be alone.
+    lock.lost.then((code) =>
+      stop.abort(new Error(`the connection that keeps the laptop's lock ended (${code}): the run did not begin`)),
+    )
+    try {
+      const run = { id, dir, out, build, made, images, name, buildName, config, agentFiles: files, signals }
+      return await runHeld(laptop, options, run)
+    } finally {
+      await lock.free().catch((e) => say(e.message))
+    }
   } finally {
-    await lock.free().catch((e) => say(e.message))
+    for (const s of SIGNALS) process.off(s, onSignal)
   }
 }
 
@@ -190,9 +214,11 @@ async function run(host, options) {
 async function runHeld(
   laptop,
   { gpu, mode, ...options },
-  { id, dir, out, build, made, images, name, buildName, config, agentFiles },
+  { id, dir, out, build, made, images, name, buildName, config, agentFiles, signals },
 ) {
-  const tree = treeManifest()
+  // Before anything is copied, and again just before the start.
+  if (laptop.busyWith) await ctl(laptop, 'free', laptop.busyWith)
+  const tree = await treeManifest()
   const before = await ctl(laptop, 'repair', id)
   if (before.errors.length) throw new Error(`what an earlier run left cannot be undone: ${before.errors.join('; ')}`)
   if (before.removedTasks.length || before.killed || before.restored)
@@ -230,15 +256,6 @@ async function runHeld(
   let interrupted = null,
     over = false,
     watching = null
-  const onSignal = (signal) => {
-    if (interrupted || over) return say(`${signal}: the run is being ended and collected, this takes a moment`)
-    interrupted = signal
-    say(`${signal}: cancelling the run on the laptop`)
-    watching?.child.kill()
-  }
-  // Until the run is off the laptop: each command from here on ends by itself, whatever the
-  // terminal sends.
-  for (const s of SIGNALS) process.on(s, onSignal)
   const ending = { ...laptop, detached: true, signal: undefined }
   try {
     await mkdir(out, { recursive: true })
@@ -247,14 +264,23 @@ async function runHeld(
     const sent = { 'config.json': config, 'job.json': job, 'about.json': about }
     for (const [file, value] of Object.entries(sent))
       await writeFile(join(staging, file), JSON.stringify(value, null, 2))
-    await sftp({ ...laptop, detached: true }, putBatch(staging, dir, Object.keys(sent)))
+    await sftp(laptop, putBatch(staging, dir, Object.keys(sent)))
     await rm(staging, { recursive: true })
     laptop.signal.throwIfAborted()
-    if (interrupted) {
-      await ctl(ending, 'remove', id)
-      return 1
-    }
-
+  } catch (e) {
+    await rm(out, { recursive: true, force: true })
+    await ctl(ending, 'remove', id).catch((e2) => say(`${dir} may be left on the laptop: ${e2.message}`))
+    throw e
+  }
+  signals.on = (signal) => {
+    if (interrupted || over) return say(`${signal}: the run is being ended and collected, this takes a moment`)
+    interrupted = signal
+    say(`${signal}: cancelling the run on the laptop`)
+    watching?.child.kill()
+  }
+  // Until the run is off the laptop: each command from here on ends by itself, whatever the
+  // terminal sends.
+  try {
     let failure = null
     try {
       await ctl(ending, 'start', id)
@@ -280,8 +306,6 @@ async function runHeld(
     return runExit({ done, errors: repair.errors, interrupted })
   } catch (e) {
     throw new Error(`${e.message}\n== ${leftBehind(id)}`, { cause: e })
-  } finally {
-    for (const s of SIGNALS) process.off(s, onSignal)
   }
 }
 

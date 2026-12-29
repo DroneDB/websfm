@@ -2,8 +2,8 @@
 //   node agent.mjs <run folder>/job.json
 // It notes and sets the power scheme, starts the sampler (which keeps the machine awake) and
 // the bench, and ends both when the run ends, when the workstation stops giving a sign of
-// life, or when it asks to. A sampler that ends before the bench ends the run too. Then it
-// restores the scheme, deletes the browser's profile and its own task, and writes done.json.
+// life, or when it asks to. A sampler that ends before the bench ends the run too, and so does
+// the work of the owner's program that the job names, or not knowing of it. Then it restores the scheme, deletes the browser's profile and its own task, and writes done.json.
 
 import { spawn } from 'node:child_process'
 import {
@@ -18,7 +18,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
-import { adapterCheck, stepper } from './shared.mjs'
+import { adapterCheck, ownerNeeds, stepper } from './shared.mjs'
 import {
   AGENT,
   OWN_CHROME,
@@ -35,6 +35,7 @@ import {
   restoreScheme,
   setBalanced,
   stamp,
+  tailOf,
   writeAtomic,
 } from './win.mjs'
 
@@ -161,6 +162,8 @@ try {
   const sampled = () => existsSync(samples) && statSync(samples).size > 0
   for (let i = 0; i < 300 && !sampled() && !samplerEnd; i++) await sleep(100)
   if (!sampled()) throw new Error(samplerEnd ? samplerEnded() : 'the sampler wrote nothing')
+  const ownerWaits = () =>
+    job.busyWith && ownerNeeds(job.busyWith, tailOf(samples), { since: done.startedAtMs, now: Date.now() })
   bench = start(
     process.execPath,
     [join(ROOT, 'tree', 'scripts', 'bench', 'websfm', 'run-bench.mjs'), '--config', file('config.json')],
@@ -182,6 +185,7 @@ try {
       done.reason = `no sign of the workstation for ${job.heartbeatSeconds} s`
     else if (Date.now() > deadline) done.reason = `longer than ${job.maxMinutes} minutes`
     else if (samplerEnd) done.reason = samplerEnded()
+    else if (ownerWaits()) done.reason = ownerWaits()
     else if (done.adapter && !done.adapter.ok) {
       done.reason = `asked for the ${job.gpu} GPU, got: ${done.adapter.text}`
       done.exit = 3

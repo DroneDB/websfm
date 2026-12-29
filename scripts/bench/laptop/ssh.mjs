@@ -28,12 +28,15 @@ export function laptopHost(name) {
   const chosen = name ? local.windows?.[name] : { ...local.laptop, ...hostOf(process.env.WEBSFM_LAPTOP) }
   if (name && !chosen)
     throw new Error(`--on is one of ${Object.keys(local.windows ?? {}).join(', ') || '(none given)'}`)
-  // Whether it takes GPU runs at all, `run` asks (../lib/otherComputers.mjs).
-  const { host, computer = 'laptop', portable = false, busyWith = null, noGpuRuns: _asked, ...unknown } = chosen
+  const { host, computer = 'laptop', portable = false, busyWith = null, ...unknown } = chosen
   // A limit that is misspelt would be none.
   if (Object.keys(unknown).length) throw new Error(`not a setting of a computer: ${Object.keys(unknown).join(', ')}`)
   if (!host || host.startsWith('-'))
     throw new Error('no laptop: set $WEBSFM_LAPTOP or "laptop": { "host": "user@host" } in paths.local.json')
+  // The record says what kind of computer it was, never which.
+  const names = [name, ...host.split('@')].filter(Boolean).map((n) => n.toLowerCase())
+  if (names.some((n) => chosen.computer?.toLowerCase().includes(n)))
+    throw new Error(`"computer" names the computer or its user: say what kind it is`)
   return { host, computer, busyWith, node: portable ? onLaptop('node', 'node.exe') : 'node' }
 }
 const hostOf = (host) => (host ? { host } : {})

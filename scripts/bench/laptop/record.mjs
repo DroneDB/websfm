@@ -15,7 +15,7 @@ function peakIn(samples, spans, key) {
 }
 
 /** `stagesOf`, with the working set and the shared GPU memory of each stage and of the chain. */
-export function stagesWithShared(result, samples) {
+function stagesWithWindows(result, samples) {
   const made = stagesOf(result, samples)
   const all = []
   for (const [key, stage] of Object.entries(made.stages)) {
@@ -84,6 +84,9 @@ function powerChanged(done, state) {
 
 const DRIVER_NAME = { nvidia: /nvidia/i, amd: /amd|radeon/i, intel: /intel/i }
 
+// A program's own words can name a file of the user who is signed in there.
+const withoutUser = (text) => text?.replace(/([a-z]:[\\/]+users[\\/]+)[^\\/\s"']+/gi, '$1<user>') ?? null
+
 /**
  * @param {object} o
  * @param {object} o.done what the agent wrote at the end of the run
@@ -109,6 +112,7 @@ export function laptopRecord({
   logTail,
 }) {
   const ended = done.reason ? { ...result, error: done.reason } : result
+  const outcome = outcomeOf({ exit: done.exit, signal: done.signal, result: ended, logTail })
   return {
     schema: SCHEMA,
     campaign: null,
@@ -149,9 +153,9 @@ export function laptopRecord({
       gpuTargetTempC: done.gpuTargetTempC ?? null,
       gpuClockReasons: clockReasons(samples),
     },
-    ...(result ? stagesWithShared(result, samples) : { stages: {}, total: null, gaps: null }),
+    ...(result ? stagesWithWindows(result, samples) : { stages: {}, total: null, gaps: null }),
     quality: result?.quality ?? null,
-    result: outcomeOf({ exit: done.exit, signal: done.signal, result: ended, logTail }),
+    result: { ...outcome, reason: withoutUser(outcome.reason) },
   }
 }
 

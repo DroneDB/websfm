@@ -6,7 +6,7 @@
 
 import { execFileSync, execSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { TOUCH_MS, lockState, takeLock } from './lock.mjs'
@@ -66,6 +66,13 @@ function folderBytes(dir) {
 function noOtherRun(id) {
   const running = runIds().filter((other) => other !== id && goingOn(other))
   if (running.length) throw new Error(`a run is going on (${running.join(', ')}): wait for its end`)
+}
+
+// The owner's work goes before any run. A program that does not run says nothing of that work.
+function noOwnersWork(name) {
+  const working = programsOf(name)
+  if (working === null) throw new Error(`${name} does not run: whether the owner has work there is not known`)
+  if (working) throw new Error(`${name} has work of the owner's: start again when it has ended`)
 }
 
 /** Whether the workstation holds the lock for run `id` (`hold`). */
@@ -195,17 +202,25 @@ const commands = {
     return { installed: true }
   },
 
+  /** Throws while the owner's program `name` has work. */
+  free(name) {
+    noOwnersWork(name)
+    return { free: true }
+  },
+
   async start(id) {
     const dir = runDir(id)
     noOtherRun(id)
     if (!heldFor(id)) throw new Error('the lock is not held for this run: another one may have begun')
     const jobFile = join(dir, 'job.json')
     const job = readJson(jobFile)
-    if (job.busyWith && programsOf(job.busyWith))
-      throw new Error(`${job.busyWith} has work of the owner's: start again when it has ended`)
+    if (job.busyWith) noOwnersWork(job.busyWith)
     stamp(join(dir, 'heartbeat'))
     writeAtomic(jobFile, JSON.stringify({ ...job, python: python(), task: `${TASK_PREFIX}${id}` }))
-    startDesktopTask(`${TASK_PREFIX}${id}`, process.execPath, [join(AGENT, 'agent.mjs'), jobFile], job.maxMinutes)
+    startDesktopTask(`${TASK_PREFIX}${id}`, process.execPath, [join(AGENT, 'agent.mjs'), jobFile], {
+      maxMinutes: job.maxMinutes,
+      lowest: !!job.busyWith,
+    })
     for (let i = 0; i < 60; i++) {
       if (existsSync(join(dir, 'agent.alive'))) return { started: true }
       await sleep(500)
@@ -284,7 +299,8 @@ const commands = {
 
   /**
    * Remove the whole bench folder, after a repair that left nothing; with the argument `force`
-   * also when a run in it was not collected. → `left`: what is still there
+   * also when a run in it was not collected. The bench's own Node and Chrome stay: they were put
+   * there by hand, and this runs on them. → `left`: what is still there beside them
    */
   clean(force) {
     // ROOT is where this file lies: never remove anything but the bench's own folder.
@@ -297,13 +313,20 @@ const commands = {
         )
       const repaired = await undo()
       // The noted power scheme is in the folder: it stays until the scheme is back.
+      const own = [OWN_NODE, OWN_CHROME].filter((file) => existsSync(file)).map((file) => basename(dirname(file)))
+      const others = () => readdirSync(ROOT).filter((name) => !own.includes(name))
       if (!repaired.errors.length) {
         process.chdir(dirname(ROOT))
-        await stepper((text) => repaired.errors.push(text))('removing the folder', () =>
-          execFileSync('cmd.exe', ['/d', '/c', 'rmdir', '/s', '/q', ROOT], { windowsHide: true }),
-        )
+        const step = stepper((text) => repaired.errors.push(text))
+        for (const folder of own.length ? others().map((name) => join(ROOT, name)) : [ROOT])
+          await step('removing the folder', () =>
+            statSync(folder).isDirectory()
+              ? execFileSync('cmd.exe', ['/d', '/c', 'rmdir', '/s', '/q', folder], { windowsHide: true })
+              : rmSync(folder),
+          )
       }
-      return { ...repaired, left: existsSync(ROOT) ? readdirSync(ROOT) : null }
+      const left = existsSync(ROOT) ? others() : []
+      return { ...repaired, kept: own, left: left.length || (!own.length && existsSync(ROOT)) ? left : null }
     })
   },
 }

@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url'
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 
 // What this machine alone knows (gitignored): the roots below, and the other computers a run can
-// go to (../hosts/, ../laptop/). $WEBSFM_BENCH_LOCAL names another file.
+// go to (../laptop/). $WEBSFM_BENCH_LOCAL names another file.
 const localFile = process.env.WEBSFM_BENCH_LOCAL ?? join(repo, 'scripts/bench/paths.local.json')
 export const local = existsSync(localFile) ? JSON.parse(readFileSync(localFile, 'utf8')) : {}
 

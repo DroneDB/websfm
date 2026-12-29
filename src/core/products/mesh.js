@@ -843,7 +843,8 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const simplifyTo = fixed ? 0 : cfg.maxTriangles
   const requested = cfg.planDepth || fixed || auto.depth
   const { depth, needed } = resolveMeshDepth(requested, extent, spacing, cfg)
-  if (auto) {
+  // A planDepth was chosen after this line, and said why.
+  if (auto && !cfg.planDepth) {
     const why =
       auto.limit === 'triangles'
         ? `the solve held to ≤ ${Math.max(MESH_TUNING.solveMaxTriangles, cfg.maxTriangles).toLocaleString('en')} triangles`

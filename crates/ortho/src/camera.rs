@@ -38,6 +38,8 @@ pub struct Map {
     pub width: i32,
     height: i32,
     depth: *const f32,
+    /// orthoWindow.js takesLoose.
+    takes_loose: bool,
 }
 
 /// orthoWindow.js TIER_SCORE: a view that fails the depth test scores this much worse.
@@ -65,7 +67,7 @@ unsafe fn at(p: *const f64, i: usize) -> f64 {
 impl Map {
     /// # Safety
     ///
-    /// `p` must point at the 26 numbers of a map, its depth pointer at `width × height` values.
+    /// `p` must point at the 27 numbers of a map, its depth pointer at `width × height` values.
     pub unsafe fn read(p: *const f64) -> Self {
         Map {
             r: core::array::from_fn(|i| at(p, i)),
@@ -80,6 +82,7 @@ impl Map {
             width: at(p, 23) as i32,
             height: at(p, 24) as i32,
             depth: at(p, 25) as usize as *const f32,
+            takes_loose: at(p, 26) != 0.0,
         }
     }
 
@@ -184,7 +187,7 @@ impl Map {
                 self.hole_match(c, r, z)
             };
             if !passes {
-                if loose[k] {
+                if loose[k] && self.takes_loose {
                     tier[k] = self.loose_tier(stored, c, r, z);
                 } else {
                     seen[k] = false;

@@ -808,10 +808,13 @@ export function createProductRuns({
   ) {
     reconStatus.value = 'running'
     try {
+      // A masked photo colours only what it passes the depth test for.
+      const masked = (m) => !!imgByUuid.get(m.uuid)?.mask
       const mapsPayload = streamed
-        ? maps
+        ? maps.map((m) => ({ ...m, masked: masked(m) }))
         : maps.map((m) => ({
             uuid: m.uuid,
+            masked: masked(m),
             width: m.width,
             height: m.height,
             K: m.K,

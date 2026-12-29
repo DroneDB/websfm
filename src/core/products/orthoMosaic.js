@@ -20,6 +20,9 @@ import {
   MOSAIC_HOLE_REACH,
   TIER_SCORE,
   looseTier,
+  takesLoose,
+  REJECTED,
+  LOOSE,
   boxReachesMap,
   cameraCentre,
   cellToSfm,
@@ -121,8 +124,9 @@ export function mosaicMode(opts) {
 export { MOSAIC_HOLE_REACH }
 
 // With `g.loose` set, a view that fails the depth test is taken too, its tier in
-// `g.tier` (orthoWindow.js looseTier). The limit on the matching cost is one on the views
-// that pass: a failing view has no matching cost of the point.
+// `g.tier` (orthoWindow.js looseTier), where takesLoose lets the map. The limit on the
+// matching cost is one on the views that pass: a failing view has no matching cost of the
+// point.
 export function mapSight(m, up, tol, maxCost) {
   const { R, t: tr, K, width: mw, height: mh, depth, cost } = m
   const r00 = R[0][0],
@@ -142,7 +146,8 @@ export function mapSight(m, up, tol, maxCost) {
     kcx = K.cx,
     kcy = K.cy
   const [up0, up1, up2] = up,
-    [c0x, c0y, c0z] = cameraCentre(m)
+    [c0x, c0y, c0z] = cameraCentre(m),
+    loose = takesLoose(m)
   return (P, g) => {
     const p0 = P[0],
       p1 = P[1],
@@ -164,7 +169,7 @@ export function mapSight(m, up, tol, maxCost) {
       if (at < 0) tier = looseTier(m, stored, ui, vi, zc, tol)
       else i = at
     }
-    if (tier ? !g.loose : cost && cost[i] > maxCost) return false
+    if (tier ? !(g.loose && loose) : cost && cost[i] > maxCost) return false
     const dx = c0x - p0,
       dy = c0y - p1,
       dz = c0z - p2
@@ -228,7 +233,9 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
   const { x0, y0, w, data, mask, raw, score } = win
   const { depthTolRel = 0.02, maxCost = Infinity } = opts
   const C = cameraCentre(m),
-    fx = m.K.fx
+    fx = m.K.fx,
+    loose = takesLoose(m),
+    marks = maxCost < Infinity ? win.marks : null
   // mapSight and cellToSfm written out for the cells of a tile: the label pass is the
   // ortho's largest (a third of a fine one's time) and the calls cost more than their
   // work. The same expressions in the same order, so the same bits.
@@ -294,7 +301,18 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
           if (at < 0) tier = looseTier(m, stored, ui, vi, zc, depthTolRel)
           else i = at
         }
-        if (!tier && cost && cost[i] > maxCost) continue
+        if (tier) {
+          if (!loose || marks?.[idx] & REJECTED) continue
+        } else if (cost && cost[i] > maxCost) {
+          if (marks) {
+            if (marks[idx] & LOOSE) {
+              raw[idx] = NO_LABEL
+              score[idx] = Infinity
+            }
+            marks[idx] = REJECTED
+          }
+          continue
+        }
         const dx = c0x - p0,
           dy = c0y - p1,
           dz = c0z - p2
@@ -305,6 +323,7 @@ export function labelFromMap(win, grid, m, mi, gp, toSfm, opts, scratch) {
         if (sc < score[idx]) {
           score[idx] = sc
           raw[idx] = mi
+          if (marks) marks[idx] = tier ? LOOSE : marks[idx] & REJECTED
         }
       }
   })
@@ -700,6 +719,7 @@ export async function mosaicSurvey(surface, geom, metas, loadMap, loadImage, toS
               Math.round(px[0]),
               Math.round(px[1]),
               Math.round(px[2]),
+              g.tier === 2,
             )
           }
         }

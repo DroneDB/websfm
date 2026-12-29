@@ -3,7 +3,17 @@
 // toSfm, each map's footprint per cell), the per-cell visibility test and colour
 // sample, and finishing a window. Pure; the map shape and conventions are ortho.js's.
 
-import { TIER_SCORE, looseTier, projectInto, samplePhoto, tileAffine } from './orthoWindow.js'
+import {
+  LOOSE,
+  NO_LABEL,
+  REJECTED,
+  TIER_SCORE,
+  looseTier,
+  projectInto,
+  samplePhoto,
+  takesLoose,
+  tileAffine,
+} from './orthoWindow.js'
 import { orthoRunSettings } from '../runSettings.js'
 
 // What an option left out means: the user defaults in run units (core/runSettings.js),
@@ -161,7 +171,26 @@ export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scra
       let tier = 0
       if (!(stored > 0) || Math.abs(stored - p.depth) > depthTolRel * p.depth)
         tier = looseTier(m, stored, u, v, p.depth, depthTolRel)
-      else if (cost > maxCost) continue
+      const { marks } = win
+      if (tier) {
+        if (!takesLoose(m) || marks?.[idx] & REJECTED) continue
+      } else if (cost > maxCost) {
+        if (marks) {
+          if (marks[idx] & LOOSE) {
+            // What a view that fails the depth test gave the cell is taken back.
+            if (sums) {
+              sums.fill(0, idx * 4, idx * 4 + 4)
+              tiers[idx] = 0
+            } else {
+              scores[idx] = Infinity
+              rgba[idx * 4 + 3] = 0
+              if (labels) labels[idx] = NO_LABEL
+            }
+          }
+          marks[idx] = REJECTED
+        }
+        continue
+      }
       // A view of a better tier replaces what a lower one gave.
       if (sums && tier > (tiers[idx] ?? 0) && sums[idx * 4 + 3] > 0) continue
       const score = cost + 1e-6 * p.depth + tier * TIER_SCORE ** 2,
@@ -177,6 +206,7 @@ export function colourFromMap(win, grid, m, photo, mi, affine, toSfm, opts, scra
         px[1] = m.rgb[c3 + 1]
         px[2] = m.rgb[c3 + 2]
       }
+      if (marks && (sums || score < scores[idx])) marks[idx] = tier ? LOOSE : marks[idx] & REJECTED
       if (sums) {
         if (sums[o + 3] > 0 && tier < tiers[idx]) sums.fill(0, o, o + 4)
         tiers[idx] = tier

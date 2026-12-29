@@ -28,7 +28,16 @@ import { sampleSurfaceWindow } from './surface.js'
 import { createOrthoStats } from '../eval/orthoStats.js'
 import { multibandReach } from './multiband.js'
 import { PaintFailed, createCpuPainter } from './orthoPaint.js'
-import { CutMiss, NO_LABEL, TIER_SCORE, looseTier, newLabels, projectInto, winTiles } from './orthoWindow.js'
+import {
+  CutMiss,
+  NO_LABEL,
+  TIER_SCORE,
+  looseTier,
+  newLabels,
+  projectInto,
+  takesLoose,
+  winTiles,
+} from './orthoWindow.js'
 import {
   MOSAIC_SMOOTH_PASSES,
   finishMosaicWindow,
@@ -73,6 +82,7 @@ export function sampleOrtho(P, maps, opts = {}) {
 function pickOrthoView(P, maps, opts) {
   const { depthTolRel = RUN_DEFAULTS.depthTolRel, blend = RUN_DEFAULTS.blend, maxCost = RUN_DEFAULTS.maxCost } = opts
   let best = null // { score, rgb, mi }
+  let rejected = false // a view that passes the depth test, over the cost limit
   let bestTier = 2 // for 'average': the best tier among the views summed
   let wsum = 0,
     r = 0,
@@ -95,7 +105,11 @@ function pickOrthoView(P, maps, opts) {
     if (!(stored > 0) || Math.abs(stored - p.depth) > depthTolRel * p.depth)
       tier = looseTier(m, stored, u, v, p.depth, depthTolRel)
     const cost = m.cost ? m.cost[idx] : 0
-    if (!tier && cost > maxCost) continue
+    if (tier && !takesLoose(m)) continue
+    if (!tier && cost > maxCost) {
+      rejected = true
+      continue
+    }
 
     const o = idx * 3
     const rgb = [m.rgb[o], m.rgb[o + 1], m.rgb[o + 2]]
@@ -113,15 +127,16 @@ function pickOrthoView(P, maps, opts) {
       g += w * rgb[1]
       b += w * rgb[2]
     } else if (!best || score < best.score) {
-      best = { score, rgb, mi }
+      best = { score, rgb, mi, tier }
     }
   }
 
+  // A rejected view leaves no room for one that fails the depth test (orthoWindow.js).
   if (blend === 'average') {
-    if (wsum <= 0) return null
+    if (wsum <= 0 || (rejected && bestTier)) return null
     return { rgb: [Math.round(r / wsum), Math.round(g / wsum), Math.round(b / wsum)], mi: -1 }
   }
-  return best
+  return rejected && best?.tier ? null : best
 }
 
 // 'mosaic' (plan-ortho-mosaic O2–O4) exists only in the tiled path: its label map,
@@ -276,7 +291,8 @@ export async function orthorectifyStreamed(
     zMid += (z - zMid) / ++k
   }
   const { affine, mapPxPerCell } = gridProjection(grid, toSfm, zLo, zHi, zMid)
-  const win = { x0: 0, y0: 0, w: width, h: height, data, mask, rgba, scores, sums, tiers, labels }
+  const marks = opts.maxCost < Infinity ? new Uint8Array(n) : null
+  const win = { x0: 0, y0: 0, w: width, h: height, data, mask, rgba, scores, sums, tiers, labels, marks }
   const scratch = { P: [0, 0, 0], px: new Float32Array(4) }
   for (let mi = 0; mi < metas.length; mi++) {
     const m = await loadMap(mi)
@@ -585,6 +601,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
         scores: buf.scores?.subarray(0, n).fill(Infinity) ?? null,
         sums: buf.sums?.subarray(0, n * 4).fill(0) ?? null,
         tiers: buf.tiers?.subarray(0, n).fill(0) ?? null,
+        marks: buf.marks?.subarray(0, n).fill(0) ?? null,
         labels: buf.labels?.subarray(0, n).fill(NO_LABEL) ?? null,
       }
       sampleSurfaceWindow(surface, geom, ex0, ey0, ew, eh, win.data, win.mask)
@@ -869,6 +886,7 @@ async function labelGroup(active, ctx) {
   for (const { win, n, st } of active) {
     win.raw = st.mb.raw.subarray(0, n).fill(NO_LABEL)
     win.score = st.mb.score.subarray(0, n).fill(Infinity)
+    win.marks?.fill(0)
   }
   for (const mi of unionMaps(active.map((a) => a.b))) {
     const e = await fetch(mi, false)

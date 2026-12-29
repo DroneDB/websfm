@@ -350,6 +350,26 @@ describe('a cell no view passes the depth test for', () => {
     expect(await colour([m0, m1])).toEqual([0, 255])
     expect(await colour([m0])).toEqual([255, 0])
   })
+
+  // `empty` has no depth anywhere and stands first, so it has the cell before `seeing` is
+  // looked at; `seeing` sees the ground, at a matching cost of 0.9.
+  const empty = () => {
+    const m = nadirMap(-2, [255, 0, 0])
+    m.depth.fill(0)
+    return m
+  }
+  const seeing = () => nadirMap(2, [0, 0, 255], { cost: () => 0.9 })
+
+  it.each([
+    ['rejected for its matching cost, with another that has no depth there', () => [empty(), seeing()], 0.5],
+    ['masked', () => [{ ...empty(), masked: true }], Infinity],
+  ])('stays empty where the only view is %s', async (_, maps, maxCost) => {
+    const s = plane(40, 20, 0.25)
+    for (const blend of ['mosaic', 'best', 'average']) {
+      const res = await run(s, maps(), { blend, seamWidth: 0, fillRadius: 0, maxCost })
+      expect(res.covered, blend).toBe(0)
+    }
+  })
 })
 
 describe('graph-cut seamlines and multiband blending', () => {

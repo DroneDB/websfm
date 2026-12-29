@@ -30,6 +30,17 @@ export const MOSAIC_HOLE_REACH = 2
 // A view that passes is tier 0 and always wins: a tier's scores are this much worse.
 export const TIER_SCORE = 2 ** 24
 
+/** Whether map `m` may colour a cell it fails the depth test for. Not a masked photo's:
+ *  its masked pixels have no depth, and would be taken for a view of what lies there. */
+export const takesLoose = (m) => !m.masked
+
+// Under a limit on the matching cost, a cell that a view was rejected for takes no view
+// that fails the depth test: the user asks for an empty cell before poor colour. The
+// marks of a window's cells, a byte each: REJECTED, and LOOSE while the cell holds only
+// such a view (which a later rejection takes back).
+export const REJECTED = 1,
+  LOOSE = 2
+
 /** The tier of a view that fails the depth test at (ui, vi), its depth there `stored`, for
  *  a point at depth `zc`: 1 where neither that pixel nor one within reach has a depth, or
  *  none in front of the point, else 2. */

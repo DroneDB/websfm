@@ -136,12 +136,13 @@ export function colour(map, win, lens, photo, bx0, by0, bx1, by1, seam3, mi, g0,
  * @param {number} table
  * @param {number} n
  * @param {number} knee
+ * @param {number} white
  * @param {number} top
  * @param {number} labels
  * @param {number} rgba
  */
-export function compose(eff, base, table, n, knee, top, labels, rgba) {
-    wasm.compose(eff, base, table, n, knee, top, labels, rgba);
+export function compose(eff, base, table, n, knee, white, top, labels, rgba) {
+    wasm.compose(eff, base, table, n, knee, white, top, labels, rgba);
 }
 
 /**

@@ -35,19 +35,27 @@ export function linearToSrgb(l) {
 // The highlight shoulder. Matching the exposures of a block brings back the range of its
 // light, which can be wider than 8 bits hold: a white roof shot with a short exposure then
 // lands far above white. Above the knee (sRGB 200) a pixel's brightest channel is
-// compressed, from the slope 1 there, so that `top` lands on white; its colour keeps its
-// hue. One monotone curve for the whole ortho, so it draws no seam, and nothing at all
-// where no gain carries a highlight past white (top ≤ 1).
+// compressed, from the slope 1 there: the white of a photo (1) lands just under white
+// (sRGB 250), so a surface every photo has burnt out stays white, and what the matched
+// exposures put above it fills the rest, `top` landing on white. The colour keeps its hue.
+// One monotone curve for the whole ortho, so it draws no seam, and nothing at all where no
+// gain carries a highlight past white (top ≤ 1).
 export const HIGHLIGHT_KNEE = SRGB_LIN[200]
+const HIGHLIGHT_WHITE = SRGB_LIN[250]
 // The share of the sampled cells whose brightest channel may still clip.
 const HIGHLIGHT_CLIPPED = 0.001
+
+/** Where the shoulder puts a photo's own white: HIGHLIGHT_WHITE, and closer to white
+ *  while `top` is so near 1 that there is little to make room for. */
+export const highlightWhite = (top) => 1 - (1 - HIGHLIGHT_WHITE) * Math.min(1, Math.max(0, 4 * (top - 1)))
 
 /** The factor on a pixel's linear channels, its brightest being `m`. */
 export function highlightScale(m, top) {
   if (!(top > 1 && m > HIGHLIGHT_KNEE)) return 1
-  const s = Math.min(1, (m - HIGHLIGHT_KNEE) / (top - HIGHLIGHT_KNEE))
-  const r = (top - HIGHLIGHT_KNEE) / (1 - HIGHLIGHT_KNEE)
-  return (HIGHLIGHT_KNEE + ((1 - HIGHLIGHT_KNEE) * r * s) / (1 + (r - 1) * s)) / m
+  const white = highlightWhite(top)
+  if (m > 1) return (white + (1 - white) * Math.min(1, (m - 1) / (top - 1))) / m
+  const d = m - HIGHLIGHT_KNEE
+  return (m - ((1 - white) / (1 - HIGHLIGHT_KNEE) ** 2) * d * d) / m
 }
 
 /** The brightest channel that is to land on white: of the sampled colours with their
@@ -78,8 +86,10 @@ export function encodeLinear(rgba, o, r, g, b, top) {
 const GAIN_SIGMA_S = 0.1 // spread of one sample's log colour ratio between two images
 const GAIN_PRIOR = 0.01 // an image's pull to its prior gain, as a fraction of its own overlap weight
 // With `chromaPrior`, red's and blue's pull to green's gain, as a fraction likewise. A free
-// gain per channel drifts in hue along a block and leaves near-white surfaces bluish.
-export const GAIN_CHROMA_PRIOR = 1
+// gain per channel drifts in hue along a block and leaves near-white surfaces bluish; a
+// strong tie in turn keeps a change of white balance between two flights, which a free
+// gain removes. At this strength under a fifth of such a step stays at its border.
+export const GAIN_CHROMA_PRIOR = 0.05
 const GAIN_CLIP_LO = 4,
   GAIN_CLIP_HI = 250 // sRGB: a sample at either end is clipped, its ratio meaningless
 // The clamp: ±2 stops around the gain the photo's EXIF exposure implies (1 without it).

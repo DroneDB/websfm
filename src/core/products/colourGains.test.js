@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { exposurePriors, fitGains, GAIN_CHROMA_PRIOR } from './colourGains.js'
+import { exposurePriors, fitGains, GAIN_CHROMA_PRIOR, highlightScale, linearToSrgb } from './colourGains.js'
 
 // A strip of `n` photos over ground of random brightness: each sample point is seen by
 // photo i and i + 1 (and i + 2 every third point), and a photo records radiance × its
@@ -82,6 +82,27 @@ describe('exposurePriors', () => {
   })
 })
 
+describe('the highlight shoulder', () => {
+  it.each([1.25, 1.7, 2.5, 4])(
+    "lands a photo's own white near white with light to %s × white above it, keeping the order",
+    (top) => {
+      const byte = (m) => linearToSrgb(m * highlightScale(m, top))
+      expect(byte(1)).toBeGreaterThanOrEqual(248)
+      expect(byte(top)).toBe(255)
+      expect(byte(0.5)).toBe(linearToSrgb(0.5))
+      let last = 0
+      for (let i = 0; i <= 500; i++) {
+        const m = (top * i) / 500,
+          v = m * highlightScale(m, top)
+        expect(v).toBeGreaterThanOrEqual(last)
+        last = v
+      }
+      // Only what is near the top clips.
+      expect(byte(1 + 0.8 * (top - 1))).toBeLessThan(255)
+    },
+  )
+})
+
 describe('fitGains', () => {
   it('levels neighbouring photos to the light they saw', () => {
     const exposure = [1, 1.3, 0.8, 1.6, 1.1, 0.7, 1.2, 0.9]
@@ -150,7 +171,52 @@ describe('fitGains', () => {
       return Math.max(...ratios) / Math.min(...ratios)
     }
     expect(spread(fitGains(block))).toBeGreaterThan(1.3)
-    expect(spread(fitGains({ ...block, chromaPrior: GAIN_CHROMA_PRIOR }))).toBeLessThan(1.15)
+    expect(spread(fitGains({ ...block, chromaPrior: GAIN_CHROMA_PRIOR }))).toBeLessThan(1.2)
+  })
+
+  it('with red and blue tied to green, still takes out a white balance changed between two flights', () => {
+    // A grid of 16 × 12 photos, the right half with its blue 1.3 times the left's.
+    const nx = 16,
+      ny = 12
+    let seed = 3
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    const pt = [],
+      img = [],
+      rgb = []
+    let L = 0
+    for (let y = 0; y < ny; y++)
+      for (let x = 0; x < nx; x++)
+        for (const [X, Y] of [
+          [x + 1, y],
+          [x, y + 1],
+          [x + 1, y + 1],
+          [x - 1, y + 1],
+        ]) {
+          if (X < 0 || X >= nx || Y >= ny) continue
+          for (let k = 0; k < 8; k++, L++) {
+            const radiance = [0.05 + 0.1 * rnd(), 0.05 + 0.1 * rnd(), 0.05 + 0.1 * rnd()]
+            for (const [a, b] of [
+              [x, y],
+              [X, Y],
+            ]) {
+              pt.push(L)
+              img.push(b * nx + a)
+              radiance.forEach((r, c) => rgb.push(r * (c === 2 && a >= nx / 2 ? 1.3 : 1)))
+            }
+          }
+        }
+    const { gains } = fitGains({
+      nImages: nx * ny,
+      nPoints: L,
+      obsPt: Int32Array.from(pt),
+      obsImg: Int32Array.from(img),
+      obsRgb: Float32Array.from(rgb),
+      chromaPrior: GAIN_CHROMA_PRIOR,
+    })
+    const cast = (i) => (gains[3 * i + 2] / gains[3 * i + 1]) * (i % nx >= nx / 2 ? 1.3 : 1)
+    let left = 0
+    for (let y = 0; y < ny; y++) left += Math.log(cast(y * nx + nx / 2) / cast(y * nx + nx / 2 - 1)) / ny
+    expect(left / Math.log(1.3)).toBeLessThan(0.2)
   })
 
   it('with a prior of zeros, is the fit without one', () => {

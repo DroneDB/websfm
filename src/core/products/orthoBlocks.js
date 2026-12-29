@@ -92,13 +92,16 @@ export function orthoBlockBytes({
   blendLevels = MULTIBAND_LEVELS,
   blockSize = ORTHO_BLOCK,
   stage = null,
+  maxCost = RUN_DEFAULTS.maxCost,
 }) {
   const mode = mosaicMode({ blend, seamline, seamBlend, blendLevels })
   const halo = orthoHalo({ width, height, blend, fillRadius, seamWidth, seamline, seamBlend, blendLevels })
   const { ew, eh } = maxWindow(width, height, blockSize, halo, mode.align)
+  // A cost limit keeps a byte of marks a cell (orthoWindow.js).
+  const marks = maxCost < Infinity ? 1 : 0
   // height 4 + mask 1 + raw, label and smoothing labels 6 + score 8
-  if (stage === 'labels') return ew * eh * 19
-  const state = blend === 'average' ? 33 : blend === 'mosaic' ? 6 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8
+  if (stage === 'labels') return ew * eh * (19 + marks)
+  const state = marks + (blend === 'average' ? 33 : blend === 'mosaic' ? 6 + (stage ? 0 : 8) + 16 + 12 + 1 + 2 : 8)
   const pyramids = mode.multiband ? MULTIBAND_BYTES_PER_CELL : 0
   return ew * eh * (4 + 1 + 4 + state + pyramids + 2 + 1 + 4) + orthoCoreBytes({ width, height, blockSize })
 }
@@ -238,6 +241,7 @@ export function windowStates({ W, H, B, halo, align, groups, opts, metas, mosaic
       scores: average || mosaic ? null : take(Float64Array, maxCells),
       sums: average ? take(Float64Array, maxCells * 4) : null,
       tiers: average ? take(Uint8Array, maxCells) : null,
+      marks: opts.maxCost < Infinity ? take(Uint8Array, maxCells) : null,
       labels: colour ? newLabels(maxCells, opts, metas.length, take) : null,
     },
     mb: mosaic

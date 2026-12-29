@@ -514,9 +514,10 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
     // A map's planes are cached across the blocks that see it.
     const loadMap = streamed
       ? (i, { rgb = false, depth = true } = {}) =>
-          open.during({ kind: 'readMap', photo: i }, () =>
-            readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb }),
-          )
+          open.during({ kind: 'readMap', photo: i }, async () => ({
+            ...(await readDepthPlanes(maps[i], { depth, cost: depth && cost, rgb })),
+            masked: maps[i].masked,
+          }))
       : async (i) => maps[i]
     const loadImage = makePhotoLoader(input.images, rasterize, emit, open.during)
     // The mosaic's gain fit and graph-cut survey read every photo once more, coarse (a

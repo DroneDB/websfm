@@ -171,10 +171,10 @@ const variants = [
   [
     'mosaic, feathered, cost gate',
     { blend: 'mosaic', seamWidth: 6, maxCost: 0.6 },
-    '6a9ddd05c797f661',
-    'c8f6ffde6e0a6014',
+    '4f60e40eb92a551a',
+    '7bdd86a2a125739a',
   ],
-  ['mosaic, graph cut, feathered', { blend: 'mosaic', seamWidth: 6, ...cut }, 'e8c8a915b5a88cae', 'bd4734920d6c1aac'],
+  ['mosaic, graph cut, feathered', { blend: 'mosaic', seamWidth: 6, ...cut }, '45c1b1b3e1d2a9d1', '3d2db98218edea30'],
   [
     'mosaic, multiband',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3 },
@@ -184,11 +184,11 @@ const variants = [
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    '89f07e5bb17a902a',
-    '3a4c18976cb7808e',
+    '7344c1a211cbd4e0',
+    'cec4ae078c0731de',
   ],
 ]
-const JUMPING_LENS = 'a5e67a2a1c11b631' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = 'd678ad8b72e60525' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.

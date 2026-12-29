@@ -61,6 +61,13 @@ describe('sampleOrtho', () => {
     expect(pick([occluded, empty])).toEqual([0, 255, 0])
     expect(pick([occluded])).toEqual([255, 0, 0])
     expect(pick([])).toBeNull()
+    // Not a masked photo, whose masked pixels have no depth.
+    expect(pick([{ ...empty, masked: true }])).toBeNull()
+    // Nor where a view that sees the point was rejected for its matching cost.
+    seeing.cost[50 * seeing.width + 50] = 0.9
+    const limited = (maps) => sampleOrtho([5, 5, 0], maps, { depthTolRel: 0.02, maxCost: 0.5 })
+    expect(limited([empty, seeing])).toBeNull()
+    expect(limited([empty])).toEqual([0, 255, 0])
   })
 
   it('best-view blend prefers the lower-cost source', () => {

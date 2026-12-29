@@ -9,14 +9,14 @@
 // why (takeFallbacks).
 
 import * as moduleGlue from '../../wasm/ortho/ortho.js'
-import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching } from './orthoWindow.js'
-import { HIGHLIGHT_KNEE, srgbTables } from './colourGains.js'
+import { CHUNK_BYTES, CutMiss, cameraCentre, forTilesReaching, takesLoose } from './orthoWindow.js'
+import { HIGHLIGHT_KNEE, highlightWhite, srgbTables } from './colourGains.js'
 import { hasDistortion } from '../sfm/distortion.js'
 import { hasRefraction } from '../sfm/refraction.js'
 import { scaleAxes } from '../sfm/geometry.js'
 
 // Numbers of the blocks the module reads (camera.rs, paint.rs).
-const MAP_SLOTS = 26,
+const MAP_SLOTS = 27,
   WIN_SLOTS = 13,
   LENS_SLOTS = 56,
   PHOTO_SLOTS = 5,
@@ -252,6 +252,7 @@ function createKernel(glue, memory) {
         m.width,
         m.height,
         depth.byteOffset,
+        takesLoose(m) ? 1 : 0, // the kernel's runs have no cost limit
       ],
       MAP_AT,
     )
@@ -458,6 +459,7 @@ function createKernel(glue, memory) {
         scratch.encoded.byteOffset,
         eff.length,
         HIGHLIGHT_KNEE,
+        highlightWhite(top),
         top,
         labels.byteOffset,
         rgba.byteOffset,

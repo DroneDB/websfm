@@ -264,7 +264,7 @@ export default {
       noSurface:
         'Noch keine Oberfläche verfügbar. Erstellen Sie zuerst ein <strong>DEM</strong> oder ein <strong>Mesh</strong> — ein Orthofoto braucht für jede Bodenzelle eine Höhe, auf die die Bilder umprojiziert werden.',
       demHoles:
-        'Das Orthofoto kann nur Zellen abdecken, für die das DEM eine Höhe hat, daher werden DEM-Löcher zu transparenten Pixeln. Nutzen Sie die Oberfläche <strong>Mesh</strong> (wasserdicht) oder erhöhen Sie den Lückenfüllradius des DEM für ein volleres Bild.',
+        'Das Orthofoto kann nur Zellen abdecken, für die das DEM eine Höhe hat, daher werden DEM-Löcher zu transparenten Pixeln. Für ein volleres Bild erzeugen Sie ein DSM mit <strong>Vermessenes Gebiet füllen</strong> oder nutzen Sie die Oberfläche <strong>Mesh</strong> (wasserdicht).',
       costMoot:
         'Keine Wirkung: Die Tiefenkarten wurden mit Konsistenz zwischen Ansichten bei Minimaler NCC {ncc, number, ::.###} gerechnet, was schon jedes Pixel mit Kosten über {ceiling, number, ::.###} entfernt hat. Setzen Sie einen Wert unter {ceiling, number, ::.###}, um mehr zu verwerfen.',
     },

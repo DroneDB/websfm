@@ -155,6 +155,7 @@ export function createCloudList({
         id: 'dem',
         label: S('dem.label'),
         available: !!d,
+        areaFilled: d?.areaFilled > 0,
         detail: d
           ? S('dem.detail', {
               name: d.name,

@@ -72,6 +72,15 @@ test('the size readout, a long side in px, and a DEM exported in a neighbouring 
   await ortho.getByLabel('Long side').fill('3000')
   await expect(ortho.locator('.size-readout')).toHaveText(/^3,000 × 2,001 px at 0\.100 m\/px/)
   await page.screenshot({ path: test.info().outputPath('ortho-size.png') })
+  // Holes are warned of for a DEM with no area fill, not for one that filled it.
+  const holes = ortho.getByText('DEM holes become transparent pixels')
+  await expect(holes).toBeVisible()
+  await page.evaluate(async () => {
+    const { useReconstructionStore } = await import('/src/stores/useReconstructionStore.js')
+    const recon = useReconstructionStore()
+    recon.dem = { ...recon.dem, areaFilled: 100 }
+  })
+  await expect(holes).toHaveCount(0)
   await ortho.getByRole('button', { name: 'Cancel' }).click()
 
   // Export the DEM reprojected into UTM 33.

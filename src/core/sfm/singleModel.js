@@ -1187,7 +1187,11 @@ export async function reconstructSingleModel(input, hooks = {}) {
           `Focal–height check: camera heights' robust spread ${fh.spreadM.toFixed(2)} m over ` +
             `${fh.flyingHeightM.toFixed(1)} m of flying height (${(100 * fh.ratio).toFixed(1)} %), ` +
             `${(100 * fh.obliqueShare).toFixed(1)} % of the photos tilted beyond ${cfg.focalHeightNadirMaxTiltDeg}° ` +
-            `(median ${fh.medianTiltDeg.toFixed(1)}°): ${fh.weak ? 'the focal is weakly fixed' : `fixed enough (${fh.reason})`}`,
+            `(median ${fh.medianTiltDeg.toFixed(1)}°): ${
+              fh.weak || [...intrinsicsRecord.values()].some((r) => r.focalUnfixed)
+                ? 'the focal is weakly fixed'
+                : `no warning from the camera positions (${fh.reason})`
+            }`,
           'debug',
           'Sparse',
         )

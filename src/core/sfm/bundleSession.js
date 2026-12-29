@@ -20,10 +20,11 @@
 // Created before registration: register.js runs the interleaved (R3) and local
 // solves through it. `cfg` must already carry the resolved gates and refineIntrinsics.
 
-import { bundleAdjust } from './reconstruction.js'
+import { bundleAdjust, refineModeMask } from './reconstruction.js'
 import { selfCalHolds, holdTermNames } from './selfCalHolds.js'
 import { validateSelfCalUpdate } from './selfCalGuard.js'
 import { focalSigmaNote, solvedLensSigma } from './focalSigma.js'
+import { focalWeakness, heldFocal, focalUnfixedNote } from './focalHold.js'
 import { distortPixel } from './distortion.js'
 import {
   buildCameraPriorConstraints as buildSurveyPriorConstraints,
@@ -515,6 +516,71 @@ export function createBundleSession(ctx) {
     'calibrated': 'its calibrated lens is kept while other cameras self-calibrate',
     'gates': 'too few of its own photos or observations for them yet',
     'few cameras': 'too few of its photos in the model for its lens',
+    'unfixed': 'its photos do not fix it',
+  }
+  const groupKeyOf = (uuid) => sensorIntByUuid.get(uuid) ?? `image:${uuid}`
+  // Whether the photos fix each lens group's focal (focalHold.js), judged once, at the first
+  // pass after the track filter that frees it: group key → { fixed, hold: record | null }.
+  const focalJudged = new Map()
+  // The groups whose focal is held because their photos do not fix it.
+  const focalUnfixedGroups = () => new Set([...focalJudged].filter(([, j]) => j.hold).map(([key]) => key))
+  // Judges the groups `result` solved a focal for; a group whose photos do not fix it gets
+  // the held value into `kList`. True when the solve has to be made again.
+  const judgeFocal = (result, { uuidList, camList, kList, observations }) => {
+    const pending = new Map() // group → its first camera in this solve
+    uuidList.forEach((uuid, ci) => {
+      const key = groupKeyOf(uuid)
+      if (focalJudged.has(key) || pending.has(key) || kList[ci].fisheye) return
+      if (result.lensSigma?.[ci]?.fx > 0) pending.set(key, ci)
+    })
+    let again = false
+    for (const [key, first] of pending) {
+      const { cam: oCam, pt: oPt, x: oX, y: oY } = observations
+      const residualsPx = []
+      for (let i = 0; i < observations.n; i++) {
+        const ci = oCam[i]
+        if (groupKeyOf(uuidList[ci]) !== key) continue
+        const j = oPt[i]
+        const q = projectFullXYZ(
+          { ...camList[ci], ...result.cameras[ci] },
+          { ...kList[ci], ...result.intrinsics[ci] },
+          result.pos[3 * j],
+          result.pos[3 * j + 1],
+          result.pos[3 * j + 2],
+        )
+        if (q) residualsPx.push(Math.hypot(q.x - oX[i], q.y - oY[i]))
+      }
+      const fx = result.intrinsics[first].fx
+      const weakness = focalWeakness({ fx, sigmaPx: result.lensSigma[first].fx, residualsPx })
+      if (weakness == null) continue
+      const img = imageByUuid(uuidList[first])
+      const rec = intrinsicsRecord.get(img?.sensorId ?? `image:${uuidList[first]}`)
+      const label = img?.sensor?.label ?? (img?.sensorId != null ? `sensor group ${key}` : img?.name)
+      log(
+        `Focal length of ${label}: geometric weakness ${weakness.toFixed(2)} ` +
+          `(the photos fix it up to ${cfg.focalWeaknessMax})`,
+        'debug',
+        'Sparse',
+      )
+      if (weakness <= cfg.focalWeaknessMax) {
+        focalJudged.set(key, { fixed: true, hold: null })
+        continue
+      }
+      const held = heldFocal({ K: { fx: rec?.fxNominal, source: rec?.source }, meta: img?.meta, sensor: img?.sensor })
+      const record = held
+        ? { held: true, ...held, heightPct: cfg.focalHeldHeightPct[held.from] ?? null }
+        : { held: false, from: 'none', fx, heightPct: null }
+      focalJudged.set(key, { fixed: false, hold: held ? record : null })
+      if (rec) rec.focalUnfixed = record
+      log(focalUnfixedNote(label, record), 'warn', 'Sparse')
+      if (!held) continue
+      again = true
+      uuidList.forEach((uuid, ci) => {
+        const k = kList[ci]
+        if (groupKeyOf(uuid) === key) kList[ci] = { ...k, fx: held.fx, fy: (held.fx * k.fy) / k.fx }
+      })
+    }
+    return again
   }
   const withoutDecentring = (mode) =>
     String(mode)
@@ -661,8 +727,12 @@ export function createBundleSession(ctx) {
       const s = warm ? { ...baSolver, warm: true } : baSolver
       return loss ? { ...s, loss } : s
     }
+    // GCPs, a DEM or survey-grade positions hold the heights, which fixes a focal the photos
+    // alone do not: those solves free it again.
+    const controlled = !!gcp || !!(cameraPriors && positionsHoldBlock(uuidList))
     // The terms each group holds while the others self-calibrate (selfCalHolds.js): the
-    // Sensors table's Fixed ticks, a calibration Auto keeps, a group too small for a term.
+    // Sensors table's Fixed ticks, a calibration Auto keeps, a group too small for a term, a
+    // focal its photos do not fix.
     const holdsFor = (mode) => {
       const h = selfCalHolds({
         uuidList,
@@ -677,6 +747,7 @@ export function createBundleSession(ctx) {
         mode,
         staged: !!cfg.selfCalStaged,
         keptSensorIds: cfg.selfCalKeptSensors ?? null,
+        unfixedFocalGroups: controlled ? null : focalUnfixedGroups(),
       })
       for (const g of h.groups) {
         const line =
@@ -710,6 +781,13 @@ export function createBundleSession(ctx) {
     let result = await solve(refineMode)
     noteBaSolver(label, result)
     if (constrained) noteControl(label, result, uuidList, gcp?.demCount ?? 0)
+    // The first pass after the track filter that frees a focal judges whether the photos fix
+    // it; where they do not, the pass is made again with the focal held.
+    const judges = lensSigma && !constrained && !preFilter && cfg.selfCalStaged && refineModeMask(refineMode) & 1
+    if (judges && result && judgeFocal(result, { uuidList, camList, kList, observations })) {
+      result = await solve(refineMode)
+      noteBaSolver(`${label} (focal held)`, result)
+    }
     // The readout trial: the first solve after the track filter that estimates a readout
     // also runs without one. The readout stays only if it lowers the reprojection RMS by
     // at least rollingShutterMinGain (0: it may not raise it) and every group's |τ| is
@@ -862,7 +940,7 @@ export function createBundleSession(ctx) {
         const img = imageByUuid(uuid)
         const sid = img?.sensorId ?? `image:${uuid}`
         const rec = intrinsicsRecord.get(sid)
-        const nominalFx = rec?.fxNominal ?? kList[ci]?.fx
+        const nominalFx = focalJudged.get(groupKey)?.hold?.fx ?? rec?.fxNominal ?? kList[ci]?.fx
         // A default-FOV focal is a guess, not a measurement: wide bounds (selfCalGuard.js).
         const focalIsGuess = !!rec?.source?.startsWith('default')
         const { width, height } = selfCal.kFrameDims(img)
@@ -994,7 +1072,21 @@ export function createBundleSession(ctx) {
             const corr = result.lensSigma?.[ci]?.correlations
             rec.lensCorrelations = sigma > 0 && corr?.length ? corr : null
           }
-          if (sigma > 0) log(`${capitalize(label)}: ${focalSigmaNote(fx1, sigma)}`, 'info', 'Sparse')
+          // A controlled solve that solved the focal settles it: no longer held or unfixed.
+          if (controlled && sigma > 0) {
+            focalJudged.set(groupKeyOf(uuidList[ci]), { fixed: true, hold: null })
+            if (rec?.focalUnfixed) {
+              delete rec.focalUnfixed
+              log(
+                `${capitalize(label)}: the focal is solved again, the ` +
+                  `${gcp ? 'ground control' : 'survey-grade camera positions'} hold the heights`,
+                'info',
+                'Sparse',
+              )
+            }
+          }
+          if (sigma > 0 && !rec?.focalUnfixed)
+            log(`${capitalize(label)}: ${focalSigmaNote(fx1, sigma)}`, 'info', 'Sparse')
         }
       }
     }

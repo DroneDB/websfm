@@ -1880,6 +1880,47 @@ describe('reconstruct — self-calibration propagation and bookkeeping', () => {
   }, 120_000)
 })
 
+describe('reconstruct — a focal the photos do not fix', () => {
+  // Level ground: seen straight down, the focal trades against the flying height; seen
+  // obliquely it does not. The EXIF focal is 4 % long in both.
+  const run = async (tiltDeg) => {
+    const sc = aerialBlock({
+      seed: 5,
+      rows: 3,
+      cols: 5,
+      nPoints: 2000,
+      dist: { k1: -0.02, k2: 0 },
+      focalError: 1.04,
+      flat: true,
+      jitter: 0.02,
+      tiltDeg,
+    })
+    const warnings = []
+    const out = await reconstruct(
+      { images: sc.images, pairs: sc.pairs, settings: { secondaryModels: false } },
+      { onLog: (m, level) => level === 'warn' && warnings.push(m) },
+    )
+    expect(out.status).toBe('done')
+    expect(out.cameras).toHaveLength(15)
+    const exif = resolveK(sc.images[0].meta).fx
+    return { out, exif, warned: warnings.some((m) => /not fixed by these photos/.test(m)) }
+  }
+
+  it('holds the focal at the metadata over nadir photos of level ground, and says so', async () => {
+    const { out, exif, warned } = await run(0)
+    for (const c of out.cameras) expect(c.K.fx).toBeCloseTo(exif, 6)
+    expect(out.summary.intrinsics[0].focalUnfixed).toMatchObject({ held: true, from: 'metadata' })
+    expect(warned).toBe(true)
+  }, 120_000)
+
+  it('solves it where oblique photos fix it', async () => {
+    const { out, exif, warned } = await run(25)
+    expect(Math.abs(out.cameras[0].K.fx / (exif / 1.04) - 1)).toBeLessThan(0.01)
+    expect(out.summary.intrinsics[0].focalUnfixed).toBeUndefined()
+    expect(warned).toBe(false)
+  }, 120_000)
+})
+
 describe('reconstruct — focal pre-solve', () => {
   // No focal anywhere ⇒ resolveK's default-FOV guess (fx = max(w, h)).
   const guessScene = (o = {}) => {

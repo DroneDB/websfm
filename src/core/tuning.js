@@ -655,6 +655,17 @@ export const SFM_TUNING = {
   // calibration: 3,654), bent the model by metres and left the cross strip out, with and
   // without the RTK positions. register.js, selfCalSchedule.js registrationTerms.
   selfCalHoldMeasuredFocal: true,
+  // Photos that look straight down on nearly flat ground do not fix the focal: it trades
+  // against the flying height. Where the first pass that would free it has a geometric
+  // weakness above this, (σf / f) · √observations / median residual, the focal is held at
+  // what the metadata says instead (focalHold.js). Measured 2026-12-29: surveys whose focal
+  // is fixed 0.06–0.40 (Waterbury, Aukerman, Zoo, Conch, Sheffield Cross, Wietrznia), flat
+  // nadir blocks whose solved focal was 5–11 % off 2.0–2.6 (Brighton, Sheffield Park 3).
+  focalWeaknessMax: 1.5,
+  // How far the heights above the ground can then be off (percent), by where the held value
+  // comes from: the focal in mm over the camera model's sensor width was 0.3 % off on the
+  // camera measured; a 35 mm equivalent in EXIF 1.5 to 13 %.
+  focalHeldHeightPct: { format: 2, metadata: 10 },
   // Self-calibration guard: a solve that moves the focal by more than this fraction in
   // one step, away from its starting value, is rejected. A step back towards the starting
   // value is always allowed. These are broad plausibility bounds against runaway solves,

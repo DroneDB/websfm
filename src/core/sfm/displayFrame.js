@@ -319,16 +319,21 @@ export function calibrationSnapshot({ resolve, images = [], source = 'run' }) {
  * The calibration with each sensor group's solved focal σ (`focalSigmaPx`, pixels), every
  * solved term's σ (`lensSigma`, { fx, cx, cy, k1, … }, fx, cx and cy in pixels) and the
  * correlations of its solved lens terms (`lensCorrelations`, [[a, b, r], …]) from the run
- * that solved it (`summary.intrinsics[]`, bundle.rs ▸ lens σ). Groups the run has no σ for
- * are left as they are. Mutates and returns `calibration`.
+ * that solved it (`summary.intrinsics[]`, bundle.rs ▸ lens σ), and `focalUnfixed` where the
+ * photos do not fix the focal (focalHold.js). Groups the run has neither for are left as
+ * they are. Mutates and returns `calibration`.
  */
 export function withFocalSigma(calibration, summary) {
   const bySensor = new Map(
-    (summary?.intrinsics ?? []).filter((r) => r.sensorId != null && r.fxSigma > 0).map((r) => [r.sensorId, r]),
+    (summary?.intrinsics ?? [])
+      .filter((r) => r.sensorId != null && (r.fxSigma > 0 || r.focalUnfixed))
+      .map((r) => [r.sensorId, r]),
   )
   for (const g of calibration?.groups ?? []) {
     const r = g.sensorId != null ? bySensor.get(g.sensorId) : null
     if (!r) continue
+    if (r.focalUnfixed) g.focalUnfixed = { ...r.focalUnfixed }
+    if (!(r.fxSigma > 0)) continue
     g.focalSigmaPx = r.fxSigma
     if (r.lensSigma) g.lensSigma = { ...r.lensSigma }
     if (r.lensCorrelations?.length) g.lensCorrelations = r.lensCorrelations.map((c) => [...c])

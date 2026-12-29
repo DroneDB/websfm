@@ -29,6 +29,8 @@ describe('PatchMatch refinement on a deep scene (real WASM kernel)', () => {
       iterations: 3,
       bestK: 2,
       bilateralSigmaColor: 0,
+      // The schedule over the tie points' own range: a survey searches a wider one.
+      sceneType: 'object',
       ...settings,
     })
     return scoreDepth(dm, s)

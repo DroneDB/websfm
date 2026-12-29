@@ -12,6 +12,7 @@
 // all. The kept maps are filtered again with the new ones.
 import { journalKey } from '../runJournal.js'
 import { DEPTHMAP_DEFAULTS } from '../defaults.user.js'
+import { DENSE_TUNING } from '../tuning.js'
 import { BUDGET_KEYS } from '../memLedger.js'
 import { qualityToMaxDim } from './depthMap.js'
 import { isDepthIndexStale } from './depthMapCodec.js'
@@ -40,6 +41,9 @@ export function depthRunShape(
     geomPass: s?.geomPass ?? method === 'full',
     maxDim: maxDim ?? (s?.maxDim > 0 ? s.maxDim : qualityToMaxDim(s?.quality, nativeLong)),
     sceneType,
+    // What a survey searches besides the settings: maps saved before it did lack it, and
+    // are computed again.
+    ...(sceneType !== 'object' && { depthNearShare: DENSE_TUNING.depthNearShare }),
     ...(vramTilePx > 0 && { tilePx: vramTilePx }),
     region: region ? regionDepthShape(region) : null,
   }

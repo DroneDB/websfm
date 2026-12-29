@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import { computeDepthMap } from '../sfm/reconstruction.js'
 import { depthMapForImage } from './mvs.js'
 import { packSparseForDense } from './sparseInput.js'
+import { SparsePoints } from '../sfm/sparsePoints.js'
 import { DENSE_TUNING } from '../tuning.js'
 import { PATCHMATCH_CASES, runPatchmatchCase, caseFailures, planeScene } from '../../../tests/bench/patchmatchCases.js'
 import { loadRustKernel } from '../../../tests/bench/patchmatchRust.js'
@@ -64,5 +65,83 @@ describe('the GPU check verdict', () => {
   it('fails a kernel whose cost is off everywhere', async () => {
     const g = await verdict(() => 2e-2)
     expect(g.ok).toBe(false)
+  })
+})
+
+// Tie points seldom lie on tree crowns or masts, so their depths alone do not say how near
+// a survey has to search.
+describe('a raised thing that no tie point lies on', () => {
+  const [W, H, GROUND, TOP] = [160, 120, 4, Math.fround(2.8)] // as a depth plane holds it
+  const K = { fx: 120, fy: 120, cx: W / 2, cy: H / 2 }
+  const tex = (x, y) =>
+    128 +
+    22 *
+      [
+        [9.1, 3.3, 0.2],
+        [-4.7, 11.3, 1.1],
+        [17.9, -6.1, 2.3],
+        [5.3, 21.7, 0.7],
+        [27.1, 13.9, 1.9],
+      ].reduce((sum, [a, b, phase]) => sum + Math.sin(a * x + b * y + phase), 0)
+  // Looking straight down from C = −t: the ground, and over it a square roof at TOP.
+  const view = (t) => {
+    const gray = new Uint8Array(W * H),
+      depth = new Float32Array(W * H)
+    for (let v = 0; v < H; v++)
+      for (let u = 0; u < W; u++) {
+        const ray = [(u - K.cx) / K.fx, (v - K.cy) / K.fy]
+        const on = (z) => [z * ray[0] - t[0], z * ray[1] - t[1]]
+        const [x, y] = on(TOP)
+        const roof = Math.abs(x) < 0.6 && Math.abs(y) < 0.5
+        depth[v * W + u] = roof ? TOP : GROUND
+        const at = roof ? [x + 3, y + 5] : on(GROUND)
+        gray[v * W + u] = Math.max(0, Math.min(255, Math.round(tex(...at))))
+      }
+    return { gray, depth, cam: { R: I3, t } }
+  }
+  const I3 = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ]
+  const ref = view([0, 0, 0])
+  const sources = [
+    [-0.3, 0, 0],
+    [0.3, 0, 0],
+    [0, -0.2, 0],
+  ].map((t) => ({ ...view(t), w: W, h: H, K }))
+  const ground = []
+  for (let v = 4; v < H; v += 13)
+    for (let u = 5; u < W; u += 17)
+      if (ref.depth[v * W + u] === GROUND)
+        ground.push({ x: (GROUND * (u - K.cx)) / K.fx, y: (GROUND * (v - K.cy)) / K.fy, z: GROUND })
+  const { pos } = packSparseForDense(SparsePoints.fromRecords(ground))
+
+  // Share of the roof's pixels, a window in from its rim, within 1 % of its depth.
+  const roofFound = async (sceneType) => {
+    const settings = { sceneType, viewSelection: 'acmh', coarseLong: 40, iterations: 3, planarPrior: true }
+    const dm = await depthMapForImage(
+      { gray: ref.gray, width: W, height: H, K, cam: ref.cam },
+      sources,
+      pos,
+      settings,
+      computeDepthMap,
+    )
+    const inner = []
+    for (let v = 6; v < H - 6; v++)
+      for (let u = 6; u < W - 6; u++) {
+        const i = v * W + u
+        const inside = [i - 5, i + 5, i - 5 * W, i + 5 * W].every((j) => ref.depth[j] === TOP)
+        if (inside) inner.push(Math.abs(dm.depth[i] - TOP) / TOP <= 0.01)
+      }
+    return inner.filter(Boolean).length / inner.length
+  }
+
+  it('is found from above, at 0.7 of the depth of the ground', async () => {
+    expect(await roofFound('aerial')).toBeGreaterThan(0.9)
+  })
+
+  it('leaves the search of an object capture to its tie points', async () => {
+    expect(await roofFound('object')).toBeLessThan(0.05)
   })
 })

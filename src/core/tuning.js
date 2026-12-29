@@ -1507,6 +1507,12 @@ export const DENSE_TUNING = {
   // Full method: the sweeps run again with the planar prior in the cost. More fills plain
   // surfaces a little better; each costs about one sweep.
   priorIterations: 3,
+  // A survey from above searches depths down to this share of the median tie-point depth,
+  // so things as high as 40 % of the flying height are inside the range. Tie points lie on
+  // the ground and seldom on crowns or masts, and a range taken from them alone lost
+  // free-standing trees. From above the median measures the flying height; a nearer limit
+  // than this admits more wrong matches in the air.
+  depthNearShare: 0.6,
   // The geometric-consistency pass: ACMP's λ 0.1, cap 5 px, 2 sweeps from the saved
   // first-pass maps; the worker keeps the last geomDepthCache neighbour depth planes it
   // read, so fewer reads at more memory.

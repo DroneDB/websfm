@@ -524,6 +524,7 @@ export function createBundleSession(ctx) {
   const focalJudged = new Map()
   // The groups whose focal is held because their photos do not fix it.
   const focalUnfixedGroups = () => new Set([...focalJudged].filter(([, j]) => j.hold).map(([key]) => key))
+  const heldHeightPct = { format: cfg.focalHeldHeightPctFormat, metadata: cfg.focalHeldHeightPctMetadata }
   // Judges the groups `result` solved a focal for; a group whose photos do not fix it gets
   // the held value into `kList`. True when the solve has to be made again.
   const judgeFocal = (result, { uuidList, camList, kList, observations }) => {
@@ -568,7 +569,7 @@ export function createBundleSession(ctx) {
       }
       const held = heldFocal({ K: { fx: rec?.fxNominal, source: rec?.source }, meta: img?.meta, sensor: img?.sensor })
       const record = held
-        ? { held: true, ...held, heightPct: cfg.focalHeldHeightPct[held.from] ?? null }
+        ? { held: true, ...held, heightPct: heldHeightPct[held.from] ?? null }
         : { held: false, from: 'none', fx, heightPct: null }
       focalJudged.set(key, { fixed: false, hold: held ? record : null })
       if (rec) rec.focalUnfixed = record

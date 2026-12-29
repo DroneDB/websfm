@@ -131,7 +131,7 @@ describe('a DSM over its surveyed area', () => {
   const holed = () => {
     const pos = terrain()
     for (let i = 0; i < n; i++)
-      if (pos[3 * i] > 45 && pos[3 * i] < 55 && pos[3 * i + 1] > 2 && pos[3 * i + 1] < 4) pos[3 * i] -= 30
+      if (pos[3 * i] > 45 && pos[3 * i] < 55 && pos[3 * i + 1] > 1 && pos[3 * i + 1] < 5) pos[3 * i] -= 30
     return pos
   }
   const R = [

@@ -72,8 +72,9 @@ some programs and older graphics cards can't show it.
 The most atlas pages the texture may use; the resolution drops to fit. Raise it for a
 large model at full detail. Each 4096 page needs about 64 MB of graphics memory, in the
 program that shows the model too; lower it for a lighter model, for a phone or a computer
-with little graphics memory. When the pages don't fit the memory budget, the texture uses
-fewer and says so before it starts.
+with little graphics memory. With a memory budget of 4 GB or less the default is 8 pages,
+and the log says so. When the pages don't fit the memory budget, the texture uses fewer and
+says so before it starts.
 
 ## Level colours
 <!-- param: levelColours default: On -->

@@ -702,17 +702,19 @@ pub fn compute_depth_map(
     };
 
     // Init: seeded depth where the sparse cloud projected, else random in range. Over a widened
-    // range the random depth lies in its far part, so that the surface where it is expected gets
-    // as many starts as without the widening, and one before it is tried beside it.
+    // range best-K, which draws depths only here, starts in the far part, so that the surface
+    // where it is expected gets as many starts as without the widening, and tries one before it
+    // beside that. ACMH, whose planes spread faster, needs no such care for that surface, and a
+    // crown in weak texture needs the many near starts of the plain draw.
     let far = dmax - span;
+    let split = span < dmax - dmin && !acmh;
     let have_seed = seed_depth.len() >= npix;
     for_each_index(rh, |v| for u in 0..rw {
         let i = v * rw + u;
         let mut rng = pixel_rng(i, 0, 2);
         let seeded = if have_seed { seed_depth[i] as f64 } else { 0.0 };
-        let widened = span < dmax - dmin;
         let mut d0 = if seeded > 0.0 { seeded.clamp(dmin, dmax) }
-                     else if widened { far + randf(&mut rng) * span }
+                     else if split { far + randf(&mut rng) * span }
                      else { dmin + randf(&mut rng) * (dmax - dmin) };
         let ray = ray_at(u, v);
         let mut n0 = rand_normal(&mut rng, &ray);
@@ -723,7 +725,7 @@ pub fn compute_depth_map(
         }
         let cost_at = |d: f64| prior_cost(i, agg_cost(ref_gray, rw, rh, rfx, rfy, rcx, rcy, &srcs, bk, u, v, d, &n0, patch), d, &n0);
         let mut c0 = cost_at(d0);
-        if widened && !(seeded > 0.0) {
+        if split && !(seeded > 0.0) {
             let near = dmin + randf(&mut rng) * (far - dmin);
             let c = cost_at(near);
             if c < c0 { d0 = near; c0 = c; }

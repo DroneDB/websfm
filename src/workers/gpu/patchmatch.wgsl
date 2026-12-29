@@ -501,13 +501,13 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
   if (ctrl.mode == 0u) {
     var rng = seedRng(i, 0u, 0u, params.seed);
     let seeded = select(0.0, seedDepth[i], params.hasSeed == 1u);
-    // Over a widened range the random depth lies in its far part, and one before it is tried
-    // beside it (mvs.rs).
-    let widened = params.depthSpan < params.depthMax - params.depthMin;
+    // Over a widened range best-K starts in the far part and tries a depth before it beside
+    // that (mvs.rs).
+    let split = params.depthSpan < params.depthMax - params.depthMin && params.acmh != 1u;
     let far = params.depthMax - params.depthSpan;
     var d0 : f32;
     if (seeded > 0.0) { d0 = clamp(seeded, params.depthMin, params.depthMax); }
-    else if (widened) { d0 = far + randf(&rng) * params.depthSpan; }
+    else if (split) { d0 = far + randf(&rng) * params.depthSpan; }
     else { d0 = params.depthMin + randf(&rng) * (params.depthMax - params.depthMin); }
     let ray = rayAt(u, v);
     var n0 = randNormal(&rng, ray);
@@ -517,7 +517,7 @@ fn main(@builtin(global_invocation_id) gid : vec3<u32>) {
       if (dot(sn, ray) < 0.0 && dot(sn, sn) > 0.5) { n0 = normalize(sn); }
     }
     var c0 = priorCost(i, aggCost(u, v, d0, n0, true), d0, n0);
-    if (widened && !(seeded > 0.0)) {
+    if (split && !(seeded > 0.0)) {
       let near = params.depthMin + randf(&rng) * (far - params.depthMin);
       let c = priorCost(i, aggCost(u, v, near, n0, true), near, n0);
       if (c < c0) { d0 = near; c0 = c; }

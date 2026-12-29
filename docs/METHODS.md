@@ -1930,9 +1930,9 @@ into the source views. Optional `filterDepthMap` (median and speckle cleanup).
   bounded by the span so shallow scenes keep fine steps. The span is the range of the tie
   points, `d_max − d_min` unless a survey also searches nearer than they lie; so is the
   range that the planar prior's σ_d is a share of. The nearer part is reached by the random
-  depths: a first plane tries one before the tie points' range beside its one inside it, so
-  the ground gets as many starts as before, and ACMH draws one a sweep from the whole
-  search. A coarse-to-fine pyramid
+  depths. ACMH draws its first planes and one depth a sweep from the whole search. Best-K
+  draws first planes only: inside the tie points' range, so that the ground gets as many
+  starts as before, with one nearer depth tried beside each. A coarse-to-fine pyramid
   **continues** the decay: each finer level starts at `s₀ = 2×` the scale the coarser one
   ended on (headroom for the upsampled seed's one-coarse-pixel error).
 - **Threads** (CPU): rows run on the threaded build's pool (`DENSE_TUNING.cpuDepthThreads`,

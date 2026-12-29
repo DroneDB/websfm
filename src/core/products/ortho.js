@@ -636,6 +636,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     align,
     kernel,
     top: balance?.top ?? 1,
+    level: balance?.level ?? null,
   }
   // Who paints a mosaic's windows (orthoPaint.js): the CPU, or for a multiband blend that
   // reads no cost the hook's painter (the GPU's), which hands a group it cannot paint back.
@@ -647,6 +648,7 @@ export async function orthorectifyTiled(surface, geom, metas, loadMap, toSfm, op
     opts,
     gains: balance?.gains ?? null,
     top: balance?.top ?? 1,
+    level: balance?.level ?? null,
     seam3: multiband ? 0 : 3 * seamCells,
     ring3: multiband ? 3 * multibandReach(mode.levels).ring : 0,
     levels: mode.levels,
@@ -1017,7 +1019,7 @@ async function colourGroup(active, ctx) {
     visited(mi, e)
   }
   if (multiband) await multibandGroup(active, union, ctx)
-  else for (const a of active) finishMosaicWindow({ ...a.win, sums: a.win.msums, top: ctx.top })
+  else for (const a of active) finishMosaicWindow({ ...a.win, sums: a.win.msums, top: ctx.top, level: ctx.level })
 }
 
 // O4b: the hard-seam mosaic of pass 2 is the base; each map then adds its pyramid

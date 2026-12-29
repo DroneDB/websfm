@@ -16,6 +16,7 @@ import { TEXTURE_DEFAULTS } from '../../defaults.user.js'
 import { TEXTURE_TUNING } from '../../tuning.js'
 import { toScaledPx } from '../../sfm/geometry.js'
 import { exposurePriors, fitGains, gainSampleClipped, growable, srgbToLinear } from '../colourGains.js'
+import { levelledGains } from '../exposureLevel.js'
 import { sampleRgbaBilinear } from '../undistort.js'
 import { faceAdjacency } from './meshGraph.js'
 import { weldVertices, coincidentVertices } from '../meshEdit.js'
@@ -230,8 +231,9 @@ export function textureFinish(run, pages, baked) {
   // 6 · Colour levelling.
   let gainSummary = null
   if (o.levelColours && (run.sampling || early)) {
-    const { gains, summary } = early ?? fitSampledGains(run.sampling, views.length, baked.obs, prior)
-    applyGains(pages, layout, gains)
+    const { gains, summary, obs } = early ?? fitSampledGains(run.sampling, views.length, baked.obs, prior)
+    // Each photo keeps the exposure of what it sees (exposureLevel.js).
+    applyGains(pages, layout, obs ? levelledGains(obs, gains, obs.points, views.length) : gains)
     gainSummary = summary
     log(
       summary.images
@@ -517,6 +519,7 @@ function robustGains(nImages, nPoints, pt, img, rgb, prior) {
     res = fitGains({ nImages, nPoints, obsPt: pt, obsImg: img, obsRgb: rgb, prior })
   }
   res.summary.rejected = total - pt.length
+  res.obs = { pt, img, points: nPoints }
   // Per photo (mean of the three channels), for the run record and the log.
   res.summary.perView = Array.from(
     { length: nImages },

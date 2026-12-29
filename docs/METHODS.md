@@ -2629,9 +2629,23 @@ in hue along a block and leave near-white surfaces bluish, while a strong tie ke
 balance changed between two flights as a step (at 0.05 under a fifth of such a step stays,
 at a tie of 1 about 60 %; `colourGains.test.js`).
 
-**Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
-range of the block's light, which can be wider than 8 bits hold: a white roof shot at a
-short exposure then lands far above white. Above sRGB 200 the composite compresses a
+**The exposure level** (`exposureLevel.js`). Matching the exposures rebuilds the range of
+the block's light, which is wider than 8 bits hold where the camera changed its exposure
+with the scene: a white roof shot at a short exposure lands far above white, dark forest
+far under its photos. So the matched mosaic is divided by the level of the gains around
+each cell: at each lattice point the mean log gain of the photos that see it, per channel,
+averaged over a grid and smoothed with a Gaussian of half a photo's width on the
+ground (two box blurs; a photo's width is the side of the square of its lattice points,
+the median over photos; points out of reach take the nearest level). Every spot keeps the
+exposure its own photos gave it, and both sides of a seam are divided by the same number,
+so neighbours stay matched. A real change of light across the block (a cloud shadow, two
+flights at different hours) becomes a slow change of brightness, never an edge. Each
+channel has its own level, so near-white surfaces keep the tint of their photos. The
+divide is after the blending, before the shoulder, the same for any split into blocks and
+workers. **Colour balance** off leaves the photos as taken, with their seams.
+
+**Highlights** (`colourGains.js` `highlightScale`). What the level leaves above white is
+compressed. Above sRGB 200 the composite compresses a
 pixel's brightest channel with a shoulder, starting at slope 1: a photo's own white (1)
 lands at sRGB 250, so a surface that every photo has burnt out stays white, and the light
 above it, up to the 99.9th percentile of the matched samples, takes the rest up to 255. It
@@ -2860,6 +2874,8 @@ nothing feeds back into the solve.
   per-view z-buffer visibility, one view per face chosen with Potts smoothing (loopy belief
   propagation) and a photo-consistency check, charts of connected same-view faces with UVs
   from their projection, atlas packing, per-image gains in linear light and seam levelling.
+  Each gain is divided by the mean level of the faces its photo sees (`levelledGains`, the
+  exposure level of §8.4 taken once per photo), so a photo keeps its own exposure.
   Faces no view sees take a flat colour. The visibility and the bake run in shares of the
   views on the worker pool: each share keeps its faces' best views, merged in view order
   (a later share's view replaces the worst only when strictly better, as in one pass), and

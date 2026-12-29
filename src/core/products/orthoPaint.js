@@ -14,6 +14,7 @@ import { NO_LABEL, forTilesReaching, winCellToSfm } from './orthoWindow.js'
 import { blendFromMap, chamferTo, mapSight, sampleColour } from './orthoMosaic.js'
 import { multibandBegin, multibandAdd, multibandFinish } from './multiband.js'
 import { encodeLinear, srgbToLinear } from './colourGains.js'
+import { levelWindow } from './exposureLevel.js'
 
 /** A painter other than the CPU one could not paint a group; the CPU one paints it. */
 export class PaintFailed extends Error {
@@ -34,6 +35,7 @@ export function createCpuPainter({
   opts,
   gains,
   top,
+  level,
   seam3,
   ring3,
   depthTolRel,
@@ -144,6 +146,7 @@ export function createCpuPainter({
       if (!kernel?.blendFinish(st.mb.pyr, win.msums, a.b.ew, a.b.eh)) multibandFinish(st.mb.pyr, win.msums)
       clock('pyramid', t)
       const { rgba, labels, msums } = win
+      if (level) levelWindow(msums, level, win.x0, win.y0, a.b.ew, a.b.eh)
       if (kernel?.compose(eff, msums, labels, rgba, top)) return
       for (let i = 0; i < n; i++) {
         const l = eff[i],

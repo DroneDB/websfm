@@ -184,11 +184,11 @@ const variants = [
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    '7344c1a211cbd4e0',
-    'cec4ae078c0731de',
+    'f959215ceed13b7d',
+    '400d09fd859b7b46',
   ],
 ]
-const JUMPING_LENS = 'd678ad8b72e60525' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = 'c7978f423b92476f' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.

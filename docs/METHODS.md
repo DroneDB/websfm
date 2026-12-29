@@ -2525,8 +2525,13 @@ cleanup below is part of the method.
   tile is solved on the scene's own leaf grid (`build_on_grid`), so neighbouring tiles put
   vertices on the same lattice edges; a tile keeps the triangles whose centroid's cell is in
   its core, and seam vertices are welded by lattice edge. Tiles trim against the scene's
-  median support; floating pieces are judged on the stitched mesh. Hole refill is decided
-  per tile, so a hole crossing a seam can stay open there. The tiles run on as many pool
+  median support; floating pieces are judged on the stitched mesh. Each tile refills its own
+  holes, and where the surface passes close to a lattice point two tiles can disagree about
+  the edges of a cell, which leaves small openings along the seam: every boundary loop beside
+  a seam and no wider than 16 leaves is then closed (`meshSeams.js`) by the minimum-weight
+  triangulation of Liepa 2003, smallest largest dihedral angle first, then smallest area. It
+  adds no vertex and no edge the mesh already has, and leaves a loop open rather than fold
+  it. The tiles run on as many pool
   workers as a step's working memory holds solves of the largest tile beside the input, at
   least one; a tile that runs alone is solved on the threaded build, with the same mesh.
   Each gets only its tile's samples (`tileTask`) and a fresh worker per tile (a
@@ -3008,6 +3013,7 @@ Report's *Methods and references*). A unit test keeps this section in step with 
 - Jégou, H., Douze, M., Schmid, C. & Pérez, P. (2010). Aggregating local descriptors into a compact image representation. IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 3304–3311. https://doi.org/10.1109/CVPR.2010.5540039
 - Kannala, J. & Brandt, S. S. (2006). A generic camera model and calibration method for conventional, wide-angle, and fish-eye lenses. IEEE Transactions on Pattern Analysis and Machine Intelligence 28(8), 1335–1340. https://doi.org/10.1109/TPAMI.2006.153
 - Kazhdan, M. & Hoppe, H. (2013). Screened Poisson surface reconstruction. ACM Transactions on Graphics 32(3), 29. https://doi.org/10.1145/2487228.2487237
+- Liepa, P. (2003). Filling holes in meshes. Eurographics Symposium on Geometry Processing, 200–205.
 - Liao, M., Wan, Z., Yao, C., Chen, K. & Bai, X. (2020). Real-time scene text detection with differentiable binarization. AAAI Conference on Artificial Intelligence 34(07), 11474–11481. https://doi.org/10.1609/aaai.v34i07.6812
 - Lin, L., Yang, C., Meza, J. C., Lu, J., Ying, L. & E, W. (2011). SelInv — an algorithm for selected inversion of a sparse symmetric matrix. ACM Transactions on Mathematical Software 37(4), 40. https://doi.org/10.1145/1916461.1916464
 - Lindenberger, P., Sarlin, P.-E. & Pollefeys, M. (2023). LightGlue: local feature matching at light speed. IEEE/CVF International Conference on Computer Vision (ICCV), 17581–17592. https://doi.org/10.1109/ICCV51070.2023.01616

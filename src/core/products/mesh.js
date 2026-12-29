@@ -8,6 +8,7 @@ import { MESH_DEFAULTS } from '../defaults.user.js'
 import { MESH_TUNING } from '../tuning.js'
 import { createCellIndex } from './cellIndex.js'
 import { decimateMesh } from './meshDecimate.js'
+import { closeSeamSlits } from './meshSeams.js'
 import { pluralize } from '../textFormat.js'
 import { localArray } from '../bigArray.js'
 import { isOpen, poissonHeapBytes } from './meshHeap.js'
@@ -688,12 +689,16 @@ export function stitchMeshTiles(share, results, onLog = () => {}) {
         })
       : null
   const pos = pieces ? pieces.pos : stitched.pos
-  const idx = pieces ? pieces.idx : stitched.idx
-  const openShare = stitched.seamEdges ? stitched.openSeamEdges / stitched.seamEdges : 0
+  // The openings the tiles left along their seams (meshSeams.js).
+  const seams = closeSeamSlits(pos, pieces ? pieces.idx : stitched.idx, tiling, grid)
+  const idx = seams.idx
+  const openShare = seams.seamEdges ? seams.openSeamEdges / seams.seamEdges : 0
   onLog(
-    `Mesh: ${nT} tiles stitched — ${stitched.openSeamEdges.toLocaleString('en')} of ` +
-      `${stitched.seamEdges.toLocaleString('en')} seam edges open (${(100 * openShare).toFixed(2)} %: the surface's own ` +
-      'borders where they cross a seam, and where two tiles end a trimmed area differently)' +
+    `Mesh: ${nT} tiles stitched — closed ${pluralize(seams.closed, 'opening')} along the seams with ` +
+      `${seams.added.toLocaleString('en')} triangles` +
+      (seams.left ? ` (${seams.left.toLocaleString('en')} left open, which only a fold would close)` : '') +
+      `; ${seams.openSeamEdges.toLocaleString('en')} of ${seams.seamEdges.toLocaleString('en')} seam edges open ` +
+      `(${(100 * openShare).toFixed(2)} %: the surface's own borders where they cross a seam)` +
       (medianSupport ? `; trimmed against the scene's median support ${fmt(medianSupport)}` : ''),
     'info',
     'Products',
@@ -713,7 +718,7 @@ export function stitchMeshTiles(share, results, onLog = () => {}) {
     pos,
     idx,
     stats,
-    summary: { count: nT, seamEdges: stitched.seamEdges, openSeamEdges: stitched.openSeamEdges, medianSupport },
+    summary: { count: nT, seamEdges: seams.seamEdges, openSeamEdges: seams.openSeamEdges, medianSupport },
   }
 }
 

@@ -1,0 +1,73 @@
+import { describe, it, expect } from 'vitest'
+import { closeSeamSlits } from './meshSeams.js'
+
+// A flat sheet of 60 × 40 cells of one leaf, cut into two tiles at x = 20, with cells left out.
+const WIDTH = 60,
+  HEIGHT = 40
+const grid = { origin: [0, 0, 0], leaf: 1 }
+const plan = {
+  axes: [0, 1],
+  tiles: [
+    { core: { a0: -Infinity, a1: 20, b0: -Infinity, b1: Infinity } },
+    { core: { a0: 20, a1: Infinity, b0: -Infinity, b1: Infinity } },
+  ],
+}
+
+function sheet(holes) {
+  const pos = new Float32Array(3 * (WIDTH + 1) * (HEIGHT + 1))
+  const at = (x, y) => y * (WIDTH + 1) + x
+  for (let y = 0; y <= HEIGHT; y++)
+    for (let x = 0; x <= WIDTH; x++) pos.set([x, y, 0.1 * Math.sin(x + y)], 3 * at(x, y))
+  const idx = []
+  for (let y = 0; y < HEIGHT; y++)
+    for (let x = 0; x < WIDTH; x++) {
+      if (holes.some(([x0, y0, w, h]) => x >= x0 && x < x0 + w && y >= y0 && y < y0 + h)) continue
+      idx.push(at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y), at(x + 1, y + 1), at(x, y + 1))
+    }
+  return { pos, idx: Uint32Array.from(idx) }
+}
+
+// The boundary edges of a mesh, and whether any edge is run twice the same way.
+function edges(idx) {
+  const seen = new Set()
+  let twice = false
+  for (let t = 0; t < idx.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const k = `${idx[t + e]},${idx[t + ((e + 1) % 3)]}`
+      twice ||= seen.has(k)
+      seen.add(k)
+    }
+  const boundary = [...seen].filter((k) => !seen.has(k.split(',').reverse().join(',')))
+  return { boundary: boundary.length, twice }
+}
+
+const RIM = 2 * (WIDTH + HEIGHT)
+
+describe('closeSeamSlits', () => {
+  it.each([
+    ['closes a small opening beside a seam', [[19, 5, 2, 1]], 1, RIM],
+    [
+      'closes two that touch at a corner, each on its own',
+      [
+        [19, 5, 1, 1],
+        [20, 6, 1, 1],
+      ],
+      2,
+      RIM,
+    ],
+    ['leaves a hole wider than a slit', [[11, 10, 18, 18]], 0, RIM + 72],
+    ['leaves a small opening away from the seam', [[45, 5, 2, 1]], 0, RIM + 6],
+  ])('%s', (_name, holes, closed, boundary) => {
+    const { pos, idx } = sheet(holes)
+    const out = closeSeamSlits(pos, idx, plan, grid)
+    expect(out).toMatchObject({ closed, left: 0 })
+    expect(out.idx.subarray(0, idx.length)).toEqual(idx)
+    expect(edges(out.idx)).toEqual({ boundary, twice: false })
+    // Every triangle still faces up.
+    for (let t = 0; t < out.idx.length; t += 3) {
+      const [a, b, c] = [3 * out.idx[t], 3 * out.idx[t + 1], 3 * out.idx[t + 2]]
+      const up = (pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[b + 1] - pos[a + 1]) * (pos[c] - pos[a])
+      expect(up).toBeGreaterThanOrEqual(0)
+    }
+  })
+})

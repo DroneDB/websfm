@@ -111,6 +111,11 @@ const numbers = computed(() =>
       label: { key: 'raster.dem.field.fillRadius.label' },
       when: settings.value.fillMethod !== 'none',
     },
+    fillViews: {
+      ...R.fillViews,
+      label: { key: 'raster.dem.field.fillViews.label' },
+      when: settings.value.points === 'all' && settings.value.fillArea,
+    },
   }),
 )
 
@@ -135,7 +140,17 @@ let estimateGen = 0,
 watch(
   () => {
     const s = settings.value
-    return JSON.stringify([s.crs, s.extent, s.points, s.sizeBy, s.gsd, s.longSide, memoryRuntime.value])
+    return JSON.stringify([
+      s.crs,
+      s.extent,
+      s.points,
+      s.sizeBy,
+      s.gsd,
+      s.longSide,
+      s.fillArea,
+      s.fillViews,
+      memoryRuntime.value,
+    ])
   },
   () => {
     if (!props.estimateSize) return
@@ -299,6 +314,7 @@ provideStepLayout('dem')
             ><FieldHelp op="dem" param="aggregate">{{ t('raster.dem.field.aggregate.label') }}</FieldHelp></template
           >
           <select id="dem-agg" v-model="settings.aggregate" class="field-input field-select">
+            <option value="surface">{{ t('raster.dem.field.aggregate.surface') }}</option>
             <option value="median">{{ t('raster.dem.field.aggregate.median') }}</option>
             <option value="max">{{ t('raster.dem.field.aggregate.max') }}</option>
             <option value="mean">{{ t('raster.dem.field.aggregate.mean') }}</option>
@@ -309,7 +325,41 @@ provideStepLayout('dem')
     </SettingsStep>
 
     <SettingsStep step="4" :title="t('raster.dem.step.fill')" :effect="effects.fill" :more="2">
-      <SettingsField :hint="t('raster.dem.field.fillHoles.hint')">
+      <template v-if="settings.points === 'all'">
+        <SettingsField :hint="t('raster.dem.field.fillArea.hint')">
+          <template #label>
+            <FieldHelp op="dem" param="fillArea" :value="settings.fillArea" :default-value="DEM_DEFAULTS.fillArea">{{
+              t('raster.dem.field.fillArea.label')
+            }}</FieldHelp>
+          </template>
+          <label class="checkbox-row"
+            ><input v-model="settings.fillArea" type="checkbox" class="checkbox" /> {{ t('common.enabled') }}</label
+          >
+        </SettingsField>
+        <SettingsField v-if="settings.fillArea" label-for="dem-views" :hint="t('raster.dem.field.fillViews.hint')">
+          <template #label
+            ><FieldHelp
+              op="dem"
+              param="fillViews"
+              :value="settings.fillViews"
+              :default-value="DEM_DEFAULTS.fillViews"
+              >{{ t('raster.dem.field.fillViews.label') }}</FieldHelp
+            ></template
+          >
+          <input
+            v-bind="inputRange(R.fillViews)"
+            id="dem-views"
+            v-model.number="settings.fillViews"
+            :aria-invalid="numbers.bad.fillViews"
+            type="number"
+            class="field-input"
+          />
+        </SettingsField>
+      </template>
+      <SettingsField
+        v-if="settings.points !== 'all' || !settings.fillArea"
+        :hint="t('raster.dem.field.fillHoles.hint')"
+      >
         <template #label>
           <FieldHelp op="dem" param="fillHoles" :value="settings.fillHoles" :default-value="DEM_DEFAULTS.fillHoles">{{
             t('raster.dem.field.fillHoles.label')

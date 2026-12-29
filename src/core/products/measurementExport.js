@@ -66,6 +66,7 @@ export const MEASUREMENT_COLUMNS = [
   'volume_unit',
   'base',
   'coverage_pct',
+  'interpolated_pct',
   'ground_scale_factor',
   'vertices',
   'coordinate_frame',
@@ -193,6 +194,7 @@ export function describeMeasurement(record, ctx = {}) {
         f.volume_fill = round(v.fill)
         f.volume_net = round(v.net)
         f.coverage_pct = round(100 * v.coverage, 2)
+        if (Number.isFinite(v.interpolated)) f.interpolated_pct = round(100 * v.interpolated, 2)
         const b = v.base ?? {}
         f.base = b.kind === 'surface' ? `reference DEM "${b.name ?? ''}"` : (VOLUME_BASES[b.kind] ?? b.kind ?? null)
         if (b.kind === 'lowest' || b.kind === 'custom') f.base_height = round(b.height)

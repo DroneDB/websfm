@@ -16,7 +16,14 @@ import {
   rasterizeDemBlock,
   fillEnclosedGaps,
   createSupportOverview,
+  demAggregate,
+  demHalo,
+  demAreaBytes,
+  ENCLOSED_FILL_BYTES_PER_CELL,
+  coreExtent,
 } from '../../core/products/dem.js'
+import { surveyArea, completeSurface } from '../../core/products/demArea.js'
+import { regionContains } from '../../core/products/region.js'
 import { DEM_DEFAULTS } from '../../core/defaults.user.js'
 import { isSharedArray } from '../../core/bigArray.js'
 import {
@@ -45,6 +52,69 @@ const bytesOf = (chunks) => chunks.reduce((n, c) => n + c.byteLength, 0)
 const sayMean = (emit, askedBytes, settings) =>
   emit?.('notice', [memoryNotice('dem', msg('memory.change.demMean'), askedBytes, budgetOf(settings))])
 const reserve = (emit, bytes) => emit?.('reserve', [{ step: 'dem', bytes }])
+
+const sayUnfilled = (emit, bytes, settings) =>
+  emit?.('notice', [memoryNotice('dem', msg('memory.change.demArea'), bytes, budgetOf(settings))])
+const filledNote = ({ areaFilled, holesFilled }) =>
+  areaFilled ? ` (${areaFilled} in gaps of the surveyed area)` : holesFilled ? ` (${holesFilled} in enclosed gaps)` : ''
+
+// What a run's settings and inputs make of the grid: the aggregate, the box its points
+// are gridded in, and what fills it. A DSM covers the area its photos survey (demArea.js);
+// without cameras, or where they do not look down on the cloud, only the gaps its points
+// surround are filled. A DTM and a grid of classes keep their own settings.
+function demRules(input, { pos, count, frame, label, unit, emit }) {
+  const { settings = {}, cameras = [], region = null, imported = false } = input
+  const aggregate = demAggregate(settings)
+  const dsm = (settings.points ?? 'all') === 'all'
+  const wanted = dsm && (settings.fillArea ?? DEM_DEFAULTS.fillArea)
+  const inRegion = region ? (P) => regionContains(region, P[0], P[1], P[2]) : null
+  const keepAll = settings.extent === 'all'
+  let area = null,
+    autoGsd = 0
+  const core = wanted && !imported && cameras.length ? coreExtent(pos, count) : null
+  if (core) {
+    area = surveyArea({
+      chunks: Array.isArray(pos) ? pos : [pos],
+      count,
+      core,
+      cameras,
+      toSfm: frame.toSfm,
+      views: settings.fillViews ?? DEM_DEFAULTS.fillViews,
+      inRegion,
+    })
+    // The auto cell stays that of the dense core, whatever the area adds around it.
+    if (area) autoGsd = Math.sqrt(((core.maxX - core.minX) * (core.maxY - core.minY)) / Math.max(1, core.inside))
+  }
+  const cover = !!area && !keepAll
+  const bounds = cover ? area.bounds : productBounds(pos, count, settings.extent, label, unit, emit)
+  if (cover) {
+    const f = (v) => v.toPrecision(4)
+    emit('log', [
+      `${label}: extent is the surveyed area, ${f(bounds.maxX - bounds.minX)} × ${f(bounds.maxY - bounds.minY)} ${unit} ` +
+        `(cells seen by at least ${settings.fillViews ?? DEM_DEFAULTS.fillViews} photos)`,
+      'info',
+      'Products',
+    ])
+  } else if (wanted && !area)
+    emit('log', [
+      `${label}: no surveyed area (${imported ? 'an imported cloud has no photos' : 'the photos do not look down on the cloud'}); ` +
+        'only the gaps the points surround are filled',
+      'info',
+      'Products',
+    ])
+  return {
+    aggregate,
+    area,
+    autoGsd,
+    cover,
+    keepAll,
+    bounds,
+    inRegion,
+    fillHoles: settings.fillHoles || (wanted && !area),
+    // A DSM's fill is made on the full grid, a tiled one's too; a DTM's as before.
+    whole: dsm,
+  }
+}
 
 export function makeDemOps() {
   // Colourise + hillshade a DEM height grid to a PNG data URL for the preview.
@@ -112,13 +182,22 @@ export function makeDemOps() {
     const unitName = frameUnitName(frame.unit)
     // A DEM of the ground class alone is the bare-earth DTM; say so in the log.
     const label = settings.points === 'ground' ? 'DTM' : 'DEM'
-    const bounds = productBounds(pos, view.length, settings.extent, label, unitName, emit)
+    const rules = demRules(input, { pos, count: view.length, frame, label, unit: unitName, emit })
+    const bounds = rules.bounds
     // Past one plane (SAT-3): a grid of more than DEM_PLANE_MAX cells a side is built
     // block by block into a Float32 COG, and the record's plane is its ≤ 4,096 overview.
     // Auto (≈ one point per cell) goes up to demAutoMaxSide, a chosen GSD or long side
     // up to the raster cap (rasterSize.js demGridFor, as the dialog's readout).
     const chosen = settings.gsd > 0 || settings.longSide > 1 // a cell size or a long side in px
-    const full = demGeometry(framed, { ...settings, bounds, maxGrid: chosen ? MAX_ORTHO_SIDE : demAutoMaxSide() })
+    const geometry = {
+      ...settings,
+      aggregate: rules.aggregate,
+      fillHoles: rules.fillHoles,
+      bounds,
+      cover: rules.cover,
+      autoGsd: rules.autoGsd,
+    }
+    const full = demGeometry(framed, { ...geometry, maxGrid: chosen ? MAX_ORTHO_SIDE : demAutoMaxSide() })
     if (full && Math.max(full.width, full.height) > DEM_PLANE_MAX) {
       return generateDemBlocks({
         pos,
@@ -127,26 +206,44 @@ export function makeDemOps() {
         frame,
         frameSpec,
         settings,
+        rules,
         bounds,
         label,
         emit,
         chosen,
       })
     }
+    let area = rules.area
     if (full) {
-      const plan = planDemGrid({
-        cells: full.width * full.height,
-        points: full.points.length,
-        budget,
-        aggregate: settings.aggregate,
-        fillHoles: settings.fillHoles,
-      })
+      const planned = (withArea) =>
+        planDemGrid({
+          cells: full.width * full.height,
+          points: full.points.length,
+          budget,
+          aggregate: rules.aggregate,
+          fillHoles: rules.fillHoles,
+          area: withArea,
+        })
+      let plan = planned(!!area)
+      // The area's fill is the first to give way: the grid itself matters more.
+      if (area && plan.needBytes > budget) {
+        sayUnfilled(emit, posBytes + plan.needBytes, settings)
+        area = null
+        plan = planned(false)
+      }
       if (plan.needBytes > budget)
         throw userError(memoryRefusal('dem', posBytes + plan.needBytes, budgetOf(settings), 'dem'))
       if (plan.askedBytes > plan.needBytes) sayMean(emit, posBytes + plan.askedBytes, settings)
       reserve(emit, posBytes + plan.needBytes)
     }
-    const grid = rasterizeDem(framed, { ...settings, bounds, memBudgetBytes: budget })
+    const grid = rasterizeDem(framed, {
+      ...geometry,
+      area,
+      inRegion: rules.inRegion,
+      toSfm: frame.toSfm,
+      keepAll: rules.keepAll,
+      memBudgetBytes: budget,
+    })
     if (!grid) throw userError(msg('error.demNoGrid', { label }))
 
     // A rebuild keeps the previous DEM's symbology (an automatic range follows the new
@@ -157,7 +254,7 @@ export function makeDemOps() {
       `${label}: ${grid.width}×${grid.height} @ ${grid.gsd.toPrecision(3)} ${unitLabel}/px, ` +
         `z ${grid.zMin.toPrecision(4)}–${grid.zMax.toPrecision(4)}, ` +
         `${grid.count} measured + ${grid.filled} filled cells` +
-        `${grid.holesFilled ? ` (${grid.holesFilled} in enclosed gaps)` : ''} (${frame.crs}` +
+        `${filledNote(grid)} (${frame.crs}` +
         // A local frame's vertical is an estimate; say which camera signal set it.
         `${frame.crs === 'local' && frame.source ? `, up from ${frame.source}` : ''})`,
       'info',
@@ -179,6 +276,7 @@ export function makeDemOps() {
       count: grid.count,
       filled: grid.filled,
       holesFilled: grid.holesFilled,
+      areaFilled: grid.areaFilled,
       frame: frameDescriptor(frame, frameSpec),
       crs: frame.crs,
       unit: frame.unit,
@@ -196,7 +294,19 @@ export function makeDemOps() {
   // With settings.demShares > 1 and the points in shared memory, the blocks are built on
   // other workers (demBlocks) and come back here (demCogAdd, demFinish): this answers
   // `{ split }` with what they need, and keeps the writer in `demSession`.
-  async function generateDemBlocks({ pos, count, full, frame, frameSpec, settings, bounds, label, emit, chosen }) {
+  async function generateDemBlocks({
+    pos,
+    count,
+    full,
+    frame,
+    frameSpec,
+    settings,
+    rules,
+    bounds,
+    label,
+    emit,
+    chosen,
+  }) {
     const unit = frameUnitName(frame.unit)
     // The grid is capped at MAX_ORTHO_SIDE a side, an Auto one at demAutoMaxSide
     // (demGeometry grows the cell to fit); past 4 GiB the stored COG is a BigTIFF.
@@ -217,24 +327,53 @@ export function makeDemOps() {
     }
     // The points and their block lists, and one block beside them, or there is no DEM.
     const chunks = Array.isArray(pos) ? pos : [pos]
-    const halo = (settings.fillMethod ?? 'idw') !== 'none' ? Math.max(0, settings.fillRadius ?? 2) : 0
-    const least =
-      bytesOf(chunks) +
-      count * DEM_BIN_BYTES_PER_POINT +
-      demBlockBytes({ blockSize: DEM_BLOCK, halo, aggregate: 'mean' })
-    if (least > budgetOf(settings)) throw userError(memoryRefusal('dem', least, budgetOf(settings), 'dem'))
-    const session = startDemSession({ geom, frame, frameSpec, settings, label, unit })
     const opts = {
-      aggregate: settings.aggregate,
+      aggregate: rules.aggregate,
       fillMethod: settings.fillMethod,
       fillRadius: settings.fillRadius,
       bounds,
       blockSize: DEM_BLOCK,
     }
+    const halo = demHalo(opts)
+    const least =
+      bytesOf(chunks) +
+      count * DEM_BIN_BYTES_PER_POINT +
+      demBlockBytes({ blockSize: DEM_BLOCK, halo, aggregate: 'mean' })
+    if (least > budgetOf(settings)) throw userError(memoryRefusal('dem', least, budgetOf(settings), 'dem'))
     // The plan's lists in shared memory where the points are (other workers may read them).
     const plan = binDemBlocks(pos, count, geom, { ...opts, shared: isSharedArray(Array.isArray(pos) ? pos[0] : pos) })
     const nBlocks = plan.nbx * plan.nby
-    const memory = demBlockPlan({ chunks, plan, settings, nBlocks })
+    // A DSM's gaps are filled on the whole grid: its blocks are gathered in one plane
+    // first, where the budget holds it beside a block.
+    const cells = geom.width * geom.height
+    let area = rules.area,
+      enclosed = rules.whole && !area && rules.fillHoles,
+      planeBytes = area ? cells * 5 + demAreaBytes(cells) : enclosed ? cells * (5 + ENCLOSED_FILL_BYTES_PER_CELL) : 0
+    let memory = demBlockPlan({ chunks, plan, settings, aggregate: opts.aggregate, planeBytes, nBlocks })
+    if (planeBytes && memory.bytes > budgetOf(settings)) {
+      sayUnfilled(emit, memory.bytes, settings)
+      area = null
+      enclosed = false
+      planeBytes = 0
+      memory = demBlockPlan({ chunks, plan, settings, aggregate: opts.aggregate, planeBytes, nBlocks })
+    }
+    const session = startDemSession({
+      geom,
+      frame,
+      frameSpec,
+      settings,
+      label,
+      unit,
+      complete: area
+        ? (data, measured) =>
+            completeSurface(data, measured, geom, area, {
+              inRegion: rules.inRegion,
+              toSfm: frame.toSfm,
+              keep: rules.keepAll,
+            })
+        : null,
+      enclosed,
+    })
     const { workers } = memory
     opts.aggregate = memory.aggregate
     if (memory.askedBytes > memory.bytes) sayMean(emit, memory.askedBytes, settings)
@@ -276,7 +415,7 @@ export function makeDemOps() {
   // those stay on this one, as a pool of two does.
   // Where not even one fits with the median's figure per point, the mean, as in one piece.
   // → { workers, aggregate, bytes (in all), askedBytes (one worker, as asked) }
-  function demBlockPlan({ chunks, plan, settings, nBlocks }) {
+  function demBlockPlan({ chunks, plan, settings, aggregate: asked, planeBytes, nBlocks }) {
     const shared = chunks.every(isSharedArray) && isSharedArray(plan.order)
     const offer = shared ? Math.min(settings.demShares ?? 1, nBlocks) : 1
     const { nbx, nby, blockSize: B, halo, start, edgeStart } = plan
@@ -295,10 +434,9 @@ export function makeDemOps() {
     const perWorker = (aggregate) => demBlockBytes({ blockSize: B, halo, points: maxPts, aggregate })
     // The block lists: each point's block (4 B) while they are made, and the points in block order.
     const lists = 2 * plan.order.byteLength + plan.edge.byteLength
-    const held = bytesOf(chunks) + lists
+    const held = bytesOf(chunks) + lists + planeBytes
     const room = budgetOf(settings) - held
-    const asked = settings.aggregate ?? DEM_DEFAULTS.aggregate
-    const aggregate = asked === 'median' && perWorker(asked) > room ? 'mean' : asked
+    const aggregate = (asked === 'median' || asked === 'surface') && perWorker(asked) > room ? 'mean' : asked
     const workers = Math.max(1, Math.min(offer, Math.floor(room / perWorker(aggregate))))
     return {
       workers,
@@ -309,7 +447,7 @@ export function makeDemOps() {
   }
 
   // A tiled DEM's writer: the COG, the support overview and the totals of the blocks added.
-  function startDemSession({ geom, frame, frameSpec, settings, label, unit }) {
+  function startDemSession({ geom, frame, frameSpec, settings, label, unit, complete = null, enclosed = false }) {
     const tags = crsTagInfo({ crs: frame.crs, unit: frame.unit })
     const builder = createCogBuilder(
       {
@@ -339,20 +477,70 @@ export function makeDemOps() {
     const ovIndex = ovLevels.findIndex((l) => Math.max(l.width, l.height) <= DEM_PLANE_MAX)
     const supportOv = createSupportOverview(ovLevels[ovIndex].width, ovLevels[ovIndex].height, 2 ** ovIndex)
     const totals = { count: 0, filled: 0, zMin: Infinity, zMax: -Infinity, blocks: 0 }
+    const write = async (b) => {
+      supportOv.add(b)
+      await builder.addBlock(b)
+      totals.count += b.count
+      totals.filled += b.filled
+      if (b.zMin < totals.zMin) totals.zMin = b.zMin
+      if (b.zMax > totals.zMax) totals.zMax = b.zMax
+      totals.blocks++
+    }
+    // Where the grid is filled as a whole, its blocks are gathered first.
+    const plane =
+      complete || enclosed
+        ? { data: new Float32Array(geom.width * geom.height), measured: new Uint8Array(geom.width * geom.height) }
+        : null
+    let gathered = 0
+    const gather = (b) => {
+      for (let r = 0; r < b.height; r++) {
+        const at = (b.row0 + r) * geom.width + b.col0
+        plane.data.set(b.data.subarray(r * b.width, (r + 1) * b.width), at)
+        plane.measured.set(b.measured.subarray(r * b.width, (r + 1) * b.width), at)
+      }
+      gathered++
+    }
     // Blocks are added one at a time, in the order they arrive (the COG takes any order).
     let queue = Promise.resolve()
     const add = (b) => {
-      const run = queue.then(async () => {
-        supportOv.add(b)
-        await builder.addBlock(b)
-        totals.count += b.count
-        totals.filled += b.filled
-        if (b.zMin < totals.zMin) totals.zMin = b.zMin
-        if (b.zMax > totals.zMax) totals.zMax = b.zMax
-        totals.blocks++
-      })
+      const run = queue.then(() => (plane ? gather(b) : write(b)))
       queue = run.catch(() => {})
       return run
+    }
+    // The gathered grid, filled, into the GeoTIFF block by block.
+    const flush = async () => {
+      if (!plane) return {}
+      const { data, measured } = plane
+      const done = complete
+        ? { areaFilled: complete(data, measured).filled }
+        : { holesFilled: fillEnclosedGaps(data, geom.width, geom.height) }
+      for (let row0 = 0; row0 < geom.height; row0 += DEM_BLOCK)
+        for (let col0 = 0; col0 < geom.width; col0 += DEM_BLOCK) {
+          const width = Math.min(DEM_BLOCK, geom.width - col0),
+            height = Math.min(DEM_BLOCK, geom.height - row0)
+          const block = { col0, row0, width, height }
+          block.data = new Float32Array(width * height)
+          block.measured = new Uint8Array(width * height)
+          block.count = block.filled = 0
+          block.zMin = Infinity
+          block.zMax = -Infinity
+          for (let r = 0; r < height; r++) {
+            const at = (row0 + r) * geom.width + col0
+            block.data.set(data.subarray(at, at + width), r * width)
+            block.measured.set(measured.subarray(at, at + width), r * width)
+          }
+          for (let i = 0; i < block.data.length; i++) {
+            const z = block.data[i]
+            if (Number.isNaN(z)) continue
+            if (block.measured[i]) block.count++
+            else block.filled++
+            if (z < block.zMin) block.zMin = z
+            if (z > block.zMax) block.zMax = z
+          }
+          await write(block)
+        }
+      totals.blocks = gathered
+      return done
     }
     return {
       geom: geomOnly(geom),
@@ -367,6 +555,8 @@ export function makeDemOps() {
       ovIndex,
       totals,
       add,
+      flush,
+      whole: !!plane,
       drain: () => queue,
       workers: 1,
       t0: performance.now(),
@@ -376,6 +566,7 @@ export function makeDemOps() {
   async function finishDemSession(session, emit) {
     const { geom, frame, frameSpec, settings, label, unit, builder, supportOv, ovLevels, ovIndex } = session
     await session.drain()
+    const { areaFilled = 0, holesFilled: enclosedFilled = 0 } = await session.flush()
     const res = { ...session.totals }
     if (res.zMin > res.zMax) {
       res.zMin = 0
@@ -395,8 +586,8 @@ export function makeDemOps() {
       originY: geom.originY,
       data: preview.data,
     }
-    let holesFilled = 0
-    if (settings.fillHoles) {
+    let holesFilled = enclosedFilled
+    if (settings.fillHoles && !session.whole) {
       holesFilled = fillEnclosedGaps(ov.data, ov.width, ov.height)
       emit('log', [
         `${label}: enclosed gaps are filled in the ${ov.width}×${ov.height} overview only; ` +
@@ -428,7 +619,8 @@ export function makeDemOps() {
       `${label}: ${geom.width}×${geom.height} @ ${geom.gsd.toPrecision(3)} ${unit}/px in ` +
         `${pluralize(res.blocks, 'block')} of ${DEM_BLOCK}² on ${pluralize(session.workers, 'worker')}, ` +
         `z ${res.zMin.toPrecision(4)}–${res.zMax.toPrecision(4)}, ` +
-        `${res.count} measured + ${res.filled} filled cells (${frame.crs}); GeoTIFF ${formatBytes(cog.size)} ` +
+        `${res.count} measured + ${res.filled} filled cells${filledNote({ areaFilled, holesFilled: enclosedFilled })} ` +
+        `(${frame.crs}); GeoTIFF ${formatBytes(cog.size)} ` +
         `in ${((performance.now() - session.t0) / 1000).toFixed(1)} s, overview ${ov.width}×${ov.height} @ ` +
         `${ov.gsd.toPrecision(3)} ${unit}/px`,
       'info',
@@ -447,8 +639,9 @@ export function makeDemOps() {
       zMin: res.zMin,
       zMax: res.zMax,
       count: res.count,
-      filled: res.filled + holesFilled,
+      filled: res.filled + (session.whole ? 0 : holesFilled),
       holesFilled,
+      areaFilled,
       cog,
       fullWidth: geom.width,
       fullHeight: geom.height,

@@ -48,15 +48,15 @@ The line under the field shows the size the run will build.
 ## Ground sample distance
 <!-- param: gsd default: Auto -->
 The pixel size on the ground ([ground sample distance](help:ground-sample-distance)).
-**0** (Auto) takes two photo pixels a cell, up to 16,384 pixels a side, so the ortho
-follows the photos' resolution, not the surface's. For full detail set the photos'
-own GSD (the step shows it): four times the pixels, and a longer run. Finer
-than that adds size, not detail. The limit is 65,535 pixels a side.
+**0** (Auto) takes one photo pixel a cell, up to 16,384 pixels a side, so the ortho
+keeps the photos' detail and follows their resolution, not the surface's. A finer cell
+adds size, not detail; twice the cell is a quarter of the pixels, a smaller file and a
+shorter run. The limit is 65,535 pixels a side.
 
 ## Long side
 <!-- param: longSide default: Auto -->
-The number of pixels on the longer side; the cell size follows. **0** (Auto) takes two
-photo pixels a cell, as above.
+The number of pixels on the longer side; the cell size follows. **0** (Auto) takes one
+photo pixel a cell, as above.
 
 ## Occlusion tolerance
 <!-- param: depthTolRel default: 2 % -->

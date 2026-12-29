@@ -28,7 +28,8 @@ export default {
     dem: ' Auto: about one point per cell{held}{blocks}.',
     demHeld: ', held to {px, number} px on the long side (set a cell size for a finer one)',
     demBlocks: '; built in blocks',
-    photos: ' Auto: {px, number} photo pixels a cell (the photos see {gsd, number, ::.######} {unit}){held}.',
+    photos:
+      ' Auto: {px, number} photo {px, plural, one {pixel} other {pixels}} a cell (the photos see {gsd, number, ::.######} {unit}){held}.',
     photosHeld: ", held to {px, number} px or the surface's cells",
     surface: " Auto: the surface's own cells.",
   },
@@ -51,17 +52,26 @@ export default {
       gsdHint: 'Cell size. 0 = auto (≈ one point per cell, up to 8,192 px a side). Smaller = finer & slower.',
       extent: {
         label: 'Extent',
-        hint: 'Dense core trims sparse far background (oblique views), and logs what it leaves out. All points uses the raw extent.',
-        core: 'Dense core of the cloud',
+        hint: 'Dense core trims sparse far background (oblique views), and logs what it leaves out. A DSM that fills the surveyed area takes that area. All points uses the raw extent.',
+        core: 'Dense core (DSM: the surveyed area)',
         all: 'All points',
       },
       aggregate: {
         label: 'Surface aggregation',
-        hint: 'How multiple points in one cell collapse to a single height.',
+        hint: 'How multiple points in one cell collapse to a single height. A DTM and a grid of classes take the median for Top surface.',
+        surface: 'Top surface (crowns and roof edges whole)',
         median: "Median (the cell's surface)",
         max: 'Max (top surface: roofs, canopy)',
         mean: 'Mean',
         min: 'Min (ground-ish)',
+      },
+      fillArea: {
+        label: 'Fill the surveyed area',
+        hint: 'Every gap the photos survey is filled from the heights around it; the border follows the photos. Filled cells are recorded as filled.',
+      },
+      fillViews: {
+        label: 'Seen by at least (photos)',
+        hint: 'A cell is part of the surveyed area when this many photos see it. More keeps to the well-covered middle.',
       },
       fillHoles: {
         label: 'Fill enclosed gaps',
@@ -99,6 +109,7 @@ export default {
         'only {names}: their top surface (with high vegetation, the canopy; minus the DTM, a canopy height model).',
       all: 'every point, so the top surface (a DSM).',
       agg: {
+        surface: 'the top surface (the highest group)',
         max: 'the highest (the top surface)',
         median: 'the median (the surface at the cell, robust to outliers)',
         mean: 'the mean',
@@ -108,6 +119,9 @@ export default {
       cellFew:
         'About one point per {n, number} cells, so most cells are filled in step 4; each cell takes {agg} of its points.',
       cell: 'Each cell takes {agg} of its points.',
+      fillArea:
+        'Every gap of the surveyed area, seen by at least {n, plural, one {# photo} other {# photos}}, is filled ' +
+        'from the heights around it and marked as filled.',
       fillOff:
         'Off: cells no point fell in stay empty (nodata){holes, select, yes {, except the enclosed gaps below} other {}}.',
       fillOn:
@@ -120,7 +134,14 @@ export default {
       ground: 'ground (DTM)',
       classes: 'chosen classes',
       all: 'all points (DSM)',
-      agg: { max: 'highest point', median: 'median height', mean: 'mean height', min: 'lowest point' },
+      agg: {
+        surface: 'top surface',
+        max: 'highest point',
+        median: 'median height',
+        mean: 'mean height',
+        min: 'lowest point',
+      },
+      area: 'surveyed area filled',
       enclosed: 'enclosed gaps only',
       gapsStay: 'gaps stay',
       fill: '{method, select, nearest {nearest} other {IDW}} ≤ {r, number} cells{holes, select, yes { + holes} other {}}',
@@ -171,7 +192,7 @@ export default {
         unavailable: '{option} — unavailable',
       },
       gsdHint:
-        "Ortho cell size. 0 = auto (two photo pixels a cell, up to 16,384 px a side). Set the photos' own GSD for full detail.",
+        "Ortho cell size. 0 = auto (one photo pixel a cell, up to 16,384 px a side), which keeps the photos' detail. A larger cell makes a smaller file.",
       extent: {
         label: 'Extent',
         hint: 'Dense core trims sparse far background (oblique views), and logs what it leaves out. All points uses the raw extent.',

@@ -183,6 +183,7 @@ watch(
           ...productDescriptor(g),
           data: g.data,
           mask: g.mask,
+          support: supportOf(product),
           nodata: null,
           zOffset: product.vOffset || 0,
           level: g.level,
@@ -198,6 +199,18 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => clearTimeout(windowTimer))
+// A DEM's record of its measured cells (on its plane; a tiled DEM's overview).
+const supportOf = (product) =>
+  product?.support
+    ? {
+        data: product.support,
+        width: product.width,
+        height: product.height,
+        gsd: product.gsd,
+        originX: product.originX,
+        originY: product.originY,
+      }
+    : null
 const grid = computed(() => {
   if (props.kind !== 'dem' || !props.descriptor) return null
   if (windowGrid.value?.product === props.product && windowGrid.value.key === windowKey.value) return windowGrid.value
@@ -209,6 +222,7 @@ const grid = computed(() => {
         ...props.descriptor,
         data,
         mask: props.product?.mask,
+        support: supportOf(props.product),
         nodata: props.product?.nodata,
         zOffset: props.product?.vOffset || 0,
       }
@@ -462,10 +476,14 @@ const baseResult = computed(() => {
         [row('base'), base],
         [row('area'), `${num(area.value ?? 0)} ${unit.value}²`],
         [row('coverage'), t('viewer.measure.row.coverageValue', { pct: v.coverage * 100, cells: v.insideCells })],
+        ...(v.interpolated > 0
+          ? [[row('interpolated'), t('viewer.measure.row.interpolatedValue', { pct: v.interpolated * 100 })]]
+          : []),
         ...(v.sampleStep > 1 ? [[row('sampled'), t('viewer.measure.row.sampledValue', { n: v.sampleStep })]] : []),
       ],
       warn: [
         v.coverage < 1 ? t(`viewer.measure.warn.${diff ? 'holesDiff' : 'holes'}`) : '',
+        v.interpolated > 0 ? t('viewer.measure.warn.interpolated') : '',
         terrain ? t('viewer.measure.warn.terrain') : diff ? t('viewer.measure.warn.datum') : '',
         terrain && !selected.value && refSampler.value?.note ? tx(refSampler.value.note) : '',
       ]

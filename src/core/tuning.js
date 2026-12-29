@@ -1757,17 +1757,17 @@ export const MESH_TUNING = {
 // TEXTURE_DEFAULTS in defaults.user.js.
 // DEM and orthophoto size at Auto (core/products/rasterSize.js). A DEM keeps about one
 // point per cell; past one 4,096 plane it is built in blocks, up to `demAutoMaxSide`. An
-// ortho is `orthoAutoPhotoPx` photo pixels a cell, the photos then read at about native
-// resolution, up to `orthoAutoMaxSide` (never coarser than its surface). Quarry, 347
+// ortho is `orthoAutoPhotoPx` photo pixels a cell, up to `orthoAutoMaxSide` (never coarser
+// than its surface). Quarry, 347
 // photos (2026-11-09): DEM 4,096 → 6,305 px 40 → 78 s; ortho 4,096 → 12,600 px
 // 253 → 469 s, the tab at 9.1 → 13.2 GB, GeoTIFF 31 → 260 MB.
 export const RASTER_TUNING = {
   // The longest side, in cells, a DEM gets at Auto. It keeps about one point per cell and
   // past one plane is built in blocks; a larger cap is finer and slower.
   demAutoMaxSide: 8192,
-  // Photo pixels per orthophoto cell at Auto: 2 reads the photos at about their native
-  // resolution; 1 is twice as fine each way, at four times the cells.
-  orthoAutoPhotoPx: 2,
+  // Photo pixels per orthophoto cell at Auto: 1 keeps the detail of the photos; 2 is half
+  // as fine each way, at a quarter of the cells and of the file.
+  orthoAutoPhotoPx: 1,
   // The longest side, in cells, an orthophoto gets at Auto (never coarser than its
   // surface).
   orthoAutoMaxSide: 16384,
@@ -1800,6 +1800,56 @@ export const RASTER_TUNING = {
   // interpolation strays most; a cell with a corner the lens model cannot place is always
   // exact.
   resampleGridTolPx: 0.005,
+}
+
+// The DSM's surface rules (core/products/demSurface.js) and the fill of its surveyed area
+// (core/products/demArea.js). Lengths are in cells, and a height step counts in cells too:
+// a model without a known scale then follows the same rules as a georeferenced one.
+export const DEM_SURFACE_TUNING = {
+  // A cell's sorted heights are split into groups where two are farther apart than this
+  // many cells. Smaller splits a steep face into many groups.
+  groupGapCells: 2,
+  // The highest group that holds at least this share of the cell's points, and at least
+  // `groupLeast` of them, gives the cell's height, so that one wrong point above the
+  // surface does not. More ignores thin tops; less lets small clumps of wrong points win.
+  groupShare: 0.1,
+  groupLeast: 2,
+  // A cell is seen through where, in each of the four directions, cells within this many
+  // cells on both sides stand higher by more than `stepCells`. Larger closes wider gaps
+  // in crowns, and narrow passages between buildings with them.
+  seeThroughReach: 8,
+  stepCells: 5,
+  // A patch whose neighbour heights agree within `stepCells`, of at most this many cells
+  // and this many cells a side, standing above most of what surrounds it, is a clump of
+  // wrong points in the air. Larger removes larger clumps, and small real things.
+  patchCells: 64,
+  patchSide: 24,
+  // …its lower neighbours at least this share of the measured ones around it, and this
+  // share of all of them, the empty ones counted.
+  patchLowerShare: 0.75,
+  patchLowerOfAll: 0.5,
+  // Removing one clump can uncover another beside it.
+  patchPasses: 2,
+  // Smoothing steps of the filled cells, and the further ones for cells farther than
+  // `farReach` cells from any measured one: more is smoother and slower.
+  fillSmooth: 20,
+  fillSmoothFar: 100,
+  farReach: 8,
+  // A gap of at least this many cells whose rim has `levelShare` of its cells within
+  // `stepCells` of its low heights (its 10th percentile) is filled level there: the
+  // water of a pond from its shore, the ground beside a wall.
+  levelCells: 1024,
+  levelShare: 0.4,
+  // A photo sees a cell of the surveyed area when the cell falls inside its frame less
+  // this share of each side, at an angle from straight down of at most `seeTiltDeg`:
+  // the far ground of an oblique photo is not surveyed.
+  seeMargin: 0.05,
+  seeTiltDeg: 60,
+  // The area is worked out on a coarse grid of at most this many cells on the longer
+  // side of the dense core; its parts smaller than `areaPartShare` of the largest are
+  // left out.
+  areaSide: 512,
+  areaPartShare: 0.05,
 }
 
 // The 2D map's Photos layer and photo ground grids (core/products/photoGrid.js).

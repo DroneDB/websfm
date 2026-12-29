@@ -47,8 +47,10 @@ describe('demEffects', () => {
   it('names the points, the points per cell and what the fill does', () => {
     const e = demEffects(DEM_DEFAULTS, { source, estimate, unit: 'm/px', frame })
     expect(e.points).toMatch(/^6,000,000 points of the dense cloud "Dense cloud" go into the grid: every point/)
-    expect(e.cell).toMatch(/^About 3 points per cell; each cell takes the median/)
-    expect(e.fill).toMatch(/within 2 cells of a measured one are filled by inverse distance/)
+    expect(e.cell).toMatch(/^About 3 points per cell; each cell takes the top surface/)
+    expect(e.fill).toMatch(/^Every gap of the surveyed area, seen by at least 2 photos, is filled/)
+    const gaps = demEffects({ ...DEM_DEFAULTS, fillArea: false }, { source, estimate, unit: 'm/px', frame })
+    expect(gaps.fill).toMatch(/within 2 cells of a measured one are filled by inverse distance/)
     const sparse = demEffects(DEM_DEFAULTS, { source: { ...source, count: 1000 }, estimate, unit: 'm/px', frame })
     expect(sparse.cell).toMatch(/^About one point per 2,000 cells, so most cells are filled in step 4/)
     const even = demEffects(DEM_DEFAULTS, { source: { ...source, count: 1_900_000 }, estimate, unit: 'm/px', frame })
@@ -89,9 +91,9 @@ describe('what Auto chose for the grid', () => {
     )
     expect(demAutoNote({ ...auto, gsd: 0.05 }, { width: 4000, height: 3000, gsd: 0.05 })).toBe('')
   })
-  it('says an ortho takes two photo pixels a cell, or why not', () => {
-    const e = { width: 12600, height: 8800, gsd: 0.004, auto: 'photos', photoGsd: 0.002 }
-    expect(orthoAutoNote(auto, e, 'm/px')).toBe(' Auto: 2 photo pixels a cell (the photos see 0.002 m/px).')
+  it('says an ortho takes one photo pixel a cell, or why not', () => {
+    const e = { width: 12600, height: 8800, gsd: 0.002, auto: 'photos', photoGsd: 0.002 }
+    expect(orthoAutoNote(auto, e, 'm/px')).toBe(' Auto: 1 photo pixel a cell (the photos see 0.002 m/px).')
     expect(orthoAutoNote(auto, { ...e, gsd: 0.006 }, 'm')).toMatch(/3 photo pixels a cell .*held to 16,384 px/)
     expect(orthoAutoNote(auto, { ...e, auto: 'surface' }, 'm')).toBe(" Auto: the surface's own cells.")
     expect(orthoAutoNote({ ...auto, sizeBy: 'px', longSide: 9000 }, e, 'm')).toBe('')

@@ -51,7 +51,15 @@ const input = (pos, settings) => ({
   points: { pos, count: n },
   cameras: [],
   frame,
-  settings: { gsd: 0.02, extent: 'all', aggregate: 'median', fillRadius: 2, memBudgetBytes: 2 ** 31, ...settings },
+  settings: {
+    gsd: 0.02,
+    extent: 'all',
+    aggregate: 'median',
+    fillArea: false,
+    fillRadius: 2,
+    memBudgetBytes: 2 ** 31,
+    ...settings,
+  },
 })
 const emit = () => {}
 
@@ -115,6 +123,48 @@ describe('a DEM in blocks on several workers', () => {
     })
     expect(res.split).toBeUndefined()
     expect(res.cog).toBeInstanceOf(Blob)
+  })
+})
+
+describe('a DSM over its surveyed area', () => {
+  // The terrain with no point in a stretch of it, under nadir cameras.
+  const holed = () => {
+    const pos = terrain()
+    for (let i = 0; i < n; i++) if (pos[3 * i] > 45 && pos[3 * i] < 55) pos[3 * i] -= 30
+    return pos
+  }
+  const R = [
+    [1, 0, 0],
+    [0, -1, 0],
+    [0, 0, -1],
+  ]
+  const K = { fx: 500, fy: 500, cx: 500, cy: 400 }
+  const cameras = Array.from({ length: 11 }, (_, i) => {
+    const C = [10 * i, 3, 100]
+    return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K }
+  })
+  const run = async (settings) => {
+    const res = await workerOps().generateDem(
+      [{ ...input(holed(), { fillArea: true, aggregate: 'surface', ...settings }), cameras }],
+      { emit },
+    )
+    const col = Math.floor((50 - res.originX) / res.gsd),
+      row = Math.floor((res.originY - 3) / res.gsd)
+    const i = row * res.width + col
+    return { res, z: res.data[i], support: res.support?.[i] }
+  }
+
+  it('fills the gap the photos see, in one piece and in blocks, and marks it filled', async () => {
+    for (const gsd of [0.5, 0.02]) {
+      const { res, z, support } = await run({ gsd })
+      expect(res.areaFilled, `gsd ${gsd}`).toBeGreaterThan(0)
+      expect([Number.isFinite(z), support], `gsd ${gsd}`).toEqual([true, 0])
+    }
+  }, 120_000)
+
+  it('leaves a grid of one class as its points give it', async () => {
+    const { res, z } = await run({ gsd: 0.5, points: 'ground' })
+    expect([res.areaFilled ?? 0, Number.isNaN(z)]).toEqual([0, true])
   })
 })
 

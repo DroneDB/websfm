@@ -6,11 +6,14 @@ import { demPointClasses, lasClassProse } from '../products/cloudStyle.js'
 import { scoped } from '../i18n/msg.js'
 import { RASTER_TUNING } from '../tuning.js'
 import { DEM_PLANE_MAX } from '../products/rasterSize.js'
+import { demAggregate } from '../products/dem.js'
 
 const R = scoped('raster')
 // A cell size to three figures, whole from 100 up; the catalogue formats the number.
 const roundGsd = (g) => (g >= 100 ? Math.round(g) : +g.toPrecision(3))
 const yes = (b) => (b ? 'yes' : 'no')
+// The DEM aggregates the step's text names.
+const AGGREGATES = ['surface', 'max', 'median', 'mean', 'min']
 
 // The frame a raster is built in: 'project' (the project CRS) or 'local'.
 export function frameText(crs, { projectCrs = null, hasScale = false } = {}) {
@@ -95,7 +98,9 @@ export function demEffects(s, { source = null, estimate = null, unit, frame } = 
 
   const grid = gridEffect({ estimate, unit, frame, extent: s.extent, note: demAutoNote(s, estimate) })
 
-  const agg = ['max', 'median', 'mean', 'min'].includes(s.aggregate) ? R(`dem.effect.agg.${s.aggregate}`) : s.aggregate
+  // A grid of some classes takes the median for the top surface (dem.js demAggregate).
+  const id = demAggregate(s)
+  const agg = AGGREGATES.includes(id) ? R(`dem.effect.agg.${id}`) : id
   const cells = estimate && typeof estimate === 'object' && estimate.width ? estimate.width * estimate.height : 0
   const perCell = source && cells ? source.count / cells : null
   // Below about one point in two cells, most cells are empty until the fill step.
@@ -107,9 +112,11 @@ export function demEffects(s, { source = null, estimate = null, unit, frame } = 
         : R('dem.effect.cellFew', { n: Math.round(1 / perCell), agg })
 
   const fill =
-    s.fillMethod === 'none'
-      ? R('dem.effect.fillOff', { holes: yes(s.fillHoles) })
-      : R('dem.effect.fillOn', { r: s.fillRadius, method: fillMethod(s.fillMethod), holes: yes(s.fillHoles) })
+    !ground && !classes && s.fillArea
+      ? R('dem.effect.fillArea', { n: s.fillViews })
+      : s.fillMethod === 'none'
+        ? R('dem.effect.fillOff', { holes: yes(s.fillHoles) })
+        : R('dem.effect.fillOn', { r: s.fillRadius, method: fillMethod(s.fillMethod), holes: yes(s.fillHoles) })
   return { points, grid, cell, fill }
 }
 
@@ -191,11 +198,13 @@ export function demShorts(s, { source = null, estimate = null, unit } = {}) {
             : 'dem.short.all',
     ),
     grid: gridShort(estimate, unit),
-    cell: ['max', 'median', 'mean', 'min'].includes(s.aggregate) ? R(`dem.short.agg.${s.aggregate}`) : s.aggregate,
+    cell: AGGREGATES.includes(demAggregate(s)) ? R(`dem.short.agg.${demAggregate(s)}`) : s.aggregate,
     fill:
-      s.fillMethod === 'none'
-        ? R(s.fillHoles ? 'dem.short.enclosed' : 'dem.short.gapsStay')
-        : R('dem.short.fill', { method: fillMethod(s.fillMethod), r: s.fillRadius, holes: yes(s.fillHoles) }),
+      s.points === 'all' && s.fillArea
+        ? R('dem.short.area')
+        : s.fillMethod === 'none'
+          ? R(s.fillHoles ? 'dem.short.enclosed' : 'dem.short.gapsStay')
+          : R('dem.short.fill', { method: fillMethod(s.fillMethod), r: s.fillRadius, holes: yes(s.fillHoles) }),
   }
 }
 

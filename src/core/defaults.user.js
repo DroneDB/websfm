@@ -470,10 +470,16 @@ export const DEM_DEFAULTS = {
   sizeBy: 'gsd', // 'gsd' | 'px'
   gsd: 0, // ground sample distance; 0 = auto (√(area/n))
   longSide: 0, // cells on the longer side; 0 = auto
-  // 'median' | 'max' (top surface) | 'mean' | 'min'. Median by default: in a cell on a
-  // slope `max` takes the cell's top edge — +14 m on Rachel Glacier's rock at 20 m
-  // cells (NMAD 8.2 vs 5.9 m) — while on flat Casa Grande all four agree within 0.1 m.
-  aggregate: 'median',
+  // 'surface' (the DSM's top surface, core/products/demSurface.js) | 'median' | 'max' |
+  // 'mean' | 'min'. A grid of some classes only takes the median for 'surface'
+  // (dem.js demAggregate). Not `max`: in a cell on a slope it takes the cell's upper
+  // edge — +14 m on Rachel Glacier's rock at 20 m cells (NMAD 8.2 vs 5.9 m).
+  aggregate: 'surface',
+  // A DSM covers the area its photos survey (core/products/demArea.js): inside the
+  // outline of the points and seen by at least `fillViews` photos, every gap filled.
+  // Without cameras (an imported cloud), only the gaps the points surround.
+  fillArea: true,
+  fillViews: 2,
   fillMethod: 'idw', // 'none' | 'nearest' | 'idw'
   fillRadius: 2, // IDW hole-fill radius (cells); 0 = none
   extent: 'core', // 'core' = the cloud's dense footprint (dem.js coreExtent) | 'all' = raw min/max

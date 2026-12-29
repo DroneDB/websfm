@@ -156,10 +156,10 @@ describe('rasterizeDem median', () => {
       { x: 0, y: 0, z: 0 },
       { x: 99, y: 99, z: 1 },
     ]
-    expect(() => rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 - 1 })).toThrow(
+    expect(() => rasterizeDem(pts, { gsd: 1, aggregate: 'median', memBudgetBytes: 100 * 100 * 24 - 1 })).toThrow(
       /DEM did not start: it needs about 273 KB of memory and 234 KB is available/,
     )
-    expect(rasterizeDem(pts, { gsd: 1, memBudgetBytes: 100 * 100 * 24 })).not.toBeNull()
+    expect(rasterizeDem(pts, { gsd: 1, aggregate: 'median', memBudgetBytes: 100 * 100 * 24 })).not.toBeNull()
   })
 })
 
@@ -500,7 +500,13 @@ describe('rasterizeDemBlocks (a DEM past one plane, SAT-3)', () => {
   })
 
   it('leaves out points beyond the bounds rather than piling them on the edge', async () => {
-    const opts = { gsd: 2, fillMethod: 'none', maxGrid: Infinity, bounds: { minX: 10, minY: 10, maxX: 50, maxY: 40 } }
+    const opts = {
+      gsd: 2,
+      aggregate: 'median',
+      fillMethod: 'none',
+      maxGrid: Infinity,
+      bounds: { minX: 10, minY: 10, maxX: 50, maxY: 40 },
+    }
     const whole = rasterizeDem(points, opts)
     const geom = demGeometry(points, opts)
     const out = new Float32Array(geom.width * geom.height)
@@ -559,7 +565,7 @@ describe('DEM support', () => {
       pos,
       2,
       geom,
-      { fillRadius: 0, blockSize: 2 },
+      { aggregate: 'median', fillRadius: 0, blockSize: 2 },
       { onBlock: (b) => seen.push(Array.from(b.measured)) },
     )
     expect(seen).toEqual([

@@ -150,6 +150,8 @@ export default {
       area: 'Fläche',
       coverage: 'DEM-Abdeckung',
       coverageValue: '{pct, number, ::.0} % von {cells, number} Zellen',
+      interpolated: 'Interpoliert',
+      interpolatedValue: '{pct, number, ::.0} % der gezählten Zellen',
       sampled: 'Abgetastet',
       sampledValue: '1 Zelle von {n}×{n} (eine Schätzung)',
       distance: 'Horizontale Strecke',
@@ -164,6 +166,7 @@ export default {
     warn: {
       holesDiff: 'Löcher in einem der DEMs und Teile außerhalb der Referenz werden ausgelassen, nicht interpoliert.',
       holes: 'Löcher und Teile außerhalb des Rasters werden ausgelassen, nicht interpoliert.',
+      interpolated: 'Ein Teil des DEM hier wurde gefüllt, nicht gemessen: Nehmen Sie das Volumen als Schätzung.',
       terrain:
         'Das Hintergrundgelände ist ein globales Modell mit Zellen von etwa 30 m, bestenfalls auf Meter genau: Nur Änderungen, die viel größer sind, sind aussagekräftig. Für einen feineren Vergleich ein Referenz-DEM importieren.',
       datum: 'Beide DEMs müssen denselben Höhenbezug verwenden; der angegebene Versatz einer Referenz wird angewandt.',

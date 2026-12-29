@@ -126,8 +126,11 @@ export function fitBasePlane(points) {
  * stockpile measurement. Each DEM cell whose CENTRE lies inside the polygon
  * contributes (z − base)·cellArea: positive to `cut` (material above the base),
  * negative to `fill`. Holes are never interpolated: they are counted, and
- * `coverage` (valid ÷ inside cells) says how much of the polygon was measured, so
- * a volume over a patchy DEM cannot pass for a complete one.
+ * `coverage` (valid ÷ inside cells) says how much of the polygon has a height, so
+ * a volume over a patchy DEM cannot pass for a complete one. With `grid.support`
+ * (a DEM's record of its measured cells: { data: 0–255, width, height, gsd, originX,
+ * originY }), `interpolated` is the share of the counted cells whose height was filled,
+ * not measured (support below half).
  *
  * base:
  *   'plane'  — least-squares plane through the DEM heights at the polygon vertices
@@ -145,9 +148,21 @@ export function fitBasePlane(points) {
  *              is reported so the caller can say the result is an estimate.
  *
  * Units: horizontal² × vertical, exactly as the grid records them; no scaling.
- * Returns { cut, fill, net, cellArea, insideCells, validCells, coverage, base,
- * sampleStep } or { error } ('polygon' | 'self-intersecting' | 'base' | 'no-data').
+ * Returns { cut, fill, net, cellArea, insideCells, validCells, coverage,
+ * interpolated, base, sampleStep } or { error } ('polygon' | 'self-intersecting' | 'base' | 'no-data').
  */
+// Whether a DEM's cell at frame (x, y) was measured, from its support plane; null without
+// one. Where the plane is coarser than the grid, a cell takes its share's majority.
+function supportAt(support) {
+  if (!support?.data) return null
+  const { data, width, height, gsd, originX, originY } = support
+  return (x, y) => {
+    const col = Math.min(width - 1, Math.max(0, Math.floor((x - originX) / gsd))),
+      row = Math.min(height - 1, Math.max(0, Math.floor((originY - y) / gsd)))
+    return data[row * width + col] >= 128
+  }
+}
+
 export const SURFACE_VOLUME_MAX_SAMPLES = 262144 // 512², as the DEM-vs-reference check
 
 export function polygonVolume(
@@ -211,7 +226,9 @@ export function polygonVolume(
     fill = 0,
     insideCells = 0,
     sampled = 0,
-    validSampled = 0
+    validSampled = 0,
+    filledSampled = 0
+  const measuredAt = supportAt(grid.support)
   polygonSpans([ring], (r, c0, c1) => {
     insideCells += c1 - c0 + 1
     if (step > 1 && r % step) return
@@ -223,6 +240,7 @@ export function polygonVolume(
       const b = baseAt(x, y)
       if (b == null || !Number.isFinite(b)) continue
       validSampled++
+      if (measuredAt && !measuredAt(x, y)) filledSampled++
       const dz = grid.data[r * grid.width + c] + zOffset - b
       if (dz > 0) cut += dz * cellArea
       else fill -= dz * cellArea
@@ -243,6 +261,7 @@ export function polygonVolume(
     insideCells,
     validCells,
     coverage: validSampled / sampled,
+    interpolated: filledSampled / validSampled,
     base: baseInfo,
     sampleStep: step,
   }

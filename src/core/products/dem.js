@@ -5,9 +5,10 @@
 //
 // The grid is a top-left-origin raster (row 0 = max-Y / north), so it drops
 // straight into an ImageData/GeoTIFF without a flip. Each cell aggregates the
-// heights of the points that fall in it (max ⇒ a DSM top surface by default);
-// empty cells are filled by inverse-distance weighting within a small radius and
-// otherwise left as NaN (nodata).
+// heights of the points that fall in it (by default 'surface': the DSM's top
+// surface, demSurface.js); empty cells are filled by inverse-distance weighting
+// within a small radius, then over the surveyed area (demArea.js), and otherwise
+// left as NaN (nodata).
 
 import { requestedGsd as requestedGsdFor } from './rasterSize.js'
 import { DEM_DEFAULTS } from '../defaults.user.js'
@@ -16,6 +17,9 @@ import { DEFAULT_BUDGET_BYTES } from '../dense/memBudget.js'
 import { sharedArray, isSharedArray } from '../bigArray.js'
 import { userError } from '../i18n/msg.js'
 import { memoryRefusal } from '../memLedger.js'
+import { topHeight, repairSurface, SURFACE_REACH, SURFACE_REPAIR_BYTES_PER_CELL } from './demSurface.js'
+import { completeSurface, AREA_BYTES_PER_CELL, FILL_BYTES_PER_EMPTY_CELL } from './demArea.js'
+import { DEM_SURFACE_TUNING } from '../tuning.js'
 
 // Grid coordinates for a cell centre: pixel (col,row) → frame (x,y).
 export function cellCenter(grid, col, row) {
@@ -46,9 +50,32 @@ export const DEM_STAGE_BYTES_PER_POINT = 24
 // And what binning it by block adds in rasterizeDemBlocks: an Int32 block, a Uint32 order.
 export const DEM_BIN_BYTES_PER_POINT = 8
 
-// Grid planes (data, measured, mask, the mean path's sum and count) ≈ 24 B a cell; the
-// median adds a table of the cells and one Float64 a point.
-const windowBytes = (cells, points, aggregate) => cells * 24 + (aggregate === 'median' ? cells * 4 + points * 8 : 0)
+/** The aggregate a DEM takes: the top surface is the DSM's. A grid of some classes only
+ *  (the ground of a DTM, a canopy) takes the median of its points. */
+export function demAggregate({ aggregate = DEM_DEFAULTS.aggregate, points = 'all' } = {}) {
+  return aggregate === 'surface' && points !== 'all' ? 'median' : aggregate
+}
+
+// The aggregates that sort the heights of each cell.
+const sorts = (aggregate) => aggregate === 'median' || aggregate === 'surface'
+
+/** The halo, in cells, a block of a tiled DEM is made with: what its core reads of the
+ *  cells around it. */
+export function demHalo({ aggregate = DEM_DEFAULTS.aggregate, fillMethod = 'idw', fillRadius = 2 } = {}) {
+  return (fillMethod !== 'none' ? Math.max(0, fillRadius) : 0) + (aggregate === 'surface' ? SURFACE_REACH : 0)
+}
+
+// Grid planes (data, measured, mask, the mean path's sum and count) ≈ 24 B a cell; an
+// aggregate that sorts adds a table of the cells and one Float64 a point, and the top
+// surface its repairs.
+const windowBytes = (cells, points, aggregate) =>
+  cells * 24 +
+  (sorts(aggregate) ? cells * 4 + points * 8 : 0) +
+  (aggregate === 'surface' ? cells * SURFACE_REPAIR_BYTES_PER_CELL : 0)
+
+/** What filling a surveyed area of `cells` cells holds, at most `empty` of them empty. */
+export const demAreaBytes = (cells, empty = cells / 2) =>
+  cells * AREA_BYTES_PER_CELL + empty * FILL_BYTES_PER_EMPTY_CELL
 
 /** What one block of a DEM in blocks holds while it is made: its window's planes, the
  *  median's figures for its `points`, and its core, sent to the writer (5 B a cell). */
@@ -57,14 +84,23 @@ export const demBlockBytes = ({ blockSize, halo = 0, points = 0, aggregate = DEM
 
 /**
  * How a grid in one piece is made within `budget`, beside what the caller holds: the
- * median of a cloud too big for its figure per point gives way to the mean, which is as
- * unbiased on slopes and needs none (the caller says so before it grids).
+ * median or top surface of a cloud too big for its figure per point gives way to the
+ * mean, which is as unbiased on slopes and needs none (the caller says so before it
+ * grids). `area`: its surveyed area is filled.
  * → { aggregate, needBytes (of that), askedBytes (of the one asked for) }
  */
-export function planDemGrid({ cells, points, budget, aggregate = DEM_DEFAULTS.aggregate, fillHoles = false }) {
-  const bytes = (a) => windowBytes(cells, points, a) + (fillHoles ? cells * ENCLOSED_FILL_BYTES_PER_CELL : 0)
+export function planDemGrid({
+  cells,
+  points,
+  budget,
+  aggregate = DEM_DEFAULTS.aggregate,
+  fillHoles = false,
+  area = false,
+}) {
+  const fill = area ? demAreaBytes(cells) : fillHoles ? cells * ENCLOSED_FILL_BYTES_PER_CELL : 0
+  const bytes = (a) => windowBytes(cells, points, a) + fill
   const askedBytes = bytes(aggregate)
-  const mean = aggregate === 'median' && askedBytes > budget && bytes('mean') <= budget
+  const mean = sorts(aggregate) && askedBytes > budget && bytes('mean') <= budget
   return { aggregate: mean ? 'mean' : aggregate, needBytes: mean ? bytes('mean') : askedBytes, askedBytes }
 }
 
@@ -342,7 +378,9 @@ export function coreExtent(pos, count, { bins = 128, quantile = 0.001, densityFr
 // count }, read in one pass over the buffers) gets: `opts.bounds` ({ minX,
 // minY, maxX, maxY }, e.g. coreExtent) limits it, and points outside are LEFT OUT —
 // clamping them into the edge cells would pile far background onto the border. The
-// auto GSD (suggestGsd) then reflects the points inside. `opts.maxGrid` (default 4,096,
+// auto GSD (suggestGsd) then reflects the points inside, unless `opts.autoGsd` gives
+// it; with `opts.cover` the grid spans the whole of `bounds` (a surveyed area), not only
+// the points inside. `opts.maxGrid` (default 4,096,
 // Infinity for none) caps the longer side by growing the GSD.
 // → { points (the ones inside, iterable, with length), width, height, gsd, originX,
 //     originY, requestedGsd } | null
@@ -413,6 +451,7 @@ export function demGeometry(allPoints, opts = {}) {
       }
   }
   if (points.length < 1) return null
+  if (opts.cover && b) ({ minX, minY, maxX, maxY } = b)
   if (!(maxX > minX) || !(maxY > minY)) return null
 
   // A chosen cell size, else the one a chosen long side (px) implies, else auto: about
@@ -420,6 +459,7 @@ export function demGeometry(allPoints, opts = {}) {
   const spanMax = Math.max(maxX - minX, maxY - minY)
   const requestedGsd =
     requestedGsdFor(opts, spanMax) ||
+    opts.autoGsd ||
     (points.length < 2 ? 0 : Math.sqrt(((maxX - minX) * (maxY - minY)) / points.length))
   if (!(requestedGsd > 0)) return null
   let gsd = requestedGsd
@@ -436,21 +476,25 @@ export function demGeometry(allPoints, opts = {}) {
 // Rasterise `points` ({x,y,z} in the frame) into a height grid.
 //   opts:
 //     gsd        — cell size in frame units; auto (suggestGsd) when omitted
-//     aggregate  — 'median' (the default, DEM_DEFAULTS) | 'max' | 'min' | 'mean'
+//     aggregate  — 'surface' (the default, DEM_DEFAULTS) | 'median' | 'max' | 'min' | 'mean'
 //     fillMethod — 'none' | 'nearest' | 'idw' (default)
 //     fillRadius — cells; hole-fill search radius (0 = no fill)
 //     maxGrid    — hard cap on the longer grid side; gsd is grown to respect it
 //     memBudgetBytes — working-memory budget for the grid (+ median buffers);
 //                  the caller subtracts anything it already holds (the points)
+//     area       — the surveyed area (demArea.js surveyArea): the grid is cut to it and
+//                  every gap inside it filled; with `inRegion`, `toSfm` and `keepAll`
+//                  as completeSurface's
 // Returns { width, height, gsd, originX, originY, data:Float32Array (NaN=nodata),
 //           mask:Uint8Array (1=has data, incl. filled), support:Uint8Array (255 = a
 //           cell points landed in, 0 = filled by interpolation or empty), zMin, zMax,
 //           count, filled, holesFilled (of `filled`, the cells `fillHoles` interpolated),
+//           areaFilled (of `filled`, the gaps of the surveyed area),
 //           aggregate (the one used: a median past the budget becomes the mean) }.
 //     fillHoles  — after the radius fill, also interpolate every enclosed nodata
 //                  area (fillEnclosedGaps): the ground under removed buildings
 export function rasterizeDem(allPoints, opts = {}) {
-  const { fillMethod = 'idw', fillRadius = 2, fillHoles = false } = opts
+  const { fillMethod = 'idw', fillRadius = 2, fillHoles = false, area = null } = opts
   const geom = demGeometry(allPoints, opts)
   if (!geom) return null
   const { points, width, height, gsd, originX, originY } = geom
@@ -462,6 +506,7 @@ export function rasterizeDem(allPoints, opts = {}) {
     budget,
     aggregate: opts.aggregate,
     fillHoles,
+    area: !!area,
   })
   if (!Number.isSafeInteger(cells) || need > budget) throw userError(memoryRefusal('dem', need, budget, 'dem'))
   const {
@@ -474,19 +519,34 @@ export function rasterizeDem(allPoints, opts = {}) {
   const support = measured
   for (let i = 0; i < cells; i++) if (support[i]) support[i] = 255
   let filled = radiusFilled
-  const holesFilled = fillHoles ? fillEnclosedGaps(data, width, height) : 0
-  filled += holesFilled
+  let areaFilled = 0,
+    holesFilled = 0
+  if (area) {
+    const done = completeSurface(data, support, { width, height, gsd, originX, originY }, area, {
+      inRegion: opts.inRegion,
+      toSfm: opts.toSfm,
+      keep: opts.keepAll,
+    })
+    areaFilled = done.filled
+  } else if (fillHoles) holesFilled = fillEnclosedGaps(data, width, height)
+  filled += areaFilled + holesFilled
 
   const mask = new Uint8Array(cells)
   let zMin = Infinity,
-    zMax = -Infinity
+    zMax = -Infinity,
+    measuredCells = 0,
+    valid = 0
   for (let i = 0; i < cells; i++) {
     if (!Number.isNaN(data[i])) {
       mask[i] = 1
+      valid++
+      if (support[i]) measuredCells++
       if (data[i] < zMin) zMin = data[i]
       if (data[i] > zMax) zMax = data[i]
     }
   }
+  // The area's cut may have emptied cells: the counts are those of the grid returned.
+  if (area) filled = valid - measuredCells
   if (zMin > zMax) {
     zMin = 0
     zMax = 0
@@ -503,9 +563,10 @@ export function rasterizeDem(allPoints, opts = {}) {
     support,
     zMin,
     zMax,
-    count,
+    count: area ? measuredCells : count,
     filled,
     holesFilled,
+    areaFilled,
     aggregate,
   }
 }
@@ -551,11 +612,12 @@ function sortsBefore(a, b) {
 }
 
 // Aggregate `points` into the cells of one grid window ({ width, height, gsd, originX,
-// originY }, top-left origin) and fill its holes within `fillRadius`. Points outside
-// the window are skipped. A block of a tiled DEM is a window over its core plus a halo
-// of `fillRadius` cells: aggregation is per cell and the fill reads only measured cells
-// within the radius, so the core comes out exactly as from the whole grid.
-// → { data: Float32Array (NaN = nodata), count (measured cells), filled }
+// originY }, top-left origin), repair the top surface, and fill its holes within
+// `fillRadius`. Points outside the window are skipped. A block of a tiled DEM is a window
+// over its core plus a halo of demHalo cells: aggregation is per cell, the repairs and
+// the fill read no farther, so the core comes out exactly as from the whole grid.
+// → { data: Float32Array (NaN = nodata), measured (1 where the cell holds a height of its
+//     own points), count (those), filled }
 export function rasterizeWindow(
   points,
   geom,
@@ -573,7 +635,8 @@ export function rasterizeWindow(
     return c >= 0 && c < width && r >= 0 && r < height ? r * width + c : -1
   }
 
-  if (aggregate === 'median') {
+  if (sorts(aggregate)) {
+    const gap = DEM_SURFACE_TUNING.groupGapCells * gsd
     // Counting sort by cell into one typed buffer — no per-cell JS arrays or Map,
     // so it costs ArrayBuffer memory (accounted by the caller), not V8 heap. off[i]
     // ends as cell i's first slot: prefix sums give each cell's end, and the scatter
@@ -608,7 +671,7 @@ export function rasterizeWindow(
           zs[m] = v
         }
       } else zs.subarray(a, b).sort()
-      data[i] = zs[a + ((b - a) >> 1)]
+      data[i] = aggregate === 'median' ? zs[a + ((b - a) >> 1)] : topHeight(zs, a, b, gap)
     }
   } else if (aggregate === 'mean') {
     const sum = new Float64Array(cells)
@@ -632,22 +695,27 @@ export function rasterizeWindow(
     }
   }
 
-  // Validity mask before filling (so IDW reads only measured cells).
+  // Which cells hold a height of their own points, before anything is filled.
   const measured = new Uint8Array(cells)
-  let count = 0
-  for (let i = 0; i < cells; i++)
-    if (!Number.isNaN(data[i])) {
-      measured[i] = 1
-      count++
-    }
-  const filled =
-    fillMethod !== 'none' && fillRadius > 0 ? fillNodata(data, measured, width, height, fillRadius, fillMethod) : 0
-  return { data, measured, count, filled }
+  for (let i = 0; i < cells; i++) measured[i] = Number.isNaN(data[i]) ? 0 : 1
+  if (aggregate === 'surface') repairSurface(data, measured, width, height, gsd)
+  // The fill reads every cell with a height, the repaired ones too.
+  const held = new Uint8Array(cells)
+  let count = 0,
+    repaired = 0
+  for (let i = 0; i < cells; i++) {
+    held[i] = Number.isNaN(data[i]) ? 0 : 1
+    count += measured[i]
+    repaired += held[i] & ~measured[i] & 1
+  }
+  const near =
+    fillMethod !== 'none' && fillRadius > 0 ? fillNodata(data, held, width, height, fillRadius, fillMethod) : 0
+  return { data, measured, count, filled: repaired + near }
 }
 
 // A DEM too big for one plane (SAT-3) is built block by block: the points are binned by
 // the block their cell is in (binDemBlocks), and each block's window, its core plus a
-// halo of `fillRadius` cells, is rasterised by rasterizeWindow (rasterizeDemBlock), so its
+// halo of demHalo cells, is rasterised by rasterizeWindow (rasterizeDemBlock), so its
 // core comes out exactly as from the whole grid. The blocks are independent: one worker
 // runs them in turn (rasterizeDemBlocks), or several share them (workers/ops/dem.js).
 
@@ -665,11 +733,11 @@ export function rasterizeWindow(
 //     points are order[start[k]] … order[start[k + 1] − 1], its edge points
 //     order[edge[edgeStart[k]]] …
 export function binDemBlocks(pos, count, geom, opts = {}) {
-  const { fillMethod = 'idw', fillRadius = 2, blockSize = 2048, bounds = null, shared = false } = opts
+  const { blockSize = 2048, bounds = null, shared = false } = opts
   const { width: W, height: H, gsd, originX, originY } = geom
   const B = blockSize,
-    halo = fillMethod !== 'none' ? Math.max(0, fillRadius) : 0
-  if (halo > B) throw new Error(`rasterizeDemBlocks: fill radius ${halo} exceeds the block size ${B}`)
+    halo = demHalo(opts)
+  if (halo > B) throw new Error(`rasterizeDemBlocks: a halo of ${halo} cells exceeds the block size ${B}`)
   const nbx = Math.ceil(W / B),
     nby = Math.ceil(H / B),
     nBlocks = nbx * nby
@@ -730,8 +798,8 @@ export function binDemBlocks(pos, count, geom, opts = {}) {
   return { nbx, nby, blockSize: B, halo, start, edgeStart, edge, order, inside }
 }
 
-// Block k of a binned tiled DEM (binDemBlocks' `plan` over the same `pos` and `geom`):
-// its window rasterised, its core cut out.
+// Block k of a binned tiled DEM (binDemBlocks' `plan` over the same `pos` and `geom`,
+// with the same aggregate and fill): its window rasterised, its core cut out.
 // → { col0, row0, width, height, data (Float32 heights, NaN = nodata), measured (1 where
 //     points landed), count (measured cells), filled, zMin, zMax (Infinity / −Infinity
 //     when empty) }

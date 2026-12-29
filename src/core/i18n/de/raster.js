@@ -51,17 +51,26 @@ export default {
       gsdHint: 'Zellgröße. 0 = auto (≈ ein Punkt je Zelle, bis 8.192 px je Seite). Kleiner = feiner und langsamer.',
       extent: {
         label: 'Ausdehnung',
-        hint: 'Der dichte Kern schneidet dünnen fernen Hintergrund ab (Schrägansichten) und protokolliert, was er weglässt. Alle Punkte nutzt die rohe Ausdehnung.',
-        core: 'Dichter Kern der Punktwolke',
+        hint: 'Der dichte Kern schneidet dünnen fernen Hintergrund ab (Schrägansichten) und protokolliert, was er weglässt. Ein DSM, das das vermessene Gebiet füllt, nimmt dieses Gebiet. Alle Punkte nutzt die rohe Ausdehnung.',
+        core: 'Dichter Kern (DSM: das vermessene Gebiet)',
         all: 'Alle Punkte',
       },
       aggregate: {
         label: 'Oberflächenaggregation',
-        hint: 'Wie mehrere Punkte in einer Zelle zu einer Höhe zusammenfallen.',
+        hint: 'Wie mehrere Punkte in einer Zelle zu einer Höhe zusammenfallen. Ein DTM und ein Raster aus Klassen nehmen statt der oberen Fläche den Median.',
+        surface: 'Obere Fläche (Kronen und Dachkanten ganz)',
         median: 'Median (die Oberfläche der Zelle)',
         max: 'Max (obere Oberfläche: Dächer, Kronen)',
         mean: 'Mittel',
         min: 'Min (eher Boden)',
+      },
+      fillArea: {
+        label: 'Vermessenes Gebiet füllen',
+        hint: 'Jede Lücke, die die Fotos vermessen, wird aus den Höhen ringsum gefüllt; der Rand folgt den Fotos. Gefüllte Zellen werden als gefüllt vermerkt.',
+      },
+      fillViews: {
+        label: 'Gesehen von mindestens (Fotos)',
+        hint: 'Eine Zelle gehört zum vermessenen Gebiet, wenn so viele Fotos sie sehen. Mehr bleibt bei der gut abgedeckten Mitte.',
       },
       fillHoles: {
         label: 'Umschlossene Lücken füllen',
@@ -100,6 +109,7 @@ export default {
         'nur {names}: ihre obere Oberfläche (mit hoher Vegetation die Baumkronen; minus DTM ein Kronenhöhenmodell).',
       all: 'jeder Punkt, also die obere Oberfläche (ein DSM).',
       agg: {
+        surface: 'die obere Fläche (die höchste Gruppe)',
         max: 'den höchsten (die obere Oberfläche)',
         median: 'den Median (die Oberfläche an der Zelle, robust gegen Outlier)',
         mean: 'das Mittel',
@@ -109,6 +119,9 @@ export default {
       cellFew:
         'Etwa ein Punkt je {n, number} Zellen, daher werden die meisten Zellen in Schritt 4 gefüllt; jede Zelle nimmt {agg} ihrer Punkte.',
       cell: 'Jede Zelle nimmt {agg} ihrer Punkte.',
+      fillArea:
+        'Jede Lücke des vermessenen Gebiets, von mindestens {n, plural, one {# Foto} other {# Fotos}} gesehen, wird ' +
+        'aus den Höhen ringsum gefüllt und als gefüllt vermerkt.',
       fillOff:
         'Aus: Zellen ohne Punkt bleiben leer (Nodata){holes, select, yes {, außer den umschlossenen Lücken unten} other {}}.',
       fillOn:
@@ -121,7 +134,14 @@ export default {
       ground: 'Boden (DTM)',
       classes: 'gewählte Klassen',
       all: 'alle Punkte (DSM)',
-      agg: { max: 'höchster Punkt', median: 'Medianhöhe', mean: 'mittlere Höhe', min: 'tiefster Punkt' },
+      agg: {
+        surface: 'obere Fläche',
+        max: 'höchster Punkt',
+        median: 'Medianhöhe',
+        mean: 'mittlere Höhe',
+        min: 'tiefster Punkt',
+      },
+      area: 'Vermessenes Gebiet gefüllt',
       enclosed: 'nur umschlossene Lücken',
       gapsStay: 'Lücken bleiben',
       fill: '{method, select, nearest {nächster} other {IDW}} ≤ {r, number} Zellen{holes, select, yes { + Löcher} other {}}',
@@ -172,7 +192,7 @@ export default {
         unavailable: '{option} — nicht verfügbar',
       },
       gsdHint:
-        'Zellgröße des Orthofotos. 0 = auto (zwei Fotopixel je Zelle, bis 16.384 px je Seite). Setzen Sie die eigene GSD der Fotos für volles Detail.',
+        'Zellgröße des Orthofotos. 0 = auto (ein Fotopixel je Zelle, bis 16.384 px je Seite), das erhält das Detail der Fotos. Eine größere Zelle ergibt eine kleinere Datei.',
       extent: {
         label: 'Ausdehnung',
         hint: 'Der dichte Kern schneidet dünnen fernen Hintergrund ab (Schrägansichten) und protokolliert, was er weglässt. Alle Punkte nutzt die rohe Ausdehnung.',

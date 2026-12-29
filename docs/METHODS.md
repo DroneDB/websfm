@@ -2599,9 +2599,9 @@ cleanup below is part of the method.
   26 leaves (twice the closing and a cell of the outline, whose cells lie on multiples of their
   size), so that two tiles find the same outline where they meet. The outline is seen along the
   vertical: where that leans from the axis across which the tiles are not cut, the overlap
-  grows by the height of the scene times the lean (at most to 52 leaves; with a steeper lean
-  or more relief, small steps can remain at a seam). Object captures, imported clouds and a
-  depth set by hand are trimmed as before.
+  grows by the whole leaves of the height of the scene times the lean (at most to 52 leaves;
+  with a steeper lean or more relief, small steps can remain at a seam). Object captures,
+  imported clouds and a depth set by hand are trimmed as before.
 - **Hole refill** (`fillHoles`): a trimmed region that is closed (no open edge) and no
   larger than 5 % of the kept piece it borders is a hole the solve legitimately bridged,
   and is added back (cf. PoissonRecon's `--aRatio`). It is compared with the bordering

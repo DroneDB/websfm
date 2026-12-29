@@ -151,6 +151,7 @@ describe('the plan of the tiles', () => {
   // axis the tiles stand on, the relief moves samples sideways, and tiles overlap by more.
   it.each([
     ['overlap by twice the reach of the outline under a vertical along the third axis', [0, 0, 1], 26, 26],
+    ['overlap by as much under a lean that shifts no sample by a leaf', [0.005, 0, 1], 26, 26],
     ['overlap by more under a vertical that leans, over relief', [0.5, 0, Math.sqrt(0.75)], 27, 52],
   ])('%s', (_name, up, least, most) => {
     const sub = terrain(20000)

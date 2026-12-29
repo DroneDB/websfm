@@ -1064,12 +1064,14 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   }
 }
 
-// How many cells a sample can lie beside the place under it seen along `up`, over the height
-// of the grid across the tiles' axes `axes`.
+// How many whole cells a sample can lie beside the place under it seen along `up`, over the
+// height of the grid across the tiles' axes `axes`. A part of a cell is no shift: the model of
+// a georeferenced project stands a fraction of a degree off, and a leaf more of overlap would
+// cut the same surface into other tiles.
 function leanCells(up, axes, { origin, hi, leaf }) {
   const third = 3 - axes[0] - axes[1]
   const lean = Math.hypot(up[axes[0]], up[axes[1]]) / Math.abs(up[third])
-  return Math.ceil(((hi[third] - origin[third]) / leaf) * lean)
+  return Math.floor(((hi[third] - origin[third]) / leaf) * lean)
 }
 
 // The solved surface ({ nVerts, nTris, pos, idx }) with at most `target` triangles, by

@@ -19,7 +19,7 @@ import { cropMapPlanes } from './depthFileReader.js'
 import { nounFor, pluralize } from '../textFormat.js'
 import { localArrays } from '../bigArray.js'
 import { normalAt } from './octNormals.js'
-import { FILLED_COST } from './depthMapCodec.js'
+import { FILLED_COST, measuredDepth } from './depthMapCodec.js'
 
 // Whether the rays from camera centres A and B to P open at least the angle whose
 // cosine is cosMin: a view under it does not count as seeing P for the two-photo rule,
@@ -100,6 +100,9 @@ export function depthAt(map, u, v) {
 // `hooks.loadDepth(i)` (optional) loads a comparison view's depth plane + camera
 // only; the check reads nothing else, and it runs N² times. Falls back to loadMap.
 const STREAMED_CHECK_SHARE = 0.9
+// A map as others are compared with it: without its pixels filled from a plane.
+const measuredView = (m) => ({ ...m, depth: measuredDepth(m.depth, m.cost).depth })
+
 export function fuseDepthMaps(maps, opts = {}, onLog = () => {}, hooks = {}) {
   return runWithMaps(fusionSteps(maps, opts, onLog, hooks), maps)
 }
@@ -139,9 +142,13 @@ export async function fuseDepthMapsStreamed(metas, loadMap, opts = {}, onLog = (
   let loadMs = 0,
     eligMs = 0,
     checkMs = 0
+  // Which maps hold pixels filled from a plane (the plan's, sent with each check): such a map
+  // is read with its costs, and its filled pixels are left out of what agrees.
+  let filledMaps = null
   const cache = comparisonCache(
     cacheBytes,
-    (ci) => (hooks.loadDepth ?? loadMap)(ci),
+    async (ci) =>
+      filledMaps?.[ci] ? measuredView(await (hooks.loadLight ?? loadMap)(ci)) : (hooks.loadDepth ?? loadMap)(ci),
     (m) => m.depth?.byteLength ?? 0,
     now,
   )
@@ -214,6 +221,7 @@ export async function fuseDepthMapsStreamed(metas, loadMap, opts = {}, onLog = (
         slabIndex = 0,
         slabCount = 1,
       } = request
+      filledMaps = request.filledMaps
       const C = cameraCenter(m),
         rad = Math.max(0, Math.round(consistencyPx)),
         cosMinTri = Math.cos((minTriAngleDeg * Math.PI) / 180)
@@ -508,6 +516,8 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     axKey = 'xyz'[axis]
   // Cameras for reprojection consistency checks.
   const cams = maps.map((m) => ({ R: m.R, t: m.t, K: m.K, m }))
+  // What a pixel is compared with in map `ci`: its measured depths.
+  const viewOf = (ci) => (plan.filledMaps?.[ci] ? (cams[ci].measured ??= measuredView(cams[ci].m)) : cams[ci].m)
   // Precompute each camera centre for the triangulation-angle check (WS4).
   const camCenters = cams.map((c) => cameraCenter(c))
   // The views each reference may compare with (fusionViews; null = every map).
@@ -589,6 +599,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
         bands: bands.length,
         slabIndex: ti,
         slabCount: nT,
+        filledMaps: plan.filledMaps,
         plan: {
           visits: visits[ti],
           corners: plan.slabCorners?.[ti] ?? est.corners,
@@ -733,6 +744,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
             )
               seen++
             const tol = depthTolRel * p.depth
+            const other = viewOf(ci)
             let hit = false
             for (let dv = -rad; dv <= rad && !hit; dv++) {
               const pv = cv + dv
@@ -740,7 +752,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
               for (let du = -rad; du <= rad; du++) {
                 const pu = cu + du
                 if (pu < 0 || pu >= c.m.width) continue
-                const od = c.m.depth[pv * c.m.width + pu]
+                const od = other.depth[pv * c.m.width + pu]
                 if (od > 0 && Math.abs(od - p.depth) <= tol) {
                   hit = true
                   break
@@ -749,7 +761,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
             }
             if (hit) {
               agree++
-              const od = meanPosition ? depthAt(c.m, p.u, p.v) : 0
+              const od = meanPosition ? depthAt(other, p.u, p.v) : 0
               if (od > 0 && Math.abs(od - p.depth) <= tol) {
                 dsum += consensusDepth(d, refDepthOf(m, camCenters[ci]), od / p.depth, MEAN_REACH * depthTolRel)
                 nsum++
@@ -770,12 +782,15 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
           }
           // Two-photo stereo: where at most one other map sees the point, its agreement
           // is all the evidence there is (DENSE_TUNING.filterTwoPhotoStereo).
-          const needHere = twoPhotoStereo && seen <= 1 ? 1 : minViews
+          // A filled pixel was judged against the measured depths when it was made
+          // (flatFill.js) and stands without agreeing views: a fill is never evidence.
+          const filled = cost[idx] === FILLED_COST
+          const needHere = filled ? 0 : twoPhotoStereo && seen <= 1 ? 1 : minViews
           if (agree < needHere) {
             if (own) failedConsistency++
             continue
           }
-          if (minTriAngleDeg > 0 && maxAngle < minTriAngleDeg) {
+          if (!filled && minTriAngleDeg > 0 && maxAngle < minTriAngleDeg) {
             if (own) lowParallax++
             continue
           }
@@ -855,7 +870,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
           const cf = reachOf ? Math.floor(P[axKey] * inv) : 0
           const o = idx * 3
           if (!reachOf || (cf >= loH && cf < hiH))
-            acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz, v * w + u, cost[idx] === FILLED_COST)
+            acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz, v * w + u, filled)
           if (own) {
             kept++
             mapKept++

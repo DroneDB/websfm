@@ -1486,8 +1486,10 @@ function* planSteps(maps, opts, onLog, hooks) {
     visits,
     firstSlab,
     estCells,
-    // Valid pixels that were filled from a plane, not matched.
+    // Valid pixels that were filled from a plane, not matched, and which maps hold any: what
+    // the others are compared with leaves them out (fusion.js).
     filledPx,
+    filledMaps: filledPx ? ab.map((x) => x.filled > 0) : null,
     // The input one worker holds under this plan, and the whole cloud's in one piece.
     inputBytes: planInput,
     inputWholeBytes: inputBytes,

@@ -911,6 +911,24 @@ describe('bounded map loading', () => {
     expect(fuseDepthMaps(maps(), {}).syn).toBeUndefined()
   })
 
+  it('takes no filled pixel as agreement, and asks none of a filled pixel', async () => {
+    const [measured, other] = maps()
+    const filled = (m) => ({ ...m, cost: m.cost.map(() => FILLED_COST) })
+    // The maps stand close together: no parallax is asked, so that agreement alone decides.
+    const opts = { minViews: 1, minTriAngleDeg: 0, removeIsolated: false }
+    // Beside a filled map, the measured one has nothing that agrees with it.
+    const ms = [measured, filled(other)]
+    const fused = fuseDepthMaps(ms, opts)
+    expect(fused.syn.length).toBeGreaterThan(0)
+    expect(fused.syn.every((mark) => mark === 1)).toBe(true)
+    const entries = files(ms)
+    const streamed = await fuseDepthMapsStreamed(entries, (i) => readDepthFiles(entries[i]), opts)
+    expect([...streamed]).toEqual([...fused])
+    expect([...streamed.syn]).toEqual([...fused.syn])
+    // And filled pixels stand where nothing measured agrees with them.
+    expect(fuseDepthMaps(ms.map(filled), opts).length).toBeGreaterThan(0)
+  })
+
   it('refuses when even the cloud itself does not fit', () => {
     const ms = maps()
     const { cells } = fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused

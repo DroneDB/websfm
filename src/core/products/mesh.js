@@ -988,9 +988,14 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
   const bytesFor = (l) => solverFor(l, cfg.memory64, trims).bytes
   const oneBytes = bytesFor(load)
   // The outline of the kept ground is closed by trimKeepLeaves, so what a tile says of its
-  // core depends on samples twice as far out, and on one cell of the outline. The narrowest
-  // tile stays as wide as without it.
-  const overlapCells = nearKeep ? Math.max(cfg.tileOverlapCells, 2 * cfg.trimKeepLeaves + 2) : cfg.tileOverlapCells
+  // core depends on samples twice as far out, and on one cell of the outline; it is seen
+  // along the vertical, the tiles are cut across two axes, so where the vertical leans from
+  // the third, a sample far above or below a place lies that far beside it (at most as much
+  // again). The narrowest tile stays as wide as without it.
+  const reach = 2 * cfg.trimKeepLeaves + 2
+  const overlapCells = nearKeep
+    ? Math.max(cfg.tileOverlapCells, reach + Math.min(reach, leanCells(cfg.up, axes, grid)))
+    : cfg.tileOverlapCells
   // The solves in `room`: one, or tiles.
   const solvesWithin = (room) => {
     const oneSolveBytes = Math.min(cfg.oneSolveBytes, room)
@@ -1057,6 +1062,14 @@ export function prepareMesh(dense, settings = {}, onLog = () => {}) {
     // Where only that does not fit: what the step would have to hold with it. Else 0.
     finishShortBytes: without?.fits ? heldBytes + without.largest + finish : 0,
   }
+}
+
+// How many cells a sample can lie beside the place under it seen along `up`, over the height
+// of the grid across the tiles' axes `axes`.
+function leanCells(up, axes, { origin, hi, leaf }) {
+  const third = 3 - axes[0] - axes[1]
+  const lean = Math.hypot(up[axes[0]], up[axes[1]]) / Math.abs(up[third])
+  return Math.ceil(((hi[third] - origin[third]) / leaf) * lean)
 }
 
 // The solved surface ({ nVerts, nTris, pos, idx }) with at most `target` triangles, by

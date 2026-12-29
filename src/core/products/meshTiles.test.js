@@ -147,6 +147,20 @@ describe('the plan of the tiles', () => {
     expect(solveTurns(plan, gib * GiB)).toBe(turns)
   })
 
+  // The outline of the kept ground is seen along the vertical: where that leans from the
+  // axis the tiles stand on, the relief moves samples sideways, and tiles overlap by more.
+  it.each([
+    ['overlap by twice the reach of the outline under a vertical along the third axis', [0, 0, 1], 26, 26],
+    ['overlap by more under a vertical that leans, over relief', [0.5, 0, Math.sqrt(0.75)], 27, 52],
+  ])('%s', (_name, up, least, most) => {
+    const sub = terrain(20000)
+    const dense = { count: sub.pos.length / 3, pos: sub.pos, nrm: sub.nrm }
+    const settings = { planDepth: 7, up, trimKeepLeaves: 12, oneSolveBytes: 1, tileHeapBytes: 150e6 }
+    const { tiling } = prepareMesh(dense, { ...settings, tileMinCoreOverlaps: 1 })
+    expect(tiling.overlap).toBeGreaterThanOrEqual(least)
+    expect(tiling.overlap).toBeLessThanOrEqual(most)
+  })
+
   it('has no tile narrower than four overlaps, and no plan where the memory asks for one', () => {
     const pos = groundAndBlock(160, 2)
     const spans = ({ tiles }) =>

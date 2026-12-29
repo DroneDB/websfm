@@ -483,7 +483,9 @@ export function createProductRuns({
           // The cloud it was built from: Show information, and what makes it outdated.
           source: { id: src.id ?? null, name: source.name ?? null, kind: source.kind },
           ...(src.id ? { basedOn: [stampOf(src)] } : {}),
-          // How gaps were filled, for the Quality Report's methods (core/help/methodsUsed.js).
+          // How heights were taken and gaps filled, for the Quality Report's methods
+          // (core/help/methodsUsed.js).
+          aggregate: grid.aggregate ?? null,
           fillMethod: settings.fillMethod ?? DEM_DEFAULTS.fillMethod,
           frameStamp: frameStampOf(resolved),
           // Heights are in the georeference's vertical datum (georeferencing.js).

@@ -306,6 +306,7 @@ export function makeDemOps() {
       filled: grid.filled,
       holesFilled: grid.holesFilled,
       areaFilled: grid.areaFilled,
+      aggregate: grid.aggregate,
       frame: frameDescriptor(frame, frameSpec),
       crs: frame.crs,
       unit: frame.unit,
@@ -419,6 +420,7 @@ export function makeDemOps() {
     })
     const { workers } = memory
     opts.aggregate = memory.aggregate
+    session.aggregate = memory.aggregate
     if (memory.askedBytes > memory.bytes) sayMean(emit, memory.askedBytes, settings)
     reserve(emit, Math.max(memory.bytes, bytesOf(chunks) + rules.surveyBytes))
     if (workers > 1) {
@@ -688,6 +690,7 @@ export function makeDemOps() {
       filled: res.filled + (session.whole ? 0 : holesFilled),
       holesFilled,
       areaFilled,
+      aggregate: session.aggregate,
       cog,
       fullWidth: geom.width,
       fullHeight: geom.height,

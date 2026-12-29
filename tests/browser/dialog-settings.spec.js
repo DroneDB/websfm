@@ -58,7 +58,7 @@ test('a dialog opens on the last run and brings a preset back', async ({ page, b
 
   // Run with a non-default aggregate.
   let dialog = await openDem(page)
-  await expect(dialog.locator('#dem-agg')).toHaveValue('median')
+  await expect(dialog.locator('#dem-agg')).toHaveValue('auto')
   await dialog.locator('#dem-agg').selectOption('max')
   await dialog.getByRole('button', { name: 'Build DEM', exact: true }).click()
   await expect(dialog).toHaveCount(0)
@@ -85,7 +85,7 @@ test('a dialog opens on the last run and brings a preset back', async ({ page, b
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
   await dialog.getByRole('button', { name: /Presets · Top surface/ }).click()
   await dialog.getByRole('menuitem', { name: 'Reset to defaults' }).click()
-  await expect(dialog.locator('#dem-agg')).toHaveValue('median')
+  await expect(dialog.locator('#dem-agg')).toHaveValue('auto')
   await dialog.getByRole('button', { name: /Presets/ }).click()
   await dialog.getByRole('menuitem', { name: 'Top surface' }).click()
   await expect(dialog.locator('#dem-agg')).toHaveValue('max')

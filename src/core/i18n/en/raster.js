@@ -263,7 +263,7 @@ export default {
       noSurface:
         'No surface available yet. Build a <strong>DEM</strong> or a <strong>mesh</strong> first — an orthophoto needs a height for every ground cell to reproject the images onto.',
       demHoles:
-        "The ortho can only cover cells where the DEM has a height, so DEM holes become transparent pixels. Use the <strong>mesh</strong> surface (watertight) or raise the DEM's hole-fill radius for a fuller image.",
+        'The ortho can only cover cells where the DEM has a height, so DEM holes become transparent pixels. For a fuller image, build a DSM with <strong>Fill the surveyed area</strong>, or use the <strong>mesh</strong> surface (watertight).',
       costMoot:
         'No effect: the depth maps were built with Cross-view consistency at Minimum NCC {ncc, number, ::.###}, which already removed every pixel with a cost above {ceiling, number, ::.###}. Set a value below {ceiling, number, ::.###} to drop more.',
     },

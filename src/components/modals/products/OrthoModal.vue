@@ -251,7 +251,10 @@ provideStepLayout('orthophoto')
 
       <WarnBox v-if="!canRun"><I18nText k="raster.ortho.warn.noSurface" /></WarnBox>
 
-      <WarnBox v-else-if="settings.surface === 'dem'"><I18nText k="raster.ortho.warn.demHoles" /></WarnBox>
+      <!-- A DEM that filled its surveyed area has no hole there to warn of. -->
+      <WarnBox v-else-if="settings.surface === 'dem' && !chosen?.areaFilled"
+        ><I18nText k="raster.ortho.warn.demHoles"
+      /></WarnBox>
     </SettingsStep>
 
     <SettingsStep step="2" :title="t('raster.ortho.step.grid')" :effect="effects.grid" :more="framePicked ? 1 : 0">

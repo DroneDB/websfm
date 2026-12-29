@@ -629,6 +629,7 @@ export function makeDenseOps({ rasterize }) {
           threads: backend ? 0 : cpuThreads,
           planarPrior: settings.planarPrior,
           priorMaxCost: settings.priorMaxCost,
+          sceneType: settings.sceneType,
           priorIterations: settings.priorIterations,
           tilePx,
           gpuPlan: vram.plan,

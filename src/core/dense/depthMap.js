@@ -129,7 +129,8 @@ export function seedDepthFromSparse(refCam, pos, width, height) {
 
 /** The depth range of a photo from the `depths` of the points it sees (sorted here): a padded
  *  5–95th percentile, 0 to 0 where fewer than two give none. → { depthMin, depthMax,
- *  core: the two percentiles without the padding (absent where there is no range) } */
+ *  core: the two percentiles without the padding, mid: the median (both absent where there
+ *  is no range) } */
 export function depthRangeOf(depths) {
   if (depths.length < 2) return { depthMin: 0, depthMax: 0 }
   depths.sort((a, b) => a - b)
@@ -137,15 +138,23 @@ export function depthRangeOf(depths) {
   const lo = at(0.05),
     hi = at(0.95)
   const pad = (hi - lo) * 0.25 || hi * 0.1
-  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi] }
+  return { depthMin: Math.max(1e-4, lo - pad), depthMax: hi + pad, core: [lo, hi], mid: at(0.5) }
 }
 
 // The depth search of one reference and the number of sparse points it came from: the range
 // of the points the photo sees (seedDepthFromSparse); with a Region, widened where the
 // points inside it pass that range and cut to the depths at which the view holds it
 // (regionPhotos.js regionDepthRange).
-function depthSearch(cam, pos, ref, regionSetting) {
-  const { depthMin, depthMax, seeded } = seedDepthFromSparse(cam, pos, ref.width, ref.height)
+function depthSearch(cam, pos, ref, { region: regionSetting, sceneType }) {
+  const found = seedDepthFromSparse(cam, pos, ref.width, ref.height)
+  const { depthMax, seeded } = found
+  // Tie points seldom lie on tree crowns, masts or wires, so the range of their depths
+  // ends behind them, and the matcher gives their pixels a depth on the ground. A survey
+  // from above also searches nearer: down to depthNearShare of the median depth.
+  const depthMin =
+    depthMax > 0 && sceneType !== 'object'
+      ? Math.min(found.depthMin, DENSE_TUNING.depthNearShare * found.mid)
+      : found.depthMin
   const region = normalizeRegion(regionSetting)
   if (!region || !(depthMax > depthMin)) return { depthMin, depthMax, seeded }
   const inside = seedDepthFromSparse(cam, positionsInRegion(pos, region), ref.width, ref.height)
@@ -457,7 +466,7 @@ export async function depthMapForImage(
   const refCamScaled = { R: ref.cam.R, t: ref.cam.t, K: ref.K }
   // Depth range is view-space (resolution-invariant): derive it once from the
   // working-res projection (most sparse points visible → tightest percentiles).
-  const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings.region)
+  const { seeded, ...cut } = depthSearch(refCamScaled, pos, ref, settings)
   // A crop of a photo takes the photo's own range (workers/ops/depthMeasure.js).
   const { depthMin, depthMax } = settings.depthRange ?? cut
   if (!(depthMax > depthMin)) return null // no sparse support → can't bound depth
@@ -722,12 +731,7 @@ export async function geomDepthMapForImage(
 ) {
   const window = numOpt(settings.window, DEPTHMAP_DEFAULTS.window, { int: true, min: 1 })
   const bestK = numOpt(settings.bestK, 3, { int: true, min: 1 })
-  const { depthMin, depthMax, seeded } = depthSearch(
-    { R: ref.cam.R, t: ref.cam.t, K: ref.K },
-    pos,
-    ref,
-    settings.region,
-  )
+  const { depthMin, depthMax, seeded } = depthSearch({ R: ref.cam.R, t: ref.cam.t, K: ref.K }, pos, ref, settings)
   if (!(depthMax > depthMin)) return null
   const srcs = sources.map((s) => {
     const { R, t } = relativePose(ref.cam, s.cam)

@@ -6,7 +6,8 @@ describe('useRunTimes', () => {
   it('records a finished run that its dialog armed, and nothing else', async () => {
     const lastRun = ref(null)
     watchRunTimes(lastRun)
-    const key = { step: 'dense', projectId: 'p1', n: 40, sig: 'abc' }
+    // Run was pressed before the raster's size was estimated: none is kept, not 0.
+    const key = { step: 'dense', projectId: 'p1', n: 40, sig: 'abc', cells: 0 }
     armRunTime(key)
     startRunTime('dense')
     disarmRunTime('dense') // the dialog closes as its run starts

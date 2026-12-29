@@ -74,7 +74,7 @@ describe('a DEM with filled cells', () => {
   ])
 
   it('marks the filled samples of a profile, and draws their stretch apart', () => {
-    expect(profile.map((p) => !!p.filled)).toEqual([false, false, true, true, false, false])
+    expect(profile.map((p) => p.filled)).toEqual([false, false, true, true, false, false])
     expect(profileRuns(profile).map((r) => [r.filled, r.points.map((p) => p.distance)])).toEqual([
       [false, [0, 1]],
       [true, [1, 2, 3, 4]],

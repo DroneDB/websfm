@@ -89,8 +89,9 @@ export function sampleProfile(grid, points, { step, maxSamples = 4096 } = {}) {
       Number.isFinite(grid.data[index]) &&
       (grid.nodata == null || grid.data[index] !== grid.nodata)
     const z = valid ? sampleRaster(grid, x, y) + zOffset : null
-    // `filled`: a height the DEM filled rather than measured (absent where it was measured).
-    samples.push({ distance: d, z, ...(valid && measuredAt && !measuredAt(x, y) && { filled: true }) })
+    // `filled`: whether the DEM filled the height or measured it; absent where the DEM
+    // keeps no record of that (an imported one, one built before it was kept).
+    samples.push({ distance: d, z, ...(valid && measuredAt && { filled: !measuredAt(x, y) }) })
   }
   sample(points[0].x, points[0].y, 0)
   for (let i = 1; i < points.length; i++) {

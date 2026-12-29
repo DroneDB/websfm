@@ -67,10 +67,11 @@ export const timeText = ({ seconds, atLeast }) =>
     ? msg('runTime.unknown')
     : msg(atLeast ? 'runTime.atLeast' : 'runTime.about', { time: roughDuration(seconds) })
 
-// Whether the last run made a raster of about the size per photo that this one makes.
+// Whether the last run made a raster of about the size per photo that this one makes;
+// null where its size was not kept.
 function sameSize(entry, { n, cells }) {
   if (!(cells > 0)) return true
-  if (!(entry.cells > 0 && entry.n > 0 && n > 0)) return false
+  if (!(entry.cells > 0 && entry.n > 0 && n > 0)) return null
   const ratio = cells / n / (entry.cells / entry.n)
   return ratio <= RUN_TIME_SIZE && ratio >= 1 / RUN_TIME_SIZE
 }
@@ -86,7 +87,9 @@ export function runTimeHint(entry, now) {
   const { n, sig } = now
   if (!entry || !(entry.seconds > 0)) return null
   const last = roughDuration(entry.seconds)
-  if (entry.sig !== sig || !sameSize(entry, now)) return msg('runTime.lastOther', { time: last, n: entry.n })
+  const size = entry.sig === sig ? sameSize(entry, now) : false
+  if (size === null) return msg('runTime.lastSize', { time: last, n: entry.n })
+  if (!size) return msg('runTime.lastOther', { time: last, n: entry.n })
   if (!(entry.n > 0) || !(n > 0) || n === entry.n) return msg('runTime.same', { time: last })
   const ratio = n / entry.n
   if (ratio > RUN_TIME_SCALE || ratio < 1 / RUN_TIME_SCALE) return msg('runTime.lastOn', { time: last, n: entry.n })

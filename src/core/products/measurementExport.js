@@ -170,16 +170,16 @@ export function describeMeasurement(record, ctx = {}) {
       f.length = round(record.distance)
     }
     if (record.kind === 'profile') {
-      // A third figure, 1 for a filled height, where the profile has any.
+      // Where the profile says which heights were filled, a third figure: 1 filled, 0
+      // measured, null without a height or a record of it.
       const samples = record.profile ?? []
-      const any = samples.some((p) => p.filled)
+      const known = samples.filter((p) => p.filled != null)
       profile = samples.map((p) => [
         round(p.distance),
         p.z == null ? null : round(p.z),
-        ...(any ? [p.filled ? 1 : 0] : []),
+        ...(known.length ? [p.filled == null ? null : Number(p.filled)] : []),
       ])
-      const heights = samples.filter((p) => p.z != null).length
-      if (any) f.interpolated_pct = round((100 * samples.filter((p) => p.filled).length) / heights, 2)
+      if (known.length) f.interpolated_pct = round((100 * known.filter((p) => p.filled).length) / known.length, 2)
       let lo = Infinity,
         hi = -Infinity
       for (const [, z] of profile)
@@ -221,10 +221,10 @@ export function describeMeasurement(record, ctx = {}) {
 
 // ── CSV ─────────────────────────────────────────────────────────────────────
 
-/** A profile's samples as CSV, a filled height said so. */
+/** A profile's samples as CSV, a filled height said so; empty where it is not known. */
 export const profileCsv = (samples, unit, verticalUnit) =>
   `distance (${unit}),elevation (${verticalUnit}),filled\n` +
-  samples.map((p) => `${p.distance},${p.z ?? ''},${p.z == null ? '' : p.filled ? 'yes' : 'no'}`).join('\n')
+  samples.map((p) => `${p.distance},${p.z ?? ''},${p.filled == null ? '' : p.filled ? 'yes' : 'no'}`).join('\n')
 
 function csvCell(v) {
   if (v == null) return ''

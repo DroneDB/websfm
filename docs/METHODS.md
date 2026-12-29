@@ -2360,29 +2360,52 @@ the median of the highest group holding at least 10 % of its points and at least
 (clustering heights, as in the fusion of multi-view surface models, e.g. Facciolo et al.
 2017). On a continuous surface there is one group, so a slope or a flat takes its median.
 Then two repairs of the grid, whose thresholds count in cells (so a model without a scale
-behaves the same): a cell that cells within 8 stand higher than on both sides in all four
-directions, by more than 5 cells of height, takes their level (a look through a crown);
-and a patch of at most 64 cells (24 a side) whose lower neighbours are at least 3/4 of its
-measured ones and half of all around it, the empty ones counted, is refilled from its
-surroundings, twice (clumps of wrong points in the air). Each repaired cell loses its
-support. A tiled DEM makes its blocks with a halo that covers both repairs, so it is the
-single grid bit for bit.
+behaves the same). Neither goes by size alone, for at a coarse cell a house is as few
+cells as a clump of wrong points: each cell carries the number of points of the group its
+height comes from, and whether it holds points more than 5 cells of height below it.
+- **Looks through.** A cell that cells within 8 stand higher than on both sides in all four
+  directions, by more than 5 cells of height, takes their level (a look through a crown).
+  It stays where it is a floor (an inner yard, a shaft): at least 25 such cells in the 9 × 9
+  square around it, holding as many points a cell as the highest cells around them.
+- **Clumps in the air.** A patch of at most 64 cells (24 a side) whose lower neighbours are
+  at least 3/4 of its measured ones and half of all around it, the empty ones counted, is
+  refilled from its surroundings, twice, unless it is an object: it holds as many points a
+  cell as those lower neighbours, and no more than 3/4 of its cells have a point far below
+  them (a roof has nothing under it, a clump of wrong matches has the ground).
+
+So a well-measured object stays however small. What can still go is a patch of at most 64
+cells that is poorer in points than the ground around it, or that has the ground seen under
+it (0.4 × 0.4 m at 5 cm cells, 4 × 4 m at 50 cm, 8 × 8 m at 1 m, in a square patch), and
+a gap under 25 cells with higher cells on every side. Each repaired cell loses its support.
+A tiled DEM makes its blocks with a halo that covers both repairs, so it is the single grid
+bit for bit.
 
 **The surveyed area** (`demArea.js`, Build DEM ▸ Fill the surveyed area, on for a DSM).
 On a coarse grid (≤ 512 cells on the dense core's longer side, reaching half its size past
 it), a cell is *seen* when at least two photos (a setting) see it inside 90 % of their
 frame, at no more than 60° off straight down, looked at at the mean height around it. The
-area is the convex outline of the measured cells that are seen, its seen cells, with thin
-spurs and small parts removed and the border smoothed; it may reach past the dense core.
-The DEM's grid is the area's box, at the cell size of the dense core. Cells outside the
-area are emptied, and every gap inside it is filled: a gap of at least 1,024 cells whose
+area is the convex outline of the measured cells that are seen, its seen cells, together
+with the measured cells of the dense core, with thin spurs and small unmeasured parts
+removed and the border smoothed; it may reach past the dense core. The DEM's grid is the
+box of the area and of the dense core, at the cell size of the dense core. **Nothing
+measured in the dense core is ever left out**; outside it and the area, only a small lone
+island (under 5 % of the cells inside, touching nothing of them) is emptied, and the log
+says how many cells. Every gap inside the area is filled: a gap of at least 1,024 cells whose
 rim has 60 % of its cells within 2 cells of height of its low level (the 10th percentile)
 is filled level there (a pond from its shore); the others take
 the inverse-distance mean of the first height in each of eight directions (two row passes
 over the whole grid), then 20 smoothing steps, and 100 more farther than 8 cells from any
-height. Filled cells have support 0. Without cameras (an imported cloud), or where fewer
-than half of the measured cells are seen (a scan of an object or of walls), only the
-enclosed gaps are filled.
+height. Filled cells have support 0; the viewer, a profile, a volume, the exported table
+and the Quality Report say which heights and how many were filled. Without cameras (an
+imported cloud), or where fewer than half of the measured cells are seen (a scan of an
+object or of walls), only the enclosed gaps are filled. Disabled photos survey nothing,
+but still give a local frame its vertical. **Gap interpolation: None** keeps every gap, so
+it switches the area's fill off too.
+
+**Memory of the fill.** The empty cells are counted before the plan (a bit a cell), and the
+fill is planned as 13 bytes a cell and 40 an empty cell of the area, the survey as 100
+bytes a coarse cell. A fill nobody asked for (the area's, or the enclosed gaps of a cloud
+without one) gives way, with a notice, before the top surface gives way to the mean.
 
 **Enclosed gaps** (`fillEnclosedGaps`, Build DEM ▸ Fill enclosed gaps, on for Ground
 only): nodata not connected to the grid border (BFS) is filled by pull–push (Gortler et al.
@@ -2433,7 +2456,9 @@ A cell that no view sees this way still takes a colour, so a surface filled wher
 depth maps are empty has one: from a view whose depth map is empty there (and shows
 nothing nearer within reach), else from any view in frame (`orthoWindow.js` `looseTier`).
 A view that passes always wins; in the graph cut a lower tier costs more than any seam, and
-the multiband ring takes passing views only.
+the multiband ring takes passing views only. Two cases take no such view: a **masked**
+photo (its masked pixels have no depth and would pass for an empty one), and, with a limit
+on the matching cost (`maxCost`), a cell for which a view was rejected.
 
 **Nearest-nadir labels** (`seamline: 'nadir'`). Every visible view is scored by its
 foreshortened footprint `depth / (f · cos² θ)`, θ the angle between the ray to the camera
@@ -2448,7 +2473,7 @@ remove single-cell flips; a cell its smoothed label cannot see keeps its own fir
 2004) choose the labels by energy minimisation instead: data cost 600 · (s_l / s_best − 1)
 on the footprint score s (the most nadir view costs 0), seam cost 6 + Σ|ΔRGB| (sRGB levels
 after the gains) between the two photos at both cells, 150 where one photo does not see
-the cell. Solved by alpha-expansion (Boykov, Veksler & Zabih 2001; moves that the
+the cell, or has something in front of it (its colour is that of what stands there). Solved by alpha-expansion (Boykov, Veksler & Zabih 2001; moves that the
 truncation of a non-metric V would worsen are rejected, so the energy never rises) with a
 grid max-flow (`gridMaxflow.js`, Boykov–Kolmogorov 2004), once for the whole ortho on a
 coarse grid of ≤ 2²⁰ cells (8 candidate views each), so labels do not depend on the block
@@ -2475,16 +2500,21 @@ the photos keep their own overall level, and the exposures set only how they com
 median exposure as the level would brighten or darken a whole product with how the
 exposures happen to be spread). The
 texture's per-image gains (§8.6, Texture) use the same fit and prior. In the ortho alone,
-red and blue are each tied to green's log gain with a pull as strong as the image's own
+red and blue are each tied to green's log gain with a pull of 0.05 of the image's own
 overlap weight (`GAIN_CHROMA_PRIOR`), and take green's shift: free gains per channel drift
-in hue along a block and leave near-white surfaces bluish.
+in hue along a block and leave near-white surfaces bluish, while a strong tie keeps a white
+balance changed between two flights as a step (at 0.05 under a fifth of such a step stays,
+at a tie of 1 about 60 %; `colourGains.test.js`).
 
 **Highlights** (`colourGains.js` `highlightScale`). Matching the exposures brings back the
 range of the block's light, which can be wider than 8 bits hold: a white roof shot at a
 short exposure then lands far above white. Above sRGB 200 the composite compresses a
-pixel's brightest channel with a shoulder, starting at slope 1, that lands the 99.9th
-percentile of the matched samples on white, keeping the hue. It is one monotone curve for
-the whole ortho, so it draws no seam, and it is nothing where no gain passes white.
+pixel's brightest channel with a shoulder, starting at slope 1: a photo's own white (1)
+lands at sRGB 250, so a surface that every photo has burnt out stays white, and the light
+above it, up to the 99.9th percentile of the matched samples, takes the rest up to 255. It
+keeps the hue, is one monotone curve for the whole ortho, so it draws no seam, and is
+nothing where no gain passes white. A burnt-out surface taken from a photo whose gain is
+under 1 lands lower (a gain of 0.8 in linear light at about sRGB 230).
 
 **Blending.**
 - **Feathering** (`seamBlend: 'feather'`): each image contributes to the cells within

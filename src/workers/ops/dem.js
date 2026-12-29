@@ -134,6 +134,8 @@ function demRules(input, { pos, count, frame, label, unit, emit, heldBytes }) {
     ])
   return {
     aggregate,
+    // Only our own photos' wrong matches make the clumps that are removed (repairSurface).
+    patches: !imported,
     area,
     autoGsd,
     cover,
@@ -231,6 +233,7 @@ export function makeDemOps() {
     const geometryOf = () => ({
       ...settings,
       aggregate: rules.aggregate,
+      patches: rules.patches,
       fillHoles: rules.fillHoles,
       bounds: rules.bounds,
       cover: rules.cover,
@@ -376,6 +379,7 @@ export function makeDemOps() {
     const chunks = Array.isArray(pos) ? pos : [pos]
     const opts = {
       aggregate: rules.aggregate,
+      patches: rules.patches,
       fillMethod: settings.fillMethod,
       fillRadius: settings.fillRadius,
       bounds,
@@ -451,7 +455,8 @@ export function makeDemOps() {
         'info',
         'Products',
       ])
-      const blockOpts = { aggregate: opts.aggregate, fillMethod: opts.fillMethod, fillRadius: opts.fillRadius }
+      const { aggregate, patches, fillMethod, fillRadius } = opts
+      const blockOpts = { aggregate, patches, fillMethod, fillRadius }
       return { result: { split: { plan, geom: geomOnly(geom), opts: blockOpts, nBlocks, workers } } }
     }
     const blockProgress = createBlockProgress(nBlocks, { prefix: `${label}: ` })

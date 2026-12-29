@@ -283,14 +283,18 @@ function refillPatches({ data, points, below }, measured, width, height, patches
 
 /**
  * The repairs of the planes of a window's cells (surfaceCells, set by takeSurface; NaN =
- * empty): see-through cells closed, then clumps of wrong points in the air replaced by
- * what is around them. A cell that no longer holds a height of its own points loses its
- * mark in `measured`. Writes into `cells` and `measured`.
+ * empty): see-through cells closed, then, with `patches`, clumps of wrong points in the
+ * air replaced by what is around them. A cell that no longer holds a height of its own
+ * points loses its mark in `measured`. Writes into `cells` and `measured`.
+ *
+ * `patches` is for a cloud made from photos, whose wrong matches make such clumps. A
+ * scanner's cloud has none, and its crown tips look like them: an imported cloud keeps
+ * its patches, for a clump that stays is better than a tree that goes.
  */
-export function repairSurface(cells, measured, width, height, gsd) {
+export function repairSurface(cells, measured, width, height, gsd, { patches: remove = true } = {}) {
   const step = T.stepCells * gsd
   closeSeeThrough(cells, measured, width, height, step)
-  for (let pass = 0; pass < T.patchPasses; pass++) {
+  for (let pass = 0; remove && pass < T.patchPasses; pass++) {
     const patches = raisedPatches(cells, width, height, step)
     if (!patches.length) break
     refillPatches(cells, measured, width, height, patches)

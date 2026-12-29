@@ -531,6 +531,7 @@ export function demGeometry(allPoints, opts = {}) {
 //   opts:
 //     gsd        — cell size in frame units; auto (suggestGsd) when omitted
 //     aggregate  — 'surface' (the default, DEM_DEFAULTS) | 'median' | 'max' | 'min' | 'mean'
+//     patches    — false keeps the small raised patches of 'surface' (repairSurface)
 //     fillMethod — 'none' | 'nearest' | 'idw' (default)
 //     fillRadius — cells; hole-fill search radius (0 = no fill)
 //     maxGrid    — hard cap on the longer grid side; gsd is grown to respect it
@@ -569,7 +570,11 @@ export function rasterizeDem(allPoints, opts = {}) {
     measured,
     count,
     filled: radiusFilled,
-  } = rasterizeWindow(points, { width, height, gsd, originX, originY }, { aggregate, fillMethod, fillRadius })
+  } = rasterizeWindow(
+    points,
+    { width, height, gsd, originX, originY },
+    { aggregate, fillMethod, fillRadius, patches: opts.patches },
+  )
   // Direct support, the DEM's record of where it was measured rather than filled.
   const support = measured
   for (let i = 0; i < cells; i++) if (support[i]) support[i] = 255
@@ -676,7 +681,11 @@ function sortsBefore(a, b) {
 // the fill read no farther, so the core comes out exactly as from the whole grid.
 // → { data: Float32Array (NaN = nodata), measured (1 where the cell holds a height of its
 //     own points), count (those), filled }
-export function rasterizeWindow(points, geom, { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2 } = {}) {
+export function rasterizeWindow(
+  points,
+  geom,
+  { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, patches } = {},
+) {
   const { width, height, gsd, originX, originY } = geom
   const cells = width * height
   const surface = aggregate === 'surface' ? surfaceCells(cells) : null
@@ -753,7 +762,7 @@ export function rasterizeWindow(points, geom, { aggregate = AGGREGATE, fillMetho
   // Which cells hold a height of their own points, before anything is filled.
   const measured = new Uint8Array(cells)
   for (let i = 0; i < cells; i++) measured[i] = Number.isNaN(data[i]) ? 0 : 1
-  if (surface) repairSurface(surface, measured, width, height, gsd)
+  if (surface) repairSurface(surface, measured, width, height, gsd, { patches })
   // The fill reads every cell with a height, the repaired ones too.
   const held = new Uint8Array(cells)
   let count = 0,
@@ -859,7 +868,7 @@ export function binDemBlocks(pos, count, geom, opts = {}) {
 //     points landed), count (measured cells), filled, zMin, zMax (Infinity / −Infinity
 //     when empty) }
 export function rasterizeDemBlock(pos, plan, geom, k, opts = {}) {
-  const { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2 } = opts
+  const { aggregate = AGGREGATE, fillMethod = 'idw', fillRadius = 2, patches } = opts
   const { width: W, height: H, gsd, originX, originY } = geom
   const { nbx, nby, blockSize: B, halo, start, edgeStart, edge, order } = plan
   const { chunks, shift, mask } = posChunks(pos)
@@ -904,7 +913,7 @@ export function rasterizeDemBlock(pos, plan, geom, k, opts = {}) {
   const win = rasterizeWindow(
     points,
     { width: ew, height: eh, gsd, originX: originX + ex0 * gsd, originY: originY - ey0 * gsd },
-    { aggregate, fillMethod, fillRadius },
+    { aggregate, fillMethod, fillRadius, patches },
   )
   const data = new Float32Array(bw * bh)
   const measured = new Uint8Array(bw * bh)

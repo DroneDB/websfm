@@ -126,6 +126,57 @@ describe('a DEM in blocks on several workers', () => {
   })
 })
 
+describe('a small raised patch with the ground seen under it', () => {
+  // Flat ground, four points a cell, and over two cells of two as many again high up:
+  // several returns of a crown tip in a scanner's cloud, a clump of wrong matches in one
+  // made from photos.
+  const patched = (length) => {
+    const xyz = []
+    for (let x = 0; x < length; x++)
+      for (let y = 0; y < 12; y++)
+        for (const [dx, dy] of [
+          [0.25, 0.25],
+          [0.75, 0.25],
+          [0.25, 0.75],
+          [0.75, 0.75],
+        ]) {
+          xyz.push(x + dx, y + dy, 0)
+          if ((x === 100 || x === 101) && (y === 4 || y === 5)) xyz.push(x + dx, y + dy, 30)
+        }
+    const pos = sharedArray(Float64Array, xyz.length, { minBytes: 0 })
+    pos.set(xyz)
+    return pos
+  }
+
+  // One piece, then past one plane: blocks on this worker, and on two.
+  it.each([
+    ['in one piece', 200, 1],
+    ['in blocks', 4200, 1],
+    ['in blocks on two workers', 4200, 2],
+  ])('stays in an imported cloud and goes from our own, %s', async (_, length, demShares) => {
+    const pos = patched(length)
+    const heights = []
+    for (const imported of [true, false]) {
+      const ops = workerOps()
+      const settings = { gsd: 1, aggregate: 'surface', demShares }
+      const request = { ...input(pos, settings), points: { pos, count: pos.length / 3 }, imported }
+      let res = await ops.generateDem([request], { emit })
+      if (res.split) {
+        const { plan, geom, opts } = res.split
+        const next = new Int32Array(new SharedArrayBuffer(4))
+        const blocks = []
+        await ops.demBlocks([pos, plan, geom, opts, next], { emit: (ev, a) => ev === 'block' && blocks.push(a[0]) })
+        for (const b of blocks) await ops.demCogAdd([b])
+        res = await ops.demFinish([], { emit })
+      }
+      const col = Math.floor((100.5 - res.originX) / res.gsd),
+        row = Math.floor((res.originY - 4.5) / res.gsd)
+      heights.push(res.data[row * res.width + col])
+    }
+    expect(heights).toEqual([30, 0])
+  })
+})
+
 describe('a DSM over its surveyed area', () => {
   // The terrain with a hole in it, under nadir cameras.
   const holed = () => {

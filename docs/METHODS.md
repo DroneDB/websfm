@@ -2370,23 +2370,25 @@ on the grid.
   It stays where it is a floor (an inner yard, a shaft): at least 25 such cells in the 9 × 9
   square around it, holding at least 3/4 as many points a cell as the highest cells around
   them.
-- **Clumps in the air.** A patch of at most 64 cells (24 a side) whose lower neighbours are
-  at least 3/4 of its measured ones and half of all around it, the empty ones counted, is
-  refilled from its surroundings, twice, unless it is an object: it holds at least 3/4 as
-  many points a cell as those lower neighbours, and its points far below it come, a cell,
-  to less than half of what the ground beside it holds a cell (the empty neighbours
-  counted). A roof has nothing under it and a crown lets little through, while the ground
-  under a clump in the air is seen as well as the ground beside it.
+- **Clumps in the air**, in a cloud made from photos only. A patch of at most 64 cells
+  (24 a side) whose lower neighbours are at least 3/4 of its measured ones and half of all
+  around it, the empty ones counted, is refilled from its surroundings, twice, unless it is
+  an object: it holds at least 3/4 as many points a cell as those lower neighbours, and its
+  points far below it come, a cell, to less than half of what the ground beside it holds a
+  cell (the empty neighbours counted). A roof has nothing under it and a crown lets little
+  through, while the ground under a clump in the air is seen as well as the ground beside
+  it.
+
+An imported cloud keeps its patches: a scanner makes no wrong matches, and at about a point
+a cell its crown tips, with the ground seen under them, look like clumps. A clump that
+stays is better than a tree that goes, so an imported photogrammetric cloud keeps its own.
 
 So a well-measured object stays however small. What can still go: a patch of at most 64
 cells that is poorer in points than the ground around it, or under which half as much
 ground is seen as beside it (a crown that lets most shots through; a crown or post of one
 or two cells that lies across them), and a gap under 25 cells with higher cells on every
 side. Over ground sampled at about a point a cell, a clump can by chance pass for an
-object. A canopy sampled at about a point a cell, as an imported LiDAR cloud of a forest
-is at the automatic cell size, has many tips of one or two cells with the ground seen under
-them: the patches' rule takes some of them for clumps, and the canopy comes out lower
-than the points. A cell of twice the point spacing or more keeps it. Each repaired cell loses its support. A tiled DEM makes its blocks with a halo
+object. Each repaired cell loses its support. A tiled DEM makes its blocks with a halo
 that covers both repairs, so it is the single grid bit for bit.
 
 **At Auto** (`DEM_SCENE_AUTO`), Surface aggregation is the top surface and the area below

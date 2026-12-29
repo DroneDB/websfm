@@ -679,9 +679,9 @@ fails, the exports stay in the folder of the runs and no input of that version i
 opened project holds. It takes one version of the whole set, the highest that any stage has or
 `--version`. An input that is missing or cannot be read is a failed check and the other stages
 are still run. Its `verify.json`, in
-the folder of its runs, lists every check, and a set of which nothing was checked fails. Given
-several sets, it also fails when none of them read its DEM from the octree (a dense cloud past
-1 GiB of staged points). `--extra <config.json>` adds bench keys to the runs (headless
+the folder of its runs, lists every check, and a set of which nothing was checked fails. When no
+set read its DEM from the octree (a dense cloud past 1 GiB of staged points), it says so: that
+path was then not run. `--extra <config.json>` adds bench keys to the runs (headless
 Chrome's arguments, say).
 
 `aukerman50-keep10` is a set of its own: the first 50 photos of Aukerman with 40 depth maps

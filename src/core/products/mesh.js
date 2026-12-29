@@ -288,9 +288,16 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null
   // per point.
   const pack = packingOf(box, cell)
   const { bx, by, bz } = pack
-  const cells = new Map()
+  // Cell → its sample, in the order the cells are first met. A Map stops at 2^24 cells,
+  // which a large cloud passes at a fine leaf; string keys (an extent too large to pack)
+  // keep one, as they only arise at sizes it holds.
+  const cells = pack.packed ? createCellIndex(1 << 16) : new Map()
+  const sampleOf = pack.packed ? (key) => cells.get(key, -1) : (key) => cells.get(key) ?? -1
+  // Per sample: x, y, z, nx, ny, nz and its number of points.
+  let sums = localArray(Float64Array, 7 << 16)
+  let m = 0
   // Points come in runs of one cell.
-  let last, a
+  let last, o
   for (let i = 0; i < n; i++) {
     if (keep && !keep[i]) continue
     const x = pos[i * 3],
@@ -302,40 +309,44 @@ export function subsampleForMesh(pos, nrm, cell, origin = [0, 0, 0], keep = null
     const key = cellKey(pack, dix, diy, diz)
     if (key !== last) {
       last = key
-      a = cells.get(key)
-      if (!a) {
-        a = { x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, n: 0 }
-        cells.set(key, a)
+      let s = sampleOf(key)
+      if (s < 0) {
+        s = m++
+        cells.set(key, s)
+        if (7 * m > sums.length) {
+          const grown = localArray(Float64Array, 2 * sums.length)
+          grown.set(sums)
+          sums = grown
+        }
       }
+      o = 7 * s
     }
-    a.x += x - ox
-    a.y += y - oy
-    a.z += z - oz
-    a.nx += nrm[i * 3]
-    a.ny += nrm[i * 3 + 1]
-    a.nz += nrm[i * 3 + 2]
-    a.n++
+    sums[o] += x - ox
+    sums[o + 1] += y - oy
+    sums[o + 2] += z - oz
+    sums[o + 3] += nrm[i * 3]
+    sums[o + 4] += nrm[i * 3 + 1]
+    sums[o + 5] += nrm[i * 3 + 2]
+    sums[o + 6]++
   }
-  const m = cells.size
   const outPos = new Float32Array(m * 3)
   const outNrm = new Float32Array(m * 3)
   const wgt = new Float32Array(m)
-  let j = 0
-  for (const a of cells.values()) {
-    const k = 1 / a.n
-    outPos[j * 3] = a.x * k
-    outPos[j * 3 + 1] = a.y * k
-    outPos[j * 3 + 2] = a.z * k
-    const mag = Math.hypot(a.nx, a.ny, a.nz)
+  for (let j = 0; j < m; j++) {
+    const [x, y, z, nx, ny, nz, count] = sums.subarray(7 * j, 7 * j + 7)
+    const k = 1 / count
+    outPos[j * 3] = x * k
+    outPos[j * 3 + 1] = y * k
+    outPos[j * 3 + 2] = z * k
+    const mag = Math.hypot(nx, ny, nz)
     if (mag > 1e-9) {
-      outNrm[j * 3] = a.nx / mag
-      outNrm[j * 3 + 1] = a.ny / mag
-      outNrm[j * 3 + 2] = a.nz / mag
+      outNrm[j * 3] = nx / mag
+      outNrm[j * 3 + 1] = ny / mag
+      outNrm[j * 3 + 2] = nz / mag
     } else {
       outNrm[j * 3 + 2] = 1
     }
-    wgt[j] = a.n
-    j++
+    wgt[j] = count
   }
   return { pos: outPos, nrm: outNrm, wgt }
 }

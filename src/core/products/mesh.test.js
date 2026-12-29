@@ -606,6 +606,21 @@ describe('subsampleForMesh', () => {
     expect([...r.wgt]).toEqual([2, 2])
   })
 
+  // A large cloud fills more cells at a fine leaf than a Map holds (2^24).
+  it('makes a sample of each of more than 2^24 cells', () => {
+    const [w, h] = [4200, 4000]
+    const pos = new Float32Array(3 * w * h),
+      nrm = new Float32Array(3 * w * h)
+    for (let i = 0; i < w * h; i++) {
+      pos[3 * i] = (i % w) + 0.5
+      pos[3 * i + 1] = Math.floor(i / w) + 0.5
+      nrm[3 * i + 2] = 1
+    }
+    const r = subsampleForMesh(pos, nrm, 1)
+    expect(r.wgt.length).toBe(w * h)
+    expect([r.pos[0], r.pos[1], r.pos.at(-3), r.pos.at(-2)]).toEqual([0.5, 0.5, w - 0.5, h - 0.5])
+  }, 120_000)
+
   it('keeps every point when cell <= 0, relative to the origin, with unit support', () => {
     const pos = Float64Array.from([100.5, 200.25, 3])
     const nrm = Float32Array.from([0, 0, 1])

@@ -290,6 +290,15 @@ export function createFusionRun({
     // outside the fusion's memory: the octree, the run's closing line (docs/conventions.md
     // ▸ The console) and the save.
     const finisher = (cloud, nMaps, runSummary) => {
+      const synthetic = cloud.attributes?.synthetic
+      const filled = synthetic ? synthetic.reduce((n, x) => n + x, 0) : 0
+      if (filled)
+        log(
+          `Dense cloud: ${filled.toLocaleString('en')} of its points come from flat regions filled with a plane ` +
+            'and were not matched; exports mark them synthetic',
+          'info',
+          'Dense',
+        )
       // The run's numbers go with its cloud at once: a Cancel while the octree is stored
       // keeps both. wallMs: the wall clock of the run (the Quality Report's run strip).
       const summarise = () =>

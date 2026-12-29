@@ -19,6 +19,7 @@ import { cropMapPlanes } from './depthFileReader.js'
 import { nounFor, pluralize } from '../textFormat.js'
 import { localArrays } from '../bigArray.js'
 import { normalAt } from './octNormals.js'
+import { FILLED_COST } from './depthMapCodec.js'
 
 // Whether the rays from camera centres A and B to P open at least the angle whose
 // cosine is cosMin: a view under it does not count as seeing P for the two-photo rule,
@@ -854,7 +855,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
           const cf = reachOf ? Math.floor(P[axKey] * inv) : 0
           const o = idx * 3
           if (!reachOf || (cf >= loH && cf < hiH))
-            acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz, v * w + u)
+            acc.add(P.x, P.y, P.z, rgb[o], rgb[o + 1], rgb[o + 2], nwx, nwy, nwz, v * w + u, cost[idx] === FILLED_COST)
           if (own) {
             kept++
             mapKept++
@@ -910,6 +911,7 @@ function* fusionSlabSteps(maps, plan, slabIdx, onLog, hooks) {
     // it was fused in.
     const { degenerate, ...part } = acc.finalizeCloud({
       shared: true,
+      marks: plan.filledPx > 0,
       sections: {
         axis,
         first: sectionCuts.filter((c) => c <= lo).length,
@@ -1037,6 +1039,7 @@ export function finishFusion(plan, counters, parts = [], onLog = () => {}, hooks
       flat[d + 5] = cloud.col[q + 2]
     }
     flat.nrm = cloud.nrm
+    if (cloud.syn) flat.syn = cloud.syn
   }
   if (noNormalMaps) {
     onLog(

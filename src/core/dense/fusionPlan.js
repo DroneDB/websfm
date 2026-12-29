@@ -31,6 +31,7 @@ import { pluralize } from '../textFormat.js'
 import { bigArrayCaps, fillArray } from '../bigArray.js'
 import { msg } from '../i18n/msg.js'
 import { memoryNotice } from '../memLedger.js'
+import { FILLED_COST } from './depthMapCodec.js'
 
 // The valid-pixel cost distribution across all depth maps: its median (the run
 // summary) and p70 (the weak-signal warning: a genuine ZNCC match is ≥ ~0.55, cost
@@ -431,14 +432,17 @@ function* fusionCostBoundsSteps(maps, refs, { stride, starts, bboxStride, gsd })
     const m = yield { light: mi, pass: 'costBounds' }
     const { width: w, height: h, depth, cost } = m
     let samples = null,
-      valid = 0
+      valid = 0,
+      filled = 0
     if (stride > 0) {
       const v0 = starts[mi]
       const buf = new Float32Array(Math.ceil((starts[mi + 1] - v0) / stride) + 1)
       let s = 0
       for (let i = 0; i < depth.length; i++) {
         if (depth[i] > 0) {
-          if ((v0 + valid) % stride === 0 && s < buf.length) buf[s++] = cost[i]
+          // A filled pixel has no matching cost: it is counted, not sampled.
+          if (cost[i] === FILLED_COST) filled++
+          else if ((v0 + valid) % stride === 0 && s < buf.length) buf[s++] = cost[i]
           valid++
         }
       }
@@ -460,7 +464,7 @@ function* fusionCostBoundsSteps(maps, refs, { stride, starts, bboxStride, gsd })
         if (P.z > b[5]) b[5] = P.z
       }
     }
-    out[r] = { samples, valid, bounds: b, gsd: gsd ? mapGsd(m, scratch) : null }
+    out[r] = { samples, valid, filled, bounds: b, gsd: gsd ? mapGsd(m, scratch) : null }
   }
   return { refs: Int32Array.from(refs), maps: out }
 }
@@ -840,6 +844,8 @@ function* planSteps(maps, opts, onLog, hooks) {
   // The counts the read found (the recorded ones may be stale, above), and none sampled
   // when the maps hold no valid pixel after all: zero statistics, never a median of nothing.
   const readValid = ab.reduce((n, x) => n + x.valid, 0)
+  // Pixels filled from a plane (flatFill.js): their points are marked, a byte each.
+  const filledPx = ab.reduce((n, x) => n + (x.filled ?? 0), 0)
   const sampled = ab.reduce((n, x) => n + x.samples.length, 0)
   let costStats = { n: 0, p70: 0, median: 0 }
   if (stride && readValid && sampled) {
@@ -992,7 +998,8 @@ function* planSteps(maps, opts, onLog, hooks) {
         (opts.cacheBytes ?? 0)
       : densifyInputBytes(maps)
   const inputBytes = inputFor(null)
-  let proj = projectDensifyPeakBytes({ inputBytes, cells: estCells })
+  const marked = filledPx > 0
+  let proj = projectDensifyPeakBytes({ inputBytes, cells: estCells, marked })
   // Two limits. The run's whole peak against the budget, and its ArrayBuffers against
   // what the tab's pool can hold (`poolCap`, at most memBudget.js MAX_BUDGET_BYTES).
   // Accumulators in wasm memory (core/bigArray.js) and a cloud past 2 GiB in shared
@@ -1040,6 +1047,7 @@ function* planSteps(maps, opts, onLog, hooks) {
     const cutsSections = slabsCutSections(planned, cuts)
     return {
       ...projectDensifyPeakBytes({
+        marked,
         inputBytes: inp,
         cells: estCells,
         tileCells: Math.max(...planned.map((s) => s.accCells)),
@@ -1080,7 +1088,14 @@ function* planSteps(maps, opts, onLog, hooks) {
   // left no room for a second worker at 32 GB and ran on one.
   const slabCap = (inp, k, cutsSections) =>
     Math.min(
-      maxFusionTileCells({ inputBytes: inp, cells: estCells, budget: budget || Infinity, workers: k, cutsSections }),
+      maxFusionTileCells({
+        inputBytes: inp,
+        cells: estCells,
+        budget: budget || Infinity,
+        workers: k,
+        cutsSections,
+        marked,
+      }),
       slabMax,
     )
   const tryWorkers = (k) => {
@@ -1217,7 +1232,7 @@ function* planSteps(maps, opts, onLog, hooks) {
       proj = tiledProj
       planInput = inp
       onLog(
-        `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells }).total)} — ` +
+        `Fusion: one piece would need ${formatBytes(projectDensifyPeakBytes({ inputBytes, cells: estCells, marked }).total)} — ` +
           `fusing in ${slabs.length} slabs along ${axKey} (≤ ${Math.ceil(proj.tileCells).toLocaleString('en')} cells each); ` +
           `projected peak ≈ ${formatBytes(proj.total)} (accumulator ${formatBytes(proj.accumulator)} + finished slabs ` +
           `${formatBytes(proj.finished)}; joining ${formatBytes(proj.assemble)})`,
@@ -1431,7 +1446,9 @@ function* planSteps(maps, opts, onLog, hooks) {
   const more = (opts.cacheWantedBytes ?? 0) - (cacheBytes ?? 0)
   if (hooks.streaming && more > 0) {
     const inp = planInput + more
-    const p = tiled ? projectSlabs(slabs, inp, workers) : projectDensifyPeakBytes({ inputBytes: inp, cells: estCells })
+    const p = tiled
+      ? projectSlabs(slabs, inp, workers)
+      : projectDensifyPeakBytes({ inputBytes: inp, cells: estCells, marked })
     if (fits(p, inp)) {
       proj = p
       planInput = inp
@@ -1469,6 +1486,8 @@ function* planSteps(maps, opts, onLog, hooks) {
     visits,
     firstSlab,
     estCells,
+    // Valid pixels that were filled from a plane, not matched.
+    filledPx,
     // The input one worker holds under this plan, and the whole cloud's in one piece.
     inputBytes: planInput,
     inputWholeBytes: inputBytes,

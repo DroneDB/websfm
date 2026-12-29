@@ -19,7 +19,7 @@ import {
   filterSettings,
   depthMapSettings,
 } from '../../core/dense/mvs.js'
-import { decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
+import { writeFilledPlanes, decodePlane, depthCodes, depthCoverage } from '../../core/dense/depthMapCodec.js'
 import { FUSION_PLAN_SHARE, fusionPrepassSteps } from '../../core/dense/fusionPlan.js'
 import { depthVramMap } from '../../core/dense/depthVramMap.js'
 import { isGpuAvailable, ensureDevice } from '../gpu/device.js'
@@ -40,7 +40,15 @@ import { depthPreflight, depthTiling } from '../../core/dense/depthPreflight.js'
 import { pluralize } from '../../core/textFormat.js'
 import { DENSE_TUNING } from '../../core/tuning.js'
 import { joinCloudParts } from '../../core/dense/cloudParts.js'
-import { createRasterCache, createKeptRasters, referenceView, sourceView } from './depthRasters.js'
+import {
+  createRasterCache,
+  createKeptRasters,
+  referenceView,
+  sourceView,
+  prepareRaster,
+  rasterMeta,
+} from './depthRasters.js'
+import { flatFillOn, findFlatFills, applyFlatFills, fillCounts, logFlatFill } from '../../core/dense/flatFill.js'
 import { createDepthHelpers } from './depthHelpers.js'
 import {
   chooseDepthBackend,
@@ -438,6 +446,7 @@ export function makeDenseOps({ rasterize }) {
 
     const maps = []
     const transfer = []
+    const masks = new Map()
     let rest // the images of the maps not made, where the page ended the run early
     let streamed = 0
     // Stage A is a per-image loop FOLLOWED by the cross-view filter, which needs every
@@ -559,6 +568,8 @@ export function makeDenseOps({ rasterize }) {
         let gpuFree = () => {}
         const prepared = await ready(img)
         const { r: rRef, mask: refMask } = prepared
+        // Maps kept here are filtered and filled here too: a masked pixel is never filled.
+        if (!streamMaps && img.mask && refMask) masks.set(img.uuid, refMask)
         const ref = referenceView(img, prepared)
         const sources = []
         for (const u of srcUuids) {
@@ -759,6 +770,18 @@ export function makeDenseOps({ rasterize }) {
             ]),
         },
       )
+      if (flatFillOn(input.settings)) {
+        const counts = { pixels: 0, regions: 0, refused: 0 }
+        for (const m of maps) {
+          const { fills, refused } = findFlatFills(m, masks.get(m.uuid))
+          applyFlatFills(m, fills)
+          const made = fillCounts(fills)
+          counts.pixels += made.pixels
+          counts.regions += made.regions
+          counts.refused += refused
+        }
+        logFlatFill((msg_, level) => emit('log', [msg_, level, 'Dense']), counts)
+      }
       const marginal = maps.filter((m) => (m.filterStats?.considered ?? 0) > 0 && m.filterStats.keptPct < 1)
       if (marginal.length) {
         const names = marginal
@@ -861,17 +884,54 @@ export function makeDenseOps({ rasterize }) {
   // caller sends the masks back (`apply`: { refs, masks }) to be applied and emitted.
   async function filterDepthMaps([input], { emit }) {
     const { maps: entries, settings = {}, from = 0, refs = null, workers = 1, apply = null, byView = false } = input
+    // The records of the photos that have a mask (`images`), whose masked pixels are not filled.
+    const masked = new Map((input.images ?? []).map((im) => [im.uuid, im]))
+    const fill = flatFillOn(settings)
+    const maskOf = async (entry) => {
+      const im = masked.get(entry.uuid)
+      const { mask } = await prepareRaster(rasterize, {
+        url: im.url,
+        maxDim: settings.maxDim,
+        meta: rasterMeta(im),
+        mask: im.mask,
+      })
+      if (mask && mask.length !== entry.width * entry.height)
+        throw new Error(`the mask of ${entry.name ?? entry.uuid} is not of its depth map's size`)
+      return mask
+    }
+    // The flat regions of a filtered map filled (core/dense/flatFill.js): the depth codes in
+    // place, and its cost and normals planes where a region was filled.
+    const fillFlat = async (entry, depth) => {
+      const { width, height, K, files } = entry
+      const map = {
+        width,
+        height,
+        K,
+        depth: decodePlane('depth', depth),
+        rgb: new Uint8Array(await files.rgb.arrayBuffer()),
+      }
+      let found = findFlatFills(map)
+      if (found.fills.length && masked.has(entry.uuid)) found = findFlatFills(map, await maskOf(entry))
+      const flatFill = { ...fillCounts(found.fills), refused: found.refused }
+      if (!found.fills.length) return { flatFill }
+      const cost = await files.cost.arrayBuffer()
+      const nrm = files.nrm ? await files.nrm.arrayBuffer() : null
+      writeFilledPlanes({ depth, cost, nrm }, found.fills)
+      return { flatFill, cost, ...(nrm && { nrm }) }
+    }
     // A map's filtered depth plane, as it is stored. The filter only takes pixels out, so
     // their codes are set to "no value": the range and every other code stay.
     const filtered = async (entry, mask) => {
       const depth = await entry.files.depth.arrayBuffer()
       applyPackedMask(depthCodes(depth), mask)
-      return { uuid: entry.uuid, depth, coverage: depthCoverage(decodePlane('depth', depth)) }
+      const more = fill ? await fillFlat(entry, depth) : {}
+      return { uuid: entry.uuid, depth, ...more, coverage: depthCoverage(decodePlane('depth', depth)) }
     }
+    const planesOf = (map) => [map.depth, map.cost, map.nrm].filter(Boolean)
     if (apply) {
       for (let k = 0; k < apply.refs.length; k++) {
         const map = await filtered(entries[apply.refs[k]], apply.masks[k])
-        emit('filtered', [{ ...map, filterStats: apply.stats?.[k] }], [map.depth])
+        emit('filtered', [{ ...map, filterStats: apply.stats?.[k] }], planesOf(map))
         emit('progress', [k + 1, apply.refs.length, msg('progress.label.writingFiltered')])
       }
       return { result: { written: apply.refs.length }, transfer: [] }
@@ -935,7 +995,7 @@ export function makeDenseOps({ rasterize }) {
       const i = own[k]
       const map = await filtered(entries[i], masks[i])
       masks[i] = null
-      emit('filtered', [{ ...map, filterStats: stats[i] }], [map.depth])
+      emit('filtered', [{ ...map, filterStats: stats[i] }], planesOf(map))
       emit('progress', [
         k + 1,
         own.length,
@@ -1041,7 +1101,7 @@ export function makeDenseOps({ rasterize }) {
       const part = parts[0]
       return {
         result: { part, counters: run.counters, stream: run.stream },
-        transfer: [part.pos.buffer, part.col.buffer, part.nrm.buffer],
+        transfer: [part.pos.buffer, part.col.buffer, part.nrm.buffer, ...(part.syn ? [part.syn.buffer] : [])],
       }
     }
     const total = Math.max(1, maps.length)
@@ -1097,7 +1157,7 @@ export function makeDenseOps({ rasterize }) {
       rgb: m.rgb,
       normals: m.normals || null,
     }))
-    const transfer = [cloud.pos.buffer, cloud.col.buffer, cloud.nrm.buffer]
+    const transfer = [cloud.pos.buffer, cloud.col.buffer, cloud.nrm.buffer, ...(cloud.syn ? [cloud.syn.buffer] : [])]
     for (const m of streamed ? [] : maps) {
       transfer.push(m.depth.buffer, m.cost.buffer, m.rgb.buffer)
       if (m.normals) transfer.push(m.normals.buffer)

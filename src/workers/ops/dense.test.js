@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import initRecon from '../../wasm/reconstruction/reconstruction.js'
 import { makeDenseOps } from './dense.js'
 import { packSparseForDense } from '../../core/dense/sparseInput.js'
-import { depthCodes, serializeDepthMap } from '../../core/dense/depthMapCodec.js'
+import { depthCodes, serializeDepthMap, decodePlane, FILLED_COST } from '../../core/dense/depthMapCodec.js'
 import { applyPackedMask } from '../../core/dense/mvs.js'
 import { keptPhotoBytes } from '../../core/dense/memBudget.js'
 import { SparsePoints } from '../../core/sfm/sparsePoints.js'
@@ -203,5 +203,47 @@ describe('filterDepthMaps over saved maps', () => {
       out += zeros(after) - zeros(before)
     }
     expect(out).toBeGreaterThan(0)
+  })
+
+  it('fills a flat region without depth with the plane around it, marked as not matched', async () => {
+    // A fronto-parallel wall 10 away: textured around a clipped square, which has no depth.
+    const W = 80,
+      H = 60,
+      inSquare = (i) => i % W >= 25 && i % W < 55 && i >= 15 * W && i < 45 * W
+    const map = {
+      uuid: 'wall',
+      width: W,
+      height: H,
+      K: { fx: 100, fy: 100, cx: 40, cy: 30 },
+      R: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ],
+      t: [0, 0, 0],
+      depth: Float32Array.from({ length: W * H }, (_, i) => (inSquare(i) ? 0 : i % 3 ? 10 : 9.99)),
+      cost: new Float32Array(W * H).fill(0.2),
+      rgb: Uint8Array.from({ length: 3 * W * H }, (_, k) => (inSquare((k / 3) | 0) ? 255 : ((k / 3) * 37) % 200)),
+      normals: Float32Array.from({ length: 3 * W * H }, (_, i) => (i % 3 === 2 ? -1 : 0)),
+    }
+    const run = async (settings) => {
+      const written = []
+      await makeDenseOps({ rasterize }).filterDepthMaps([{ maps: savedFiles([map]), settings }], {
+        emit: (ev, [a]) => ev === 'filtered' && written.push(a),
+      })
+      return written[0]
+    }
+    const out = await run({})
+    const centre = 30 * W + 40
+    expect(decodePlane('depth', out.depth)[centre]).toBeCloseTo(10, 2)
+    expect(decodePlane('cost', out.cost)[centre]).toBe(FILLED_COST)
+    expect(decodePlane('cost', out.cost)[0]).not.toBe(FILLED_COST)
+    expect(out.nrm.byteLength).toBe(3 * W * H)
+    expect(out.flatFill).toMatchObject({ regions: 1, refused: 0 })
+    // The ring whose matching window sees the texture is not flat, and stays.
+    expect(out.coverage.validPx).toBe(W * H - 30 * 30 + 24 * 24)
+    const off = await run({ flatFill: false })
+    expect(decodePlane('depth', off.depth)[centre]).toBe(0)
+    expect(off.cost).toBeUndefined()
   })
 })

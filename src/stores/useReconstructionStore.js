@@ -606,7 +606,7 @@ export const useReconstructionStore = registerProjectStore(
     // fusion OOM's main-thread tail); the flat buffers are ~15 B/point and feed the
     // viewer / PLY / DEM directly with no per-point object churn.
     // `replace`: Dense Cloud ▸ Replace the main dense cloud.
-    function upsertDenseCloud({ count, pos, col, nrm }, { replace = false } = {}) {
+    function upsertDenseCloud({ count, pos, col, nrm, syn }, { replace = false } = {}) {
       const sparse = mainSparseCloud.value
       return putBuiltCloud(
         {
@@ -621,6 +621,9 @@ export const useReconstructionStore = registerProjectStore(
           // World-space per-point unit normals (3N Float32), when the dense run produced
           // them (Poisson mesh input). Undefined on legacy/normal-less runs.
           ...(nrm ? { nrm: markRaw(nrm) } : {}),
+          // 1 for a point made only of pixels filled from the plane around a flat region
+          // (core/dense/flatFill.js), not measured: LAS and LAZ write it as the synthetic flag.
+          ...(syn ? { attributes: markRaw({ synthetic: syn }) } : {}),
         },
         defaultName('dense'),
         replace,

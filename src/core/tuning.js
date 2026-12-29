@@ -1524,6 +1524,31 @@ export const DENSE_TUNING = {
   // evaluator, GPU, ACMH): 7×7 step 1 63.4; radius 5 step 2 61.9, radius 4 step 2 62.1,
   // both ~30 % faster — a speed knob, not a default.
   windowStep: 1,
+  // A large surface with no texture in the photos (a clipped white roof, a painted wall) has
+  // no depth. After the cross-view filter, such a region gets the plane that the depths
+  // around it lie on, where they lie on one. Off leaves the region empty.
+  //
+  // core/dense/flatFill.js, run by the depth filter. On a clipped white roof 4,500 m² large,
+  // 2 % of the roof had a point without it and all of it with it, within 30 cm of one plane;
+  // synthetic roofs painted white, with exact truth, were filled to 4–7 cm, and a sawtooth
+  // roof, which is no plane, was refused (2026-12-29).
+  flatFill: true,
+  // The fewest flat pixels without depth a region has for a plane to be tried. Higher fills
+  // only larger surfaces.
+  flatFillMinPx: 500,
+  // The grey spread (standard deviation, 0–255) of the 7×7 window under which a pixel is flat.
+  // Higher takes faintly textured pixels too, which matching can still measure.
+  flatFillGreySd: 0.5,
+  // How far (px) from a region's edge its depths are taken.
+  flatFillReachPx: 6,
+  // The share of a region's edge that must have a depth near it. Higher refuses more regions
+  // that are only partly bounded.
+  flatFillEdge: 0.5,
+  // The relative depth within which a depth around a region agrees with its plane, and the
+  // share of them that must agree. Lower tolerance or a higher share refuses more regions
+  // that are not flat.
+  flatFillDepthTol: 0.003,
+  flatFillInliers: 0.8,
   // The smallest angle (degrees) between a photo's rays and a candidate source photo's for
   // that source to be used. Higher leaves out near-duplicate views, whose depth is noisy;
   // too high leaves a photo few sources.

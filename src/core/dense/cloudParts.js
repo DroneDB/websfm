@@ -14,7 +14,7 @@
 // arrays, as before.
 import { sharedArrays } from '../bigArray.js'
 
-// parts: [{ count, pos: Float32Array(3n), col: Uint8Array(3n), nrm: Float32Array(3n),
+// parts: [{ count, pos: Float32Array(3n), col: Uint8Array(3n), nrm: Float32Array(3n), syn?,
 // sections? (voxelAccumulator.js finalizeCloud) }], in slab order → { count, pos, col, nrm }.
 // A single part is returned as it is. Each part is dropped from `parts` once copied, so it
 // can be collected while the rest are joined.
@@ -24,10 +24,13 @@ export function joinCloudParts(parts) {
     return parts[0]
   }
   const n = parts.reduce((s, p) => s + p.count, 0)
-  const [pos, col, nrm] = sharedArrays([
+  // The marks of the filled points, which the parts have when the run's maps have fills.
+  const marked = !!parts[0]?.syn
+  const [pos, col, nrm, syn] = sharedArrays([
     [Float32Array, 3 * n],
     [Uint8Array, 3 * n],
     [Float32Array, 3 * n],
+    [Uint8Array, marked ? n : 0],
   ])
   let o = 0
   // Points [from, to) of a part, next in the cloud.
@@ -36,6 +39,7 @@ export function joinCloudParts(parts) {
     pos.set(p.pos.subarray(3 * from, 3 * to), 3 * o)
     col.set(p.col.subarray(3 * from, 3 * to), 3 * o)
     nrm.set(p.nrm.subarray(3 * from, 3 * to), 3 * o)
+    if (marked) syn.set(p.syn.subarray(from, to), o)
     o += to - from
   }
   let open = [] // the pieces of the section that the last part may not have ended
@@ -62,7 +66,7 @@ export function joinCloudParts(parts) {
     })
   }
   close()
-  return { count: n, pos, col, nrm }
+  return { count: n, pos, col, nrm, ...(marked && { syn }) }
 }
 
 // One section's pieces, each in the order of its first pixels, merged into that order.

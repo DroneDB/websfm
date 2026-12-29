@@ -2113,6 +2113,19 @@ plus an absolute `minNcc` floor.
   that sees something nearer says nothing (an occlusion). With it on every candidate is
   asked about a kept pixel, until enough agree that the rest cannot outvote them, which
   about doubles the filter's time per pixel. It trades a little completeness for accuracy.
+- **Flat regions** (`core/dense/flatFill.js`, `DENSE_TUNING.flatFill`): a surface that is flat
+  in the photos (a clipped roof, a painted wall) has no depth, as no window on it can be
+  matched. After a map's filter, each connected region of pixels without depth whose 7×7
+  window has a grey standard deviation under 0.5, and of 500 px or more, gets a plane when
+  depths lie along at least half of its edge and 80 % of them agree with one plane to 0.3 %
+  (RANSAC on inverse depth, which is linear on a plane, then least squares). After the
+  plane fitting of textureless regions in TAPA-MVS (Romanoni and Matteucci 2019). A region
+  that reaches the map's border is left empty (its edge is not all seen, and it is often
+  the unused part of an undistorted photo), as is a masked pixel. A filled pixel's cost
+  reads `FILLED_COST` (0.75, a code no matched pixel stores), so the gates keep it, the
+  orthophoto prefers a measured pixel, and fusion marks a point made of filled pixels
+  alone (`synthetic`). A map is filled from its own depths alone, so the result does not
+  depend on the order or number of workers.
 - **Order independence**: all maps are judged against the *unfiltered* planes (rejections
   staged in per-map masks, applied afterwards), as COLMAP filters against the pass-1 maps;
   filtering in place would cascade drops in map order.

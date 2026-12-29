@@ -30,6 +30,7 @@ import {
   logFilterTotals,
   emptyFilterTotals,
 } from '../../core/dense/mvs.js'
+import { flatFillBytes, logFlatFill } from '../../core/dense/flatFill.js'
 import { isFiducialCalibrated } from '../../core/sfm/fiducialModel.js'
 import { packSparseForDense, sparseInputTransfer } from '../../core/dense/sparseInput.js'
 import {
@@ -1388,6 +1389,7 @@ export function createDepthRun({
               loopShare,
               withPhase(onProgress, 'filter'),
               judge,
+              inputImages.filter((im) => im.mask),
             )
             journal.summary = stageSummary
             await setPhase('promoteFilter')
@@ -1602,7 +1604,9 @@ export function createDepthRun({
   // unfiltered one (the worker has judged every map before the first comes back).
   // Folds the filter's numbers into the Stage A summary, as the in-memory pass does.
   // `judge` (a Set of uuids, or null for every map): the maps filtered; all are neighbours.
-  async function filterSavedDepthMaps(run, settings, stageSummary, from, onProgress, judge = null) {
+  // `masked`: the records of the run's photos that have a mask, which the fill of flat
+  // regions reads.
+  async function filterSavedDepthMaps(run, settings, stageSummary, from, onProgress, judge = null, masked = []) {
     const metaByUuid = new Map(run.metas.map((m) => [m.uuid, m]))
     const nameByUuid = new Map(images.value.map((im) => [im.uuid, im.name]))
     const entries = (await opfs.loadDepthFiles(run.projectId, run.metas)).map((e) => ({
@@ -1613,13 +1617,18 @@ export function createDepthRun({
     // that fails (storage full) stops the workers and fails the stage with its message.
     const writes = []
     let writeFailure = null
+    const fills = { pixels: 0, regions: 0, refused: 0 }
     const onEvent = (ev, [f]) => {
       if (ev !== 'filtered') return
       const meta = metaByUuid.get(f.uuid)
       if (meta) Object.assign(meta, f.coverage)
+      for (const key of Object.keys(fills)) fills[key] += f.flatFill?.[key] ?? 0
+      // The cost and normals of a map with no fill are its own: what an earlier try of this
+      // filter staged of them goes.
+      const planes = { depth: f.depth, cost: f.cost ?? null, nrm: f.nrm ?? null }
       writes.push(
         run
-          .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, f.uuid, { depth: f.depth }, 'f'))
+          .saveOrMove(() => opfs.saveStagedDepthPlane(run.projectId, f.uuid, planes, 'f'))
           .catch((err) => {
             if (writeFailure) return
             writeFailure = err
@@ -1658,12 +1667,13 @@ export function createDepthRun({
       'info',
       'Dense',
     )
-    reserveFor({ step: 'depth', bytes: workers * perWorker })
+    const largest = run.metas.reduce((m, x) => Math.max(m, x.width * x.height), 0)
+    reserveFor({ step: 'depth', bytes: workers * Math.max(perWorker, flatFillBytes(largest)) })
     let stats, ms
     // Judging a subset goes through the split path (judge, then apply), on one worker too.
     if (workers === 1 && !own) {
       ;({ stats, ms } = await workerFilterDepthMaps(
-        { maps: entries, settings, from, byView },
+        { maps: entries, settings, from, byView, images: masked },
         {
           onLog: (m, l, c) => log(m, l, c ?? 'Dense'),
           onProgress: (d, t, lbl, f) => onProgress?.(d, t, lbl, f),
@@ -1715,7 +1725,12 @@ export function createDepthRun({
       await Promise.all(
         chunks.map((refs, w) =>
           workerFilterDepthMaps(
-            { maps: entries, apply: { refs, masks: parts[w].masks, stats: refs.map((i) => parts[w].stats[i]) } },
+            {
+              maps: entries,
+              settings,
+              images: masked,
+              apply: { refs, masks: parts[w].masks, stats: refs.map((i) => parts[w].stats[i]) },
+            },
             { worker: w, onEvent, transfer: parts[w].masks.map((m) => m.buffer) },
           ),
         ),
@@ -1751,6 +1766,7 @@ export function createDepthRun({
     }
     await Promise.all(writes)
     if (writeFailure) throw writeFailure
+    logFlatFill((m, level) => log(m, level, 'Dense'), fills)
     const kept = stats.filter(Boolean).map((s) => s.keptPct)
     const sorted = [...kept].sort((a, b) => a - b)
     return (

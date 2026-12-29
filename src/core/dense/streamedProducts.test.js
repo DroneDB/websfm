@@ -6,7 +6,7 @@ import { fuseDepthMaps, fuseDepthMapsStreamed, finishFusion, mergeFusionCounters
 import { orthorectify, orthorectifyStreamed, orthorectifyTiled } from '../products/ortho.js'
 import { resampleSurface, resampledGeometry } from '../products/surface.js'
 import { orthoStats } from '../eval/orthoStats.js'
-import { serializeDepthMap, decodePlane } from './depthMapCodec.js'
+import { serializeDepthMap, decodePlane, FILLED_COST } from './depthMapCodec.js'
 import {
   readDepthFiles,
   readDepthPlanes,
@@ -892,6 +892,23 @@ describe('bounded map loading', () => {
     const all = fuseDepthMaps(ms, { ...fine, removeIsolated: false })
     const cleaned = fuseDepthMaps(ms, fine)
     expect(cleaned.length).toBeGreaterThan(0.95 * all.length)
+  })
+
+  it('marks the points that only filled pixels fell into, the same in slabs', () => {
+    // The left half of every map filled from a plane, not matched.
+    const ms = maps().map((m) => ({ ...m, cost: m.cost.map((c, i) => (i % 32 < 16 ? FILLED_COST : c)) }))
+    const one = fuseDepthMaps(ms, {})
+    const marked = one.syn.reduce((n, x) => n + x, 0)
+    expect(marked).toBeGreaterThan(0)
+    expect(marked).toBeLessThan(one.syn.length)
+    const budget = slabBudget(fuseDepthMaps(ms, { memBudgetBytes: 1, autoStep: false }).refused, 3)
+    const split = fuseDepthMaps(ms, { memBudgetBytes: budget, autoStep: false })
+    expect(split.summary.slabs).toBeGreaterThan(1)
+    const marks = (out) => Array.from(out.syn, (mark, i) => `${out.subarray(6 * i, 6 * i + 3)},${mark}`).sort()
+    expect(rows(split)).toEqual(rows(one))
+    expect(marks(split)).toEqual(marks(one))
+    // No fill in the maps, no marks in the cloud.
+    expect(fuseDepthMaps(maps(), {}).syn).toBeUndefined()
   })
 
   it('refuses when even the cloud itself does not fit', () => {

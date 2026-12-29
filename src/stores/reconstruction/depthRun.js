@@ -1260,7 +1260,7 @@ export function createDepthRun({
       const leftAtStart = unitsLeft()
       const unitsOfMap = new Map(mapSizes.map((m) => [m.uuid, m.pixels * m.sources]))
       const lanes = onGpu ? 1 : lanesOf(settings)
-      const tellAt = lanes + Math.max(2, lanes)
+      const tellAt = lanes + Math.max(4, lanes) // the first maps of a run are slower than most
       let landed = 0, // maps
         madeUnits = 0,
         from = null // { units, ms } once the first maps are in

@@ -163,10 +163,12 @@ window.check = async ({ shifts = false, software = false } = {}) => {
       ok: !err && (kind === 'floats' ? gpu.matches.length === cpu.matches.length : same(gpu.matches, cpu.matches)),
     })
   }
-  endGpuMatchRun({ runId: 'p' })
+  // A pair that was made again agrees too: that it had to be is a failure of its own.
+  const { retries, unproven } = endGpuMatchRun({ runId: 'p' }) ?? {}
+  out.again = { retries, unproven }
   cases.push(...(await atOnce(st.device)))
   out.cases = cases
-  out.ok = cases.every((c) => c.ok)
+  out.ok = retries === 0 && unproven === 0 && cases.every((c) => c.ok)
   return out
 }
 window.checkReady = true

@@ -440,6 +440,14 @@ the space under overhangs, which the solve closes (on the zoo, 69–89 % of the 
 than 0.5 m from the truth has no point within 0.5 m). A finer solve halves it there; a
 distance trim would cut more of it and leave holes.
 
+Where the points are sparse the finer solve trims more. On a real survey (Aukerman, 77
+photos) the new Coarse mesh covers 84 % of a window reaching past the flight, seen from
+above, against 92 % before and 97 % for ODX; the loss is a band of forest at the edges of
+the flight. A trim at 0.01 of the median support in place of 0.1 gives back to 89 %, and
+raises the zoo's 95 % distance from 49 to 59 cm; it is not adopted. On an object in a noisy
+setting (Conch) the object itself comes out better, while the noise around it is meshed
+finer and stays ragged: 36 tiles, 9 % of the seam edges open, 14 minutes.
+
 The price is time and memory: on the zoo the surface is 9 tiles (up to 2.9 GB each) and
 takes two to five minutes on a 16 GB budget, against seconds before; at 4 GB one tile
 follows another, on several threads; at 2 GB it is solved at twice the leaf. Simplifying

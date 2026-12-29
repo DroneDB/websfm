@@ -59,6 +59,8 @@ export const MATCH_GPU_GEOMETRY = Object.freeze({
   kChunk: '4 vec4', // 16 floats or 64 bytes of a row
 })
 const KCHUNK = 16
+// The first dispatch of a run, whose GPU may be any: a tenth of a second on a slow one.
+const FIRST_MAC = 2 ** 30
 const RECORD = 16 // bytes per vec4<u32> top-2 record
 const UNIFORM_STRIDE = 256 // minUniformBufferOffsetAlignment upper bound
 // The widest row whose byte distances the float kernel computes exactly as well: every
@@ -160,10 +162,18 @@ function adapterLabel(state) {
  * The cache is what `cacheBudgetBytes` allows within the device's limits and `vramBytes`
  * (core/vramPlan.js planMatchVram) for the run's `largest` image ({ keypoints, dim,
  * packed }); where not even a pair fits, there is no run.
- * `again`: the run lost its device and asks for one now (device.js ensureDevice).
+ * `again`: the run lost its device and asks for one now (device.js ensureDevice). `careful`: a
+ * device was lost, or left work out, on this computer (workQueue.js).
  * @returns {Promise<{ok:true, adapter, budgetBytes, plannedBytes, geometry, macPerDispatch, limits} | {ok:false, cause, reason}>}
  */
-export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = null, largest = null, again = false }) {
+export async function beginGpuMatchRun({
+  runId,
+  cacheBudgetBytes,
+  vramBytes = null,
+  largest = null,
+  again = false,
+  careful = false,
+}) {
   const state = await ensureDevice({ again })
   if (!state) return { ok: false, cause: 'no-adapter', reason: 'no WebGPU adapter' }
   const { device } = state
@@ -207,7 +217,7 @@ export async function beginGpuMatchRun({ runId, cacheBudgetBytes, vramBytes = nu
     settledSeq: 0,
     stagedBytes: 0,
     gate: null,
-    queue: createWorkQueue(),
+    queue: createWorkQueue({ careful }),
     sizes: new Map(), // each named image's descriptors, by the last call that brought them
     suspect: 0, // the calls up to this number may have read an upload that never arrived
   }
@@ -596,17 +606,21 @@ async function submitPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold
   const rowVecs = dim / (packed ? 16 : 4) // vec4<u32> per row
   const totalBlocks = Math.ceil(nA / 64)
   const macPerBlock = 64 * nB * dim
-  let blocksPerChunk = Math.max(
-    1,
-    Math.min(totalBlocks, Math.floor(MAC_PER_DISPATCH / macPerBlock), lim.maxComputeWorkgroupsPerDimension ?? 65535),
+  // The most row blocks of a dispatch. The column partials buffer is that × nB records: keep it
+  // bindable. A slow GPU gets fewer at a time, in buffers of the same size.
+  let mostBlocks = Math.min(
+    totalBlocks,
+    Math.floor(MAC_PER_DISPATCH / macPerBlock),
+    lim.maxComputeWorkgroupsPerDimension ?? 65535,
   )
-  // The column partials buffer is blocksPerChunk × nB records — keep it bindable.
-  if (doCols) blocksPerChunk = Math.max(1, Math.min(blocksPerChunk, Math.floor(bindCap / (nB * RECORD))))
+  if (doCols) mostBlocks = Math.min(mostBlocks, Math.floor(bindCap / (nB * RECORD)))
+  mostBlocks = Math.max(1, mostBlocks)
+  const blocksPerChunk = Math.max(1, Math.min(mostBlocks, Math.floor(r.queue.piece(FIRST_MAC) / macPerBlock)))
   const nChunks = Math.ceil(totalBlocks / blocksPerChunk)
 
   const rowBytes = nA * RECORD
   const colBytes = doCols ? nB * RECORD : RECORD
-  const partBytes = doCols ? blocksPerChunk * nB * RECORD : RECORD
+  const partBytes = doCols ? mostBlocks * nB * RECORD : RECORD
   if (rowBytes > bindCap || partBytes > bindCap) {
     cleanupInputs()
     throw new Error(`top-2 buffers exceed GPU binding limit (${nA}×${nB} kp)`)
@@ -768,6 +782,7 @@ async function submitPair(r, call, { idA, idB, descA, descB, dim, ratioThreshold
     // every record of its own from nothing. Answers come in the order of the submits, so none
     // of those was used yet: they are suspects, and every image is uploaded again.
     r.suspect = calls
+    r.queue.beCareful()
     for (const id of [...r.entries.keys()]) evict(r, id)
     if (!last) return UNPROVEN
     throw new Error(`the GPU left out work of a pair twice (${foreign} of ${nA + (doCols ? nB : 0)} results)`)

@@ -101,6 +101,20 @@ describe('the work a GPU is given ahead', () => {
     expect(await names()).toEqual(['a', 'b', 'again', 'c', 'd'])
   })
 
+  it('cuts the work into pieces by the speed, half as long for a GPU that was lost or left work out', async () => {
+    const { ask, names, answer, queue } = setUp()
+    expect(queue.piece(7)).toBe(7)
+    ask('a', 40)
+    await answer('a', 40)
+    expect(queue.piece(7)).toBe(200)
+    queue.beCareful()
+    expect(queue.piece(7)).toBe(100)
+    // And nothing waits behind a call, however short.
+    ask('b', 1)
+    ask('c', 1)
+    expect(await names()).toEqual(['a', 'b'])
+  })
+
   it('learns nothing from a call that was not answered', () => {
     const { ask, place, queue } = setUp()
     ask('a', 40)

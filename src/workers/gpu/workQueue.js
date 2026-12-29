@@ -1,23 +1,31 @@
-// How much work a GPU is given ahead: at most what it does in LIMIT_MS, by the speed its
-// answers show. A driver may end work that waited too long, and neither the page nor the
-// browser hears of it: Linux's i915 cancels what has not finished 20 s after it was queued
-// (DRM_I915_REQUEST_TIMEOUT), and its results are then what the buffers held before. A
-// slow GPU given 32 pairs at once reached that. Pure: the work and the clock are given.
+// How much work a GPU is given ahead, and in what pieces, by the speed its answers show: at
+// most what it does in LIMIT_MS, in pieces of PIECE_MS. Both protect the computer, not only the
+// results. Linux's i915 driver cancels what has not finished 20 s after it was queued
+// (DRM_I915_REQUEST_TIMEOUT) and tells neither the page nor the browser; what it cancels while
+// it runs, or a piece that does not give way in time to another program, makes it reset the
+// GPU, and a reset can fail and take the whole computer with it. A slow integrated GPU that was
+// given 32 pairs at once came to all of that. Windows resets a GPU after about 2 s of one piece.
+// Pure: the work and the clock are given.
 //
 // Work is counted in any unit that takes about the same time each (multiply-adds). Until the
 // first answer the speed is unknown: one call runs, by itself. From then on no more is given
 // than four times what was once answered, so that a speed read too high cannot flood the GPU.
+//
+// `careful`: a GPU that was lost, or left work out, on this computer. It gets one piece at a
+// time, half as long, and nothing waits behind it.
 
 /** The most work that waits on the GPU, in time: a quarter of the shortest limit known, as
  *  the speed may fall (heat, another program) after it was measured. */
 export const LIMIT_MS = 5000
+// One piece: well below the 640 ms after which i915 resets a GPU that does not give way.
+const PIECE_MS = 200
 // How much of the past counts beside what came last.
 const WINDOW_MS = 5000
 const GROWTH = 4
 // Answers this close together are one: a browser hands several over at once.
 const BUNCH_MS = 1
 
-export function createWorkQueue({ limitMs = LIMIT_MS, now = () => performance.now() } = {}) {
+export function createWorkQueue({ limitMs = LIMIT_MS, careful = false, now = () => performance.now() } = {}) {
   let queued = 0 // the units on the GPU
   let calls = 0 // the calls they belong to
   let alone = false // one of them has the GPU for itself
@@ -30,7 +38,7 @@ export function createWorkQueue({ limitMs = LIMIT_MS, now = () => performance.no
   /** Units a millisecond, or null while nothing was answered. */
   const speed = () => (ms > 0 ? units / ms : null)
   /** The most units that may be on the GPU; 0: unknown. */
-  const most = () => Math.min((speed() ?? 0) * limitMs, GROWTH * tried)
+  const most = () => (careful ? 0 : Math.min((speed() ?? 0) * limitMs, GROWTH * tried))
 
   // The GPU answered `done` units after what it had answered before.
   function learn(done) {
@@ -92,6 +100,12 @@ export function createWorkQueue({ limitMs = LIMIT_MS, now = () => performance.no
       return place ?? new Promise((enter) => (call.enter = enter))
     },
     speed,
+    /** The units of one piece, `first` while the speed is unknown. */
+    piece: (first) => (speed() ? speed() * PIECE_MS : first) / (careful ? 2 : 1),
+    /** The GPU left work out: from here on it is treated with care. */
+    beCareful() {
+      careful = true
+    },
   }
 
   // For a call that is alone: `portion(units, drained)` after a submit that another follows.

@@ -530,6 +530,26 @@ describe('matchGpu BAR1 staging discipline', () => {
     endGpuMatchRun({ runId: 'r-suspect' })
   })
 
+  it.each([
+    ['that left work out', {}, true],
+    ['that was lost before', { careful: true }, false],
+  ])('gives a GPU %s one piece at a time', async (_, options, drops) => {
+    await beginGpuMatchRun({ runId: 'r-careful', cacheBudgetBytes: 128 * 2 ** 20, ...options })
+    const small = () => new Uint8Array(200 * 128)
+    const send = (idA, idB) =>
+      matchDescriptorsGpu({
+        ...{ runId: 'r-careful', idA, idB, descA: small(), descB: small() },
+        ...{ dim: 128, ratioThreshold: 0.8 },
+      })
+    if (drops) fakeDevice.drop(1)
+    await pumpUntilDone(send('a', 'b'))
+    const three = Promise.all([send('a', 'b'), send('b', 'a'), send('a', 'c')])
+    await new Promise((next) => setTimeout(next, 0))
+    expect(fakeDevice.stats().inQueue).toBe(1)
+    await pumpUntilDone(three)
+    endGpuMatchRun({ runId: 'r-careful' })
+  })
+
   it('gives a slow GPU no more than it does in some seconds, and learns that from its first dispatch', async () => {
     let clock = 0
     vi.spyOn(performance, 'now').mockImplementation(() => clock)
@@ -548,18 +568,25 @@ describe('matchGpu BAR1 staging discipline', () => {
           }).finally(() => left--)
         }),
       )
-      const depths = []
+      // What each submit takes on a GPU that does 12.8 billion multiply-adds a second, a
+      // second a pair, and how much of it waits.
+      const { submits } = fakeDevice
+      const took = (k) => (submits[k] * 128) / 12.8e6
+      const waits = []
+      let done = 0
       while (left) {
         await new Promise((next) => setTimeout(next, 0))
         if (!fakeDevice.hasPendingGpuWork()) continue
-        depths.push(fakeDevice.stats().inQueue)
-        clock += 500 // a second a pair
+        waits.push(submits.slice(done).reduce((sum, _, k) => sum + took(done + k), 0))
+        clock += took(done++)
         fakeDevice.stepGpu(1)
       }
       await calls
-      expect(depths[0]).toBe(1)
-      expect(Math.max(...depths)).toBeGreaterThan(4)
-      expect(Math.max(...depths)).toBeLessThanOrEqual(10)
+      expect(waits[0]).toBeLessThan(100)
+      expect(Math.max(...waits)).toBeGreaterThan(3000)
+      expect(Math.max(...waits)).toBeLessThanOrEqual(5000)
+      // No piece is longer than a GPU may be kept from other programs.
+      expect(Math.max(...submits.map((_, k) => took(k)))).toBeLessThanOrEqual(200)
       endGpuMatchRun({ runId: 'r-slow' })
     } finally {
       vi.restoreAllMocks()

@@ -84,6 +84,11 @@ export async function createGpuMatchRun({
   // a GPU again; `returned`, it had done so; `ended`, it stays on the CPU. `resumed`: `away`
   // is that of the stopped run that this one continues.
   lostGpu = {},
+  // The GPU gets one piece of work at a time (workers/gpu/workQueue.js): a device was lost, or
+  // left work out, before this run. From the first one in the run it does so as well, and
+  // `onLeftOut` hears of work left out.
+  careful = false,
+  onLeftOut = () => {},
   // Hears that the run is on the GPU again, with what `client.begin` answered.
   onBack = () => {},
   // Hears why the rest of the run is matched on the CPU (core/leftGpu.js `cause`), and
@@ -117,6 +122,7 @@ export async function createGpuMatchRun({
         ...(vramBytes && { vramBytes }),
         ...(largest && { largest }),
         ...(again && { again }),
+        ...((careful || lastLossAt != null || lostGpu.vramLimit != null) && { careful: true }),
       })
     } catch (err) {
       return { ok: false, reason: err?.message ?? String(err) }
@@ -311,11 +317,16 @@ export async function createGpuMatchRun({
 
   // An answer that the GPU had to be asked for twice.
   const heard = (answer) => {
-    if (answer?.unproven && !unproven++)
+    if (!answer?.unproven) return answer
+    careful = true
+    if (!unproven++) {
+      onLeftOut()
       logFailure(
         'The GPU left out work of a pair and reported no error (its driver may have cancelled it): the pair is ' +
-          'matched again by itself, later ones are counted, not logged',
+          'matched again by itself, and the GPU gets one piece of work at a time from here on. Later ones are ' +
+          'counted, not logged',
       )
+    }
     return answer
   }
 

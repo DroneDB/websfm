@@ -174,7 +174,8 @@ function blur(src, nx, ny, r, inside = false) {
  * → { bounds: { minX, minY, maxX, maxY }, covers(x, y), holds(x, y) } | null where the
  *   photos do not survey the cloud from above (fewer than half of the measured cells of
  *   its core pass): a scan of an object or of walls has no such area. `bounds` take in the
- *   area and the dense core; `holds` is the core's box, where nothing measured is cut.
+ *   area and the dense core; `holds` is where nothing measured is cut: in the core's box,
+ *   on a cell of the coarse grid with enough points or beside one.
  */
 export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegion = null, side = T.areaSide }) {
   const w = core.maxX - core.minX,
@@ -215,7 +216,7 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
       if (inRegion && !inRegion(P)) continue
       seen[i] = sees(P, [up[0] / length, up[1] / length, up[2] / length]) ? 1 : 0
     }
-  const holds = (x, y) => x >= core.minX && x <= core.maxX && y >= core.minY && y <= core.maxY
+  const inBox = (x, y) => x >= core.minX && x <= core.maxX && y >= core.minY && y <= core.maxY
   const ground = new Uint8Array(nx * ny) // the measured cells of the dense core
   let inCore = 0,
     surveyed = 0
@@ -229,7 +230,7 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
     for (let col = 0; col < nx; col++) {
       const i = row * nx + col
       if (!measured[i]) continue
-      if (holds(x0 + (col + 0.5) * cell, y)) {
+      if (inBox(x0 + (col + 0.5) * cell, y)) {
         ground[i] = 1
         inCore++
         surveyed += seen[i]
@@ -241,6 +242,14 @@ export function surveyArea({ chunks, count, core, cameras, toSfm, views, inRegio
     if (first >= 0) corners.push([first, row], [first, row + 1], [last + 1, row], [last + 1, row + 1])
   }
   if (!(surveyed * 2 >= inCore) || corners.length < 3) return null
+  // The dense core is its measured ground, not its whole box: the empty corners of a
+  // site that lies askew are not of it.
+  const near = morph(ground, nx, ny, false)
+  const holds = (x, y) => {
+    const col = Math.floor((x - x0) / cell),
+      row = Math.floor((y - y0) / cell)
+    return inBox(x, y) && col >= 0 && row >= 0 && col < nx && row < ny && near[row * nx + col] === 1
+  }
   const area = new Uint8Array(nx * ny)
   polygonSpans(
     [convexHull(corners)],

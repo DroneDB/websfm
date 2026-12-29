@@ -179,6 +179,41 @@ describe('the surveyed area', () => {
     expect(completeSurface(data, measured, grid, area(survey())).cut).toBe(cut)
   })
 
+  it('empties a lone clump in an empty corner of a site that lies askew', () => {
+    // A strip along the diagonal of its box, photographed from above it.
+    const pos = []
+    for (let x = 0; x <= 100; x += 0.25)
+      for (let y = Math.max(0, x - 8); y <= Math.min(100, x + 8); y += 0.25) pos.push(x, y, 0)
+    pos.push(86.5, 15.5, 0)
+    const { R, K } = survey()[0]
+    const cameras = Array.from({ length: 11 }, (_, i) => {
+      const C = [10 * i, 10 * i, 60]
+      return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K, width: 1000, height: 800 }
+    })
+    const a = surveyArea({
+      chunks: [Float64Array.from(pos)],
+      count: pos.length / 3,
+      core: { minX: 0, minY: 0, maxX: 100, maxY: 100 },
+      cameras,
+      toSfm: (p) => p,
+      views: 2,
+      side: 40,
+    })
+    const grid = { width: 100, height: 100, gsd: 1, originX: 0, originY: 100 }
+    const data = new Float32Array(100 * 100).fill(NaN),
+      measured = new Uint8Array(100 * 100)
+    for (let row = 0; row < 100; row++)
+      for (let col = 0; col < 100; col++) {
+        const x = col + 0.5,
+          y = 99.5 - row
+        const clump = row === 84 && col >= 85 && col <= 87
+        if (Math.abs(y - x) <= 8 || clump) measured[row * 100 + col] = 1
+        if (measured[row * 100 + col]) data[row * 100 + col] = 0
+      }
+    const done = completeSurface(data, measured, grid, a)
+    expect([done.cut, data[84 * 100 + 86]]).toEqual([3, NaN])
+  })
+
   it('holds no more while it fills than it is planned for', () => {
     // Four cells in five empty, and one gap large enough to be looked at for a level.
     const width = 400,

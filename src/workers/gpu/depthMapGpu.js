@@ -9,7 +9,7 @@
 // A/B the final cost against the CPU reference at the GPU's own (depth, normal).
 
 import { ensureDevice, lossDetail, lossDetailSoon } from './device.js'
-import { markSubmit, uploadProof, writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
+import { markedSubmit, uploadProof, writeBufferChunked, writeR8TextureLayerChunked } from './upload.js'
 import { gpuTimeOf, queueWait } from './queueWait.js'
 import { passTimer } from './gpuTiming.js'
 import { refineScale } from '../../core/dense/refineSchedule.js'
@@ -347,10 +347,11 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
   const toLayer = (array, plane, w, h, layer) => {
     const tex = held(plane, w, h)
     if (!tex) return marks.push(writeR8TextureLayerChunked(device, array, plane, w, h, layer))
-    const copy = device.createCommandEncoder()
-    copy.copyTextureToTexture({ texture: tex }, { texture: array, origin: [0, 0, layer] }, [w, h, 1])
-    marks.push(markSubmit(device))
-    device.queue.submit([copy.finish()])
+    marks.push(
+      markedSubmit(device, (encoder) =>
+        encoder.copyTextureToTexture({ texture: tex }, { texture: array, origin: [0, 0, layer] }, [w, h, 1]),
+      ),
+    )
   }
   srcList.forEach((s, layer) => toLayer(srcArrTex, s.gray, s.w, s.h, layer))
 
@@ -470,20 +471,21 @@ async function depthMapOnDevice(state, own, scopes, refGray, refW, refH, refK, s
         marks.push(writeBufferChunked(device, srcDepthBuf, held, 4 * l * layer))
         return
       }
-      const copy = device.createCommandEncoder()
-      for (let y = 0; y < rows; y++)
-        copy.copyBufferToBuffer(plane, 4 * y * rowPx, srcDepthBuf, 4 * (l * layer + y * maxW), 4 * rowPx)
-      marks.push(markSubmit(device))
-      device.queue.submit([copy.finish()])
+      const copy = (encoder) => {
+        for (let y = 0; y < rows; y++)
+          encoder.copyBufferToBuffer(plane, 4 * y * rowPx, srcDepthBuf, 4 * (l * layer + y * maxW), 4 * rowPx)
+      }
+      marks.push(markedSubmit(device, copy))
     })
-  device.queue.writeBuffer(paramsBuf, 0, pbuf)
+  // With a mark too: nothing that a band leaves behind says that it read them.
+  marks.push(writeBufferChunked(device, paramsBuf, pbuf))
 
   // ── Per-source pose storage buffer (array<Src>, 96 bytes each) ─────────────
   const sbuf = new ArrayBuffer(96 * nSrc)
   const sv = new DataView(sbuf)
   srcList.forEach((s, idx) => writeSrc(sv, idx * 96, s, clear[idx]))
   const srcBuf = own(device.createBuffer({ size: 96 * nSrc, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }))
-  device.queue.writeBuffer(srcBuf, 0, sbuf)
+  marks.push(writeBufferChunked(device, srcBuf, sbuf))
 
   // ── Control uniform (32 bytes), rewritten before each dispatch ─────────────
   const ctrlBuf = own(

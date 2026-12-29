@@ -14,44 +14,61 @@
 // waiting on Firefox's 100 ms onSubmittedWorkDone timer.
 //
 // Each slice is thereby work of its own for the driver, which can cancel it without a word
-// (workQueue.js) while what reads it still runs. So each submit here also writes a number into
-// a ring of marks, one for each device: a number that is used once, so that nothing an older
-// submit left can stand for it. Whoever reads an upload copies its marks into its own readback
-// and checks them there (`uploadProof`), until they were seen once.
+// (workQueue.js) while what reads it still runs. So each leaves a mark: a number that is used
+// once, so that nothing an older submit left can stand for it, in a ring of marks, one for each
+// device. Whoever reads an upload copies its marks into its own readback and checks them there
+// (`uploadProof`), until they were seen once.
+//
+// A mark must not arrive where its slice did not, and a write of the CPU promises nothing of the
+// kind. Dawn puts it straight into a buffer that is idle and that the computer can reach, in no
+// submit at all, and Chrome gives a larger one to the driver in a submit of its own. So a slice
+// and its number go as one write to a stage on the GPU, and one submit copies both on from there:
+// without the write the stage holds the number of an older slice, without the copy the ring does.
 //
 // Worker-only (touches WebGPU objects) — never import from core/*.
 
-import { UPLOAD_MARKS } from '../../core/vramPlan.js'
+import { GPU_UPLOAD_CHUNK_BYTES, UPLOAD_HEAD_BYTES, UPLOAD_MARKS } from '../../core/vramPlan.js'
 
-export const GPU_UPLOAD_CHUNK_BYTES = 4 * 2 ** 20
+export { GPU_UPLOAD_CHUNK_BYTES }
 
-const rings = new WeakMap() // GPUDevice → the buffer of its marks
+const devices = new WeakMap() // GPUDevice → its { ring, stage }, which are freed with it
 let marked = 0 // the submits marked so far: the last one's number
+let staged = null // the bytes of the stage as the CPU puts them together: the number, then the slice
 
-function ringOf(device) {
-  let ring = rings.get(device)
-  if (!ring) {
+function buffersOf(device) {
+  let buffers = devices.get(device)
+  if (!buffers) {
     const usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    rings.set(device, (ring = device.createBuffer({ size: UPLOAD_MARKS * 4, usage })))
+    const make = (size) => device.createBuffer({ size, usage })
+    buffers = { ring: make(UPLOAD_MARKS * 4), stage: make(UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES) }
+    devices.set(device, buffers)
   }
-  return ring
+  return buffers
 }
 
-/** Mark the next submit, which the write then belongs to. → its mark, { first, count } */
-export function markSubmit(device) {
+/**
+ * One submit with its mark: `encode(encoder, stage, at)` gives it the copies it is for. Of a slice
+ * of an upload they start at byte `at` of the buffer `stage`, where the `bytes` (a multiple of 4)
+ * are that `fill(target)` puts in. → its mark, { first, count }
+ */
+export function markedSubmit(device, encode, bytes = 0, fill = null) {
+  const { ring, stage } = buffersOf(device)
   const first = ++marked
-  device.queue.writeBuffer(ringOf(device), (first % UPLOAD_MARKS) * 4, new Uint32Array([first]))
+  staged ??= new Uint8Array(UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES)
+  new Uint32Array(staged.buffer, 0, 1)[0] = first
+  fill?.(staged.subarray(UPLOAD_HEAD_BYTES, UPLOAD_HEAD_BYTES + bytes))
+  device.queue.writeBuffer(stage, 0, staged, 0, bytes ? UPLOAD_HEAD_BYTES + bytes : 4)
+  const encoder = device.createCommandEncoder()
+  encode(encoder, stage, UPLOAD_HEAD_BYTES)
+  encoder.copyBufferToBuffer(stage, 0, ring, (first % UPLOAD_MARKS) * 4, 4)
+  device.queue.submit([encoder.finish()])
   return { first, count: 1 }
 }
 
-// The marks of `n` submits, each made by `submit(i)`.
-function markEach(device, n, submit) {
+// The marks of `n` submits, each made by `submit(i)` as above.
+function markEach(n, submit) {
   const mark = { first: marked + 1, count: 0 }
-  for (; mark.count < n; mark.count++) {
-    submit(mark.count)
-    markSubmit(device)
-    device.queue.submit([])
-  }
+  for (; mark.count < n; mark.count++) submit(mark.count)
   return mark
 }
 
@@ -70,11 +87,12 @@ export function uploadProof(device, marks) {
   return {
     bytes: words * 4,
     copy(encoder, to, at) {
+      const { ring } = buffersOf(device)
       for (const { mark, from } of parts)
         for (let k = 0; k < mark.count;) {
           const slot = (mark.first + k) % UPLOAD_MARKS
           const n = Math.min(mark.count - k, UPLOAD_MARKS - slot)
-          encoder.copyBufferToBuffer(ringOf(device), slot * 4, to, at + (from + k) * 4, n * 4)
+          encoder.copyBufferToBuffer(ring, slot * 4, to, at + (from + k) * 4, n * 4)
           k += n
         }
     },
@@ -96,24 +114,28 @@ function asBytes(data) {
 }
 
 /**
- * Copy `data` into `buffer` at `bufferOffset` in slices of at most `chunkBytes`,
- * submitting the queue after each slice so staging memory can be reclaimed on an idle
- * queue before the next slice is staged. → the mark of its submits, { first, count }
+ * Copy `data` into `buffer` at `bufferOffset` in slices of at most `chunkBytes` (up to
+ * GPU_UPLOAD_CHUNK_BYTES), submitting the queue after each slice so staging memory can be
+ * reclaimed on an idle queue before the next slice is staged. → the mark of its submits,
+ * { first, count }
  */
 export function writeBufferChunked(device, buffer, data, bufferOffset = 0, chunkBytes = GPU_UPLOAD_CHUNK_BYTES) {
   const bytes = asBytes(data)
-  // WebGPU requires writeBuffer byte offsets and sizes to be multiples of 4.
+  // WebGPU requires the byte offsets and sizes of a copy between buffers to be multiples of 4.
   const step = Math.max(4, Math.floor(chunkBytes / 4) * 4)
-  return markEach(device, Math.ceil(bytes.byteLength / step), (i) => {
+  return markEach(Math.ceil(bytes.byteLength / step), (i) => {
     const off = i * step
-    const len = Math.min(step, bytes.byteLength - off)
-    if (len % 4 === 0) {
-      device.queue.writeBuffer(buffer, bufferOffset + off, bytes, off, len)
-    } else {
-      const tail = new Uint8Array(Math.ceil(len / 4) * 4)
-      tail.set(bytes.subarray(off, off + len))
-      device.queue.writeBuffer(buffer, bufferOffset + off, tail, 0, tail.byteLength)
-    }
+    const part = bytes.subarray(off, off + step)
+    const size = Math.ceil(part.byteLength / 4) * 4
+    markedSubmit(
+      device,
+      (encoder, stage, at) => encoder.copyBufferToBuffer(stage, at, buffer, bufferOffset + off, size),
+      size,
+      (target) => {
+        target.set(part)
+        target.fill(0, part.byteLength)
+      },
+    )
   })
 }
 
@@ -131,15 +153,24 @@ export function writeR8TextureLayerChunked(
   chunkBytes = GPU_UPLOAD_CHUNK_BYTES,
 ) {
   const bytes = asBytes(data)
-  const rowsPerBand = Math.max(1, Math.floor(chunkBytes / w))
-  return markEach(device, w > 0 && h > 0 ? Math.ceil(h / rowsPerBand) : 0, (i) => {
+  const bytesPerRow = Math.ceil(w / 256) * 256 // as WebGPU asks of a copy to a texture
+  const rowsPerBand = Math.max(1, Math.floor(chunkBytes / bytesPerRow))
+  return markEach(w > 0 && h > 0 ? Math.ceil(h / rowsPerBand) : 0, (i) => {
     const y = i * rowsPerBand
     const rows = Math.min(rowsPerBand, h - y)
-    device.queue.writeTexture(
-      { texture, origin: [0, y, layer] },
-      bytes,
-      { offset: y * w, bytesPerRow: w, rowsPerImage: rows },
-      { width: w, height: rows, depthOrArrayLayers: 1 },
+    markedSubmit(
+      device,
+      (encoder, stage, offset) =>
+        encoder.copyBufferToTexture({ buffer: stage, offset, bytesPerRow }, { texture, origin: [0, y, layer] }, [
+          w,
+          rows,
+          1,
+        ]),
+      rows * bytesPerRow,
+      (target) => {
+        for (let row = 0; row < rows; row++)
+          target.set(bytes.subarray((y + row) * w, (y + row + 1) * w), row * bytesPerRow)
+      },
     )
   })
 }

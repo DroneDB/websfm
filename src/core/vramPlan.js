@@ -71,6 +71,18 @@ export function limitAfterLoss(loss) {
   return next === 'device' ? vramBytes : null
 }
 
+// ── Uploads of every step (workers/gpu/upload.js) ───────────────────────────
+
+// The most that one submit uploads.
+export const GPU_UPLOAD_CHUNK_BYTES = 4 * 2 ** 20
+// The room of its number before it, a multiple of what every GPU wants a copy to start at.
+export const UPLOAD_HEAD_BYTES = 512
+// The uploads whose marks a device keeps, 4 B each. A mark is read by the first work that reads
+// its upload, so it must outlast what is uploaded until then: at 4 MiB an upload, 32 GiB.
+export const UPLOAD_MARKS = 2 ** 13
+/** What a device that got an upload holds for them: the marks, and the stage of one submit. */
+export const UPLOAD_DEVICE_BYTES = 4 * UPLOAD_MARKS + UPLOAD_HEAD_BYTES + GPU_UPLOAD_CHUNK_BYTES
+
 // ── Depth maps (workers/gpu/depthMapGpu.js depthMapOnDevice) ────────────────
 
 // Tile sides tried below a run's own, in working pixels.
@@ -80,10 +92,6 @@ const DEPTH_MAX_SOURCES = 16
 // The bands whose marks a call keeps (depthMapGpu.js), 4 B each and again for the readback: at
 // 30 ms a band, eight minutes of work.
 export const DEPTH_BAND_MARKS = 2 ** 14
-// The uploads whose marks a device keeps (workers/gpu/upload.js), 4 B each. A mark is read by the
-// first work that reads its upload, so it must outlast what is uploaded until then: at 4 MiB an
-// upload, 32 GiB.
-export const UPLOAD_MARKS = 2 ** 13
 
 const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, width, height), 0)
 
@@ -93,7 +101,7 @@ const longest = (sizes) => sizes.reduce((m, { width, height }) => Math.max(m, wi
  * and its texel (45 B), 4 B for the view prior (`acmh`), 12 B for normals to start from
  * (`normals`) and 16 B for the planar prior (`prior`); a pixel of a layer: a source's texel
  * and mask (2 B) and, in the geometric pass (`geom`), its depth (4 B). Beside them, the marks
- * of the bands and of the uploads.
+ * of the bands and what the uploads take.
  */
 export function depthCallBytes({ pixels, layerPixels, sources, acmh, normals, prior, geom }) {
   const n = Math.min(DEPTH_MAX_SOURCES, Math.max(1, sources))
@@ -105,7 +113,7 @@ export function depthCallBytes({ pixels, layerPixels, sources, acmh, normals, pr
       layerPixels * n * 2 +
       depths +
       8 * DEPTH_BAND_MARKS +
-      4 * UPLOAD_MARKS,
+      UPLOAD_DEVICE_BYTES,
     bufferBytes: largest,
     bindingBytes: largest,
   }
@@ -200,8 +208,8 @@ export function planMatchVram({ keypoints, dim, packed, cacheBytes, limits }) {
     items: caches,
     limits,
     need: (_, cache) => ({
-      // Row and column results, the column partials, and one pair's readback.
-      bytes: Math.max(cache, 2 * (side + 4 * k)) + 2 * record + partials + 2 * record,
+      // Row and column results, the column partials, one pair's readback, and the uploads.
+      bytes: Math.max(cache, 2 * (side + 4 * k)) + 2 * record + partials + 2 * record + UPLOAD_DEVICE_BYTES,
       bufferBytes: Math.max(side, record),
       bindingBytes: Math.max(side, record),
     }),
@@ -213,7 +221,7 @@ export function planMatchVram({ keypoints, dim, packed, cacheBytes, limits }) {
 /**
  * How many workers may hold a copy of the mesh on the GPU for the z-buffers: at most
  * `copies`. A copy is the vertices and triangles (12 B each) with a z-buffer of
- * `bufferSide`² (colour, depth and readback, 4 B each). The z-buffer's size is part of the
+ * `bufferSide`² (colour, depth and readback, 4 B each) and what the uploads take. The z-buffer's size is part of the
  * result, so there is no smaller tile to take.
  */
 export function planTextureVram({ vertices, faces, bufferSide, copies, limits }) {
@@ -222,6 +230,9 @@ export function planTextureVram({ vertices, faces, bufferSide, copies, limits })
   return planVram({
     items: Array.from({ length: Math.max(1, copies) }, (_, i) => Math.max(1, copies) - i),
     limits: { vramBytes: limits?.vramBytes, bufferBytes: limits?.bufferBytes },
-    need: (_, n) => ({ bytes: n * (12 * vertices + 12 * faces + 12 * grid), bufferBytes: largest }),
+    need: (_, n) => ({
+      bytes: n * (12 * vertices + 12 * faces + 12 * grid + UPLOAD_DEVICE_BYTES),
+      bufferBytes: largest,
+    }),
   })
 }

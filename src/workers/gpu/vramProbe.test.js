@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { probeVram } from './vramProbe.js'
-import { UPLOAD_MARKS } from '../../core/vramPlan.js'
+import { UPLOAD_DEVICE_BYTES } from '../../core/vramPlan.js'
 
 const MiB = 2 ** 20
 const GiB = 2 ** 30
@@ -61,7 +61,7 @@ function fakeGpu({ cardBytes, bps, waitMs = 0.2, refuses = false, idleRounds = 0
 const measure = async (gpu, ceilingBytes = 8 * GiB) => {
   const fake = fakeGpu(gpu)
   const measured = await probeVram(fake.device, { ceilingBytes, limitMs: 10_000 })
-  expect(fake.held).toBeLessThanOrEqual(4 * UPLOAD_MARKS) // the step finds the card empty, but for the marks
+  expect(fake.held).toBeLessThanOrEqual(UPLOAD_DEVICE_BYTES) // the step finds the card empty, but for these
   return { ...measured, most: fake.most }
 }
 
@@ -92,7 +92,7 @@ describe('probeVram', () => {
   it('takes no more than the ceiling', async () => {
     // The pieces, the target of the copies and the buffer read back.
     expect((await measure({ ...card, cardBytes: 96 * GiB }, 2 * GiB)).most).toBeLessThanOrEqual(
-      2 * GiB + 80 * MiB + 4 * UPLOAD_MARKS,
+      2 * GiB + 80 * MiB + UPLOAD_DEVICE_BYTES,
     )
   })
 

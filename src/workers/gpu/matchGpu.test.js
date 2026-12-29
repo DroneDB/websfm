@@ -1,20 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { GPU_UPLOAD_CHUNK_BYTES } from './upload.js'
+import { fakeWrites } from './fakeWrites.testutil.js'
 import { indexPairs } from '../../core/features/descriptorCache.js'
 
 // A fake WebGPU device that models the FIFO queue and BAR1 staging reclamation:
 //   • writeBuffer stages `size` bytes into `liveStaging`;
-//   • submit([]) while no compute pass is running immediately finishes DMA and frees
-//     liveStaging (an idle queue);
+//   • a submit without a compute pass while none is running immediately finishes DMA and
+//     frees liveStaging (an idle queue);
 //   • submit([cmd]) with a compute pass keeps the pass and any later writeBuffer staging
 //     pinned until the caller advances the GPU clock (`stepGpu()`), matching how wgpu
 //     holds staging buffers behind an in-flight compute dispatch;
 //   • a dispatch writes the number of its call into its records, which is all of the kernel
 //     that is played: every record says best 0, scores 0 (match.wgsl `proven`);
-//   • what was written since the last submit belongs to the next one, as in a browser;
-//   • `drop(n)`: the next n submits with work are answered, and nothing of them is done;
-//     `dropUploads(n)`: the same for the next n without work.
-function createFakeDevice() {
+//   • `shared`: the memory (fakeWrites.testutil.js);
+//   • `drop(n)`: the next n submits with a pass are answered, and nothing of them is done;
+//     `dropUpload(n)`: the same for the one without a pass that comes after n more.
+function createFakeDevice({ shared = true } = {}) {
   const queueWork = [] // pending compute batches, each with release callbacks
   let liveStaging = 0
   let peakStaging = 0
@@ -22,8 +23,8 @@ function createFakeDevice() {
   let destroyed = 0
   const errors = [] // what the next error scopes answer, in order
   let dropped = 0,
-    droppedUploads = 0
-  let writes = [] // of the next submit: the parameters and the marks of uploads
+    droppedUpload = -1
+  const writes = fakeWrites({ shared, submit: (work) => void (droppedUpload-- !== 0 && work()) })
   const submits = [] // the multiply-adds of each submit with work
 
   // The records of one dispatch.
@@ -86,37 +87,45 @@ function createFakeDevice() {
       let hasCompute = false
       let pipeline, bound
       const work = [] // what the submit does, in order
+      const uses = []
       return {
         beginComputePass: () => ({
           setPipeline: (p) => (pipeline = p.entryPoint),
-          setBindGroup: (_, b) => (bound = b),
+          setBindGroup: (_, b) => {
+            bound = b
+            for (const { buffer } of b.values()) uses.push(buffer)
+          },
           dispatchWorkgroups: () => {
             hasCompute = true
             work.push(compute.bind(null, pipeline, bound))
           },
           end: () => {},
         }),
-        copyBufferToBuffer: (from, at, to, there, n) =>
-          work.push(() => new Uint8Array(to.backing).set(new Uint8Array(from.backing, at, n), there) ?? 0),
-        finish: () => ({ hasCompute, work }),
+        copyBufferToBuffer: (from, at, to, there, n) => {
+          uses.push(from, to)
+          work.push(() => new Uint8Array(to.backing).set(new Uint8Array(from.backing, at, n), there) ?? 0)
+        },
+        finish: () => ({ hasCompute, work, uses }),
       }
     },
     queue: {
-      writeBuffer: (buf, off, data, dataOff = 0, size) => {
-        const len = size ?? data.byteLength - dataOff
-        if (!(buf.usage & GPUBufferUsage.STORAGE))
-          writes.push(() => new Uint8Array(buf.backing).set(new Uint8Array(data.buffer ?? data), off))
-        bumpStaging(len)
+      writeBuffer: (buf, off, data, dataOff = 0, size = data.byteLength - dataOff) => {
+        const bytes = new Uint8Array(data.buffer ?? data, (data.byteOffset ?? 0) + dataOff, size)
+        writes.write(buf, () => new Uint8Array(buf.backing).set(bytes, off))
+        bumpStaging(size)
       },
       submit: (cmds) => {
-        const hasCompute = cmds.some((c) => c?.hasCompute)
-        const cancelled = hasCompute ? dropped > 0 && dropped-- : droppedUploads > 0 && droppedUploads--
-        if (!cancelled) for (const write of writes) write()
-        writes = []
+        const hasCompute = cmds.some((c) => c.hasCompute)
+        const cancelled = hasCompute ? dropped > 0 && dropped-- : droppedUpload-- === 0
+        if (hasCompute || queueWork.length) writes.use(cmds.flatMap((c) => c.uses))
+        const run = () => cmds.flatMap((c) => c.work).reduce((sum, w) => sum + w(), 0)
         if (hasCompute) {
           queueWork.push({ waiters: [] })
-          if (!cancelled) submits.push(cmds.flatMap((c) => c.work).reduce((sum, w) => sum + w(), 0))
-        } else if (queueWork.length === 0) {
+          if (!cancelled) submits.push(run())
+          return
+        }
+        if (!cancelled) run()
+        if (queueWork.length === 0) {
           // Idle queue: DMA finishes before the next upload slice arrives.
           liveStaging = 0
         }
@@ -136,11 +145,14 @@ function createFakeDevice() {
     // onSubmittedWorkDone waiters.
     stepGpu: (n = Infinity) => {
       const batch = queueWork.splice(0, n)
-      if (!queueWork.length) liveStaging = 0
+      if (!queueWork.length) {
+        liveStaging = 0
+        writes.idle()
+      }
       for (const item of batch) for (const w of item.waiters) w()
     },
     drop: (n) => (dropped = n),
-    dropUploads: (n) => (droppedUploads = n),
+    dropUpload: (n) => (droppedUpload = n),
     submits,
     hasPendingGpuWork: () => queueWork.length > 0,
     stats: () => ({ liveStaging, peakStaging, waitCalls, destroyed, inQueue: queueWork.length }),
@@ -525,22 +537,22 @@ describe('matchGpu BAR1 staging discipline', () => {
   })
 
   it.each([
-    ['descriptors', 0],
-    ['norms', 1],
-  ])('takes no answer of a call that read %s which never arrived, and gets them again', async (_, before) => {
+    ['descriptors', true, 0],
+    ['norms', true, 1],
+    ['descriptors', false, 0],
+    ['copied descriptors', false, 1],
+    ['norms', false, 2],
+    ['copied norms', false, 3],
+  ])('takes no answer of a call that read %s which never arrived: memory shared %s', async (_, shared, before) => {
+    fakeDevice = createFakeDevice({ shared })
     await beginGpuMatchRun({ runId: 'r-suspect', cacheBudgetBytes: 128 * 2 ** 20 })
     const small = () => new Uint8Array(200 * 128)
     await pairOf('r-suspect', 'a', 'b', small(), small())
     const send = (idA, idB, descA, descB) =>
       matchDescriptorsGpu({ runId: 'r-suspect', idA, idB, descA, descB, dim: 128, ratioThreshold: 0.8 })
-    // Of the submits only one upload of `c` is lost: the work of both calls runs, on zeros. The
-    // second call reads `c` from the cache.
-    const { submit } = fakeDevice.queue
-    let uploads = 0
-    fakeDevice.queue.submit = (cmds) => {
-      if (!cmds.length && uploads++ === before) fakeDevice.dropUploads(1)
-      submit(cmds)
-    }
+    // Of the submits only one of the uploads of `c` is lost: the work of both calls runs, on
+    // zeros. The second call reads `c` from the cache.
+    fakeDevice.dropUpload(before)
     const answers = await pumpUntilDone(Promise.all([send('a', 'c', null, small()), send('b', 'c', null, null)]))
     expect(answers).toEqual([
       expect.objectContaining({ nA: 200, unproven: true }),

@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fakeWrites } from './fakeWrites.testutil.js'
 
 // A device that plays what a view leaves behind: its colours are all the number of the view,
-// and what one submit does, the writes before it included, is done together or (`cancel(n)`:
-// the submit after n more) not at all. A new buffer has the bytes of a destroyed one of its size.
-function fakeDevice() {
+// and what one submit does is done together or (`cancel(n)`: the submit after n more) not at all.
+// `shared`: the memory (fakeWrites.testutil.js); nothing is under way when the CPU writes, as each
+// view is waited for. A new buffer has the bytes of a destroyed one of its size.
+function fakeDevice(shared = true) {
   let cancelled = null
   const free = new Map() // size → the bytes of the destroyed buffers, the first one first
-  let writes = []
+  const submit = (list) => {
+    if (cancelled !== null && cancelled-- === 0) return void (cancelled = null)
+    for (const work of list.flat()) work()
+  }
+  const writes = fakeWrites({ shared, submit: (work) => submit([work]) })
   const buffer = ({ size }) => ({
     bytes: free.get(size)?.shift() ?? new ArrayBuffer(size),
     async mapAsync() {},
@@ -40,14 +46,11 @@ function fakeDevice() {
       }
     },
     queue: {
-      writeBuffer: (to, at, data) =>
-        writes.push(() => new Uint8Array(to.bytes).set(new Uint8Array(data.buffer ?? data), at)),
-      submit: (list) => {
-        const all = [...writes, ...list.flat()]
-        writes = []
-        if (cancelled !== null && cancelled-- === 0) return void (cancelled = null)
-        for (const work of all) work()
+      writeBuffer: (to, at, data, from = 0, size = data.byteLength - from) => {
+        const bytes = new Uint8Array(data.buffer ?? data, (data.byteOffset ?? 0) + from, size)
+        writes.write(to, () => new Uint8Array(to.bytes).set(bytes, at))
       },
+      submit,
     },
   }
 }
@@ -92,8 +95,16 @@ describe('the z-buffers of a mesh on the GPU', () => {
     await expect(next.view()).rejects.toThrow(/left out a view/)
   })
 
-  it.each([0, 1])('gives no view of a mesh of which upload %i was left out', async (upload) => {
-    device.cancel(upload)
+  it.each([
+    [true, 0],
+    [true, 1],
+    [false, 0],
+    [false, 1],
+    [false, 2],
+    [false, 3],
+  ])('gives no view of a mesh whose upload was left out: memory shared %s, submit %i', async (shared, submit) => {
+    device = fakeDevice(shared)
+    device.cancel(submit)
     const { view } = await mesh()
     await expect(view()).rejects.toThrow(/left out a view/)
     await expect(view()).rejects.toThrow(/left out a view/)

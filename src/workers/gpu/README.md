@@ -20,9 +20,16 @@ everything here touches
 - A driver can cancel queued work without an error (`workQueue.js` names one that does after
   20 s), so results show that they were computed: a number of the call in every record of the
   matcher, of each band of a depth map, and of each view of the texture. An upload is such work
-  too: each writes a mark (`upload.js`), which the first pair, map or view that reads the upload
-  checks. No number is used twice, as a new buffer can hold what an old one left. The matcher gives the
-  GPU at most 5 s of work ahead, in pieces of 0.2 s, and one piece at a time after a loss. That
+  too: each leaves a mark (`upload.js`), which the first pair, map or view that reads the upload
+  checks. No number is used twice, as a new buffer can hold what an old one left.
+- **A write of the CPU proves no work of the GPU.** Dawn puts a `writeBuffer` straight into an idle
+  buffer that the computer can reach, in no submit, and Chrome hands a write of 64 KiB and more to
+  the driver in a submit of its own, so neither what is submitted before nor after it says that it
+  arrived. A mark is therefore copied by the same commands as what it stands for: `markedSubmit` is the one
+  way to upload or to copy a plane, and a buffer written without it (a band's control block, a
+  pair's parameters, a view's uniforms) carries its number inside, which its own work copies out.
+- The matcher gives the GPU 5 s of work ahead at most, in pieces of 0.2 s, by the speed that its
+  answers show, and one piece at a time after a loss; a GPU that gets slower than that takes longer. That
   protects the computer too: a driver resets a GPU that was flooded, and a failed reset can hang
   the machine. So the marks are proven with a fake device only: never provoke this on a real one.
 - **Two kernels, one algorithm.** `patchmatch.wgsl` and

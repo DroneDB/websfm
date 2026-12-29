@@ -316,37 +316,43 @@ describe('generateMesh in tiles', () => {
   it.each([
     ['a depth set by hand', { depth: 7 }],
     ['Auto with a vertical', { planDepth: 7, up: [0, 0, 1] }],
-  ])('matches the one-piece mesh where holes cross the seams, at %s', (_name, settings) => {
-    // A terrain with three holes in the samples, as dense input.
-    let s = 11
-    const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
-    const pos = [],
-      nrm = []
-    while (pos.length < 3 * 20000) {
-      const x = rnd() * 40,
-        y = rnd() * 30
-      if ((x - 13) ** 2 + (y - 15) ** 2 < 9 || (x - 27) ** 2 + (y - 9) ** 2 < 6 || (x - 20) ** 2 + (y - 22) ** 2 < 8)
-        continue
-      const gx = (2 / 6) * Math.cos(x / 6) * Math.cos(y / 8),
-        gy = (-2 / 8) * Math.sin(x / 6) * Math.sin(y / 8)
-      const m = Math.hypot(gx, gy, 1)
-      pos.push(x, y, 2 * Math.sin(x / 6) * Math.cos(y / 8))
-      nrm.push(-gx / m, -gy / m, 1 / m)
-    }
-    const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
-    const base = { ...settings, colorize: false }
-    const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
-    // The outline of the kept ground is the same in two tiles where each sees the points
-    // twice its closing (12 leaves) past its core, and a cell of it.
-    expect(prepareMesh(dense, { ...base, ...tiles }).tiling.overlap).toBeGreaterThanOrEqual(settings.up ? 26 : 12)
-    const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
-    const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
-    const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
-    expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
-    expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)
-    expect(Math.abs(tiled.count - whole.count) / whole.count).toBeLessThan(0.01)
-    // Open edges: the surface's own borders (the holes, the scene's edge) in both; the
-    // tiles add some where a hole crosses a seam (measured 774 vs 692, 4 tiles).
-    expect(o2 - o1).toBeLessThan(0.15 * o1)
-  })
+  ])(
+    'matches the one-piece mesh where holes cross the seams, at %s',
+    (_name, settings) => {
+      // A terrain with three holes in the samples, as dense input.
+      let s = 11
+      const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 2 ** 32
+      const pos = [],
+        nrm = []
+      while (pos.length < 3 * 20000) {
+        const x = rnd() * 40,
+          y = rnd() * 30
+        if ((x - 13) ** 2 + (y - 15) ** 2 < 9 || (x - 27) ** 2 + (y - 9) ** 2 < 6 || (x - 20) ** 2 + (y - 22) ** 2 < 8)
+          continue
+        const gx = (2 / 6) * Math.cos(x / 6) * Math.cos(y / 8),
+          gy = (-2 / 8) * Math.sin(x / 6) * Math.sin(y / 8)
+        const m = Math.hypot(gx, gy, 1)
+        pos.push(x, y, 2 * Math.sin(x / 6) * Math.cos(y / 8))
+        nrm.push(-gx / m, -gy / m, 1 / m)
+      }
+      const dense = { count: pos.length / 3, pos: Float32Array.from(pos), nrm: Float32Array.from(nrm) }
+      const base = { ...settings, colorize: false }
+      const tiles = { oneSolveBytes: 1, tileHeapBytes: 100e6, tileMinCoreOverlaps: 1 }
+      // The outline of the kept ground is the same in two tiles where each sees the points
+      // twice its closing (12 leaves) past its core, and a cell of it.
+      expect(prepareMesh(dense, { ...base, ...tiles }).tiling.overlap).toBeGreaterThanOrEqual(settings.up ? 26 : 12)
+      const whole = generateMesh(dense, poissonFn, { ...base, tiles: 'off' })
+      const tiled = generateMesh(dense, poissonFn, { ...base, ...tiles })
+      const [o1, o2] = [openEdges(whole.idx), openEdges(tiled.idx)]
+      expect(tiled.summary.tiles.count).toBeGreaterThanOrEqual(4)
+      expect(tiled.summary.stats.holesFilled).toBe(whole.summary.stats.holesFilled)
+      expect(Math.abs(tiled.count - whole.count) / whole.count).toBeLessThan(0.01)
+      // Open edges: the surface's own borders (the holes, the scene's edge) in both; the
+      // tiles add some where a hole crosses a seam (measured 774 vs 692, 4 tiles).
+      expect(o2 - o1).toBeLessThan(0.15 * o1)
+      // Tiles that overlap by twice the outline's closing are each most of this small scene:
+      // five solves of it, which pass the default limit beside the other test files.
+    },
+    120_000,
+  )
 })

@@ -118,4 +118,18 @@ describe('the surveyed area', () => {
     expect(done.filled).toBeGreaterThanOrEqual(400)
     expect(done.cut).toBe(1)
   })
+
+  it('fills only inside a Region', () => {
+    const grid = { width: 100, height: 60, gsd: 1, originX: 0, originY: 60 }
+    const data = new Float32Array(100 * 60)
+    const at = (x, y) => Math.floor(59.5 - y) * 100 + Math.floor(x)
+    for (const [x, y] of [
+      [45, 30],
+      [55, 30],
+    ])
+      data[at(x, y)] = NaN
+    const measured = new Uint8Array(100 * 60).fill(1)
+    completeSurface(data, measured, grid, area(survey()), { inRegion: (P) => P[0] < 50, toSfm: (p) => p })
+    expect([data[at(45, 30)], Number.isNaN(data[at(55, 30)])]).toEqual([0, true])
+  })
 })

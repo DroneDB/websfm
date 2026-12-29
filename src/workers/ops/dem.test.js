@@ -127,10 +127,11 @@ describe('a DEM in blocks on several workers', () => {
 })
 
 describe('a DSM over its surveyed area', () => {
-  // The terrain with no point in a stretch of it, under nadir cameras.
+  // The terrain with a hole in it, under nadir cameras.
   const holed = () => {
     const pos = terrain()
-    for (let i = 0; i < n; i++) if (pos[3 * i] > 45 && pos[3 * i] < 55) pos[3 * i] -= 30
+    for (let i = 0; i < n; i++)
+      if (pos[3 * i] > 45 && pos[3 * i] < 55 && pos[3 * i + 1] > 2 && pos[3 * i + 1] < 4) pos[3 * i] -= 30
     return pos
   }
   const R = [
@@ -143,9 +144,9 @@ describe('a DSM over its surveyed area', () => {
     const C = [10 * i, 3, 100]
     return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])), K }
   })
-  const run = async (settings) => {
+  const run = async (settings, more = {}) => {
     const res = await workerOps().generateDem(
-      [{ ...input(holed(), { fillArea: true, aggregate: 'surface', ...settings }), cameras }],
+      [{ ...input(holed(), { fillArea: true, aggregate: 'surface', ...settings }), cameras, ...more }],
       { emit },
     )
     const col = Math.floor((50 - res.originX) / res.gsd),
@@ -161,6 +162,12 @@ describe('a DSM over its surveyed area', () => {
       expect([Number.isFinite(z), support], `gsd ${gsd}`).toEqual([true, 0])
     }
   }, 120_000)
+
+  it('fills only the enclosed gaps of an imported cloud, which no photo surveys', async () => {
+    const { res, z } = await run({ gsd: 0.5 }, { imported: true })
+    expect([res.areaFilled ?? 0, Number.isFinite(z)]).toEqual([0, true])
+    expect(res.holesFilled).toBeGreaterThan(0)
+  })
 
   it('leaves a grid of one class as its points give it', async () => {
     const { res, z } = await run({ gsd: 0.5, points: 'ground' })

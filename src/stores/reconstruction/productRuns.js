@@ -5,6 +5,7 @@ import {
   stageDemPoints,
   demBlockBytes,
   demHalo,
+  demAggregate,
   coreExtent,
   DEM_STAGE_BYTES_PER_POINT,
   DEM_BIN_BYTES_PER_POINT,
@@ -350,12 +351,15 @@ export function createProductRuns({
       if (!own) step.reserve(Math.min(src.count, fromOctree ? maxPoints : Infinity) * DEM_STAGE_BYTES_PER_POINT)
       if (fromOctree) {
         // From the octree (core/lod): down to half the cell size when one is set (finer
-        // levels add nothing to a cell), within maxPoints (demStagePlan), the ground
+        // levels add nothing to a median), within maxPoints (demStagePlan), the ground
         // class for a DTM, the region as the read box. The cell size
         // is in the output frame's units and the octree in the model's: a georeferenced
         // 10 m DEM of a TMA block (scale 3,339 m a unit) read 8,270 of 60 M points.
         const unitsPerModel = frameSpec?.scale > 0 ? frameSpec.scale : 1
-        const minSpacing = settings.gsd > 0 ? settings.gsd / 2 / unitsPerModel : 0
+        // The top surface is a share of a cell's points: it reads every level the budget
+        // holds, and then gives what the points in memory give, bit for bit.
+        const minSpacing =
+          settings.gsd > 0 && demAggregate(settings) !== 'surface' ? settings.gsd / 2 / unitsPerModel : 0
         const { cloud: flat, plan } = await extractCloudPoints(
           src,
           {

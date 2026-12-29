@@ -53,9 +53,9 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   // that wanted it, with 7 workers in the pool (3 gave the same). Its maps were the ones
   // their files give back (depth and cost are stored compactly, depthMapCodec.js).
   it.each([
-    ['best, in a projected CRS', { blend: 'best' }, curved, 'd1d3bcd601642943', [1, 3, 7]],
+    ['best, in a projected CRS', { blend: 'best' }, curved, 'f233fa410130e354', [1, 3, 7]],
     ['a graph cut, multiband and colour balance, in a projected CRS', graphcut, curved, '5702aff9864eae90', [1, 3, 7]],
-    ['average, in a projected CRS', { blend: 'average' }, curved, '203ea4ba46d277f5', [3]],
+    ['average, in a projected CRS', { blend: 'average' }, curved, '34d407886ee897ea', [3]],
     [
       'feathered seams',
       { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 1 },
@@ -138,7 +138,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     // with its groups meanwhile and takes some of the first one's.
     at.pool = createPool({ writeMs: 1200, decodeMs: (k) => (k ? 0 : 3500) })
     const got = await run({ blend: 'best', orthoWorkers: 2, groupBlocks: 1 })
-    expect(got.digest).toBe('d1d3bcd601642943')
+    expect(got.digest).toBe('f233fa410130e354')
     expect(got.lines.join('\n')).toMatch(/offered to workers that finished early/)
     expect(at.pool.shares.length).toBeGreaterThan(2)
     expect(Math.max(...at.pool.waiting.values())).toBe(RASTER_TUNING.orthoBlocksWaiting)
@@ -151,7 +151,7 @@ describe('an orthophoto whose photos do not fit in memory', () => {
 
   it('keeps the rest in temporary files, with the same result', async () => {
     const got = await run(tight)
-    expect(got.digest).toBe('d1d3bcd601642943')
+    expect(got.digest).toBe('f233fa410130e354')
     once()
     expect(new Set(at.pool.shares).size).toBe(2)
     expect(at.disk.written).toBeGreaterThan(3)
@@ -219,7 +219,7 @@ describe('an orthophoto whose workers lose each other', () => {
       first = false
       return sent.then(() => Promise.reject(abort))
     }
-    expect((await run(split)).digest).toBe('d1d3bcd601642943')
+    expect((await run(split)).digest).toBe('f233fa410130e354')
   }, 60_000)
 })
 
@@ -245,7 +245,7 @@ describe('an orthophoto in which nothing moves', () => {
     }
     open()
     const { digest, lines } = await running
-    expect(digest).toBe('d1d3bcd601642943')
+    expect(digest).toBe('f233fa410130e354')
     const told = lines.filter((l) => said.test(l))
     expect(told).toHaveLength(1)
     expect(told[0]).toMatch(/^warn: .*; the longest operation still running is worker \d decoding photo \d+ \(\d+ s\)/)

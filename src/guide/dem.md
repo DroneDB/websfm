@@ -76,8 +76,8 @@ a grid of classes take the median for Top surface.
 
 ## Fill the surveyed area
 <!-- param: fillArea default: Auto -->
-For a DSM: fills every gap inside the area the photos survey, from the lower heights around
-it, so a gap between crowns shows the ground rather than a slope.
+For a DSM: fills every gap inside the area the photos survey, from the heights around it: a
+slope goes on across the gap, and between crowns and ground it takes the ground.
 **Auto** is on, and off for an object capture. The area lies inside the outline of the
 points, seen from above by enough photos; what was measured in the dense core stays. A
 large level gap, such as a pond, is filled from its shore. Without cameras, only enclosed
@@ -255,7 +255,8 @@ frame.
 The dense heights are binned into a grid, at Auto about one point per cell. A cell of a
 DSM takes the median of its highest group of heights (split at gaps of two cells), then
 cells seen through and small patches of wrong points in the air are repaired. Gaps are
-filled by Shepard's inverse-distance weighting; the gaps of the surveyed area take the
-inverse-distance mean of the first height in eight directions, then smoothing; with Fill
+filled by Shepard's inverse-distance weighting; a gap of the surveyed area takes the plane
+through the first heights in eight directions, or, where they are two surfaces, a low one of
+them, then smoothing; with Fill
 enclosed gaps, nodata not connected to the border is filled by pull–push interpolation
 (Gortler et al.).

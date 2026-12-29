@@ -18,7 +18,7 @@ import { sharedArray, isSharedArray } from '../bigArray.js'
 import { userError } from '../i18n/msg.js'
 import { memoryRefusal } from '../memLedger.js'
 import { surfaceCells, takeSurface, repairSurface, SURFACE_REACH, SURFACE_REPAIR_BYTES_PER_CELL } from './demSurface.js'
-import { completeSurface, AREA_BYTES_PER_CELL, FILL_BYTES_PER_EMPTY_CELL } from './demArea.js'
+import { completeSurface, clipRegion, AREA_BYTES_PER_CELL, FILL_BYTES_PER_EMPTY_CELL } from './demArea.js'
 
 // Grid coordinates for a cell centre: pixel (col,row) → frame (x,y).
 export function cellCenter(grid, col, row) {
@@ -545,7 +545,8 @@ export function demGeometry(allPoints, opts = {}) {
 //           mask:Uint8Array (1=has data, incl. filled), support:Uint8Array (255 = a
 //           cell points landed in, 0 = filled by interpolation or empty), zMin, zMax,
 //           count, filled, holesFilled (of `filled`, the cells `fillHoles` interpolated),
-//           areaFilled (of `filled`, the gaps of the surveyed area), cut (measured cells
+//           areaFilled (of `filled`, the gaps of the surveyed area), areaBetween (of
+//           those, the cells filled as between two surfaces), cut (measured cells
 //           in small islands outside the area and the dense core, left out),
 //           aggregate (the one used: a median past the budget becomes the mean) }.
 //     fillHoles  — after the radius fill, also interpolate every enclosed nodata
@@ -584,6 +585,7 @@ export function rasterizeDem(allPoints, opts = {}) {
   for (let i = 0; i < cells; i++) if (support[i]) support[i] = 255
   let filled = radiusFilled
   let areaFilled = 0,
+    areaBetween = 0,
     holesFilled = 0,
     cut = 0
   if (area) {
@@ -593,8 +595,10 @@ export function rasterizeDem(allPoints, opts = {}) {
       inRegion: opts.inRegion,
       toSfm: opts.toSfm,
       keep: opts.keepAll,
+      onProgress: opts.onProgress,
     })
     areaFilled = done.filled
+    areaBetween = done.between
     cut = done.cut
   } else if (fillHoles) holesFilled = fillEnclosedGaps(data, width, height)
   filled += areaFilled + holesFilled
@@ -635,6 +639,7 @@ export function rasterizeDem(allPoints, opts = {}) {
     filled,
     holesFilled,
     areaFilled,
+    areaBetween,
     cut,
     aggregate,
   }
@@ -1032,20 +1037,12 @@ export function fillNodata(data, measured, width, height, radius, method = 'idw'
 export function fillArea(data, measured, grid, area, { fillMethod = 'idw', fillRadius = 2, ...options } = {}) {
   const done = completeSurface(data, measured, grid, area, { ...options, speckle: fillRadius })
   if (fillMethod === 'none' || !(fillRadius > 0)) return { ...done, nearby: 0 }
-  const { width, height, gsd, originX, originY } = grid
+  const { width, height } = grid
   const held = new Uint8Array(data.length)
   for (let i = 0; i < data.length; i++) held[i] = Number.isNaN(data[i]) ? 0 : 1
   let nearby = fillNodata(data, held, width, height, fillRadius, fillMethod)
   const { inRegion, toSfm } = options
-  if (nearby && inRegion && toSfm)
-    for (let i = 0; i < data.length; i++) {
-      if (held[i] || Number.isNaN(data[i])) continue
-      const x = originX + ((i % width) + 0.5) * gsd,
-        y = originY - (((i / width) | 0) + 0.5) * gsd
-      if (inRegion(toSfm([x, y, data[i]]))) continue
-      data[i] = NaN
-      nearby--
-    }
+  if (nearby && inRegion && toSfm) nearby -= clipRegion(data, (i) => !held[i], grid, inRegion, toSfm)
   return { ...done, nearby }
 }
 

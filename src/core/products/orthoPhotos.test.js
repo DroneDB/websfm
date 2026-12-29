@@ -162,7 +162,8 @@ async function run(frame, opts, load, hooks = {}) {
 }
 
 // The digests are of the ortho as it was built with whole photos, decoded again for every
-// pass and block that wanted them.
+// pass and block that wanted them; with colour balance, since the exposure level
+// (exposureLevel.js), of the run in its normal blocks.
 const cut = { seamline: 'graphcut', seamCutCells: 3000 }
 const variants = [
   ['best', { blend: 'best' }, '0b3cbbd0c6f94095', '0be68abc980608f5'],
@@ -184,11 +185,11 @@ const variants = [
   [
     'mosaic, graph cut, multiband, colour balance',
     { blend: 'mosaic', seamBlend: 'multiband', blendLevels: 3, colourBalance: true, ...cut },
-    'f959215ceed13b7d',
-    '400d09fd859b7b46',
+    'c7130afe6f9dd277',
+    '06c878e0b743c190',
   ],
 ]
-const JUMPING_LENS = 'c7978f423b92476f' // the last variant in the flat frame, behind the lens that jumps
+const JUMPING_LENS = '24af030404416a39' // the last variant in the flat frame, behind the lens that jumps
 
 // Every layout of a run gives those digests. A photo that is spilled is read back from its
 // file; `normalBlock` is the block side of the digests' run.

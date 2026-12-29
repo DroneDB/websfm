@@ -2640,7 +2640,9 @@ blurs; a photo's width is the side of the square of its lattice points, the medi
 photos; cells out of reach take the nearest level). The mean over all photos that see the
 point would not do: a roof that a short exposure colours is seen by longer ones too, and
 their gains cancel its own. A graph-cut seam may give the cell to another photo, whose gain
-then differs from the level by what the smoothing leaves. Every spot keeps about the
+then differs from the level by what the smoothing leaves. Where one photo burnt a surface
+out and its neighbour did not, no gain makes them agree, and their border shows on it. Every
+spot keeps about the
 exposure of its own photo, and both sides of a seam are divided by the same number, so
 neighbours stay matched. A real change of light across the block (a cloud shadow, two
 flights at different hours) becomes a slow change of brightness, never an edge. Each

@@ -51,10 +51,11 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   // The digests are of the same run by the code before each photo was decoded once: this
   // scene and this pool, over workers that decoded a photo again for every pass and block
   // that wanted it, with 7 workers in the pool (3 gave the same). Its maps were the ones
-  // their files give back (depth and cost are stored compactly, depthMapCodec.js).
+  // their files give back (depth and cost are stored compactly, depthMapCodec.js). Those with
+  // colour balance are newer: one value a scene since the exposure level (exposureLevel.js).
   it.each([
     ['best, in a projected CRS', { blend: 'best' }, curved, 'f233fa410130e354', [1, 3, 7]],
-    ['a graph cut, multiband and colour balance, in a projected CRS', graphcut, curved, '10c369ba5ff0fbc1', [1, 3, 7]],
+    ['a graph cut, multiband and colour balance, in a projected CRS', graphcut, curved, '4c9def214b4407b5', [1, 3, 7]],
     ['average, in a projected CRS', { blend: 'average' }, curved, '34d407886ee897ea', [3]],
     [
       'feathered seams',
@@ -63,7 +64,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
       '147d353670e9f7b1',
       [7],
     ],
-    ['a graph cut, multiband and colour balance', graphcut, flat, '6fed5407b3ca6772', [7]],
+    ['a graph cut, multiband and colour balance', graphcut, flat, 'a2cae1f290c2db97', [7]],
   ])(
     'is the same with any number of workers: %s',
     async (_, settings, scene, digest, counts) => {
@@ -83,9 +84,9 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   // flat scene: in the curved one above every block has a tile that takes the exact frame,
   // which the JavaScript computes (tile affines in the kernels: the strip below).
   it.each([
-    ['a graph cut, multiband and colour balance', graphcut, '6fed5407b3ca6772', 3],
-    ['the same on one worker', graphcut, '6fed5407b3ca6772', 1],
-    ['in groups of two blocks', { ...graphcut, groupBlocks: 2 }, '6fed5407b3ca6772', 3],
+    ['a graph cut, multiband and colour balance', graphcut, 'a2cae1f290c2db97', 3],
+    ['the same on one worker', graphcut, 'a2cae1f290c2db97', 1],
+    ['in groups of two blocks', { ...graphcut, groupBlocks: 2 }, 'a2cae1f290c2db97', 3],
     [
       'feathered seams',
       { blend: 'mosaic', seamline: 'nadir', seamBlend: 'feather', seamWidth: 1 },
@@ -108,7 +109,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
   it('is the same without shared memory: the photos go through files, and each worker gets the labels of its groups', async () => {
     vi.stubGlobal('crossOriginIsolated', false)
     const got = await run({ ...graphcut, orthoWorkers: 3 }, flat)
-    expect(got.digest).toBe('6fed5407b3ca6772')
+    expect(got.digest).toBe('a2cae1f290c2db97')
     // The stored file: the horizontal predictor on every level (the digest is of its pixels).
     const tiff = await fromArrayBuffer(await got.record.cog.arrayBuffer())
     for (let i = 0, levels = await tiff.getImageCount(); i < levels; i++)
@@ -126,7 +127,7 @@ describe('an orthophoto over the pool, behind a real lens', () => {
     'lets go of its photos: none reaches the page, whose memory waits for a collection, and the workers end: %s',
     async (_, orthoWorkers) => {
       const got = await run({ ...graphcut, orthoWorkers }, flat)
-      expect(got.digest).toBe('6fed5407b3ca6772')
+      expect(got.digest).toBe('a2cae1f290c2db97')
       expect(at.pool.photosAtPage).toBe(0)
       expect(at.pool.ended).toEqual(['']) // once, with no job under way
     },
@@ -306,7 +307,7 @@ describe('an orthophoto in which nothing moves', () => {
 describe('an orthophoto whose labels take far more than planned', () => {
   // A run of labels for every cell: 14 MB where 1.2 MB was planned.
   beforeEach(() => (at.longestRun = 1))
-  const flatDigest = '6fed5407b3ca6772'
+  const flatDigest = 'a2cae1f290c2db97'
   const mosaic = (orthoWorkers, megabytes) =>
     run({ ...graphcut, orthoWorkers, memBudgetBytes: megabytes * 2 ** 20 }, flat)
 

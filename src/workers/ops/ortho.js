@@ -748,7 +748,7 @@ export function makeOrthoOps({ rasterize, loadKernel = null } = {}) {
                 (balance.exifSpread > 1.05 ? ` (it varies ${balance.exifSpread.toFixed(1)}× over the block)` : '')
               : '') +
             (balance.levelWidth
-              ? `; each spot keeps the exposure of its own photos, averaged over about ${f(balance.levelWidth)} ${unit}`
+              ? `; each spot keeps about the exposure of its own photo, smoothed over about ${f(balance.levelWidth)} ${unit}`
               : '') +
             (balance.highlightTop > 1
               ? `; highlights above sRGB 200 are compressed, the matched exposures reaching ${f(balance.highlightTop)}× white`

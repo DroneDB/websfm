@@ -3,7 +3,8 @@
 // Orthophoto and Mesh; components/modals/ui/RunTimeHint.vue). Timed on this computer,
 // so kept in this browser, per project and step. With the same settings the time is
 // scaled to the photos there are now, as far as twice or half as many; otherwise the
-// last time is said as it was, and that its settings differed. Pure.
+// last time is said as it was, and that its settings differed. A raster step also keeps
+// its size: a cell size left to the app can change the work under the same settings. Pure.
 import { msg } from './i18n/msg.js'
 
 // The steps that keep their time.
@@ -12,6 +13,8 @@ export const RUN_TIME_STEPS = ['sparse', 'depth', 'dense', 'dem', 'ortho', 'mesh
 export const RUN_TIME_PROJECTS = 30
 // Within this factor of the last run's photo count, its time is scaled to the new count.
 export const RUN_TIME_SCALE = 2
+// A raster whose cells per photo differ by more than this factor is another run.
+const RUN_TIME_SIZE = 1.5
 
 // A short fingerprint of a dialog's settings: the same for equal settings, whatever
 // the order of their keys. Functions and undefined are left out.
@@ -64,16 +67,26 @@ export const timeText = ({ seconds, atLeast }) =>
     ? msg('runTime.unknown')
     : msg(atLeast ? 'runTime.atLeast' : 'runTime.about', { time: roughDuration(seconds) })
 
+// Whether the last run made a raster of about the size per photo that this one makes.
+function sameSize(entry, { n, cells }) {
+  if (!(cells > 0)) return true
+  if (!(entry.cells > 0 && entry.n > 0 && n > 0)) return false
+  const ratio = cells / n / (entry.cells / entry.n)
+  return ratio <= RUN_TIME_SIZE && ratio >= 1 / RUN_TIME_SIZE
+}
+
 /**
  * What to say before Run, from the step's last time in this project.
- * @param {{ seconds: number, n: number, sig: string } | null} entry the last run
- * @param {{ n: number, sig: string }} now the photos and settings of this run
+ * @param {{ seconds: number, n: number, sig: string, cells?: number } | null} entry the last run
+ * @param {{ n: number, sig: string, cells?: number }} now the photos and settings of this
+ *        run, and the cells of the raster it makes
  * @returns a message, or null with no last run
  */
-export function runTimeHint(entry, { n, sig }) {
+export function runTimeHint(entry, now) {
+  const { n, sig } = now
   if (!entry || !(entry.seconds > 0)) return null
   const last = roughDuration(entry.seconds)
-  if (entry.sig !== sig) return msg('runTime.lastOther', { time: last, n: entry.n })
+  if (entry.sig !== sig || !sameSize(entry, now)) return msg('runTime.lastOther', { time: last, n: entry.n })
   if (!(entry.n > 0) || !(n > 0) || n === entry.n) return msg('runTime.same', { time: last })
   const ratio = n / entry.n
   if (ratio > RUN_TIME_SCALE || ratio < 1 / RUN_TIME_SCALE) return msg('runTime.lastOn', { time: last, n: entry.n })

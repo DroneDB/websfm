@@ -17,10 +17,10 @@ function load() {
   }
 }
 
-// { [projectId]: { at, steps: { [step]: { seconds, n, sig } } } }
+// { [projectId]: { at, steps: { [step]: { seconds, n, sig, cells } } } }
 export const runTimes = ref(typeof localStorage === 'undefined' ? {} : load())
 
-let armed = null // { step, projectId, n, sig } of the dialog open now
+let armed = null // { step, projectId, n, sig, cells } of the dialog open now
 let pending = null // the same, once its Run was clicked, with `at`
 
 export function armRunTime(key) {
@@ -48,7 +48,7 @@ export function watchRunTimes(lastRun) {
     if (!p || !r || r.startedAt < p.at - 1000) return
     pending = null
     if (!r.ok || r.cancelled || !(r.endedAt > r.startedAt)) return
-    const entry = { seconds: (r.endedAt - r.startedAt) / 1000, n: p.n, sig: p.sig }
+    const entry = { seconds: (r.endedAt - r.startedAt) / 1000, n: p.n, sig: p.sig, cells: p.cells }
     runTimes.value = recordRunTime(runTimes.value, p.projectId, p.step, entry)
     try {
       localStorage.setItem(KEY, JSON.stringify(runTimes.value))

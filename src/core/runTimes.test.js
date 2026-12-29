@@ -45,6 +45,16 @@ describe('runTimeHint', () => {
     expect(say(runTimeHint(last, { n: 100, sig: 'x' }))).toBe('About 4 min, as the last run')
     expect(say(runTimeHint(last, { n: 150, sig: 'x' }))).toBe('About 6 min, from the last run on 100 photos')
   })
+  it('does not take a raster of another size per photo for the same run', () => {
+    const raster = { ...last, cells: 1e6 }
+    const now = { n: 100, sig: 'x', cells: 4e6 }
+    const other = 'The last run, with other settings, took 4 min on 100 photos'
+    expect(say(runTimeHint(raster, now))).toBe(other)
+    expect(say(runTimeHint(last, now))).toBe(other) // a last run that kept no size
+    expect(say(runTimeHint(raster, { n: 150, sig: 'x', cells: 1.5e6 }))).toBe(
+      'About 6 min, from the last run on 100 photos',
+    )
+  })
   it('gives the last time as it was beyond twice or half the photos, or with other settings', () => {
     expect(say(runTimeHint(last, { n: 300, sig: 'x' }))).toBe('The last run took 4 min on 100 photos')
     expect(say(runTimeHint(last, { n: 100, sig: 'y' }))).toBe(

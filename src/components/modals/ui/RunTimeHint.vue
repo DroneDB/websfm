@@ -13,6 +13,8 @@ import { t, tx } from '../../../composables/useI18n.js'
 const props = defineProps({
   step: { type: String, required: true },
   settings: { type: Object, default: () => ({}) },
+  // The cells of the raster a step makes, where it makes one.
+  cells: { type: Number, default: 0 },
 })
 const images = useImagesStore()
 const projects = useProjectsStore()
@@ -22,6 +24,7 @@ const now = computed(() => ({
   projectId: projects.currentProjectId,
   n: images.images.filter(isImageEnabled).length,
   sig: settingsSignature(props.settings),
+  cells: props.cells,
 }))
 watchEffect(() => armRunTime(now.value))
 onBeforeUnmount(() => disarmRunTime(props.step))

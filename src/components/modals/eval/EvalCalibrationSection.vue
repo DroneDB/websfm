@@ -195,7 +195,13 @@ const drAtEdge = (curve) => (curve.length ? curve[curve.length - 1].dr : null)
       <div v-if="s.focalUnfixed" class="warn-box">
         <I18nText
           :k="s.focalUnfixed.held ? 'quality.calibration.focalHeld' : 'quality.calibration.focalNoMetadata'"
-          :params="{ from: s.focalUnfixed.from, fx: s.focalUnfixed.fx, pct: s.focalUnfixed.heightPct ?? 0 }"
+          :params="{
+            from: s.focalUnfixed.from,
+            fx: s.focalUnfixed.fx,
+            pct: s.focalUnfixed.heightPct ?? 0,
+            doubt: s.focalUnfixed.solvedFx ? 'yes' : 'no',
+            solved: s.focalUnfixed.solvedFx ?? 0,
+          }"
         />
       </div>
       <div v-else-if="s.sigmaShare != null && s.sigmaShare >= FOCAL_UNFIXED_SHARE" class="warn-box">

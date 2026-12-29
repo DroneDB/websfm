@@ -1960,6 +1960,8 @@ describe('reconstruct — a focal the photos do not fix', () => {
       if (freed) expect(Math.abs(fx / trueFx - 1)).toBeLessThan(0.02)
       else expect(fx).toBeCloseTo(exif, 6)
       expect(!!out.summary.intrinsics[0].focalUnfixed).toBe(!freed)
+      // The warning of a focal that the positions solve does not speak of a held one.
+      expect(!!out.summary.focalHeight?.weak).toBe(false)
 
       const { cameras, points, summary } = await reconstruct({
         images: sc.images,
@@ -1971,7 +1973,13 @@ describe('reconstruct — a focal the photos do not fix', () => {
       const optimized = await optimizeCameras(
         new Map(cameras.map((c) => [c.uuid, c])),
         points,
-        { refine: 'f', sensorOfUuid: all(0), lensOfUuid: all(summary.selfCalDistortion[0]), unfixedFocal: uuids },
+        {
+          refine: 'f',
+          sensorOfUuid: all(0),
+          lensOfUuid: all(summary.selfCalDistortion[0]),
+          unfixedFocal: uuids,
+          heldFocal: uuids,
+        },
         bundleAdjust,
         // The run says where its model lies on the DEM; the two models share a frame.
         control.demHold ? { ...control, demHold: { ...control.demHold, sim: out.summary.demHold.sim } } : control,
@@ -1981,11 +1989,20 @@ describe('reconstruct — a focal the photos do not fix', () => {
     120_000,
   )
 
-  it('solves it against a far-off tag where oblique photos fix it', async () => {
-    // The tag is 30 % short: the true focal is 37 % above it, past the guard's bound for a tag.
-    const { out, trueFx } = await run(25, () => ({ focalLength35: 28 * 0.7 }))
-    expect(Math.abs(out.cameras[0].K.fx / trueFx - 1)).toBeLessThan(0.02)
-  }, 120_000)
+  // The right focal lies past the guard's bound for a tag. In the second case the first solve
+  // stops short of it, where the photos seem not to fix it.
+  it.each([
+    [25, 0.7],
+    [16, 0.6],
+  ])(
+    'solves it from photos tilted by %d° against a tag of %f times the focal',
+    async (tiltDeg, share) => {
+      const { out, trueFx, warned } = await run(tiltDeg, () => ({ focalLength35: 28 * share }))
+      expect(Math.abs(out.cameras[0].K.fx / trueFx - 1)).toBeLessThan(0.02)
+      expect(warned).toBe(false)
+    },
+    120_000,
+  )
 
   it('solves it where oblique photos fix it', async () => {
     const { out, trueFx, warned } = await run(25)

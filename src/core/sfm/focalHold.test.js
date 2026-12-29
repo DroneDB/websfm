@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { focalWeakness, heldFocal } from './focalHold.js'
+import { focalWeakness, heldFocal, heldFocals } from './focalHold.js'
 import { resolveK } from './reconstruction.js'
 
 describe('focalWeakness', () => {
@@ -52,5 +52,32 @@ describe('heldFocal', () => {
     const other = meta({ model: 'Other' })
     expect(held(other)).toEqual({ fx: resolveK(other).fx, from: 'metadata' })
     expect(held(meta({ model: 'Other', focalLength: null, focalLength35: null }))).toBeNull()
+  })
+})
+
+describe('heldFocals', () => {
+  const photo = (uuid, meta) => {
+    const m = { model: 'Other', width: 4000, height: 3000, ...meta }
+    return { img: { uuid, meta: m }, K: resolveK(m) }
+  }
+  const heightPct = { format: 2, metadata: 10 }
+  const at35 = photo('a', { focalLength35: 35 })
+  const tag = at35.K.fx
+
+  it.each([
+    ['near it', 1.05, { heightPct: 10 }],
+    ['far above it', 1.3, { heightPct: 30, solvedFx: expect.closeTo(1.3 * tag, 6) }],
+    ['far below it', 0.7, { heightPct: 30, solvedFx: expect.closeTo(0.7 * tag, 6) }],
+  ])("states how far off the metadata's focal can be when the photos alone come out %s", (_, share, expected) => {
+    const { record } = heldFocals({ photos: [at35], heightPct, solved: { uuid: 'a', fx: share * tag } })
+    expect(record).toEqual({ held: true, from: 'metadata', fx: tag, ...expected })
+  })
+
+  it('takes the value of another photo for one without its own, and holds nothing where none has one', () => {
+    const none = photo('b', {})
+    const solved = { uuid: 'b', fx: 3000 }
+    expect(heldFocals({ photos: [none, at35], heightPct, solved }).fxOf('b')).toBe(tag)
+    const open = heldFocals({ photos: [none], heightPct, solved })
+    expect(open).toEqual({ fxOf: null, record: { held: false, from: 'none', fx: 3000, heightPct: null } })
   })
 })

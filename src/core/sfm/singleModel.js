@@ -1159,7 +1159,9 @@ export async function reconstructSingleModel(input, hooks = {}) {
       const focalSensors = new Set()
       for (const a of selfCalRecord.adjustments)
         if (a.accepted && a.held === 'positions' && String(a.mode).split(',').includes('f'))
-          for (const p of a.sensors) if (p.accepted && p.sensorId != null) focalSensors.add(p.sensorId)
+          // A held focal has no σ: nothing moved it, and its own warning is in the log.
+          for (const p of a.sensors)
+            if (p.accepted && p.sensorId != null && p.fxSigma != null) focalSensors.add(p.sensorId)
       summary.focalHeight = focalHeightCheck(
         {
           cameras: [...cameras].map(([uuid, c]) => ({

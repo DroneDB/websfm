@@ -6,6 +6,7 @@ import { RECONSTRUCT_DEFAULTS } from '../defaults.user.js'
 import { SFM_TUNING } from '../tuning.js'
 import { controlNote, createBundleSession } from './bundleSession.js'
 import { createSelfCalFold } from './selfCalFold.js'
+import { resolveK } from './reconstruction.js'
 import { createTrackStore, makeImageIds } from './trackStore.js'
 import { wholeDisagreement } from './verdict.js'
 
@@ -187,10 +188,14 @@ describe('positions that disagree with the model as a whole', () => {
 })
 
 describe('a focal the photos do not fix', () => {
-  // Twelve photos straight down on level ground, their tags saying 1000 px where the sensor
-  // table of the camera model gives 1123, and a thirteenth photo not yet registered.
-  it('holds every photo of the group, also one that registers later', async () => {
-    const K = { fx: 1000, fy: 1000, cx: 500, cy: 375 }
+  // Photos over level ground, 1000 × 750 px from a height of 100. Each of `photos`:
+  //   sensorId, meta   its camera group and its tags (the starting K is read off them)
+  //   sensor           its row of the Sensors table
+  //   fx               the true focal, px (default: the one of its tags)
+  //   tilt             radians off straight down, in turn to both sides (default 0)
+  //   site             0 or 1: another part of the block, which shares a strip of the ground
+  //   later            not registered yet
+  const session = (photos, settings = {}) => {
     let seed = 11
     const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
     const down = (tiltX, tiltY) => {
@@ -202,27 +207,32 @@ describe('a focal the photos do not fix', () => {
         [d, -b * c, -a * c],
       ]
     }
-    const poses = Array.from({ length: 12 }, (_, i) => {
-      const R = down((rnd() - 0.5) * 0.02, (rnd() - 0.5) * 0.02)
-      const C = [30 * (i % 4), 30 * Math.floor(i / 4), 100]
-      return { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }
+    const onSite = {}
+    const imgs = photos.map(({ sensorId, sensor = null, meta, fx, tilt = 0, site = 0, later }, i) => {
+      const n = (onSite[site] = (onSite[site] ?? -1) + 1)
+      const R = down((rnd() - 0.5) * 0.02 + (n % 2 ? tilt : -tilt), (rnd() - 0.5) * 0.02)
+      const C = [170 * site + 30 * (n % 4), 30 * Math.floor(n / 4), 100]
+      const pose = { R, t: R.map((r) => -(r[0] * C[0] + r[1] * C[1] + r[2] * C[2])) }
+      const uuid = `c${i}`
+      const tags = { width: 1000, height: 750, ...meta }
+      const K = resolveK(tags, sensor)
+      return { uuid, name: uuid, sensorId, sensor, meta: tags, K, fx: fx ?? K.fx, pose: later ? null : pose }
     })
-    const points = Array.from({ length: 600 }, () => [rnd() * 190 - 50, rnd() * 160 - 50, 0])
-    const uuids = [...poses.map((_, i) => `c${i}`), 'later']
-    const pixel = (i, X) => {
-      const p = poses[i].R.map((r, k) => r[0] * X[0] + r[1] * X[1] + r[2] * X[2] + poses[i].t[k])
-      return { x: (K.fx * p[0]) / p[2] + K.cx + rnd() - 0.5, y: (K.fy * p[1]) / p[2] + K.cy + rnd() - 0.5 }
-    }
-    const imgs = uuids.map((uuid, i) => {
+    const sites = Object.keys(onSite).map(Number)
+    const points = sites.flatMap((site) =>
+      Array.from({ length: 600 }, () => [170 * site + rnd() * 190 - 50, rnd() * 160 - 50, 0]),
+    )
+    for (const im of imgs) {
       const xy = new Float64Array(2 * points.length).fill(NaN)
-      if (i < poses.length)
-        points.forEach((X, k) => {
-          const q = pixel(i, X)
-          if (q.x >= 0 && q.x <= 1000 && q.y >= 0 && q.y <= 750) xy.set([q.x, q.y], 2 * k)
-        })
-      const meta = { width: 1000, height: 750, model: 'FC300S', focalLength: 6.5 }
-      return { uuid, name: uuid, sensorId: 's', meta, kp: { n: points.length, xy } }
-    })
+      points.forEach((X, k) => {
+        if (!im.pose) return
+        const p = im.pose.R.map((r, j) => r[0] * X[0] + r[1] * X[1] + r[2] * X[2] + im.pose.t[j])
+        const x = (im.fx * p[0]) / p[2] + im.K.cx + rnd() - 0.5,
+          y = (im.fx * p[1]) / p[2] + im.K.cy + rnd() - 0.5
+        if (x >= 0 && x <= 1000 && y >= 0 && y <= 750) xy.set([x, y], 2 * k)
+      })
+      im.kp = { n: points.length, xy }
+    }
     const tracks = createTrackStore(imgs.map((im) => im.kp.n))
     points.forEach((X, k) => {
       const seenBy = imgs.flatMap((im, i) => (Number.isFinite(im.kp.xy[2 * k]) ? [i] : []))
@@ -230,10 +240,16 @@ describe('a focal the photos do not fix', () => {
       const p = tracks.addPoint(...X)
       for (const i of seenBy) tracks.addView(p, i, k)
     })
-    const source = 'EXIF 35mm-equivalent focal'
-    const cameras = new Map(poses.map((pose, i) => [uuids[i], { ...pose, K: { ...K, source } }]))
-    const Kmap = new Map(uuids.map((u) => [u, { ...K, source }]))
-    const sensorIntByUuid = new Map(uuids.map((u) => [u, 0]))
+    const cameras = new Map(imgs.filter((im) => im.pose).map((im) => [im.uuid, { ...im.pose, K: im.K }]))
+    const Kmap = new Map(imgs.map((im) => [im.uuid, im.K]))
+    const groups = [...new Set(imgs.map((im) => im.sensorId))]
+    const sensorIntByUuid = new Map(imgs.map((im) => [im.uuid, groups.indexOf(im.sensorId)]))
+    const intrinsicsRecord = new Map()
+    for (const im of imgs) {
+      const key = im.sensorId ?? `image:${im.uuid}`
+      if (!intrinsicsRecord.has(key))
+        intrinsicsRecord.set(key, { sensorId: im.sensorId, fxNominal: im.K.fx, source: im.K.source })
+    }
     const selfCal = createSelfCalFold({
       imgs,
       cameras,
@@ -244,14 +260,14 @@ describe('a focal the photos do not fix', () => {
       log: () => {},
     })
     const bundles = createBundleSession({
-      cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING, selfCalStaged: true },
+      cfg: { ...RECONSTRUCT_DEFAULTS, ...SFM_TUNING, selfCalStaged: true, ...settings },
       cameras,
       tracks,
-      ids: makeImageIds(uuids),
+      ids: makeImageIds(imgs.map((im) => im.uuid)),
       keypointsAt: (i) => imgs[i].kp,
       imageByUuid: (u) => imgs.find((im) => im.uuid === u),
       sensorIntByUuid,
-      intrinsicsRecord: new Map([['s', { sensorId: 's', fxNominal: K.fx, source }]]),
+      intrinsicsRecord,
       selfCalRecord: { passes: [], adjustments: [] },
       selfCal,
       cameraPriors: [],
@@ -259,9 +275,63 @@ describe('a focal the photos do not fix', () => {
       modelReprojStats: () => ({ median: 0, mean: 0, p95: 0, max: 0, count: 0 }),
       log: () => {},
     })
-    await bundles.runBundleAdjust('post-filter bundle adjustment 1', 20, 'f', { lensSigma: true })
-    const held = (6.5 / 6.17) * 1000
-    expect(cameras.get('c0').K.fx).toBeCloseTo(held, 6)
-    expect(Kmap.get('later').fx).toBeCloseTo(held, 6)
+    const solve = () => bundles.runBundleAdjust('post-filter bundle adjustment 1', 20, 'f', { lensSigma: true })
+    return { solve, imgs, cameras, Kmap, intrinsicsRecord }
+  }
+  // Tags of 1000 px where the sensor table of the camera model gives 1053.
+  const drone = { sensorId: 's', meta: { model: 'FC300S', focalLength: 6.5, focalLength35: 34.61 } }
+  const sensorWidth = (6.5 / 6.17) * 1000
+
+  it('holds every photo of the group, also one that registers later', async () => {
+    const { solve, cameras, Kmap } = session([...Array(12).fill(drone), { ...drone, later: true }])
+    await solve()
+    expect(cameras.get('c0').K.fx).toBeCloseTo(sensorWidth, 6)
+    expect(Kmap.get('c12').fx).toBeCloseTo(sensorWidth, 6)
+  })
+
+  it('holds each photo at its own focal where the zoom differs within the group', async () => {
+    const at = (mm) => ({ sensorId: 's', meta: { model: 'Other', focalLength35: mm } })
+    const { solve, imgs, cameras } = session([35, 35, 70, 35, 70, 35, 35, 35, 70, 35, 35, 35].map(at))
+    expect(imgs[2].K.fx).toBeCloseTo(2 * imgs[0].K.fx, 6)
+    await solve()
+    for (const im of imgs) expect(cameras.get(im.uuid).K.fx).toBeCloseTo(im.K.fx, 6)
+  })
+
+  it('holds one camera and solves another whose photos fix its focal, in one solve', async () => {
+    const oblique = { sensorId: 'o', meta: { model: 'Other', focalLength35: 35 }, fx: 1100, tilt: 0.5, site: 1 }
+    const { solve, cameras, intrinsicsRecord } = session([...Array(12).fill(drone), ...Array(12).fill(oblique)])
+    await solve()
+    expect(cameras.get('c0').K.fx).toBeCloseTo(sensorWidth, 6)
+    expect(Math.abs(cameras.get('c12').K.fx / 1100 - 1)).toBeLessThan(0.02)
+    expect(intrinsicsRecord.get('s').focalUnfixed).toMatchObject({ held: true, from: 'format' })
+    expect(intrinsicsRecord.get('o').focalUnfixed).toBeUndefined()
+  })
+
+  it('records it for every photo without a sensor', async () => {
+    const { solve, intrinsicsRecord } = session(Array(12).fill({ ...drone, sensorId: null }))
+    await solve()
+    for (const rec of intrinsicsRecord.values()) expect(rec.focalUnfixed).toMatchObject({ held: true, from: 'format' })
+  })
+
+  it('gives a photo its focal back when the solve with the held one is refused', async () => {
+    // No principal point is near enough to the centre for this guard.
+    const { solve, imgs, cameras, Kmap, intrinsicsRecord } = session(Array(12).fill(drone), {
+      selfCalMaxPrincipalOffsetFrac: -1,
+    })
+    await solve()
+    expect(cameras.get('c0').K.fx).toBeCloseTo(imgs[0].K.fx, 6)
+    expect(Kmap.get('c0').fx).toBeCloseTo(imgs[0].K.fx, 6)
+    expect(intrinsicsRecord.get('s').focalUnfixed).toMatchObject({ held: false })
+  })
+
+  it.each([
+    ['the tag', 1000, null],
+    ['the focal the user gave', 700, { focal: 700, focalUnit: 'px' }],
+  ])('photos that fix a focal 1.43 times %s bring it to %i px', async (_, fx, sensor) => {
+    const photo = { sensorId: 'o', sensor, meta: { focalLength35: 24.23 }, fx: 1000, tilt: 0.5 }
+    const { solve, imgs, cameras } = session(Array(12).fill(photo))
+    expect(Math.abs(imgs[0].K.fx / 700 - 1)).toBeLessThan(0.01)
+    await solve()
+    expect(Math.abs(cameras.get('c0').K.fx / fx - 1)).toBeLessThan(0.02)
   })
 })

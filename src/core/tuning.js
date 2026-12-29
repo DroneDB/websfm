@@ -662,20 +662,28 @@ export const SFM_TUNING = {
   // observations, over the median residual in pixels. Raise it to self-calibrate weaker
   // surveys.
   //
-  // focalHold.js. Measured 2026-12-29: surveys whose focal is fixed 320–2,500 (Waterbury,
-  // Aukerman, Zoo, Conch, Sheffield Cross and its patches, Wietrznia 1,440, whose 2,663 px
-  // a second survey with the same camera model confirms at 2,674), flat nadir blocks whose
-  // solved focal was 5–11 % off 4,700–7,900 (Sheffield Park 3, Brighton), flat synthetic
-  // blocks 3,600 and more. The margin on each side is about a fifth.
+  // focalHold.js. Measured 2026-12-29 with a focal tag near the truth: surveys whose photos
+  // fix the focal 150–1,500 (Waterbury, Aukerman, Zoo, Conch, Sheffield Cross and patches of
+  // it; the highest Wietrznia at 1,440, whose 2,663 px a second survey with the same camera
+  // model confirms at 2,674), flat nadir blocks whose solved focal was 5–11 % off 4,700–7,900
+  // (Sheffield Park 3, Brighton), flat synthetic blocks 3,600 and more: a factor of two below
+  // the limit and a fifth above it. The number is no constant of the survey: a tag 25 to 40 %
+  // off leaves the first solve short of the focal, and 40-photo patches of Sheffield Cross
+  // then read 750–6,200. The solve goes on from its own result before a hold, which brings
+  // most of them back under the limit down to a tag of 0.62 times the focal; at 0.6 they stay
+  // above it and are held.
   focalWeaknessMax: 3000,
   // How far the heights above the ground can be off, in percent, when the focal is held at
   // the camera model's sensor width. It is what the log and the Quality Report state.
   //
-  // Measured 0.3 % off on the one camera checked against a survey with oblique photos.
+  // Measured 0.3 % off on the one camera checked against a survey with oblique photos. Control
+  // frees a held focal only where it states the flying height to this share at two σ
+  // (focalHeight.js controlFixesFocal).
   focalHeldHeightPctFormat: 2,
   // The same when the focal is held at what the photos' metadata states.
   //
-  // A 35 mm equivalent in EXIF was 1.5 to 13 % off on the cameras measured.
+  // A 35 mm equivalent in EXIF was 1.5 to 13 % off on the cameras measured. Where the photos
+  // alone come out further from it than this, that distance is stated instead (focalHold.js).
   focalHeldHeightPctMetadata: 10,
   // Self-calibration guard: a solve that moves the focal by more than this fraction in
   // one step, away from its starting value, is rejected. A step back towards the starting

@@ -101,6 +101,7 @@ export function createSelfCalFold({
     imgsBySelfCalGroup.get(key).push(img)
   }
   const imgByUuid = new Map(imgs.map((img) => [img.uuid, img]))
+  const startK = new Map(Kmap) // uuid → the K the photo came with, before any solve
   // Each photo's atmospheric refraction warp (refraction.js), removed from its view last.
   const refractionByUuid = new Map() // uuid → { up, k, cameraM, groundM }
 
@@ -339,22 +340,34 @@ export function createSelfCalFold({
     })
   }
 
-  // Every photo of group `key` gets the focal `fx`, one the photos do not fix
-  // (focalHold.js): its K for a later resection (Kmap), its camera's where it is registered,
-  // and its view where the lens or the refraction depend on K.
-  function holdFocal(key, fx) {
-    const lens = groupLens(key)
-    const rebuild = []
-    for (const img of imgsBySelfCalGroup.get(key) ?? []) {
-      const k = Kmap.get(img.uuid)
-      if (!k) continue
-      const Kc = { fx, fy: (fx * k.fy) / k.fx, cx: k.cx, cy: k.cy }
-      Kmap.set(img.uuid, { ...k, ...Kc })
-      const cam = cameras.get(img.uuid)
-      if (cam) cameras.set(img.uuid, { ...cam, K: { ...cam.K, fx: Kc.fx, fy: Kc.fy } })
-      if (anyTerm(lens) || refractionByUuid.has(img.uuid)) rebuild.push({ img, Kc })
+  // The photos of a photo's group, registered or not, each with its own starting K.
+  const photosOf = (uuid) =>
+    (imgsBySelfCalGroup.get(selfCalGroupOf(uuid)) ?? []).map((img) => ({ img, K: startK.get(img.uuid) ?? null }))
+
+  // Each photo of one group gets the focal `fxOf(uuid)` (px; one the photos do not fix,
+  // focalHold.js): its K for a later resection (Kmap), its camera's where it is registered,
+  // and its view where the lens or the refraction depend on K. Returns what puts the K and
+  // the views back as they were, or null when every photo had that focal.
+  function holdFocal(uuid, fxOf) {
+    const group = imgsBySelfCalGroup.get(selfCalGroupOf(uuid)) ?? []
+    const lens = groupLens(selfCalGroupOf(uuid))
+    const setFocals = (focalOf) => {
+      const rebuild = []
+      for (const img of group) {
+        const k = Kmap.get(img.uuid)
+        if (!k) continue
+        const Kc = { ...focalOf(img.uuid, k), cx: k.cx, cy: k.cy }
+        Kmap.set(img.uuid, { ...k, ...Kc })
+        const cam = cameras.get(img.uuid)
+        if (cam) cameras.set(img.uuid, { ...cam, K: { ...cam.K, fx: Kc.fx, fy: Kc.fy } })
+        if (anyTerm(lens) || refractionByUuid.has(img.uuid)) rebuild.push({ img, Kc })
+      }
+      if (rebuild.length) rebuildViews(rebuild, lens)
     }
-    if (rebuild.length) rebuildViews(rebuild, lens)
+    const before = new Map(group.map((img) => [img.uuid, Kmap.get(img.uuid)]))
+    if (group.every((img) => before.get(img.uuid)?.fx === fxOf(img.uuid))) return null
+    setFocals((u, k) => ({ fx: fxOf(u), fy: (fxOf(u) * k.fy) / k.fx }))
+    return () => setFocals((u) => ({ fx: before.get(u).fx, fy: before.get(u).fy }))
   }
 
   // ── Atmospheric refraction ──────────────────────────────────────────────────────
@@ -402,6 +415,7 @@ export function createSelfCalFold({
     groupOf: selfCalGroupOf,
     kFrameDims,
     fold,
+    photosOf,
     holdFocal,
     distortionSummary,
     lensOf,

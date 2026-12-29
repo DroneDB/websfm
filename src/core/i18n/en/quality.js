@@ -44,11 +44,13 @@ export default {
     focalHeld:
       'These photos do not fix the focal length: a longer focal at a greater height fits them about as well. It is ' +
       'not self-calibrated but rests on {from, select, user {the value you gave} format {the sensor width of the ' +
-      'camera model} other {the photos’ metadata}} ({fx, number, ::.} px). Heights above the ground {from, select, ' +
-      'user {are as right as that value} other {can be off by about {pct, number} %}}. Oblique photos, GCPs or a ' +
-      'calibration (<strong>Import ▸ Calibration</strong>) fix it.',
+      'camera model} other {the photos’ metadata}} ({fx, number, ::.} px). {doubt, select, yes {Solved with the ' +
+      'photos alone it comes to {solved, number, ::.} px, so check the value in the metadata. Heights above the ' +
+      'ground can be off by {pct, number} % or more} other {Heights above the ground {from, select, user {are as ' +
+      'right as that value} other {can be off by about {pct, number} %}}}}. Oblique photos, GCPs at clearly ' +
+      'different heights or a calibration (<strong>Import ▸ Calibration</strong>) fix it.',
     focalNoMetadata:
-      'These photos do not fix the focal length, and their metadata gives none: the solved value can be off by a ' +
+      'These photos do not fix the focal length, and there is no other value to hold it at: it can be off by a ' +
       'quarter or more, and the heights with it. Enter the focal length and sensor width in the Sensor table, or ' +
       'import a calibration (<strong>Import ▸ Calibration</strong>).',
     focalSigmaNote:

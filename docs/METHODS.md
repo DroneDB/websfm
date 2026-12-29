@@ -824,41 +824,49 @@ ties as one native pixel would have them count f² times what they measure, so t
 downscaled film scans or a drone block with RTK positions they outweigh the GCPs and the
 positions, and the checkpoints worsen while the tie residuals stay the same. With every
 optical axis parallel, a z-stretch of the scene with the focal scaled alike leaves every
-image point in place: a nadir block fixes its focal only through camera positions, GCPs or
-oblique photos. On real photos the σ of such a block does not say so (next paragraph but one). The log gives fx ± σ and what it means for heights
-(`focalSigma.js`: σ_f / f of the distance from the cameras to the ground), the model keeps
-it (`calibration.groups[].focalSigmaPx`) and the Quality Report shows it. The model also
-keeps every solved term's σ (`calibration.groups[].lensSigma`; a held term has none), and
-Export ▸ Calibration writes them beside the estimated lens as `sigma_*` columns
-(`cameraEstimated.js estimatedCalibration`): only beside a lens the solve moved whole, since
-an older model's radial correction on top of the sensor's lens is a different set of terms.
+image point in place: a nadir block fixes its focal only through camera positions, GCPs
+or oblique photos. On real photos the σ of such a block does not say so (*A focal the
+photos do not fix*, below). The log gives fx ± σ and what it means for heights
+(`focalSigma.js`: σ_f / f of the distance from the cameras to the ground), the model
+keeps it (`calibration.groups[].focalSigmaPx`) and the Quality Report shows it. The
+model also keeps every solved term's σ (`calibration.groups[].lensSigma`; a held term
+has none), and Export ▸ Calibration writes them beside the estimated lens as `sigma_*`
+columns (`cameraEstimated.js estimatedCalibration`): only beside a lens the solve moved
+whole, since an older model's radial correction on top of the sensor's lens is a
+different set of terms.
 
-**A focal the photos do not fix** (`core/sfm/focalHold.js`). Over flat ground, photos that
-look straight down fit a longer focal at a greater height about as well, and which focal the
-solve returns follows from what the camera model leaves out (rolling shutter, lens
-residuals). The stated σ does not see it: it takes the residuals for independent noise on a
-right model. What separates such blocks is the σ in pixels with the number of observations
-and the residual size taken out, W = σ_f · √n / median residual: the part that comes from the
-geometry alone, a ratio of pixels that does not change when the photos are resized. Every
-pass after the track filter that frees the focal judges each sensor group, under the Auto
-self-calibration (`SFM_TUNING.focalWeaknessMax`), until one holds it. A held group is not
-freed again: every photo of it, registered or not, takes the value of the Sensors table, a
-calibration or the fiducials; else the EXIF focal in mm over the camera model's sensor width
-(`sensorFormats.js`, each entry from a maker's data sheet or our own measurement; a crop to
-another shape keeps the side with more pixels per millimetre, a digital zoom lengthens it);
-else the starting value from the metadata. With none of these the solved value stays and the
-log warns. A solve held by control frees the focal only where the control states the flying
-height H (`focalHeight.js` `controlFixesFocal`, one rule for the run and Optimize cameras), to
-`focalHeldHeightPctFormat` of it at two σ. Relief states it: survey-grade camera positions,
-at least four GCPs or DEM anchors whose heights leave their best-fit plane by
-`focalHeightMaxSpreadRatio` of H. An even slope is no relief, since a turn of the model takes
-it up. So does a distance: survey-grade positions and ground control in one datum. The σ of a
-DEM counts in full, as its points share their errors. In doubt the focal stays held.
-Images added to a model keep what it holds. The log and the Quality Report say that the focal
-rests on the metadata, and how far the heights above the ground can then be off
-(`focalHeldHeightPctFormat`, `focalHeldHeightPctMetadata`). A group judged fixed is checked by
-the self-calibration guard with the wide bounds of a guessed focal: its photos outweigh a
-tag.
+**A focal the photos do not fix** (`core/sfm/focalHold.js`). Over flat ground, photos
+that look straight down fit a longer focal at a greater height about as well, and which
+focal the solve returns follows from what the camera model leaves out (rolling shutter,
+lens residuals). The stated σ does not see it: it takes the residuals for independent
+noise on a right model. What separates such blocks is the σ in pixels with the number of
+observations and the residual size taken out, W = σ_f · √n / median residual: the part
+that comes from the geometry alone, a ratio of pixels that does not change when the
+photos are resized. Every pass after the track filter that frees the focal judges each
+sensor group, under the Auto self-calibration (`SFM_TUNING.focalWeaknessMax`), until one
+holds it. A start far from the focal, as from a wrong tag, leaves a solve short of it
+and its W high, so before a hold the solve goes on from its own result, and only a group
+weak in both is held. A pass with a held focal that is refused gives the photos the
+focal they had. A held group is not freed again: each photo of it, registered or not,
+takes its own value (photos of one group can differ in zoom): that of the Sensors table,
+a calibration or the fiducials; else the EXIF focal in mm over the camera model's sensor
+width (`sensorFormats.js`, each entry from a maker's data sheet or our own measurement;
+a crop to another shape keeps the side with more pixels per millimetre, a digital zoom
+lengthens it); else the starting value from the metadata. With none of these the solved
+value stays and the log warns. A solve held by control frees the focal only where the
+control states the flying height H (`focalHeight.js` `controlFixesFocal`, one rule for
+the run and Optimize cameras), to `focalHeldHeightPctFormat` of it at two σ. Relief
+states it: survey-grade camera positions, at least four GCPs or DEM anchors whose
+heights leave their best-fit plane by `focalHeightMaxSpreadRatio` of H. An even slope is
+no relief, since a turn of the model takes it up. So does a distance: survey-grade
+positions and ground control in one datum. The σ of a DEM counts in full, as its points
+share their errors. In doubt the focal stays held. Images added to a model keep what it
+holds. The log and the Quality Report say that the focal rests on the metadata, and how
+far the heights above the ground can then be off (`focalHeldHeightPctFormat`,
+`focalHeldHeightPctMetadata`); where the photos alone come out further from the metadata
+than that, they state that distance and ask to check the value. A group judged fixed is
+checked by the self-calibration guard with the wide bounds of a guessed focal, since its
+photos outweigh a tag, but not a value the user gave.
 
 **The lens is solved, not folded** (`core/sfm/selfCalFold.js`). Ingest keeps every image's
 keypoints and GCP marks as the lens recorded them (`ingest.js recordedByUuid`), and each

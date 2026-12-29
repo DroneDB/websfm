@@ -2874,8 +2874,6 @@ nothing feeds back into the solve.
   per-view z-buffer visibility, one view per face chosen with Potts smoothing (loopy belief
   propagation) and a photo-consistency check, charts of connected same-view faces with UVs
   from their projection, atlas packing, per-image gains in linear light and seam levelling.
-  Each gain is divided by the mean level of the faces its photo sees (`levelledGains`, the
-  exposure level of §8.4 taken once per photo), so a photo keeps its own exposure.
   Faces no view sees take a flat colour. The visibility and the bake run in shares of the
   views on the worker pool: each share keeps its faces' best views, merged in view order
   (a later share's view replaces the worst only when strictly better, as in one pass), and

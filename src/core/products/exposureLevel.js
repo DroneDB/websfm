@@ -1,4 +1,4 @@
-// The exposure level of a mosaic, and of a texture. Pure.
+// The exposure level of a mosaic. Pure.
 //
 // Matching the exposures of a block (colourGains.js) rebuilds the range of its light, which
 // is wider than 8 bits hold where the camera changed its exposure with the scene: white
@@ -10,9 +10,6 @@
 // same number. A change of light across the block (cloud shadow, two flights) becomes a
 // slow change of brightness, never an edge. Each channel has its own level, so near-white
 // surfaces keep the tint of their photos.
-//
-// A texture takes one level per photo (viewLevels), the mean over the faces it sees: a
-// chart is one photo's, and seam levelling takes away what is left between neighbours.
 
 /** The smoothing's Gaussian width, as a share of a photo's width on the ground: wider
  *  comes closer to one exposure for the whole block, and washes out more; narrower keeps
@@ -57,22 +54,6 @@ function pointLevels(seen, gains, points, images) {
       for (let c = 0; c < 3; c++) sum[3 * p + c] += logs[3 * i + c]
     }
   return { sum, views, count }
-}
-
-/** The gains of a texture levelled: each photo's divided by the mean level of the points it
- *  sees (as pointLevels). A photo that saw nothing keeps its gain. → 3 per photo. */
-export function levelledGains(obs, gains, points, images) {
-  const { sum, views } = pointLevels([obs], gains, points, images)
-  const at = new Float64Array(3 * images),
-    seen = new Uint32Array(images)
-  const { pt, img } = obs
-  for (let o = 0; o < pt.length; o++) {
-    const p = pt[o],
-      i = img[o]
-    seen[i]++
-    for (let c = 0; c < 3; c++) at[3 * i + c] += sum[3 * p + c] / views[p]
-  }
-  return Float64Array.from(gains, (g, k) => (seen[(k / 3) | 0] ? g * Math.exp(-at[k] / seen[(k / 3) | 0]) : g))
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { exposureLevel, levelFactors, levelledGains } from './exposureLevel.js'
+import { exposureLevel, levelFactors } from './exposureLevel.js'
 
 // A strip of 400 × 40 cells with a lattice point every 4: photo 0 sees the left 250
 // columns, photo 1 the right 250, gains 1.5 and 1/1.5.
@@ -34,12 +34,5 @@ describe('exposureLevel', () => {
     let worst = 0
     for (let x = 1; x < 400; x++) worst = Math.max(worst, Math.abs(Math.log(at(x) / at(x - 1))))
     expect(worst).toBeLessThan(0.02)
-  })
-
-  it('leaves a photo that every neighbour exposed alike at its own gain', () => {
-    const { seen, col } = strip()
-    const gains = Float64Array.from({ length: 6 }, () => 2)
-    const obs = { pt: seen[0].pt, img: seen[0].img }
-    expect(Array.from(levelledGains(obs, gains, col.length, 2), (g) => +g.toFixed(9))).toEqual([1, 1, 1, 1, 1, 1])
   })
 })
